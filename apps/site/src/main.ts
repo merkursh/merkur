@@ -39,9 +39,26 @@ const firstPaint = new Promise<void>((resolve) => {
 });
 
 /**
+ * Settles once a visitor is looking at the page. A browser that reads the
+ * site's speculation rules (`server/site-server.ts`) renders a page before the
+ * visit and says so in `document.prerendering`; `prerenderingchange` is the
+ * visit itself. Every other browser shows a page as it loads it.
+ */
+const visited = new Promise<void>((resolve) => {
+  const page: Document & { readonly prerendering?: boolean } = document;
+  if (page.prerendering === true) {
+    document.addEventListener('prerenderingchange', () => resolve(), { once: true });
+  } else {
+    resolve();
+  }
+});
+
+/**
  * Rybbit's script, added once the page has loaded and painted, so it is never
- * part of the bytes a first paint waits on. It reads the site id from its own
- * tag, and the page names it on `<html data-rybbit-site>`.
+ * part of the bytes a first paint waits on, and only once the page is visited:
+ * a page rendered ahead of a click that never comes records no pageview. It
+ * reads the site id from its own tag, and the page names it on
+ * `<html data-rybbit-site>`.
  */
 function loadAnalytics(): void {
   const siteId = document.documentElement.dataset.rybbitSite;
@@ -117,7 +134,7 @@ function loadMonoFaces(): void {
 }
 void firstPaint.then(() => {
   loadMonoFaces();
-  loadAnalytics();
+  void visited.then(loadAnalytics);
   void import('./motion').then(({ startMotion }) => startMotion());
 });
 

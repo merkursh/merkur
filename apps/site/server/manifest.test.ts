@@ -55,6 +55,10 @@ describe('parseSiteManifest', () => {
     ['a protocol-relative path', manifest({ files: [file({ path: '//fonts/Inter.woff2' })] })],
     ['an unencoded space', manifest({ files: [file({ path: '/fonts/Inter Var.woff2' })] })],
     ['the health path', manifest({ files: [file({ path: '/healthz' })] })],
+    [
+      'the speculation rules’ path',
+      manifest({ files: [file({ path: '/speculation-rules.json' })] }),
+    ],
     ['a proxied path', manifest({ files: [file({ path: '/analytics/script.js' })] })],
     ['a file shadowing a route', manifest({ files: [file({ path: '/security' })] })],
     ['a path served twice', manifest({ files: [file({}), file({ file: 'fonts/Other.woff2' })] })],

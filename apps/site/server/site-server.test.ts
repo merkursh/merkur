@@ -3,7 +3,13 @@ import { rm } from 'node:fs/promises';
 import { brotliCompressSync, brotliDecompressSync } from 'node:zlib';
 
 import { TRACKING_CONFIG } from './rybbit-proxy';
-import { contentSecurityPolicy, type LoadedSite, loadSite, startSiteServer } from './site-server';
+import {
+  contentSecurityPolicy,
+  type LoadedSite,
+  loadSite,
+  speculationRules,
+  startSiteServer,
+} from './site-server';
 import {
   closedPort,
   FIXTURE_PATHS,
@@ -358,6 +364,55 @@ describe('conditional requests', () => {
     const response = await fetch(url('/missing'), { headers: { 'if-none-match': '*' } });
     expect(response.status).toBe(404);
     await response.arrayBuffer();
+  });
+});
+
+describe('speculation rules', () => {
+  test('every document names the rules, and nothing else does', async () => {
+    for (const target of ['/', '/security', '/pricing']) {
+      const response = await fetch(url(target));
+      expect(response.headers.get('speculation-rules')).toBe('"/speculation-rules.json"');
+      await response.arrayBuffer();
+    }
+    for (const target of [FIXTURE_PATHS.script, FIXTURE_PATHS.robots, '/speculation-rules.json']) {
+      const response = await fetch(url(target));
+      expect(response.headers.get('speculation-rules')).toBeNull();
+      await response.arrayBuffer();
+    }
+  });
+
+  test('the rules render the manifest’s routes ahead, and only those', async () => {
+    const response = await fetch(url('/speculation-rules.json'));
+    expect(response.status).toBe(200);
+    // A browser refuses a rule set served as anything else.
+    expect(response.headers.get('content-type')).toBe('application/speculationrules+json');
+    expect(response.headers.get('cache-control')).toBe('public, max-age=0, s-maxage=31536000');
+    expect(response.headers.get('cache-tag')).toBe('merkur-site-build');
+    expectSecurityHeaders(response);
+    expect(await response.json()).toEqual({
+      prerender: [{ where: { href_matches: ['/', '/security'] }, eagerness: 'moderate' }],
+    });
+  });
+
+  test('a route is matched as itself, never as pattern syntax', () => {
+    expect(JSON.parse(speculationRules(['/blog/what:now', '/a*b', '/(x)', '/{y}+']))).toEqual({
+      prerender: [
+        {
+          where: { href_matches: ['/blog/what\\:now', '/a\\*b', '/\\(x\\)', '/\\{y\\}\\+'] },
+          eagerness: 'moderate',
+        },
+      ],
+    });
+  });
+
+  test('revalidates by entity tag like any other file', async () => {
+    const first = await fetch(url('/speculation-rules.json'));
+    const etag = first.headers.get('etag') ?? '';
+    await first.arrayBuffer();
+    const second = await fetch(url('/speculation-rules.json'), {
+      headers: { 'if-none-match': etag },
+    });
+    expect(second.status).toBe(304);
   });
 });
 

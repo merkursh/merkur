@@ -227,7 +227,14 @@ repeated one.
 The server compiles `MERKUR_SITE_API_ORIGIN` in, because its CSP must name the origin the
 pages post to; the pages and the server read it through the same `site-environment.ts`.
 The site answers `/install` with a 308 to the app's installer and a `www.` host with a 308
-to the bare host. The Boxes waitlist posts to the app server's `/api/box-waitlist`, which
+to the bare host. It also answers `/speculation-rules.json`, which every document names in
+its `Speculation-Rules` header: the manifest's routes, each to be rendered ahead once a
+visitor rests the pointer on a link to it or presses it (`speculationRules` in
+`server/site-server.ts`). Only Chromium reads the header. A route is the only thing
+rendered ahead: `/install` redirects to the app and `/analytics/` records a visit. A page
+rendered ahead loads Rybbit's script only once it is visited (`visited` in `src/main.ts`),
+so a page nobody opened records no pageview. A browser under automation refuses to render
+ahead, so `test:e2e:site` holds the rules, the attempt and the visit gate, not the render. The Boxes waitlist posts to the app server's `/api/box-waitlist`, which
 exists only while that server has `SITE_ORIGIN` set.
 
 It deploys from `main` by itself, once the CI run of a push ends green, unsigned and

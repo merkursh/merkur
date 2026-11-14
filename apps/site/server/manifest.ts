@@ -41,8 +41,14 @@ const FILE_KEYS = ['brotli', 'contentType', 'file', 'immutable', 'path'];
 const STYLE_HASH_PATTERN = /^sha256-[A-Za-z0-9+/]{43}=$/;
 const CONTENT_TYPE_PATTERN =
   /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+(?:; ?[a-z0-9_-]+=[a-z0-9_-]+)*$/i;
+/** Where the server answers the speculation rules it writes from the routes. */
+export const SPECULATION_RULES_PATH = '/speculation-rules.json';
 /** Paths the server answers itself; no manifest entry may shadow them. */
-const RESERVED_PATHS: ReadonlySet<string> = new Set(['/healthz', '/install']);
+const RESERVED_PATHS: ReadonlySet<string> = new Set([
+  '/healthz',
+  '/install',
+  SPECULATION_RULES_PATH,
+]);
 const RESERVED_PREFIX = '/analytics/';
 
 export async function readSiteManifest(distDirectory: string): Promise<SiteManifest> {

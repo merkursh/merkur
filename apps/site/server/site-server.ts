@@ -3,7 +3,12 @@ import path from 'node:path';
 
 import { errorLogContext, type Logger } from '@merkur/logger';
 
-import { readSiteManifest, SiteManifestError, type SiteManifestFile } from './manifest';
+import {
+  readSiteManifest,
+  SiteManifestError,
+  type SiteManifestFile,
+  SPECULATION_RULES_PATH,
+} from './manifest';
 import {
   createRybbitProxy,
   isTrackingConfigPath,
@@ -60,6 +65,35 @@ const BROTLI_ENCODING = 'br';
 const BROTLI_EXTENSION = '.br';
 const GET_HEAD = 'GET, HEAD';
 const ETAG_HASH_CHARACTERS = 22;
+/** A structured-field string, so the quotes are part of the value. */
+const SPECULATION_RULES_HEADER = { 'speculation-rules': `"${SPECULATION_RULES_PATH}"` } as const;
+const SPECULATION_RULES_CONTENT_TYPE = 'application/speculationrules+json';
+/** Every character a URL pattern reads as syntax rather than as itself. */
+const URL_PATTERN_SYNTAX = /[\\:*?+(){}]/g;
+
+/**
+ * The rules every document names in its `Speculation-Rules` header: a browser
+ * that reads them renders a page of this site ahead of the visit, once the
+ * visitor has rested the pointer on a link to it or pressed it (`moderate`), so
+ * the page is whole when the click lands and the passage between pages has
+ * both of its ends. A browser that does not read the header fetches nothing.
+ *
+ * The list is the manifest's routes and nothing else. `/install` answers with a
+ * redirect to the app and the analytics paths record a visit, so neither may be
+ * fetched on a guess; a route is a document this server holds in memory, and
+ * rendering one early costs a response it would have sent anyway. A rendered
+ * page records nothing until the visitor arrives (`src/main.ts`).
+ */
+export function speculationRules(routes: readonly string[]): string {
+  return JSON.stringify({
+    prerender: [
+      {
+        where: { href_matches: routes.map((route) => route.replace(URL_PATTERN_SYNTAX, '\\$&')) },
+        eagerness: 'moderate',
+      },
+    ],
+  });
+}
 
 const PERMISSIONS_POLICY = [
   'accelerometer=()',
@@ -171,6 +205,19 @@ export async function loadSite(distDirectory: string, apiOrigin: string): Promis
   for (const [urlPath, resource] of files) {
     resources.set(urlPath, resource);
   }
+  resources.set(SPECULATION_RULES_PATH, {
+    identity: representation(
+      new TextEncoder().encode(speculationRules(Object.keys(manifest.routes))),
+      {
+        ...base,
+        ...BUILD_CACHE_TAG,
+        'content-type': SPECULATION_RULES_CONTENT_TYPE,
+        'cache-control': REVALIDATED_CACHE_CONTROL,
+      },
+      null,
+    ),
+    brotli: null,
+  });
   return {
     resources,
     notFound: await loadDocument(distDirectory, manifest.notFound, base, NOT_FOUND_CACHE_CONTROL),
@@ -297,6 +344,7 @@ async function loadDocument(
   return loadResource(distDirectory, file, true, {
     ...base,
     ...BUILD_CACHE_TAG,
+    ...SPECULATION_RULES_HEADER,
     'content-type': HTML_CONTENT_TYPE,
     'cache-control': cacheControl,
   });

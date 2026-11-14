@@ -556,6 +556,89 @@ test.describe('analytics', () => {
     expect(await bodies()).toEqual(expected);
     await context.close();
   });
+
+  test('the browser reads the rules a document names, and renders ahead the page a link is rested on', async ({
+    browser,
+    baseURL,
+  }) => {
+    const context = await browser.newContext({ baseURL, viewport: DESK });
+    const page = await context.newPage();
+    const preload = await context.newCDPSession(page);
+    const ruleSets: {
+      readonly url?: string;
+      readonly errorType?: string;
+      readonly sourceText: string;
+    }[] = [];
+    preload.on('Preload.ruleSetUpdated', (update) => ruleSets.push(update.ruleSet));
+    const attempted = new Promise<string>((resolve) => {
+      preload.on('Preload.prerenderStatusUpdated', (update) =>
+        resolve(new URL(update.key.url).pathname),
+      );
+    });
+    await preload.send('Preload.enable');
+    await page.goto('/');
+
+    await expect.poll(() => ruleSets.length).toBe(1);
+    const [ruleSet] = ruleSets;
+    expect(new URL(ruleSet?.url ?? '').pathname).toBe('/speculation-rules.json');
+    // Absent when the browser took every rule as written.
+    expect(ruleSet?.errorType).toBeUndefined();
+    // Every page the site has, in the manifest's order, and no address that is not one.
+    expect(JSON.parse(ruleSet?.sourceText ?? '')).toEqual({
+      prerender: [
+        { where: { href_matches: Object.keys(readManifest().routes) }, eagerness: 'moderate' },
+      ],
+    });
+
+    // Resting on a link to a route is what asks for it. A browser under automation
+    // refuses to render ahead, so the attempt is the evidence, not its outcome.
+    await page.locator('[data-rybbit-event="cta_security_model"]').hover();
+    expect(await attempted).toBe('/security');
+    await context.close();
+  });
+
+  test('a page rendered ahead of a click counts as a visit only once it is visited', async ({
+    browser,
+    baseURL,
+  }) => {
+    // This visit's beacons are the ones that carry its user agent.
+    const userAgent = `merkur-site-e2e-ahead-${Date.now()}`;
+    const page = await (await browser.newContext({ baseURL, userAgent, viewport: DESK })).newPage();
+    // The page as a browser renders it ahead: it says so until the visitor arrives.
+    await page.addInitScript(() => {
+      let ahead = true;
+      Object.defineProperty(Document.prototype, 'prerendering', {
+        configurable: true,
+        get: () => ahead,
+      });
+      document.addEventListener('merkur-e2e-visit', () => {
+        ahead = false;
+        document.dispatchEvent(new Event('prerenderingchange'));
+      });
+    });
+    const sent = async () =>
+      (await recorded()).filter((entry) => entry.headers['user-agent'] === userAgent);
+    // What moves is fetched in the same turn that would have fetched Rybbit's script.
+    const moving = page.waitForResponse((response) =>
+      AFTER_LOAD_RESOURCE.test(new URL(response.url()).pathname),
+    );
+    await page.goto('/');
+    await moving;
+
+    await expect(page.locator('script[src="/analytics/script.js"]')).toHaveCount(0);
+    expect(await sent()).toEqual([]);
+
+    await page.evaluate(() => document.dispatchEvent(new Event('merkur-e2e-visit')));
+    // The beacon whole, as the stand-in's script posts it from this page.
+    await expect
+      .poll(async () =>
+        (await sent()).filter((entry) => entry.path === '/api/track').map((entry) => entry.body),
+      )
+      .toEqual([
+        JSON.stringify({ site_id: SITE_ID, pathname: '/', querystring: '', type: 'pageview' }),
+      ]);
+    await page.context().close();
+  });
 });
 
 test.describe('waitlist', () => {
