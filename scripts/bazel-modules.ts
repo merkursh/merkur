@@ -29,7 +29,7 @@ import { typeProjects } from './check-types';
 export const MODULES = 'tools/bazel/modules.bzl';
 
 /** The generated WebAssembly packages a module may import, by directory, with their targets. */
-const WASM_PACKAGES: readonly (readonly [string, string])[] = [
+export const WASM_PACKAGES: readonly (readonly [string, string])[] = [
   ['apps/web/src/term-wasm/pkg', '//apps/web:term_wasm_files'],
   ['packages/e2e-wasm/pkg', '//packages/e2e-wasm:pkg_files'],
   ['packages/graphics-codec-probe/pkg', '//packages/graphics-codec-probe:pkg_files'],

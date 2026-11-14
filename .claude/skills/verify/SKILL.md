@@ -48,7 +48,9 @@ builds it with `--config=release`.
 gathers, each importer's dependencies) and `tools/bazel/modules.bzl` (the module graph), and
 `check:bazel-sources` (`//:check_bazel_sources`) fails when either is stale or a `BUILD.bazel`
 declares no `package_files()`. Rerun it after changing an import, a test file or a
-`BUILD.bazel`.
+`BUILD.bazel`. The pre-commit hook runs it over a checkout of the index (`--staged`), so a
+stale commit fails before CI; where the working tree holds other sessions' files,
+`bun run scripts/bazel-sources.ts --staged --write` stages what the index alone generates.
 
 ## The static gates
 

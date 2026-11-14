@@ -9,12 +9,31 @@
  *
  *   bun run scripts/bazel-sources.ts           rewrite both files
  *   bun run scripts/bazel-sources.ts --check   fail when either or a package is stale
+ *   bun run scripts/bazel-sources.ts --staged          the same of the index (pre-commit)
+ *   bun run scripts/bazel-sources.ts --staged --write  stage what the index generates
+ *
+ * A commit holds the index, not the working tree, which other sessions' untracked and unstaged
+ * files share. `--staged` generates from a checkout of the index alone and compares the files
+ * the index carries, so a commit is held to exactly what CI generates from it; with `--write`
+ * it stages those two files as the index generates them and leaves the working tree's alone.
  */
 
-import { readFileSync, readlinkSync, writeFileSync } from 'node:fs';
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Schema } from 'effect';
-import { bazelModules, importerDependencies, MODULES } from './bazel-modules';
+import { bazelModules, importerDependencies, MODULES, WASM_PACKAGES } from './bazel-modules';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 export const SOURCES = 'tools/bazel/sources.bzl';
@@ -127,24 +146,147 @@ export function packagesWithoutFiles(root = ROOT): string[] {
   );
 }
 
-if (import.meta.main) {
-  const expected: [string, string][] = [
-    [SOURCES, bazelSources()],
-    [MODULES, bazelModules(ROOT, ['', ...bazelPackages()])],
+/** Both files as the checkout at `root` generates them. */
+function generated(root: string): [string, string][] {
+  return [
+    [SOURCES, bazelSources(root)],
+    [MODULES, bazelModules(root, ['', ...bazelPackages(root)])],
   ];
-  const missing = packagesWithoutFiles();
-  if (process.argv.includes('--check')) {
-    const stale = expected.filter(
-      ([file, content]) => readFileSync(path.join(ROOT, file), 'utf8') !== content,
-    );
-    for (const [file] of stale)
-      process.stderr.write(`${file} is stale: bun run scripts/bazel-sources.ts\n`);
-    for (const directory of missing)
-      process.stderr.write(`${directory}/BUILD.bazel declares no package_files()\n`);
-    process.exitCode = stale.length > 0 || missing.length > 0 ? 1 : 0;
+}
+
+/** What `root` holds that its own files do not generate: a stale file, a package without files. */
+function faults(root: string): string[] {
+  return [
+    ...generated(root)
+      .filter(([file, content]) => readFileSync(path.join(root, file), 'utf8') !== content)
+      .map(([file]) => `${file} is stale: bun run scripts/bazel-sources.ts`),
+    ...packagesWithoutFiles(root).map(
+      (directory) => `${directory}/BUILD.bazel declares no package_files()`,
+    ),
+  ];
+}
+
+function git(root: string, args: readonly string[]): string {
+  const run = Bun.spawnSync(['git', ...args], { cwd: root, stdout: 'pipe', stderr: 'inherit' });
+  if (run.exitCode !== 0) throw new Error(`git ${args.join(' ')} failed`);
+  return run.stdout.toString();
+}
+
+/**
+ * A file whose text the generators read: code for what it imports and names, a `BUILD.bazel`, a
+ * manifest, a TypeScript or Bun configuration, the lockfile, and the two files themselves.
+ */
+const READ =
+  /(?:^|\/)(?:BUILD\.bazel|bunfig\.toml|package\.json|pnpm-lock\.yaml|tsconfig[^/]*\.json)$|\.(?:[cm]?[jt]s|[jt]sx)$/;
+
+/**
+ * Whether the index differs from `HEAD` in anything either file is generated from: a path added,
+ * deleted or retyped, since both list the checkout's files, or a change to a file they read.
+ */
+function stagedInputsChanged(root: string): boolean {
+  return git(root, ['diff', '--cached', '--name-status', '--no-renames', 'HEAD'])
+    .split('\n')
+    .filter(Boolean)
+    .some((line) => {
+      const [status, file = ''] = line.split('\t');
+      return status !== 'M' || file === SOURCES || file === MODULES || READ.test(file);
+    });
+}
+
+/**
+ * Fills `tree` with the index as a checkout of its own: its files, each pnpm importer's installed
+ * dependencies linked as pnpm links them (a workspace package to the checkout's own directory),
+ * and the built WebAssembly packages, which the index never holds and whose presence alone the
+ * generators read.
+ */
+function checkoutIndex(root: string, tree: string): void {
+  git(root, ['checkout-index', '--all', `--prefix=${tree}/`]);
+  const link = (target: string, at: string) => {
+    mkdirSync(path.dirname(at), { recursive: true });
+    symlinkSync(target, at);
+  };
+  const importers = importerDependencies(tree);
+  const workspace = new Map(
+    workspaceNames(
+      importers.map(([directory]) => directory),
+      tree,
+    ),
+  );
+  for (const [directory, thirdParty, linked] of importers) {
+    const modules = path.join(directory, 'node_modules');
+    for (const name of thirdParty)
+      link(path.join(root, modules, name), path.join(tree, modules, name));
+    for (const name of linked) {
+      const within = workspace.get(name);
+      if (within === undefined) throw new Error(`${directory} links ${name}, no workspace package`);
+      link(path.join(tree, within), path.join(tree, modules, name));
+    }
+  }
+  // The commands a generator runs by name (`tsc`).
+  link(path.join(root, 'node_modules', '.bin'), path.join(tree, 'node_modules', '.bin'));
+  for (const [directory] of WASM_PACKAGES) {
+    if (!existsSync(path.join(root, directory)))
+      throw new Error(`${directory} is not built: bun run build:wasm`);
+    cpSync(path.join(root, directory), path.join(tree, directory), { recursive: true });
+  }
+}
+
+/**
+ * This script as the index holds it, run in a checkout of the index where Git answers from that
+ * same index: what it generates there is what CI generates from the commit, whatever else the
+ * working tree holds. `then` reads the checkout after a run that succeeded.
+ */
+function inIndex(root: string, args: readonly string[], then?: (tree: string) => void): number {
+  const tree = realpathSync(mkdtempSync(path.join(tmpdir(), 'merkur-index-')));
+  try {
+    checkoutIndex(root, tree);
+    const run = Bun.spawnSync([process.execPath, 'run', 'scripts/bazel-sources.ts', ...args], {
+      cwd: tree,
+      env: {
+        ...process.env,
+        GIT_DIR: git(root, ['rev-parse', '--absolute-git-dir']).trim(),
+        // A hook's index is the one being committed, which `git commit <paths>` builds apart.
+        GIT_INDEX_FILE: path.resolve(
+          root,
+          process.env.GIT_INDEX_FILE ?? git(root, ['rev-parse', '--git-path', 'index']).trim(),
+        ),
+        GIT_WORK_TREE: tree,
+      },
+      stdout: 'inherit',
+      stderr: 'inherit',
+    });
+    if (run.exitCode === 0) then?.(tree);
+    return run.exitCode;
+  } finally {
+    rmSync(tree, { recursive: true, force: true });
+  }
+}
+
+if (import.meta.main) {
+  if (process.argv.includes('--staged') && process.argv.includes('--write')) {
+    process.exitCode = inIndex(ROOT, [], (tree) => {
+      for (const file of [SOURCES, MODULES]) {
+        const blob = git(ROOT, ['hash-object', '-w', path.join(tree, file)]).trim();
+        git(ROOT, ['update-index', '--cacheinfo', `100644,${blob},${file}`]);
+      }
+    });
+  } else if (process.argv.includes('--staged')) {
+    if (stagedInputsChanged(ROOT)) {
+      process.exitCode = inIndex(ROOT, ['--check']);
+      if (process.exitCode !== 0)
+        process.stderr.write(
+          'check:bazel-sources: what is staged is stale for the staged files. Regenerate and ' +
+            'stage it, or, where the working tree holds files this commit does not, stage what ' +
+            'the index alone generates: bun run scripts/bazel-sources.ts --staged --write\n',
+        );
+    }
+  } else if (process.argv.includes('--check')) {
+    const found = faults(ROOT);
+    for (const fault of found) process.stderr.write(`${fault}\n`);
+    process.exitCode = found.length > 0 ? 1 : 0;
   } else {
-    for (const [file, content] of expected) writeFileSync(path.join(ROOT, file), content);
-    for (const directory of missing)
+    for (const [file, content] of generated(ROOT)) writeFileSync(path.join(ROOT, file), content);
+    for (const directory of packagesWithoutFiles())
       process.stderr.write(`${directory}/BUILD.bazel declares no package_files()\n`);
   }
 }

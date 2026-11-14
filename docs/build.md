@@ -159,7 +159,11 @@ baseline and the Rust sources, `check:latency-boundaries` over the web app,
   `bun run scripts/bazel-sources.ts` rewrites the package list `//:sources` gathers
   (`tools/bazel/sources.bzl`) and the module graph (`tools/bazel/modules.bzl`), after an import,
   a test file, a workspace dependency or a `BUILD.bazel` changes; `check:bazel-sources` fails
-  when either is stale.
+  when either is stale. The pre-commit hook holds a commit to the same (`--staged`), generating
+  from a checkout of the index alone, so the untracked and unstaged files other sessions keep in
+  a shared working tree neither fail nor pass it; there,
+  `bun run scripts/bazel-sources.ts --staged --write` stages both files as the index generates
+  them and leaves the working tree's alone.
 - A WebAssembly package's crate graph is its own Cargo workspace under
   `tools/bazel/wasm/<package>`, which `bun run build:wasm-workspaces` regenerates after a
   manifest or `Cargo.lock` change.
