@@ -192,6 +192,17 @@ interned in a 64-slot shared string table.
 Each emitter initializes every field its decoder reads. Unused slots retain arbitrary
 values and are outside the event's payload; beginning a record writes only its kind.
 
+The main thread's own records are three browser-owned observations
+(`apps/web/src/perf/main-thread-frame-monitor.ts`): every visible animation-frame interval
+(`main_frame_cadence`), every long task (`main_long_task`, the task's own duration, which is
+what the latency report measures against a presentation window), and every long animation
+frame (`main_long_frame`). A long frame says where a slow frame's time went: its duration,
+how long the thread was blocked, the time in script, the time in style and layout, and the
+layout that script forced. It carries those five numbers and nothing else. A frame's scripts
+also state a source URL, a function name and an invoker, any of which can be a browser
+extension's, so none is read. The last two observations exist only in an engine that reports
+them (Chromium).
+
 A dedicated telemetry worker (`apps/web/src/telemetry-worker.ts`) drains the three rings,
 decodes, sorts, and POSTs gzip-compressed NDJSON. Shipping is backlog-driven: a full
 request's worth of rows is posted the moment a drain finds it, and a timer carries only the
@@ -319,7 +330,7 @@ and a count:
 | Field | Values |
 | --- | --- |
 | `source` | `window`, `unhandled_rejection`, `session_start`, `transport_worker`, `telemetry_worker`, `device_events` |
-| `kind` | `no_response`, `no_frame`, `wasm_instantiate`, `webgl_context`, `worker_start`, `security`, `network`, `quota`, `abort`, `type_error`, `range_error`, `reference_error`, `other` |
+| `kind` | `no_response`, `no_frame`, `wasm_instantiate`, `webgl_context`, `worker_start`, `security`, `network`, `quota`, `abort`, `type_error`, `range_error`, `reference_error`, `csp_script`, `csp_style`, `csp_connect`, `csp_worker`, `csp_other`, `other` |
 | `count` | Occurrences within one coalescing window |
 
 There is no message, stack, or free-text field. An error message can carry terminal bytes, so
@@ -341,6 +352,16 @@ app carries on. `@merkur/browser-storage` counts each, the workers forward their
 A target names a store, never a key's value or a record.
 Failures accumulate per `source:kind` and flush on a timer, so a render loop throwing every
 frame becomes one report with a count.
+
+A refusal by the Content Security Policy is one of these failures. The document
+(`source: window`) listens for `securitypolicyviolation` and counts each enforced refusal
+under the family of the directive it violated: `csp_script` (which includes WASM
+compilation), `csp_style`, `csp_connect`, `csp_worker`, or `csp_other`. A worker's policy
+reports its refusals in the worker's own realm, where they are not counted; a refusal
+there shows as the failure it causes. The blocked address
+and the source file are never read: either can belong to a browser extension. The policies
+name no `report-to` or `report-uri` endpoint, because a browser posts those reports itself,
+whatever the account chose.
 
 | Bound | Value |
 | --- | --- |

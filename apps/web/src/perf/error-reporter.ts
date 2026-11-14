@@ -40,6 +40,7 @@ import {
   type BrowserErrorKind,
   type BrowserErrorReportBody,
   type BrowserErrorSource,
+  cspViolationKind,
 } from '@merkur/shared';
 
 export type BrowserErrorSender = (report: BrowserErrorReportBody) => void;
@@ -191,10 +192,18 @@ export function createBrowserErrorReporter(
 }
 
 /**
- * Install `error` and `unhandledrejection` listeners that feed a reporter.
+ * Install `error`, `unhandledrejection` and `securitypolicyviolation` listeners that feed a
+ * reporter.
  *
- * Returns a teardown. Both listeners are passive: they never call `preventDefault`, so the
+ * Returns a teardown. Every listener is passive: none calls `preventDefault`, so the
  * console still receives everything it did before and local debugging is unchanged.
+ *
+ * A policy violation is counted here rather than sent by the browser's own `report-to`:
+ * that channel posts whatever the account chose, and names the blocked address. This one
+ * exists only while reporting is on, and carries the directive's family and nothing else.
+ * Only an enforced policy's refusal is a failure; the event reaches the document from any
+ * element the policy refused. A worker's violations fire in the worker's own realm and are
+ * not counted: a refusal there surfaces as the failure it causes.
  */
 export function installGlobalErrorHandlers(reporter: BrowserErrorReporter): () => void {
   const onError = (event: ErrorEvent): void => {
@@ -202,6 +211,10 @@ export function installGlobalErrorHandlers(reporter: BrowserErrorReporter): () =
   };
   const onRejection = (event: PromiseRejectionEvent): void => {
     reporter.record('unhandled_rejection', event.reason);
+  };
+  const onPolicyViolation = (event: SecurityPolicyViolationEvent): void => {
+    if (event.disposition !== 'enforce') return;
+    reporter.count('window', cspViolationKind(event.effectiveDirective));
   };
 
   /**
@@ -223,10 +236,12 @@ export function installGlobalErrorHandlers(reporter: BrowserErrorReporter): () =
   globalThis.addEventListener('error', onError);
   globalThis.addEventListener('unhandledrejection', onRejection);
   host?.addEventListener('visibilitychange', onHidden);
+  host?.addEventListener('securitypolicyviolation', onPolicyViolation);
 
   return () => {
     globalThis.removeEventListener('error', onError);
     globalThis.removeEventListener('unhandledrejection', onRejection);
     host?.removeEventListener('visibilitychange', onHidden);
+    host?.removeEventListener('securitypolicyviolation', onPolicyViolation);
   };
 }

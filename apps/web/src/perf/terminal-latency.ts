@@ -262,6 +262,23 @@ interface MainLongTaskPerfEvent {
 }
 
 /**
+ * Browser-attributed long animation frame: where a slow frame's time went.
+ * Durations and a count only (`main-thread-frame-monitor.ts`). It is carried to
+ * the rows for diagnosis; the report measures main-thread occupation from long
+ * tasks, whose own durations a frame does not state.
+ */
+interface MainLongFramePerfEvent {
+  readonly kind: 'main_long_frame';
+  /** Browser-reported frame start. */
+  readonly atMs: number;
+  readonly durationMs: number;
+  readonly blockingMs: number;
+  readonly scriptMs: number;
+  readonly layoutMs: number;
+  readonly forcedLayoutMs: number;
+}
+
+/**
  * A display pump applied rows although nothing was presented since the last
  * pump that applied rows: every gate that stood between applied and shown
  * state at that moment. Diagnostic; nothing reads it back.
@@ -874,6 +891,7 @@ export type TerminalPerfEvent =
   | DisplayPumpCompletePerfEvent
   | MainFrameCadencePerfEvent
   | MainLongTaskPerfEvent
+  | MainLongFramePerfEvent
   | PresentationGatePerfEvent
   | FirstDisplayGatePerfEvent
   | BrowserDisplayIoPerfEvent

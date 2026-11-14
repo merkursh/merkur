@@ -448,6 +448,15 @@ const SAMPLES: readonly TerminalPerfEvent[] = [
     durationMs: 51.25,
   },
   {
+    kind: 'main_long_frame',
+    atMs: 16.3605,
+    durationMs: 180.5,
+    blockingMs: 96.25,
+    scriptMs: 142.125,
+    layoutMs: 30.5,
+    forcedLayoutMs: 14.75,
+  },
+  {
     kind: 'presentation_gate',
     atMs: 16.361,
     gates: 0x0e01_0081,
@@ -699,6 +708,7 @@ describe('perf event codec', () => {
       presentation_epoch_boundary: true,
       main_frame_cadence: true,
       main_long_task: true,
+      main_long_frame: true,
       presentation_gate: true,
       first_display_gate: true,
       browser_display_io: true,

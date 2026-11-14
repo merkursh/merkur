@@ -28,15 +28,15 @@
     "cognitive": 48
   },
   "apps/web/src/perf/perf-event-codec.ts::decodePerfEvent": {
-    "cyclomatic": 114,
-    "cognitive": 110
+    "cyclomatic": 111,
+    "cognitive": 108
   },
   "apps/web/src/perf/perf-event-codec.ts::encodePerfEvent": {
-    "cyclomatic": 40,
+    "cyclomatic": 38,
     "cognitive": 1
   },
   "apps/web/src/perf/perf-row.ts::perfEventToRow": {
-    "cyclomatic": 51,
+    "cyclomatic": 49,
     "cognitive": 23
   },
   "apps/web/src/perf/terminal-latency.ts::analyzeTerminalLatency": {

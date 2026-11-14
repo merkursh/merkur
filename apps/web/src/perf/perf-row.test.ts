@@ -26,9 +26,10 @@ const AXIOM_FIELD_CEILING = 256;
 // Membership release diagnostics add one reason-bit field.
 // Attempt outcomes add fourteen fields.
 // Presentation diagnostics add four: the gate bits, the frame age, one state
-// string for fence and grid shapes, and whether main took a first display;
-// 53 remain below the dataset ceiling.
-const FIELD_BUDGET = 203;
+// string for fence and grid shapes, and whether main took a first display.
+// A long animation frame adds five: its duration and where the time went;
+// 48 remain below the dataset ceiling.
+const FIELD_BUDGET = 208;
 
 const SAMPLES: readonly TerminalPerfEvent[] = [
   {
@@ -360,6 +361,15 @@ const SAMPLES: readonly TerminalPerfEvent[] = [
     kind: 'main_long_task',
     atMs: 16.71,
     durationMs: 52,
+  },
+  {
+    kind: 'main_long_frame',
+    atMs: 16.7105,
+    durationMs: 180,
+    blockingMs: 96,
+    scriptMs: 142,
+    layoutMs: 30,
+    forcedLayoutMs: 14,
   },
   {
     kind: 'presentation_gate',

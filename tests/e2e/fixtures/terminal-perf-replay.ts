@@ -49,6 +49,7 @@ const TERMINAL_PERF_EVENT_KINDS = new Set<string>([
   'input_sent',
   'keyboard_commit',
   'main_frame_cadence',
+  'main_long_frame',
   'main_long_task',
   'prediction_applied',
   'prediction_gate',

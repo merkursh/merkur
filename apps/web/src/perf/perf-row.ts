@@ -1,4 +1,9 @@
 import { cursorCauseLabel } from './cursor-cause-names';
+import {
+  isMainThreadPerfEvent,
+  type MainThreadPerfEvent,
+  type SeqOnlyPerfEvent,
+} from './perf-event-codec';
 import type { TerminalPerfEvent } from './terminal-latency';
 
 /**
@@ -190,6 +195,11 @@ export const PERF_ROW_FIELD_NAMES = [
   'main_frame_gap_ms',
   'long_task_observer_supported',
   'main_long_task_duration_ms',
+  'main_long_frame_duration_ms',
+  'main_long_frame_blocking_ms',
+  'main_long_frame_script_ms',
+  'main_long_frame_layout_ms',
+  'main_long_frame_forced_layout_ms',
   // Presentation diagnostics: what held applied state off screen, and whether
   // main took the worker's first-display completion for its current fence.
   'presentation_gates',
@@ -276,6 +286,40 @@ export const PERF_ROW_FIELD_NAMES = [
   'egress_bulk_waited_us',
   'edge_forward_residence',
 ] as const;
+
+function mainThreadEventToRow(event: MainThreadPerfEvent): PerfRow {
+  switch (event.kind) {
+    case 'main_frame_cadence':
+      return {
+        kind: event.kind,
+        at_ms: event.atMs,
+        main_frame_gap_ms: event.gapMs,
+        long_task_observer_supported: event.longTaskObserverSupported,
+      };
+    case 'main_long_task':
+      return {
+        kind: event.kind,
+        at_ms: event.atMs,
+        main_long_task_duration_ms: event.durationMs,
+      };
+    case 'main_long_frame':
+      return {
+        kind: event.kind,
+        at_ms: event.atMs,
+        main_long_frame_duration_ms: event.durationMs,
+        main_long_frame_blocking_ms: event.blockingMs,
+        main_long_frame_script_ms: event.scriptMs,
+        main_long_frame_layout_ms: event.layoutMs,
+        main_long_frame_forced_layout_ms: event.forcedLayoutMs,
+      };
+  }
+}
+
+/** The kinds `perfEventToRow` has no case of its own for. */
+function uncasedEventToRow(event: MainThreadPerfEvent | SeqOnlyPerfEvent) {
+  if (isMainThreadPerfEvent(event)) return mainThreadEventToRow(event);
+  return { kind: event.kind, at_ms: event.atMs, input_seq: event.inputSeq };
+}
 
 export function perfEventToRow(event: TerminalPerfEvent): PerfRow {
   switch (event.kind) {
@@ -579,19 +623,6 @@ export function perfEventToRow(event: TerminalPerfEvent): PerfRow {
         ring_bytes_at_end: event.ringBytesAtEnd,
         ring_dropped_total: event.ringDroppedTotal,
       };
-    case 'main_frame_cadence':
-      return {
-        kind: event.kind,
-        at_ms: event.atMs,
-        main_frame_gap_ms: event.gapMs,
-        long_task_observer_supported: event.longTaskObserverSupported,
-      };
-    case 'main_long_task':
-      return {
-        kind: event.kind,
-        at_ms: event.atMs,
-        main_long_task_duration_ms: event.durationMs,
-      };
     case 'presentation_gate':
       return {
         kind: event.kind,
@@ -752,7 +783,8 @@ export function perfEventToRow(event: TerminalPerfEvent): PerfRow {
         previous_poll_at_ms: event.previousPollAtMs,
       };
     default:
-      // What is left is the kinds whose entire payload is one input sequence.
-      return { kind: event.kind, at_ms: event.atMs, input_seq: event.inputSeq };
+      // What is left is the main thread's kinds and the kinds whose entire payload is
+      // one input sequence.
+      return uncasedEventToRow(event);
   }
 }

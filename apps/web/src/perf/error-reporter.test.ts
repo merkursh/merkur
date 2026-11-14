@@ -3,7 +3,9 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import {
   BROWSER_ERROR_KINDS,
   BROWSER_ERROR_SOURCES,
+  type BrowserErrorKind,
   type BrowserErrorReportBody,
+  cspViolationKind,
 } from '@merkur/shared';
 import {
   classifyBrowserError,
@@ -37,6 +39,24 @@ describe('classification', () => {
     ['a thrown null', null, 'other'],
   ])('classifies %s', (_label, error, expected) => {
     expect(classifyBrowserError(error)).toBe(expected as never);
+  });
+
+  const REFUSALS: readonly (readonly [string, BrowserErrorKind])[] = [
+    ['script-src', 'csp_script'],
+    ['script-src-elem', 'csp_script'],
+    ['script-src-attr', 'csp_script'],
+    ['style-src-elem', 'csp_style'],
+    ['style-src-attr', 'csp_style'],
+    ['connect-src', 'csp_connect'],
+    ['worker-src', 'csp_worker'],
+    ['img-src', 'csp_other'],
+    ['font-src', 'csp_other'],
+    ['frame-ancestors', 'csp_other'],
+    ['', 'csp_other'],
+  ];
+  test.each(REFUSALS)('classifies a refusal under %s', (effectiveDirective, expected) => {
+    expect(cspViolationKind(effectiveDirective)).toBe(expected);
+    expect(BROWSER_ERROR_KINDS).toContain(cspViolationKind(effectiveDirective));
   });
 
   test.each([
@@ -221,6 +241,51 @@ describe('flush on page hide', () => {
 
     expect(sent).toEqual([{ source: 'window', kind: 'type_error', count: 1 }]);
     remove();
+  });
+
+  test('a refusal by the enforced policy is counted by its directive’s family, and nothing of it is read', () => {
+    Object.defineProperty(globalThis, 'document', {
+      configurable: true,
+      value: stubDocument,
+    });
+    const { reporter, sent } = harness();
+    const remove = installGlobalErrorHandlers(reporter);
+    // SAFETY: the stub document keeps each handler as it was given, and the one installed
+    // under this name takes the violation event, of which the reporter reads these two fields.
+    const violate = listeners.get('securitypolicyviolation') as
+      | ((event: Pick<SecurityPolicyViolationEvent, 'effectiveDirective' | 'disposition'>) => void)
+      | undefined;
+    if (violate === undefined) throw new Error('no policy-violation listener was installed');
+
+    // The address and the source can be an extension's: a listener that read them throws here.
+    const unread = (field: string) => ({
+      get(): never {
+        throw new Error(`${field} was read`);
+      },
+    });
+    const refusal = (effectiveDirective: string, disposition: 'enforce' | 'report') =>
+      Object.defineProperties(
+        { effectiveDirective, disposition },
+        {
+          blockedURI: unread('blockedURI'),
+          sourceFile: unread('sourceFile'),
+          sample: unread('sample'),
+          documentURI: unread('documentURI'),
+        },
+      );
+    violate(refusal('script-src-elem', 'enforce'));
+    violate(refusal('script-src-attr', 'enforce'));
+    violate(refusal('connect-src', 'enforce'));
+    // A report-only policy refused nothing.
+    violate(refusal('style-src-elem', 'report'));
+    reporter.flush();
+
+    expect(sent).toEqual([
+      { source: 'window', kind: 'csp_script', count: 2 },
+      { source: 'window', kind: 'csp_connect', count: 1 },
+    ]);
+    remove();
+    expect(listeners.has('securitypolicyviolation')).toBe(false);
   });
 
   test('the listeners are removed on teardown', () => {

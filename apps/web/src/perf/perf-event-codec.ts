@@ -101,6 +101,7 @@ export const PERF_KIND_CARRIER_CLOSED = 40;
 export const PERF_KIND_RECOVERY_OUTCOME = 41;
 export const PERF_KIND_PRESENTATION_GATE = 42;
 export const PERF_KIND_FIRST_DISPLAY_GATE = 43;
+export const PERF_KIND_MAIN_LONG_FRAME = 44;
 
 /** Slot 0 of the u32 block is the kind tag, written by `begin`. */
 const U32_KIND = 0;
@@ -1326,6 +1327,98 @@ export function emitMainLongTask(writer: PerfRingWriter, atMs: number, durationM
   writer.commit();
 }
 
+export function emitMainLongFrame(
+  writer: PerfRingWriter,
+  atMs: number,
+  durationMs: number,
+  blockingMs: number,
+  scriptMs: number,
+  layoutMs: number,
+  forcedLayoutMs: number,
+): void {
+  writer.begin(PERF_KIND_MAIN_LONG_FRAME);
+  writer.f64(F64_AT_MS, atMs);
+  writer.f64(1, durationMs);
+  writer.f64(2, blockingMs);
+  writer.f64(3, scriptMs);
+  writer.f64(4, layoutMs);
+  writer.f64(5, forcedLayoutMs);
+  writer.commit();
+}
+
+/** The main thread's own observations (`main-thread-frame-monitor.ts`), which share one codec. */
+export type MainThreadPerfEvent = Extract<
+  TerminalPerfEvent,
+  { kind: 'main_frame_cadence' | 'main_long_task' | 'main_long_frame' }
+>;
+
+export function isMainThreadPerfEvent(event: TerminalPerfEvent): event is MainThreadPerfEvent {
+  return (
+    event.kind === 'main_frame_cadence' ||
+    event.kind === 'main_long_task' ||
+    event.kind === 'main_long_frame'
+  );
+}
+
+function isMainThreadPerfKind(kind: number): boolean {
+  return (
+    kind === PERF_KIND_MAIN_FRAME_CADENCE ||
+    kind === PERF_KIND_MAIN_LONG_TASK ||
+    kind === PERF_KIND_MAIN_LONG_FRAME
+  );
+}
+
+function encodeMainThreadEvent(writer: PerfRingWriter, event: MainThreadPerfEvent): boolean {
+  switch (event.kind) {
+    case 'main_frame_cadence':
+      emitMainFrameCadence(writer, event.atMs, event.gapMs, event.longTaskObserverSupported);
+      return true;
+    case 'main_long_task':
+      emitMainLongTask(writer, event.atMs, event.durationMs);
+      return true;
+    case 'main_long_frame':
+      emitMainLongFrame(
+        writer,
+        event.atMs,
+        event.durationMs,
+        event.blockingMs,
+        event.scriptMs,
+        event.layoutMs,
+        event.forcedLayoutMs,
+      );
+      return true;
+  }
+}
+
+/** `kind` is one `isMainThreadPerfKind` admitted. */
+function decodeMainThreadEvent(
+  kind: number,
+  record: PerfRecordView,
+  atMs: number,
+): MainThreadPerfEvent | null {
+  if (kind === PERF_KIND_MAIN_FRAME_CADENCE) {
+    if (record.u32(1) > 1) return null;
+    return {
+      kind: 'main_frame_cadence',
+      atMs,
+      gapMs: record.f64(1),
+      longTaskObserverSupported: record.u32(1) === 1,
+    };
+  }
+  if (kind === PERF_KIND_MAIN_LONG_TASK) {
+    return { kind: 'main_long_task', atMs, durationMs: record.f64(1) };
+  }
+  return {
+    kind: 'main_long_frame',
+    atMs,
+    durationMs: record.f64(1),
+    blockingMs: record.f64(2),
+    scriptMs: record.f64(3),
+    layoutMs: record.f64(4),
+    forcedLayoutMs: record.f64(5),
+  };
+}
+
 export function emitPresentationGate(
   writer: PerfRingWriter,
   atMs: number,
@@ -1821,12 +1914,6 @@ export function encodePerfEvent(
     case 'presentation_epoch_boundary':
       emitPresentationEpochBoundary(writer, event.atMs, event.epoch, event.preserved);
       return true;
-    case 'main_frame_cadence':
-      emitMainFrameCadence(writer, event.atMs, event.gapMs, event.longTaskObserverSupported);
-      return true;
-    case 'main_long_task':
-      emitMainLongTask(writer, event.atMs, event.durationMs);
-      return true;
     case 'presentation_gate':
       emitPresentationGate(
         writer,
@@ -1943,10 +2030,9 @@ export function encodePerfEvent(
         event.completionDisposition,
       );
     default:
-      // What is left is the kinds whose entire payload is one input sequence; a
-      // new kind without a case fails to type-check here.
-      emitInputSeqEvent(writer, SEQ_ONLY_KIND_BY_EVENT[event.kind], event.atMs, event.inputSeq);
-      return true;
+      // What is left is the main thread's kinds and the kinds whose entire payload is
+      // one input sequence; a new kind without a case fails to type-check here.
+      return encodeUncasedEvent(writer, event);
   }
 }
 
@@ -1964,6 +2050,30 @@ const SEQ_ONLY_EVENT_BY_KIND: ReadonlyMap<number, keyof typeof SEQ_ONLY_KIND_BY_
   [PERF_KIND_PREDICTION_QUEUED, 'prediction_queued'],
   [PERF_KIND_PREDICTION_APPLIED, 'prediction_applied'],
 ]);
+
+/** The kinds whose entire payload is one input sequence. */
+export type SeqOnlyPerfEvent = Extract<
+  TerminalPerfEvent,
+  { kind: keyof typeof SEQ_ONLY_KIND_BY_EVENT }
+>;
+
+/** The kinds `encodePerfEvent` has no case of its own for. */
+function encodeUncasedEvent(
+  writer: PerfRingWriter,
+  event: MainThreadPerfEvent | SeqOnlyPerfEvent,
+): boolean {
+  if (isMainThreadPerfEvent(event)) return encodeMainThreadEvent(writer, event);
+  emitInputSeqEvent(writer, SEQ_ONLY_KIND_BY_EVENT[event.kind], event.atMs, event.inputSeq);
+  return true;
+}
+
+/** The kinds `decodePerfEvent` has no case of its own for; null for a kind nothing knows. */
+function decodeUncasedEvent(record: PerfRecordView, atMs: number): TerminalPerfEvent | null {
+  const kind = record.u32(U32_KIND);
+  return isMainThreadPerfKind(kind)
+    ? decodeMainThreadEvent(kind, record, atMs)
+    : decodeInputSeqEvent(record, atMs);
+}
 
 /** The kinds whose entire payload is one input sequence; null for any other kind. */
 function decodeInputSeqEvent(record: PerfRecordView, atMs: number): TerminalPerfEvent | null {
@@ -2520,20 +2630,6 @@ export function decodePerfEvent(
         epoch: record.u32(1),
         preserved: record.u32(2) === 1,
       };
-    case PERF_KIND_MAIN_FRAME_CADENCE:
-      if (record.u32(1) > 1) return null;
-      return {
-        kind: 'main_frame_cadence',
-        atMs,
-        gapMs: record.f64(1),
-        longTaskObserverSupported: record.u32(1) === 1,
-      };
-    case PERF_KIND_MAIN_LONG_TASK:
-      return {
-        kind: 'main_long_task',
-        atMs,
-        durationMs: record.f64(1),
-      };
     case PERF_KIND_PRESENTATION_GATE:
       return {
         kind: 'presentation_gate',
@@ -2683,6 +2779,6 @@ export function decodePerfEvent(
       };
     }
     default:
-      return decodeInputSeqEvent(record, atMs);
+      return decodeUncasedEvent(record, atMs);
   }
 }

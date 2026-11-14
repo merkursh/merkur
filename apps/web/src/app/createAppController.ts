@@ -59,6 +59,7 @@ import {
 } from '../perf/main-thread-frame-monitor';
 import {
   emitMainFrameCadence,
+  emitMainLongFrame,
   emitMainLongTask,
   emitStartupMilestone,
 } from '../perf/perf-event-codec';
@@ -1294,6 +1295,17 @@ export function createAppController(): AppController {
           },
           noteLongTask(atMs, durationMs): void {
             emitMainLongTask(writer, atMs, durationMs);
+          },
+          noteLongFrame(atMs, durationMs, blockingMs, scriptMs, layoutMs, forcedLayoutMs): void {
+            emitMainLongFrame(
+              writer,
+              atMs,
+              durationMs,
+              blockingMs,
+              scriptMs,
+              layoutMs,
+              forcedLayoutMs,
+            );
           },
         });
         mainThreadFrameMonitor.start();

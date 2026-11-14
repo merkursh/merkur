@@ -58,10 +58,38 @@ export const BROWSER_ERROR_KINDS = [
   'type_error',
   'range_error',
   'reference_error',
+  /**
+   * The realm's Content Security Policy refused something, by what it refused:
+   * a script (or WASM compilation), a stylesheet, a connection, a worker, or
+   * anything else. Not thrown values either: the browser reports a refusal as
+   * a `securitypolicyviolation` event, and `cspViolationKind` names it from the
+   * directive alone. The blocked address and the offending source are never
+   * read, since either can be a browser extension's and so says what the
+   * visitor has installed.
+   */
+  'csp_script',
+  'csp_style',
+  'csp_connect',
+  'csp_worker',
+  'csp_other',
   'other',
 ] as const;
 
 export type BrowserErrorKind = (typeof BROWSER_ERROR_KINDS)[number];
+
+/**
+ * The failure class of a policy violation, from the directive the browser says
+ * was violated (`SecurityPolicyViolationEvent.effectiveDirective`, for example
+ * `script-src-elem`). A directive's `-elem` and `-attr` forms are the same
+ * refusal, so each family is one class.
+ */
+export function cspViolationKind(effectiveDirective: string): BrowserErrorKind {
+  if (effectiveDirective.startsWith('script-src')) return 'csp_script';
+  if (effectiveDirective.startsWith('style-src')) return 'csp_style';
+  if (effectiveDirective === 'connect-src') return 'csp_connect';
+  if (effectiveDirective === 'worker-src') return 'csp_worker';
+  return 'csp_other';
+}
 
 export interface BrowserErrorReportBody {
   readonly source: BrowserErrorSource;

@@ -769,6 +769,11 @@ MODULES = {
             ":package.json.module",
             ":tsconfig.json.module",
         ],
+        "src/http/cookies.test.ts": [
+            ":package.json.module",
+            ":src/http/cookies.ts.module",
+            ":tsconfig.json.module",
+        ],
         "src/http/cookies.ts": [
             ":package.json.module",
             ":tsconfig.json.module",
@@ -3699,6 +3704,7 @@ MODULES = {
         "src/perf/perf-row.ts": [
             ":package.json.module",
             ":src/perf/cursor-cause-names.ts.module",
+            ":src/perf/perf-event-codec.ts.module",
             ":tsconfig.json.module",
         ],
         "src/perf/perf-session-stamp.test.ts": [
@@ -8942,6 +8948,7 @@ TYPE_INPUTS = {
             "src/http/build-identity.ts",
             "src/http/client-ip.test.ts",
             "src/http/client-ip.ts",
+            "src/http/cookies.test.ts",
             "src/http/cookies.ts",
             "src/http/daemon-auth-fixture.ts",
             "src/http/daemon-request-auth.dragonfly.test.ts",
