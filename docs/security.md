@@ -1130,6 +1130,13 @@ full release. The signing seed is an environment secret available only to the si
 compromised trusted workflow or runner can forge releases; deployment environments receive no
 signing seed. See [CI operations](ci.md).
 
+The [Scorecard workflow](../.github/workflows/scorecard.yml) has OpenSSF Scorecard read these
+controls from outside, as a stranger to the repository would find them: whether `main` and the
+release tags are protected, whether workflows pin their actions and hold read-only tokens, and
+whether updates, static analysis, fuzzing, signed releases and SBOMs exist. A failed check is a
+code scanning alert. It runs when a workflow or a protection rule changes and weekly, with a
+read-only token; a rule only an administrator's token can read it reports as unknown.
+
 The [dependency update workflow](../.github/workflows/renovate.yml) is the one automation that
 writes to the repository outside a release. It runs Renovate from a digest-pinned image with an
 installation token of an organization-owned GitHub App, minted for that run from a key held in the

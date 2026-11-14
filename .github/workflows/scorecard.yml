@@ -1,0 +1,51 @@
+name: Scorecard
+
+# OpenSSF Scorecard reads the repository's own posture: branch and tag rules, workflow token
+# permissions and pins, the update and analysis tooling, the release assets. It scores the default
+# branch, so it runs when a workflow or a protection rule changes there, and weekly for the checks
+# that read what moved outside the tree (a new advisory, a release's assets).
+#
+# The publishing API accepts results only from a workflow with no top-level `env` or `defaults`,
+# no write permission outside the Scorecard job, and nothing in that job but the steps below.
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/**']
+  branch_protection_rule:
+  schedule:
+    - cron: '53 4 * * 2'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scorecard
+  cancel-in-progress: true
+
+jobs:
+  analysis:
+    name: Scorecard analysis
+    # A dispatch from another branch would score that branch's workflows under main's name.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      # The alerts on the code scanning page.
+      security-events: write
+      # The publishing API verifies the run that produced a result by its OIDC token.
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ossf/scorecard-action@fa7117db83c52d787ae5a89f350999701505d78e # v2.5.0
+        with:
+          results_file: scorecard.sarif
+          results_format: sarif
+          publish_results: true
+      - uses: github/codeql-action/upload-sarif@24c54180a607b1449ed407dd24f251e4e9147c8d # v4.38.3
+        with:
+          sarif_file: scorecard.sarif
