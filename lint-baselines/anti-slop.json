@@ -2036,7 +2036,7 @@
   },
   "scripts/generate-third-party-notices.ts": {
     "no-runtime-typeof": 2,
-    "no-swallowed-error": 2,
+    "no-swallowed-error": 1,
     "no-unsafe-dictionary-type": 2,
     "require-safety-comment-for-type-assertion": 5
   },

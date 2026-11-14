@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { DAEMON_CLI_ENTRIES } from './compile-daemon-cli';
+import { bundledPackageDirectories } from './generate-sbom';
 
 /**
  * Generates the notice text the daemon CLI embeds and `merkur licenses` prints.
@@ -9,15 +11,17 @@ import { fileURLToPath } from 'node:url';
  * MIT and BSD require the copyright notice to travel with binary distributions,
  * and Apache-2.0 section 4(d) requires the upstream NOTICE text to travel with
  * derivative distributions. The release archive cannot carry it: the updater
- * accepts exactly three executable entries and rejects anything else, and
+ * accepts exactly four executable entries and rejects anything else, and
  * weakening that check to smuggle a text file in would be the wrong trade. The
  * notices are compiled into the `merkur` executable instead, where they cannot
  * be separated from the binary they describe.
  *
  * The crate set is the exact resolved dependency closure of the shipped Rust
  * binaries, minus Merkur's own AGPL crates, read from `cargo metadata` under
- * `--locked`; the JavaScript set is the closure of the daemon CLI's published
- * dependencies. Nothing here is a hand-kept list.
+ * `--locked`; the JavaScript set is the packages the CLI's entry points import,
+ * through Merkur's own workspace packages too, with each one's installed
+ * dependencies (`bundledPackageDirectories` in `scripts/generate-sbom.ts`).
+ * Nothing here is a hand-kept list.
  */
 
 const CURRENT_DIRECTORY = path.dirname(fileURLToPath(import.meta.url));
@@ -132,36 +136,18 @@ async function collectRustComponents(): Promise<readonly Component[]> {
 }
 
 async function collectJavaScriptComponents(): Promise<readonly Component[]> {
-  const daemonDirectory = path.join(REPO_ROOT, 'apps/daemon');
-  const manifest = await readManifest(path.join(daemonDirectory, 'package.json'));
-  const roots = Object.entries(manifest.dependencies ?? {})
-    .filter(([, spec]) => !spec.startsWith('workspace:'))
-    .map(([name]) => name);
-
-  const seen = new Set<string>();
+  // The CLI's own manifest names only what `apps/daemon` imports itself: the executable also
+  // bundles what the workspace packages it imports bring.
   const collected: Component[] = [];
-  const queue = roots.map((name) => ({ name, from: daemonDirectory }));
-  while (queue.length > 0) {
-    const next = queue.pop();
-    if (next === undefined) {
-      continue;
-    }
-    const directory = resolvePackageDirectory(next.name, next.from);
-    if (directory === null || seen.has(directory)) {
-      continue;
-    }
-    seen.add(directory);
+  for (const directory of bundledPackageDirectories(DAEMON_CLI_ENTRIES)) {
     const dependency = await readManifest(path.join(directory, 'package.json'));
     collected.push({
-      name: dependency.name ?? next.name,
+      name: dependency.name ?? path.basename(directory),
       version: dependency.version ?? 'unknown',
       license: dependency.license ?? 'UNSTATED',
       repository: readRepository(dependency),
       texts: await readLicenseTexts(directory, null),
     });
-    for (const name of Object.keys(dependency.dependencies ?? {})) {
-      queue.push({ name, from: directory });
-    }
   }
   return sortComponents(collected);
 }
@@ -284,33 +270,11 @@ function sortComponents(components: readonly Component[]): readonly Component[] 
   );
 }
 
-function resolvePackageDirectory(name: string, from: string): string | null {
-  try {
-    return path.dirname(Bun.resolveSync(`${name}/package.json`, from));
-  } catch {
-    // Packages without a package.json export still resolve through their entry
-    // point; walk up from it to the directory the manifest lives in.
-    try {
-      let directory = path.dirname(Bun.resolveSync(name, from));
-      while (directory !== path.dirname(directory)) {
-        if (path.basename(directory) === path.basename(name)) {
-          return directory;
-        }
-        directory = path.dirname(directory);
-      }
-    } catch {
-      return null;
-    }
-    return null;
-  }
-}
-
 interface Manifest {
   readonly name?: string;
   readonly version?: string;
   readonly license?: string;
   readonly repository?: string | { readonly url?: string };
-  readonly dependencies?: Record<string, string>;
 }
 
 async function readManifest(file: string): Promise<Manifest> {
