@@ -662,7 +662,9 @@ mod tests {
         let mut rng = 0x2545_f491_4f6c_dd1du64;
         let mut vector = Cdf::from_freqs(&[2048; 16]);
         let mut scalar = vector;
-        for _ in 0..200_000 {
+        // Miri interprets each step: four thousand reach every symbol at every rate.
+        let steps = if cfg!(miri) { 4_000 } else { 200_000 };
+        for _ in 0..steps {
             rng ^= rng << 13;
             rng ^= rng >> 7;
             rng ^= rng << 17;
@@ -688,7 +690,9 @@ mod tests {
     fn updates_keep_every_symbol_codable() {
         let mut cdf = Cdf::from_freqs(&[2048; 16]);
         let mut rng = 0x9e37_79b9_7f4a_7c15u64;
-        for step in 0..100_000 {
+        // Miri interprets each step: four thousand hold four of the long runs below.
+        let steps = if cfg!(miri) { 4_000 } else { 100_000 };
+        for step in 0..steps {
             rng ^= rng << 13;
             rng ^= rng >> 7;
             rng ^= rng << 17;

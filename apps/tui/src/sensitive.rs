@@ -14,7 +14,12 @@ pub(crate) fn append_text(value: &mut String, text: &str) {
         next.push_str(value);
         value.zeroize();
         #[cfg(test)]
-        retired(value.as_ptr(), value.capacity());
+        {
+            // SAFETY: the bytes are only read. The buffer's own pointer reaches the whole
+            // allocation; `String::as_ptr` is the now-empty string's, which reaches none of it.
+            let buffer = unsafe { value.as_mut_vec() };
+            retired(buffer.as_ptr(), buffer.capacity());
+        }
         *value = std::mem::take(&mut *next);
     }
     value.push_str(text);

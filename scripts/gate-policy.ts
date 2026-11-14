@@ -145,6 +145,19 @@ export const RULES: readonly Rule[] = [
     note: 'The crates the Kani proofs compile, and their runner. The rebind keeper proof stubs `merkur-e2e` functions by signature, so a change anywhere in that crate can break it.',
   },
   {
+    name: 'miri',
+    globs: [
+      'scripts/miri-tests.ts',
+      'packages/merkur-fec/**',
+      'packages/merkur-codec/src/mz/**',
+      'packages/merkur-trace/src/recorder.rs',
+      'apps/tui/src/sensitive.rs',
+    ],
+    exclude: ['**/*.md'],
+    effects: { deferred: ['test:miri'] },
+    note: 'The modules whose unsafe code is arithmetic on memory, and their runner. Miri interprets their tests on a pinned nightly (`bun run setup:miri`) and fails on a load, store or borrow Rust’s rules forbid, which a native test run executes without noticing.',
+  },
+  {
     name: 'real-helper',
     globs: [
       'packages/merkur-image-worker/**',

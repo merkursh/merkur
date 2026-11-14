@@ -556,12 +556,16 @@ mod tests {
                 .wrapping_add(1442695040888963407);
             (rng_state >> 33) as u8
         };
+        // Miri interprets every load and store: four trials reach each ragged-source pattern
+        // of every shape, which is what its pointer checks need; the rest repeat them on new
+        // bytes.
+        let trials = if cfg!(miri) { 4 } else { 48 };
         for &len in &[
             0usize, 1, 7, 15, 16, 17, 31, 32, 33, 100, 542, 612, 1084, 1300,
         ] {
             for n in 0..=MAX_SOURCES {
                 for m in 1..=MAX_OUTPUTS {
-                    for trial in 0..48 {
+                    for trial in 0..trials {
                         let sources: Vec<Vec<u8>> = (0..n)
                             .map(|i| {
                                 let short = match (trial + i) % 4 {

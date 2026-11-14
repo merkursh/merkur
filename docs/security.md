@@ -1177,6 +1177,20 @@ cryptographic counter implementation, parking_lot, Tokio, QUIC or the whole appl
 Run `bun run test:ownership`, `bun run test:ownership:kani` and
 `bun run test:ownership:negative` with the pinned tools described in that README.
 
+`bun run test:miri` (`scripts/miri-tests.ts`) interprets, under
+[Miri](https://github.com/rust-lang/miri) on a pinned nightly that `bun run setup:miri`
+installs, the tests of the modules whose unsafe code is arithmetic on memory: the FEC lanes,
+the MZ model's unchecked tables and nibble lane, the span recorder's rings and the terminal
+client's input storage. Miri checks every load, store and borrow those tests perform against
+Rust's rules, including Stacked Borrows, and Assurance runs it on x86_64 and arm64, so each
+SIMD lane is checked on the architecture that compiles it. A selection that names no test
+fails. It covers the paths those tests execute, not every input, and it models no call into
+the operating system: the dataplane's PTY, sockets and process handoff, the page locking of
+keyd and the identity seal, and the image worker's sandbox and libdeflate are outside it. The
+MZ NEON lane shifts with an intrinsic Miri does not model, so that module runs on x86_64 only.
+The image worker's fixed heap is outside it too: its allocator is the `dlmalloc` crate, whose
+own bookkeeping Stacked Borrows rejects before any of Merkur's tests run.
+
 ## Dependency Source And Audit Policy
 
 `bun run setup:dependency-policy` installs pinned cargo-deny and cargo-vet releases.

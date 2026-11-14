@@ -246,6 +246,53 @@ jobs:
           name: kernel-tool-results-${{ github.run_id }}
           path: test-results/assurance/kernel-tool/
           retention-days: 7
+  miri:
+    name: Interpreted unsafe code (${{ matrix.arch }})
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion != 'cancelled' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_repository.full_name == github.repository)
+    # Each SIMD lane is interpreted on the architecture that compiles it.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-26.04
+            arch: x86_64
+          - os: ubuntu-26.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      # The runner script imports no package.
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+      - name: Cache the interpreter's standard library and the crates it checks
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cache/miri
+            target/rust/miri
+          key: assurance-miri-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/miri-tests.ts', '.cargo/config.toml', 'Cargo.lock') }}
+      - name: Install the pinned nightly with Miri
+        run: bun run setup:miri
+      - name: Interpret the memory-arithmetic unsafe code
+        run: |
+          mkdir -p test-results/assurance/miri
+          bun run test:miri 2>&1 | tee test-results/assurance/miri/miri.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: miri-results-${{ matrix.arch }}-${{ github.run_id }}
+          path: test-results/assurance/miri/
+          retention-days: 7
   fuzz-campaign:
     name: Bounded coverage-guided parser campaign
     needs: parser-smoke
@@ -312,7 +359,7 @@ jobs:
         (github.event.workflow_run.conclusion != 'cancelled' &&
           github.event.workflow_run.event == 'push' &&
           github.event.workflow_run.head_repository.full_name == github.repository))
-    needs: [parser-smoke, ownership, bounded-proofs, simulation, kernel-tool, fuzz-campaign]
+    needs: [parser-smoke, ownership, bounded-proofs, simulation, kernel-tool, miri, fuzz-campaign]
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     env:
@@ -321,6 +368,7 @@ jobs:
       PROOFS_RESULT: ${{ needs.bounded-proofs.result }}
       SIMULATION_RESULT: ${{ needs.simulation.result }}
       KERNEL_TOOL_RESULT: ${{ needs.kernel-tool.result }}
+      MIRI_RESULT: ${{ needs.miri.result }}
       CAMPAIGN_RESULT: ${{ needs.fuzz-campaign.result }}
       EVENT_NAME: ${{ github.event_name }}
     steps:
@@ -331,6 +379,7 @@ jobs:
           test "$PROOFS_RESULT" = success
           test "$SIMULATION_RESULT" = success
           test "$KERNEL_TOOL_RESULT" = success
+          test "$MIRI_RESULT" = success
           if [[ "$EVENT_NAME" == schedule || "$EVENT_NAME" == workflow_dispatch ]]; then
             test "$CAMPAIGN_RESULT" = success
           else

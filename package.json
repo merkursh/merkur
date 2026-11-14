@@ -163,6 +163,8 @@
     "gates": "bun run scripts/gates.ts",
     "format": "biome format --write .",
     "setup:kani": "cargo install kani-verifier --locked --version 0.68.0 && cargo kani setup",
+    "setup:miri": "bun run scripts/miri-tests.ts setup",
+    "test:miri": "bun run scripts/miri-tests.ts test",
     "test:ownership:negative": "python3 tools/ownership-proofs/negative_controls.py",
     "test:dependency-policy:controls": "python3 scripts/dependency-policy.test.py",
     "profile:edge:prepare": "python3 scripts/prepare-edge-profile-linux.py",

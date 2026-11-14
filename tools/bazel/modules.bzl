@@ -11132,6 +11132,7 @@ TYPE_INPUTS = {
             "lint-ratchet.test.ts",
             "lint-ratchet.ts",
             "llvm-distribution.ts",
+            "miri-tests.ts",
             "native-artifacts.ts",
             "natlab/bootstrap.test.ts",
             "natlab/native-edge.ts",

@@ -94,6 +94,14 @@
       installTools: { bazelisk: {}, bun: {}, node: {}, pnpm: {}, rust: {} },
     },
   },
+  customDatasources: {
+    // A nightly is published without a component that failed to build that day, so the pin
+    // follows the newest nightly that ships Miri, which rustup's component history records.
+    'rust-nightly-miri': {
+      defaultRegistryUrlTemplate: 'https://rust-lang.github.io/rustup-components-history/x86_64-unknown-linux-gnu/miri.json',
+      transformTemplates: ['{"releases": [{"version": last_available}]}'],
+    },
+  },
   customManagers: [
     {
       customType: 'regex',
@@ -122,6 +130,15 @@
       matchStrings: ["const boleroVersion = '(?<currentValue>\\d+\\.\\d+\\.\\d+)'"],
       depNameTemplate: 'bolero',
       datasourceTemplate: 'crate',
+    },
+    {
+      customType: 'regex',
+      description: 'The nightly whose Miri interprets the unsafe code',
+      managerFilePatterns: ['/^scripts/miri-tests\\.ts$/'],
+      matchStrings: ["const toolchain = 'nightly-(?<currentValue>\\d{4}-\\d{2}-\\d{2})'"],
+      depNameTemplate: 'rust-nightly-miri',
+      datasourceTemplate: 'custom.rust-nightly-miri',
+      versioningTemplate: 'regex:^(?<major>\\d{4})-(?<minor>\\d{2})-(?<patch>\\d{2})$',
     },
     {
       customType: 'regex',
@@ -350,6 +367,11 @@
       prBodyNotes: [
         'This crate is vendored with local patches (`.claude/rules/vendored-crates.md`). The version alone is not the upgrade, and the workspace lock still names the old one, so `--locked` builds fail here until the patches are carried onto the new upstream source and the lock follows.',
       ],
+    },
+    {
+      description: 'A nightly is published every day: Miri moves to a new one once a month',
+      matchDepNames: ['rust-nightly-miri'],
+      schedule: ['before 6am on the first day of the month'],
     },
     {
       description: 'Kani moves with its nightly toolchain and cache paths',
