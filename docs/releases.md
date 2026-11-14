@@ -405,9 +405,9 @@ retains the exact signed bytes before deployment. A retry restores them without 
 expiry or signature. Only a new release may receive a new sequence or signature.
 
 Publication changes the existing draft release to public after service proofs pass. It does
-not create or move the trigger tag. All four daemon archives, their manifest/signature and
-notices are published together. [CI recovery](ci.md#recovery) covers failures before and after
-retention.
+not create or move the trigger tag. All four daemon archives, their manifest/signature, the
+notices and the SBOMs are published together. [CI recovery](ci.md#recovery) covers failures
+before and after retention.
 
 `merkur-release.sig` is exactly 6,170 canonical unpadded-base64url bytes with no trailing newline.
 `merkur-release.json` is the exact newline-terminated canonical JSON emitted by the signing tool.
@@ -421,6 +421,53 @@ After publication, CI downloads the public assets without a token and holds them
 retained digests. Daemons do not read GitHub: before deploying the server, CI stages the release in
 the app host's store (`scripts/ci/stage-daemon-release.sh`), and every daemon converges to it
 ([Convergence](#convergence)).
+
+### Provenance and SBOMs
+
+The signed manifest is what a daemon trusts, and nothing below changes that. A release also
+carries two statements for anyone else to check, with neither the release key nor a Merkur
+binary: GitHub artifact attestations, each signed with a short-lived certificate Sigstore
+issues to the release run and recorded in Sigstore's public transparency log.
+
+- **Build provenance** covers every release asset: the workflow, the tag, the commit and the
+  run that produced those exact bytes.
+- **An SBOM** covers each asset that holds code: the daemon archives, `deployment.tar.gz`,
+  `merkur-edge`, `merkur-keyd`, `merkur-stun` and the release verifiers. Each is also a release
+  asset, `merkur-<asset>.cdx.json` in CycloneDX 1.6.
+
+```sh
+# These bytes were built by the release workflow from this tag.
+gh attestation verify merkur-daemon-linux-x64.tar.gz --repo merkur-sh/merkur \
+  --signer-workflow merkur-sh/merkur/.github/workflows/release.yml \
+  --source-ref refs/tags/vMAJOR.MINOR.PATCH
+# The SBOM the release attested for these bytes.
+gh attestation verify merkur-daemon-linux-x64.tar.gz --repo merkur-sh/merkur \
+  --predicate-type https://cyclonedx.org/bom --format json
+```
+
+`scripts/generate-sbom.ts` writes the SBOMs from the tagged commit, with no hand-kept list:
+
+- A Rust executable's crates are the closure `cargo metadata --locked` resolves for its target
+  triple. What links is a required component; a build script's crates and procedural macros,
+  which run while it compiles, carry the scope `excluded`. A vendored patch crate is named as
+  upstream's release, with a note that Merkur patches it.
+- A JavaScript bundle's packages are the ones its entry points import, followed through
+  Merkur's own modules, and from there each package's installed dependencies; a peer is one
+  only when the package's code imports it.
+- A WebAssembly package a bundle imports brings the crates its own workspace resolves.
+- Bun, which a compiled executable embeds, and the Rust standard library are components at
+  their pinned releases.
+
+Each component has its package URL and licence, and a registry package the checksum its
+lockfile pins. A document carries no time, so one commit writes the same bytes wherever it is
+built.
+
+What they do not say: provenance names the run that built the bytes, not that another build
+would reproduce them, and a compromised release workflow could attest what it built, the
+boundary signing already has. An SBOM lists what the resolver and the import graph select, so
+a package the bundler then drops is still listed; what Bun itself statically links is named
+only by the Bun release; and a package with one binary per platform is listed for Linux x64,
+where the SBOMs are written and the server runs.
 
 Hardware identity builds on macOS require Xcode Command Line Tools (`xcrun`, `swiftc`) with the
 macOS 26 SDK, whose CryptoKit declares the enclave's ML-DSA-87 keys; the binary still runs on

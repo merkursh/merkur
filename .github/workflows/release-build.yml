@@ -1,6 +1,7 @@
 name: Release build
 # Every artifact a release signs, built by Bazel with a release identity, each daemon smoke-tested
-# on the platform it ships to, then checked as the exact unsigned inventory signing accepts. `release.yml` runs it for a
+# on the platform it ships to, each asset that holds code described by an SBOM, then checked as
+# the exact unsigned inventory signing accepts. `release.yml` runs it for a
 # tag; nightly and on dispatch it builds `v0.0.0` (sequence 1) from main, so the release path is
 # proven before a tag needs it. Nothing here signs, publishes or deploys.
 on:
@@ -135,8 +136,31 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
+  # One SBOM beside each asset that holds code: what the commit's lockfiles and import graph
+  # select for it. Linux x64 is the server's platform, whose binary packages an SBOM then names.
+  sbom:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ env.COMMIT }}
+      # Cargo resolves each target's crates and Bun the import graph; nothing is compiled.
+      - uses: ./.github/actions/setup-merkur
+        with:
+          rust-cache: 'false'
+      - name: Describe every asset that holds code
+        run: bun run scripts/generate-sbom.ts "$PWD/dist/ci-release"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-sbom
+          path: dist/ci-release/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
   inventory:
-    needs: [smoke, services]
+    needs: [smoke, services, sbom]
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:

@@ -11,7 +11,12 @@ class ArtifactTests(unittest.TestCase):
         names = ['deployment.tar.gz', 'merkur-edge', 'merkur-keyd', 'merkur-stun', 'NOTICES.txt',
                  'merkur-daemon-linux-x64.tar.gz', 'merkur-daemon-linux-arm64.tar.gz',
                  'merkur-daemon-darwin-x64.tar.gz', 'merkur-daemon-darwin-arm64.tar.gz',
-                 'verify-linux-x64', 'verify-linux-arm64']
+                 'verify-linux-x64', 'verify-linux-arm64',
+                 'merkur-deployment.cdx.json', 'merkur-edge.cdx.json', 'merkur-keyd.cdx.json',
+                 'merkur-stun.cdx.json', 'merkur-daemon-linux-x64.cdx.json',
+                 'merkur-daemon-linux-arm64.cdx.json', 'merkur-daemon-darwin-x64.cdx.json',
+                 'merkur-daemon-darwin-arm64.cdx.json', 'merkur-verify-linux-x64.cdx.json',
+                 'merkur-verify-linux-arm64.cdx.json']
         with tempfile.TemporaryDirectory() as temp:
             for name in names: Path(temp, name).write_bytes(b'asset')
             validate_unsigned(temp)

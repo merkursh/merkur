@@ -146,8 +146,81 @@ jobs:
           mkdir dist/smoke
           tar -xzf "dist/ci-release/merkur-daemon-$PLATFORM.tar.gz" -C dist/smoke
           python3 scripts/ci/release_smoke.py dist/smoke "$VERSION" "$SEQUENCE" dist/ci-release "$PLATFORM"
+  # What anyone can check without the release key: that this run built the retained bytes from
+  # the tagged commit, and what each asset that holds code is built from. The updater's trust
+  # stays the signed manifest; a release is published only once these statements exist.
+  attest:
+    needs: [validate, sign]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    permissions:
+      contents: write # Draft release download requires push access.
+      id-token: write # The signing certificate names this workflow run.
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Restore the retained assets
+        run: python3 scripts/ci/release_assets.py restore dist/ci-release
+      - name: Attest the build provenance of every asset
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/ci-release/*
+      - name: Attest the SBOM of the Linux x64 daemon
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/ci-release/merkur-daemon-linux-x64.tar.gz
+          sbom-path: dist/ci-release/merkur-daemon-linux-x64.cdx.json
+      - name: Attest the SBOM of the Linux arm64 daemon
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/ci-release/merkur-daemon-linux-arm64.tar.gz
+          sbom-path: dist/ci-release/merkur-daemon-linux-arm64.cdx.json
+      - name: Attest the SBOM of the macOS x64 daemon
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/ci-release/merkur-daemon-darwin-x64.tar.gz
+          sbom-path: dist/ci-release/merkur-daemon-darwin-x64.cdx.json
+      - name: Attest the SBOM of the macOS arm64 daemon
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/ci-release/merkur-daemon-darwin-arm64.tar.gz
+          sbom-path: dist/ci-release/merkur-daemon-darwin-arm64.cdx.json
+      - name: Attest the SBOM of the deployment
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/ci-release/deployment.tar.gz
+          sbom-path: dist/ci-release/merkur-deployment.cdx.json
+      - name: Attest the SBOM of the edge
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/ci-release/merkur-edge
+          sbom-path: dist/ci-release/merkur-edge.cdx.json
+      - name: Attest the SBOM of keyd
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/ci-release/merkur-keyd
+          sbom-path: dist/ci-release/merkur-keyd.cdx.json
+      - name: Attest the SBOM of the STUN responder
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/ci-release/merkur-stun
+          sbom-path: dist/ci-release/merkur-stun.cdx.json
+      - name: Attest the SBOM of the Linux x64 release verifier
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/ci-release/verify-linux-x64
+          sbom-path: dist/ci-release/merkur-verify-linux-x64.cdx.json
+      - name: Attest the SBOM of the Linux arm64 release verifier
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/ci-release/verify-linux-arm64
+          sbom-path: dist/ci-release/merkur-verify-linux-arm64.cdx.json
   deploy:
-    needs: [validate, package-smoke]
+    needs: [validate, package-smoke, attest]
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     environment: production

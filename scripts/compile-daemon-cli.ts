@@ -15,8 +15,11 @@ import path from 'node:path';
 import { outputArgument } from './output-argument';
 
 const ROOT = path.resolve(import.meta.dir, '..');
-const ENTRY = path.join(ROOT, 'apps/daemon/src/index.ts');
-const LOCK_WORKER = path.join(ROOT, 'packages/config/src/daemon-config-lock-worker.ts');
+/** The modules the executable starts from: the CLI and the worker its config lock runs in. */
+export const DAEMON_CLI_ENTRIES = [
+  'apps/daemon/src/index.ts',
+  'packages/config/src/daemon-config-lock-worker.ts',
+] as const;
 
 interface ReleaseIdentity {
   readonly version: string;
@@ -75,8 +78,7 @@ export function compileArguments(identity: ReleaseIdentity, outfile: string): st
   };
   return [
     'build',
-    ENTRY,
-    LOCK_WORKER,
+    ...DAEMON_CLI_ENTRIES.map((entry) => path.join(ROOT, entry)),
     '--compile',
     '--outfile',
     outfile,

@@ -21,11 +21,18 @@ def inventory(directory):
     return {p.name: digest(p) for p in sorted(Path(directory).iterdir()) if p.is_file()}
 
 
+def sbom_name(asset):
+    stem = asset.removesuffix('.tar.gz')
+    return f'{stem if stem.startswith("merkur-") else "merkur-" + stem}.cdx.json'
+
+
 def validate_unsigned(directory):
     expected = {'deployment.tar.gz', 'merkur-edge', 'merkur-keyd', 'merkur-stun', 'NOTICES.txt'}
     expected.update(f'merkur-daemon-{platform}.tar.gz' for platform in
                     ('linux-x64', 'linux-arm64', 'darwin-x64', 'darwin-arm64'))
     expected.update(f'verify-{platform}' for platform in ('linux-x64', 'linux-arm64'))
+    # One SBOM for each asset that holds code (scripts/generate-sbom.ts).
+    expected.update(sbom_name(name) for name in list(expected) if name != 'NOTICES.txt')
     files = list(Path(directory).iterdir())
     if {p.name for p in files} != expected or any(p.is_symlink() or not p.is_file() or p.stat().st_size == 0 for p in files):
         raise ValueError('unsigned artifact inventory is incomplete or unexpected')

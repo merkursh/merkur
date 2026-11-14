@@ -1130,6 +1130,12 @@ full release. The signing seed is an environment secret available only to the si
 compromised trusted workflow or runner can forge releases; deployment environments receive no
 signing seed. See [CI operations](ci.md).
 
+A release also records, as GitHub artifact attestations, the build provenance of every asset
+and an SBOM for each asset that holds code
+([provenance and SBOMs](releases.md#provenance-and-sboms)). The job that writes them holds no
+secret and signs under the run's own identity, so they add a statement anyone can check
+without widening what a compromised workflow could already do: it could attest what it built.
+
 The [Scorecard workflow](../.github/workflows/scorecard.yml) has OpenSSF Scorecard read these
 controls from outside, as a stranger to the repository would find them: whether `main` and the
 release tags are protected, whether workflows pin their actions and hold read-only tokens, and
