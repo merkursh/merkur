@@ -35,21 +35,22 @@ function staged(file: string): Uint8Array | undefined {
   return blob.exitCode === 0 ? blob.stdout : undefined;
 }
 
+/** The lines Git prints for `args`. */
+function lines(args: readonly string[]): string[] {
+  const run = Bun.spawnSync(['git', ...args], { stdout: 'pipe', stderr: 'inherit' });
+  if (run.exitCode !== 0) throw new Error(`git ${args.join(' ')} failed`);
+  return run.stdout.toString().split('\n').filter(Boolean);
+}
+
 /** The index's symlinks, by path, with the paths they name. */
 function stagedLinks(): [string, string][] {
-  const listing = Bun.spawnSync(['git', 'ls-files', '-s'], { stdout: 'pipe', stderr: 'inherit' });
-  if (listing.exitCode !== 0) throw new Error('git ls-files failed');
-  const links: [string, string][] = [];
-  for (const line of listing.stdout.toString().split('\n')) {
-    const link = /^120000 \S+ \d\t(.+)$/.exec(line)?.[1];
-    const target = link === undefined ? undefined : staged(link);
-    if (link !== undefined && target !== undefined)
-      links.push([
-        link,
-        path.posix.join(path.posix.dirname(link), new TextDecoder().decode(target)),
-      ]);
-  }
-  return links;
+  return lines(['ls-files', '-s']).flatMap((line): [string, string][] => {
+    const [entry = '', link] = line.split('\t');
+    const target = entry.startsWith('120000 ') && link !== undefined ? staged(link) : undefined;
+    return link === undefined || target === undefined
+      ? []
+      : [[link, path.posix.join(path.posix.dirname(link), new TextDecoder().decode(target))]];
+  });
 }
 
 /** `file` with each symlink on its way followed, as Bazel read it. */
@@ -79,15 +80,7 @@ export function recordedFiles(lock: string): Map<string, string> {
 
 if (import.meta.main) {
   const lock = staged(LOCK);
-  const changed = Bun.spawnSync(
-    ['git', 'diff', '--cached', '--name-only', '--no-renames', 'HEAD'],
-    {
-      stdout: 'pipe',
-      stderr: 'inherit',
-    },
-  );
-  if (changed.exitCode !== 0) throw new Error('git diff failed');
-  const touched = new Set(changed.stdout.toString().split('\n').filter(Boolean));
+  const touched = new Set(lines(['diff', '--cached', '--name-only', '--no-renames', 'HEAD']));
   if (lock !== undefined) {
     const recorded = recordedFiles(new TextDecoder().decode(lock));
     // The lockfile and what it records move together or not at all.
