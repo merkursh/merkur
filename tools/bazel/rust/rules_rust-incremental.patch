@@ -1,0 +1,143 @@
+diff -ru a/rust/private/rust.bzl b/rust/private/rust.bzl
+--- a/rust/private/rust.bzl
++++ b/rust/private/rust.bzl
+@@ -711,6 +711,9 @@
+     "_extra_rustc_flags": attr.label(
+         default = Label("//rust/settings:extra_rustc_flags"),
+     ),
++    "_incremental": attr.label(
++        default = Label("//rust/settings:incremental"),
++    ),
+     "_per_crate_rustc_flag": attr.label(
+         default = Label("//rust/settings:per_crate_rustc_flag"),
+     ),
+diff -ru a/rust/private/rustc.bzl b/rust/private/rustc.bzl
+--- a/rust/private/rustc.bzl
++++ b/rust/private/rustc.bzl
+@@ -50,6 +50,7 @@
+     "get_lib_name_default",
+     "get_lib_name_for_windows",
+     "get_preferred_artifact",
++    "incremental_directory",
+     "is_exec_configuration",
+     "make_static_lib_symlink",
+     "matches_prefix_filter",
+@@ -1890,6 +1891,15 @@
+         link_std_dylib = link_std_dylib,
+     )
+ 
++    # rustc keeps an incremental crate's state where no action key covers it: the result stays out
++    # of the disk and remote caches, which would serve it to a checkout holding other state, and
++    # the action runs outside the sandbox, where that state is.
++    execution_requirements = {"supports-path-mapping": ""} if args.supports_path_mapping else None
++    incremental = incremental_directory(ctx)
++    if incremental:
++        args.rustc_flags.add("-Cincremental=" + incremental)
++        execution_requirements = {"no-cache": "1", "no-sandbox": "1"}
++
+     args_metadata = None
+     if build_metadata:
+         args_metadata, _ = construct_arguments(
+@@ -1981,7 +1991,7 @@
+             ),
+             toolchain = "@rules_rust//rust:toolchain_type",
+             resource_set = get_rustc_resource_set(toolchain),
+-            execution_requirements = {"supports-path-mapping": ""} if args.supports_path_mapping else None,
++            execution_requirements = execution_requirements,
+         )
+         if args_metadata:
+             ctx.actions.run(
+diff -ru a/rust/private/utils.bzl b/rust/private/utils.bzl
+--- a/rust/private/utils.bzl
++++ b/rust/private/utils.bzl
+@@ -15,6 +15,7 @@
+ """Utility functions not specific to the rust toolchain."""
+ 
+ load("@bazel_skylib//lib:paths.bzl", "paths")
++load("@bazel_skylib//rules:common_settings.bzl", "BuildSettingInfo")
+ load("@rules_cc//cc:find_cc_toolchain.bzl", find_rules_cc_toolchain = "find_cc_toolchain")
+ load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
+ load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
+@@ -533,6 +534,26 @@
+     # TODO(djmarcin): Is there any better way to determine cfg=exec?
+     return ctx.genfiles_dir.path.find("-exec") != -1
+ 
++def incremental_directory(ctx):
++    """Where this crate keeps rustc's incremental state, or None if it compiles without any.
++
++    `//rust/settings:incremental` turns it on for the main repository's crates outside the exec
++    configuration. The directory is the configuration's own, beside its `bin`: one crate built in
++    two configurations is two rustc processes, which then never share a session directory, and
++    `bazel clean` removes the state with the outputs it produced.
++
++    Args:
++        ctx (ctx): The ctx object for the current target.
++
++    Returns:
++        str: The directory, relative to the execution root, or None.
++    """
++    if not hasattr(ctx.attr, "_incremental") or ctx.label.repo_name or is_exec_configuration(ctx):
++        return None
++    if not ctx.attr._incremental[BuildSettingInfo].value:
++        return None
++    return paths.dirname(ctx.bin_dir.path) + "/rust-incremental"
++
+ def transform_deps(deps):
+     """Transforms a [Target] into [DepVariantInfo].
+ 
+@@ -751,6 +772,11 @@
+     Returns:
+         bool: whether we can build metadata for this rule.
+     """
++
++    # An incremental crate runs outside the sandbox, where its full compile would write the
++    # metadata file a metadata action declares: it builds none, and its dependents take its rlib.
++    if incremental_directory(ctx):
++        return False
+ 
+     # Building metadata requires that:
+     # 1) process_wrapper is enabled (this is disabled when compiling process_wrapper itself)
+diff -ru a/rust/settings/BUILD.bazel b/rust/settings/BUILD.bazel
+--- a/rust/settings/BUILD.bazel
++++ b/rust/settings/BUILD.bazel
+@@ -28,6 +28,7 @@
+     "incompatible_change_clippy_error_format",
+     "incompatible_do_not_include_data_in_compile_data",
+     "incompatible_do_not_include_transitive_data_in_compile_inputs",
++    "incremental",
+     "lto",
+     "no_std",
+     "per_crate_rustc_flag",
+@@ -120,6 +121,8 @@
+ lto()
+ 
+ no_std()
++
++incremental()
+ 
+ per_crate_rustc_flag()
+ 
+diff -ru a/rust/settings/settings.bzl b/rust/settings/settings.bzl
+--- a/rust/settings/settings.bzl
++++ b/rust/settings/settings.bzl
+@@ -536,6 +536,20 @@
+         build_setting_default = ":no_profile",
+     )
+ 
++# buildifier: disable=unnamed-macro
++def incremental():
++    """Compile the main repository's crates incrementally: `-Cincremental`.
++
++    rustc keeps each crate's state in its configuration's output directory and recompiles what an
++    edit reached. That state is an input no action key covers, so these compilations run outside
++    the sandbox, are never cached beyond the output base, and build no pipelining metadata.
++    External crates and the exec configuration compile as without the flag.
++    """
++    bool_flag(
++        name = "incremental",
++        build_setting_default = False,
++    )
++
+ def per_crate_rustc_flag():
+     """Add additional rustc_flag to matching crates from the command line with `--@rules_rust//rust/settings:per_crate_rustc_flag`.
+ 

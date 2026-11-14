@@ -28,20 +28,16 @@ build:release --compilation_mode=opt
 build:release --@rules_rust//rust/settings:extra_rustc_flags=
 
 # Incremental compilation of the workspace's crates, which a workstation enables with
-# `common --config=incremental` in `.bazelrc.local`: rustc keeps each crate's state in the output
-# base (`../../rust-incremental` from the execution root, about 1 GB for the dataplane) and
-# recompiles what an edit reached, so a one-function dataplane edit rebuilds the test binary in
-# 9 s rather than 22 s. The state needs rustc's working directory to stay put, so rustc runs
-# outside the sandbox. The flag is in these crates' keys, so their results are local work, never
-# CI's; CI stays sandboxed and non-incremental. Release builds leave it out
+# `common --config=incremental` in `.bazelrc.local`: rustc keeps each crate's state beside its
+# configuration's outputs (`bazel-out/<configuration>/rust-incremental`, about 1 GB for the
+# dataplane) and recompiles what an edit reached, so a one-function dataplane edit rebuilds the
+# test binary in 9 s rather than 22 s. That state is an input no action key covers, so these
+# compilations, and only these, run outside the sandbox and stay out of the disk and remote caches
+# (`tools/bazel/rust/rules_rust-incremental.patch`): a result is its output base's own, never
+# another checkout's or CI's, and `bazel clean` discards the state with the results it produced.
+# Every other Rust action keeps the key it has on CI. Release builds leave it out
 # (`tools/bazel/release/defs.bzl`), as Cargo's release profile does.
-#
-# Compilation is not pipelined, here or on CI: a pipelined crate's full compile also writes the
-# metadata file its metadata action declares, which only a sandbox keeps apart, and every other
-# Rust action's key must be the same here as on CI for the remote cache to answer it.
-common:incremental --@rules_rust//rust/settings:per_crate_rustc_flag=apps/@-Cincremental=../../rust-incremental
-common:incremental --@rules_rust//rust/settings:per_crate_rustc_flag=packages/@-Cincremental=../../rust-incremental
-common:incremental --strategy=Rustc=local
+common:incremental --@rules_rust//rust/settings:incremental
 
 # Clippy, which `//:rust_lint` runs over every first-party target: the repository's
 # `clippy.toml`, JSON diagnostics for the ratchet to read, and each lint `scripts/rust-lint.ts`

@@ -33,13 +33,15 @@ bazel_dep(name = "with_cfg.bzl", version = "1.0.1")
 
 # `@rules_rust//rust/settings:profile_use` names the LLVM profile every non-exec crate and its
 # build scripts' C optimize with, as Cargo's `-Cprofile-use` rustflags do
-# (`//tools/bazel/wasm/term-wasm:profile`).
+# (`//tools/bazel/wasm/term-wasm:profile`). `@rules_rust//rust/settings:incremental` compiles the
+# workspace's crates incrementally, those compilations alone uncached and unsandboxed (`.bazelrc`).
 single_version_override(
     module_name = "rules_rust",
     patch_strip = 1,
     patches = [
         "//tools/bazel/rust:rules_rust-profile-use.patch",
         "//tools/bazel/rust:rules_rust-local-crate-mirror.patch",
+        "//tools/bazel/rust:rules_rust-incremental.patch",
     ],
     version = "0.74.0",
 )

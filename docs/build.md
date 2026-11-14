@@ -35,13 +35,17 @@ within those 14 days wrote. A new worktree starts from what the others built. A 
 none.
 
 A long-lived checkout also compiles the workspace's crates incrementally, with
-`common --config=incremental` in its `.bazelrc.local`: rustc keeps each crate's state in the
-output base and recompiles what an edit reached, outside the sandbox. After a one-function edit
-the dataplane's test binary builds in 9 s rather than 22 s, and after one in `merkur-codec` in
-5 s rather than 27 s. Those crates' results are then the checkout's own, never CI's, and release
-builds leave the flag out, as Cargo's release profile does. Rust compilation is not pipelined:
-unsandboxed, a pipelined crate's full compile collides with the metadata file its metadata action
-declares, and CI's keys must match a checkout's for the remote cache to answer.
+`common --config=incremental` in its `.bazelrc.local`: rustc keeps each crate's state beside its
+configuration's outputs (`bazel-out/<configuration>/rust-incremental`) and recompiles what an
+edit reached. After a one-function edit the dataplane's test binary builds in 9 s rather than
+22 s, and after one in `merkur-codec` in 5 s rather than 27 s. That state is an input no action
+key covers, so these compilations, and no others, run outside the sandbox and stay out of the
+disk and remote caches (`tools/bazel/rust/rules_rust-incremental.patch`): their results are the
+checkout's own, never another checkout's or CI's, and every other Rust action keeps the key it
+has on CI. A crate built in two configurations keeps two states, so the two compilers never
+share one. `bazel clean` discards the state with every result it produced: run it when a link
+fails on a symbol the sources define. Release builds leave the flag out, as Cargo's release
+profile does.
 
 BuildBuddy's remote cache holds what CI built. A workstation uploads nothing, and reads it only
 on the commands that build the whole tree or install its programs: `test:unit`, `check`,
