@@ -305,9 +305,11 @@ def _repo_snapshot_impl(ctx):
         outputs = [output],
         mnemonic = "RepoSnapshot",
         progress_message = "Checking out the repository for %{label}",
-        # Hundreds of megabytes a commit, rebuilt in seconds: kept in the output tree only. It reads
-        # only its declared inputs, which a sandbox would stage one link per file.
-        execution_requirements = {"no-remote-cache": "1", "no-sandbox": "1"},
+        # Rebuilt in seconds, and its Git pack is new bytes for every tree, about 20 MB no later
+        # build can reuse: kept in the output tree only. `no-cache` keeps it out of the disk cache
+        # as well as the remote one, which `no-remote-cache` alone does not. It reads only its
+        # declared inputs, which a sandbox would stage one link per file.
+        execution_requirements = {"no-cache": "1", "no-sandbox": "1"},
     )
     return [DefaultInfo(files = depset([output]))]
 
