@@ -240,6 +240,12 @@
       commitMessageSuffix: '({{manager}})',
     },
     {
+      description: "Bazel's module lockfile has no refresh of its own: every version it resolves is pinned in MODULE.bazel and the Cargo locks, and it moves with the update that moves them",
+      matchManagers: ['bazel-module', 'bazelisk'],
+      matchUpdateTypes: ['lockFileMaintenance'],
+      enabled: false,
+    },
+    {
       description: 'The pinned toolchain, the builder images at that release, the release Renovate installs, and minicov, whose profile runtime reads the one raw format that toolchain writes',
       matchDepNames: ['rust', 'mirror.gcr.io/library/rust', 'minicov'],
       groupName: 'Rust toolchain',
