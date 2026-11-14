@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import type {
   APIRequestContext,
   APIResponse,
@@ -23,6 +24,8 @@ const PASSWORD = 'Password123!';
 const WRONG_PASSWORD = 'WrongPassword123!';
 const AUTH_FEEDBACK = 'Unable to continue. Check your username and password, then try again.';
 const RATE_LIMITED_FEEDBACK = 'Too many attempts. Wait a moment, then try again.';
+const ACCOUNT_ATTEMPTS_FEEDBACK =
+  'Too many sign-in attempts for this account. Try again later, or use a device that is still signed in.';
 
 let identitySequence = 0;
 
@@ -315,7 +318,17 @@ test.describe('OPAQUE account and trusted-browser resilience', () => {
     if (limitedResponse === null) throw new Error('Auth start rate limit was not enforced');
     expect(limitedResponse.status()).toBe(429);
     expect(limitedResponse.headers()['retry-after']).toMatch(/^\d+$/);
-    await expect(page.locator('#auth-feedback')).toHaveText(RATE_LIMITED_FEEDBACK);
+    // Two limits hold an account to ten attempts a minute, and either may refuse the
+    // eleventh. The server's per-name limit weighs two minutes of the wall clock, so
+    // attempts that cross a minute's edge count for fewer than ten there and meet
+    // keyd's budget instead, which counts each attempt of the last sixty seconds. The
+    // answer names the limit that refused, and the page says which one it met.
+    const refusal: unknown = await limitedResponse.json();
+    const refusedByKeyd = isDeepStrictEqual(refusal, { error: 'attempts_exhausted' });
+    if (!refusedByKeyd) expect(refusal).toEqual({ error: 'rate_limited' });
+    await expect(page.locator('#auth-feedback')).toHaveText(
+      refusedByKeyd ? ACCOUNT_ATTEMPTS_FEEDBACK : RATE_LIMITED_FEEDBACK,
+    );
   });
 
   test('username matching trims whitespace and ignores case', async ({ page }) => {
