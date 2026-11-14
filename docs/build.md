@@ -62,10 +62,16 @@ pull request has no key and builds everything itself. Blobs travel zstd-compress
 downloads the archives its build needs from their sources, each held to its pinned checksum.
 `--jobs=32` keeps remote lookups in flight beside the local work the runner's CPUs bound, and a
 test run downloads only the outputs a local action reads (`--remote_download_minimal`), not
-every cached test's binaries. A runner restores the module lockfile the
-last job on its OS wrote, so Bazel replays the module extensions whose inputs are unchanged
-rather than evaluating them; the lockfile stays out of Git because crate_universe records the
-vendored crates by absolute path.
+every cached test's binaries.
+
+The module lockfile is the commit's (`MODULE.bazel.lock`). A new worktree and a runner replay
+the module extensions from it rather than evaluating them, crate_universe's over the network,
+and a runner builds with `--lockfile_mode=error`: it resolves no registry file or crate the
+commit did not pin. crate_universe records the vendored crates' paths from the repository's
+root (`tools/bazel/rust/rules_rust-local-crate-mirror.patch`), so the file reads the same in
+every checkout. Bazel rewrites it when `MODULE.bazel`, a Cargo manifest or a Cargo lock
+changes, and it is committed with that change: the pre-commit hook fails a commit whose
+lockfile records another hash for a file the commit holds (`check:module-lock`).
 
 ## Toolchains
 

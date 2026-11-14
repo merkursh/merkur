@@ -15,6 +15,10 @@ fi
 if [ -f scripts/bazel-sources.ts ] && grep -q -- "'--staged'" scripts/bazel-sources.ts; then
   bun run scripts/bazel-sources.ts --staged
 fi
+# The module lockfile a commit carries, held to the manifests and locks the commit holds.
+if [ -f scripts/check-module-lock.ts ]; then
+  bun run scripts/check-module-lock.ts
+fi
 # The anti-slop baseline is what a commit is held to: until HEAD or the index carries it, the
 # gate is not adopted on this branch and a commit from the shared checkout must not wait on it.
 if [ -f scripts/check-slop.ts ] &&

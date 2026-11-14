@@ -138,6 +138,7 @@
     "check:protocol": "bazel test //:protocol",
     "check:docs": "bun run scripts/check-docs.ts",
     "check:bazel-sources": "bun run scripts/bazel-sources.ts --check",
+    "check:module-lock": "bun run scripts/check-module-lock.ts",
     "check:figures": "bun run scripts/check-site-figures.ts",
     "generate:docs": "bun run scripts/generate-docs.ts",
     "setup:audit": "cargo install cargo-audit --locked --version 0.22.2",

@@ -100,6 +100,10 @@ common:remote-cache --guard_against_concurrent_changes=lite
 common:remote-cache --remote_cache_compression
 common:ci --config=remote-cache
 common:ci --remote_upload_local_results
+# The module lockfile is the commit's (`MODULE.bazel.lock`): a runner replays the module
+# extensions from it, resolves no registry file or crate the commit did not pin, and fails a
+# commit whose lockfile is stale for its manifests rather than resolving for it.
+common:ci --lockfile_mode=error
 # Every external archive is pinned by checksum. A runner starts with no repository cache, so without
 # this each job fetched them from GitHub and the other release hosts, and one outage there failed
 # every job of a release. BuildBuddy's Remote Asset API serves a checksum it has fetched before from

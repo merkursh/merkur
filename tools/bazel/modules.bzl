@@ -7268,6 +7268,16 @@ MODULES = {
             "//:package.json.module",
             ":tsconfig.json.module",
         ],
+        "check-module-lock.test.ts": [
+            "//:package.json.module",
+            ":check-module-lock.ts.module",
+            ":tsconfig.json.module",
+        ],
+        "check-module-lock.ts": [
+            "//:node_modules/effect",
+            "//:package.json.module",
+            ":tsconfig.json.module",
+        ],
         "check-ratchet.test.ts": [
             "//:package.json.module",
             ":check-ratchet.ts.module",
@@ -11022,6 +11032,8 @@ TYPE_INPUTS = {
             "check-js-dependency-policy.ts",
             "check-latency-boundaries.test.ts",
             "check-latency-boundaries.ts",
+            "check-module-lock.test.ts",
+            "check-module-lock.ts",
             "check-ratchet.test.ts",
             "check-ratchet.ts",
             "check-site-figures.test.ts",

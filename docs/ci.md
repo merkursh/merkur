@@ -132,6 +132,10 @@ assurance and secret scanning run on it like on any other. Nothing merges on its
   runs a Bun script does: `bunfig.toml` turns Bun's auto-install off, so a package that
   `node_modules` lacks fails the import instead of being fetched unlocked.
   A catalog entry moves in `pnpm-workspace.yaml`, and `pnpm-lock.yaml` follows.
+- `MODULE.bazel.lock` records the hash of every Cargo manifest and lock the crate hubs resolve
+  from, and CI builds with `--lockfile_mode=error`. A Cargo pull request resolves it again last
+  (`bazel mod deps --lockfile_mode=update`), from what its other tasks wrote; a `MODULE.bazel`
+  update resolves it through Renovate's own Bazel support.
 - Packages that have to agree move in one pull request: the Rust toolchain with its builder
   images, Solid's release candidate, the RustCrypto crates, and the workflows' minor action
   updates.

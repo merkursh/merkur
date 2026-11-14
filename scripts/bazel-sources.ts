@@ -273,7 +273,9 @@ if (import.meta.main) {
   } else if (process.argv.includes('--staged')) {
     if (stagedInputsChanged(ROOT)) {
       process.exitCode = inIndex(ROOT, ['--check']);
-      if (process.exitCode !== 0)
+      if (process.exitCode === 0)
+        process.stdout.write('check:bazel-sources: pass (the index generates what it carries)\n');
+      else
         process.stderr.write(
           'check:bazel-sources: what is staged is stale for the staged files. Regenerate and ' +
             'stage it, or, where the working tree holds files this commit does not, stage what ' +

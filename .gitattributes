@@ -1,6 +1,9 @@
 # Generator output that Bazel loads from the checkout. GitHub leaves these paths out of
 # the language statistics and collapses their diffs.
 
+# Bazel's module resolution
+MODULE.bazel.lock linguist-generated
+
 # tools/bazel/bun/generate_graph.py
 apps/**/BUILD.bazel linguist-generated
 packages/**/BUILD.bazel linguist-generated

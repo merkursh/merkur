@@ -1,14 +1,65 @@
-diff --git a/crate_universe/private/local_crate_mirror.bzl b/crate_universe/private/local_crate_mirror.bzl
+diff -ru a/crate_universe/extensions.bzl b/crate_universe/extensions.bzl
+--- a/crate_universe/extensions.bzl
++++ b/crate_universe/extensions.bzl
+@@ -708,10 +708,15 @@
+         print("WARN: {}".format(warning))
+ 
+     crates_dir = tag_path.get_child(cfg.name)
++    # A crate the repository holds resolves by its path, which Cargo reports absolute. Every
++    # repository this declares is recorded in the module lockfile, so the path is recorded from
++    # the repository's root: the lockfile then reads the same in every checkout, and
++    # `local_crate_mirror` resolves it against the root it is fetched in.
++    workspace_prefix = str(nonhermetic_root_bazel_workspace_dir) + "/"
+     hub_contents = {
+         "BUILD.bazel": module_ctx.read(crates_dir.get_child("BUILD.bazel")),
+         "alias_rules.bzl": module_ctx.read(crates_dir.get_child("alias_rules.bzl")),
+-        "crates.bzl": module_ctx.read(crates_dir.get_child("crates.bzl")),
++        "crates.bzl": module_ctx.read(crates_dir.get_child("crates.bzl")).replace(workspace_prefix, ""),
+         "defs.bzl": module_ctx.read(crates_dir.get_child("defs.bzl")),
+     }
+ 
+@@ -729,7 +734,7 @@
+         contents = hub_contents,
+     )
+ 
+-    contents = json.decode(module_ctx.read(lockfile))
++    contents = json.decode(module_ctx.read(lockfile).replace(workspace_prefix, ""))
+ 
+     for crate in contents["crates"].values():
+         repo = crate["repository"]
+@@ -793,6 +798,8 @@
+             kwargs = {}
+             if len(CARGO_BAZEL_URLS) == 0:
+                 kwargs["generator"] = "@cargo_bazel_bootstrap//:cargo-bazel"
++            if repo["Path"]["path"].startswith("/"):
++                fail("{} resolves to {}, outside the repository: its path cannot be recorded in the module lockfile".format(crate_repo_name, repo["Path"]["path"]))
+             local_crate_mirror(
+                 name = crate_repo_name,
+                 options_json = json.encode(options),
+diff -ru a/crate_universe/private/local_crate_mirror.bzl b/crate_universe/private/local_crate_mirror.bzl
 --- a/crate_universe/private/local_crate_mirror.bzl
 +++ b/crate_universe/private/local_crate_mirror.bzl
-@@ -9 +9,3 @@
+@@ -6,7 +6,10 @@
+ load("//rust/platform:triple.bzl", "get_host_triple")
+ 
+ def _local_crate_mirror_impl(repository_ctx):
 -    path = repository_ctx.path(repository_ctx.attr.path)
-+    path = repository_ctx.path(repository_ctx.attr.path).realpath
++    # The extension records the path from the repository's root (`extensions.bzl`).
++    path = repository_ctx.path("{}/{}".format(repository_ctx.workspace_root, repository_ctx.attr.path)).realpath
 +    # Local mirrors include source edits and nested file additions through workspace symlinks.
 +    repository_ctx.watch_tree(path)
-@@ -19,5 +20,0 @@
+ 
+     host_triple = get_host_triple(repository_ctx)
+ 
+@@ -16,11 +19,6 @@
+     # illicitonion thinks it may be that symlinks didn't get invalidated properly?
+     for child in repository_ctx.path(path).readdir():
+         repository_ctx.execute(["cp", "-r", child, repository_ctx.path(child.basename)])
 -
 -    paths_to_track = execute(repository_ctx, ["find", path, "-type", "f"]).stdout.strip().split("\n")
 -    for path_to_track in paths_to_track:
 -        if path_to_track:
 -            repository_ctx.read(path_to_track)
+ 
+     execute(repository_ctx, [generator, "render", "--options-json", repository_ctx.attr.options_json, "--output-path", repository_ctx.path("BUILD.bazel")])
+ 

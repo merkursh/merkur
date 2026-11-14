@@ -70,7 +70,9 @@
     // tools they install, and a branch-level run would take the newest Bun and Rust. The
     // WebAssembly modules', the simulator's and the vendored crates' crate hub workspaces, generated
     // from the manifests and their locks, follow too. The scripts import packages, which pnpm
-    // installs from the lockfile first; Bun installs none at run time.
+    // installs from the lockfile first; Bun installs none at run time. Bazel's module lockfile
+    // records the hash of every manifest and lock its crate hubs resolve from, so it is resolved
+    // again last, from what the other tasks wrote: CI builds with `--lockfile_mode=error`.
     postUpgradeTasks: {
       commands: [
         'pnpm install --frozen-lockfile --ignore-scripts',
@@ -78,16 +80,18 @@
         'bun run test:fuzz:update-lock',
         'bun run build:wasm-workspaces',
         'bun run build:vendored-workspace --update-lock',
+        'bazel mod deps --lockfile_mode=update',
       ],
       fileFilters: [
         'Cargo.lock',
+        'MODULE.bazel.lock',
         'tools/sim/Cargo.lock',
         'tools/bolero/Cargo.lock',
         'tools/bazel/wasm/**',
         'tools/bazel/sim/**',
         'tools/bazel/vendored/**',
       ],
-      installTools: { bun: {}, node: {}, pnpm: {}, rust: {} },
+      installTools: { bazelisk: {}, bun: {}, node: {}, pnpm: {}, rust: {} },
     },
   },
   customManagers: [
