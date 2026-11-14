@@ -4,7 +4,7 @@
 //! opens the user-root envelope with the export key, and has the root sign a
 //! fresh delegation for this device. The root seed and the password never
 //! outlive the call. The server answers with an access token and sets the
-//! rotating `merkur_refresh` cookie, which [`RefreshCredential`] carries back
+//! rotating `__Host-merkur_refresh` cookie, which [`RefreshCredential`] carries back
 //! on `/api/auth/refresh`.
 
 use std::sync::Arc;
@@ -29,7 +29,7 @@ use crate::opaque::{self, OpaqueError, SERVER_PUBLIC_KEY_BYTES};
 pub mod devices;
 pub mod management;
 
-const REFRESH_COOKIE: &str = "merkur_refresh";
+const REFRESH_COOKIE: &str = "__Host-merkur_refresh";
 
 #[derive(Debug)]
 pub enum AccountError {
@@ -80,7 +80,7 @@ pub struct AccountSession {
     pub deletion_cancelled: bool,
 }
 
-/// The `merkur_refresh` cookie, exactly as the server set it.
+/// The `__Host-merkur_refresh` cookie, exactly as the server set it.
 pub struct RefreshCredential(Zeroizing<String>);
 
 impl RefreshCredential {
@@ -728,7 +728,7 @@ fn json(body: &impl Serialize) -> Result<Vec<u8>, AccountError> {
     serde_json::to_vec(body).map_err(|_| AccountError::Invalid("request body"))
 }
 
-/// The `merkur_refresh` value from the response's `Set-Cookie` headers.
+/// The `__Host-merkur_refresh` value from the response's `Set-Cookie` headers.
 fn refresh_cookie(headers: &reqwest::header::HeaderMap) -> Option<RefreshCredential> {
     headers
         .get_all(header::SET_COOKIE)

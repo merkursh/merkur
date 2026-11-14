@@ -46,7 +46,7 @@ fn refreshed(access_token: &str, delegation_id: &str, cookie: &str) -> String {
         r#"{{"accessToken":"{access_token}","userId":"user","delegationId":"{delegation_id}","delegationExpiresAt":1,"serverTimeMs":1,"deletionCancelled":false}}"#
     );
     format!(
-        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nset-cookie: merkur_refresh={cookie}; Path=/; HttpOnly\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nset-cookie: __Host-merkur_refresh={cookie}; Path=/; HttpOnly\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
         body.len()
     )
 }
@@ -112,11 +112,11 @@ async fn a_refused_token_is_renewed_once_and_the_request_repeated() {
         [
             (
                 "POST /api/auth/refresh HTTP/1.1".to_string(),
-                Some("merkur_refresh=r1".to_string())
+                Some("__Host-merkur_refresh=r1".to_string())
             ),
             (
                 "POST /api/auth/refresh HTTP/1.1".to_string(),
-                Some("merkur_refresh=r2".to_string())
+                Some("__Host-merkur_refresh=r2".to_string())
             ),
         ]
     );

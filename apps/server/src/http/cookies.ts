@@ -1,8 +1,20 @@
 const COOKIE_DELIMITER = ';';
 const KEY_VALUE_DELIMITER = '=';
-const REFRESH_COOKIE_NAME = 'merkur_refresh';
+/**
+ * The `__Host-` prefix is what keeps this cookie the application origin's own.
+ * A browser stores a `__Host-` cookie only when it is `Secure`, has `Path=/`
+ * and carries no `Domain`, so no other host under the registrable domain (the
+ * website, or anything else served there) can plant a refresh cookie that this
+ * origin would then present as its own. Without the prefix a sibling could set
+ * one with `Domain=` and the parser below would read it.
+ *
+ * `Path=/` is the prefix's price: the browser sends the cookie on every request
+ * to this origin rather than on the auth routes alone. A path was never a
+ * boundary between same-origin routes, and the cookie stays `HttpOnly`.
+ */
+const REFRESH_COOKIE_NAME = '__Host-merkur_refresh';
 const STRICT_SAMESITE = 'Strict';
-const COOKIE_PATH = '/api/auth';
+const COOKIE_PATH = '/';
 const MAX_AGE_PREFIX = 'Max-Age=';
 const PATH_PREFIX = 'Path=';
 const SAMESITE_PREFIX = 'SameSite=';

@@ -188,7 +188,7 @@ describe('auth routes', () => {
           delegationId: 'delegation-1',
           delegationExpiresAt: 2_592_001_000,
           serverTimeMs: 1_000,
-          refreshCookieHeader: 'merkur_refresh=rotated; HttpOnly; Path=/',
+          refreshCookieHeader: '__Host-merkur_refresh=rotated; HttpOnly; Path=/',
           deletionCancelled: false,
         }),
     };
@@ -197,7 +197,7 @@ describe('auth routes', () => {
     const response = await app.handle(request('/api/auth/refresh', undefined));
 
     expect(response.status).toBe(200);
-    expect(response.headers.get('set-cookie')).toContain('merkur_refresh=rotated');
+    expect(response.headers.get('set-cookie')).toContain('__Host-merkur_refresh=rotated');
     expect(await response.json()).toEqual({
       accessToken: 'access-token',
       userId: 'user-1',
@@ -219,7 +219,7 @@ describe('auth routes', () => {
           delegationId: 'delegation-1',
           delegationExpiresAt: 2_592_001_000,
           serverTimeMs: 1_000,
-          refreshCookieHeader: 'merkur_refresh=issued; HttpOnly; Path=/',
+          refreshCookieHeader: '__Host-merkur_refresh=issued; HttpOnly; Path=/',
           deletionCancelled: false,
         }),
     };
@@ -268,7 +268,7 @@ describe('auth routes', () => {
           delegationId: 'delegation-1',
           delegationExpiresAt: 2_592_001_000,
           serverTimeMs: 1_000,
-          refreshCookieHeader: 'merkur_refresh=issued; HttpOnly; Path=/',
+          refreshCookieHeader: '__Host-merkur_refresh=issued; HttpOnly; Path=/',
           deletionCancelled: false,
         }),
     };
@@ -334,7 +334,7 @@ describe('auth routes', () => {
             delegationId: 'delegation-1',
             delegationExpiresAt: 2_592_001_000,
             serverTimeMs: 1_000,
-            refreshCookieHeader: 'merkur_refresh=replacement; HttpOnly; Path=/',
+            refreshCookieHeader: '__Host-merkur_refresh=replacement; HttpOnly; Path=/',
             deletionCancelled: false,
           };
         }),
@@ -346,7 +346,7 @@ describe('auth routes', () => {
       observed,
     ).handle(request('/api/auth/password', passwordChangeBody()));
     expect(response.status).toBe(200);
-    expect(response.headers.get('set-cookie')).toContain('merkur_refresh=replacement');
+    expect(response.headers.get('set-cookie')).toContain('__Host-merkur_refresh=replacement');
     expect(await response.json()).toMatchObject({
       accessToken: 'replacement',
       delegationId: 'delegation-1',
@@ -557,12 +557,12 @@ describe('signed logout', () => {
           .orderBy('id')
           .execute(),
       );
-      const foreignHeader = `merkur_refresh=${foreignToken.id}.invalid-secret`;
+      const foreignHeader = `__Host-merkur_refresh=${foreignToken.id}.invalid-secret`;
       const headers = {
         ordinary: cookie(actor.session.refreshCookieHeader),
         missing: '',
-        stale: 'merkur_refresh=missing-token.stale-secret',
-        malformed: 'merkur_refresh=malformed',
+        stale: '__Host-merkur_refresh=missing-token.stale-secret',
+        malformed: '__Host-merkur_refresh=malformed',
         foreign: foreignHeader,
         replay: foreignHeader,
         revoked: foreignHeader,
@@ -574,7 +574,7 @@ describe('signed logout', () => {
       expect(response.status).toBe(200);
       expect(await response.text()).toBe('{"ok":true}');
       expect(response.headers.get('set-cookie')).toBe(
-        'merkur_refresh=;Max-Age=0;Path=/api/auth;SameSite=Strict;Secure;HttpOnly',
+        '__Host-merkur_refresh=;Max-Age=0;Path=/;SameSite=Strict;Secure;HttpOnly',
       );
       expect(flushed).toContain(actor.userId);
       expect(
@@ -741,7 +741,7 @@ describe('password reset routes', () => {
     delegationId: 'delegation-1',
     delegationExpiresAt: 2_592_001_000,
     serverTimeMs: 1_000,
-    refreshCookieHeader: 'merkur_refresh=reset; HttpOnly; Path=/',
+    refreshCookieHeader: '__Host-merkur_refresh=reset; HttpOnly; Path=/',
     deletionCancelled: false,
   };
 
@@ -976,7 +976,7 @@ describe('password reset routes', () => {
     );
 
     expect(response.status).toBe(200);
-    expect(response.headers.get('set-cookie')).toContain('merkur_refresh=reset');
+    expect(response.headers.get('set-cookie')).toContain('__Host-merkur_refresh=reset');
     expect(await response.json()).toEqual({
       accessToken: 'access-token',
       userId: 'user-1',
@@ -1009,7 +1009,7 @@ describe('password reset routes', () => {
     ).handle(request('/api/auth/reset/finish', resetFinishBody()));
 
     expect(response.status).toBe(200);
-    expect(response.headers.get('set-cookie')).toContain('merkur_refresh=reset');
+    expect(response.headers.get('set-cookie')).toContain('__Host-merkur_refresh=reset');
   });
 
   test('an expired or foreign flow is one external error at every step', async () => {
@@ -1084,7 +1084,7 @@ function issuedSession() {
     delegationId: 'delegation-1',
     delegationExpiresAt: 2_592_001_000,
     serverTimeMs: 1_000,
-    refreshCookieHeader: 'merkur_refresh=issued; HttpOnly; Path=/',
+    refreshCookieHeader: '__Host-merkur_refresh=issued; HttpOnly; Path=/',
     deletionCancelled: false,
   };
 }

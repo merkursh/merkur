@@ -518,7 +518,7 @@ describe('AuthService user-root OPAQUE flows', () => {
       Effect.runPromise(
         service.logout({ actorCertificate: actor.certificate, revocation: selfRevocation }),
       ),
-    ).resolves.toBe('merkur_refresh=;Max-Age=0;Path=/api/auth;SameSite=Strict;Secure;HttpOnly');
+    ).resolves.toBe('__Host-merkur_refresh=;Max-Age=0;Path=/;SameSite=Strict;Secure;HttpOnly');
 
     expect(
       await db.selectFrom('delegation_revocations').select('nonce').orderBy('nonce').execute(),

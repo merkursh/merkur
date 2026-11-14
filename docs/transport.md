@@ -76,8 +76,8 @@ input records and display grants that the daemon accepts from a browser.
 
 The native client uses the existing `browser` wire role and a root-signed account delegation.
 It sends its canonical account `Origin` on account requests and WebTransport connections;
-it does not synthesize browser fetch-metadata headers. Refresh uses the same `merkur_refresh`
-cookie contract, carried by the native account adapter and stored through the platform's
+it does not synthesize browser fetch-metadata headers. Refresh uses the same
+`__Host-merkur_refresh` cookie contract, carried by the native account adapter and stored through the platform's
 credential custody. Certificate hashes from the issued edge coordinates pin the carrier, and
 each renewal's answer replaces them.
 Device kind and platform labels identify it as Merkur TUI in the account's session list;

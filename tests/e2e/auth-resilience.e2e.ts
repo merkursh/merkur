@@ -19,7 +19,7 @@ import { expect, test } from './fixtures/test';
 const AUTH_START_PATH = '/api/auth/start';
 const REFRESH_PATH = '/api/auth/refresh';
 const LOGOUT_PATH = '/api/auth/logout';
-const REFRESH_COOKIE_NAME = 'merkur_refresh';
+const REFRESH_COOKIE_NAME = '__Host-merkur_refresh';
 const PASSWORD = 'Password123!';
 const WRONG_PASSWORD = 'WrongPassword123!';
 const AUTH_FEEDBACK = 'Unable to continue. Check your username and password, then try again.';
@@ -94,7 +94,7 @@ function expectHardenedRefreshCookie(setCookieHeader: string): void {
 
   expect(refreshCookiePair(setCookieHeader)).not.toBe(`${REFRESH_COOKIE_NAME}=`);
   expect(maxAge).toMatch(/^Max-Age=\d+$/);
-  expect(attributes).toContain('Path=/api/auth');
+  expect(attributes).toContain('Path=/');
   expect(attributes).toContain('SameSite=Strict');
   expect(attributes).toContain('Secure');
   expect(attributes).toContain('HttpOnly');
@@ -137,7 +137,7 @@ test.describe('OPAQUE account and trusted-browser resilience', () => {
     expect(cookie).toMatchObject({
       domain: '127.0.0.1',
       httpOnly: true,
-      path: '/api/auth',
+      path: '/',
       sameSite: 'Strict',
       secure: true,
     });
