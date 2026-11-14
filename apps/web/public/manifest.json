@@ -1,6 +1,7 @@
 {
   "name": "Merkur",
   "short_name": "Merkur",
+  "id": "/",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#08080c",
