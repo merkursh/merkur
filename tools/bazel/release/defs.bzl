@@ -177,35 +177,28 @@ With an `entry`, the arguments follow `bun run <entry>`.""",
 def _daemon_archive_impl(ctx):
     archive = ctx.actions.declare_file("merkur-daemon-%s.tar.gz" % ctx.attr.platform)
     entries = {name: target.files.to_list()[0] for target, name in ctx.attr.executables.items()}
-    ctx.actions.run_shell(
-        command = """python3 - "$@" <<'EOF'
-import gzip, io, sys, tarfile
-out, *pairs = sys.argv[1:]
-buffer = io.BytesIO()
-with tarfile.open(fileobj=buffer, mode='w', format=tarfile.USTAR_FORMAT) as archive:
-    for name, path in sorted(zip(pairs[0::2], pairs[1::2])):
-        with open(path, 'rb') as source:
-            body = source.read()
-        info = tarfile.TarInfo(name)
-        info.size = len(body)
-        info.mode = 0o755
-        archive.addfile(info, io.BytesIO(body))
-with open(out, 'wb') as target, gzip.GzipFile(fileobj=target, mode='wb', mtime=0) as packed:
-    packed.write(buffer.getvalue())
-EOF
-""",
-        arguments = [archive.path] + [part for name, file in sorted(entries.items()) for part in [name, file.path]],
-        inputs = entries.values(),
+    ctx.actions.run(
+        executable = ctx.file._bun,
+        arguments = [ctx.file._archive.path, "files", archive.path] +
+                    [part for name, file in sorted(entries.items()) for part in [name, file.path]],
+        inputs = entries.values() + [ctx.file._archive],
         outputs = [archive],
         mnemonic = "DaemonArchive",
         progress_message = "Packing %{label}",
     )
     return [DefaultInfo(files = depset([archive]))]
 
+# The build's own Bun writes an archive (`scripts/release-archive.ts`): no tar, gzip or zlib of
+# the host's reaches bytes the release signs.
+_ARCHIVE_ATTRS = {
+    "_archive": attr.label(default = "//scripts:release-archive.ts", allow_single_file = True),
+    "_bun": attr.label(default = "//tools/bazel/bun", allow_single_file = True, cfg = "exec"),
+}
+
 daemon_archive = rule(
     implementation = _daemon_archive_impl,
     doc = "The release archive: each executable by its name, owner root, mode 0755, no dates.",
-    attrs = {
+    attrs = _ARCHIVE_ATTRS | {
         "executables": attr.label_keyed_string_dict(mandatory = True),
         "platform": attr.string(mandatory = True),
     },
@@ -233,29 +226,11 @@ An unset setting names no variable, so a crate's `option_env!` reads it as absen
 
 def _directory_archive_impl(ctx):
     archive = ctx.actions.declare_file(ctx.attr.out)
-    ctx.actions.run_shell(
-        command = """python3 - "$@" <<'PY'
-import gzip, io, os, sys, tarfile
-root, out, *executables = sys.argv[1:]
-buffer = io.BytesIO()
-with tarfile.open(fileobj=buffer, mode='w', format=tarfile.PAX_FORMAT) as archive:
-    for directory, names, files in os.walk(root):
-        names.sort()
-        for name in sorted(files):
-            path = os.path.join(directory, name)
-            relative = os.path.relpath(path, root)
-            with open(path, 'rb') as source:
-                body = source.read()
-            info = tarfile.TarInfo('./' + relative)
-            info.size = len(body)
-            info.mode = 0o755 if relative in executables else 0o644
-            archive.addfile(info, io.BytesIO(body))
-with open(out, 'wb') as target, gzip.GzipFile(fileobj=target, mode='wb', mtime=0) as packed:
-    packed.write(buffer.getvalue())
-PY
-""",
-        arguments = [ctx.file.directory.path, archive.path] + ctx.attr.executables,
-        inputs = [ctx.file.directory],
+    ctx.actions.run(
+        executable = ctx.file._bun,
+        arguments = [ctx.file._archive.path, "directory", archive.path, ctx.file.directory.path] +
+                    ctx.attr.executables,
+        inputs = [ctx.file.directory, ctx.file._archive],
         outputs = [archive],
         mnemonic = "DirectoryArchive",
         progress_message = "Packing %{label}",
@@ -265,7 +240,7 @@ PY
 directory_archive = rule(
     implementation = _directory_archive_impl,
     doc = "A directory as a `.tar.gz` of `./` paths: owner root, no dates, 0644 but `executables`.",
-    attrs = {
+    attrs = _ARCHIVE_ATTRS | {
         "directory": attr.label(allow_single_file = True, mandatory = True),
         "executables": attr.string_list(doc = "Paths in the directory installed 0755."),
         "out": attr.string(mandatory = True),

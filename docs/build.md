@@ -203,6 +203,11 @@ command line's configuration. The release identity arrives as settings
 | `:site` | The website's `site-server` and `dist/`, on Linux x64. |
 | `:service_binaries` | `bazel run` installs the edge and STUN release binaries into `dist/services`, which the release ships to the service hosts. |
 
+The build's own Bun writes the archives (`scripts/release-archive.ts`): ustar entries in path
+order, owned by root and undated, in a gzip member whose header names no time and no operating
+system. No tar, gzip or zlib of the host's reaches them, so an archive is a function of its
+entries and the pinned Bun.
+
 ## Baselines
 
 The ratchets hold the tree to committed baselines and never raise them: fix the code. A

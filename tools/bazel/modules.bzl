@@ -7795,6 +7795,16 @@ MODULES = {
             "//:package.json.module",
             ":tsconfig.json.module",
         ],
+        "release-archive.test.ts": [
+            "//:package.json.module",
+            ":release-archive.ts.module",
+            ":test-process.ts.module",
+            ":tsconfig.json.module",
+        ],
+        "release-archive.ts": [
+            "//:package.json.module",
+            ":tsconfig.json.module",
+        ],
         "release-seed.ts": [
             "//:package.json.module",
             ":tsconfig.json.module",
@@ -11156,6 +11166,8 @@ TYPE_INPUTS = {
             "profile-project.test.ts",
             "profile-project.ts",
             "prose-rules.ts",
+            "release-archive.test.ts",
+            "release-archive.ts",
             "release-seed.ts",
             "render-mail-lockup.ts",
             "run-auth-continue-rate-limit-benchmark.test.ts",
