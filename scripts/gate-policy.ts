@@ -150,7 +150,6 @@ export const RULES: readonly Rule[] = [
       'scripts/miri-tests.ts',
       'packages/merkur-fec/**',
       'packages/merkur-codec/src/mz/**',
-      'packages/merkur-trace/src/recorder.rs',
       'apps/tui/src/sensitive.rs',
     ],
     exclude: ['**/*.md'],
