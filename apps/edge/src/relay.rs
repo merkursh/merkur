@@ -90,6 +90,10 @@ const DATAGRAM_RECEIVE_BUFFER_BYTES: usize = 64 * 1024;
 const HTTP3_CONTROL_UNI_STREAMS: usize = 3;
 const MAX_PEER_UNI_STREAMS: usize =
     MAX_RELIABLE_LANES_PER_PEER + MAX_FINITE_STREAMS_PER_PEER + HTTP3_CONTROL_UNI_STREAMS;
+/// The WebTransport CONNECT request, the routing preface, and the one stream a
+/// role opens beside it: a daemon's delivery quote or a browser candidate's
+/// proof. Lanes are unidirectional, so no peer has a use for a fourth.
+const MAX_PEER_BIDI_STREAMS: u32 = 3;
 
 /// Latency-tuned QUIC transport parameters (mirrors
 /// `tuned_quic_transport_config` in the daemon dataplane): a 100ms
@@ -111,6 +115,7 @@ fn tuned_quic_transport_config() -> wtransport::config::QuicTransportConfig {
         .datagram_send_buffer_size(DATAGRAM_SEND_BUFFER_BYTES)
         .datagram_receive_buffer_size(Some(DATAGRAM_RECEIVE_BUFFER_BYTES))
         .max_concurrent_uni_streams((MAX_PEER_UNI_STREAMS as u32).into())
+        .max_concurrent_bidi_streams(MAX_PEER_BIDI_STREAMS.into())
         .keep_alive_interval(Some(KEEP_ALIVE))
         .max_idle_timeout(Some(
             wtransport::quinn::IdleTimeout::try_from(MAX_IDLE)

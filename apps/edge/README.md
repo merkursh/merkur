@@ -161,6 +161,12 @@ shared by source network, an IPv4 /24 or an IPv6 /48:
 The Retry-token key derives from the endpoint secret, so a certificate reload or a restart
 within a token's 15-second lifetime still accepts the tokens it issued.
 
+A place bounds memory as well as count. Until its preface names a role, a connection has
+64 KiB of stream credit over at most three bidirectional and 40 unidirectional streams, and a
+64 KiB datagram buffer. The transport's stream reassembly holds a small multiple of the credit
+the frames spent and no more: a short frame is copied to the offsets it covers, so one sent
+twice, or a byte apart from the next, costs what one contiguous frame of that extent would.
+
 ### Datagrams
 
 Datagrams carry the latency-sensitive path: display deltas, input and their

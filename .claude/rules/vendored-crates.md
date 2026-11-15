@@ -59,7 +59,14 @@ transport patches are deliberately not workspace members; read it before moving 
   (`careful_resume`) jumps to half of it once its own backlog exceeds its whole window, paced,
   then keeps or retreats from the jump as the RFC's phases decide.
   `Controller::resume_window` hands each phase's window back; Bbr refuses it and never
-  resumes. Move it with both Rust transport crates and the lockfile.
+  resumes. Its stream reassembly (`connection/assembler.rs`) is its own, not upstream's
+  heap: contiguous data sits in a queue, a frame is retained only when it is at least 256
+  bytes and most of its packet, every other byte is copied (behind the queue, or into
+  offset-addressed pages past a gap), and retained frames past a gap stay disjoint. What a
+  stream holds is therefore bounded by the credit its frames spent, duplicates and gaps cost
+  nothing more, no frame is refused, and nothing is compacted. An unordered read is given
+  chunks in stream order. A merge takes upstream's assembler tests, never its assembler.
+  Move it with both Rust transport crates and the lockfile.
 - `quinn-patch`'s connection driver never holds the connection-state lock across socket I/O,
   and mutating guards publish the connection's `DeliveryState` on release for lock-free
   reads (`Connection::delivery_state`, `is_closed`). Incoming datagram guards expose no

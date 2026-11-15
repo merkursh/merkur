@@ -120,13 +120,12 @@ impl RecvStream<'_> {
     /// offset in the stream. If `ordered` is `false`, segments may be received in any order, and
     /// the `Chunk`'s `offset` field can be used to determine ordering in the caller.
     ///
-    /// While most applications will prefer to consume stream data in order, unordered reads can
-    /// improve performance when packet loss occurs and data cannot be retransmitted before the flow
-    /// control window is filled. On any given stream, you can switch from ordered to unordered
-    /// reads, but ordered reads on streams that have seen previous unordered reads will return
-    /// `ReadError::IllegalOrderedRead`.
+    /// Segments are in fact yielded in stream order whatever `ordered` says, so ordered and
+    /// unordered reads can be mixed freely. Yielding them out of order would mean remembering
+    /// every range read ahead of the stream, which no flow-control credit bounds.
     pub fn read(&mut self, ordered: bool) -> Result<Chunks<'_>, ReadableError> {
-        Chunks::new(self.id, ordered, self.state, self.pending)
+        let _ = ordered;
+        Chunks::new(self.id, self.state, self.pending)
     }
 
     /// Stop accepting data on the given receive stream

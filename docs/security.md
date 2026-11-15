@@ -84,7 +84,10 @@ and it has 10 seconds from its first packet to present the ticket. While the poo
 address no QUIC Retry has proven is sent a stateless Retry, so spoofed sources hold nothing. A
 proven connection takes the place of an unproven one, or of the network holding the most while
 its own holds fewer. A flood can therefore fill only that pool, and costs a client one round
-trip only while it lasts ([edge README](../apps/edge/README.md#before-the-ticket)).
+trip only while it lasts ([edge README](../apps/edge/README.md#before-the-ticket)). What one
+place can make the edge hold is fixed too: 64 KiB of stream credit and as much of datagram
+buffer, and stream reassembly keeps no more than a small multiple of the credit its frames
+spent, however they are fragmented, gapped or repeated.
 
 Every ticket also names its account as an opaque tenant (an HMAC of the account id), and the
 edge shares its session labels, candidate bridges, and process-wide reliable and finite byte

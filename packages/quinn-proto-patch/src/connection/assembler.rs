@@ -1,27 +1,35 @@
 use std::{
-    cmp::{Ordering, max},
-    collections::{BinaryHeap, binary_heap::PeekMut},
+    cmp::Ordering,
+    collections::{BTreeMap, VecDeque},
     mem,
 };
 
 use bytes::{Buf, Bytes, BytesMut};
 
-use crate::range_set::RangeSet;
-
 /// Helper to assemble unordered stream frames into an ordered stream
+///
+/// What it holds is bounded by the flow-control credit its frames spent, whatever their shape,
+/// and each frame costs a bounded amount of work. No frame is refused.
+///
+/// Data that continues the stream joins a queue the reader takes from the front of. A frame
+/// that is long and fills most of its packet is retained as received. Any other is copied onto
+/// the queue's last block, so a run of short frames is read as one chunk and none holds a
+/// packet for a few bytes. Data past a gap waits apart: retained frames in a map that keeps
+/// them disjoint, so a byte sent twice is held once, and all else in [`Pages`]. When the gap
+/// closes, what waited joins the queue.
+///
+/// Chunks are delivered in stream order, whether or not the reader asked for that.
 #[derive(Debug, Default)]
 pub(super) struct Assembler {
-    state: State,
-    data: BinaryHeap<Buffer>,
-    /// Total number of buffered bytes, including duplicates in ordered mode.
-    buffered: usize,
-    /// Estimated number of allocated bytes, will never be less than `buffered`.
-    allocated: usize,
-    /// Number of bytes read by the application. When only ordered reads have been used, this is the
-    /// length of the contiguous prefix of the stream which has been consumed by the application,
-    /// aka the stream offset.
+    /// Stream offset of the next byte the application reads
     bytes_read: u64,
-    end: u64,
+    /// Stream offset the contiguous data ends at: `bytes_read` plus what `ready` holds
+    frontier: u64,
+    ready: Ready,
+    /// Retained frames past a gap, by offset, none overlapping another
+    ahead: BTreeMap<u64, Bytes>,
+    /// Copied bytes past a gap
+    pages: Pages,
 }
 
 impl Assembler {
@@ -31,196 +39,105 @@ impl Assembler {
 
     /// Reset to the initial state
     pub(super) fn reinit(&mut self) {
-        let old_data = mem::take(&mut self.data);
+        let mut chunks = mem::take(&mut self.ready.chunks);
+        chunks.clear();
         *self = Self::default();
-        self.data = old_data;
-        self.data.clear();
+        self.ready.chunks = chunks;
     }
 
-    pub(super) fn ensure_ordering(&mut self, ordered: bool) -> Result<(), IllegalOrderedRead> {
-        if ordered && !self.state.is_ordered() {
-            return Err(IllegalOrderedRead);
-        } else if !ordered && self.state.is_ordered() {
-            // Enter unordered mode
-            if !self.data.is_empty() {
-                // Get rid of possible duplicates
-                self.defragment();
-            }
-            let mut recvd = RangeSet::new();
-            recvd.insert(0..self.bytes_read);
-            for chunk in &self.data {
-                recvd.insert(chunk.offset..chunk.offset + chunk.bytes.len() as u64);
-            }
-            self.state = State::Unordered { recvd };
-        }
-        Ok(())
+    /// Get the next chunk, at most `max_length` bytes of it
+    pub(super) fn read(&mut self, max_length: usize) -> Option<Chunk> {
+        let offset = self.bytes_read;
+        let bytes = self.ready.take(max_length)?;
+        self.bytes_read += bytes.len() as u64;
+        Some(Chunk::new(offset, bytes))
     }
 
-    /// Get the the next chunk
-    pub(super) fn read(&mut self, max_length: usize, ordered: bool) -> Option<Chunk> {
-        loop {
-            let mut chunk = self.data.peek_mut()?;
-
-            if ordered {
-                if chunk.offset > self.bytes_read {
-                    // Next chunk is after current read index
-                    return None;
-                } else if (chunk.offset + chunk.bytes.len() as u64) <= self.bytes_read {
-                    // Next chunk is useless as the read index is beyond its end
-                    self.buffered -= chunk.bytes.len();
-                    self.allocated -= chunk.allocation_size;
-                    PeekMut::pop(chunk);
-                    continue;
-                }
-
-                // Determine `start` and `len` of the slice of useful data in chunk
-                let start = (self.bytes_read - chunk.offset) as usize;
-                if start > 0 {
-                    chunk.bytes.advance(start);
-                    chunk.offset += start as u64;
-                    self.buffered -= start;
-                }
-            }
-
-            return Some(if max_length < chunk.bytes.len() {
-                self.bytes_read += max_length as u64;
-                let offset = chunk.offset;
-                chunk.offset += max_length as u64;
-                self.buffered -= max_length;
-                Chunk::new(offset, chunk.bytes.split_to(max_length))
-            } else {
-                self.bytes_read += chunk.bytes.len() as u64;
-                self.buffered -= chunk.bytes.len();
-                self.allocated -= chunk.allocation_size;
-                let chunk = PeekMut::pop(chunk);
-                Chunk::new(chunk.offset, chunk.bytes)
-            });
-        }
-    }
-
-    /// Copy fragmented chunk data to new chunks backed by a single buffer
-    ///
-    /// This makes sure we're not unnecessarily holding on to many larger allocations.
-    /// We merge contiguous chunks in the process of doing so.
-    fn defragment(&mut self) {
-        // Chunks smaller than min_chunk_size are merged regardless of fragmentation
-        let min_chunk_size = max(self.buffered.div_ceil(MAX_CHUNKS), MIN_RETAINED_CHUNK_SIZE);
-        let new = BinaryHeap::with_capacity(self.data.len());
-        let old = mem::replace(&mut self.data, new);
-        let mut buffers = old.into_sorted_vec();
-        self.buffered = 0;
-        let mut fragmented_buffered = 0;
-        let mut offset = 0;
-        for chunk in buffers.iter_mut().rev() {
-            chunk.try_mark_defragment(offset);
-            let size = chunk.bytes.len();
-            offset = chunk.offset + size as u64;
-            self.buffered += size;
-            if !chunk.defragmented || size < min_chunk_size {
-                fragmented_buffered += size;
-            }
-        }
-        self.allocated = self.buffered;
-        let mut buffer = BytesMut::with_capacity(fragmented_buffered);
-        let mut offset = 0;
-        for chunk in buffers.into_iter().rev() {
-            // bytes might be empty after try_mark_defragment
-            if chunk.bytes.is_empty() {
-                continue;
-            }
-            if chunk.defragmented && chunk.bytes.len() >= min_chunk_size {
-                self.data.push(chunk);
-                continue;
-            }
-            // Overlap is resolved by try_mark_defragment
-            if chunk.offset != offset + (buffer.len() as u64) {
-                if !buffer.is_empty() {
-                    self.data
-                        .push(Buffer::new_defragmented(offset, buffer.split().freeze()));
-                }
-                offset = chunk.offset;
-            }
-            buffer.extend_from_slice(&chunk.bytes);
-        }
-        if !buffer.is_empty() {
-            self.data
-                .push(Buffer::new_defragmented(offset, buffer.split().freeze()));
-        }
-    }
-
-    // Note: If a packet contains many frames from the same stream, the estimated over-allocation
-    // will be much higher because we are counting the same allocation multiple times.
-    pub(super) fn insert(
-        &mut self,
-        mut offset: u64,
-        mut bytes: Bytes,
-        allocation_size: usize,
-    ) -> Result<(), TooManyChunks> {
+    /// Hold the stream data of one frame, from a packet whose payload was `allocation_size`
+    /// bytes
+    pub(super) fn insert(&mut self, offset: u64, mut bytes: Bytes, allocation_size: usize) {
         debug_assert!(
             bytes.len() <= allocation_size,
             "allocation_size less than bytes.len(): {:?} < {:?}",
             allocation_size,
             bytes.len()
         );
-        self.end = self.end.max(offset + bytes.len() as u64);
-        if let State::Unordered { ref mut recvd } = self.state {
-            // Discard duplicate data
-            for duplicate in recvd.replace(offset..offset + bytes.len() as u64) {
-                if duplicate.start > offset {
-                    let buffer = Buffer::new(
-                        offset,
-                        bytes.split_to((duplicate.start - offset) as usize),
-                        allocation_size,
-                    );
-                    self.buffered += buffer.bytes.len();
-                    self.allocated += buffer.allocation_size;
-                    self.data.push(buffer);
-                    offset = duplicate.start;
+        let end = offset + bytes.len() as u64;
+        if end <= self.frontier || bytes.is_empty() {
+            // Read already, or held already
+            return;
+        }
+        if offset > self.frontier {
+            self.hold_ahead(offset, bytes, allocation_size);
+            return;
+        }
+        bytes.advance((self.frontier - offset) as usize);
+        self.frontier = end;
+        // With nothing queued, the frame is the one chunk a reader that keeps up takes before
+        // the next arrives, and copying it would buy nothing.
+        if retains(bytes.len(), allocation_size) || self.ready.is_empty() {
+            self.ready.push(bytes);
+        } else {
+            self.ready.copy(&bytes);
+        }
+        if !(self.ahead.is_empty() && self.pages.0.is_empty()) {
+            self.absorb();
+        }
+    }
+
+    /// Hold a frame that starts past the contiguous data, less what `ahead` already covers
+    fn hold_ahead(&mut self, offset: u64, bytes: Bytes, allocation_size: usize) {
+        let end = offset + bytes.len() as u64;
+        let mut at = offset;
+        if let Some((&held, frame)) = self.ahead.range(..=at).next_back() {
+            at = at.max(held + frame.len() as u64);
+        }
+        while at < end {
+            let next = self
+                .ahead
+                .range(at..end)
+                .next()
+                .map(|(&held, frame)| (held, held + frame.len() as u64));
+            let until = next.map_or(end, |(held, _)| held);
+            if at < until {
+                let piece = bytes.slice((at - offset) as usize..(until - offset) as usize);
+                if retains(piece.len(), allocation_size) {
+                    self.ahead.insert(at, piece);
+                } else {
+                    self.pages.write(at, &piece);
                 }
-                bytes.advance((duplicate.end - offset) as usize);
-                offset = duplicate.end;
             }
-        } else if offset < self.bytes_read {
-            if (offset + bytes.len() as u64) <= self.bytes_read {
-                return Ok(());
-            } else {
-                let diff = self.bytes_read - offset;
-                offset += diff;
-                bytes.advance(diff as usize);
+            match next {
+                Some((_, held_end)) => at = held_end,
+                None => break,
             }
         }
+    }
 
-        // No early return when empty: the dedup loop above may already have pushed chunks.
-        if !bytes.is_empty() {
-            let buffer = Buffer::new(offset, bytes, allocation_size);
-            self.buffered += buffer.bytes.len();
-            self.allocated += buffer.allocation_size;
-            self.data.push(buffer);
-        }
-        // `self.buffered` also counts duplicate bytes, therefore we use
-        // `self.end - self.bytes_read` as an upper bound of buffered unique
-        // bytes. This will cause a defragmentation if the amount of duplicate
-        // bytes exceedes a proportion of the receive window size.
-        let buffered = self.buffered.min((self.end - self.bytes_read) as usize);
-        let over_allocation = self.allocated - buffered;
-        // Rationale: on the one hand, we want to defragment rarely, ideally never
-        // in non-pathological scenarios. However, a pathological or malicious
-        // peer could send us one-byte frames, and since we use reference-counted
-        // buffers in order to prevent copying, this could result in keeping a lot
-        // of memory allocated. This limits over-allocation in proportion to the
-        // buffered data. The constants are chosen somewhat arbitrarily and try to
-        // balance between defragmentation overhead and over-allocation.
-        let threshold = 32768.max(buffered * 3 / 2);
-        // Small gapped frames hold over-allocation below the threshold, so bound the count too.
-        if over_allocation > threshold || self.data.len() > COMPACT_THRESHOLD {
-            self.defragment();
-            // ngtcp2 uses a threshold of 4000 -- try to be a little more conservative?
-            if self.data.len() > MAX_CHUNKS {
-                return Err(TooManyChunks);
+    /// Queue what waited past a gap, as far as the contiguous data now reaches it
+    fn absorb(&mut self) {
+        loop {
+            if let Some(held) = self.ahead.first_entry() {
+                if *held.key() <= self.frontier {
+                    let (offset, mut bytes) = held.remove_entry();
+                    let end = offset + bytes.len() as u64;
+                    if end > self.frontier {
+                        bytes.advance((self.frontier - offset) as usize);
+                        self.frontier = end;
+                        self.ready.push(bytes);
+                    }
+                    continue;
+                }
             }
+            let copied = self
+                .pages
+                .run(self.frontier, |bytes| self.ready.copy(bytes));
+            if copied == 0 {
+                break;
+            }
+            self.frontier += copied;
         }
-
-        Ok(())
+        self.pages.release_before(self.frontier);
     }
 
     /// Number of bytes consumed by the application
@@ -230,9 +147,213 @@ impl Assembler {
 
     /// Discard all buffered data
     pub(super) fn clear(&mut self) {
-        self.data.clear();
-        self.buffered = 0;
-        self.allocated = 0;
+        self.ready.chunks.clear();
+        self.ready.tail = BytesMut::new();
+        self.ahead.clear();
+        self.pages = Pages::default();
+        self.frontier = self.bytes_read;
+    }
+
+    /// Bytes held for buffered data and its bookkeeping, taking each retained frame as its
+    /// own length
+    #[cfg(test)]
+    fn footprint(&self) -> usize {
+        let frames = self.ready.chunks.iter().chain(self.ahead.values());
+        frames.map(Bytes::len).sum::<usize>()
+            + self.ready.chunks.len() * mem::size_of::<Bytes>()
+            + self.ready.tail.capacity()
+            + self.ahead.len() * mem::size_of::<(u64, Bytes)>()
+            + self.pages.0.len() * (mem::size_of::<Page>() + mem::size_of::<(u64, Box<Page>)>())
+    }
+}
+
+/// Whether a frame of `len` stream bytes is kept as received rather than copied
+///
+/// Kept, it costs a chunk and holds the packet it arrived in, so it must be long enough to
+/// outweigh the first and fill enough of the packet to outweigh the rest of it.
+fn retains(len: usize, allocation_size: usize) -> bool {
+    len >= MIN_RETAINED && len * 6 / 5 >= allocation_size
+}
+
+/// The contiguous data a reader has yet to take, oldest first
+#[derive(Debug, Default)]
+struct Ready {
+    chunks: VecDeque<Bytes>,
+    /// Copied bytes that follow `chunks`
+    tail: BytesMut,
+}
+
+impl Ready {
+    fn is_empty(&self) -> bool {
+        self.chunks.is_empty() && self.tail.is_empty()
+    }
+
+    /// Queue a frame as received
+    fn push(&mut self, bytes: Bytes) {
+        self.seal();
+        self.chunks.push_back(bytes);
+    }
+
+    /// Queue a copy of `bytes`, in the block the bytes before them were copied to if it has
+    /// room
+    fn copy(&mut self, bytes: &[u8]) {
+        if self.tail.capacity() - self.tail.len() < bytes.len() {
+            // Twice the block that filled, so a long run of short frames costs few of them
+            let block = (2 * self.tail.len())
+                .clamp(MIN_BLOCK, MAX_BLOCK)
+                .max(bytes.len());
+            self.seal();
+            self.tail.reserve(block);
+        }
+        self.tail.extend_from_slice(bytes);
+    }
+
+    /// Turn the copied bytes into a chunk, for what follows not to be copied behind them
+    fn seal(&mut self) {
+        if !self.tail.is_empty() {
+            self.chunks.push_back(self.tail.split().freeze());
+        }
+    }
+
+    /// The oldest chunk, or its first `max_length` bytes
+    fn take(&mut self, max_length: usize) -> Option<Bytes> {
+        let bytes = match self.chunks.front_mut() {
+            Some(chunk) if max_length < chunk.len() => chunk.split_to(max_length),
+            Some(_) => self.chunks.pop_front()?,
+            None if self.tail.is_empty() => return None,
+            None => {
+                let len = self.tail.len().min(max_length);
+                self.tail.split_to(len).freeze()
+            }
+        };
+        if self.is_empty() {
+            // A drained stream keeps neither the rest of its block nor a long queue's slots
+            if self.tail.capacity() != 0 {
+                self.tail = BytesMut::new();
+            }
+            if self.chunks.capacity() > RETAINED_SLOTS {
+                self.chunks.shrink_to(RETAINED_SLOTS);
+            }
+        }
+        Some(bytes)
+    }
+}
+
+/// Stream bytes held at the offsets they cover
+///
+/// A page spans `PAGE_SIZE` stream offsets. The first byte written into that span creates it
+/// and the contiguous data passing its last held byte releases it, so a stream's pages number
+/// at most its extent past the contiguous data in pages, plus one. Writing a byte that is
+/// already held changes nothing.
+#[derive(Debug, Default)]
+struct Pages(BTreeMap<u64, Box<Page>>);
+
+impl Pages {
+    /// Hold `bytes` at `offset`
+    fn write(&mut self, mut offset: u64, mut bytes: &[u8]) {
+        while !bytes.is_empty() {
+            let at = (offset % PAGE_SIZE as u64) as usize;
+            let len = bytes.len().min(PAGE_SIZE - at);
+            let page = self
+                .0
+                .entry(offset / PAGE_SIZE as u64)
+                .or_insert_with(Page::empty);
+            page.bytes[at..at + len].copy_from_slice(&bytes[..len]);
+            page.hold(at, at + len);
+            offset += len as u64;
+            bytes = &bytes[len..];
+        }
+    }
+
+    /// Hand the bytes held contiguously from `offset` to `copy`, a page's worth at a time, and
+    /// return how many there were
+    fn run(&self, offset: u64, mut copy: impl FnMut(&[u8])) -> u64 {
+        let mut end = offset;
+        while let Some(page) = self.0.get(&(end / PAGE_SIZE as u64)) {
+            let at = (end % PAGE_SIZE as u64) as usize;
+            let held = page.run(at);
+            if held == 0 {
+                break;
+            }
+            copy(&page.bytes[at..at + held]);
+            end += held as u64;
+            if at + held < PAGE_SIZE {
+                break;
+            }
+        }
+        end - offset
+    }
+
+    /// Release every page that holds nothing at or past `offset`
+    fn release_before(&mut self, offset: u64) {
+        while let Some(page) = self.0.first_entry() {
+            let held = match page.key().cmp(&(offset / PAGE_SIZE as u64)) {
+                Ordering::Less => false,
+                Ordering::Equal => page
+                    .get()
+                    .next_held((offset % PAGE_SIZE as u64) as usize)
+                    .is_some(),
+                Ordering::Greater => true,
+            };
+            if held {
+                break;
+            }
+            page.remove();
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Page {
+    /// Which bytes are held, one bit each
+    held: [u64; PAGE_SIZE / 64],
+    bytes: [u8; PAGE_SIZE],
+}
+
+impl Page {
+    fn empty() -> Box<Self> {
+        Box::new(Self {
+            held: [0; PAGE_SIZE / 64],
+            bytes: [0; PAGE_SIZE],
+        })
+    }
+
+    fn hold(&mut self, from: usize, to: usize) {
+        let mut at = from;
+        while at < to {
+            let bit = at % 64;
+            let len = (64 - bit).min(to - at);
+            self.held[at / 64] |= (u64::MAX >> (64 - len)) << bit;
+            at += len;
+        }
+    }
+
+    /// How many bytes are held contiguously from `from`
+    fn run(&self, from: usize) -> usize {
+        let mut at = from;
+        while at < PAGE_SIZE {
+            let bit = at % 64;
+            let held = (!(self.held[at / 64] >> bit)).trailing_zeros() as usize;
+            at += held;
+            if held < 64 - bit {
+                break;
+            }
+        }
+        at - from
+    }
+
+    /// The first held byte at or past `from`
+    fn next_held(&self, from: usize) -> Option<usize> {
+        let mut at = from;
+        while at < PAGE_SIZE {
+            let bit = at % 64;
+            let word = self.held[at / 64] >> bit;
+            if word != 0 {
+                return Some(at + word.trailing_zeros() as usize);
+            }
+            at += 64 - bit;
+        }
+        None
     }
 }
 
@@ -251,126 +372,26 @@ impl Chunk {
     }
 }
 
-#[derive(Debug, Eq)]
-struct Buffer {
-    offset: u64,
-    bytes: Bytes,
-    /// Size of the allocation behind `bytes`, if `defragmented == false`.
-    /// Otherwise this will be set to `bytes.len()` by `try_mark_defragment`.
-    /// Will never be less than `bytes.len()`.
-    allocation_size: usize,
-    defragmented: bool,
-}
-
-impl Buffer {
-    /// Constructs a new fragmented Buffer
-    fn new(offset: u64, bytes: Bytes, allocation_size: usize) -> Self {
-        Self {
-            offset,
-            bytes,
-            allocation_size,
-            defragmented: false,
-        }
-    }
-
-    /// Constructs a new defragmented Buffer
-    fn new_defragmented(offset: u64, bytes: Bytes) -> Self {
-        let allocation_size = bytes.len();
-        Self {
-            offset,
-            bytes,
-            allocation_size,
-            defragmented: true,
-        }
-    }
-
-    /// Discards data before `offset` and flags `self` as defragmented if it has good utilization
-    fn try_mark_defragment(&mut self, offset: u64) {
-        let duplicate = offset.saturating_sub(self.offset) as usize;
-        self.offset = self.offset.max(offset);
-        if duplicate >= self.bytes.len() {
-            // All bytes are duplicate
-            self.bytes = Bytes::new();
-            self.defragmented = true;
-            self.allocation_size = 0;
-            return;
-        }
-        self.bytes.advance(duplicate);
-        // Make sure that fragmented buffers with high utilization become defragmented and
-        // defragmented buffers remain defragmented
-        self.defragmented = self.defragmented || self.bytes.len() * 6 / 5 >= self.allocation_size;
-        if self.defragmented {
-            // Make sure that defragmented buffers do not contribute to over-allocation
-            self.allocation_size = self.bytes.len();
-        }
-    }
-}
-
-impl Ord for Buffer {
-    // Invert ordering based on offset (max-heap, min offset first),
-    // prioritize longer chunks at the same offset.
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.offset
-            .cmp(&other.offset)
-            .reverse()
-            .then(self.bytes.len().cmp(&other.bytes.len()))
-    }
-}
-
-impl PartialOrd for Buffer {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl PartialEq for Buffer {
-    fn eq(&self, other: &Self) -> bool {
-        (self.offset, self.bytes.len()) == (other.offset, other.bytes.len())
-    }
-}
-
-#[derive(Debug, Default)]
-enum State {
-    #[default]
-    Ordered,
-    Unordered {
-        /// The set of offsets that have been received from the peer, including portions not yet
-        /// read by the application.
-        recvd: RangeSet,
-    },
-}
-
-impl State {
-    fn is_ordered(&self) -> bool {
-        matches!(self, Self::Ordered)
-    }
-}
-
-/// Error indicating that an ordered read was performed on a stream after an unordered read
-#[derive(Debug)]
-pub struct IllegalOrderedRead;
-
-/// Error indicating that too many chunks are buffered due to maliciously small/gapped frames
-#[derive(Debug)]
-pub(crate) struct TooManyChunks;
-
-/// Bound on the number of distinct spans kept for a stream
+/// Shortest frame retained as received rather than copied
 ///
-/// Independent of how much memory those spans over-allocate. A frame is rejected only
-/// if compaction cannot get the count back down to this.
-const MAX_CHUNKS: usize = 1024;
+/// A retained frame costs a chunk and holds its packet. From this length the stream data it
+/// carries outweighs both; below it, a peer could spend one byte of credit for each.
+const MIN_RETAINED: usize = 256;
 
-/// Minimum size of a defragmented chunk that is retained without coalescing.
+/// Stream offsets one page of [`Pages`] spans
 ///
-/// Chunks below this size will be copied on every compaction. 128 bytes balances
-/// being cheap to copy while reducing the overhead of many small buffer nodes.
-const MIN_RETAINED_CHUNK_SIZE: usize = 128;
+/// A page costs its size however little of it is held, so it is sized near the frames it
+/// serves: a byte past a gap holds one page, and a run of short frames fills each it touches.
+const PAGE_SIZE: usize = 256;
 
-/// Chunk count past which `insert` compacts before deciding whether to reject
-///
-/// Above `MAX_CHUNKS` so a flood of mergeable frames cannot force a defragmentation
-/// per frame.
-const COMPACT_THRESHOLD: usize = 2 * MAX_CHUNKS;
+/// Smallest block copied bytes are queued in
+const MIN_BLOCK: usize = 256;
+
+/// Largest block copied bytes are queued in, unless one frame needs more
+const MAX_BLOCK: usize = 4096;
+
+/// Chunk slots a drained stream keeps for its next data
+const RETAINED_SLOTS: usize = 32;
 
 #[cfg(test)]
 mod test {
@@ -381,25 +402,24 @@ mod test {
     fn assemble_ordered() {
         let mut x = Assembler::new();
         assert_matches!(next(&mut x, 32), None);
-        x.insert(0, Bytes::from_static(b"123"), 3).unwrap();
+        x.insert(0, Bytes::from_static(b"123"), 3);
         assert_matches!(next(&mut x, 1), Some(ref y) if &y[..] == b"1");
         assert_matches!(next(&mut x, 3), Some(ref y) if &y[..] == b"23");
-        x.insert(3, Bytes::from_static(b"456"), 3).unwrap();
+        x.insert(3, Bytes::from_static(b"456"), 3);
         assert_matches!(next(&mut x, 32), Some(ref y) if &y[..] == b"456");
-        x.insert(6, Bytes::from_static(b"789"), 3).unwrap();
-        x.insert(9, Bytes::from_static(b"10"), 2).unwrap();
+        x.insert(6, Bytes::from_static(b"789"), 3);
+        x.insert(9, Bytes::from_static(b"10"), 2);
         assert_matches!(next(&mut x, 32), Some(ref y) if &y[..] == b"789");
         assert_matches!(next(&mut x, 32), Some(ref y) if &y[..] == b"10");
         assert_matches!(next(&mut x, 32), None);
     }
 
     #[test]
-    fn assemble_unordered() {
+    fn assemble_out_of_order() {
         let mut x = Assembler::new();
-        x.ensure_ordering(false).unwrap();
-        x.insert(3, Bytes::from_static(b"456"), 3).unwrap();
+        x.insert(3, Bytes::from_static(b"456"), 3);
         assert_matches!(next(&mut x, 32), None);
-        x.insert(0, Bytes::from_static(b"123"), 3).unwrap();
+        x.insert(0, Bytes::from_static(b"123"), 3);
         assert_matches!(next(&mut x, 32), Some(ref y) if &y[..] == b"123");
         assert_matches!(next(&mut x, 32), Some(ref y) if &y[..] == b"456");
         assert_matches!(next(&mut x, 32), None);
@@ -408,18 +428,8 @@ mod test {
     #[test]
     fn assemble_duplicate() {
         let mut x = Assembler::new();
-        x.insert(0, Bytes::from_static(b"123"), 3).unwrap();
-        x.insert(0, Bytes::from_static(b"123"), 3).unwrap();
-        assert_matches!(next(&mut x, 32), Some(ref y) if &y[..] == b"123");
-        assert_matches!(next(&mut x, 32), None);
-    }
-
-    #[test]
-    fn assemble_duplicate_compact() {
-        let mut x = Assembler::new();
-        x.insert(0, Bytes::from_static(b"123"), 3).unwrap();
-        x.insert(0, Bytes::from_static(b"123"), 3).unwrap();
-        x.defragment();
+        x.insert(0, Bytes::from_static(b"123"), 3);
+        x.insert(0, Bytes::from_static(b"123"), 3);
         assert_matches!(next(&mut x, 32), Some(ref y) if &y[..] == b"123");
         assert_matches!(next(&mut x, 32), None);
     }
@@ -427,18 +437,8 @@ mod test {
     #[test]
     fn assemble_contained() {
         let mut x = Assembler::new();
-        x.insert(0, Bytes::from_static(b"12345"), 5).unwrap();
-        x.insert(1, Bytes::from_static(b"234"), 3).unwrap();
-        assert_matches!(next(&mut x, 32), Some(ref y) if &y[..] == b"12345");
-        assert_matches!(next(&mut x, 32), None);
-    }
-
-    #[test]
-    fn assemble_contained_compact() {
-        let mut x = Assembler::new();
-        x.insert(0, Bytes::from_static(b"12345"), 5).unwrap();
-        x.insert(1, Bytes::from_static(b"234"), 3).unwrap();
-        x.defragment();
+        x.insert(0, Bytes::from_static(b"12345"), 5);
+        x.insert(1, Bytes::from_static(b"234"), 3);
         assert_matches!(next(&mut x, 32), Some(ref y) if &y[..] == b"12345");
         assert_matches!(next(&mut x, 32), None);
     }
@@ -446,350 +446,495 @@ mod test {
     #[test]
     fn assemble_contains() {
         let mut x = Assembler::new();
-        x.insert(1, Bytes::from_static(b"234"), 3).unwrap();
-        x.insert(0, Bytes::from_static(b"12345"), 5).unwrap();
+        x.insert(1, Bytes::from_static(b"234"), 3);
+        x.insert(0, Bytes::from_static(b"12345"), 5);
         assert_matches!(next(&mut x, 32), Some(ref y) if &y[..] == b"12345");
         assert_matches!(next(&mut x, 32), None);
-    }
-
-    #[test]
-    fn assemble_contains_compact() {
-        let mut x = Assembler::new();
-        x.insert(1, Bytes::from_static(b"234"), 3).unwrap();
-        x.insert(0, Bytes::from_static(b"12345"), 5).unwrap();
-        x.defragment();
-        assert_matches!(next(&mut x, 32), Some(ref y) if &y[..] == b"12345");
-        assert_matches!(next(&mut x, 32), None);
+        assert_eq!(x.footprint(), 0);
     }
 
     #[test]
     fn assemble_overlapping() {
         let mut x = Assembler::new();
-        x.insert(0, Bytes::from_static(b"123"), 3).unwrap();
-        x.insert(1, Bytes::from_static(b"234"), 3).unwrap();
+        x.insert(0, Bytes::from_static(b"123"), 3);
+        x.insert(1, Bytes::from_static(b"234"), 3);
         assert_matches!(next(&mut x, 32), Some(ref y) if &y[..] == b"123");
         assert_matches!(next(&mut x, 32), Some(ref y) if &y[..] == b"4");
         assert_matches!(next(&mut x, 32), None);
     }
 
     #[test]
-    fn assemble_overlapping_compact() {
+    fn assemble_overlapping_retained() {
         let mut x = Assembler::new();
-        x.insert(0, Bytes::from_static(b"123"), 4).unwrap();
-        x.insert(1, Bytes::from_static(b"234"), 4).unwrap();
-        x.defragment();
-        assert_matches!(next(&mut x, 32), Some(ref y) if &y[..] == b"1234");
-        assert_matches!(next(&mut x, 32), None);
+        x.insert(0, stream(0, 300), 300);
+        x.insert(100, stream(100, 300), 300);
+        assert_eq!(x.read(usize::MAX), Some(Chunk::new(0, stream(0, 300))));
+        assert_eq!(x.read(usize::MAX), Some(Chunk::new(300, stream(300, 100))));
+        assert_eq!(x.read(usize::MAX), None);
     }
 
     #[test]
     fn assemble_complex() {
         let mut x = Assembler::new();
-        x.insert(0, Bytes::from_static(b"1"), 1).unwrap();
-        x.insert(2, Bytes::from_static(b"3"), 1).unwrap();
-        x.insert(4, Bytes::from_static(b"5"), 1).unwrap();
-        x.insert(0, Bytes::from_static(b"123456"), 6).unwrap();
-        assert_matches!(next(&mut x, 32), Some(ref y) if &y[..] == b"123456");
+        x.insert(0, Bytes::from_static(b"1"), 1);
+        x.insert(2, Bytes::from_static(b"3"), 1);
+        x.insert(4, Bytes::from_static(b"5"), 1);
+        x.insert(0, Bytes::from_static(b"123456"), 6);
+        assert_matches!(next(&mut x, 32), Some(ref y) if &y[..] == b"1");
+        assert_matches!(next(&mut x, 32), Some(ref y) if &y[..] == b"23456");
         assert_matches!(next(&mut x, 32), None);
-    }
-
-    #[test]
-    fn assemble_complex_compact() {
-        let mut x = Assembler::new();
-        x.insert(0, Bytes::from_static(b"1"), 1).unwrap();
-        x.insert(2, Bytes::from_static(b"3"), 1).unwrap();
-        x.insert(4, Bytes::from_static(b"5"), 1).unwrap();
-        x.insert(0, Bytes::from_static(b"123456"), 6).unwrap();
-        x.defragment();
-        assert_matches!(next(&mut x, 32), Some(ref y) if &y[..] == b"123456");
-        assert_matches!(next(&mut x, 32), None);
+        assert_eq!(x.footprint(), 0);
     }
 
     #[test]
     fn assemble_old() {
         let mut x = Assembler::new();
-        x.insert(0, Bytes::from_static(b"1234"), 4).unwrap();
+        x.insert(0, Bytes::from_static(b"1234"), 4);
         assert_matches!(next(&mut x, 32), Some(ref y) if &y[..] == b"1234");
-        x.insert(0, Bytes::from_static(b"1234"), 4).unwrap();
+        x.insert(0, Bytes::from_static(b"1234"), 4);
         assert_matches!(next(&mut x, 32), None);
     }
 
     #[test]
-    fn compact() {
+    fn a_gap_stops_the_reader_until_it_closes() {
         let mut x = Assembler::new();
-        x.insert(0, Bytes::from_static(b"abc"), 4).unwrap();
-        x.insert(3, Bytes::from_static(b"def"), 4).unwrap();
-        x.insert(9, Bytes::from_static(b"jkl"), 4).unwrap();
-        x.insert(12, Bytes::from_static(b"mno"), 4).unwrap();
-        x.defragment();
+        x.insert(0, Bytes::from_static(b"abc"), 4);
+        x.insert(3, Bytes::from_static(b"def"), 4);
+        x.insert(9, Bytes::from_static(b"jkl"), 4);
+        x.insert(12, Bytes::from_static(b"mno"), 4);
         assert_eq!(
-            next_unordered(&mut x),
-            Chunk::new(0, Bytes::from_static(b"abcdef"))
+            x.read(usize::MAX),
+            Some(Chunk::new(0, Bytes::from_static(b"abc")))
         );
         assert_eq!(
-            next_unordered(&mut x),
-            Chunk::new(9, Bytes::from_static(b"jklmno"))
+            x.read(usize::MAX),
+            Some(Chunk::new(3, Bytes::from_static(b"def")))
         );
+        assert_eq!(x.read(usize::MAX), None);
+        x.insert(6, Bytes::from_static(b"ghi"), 4);
+        assert_eq!(
+            x.read(usize::MAX),
+            Some(Chunk::new(6, Bytes::from_static(b"ghi")))
+        );
+        assert_eq!(
+            x.read(usize::MAX),
+            Some(Chunk::new(9, Bytes::from_static(b"jklmno")))
+        );
+        assert_eq!(x.read(usize::MAX), None);
+        assert_eq!(x.footprint(), 0);
     }
 
     #[test]
-    fn defrag_with_missing_prefix() {
+    fn read_chunk_by_chunk_as_frames_overlap() {
         let mut x = Assembler::new();
-        x.insert(3, Bytes::from_static(b"def"), 3).unwrap();
-        x.defragment();
-        assert_eq!(
-            next_unordered(&mut x),
-            Chunk::new(3, Bytes::from_static(b"def"))
-        );
-    }
-
-    #[test]
-    fn defrag_read_chunk() {
-        let mut x = Assembler::new();
-        x.insert(3, Bytes::from_static(b"def"), 4).unwrap();
-        x.insert(0, Bytes::from_static(b"abc"), 4).unwrap();
-        x.insert(7, Bytes::from_static(b"hij"), 4).unwrap();
-        x.insert(11, Bytes::from_static(b"lmn"), 4).unwrap();
-        x.defragment();
-        assert_matches!(x.read(usize::MAX, true), Some(ref y) if &y.bytes[..] == b"abcdef");
-        x.insert(5, Bytes::from_static(b"fghijklmn"), 9).unwrap();
-        assert_matches!(x.read(usize::MAX, true), Some(ref y) if &y.bytes[..] == b"ghijklmn");
-        x.insert(13, Bytes::from_static(b"nopq"), 4).unwrap();
-        assert_matches!(x.read(usize::MAX, true), Some(ref y) if &y.bytes[..] == b"opq");
-        x.insert(15, Bytes::from_static(b"pqrs"), 4).unwrap();
-        assert_matches!(x.read(usize::MAX, true), Some(ref y) if &y.bytes[..] == b"rs");
-        assert_matches!(x.read(usize::MAX, true), None);
-    }
-
-    #[test]
-    fn unordered_happy_path() {
-        let mut x = Assembler::new();
-        x.ensure_ordering(false).unwrap();
-        x.insert(0, Bytes::from_static(b"abc"), 3).unwrap();
-        assert_eq!(
-            next_unordered(&mut x),
-            Chunk::new(0, Bytes::from_static(b"abc"))
-        );
-        assert_eq!(x.read(usize::MAX, false), None);
-        x.insert(3, Bytes::from_static(b"def"), 3).unwrap();
-        assert_eq!(
-            next_unordered(&mut x),
-            Chunk::new(3, Bytes::from_static(b"def"))
-        );
-        assert_eq!(x.read(usize::MAX, false), None);
-    }
-
-    #[test]
-    fn unordered_dedup() {
-        let mut x = Assembler::new();
-        x.ensure_ordering(false).unwrap();
-        x.insert(3, Bytes::from_static(b"def"), 3).unwrap();
-        assert_eq!(
-            next_unordered(&mut x),
-            Chunk::new(3, Bytes::from_static(b"def"))
-        );
-        assert_eq!(x.read(usize::MAX, false), None);
-        x.insert(0, Bytes::from_static(b"a"), 1).unwrap();
-        x.insert(0, Bytes::from_static(b"abcdefghi"), 9).unwrap();
-        x.insert(0, Bytes::from_static(b"abcd"), 4).unwrap();
-        assert_eq!(
-            next_unordered(&mut x),
-            Chunk::new(0, Bytes::from_static(b"a"))
-        );
-        assert_eq!(
-            next_unordered(&mut x),
-            Chunk::new(1, Bytes::from_static(b"bc"))
-        );
-        assert_eq!(
-            next_unordered(&mut x),
-            Chunk::new(6, Bytes::from_static(b"ghi"))
-        );
-        assert_eq!(x.read(usize::MAX, false), None);
-        x.insert(8, Bytes::from_static(b"ijkl"), 4).unwrap();
-        assert_eq!(
-            next_unordered(&mut x),
-            Chunk::new(9, Bytes::from_static(b"jkl"))
-        );
-        assert_eq!(x.read(usize::MAX, false), None);
-        x.insert(12, Bytes::from_static(b"mno"), 3).unwrap();
-        assert_eq!(
-            next_unordered(&mut x),
-            Chunk::new(12, Bytes::from_static(b"mno"))
-        );
-        assert_eq!(x.read(usize::MAX, false), None);
-        x.insert(2, Bytes::from_static(b"cde"), 3).unwrap();
-        assert_eq!(x.read(usize::MAX, false), None);
+        x.insert(3, Bytes::from_static(b"def"), 4);
+        x.insert(0, Bytes::from_static(b"abc"), 4);
+        x.insert(7, Bytes::from_static(b"hij"), 4);
+        x.insert(11, Bytes::from_static(b"lmn"), 4);
+        assert_matches!(x.read(usize::MAX), Some(ref y) if &y.bytes[..] == b"abc");
+        assert_matches!(x.read(usize::MAX), Some(ref y) if &y.bytes[..] == b"def");
+        x.insert(5, Bytes::from_static(b"fghijklmn"), 9);
+        assert_matches!(x.read(usize::MAX), Some(ref y) if &y.bytes[..] == b"ghijklmn");
+        x.insert(13, Bytes::from_static(b"nopq"), 4);
+        assert_matches!(x.read(usize::MAX), Some(ref y) if &y.bytes[..] == b"opq");
+        x.insert(15, Bytes::from_static(b"pqrs"), 4);
+        assert_matches!(x.read(usize::MAX), Some(ref y) if &y.bytes[..] == b"rs");
+        assert_matches!(x.read(usize::MAX), None);
+        assert_eq!(x.footprint(), 0);
     }
 
     #[test]
     fn chunks_dedup() {
         let mut x = Assembler::new();
-        x.insert(3, Bytes::from_static(b"def"), 3).unwrap();
-        assert_eq!(x.read(usize::MAX, true), None);
-        x.insert(0, Bytes::from_static(b"a"), 1).unwrap();
-        x.insert(1, Bytes::from_static(b"bcdefghi"), 9).unwrap();
-        x.insert(0, Bytes::from_static(b"abcd"), 4).unwrap();
+        x.insert(3, Bytes::from_static(b"def"), 3);
+        assert_eq!(x.read(usize::MAX), None);
+        x.insert(0, Bytes::from_static(b"a"), 1);
+        x.insert(1, Bytes::from_static(b"bcdefghi"), 9);
+        x.insert(0, Bytes::from_static(b"abcd"), 4);
         assert_eq!(
-            x.read(usize::MAX, true),
-            Some(Chunk::new(0, Bytes::from_static(b"abcd")))
+            x.read(usize::MAX),
+            Some(Chunk::new(0, Bytes::from_static(b"a")))
         );
         assert_eq!(
-            x.read(usize::MAX, true),
-            Some(Chunk::new(4, Bytes::from_static(b"efghi")))
+            x.read(usize::MAX),
+            Some(Chunk::new(1, Bytes::from_static(b"bcdefghi")))
         );
-        assert_eq!(x.read(usize::MAX, true), None);
-        x.insert(8, Bytes::from_static(b"ijkl"), 4).unwrap();
+        assert_eq!(x.read(usize::MAX), None);
+        x.insert(8, Bytes::from_static(b"ijkl"), 4);
         assert_eq!(
-            x.read(usize::MAX, true),
+            x.read(usize::MAX),
             Some(Chunk::new(9, Bytes::from_static(b"jkl")))
         );
-        assert_eq!(x.read(usize::MAX, true), None);
-        x.insert(12, Bytes::from_static(b"mno"), 3).unwrap();
+        assert_eq!(x.read(usize::MAX), None);
+        x.insert(12, Bytes::from_static(b"mno"), 3);
         assert_eq!(
-            x.read(usize::MAX, true),
+            x.read(usize::MAX),
             Some(Chunk::new(12, Bytes::from_static(b"mno")))
         );
-        assert_eq!(x.read(usize::MAX, true), None);
-        x.insert(2, Bytes::from_static(b"cde"), 3).unwrap();
-        assert_eq!(x.read(usize::MAX, true), None);
+        assert_eq!(x.read(usize::MAX), None);
+        x.insert(2, Bytes::from_static(b"cde"), 3);
+        assert_eq!(x.read(usize::MAX), None);
+        assert_eq!(x.footprint(), 0);
     }
 
     #[test]
     fn ordered_eager_discard() {
         let mut x = Assembler::new();
-        x.insert(0, Bytes::from_static(b"abc"), 3).unwrap();
-        assert_eq!(x.data.len(), 1);
+        x.insert(0, Bytes::from_static(b"abc"), 3);
+        assert_eq!(x.ready.chunks.len(), 1);
         assert_eq!(
-            x.read(usize::MAX, true),
+            x.read(usize::MAX),
             Some(Chunk::new(0, Bytes::from_static(b"abc")))
         );
-        x.insert(0, Bytes::from_static(b"ab"), 2).unwrap();
-        assert_eq!(x.data.len(), 0);
-        x.insert(2, Bytes::from_static(b"cd"), 2).unwrap();
-        assert_eq!(
-            x.data.peek(),
-            Some(&Buffer::new(3, Bytes::from_static(b"d"), 2))
-        );
+        x.insert(0, Bytes::from_static(b"ab"), 2);
+        assert!(x.ready.is_empty());
+        x.insert(2, Bytes::from_static(b"cd"), 2);
+        assert_eq!(x.ready.chunks.front(), Some(&Bytes::from_static(b"d")));
+        assert_eq!(x.frontier, 4);
     }
 
     #[test]
-    fn ordered_insert_unordered_read() {
+    fn short_frames_behind_a_chunk_are_read_as_one() {
         let mut x = Assembler::new();
-        x.insert(0, Bytes::from_static(b"abc"), 3).unwrap();
-        x.insert(0, Bytes::from_static(b"abc"), 3).unwrap();
-        x.ensure_ordering(false).unwrap();
-        assert_eq!(
-            x.read(3, false),
-            Some(Chunk::new(0, Bytes::from_static(b"abc")))
-        );
-        assert_eq!(x.read(3, false), None);
+        for offset in (0..4000).step_by(40) {
+            x.insert(offset as u64, stream(offset, 40), 1200);
+        }
+        // The first found nothing queued and stayed as it arrived.
+        assert_eq!(x.read(usize::MAX), Some(Chunk::new(0, stream(0, 40))));
+        let mut read = 40;
+        let mut chunks = 0;
+        while let Some(chunk) = x.read(usize::MAX) {
+            assert_eq!(
+                chunk,
+                Chunk::new(read as u64, stream(read, chunk.bytes.len()))
+            );
+            read += chunk.bytes.len();
+            chunks += 1;
+        }
+        assert_eq!(read, 4000);
+        assert!(chunks <= 5, "{chunks} chunks for 99 frames");
+        assert_eq!(x.footprint(), 0);
     }
 
     #[test]
-    fn ordered_lossless_stream_is_not_rejected() {
+    fn a_frame_that_fills_little_of_its_packet_is_copied() {
+        let mut x = Assembler::new();
+        x.insert(0, stream(0, 300), 300);
+        // Long enough to retain, but a quarter of what it would hold.
+        x.insert(300, stream(300, 300), 1200);
+        x.insert(600, stream(600, 300), 310);
+        assert_eq!(x.ready.chunks.len(), 3);
+        assert_eq!(x.ready.chunks[1].len(), 300);
+        assert_eq!(x.read(usize::MAX), Some(Chunk::new(0, stream(0, 300))));
+        assert_eq!(x.read(usize::MAX), Some(Chunk::new(300, stream(300, 300))));
+        assert_eq!(x.read(usize::MAX), Some(Chunk::new(600, stream(600, 300))));
+        assert_eq!(x.read(usize::MAX), None);
+    }
+
+    #[test]
+    fn a_lossless_stream_of_short_frames_holds_about_its_bytes() {
         const FRAME_LEN: usize = 32;
+        const FRAMES: usize = 4096;
 
         let mut x = Assembler::new();
-        let data = Bytes::from(vec![0; FRAME_LEN]);
-        let mut offset = 0u64;
-        while offset < (2 * COMPACT_THRESHOLD * FRAME_LEN) as u64 {
-            x.insert(offset, data.clone(), FRAME_LEN)
-                .expect("contiguous lossless data must not be rejected");
-            offset += FRAME_LEN as u64;
+        for frame in 0..FRAMES {
+            let offset = frame * FRAME_LEN;
+            x.insert(offset as u64, stream(offset, FRAME_LEN), 1200);
         }
+        assert!(
+            x.footprint() <= FRAMES * FRAME_LEN * 5 / 4,
+            "{} bytes held for {} of stream",
+            x.footprint(),
+            FRAMES * FRAME_LEN
+        );
     }
 
     #[test]
-    fn defrag_respects_max_chunks_at_rounding_boundary() {
+    fn gapped_short_frames_hold_pages() {
         let mut x = Assembler::new();
-        let data = Bytes::from(vec![0; MIN_RETAINED_CHUNK_SIZE]);
-        let mut offset = 0;
-        // Fill with minimium sized chunks.
-        for _ in 0..MAX_CHUNKS {
-            x.insert(offset, data.clone(), data.len()).unwrap();
-            offset += data.len() as u64;
-        }
-        // Add 1 extra chunk, defragment must coalesce the previous
-        // chunks to stay within MAX_CHUNKS
-        x.insert(offset, Bytes::from_static(b"x"), 1).unwrap();
-        x.defragment();
-        assert!(x.data.len() <= MAX_CHUNKS);
-    }
-
-    #[test]
-    fn bounded_chunks_under_low_over_allocation() {
-        // Gapped frames whose `allocation_size` equals their length hold
-        // `over_allocation` at zero, so that trigger never fires.
-        let mut x = Assembler::new();
-        // Withhold offset 0 so an ordered reader can never drain anything.
+        // Withhold offset 0 so the reader can never drain anything.
         let mut offset = 1u64;
-        let mut result = Ok(());
-        for _ in 0..(MAX_CHUNKS * 8) {
-            result = x.insert(offset, Bytes::from_static(b"gap"), 3);
-            if result.is_err() {
-                break;
-            }
+        for _ in 0..8192 {
+            x.insert(offset, Bytes::from_static(b"gap"), 3);
             offset += 3 + 1; // 3 data bytes, 1 byte gap
         }
-        assert_matches!(result, Err(TooManyChunks));
+        assert!(x.ready.is_empty() && x.ahead.is_empty());
         assert!(
-            x.data.len() <= COMPACT_THRESHOLD + 1,
-            "chunk count {} exceeded the bound",
-            x.data.len()
+            x.pages.0.len() <= offset as usize / PAGE_SIZE + 1,
+            "{} pages for {offset} bytes of credit",
+            x.pages.0.len()
+        );
+        assert_eq!(x.read(usize::MAX), None);
+        x.insert(0, Bytes::from_static(b"g"), 1);
+        assert_eq!(
+            x.read(usize::MAX),
+            Some(Chunk::new(0, Bytes::from_static(b"g")))
+        );
+        assert_eq!(
+            x.read(usize::MAX),
+            Some(Chunk::new(1, Bytes::from_static(b"gap")))
+        );
+        assert_eq!(x.read(usize::MAX), None);
+    }
+
+    #[test]
+    fn one_byte_fragments_cost_what_their_credit_covers() {
+        // The connection window an unauthenticated peer has, spent a byte at every other
+        // offset: the most separate fragments that credit can buy.
+        const WINDOW: usize = 64 * 1024;
+        let mut x = Assembler::new();
+        for offset in (1..WINDOW as u64).step_by(2) {
+            x.insert(offset, Bytes::from_static(b"x"), 1200);
+        }
+        let spent = x.footprint();
+        assert!(
+            spent <= WINDOW * 3 / 2,
+            "{spent} bytes held for {WINDOW} bytes of credit"
+        );
+        // Sending them all again spends no credit and holds nothing more.
+        for offset in (1..WINDOW as u64).step_by(2) {
+            x.insert(offset, Bytes::from_static(b"x"), 1200);
+        }
+        assert_eq!(x.footprint(), spent);
+    }
+
+    #[test]
+    fn gapped_retained_frames_are_all_held() {
+        let mut x = Assembler::new();
+        let frames = 8192;
+        // Withhold offset 0, and a byte between every two frames.
+        for i in (0..frames).rev() {
+            let offset = 1 + i * (MIN_RETAINED + 1);
+            x.insert(offset as u64, stream(offset, MIN_RETAINED), MIN_RETAINED);
+        }
+        assert_eq!(x.ahead.len(), frames);
+        for i in 0..frames {
+            let gap = i * (MIN_RETAINED + 1);
+            x.insert(gap as u64, stream(gap, 1), 1);
+        }
+        let mut read = 0;
+        while let Some(chunk) = x.read(usize::MAX) {
+            assert_eq!(
+                chunk,
+                Chunk::new(read as u64, stream(read, chunk.bytes.len()))
+            );
+            read += chunk.bytes.len();
+        }
+        assert_eq!(read, frames * (MIN_RETAINED + 1));
+        assert_eq!(x.footprint(), 0);
+    }
+
+    #[test]
+    fn a_retained_frame_sent_again_is_held_once() {
+        let mut x = Assembler::new();
+        x.insert(1, stream(1, MIN_RETAINED), MIN_RETAINED);
+        let spent = x.footprint();
+        for _ in 0..4096 {
+            x.insert(1, stream(1, MIN_RETAINED), MIN_RETAINED);
+        }
+        assert_eq!((x.ahead.len(), x.footprint()), (1, spent));
+        // Each of these brings one byte the stream lacked.
+        for shift in 1..=4096 {
+            x.insert(
+                1 + shift,
+                stream(1 + shift as usize, MIN_RETAINED),
+                MIN_RETAINED,
+            );
+        }
+        assert!(x.ahead.len() <= 4096 / MIN_RETAINED + 1);
+        assert!(
+            x.footprint() <= spent + 3 * 4096,
+            "{} bytes held for 4096 more of stream",
+            x.footprint()
         );
     }
 
     #[test]
-    fn bounded_chunks_unordered_overlap_flood() {
-        // Overlapping frames whose tail is already received: the dedup loop pushes
-        // the fresh head byte and leaves `bytes` empty, and `end` never rises, so
-        // the flood costs the peer no flow control.
+    fn a_frame_spanning_held_frames_fills_only_the_gaps() {
         let mut x = Assembler::new();
-        x.ensure_ordering(false).unwrap();
-        let top = 1_000_000u64;
-        x.insert(top, Bytes::from_static(b"ab"), 2).unwrap();
-        for k in 0..(4 * MAX_CHUNKS as u64) {
-            x.insert(top - k - 1, Bytes::from_static(b"ab"), 2).unwrap();
-            assert!(
-                x.data.len() <= COMPACT_THRESHOLD + 1,
-                "chunk count {} exceeded the bound at k={k}",
-                x.data.len()
+        x.insert(1000, stream(1000, 300), 300);
+        x.insert(2000, stream(2000, 300), 300);
+        // What the first frame does not cover is most of this one's packet.
+        x.insert(650, stream(650, 400), 400);
+        let held = |x: &Assembler| -> Vec<(u64, usize)> {
+            x.ahead
+                .iter()
+                .map(|(&at, frame)| (at, frame.len()))
+                .collect()
+        };
+        assert_eq!(held(&x), [(650, 350), (1000, 300), (2000, 300)]);
+        assert_eq!(x.pages.0.len(), 0);
+        // Before the first, between the two and after the second: none most of its packet.
+        x.insert(500, stream(500, 2500), 2500);
+        assert_eq!(held(&x), [(650, 350), (1000, 300), (2000, 300)]);
+        assert_eq!(x.pages.0.len(), 9);
+        x.insert(0, stream(0, 500), 500);
+        let mut read = 0;
+        while let Some(chunk) = x.read(700) {
+            assert_eq!(
+                chunk,
+                Chunk::new(read as u64, stream(read, chunk.bytes.len()))
             );
+            read += chunk.bytes.len();
         }
+        assert_eq!(read, 3000);
     }
 
     #[test]
-    fn bounded_chunks_duplicate_flood() {
-        // Duplicates against a stream already at the cap. Ordered mode does not dedup,
-        // so each one pushes a chunk; they must not be rejected, or compact every frame.
+    fn data_passed_by_the_reader_is_released() {
         let mut x = Assembler::new();
-        // Withhold offset 0 so nothing can be drained.
-        for i in 0..MAX_CHUNKS as u64 {
-            x.insert(1 + i * 4, Bytes::from_static(b"abc"), 3).unwrap();
-        }
-        let mut max_len = x.data.len();
-        for _ in 0..(3 * MAX_CHUNKS) {
-            x.insert(1, Bytes::from_static(b"abc"), 3)
-                .expect("duplicate flood must not be rejected");
-            max_len = max_len.max(x.data.len());
-            assert!(
-                x.data.len() <= COMPACT_THRESHOLD + 1,
-                "chunk count {} exceeded the bound",
-                x.data.len()
-            );
-        }
-        // Compacting on every frame would pin the count at `MAX_CHUNKS`.
-        assert!(
-            max_len > MAX_CHUNKS,
-            "buffer compacted on every frame (max observed len {max_len})"
+        x.insert(10, stream(10, 4), 4);
+        x.insert(600, stream(600, 4), 4);
+        x.insert(100, stream(100, 300), 300);
+        assert_eq!((x.ahead.len(), x.pages.0.len()), (1, 2));
+        x.insert(0, stream(0, 2 * PAGE_SIZE), 2 * PAGE_SIZE);
+        assert_eq!((x.ahead.len(), x.pages.0.len()), (0, 1));
+        assert_eq!(
+            x.read(usize::MAX),
+            Some(Chunk::new(0, stream(0, 2 * PAGE_SIZE)))
         );
+        assert_eq!(x.read(usize::MAX), None);
+        x.insert(2 * PAGE_SIZE as u64, stream(2 * PAGE_SIZE, 88), 88);
+        assert_eq!(
+            x.read(usize::MAX),
+            Some(Chunk::new(2 * PAGE_SIZE as u64, stream(2 * PAGE_SIZE, 88)))
+        );
+        assert_eq!(x.read(usize::MAX), Some(Chunk::new(600, stream(600, 4))));
+        assert_eq!(x.footprint(), 0);
     }
 
-    fn next_unordered(x: &mut Assembler) -> Chunk {
-        x.read(usize::MAX, false).unwrap()
+    #[test]
+    fn a_read_of_no_bytes_takes_nothing() {
+        let mut x = Assembler::new();
+        x.insert(0, stream(0, 10), 10);
+        x.insert(10, stream(10, 10), 10);
+        assert_eq!(x.read(0), Some(Chunk::new(0, Bytes::new())));
+        assert_eq!(x.read(4), Some(Chunk::new(0, stream(0, 4))));
+        assert_eq!(x.read(usize::MAX), Some(Chunk::new(4, stream(4, 6))));
+        assert_eq!(x.read(0), Some(Chunk::new(10, Bytes::new())));
+        assert_eq!(x.read(usize::MAX), Some(Chunk::new(10, stream(10, 10))));
+        assert_eq!(x.read(0), None);
+    }
+
+    #[test]
+    fn clear_and_reinit_drop_what_was_held() {
+        let mut x = Assembler::new();
+        x.insert(0, stream(0, 300), 300);
+        x.insert(300, stream(300, 10), 10);
+        x.insert(1000, stream(1000, 300), 300);
+        x.insert(2000, stream(2000, 10), 10);
+        assert_eq!(x.read(100), Some(Chunk::new(0, stream(0, 100))));
+        x.clear();
+        assert_eq!(
+            (x.footprint(), x.bytes_read(), x.read(usize::MAX)),
+            (0, 100, None)
+        );
+        x.reinit();
+        assert_eq!(x.bytes_read(), 0);
+        x.insert(0, stream(0, 10), 10);
+        assert_eq!(x.read(usize::MAX), Some(Chunk::new(0, stream(0, 10))));
+    }
+
+    /// Frames of every shape against a map of which bytes arrived: the reader gets each byte
+    /// once, in order, exactly as far as the stream is contiguous, and what the assembler
+    /// holds stays within a multiple of the credit the frames spent.
+    #[test]
+    fn arbitrary_frames_assemble_like_a_byte_map() {
+        const LEN: usize = 48 * 1024;
+        for seed in 1..=32u64 {
+            let mut rng = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            let mut next = |bound: usize| {
+                rng ^= rng << 13;
+                rng ^= rng >> 7;
+                rng ^= rng << 17;
+                (rng % bound as u64) as usize
+            };
+            let mut x = Assembler::new();
+            let mut arrived = vec![false; LEN];
+            let mut read = 0usize;
+            let mut end = 0usize;
+            for step in 0..6000 {
+                let len = match next(4) {
+                    0 => 1 + next(4),
+                    1 => 1 + next(MIN_RETAINED - 1),
+                    2 => MIN_RETAINED + next(64),
+                    _ => MIN_RETAINED + next(1200),
+                };
+                // Mostly near the reader, so that streams close their gaps and advance.
+                let offset = match next(8) {
+                    0 => next(LEN),
+                    1 => read.saturating_sub(next(600)),
+                    _ => (read + next(4000)).min(LEN - 1),
+                };
+                let len = len.min(LEN - offset);
+                // Alone in its packet, or sharing one.
+                let allocation_size = len + [0, 0, next(40), next(1200)][next(4)];
+                x.insert(offset as u64, stream(offset, len), allocation_size);
+                arrived[offset..offset + len].fill(true);
+                end = end.max(offset + len);
+
+                let contiguous = arrived[read..]
+                    .iter()
+                    .position(|&byte| !byte)
+                    .map_or(LEN, |gap| read + gap);
+                assert_eq!(x.frontier, contiguous as u64, "seed {seed}");
+                if step % 3 == 0 {
+                    // Sometimes stop short of what is held, as a slow reader does.
+                    let mut budget = if next(4) == 0 { next(3000) } else { usize::MAX };
+                    while budget > 0 {
+                        let Some(chunk) = x.read((1 + next(2000)).min(budget)) else {
+                            assert_eq!(read, contiguous, "seed {seed}: stopped short");
+                            break;
+                        };
+                        assert!(!chunk.bytes.is_empty());
+                        assert_eq!(
+                            chunk,
+                            Chunk::new(read as u64, stream(read, chunk.bytes.len())),
+                            "seed {seed}"
+                        );
+                        read += chunk.bytes.len();
+                        budget -= chunk.bytes.len();
+                    }
+                    assert_eq!(x.bytes_read(), read as u64);
+                }
+                let credit = end - read;
+                assert!(
+                    x.footprint() <= 3 * credit + 4 * MAX_BLOCK,
+                    "seed {seed}: {} bytes held for {credit} bytes of credit",
+                    x.footprint()
+                );
+            }
+            // Close every gap and read the stream out.
+            let mut offset = read;
+            while offset < LEN {
+                let len = (LEN - offset).min(1 + next(1400));
+                if arrived[offset..offset + len].iter().any(|&byte| !byte) {
+                    x.insert(offset as u64, stream(offset, len), len);
+                }
+                offset += len;
+            }
+            while let Some(chunk) = x.read(1 + next(2000)) {
+                assert_eq!(
+                    chunk,
+                    Chunk::new(read as u64, stream(read, chunk.bytes.len())),
+                    "seed {seed}"
+                );
+                read += chunk.bytes.len();
+            }
+            assert_eq!(read, LEN, "seed {seed}: bytes lost");
+            assert_eq!(x.footprint(), 0, "seed {seed}");
+        }
+    }
+
+    /// `len` bytes of a stream whose every byte tells its offset apart from its neighbours'
+    fn stream(offset: usize, len: usize) -> Bytes {
+        (offset..offset + len)
+            .map(|at| (at ^ (at >> 8) ^ (at >> 15)) as u8)
+            .collect::<Vec<u8>>()
+            .into()
     }
 
     fn next(x: &mut Assembler, size: usize) -> Option<Bytes> {
-        x.read(size, true).map(|chunk| chunk.bytes)
+        x.read(size).map(|chunk| chunk.bytes)
     }
 }

@@ -6,7 +6,7 @@ use tracing::debug;
 
 use super::state::get_or_insert_recv;
 use super::{ClosedStream, Retransmits, ShouldTransmit, StreamId, StreamsState};
-use crate::connection::assembler::{Assembler, Chunk, IllegalOrderedRead};
+use crate::connection::assembler::{Assembler, Chunk};
 use crate::connection::streams::state::StreamRecv;
 use crate::{TransportError, VarInt, frame};
 
@@ -107,9 +107,7 @@ impl Recv {
         // Don't bother storing data or releasing stream-level flow control credit if the stream's
         // already stopped
         if !self.stopped {
-            self.assembler
-                .insert(frame.offset, frame.data, payload_len)
-                .map_err(|_| TransportError::INTERNAL_ERROR("too many gaps in stream buffer"))?;
+            self.assembler.insert(frame.offset, frame.data, payload_len);
         }
 
         Ok((new_bytes, frame.fin && self.stopped))
@@ -275,7 +273,6 @@ impl Recv {
 /// another read from the stream is done.
 pub struct Chunks<'a> {
     id: StreamId,
-    ordered: bool,
     streams: &'a mut StreamsState,
     pending: &'a mut Retransmits,
     state: ChunksState,
@@ -289,7 +286,6 @@ pub struct Chunks<'a> {
 impl<'a> Chunks<'a> {
     pub(super) fn new(
         id: StreamId,
-        ordered: bool,
         streams: &'a mut StreamsState,
         pending: &'a mut Retransmits,
     ) -> Result<Self, ReadableError> {
@@ -298,18 +294,16 @@ impl<'a> Chunks<'a> {
             Entry::Vacant(_) => return Err(ReadableError::ClosedStream),
         };
 
-        let mut recv =
-            match get_or_insert_recv(streams.stream_receive_window)(entry.get_mut()).stopped {
-                true => return Err(ReadableError::ClosedStream),
-                false => entry.remove().unwrap().into_inner(), // this can't fail due to the previous get_or_insert_with
-            };
+        let recv = match get_or_insert_recv(streams.stream_receive_window)(entry.get_mut()).stopped
+        {
+            true => return Err(ReadableError::ClosedStream),
+            false => entry.remove().unwrap().into_inner(), // this can't fail due to the previous get_or_insert_with
+        };
 
-        recv.assembler.ensure_ordering(ordered)?;
         let read_start = recv.assembler.bytes_read();
         let credited = recv.credited;
         Ok(Self {
             id,
-            ordered,
             streams,
             pending,
             state: ChunksState::Readable(recv),
@@ -334,7 +328,7 @@ impl<'a> Chunks<'a> {
             ChunksState::Finalized => panic!("must not call next() after finalize()"),
         };
 
-        if let Some(chunk) = rs.assembler.read(max_length, self.ordered) {
+        if let Some(chunk) = rs.assembler.read(max_length) {
             self.read += chunk.bytes.len() as u64;
             return Ok(Some(chunk));
         }
@@ -458,16 +452,10 @@ pub enum ReadableError {
     ClosedStream,
     /// Attempted an ordered read following an unordered read
     ///
-    /// Performing an unordered read allows discontinuities to arise in the receive buffer of a
-    /// stream which cannot be recovered, making further ordered reads impossible.
+    /// Never returned: every read is given chunks in stream order, so an unordered read
+    /// leaves no discontinuity for a later ordered one to meet.
     #[error("ordered read after unordered read")]
     IllegalOrderedRead,
-}
-
-impl From<IllegalOrderedRead> for ReadableError {
-    fn from(_: IllegalOrderedRead) -> Self {
-        Self::IllegalOrderedRead
-    }
 }
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]

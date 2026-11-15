@@ -630,6 +630,7 @@ and never rotates onto a successor. Finite transfers carry graphics content
 
 | Limit | Value |
 | --- | --- |
+| Bidirectional streams per connection | 3: the WebTransport request, the routing preface, and a daemon's delivery quote or a browser candidate's proof |
 | Durable slots per attachment | 5 |
 | Finite slots per attachment | 32 |
 | Finite transfer size | 16 MiB |
