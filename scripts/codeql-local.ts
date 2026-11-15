@@ -7,10 +7,10 @@
  *                          composite action when one is staged; any finding fails
  *
  * The pre-commit hook runs `check:codeql`. Each analysis is the workflow's: the bundle its pinned
- * action names, Merkur's suite for the language, and for JavaScript Merkur's models, which
- * `database create` reads from `.github/codeql/extensions` under the code-scanning config, whose
- * `paths-ignore` also applies. Only the staged JavaScript and TypeScript are extracted, so a flow
- * that runs through an unstaged file is the workflow's to find.
+ * action names, the suite the workflow names for the language, and for JavaScript Merkur's
+ * models, which `database create` reads from `.github/codeql/extensions` under the code-scanning
+ * config, whose `paths-ignore` also applies. Only the staged JavaScript and TypeScript are
+ * extracted, so a flow that runs through an unstaged file is the workflow's to find.
  */
 import { createReadStream, existsSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -21,9 +21,10 @@ import { Schema } from 'effect';
 const root = path.resolve(import.meta.dir, '..');
 const workflow = path.join(root, '.github/workflows/codeql.yml');
 const config = path.join(root, '.github/codeql/codeql-config.yml');
-const javascriptSuite = path.join(root, 'tools/codeql/javascript/src/merkur-javascript.qls');
+// Each suite as the workflow's matrix names it; CodeQL resolves a path from the repository root.
+const javascriptSuite = './tools/codeql/javascript/src/merkur-javascript.qls';
 const javascriptModels = path.join(root, 'tools/codeql/javascript/models');
-const actionsSuite = path.join(root, 'tools/codeql/actions/src/merkur-actions.qls');
+const actionsSuite = 'security-extended';
 const SOURCES = /\.(?:[cm]?[jt]s|[jt]sx)$/;
 const WORKFLOWS = /^\.github\/(?:workflows|actions)\/.+\.ya?ml$/;
 
@@ -164,8 +165,10 @@ async function stagedFiles(): Promise<{ staged: string[]; indexed: string[] }> {
 }
 
 /**
- * One language's analysis of `files` as the index holds them: the workflow's database options
- * (`--codescanning-config`, and the language's models where the workflow installs them) and suite.
+ * One language's analysis of `files` as the index holds them, driven as the workflow's action
+ * drives it: the code-scanning config with the job's suite written into it, which is everything
+ * the analysis then runs, and the language's models where the workflow installs them. A suite
+ * the CLI resolves differently from a named one, or leaves queries out of, does so here too.
  */
 async function analyze(
   codeql: string,
@@ -184,27 +187,27 @@ async function analyze(
     // Where the workflow puts its one language's model pack, which `database create` stores.
     if (models !== undefined)
       await cp(models, path.join(source, '.github/codeql/extensions/models'), { recursive: true });
-    const database = path.join(scratch, 'db');
-    await run(
-      [
-        codeql,
-        'database',
-        'create',
-        database,
-        `--language=${language}`,
-        `--source-root=${source}`,
-        `--codescanning-config=${config}`,
-      ],
-      source,
+    const base = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Unknown))(
+      Bun.YAML.parse(await readFile(config, 'utf8')),
     );
+    const augmented = path.join(scratch, 'config.json');
+    await writeFile(augmented, JSON.stringify({ ...base, queries: [{ uses: suite }] }));
+    const database = path.join(scratch, 'db');
+    await run([
+      codeql,
+      'database',
+      'create',
+      database,
+      `--language=${language}`,
+      `--source-root=${source}`,
+      `--codescanning-config=${augmented}`,
+    ]);
     const sarif = path.join(scratch, 'results.sarif');
     await run([
       codeql,
       'database',
       'analyze',
       database,
-      suite,
-      `--additional-packs=${root}`,
       '--format=sarif-latest',
       `--output=${sarif}`,
     ]);

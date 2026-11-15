@@ -20,8 +20,8 @@ defaults:
   run:
     shell: bash
 
-# Code scanning tracks alerts on `main`, so every commit CI finished there is analyzed to the end;
-# a pull request's newer push supersedes its older one.
+# Code scanning tracks alerts on `main`, so an analysis of the commit `main` named when CI finished
+# runs to the end; a pull request's newer push supersedes its older one.
 concurrency:
   group: codeql-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.event.workflow_run.head_sha || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -29,14 +29,15 @@ concurrency:
 jobs:
   analyze:
     name: Analyze (${{ matrix.language }})
-    # After CI, only its run for a push to main of this repository: a pull request's run, whatever
-    # its branch is called, never checks out its commit here with code-scanning write access. A
-    # cancelled run was superseded by a newer push, whose own completion is analyzed.
+    # After CI, only its push run for the commit `main` still names. Every checkout here is the
+    # default one, which on `workflow_run` is main's newest commit: no job checks out a commit the
+    # triggering run names, so a pull request's run, whatever its branch is called, brings no code
+    # of its own to code-scanning write access. A run for an older commit was superseded by a newer
+    # push, whose own completion is analyzed.
     if: >-
       github.event_name != 'workflow_run' ||
-      (github.event.workflow_run.conclusion != 'cancelled' &&
-        github.event.workflow_run.event == 'push' &&
-        github.event.workflow_run.head_repository.full_name == github.repository)
+      (github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_sha == github.sha)
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     permissions:
@@ -58,14 +59,13 @@ jobs:
             queries: ./tools/codeql/rust/src/merkur-rust.qls
             models: tools/codeql/rust/models
           - language: actions
-            queries: ./tools/codeql/actions/src/merkur-actions.qls
+            queries: security-extended
           - language: python
             queries: security-extended
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
       # CodeQL stores every model pack in `.github/codeql/extensions` in the database and checks
       # each row against the analyzed language's predicates, whatever library the row names. A job
       # installs its own language's pack there and no other.
@@ -82,27 +82,22 @@ jobs:
           build-mode: none
           config-file: ./.github/codeql/codeql-config.yml
           queries: ${{ matrix.queries }}
-      # A run after CI uploads to the commit CI built, not to the branch head it started from.
       - uses: github/codeql-action/analyze@24c54180a607b1449ed407dd24f251e4e9147c8d # v4.38.3
         with:
           category: /language:${{ matrix.language }}
-          ref: ${{ github.event.workflow_run && format('refs/heads/{0}', github.event.workflow_run.head_branch) || '' }}
-          sha: ${{ github.event.workflow_run.head_sha || '' }}
 
   query-tests:
     name: Query tests
     if: >-
       github.event_name != 'workflow_run' ||
-      (github.event.workflow_run.conclusion != 'cancelled' &&
-        github.event.workflow_run.event == 'push' &&
-        github.event.workflow_run.head_repository.full_name == github.repository)
+      (github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_sha == github.sha)
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
       - run: rustup show active-toolchain
       # The same bundle the analysis runs, so the queries compile against the same libraries.
       - id: codeql
@@ -113,4 +108,4 @@ jobs:
       - name: Run the query and model tests
         env:
           CODEQL: ${{ steps.codeql.outputs.codeql-path }}
-        run: '"$CODEQL" test run --threads=0 tools/codeql/actions/test tools/codeql/javascript/test tools/codeql/rust/test'
+        run: '"$CODEQL" test run --threads=0 tools/codeql/javascript/test tools/codeql/rust/test'

@@ -1,7 +1,8 @@
 name: Assurance
 
-# On `main` this runs once CI has finished with the same commit, so its proofs never hold runner
-# slots the CI shards are queued for. Nothing gates on it; every commit is still proven.
+# On `main` this runs once CI has finished with the commit `main` names, so its proofs never hold
+# runner slots the CI shards are queued for. Nothing gates on it; every commit `main` rests on is
+# still proven.
 on:
   pull_request:
   workflow_run:
@@ -28,21 +29,21 @@ concurrency:
 jobs:
   parser-smoke:
     name: Fixed-seed parser safety
-    # After CI, only its run for a push to main of this repository: a pull request's run, whatever
-    # its branch is called, never checks out its commit here with this repository's caches and
-    # secrets. A cancelled run was superseded by a newer push, whose own completion proves it.
+    # After CI, only its push run for the commit `main` still names. Every checkout here is the
+    # default one, which on `workflow_run` is main's newest commit: no job checks out a commit the
+    # triggering run names, so a pull request's run, whatever its branch is called, brings no code
+    # of its own to this repository's caches and secrets. A run for an older commit was superseded
+    # by a newer push, whose own completion proves it.
     if: >-
       github.event_name != 'workflow_run' ||
-      (github.event.workflow_run.conclusion != 'cancelled' &&
-        github.event.workflow_run.event == 'push' &&
-        github.event.workflow_run.head_repository.full_name == github.repository)
+      (github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_sha == github.sha)
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: .bun-version
@@ -74,16 +75,14 @@ jobs:
     name: Ownership proofs and race models
     if: >-
       github.event_name != 'workflow_run' ||
-      (github.event.workflow_run.conclusion != 'cancelled' &&
-        github.event.workflow_run.event == 'push' &&
-        github.event.workflow_run.head_repository.full_name == github.repository)
+      (github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_sha == github.sha)
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: .bun-version
@@ -129,16 +128,14 @@ jobs:
     name: Bounded parser and state proofs
     if: >-
       github.event_name != 'workflow_run' ||
-      (github.event.workflow_run.conclusion != 'cancelled' &&
-        github.event.workflow_run.event == 'push' &&
-        github.event.workflow_run.head_repository.full_name == github.repository)
+      (github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_sha == github.sha)
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: .bun-version
@@ -179,16 +176,14 @@ jobs:
     name: Network simulation
     if: >-
       github.event_name != 'workflow_run' ||
-      (github.event.workflow_run.conclusion != 'cancelled' &&
-        github.event.workflow_run.event == 'push' &&
-        github.event.workflow_run.head_repository.full_name == github.repository)
+      (github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_sha == github.sha)
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: .bun-version
@@ -221,16 +216,14 @@ jobs:
     name: Linux diagnostic tool checks
     if: >-
       github.event_name != 'workflow_run' ||
-      (github.event.workflow_run.conclusion != 'cancelled' &&
-        github.event.workflow_run.event == 'push' &&
-        github.event.workflow_run.head_repository.full_name == github.repository)
+      (github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_sha == github.sha)
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
       # These checks require no BPF, perf-event, tracefs or network privileges; the profiler's
       # own tests run in CI's `bazel test //...`. Kernel/CPU measurements run separately on a
       # representative Linux host.
@@ -250,9 +243,8 @@ jobs:
     name: Interpreted unsafe code (${{ matrix.arch }})
     if: >-
       github.event_name != 'workflow_run' ||
-      (github.event.workflow_run.conclusion != 'cancelled' &&
-        github.event.workflow_run.event == 'push' &&
-        github.event.workflow_run.head_repository.full_name == github.repository)
+      (github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_sha == github.sha)
     # Each SIMD lane is interpreted on the architecture that compiles it.
     strategy:
       fail-fast: false
@@ -268,7 +260,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
       # The runner script imports no package.
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
@@ -303,7 +294,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: .bun-version
@@ -356,9 +346,8 @@ jobs:
     if: >-
       always() &&
       (github.event_name != 'workflow_run' ||
-        (github.event.workflow_run.conclusion != 'cancelled' &&
-          github.event.workflow_run.event == 'push' &&
-          github.event.workflow_run.head_repository.full_name == github.repository))
+        (github.event.workflow_run.event == 'push' &&
+          github.event.workflow_run.head_sha == github.sha))
     needs: [parser-smoke, ownership, bounded-proofs, simulation, kernel-tool, miri, fuzz-campaign]
     runs-on: ubuntu-26.04
     timeout-minutes: 5

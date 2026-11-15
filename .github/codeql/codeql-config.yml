@@ -1,6 +1,10 @@
 # Code scanning configuration for `.github/workflows/codeql.yml`. The workflow chooses each
 # language's query suite and installs that language's model pack.
 name: Merkur
+# The suite a job names is everything it runs. With the language's default suite added, a query a
+# Merkur suite replaces under the same id would run beside its replacement and report what the
+# replacement passes.
+disable-default-queries: true
 paths-ignore:
   # Deliberately vulnerable fixtures the query tests read.
   - tools/codeql/*/test

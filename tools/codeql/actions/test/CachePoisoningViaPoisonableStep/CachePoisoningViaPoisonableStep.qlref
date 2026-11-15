@@ -1,2 +1,0 @@
-query: CachePoisoningViaPoisonableStep.ql
-postprocess: codeql/actions/test/InlineExpectationsTestQuery.ql

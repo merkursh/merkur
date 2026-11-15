@@ -1278,9 +1278,9 @@ exposed credential before removing it from source.
 ## Static Analysis
 
 [CodeQL](../.github/workflows/codeql.yml) analyzes TypeScript and Rust without a build, and the
-workflows and Python tooling, on pull requests, pushes to `main` and weekly. Each language runs
-CodeQL's `security-extended` queries; alerts go to code scanning, which marks a pull request that
-adds one. The scan follows data across files, which the per-file lint gates do not. Rust is
+workflows and Python tooling, on pull requests, on `main` once CI has finished and weekly. Each
+language runs CodeQL's `security-extended` queries; alerts go to code scanning, which marks a pull
+request that adds one. The scan follows data across files, which the per-file lint gates do not. Rust is
 extracted with `test` off, as a release build compiles it: `#[cfg(test)]` items and `#[test]`
 functions are not analyzed, and `#[cfg(not(test))]` code is. A file no crate reaches on the Linux
 host, such as a module only macOS, WASM or `cfg(test)` declares, is still parsed whole without its
@@ -1307,7 +1307,15 @@ states, keyed on the types and functions that carry them rather than on names:
 | `merkur/js/bun-command-injection` | Remote input chooses neither the program `Bun.spawn` runs nor a `Bun.$` command's `{ raw }` text. |
 | `merkur/rust/tag-variable-time-comparison` | An HMAC or Poly1305 tag is checked with `ring::hmac::verify` or `ct_eq`, never `==` or `PartialEq`; a test's `assert_eq!` is exempt. |
 | `rust/hard-coded-cryptographic-value` | CodeQL's query of that id, which it replaces: no constant reaches a key, nonce, IV, salt or password, except a buffer the next statement overwrites whole by `copy_from_slice`, a `ring` fill whose error reaches `?`, or `Entropy::fill`. |
-| `actions/cache-poisoning/poisonable-step`, `actions/cache-poisoning/direct-cache`, `actions/untrusted-checkout/{critical,high,medium}` | CodeQL's queries of those ids, which they replace: a workflow checks out no attacker's commit before running code, writing a cache, or holding write access. A reference that names a head commit only through `github.event.workflow_run` fields is untrusted only on `workflow_run`, the one event that fills them, and there only without an access check on the triggering repository; `head_sha \|\| github.sha` on a schedule is `github.sha`. |
+
+The suite a language's job names is everything that job runs: the code scanning configuration turns
+CodeQL's default suite off, so a query Merkur replaces does not also run in its upstream form.
+
+No workflow checks out a commit an event names. Assurance and CodeQL start on `main` when CI
+finishes, and each job there takes the default checkout, which is `main`'s newest commit, and runs
+only when that is the commit CI built; an older commit's run is skipped, and the newest commit's
+own run covers it. CodeQL's Actions queries and Scorecard both report a checkout reference that
+reads `github.event.workflow_run`, whatever condition guards the job.
 
 Each query and model has fixtures beside it whose lines carry the alerts expected of them; the
 `Query tests` job fails when a query stops reporting one or reports a safe case. The CodeQL bundle,

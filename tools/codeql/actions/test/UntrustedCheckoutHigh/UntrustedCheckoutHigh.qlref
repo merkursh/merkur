@@ -1,2 +1,0 @@
-query: UntrustedCheckoutHigh.ql
-postprocess: codeql/actions/test/InlineExpectationsTestQuery.ql
