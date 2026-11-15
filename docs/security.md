@@ -1143,6 +1143,13 @@ whether updates, static analysis, fuzzing, signed releases and SBOMs exist. A fa
 code scanning alert. It runs when a workflow or a protection rule changes and weekly, with a
 read-only token; a rule only an administrator's token can read it reports as unknown.
 
+Three of its checks report what these controls do not decide. It recognises Rust fuzzing only as
+cargo-fuzz's `libfuzzer_sys`, not the Bolero campaigns Assurance runs. It counts changesets a
+second person approved, and one maintainer commits to `main`. Its vulnerability check reads every
+`Cargo.lock` in the tree and counts a notice that a crate is unmaintained as a vulnerability;
+`cargo audit` rejects a vulnerable or yanked crate in the workspace lock and reports such a notice
+as a warning.
+
 The [dependency update workflow](../.github/workflows/renovate.yml) is the one automation that
 writes to the repository outside a release. It runs Renovate from a digest-pinned image with an
 installation token of an organization-owned GitHub App, minted for that run from a key held in the
