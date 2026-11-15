@@ -58,17 +58,19 @@ diff -ru a/rust/private/utils.bzl b/rust/private/utils.bzl
  load("@rules_cc//cc:find_cc_toolchain.bzl", find_rules_cc_toolchain = "find_cc_toolchain")
  load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
  load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
-@@ -533,6 +534,26 @@
+@@ -533,6 +534,28 @@
      # TODO(djmarcin): Is there any better way to determine cfg=exec?
      return ctx.genfiles_dir.path.find("-exec") != -1
- 
+
 +def incremental_directory(ctx):
 +    """Where this crate keeps rustc's incremental state, or None if it compiles without any.
 +
 +    `//rust/settings:incremental` turns it on for the main repository's crates outside the exec
-+    configuration. The directory is the configuration's own, beside its `bin`: one crate built in
-+    two configurations is two rustc processes, which then never share a session directory, and
-+    `bazel clean` removes the state with the outputs it produced.
++    configuration and outside `opt`, Cargo's release profile. A transition to `opt` therefore
++    leaves the flag as the command line set it: setting it would put that configuration's outputs
++    in another directory than a build without the flag uses. The directory is the configuration's
++    own, beside its `bin`: one crate built in two configurations is two rustc processes, which
++    then never share a session directory, and `bazel clean` removes the state with the outputs.
 +
 +    Args:
 +        ctx (ctx): The ctx object for the current target.
@@ -78,7 +80,7 @@ diff -ru a/rust/private/utils.bzl b/rust/private/utils.bzl
 +    """
 +    if not hasattr(ctx.attr, "_incremental") or ctx.label.repo_name or is_exec_configuration(ctx):
 +        return None
-+    if not ctx.attr._incremental[BuildSettingInfo].value:
++    if not ctx.attr._incremental[BuildSettingInfo].value or ctx.var["COMPILATION_MODE"] == "opt":
 +        return None
 +    return paths.dirname(ctx.bin_dir.path) + "/rust-incremental"
 +
@@ -131,7 +133,7 @@ diff -ru a/rust/settings/settings.bzl b/rust/settings/settings.bzl
 +    rustc keeps each crate's state in its configuration's output directory and recompiles what an
 +    edit reached. That state is an input no action key covers, so these compilations run outside
 +    the sandbox, are never cached beyond the output base, and build no pipelining metadata.
-+    External crates and the exec configuration compile as without the flag.
++    External crates, the exec configuration and `opt` compile as without the flag.
 +    """
 +    bool_flag(
 +        name = "incremental",

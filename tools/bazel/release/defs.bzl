@@ -13,15 +13,13 @@ _COMPILATION_MODE = "//command_line_option:compilation_mode"
 _RUSTC_FLAGS = str(Label("@rules_rust//rust/settings:extra_rustc_flags"))
 _PROFILE_USE = str(Label("@rules_rust//rust/settings:profile_use"))
 _NO_PROFILE = str(Label("@rules_rust//rust/settings:no_profile"))
-_INCREMENTAL = str(Label("@rules_rust//rust/settings:incremental"))
 
 def _release_transition_impl(_settings, attr):
     profile = getattr(attr, "profile", None)
     return {
+        # `opt` also keeps no incremental state, as Cargo's release profile keeps none, whatever
+        # `--config=incremental` says (`tools/bazel/rust/rules_rust-incremental.patch`).
         _COMPILATION_MODE: "opt",
-        # Cargo's release profile keeps no incremental state, which a workstation's
-        # `--config=incremental` gives the workspace's crates.
-        _INCREMENTAL: False,
         _PROFILE_USE: str(profile) if profile else _NO_PROFILE,
         # The x86_64 SSSE3 floor is a per-triple flag, which this list leaves in place.
         _RUSTC_FLAGS: ["-Cprofile-generate"] if attr.instrumented else [],
@@ -30,7 +28,7 @@ def _release_transition_impl(_settings, attr):
 _release_transition = transition(
     implementation = _release_transition_impl,
     inputs = [],
-    outputs = [_COMPILATION_MODE, _INCREMENTAL, _PROFILE_USE, _RUSTC_FLAGS],
+    outputs = [_COMPILATION_MODE, _PROFILE_USE, _RUSTC_FLAGS],
 )
 
 def _release_binary_impl(ctx):

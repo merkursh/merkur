@@ -1,0 +1,81 @@
+name: Unit tests
+# Every unit test and static gate: Bazel runs the ones whose inputs changed and answers the rest
+# from the remote cache. CI runs it on every pull request and push; Extended CI runs it nightly on
+# `main`, where every test is a cache hit and each hit renews the entry and the outputs it names:
+# BuildBuddy drops what nothing has read for about two days, so after a quiet weekend CI would
+# otherwise rebuild the tree, 60 to 80 minutes on macOS. Both run this one definition, since an
+# entry is renewed only by a command whose keys are the same.
+on:
+  workflow_call:
+    secrets:
+      BUILDBUDDY_API_KEY:
+        required: false
+permissions:
+  contents: read
+jobs:
+  # macOS splits `//...` in two halves on two runners: its three cores are what a dataplane
+  # commit's macOS tests wait on, and the dataplane's and the simulator's tests, the ones tagged
+  # `dataplane`, hold half of that work and share little with the rest. A tag filter applies after
+  # test suites expand, so the halves are complements whatever a suite names; a negative target
+  # pattern on a suite would subtract every test in it.
+  test:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux
+            os: ubuntu-26.04
+          - name: macos-dataplane
+            os: macos-26
+            tags: dataplane
+          - name: macos
+            os: macos-26
+            tags: -dataplane
+    runs-on: ${{ matrix.os }}
+    # A change that moves every Rust action's key (a toolchain bump, a rules_rust setting) leaves
+    # the remote cache cold, and a four-CPU runner then builds the whole crate graph.
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-merkur
+        with:
+          rust: 'false'
+          rust-cache: 'false'
+          bazel: 'true'
+          buildbuddy-api-key: ${{ secrets.BUILDBUDDY_API_KEY }}
+      # The browsers the tests launch are Bazel's. On Linux the runner supplies their shared
+      # libraries, Mesa's Vulkan drivers and a virtual display, and the WebGPU tests run headed
+      # on it. The display's number is fixed: it is part of every test's cache key.
+      - if: runner.os == 'Linux'
+        run: |
+          pnpm exec playwright install-deps chromium firefox webkit
+          sudo apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers xvfb
+          Xvfb :99 -screen 0 1920x1080x24 &
+          bazel test //... --test_env=DISPLAY=:99 --test_env=BENCH_HEADED=1
+      - if: runner.os == 'macOS'
+        env:
+          TAGS: ${{ matrix.tags }}
+        run: bazel test //... --test_tag_filters="$TAGS"
+      # Bazel's own trace of the run, which `bun run profile:query <file> bazel-critical-path` and
+      # the other `bazel-*` queries read.
+      - if: always()
+        env:
+          NAME: ${{ matrix.name }}
+        run: cp "$(bazel info output_base)/command.profile.gz" "bazel-test-${NAME}.profile.gz"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bazel-profile-${{ matrix.name }}-${{ github.run_id }}
+          path: bazel-test-${{ matrix.name }}.profile.gz
+          retention-days: 7
+      # Two macOS runs lost a process with no message of its own: a checkout's receiving tar and
+      # the Bazel server. What the server last logged and whether the kernel reclaimed memory by
+      # killing processes then is the evidence that names the cause.
+      - if: failure() && runner.os == 'macOS'
+        run: |
+          tail -n 200 "$(bazel info output_base 2>/dev/null)/server/jvm.out" || true
+          vm_stat
+          log show --last 2h --style compact --predicate 'eventMessage CONTAINS[c] "jetsam" OR eventMessage CONTAINS[c] "memorystatus"' | tail -n 100 || true

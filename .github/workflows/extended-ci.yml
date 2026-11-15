@@ -10,6 +10,19 @@ jobs:
   artifacts:
     uses: ./.github/workflows/ci-artifacts.yml
     secrets: inherit
+  # The nightly run reads every entry a push to `main` reads, so none goes two days unread and
+  # BuildBuddy keeps it: CI's unit tests and the Apple Silicon artifacts, beside `artifacts` above.
+  # A release and a manual run leave them to CI, which runs them anyway.
+  test:
+    if: github.event_name == 'schedule'
+    uses: ./.github/workflows/ci-test.yml
+    secrets: inherit
+  artifacts-macos:
+    if: github.event_name == 'schedule'
+    uses: ./.github/workflows/ci-artifacts.yml
+    with:
+      runs-on: macos-26
+    secrets: inherit
   native:
     strategy:
       fail-fast: false

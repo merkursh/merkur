@@ -35,8 +35,14 @@ build:release --@rules_rust//rust/settings:extra_rustc_flags=
 # compilations, and only these, run outside the sandbox and stay out of the disk and remote caches
 # (`tools/bazel/rust/rules_rust-incremental.patch`): a result is its output base's own, never
 # another checkout's or CI's, and `bazel clean` discards the state with the results it produced.
-# Every other Rust action keeps the key it has on CI. Release builds leave it out
-# (`tools/bazel/release/defs.bzl`), as Cargo's release profile does.
+# Every other Rust action keeps the key it has on CI. `opt` compiles nothing incrementally, as
+# Cargo's release profile keeps no state, so the release configuration's outputs are CI's too.
+#
+# Compilation is not pipelined (rules_rust's default). Its metadata action runs a crate's front end
+# a second time, on runners whose four CPUs are already the limit, and what a Rust commit waits on
+# is the dataplane's test crate, whose own compile no pipelining shortens: on four CPUs, a change in
+# `merkur-codec` rebuilt the dataplane's tests and the simulator's chain in 37.7 s unpipelined and
+# 35.8 s pipelined, within the spread of either.
 common:incremental --@rules_rust//rust/settings:incremental
 
 # Clippy, which `//:rust_lint` runs over every first-party target: the repository's

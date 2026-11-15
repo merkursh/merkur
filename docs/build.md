@@ -44,8 +44,16 @@ disk and remote caches (`tools/bazel/rust/rules_rust-incremental.patch`): their 
 checkout's own, never another checkout's or CI's, and every other Rust action keeps the key it
 has on CI. A crate built in two configurations keeps two states, so the two compilers never
 share one. `bazel clean` discards the state with every result it produced: run it when a link
-fails on a symbol the sources define. Release builds leave the flag out, as Cargo's release
-profile does.
+fails on a symbol the sources define.
+
+`opt` compiles nothing incrementally, as Cargo's release profile keeps no state, so the release
+transition need not set the flag and the release configuration's output directory is the one CI
+builds into: `build:native` and `build:wasm` read every release crate, the profile-guided
+dataplane included, from the remote cache. The price of the flag is in the fastbuild
+configuration: a workspace crate's incremental rlib is not CI's, so neither it, nor any link,
+Clippy run or test downstream of it, reads CI's result. `test:unit` and `check` in an
+incremental checkout therefore build the workspace's crates and rerun their tests themselves;
+a checkout that runs those commands more than it edits Rust leaves the flag out.
 
 BuildBuddy's remote cache holds what CI built. A workstation uploads nothing, and reads it only
 on the commands that build the whole tree or install its programs: `test:unit`, `check`,
@@ -58,8 +66,14 @@ test run 1.7 s of its 2.3 s from Europe. Switching between the two keeps the ana
 coming from the Keychain. CI writes the same file from the `BUILDBUDDY_API_KEY` secret with
 `--config=ci`, the only writer. A fork's
 pull request has no key and builds everything itself. Blobs travel zstd-compressed both ways
-(`--remote_cache_compression`); a digest names the uncompressed bytes. A runner restores no repository cache: it
-downloads the archives its build needs from their sources, each held to its pinned checksum.
+(`--remote_cache_compression`); a digest names the uncompressed bytes. A runner restores no
+repository cache: `--config=ci` fetches every archive through BuildBuddy's Remote Asset API
+(`--experimental_remote_downloader`), which serves a checksum it has fetched once from its own
+store, so an outage at GitHub or another release host reaches no job; a fork's pull request,
+which has no key, downloads from the sources. Either way each archive is held to its pinned
+checksum. BuildBuddy evicts an entry nothing has read for about two days, so Extended CI's
+nightly run repeats CI's unit tests and artifacts on `main`, as cache hits that renew every entry
+a push reads (`docs/ci.md`).
 `--jobs=32` keeps remote lookups in flight beside the local work the runner's CPUs bound, and a
 test run downloads only the outputs a local action reads (`--remote_download_minimal`), not
 every cached test's binaries.

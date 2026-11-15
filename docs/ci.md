@@ -19,7 +19,7 @@ filtering.
 | Job | What it proves |
 | --- | --- |
 | `artifacts`, `artifacts-macos` | Build the WebAssembly packages (`//tools/bazel/wasm:sync`) and the native programs the browser suites run (`//tools/bazel/native:sync`, release profile) into the remote cache on Linux and Apple Silicon macOS, with the commands every consumer runs, so each consumer's build, a workstation's included, is a cache hit. |
-| `test` | `bazel test //...` on Linux and Apple Silicon macOS, where it runs as two jobs on complementary halves (`macos-dataplane`: the dataplane's and the simulator's tests, tagged `dataplane`, `--test_tag_filters=dataplane`; `macos`: `--test_tag_filters=-dataplane`), since a dataplane commit's macOS tests wait on one runner's three cores: every Rust, WebAssembly and Bun test, Clippy's ratchet (`//:rust_lint`), and the static gates (`//:static_gates`: `check:types`, `check:lint`, `check:latency-boundaries`, `check:span-lifetimes`, `check:span-attributes`, `check:dead`, `check:ratchet` against `fallow-baselines/`, `check:slop` against its baseline, `check:docs`, and `check:bazel-sources`). The dataplane's real-helper tests take the image helper their test target builds; the browser tests launch Bazel's pinned Chromium, Firefox and WebKit, whose Linux system libraries the job installs. Each job keeps Bazel's profile of the run as an artifact (`bazel-profile-<job>-<run id>`), which the `bazel-*` profile queries read. |
+| `test` | [`ci-test.yml`](../.github/workflows/ci-test.yml), which Extended CI also runs nightly: `bazel test //...` on Linux and Apple Silicon macOS, where it runs as two jobs on complementary halves (`macos-dataplane`: the dataplane's and the simulator's tests, tagged `dataplane`, `--test_tag_filters=dataplane`; `macos`: `--test_tag_filters=-dataplane`), since a dataplane commit's macOS tests wait on one runner's three cores: every Rust, WebAssembly and Bun test, Clippy's ratchet (`//:rust_lint`), and the static gates (`//:static_gates`: `check:types`, `check:lint`, `check:latency-boundaries`, `check:span-lifetimes`, `check:span-attributes`, `check:dead`, `check:ratchet` against `fallow-baselines/`, `check:slop` against its baseline, `check:docs`, and `check:bazel-sources`). The dataplane's real-helper tests take the image helper their test target builds; the browser tests launch Bazel's pinned Chromium, Firefox and WebKit, whose Linux system libraries the job installs. Each job keeps Bazel's profile of the run as an artifact (`bazel-profile-<job>-<run id>`), which the `bazel-*` profile queries read. |
 | `workflow` | The Python CI tests, ShellCheck over `scripts/ci/*.sh`, and Actionlint over the workflows. |
 | `integration` | Three runners: Dragonfly compatibility with the hermetic account flows, calibrated carrier rebind, and handshake reorder, each against a real edge and daemon. |
 | `transport` | Six isolated runners partition the complete functional transport inventory at test level, each using one browser worker. |
@@ -86,6 +86,12 @@ too environment-specific for every PR. It runs nightly, on manual dispatch, and 
 every release, one matrix job per suite. The three native/container suites start independently
 without WASM or Chromium setup; the TPM simulator and graphics suites are Bazel tests. The two
 browser suites wait for Extended CI's own `artifacts` job and sync from the remote cache.
+
+The nightly run also runs CI's `test` jobs and `artifacts-macos` on `main`, where every action
+is a cache hit. BuildBuddy evicts an entry nothing has read for about two days, and a CI run
+after such a gap rebuilds thousands of actions, over an hour on macOS. A hit renews the entry
+and, through BuildBuddy's check that its outputs exist, the outputs, so a daily read keeps
+everything `main` needs. A release or a manual run leaves these jobs to CI.
 
 | Suite | What it covers |
 | --- | --- |
