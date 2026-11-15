@@ -104,8 +104,12 @@ jobs:
         uses: github/codeql-action/setup-codeql@24c54180a607b1449ed407dd24f251e4e9147c8d # v4.38.3
       # Each test extracts its fixture, runs its query and compares the alerts with the
       # `$ Alert` and `$ Source` annotations: a query that stops firing, or fires on a fixture's
-      # safe case, fails here.
+      # safe case, fails here. The Rust extractor checks each fixture with a toolchain of its own,
+      # which rustup installs on first use; two fixtures extracted at once both download it and one
+      # fails renaming the other's file, so the Rust tests run one at a time.
       - name: Run the query and model tests
         env:
           CODEQL: ${{ steps.codeql.outputs.codeql-path }}
-        run: '"$CODEQL" test run --threads=0 tools/codeql/javascript/test tools/codeql/rust/test'
+        run: |
+          "$CODEQL" test run --threads=0 tools/codeql/javascript/test
+          "$CODEQL" test run --threads=1 tools/codeql/rust/test
