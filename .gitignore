@@ -24,8 +24,13 @@ packages/graphics-wasm/pkg/
 packages/graphics-codec-probe/pkg/
 packages/term-wasm/target/
 packages/alacritty-terminal-patch/target/
+# A vendored crate resolves in the workspace lock, or in the generated workspaces' locks; a lock
+# Cargo writes beside its manifest is read by nothing, refreshed by nothing and scanned as stale.
+packages/alacritty-terminal-patch/Cargo.lock
 packages/quinn-patch/Cargo.lock
 packages/quinn-proto-patch/Cargo.lock
+packages/vte-patch/Cargo.lock
+packages/wtransport-patch/Cargo.lock
 # crate_universe renders the vendored crates it builds from a copy into their own directories.
 packages/quinn-patch/BUILD.bazel
 packages/quinn-proto-patch/BUILD.bazel
