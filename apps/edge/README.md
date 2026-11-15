@@ -164,8 +164,9 @@ within a token's 15-second lifetime still accepts the tokens it issued.
 A place bounds memory as well as count. Until its preface names a role, a connection has
 64 KiB of stream credit over at most three bidirectional and 40 unidirectional streams, and a
 64 KiB datagram buffer. The transport's stream reassembly holds a small multiple of the credit
-the frames spent and no more: a short frame is copied to the offsets it covers, so one sent
-twice, or a byte apart from the next, costs what one contiguous frame of that extent would.
+the frames spent and no more: a short frame past a gap is copied behind the data it follows,
+or to the offsets it covers when it follows none, so one sent twice, or a byte apart from the
+next, costs what one contiguous frame of that extent would.
 
 ### Datagrams
 

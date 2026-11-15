@@ -14,9 +14,10 @@ use bytes::{Buf, Bytes, BytesMut};
 /// Data that continues the stream joins a queue the reader takes from the front of. A frame
 /// that is long and fills most of its packet is retained as received. Any other is copied onto
 /// the queue's last block, so a run of short frames is read as one chunk and none holds a
-/// packet for a few bytes. Data past a gap waits apart: retained frames in a map that keeps
-/// them disjoint, so a byte sent twice is held once, and all else in [`Pages`]. When the gap
-/// closes, what waited joins the queue.
+/// packet for a few bytes. Data past a gap waits apart, in runs a map keeps disjoint so that
+/// a byte sent twice is held once. A frame is retained or copied behind the run it follows as
+/// it would be behind the queue, and a short one that follows none goes to [`Pages`]. When
+/// the gap closes, what waited joins the queue.
 ///
 /// Chunks are delivered in stream order, whether or not the reader asked for that.
 #[derive(Debug, Default)]
@@ -25,9 +26,9 @@ pub(super) struct Assembler {
     bytes_read: u64,
     /// Stream offset the contiguous data ends at: `bytes_read` plus what `ready` holds
     frontier: u64,
-    ready: Ready,
-    /// Retained frames past a gap, by offset, none overlapping another
-    ahead: BTreeMap<u64, Bytes>,
+    ready: Queue,
+    /// Retained frames past a gap
+    ahead: Ahead,
     /// Copied bytes past a gap
     pages: Pages,
 }
@@ -89,26 +90,24 @@ impl Assembler {
     fn hold_ahead(&mut self, offset: u64, bytes: Bytes, allocation_size: usize) {
         let end = offset + bytes.len() as u64;
         let mut at = offset;
-        if let Some((&held, frame)) = self.ahead.range(..=at).next_back() {
-            at = at.max(held + frame.len() as u64);
+        if let Some(run_end) = self.ahead.end_of_run_before(at) {
+            at = at.max(run_end);
         }
         while at < end {
-            let next = self
-                .ahead
-                .range(at..end)
-                .next()
-                .map(|(&held, frame)| (held, held + frame.len() as u64));
-            let until = next.map_or(end, |(held, _)| held);
+            let next = self.ahead.next_run(at, end);
+            let until = next.map_or(end, |(start, _)| start);
             if at < until {
                 let piece = bytes.slice((at - offset) as usize..(until - offset) as usize);
-                if retains(piece.len(), allocation_size) {
-                    self.ahead.insert(at, piece);
-                } else {
+                // With nothing waiting, the frame is the later of a reordered pair, and the
+                // earlier usually arrives before anything else does.
+                let retained = retains(piece.len(), allocation_size)
+                    || (self.ahead.is_empty() && self.pages.0.is_empty());
+                if let Some(piece) = self.ahead.hold(at, piece, retained) {
                     self.pages.write(at, &piece);
                 }
             }
             match next {
-                Some((_, held_end)) => at = held_end,
+                Some((_, run_end)) => at = run_end,
                 None => break,
             }
         }
@@ -117,17 +116,17 @@ impl Assembler {
     /// Queue what waited past a gap, as far as the contiguous data now reaches it
     fn absorb(&mut self) {
         loop {
-            if let Some(held) = self.ahead.first_entry() {
-                if *held.key() <= self.frontier {
-                    let (offset, mut bytes) = held.remove_entry();
-                    let end = offset + bytes.len() as u64;
-                    if end > self.frontier {
-                        bytes.advance((self.frontier - offset) as usize);
-                        self.frontier = end;
-                        self.ready.push(bytes);
+            if let Some((start, run)) = self.ahead.take_reached(self.frontier) {
+                if run.end > self.frontier {
+                    let mut offset = self.queue(start, run.first);
+                    if let Some(mut rest) = run.rest {
+                        rest.seal();
+                        for chunk in rest.chunks {
+                            offset = self.queue(offset, chunk);
+                        }
                     }
-                    continue;
                 }
+                continue;
             }
             let copied = self
                 .pages
@@ -140,6 +139,18 @@ impl Assembler {
         self.pages.release_before(self.frontier);
     }
 
+    /// Queue the part of a chunk at `offset` that lies past the contiguous data, and return
+    /// where the chunk ends
+    fn queue(&mut self, offset: u64, mut chunk: Bytes) -> u64 {
+        let end = offset + chunk.len() as u64;
+        if end > self.frontier {
+            chunk.advance((self.frontier - offset) as usize);
+            self.frontier = end;
+            self.ready.push(chunk);
+        }
+        end
+    }
+
     /// Number of bytes consumed by the application
     pub(super) fn bytes_read(&self) -> u64 {
         self.bytes_read
@@ -149,7 +160,7 @@ impl Assembler {
     pub(super) fn clear(&mut self) {
         self.ready.chunks.clear();
         self.ready.tail = BytesMut::new();
-        self.ahead.clear();
+        self.ahead = Ahead::default();
         self.pages = Pages::default();
         self.frontier = self.bytes_read;
     }
@@ -158,12 +169,154 @@ impl Assembler {
     /// own length
     #[cfg(test)]
     fn footprint(&self) -> usize {
-        let frames = self.ready.chunks.iter().chain(self.ahead.values());
+        let queues = || {
+            let rest = self.ahead.runs().filter_map(|(_, run)| run.rest.as_deref());
+            std::iter::once(&self.ready).chain(rest)
+        };
+        let frames = queues().flat_map(|queue| &queue.chunks);
+        let frames = frames.chain(self.ahead.runs().map(|(_, run)| &run.first));
+        let slots = queues().map(|queue| queue.chunks.len());
+        let blocks = queues().map(|queue| queue.tail.capacity());
         frames.map(Bytes::len).sum::<usize>()
-            + self.ready.chunks.len() * mem::size_of::<Bytes>()
-            + self.ready.tail.capacity()
-            + self.ahead.len() * mem::size_of::<(u64, Bytes)>()
+            + slots.sum::<usize>() * mem::size_of::<Bytes>()
+            + blocks.sum::<usize>()
+            + self.ahead.runs().count() * mem::size_of::<(u64, Run)>()
+            + queues().skip(1).count() * mem::size_of::<Queue>()
             + self.pages.0.len() * (mem::size_of::<Page>() + mem::size_of::<(u64, Box<Page>)>())
+    }
+}
+
+/// Frames past a gap, as runs none of which overlaps another
+///
+/// A lost or late packet leaves one run behind it, so the run nearest the contiguous data is
+/// held apart from the map of the rest, and holding and queueing it reaches into no tree.
+#[derive(Debug, Default)]
+struct Ahead {
+    /// The run that starts at the lowest offset, and that offset
+    nearest: Option<(u64, Run)>,
+    /// Every other run, by the offset it starts at
+    beyond: BTreeMap<u64, Run>,
+}
+
+impl Ahead {
+    fn is_empty(&self) -> bool {
+        self.nearest.is_none()
+    }
+
+    /// Where the last run that starts at or before `offset` ends
+    fn end_of_run_before(&self, offset: u64) -> Option<u64> {
+        if let Some((_, run)) = self.beyond.range(..=offset).next_back() {
+            return Some(run.end);
+        }
+        match &self.nearest {
+            Some((start, run)) if *start <= offset => Some(run.end),
+            _ => None,
+        }
+    }
+
+    /// The first run that starts within `from..to`: where it starts and where it ends
+    fn next_run(&self, from: u64, to: u64) -> Option<(u64, u64)> {
+        match &self.nearest {
+            Some((start, run)) if (from..to).contains(start) => Some((*start, run.end)),
+            _ => {
+                let run = self.beyond.range(from..to).next();
+                run.map(|(&start, run)| (start, run.end))
+            }
+        }
+    }
+
+    /// Hold a piece no run covers: behind the run that ends where it starts, as received if
+    /// `retained` and copied if not, or as a run of its own if `retained`. A piece that is
+    /// neither comes back.
+    fn hold(&mut self, offset: u64, piece: Bytes, retained: bool) -> Option<Bytes> {
+        let before = match self.beyond.range_mut(..offset).next_back() {
+            Some((_, run)) => Some(run),
+            None => match &mut self.nearest {
+                Some((start, run)) if *start < offset => Some(run),
+                _ => None,
+            },
+        };
+        if let Some(run) = before {
+            if run.end == offset {
+                if retained {
+                    run.push(piece);
+                } else {
+                    run.copy(&piece);
+                }
+                return None;
+            }
+        }
+        if !retained {
+            return Some(piece);
+        }
+        let run = Run {
+            end: offset + piece.len() as u64,
+            first: piece,
+            rest: None,
+        };
+        match &mut self.nearest {
+            Some((start, _)) if *start < offset => {
+                self.beyond.insert(offset, run);
+            }
+            nearest => {
+                // The run it displaces is no longer the lowest
+                if let Some((start, displaced)) = nearest.replace((offset, run)) {
+                    self.beyond.insert(start, displaced);
+                }
+            }
+        }
+        None
+    }
+
+    /// Take the lowest run if it starts at or before `offset`
+    fn take_reached(&mut self, offset: u64) -> Option<(u64, Run)> {
+        if self.nearest.as_ref()?.0 > offset {
+            return None;
+        }
+        let reached = self.nearest.take();
+        if let Some(next) = self.beyond.pop_first() {
+            self.nearest = Some(next);
+            if self.beyond.is_empty() {
+                // An emptied map would keep its node for as long as the stream lives
+                self.beyond = BTreeMap::new();
+            }
+        }
+        reached
+    }
+
+    /// Every run and the offset it starts at, lowest first
+    #[cfg(test)]
+    fn runs(&self) -> impl Iterator<Item = (u64, &Run)> {
+        let nearest = self.nearest.iter().map(|(start, run)| (*start, run));
+        nearest.chain(self.beyond.iter().map(|(&start, run)| (start, run)))
+    }
+}
+
+/// Chunks past a gap, each starting where the one before it ends
+///
+/// Frames behind a lost packet arrive in order, so they extend one run and join the queue
+/// together when the packet does. The run begins with a frame as received; a frame behind it
+/// is kept as received or copied as it would be behind the contiguous data.
+#[derive(Debug)]
+struct Run {
+    /// Stream offset the run ends at
+    end: u64,
+    first: Bytes,
+    /// What follows `first`, once anything does: a reordered pair leaves a run of one frame
+    rest: Option<Box<Queue>>,
+}
+
+impl Run {
+    /// Add a frame as received
+    fn push(&mut self, frame: Bytes) {
+        self.end += frame.len() as u64;
+        self.rest.get_or_insert_default().push(frame);
+    }
+
+    /// Add a copy of `bytes`
+    fn copy(&mut self, bytes: &[u8]) {
+        self.end += bytes.len() as u64;
+        self.rest.get_or_insert_default().copy(bytes);
     }
 }
 
@@ -175,15 +328,16 @@ fn retains(len: usize, allocation_size: usize) -> bool {
     len >= MIN_RETAINED && len * 6 / 5 >= allocation_size
 }
 
-/// The contiguous data a reader has yet to take, oldest first
+/// Chunks that each start where the one before ends, oldest first: the contiguous data a
+/// reader has yet to take, or what a run holds behind its first frame
 #[derive(Debug, Default)]
-struct Ready {
+struct Queue {
     chunks: VecDeque<Bytes>,
     /// Copied bytes that follow `chunks`
     tail: BytesMut,
 }
 
-impl Ready {
+impl Queue {
     fn is_empty(&self) -> bool {
         self.chunks.is_empty() && self.tail.is_empty()
     }
@@ -299,6 +453,10 @@ impl Pages {
                 break;
             }
             page.remove();
+        }
+        if self.0.is_empty() {
+            // An emptied map would keep its node for as long as the stream lives
+            self.0 = BTreeMap::new();
         }
     }
 }
@@ -516,9 +674,14 @@ mod test {
             x.read(usize::MAX),
             Some(Chunk::new(6, Bytes::from_static(b"ghi")))
         );
+        // The first frame past the gap waited as it arrived, the next was copied.
         assert_eq!(
             x.read(usize::MAX),
-            Some(Chunk::new(9, Bytes::from_static(b"jklmno")))
+            Some(Chunk::new(9, Bytes::from_static(b"jkl")))
+        );
+        assert_eq!(
+            x.read(usize::MAX),
+            Some(Chunk::new(12, Bytes::from_static(b"mno")))
         );
         assert_eq!(x.read(usize::MAX), None);
         assert_eq!(x.footprint(), 0);
@@ -658,7 +821,8 @@ mod test {
             x.insert(offset, Bytes::from_static(b"gap"), 3);
             offset += 3 + 1; // 3 data bytes, 1 byte gap
         }
-        assert!(x.ready.is_empty() && x.ahead.is_empty());
+        // The first found nothing waiting and stayed as it arrived.
+        assert!(x.ready.is_empty() && x.ahead.runs().count() == 1);
         assert!(
             x.pages.0.len() <= offset as usize / PAGE_SIZE + 1,
             "{} pages for {offset} bytes of credit",
@@ -707,7 +871,7 @@ mod test {
             let offset = 1 + i * (MIN_RETAINED + 1);
             x.insert(offset as u64, stream(offset, MIN_RETAINED), MIN_RETAINED);
         }
-        assert_eq!(x.ahead.len(), frames);
+        assert_eq!(x.ahead.runs().count(), frames);
         for i in 0..frames {
             let gap = i * (MIN_RETAINED + 1);
             x.insert(gap as u64, stream(gap, 1), 1);
@@ -732,7 +896,7 @@ mod test {
         for _ in 0..4096 {
             x.insert(1, stream(1, MIN_RETAINED), MIN_RETAINED);
         }
-        assert_eq!((x.ahead.len(), x.footprint()), (1, spent));
+        assert_eq!((x.ahead.runs().count(), x.footprint()), (1, spent));
         // Each of these brings one byte the stream lacked.
         for shift in 1..=4096 {
             x.insert(
@@ -741,7 +905,7 @@ mod test {
                 MIN_RETAINED,
             );
         }
-        assert!(x.ahead.len() <= 4096 / MIN_RETAINED + 1);
+        assert!(x.ahead.runs().count() <= 4096 / MIN_RETAINED + 1);
         assert!(
             x.footprint() <= spent + 3 * 4096,
             "{} bytes held for 4096 more of stream",
@@ -758,16 +922,17 @@ mod test {
         x.insert(650, stream(650, 400), 400);
         let held = |x: &Assembler| -> Vec<(u64, usize)> {
             x.ahead
-                .iter()
-                .map(|(&at, frame)| (at, frame.len()))
+                .runs()
+                .map(|(at, run)| (at, (run.end - at) as usize))
                 .collect()
         };
         assert_eq!(held(&x), [(650, 350), (1000, 300), (2000, 300)]);
         assert_eq!(x.pages.0.len(), 0);
-        // Before the first, between the two and after the second: none most of its packet.
+        // Before the first, between the two and after the second: none most of its packet,
+        // so each is copied, behind the run it follows or to the pages.
         x.insert(500, stream(500, 2500), 2500);
-        assert_eq!(held(&x), [(650, 350), (1000, 300), (2000, 300)]);
-        assert_eq!(x.pages.0.len(), 9);
+        assert_eq!(held(&x), [(650, 350), (1000, 1000), (2000, 1000)]);
+        assert_eq!(x.pages.0.len(), 2);
         x.insert(0, stream(0, 500), 500);
         let mut read = 0;
         while let Some(chunk) = x.read(700) {
@@ -781,14 +946,76 @@ mod test {
     }
 
     #[test]
+    fn short_frames_behind_a_lost_one_are_copied_once_into_its_run() {
+        let mut x = Assembler::new();
+        for frame in 1..=32 {
+            x.insert(frame * 40, stream(frame as usize * 40, 40), 1200);
+        }
+        assert_eq!((x.ahead.runs().count(), x.pages.0.len()), (1, 0));
+        x.insert(0, stream(0, 40), 1200);
+        let mut read = 0;
+        let mut chunks = 0;
+        while let Some(chunk) = x.read(usize::MAX) {
+            assert_eq!(
+                chunk,
+                Chunk::new(read as u64, stream(read, chunk.bytes.len()))
+            );
+            read += chunk.bytes.len();
+            chunks += 1;
+        }
+        assert_eq!(read, 33 * 40);
+        assert!(chunks <= 6, "{chunks} chunks for 33 frames");
+        assert_eq!(x.footprint(), 0);
+    }
+
+    #[test]
+    fn frames_behind_a_lost_one_wait_as_one_run() {
+        let mut x = Assembler::new();
+        for frame in 1..=32 {
+            x.insert(frame * 1200, stream(frame as usize * 1200, 1200), 1200);
+        }
+        assert_eq!((x.ahead.runs().count(), x.pages.0.len()), (1, 0));
+        assert_eq!(x.read(usize::MAX), None);
+        // A retransmission that overlaps the first of them.
+        x.insert(0, stream(0, 1300), 1300);
+        for frame in 0..=32 {
+            let (offset, len) = match frame {
+                0 => (0, 1300),
+                1 => (1300, 1100),
+                _ => (frame * 1200, 1200),
+            };
+            assert_eq!(
+                x.read(usize::MAX),
+                Some(Chunk::new(offset as u64, stream(offset, len)))
+            );
+        }
+        assert_eq!(x.read(usize::MAX), None);
+        assert_eq!(x.footprint(), 0);
+    }
+
+    #[test]
+    fn a_reordered_pair_of_short_frames_is_copied_nowhere() {
+        let mut x = Assembler::new();
+        let (first, second) = (stream(0, 40), stream(40, 40));
+        x.insert(40, second.clone(), 1200);
+        assert_eq!((x.ahead.runs().count(), x.pages.0.len()), (1, 0));
+        x.insert(0, first.clone(), 1200);
+        for sent in [first, second] {
+            let read = x.read(usize::MAX).unwrap().bytes;
+            assert_eq!(read.as_ptr(), sent.as_ptr());
+        }
+        assert_eq!(x.footprint(), 0);
+    }
+
+    #[test]
     fn data_passed_by_the_reader_is_released() {
         let mut x = Assembler::new();
         x.insert(10, stream(10, 4), 4);
         x.insert(600, stream(600, 4), 4);
         x.insert(100, stream(100, 300), 300);
-        assert_eq!((x.ahead.len(), x.pages.0.len()), (1, 2));
+        assert_eq!((x.ahead.runs().count(), x.pages.0.len()), (2, 1));
         x.insert(0, stream(0, 2 * PAGE_SIZE), 2 * PAGE_SIZE);
-        assert_eq!((x.ahead.len(), x.pages.0.len()), (0, 1));
+        assert_eq!((x.ahead.runs().count(), x.pages.0.len()), (0, 1));
         assert_eq!(
             x.read(usize::MAX),
             Some(Chunk::new(0, stream(0, 2 * PAGE_SIZE)))
