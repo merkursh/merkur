@@ -658,7 +658,7 @@ function report(metrics: ReturnType<typeof metricSummary>[]): ProfileReport {
       logicalCpuCount: 1,
       totalMemoryBytes: 1,
       rustc: 'test',
-      cargo: 'test',
+      bazel: 'test',
       llvm: 'test',
       rustHost: 'test',
     },

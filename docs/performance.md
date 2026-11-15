@@ -261,7 +261,7 @@ oracle free, and the action graph names exactly what it was built from.
 | `bun run bench:display-ack` | The Rust viewer's ACKs for a batch of frames through the viewer-output ring into the authenticated WASM `Session`, which seals them; live `bun:jsc` heap cells per ACK across both ends of the ring, net of the same frames with their outputs left unread | The browser's ACK path between its workers, and that an ACK mints no JavaScript object there; excludes worker scheduling and the daemon round trip |
 | `bun run bench:reconnect -- --reps=9 --rtt=85 --outage=0` | Authenticated Rust `Session` in WASM against a signed native daemon fixture, with virtual carrier RTT/outage: closed-carrier replacement dial, rebind transmission and committed usable lineage | Core recovery ordering and authenticated post-rebind input/ACK; excludes QUIC, browser networking and OS outage detection |
 | `bun run bench:relay-keystroke-packets` | A relay-pinned Chromium session typing into `cat > /dev/null` at 50 ms RTT through the local edge harness, with profiling off and on: per window (30 s idle, 30 keys at 1/s, 10 s idle, 180 keys at 6/s) the delay proxy's packet count for every relay, and with profiling on the daemon's datagrams grouped by the QUIC packet they were built into, with each input ACK's queued-to-packetized residence. Chromium's net log is on by default (`--no-netlog` is the control arm), and `scripts/analyze-quic-netlog.ts` reads it for the browser leg's per-packet frame composition. `--direct` pins the direct path instead (`FORCE_EDGE=0`): its packets never cross the delay proxy, so both browser-leg figures come from the net log, which that arm requires | Packets per keystroke on each leg and which messages share a packet; a census, not a latency gate |
-| `cargo run -p merkur-edge --bin migration_probe --release` | A self-signed WebTransport server behind a NAT-emulating UDP relay, timing socket rebind (RFC 9000 path validation) against a full redial on the daemon-to-edge leg; `MIGRATION_PROBE_DELAY_MS` sets the injected one-way delay and `MIGRATION_PROBE_REPS` the sample size | What an OS network-path change costs the daemon's edge leg |
+| `bazel run --config=release //apps/edge:migration_probe` | A self-signed WebTransport server behind a NAT-emulating UDP relay, timing socket rebind (RFC 9000 path validation) against a full redial on the daemon-to-edge leg; `MIGRATION_PROBE_DELAY_MS` sets the injected one-way delay and `MIGRATION_PROBE_REPS` the sample size | What an OS network-path change costs the daemon's edge leg |
 | `bun run bench:input-send-path` | One keystroke through the Rust WASM input/outbox/Noise boundary and copied output actions, counted in live `bun:jsc` heap cells; signed native delivery and ACK validation run outside capture | JavaScript objects at the WASM boundary; excludes Rust allocator requests, the SAB input ring, real transport and PTY latency |
 | `bun run bench:input-ack` | Authenticated WASM `Session` input/retry/ACK against a signed native peer under six virtual carrier schedules, including held streams, a datagram blackhole and first-datagram loss | Ordered, exactly-once application admission and authenticated ACK convergence; excludes actual PTY, QUIC and rendering latency |
 | `bun run profile:services` | Project verification workloads, including startup E2E, harness tests, TypeScript services, and Rust workspaces, with wall/CPU/RSS measurements | Reliability and service-cost check |
@@ -447,7 +447,11 @@ records the exact command, fidelity, warm-up and repetition counts, process wall
 maximum RSS, captured output, and structured internal metrics. Summaries use nearest-rank
 p50/p90/p95/p99, standard deviation, coefficient of variation, and median absolute deviation.
 Reports also pin the OS/kernel version, architecture, CPU model/count, memory size, Bun version,
-Rust compiler/host, Cargo, LLVM, Git revision, and dirty-worktree state.
+Rust compiler/host, Bazel, LLVM, Git revision, and dirty-worktree state. A Rust workload names a
+Bazel target, the dataplane's benchmarks `//apps/daemon/dataplane:unit_release` and the
+Criterion ones a `bench_*_release` target, both in Cargo's release profile: before the first
+warm-up the profiler builds it once with `bazel run --script_path`, so each timed run is the
+executable alone, not a build or Bazel's round trip.
 Commands have explicit timeouts and bounded output capture so a wedged or noisy service cannot
 wedge the harness. Output draining has a separate post-exit deadline, covering escaped descendants
 that retain inherited pipes after the measured command exits. Inherited `BENCH_*` and
@@ -946,7 +950,7 @@ rate-limit release, command-ack watchdog, cache refresh, or daemon stop deadline
 
 Rust Criterion confidence-interval point estimates are normalized to `ns/op` structured metrics,
 so codec and FEC kernel regressions participate in the same gate instead of being hidden
-inside a fixed-duration `cargo bench` process time. The live display boundary uses a 1,100-byte
+inside a fixed-duration benchmark process time. The live display boundary uses a 1,100-byte
 datagram ceiling, up to four data shards, width-selected parity for groups of two through four, and
 path-evidence-gated exact replay for a one-data-shard group. The global display planner
 selects row partitions and raw or MZ representations using sender cost, receiver cost,
@@ -1007,8 +1011,8 @@ metadata retain their own costs. Retained receive slices can also pin their back
 The repeatable component profile is:
 
 ```bash
-cargo test -p merkur-edge --locked --release --bin merkur-edge \
-  edge_owned_admission_profile -- --ignored --nocapture
+bazel run --config=release //apps/edge:bin_unit -- \
+  edge_owned_admission_profile --ignored --nocapture
 ```
 
 It compares the prior copying admission against owned admission on real local QUIC streams, using

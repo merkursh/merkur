@@ -1,5 +1,5 @@
 export const PERF_METRIC_PREFIX = '@@merkur-perf ';
-export const PERF_REPORT_SCHEMA_VERSION = 4;
+export const PERF_REPORT_SCHEMA_VERSION = 5;
 
 export type MetricDirection = 'higher' | 'lower';
 export type WorkloadFidelity = 'production' | 'component' | 'model' | 'verification';
@@ -86,7 +86,7 @@ export interface ProfileReport {
     readonly logicalCpuCount: number;
     readonly totalMemoryBytes: number;
     readonly rustc: string;
-    readonly cargo: string;
+    readonly bazel: string;
     readonly llvm: string;
     readonly rustHost: string;
   };
@@ -300,7 +300,7 @@ export function compareProfileReports(
     'logicalCpuCount',
     'totalMemoryBytes',
     'rustc',
-    'cargo',
+    'bazel',
     'llvm',
     'rustHost',
   ] as const;
@@ -753,7 +753,7 @@ export function isProfileReport(value: unknown): value is ProfileReport {
     Number.isFinite(platform.totalMemoryBytes) &&
     platform.totalMemoryBytes > 0 &&
     typeof platform.rustc === 'string' &&
-    typeof platform.cargo === 'string' &&
+    typeof platform.bazel === 'string' &&
     typeof platform.llvm === 'string' &&
     typeof platform.rustHost === 'string' &&
     Array.isArray(value.workloads) &&

@@ -861,7 +861,7 @@ mod tests {
     ///
     /// ```text
     /// sudo ifconfig lo0 alias 127.0.0.2 up
-    /// cargo test -p merkur-stun -- --ignored a_change_ip
+    /// bazel test //apps/stun:unit --test_arg=--ignored --test_arg=a_change_ip
     /// ```
     ///
     /// The selection logic itself is covered unconditionally by

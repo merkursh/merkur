@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, mkdtemp } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { parseCriterionMetrics } from './perf/criterion';
@@ -65,6 +65,10 @@ const ROOT = path.resolve(import.meta.dir, '..');
 const DEFAULT_OUTPUT_PATH = path.join(ROOT, 'test-results', 'profile', 'latest.json');
 const BENCHMARK_OUTPUT_LIMIT_BYTES = 512 * 1024;
 const VERIFICATION_OUTPUT_LIMIT_BYTES = 256 * 1024;
+/** A main-repository label naming one target in one package, which the launcher builds. */
+const BAZEL_LABEL = /^\/\/[A-Za-z0-9_./-]*:[A-Za-z0-9_.+-]+$/;
+/** The launcher `bazel run --script_path` wrote for each label, written once per process. */
+const bazelLaunchers = new Map<string, Promise<string>>();
 const SANITIZED_ENVIRONMENT_POLICY = 'sanitized-v1' as const;
 const SANITIZED_PERFORMANCE_ENVIRONMENT_KEYS = new Set([
   'CC',
@@ -312,14 +316,8 @@ const BENCHMARKS: readonly WorkloadSpec[] = [
     fidelity: 'production',
     kind: 'benchmark',
     command: [
-      'cargo',
-      'test',
-      '--release',
-      '--locked',
-      '-p',
-      'merkur-dataplane',
+      '//apps/daemon/dataplane:unit_release',
       'display::send::tests::production_display_pipeline_benchmark',
-      '--',
       '--ignored',
       '--exact',
       '--nocapture',
@@ -334,14 +332,8 @@ const BENCHMARKS: readonly WorkloadSpec[] = [
     fidelity: 'component',
     kind: 'benchmark',
     command: [
-      'cargo',
-      'test',
-      '--release',
-      '--locked',
-      '-p',
-      'merkur-dataplane',
+      '//apps/daemon/dataplane:unit_release',
       'display::send::tests::production_single_pass_row_encoding_benchmark',
-      '--',
       '--ignored',
       '--exact',
       '--nocapture',
@@ -356,14 +348,8 @@ const BENCHMARKS: readonly WorkloadSpec[] = [
     fidelity: 'component',
     kind: 'benchmark',
     command: [
-      'cargo',
-      'test',
-      '--release',
-      '--locked',
-      '-p',
-      'merkur-dataplane',
+      '//apps/daemon/dataplane:unit_release',
       'display::compressor::tests::production_compression_planner_surface_benchmark',
-      '--',
       '--ignored',
       '--exact',
       '--nocapture',
@@ -378,14 +364,8 @@ const BENCHMARKS: readonly WorkloadSpec[] = [
     fidelity: 'component',
     kind: 'benchmark',
     command: [
-      'cargo',
-      'test',
-      '--release',
-      '--locked',
-      '-p',
-      'merkur-dataplane',
+      '//apps/daemon/dataplane:unit_release',
       'display::send::tests::production_peer_map_access_benchmark',
-      '--',
       '--ignored',
       '--exact',
       '--nocapture',
@@ -400,14 +380,8 @@ const BENCHMARKS: readonly WorkloadSpec[] = [
     fidelity: 'component',
     kind: 'benchmark',
     command: [
-      'cargo',
-      'test',
-      '--release',
-      '--locked',
-      '-p',
-      'merkur-dataplane',
+      '//apps/daemon/dataplane:unit_release',
       'network::peer::tests::production_reliable_stream_reader_benchmark',
-      '--',
       '--ignored',
       '--exact',
       '--nocapture',
@@ -422,14 +396,8 @@ const BENCHMARKS: readonly WorkloadSpec[] = [
     fidelity: 'component',
     kind: 'benchmark',
     command: [
-      'cargo',
-      'test',
-      '--release',
-      '--locked',
-      '-p',
-      'merkur-dataplane',
+      '//apps/daemon/dataplane:unit_release',
       'connection::tests::production_inbound_open_benchmark',
-      '--',
       '--ignored',
       '--exact',
       '--nocapture',
@@ -444,14 +412,8 @@ const BENCHMARKS: readonly WorkloadSpec[] = [
     fidelity: 'component',
     kind: 'benchmark',
     command: [
-      'cargo',
-      'test',
-      '--release',
-      '--locked',
-      '-p',
-      'merkur-dataplane',
+      '//apps/daemon/dataplane:unit_release',
       'session::auth_flow::tests::production_session_auth_owner_loop_benchmark',
-      '--',
       '--ignored',
       '--exact',
       '--nocapture',
@@ -469,14 +431,8 @@ const BENCHMARKS: readonly WorkloadSpec[] = [
     fidelity: 'component',
     kind: 'benchmark',
     command: [
-      'cargo',
-      'test',
-      '--release',
-      '--locked',
-      '-p',
-      'merkur-dataplane',
+      '//apps/daemon/dataplane:unit_release',
       'webtransport::lifecycle_tests::production_webtransport_offer_build_benchmark',
-      '--',
       '--ignored',
       '--exact',
       '--nocapture',
@@ -491,14 +447,8 @@ const BENCHMARKS: readonly WorkloadSpec[] = [
     fidelity: 'component',
     kind: 'benchmark',
     command: [
-      'cargo',
-      'test',
-      '--release',
-      '--locked',
-      '-p',
-      'merkur-dataplane',
+      '//apps/daemon/dataplane:unit_release',
       'edge_tunnel::tests::production_reliable_ingress_staging_benchmark',
-      '--',
       '--ignored',
       '--exact',
       '--nocapture',
@@ -513,14 +463,8 @@ const BENCHMARKS: readonly WorkloadSpec[] = [
     fidelity: 'component',
     kind: 'benchmark',
     command: [
-      'cargo',
-      'test',
-      '--release',
-      '--locked',
-      '-p',
-      'merkur-dataplane',
+      '//apps/daemon/dataplane:unit_release',
       'edge_tunnel::tests::production_reliable_writer_benchmark',
-      '--',
       '--ignored',
       '--exact',
       '--nocapture',
@@ -799,42 +743,25 @@ const VERIFICATIONS: readonly WorkloadSpec[] = [
     command: ['bun', 'test', 'apps/daemon/src'],
     timeoutMs: 120_000,
   },
-  {
-    service: 'dataplane',
-    name: 'rust-tests',
-    fidelity: 'verification',
-    kind: 'verification',
-    command: ['cargo', 'test', '--locked', '-p', 'merkur-dataplane'],
-    timeoutMs: 300_000,
-  },
-  {
-    service: 'edge',
-    name: 'rust-tests',
-    fidelity: 'verification',
-    kind: 'verification',
-    command: ['cargo', 'test', '--locked', '-p', 'merkur-edge'],
-    timeoutMs: 300_000,
-  },
-  {
-    service: 'rust-libraries',
-    name: 'tests',
-    fidelity: 'verification',
-    kind: 'verification',
-    command: [
-      'cargo',
-      'test',
-      '--locked',
-      '-p',
-      'merkur-codec',
-      '-p',
-      'merkur-fec',
-      '-p',
-      'term-wasm',
-      '-p',
-      'alacritty_terminal',
-    ],
-    timeoutMs: 300_000,
-  },
+  ...(
+    [
+      ['dataplane', 'rust-tests', '//apps/daemon/dataplane:unit'],
+      ['edge', 'rust-tests', '//apps/edge:unit'],
+      ['edge', 'binary-tests', '//apps/edge:bin_unit'],
+      ['rust-libraries', 'codec-tests', '//packages/merkur-codec:unit'],
+      ['rust-libraries', 'fec-tests', '//packages/merkur-fec:unit'],
+      ['rust-libraries', 'term-wasm-tests', '//packages/term-wasm:unit'],
+    ] as const
+  ).map(
+    ([service, name, label]): WorkloadSpec => ({
+      service,
+      name,
+      fidelity: 'verification',
+      kind: 'verification',
+      command: [label],
+      timeoutMs: 300_000,
+    }),
+  ),
 ];
 
 const RUST_BENCHMARKS: readonly WorkloadSpec[] = [
@@ -844,14 +771,8 @@ const RUST_BENCHMARKS: readonly WorkloadSpec[] = [
     fidelity: 'production',
     kind: 'benchmark',
     command: [
-      'cargo',
-      'bench',
-      '--locked',
-      '-p',
-      'merkur-dataplane',
+      '//apps/daemon/dataplane:bench_fec_release',
       '--bench',
-      'fec',
-      '--',
       '--noplot',
       '--sample-size',
       '20',
@@ -872,14 +793,8 @@ const RUST_BENCHMARKS: readonly WorkloadSpec[] = [
     fidelity: 'production',
     kind: 'benchmark',
     command: [
-      'cargo',
-      'bench',
-      '--locked',
-      '-p',
-      'merkur-codec',
+      '//packages/merkur-codec:bench_codec_release',
       '--bench',
-      'codec',
-      '--',
       '--noplot',
       '--sample-size',
       '20',
@@ -971,11 +886,12 @@ export async function profileWorkload(
   const environmentOverrides = profileOptions.mode === 'micro' ? (spec.quickEnv ?? {}) : {};
   const childEnvironment = createSanitizedProfileEnvironment(environmentOverrides);
   const errors: string[] = [];
+  const command = await resolveCommand(spec);
 
   for (let index = 0; index < warmups; index += 1) {
     status(spec, `warmup ${index + 1}/${warmups}`);
     const warmup = await executeProfileRun({
-      command: spec.command,
+      command,
       cwd: ROOT,
       env: childEnvironment,
       replaceEnvironment: true,
@@ -992,7 +908,7 @@ export async function profileWorkload(
   for (let index = 0; index < repetitions; index += 1) {
     status(spec, `run ${index + 1}/${repetitions}`);
     const rawRun = await executeProfileRun({
-      command: spec.command,
+      command,
       cwd: ROOT,
       env: childEnvironment,
       replaceEnvironment: true,
@@ -1092,7 +1008,7 @@ function createProfileReport(
       logicalCpuCount: Math.max(1, os.cpus().length),
       totalMemoryBytes: os.totalmem(),
       rustc: firstLine(rustVerbose),
-      cargo: toolOutput(['cargo', '--version']),
+      bazel: toolOutput(['bazel', '--version']),
       llvm: verboseField(rustVerbose, 'LLVM version'),
       rustHost: verboseField(rustVerbose, 'host'),
     },
@@ -1125,13 +1041,41 @@ export function createSanitizedProfileEnvironment(
     if (value === undefined || isSanitizedPerformanceKey(key)) continue;
     environment[key] = value;
   }
-  const cargoHome = source.CARGO_HOME ?? path.join(os.homedir(), '.cargo');
-  const cargoBin = path.join(cargoHome, 'bin');
-  const cargoProxy = path.join(cargoBin, process.platform === 'win32' ? 'cargo.exe' : 'cargo');
-  if (existsSync(cargoProxy)) {
-    environment.PATH = [cargoBin, environment.PATH ?? ''].join(path.delimiter);
-  }
   return { ...environment, ...overrides };
+}
+
+/**
+ * The command a run executes. One whose first word is a Bazel label runs that target's executable
+ * with the remaining words as its arguments, through a launcher `bazel run --script_path` writes:
+ * Bazel builds the target and its runfiles once, before the first warmup, so a timed run is the
+ * executable alone, never a build or Bazel's round trip.
+ */
+async function resolveCommand(spec: WorkloadSpec): Promise<readonly string[]> {
+  const [label, ...args] = spec.command;
+  if (label === undefined || !isBazelCommand(spec.command)) return spec.command;
+  let launcher = bazelLaunchers.get(label);
+  if (launcher === undefined) {
+    status(spec, `building ${label}`);
+    launcher = writeBazelLauncher(label);
+    bazelLaunchers.set(label, launcher);
+  }
+  return [await launcher, ...args];
+}
+
+async function writeBazelLauncher(label: string): Promise<string> {
+  const script = path.join(await mkdtemp(path.join(os.tmpdir(), 'merkur-profile-')), 'run');
+  const build = Bun.spawn(['bazel', 'run', `--script_path=${script}`, label], {
+    cwd: ROOT,
+    stdin: 'ignore',
+    stdout: 'ignore',
+    stderr: 'inherit',
+  });
+  if ((await build.exited) !== 0) throw new Error(`bazel could not build ${label}`);
+  return script;
+}
+
+function isBazelCommand(command: readonly string[]): boolean {
+  return command[0]?.startsWith('//') === true;
 }
 
 function isSanitizedPerformanceKey(key: string): boolean {
@@ -1379,8 +1323,9 @@ export function validateWorkloadSpecs(specs: readonly WorkloadSpec[]): void {
     }
     identities.add(identity);
 
-    const isCriterionCommand =
-      spec.command[0] === 'cargo' && cargoSubcommand(spec.command) === 'bench';
+    // Criterion's harness measures only when its executable is given `--bench`, as `cargo bench`
+    // gives it; without the flag it runs each benchmark once as a test.
+    const isCriterionCommand = isBazelCommand(spec.command) && spec.command.includes('--bench');
     if (spec.metricParser === 'criterion' && !isCriterionCommand) {
       throw new Error(
         `Criterion parser assigned to a non-benchmark workload: ${spec.service}/${spec.name}`,
@@ -1397,7 +1342,7 @@ export function validateWorkloadSpecs(specs: readonly WorkloadSpec[]): void {
       );
     }
     if (spec.metricParser === 'criterion') criterionSampleSize(spec.command);
-    validateCargoPackageSelectors(spec);
+    validateBazelLabel(spec);
     validateBunScript(spec);
 
     if (spec.kind === 'benchmark' && spec.command[0] === 'bun') {
@@ -1464,68 +1409,10 @@ function validateWorkloadSpecShape(spec: WorkloadSpec): void {
   }
 }
 
-function validateCargoPackageSelectors(spec: WorkloadSpec): void {
-  if (spec.command[0] !== 'cargo') return;
-
-  const optionsEnd = spec.command.indexOf('--');
-  const end = optionsEnd === -1 ? spec.command.length : optionsEnd;
-  for (let index = 1; index < end; index += 1) {
-    const argument = spec.command[index];
-    if (argument?.startsWith('--package=')) {
-      if (argument.slice('--package='.length).length === 0) {
-        throw new Error(
-          `Cargo package selector is missing its value: ${spec.service}/${spec.name}`,
-        );
-      }
-      continue;
-    }
-    if (argument !== '-p' && argument !== '--package') continue;
-
-    const packageName = spec.command[index + 1];
-    if (
-      index + 1 >= end ||
-      packageName === undefined ||
-      packageName.length === 0 ||
-      packageName.startsWith('-')
-    ) {
-      throw new Error(`Cargo package selector is missing its value: ${spec.service}/${spec.name}`);
-    }
-    index += 1;
-  }
-}
-
-function cargoSubcommand(command: readonly string[]): string | null {
-  let index = command[1]?.startsWith('+') ? 2 : 1;
-  while (index < command.length) {
-    const argument = command[index];
-    if (argument === undefined || argument === '--') return null;
-    if (
-      argument === '-v' ||
-      argument === '--verbose' ||
-      argument === '-q' ||
-      argument === '--quiet' ||
-      argument === '--frozen' ||
-      argument === '--locked' ||
-      argument === '--offline'
-    ) {
-      index += 1;
-      continue;
-    }
-    if (argument === '--color' || argument === '--config' || argument === '-Z') {
-      index += 2;
-      continue;
-    }
-    if (
-      argument.startsWith('--color=') ||
-      argument.startsWith('--config=') ||
-      argument.startsWith('-Z')
-    ) {
-      index += 1;
-      continue;
-    }
-    return argument.startsWith('-') ? null : argument;
-  }
-  return null;
+function validateBazelLabel(spec: WorkloadSpec): void {
+  const [label] = spec.command;
+  if (label === undefined || !isBazelCommand(spec.command) || BAZEL_LABEL.test(label)) return;
+  throw new Error(`profile workload names an invalid Bazel label: ${spec.service}/${spec.name}`);
 }
 
 function bunProfileArtifactStem(service: string, workload: string): string {

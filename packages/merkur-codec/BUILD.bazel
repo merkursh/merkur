@@ -2,6 +2,7 @@ load("@crates//:defs.bzl", "aliases", "all_crate_deps")
 load("@rules_rust//cargo:defs.bzl", "extract_cargo_lints")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_doc_test", "rust_library", "rust_test")
 load("//tools/bazel:files.bzl", "package_files")
+load("//tools/bazel/release:defs.bzl", "release_binary")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -70,4 +71,12 @@ rust_binary(
         normal = True,
         normal_dev = True,
     ),
+)
+
+# The Criterion benchmark in Cargo's release profile, as `cargo bench` builds it: the profiler
+# (`scripts/profile-project.ts`) runs it with `--bench`.
+release_binary(
+    name = "bench_codec_release",
+    binary = ":bench_codec",
+    tags = ["manual"],
 )

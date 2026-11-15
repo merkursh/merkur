@@ -191,7 +191,7 @@ WebTransport carrier and the loop.
   from standard input and refuses a terminal. `--edge-port` and `--relay-only` exist only
   for the e2e harness: its proxy gives each peer role its own listener, and the fixture
   keeps the TUI on the relay unless `FORCE_EDGE=0`, as `VITE_FORCE_EDGE` keeps the browser.
-- Gate: `rust:lint`, the crate's `cargo test`, then `test:e2e:transport`, where
+- Gate: `rust:lint`, the crate's `bazel test //<crate dir>:unit`, then `test:e2e:transport`, where
   `tui-headless` drives the harness-built binary against a real splice. A direct-path
   change also runs `test:e2e:handover` (`tui-direct`).
 

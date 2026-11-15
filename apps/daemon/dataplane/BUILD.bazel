@@ -173,3 +173,13 @@ rust_test(
 ) for bench in [
     "fec",
 ]]
+
+# The Criterion benchmarks in Cargo's release profile, as `cargo bench` builds them: the profiler
+# (`scripts/profile-project.ts`) runs them with `--bench`.
+[release_binary(
+    name = "bench_%s_release" % bench,
+    binary = ":bench_" + bench,
+    tags = ["manual"],
+) for bench in [
+    "fec",
+]]

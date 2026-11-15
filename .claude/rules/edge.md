@@ -18,7 +18,7 @@ own address. `scripts/service-hosts.ts` renders each host's environment and rele
 into the files `apps/edge/merkur-edge.service` reads; the release installs Bazel's release
 binary, built from the workspace so the vendored `[patch.crates-io]` crates reach
 production. Gate: `rust:lint`, then
-`cargo test -p merkur-edge`; rebind changes also need `test:e2e:rebind`.
+`bazel test //apps/edge/...`; rebind changes also need `test:e2e:rebind`.
 
 `splice.rs` forwards every frame and denies the timer calls `clippy.toml` lists: forwarding
 waits on the event itself, and `rust:lint` fails a new timer there. The registry's expiry

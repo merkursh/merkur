@@ -1,6 +1,4 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import {
@@ -28,7 +26,7 @@ describe('project profile workload registry', () => {
       'dataplane/edge-reliable-ingress\tbenchmark\tframed-or-none\trepetitions=20\twarmups=2',
     );
     expect(stdout).toContain(
-      'rust-libraries/tests\tverification\tframed-or-none\trepetitions=3\twarmups=0',
+      'rust-libraries/codec-tests\tverification\tframed-or-none\trepetitions=3\twarmups=0',
     );
   });
 
@@ -75,40 +73,48 @@ describe('project profile workload registry', () => {
     expect(unavailable.stderr).toContain('unavailable in micro mode');
   });
 
-  test('rejects Cargo package selectors whose value is another option', () => {
-    const malformed: WorkloadSpec = {
+  test('accepts one Bazel target per command and rejects a malformed label', () => {
+    const target: WorkloadSpec = {
       service: 'rust-libraries',
-      name: 'malformed-package-list',
+      name: 'codec-tests',
       fidelity: 'verification',
       kind: 'verification',
-      command: ['cargo', 'test', '-p', 'merkur-codec', '-p', '-p', 'merkur-fec'],
+      command: ['//packages/merkur-codec:unit', '--exact', 'cell'],
       timeoutMs: 5_000,
     };
 
-    expect(() => validateWorkloadSpecs([malformed])).toThrow(
-      'Cargo package selector is missing its value',
-    );
+    expect(() => validateWorkloadSpecs([target])).not.toThrow();
+    for (const label of ['//packages/merkur-codec', '//packages/merkur-codec:unit extra', '//:']) {
+      expect(() => validateWorkloadSpecs([{ ...target, command: [label] }])).toThrow(
+        'invalid Bazel label',
+      );
+    }
   });
 
-  test('validates only Cargo package selectors before the benchmark argument separator', () => {
-    const criterionArgument: WorkloadSpec = {
+  test('ties the Criterion parser to a Bazel executable run with `--bench`', () => {
+    const bench: WorkloadSpec = {
       service: 'rust-libraries',
-      name: 'criterion-argument',
-      fidelity: 'verification',
-      kind: 'verification',
-      command: ['cargo', 'test', '--locked', '-p', 'merkur-codec', '--', '-p', '--not-cargo'],
+      name: 'terminal-codec',
+      fidelity: 'production',
+      kind: 'benchmark',
+      command: ['//packages/merkur-codec:bench_codec_release', '--bench', '--sample-size', '20'],
       timeoutMs: 5_000,
-    };
-    const emptyLongSelector: WorkloadSpec = {
-      ...criterionArgument,
-      name: 'empty-long-selector',
-      command: ['cargo', 'test', '--package='],
+      requireMetrics: true,
+      metricParser: 'criterion',
     };
 
-    expect(() => validateWorkloadSpecs([criterionArgument])).not.toThrow();
-    expect(() => validateWorkloadSpecs([emptyLongSelector])).toThrow(
-      'Cargo package selector is missing its value',
+    expect(() => validateWorkloadSpecs([bench])).not.toThrow();
+    expect(() => validateWorkloadSpecs([{ ...bench, metricParser: undefined }])).toThrow(
+      'missing its metric parser',
     );
+    expect(() =>
+      validateWorkloadSpecs([
+        {
+          ...bench,
+          command: ['//packages/merkur-codec:bench_codec_release', '--sample-size', '20'],
+        },
+      ]),
+    ).toThrow('non-benchmark workload');
   });
 
   test('rejects invalid commands, sampling, and colliding profiler artifact names', () => {
@@ -143,41 +149,26 @@ describe('project profile workload registry', () => {
   });
 
   test('sanitizes inherited benchmark/compiler knobs and records explicit overrides', () => {
-    const cargoHome = mkdtempSync(path.join(tmpdir(), 'merkur-profile-cargo-'));
-    const cargoBin = path.join(cargoHome, 'bin');
-    mkdirSync(cargoBin);
-    writeFileSync(path.join(cargoBin, process.platform === 'win32' ? 'cargo.exe' : 'cargo'), '');
-    try {
-      const environment = createSanitizedProfileEnvironment(
-        { BENCH_ITERATIONS: '100' },
-        {
-          PATH: '/bin',
-          CARGO_HOME: cargoHome,
-          SECRET_TOKEN: 'preserved-but-never-reported',
-          BENCH_ITERATIONS: '1',
-          BENCH_SIZE: '999',
-          RUSTFLAGS: '-Ctarget-cpu=native',
-          CARGO_PROFILE_RELEASE_LTO: 'true',
-          RUSTUP_TOOLCHAIN: 'nightly',
-        },
-      );
+    const environment = createSanitizedProfileEnvironment(
+      { BENCH_ITERATIONS: '100' },
+      {
+        PATH: '/bin',
+        SECRET_TOKEN: 'preserved-but-never-reported',
+        BENCH_ITERATIONS: '1',
+        BENCH_SIZE: '999',
+        RUSTFLAGS: '-Ctarget-cpu=native',
+        CARGO_PROFILE_RELEASE_LTO: 'true',
+        RUSTUP_TOOLCHAIN: 'nightly',
+      },
+    );
 
-      expect(environment.PATH).toBe(`${cargoBin}${path.delimiter}/bin`);
-      expect(
-        createSanitizedProfileEnvironment(
-          {},
-          { PATH: '/bin', CARGO_HOME: path.join(cargoHome, 'absent') },
-        ).PATH,
-      ).toBe('/bin');
-      expect(environment.SECRET_TOKEN).toBe('preserved-but-never-reported');
-      expect(environment.BENCH_ITERATIONS).toBe('100');
-      expect(environment.BENCH_SIZE).toBeUndefined();
-      expect(environment.RUSTFLAGS).toBeUndefined();
-      expect(environment.CARGO_PROFILE_RELEASE_LTO).toBeUndefined();
-      expect(environment.RUSTUP_TOOLCHAIN).toBeUndefined();
-    } finally {
-      rmSync(cargoHome, { recursive: true, force: true });
-    }
+    expect(environment.PATH).toBe('/bin');
+    expect(environment.SECRET_TOKEN).toBe('preserved-but-never-reported');
+    expect(environment.BENCH_ITERATIONS).toBe('100');
+    expect(environment.BENCH_SIZE).toBeUndefined();
+    expect(environment.RUSTFLAGS).toBeUndefined();
+    expect(environment.CARGO_PROFILE_RELEASE_LTO).toBeUndefined();
+    expect(environment.RUSTUP_TOOLCHAIN).toBeUndefined();
   });
 
   test('records parser failure and continues to later workloads in a partial report', async () => {
