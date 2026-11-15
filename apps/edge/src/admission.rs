@@ -16,23 +16,40 @@
 //! - **Candidate proof bridges**, owned by the ticket's tenant.
 //!
 //! Full, a proven request displaces the oldest unproven place, which may be
-//! spoofed. With none left, it displaces the oldest place of the owner holding
-//! the most, provided its own owner still holds fewer afterwards; otherwise it
-//! is refused.
+//! spoofed. With none left, a pool with a tenure displaces its oldest place
+//! held longer than that tenure: long enough for any real dial to have finished,
+//! so only a stalled one is taken. With none of those, it displaces the oldest
+//! place of the owner holding the most, provided its own owner still holds
+//! fewer afterwards; otherwise it is refused.
+//!
+//! Tenure is what keeps a flood from many networks out. Each holds one place,
+//! so no owner holds more than another, and the stalled places would otherwise
+//! hold the pool until their deadline while every real dial is turned away.
+//! Taken once stale, they cost the flood a fresh place per tenure instead of per
+//! deadline, and a real dial always gets the tenure to finish in.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::convert::Infallible;
 use std::hash::Hash;
 use std::net::IpAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use parking_lot::Mutex;
 use tokio::sync::oneshot;
+use tokio::time::Instant;
 
 /// Connections between their first packet and a verified ticket. A browser
 /// session dials three lanes at once; this is room for hundreds of sessions
 /// starting within one handshake.
 pub(crate) const PENDING_CAPACITY: usize = 1024;
+
+/// How long a pending place is safe from a newcomer from a network holding no
+/// more places than its own. From first packet to ticket a dial takes three
+/// round trips (the QUIC handshake, the WebTransport request, the preface): this
+/// is three on a one-second path, or one lost packet's retransmission on a
+/// slower half second.
+pub(crate) const PENDING_TENURE: Duration = Duration::from_secs(3);
 
 /// The owner of a pending connection: an IPv4 /24 or an IPv6 /48, the largest
 /// block one site is commonly assigned, so one site's addresses count as one.
@@ -60,15 +77,38 @@ impl Network {
 }
 
 pub(crate) enum Admission<K: Copy + Eq + Hash> {
-    Admitted(Place<K>),
+    /// Admitted, into room or into the place `displaced` names.
+    Admitted(Place<K>, Option<Displaced>),
     /// Answer with a QUIC Retry: the pool is full and the request unproven.
     Retry,
     /// The pool is full and the owner holds its share.
     Refused,
 }
 
+/// Which place a full pool gave a newcomer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Displaced {
+    /// The oldest place no proof stood behind.
+    Unproven,
+    /// The oldest place held past the pool's tenure.
+    Stale,
+    /// The oldest place of the owner holding the most.
+    Share,
+}
+
+impl Displaced {
+    pub(crate) fn as_metric_label(self) -> &'static str {
+        match self {
+            Displaced::Unproven => "displaced_unproven",
+            Displaced::Stale => "displaced_stale",
+            Displaced::Share => "displaced_share",
+        }
+    }
+}
+
 pub(crate) struct FairPool<K> {
     capacity: usize,
+    tenure: Option<Duration>,
     state: Arc<Mutex<PoolState<K>>>,
 }
 
@@ -76,6 +116,7 @@ impl<K> Clone for FairPool<K> {
     fn clone(&self) -> Self {
         Self {
             capacity: self.capacity,
+            tenure: self.tenure,
             state: Arc::clone(&self.state),
         }
     }
@@ -86,6 +127,8 @@ struct PoolState<K> {
     len: usize,
     /// Places no proof stands behind, oldest first.
     unproven: BTreeMap<u64, K>,
+    /// Every place, oldest first, with when it was admitted.
+    admitted: BTreeMap<u64, (K, Instant)>,
     /// Each owner's places, oldest first.
     owners: HashMap<K, VecDeque<Entry>>,
 }
@@ -121,34 +164,57 @@ impl<K: Copy + Eq + Hash> Drop for Place<K> {
 }
 
 impl<K: Copy + Eq + Hash> FairPool<K> {
+    /// A pool whose places are taken only for proof and for share.
     pub(crate) fn with_capacity(capacity: usize) -> Self {
+        Self::new(capacity, None)
+    }
+
+    /// A pool whose places held past `tenure` are also taken, before any
+    /// owner's share is.
+    pub(crate) fn with_tenure(capacity: usize, tenure: Duration) -> Self {
+        Self::new(capacity, Some(tenure))
+    }
+
+    fn new(capacity: usize, tenure: Option<Duration>) -> Self {
         assert!(capacity > 0, "an empty pool admits nothing");
         Self {
             capacity,
+            tenure,
             state: Arc::new(Mutex::new(PoolState {
                 next_id: 0,
                 len: 0,
                 unproven: BTreeMap::new(),
+                admitted: BTreeMap::new(),
                 owners: HashMap::new(),
             })),
         }
     }
 
-    /// Admit a request of `owner`. An unproven request, which may be forged,
-    /// enters only while the pool has room.
-    pub(crate) fn admit(&self, owner: K, proven: bool) -> Admission<K> {
+    /// Admit a request of `owner` arriving at `now`. An unproven request,
+    /// which may be forged, enters only while the pool has room.
+    pub(crate) fn admit(&self, owner: K, proven: bool, now: Instant) -> Admission<K> {
         let mut state = self.state.lock();
+        let mut displaced = None;
         if state.len >= self.capacity {
             if !proven {
                 return Admission::Retry;
             }
-            if !state.displace_oldest_unproven() && !state.displace_for(owner) {
+            displaced = if state.displace_oldest_unproven() {
+                Some(Displaced::Unproven)
+            } else if self
+                .tenure
+                .is_some_and(|tenure| state.displace_oldest_held_past(tenure, now))
+            {
+                Some(Displaced::Stale)
+            } else if state.displace_for(owner) {
+                Some(Displaced::Share)
+            } else {
                 return Admission::Refused;
-            }
+            };
         }
         let id = state.next_id;
         state.next_id += 1;
-        let (displace, displaced) = oneshot::channel();
+        let (displace, receiver) = oneshot::channel();
         state.owners.entry(owner).or_default().push_back(Entry {
             id,
             _displace: displace,
@@ -156,13 +222,17 @@ impl<K: Copy + Eq + Hash> FairPool<K> {
         if !proven {
             state.unproven.insert(id, owner);
         }
+        state.admitted.insert(id, (owner, now));
         state.len += 1;
-        Admission::Admitted(Place {
-            id,
-            owner,
-            state: Arc::clone(&self.state),
+        Admission::Admitted(
+            Place {
+                id,
+                owner,
+                state: Arc::clone(&self.state),
+                displaced: receiver,
+            },
             displaced,
-        })
+        )
     }
 
     #[cfg(test)]
@@ -184,6 +254,7 @@ impl<K: Copy + Eq + Hash> PoolState<K> {
             self.owners.remove(&owner);
         }
         self.unproven.remove(&id);
+        self.admitted.remove(&id);
         self.len -= 1;
     }
 
@@ -191,6 +262,18 @@ impl<K: Copy + Eq + Hash> PoolState<K> {
         let Some((id, owner)) = self.unproven.pop_first() else {
             return false;
         };
+        self.remove(owner, id);
+        true
+    }
+
+    /// Ids rise with admission, so the first place is the one held longest.
+    fn displace_oldest_held_past(&mut self, tenure: Duration, now: Instant) -> bool {
+        let Some((&id, &(owner, admitted))) = self.admitted.first_key_value() else {
+            return false;
+        };
+        if now.saturating_duration_since(admitted) < tenure {
+            return false;
+        }
         self.remove(owner, id);
         true
     }
@@ -234,7 +317,7 @@ mod tests {
 
     fn admitted(admission: Admission<Network>) -> Place<Network> {
         match admission {
-            Admission::Admitted(place) => place,
+            Admission::Admitted(place, _) => place,
             Admission::Retry => panic!("expected admission, got a retry"),
             Admission::Refused => panic!("expected admission, got a refusal"),
         }
@@ -250,17 +333,17 @@ mod tests {
     #[test]
     fn a_pool_with_room_admits_unproven_requests_without_a_retry() {
         let pool = FairPool::with_capacity(2);
-        let _first = admitted(pool.admit(v4(192, 0, 2, 1), false));
-        let _second = admitted(pool.admit(v4(192, 0, 2, 1), false));
+        let _first = admitted(pool.admit(v4(192, 0, 2, 1), false, Instant::now()));
+        let _second = admitted(pool.admit(v4(192, 0, 2, 1), false, Instant::now()));
         assert_eq!(pool.len(), 2);
     }
 
     #[test]
     fn a_full_pool_answers_an_unproven_request_with_a_retry() {
         let pool = FairPool::with_capacity(1);
-        let _held = admitted(pool.admit(v4(192, 0, 2, 1), false));
+        let _held = admitted(pool.admit(v4(192, 0, 2, 1), false, Instant::now()));
         assert!(matches!(
-            pool.admit(v4(198, 51, 100, 1), false),
+            pool.admit(v4(198, 51, 100, 1), false, Instant::now()),
             Admission::Retry
         ));
         assert_eq!(pool.len(), 1);
@@ -269,9 +352,9 @@ mod tests {
     #[test]
     fn a_proven_request_displaces_the_oldest_unproven_place() {
         let pool = FairPool::with_capacity(2);
-        let mut oldest = admitted(pool.admit(v4(203, 0, 113, 1), false));
-        let mut newer = admitted(pool.admit(v4(203, 0, 113, 2), false));
-        let _proven = admitted(pool.admit(v4(198, 51, 100, 1), true));
+        let mut oldest = admitted(pool.admit(v4(203, 0, 113, 1), false, Instant::now()));
+        let mut newer = admitted(pool.admit(v4(203, 0, 113, 2), false, Instant::now()));
+        let _proven = admitted(pool.admit(v4(198, 51, 100, 1), true, Instant::now()));
         assert!(is_displaced(&mut oldest));
         assert!(!is_displaced(&mut newer));
         assert_eq!(pool.len(), 2);
@@ -280,20 +363,20 @@ mod tests {
     #[test]
     fn proven_places_are_shared_by_owner() {
         let pool = FairPool::with_capacity(3);
-        let mut heavy_oldest = admitted(pool.admit(v4(203, 0, 113, 1), true));
-        let _heavy = admitted(pool.admit(v4(203, 0, 113, 2), true));
-        let _heavy_too = admitted(pool.admit(v4(203, 0, 113, 3), true));
+        let mut heavy_oldest = admitted(pool.admit(v4(203, 0, 113, 1), true, Instant::now()));
+        let _heavy = admitted(pool.admit(v4(203, 0, 113, 2), true, Instant::now()));
+        let _heavy_too = admitted(pool.admit(v4(203, 0, 113, 3), true, Instant::now()));
         // Another owner, holding nothing, takes the heaviest owner's oldest.
-        let _light = admitted(pool.admit(v4(198, 51, 100, 1), true));
+        let _light = admitted(pool.admit(v4(198, 51, 100, 1), true, Instant::now()));
         assert!(is_displaced(&mut heavy_oldest));
         // At two to one, another place would only swap which owner holds
         // more, and the heavier owner cannot grow at all.
         assert!(matches!(
-            pool.admit(v4(198, 51, 100, 2), true),
+            pool.admit(v4(198, 51, 100, 2), true, Instant::now()),
             Admission::Refused
         ));
         assert!(matches!(
-            pool.admit(v4(203, 0, 113, 4), true),
+            pool.admit(v4(203, 0, 113, 4), true, Instant::now()),
             Admission::Refused
         ));
         assert_eq!(pool.len(), 3);
@@ -314,10 +397,82 @@ mod tests {
     #[test]
     fn releasing_a_place_frees_it() {
         let pool = FairPool::with_capacity(1);
-        let held = admitted(pool.admit(v4(192, 0, 2, 1), false));
+        let held = admitted(pool.admit(v4(192, 0, 2, 1), false, Instant::now()));
         drop(held);
         assert_eq!(pool.len(), 0);
-        let _next = admitted(pool.admit(v4(198, 51, 100, 1), false));
+        let _next = admitted(pool.admit(v4(198, 51, 100, 1), false, Instant::now()));
         assert_eq!(pool.len(), 1);
+    }
+
+    fn displacement(admission: Admission<Network>) -> (Place<Network>, Option<Displaced>) {
+        match admission {
+            Admission::Admitted(place, displaced) => (place, displaced),
+            Admission::Retry => panic!("expected admission, got a retry"),
+            Admission::Refused => panic!("expected admission, got a refusal"),
+        }
+    }
+
+    #[test]
+    fn a_place_held_past_its_tenure_yields_to_a_proven_request() {
+        let pool = FairPool::with_tenure(2, PENDING_TENURE);
+        let start = Instant::now();
+        // One place per network: no owner holds more than another.
+        let mut oldest = admitted(pool.admit(v4(203, 0, 113, 1), true, start));
+        let mut newer = admitted(pool.admit(v4(198, 51, 100, 1), true, start + PENDING_TENURE));
+        let young = start + PENDING_TENURE - Duration::from_millis(1);
+        assert!(matches!(
+            pool.admit(v4(192, 0, 2, 1), true, young),
+            Admission::Refused
+        ));
+        let (_newcomer, displaced) =
+            displacement(pool.admit(v4(192, 0, 2, 1), true, start + PENDING_TENURE));
+        assert_eq!(displaced, Some(Displaced::Stale));
+        assert!(is_displaced(&mut oldest));
+        assert!(
+            !is_displaced(&mut newer),
+            "only the place past its tenure yields"
+        );
+    }
+
+    #[test]
+    fn a_stale_place_yields_before_an_owner_share() {
+        let pool = FairPool::with_tenure(3, PENDING_TENURE);
+        let start = Instant::now();
+        let mut stale = admitted(pool.admit(v4(198, 51, 100, 1), true, start));
+        let later = start + PENDING_TENURE;
+        let mut heavy = admitted(pool.admit(v4(203, 0, 113, 1), true, later));
+        let mut heavy_too = admitted(pool.admit(v4(203, 0, 113, 2), true, later));
+        // The heavy owner's places are young and may be a real dial still
+        // finishing; the stale place has had its time.
+        let (_newcomer, displaced) = displacement(pool.admit(v4(192, 0, 2, 1), true, later));
+        assert_eq!(displaced, Some(Displaced::Stale));
+        assert!(is_displaced(&mut stale));
+        assert!(!is_displaced(&mut heavy));
+        assert!(!is_displaced(&mut heavy_too));
+    }
+
+    #[test]
+    fn an_unproven_place_yields_before_a_stale_one() {
+        let pool = FairPool::with_tenure(2, PENDING_TENURE);
+        let start = Instant::now();
+        let mut stale = admitted(pool.admit(v4(198, 51, 100, 1), true, start));
+        let later = start + PENDING_TENURE;
+        let mut unproven = admitted(pool.admit(v4(203, 0, 113, 1), false, later));
+        let (_newcomer, displaced) = displacement(pool.admit(v4(192, 0, 2, 1), true, later));
+        assert_eq!(displaced, Some(Displaced::Unproven));
+        assert!(is_displaced(&mut unproven));
+        assert!(!is_displaced(&mut stale));
+    }
+
+    #[test]
+    fn a_pool_without_a_tenure_never_takes_a_place_for_its_age() {
+        let pool = FairPool::with_capacity(1);
+        let start = Instant::now();
+        let mut held = admitted(pool.admit(v4(198, 51, 100, 1), true, start));
+        assert!(matches!(
+            pool.admit(v4(192, 0, 2, 1), true, start + PENDING_TENURE * 100),
+            Admission::Refused
+        ));
+        assert!(!is_displaced(&mut held));
     }
 }

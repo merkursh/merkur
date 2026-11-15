@@ -55,3 +55,49 @@ async fn a_full_pending_pool_retries_a_dial_that_then_displaces_an_unticketed_on
     );
     accept.abort();
 }
+
+#[tokio::test]
+async fn a_stalled_proven_place_of_the_dialers_own_network_yields_after_its_tenure() {
+    const TENURE: Duration = Duration::from_millis(300);
+    let (server, client, url) = endpoints();
+    let registry = SpliceRegistry::new();
+    let accept = tokio::spawn(accept_loop_with(
+        Arc::new(server),
+        registry.clone(),
+        crate::attach_ticket::test_key(),
+        crate::egress_budget::test_open_budget(),
+        FairPool::with_tenure(2, TENURE),
+    ));
+
+    // Two stalls fill the pool unproven; two more, retried into proof, take
+    // their places. The pool now holds two proven stalls of this network, which
+    // no share rule can take for a dial from the same network.
+    let mut stalled = Vec::new();
+    for _ in 0..4 {
+        stalled.push(client.connect(&url).await.expect("stalled peer connects"));
+    }
+    let started = tokio::time::Instant::now();
+    let (_browser, _control, mut lifecycle, _) = tokio::time::timeout(
+        ADMISSION_TIMEOUT / 2,
+        attach_test_peer(&client, &url, "tenure", Role::Browser),
+    )
+    .await
+    .expect("the dial waited for a stalled place's admission deadline");
+    assert!(
+        started.elapsed() >= TENURE,
+        "a place yielded before its tenure"
+    );
+    assert!(matches!(
+        read_test_lifecycle(&mut lifecycle).await,
+        SpliceControlEvent::CounterpartPresent { present: false, .. }
+    ));
+    let mut closed = tokio::task::JoinSet::new();
+    for peer in &stalled {
+        let peer = peer.quic_connection().clone();
+        closed.spawn(async move { peer.closed().await });
+    }
+    tokio::time::timeout(Duration::from_secs(5), closed.join_next())
+        .await
+        .expect("the displaced stalled peer was not closed");
+    accept.abort();
+}

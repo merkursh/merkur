@@ -37,7 +37,7 @@ use wtransport::datagram::DatagramBatch;
 use wtransport::endpoint::endpoint_side::Server;
 use wtransport::{Endpoint, ServerConfig, VarInt};
 
-use crate::admission::{Admission, FairPool, Network, PENDING_CAPACITY};
+use crate::admission::{Admission, FairPool, Network, PENDING_CAPACITY, PENDING_TENURE};
 #[cfg(test)]
 use crate::attach_ticket::test_tenant;
 use crate::attach_ticket::{AttachTicketKey, Tenant};
@@ -129,6 +129,11 @@ fn tuned_quic_transport_config() -> wtransport::config::QuicTransportConfig {
 /// From a connection's first packet to its verified attach ticket: the QUIC and
 /// WebTransport handshakes and the routing preface, a few round trips. A peer
 /// that has not presented a ticket by then gives its pending place back.
+///
+/// This ends a dial wedged with both ends alive, which nothing else does: the
+/// edge's keep-alives hold its QUIC connection open, and a browser waiting on
+/// `WebTransport.ready` has no deadline of its own past the QUIC handshake. A
+/// stalled place someone needs goes sooner, at `PENDING_TENURE`.
 const ADMISSION_TIMEOUT: Duration = Duration::from_secs(10);
 /// A daemon tunnel that never opens its delivery-quote stream is dropped.
 const PREFACE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -271,7 +276,7 @@ pub async fn accept_loop(
     tickets: Arc<AttachTicketKey>,
     budget: tokio::sync::watch::Receiver<crate::egress_budget::BudgetState>,
 ) {
-    let pending = FairPool::with_capacity(PENDING_CAPACITY);
+    let pending = FairPool::with_tenure(PENDING_CAPACITY, PENDING_TENURE);
     accept_loop_with(endpoint, registry, tickets, budget, pending).await;
 }
 
@@ -322,8 +327,14 @@ async fn accept_loop_with(
         let mut admitted = match pending.admit(
             Network::of(incoming.remote_address().ip()),
             incoming.remote_address_validated(),
+            tokio::time::Instant::now(),
         ) {
-            Admission::Admitted(admitted) => admitted,
+            Admission::Admitted(admitted, displaced) => {
+                if let Some(displaced) = displaced {
+                    metrics::record_pending_admission(displaced.as_metric_label());
+                }
+                admitted
+            }
             Admission::Retry => {
                 metrics::record_pending_admission("retry");
                 incoming.retry();

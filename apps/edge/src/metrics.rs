@@ -252,7 +252,10 @@ pub fn record_handshake_failure(reason: &'static str) {
 }
 
 /// `outcome` is `retry` (a QUIC Retry asked an unproven address to prove
-/// itself) or `refused` (its network already held its share).
+/// itself), `refused` (its network already held its share and no place was
+/// stale), or, for an admission into a full pool, the place it took:
+/// `displaced_unproven`, `displaced_stale` (held past the pool's tenure) or
+/// `displaced_share` (the oldest of the network holding the most).
 pub fn record_pending_admission(outcome: &'static str) {
     INSTRUMENTS
         .pending_admissions_total

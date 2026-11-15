@@ -155,8 +155,16 @@ shared by source network, an IPv4 /24 or an IPv6 /48:
   so a spoofed source never holds a place, and a real client returns proven one round trip
   later.
 - A proven attempt takes the place of the oldest unproven one. With none left, it takes the
-  oldest place of the network holding the most, provided its own network still holds fewer
-  afterwards; otherwise it is ignored.
+  oldest place held for more than 3 seconds, by which a real dial (three round trips from
+  first packet to ticket) has had its time. With none of those, it takes the oldest place of
+  the network holding the most, provided its own network still holds fewer afterwards;
+  otherwise it is ignored.
+
+The 3-second rule is what admits a dial while stalled connections from many networks, or
+from the dialer's own, hold every place: no network then holds more than another, and
+without it a dial would wait for a 10-second release that its retransmissions, backing off,
+reach only after its Retry token has expired. The 10-second release stays for a dial wedged
+with both ends alive, which nothing else ends.
 
 The Retry-token key derives from the endpoint secret, so a certificate reload or a restart
 within a token's 15-second lifetime still accepts the tokens it issued.
@@ -230,6 +238,7 @@ budgets are logical record credits, not a process RSS cap.
 | Candidate proof bridges | 64, shared by tenant |
 | Connections awaiting a verified ticket | 1024, shared by source network |
 | First packet to verified ticket | 10 s |
+| Pending place safe from a newcomer of a network holding no more | 3 s |
 | Ticketed session tasks | 9216 (two per splice session plus 1024) |
 
 ## Monthly egress budget
@@ -375,6 +384,7 @@ With a metrics dataset configured the edge registers these instruments
 | `merkur_edge_route_mailbox_drops_total` | counter | Datagrams dropped because the destination mailbox was full, by `role`. |
 | `merkur_edge_session_attach_total` | counter | Attach attempts by `role` and `outcome`. |
 | `merkur_edge_handshake_failures_total` | counter | Sessions rejected before splice admission. |
+| `merkur_edge_pending_admissions_total` | counter | Pending-pool decisions other than plain admission, by `outcome`: `retry`, `refused`, or the place a full pool gave: `displaced_unproven`, `displaced_stale`, `displaced_share`. |
 | `merkur_edge_datagram_egress_drops_total` | counter | Datagrams dropped at egress under backpressure. |
 | `merkur_edge_datagrams_superseded_total` | counter | Unsent datagrams discarded when a browser leg blocked. |
 | `merkur_edge_contained_stream_drop_panics_total` | counter | Panics contained while closing a QUIC stream; non-zero means a poisoned quinn mutex. |

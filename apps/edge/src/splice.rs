@@ -1321,7 +1321,10 @@ impl SpliceRegistry {
             .clone()
             .try_acquire_owned()
             .map_err(|_| ())?;
-        let Admission::Admitted(place) = self.candidate_bridges.admit(slot.tenant, true) else {
+        let Admission::Admitted(place, _) =
+            self.candidate_bridges
+                .admit(slot.tenant, true, tokio::time::Instant::now())
+        else {
             return Err(());
         };
         Ok(Some(CandidateTarget {
