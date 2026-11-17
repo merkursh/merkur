@@ -28,7 +28,7 @@ single_version_override(
 )
 bazel_dep(name = "rules_rust", version = "0.74.0")
 bazel_dep(name = "rules_shell", version = "0.10.0")
-bazel_dep(name = "toolchains_llvm", version = "1.11.3")
+bazel_dep(name = "toolchains_llvm", version = "1.13.0")
 bazel_dep(name = "with_cfg.bzl", version = "1.0.1")
 
 # `@rules_rust//rust/settings:profile_use` names the LLVM profile every non-exec crate and its
