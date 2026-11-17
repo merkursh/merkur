@@ -21,3 +21,11 @@ packageExtensions:
   '@solidjs/web':
     dependencies:
       csstype: 3.2.3
+
+# pnpm audit (`bun run check:audit`).
+auditConfig:
+  ignoreGhsas:
+    # picomatch <= 4.0.7's extglob ReDoS, with no fixed release. Every copy is build tooling
+    # (vite, tinyglobby, unocss, @rollup/pluginutils) matching globs this repository writes;
+    # nothing shipped compiles a glob from outside input. Remove this once picomatch ships a fix.
+    - GHSA-fc5q-39xc-vjpf

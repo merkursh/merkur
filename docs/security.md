@@ -1254,7 +1254,10 @@ upstream name and version from its manifest and raises upstream advisories and r
 `.cargo/audit.toml` ignores one advisory, RUSTSEC-2026-0387 (crypto-bigint 0.5's
 non-constant-time arithmetic): its only copy is the elliptic-curve 0.13 that opaque-ke and voprf
 link into `merkur-client-native`, whose OPAQUE suite is Ristretto255 and never calls it. The
-daemon identity signs P-256 through p256 0.14 and crypto-bigint 0.7.
+daemon identity signs P-256 through p256 0.14 and crypto-bigint 0.7. `pnpm-workspace.yaml`
+ignores one advisory, GHSA-fc5q-39xc-vjpf (picomatch's extglob ReDoS, with no fixed release):
+every copy is build tooling (vite, tinyglobby, unocss, `@rollup/pluginutils`) matching globs
+this repository writes, and nothing shipped compiles a glob from outside input.
 
 ## Repository Secret Scanning
 

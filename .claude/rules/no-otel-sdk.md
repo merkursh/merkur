@@ -10,7 +10,8 @@ paths:
 `pnpm audit` in `check:audit` runs with no `--ignore` and the root `package.json` has no
 `overrides` block. Both existed to clear advisories dragged in by `@elysiajs/opentelemetry`'s
 `@opentelemetry/sdk-node` pin; that package is gone, along with every `@opentelemetry/*`
-dependency. Do not reintroduce an OpenTelemetry SDK: traces, logs and metrics all go
+dependency. It ignores only what `auditConfig.ignoreGhsas` in `pnpm-workspace.yaml` lists, each
+entry with the reason it cannot reach shipped code and the upstream move that removes it. Do not reintroduce an OpenTelemetry SDK: traces, logs and metrics all go
 through `effect/observability`, and `docs/observability.md` explains why the
 SDK's global context was the fault behind three trace-corruption incidents. `check:audit`
 fails on any severity; do not widen it with `--audit-level`. Its `cargo audit` ignores only
