@@ -6855,6 +6855,7 @@ MODULES = {
             "//:node_modules/oxc-parser",
             "//:package.json.module",
             ":check-types.ts.module",
+            ":pnpm-lockfile.ts.module",
             ":tsconfig.json.module",
         ],
         "bazel-tool.ts": [
@@ -7265,6 +7266,7 @@ MODULES = {
         "check-js-dependency-policy.ts": [
             "//:node_modules/effect",
             "//:package.json.module",
+            ":pnpm-lockfile.ts.module",
             ":tsconfig.json.module",
         ],
         "check-latency-boundaries.test.ts": [
@@ -7581,6 +7583,7 @@ MODULES = {
             ":cargo-graph.ts.module",
             ":compile-daemon-cli.ts.module",
             ":output-argument.ts.module",
+            ":pnpm-lockfile.ts.module",
             ":tsconfig.json.module",
         ],
         "generated-cargo-workspace.ts": [
@@ -7795,6 +7798,11 @@ MODULES = {
             ":tsconfig.json.module",
         ],
         "perf/webgpu-terminal-renderer.ts": [
+            "//:package.json.module",
+            ":tsconfig.json.module",
+        ],
+        "pnpm-lockfile.ts": [
+            "//:node_modules/effect",
             "//:package.json.module",
             ":tsconfig.json.module",
         ],
@@ -11192,6 +11200,7 @@ TYPE_INPUTS = {
             "perf/webgpu-terminal-renderer.test.ts",
             "perf/webgpu-terminal-renderer.ts",
             "perf/webgpu-terminal-worker.ts",
+            "pnpm-lockfile.ts",
             "profile-project.test.ts",
             "profile-project.ts",
             "prose-rules.ts",

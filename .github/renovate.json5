@@ -47,7 +47,7 @@
   // The releases Renovate installs in its container for its own Cargo, Bun and pnpm runs: Cargo
   // there is not rustup's, so it does not read rust-toolchain.toml, and the tasks below run
   // outside the managers that read `.bun-version`, `.node-version` and `packageManager`.
-  constraints: { bun: '1.4.4', node: '26.13.1', pnpm: '11.28.11', rust: '1.99.1' },
+  constraints: { bun: '1.4.4', node: '26.13.1', pnpm: '12.19.0', rust: '1.99.1' },
   lockFileMaintenance: { enabled: true, schedule: ['before 6am on monday'] },
   cargo: {
     // The vendored crates keep upstream's manifests; their dependencies resolve in the

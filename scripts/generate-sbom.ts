@@ -41,6 +41,7 @@ import { namedReferences } from './bazel-modules';
 import { runCargo } from './cargo-graph';
 import { DAEMON_CLI_ENTRIES } from './compile-daemon-cli';
 import { outputArgument } from './output-argument';
+import { workspaceLockfile } from './pnpm-lockfile';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 
@@ -578,10 +579,7 @@ let lockedIntegrity: Map<string, string> | undefined;
 /** pnpm's integrity for every locked package, by `<name>@<version>`. */
 function pnpmIntegrity(): Map<string, string> {
   if (lockedIntegrity !== undefined) return lockedIntegrity;
-  const { packages } = Schema.decodeUnknownSync(Lockfile)(
-    Bun.YAML.parse(readFileSync(path.join(ROOT, 'pnpm-lock.yaml'), 'utf8')),
-    { onExcessProperty: 'ignore' },
-  );
+  const { packages } = workspaceLockfile(ROOT, Lockfile);
   lockedIntegrity = new Map(
     Object.entries(packages).flatMap(([key, { resolution }]) =>
       resolution.integrity === undefined ? [] : [[key, resolution.integrity] as const],

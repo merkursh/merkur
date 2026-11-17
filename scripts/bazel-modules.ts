@@ -25,6 +25,7 @@ import path from 'node:path';
 import { Predicate, Schema } from 'effect';
 import { type Argument, type Expression, parseSync, Visitor } from 'oxc-parser';
 import { typeProjects } from './check-types';
+import { workspaceLockfile } from './pnpm-lockfile';
 
 export const MODULES = 'tools/bazel/modules.bzl';
 
@@ -81,10 +82,7 @@ const Lockfile = Schema.Struct({ importers: Schema.Record(Schema.String, Importe
  * ones, which its `:node_modules` links from the store, and the workspace packages it links.
  */
 export function importerDependencies(root: string): [string, string[], string[]][] {
-  const { importers } = Schema.decodeUnknownSync(Lockfile)(
-    Bun.YAML.parse(readFileSync(path.join(root, 'pnpm-lock.yaml'), 'utf8')),
-    { onExcessProperty: 'ignore' },
-  );
+  const { importers } = workspaceLockfile(root, Lockfile);
   return Object.entries(importers)
     .map(([directory, importer]): [string, string[], string[]] => {
       const dependencies = Object.entries({

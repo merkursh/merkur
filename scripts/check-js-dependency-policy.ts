@@ -1,6 +1,7 @@
 import { appendFile, copyFile, mkdir, readdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { Option, Schema } from 'effect';
+import { workspaceLockfile } from './pnpm-lockfile';
 
 /**
  * The JavaScript half of the dependency policy; `deny.toml` holds the Rust half. Every package
@@ -418,9 +419,7 @@ if (import.meta.main) {
   const settings = Schema.decodeUnknownSync(WorkspaceSettings)(
     Bun.YAML.parse(await Bun.file(path.join(ROOT, 'pnpm-workspace.yaml')).text()),
   );
-  const lockfile = readLockfile(
-    decodeLockfile(Bun.YAML.parse(await Bun.file(path.join(ROOT, 'pnpm-lock.yaml')).text())),
-  );
+  const lockfile = readLockfile(workspaceLockfile(ROOT, PnpmLock));
   await installEveryPlatform(lockfile);
   const report = policyFindings(
     settings,
