@@ -87,7 +87,7 @@ mod linux {
         let mut ebpf = Ebpf::load_file(&args[2])?;
         Array::<_, Configuration>::try_from(ebpf.map_mut("CONFIG").ok_or("missing CONFIG")?)?.set(
             0,
-            configuration,
+            &configuration,
             0,
         )?;
         for (name, category, event) in [
