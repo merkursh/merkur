@@ -20,8 +20,9 @@ server's `RYBBIT_HOST`.
 
 ## Once per host
 
-Secrets are written on the host and never leave it; nothing in this repository or the release
-carries them.
+Secrets are written on the host; nothing in this repository or the release carries them. The
+only other copy of the ones a rebuilt host cannot make anew is in the owner's Keychain
+(Rebuilding the app host, below).
 
 - Every host keeps logs for 30 days, the period the privacy policy states: `host/journald.conf`
   as `/etc/systemd/journald.conf.d/merkur.conf`, and `host/docker-daemon.json` as
@@ -71,7 +72,8 @@ carries them.
   ranges in a drop-in, `/etc/systemd/system/caddy.service.d/cloudflare.conf`:
   `Environment="CLOUDFLARE_RANGES=<bash scripts/tofu.sh output -raw cloudflare_ranges>"`.
 
-Hetzner's daily backups are on for nbg-1.
+No host is backed up whole: the nightly backups below hold the data, the owner's Keychain the
+secrets, and OpenTofu and the release everything else.
 
 ## Restoring a backup
 
@@ -87,3 +89,20 @@ age --decrypt -i <(security find-generic-password -a merkur -s merkur-backup-age
 `bun run apps/server/scripts/database-backup.ts restore --url <url> --in app/database.jsonl`,
 which runs the migrations and checks every table's row count. `analytics/postgres.dump` restores
 with `pg_restore`, and each ClickHouse table from its `.sql` schema and `.native` rows.
+
+## Rebuilding the app host
+
+The backups hold no key: a database dump and the OPAQUE setup together are what an offline
+password search needs, so the two never share an archive. A rebuilt app host takes its
+`/etc/merkur/keyd/` files, and `server.env`'s `TOKEN_HMAC_SECRET` and `ACCESS_TOKEN_HMAC_KEY`,
+from the owner's Keychain (account `mercury`), each written without a trailing newline:
+
+| Keychain service | Written to |
+| --- | --- |
+| `mercury-production-opaque-server-setup` | `/etc/merkur/keyd/opaque-server-setup` |
+| `mercury-production-session-token-mldsa87-seed` | `/etc/merkur/keyd/session-token-mldsa87-seed` |
+| `mercury-production-web-push-vapid-private-key` | `/etc/merkur/keyd/web-push-vapid-private-key` |
+| `mercury-production-token-hmac-secret` | `TOKEN_HMAC_SECRET` |
+| `mercury-production-access-token-hmac-key` | `ACCESS_TOKEN_HMAC_KEY` |
+
+Every other secret in "Once per host" is made fresh on the new host.

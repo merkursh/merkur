@@ -4,7 +4,8 @@
 #
 # `scripts/ci/install-app-release.sh` installs this unit, the release binary behind
 # /usr/local/bin/merkur-keyd and the system user from merkur-keyd.sysusers.conf. The
-# keys in /etc/merkur/keyd/ are provisioned once on the host and never leave it.
+# keys in /etc/merkur/keyd/ are provisioned once on the host; the owner's Keychain holds
+# the only other copy (deploy/README.md), and no backup carries them.
 #
 # keyd runs as its own static user so the server, a dynamic user in the merkur-keyd
 # group, can open the socket and nothing else: the credentials, the attempt log and
