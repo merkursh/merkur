@@ -194,8 +194,16 @@ test('drives the machine list, its actions, and the palette from the keyboard', 
     // Settings moves on two axes, and the tabs get the horizontal one: a theme
     // is chosen once, while the tab is switched constantly. `j` walks the
     // controls of the open tab; `l` leaves it for the next tab.
+    // What names the focused control: a radio tile is an input, named by its
+    // label rather than by any text of its own.
     const controlLabel = async (): Promise<string> =>
-      page.evaluate(() => document.activeElement?.textContent ?? '');
+      page.evaluate(() => {
+        const active = document.activeElement;
+        if (active instanceof HTMLInputElement && active.labels !== null) {
+          return active.labels[0]?.textContent ?? '';
+        }
+        return active?.getAttribute('aria-label') ?? active?.textContent ?? '';
+      });
     const insidePanel = async (): Promise<boolean> =>
       page.evaluate(() => document.activeElement?.closest('#settings-panel') !== null);
 

@@ -21,9 +21,30 @@ const FOCUSABLE_SELECTOR = [
 ].join(', ');
 
 export function focusableWithin(root: ParentNode): HTMLElement[] {
-  return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+  const elements = Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
     (element) => element.tabIndex >= 0,
   );
+  return elements.filter((element) => isRadioGroupStop(element, elements));
+}
+
+/**
+ * A radio group is one stop, as the browser's own Tab sequence makes it: the
+ * checked radio, or the first when none is checked. Every radio keeps a
+ * `tabIndex` of 0, so without this a trap or a `j` walk visits each option.
+ */
+function isRadioGroupStop(element: HTMLElement, elements: readonly HTMLElement[]): boolean {
+  if (!(element instanceof HTMLInputElement) || element.type !== 'radio' || element.name === '') {
+    return true;
+  }
+  const group = elements.filter(
+    (other): other is HTMLInputElement =>
+      other instanceof HTMLInputElement &&
+      other.type === 'radio' &&
+      other.name === element.name &&
+      other.form === element.form,
+  );
+  const checked = group.find((radio) => radio.checked);
+  return element === (checked ?? group[0]);
 }
 
 /**
