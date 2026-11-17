@@ -14,7 +14,7 @@
     "@merkur/quicksilver": "workspace:*",
     "@merkur/shared": "workspace:*",
     "@merkur/user-agent": "workspace:*",
-    "disposable-email-domains-js": "^1.26.0",
+    "disposable-email-domains-js": "^2.0.0",
     "effect": "catalog:",
     "elysia": "catalog:",
     "exact-mirror": "catalog:",
