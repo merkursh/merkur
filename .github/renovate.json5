@@ -268,6 +268,13 @@
       groupName: 'Rust toolchain',
     },
     {
+      description: "The analytics Postgres keeps its major: a new one does not start on the old one's data directory",
+      matchFileNames: ['deploy/analytics/compose.yaml'],
+      matchDepNames: ['postgres'],
+      matchUpdateTypes: ['major'],
+      enabled: false,
+    },
+    {
       description: 'Solid is one release candidate across its packages',
       matchPackageNames: ['solid-js', '@solidjs/**'],
       groupName: 'Solid',
