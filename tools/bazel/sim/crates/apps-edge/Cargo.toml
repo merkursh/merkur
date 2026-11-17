@@ -24,10 +24,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1" }
 reqwest = { version = "0.13", "default-features" = false, features = ["rustls-no-provider","json"] }
 rustls = { version = "0.23.46", "default-features" = false, features = ["ring"] }
-opentelemetry = { version = "=0.33.0", "default-features" = false, features = ["trace","metrics","logs","internal-logs"] }
-opentelemetry_sdk = { version = "=0.33.0", "default-features" = false, features = ["trace","metrics","logs","internal-logs"] }
-opentelemetry-otlp = { version = "=0.33.0", "default-features" = false, features = ["http-proto","reqwest-blocking-client","trace","metrics","logs","internal-logs"] }
-opentelemetry-appender-tracing = { version = "=0.33.0", "default-features" = false }
+opentelemetry = { version = "=0.33.1", "default-features" = false, features = ["trace","metrics","logs","internal-logs"] }
+opentelemetry_sdk = { version = "=0.33.1", "default-features" = false, features = ["trace","metrics","logs","internal-logs"] }
+opentelemetry-otlp = { version = "=0.33.1", "default-features" = false, features = ["http-proto","reqwest-blocking-client","trace","metrics","logs","internal-logs"] }
+opentelemetry-appender-tracing = { version = "=0.33.1", "default-features" = false }
 tracing-opentelemetry = { version = "=0.34.0", "default-features" = false }
 
 [features]
