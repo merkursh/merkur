@@ -1255,13 +1255,16 @@ mod driver_io {
             if refused.is_some_and(|refused| refused != transmit.contents) {
                 self.out_of_order.fetch_add(1, Ordering::Relaxed);
             }
-            self.inner.try_send(transmit)?;
             let datagrams = match transmit.segment_size {
                 None => 1,
                 Some(size) => transmit.contents.len().div_ceil(size),
             };
+            // Counted before the socket has them: the peer can read them, on another worker,
+            // before the send returns.
             self.sent_datagrams.fetch_add(datagrams, Ordering::Relaxed);
-            Ok(())
+            self.inner.try_send(transmit).inspect_err(|_| {
+                self.sent_datagrams.fetch_sub(datagrams, Ordering::Relaxed);
+            })
         }
 
         fn poll_recv(
