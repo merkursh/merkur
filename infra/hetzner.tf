@@ -117,7 +117,7 @@ resource "hcloud_floating_ip" "nbg_1_stun" {
 
 import {
   to = hcloud_ssh_key.owner
-  id = "131434366"
+  id = "132731858"
 }
 
 import {
