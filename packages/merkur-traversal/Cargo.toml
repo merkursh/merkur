@@ -11,7 +11,7 @@ base64 = "0.23"
 wtransport = { version = "0.7", features = ["quinn"] }
 tokio = { version = "1", features = ["net", "sync", "time", "io-util", "macros", "rt"] }
 ring = "0.17"
-netdev = "0.46"
+netdev = "0.47"
 socket2 = "0.6"
 libc = "0.2"
 futures = "0.3"
