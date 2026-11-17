@@ -307,7 +307,7 @@ export const serverEnvironment = {
     secret: true,
     requirement: 'Optional group',
     notes:
-      'Axiom API token. Supplying it enables OTLP export of traces, Effect-native logs, and metrics; supply all four Axiom variables or none. Unset, spans are printed to stdout as a tree instead of exported.',
+      'Axiom API token with ingest rights on the three datasets and nothing else; production uses `merkur-server-ingest` from `infra/`. Supplying it enables OTLP export of traces, Effect-native logs, and metrics; supply all four Axiom variables or none. Unset, spans are printed to stdout as a tree instead of exported.',
     example: '',
   },
   AXIOM_DATASET: {

@@ -234,4 +234,10 @@ key keyd holds and compares it with the pin compiled into the executable before 
 migrations, so a stale build fails closed. Build inputs, the app host, and the signing
 steps are in [`docs/releases.md`](../docs/releases.md).
 
+OpenTofu declares everything the deployment runs on ([`infra/`](../infra/README.md)): the
+Hetzner host, its addresses and firewall, the Cloudflare zone, the R2 backup bucket, and the
+Axiom organization with its datasets, views, monitors, dashboards and ingest tokens. What each
+host holds once, and how a rebuilt host gets its keys back, is in
+[`deploy/`](../deploy/README.md).
+
 [Back to Merkur](../README.md).

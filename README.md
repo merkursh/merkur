@@ -182,7 +182,7 @@ publication. See [CI operations](docs/ci.md) and [releases](docs/releases.md).
 | Using Merkur              | [Requirements](docs/requirements.md) · [Daemon commands and shell integration](docs/daemon.md) · [Native image submission](docs/native-images.md)                                                                  |
 | Building and contributing | [Development](docs/development.md) · [Contributing](CONTRIBUTING.md)                                                                                                                                               |
 | Understanding the design  | [Architecture](docs/architecture.md) · [Processes](docs/processes.md) · [Transport](docs/transport.md) · [Display](docs/display-invariants.md) · [Graphics](docs/graphics.md) · [Performance](docs/performance.md) |
-| Operating a deployment    | [Configuration](#configuration) · [Observability](docs/observability.md) · [CI](docs/ci.md) · [Releases](docs/releases.md)                                                                                         |
+| Operating a deployment    | [Configuration](#configuration) · [Infrastructure](infra/README.md) · [Hosts](deploy/README.md) · [Observability](docs/observability.md) · [CI](docs/ci.md) · [Releases](docs/releases.md)                     |
 | Evaluating security       | [Threat model](docs/security.md) · [Reporting vulnerabilities](SECURITY.md)                                                                                                                                        |
 
 ## License
@@ -300,7 +300,7 @@ Loaded by `packages/config/src/server-config.ts`.
 | `STUN_SERVERS` | Yes | At least two distinct comma-separated `host:port` vantage points, with ports from 1 through 65535. Use independent addresses in production; two ports of one address establish only port dependence. Local development uses blackholed TEST-NET-1 addresses. |
 | `BOX_HOST_STUN_OBSERVERS` | No | The `STUN_SERVERS` entries that run on the box host, spelled exactly as there. Left out of a box daemon's list, because a box reaches its own host without crossing its NAT and would classify it from a private address. Empty by default. |
 | `WEB_PUSH_CONTACT` | With a keyd VAPID key | Web-push contact: a `mailto:` address or an HTTPS URL. Set exactly when `merkur-keyd` holds a VAPID key; startup fails on either without the other. |
-| `AXIOM_TOKEN` | Optional group | Axiom API token. Supplying it enables OTLP export of traces, Effect-native logs, and metrics; supply all four Axiom variables or none. Unset, spans are printed to stdout as a tree instead of exported. |
+| `AXIOM_TOKEN` | Optional group | Axiom API token with ingest rights on the three datasets and nothing else; production uses `merkur-server-ingest` from `infra/`. Supplying it enables OTLP export of traces, Effect-native logs, and metrics; supply all four Axiom variables or none. Unset, spans are printed to stdout as a tree instead of exported. |
 | `AXIOM_DATASET` | Optional group | Dataset receiving traces and logs (`x-axiom-dataset`). |
 | `AXIOM_METRICS_DATASET` | Optional group | Dataset receiving metrics (`x-axiom-metrics-dataset`). Separate from traces and logs because Axiom's metrics intake uses a different header and accepts only protobuf. |
 | `AXIOM_PERF_DATASET` | Optional group | Dataset receiving browser profiling rows, written through Axiom's native `/v1/ingest/{dataset}` API rather than OTLP. Without it, profiling batches are accepted and discarded as unconfigured. On the free tier this is the third and last dataset allowed. |
