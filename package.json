@@ -158,7 +158,7 @@
     "test:sim:update-lock": "bun run scripts/sim-tests.ts update-lock",
     "test:ownership": "bazel test //tools/ownership-proofs/...",
     "test:ownership:kani": "cargo kani --manifest-path tools/ownership-proofs/Cargo.toml --output-format terse",
-    "setup:shear": "cargo install cargo-shear --locked --version 1.14.0",
+    "setup:shear": "cargo install cargo-shear --locked --version 1.14.1",
     "check:audit": "pnpm audit && cargo audit --deny yanked",
     "check": "bazel test --config=remote-cache //:static_gates //:protocol",
     "gates": "bun run scripts/gates.ts",
