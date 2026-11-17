@@ -24,7 +24,7 @@ def _llvm_distribution_impl(rctx):
 llvm_distribution = repository_rule(
     implementation = _llvm_distribution_impl,
     attrs = {
-        "platform": attr.string(mandatory = True, doc = "The release's platform, `Linux-X64` in `LLVM-23.1.3-Linux-X64`."),
+        "platform": attr.string(mandatory = True, doc = "The release's platform, `Linux-X64` in `LLVM-23.1.5-Linux-X64`."),
         "sha256": attr.string(mandatory = True, doc = "The trimmed archive's, which `scripts/llvm-distribution.ts` prints."),
         "version": attr.string(mandatory = True),
     },
