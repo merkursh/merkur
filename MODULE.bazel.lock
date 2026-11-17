@@ -592,7 +592,7 @@
           "FILE:@@//packages/merkur-traversal/Cargo.toml de8ad1dabd85a25144b3b4bc9bfaf9858850f7d0f39a78ea1e90798dd7f7bda0",
           "FILE:@@//packages/merkur-wire/Cargo.toml 7aa52a13af5e3575988a53fdac80a646e62e6b18f7c1064f3e152caac61f4a45",
           "FILE:@@//packages/merkur-client/Cargo.toml 20ea5cacd4b05649d7c80efa39902b18f58802413ab69174988ad6e3bffd70d1",
-          "FILE:@@//packages/term-wasm/Cargo.toml 4c6a314b050052e12a5fc59b8f1e3811de21fce75c9826bb6370befaff86d8c9",
+          "FILE:@@//packages/term-wasm/Cargo.toml cac7bd1ac03c81904b1a98301251977a80a0bc9d5ea08e8b4cf61320a2c809af",
           "FILE:@@//apps/edge/Cargo.toml 113b877599b7cc45d6618af3cb8952ce31eaed72878bceaadffdc08082d7e163",
           "FILE:@@//apps/keyd/Cargo.toml 22deddf68f4ac16dab0257b400cebf5424f2d0b03939b196a80732a89bb06e83",
           "FILE:@@//apps/stun/Cargo.toml 91d4e8578a0b9e5c5776d5b19f28c70802b6cd983c15f984fa1a8980613d60f6",
