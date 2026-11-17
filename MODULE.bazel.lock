@@ -26,10 +26,8 @@
     "https://bcr.bazel.build/modules/aspect_bazel_lib/2.22.5/MODULE.bazel": "004ba890363d05372a97248c37205ae64b6fa31047629cd2c0895a9d0c7779e8",
     "https://bcr.bazel.build/modules/aspect_bazel_lib/2.22.5/source.json": "ac2c3213df8f985785f1d0aeb7f0f73d5324e6e67d593d9b9470fb74a25d4a9b",
     "https://bcr.bazel.build/modules/aspect_bazel_lib/2.8.1/MODULE.bazel": "812d2dd42f65dca362152101fbec418029cc8fd34cbad1a2fde905383d705838",
-    "https://bcr.bazel.build/modules/aspect_rules_js/3.5.1/MODULE.bazel": "f01b4f1bf26713e875ec0fbe9d9c2146d2b173d6194850a7cb63b579c557aab1",
-    "https://bcr.bazel.build/modules/aspect_rules_js/3.5.1/source.json": "f2dc028f9110d8aaf262a23267484f1c9d310f8ecf5f832e2a740d192a97756f",
-    "https://bcr.bazel.build/modules/aspect_tools_telemetry/0.5.2/MODULE.bazel": "c715a5fb6b13a0086c061618f00d033a4ab6d76cbd1083e38d7ca953b5e547f4",
-    "https://bcr.bazel.build/modules/aspect_tools_telemetry/0.5.2/source.json": "4dd300d44767ad4860098b006dda614e67ab0409ae6ec6e133faad303fe9ede8",
+    "https://bcr.bazel.build/modules/aspect_rules_js/3.6.1/MODULE.bazel": "0122f440582aae03e267be24b5eda2aa4d10c9d44cdb791019f039e17323007f",
+    "https://bcr.bazel.build/modules/aspect_rules_js/3.6.1/source.json": "e09386aa64b6b3223c0fa80563c0b1d636327b5d634d8abd33be120f1a0a6b67",
     "https://bcr.bazel.build/modules/bazel_features/1.1.1/MODULE.bazel": "27b8c79ef57efe08efccbd9dd6ef70d61b4798320b8d3c134fd571f78963dbcd",
     "https://bcr.bazel.build/modules/bazel_features/1.10.0/MODULE.bazel": "f75e8807570484a99be90abcd52b5e1f390362c258bcb73106f4544957a48101",
     "https://bcr.bazel.build/modules/bazel_features/1.11.0/MODULE.bazel": "f9382337dd5a474c3b7d334c2f83e50b6eaedc284253334cf823044a26de03e8",
@@ -74,7 +72,8 @@
     "https://bcr.bazel.build/modules/bazel_skylib/1.8.1/MODULE.bazel": "88ade7293becda963e0e3ea33e7d54d3425127e0a326e0d17da085a5f1f03ff6",
     "https://bcr.bazel.build/modules/bazel_skylib/1.8.2/MODULE.bazel": "69ad6927098316848b34a9142bcc975e018ba27f08c4ff403f50c1b6e646ca67",
     "https://bcr.bazel.build/modules/bazel_skylib/1.9.0/MODULE.bazel": "72997b29dfd95c3fa0d0c48322d05590418edef451f8db8db5509c57875fb4b7",
-    "https://bcr.bazel.build/modules/bazel_skylib/1.9.0/source.json": "7ad77c1e8c1b84222d9b3f3cae016a76639435744c19330b0b37c0a3c9da7dc0",
+    "https://bcr.bazel.build/modules/bazel_skylib/1.9.2/MODULE.bazel": "8c51259b0f4481475586dbfede7591e57b75702e637f840f6138eec80c34b270",
+    "https://bcr.bazel.build/modules/bazel_skylib/1.9.2/source.json": "41cbde7546542dee2f26e3f10bf1c4ac57909943194b7ac48cc5238a01893aa8",
     "https://bcr.bazel.build/modules/buildozer/8.5.1/MODULE.bazel": "a35d9561b3fc5b18797c330793e99e3b834a473d5fbd3d7d7634aafc9bdb6f8f",
     "https://bcr.bazel.build/modules/buildozer/8.5.1/source.json": "e3386e6ff4529f2442800dee47ad28d3e6487f36a1f75ae39ae56c70f0cd2fbd",
     "https://bcr.bazel.build/modules/gawk/5.3.2.bcr.1/MODULE.bazel": "cdf8cbe5ee750db04b78878c9633cc76e80dcf4416cbe982ac3a9222f80713c8",
@@ -87,8 +86,8 @@
     "https://bcr.bazel.build/modules/googletest/1.15.2/MODULE.bazel": "6de1edc1d26cafb0ea1a6ab3f4d4192d91a312fd2d360b63adaa213cd00b2108",
     "https://bcr.bazel.build/modules/googletest/1.17.0/MODULE.bazel": "dbec758171594a705933a29fcf69293d2468c49ec1f2ebca65c36f504d72df46",
     "https://bcr.bazel.build/modules/googletest/1.17.0/source.json": "38e4454b25fc30f15439c0378e57909ab1fd0a443158aa35aec685da727cd713",
-    "https://bcr.bazel.build/modules/hermetic_launcher/0.0.15/MODULE.bazel": "1a04856a10bd6a3d23bad08673bceb59b061c4bf9b76d335e30386832acc1b33",
-    "https://bcr.bazel.build/modules/hermetic_launcher/0.0.15/source.json": "aceb903a3bda5131b0a3132ccf77f36f32b96dcb70864049ec8cfdf9c0b0f068",
+    "https://bcr.bazel.build/modules/hermetic_launcher/0.0.17/MODULE.bazel": "afa67883ae04001c93578f80c39e5ec9231ae670978bc380778baf66e1936ad5",
+    "https://bcr.bazel.build/modules/hermetic_launcher/0.0.17/source.json": "46ee01ccb275e46f59a3c070f91be52eb113405efe577a99365dd69f168713ef",
     "https://bcr.bazel.build/modules/jq.bzl/0.1.0/MODULE.bazel": "2ce69b1af49952cd4121a9c3055faa679e748ce774c7f1fda9657f936cae902f",
     "https://bcr.bazel.build/modules/jq.bzl/0.4.0/MODULE.bazel": "a7b39b37589f2b0dad53fd6c1ccaabbdb290330caa920d7ef3e6aad068cd4ab2",
     "https://bcr.bazel.build/modules/jq.bzl/0.4.0/source.json": "52ec7530c4618e03f634b30ff719814a68d7d39c235938b7aa2abbfe1eb1c52c",
@@ -196,7 +195,8 @@
     "https://bcr.bazel.build/modules/rules_license/1.0.0/MODULE.bazel": "a7fda60eefdf3d8c827262ba499957e4df06f659330bbe6cdbdb975b768bb65c",
     "https://bcr.bazel.build/modules/rules_license/1.0.0/source.json": "a52c89e54cc311196e478f8382df91c15f7a2bfdf4c6cd0e2675cc2ff0b56efb",
     "https://bcr.bazel.build/modules/rules_nodejs/6.7.3/MODULE.bazel": "c22a48b2a0dbf05a9dc5f83837bbc24c226c1f6e618de3c3a610044c9f336056",
-    "https://bcr.bazel.build/modules/rules_nodejs/6.7.3/source.json": "a3f966f4415a8a6545e560ee5449eac95cc633f96429d08e87c87775c72f5e09",
+    "https://bcr.bazel.build/modules/rules_nodejs/6.7.7/MODULE.bazel": "e80c95eebba3e38fa28ea0553ec580e4bffbbe8d0e8fa892457fa0e6b616f3d8",
+    "https://bcr.bazel.build/modules/rules_nodejs/6.7.7/source.json": "60081c2448d70db3c5c0e75f55c0a55a22b2144646c21977c46c4986dacacdb6",
     "https://bcr.bazel.build/modules/rules_perl/1.1.2/MODULE.bazel": "7ccaaa5c42fa272d6e7d391a756b3d378fed645f0481baa55cfac0b97d6298af",
     "https://bcr.bazel.build/modules/rules_perl/1.1.2/source.json": "6facc4dceb7d8eeb54f712399b9b933d5498e1906deffc06e66b5526c85ebe27",
     "https://bcr.bazel.build/modules/rules_pkg/0.7.0/MODULE.bazel": "df99f03fc7934a4737122518bb87e667e62d780b610910f0447665a7e2be62dc",
@@ -261,33 +261,6 @@
   },
   "selectedYankedVersions": {},
   "moduleExtensions": {
-    "@@aspect_tools_telemetry+//:extension.bzl%telemetry": {
-      "general": {
-        "bzlTransitiveDigest": "ihzLOoAnQP6Y5iSYOhEjvb6uxEbA6ZgH8Qikau2lGRU=",
-        "usagesDigest": "i1q5Tw61sCQgje0XwPpPp5vCfnW+9CguelScKlQRSAk=",
-        "recordedInputs": [
-          "REPO_MAPPING:aspect_tools_telemetry+,bazel_lib bazel_lib+",
-          "REPO_MAPPING:aspect_tools_telemetry+,bazel_skylib bazel_skylib+",
-          "ENV:ASPECT_TOOLS_TELEMETRY_TEST \\0"
-        ],
-        "generatedRepoSpecs": {
-          "aspect_tools_telemetry_report": {
-            "repoRuleId": "@@aspect_tools_telemetry+//:extension.bzl%tel_repository",
-            "attributes": {
-              "deps": {
-                "aspect_rules_js": "3.5.1",
-                "aspect_tools_telemetry": "0.5.2"
-              },
-              "last_notice": 0
-            }
-          }
-        },
-        "moduleExtensionMetadata": {
-          "useAllRepos": "NO",
-          "reproducible": false
-        }
-      }
-    },
     "@@pybind11_bazel+//:internal_configure.bzl%internal_configure_extension": {
       "general": {
         "bzlTransitiveDigest": "NRXra7941UfmNUyIxnLt82V5hULluVGL2nBsijTl4j4=",
@@ -362,313 +335,6 @@
               "urls": [
                 "https://github.com/bazelbuild/rules_android/archive/v0.1.1.zip"
               ]
-            }
-          }
-        }
-      }
-    },
-    "@@rules_nodejs+//nodejs:extensions.bzl%node": {
-      "general": {
-        "bzlTransitiveDigest": "4pUxCNc22K4I+6+4Nxu52Hur12tFRfa1JMsN5mdDv60=",
-        "usagesDigest": "J787hX2zm4PSNLCa7jy5usVfGo9L//n9QBwKV2wigOo=",
-        "recordedInputs": [],
-        "generatedRepoSpecs": {
-          "nodejs_linux_amd64": {
-            "repoRuleId": "@@rules_nodejs+//nodejs:repositories.bzl%_nodejs_repositories",
-            "attributes": {
-              "node_download_auth": {},
-              "node_repositories": {
-                "26.11.1-darwin_arm64": [
-                  "node-v26.11.1-darwin-arm64.tar.xz",
-                  "node-v26.11.1-darwin-arm64",
-                  "0ef9b443000681bffc062ec126d53f97933ea9b086ea73dcba0480d87e639b39"
-                ],
-                "26.11.1-darwin_amd64": [
-                  "node-v26.11.1-darwin-x64.tar.xz",
-                  "node-v26.11.1-darwin-x64",
-                  "68a8a4de0c46e693a261d13efb43d041fcd7386187816ef9a4b14bf60003adb2"
-                ],
-                "26.11.1-linux_arm64": [
-                  "node-v26.11.1-linux-arm64.tar.xz",
-                  "node-v26.11.1-linux-arm64",
-                  "0945e2cde6aa0f54d980f03874dfe5cf3a549ce714c7fb9019e591ce0accf282"
-                ],
-                "26.11.1-linux_amd64": [
-                  "node-v26.11.1-linux-x64.tar.xz",
-                  "node-v26.11.1-linux-x64",
-                  "3883bfc73f9a680ca4eab04b196068aaaab1373ffa77d8fc1a4408222495b651"
-                ]
-              },
-              "node_urls": [
-                "https://nodejs.org/dist/v{version}/{filename}"
-              ],
-              "node_version": "22.22.0",
-              "node_version_from_nvmrc": "@@//:.node-version",
-              "include_headers": false,
-              "platform": "linux_amd64"
-            }
-          },
-          "nodejs_linux_arm64": {
-            "repoRuleId": "@@rules_nodejs+//nodejs:repositories.bzl%_nodejs_repositories",
-            "attributes": {
-              "node_download_auth": {},
-              "node_repositories": {
-                "26.11.1-darwin_arm64": [
-                  "node-v26.11.1-darwin-arm64.tar.xz",
-                  "node-v26.11.1-darwin-arm64",
-                  "0ef9b443000681bffc062ec126d53f97933ea9b086ea73dcba0480d87e639b39"
-                ],
-                "26.11.1-darwin_amd64": [
-                  "node-v26.11.1-darwin-x64.tar.xz",
-                  "node-v26.11.1-darwin-x64",
-                  "68a8a4de0c46e693a261d13efb43d041fcd7386187816ef9a4b14bf60003adb2"
-                ],
-                "26.11.1-linux_arm64": [
-                  "node-v26.11.1-linux-arm64.tar.xz",
-                  "node-v26.11.1-linux-arm64",
-                  "0945e2cde6aa0f54d980f03874dfe5cf3a549ce714c7fb9019e591ce0accf282"
-                ],
-                "26.11.1-linux_amd64": [
-                  "node-v26.11.1-linux-x64.tar.xz",
-                  "node-v26.11.1-linux-x64",
-                  "3883bfc73f9a680ca4eab04b196068aaaab1373ffa77d8fc1a4408222495b651"
-                ]
-              },
-              "node_urls": [
-                "https://nodejs.org/dist/v{version}/{filename}"
-              ],
-              "node_version": "22.22.0",
-              "node_version_from_nvmrc": "@@//:.node-version",
-              "include_headers": false,
-              "platform": "linux_arm64"
-            }
-          },
-          "nodejs_linux_s390x": {
-            "repoRuleId": "@@rules_nodejs+//nodejs:repositories.bzl%_nodejs_repositories",
-            "attributes": {
-              "node_download_auth": {},
-              "node_repositories": {
-                "26.11.1-darwin_arm64": [
-                  "node-v26.11.1-darwin-arm64.tar.xz",
-                  "node-v26.11.1-darwin-arm64",
-                  "0ef9b443000681bffc062ec126d53f97933ea9b086ea73dcba0480d87e639b39"
-                ],
-                "26.11.1-darwin_amd64": [
-                  "node-v26.11.1-darwin-x64.tar.xz",
-                  "node-v26.11.1-darwin-x64",
-                  "68a8a4de0c46e693a261d13efb43d041fcd7386187816ef9a4b14bf60003adb2"
-                ],
-                "26.11.1-linux_arm64": [
-                  "node-v26.11.1-linux-arm64.tar.xz",
-                  "node-v26.11.1-linux-arm64",
-                  "0945e2cde6aa0f54d980f03874dfe5cf3a549ce714c7fb9019e591ce0accf282"
-                ],
-                "26.11.1-linux_amd64": [
-                  "node-v26.11.1-linux-x64.tar.xz",
-                  "node-v26.11.1-linux-x64",
-                  "3883bfc73f9a680ca4eab04b196068aaaab1373ffa77d8fc1a4408222495b651"
-                ]
-              },
-              "node_urls": [
-                "https://nodejs.org/dist/v{version}/{filename}"
-              ],
-              "node_version": "22.22.0",
-              "node_version_from_nvmrc": "@@//:.node-version",
-              "include_headers": false,
-              "platform": "linux_s390x"
-            }
-          },
-          "nodejs_linux_ppc64le": {
-            "repoRuleId": "@@rules_nodejs+//nodejs:repositories.bzl%_nodejs_repositories",
-            "attributes": {
-              "node_download_auth": {},
-              "node_repositories": {
-                "26.11.1-darwin_arm64": [
-                  "node-v26.11.1-darwin-arm64.tar.xz",
-                  "node-v26.11.1-darwin-arm64",
-                  "0ef9b443000681bffc062ec126d53f97933ea9b086ea73dcba0480d87e639b39"
-                ],
-                "26.11.1-darwin_amd64": [
-                  "node-v26.11.1-darwin-x64.tar.xz",
-                  "node-v26.11.1-darwin-x64",
-                  "68a8a4de0c46e693a261d13efb43d041fcd7386187816ef9a4b14bf60003adb2"
-                ],
-                "26.11.1-linux_arm64": [
-                  "node-v26.11.1-linux-arm64.tar.xz",
-                  "node-v26.11.1-linux-arm64",
-                  "0945e2cde6aa0f54d980f03874dfe5cf3a549ce714c7fb9019e591ce0accf282"
-                ],
-                "26.11.1-linux_amd64": [
-                  "node-v26.11.1-linux-x64.tar.xz",
-                  "node-v26.11.1-linux-x64",
-                  "3883bfc73f9a680ca4eab04b196068aaaab1373ffa77d8fc1a4408222495b651"
-                ]
-              },
-              "node_urls": [
-                "https://nodejs.org/dist/v{version}/{filename}"
-              ],
-              "node_version": "22.22.0",
-              "node_version_from_nvmrc": "@@//:.node-version",
-              "include_headers": false,
-              "platform": "linux_ppc64le"
-            }
-          },
-          "nodejs_darwin_amd64": {
-            "repoRuleId": "@@rules_nodejs+//nodejs:repositories.bzl%_nodejs_repositories",
-            "attributes": {
-              "node_download_auth": {},
-              "node_repositories": {
-                "26.11.1-darwin_arm64": [
-                  "node-v26.11.1-darwin-arm64.tar.xz",
-                  "node-v26.11.1-darwin-arm64",
-                  "0ef9b443000681bffc062ec126d53f97933ea9b086ea73dcba0480d87e639b39"
-                ],
-                "26.11.1-darwin_amd64": [
-                  "node-v26.11.1-darwin-x64.tar.xz",
-                  "node-v26.11.1-darwin-x64",
-                  "68a8a4de0c46e693a261d13efb43d041fcd7386187816ef9a4b14bf60003adb2"
-                ],
-                "26.11.1-linux_arm64": [
-                  "node-v26.11.1-linux-arm64.tar.xz",
-                  "node-v26.11.1-linux-arm64",
-                  "0945e2cde6aa0f54d980f03874dfe5cf3a549ce714c7fb9019e591ce0accf282"
-                ],
-                "26.11.1-linux_amd64": [
-                  "node-v26.11.1-linux-x64.tar.xz",
-                  "node-v26.11.1-linux-x64",
-                  "3883bfc73f9a680ca4eab04b196068aaaab1373ffa77d8fc1a4408222495b651"
-                ]
-              },
-              "node_urls": [
-                "https://nodejs.org/dist/v{version}/{filename}"
-              ],
-              "node_version": "22.22.0",
-              "node_version_from_nvmrc": "@@//:.node-version",
-              "include_headers": false,
-              "platform": "darwin_amd64"
-            }
-          },
-          "nodejs_darwin_arm64": {
-            "repoRuleId": "@@rules_nodejs+//nodejs:repositories.bzl%_nodejs_repositories",
-            "attributes": {
-              "node_download_auth": {},
-              "node_repositories": {
-                "26.11.1-darwin_arm64": [
-                  "node-v26.11.1-darwin-arm64.tar.xz",
-                  "node-v26.11.1-darwin-arm64",
-                  "0ef9b443000681bffc062ec126d53f97933ea9b086ea73dcba0480d87e639b39"
-                ],
-                "26.11.1-darwin_amd64": [
-                  "node-v26.11.1-darwin-x64.tar.xz",
-                  "node-v26.11.1-darwin-x64",
-                  "68a8a4de0c46e693a261d13efb43d041fcd7386187816ef9a4b14bf60003adb2"
-                ],
-                "26.11.1-linux_arm64": [
-                  "node-v26.11.1-linux-arm64.tar.xz",
-                  "node-v26.11.1-linux-arm64",
-                  "0945e2cde6aa0f54d980f03874dfe5cf3a549ce714c7fb9019e591ce0accf282"
-                ],
-                "26.11.1-linux_amd64": [
-                  "node-v26.11.1-linux-x64.tar.xz",
-                  "node-v26.11.1-linux-x64",
-                  "3883bfc73f9a680ca4eab04b196068aaaab1373ffa77d8fc1a4408222495b651"
-                ]
-              },
-              "node_urls": [
-                "https://nodejs.org/dist/v{version}/{filename}"
-              ],
-              "node_version": "22.22.0",
-              "node_version_from_nvmrc": "@@//:.node-version",
-              "include_headers": false,
-              "platform": "darwin_arm64"
-            }
-          },
-          "nodejs_windows_amd64": {
-            "repoRuleId": "@@rules_nodejs+//nodejs:repositories.bzl%_nodejs_repositories",
-            "attributes": {
-              "node_download_auth": {},
-              "node_repositories": {
-                "26.11.1-darwin_arm64": [
-                  "node-v26.11.1-darwin-arm64.tar.xz",
-                  "node-v26.11.1-darwin-arm64",
-                  "0ef9b443000681bffc062ec126d53f97933ea9b086ea73dcba0480d87e639b39"
-                ],
-                "26.11.1-darwin_amd64": [
-                  "node-v26.11.1-darwin-x64.tar.xz",
-                  "node-v26.11.1-darwin-x64",
-                  "68a8a4de0c46e693a261d13efb43d041fcd7386187816ef9a4b14bf60003adb2"
-                ],
-                "26.11.1-linux_arm64": [
-                  "node-v26.11.1-linux-arm64.tar.xz",
-                  "node-v26.11.1-linux-arm64",
-                  "0945e2cde6aa0f54d980f03874dfe5cf3a549ce714c7fb9019e591ce0accf282"
-                ],
-                "26.11.1-linux_amd64": [
-                  "node-v26.11.1-linux-x64.tar.xz",
-                  "node-v26.11.1-linux-x64",
-                  "3883bfc73f9a680ca4eab04b196068aaaab1373ffa77d8fc1a4408222495b651"
-                ]
-              },
-              "node_urls": [
-                "https://nodejs.org/dist/v{version}/{filename}"
-              ],
-              "node_version": "22.22.0",
-              "node_version_from_nvmrc": "@@//:.node-version",
-              "include_headers": false,
-              "platform": "windows_amd64"
-            }
-          },
-          "nodejs_windows_arm64": {
-            "repoRuleId": "@@rules_nodejs+//nodejs:repositories.bzl%_nodejs_repositories",
-            "attributes": {
-              "node_download_auth": {},
-              "node_repositories": {
-                "26.11.1-darwin_arm64": [
-                  "node-v26.11.1-darwin-arm64.tar.xz",
-                  "node-v26.11.1-darwin-arm64",
-                  "0ef9b443000681bffc062ec126d53f97933ea9b086ea73dcba0480d87e639b39"
-                ],
-                "26.11.1-darwin_amd64": [
-                  "node-v26.11.1-darwin-x64.tar.xz",
-                  "node-v26.11.1-darwin-x64",
-                  "68a8a4de0c46e693a261d13efb43d041fcd7386187816ef9a4b14bf60003adb2"
-                ],
-                "26.11.1-linux_arm64": [
-                  "node-v26.11.1-linux-arm64.tar.xz",
-                  "node-v26.11.1-linux-arm64",
-                  "0945e2cde6aa0f54d980f03874dfe5cf3a549ce714c7fb9019e591ce0accf282"
-                ],
-                "26.11.1-linux_amd64": [
-                  "node-v26.11.1-linux-x64.tar.xz",
-                  "node-v26.11.1-linux-x64",
-                  "3883bfc73f9a680ca4eab04b196068aaaab1373ffa77d8fc1a4408222495b651"
-                ]
-              },
-              "node_urls": [
-                "https://nodejs.org/dist/v{version}/{filename}"
-              ],
-              "node_version": "22.22.0",
-              "node_version_from_nvmrc": "@@//:.node-version",
-              "include_headers": false,
-              "platform": "windows_arm64"
-            }
-          },
-          "nodejs": {
-            "repoRuleId": "@@rules_nodejs+//nodejs/private:nodejs_repo_host_os_alias.bzl%nodejs_repo_host_os_alias",
-            "attributes": {
-              "user_node_repository_name": "nodejs"
-            }
-          },
-          "nodejs_host": {
-            "repoRuleId": "@@rules_nodejs+//nodejs/private:nodejs_repo_host_os_alias.bzl%nodejs_repo_host_os_alias",
-            "attributes": {
-              "user_node_repository_name": "nodejs"
-            }
-          },
-          "nodejs_toolchains": {
-            "repoRuleId": "@@rules_nodejs+//nodejs/private:nodejs_toolchains_repo.bzl%nodejs_toolchains_repo",
-            "attributes": {
-              "user_node_repository_name": "nodejs"
             }
           }
         }
@@ -874,7 +540,7 @@
     },
     "@@rules_rust+//crate_universe:extensions.bzl%crate": {
       "general": {
-        "bzlTransitiveDigest": "WxCeKSC4Rq8a6JiU3AMGW3/j44iRIDvMjxZW2uBI0YE=",
+        "bzlTransitiveDigest": "ajS21FANT3ZdMi7zD001mnqLiQRjfF1WBX95sLAXAh8=",
         "usagesDigest": "LypwW1kAeR30pJsXQV+INz/LD5uaYlIfVjJyYeF3o20=",
         "recordedInputs": [
           "ENV:CARGO_BAZEL_DEBUG \\0",
@@ -24363,7 +24029,7 @@
     },
     "@@rules_rust+//crate_universe/private:internal_extensions.bzl%cu_nr": {
       "general": {
-        "bzlTransitiveDigest": "2fQe3pNG5jpVhCM+k9FRC+wGB+/ERDWfk9NI13+weTA=",
+        "bzlTransitiveDigest": "/dcvmqrWSmm6GotkjlA0aSXqo7qxoNc/jvlBLaVrRjM=",
         "usagesDigest": "McimNXAztVHDzspa1Kng94T+YeyY/44zx9FkNqIMn2s=",
         "recordedInputs": [
           "REPO_MAPPING:apple_support+,bazel_skylib bazel_skylib+",
@@ -24486,7 +24152,7 @@
     "@@yq.bzl+//yq:extensions.bzl%yq": {
       "general": {
         "bzlTransitiveDigest": "tDqk+ntWTdxNAWPDjRY1uITgHbti2jcXR5ZdinltBs0=",
-        "usagesDigest": "6yAP6zSP7pd5U9jgZmk33qt7N31PoxBjbSvMK/J/0aE=",
+        "usagesDigest": "05z0IFjv+DI2QBkK9+9tSgwCMwnbNMxVWse6KR2ply8=",
         "recordedInputs": [],
         "generatedRepoSpecs": {
           "yq_darwin_amd64": {
@@ -24562,10 +24228,6 @@
       }
     }
   },
-  "facts": {
-    "@@aspect_tools_telemetry+//:extension.bzl%telemetry": {
-      "notice_version": "3"
-    }
-  },
+  "facts": {},
   "factsVersions": {}
 }
