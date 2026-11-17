@@ -11,46 +11,44 @@ serves Ubuntu 26.04 the Ubuntu 24.04 Firefox build.
 
 load("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
 
-CHROMIUM_REVISION = "1234"
+CHROMIUM_REVISION = "1254"
 
-CHROMIUM_VERSION = "151.0.7922.34"
+CHROMIUM_VERSION = "158.0.8127.18"
 
 _CFT = "https://cdn.playwright.dev/builds/cft/%s/" % CHROMIUM_VERSION
 
-_PLAYWRIGHT = "https://cdn.playwright.dev/dbazure/download/playwright/builds/chromium/%s/" % CHROMIUM_REVISION
-
 _CHROMIUM = {
-    "darwin_aarch64": (_CFT + "mac-arm64/chrome-mac-arm64.zip", "01a23ef9501b2745e0c2944c2e583207e6f6132d8d91c3a87ff65b5079e438ef"),
-    "darwin_x64": (_CFT + "mac-x64/chrome-mac-x64.zip", "69bcc853db975a2380767e9ff36da17f1d7b782fbbe191a210f676d2d5967d3e"),
-    "linux_aarch64": (_PLAYWRIGHT + "chromium-linux-arm64.zip", "b5ad7d8fe70f230b34198ddb5626d717c016db2f627cb44b922babbcaf3479b9"),
-    "linux_x64": (_CFT + "linux64/chrome-linux64.zip", "ae8736ac28bc69278551500f219fc749575648263c43ec5990749eff43b9fcf8"),
+    "darwin_aarch64": (_CFT + "mac-arm64/chrome-mac-arm64.zip", "15d54783d40732983653ebc2171af38c6b5b5ab055a9afbf48d47c2b57836da9"),
+    "darwin_x64": (_CFT + "mac-x64/chrome-mac-x64.zip", "8208cc4d3c9a06fb893e028180fac019eac7092814aaac8b0fd9a8d82fb1d168"),
+    "linux_aarch64": (_CFT + "linux-arm64/chrome-linux-arm64.zip", "bca07f65a24f7cab8758c18f41b8561a40a2a1e98aa01f01e471399179bb6c61"),
+    "linux_x64": (_CFT + "linux64/chrome-linux64.zip", "c6cb06e1574ac2f6c5c38e31551157fbcaa67e6366c89974084553c5a5772592"),
 }
 
 _HEADLESS_SHELL = {
-    "darwin_aarch64": (_CFT + "mac-arm64/chrome-headless-shell-mac-arm64.zip", "cb46a336dbe3d6f1339c5039c3083e4e5dd8e4379710790e34f8f4a865e2452d"),
-    "darwin_x64": (_CFT + "mac-x64/chrome-headless-shell-mac-x64.zip", "608e2b5b1815b45e8bf59c9a381412b62df3ce36f2c182bc04e22fcf04ad53ea"),
-    "linux_aarch64": (_PLAYWRIGHT + "chromium-headless-shell-linux-arm64.zip", "b03443e1e1a60d06e07b6cdfe650b8c2bfcbb3db497d2b652f73dc6912f4ae15"),
-    "linux_x64": (_CFT + "linux64/chrome-headless-shell-linux64.zip", "3cfc2bd00d1bafcf8a68dc74c9c92bb7150ddc8d26ade948a776316e1cec4f14"),
+    "darwin_aarch64": (_CFT + "mac-arm64/chrome-headless-shell-mac-arm64.zip", "f34261d2aad94fb71b336597acabf20166ee5a2f14926c731f33d04c5da6cd3f"),
+    "darwin_x64": (_CFT + "mac-x64/chrome-headless-shell-mac-x64.zip", "81d6496c4e9b7c6a9f8d9cb18beef47d7da8eb235d1d5089f7385d19c1e378be"),
+    "linux_aarch64": (_CFT + "linux-arm64/chrome-headless-shell-linux-arm64.zip", "b136462898353d94c7fab50f9cdaa6d8f0d4c190153916936aa0a03353a26bf2"),
+    "linux_x64": (_CFT + "linux64/chrome-headless-shell-linux64.zip", "18352d22cb0cdf520cbff2ad8c41391f0e02a72886cb53b0fde4bdfc4bd075d6"),
 }
 
-WEBKIT_REVISION = "2336"
+WEBKIT_REVISION = "2388"
 
-FIREFOX_REVISION = "1538"
+FIREFOX_REVISION = "1572"
 
 _BUILDS = "https://cdn.playwright.dev/dbazure/download/playwright/builds/"
 
 _WEBKIT = {
-    "darwin_aarch64": (_BUILDS + "webkit/%s/webkit-mac-26-arm64.zip" % WEBKIT_REVISION, "0bad39cd64706974156fd5fc1241cb45e05ae630b0cba26fddba098a6ff792ab"),
-    "darwin_x64": (_BUILDS + "webkit/%s/webkit-mac-26.zip" % WEBKIT_REVISION, "021b8306878b8b4430ab3202fd0bbe1697507a733b17add41e4ca7b61f1f1496"),
-    "linux_aarch64": (_BUILDS + "webkit/%s/webkit-ubuntu-26.04-arm64.zip" % WEBKIT_REVISION, "de9f89435407c13ea6e59544ba7d5f443b4a0da0c9b5051ee4d1c7c853fd551d"),
-    "linux_x64": (_BUILDS + "webkit/%s/webkit-ubuntu-26.04.zip" % WEBKIT_REVISION, "c1d296d35c831a31db9d330f0a7ce44bded9bfeb82ca298dc35d11c8e3698b8e"),
+    "darwin_aarch64": (_BUILDS + "webkit/%s/webkit-mac-26-arm64.zip" % WEBKIT_REVISION, "d3cc730027105a014d0cbf53925bd7eababbdf8dbccbb4a3a1713c5f631dbcaf"),
+    "darwin_x64": (_BUILDS + "webkit/%s/webkit-mac-26.zip" % WEBKIT_REVISION, "43603b6130fc1341e02b87dde0d635f02b6d2defb90bc4f4e4b4a2d101900872"),
+    "linux_aarch64": (_BUILDS + "webkit/%s/webkit-ubuntu-26.04-arm64.zip" % WEBKIT_REVISION, "bbc73143b364fd40773c633cab3a233afe694f88b377ff2d925c6ae6abcedac8"),
+    "linux_x64": (_BUILDS + "webkit/%s/webkit-ubuntu-26.04.zip" % WEBKIT_REVISION, "cb319df755931b7206411206e297105bf234939c3d7b9772c1156d993b8d0b1f"),
 }
 
 _FIREFOX = {
-    "darwin_aarch64": (_BUILDS + "firefox/%s/firefox-mac-arm64.zip" % FIREFOX_REVISION, "b7b8e068fb1776dee8abfeb649ad6313f9ec8f6bbaa333d8dc00d013cc389256"),
-    "darwin_x64": (_BUILDS + "firefox/%s/firefox-mac.zip" % FIREFOX_REVISION, "984f0350062d2fcc7ac9e7736ad3ef2d8c15db33ee8fe3d19c57f26e24f9a766"),
-    "linux_aarch64": (_BUILDS + "firefox/%s/firefox-ubuntu-24.04-arm64.zip" % FIREFOX_REVISION, "ec0600a40bd8f8ba221bd8e952aeaefb23aa06b5a239891c0e71c602109da30e"),
-    "linux_x64": (_BUILDS + "firefox/%s/firefox-ubuntu-24.04.zip" % FIREFOX_REVISION, "49208d3ed74e525575eca41d053082902b88933e31943a091d25080bdfcfcb25"),
+    "darwin_aarch64": (_BUILDS + "firefox/%s/firefox-mac-arm64.zip" % FIREFOX_REVISION, "9691b4a07405d8faf8a44f6378d66db480d36159d9e9c4ed1d6066687697e1f2"),
+    "darwin_x64": (_BUILDS + "firefox/%s/firefox-mac.zip" % FIREFOX_REVISION, "f31ac41e6450c5c9040fc7290f3da8a6a5f5672b0075f18b37cbd28fbf95ad36"),
+    "linux_aarch64": (_BUILDS + "firefox/%s/firefox-ubuntu-24.04-arm64.zip" % FIREFOX_REVISION, "0c60e94f3095eb5503dda490ab0ae5d338783a94511ed6fb410c2d7fdcbe29f9"),
+    "linux_x64": (_BUILDS + "firefox/%s/firefox-ubuntu-24.04.zip" % FIREFOX_REVISION, "189ce3e09c61776010ab8a7cbffaa016b8b1914d3c9b50cb5ab6d0c5db4c368f"),
 }
 
 # The whole unpacked build; the install marker names the directory Playwright reads.
