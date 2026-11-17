@@ -67,7 +67,7 @@ jobs:
           path: |
             ~/.cargo/bin/cargo-deny
             ~/.cargo/bin/cargo-vet
-          key: dependency-policy-deny-0.20.2-vet-0.10.2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'package.json') }}
+          key: dependency-policy-deny-0.20.2-vet-0.10.3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'package.json') }}
       - if: steps.dependency-policy.outputs.cache-hit != 'true'
         name: Install pinned dependency policy tools
         env:
