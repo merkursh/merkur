@@ -23,7 +23,7 @@
     "remark-mdx-frontmatter": "^6.0.0",
     "shiki": "^4.5.0",
     "unocss": "^66.8.1",
-    "vite": "^8.2.2"
+    "vite": "^8.3.7"
   },
   "scripts": {
     "dev": "MERKUR_SITE_RYBBIT_SITE_ID=dev vite --host 127.0.0.1 --port 3200",

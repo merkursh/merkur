@@ -25,6 +25,6 @@
   "devDependencies": {
     "@unocss/preset-uno": "^66.8.1",
     "unocss": "^66.8.1",
-    "vite": "^8.2.2"
+    "vite": "^8.3.7"
   }
 }
