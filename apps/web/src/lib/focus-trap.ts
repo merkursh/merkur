@@ -51,10 +51,17 @@ export function nextTrapIndex(
  * Keeps Tab inside `root`. Call from a keydown handler; it ignores every key
  * except Tab and only calls `preventDefault` when it actually moves focus.
  */
-export function trapTabKey(event: KeyboardEvent, root: ParentNode): void {
+export function trapTabKey(event: KeyboardEvent, root: HTMLElement): void {
   if (event.key !== 'Tab') return;
 
   const focusable = focusableWithin(root);
+  // Nothing to tab to (a dialog that only explains): Tab stays on the surface
+  // itself rather than walking out into the screen behind it.
+  if (focusable.length === 0) {
+    event.preventDefault();
+    if (document.activeElement !== root) root.focus();
+    return;
+  }
   const active = document.activeElement;
   const currentIndex = active instanceof HTMLElement ? focusable.indexOf(active) : -1;
   const nextIndex = nextTrapIndex(focusable.length, currentIndex, event.shiftKey);

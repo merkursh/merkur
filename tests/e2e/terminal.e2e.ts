@@ -100,20 +100,19 @@ test('shift-drag selection copies terminal text through the browser clipboard', 
   await page.keyboard.type(`printf '${marker}\\n'\n`);
   await expectOutput(output, marker);
 
-  // Shift is the gate. Without it there is no DOM text over the grid and the
-  // browser has nothing to select — the canvas is opaque to selection.
+  // A press with Shift held is the gate. Without it there is no DOM text over
+  // the grid and the browser has nothing to select — the canvas is opaque to
+  // selection. The layer stays while that Shift is held.
   const layer = page.locator('.terminal-selection-layer');
   await expect(layer).toBeHidden();
-  await page.keyboard.down('Shift');
-  await expect(layer).toBeVisible();
-
-  // Drag across the row the marker landed on. This is the browser's own
-  // selection machinery acting on real text, not a Merkur gesture handler.
-  const row = layer.locator('[data-row]').filter({ hasText: marker }).first();
-  const box = await row.boundingBox();
+  const box = await shiftPressRowBox(page, layer, marker);
   expect(box).not.toBeNull();
   if (box === null) return;
   const midY = box.y + box.height / 2;
+
+  // Drag across the row the marker landed on, the layer already up. This is
+  // the browser's own selection machinery acting on real text, not a Merkur
+  // gesture handler.
   await page.mouse.move(box.x + 1, midY);
   await page.mouse.down();
   await page.mouse.move(box.x + box.width - 1, midY, { steps: 12 });
@@ -161,21 +160,19 @@ test('a selection drag begun before the layer mounts still anchors under the poi
 
   // Geometry first: a row box can only be read while the layer is mounted.
   const layer = page.locator('.terminal-selection-layer');
-  await page.keyboard.down('Shift');
-  await expect(layer).toBeVisible();
-  const box = await layer.locator('[data-row]').filter({ hasText: marker }).first().boundingBox();
+  const box = await shiftPressRowBox(page, layer, marker);
   await page.keyboard.up('Shift');
   await expect(layer).toBeHidden();
   expect(box).not.toBeNull();
   if (box === null) return;
   const midY = box.y + box.height / 2;
 
-  // Shift and the button together, which is how a hand that knows the gesture
-  // actually performs it: the press lands inside the intent delay, so the
-  // browser anchors the drag before this layer exists and the mount arrives
-  // mid-gesture. Left alone the drag then extends from wherever the browser
-  // parked that base — outside the layer, at one end of the viewport — and
-  // swallows the screen on the way to the pointer.
+  // Shift and the button together, which is how a selection always starts:
+  // the press is what asks for the layer, so the browser anchors the drag
+  // before this layer exists and the mount arrives mid-gesture. Left alone the
+  // drag then extends from wherever the browser parked that base — outside
+  // the layer, at one end of the viewport — and swallows the screen on the way
+  // to the pointer.
   await page.mouse.move(box.x + 1, midY);
   await page.keyboard.down('Shift');
   await page.mouse.down();
@@ -188,6 +185,25 @@ test('a selection drag begun before the layer mounts still anchors under the poi
   expect(selected.trim()).toContain(marker);
   expect(selected).not.toContain('\n');
 });
+
+/**
+ * The box of the layer row holding `marker`, read while a Shift press at the
+ * grid's corner holds the layer up. Shift stays down, and so does the layer.
+ */
+async function shiftPressRowBox(
+  page: import('@playwright/test').Page,
+  layer: import('@playwright/test').Locator,
+  marker: string,
+): Promise<{ x: number; y: number; width: number; height: number } | null> {
+  const origin = await page.locator('#terminal-output').boundingBox();
+  if (origin === null) return null;
+  await page.mouse.move(origin.x + 2, origin.y + 2);
+  await page.keyboard.down('Shift');
+  await page.mouse.down();
+  await expect(layer).toBeVisible();
+  await page.mouse.up();
+  return layer.locator('[data-row]').filter({ hasText: marker }).first().boundingBox();
+}
 
 async function expectOutput(
   output: import('@playwright/test').Locator,
@@ -208,9 +224,8 @@ async function dispatchPaste(page: import('@playwright/test').Page, text: string
 async function receivedBytes(page: import('@playwright/test').Page): Promise<number> {
   return page.evaluate(() => {
     const title =
-      document.querySelector<HTMLElement>(
-        '[role="img"][title*="Traffic: sent above, received below."]',
-      )?.title ?? '';
+      document.querySelector<HTMLElement>('button[title*="Traffic: sent above, received below."]')
+        ?.title ?? '';
     const value = /received ([\d,]+) B/.exec(title)?.[1];
     return value === undefined ? 0 : Number(value.replaceAll(',', ''));
   });
@@ -224,7 +239,7 @@ async function receivedBytes(page: import('@playwright/test').Page): Promise<num
 async function linkStripTrafficPixels(page: import('@playwright/test').Page): Promise<number> {
   return page.evaluate(() => {
     const canvas = document.querySelector<HTMLCanvasElement>(
-      '[role="img"][title*="Traffic: sent above, received below."] canvas',
+      'button[title*="Traffic: sent above, received below."] canvas',
     );
     if (!canvas || canvas.width === 0 || canvas.height === 0) return 0;
     const copy = document.createElement('canvas');

@@ -142,6 +142,8 @@ export function PostPage(props: {
           </nav>
         </article>
       </div>
+      {/* What a code block's copy button did, for a screen reader (`page.ts`). */}
+      <p class="unseen" role="status" data-copy-status />
     </main>
   );
 }

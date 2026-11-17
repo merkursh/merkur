@@ -43,12 +43,21 @@ const PLAIN = {
   code: (props: JSX.HTMLAttributes<HTMLElement>) => <code {...props} />,
   del: (props: JSX.ModHTMLAttributes<HTMLModElement>) => <del {...props} />,
   em: (props: JSX.HTMLAttributes<HTMLElement>) => <em {...props} />,
+  // The link is named for its section ("Link to" and the heading's words, the
+  // link's own label first), and the heading by its words alone, so the link's
+  // name is not read into it.
   h2: (props: JSX.HTMLAttributes<HTMLHeadingElement>) => (
-    <h2 id={props.id} data-section>
-      <a class="section-link" href={`#${props.id}`} aria-label="Link to this section">
+    <h2 id={props.id} data-section aria-labelledby={`${props.id}-title`}>
+      <a
+        class="section-link"
+        id={`${props.id}-link`}
+        href={`#${props.id}`}
+        aria-label="Link to"
+        aria-labelledby={`${props.id}-link ${props.id}-title`}
+      >
         #
       </a>
-      {props.children}
+      <span id={`${props.id}-title`}>{props.children}</span>
     </h2>
   ),
   h3: (props: JSX.HTMLAttributes<HTMLHeadingElement>) => <h3 {...props} />,
@@ -146,7 +155,7 @@ export function postComponents(context: PostContext): Record<string, Component<n
         <div class="code-head">
           <span class="code-file">{file}</span>
           <span class="code-lang">{name}</span>
-          <button type="button" class="code-copy" data-code-copy>
+          <button type="button" class="code-copy" aria-label={`Copy ${file}`} data-code-copy>
             Copy
           </button>
         </div>

@@ -2,6 +2,7 @@ import { type Component, createSignal, onCleanup, onSettled, Show } from 'solid-
 
 import { warmAccountOpaque } from '../auth/account-opaque';
 import BusyLabel from '../components/BusyLabel';
+import MessageSlot from '../components/MessageSlot';
 import { isApiError } from '../lib/api-error';
 import { ariaBool } from '../lib/aria';
 import { revealDisclosure } from '../lib/motion';
@@ -16,6 +17,7 @@ interface Props {
 }
 
 const FORM_ID = 'delete-account-form';
+const ERROR_ID = 'delete-account-error';
 
 /**
  * Erasing the account, from the account itself.
@@ -32,6 +34,9 @@ const DeleteAccountForm: Component<Props> = (props) => {
   const [open, setOpen] = createSignal(false);
   const [pending, setPending] = createSignal(false);
   const [error, setError] = createSignal('');
+  /** Whether the error is the password's: the field is invalid only for that one. */
+  const [passwordRefused, setPasswordRefused] = createSignal(false);
+  const [attempt, setAttempt] = createSignal(0);
   const [scheduledFor, setScheduledFor] = createSignal<number | null>(null);
   let request: AbortController | null = null;
   let toggleEl!: HTMLButtonElement;
@@ -47,6 +52,7 @@ const DeleteAccountForm: Component<Props> = (props) => {
     }
     warmAccountOpaque();
     setError('');
+    setPasswordRefused(false);
     setOpen(true);
   }
 
@@ -60,6 +66,8 @@ const DeleteAccountForm: Component<Props> = (props) => {
     request = controller;
     setPending(true);
     setError('');
+    setPasswordRefused(false);
+    setAttempt((count) => count + 1);
     try {
       const due = await props.onDeleteAccount(password, controller.signal);
       form.reset();
@@ -67,6 +75,7 @@ const DeleteAccountForm: Component<Props> = (props) => {
       setOpen(false);
     } catch (cause) {
       if (controller.signal.aborted) return;
+      setPasswordRefused(isApiError(cause) && cause.status !== 429 && cause.status !== 503);
       setError(
         isApiError(cause)
           ? cause.status === 429
@@ -91,7 +100,7 @@ const DeleteAccountForm: Component<Props> = (props) => {
             <div class="pref-row">
               <span class="min-w-0 flex-1">
                 <span class="pref-name">Delete account</span>
-                <span class="pref-sub" role="status">
+                <span class="pref-sub">
                   <Show
                     when={props.deletionCancelled}
                     fallback="Erases this account, its machines, and its boxes after 7 days. Signing in before then cancels it."
@@ -119,33 +128,65 @@ const DeleteAccountForm: Component<Props> = (props) => {
                 username={props.username}
                 pending={pending()}
                 error={error()}
+                passwordRefused={passwordRefused()}
+                attempt={attempt()}
+                onPasswordInput={() => {
+                  // A corrected password is no longer the one refused.
+                  if (!passwordRefused()) return;
+                  setPasswordRefused(false);
+                  setError('');
+                }}
                 onSubmit={submit}
               />
             </Show>
           </>
         }
       >
-        {(due) => (
-          <div class="flex flex-col gap-3 px-[14px] py-[14px]" role="status">
-            <span class="pref-name">Deletion scheduled</span>
-            <span class="pref-sub">
-              This account and everything in it will be erased on{' '}
-              <span class="font-mono">{formatDue(due())}</span>. Signing in before then cancels it.
-              Every browser and machine has been signed out.
-            </span>
-            <div class="flex pt-1">
-              <button type="button" class="btn-primary" onClick={() => void props.onLogout()}>
-                Sign out
-              </button>
-            </div>
-          </div>
-        )}
+        {(due) => <DeletionScheduled due={due()} onLogout={props.onLogout} />}
       </Show>
+      {/* Mounted before the result, so writing it is heard: the panel that replaces
+          the form is not a live region of its own, it takes focus. */}
+      <p class="sr-only" role="status">
+        {scheduledFor() === null
+          ? ''
+          : 'Deletion scheduled. Every browser and machine was signed out.'}
+      </p>
     </div>
   );
 };
 
 export default DeleteAccountForm;
+
+/**
+ * What replaces the form once the erasure is scheduled. The form held focus and
+ * is gone, so its heading takes it: a keyboard continues from here, and a
+ * screen reader reads where it now is.
+ */
+const DeletionScheduled: Component<{ readonly due: number; onLogout(): Promise<void> }> = (
+  props,
+) => {
+  let headingEl!: HTMLHeadingElement;
+  onSettled(() => {
+    headingEl.focus();
+  });
+  return (
+    <div class="flex flex-col gap-3 px-[14px] py-[14px]">
+      <h2 ref={headingEl} tabindex="-1" class="pref-name m-0 self-start rounded-xs focusable">
+        Deletion scheduled
+      </h2>
+      <span class="pref-sub">
+        This account and everything in it will be erased on{' '}
+        <span class="font-mono">{formatDue(props.due)}</span>. Signing in before then cancels it.
+        Every browser and machine has been signed out.
+      </span>
+      <div class="flex pt-1">
+        <button type="button" class="btn-primary" onClick={() => void props.onLogout()}>
+          Sign out
+        </button>
+      </div>
+    </div>
+  );
+};
 
 /** The deadline in the reader's own locale; the grace period is days, so the date carries it. */
 function formatDue(due: number): string {
@@ -159,6 +200,9 @@ interface FieldsProps {
   readonly username: string | null;
   readonly pending: boolean;
   readonly error: string;
+  readonly passwordRefused: boolean;
+  readonly attempt: number;
+  onPasswordInput(): void;
   onSubmit(event: SubmitEvent & { currentTarget: HTMLFormElement }): Promise<void>;
 }
 
@@ -167,6 +211,7 @@ interface FieldsProps {
  * field once it is actually in the document.
  */
 const DeleteFields: Component<FieldsProps> = (props) => {
+  const invalid = (): boolean => props.passwordRefused && props.error.length > 0;
   let formEl!: HTMLFormElement;
   let firstField!: HTMLInputElement;
   onSettled(() => {
@@ -191,6 +236,9 @@ const DeleteFields: Component<FieldsProps> = (props) => {
           class="field"
           id="delete-account-password"
           name="delete-account-password"
+          aria-invalid={invalid() ? 'true' : undefined}
+          aria-describedby={invalid() ? ERROR_ID : undefined}
+          onInput={() => props.onPasswordInput()}
           type="password"
           autocomplete="current-password"
           required
@@ -202,7 +250,7 @@ const DeleteFields: Component<FieldsProps> = (props) => {
       <div class="flex items-start gap-3 pt-1">
         <button
           type="submit"
-          class="btn-primary shrink-0 bg-badink"
+          class="btn-danger shrink-0"
           aria-busy={ariaBool(props.pending)}
           aria-disabled={ariaBool(props.pending)}
         >
@@ -211,17 +259,17 @@ const DeleteFields: Component<FieldsProps> = (props) => {
             idle="Delete this account"
             pending="Scheduling…"
             spinnerClass="h-3 w-3"
-            onFill
           />
         </button>
-        <Show when={props.error}>
-          <p
-            role="alert"
-            class="min-w-0 flex-1 pt-[6px] text-[12.5px] leading-[1.5] text-badink frame:text-[14px]"
-          >
-            {props.error}
-          </p>
-        </Show>
+        <MessageSlot
+          errorId={ERROR_ID}
+          error={props.error}
+          reserve={[]}
+          attempt={props.attempt}
+          class="min-w-0 flex-1 pt-[6px] text-[12.5px] leading-[1.5] frame:text-[14px]"
+        >
+          {null}
+        </MessageSlot>
       </div>
     </form>
   );

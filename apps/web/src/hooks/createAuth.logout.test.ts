@@ -124,9 +124,11 @@ describe('createAuth local-first logout', () => {
 
   test('preserves the trusted-browser vault after an ambiguous refresh failure', async () => {
     const fixture = createCredentialFixture();
+    // The policy answers and only the refresh is offline: the policy's
+    // success must not clear the refresh's error from the card.
     Object.defineProperty(globalThis, 'fetch', {
       configurable: true,
-      value: mock(() => Promise.reject(new TypeError('offline'))),
+      value: servingPolicy(() => Promise.reject(new TypeError('offline'))),
     });
     let account: ActiveBrowserAccount | null = fixture.account;
     let clearCalls = 0;
@@ -156,7 +158,12 @@ describe('createAuth local-first logout', () => {
 
     expect(account).toBeNull();
     expect(clearCalls).toBe(0);
-    expect(auth.authError()).toBe('Unable to reach Merkur. Check your connection, then try again.');
+    expect(auth.authIdentity()).toBe('username');
+    expect(auth.authFeedback()).toEqual({
+      message: 'Unable to reach Merkur. Check your connection, then try again.',
+      tone: 'error',
+      target: 'none',
+    });
     fixture.wipe();
   });
 
@@ -164,7 +171,7 @@ describe('createAuth local-first logout', () => {
     const fixture = createCredentialFixture();
     Object.defineProperty(globalThis, 'fetch', {
       configurable: true,
-      value: mock(() =>
+      value: servingPolicy(() =>
         Promise.resolve(
           new Response(JSON.stringify({ error: 'invalid_refresh_token' }), {
             status: 401,
@@ -207,7 +214,7 @@ describe('createAuth local-first logout', () => {
         delegationId: fixture.account.session.delegationId,
       },
     ]);
-    expect(auth.authError()).toBe('');
+    expect(auth.authFeedback().message).toBe('');
     fixture.wipe();
   });
 
@@ -378,10 +385,7 @@ describe('createAuth local-first logout', () => {
         }
       },
     });
-    await auth.onAuthSubmit({
-      preventDefault() {},
-      currentTarget: { reset() {} },
-    } as unknown as SubmitEvent);
+    await auth.onAuthSubmit(submitEvent({ reset() {} }));
 
     expect(requestPaths).toEqual(['/api/auth/logout', '/api/auth/logout']);
     expect(requestPaths).not.toContain('/api/auth/refresh');
@@ -391,8 +395,14 @@ describe('createAuth local-first logout', () => {
   });
 
   test('a profile with no stored delegation shows login without a refresh request', async () => {
-    const fetchMock = mock(() => Promise.reject(new Error('unexpected network request')));
-    Object.defineProperty(globalThis, 'fetch', { configurable: true, value: fetchMock });
+    const requestPaths: string[] = [];
+    Object.defineProperty(globalThis, 'fetch', {
+      configurable: true,
+      value: servingPolicy((input) => {
+        requestPaths.push(new URL(String(input)).pathname);
+        return Promise.reject(new Error('unexpected network request'));
+      }),
+    });
     let account: ActiveBrowserAccount | null = null;
     const enteredAuth = mock(() => Promise.resolve());
     const auth = createAuth({
@@ -423,12 +433,136 @@ describe('createAuth local-first logout', () => {
 
     // Nothing to resume a refreshed session against, so the cookie is never
     // presented and the visitor's console never sees the 401 it would earn.
-    expect(fetchMock).not.toHaveBeenCalled();
+    // The sign-in policy is the one request.
+    expect(requestPaths).toEqual([]);
     expect(enteredAuth).toHaveBeenCalledTimes(1);
     expect(account).toBeNull();
-    expect(auth.authError()).toBe('');
+    expect(auth.authFeedback().message).toBe('');
+  });
+
+  test('the sign-in card enters only once the policy has settled, with its fields', async () => {
+    const policy = Promise.withResolvers<Response>();
+    Object.defineProperty(globalThis, 'fetch', {
+      configurable: true,
+      value: mock(() => policy.promise),
+    });
+    const identityOnEntry: Array<string | null> = [];
+    const auth = createAuth({
+      enterAuth() {
+        identityOnEntry.push(auth.authIdentity());
+        return Promise.resolve();
+      },
+      endSignedInState: () => {},
+      setAccessToken: () => {},
+      setAccount: () => {},
+      getAccount: () => null,
+      loadDevices: async () => {},
+      browserDelegationStore: {
+        async has(): Promise<boolean> {
+          return false;
+        },
+        async unlock(): Promise<UnlockedBrowserDelegation> {
+          throw new Error('delegate unlock is not expected');
+        },
+        async clear(): Promise<void> {},
+      },
+    });
+
+    const booted = auth.attemptSessionRefresh();
+    // Nobody pressed anything: the read is not the button's busy state.
+    expect(auth.authPending()).toBe(false);
+    policy.resolve(
+      new Response(JSON.stringify({ identity: 'email', registration: true }), {
+        headers: { 'content-type': 'application/json' },
+      }),
+    );
+    await booted;
+
+    expect(identityOnEntry).toEqual(['email']);
+    expect(auth.authPending()).toBe(false);
+  });
+
+  test('a failed policy read keeps the card and only its own error clears', async () => {
+    let policyAnswers = false;
+    Object.defineProperty(globalThis, 'fetch', {
+      configurable: true,
+      value: mock(() =>
+        policyAnswers
+          ? Promise.resolve(
+              new Response(JSON.stringify({ identity: 'username', registration: true }), {
+                headers: { 'content-type': 'application/json' },
+              }),
+            )
+          : Promise.reject(new TypeError('offline')),
+      ),
+    });
+    const enteredAuth = mock(() => Promise.resolve());
+    const auth = createAuth({
+      enterAuth: enteredAuth,
+      endSignedInState: () => {},
+      setAccessToken: () => {},
+      setAccount: () => {},
+      getAccount: () => null,
+      loadDevices: async () => {},
+      browserDelegationStore: {
+        async has(): Promise<boolean> {
+          return false;
+        },
+        async unlock(): Promise<UnlockedBrowserDelegation> {
+          throw new Error('delegate unlock is not expected');
+        },
+        async clear(): Promise<void> {},
+      },
+    });
+
+    await auth.attemptSessionRefresh();
+    expect(enteredAuth).toHaveBeenCalledTimes(1);
+    expect(auth.authIdentity()).toBeNull();
+    expect(auth.authFeedback().message).toBe(
+      'Unable to reach Merkur. Check your connection, then try again.',
+    );
+
+    // Continue asks again; the press is what turns busy, and the answer
+    // clears the error the failed read raised.
+    policyAnswers = true;
+    const pressed = auth.onAuthSubmit(submitEvent({}));
+    expect(auth.authPending()).toBe(true);
+    await pressed;
+    expect(auth.authPending()).toBe(false);
+    expect(auth.authIdentity()).toBe('username');
+    expect(auth.authFeedback().message).toBe('');
   });
 });
+
+/**
+ * Boot reads the sign-in policy alongside the refresh, so every boot serves
+ * it; `rest` answers everything else.
+ */
+/** The form a submission names: these tests read nothing of it but `reset`. */
+interface FormStub {
+  reset?(): void;
+}
+
+/** A form submission as `onAuthSubmit` reads it. */
+function submitEvent(form: FormStub): SubmitEvent {
+  // SAFETY: `onAuthSubmit` reads only `preventDefault()` and `currentTarget`,
+  // which it hands to the `FormData` these tests stub; no other event field.
+  return { preventDefault() {}, currentTarget: form } as unknown as SubmitEvent;
+}
+
+function servingPolicy(
+  rest: (input: string | URL | Request, init?: RequestInit) => Promise<Response>,
+) {
+  return mock((input: string | URL | Request, init?: RequestInit) =>
+    new URL(String(input)).pathname === '/api/auth/policy'
+      ? Promise.resolve(
+          new Response(JSON.stringify({ identity: 'username', registration: true }), {
+            headers: { 'content-type': 'application/json' },
+          }),
+        )
+      : rest(input, init),
+  );
+}
 
 function createCredentialFixture(): {
   readonly account: ActiveBrowserAccount;

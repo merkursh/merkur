@@ -1,5 +1,6 @@
 import type { Component } from 'solid-js';
 
+import BusyLabel from '../components/BusyLabel';
 import { OVERLAY_AUTOFOCUS_ATTRIBUTE } from '../components/overlay-controls';
 import { ariaBool } from '../lib/aria';
 
@@ -19,7 +20,8 @@ const TITLE_TYPE = 'text-[16px] font-semibold leading-[1.35] tracking-[-0.018em]
  * The two answers sit in one row at one size. Share wears the primary style,
  * Don't share the secondary one, at full contrast and plainly a button. Focus
  * lands on the question itself rather than on either answer, so Enter accepts
- * nothing. While a choice saves both refuse a second press, and a failed save
+ * nothing. While a choice saves both refuse a second press, the pressed one
+ * says so in its own cell (a cursor change is invisible to a finger), and a failed save
  * takes the question's line, which is already as tall as the failure, so the
  * explanation stays readable and the buttons stay where the pointer left them.
  *
@@ -87,7 +89,13 @@ const TelemetryConsentDialog: Component<{
           aria-disabled={ariaBool(props.pending !== null)}
           onClick={choose(true)}
         >
-          Share
+          <BusyLabel
+            busy={props.pending === true}
+            idle="Share"
+            pending="Saving…"
+            spinnerClass="h-3 w-3"
+            onFill
+          />
         </button>
         <button
           type="button"
@@ -96,7 +104,12 @@ const TelemetryConsentDialog: Component<{
           aria-disabled={ariaBool(props.pending !== null)}
           onClick={choose(false)}
         >
-          Don't share
+          <BusyLabel
+            busy={props.pending === false}
+            idle="Don't share"
+            pending="Saving…"
+            spinnerClass="h-3 w-3"
+          />
         </button>
       </div>
     </div>

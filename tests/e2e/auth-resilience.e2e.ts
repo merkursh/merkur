@@ -25,7 +25,7 @@ const WRONG_PASSWORD = 'WrongPassword123!';
 const AUTH_FEEDBACK = 'Unable to continue. Check your username and password, then try again.';
 const RATE_LIMITED_FEEDBACK = 'Too many attempts. Wait a moment, then try again.';
 const ACCOUNT_ATTEMPTS_FEEDBACK =
-  'Too many sign-in attempts for this account. Try again later, or use a device that is still signed in.';
+  'Too many attempts for this account. Try again later, or use a signed-in device.';
 
 let identitySequence = 0;
 

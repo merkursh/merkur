@@ -19,6 +19,10 @@ fi
 if [ -f scripts/check-module-lock.ts ]; then
   bun run scripts/check-module-lock.ts
 fi
+# The UI contract over the components and stylesheets the commit carries, as staged.
+if [ -f scripts/check-ui.ts ]; then
+  bun run scripts/check-ui.ts --staged
+fi
 # The anti-slop baseline is what a commit is held to: until HEAD or the index carries it, the
 # gate is not adopted on this branch and a commit from the shared checkout must not wait on it.
 if [ -f scripts/check-slop.ts ] &&

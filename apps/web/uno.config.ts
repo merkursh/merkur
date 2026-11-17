@@ -199,7 +199,9 @@ export default defineConfig({
          * sphere arriving in one frame reads as a flash, especially when the
          * whole splash is only on screen for a few hundred milliseconds. A
          * short fade costs nothing on the boot path: it is a compositor-only
-         * animation on an element that is already there.
+         * animation on an element that is already there. When Solid mounts
+         * before it ends, \`main.tsx\` carries it onto the splash's own orb at
+         * the time it had reached.
          */
         #boot-splash-orb {
           width: 96px;
@@ -287,8 +289,15 @@ export default defineConfig({
          */
         @media (pointer: coarse) {
           .field {
-            height: 38px;
+            height: 44px;
             font-size: 16px;
+          }
+
+          /* A finger's floor for the controls that are not \`btn\` (which carries
+             its own 44px hit area): menu rows and settings tabs. */
+          .btn-menuitem,
+          .tab {
+            min-height: 44px;
           }
         }
 
@@ -321,12 +330,53 @@ export default defineConfig({
         }
 
         /*
-         * A scroller with rows below its lower edge fades out over its last
-         * 28px. The scroller says so itself, through data-more, from its own
-         * scroll geometry; at the end of the list the edge is hard again.
+         * A scroller fades over 28px at an edge only while content continues
+         * past it, and the edge is hard again at the end. The scroll position
+         * drives the fade directly (a scroll-driven animation of two
+         * registered lengths), so it costs no script and no layout read per
+         * scroll, and a box that does not overflow has an inactive timeline and
+         * no fade at all. \`scroll-padding\` keeps a row brought into view by the
+         * keyboard or \`scrollIntoView\` clear of the faded band. \`.scroll-fade\`
+         * is vertical, \`.scroll-fade-x\` horizontal.
          */
-        .scroll-fade[data-more] {
-          mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent);
+        @property --fade-start {
+          syntax: '<length>';
+          inherits: false;
+          initial-value: 0px;
+        }
+        @property --fade-end {
+          syntax: '<length>';
+          inherits: false;
+          initial-value: 0px;
+        }
+        @keyframes fade-start-in {
+          from { --fade-start: 0px; }
+          to { --fade-start: 28px; }
+        }
+        @keyframes fade-end-out {
+          from { --fade-end: 28px; }
+          to { --fade-end: 0px; }
+        }
+        .scroll-fade {
+          scroll-padding-block: 28px;
+        }
+        .scroll-fade-x {
+          scroll-padding-inline: 28px;
+        }
+        @supports (animation-timeline: scroll()) {
+          .scroll-fade,
+          .scroll-fade-x {
+            animation: fade-start-in linear both, fade-end-out linear both;
+            animation-range: 0 28px, calc(100% - 28px) 100%;
+          }
+          .scroll-fade {
+            animation-timeline: scroll(self block), scroll(self block);
+            mask-image: linear-gradient(to bottom, transparent, #000 var(--fade-start), #000 calc(100% - var(--fade-end)), transparent);
+          }
+          .scroll-fade-x {
+            animation-timeline: scroll(self inline), scroll(self inline);
+            mask-image: linear-gradient(to right, transparent, #000 var(--fade-start), #000 calc(100% - var(--fade-end)), transparent);
+          }
         }
 
         /*
@@ -414,6 +464,14 @@ export default defineConfig({
           color: transparent;
         }
 
+        /* Forced colours would repaint that transparent text in a system colour,
+           a second copy of the terminal drawn over the canvas glyphs. */
+        @media (forced-colors: active) {
+          .terminal-selection-layer {
+            forced-color-adjust: none;
+          }
+        }
+
         /*
          * The one spinner. Two border colours on one ring, and deliberately NOT
          * written as border-line3 plus border-t-ink: those two utilities share
@@ -444,6 +502,16 @@ export default defineConfig({
         @keyframes spinner-turn {
           to {
             transform: rotate(360deg);
+          }
+        }
+
+        /* Forced colours paint all four sides one colour, and a uniform ring
+           turning shows no motion. */
+        @media (forced-colors: active) {
+          .spinner {
+            forced-color-adjust: none;
+            border-color: GrayText;
+            border-top-color: CanvasText;
           }
         }
 
@@ -542,6 +610,26 @@ export default defineConfig({
           transform: translateY(3px);
         }
 
+        /*
+         * A busy label's faces wait before they swap: work that lands inside
+         * 400ms never shows its spinner, and a spinner that did show stays
+         * 200ms after the work ends, so neither ever flashes. The delay is the
+         * transition's own, so a quick round trip reverses before anything
+         * changes; \`aria-busy\` on the control stays immediate.
+         */
+        .swap-inline.swap-busy[data-busy] > * {
+          transition-delay: 400ms, 400ms, 520ms;
+        }
+        .swap-inline.swap-busy[data-busy] > [data-on] {
+          transition-delay: 400ms, 400ms, 400ms;
+        }
+        .swap-inline.swap-busy:not([data-busy]) > * {
+          transition-delay: 200ms, 200ms, 320ms;
+        }
+        .swap-inline.swap-busy:not([data-busy]) > [data-on] {
+          transition-delay: 200ms, 200ms, 200ms;
+        }
+
         /* The tick is drawn along its own stroke each time its state comes on. */
         .swap-inline > [data-on] .tick-draw path {
           stroke-dasharray: 1;
@@ -580,8 +668,11 @@ export default defineConfig({
           transition: opacity 100ms cubic-bezier(0.23, 1, 0.32, 1);
         }
 
+        /* Open, it takes the pointer: someone may move onto it to read it
+           (WCAG 1.4.13), and the script keeps it open while they do. */
         .tooltip[data-open] {
           opacity: 1;
+          pointer-events: auto;
         }
 
         /* Opened on contact inside a warm group: there, not faded in. */
@@ -606,6 +697,56 @@ export default defineConfig({
           pointer-events: none;
         }
 
+        /*
+         * Forced colours replace backgrounds and drop box-shadows, which is how
+         * the selected tab's ink and the cursor row are drawn: without these the
+         * chosen tab and the keyboard's place in a list would both vanish.
+         */
+        @media (forced-colors: active) {
+          .tab-ink {
+            forced-color-adjust: none;
+            background: Highlight;
+          }
+          .bg-cursor {
+            outline: 2px solid Highlight !important;
+            outline-offset: -2px;
+          }
+        }
+
+        /*
+         * The first and last rows of a settings group draw their inset focus
+         * ring inside the group's corner, not across it: the group's 10px
+         * corner less its 1px edge.
+         */
+        .pref-row:first-child {
+          border-top-left-radius: 9px;
+          border-top-right-radius: 9px;
+          corner-shape: superellipse(1.6);
+        }
+        .pref-row:last-child {
+          border-bottom-left-radius: 9px;
+          border-bottom-right-radius: 9px;
+          corner-shape: superellipse(1.6);
+        }
+
+        /*
+         * A skeleton holds its layout from the first frame but shows its bones
+         * only 400ms in, so a list that answers at once never flashes them.
+         * The owner keeps them at least 200ms once they have appeared. A step,
+         * not a fade: kept under reduced motion, since it is not motion.
+         */
+        .skeleton-late {
+          animation: skeleton-late 0s linear 400ms both;
+        }
+        @keyframes skeleton-late {
+          from {
+            visibility: hidden;
+          }
+          to {
+            visibility: visible;
+          }
+        }
+
         @media (prefers-reduced-motion: reduce) {
           .swap > *,
           .swap-inline > *,
@@ -621,6 +762,13 @@ export default defineConfig({
 
           .swap-inline > [data-on] .tick-draw path {
             animation: none;
+          }
+
+          /* A busy label keeps its show delay and hold; only the fade goes. */
+          .swap-inline.swap-busy > *,
+          .swap-inline.swap-busy > [data-on] {
+            transition-property: opacity, transform, visibility;
+            transition-duration: 0s;
           }
         }
 
@@ -737,9 +885,11 @@ export default defineConfig({
     'terminal-shell': 'flex flex-col h-app w-app overflow-hidden bg-ground',
 
     // A row that runs a command. Rows are navigation, so anything destructive
-    // leaves this vocabulary and becomes a formed button instead.
+    // leaves this vocabulary and becomes a formed button instead. Its corner is
+    // the menu's 10px less the menu's 4px inset and 1px edge, so the two stay
+    // concentric.
     'btn-menuitem':
-      'flex w-full items-center justify-between gap-3 rounded-sm border-none bg-transparent px-[9px] py-[6px] text-left text-[12.5px] frame:text-[14px] text-body cursor-pointer select-none transition-[background-color,color] duration-tint hover:(bg-lifted text-ink) focus-visible:(bg-lifted text-ink) motion-reduce:transition-none focusable-inset',
+      'flex w-full items-center justify-between gap-3 rounded-[5px] corner-smooth border-none bg-transparent px-[9px] py-[6px] text-left text-[12.5px] frame:text-[14px] text-body cursor-pointer select-none transition-[background-color,color] duration-tint hover:(bg-lifted text-ink) focus-visible:(bg-lifted text-ink) motion-reduce:transition-none focusable-inset',
     // The connecting card's title: the same serif, sized for a card that has to
     // hold one word ("Connecting", "Reconnecting") over a line of detail.
     'card-title':

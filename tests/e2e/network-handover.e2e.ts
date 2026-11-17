@@ -131,7 +131,7 @@ async function connectWithDirectSpent(
       })
       .toBe(1);
     expect(dials, 'the race must have dialled through the direct proxy').toBeGreaterThan(0);
-    await expect(page.getByRole('img', { name: DIRECT_LABEL })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: DIRECT_LABEL })).toHaveCount(0);
   } catch (error) {
     // The caller's `finally` owns the proxy only once this returns it.
     await proxy.close();
@@ -187,7 +187,7 @@ test('a migrating connection carries the direct path to each new network', async
     // Back on A: a new visit, so nothing is spent there any more.
     await proxy.partition(1);
     await moveEdgeProxyBrowserSource('configured');
-    await expect(page.getByRole('img', { name: DIRECT_LABEL }).first()).toBeVisible({
+    await expect(page.getByRole('button', { name: DIRECT_LABEL }).first()).toBeVisible({
       timeout: PATH_BUDGET_MS,
     });
     const log = linkedDaemon.logText().slice(logMark);
@@ -223,7 +223,7 @@ test('a network change that ends the carrier re-dials the direct path after the 
         timeout: RECOVERY_BUDGET_MS,
       })
       .toBeGreaterThanOrEqual(1);
-    await expect(page.getByRole('img', { name: DIRECT_LABEL }).first()).toBeVisible({
+    await expect(page.getByRole('button', { name: DIRECT_LABEL }).first()).toBeVisible({
       timeout: PATH_BUDGET_MS,
     });
     expect(
@@ -257,7 +257,7 @@ test('authenticated direct input and display survive complete relay withdrawal',
     if (new URL(request.url()).pathname === '/api/sessions/request') issuances += 1;
   });
   const output = await primeTerminal(page, linkedDaemon.daemonName);
-  await expect(page.getByRole('img', { name: DIRECT_LABEL }).first()).toBeVisible({
+  await expect(page.getByRole('button', { name: DIRECT_LABEL }).first()).toBeVisible({
     timeout: PATH_BUDGET_MS,
   });
   const initialIssuances = issuances;
@@ -268,7 +268,7 @@ test('authenticated direct input and display survive complete relay withdrawal',
     await page.keyboard.type("printf '%s%s\\n' relay_withdrawn_ direct_alive\n");
     await expectOutput(output, 'relay_withdrawn_direct_alive');
     await expectConnected(page);
-    await expect(page.getByRole('img', { name: DIRECT_LABEL }).first()).toBeVisible();
+    await expect(page.getByRole('button', { name: DIRECT_LABEL }).first()).toBeVisible();
     expect(issuances, 'the original authorized session carries the input').toBe(initialIssuances);
     expect(committedRebinds(linkedDaemon.logText().slice(logMark))).toBe(0);
     await page.screenshot({ path: test.info().outputPath('direct-without-relay.png') });
@@ -330,7 +330,7 @@ test('a direct handshake queued for three seconds still authenticates', async ({
   );
   try {
     const output = await primeTerminal(page, linkedDaemon.daemonName);
-    await expect(page.getByRole('img', { name: DIRECT_LABEL }).first()).toBeVisible({
+    await expect(page.getByRole('button', { name: DIRECT_LABEL }).first()).toBeVisible({
       timeout: PATH_BUDGET_MS,
     });
     await partitionEdgeProxy(DIRECT_OUTAGE_MS);

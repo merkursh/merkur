@@ -70,7 +70,7 @@ lists (`TYPE_PROJECTS` in `tools/bazel/modules.bzl`), so only the projects a cha
 check again, and `//:check_lint` and `//:check_slop` are one test per Bazel package
 (`//:check_slop/apps/web/BUILD.bazel`, `//:check_slop/BUILD.bazel` for the root's), each over
 that package's own files against the baseline entries it owns. `rust:lint`,
-`check:latency-boundaries` and the two span checks run over only the parts of the repository
+`check:latency-boundaries`, `check:ui` and the two span checks run over only the parts of the repository
 they read. `//:static_gates` is all of them; `bun run check` is them plus
 `check:protocol`. CI runs them on every push inside `bazel test //...`:
 
@@ -178,6 +178,7 @@ Cold, or after a broad Rust change, the builds grow by an order of magnitude.
 | `check:types` | native tsc, `--noUnusedLocals --noUnusedParameters` | <1 s |
 | `check:lint` | Biome | <1 s |
 | `check:latency-boundaries` | hot-path modules importing `effect` | <1 s |
+| `check:ui` | the UI contract: `disabled` buttons, clipped text with no tooltip, composite roles without roving focus, `title` tooltips, `role=alert` + `aria-live`, ungated `:hover`; also run on staged files by pre-commit and on edited files by the Stop hook | <1 s |
 | `check:span-lifetimes` | `Effect.withSpan` composed with a non-returning effect | <1 s |
 | `check:span-attributes` | code bypassing the typed span attribute map, and edge field drift | <1 s |
 | `check:dead` | `check:files` reachability + `fallow` unused exports/types | <1 s |

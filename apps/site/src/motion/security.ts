@@ -1,14 +1,18 @@
 /**
  * The security section: three panes, one at a time, each acting out its
- * claim. A tab shows its pane; while the section is on screen each pane hands
- * over to the next when the bar over its tab has filled. The bar is the
- * clock, so leaving the section pauses the bar and the pane's scene with it.
+ * claim. Which pane shows is the tabs' (`security-tabs.ts`); this plays the
+ * one shown. Until a visitor picks a tab, each pane hands over to the next
+ * when the bar over its tab has filled, while the section is on screen and
+ * neither the pointer nor focus is in it. The bar is the clock, so leaving the
+ * section, or resting on it, holds the bar and the pane's scene with it. A
+ * picked pane plays its scene once and rests on its last frame.
  * Everything that moves here is a Motion animation of a transform or an
  * opacity, handed to the browser whole (`animateMini`); only a verdict's
  * spring is driven from script, for the third of a second it lasts.
  */
 import { animate, animateMini } from 'motion';
 
+import { securityTabs, selectTab, TAB_PICKED } from '../security-tabs';
 import { type Agenda, createAgenda, EASE_GLIDE, EASE_OUT, onScreen, reducedMotion } from './clock';
 
 type Playing = ReturnType<typeof animate>;
@@ -230,15 +234,12 @@ function serverScene(pane: HTMLElement): Scene {
 }
 
 export function playSecurity(root: HTMLElement): void {
-  const tabs = [...root.querySelectorAll<HTMLElement>('[data-sec-tab]')];
+  if (reducedMotion.matches) return;
+  const tabs = securityTabs(root);
   const panes = [...root.querySelectorAll<HTMLElement>('[role="tabpanel"]')];
   if (tabs.length !== PANE_HOLD_MS.length || panes.length !== tabs.length) {
     throw new Error('site: the security section needs three tabs and a pane for each');
   }
-  for (const [index, tab] of tabs.entries()) {
-    tab.addEventListener('click', () => show(index));
-  }
-  if (reducedMotion.matches) return;
 
   const bars = tabs.map((tab) => need<HTMLElement>(tab, '[data-sec-bar]'));
   const scenes = panes.map((pane, index) =>
@@ -246,16 +247,30 @@ export function playSecurity(root: HTMLElement): void {
   );
   const agenda = createAgenda();
   let current = -1;
+  let started = false;
   let visible = false;
+  /** Whether the panes still hand over to one another; a visitor's pick ends it for good. */
+  let touring = !root.hasAttribute('data-picked');
+  /** Whether the pointer rests on the section or focus is inside it, which holds the tour. */
+  let pointed = false;
+  let focused = false;
   let clock: Playing | null = null;
 
-  function show(index: number): void {
-    root.dataset.sec = String(index);
-    for (const [at, tab] of tabs.entries()) {
-      tab.setAttribute('aria-selected', at === index ? 'true' : 'false');
+  /** The tour holds while the visitor is reading or about to pick; a pane they picked plays out. */
+  const running = (): boolean => visible && !(touring && (pointed || focused));
+  const sync = (): void => {
+    if (running()) {
+      agenda.resume();
+      clock?.play();
+    } else {
+      agenda.pause();
+      clock?.pause();
     }
-    if (reducedMotion.matches) return;
+  };
+
+  function show(index: number): void {
     clock?.stop();
+    clock = null;
     for (const filled of bars) filled.style.transform = '';
     agenda.clear();
     const pane = panes[index];
@@ -270,29 +285,58 @@ export function playSecurity(root: HTMLElement): void {
     }
     current = index;
     scenes[index]?.begin(agenda);
-    const filling = animateMini(
-      bar,
-      { transform: ['scaleX(0)', 'scaleX(1)'] },
-      { duration: (PANE_HOLD_MS[index] ?? PANE_HOLD_MS[0]) / 1000, ease: 'linear' },
-    );
-    clock = filling;
-    if (!visible) filling.pause();
-    void filling.finished.then(() => {
-      // Stopped by a tab or by a later pane: that one's clock decides now.
-      if (clock === filling && index < tabs.length - 1) show(index + 1);
-    });
+    if (touring) {
+      // The bar is the tour's clock: when it has filled, the next pane takes over.
+      const filling = animateMini(
+        bar,
+        { transform: ['scaleX(0)', 'scaleX(1)'] },
+        { duration: (PANE_HOLD_MS[index] ?? PANE_HOLD_MS[0]) / 1000, ease: 'linear' },
+      );
+      clock = filling;
+      void filling.finished.then(() => {
+        // Stopped by a pick or by a later pane: that one decides now.
+        if (clock !== filling || !touring || index >= tabs.length - 1) return;
+        selectTab(root, index + 1);
+        show(index + 1);
+      });
+    }
+    sync();
   }
+
+  root.addEventListener(TAB_PICKED, (event) => {
+    if (!(event instanceof CustomEvent) || !Number.isInteger(event.detail)) return;
+    touring = false;
+    started = true;
+    show(event.detail);
+  });
+  root.addEventListener('pointerenter', () => {
+    pointed = true;
+    sync();
+  });
+  root.addEventListener('pointerleave', () => {
+    pointed = false;
+    sync();
+  });
+  root.addEventListener('focusin', () => {
+    focused = true;
+    sync();
+  });
+  root.addEventListener('focusout', (event) => {
+    if (event.relatedTarget instanceof Node && root.contains(event.relatedTarget)) return;
+    focused = false;
+    sync();
+  });
 
   onScreen(
     root,
     (on) => {
       visible = on;
-      if (on) agenda.resume();
-      else agenda.pause();
-      if (clock === null) {
-        if (on) show(0);
-      } else if (on) clock.play();
-      else clock.pause();
+      if (on && !started) {
+        started = true;
+        show(Number(root.dataset.sec ?? 0));
+      } else {
+        sync();
+      }
     },
     0.2,
   );

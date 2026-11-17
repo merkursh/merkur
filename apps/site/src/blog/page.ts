@@ -15,7 +15,7 @@ import { loadMotion } from './kit/motion';
 /** How far ahead of the viewport a figure's module is fetched. */
 const AHEAD = '100% 0px';
 
-/** How long a copy button says it has copied, in ms. */
+/** How long a copy button says what happened, in ms. */
 const COPIED_HOLD_MS = 1600;
 
 async function wake(root: HTMLElement): Promise<void> {
@@ -94,20 +94,35 @@ for (const block of document.querySelector('.post-body')?.children ?? []) {
   line.observe(block);
 }
 
+// A copy button says what happened on its face, in a word that fits the room
+// it keeps for "Copied", and in the page's one copy status, which a screen
+// reader announces.
+const copyStatus = document.querySelector<HTMLElement>('[data-copy-status]');
+
 for (const button of document.querySelectorAll<HTMLButtonElement>('button[data-code-copy]')) {
   const lines = button.closest('.code')?.querySelectorAll('.code-line');
 
   if (lines === undefined) throw new Error('blog: a copy button has no code beside it');
+  if (copyStatus === null) throw new Error('blog: a page with a copy button has no copy status');
 
+  const status = copyStatus;
   const label = button.textContent ?? '';
   let timer = 0;
-  button.addEventListener('click', async () => {
-    await navigator.clipboard.writeText([...lines].map((row) => row.textContent).join('\n'));
-    button.textContent = 'Copied';
+  const say = (face: string, heard: string): void => {
+    button.textContent = face;
+    status.textContent = heard;
     window.clearTimeout(timer);
     timer = window.setTimeout(() => {
       button.textContent = label;
+      // Emptied, so the next copy is announced even with the same words.
+      status.textContent = '';
     }, COPIED_HOLD_MS);
+  };
+  button.addEventListener('click', () => {
+    navigator.clipboard.writeText([...lines].map((row) => row.textContent).join('\n')).then(
+      () => say('Copied', 'Copied'),
+      () => say('Failed', 'Copy failed'),
+    );
   });
 }
 

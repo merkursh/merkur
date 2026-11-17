@@ -19,11 +19,15 @@ interface Props {
  * the busy face as wide as it will be — but it only turns while busy, so an
  * idle form runs no animation.
  *
+ * The faces swap after a 400ms delay and swap back 200ms after the work ends
+ * (`.swap-busy` in the stylesheet), so work that lands at once never flashes a
+ * spinner and a spinner that showed never blinks out.
+ *
  * Pair it with `aria-busy` and `aria-disabled` on the control, never
  * `disabled`, and a guard in the handler.
  */
 const BusyLabel: Component<Props> = (props) => (
-  <span class="swap-inline">
+  <span class="swap-inline swap-busy" data-busy={props.busy}>
     <span data-on={!props.busy}>{props.idle}</span>
     <span data-on={props.busy}>
       <span

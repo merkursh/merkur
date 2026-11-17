@@ -73,7 +73,7 @@ test('terminal stays edge-to-edge and header controls respond after viewport rot
     document.documentElement.style.minHeight = previous;
   }, previousMinHeight);
 
-  const toggle = page.getByRole('button', { name: /^(Enable|Disable) keyboard$/ });
+  const toggle = page.getByRole('button', { name: 'On-screen keyboard', exact: true });
   const wasEnabled = (await toggle.getAttribute('aria-pressed')) === 'true';
   await toggle.tap();
   await expect(toggle).toHaveAttribute('aria-pressed', String(!wasEnabled));
@@ -223,7 +223,7 @@ test('named macros are edited, synced, reordered and tapped as exact key sequenc
   const macros = page.getByRole('dialog', { name: 'Macros', exact: true });
   await macros.getByLabel('Display name').fill('Sequence');
   await macros.getByRole('button', { name: 'Ctrl', exact: true }).tap();
-  await macros.getByRole('button', { name: 'ABC', exact: true }).tap();
+  await macros.getByRole('tab', { name: 'ABC', exact: true }).tap();
   await macros.getByRole('button', { name: 'Choose a', exact: true }).tap();
   await macros.getByRole('button', { name: 'Add step', exact: true }).tap();
   await macros.getByRole('button', { name: 'Ctrl', exact: true }).tap();
@@ -231,7 +231,7 @@ test('named macros are edited, synced, reordered and tapped as exact key sequenc
   await macros.getByRole('button', { name: 'Choose b', exact: true }).tap();
   await macros.getByRole('button', { name: 'Add step', exact: true }).tap();
   await macros.getByRole('button', { name: 'Alt', exact: true }).tap();
-  await macros.getByRole('button', { name: 'Controls', exact: true }).tap();
+  await macros.getByRole('tab', { name: 'Controls', exact: true }).tap();
   await macros.getByRole('button', { name: 'Choose Tab', exact: true }).tap();
   await macros.getByRole('button', { name: 'Add step', exact: true }).tap();
   await macros.screenshot({ path: '/tmp/merkur-macro-phone.png' });
@@ -239,7 +239,8 @@ test('named macros are edited, synced, reordered and tapped as exact key sequenc
   await macros.getByRole('button', { name: 'Add Sequence to toolbar', exact: true }).tap();
   await macros.getByRole('button', { name: 'Edit Sequence', exact: true }).tap();
   await macros.getByLabel('Display name').fill('My shortcut');
-  await macros.getByRole('button', { name: 'Edit step 3', exact: true }).tap();
+  // A step is named by what it shows, so a spoken "3. Tab" finds it.
+  await macros.getByRole('button', { name: '3. Tab', exact: true }).tap();
   await macros.getByRole('button', { name: 'Choose Return', exact: true }).tap();
   const saved = page.waitForResponse(
     (response) =>
@@ -283,10 +284,13 @@ test('named macros are edited, synced, reordered and tapped as exact key sequenc
   await page.getByRole('button', { name: 'Settings', exact: true }).tap();
   await page.getByRole('tab', { name: 'Keyboard', exact: true }).tap();
   await page.locator('[data-keyboard-settings-open="macros"]').tap();
-  await macros.getByRole('button', { name: 'Delete My shortcut', exact: true }).tap();
+  // Deleting is held, not tapped: Enter held on the control fills it.
+  await macros.getByRole('button', { name: 'Hold to delete My shortcut', exact: true }).focus();
+  await page.keyboard.down('Enter');
   await expect(macros.getByRole('button', { name: 'Edit My shortcut', exact: true })).toHaveCount(
     0,
   );
+  await page.keyboard.up('Enter');
   await macros.getByRole('button', { name: 'Done', exact: true }).tap();
   await page.locator('[data-keyboard-settings-open="toolbar"]').tap();
   await expect(

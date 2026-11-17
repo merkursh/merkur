@@ -126,6 +126,7 @@
     "spike:ios:server": "cargo run --manifest-path spikes/webtransport-ios/echo-server/Cargo.toml --release",
     "spike:ios:web": "bun run spikes/webtransport-ios/worker/serve.ts",
     "check:types": "bun run scripts/check-types.ts",
+    "check:ui": "bun run scripts/check-ui.ts",
     "check:latency-boundaries": "bun run scripts/check-latency-boundaries.ts",
     "check:span-lifetimes": "bun run scripts/check-span-lifetimes.ts",
     "check:span-attributes": "bun run scripts/check-span-attributes.ts",

@@ -1,4 +1,4 @@
-import { type Component, createEffect, createSignal, type Element, For } from 'solid-js';
+import { type Component, createEffect, createSignal, type Element, For, onSettled } from 'solid-js';
 
 import MessageSlot from '../components/MessageSlot';
 import ToggleSwitch from '../components/ToggleSwitch';
@@ -23,6 +23,21 @@ import {
 } from '../terminal/themes';
 
 const NOTIFICATION_CHANGE_ERROR = 'Could not change notifications. Try again.';
+const NOTIFICATION_DESCRIPTION = 'Notifies when this tab is in the background';
+const NOTIFICATION_DESCRIPTION_ID = 'terminal-bell-description';
+
+/**
+ * Why the bell's switch cannot be thrown, said where its description is and
+ * linked to it, so the switch is reached and explained rather than skipped.
+ */
+const NOTIFICATION_UNAVAILABLE: Partial<Record<TerminalNotificationState, string>> = {
+  denied: 'Blocked in browser settings',
+  'not-installed': 'Install the app to allow notifications',
+  unsupported: 'This browser cannot show notifications',
+};
+
+/** The gap kept between the pinned preview and a control scrolled up to it. */
+const PREVIEW_CLEARANCE_PX = 10;
 const previewLoadedFonts = new Set<string>();
 
 interface Props {
@@ -76,15 +91,26 @@ const TerminalSettings: Component<Props> = (props) => {
       <TerminalPreview appearance={props.terminalAppearance} />
 
       <section class="flex flex-col gap-[10px]">
-        <h2 class="eyebrow">Theme</h2>
-        <div class="grid grid-cols-2 gap-[10px]">
+        <h2 id="terminal-theme-heading" class="eyebrow">
+          Theme
+        </h2>
+        {/* One choice of several: native radios, so the group is one Tab stop
+            and the arrows choose as they move, with nothing to keep in step.
+            ui-allow composite: native radios sharing a name rove by themselves. */}
+        <div
+          role="radiogroup"
+          aria-labelledby="terminal-theme-heading"
+          class="grid grid-cols-2 gap-[10px]"
+        >
           <For each={Object.entries(TERMINAL_THEMES)}>
             {([id, theme]) => (
               <ChoiceTile
+                name="terminal-theme"
                 selected={props.terminalAppearance.themeId === id}
                 onSelect={() => props.onTerminalThemeChange(id as TerminalThemeId)}
               >
                 <div
+                  aria-hidden="true"
                   class="relative h-14 overflow-hidden rounded-sm px-[9px] py-[6px] font-mono text-[11px] leading-[1.45]"
                   style={{
                     color: rgbCss(theme.foreground),
@@ -103,7 +129,7 @@ const TerminalSettings: Component<Props> = (props) => {
                 </div>
                 <div
                   class={[
-                    'truncate pt-[9px] text-center text-[13px] font-medium',
+                    'pt-[9px] text-center text-[13px] font-medium [overflow-wrap:anywhere]',
                     {
                       'text-ink': props.terminalAppearance.themeId === id,
                       'text-meta': props.terminalAppearance.themeId !== id,
@@ -119,18 +145,26 @@ const TerminalSettings: Component<Props> = (props) => {
       </section>
 
       <section class="flex flex-col gap-[10px]">
-        <h2 class="eyebrow">Font family</h2>
-        <div class="grid grid-cols-2 gap-[10px]">
+        <h2 id="terminal-font-heading" class="eyebrow">
+          Font family
+        </h2>
+        {/* ui-allow composite: native radios sharing a name rove by themselves. */}
+        <div
+          role="radiogroup"
+          aria-labelledby="terminal-font-heading"
+          class="grid grid-cols-2 gap-[10px]"
+        >
           <For each={Object.entries(TERMINAL_FONTS)}>
             {([id, fontFamily]) => (
               <ChoiceTile
+                name="terminal-font-family"
                 selected={props.terminalAppearance.fontFamilyId === id}
                 onSelect={() => props.onTerminalFontFamilyChange(id as TerminalFontFamilyId)}
                 padded
               >
                 <span
                   class={[
-                    'block truncate text-[14px] font-medium leading-5',
+                    'block text-[14px] font-medium leading-5 [overflow-wrap:anywhere]',
                     {
                       'text-ink': props.terminalAppearance.fontFamilyId === id,
                       'text-meta': props.terminalAppearance.fontFamilyId !== id,
@@ -139,7 +173,7 @@ const TerminalSettings: Component<Props> = (props) => {
                 >
                   {fontFamilyLabel(fontFamily.name)}
                 </span>
-                <span class="block truncate pt-[2px] text-[11.5px] text-meta">Nerd Font</span>
+                <span class="block pt-[2px] text-[11.5px] text-meta">Nerd Font</span>
               </ChoiceTile>
             )}
           </For>
@@ -172,17 +206,28 @@ const TerminalSettings: Component<Props> = (props) => {
             <div class="min-w-0 flex-1">
               <span class="pref-name">Terminal bell</span>
               <MessageSlot
+                id={NOTIFICATION_DESCRIPTION_ID}
                 error={notificationError()}
-                reserve={[NOTIFICATION_CHANGE_ERROR]}
+                reserve={[
+                  NOTIFICATION_CHANGE_ERROR,
+                  NOTIFICATION_DESCRIPTION,
+                  ...Object.values(NOTIFICATION_UNAVAILABLE),
+                ]}
                 class="pref-sub"
               >
-                Notifies when this tab is in the background
+                {NOTIFICATION_UNAVAILABLE[props.terminalNotificationState] ??
+                  NOTIFICATION_DESCRIPTION}
               </MessageSlot>
             </div>
             <ToggleSwitch
               label="Terminal bell notifications"
               checked={props.terminalNotificationState === 'enabled'}
               disabled={notificationSwitchDisabled(props.terminalNotificationState)}
+              describedBy={
+                notificationSwitchDisabled(props.terminalNotificationState)
+                  ? NOTIFICATION_DESCRIPTION_ID
+                  : undefined
+              }
               busy={notificationBusy()}
               onChange={(enabled) => void changeNotifications(enabled)}
             />
@@ -196,25 +241,25 @@ const TerminalSettings: Component<Props> = (props) => {
 export default TerminalSettings;
 
 /**
- * One choice in a row of them. The chosen tile takes the accent edge and fill
- * and nothing else moves — a tile that also grew or lifted would make the
+ * One choice in a group of them: a native radio, visually hidden, inside the
+ * tile that draws it, so the browser keeps the group one Tab stop and the
+ * arrows select. The tile wears the radio's focus ring. The chosen tile takes
+ * the accent edge and fill and nothing else moves — a tile that also grew or lifted would make the
  * choice look like a press that had not finished. The accent, deliberately,
  * where the tab bar and the cursor row use ink: a theme or a face is a choice
  * that is made once and lived with, and the tint is what makes the chosen one
  * readable at a glance in a row of three previews that are all dark.
  */
 const ChoiceTile: Component<{
+  readonly name: string;
   readonly selected: boolean;
   readonly padded?: boolean;
   readonly children: Element;
   onSelect(): void;
 }> = (props) => (
-  <button
-    type="button"
-    aria-pressed={props.selected ? 'true' : 'false'}
-    onClick={props.onSelect}
+  <label
     class={[
-      'focusable min-w-0 cursor-pointer rounded-md border border-solid text-left tap-transparent transition-[background-color,border-color,transform] duration-tint active:duration-0 active:scale-[0.985] motion-reduce:transition-none',
+      'block min-w-0 cursor-pointer rounded-md border border-solid text-left tap-transparent transition-[background-color,border-color,transform] duration-tint active:duration-0 active:scale-[0.985] motion-reduce:transition-none has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-color-ring',
       {
         'border-accentline bg-accentsoft': props.selected,
         'border-line2 bg-transparent': !props.selected,
@@ -223,8 +268,15 @@ const ChoiceTile: Component<{
       },
     ]}
   >
+    <input
+      type="radio"
+      name={props.name}
+      class="sr-only"
+      checked={props.selected}
+      onChange={() => props.onSelect()}
+    />
     {props.children}
-  </button>
+  </label>
 );
 
 /**
@@ -262,7 +314,9 @@ const FontSizeSlider: Component<{ fontSize: number; onChange: (fontSize: number)
   };
 
   return (
-    <div class="relative flex h-6 items-center">
+    // 44px tall, so a finger lands on it, and pulled back over the card's padding
+    // by the 20px it grew, so the drawn track sits exactly where it did.
+    <div class="relative -my-[10px] flex h-11 items-center">
       <div class="pointer-events-none absolute inset-x-0 h-[4px] rounded-full bg-lifted" />
       <div
         class="pointer-events-none absolute left-0 h-[4px] rounded-full bg-accentlt"
@@ -287,7 +341,7 @@ const FontSizeSlider: Component<{ fontSize: number; onChange: (fontSize: number)
         aria-label="Terminal font size"
         aria-valuetext={`${props.fontSize} pixels`}
         onInput={(event) => props.onChange(event.currentTarget.valueAsNumber)}
-        class="focusable tap-transparent relative m-0 h-6 w-full cursor-pointer appearance-none bg-transparent [&::-webkit-slider-runnable-track]:(h-[4px] bg-transparent) [&::-webkit-slider-thumb]:(mt-[-5px] h-[14px] w-[14px] cursor-pointer appearance-none rounded-full border-none bg-white shadow-[0_1px_2px_rgba(0,0,0,0.45)]) [&::-moz-range-track]:(h-[4px] bg-transparent) [&::-moz-range-progress]:bg-transparent [&::-moz-range-thumb]:(h-[14px] w-[14px] cursor-pointer appearance-none rounded-full border-none bg-white shadow-[0_1px_2px_rgba(0,0,0,0.45)])"
+        class="focusable tap-transparent relative m-0 h-11 w-full cursor-pointer appearance-none bg-transparent [&::-webkit-slider-runnable-track]:(h-[4px] bg-transparent) [&::-webkit-slider-thumb]:(mt-[-5px] h-[14px] w-[14px] cursor-pointer appearance-none rounded-full border-none bg-white shadow-[0_1px_2px_rgba(0,0,0,0.45)]) [&::-moz-range-track]:(h-[4px] bg-transparent) [&::-moz-range-progress]:bg-transparent [&::-moz-range-thumb]:(h-[14px] w-[14px] cursor-pointer appearance-none rounded-full border-none bg-white shadow-[0_1px_2px_rgba(0,0,0,0.45)])"
       />
     </div>
   );
@@ -296,13 +350,32 @@ const FontSizeSlider: Component<{ fontSize: number; onChange: (fontSize: number)
 /**
  * The grid as it will look, pinned to the top of the tab so it stays in view
  * while the controls that change it scroll under it.
+ *
+ * Pinned, it covers the top of the scroller, so the scroller's
+ * `scroll-padding-top` is kept at its height: a tile focused by the keyboard
+ * on the way up, or a control scrolled into view, stops below it rather than
+ * under it. Measured, because the preview's height follows the font size.
  */
 const TerminalPreview: Component<{ appearance: TerminalAppearance }> = (props) => {
   const theme = () => TERMINAL_THEMES[props.appearance.themeId];
   const font = () => TERMINAL_FONTS[props.appearance.fontFamilyId];
+  let previewEl!: HTMLElement;
+
+  onSettled(() => {
+    const scroller = previewEl.parentElement;
+    if (scroller === null) return;
+    const observer = new ResizeObserver(() => {
+      scroller.style.scrollPaddingTop = `${previewEl.offsetHeight + PREVIEW_CLEARANCE_PX}px`;
+    });
+    observer.observe(previewEl);
+    return () => {
+      observer.disconnect();
+      scroller.style.scrollPaddingTop = '';
+    };
+  });
 
   return (
-    <section class="card sticky top-0 z-10 p-[14px]">
+    <section ref={previewEl} class="card sticky top-0 z-10 p-[14px]">
       <div>
         <h2 class="eyebrow">Preview</h2>
         <p class="pt-[3px] text-[11px] text-meta">

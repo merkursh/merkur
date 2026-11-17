@@ -147,6 +147,17 @@ scoped_check(
     script = "//scripts:check-latency-boundaries.ts.module",
 )
 
+# The mechanical half of the UI contract (`.claude/rules/frontend.md`) over the web app's
+# components and global CSS and the site's stylesheets.
+scoped_check(
+    name = "check_ui",
+    data = [
+        "//apps/site:files",
+        "//apps/web:files",
+    ],
+    script = "//scripts:check-ui.ts.module",
+)
+
 scoped_check(
     name = "check_span_lifetimes",
     data = [
@@ -191,6 +202,7 @@ test_suite(
         ":check_span_attributes",
         ":check_span_lifetimes",
         ":check_types",
+        ":check_ui",
     ],
 )
 

@@ -1,10 +1,8 @@
-import { OUT_EASE } from '@merkur/quicksilver/motion';
 import { animate } from 'motion';
-import { type Component, createEffect, createSignal, onCleanup, onSettled, Show } from 'solid-js';
+import { type Component, createEffect, createMemo, createSignal, onCleanup } from 'solid-js';
 
-import { fadeTransition, hintMotion, motionDuration } from '../lib/motion';
+import { fadeTransition, hintMotion } from '../lib/motion';
 import {
-  RECONNECT_ESCAPE_REVEAL_MS,
   TERMINAL_SUCCESS_VISIBLE_MS,
   type TerminalStage,
   type TerminalStatusMode,
@@ -16,37 +14,65 @@ interface Props {
   readonly mode: TerminalStatusMode;
   readonly stage: TerminalStage;
   readonly status: string;
+  /** A reconnect attempt has failed (the session core said so): offer Retry. */
+  readonly retryOffered: boolean;
   onRetry(): void;
 }
 
+/**
+ * The card over the terminal while a connection is made, recovered or lost.
+ *
+ * Mounted for as long as the terminal is, and every face it can show is
+ * mounted with it: the spinner, the check and the error mark, the progress,
+ * connected and error copy, and the Retry row. A state change flips attributes
+ * only. "Connected" arrives at the moment the terminal presents its first
+ * frame, and on this screen a text or element change at that moment rebuilds
+ * Gecko's display list, which can publish an older terminal frame
+ * (docs/performance.md). Each copy is written while its own state is the one
+ * shown, before the terminal draws under it, and is left alone afterwards.
+ */
 const TerminalStatusOverlay: Component<Props> = (props) => {
-  const copy = () => stageCopy(props.stage, props.mode, props.deviceName);
-  // A progress overlay that does not resolve must still be escapable. Revealed
-  // on a timer rather than at once, so a reconnect that succeeds inside its own
-  // backoff cycle never flashes controls at someone who did not need them.
-  const [escapeVisible, setEscapeVisible] = createSignal(false);
-  createEffect(
-    () => props.mode,
-    (mode) => {
-      setEscapeVisible(false);
-      if (mode !== 'progress') return;
-      const timer = setTimeout(() => setEscapeVisible(true), RECONNECT_ESCAPE_REVEAL_MS);
-      return () => clearTimeout(timer);
-    },
-  );
-  // An error always offers the way out; a long progress state earns it.
-  const showControls = () => props.mode === 'error' || escapeVisible();
+  // Each face keeps the copy of the last time its state was shown, so leaving
+  // a state never rewrites the face that is fading out.
+  let progressCopy: StageCopy | null = null;
+  let errorCopy: StageCopy | null = null;
+  const progress = createMemo(() => {
+    if (props.mode === 'progress' || progressCopy === null) {
+      progressCopy = stageCopy(props.stage, 'progress', props.deviceName);
+    }
+    return progressCopy;
+  });
+  const failure = createMemo(() => {
+    if (props.mode === 'error' || errorCopy === null) {
+      errorCopy = stageCopy(props.stage, 'error', props.deviceName);
+    }
+    return errorCopy;
+  });
+  const connected = createMemo(() => stageCopy('connected', 'success', props.deviceName));
+
+  // A progress overlay that does not resolve must still be escapable. Retry
+  // appears once a recovery attempt has actually failed, which the session
+  // core reports (`RetryScheduled`): a reconnect that succeeds on its first
+  // attempt never shows controls to someone who did not need them, and one
+  // that is failing offers the way out the moment it has failed, not after a
+  // guessed delay. An error always offers it.
+  const showControls = () =>
+    props.mode === 'error' || (props.mode === 'progress' && props.retryOffered);
   const [successVisible, setSuccessVisible] = createSignal(true);
+  const shown = () =>
+    props.mode !== 'hidden' &&
+    props.status.length > 0 &&
+    (props.mode !== 'success' || successVisible());
+  const announced = (mode: TerminalStatusMode) => shown() && props.mode === mode;
   // "Connected" leaves rather than vanishing in one frame over a grid that is
   // already live. It takes no presses while it goes (`pointer-events-none`
   // outside an error), so the exit never stands between the reader and the
-  // shell. Unmounted only once it has gone, and called off, with the card put
-  // back as it was, by any mode that arrives first.
+  // shell. Hidden once it has gone, and called off, with the card put back as
+  // it was, by any mode that arrives first.
   let cardEl: HTMLDivElement | undefined;
   let successExit: ReturnType<typeof animate> | null = null;
-  function cancelSuccessExit(): void {
-    if (successExit === null) return;
-    successExit.stop();
+  function resetCard(): void {
+    successExit?.stop();
     successExit = null;
     if (cardEl !== undefined) {
       cardEl.style.opacity = '';
@@ -57,7 +83,7 @@ const TerminalStatusOverlay: Component<Props> = (props) => {
   createEffect(
     () => props.mode,
     (mode) => {
-      cancelSuccessExit();
+      resetCard();
       setSuccessVisible(true);
       if (mode !== 'success') return;
       const timer = setTimeout(() => {
@@ -83,125 +109,128 @@ const TerminalStatusOverlay: Component<Props> = (props) => {
   );
 
   return (
-    <Show
-      when={
-        props.mode !== 'hidden' &&
-        props.status.length > 0 &&
-        (props.mode !== 'success' || successVisible())
-      }
+    <div
+      id="terminal-status-overlay"
+      class={[
+        'absolute inset-0 z-10 flex flex-col items-center p-6',
+        {
+          invisible: !shown(),
+          'pointer-events-none': !showControls(),
+          // The only mode with a scrim, because it is the only one that is a
+          // dialog: the others are notices over a grid that is already live.
+          'bg-black/50': props.mode === 'error',
+        },
+      ]}
     >
+      {/* What the card says, for assistive technology: one region per
+          politeness, there from the first frame and never re-roled, each
+          holding its messages already written. Showing one is an attribute
+          change, which a screen reader hears as new content. `visible` keeps
+          the regions in the accessibility tree while the card is hidden. */}
+      <p role="status" aria-atomic="true" class="visible sr-only">
+        <span hidden={!announced('progress')}>
+          {progress().title}. {progress().detail}
+        </span>
+        <span hidden={!announced('success')}>
+          {connected().title}. {connected().detail}
+        </span>
+      </p>
+      <p role="alert" aria-atomic="true" class="visible sr-only">
+        <span hidden={!announced('error')}>
+          {failure().title}. {failure().detail}
+        </span>
+      </p>
+
+      {/* The card hangs from a line just above the middle instead of being
+          centred on it, so when Retry joins a long reconnect the card grows
+          downward and the title stays where it was being read. */}
+      <div aria-hidden="true" class="shrink-0 basis-[calc(50%-5rem)]" />
       <div
-        id="terminal-status-overlay"
+        ref={cardEl}
         class={[
-          'absolute inset-0 z-10 flex items-center justify-center p-6',
+          'flex w-full max-w-[340px] flex-col items-center gap-1 rounded-lg border border-solid px-[22px] py-5 text-center shadow-over backdrop-blur-xl',
           {
-            'pointer-events-none': !showControls(),
-            // The only mode with a scrim, because it is the only one that is a
-            // dialog: the others are notices over a grid that is already live.
-            'bg-black/50': props.mode === 'error',
+            'border-line2 bg-panel/92 text-body': props.mode !== 'error',
+            'border-badline bg-panel/95 text-badink': props.mode === 'error',
           },
         ]}
-        role={props.mode === 'error' ? 'alert' : 'status'}
-        aria-live={props.mode === 'error' ? 'assertive' : 'polite'}
-        aria-atomic="true"
       >
         <div
-          ref={cardEl}
           class={[
-            'flex w-full max-w-[340px] flex-col items-center gap-1 rounded-lg border border-solid px-[22px] py-5 text-center shadow-over backdrop-blur-xl',
+            'swap-inline mb-2 h-9 w-9 items-center rounded-full border border-solid transition-[background-color,border-color,color] duration-base ease-out motion-reduce:transition-none',
             {
-              'border-line2 bg-panel/92 text-body': props.mode !== 'error',
-              'border-badline bg-panel/95 text-badink': props.mode === 'error',
+              'border-line2 bg-raised text-body':
+                props.mode !== 'success' && props.mode !== 'error',
+              'border-okline bg-oksoft text-ok': props.mode === 'success',
+              'border-badline bg-badsoft font-semibold text-bad': props.mode === 'error',
             },
           ]}
+          aria-hidden="true"
         >
-          <div
-            class={[
-              'mb-2 grid h-9 w-9 place-items-center rounded-full border border-solid transition-[background-color,border-color,color] duration-base ease-out motion-reduce:transition-none',
-              {
-                'border-line2 bg-raised text-body': props.mode === 'progress',
-                'border-okline bg-oksoft text-ok': props.mode === 'success',
-                'border-badline bg-badsoft font-semibold text-bad': props.mode === 'error',
-              },
-            ]}
+          <span
+            class="spinner h-3.5 w-3.5"
+            data-on={props.mode !== 'success' && props.mode !== 'error'}
+          />
+          {/* The check fades in where the spinner was as the ring around it
+              turns from neutral to green. */}
+          <svg
+            class="h-5 w-5"
+            viewBox="0 0 20 20"
+            fill="none"
             aria-hidden="true"
+            data-on={props.mode === 'success'}
           >
-            <Show when={props.mode === 'progress'}>
-              <span class="spinner h-3.5 w-3.5" />
-            </Show>
-            <Show when={props.mode === 'success'}>
-              <SuccessMark />
-            </Show>
-            <Show when={props.mode === 'error'}>
-              <span class="text-[17px] leading-none">!</span>
-            </Show>
-          </div>
+            <path
+              d="m5 10.5 3.1 3L15 6.75"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+          </svg>
+          <span class="text-[17px] leading-none" data-on={props.mode === 'error'}>
+            !
+          </span>
+        </div>
 
-          {/* The card fits its copy rather than reserving room for the longest
-              of it. A fixed two lines held every state to one height, but the
-              short ones then carried a blank line along the bottom edge, and
-              centring the text in that space only traded the gap for the text
-              drifting away from the mark above it.
+        {/* Every face of the copy shares one cell, which is as tall as the
+            longest of them from the first frame: the card is the same size
+            while a connection walks through its stages, when it lands, and
+            when it fails, and a short face sits at the top of the cell under
+            the mark rather than drifting in its middle. The live regions
+            above say it to assistive technology.
 
-              What actually has to stay still is the card DURING a connection,
-              and there the machine's name is a constant — so the three
-              progress details are written within a few characters of each
-              other, which puts them on the same side of the wrap for any name.
-              Connected and the errors are separate moments, and an error
-              changes the card's shape anyway by adding a control. */}
-          {/* The title is the one sentence that names the moment, so it takes
-              the serif the wordmark wears; the detail under it is the fact,
-              and stays in the UI face. */}
-          <p class="card-title min-h-[1lh]">{copy().title}</p>
-          <p class="mt-[3px] max-w-[32rem] text-[13px] leading-[1.5] text-meta">{copy().detail}</p>
+            The title is the one sentence that names the moment, so it takes
+            the serif the wordmark wears; the detail under it is the fact, and
+            stays in the UI face. */}
+        <div aria-hidden="true" class="swap w-full">
+          <CopyFace copy={progress()} on={props.mode !== 'success' && props.mode !== 'error'} />
+          <CopyFace copy={connected()} on={props.mode === 'success'} />
+          <CopyFace copy={failure()} on={props.mode === 'error'} />
+        </div>
 
-          {/* Retry only. The way back is the arrow in the header, which is
-              where it is on every other screen; a second one inside the card
-              made the card look like a decision when there is only one thing
-              to decide. */}
-          <Show when={showControls()}>
-            <div class="mt-[14px] flex w-full">
-              <button type="button" class="btn-primary flex-1" onClick={props.onRetry}>
-                Retry
-              </button>
-            </div>
-          </Show>
+        {/* Retry only. The way back is the arrow in the header, which is
+            where it is on every other screen; a second one inside the card
+            made the card look like a decision when there is only one thing
+            to decide. */}
+        <div hidden={!showControls()} class="mt-[14px] w-full">
+          <button type="button" class="btn-primary w-full" onClick={props.onRetry}>
+            Retry
+          </button>
         </div>
       </div>
-    </Show>
+    </div>
   );
 };
 
 export default TerminalStatusOverlay;
 
-/**
- * The check lands where the spinner was rather than replacing it in one frame,
- * as the ring around it turns from neutral to green. Short: the card is on
- * screen for `TERMINAL_SUCCESS_VISIBLE_MS` in all.
- */
-const SuccessMark: Component = () => {
-  let markEl!: SVGSVGElement;
-  onSettled(() => {
-    const landing = animate(
-      markEl,
-      { opacity: [0, 1], scale: [0.85, 1] },
-      { duration: motionDuration(0.14), ease: OUT_EASE },
-    );
-    return () => landing.stop();
-  });
-
-  return (
-    <svg ref={markEl} class="h-5 w-5" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-      <path
-        d="m5 10.5 3.1 3L15 6.75"
-        stroke="currentColor"
-        stroke-width="2"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-      />
-    </svg>
-  );
-};
+const CopyFace: Component<{ readonly copy: StageCopy; readonly on: boolean }> = (props) => (
+  <div data-on={props.on}>
+    <p class="card-title min-h-[1lh]">{props.copy.title}</p>
+    <p class="mt-[7px] text-[13px] leading-[1.5] text-meta">{props.copy.detail}</p>
+  </div>
+);
 
 interface StageCopy {
   readonly title: string;

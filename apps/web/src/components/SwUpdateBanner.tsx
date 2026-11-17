@@ -5,8 +5,10 @@ import { fadeTransition } from '../lib/motion';
 
 /**
  * A new build is installed and waiting. Reload hands the page to it; from the
- * tap until the page reloads the button stays where it is, disabled and saying
- * so, rather than looking as if the tap never landed.
+ * tap until the page reloads the button stays where it is, busy and saying so,
+ * rather than looking as if the tap never landed. Busy, not `disabled`: a
+ * disabled button drops the focus that pressed it to the page, and the
+ * handler refuses a second press instead.
  */
 const SwUpdateBanner: Component<{ applying: boolean; onReload(): void }> = (props) => {
   let bannerEl!: HTMLDivElement;
@@ -29,9 +31,11 @@ const SwUpdateBanner: Component<{ applying: boolean; onReload(): void }> = (prop
       <button
         type="button"
         class="btn-primary btn-sm"
-        disabled={props.applying}
+        aria-disabled={props.applying ? 'true' : 'false'}
         aria-busy={props.applying ? 'true' : 'false'}
-        onClick={() => props.onReload()}
+        onClick={() => {
+          if (!props.applying) props.onReload();
+        }}
       >
         Reload
       </button>

@@ -20,7 +20,8 @@
   --chrome: #1c1c22;
   /* The small print: a step under `--meta`, and the darkest grey that still
      reads at 4.5:1 on every ground a page sets it on (4.6:1 on the terminal's,
-     the lightest). Quicksilver's `--faint` is 3.6:1 at best, so no text is set in it. */
+     the lightest). Quicksilver's `--faint` falls to 4.4:1 on the terminal's ground,
+     so no text is set in it. */
   --note: #87878f;
   --t-text: #cdd6f4;
   --t-green: #a6e3a1;
@@ -124,6 +125,19 @@ svg {
   white-space: nowrap;
 }
 
+/* Read by a screen reader and drawn nowhere: a page's copy status. */
+.unseen {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  border: 0;
+  white-space: nowrap;
+}
+
 /* A terminal mark neither UI face carries (`font-coverage.ts`). */
 .tg {
   font-family: var(--terminal-mono);
@@ -160,18 +174,21 @@ svg {
     0 0 28px -6px rgba(127, 90, 240, 0.6);
 }
 
-.btn-site-primary:hover {
-  background: var(--accentlo);
-}
-
 .btn-site-quiet {
   padding: 0 18px;
   border: 1px solid rgba(255, 255, 255, 0.08);
   background: var(--panel);
 }
 
-.btn-site-quiet:hover {
-  background: var(--raised);
+/* Only a pointer that can rest hovers: a tap would leave the tint stuck on a phone. */
+@media (hover: hover) and (pointer: fine) {
+  .btn-site-primary:hover {
+    background: var(--accentlo);
+  }
+
+  .btn-site-quiet:hover {
+    background: var(--raised);
+  }
 }
 
 .btn-site-quiet:active {
@@ -300,15 +317,62 @@ svg {
   transition: color var(--duration-tint) ease;
 }
 
-.top-links a:hover,
-.foot-links a:hover,
 .foot-links a[aria-current="page"] {
   color: var(--ink);
 }
 
+@media (hover: hover) and (pointer: fine) {
+  .top-links a:hover,
+  .foot-links a:hover {
+    color: var(--ink);
+  }
+}
+
 .top-signin {
+  position: relative;
   height: 40px;
   margin-left: auto;
+}
+
+/* The narrow layout's way to the header's links (`src/parts/header.html`): a
+   popover, so Escape, a click outside it and the return of focus to the button
+   are the browser's own, with script or without. */
+.top-menu {
+  display: none;
+}
+
+.site-menu {
+  position: fixed;
+  inset: var(--top-bar) 0 0;
+  box-sizing: border-box;
+  width: auto;
+  height: auto;
+  margin: 0;
+  padding: 8px var(--gutter-wide) 32px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 0;
+  background: var(--ground);
+  color: var(--ink);
+}
+
+.site-menu:popover-open {
+  display: flex;
+  flex-direction: column;
+}
+
+.site-menu a {
+  display: flex;
+  align-items: center;
+  min-height: 56px;
+  border-bottom: 1px solid var(--line1);
+  font-size: 20px;
+  letter-spacing: -0.01em;
+}
+
+/* The page under the open menu holds still. */
+html:has(#site-menu:popover-open) {
+  overflow: hidden;
 }
 
 /* Footer */
@@ -400,6 +464,25 @@ svg {
   .top-links {
     display: none;
   }
+
+  /* Sign in keeps the far end it has on a wide screen; the menu sits before it. */
+  .top-menu {
+    display: flex;
+    align-items: center;
+    height: 44px;
+    margin-left: auto;
+    padding: 0 12px;
+    border: 0;
+    background: none;
+    color: var(--ink);
+    font: inherit;
+    font-size: 15px;
+    cursor: pointer;
+  }
+
+  .top-signin {
+    margin-left: 0;
+  }
 }
 
 /* The footer's longer wording, while its mark, note and links fit on one line. */
@@ -444,6 +527,17 @@ svg {
     font-size: 14px;
   }
 
+  /* Drawn 36px tall to fit the bar; a finger has the full 44. */
+  .top-signin::after {
+    position: absolute;
+    inset: -4px 0;
+    content: "";
+  }
+
+  .top-menu {
+    font-size: 14px;
+  }
+
   .foot {
     flex-wrap: wrap;
     gap: 12px 15px;
@@ -456,7 +550,8 @@ svg {
   }
 
   .foot-links {
-    gap: 16px;
+    flex-wrap: wrap;
+    gap: 0 16px;
     width: 100%;
     margin-left: 0;
   }

@@ -59,6 +59,7 @@ interface PanelFrame {
   readonly deviceName: string;
   readonly status: string;
   readonly statusMode: TerminalStatusMode;
+  readonly retryOffered: boolean;
   readonly stage: TerminalStage;
   readonly diagnostics: TerminalWorkerDiagnostics | null;
   readonly terminalAppearance: TerminalAppearance;
@@ -89,6 +90,7 @@ interface Props {
   readonly deviceName: string;
   readonly status: string;
   readonly statusMode: TerminalStatusMode;
+  readonly retryOffered: boolean;
   readonly stage: TerminalStage;
   readonly diagnostics: TerminalWorkerDiagnostics | null;
   readonly terminalAppearance: TerminalAppearance;
@@ -127,6 +129,7 @@ const TerminalHost: Component<Props> = (props) => {
       deviceName: props.deviceName,
       status: props.status,
       statusMode: props.statusMode,
+      retryOffered: props.retryOffered,
       stage: props.stage,
       diagnostics: props.diagnostics,
       terminalAppearance: props.terminalAppearance,
@@ -206,6 +209,7 @@ const TerminalHost: Component<Props> = (props) => {
               deviceName={view().deviceName}
               status={view().status}
               statusMode={view().statusMode}
+              retryOffered={view().retryOffered}
               stage={view().stage}
               diagnostics={view().diagnostics}
               terminalAppearance={view().terminalAppearance}

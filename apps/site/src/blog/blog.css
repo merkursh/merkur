@@ -74,8 +74,10 @@
   color: #dedee6;
 }
 
-.foot-policy:hover {
-  color: #fff;
+@media (hover: hover) and (pointer: fine) {
+  .foot-policy:hover {
+    color: #fff;
+  }
 }
 
 /* The terminal palette, one class a colour: code tokens and the figures' terminals. */
@@ -196,8 +198,10 @@
   transition: border-color 120ms ease;
 }
 
-.human-mark:hover {
-  border-color: rgba(255, 255, 255, 0.42);
+@media (hover: hover) and (pointer: fine) {
+  .human-mark:hover {
+    border-color: rgba(255, 255, 255, 0.42);
+  }
 }
 
 .human-mark-by {
@@ -235,8 +239,10 @@
   transition: color var(--duration-tint) ease;
 }
 
-.post-back:hover {
-  color: var(--ink);
+@media (hover: hover) and (pointer: fine) {
+  .post-back:hover {
+    color: var(--ink);
+  }
 }
 
 .post-intro {
@@ -357,8 +363,10 @@
   transition: color 120ms ease;
 }
 
-.toc-links a:hover {
-  color: var(--ink);
+@media (hover: hover) and (pointer: fine) {
+  .toc-links a:hover {
+    color: var(--ink);
+  }
 }
 
 .toc-links a[aria-current] {
@@ -391,9 +399,11 @@
   line-height: 1.45;
 }
 
-.figs-link:hover,
-.aside-source:hover {
-  color: var(--ink);
+@media (hover: hover) and (pointer: fine) {
+  .figs-link:hover,
+  .aside-source:hover {
+    color: var(--ink);
+  }
 }
 
 .figs-number {
@@ -452,12 +462,15 @@
   position: absolute;
   top: 0;
   left: -30px;
-  color: #3a3a44;
+  color: var(--note);
   font-weight: 400;
+  transition: color var(--duration-tint) ease;
 }
 
-.section-link:hover {
-  color: #9899a1;
+@media (hover: hover) and (pointer: fine) {
+  .section-link:hover {
+    color: var(--ink);
+  }
 }
 
 .post-body code {
@@ -601,8 +614,10 @@
   transition: background-color var(--duration-tint) ease;
 }
 
-.fig-button:hover {
-  background: var(--raised);
+@media (hover: hover) and (pointer: fine) {
+  .fig-button:hover {
+    background: var(--raised);
+  }
 }
 
 .fig-button:disabled {
@@ -1066,6 +1081,8 @@
 }
 
 .code-copy {
+  /* Room for its longer words, "Copied" and "Failed", so saying one moves nothing. */
+  min-width: calc(6ch + 20px);
   height: 28px;
   margin-left: auto;
   padding: 0 10px;
@@ -1081,9 +1098,11 @@
     color var(--duration-tint) ease;
 }
 
-.code-copy:hover {
-  background: #303039;
-  color: var(--ink);
+@media (hover: hover) and (pointer: fine) {
+  .code-copy:hover {
+    background: #303039;
+    color: var(--ink);
+  }
 }
 
 /* Copying takes script. */
@@ -1103,6 +1122,11 @@
   font-size: 13.5px;
   font-variant-ligatures: none;
   line-height: 1.8;
+}
+
+/* Inside the block, whose rounded edge clips what lies outside it. */
+.code-body:focus-visible {
+  outline-offset: -2px;
 }
 
 .code-line {
@@ -1190,6 +1214,12 @@
 
 .tangent summary::-webkit-details-marker {
   display: none;
+}
+
+/* Inside the tangent: while it springs open or shut it clips to its height
+   (`motion/unfold.ts`), which would cut a ring drawn outside the summary. */
+.tangent summary:focus-visible {
+  outline-offset: -2px;
 }
 
 .tangent-title {
@@ -1310,8 +1340,10 @@
   font-size: 14.5px;
 }
 
-.colophon-policy:hover {
-  color: var(--ink);
+@media (hover: hover) and (pointer: fine) {
+  .colophon-policy:hover {
+    color: var(--ink);
+  }
 }
 
 .made {
@@ -1546,8 +1578,10 @@
   transition: background-color 120ms ease;
 }
 
-.row:hover {
-  background: #0f0f14;
+@media (hover: hover) and (pointer: fine) {
+  .row:hover {
+    background: #0f0f14;
+  }
 }
 
 .row-date {

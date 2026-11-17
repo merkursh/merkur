@@ -14,9 +14,13 @@ import MerkurOrb from '../components/MerkurOrb';
  * alpha, so it sits on whatever the page body shows — the desk on a desktop,
  * flat ground on a phone — exactly as the live orb does, and the
  * handoff changes nothing behind the mark either.
+ *
+ * The shell's orb fades in as it paints, and Solid can mount inside that
+ * fade; `main.tsx` then carries the same animation onto this orb from where
+ * the shell's had reached, so the mark never jumps to full strength.
  */
 const SplashScreen: Component = () => (
-  <section class="flex flex-col items-center justify-center gap-4">
+  <section id="splash-screen" class="flex flex-col items-center justify-center gap-4">
     <MerkurOrb size={96} class="orb-rest" />
     <p class="wordmark">Merkur</p>
   </section>

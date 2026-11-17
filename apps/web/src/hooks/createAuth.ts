@@ -31,6 +31,10 @@ import {
   storeLogoutTombstone,
 } from '../auth/revocation-outbox';
 
+// Every message here fits two lines of the card's narrowest column: the
+// feedback cell above the button reserves two, and a third would move the
+// button out from under the pointer.
+
 // The server gives one answer for a new name and for a wrong password on an
 // existing one, so each text has to fit both readings.
 const AUTH_FEEDBACK = {
@@ -38,15 +42,16 @@ const AUTH_FEEDBACK = {
   email: 'Unable to continue. Check your email and password, then try again.',
 } as const;
 const REGISTRATION_CLOSED_FEEDBACK = {
-  username:
-    'Unable to continue. Check your username and password; this server is not accepting new accounts.',
-  email:
-    'Unable to continue. Check your email and password; this server is not accepting new accounts.',
+  username: 'Check your username and password. This server is not accepting new accounts.',
+  email: 'Check your email and password. This server is not accepting new accounts.',
 } as const;
 const EMAIL_NOT_ACCEPTED_FEEDBACK =
   'Merkur cannot create an account with this email address. Use a different address.';
 const EMAIL_CODE_FEEDBACK = 'That code is not right. Check the latest email, then try again.';
+const CODE_FORMAT_FEEDBACK = 'Enter the six-digit code from the email.';
 const EMAIL_CODE_EXPIRED_FEEDBACK = 'That code has expired. Start again to get a new one.';
+const EMAIL_CODE_RESENT_NOTICE = 'We sent a new code. Enter the one in the latest email.';
+const RESET_CODE_RESENT_NOTICE = 'If this address has an account, we sent it a new code.';
 const RESET_ADDRESS_FEEDBACK = 'Enter the email address of your account, then try again.';
 const RESET_EXPIRED_FEEDBACK = 'This password reset has expired. Start again to get a new code.';
 const RESET_RATE_LIMITED_FEEDBACK = 'Too many attempts. Try again later.';
@@ -54,14 +59,51 @@ const RESET_REFUSED_FEEDBACK = 'This account’s password cannot be reset.';
 const NETWORK_FEEDBACK = 'Unable to reach Merkur. Check your connection, then try again.';
 const RATE_LIMITED_FEEDBACK = 'Too many attempts. Wait a moment, then try again.';
 const ACCOUNT_ATTEMPTS_FEEDBACK =
-  'Too many sign-in attempts for this account. Try again later, or use a device that is still signed in.';
+  'Too many attempts for this account. Try again later, or use a signed-in device.';
 const UNAVAILABLE_FEEDBACK = 'Authentication is temporarily unavailable. Try again shortly.';
+const EMPTY_NAME_FEEDBACK = {
+  username: 'Enter your username.',
+  email: 'Enter your email address.',
+} as const;
+const EMAIL_FORMAT_FEEDBACK = 'Enter an email address, like name@example.com.';
+const EMPTY_PASSWORD_FEEDBACK = 'Enter your password.';
+/**
+ * Whether a typed value can be an address at all: one `@`, something on both
+ * sides, a dot in the domain, no space. The server decides the rest; this only
+ * keeps a value that cannot be one from costing a round trip.
+ */
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/u;
 const STATUS_BAD_REQUEST = 400;
 const STATUS_UNAUTHORIZED = 401;
 const STATUS_TOO_MANY_REQUESTS = 429;
 const STATUS_SERVICE_UNAVAILABLE = 503;
 
 const logger = createLogger('web');
+
+/** The field an error is about; `none` when nothing typed can fix it. */
+export type AuthErrorTarget = 'username' | 'password' | 'code' | 'none';
+
+/**
+ * What the card's feedback cell says: an error, linked to the field it is
+ * about while it shows, or a notice that something asked for has happened.
+ * Each one is a new object, so the same error raised twice is still a change:
+ * its field takes focus again and the alert is announced again.
+ */
+export interface AuthFeedback {
+  readonly message: string;
+  readonly tone: 'error' | 'notice';
+  readonly target: AuthErrorTarget;
+}
+
+const NO_FEEDBACK: AuthFeedback = { message: '', tone: 'error', target: 'none' };
+
+function failure(message: string, target: AuthErrorTarget): AuthFeedback {
+  return { message, tone: 'error', target };
+}
+
+function notice(message: string): AuthFeedback {
+  return { message, tone: 'notice', target: 'none' };
+}
 
 /**
  * What the password reset page is showing: the step that asks which account,
@@ -99,8 +141,10 @@ interface BrowserDelegationStore {
 }
 
 export function createAuth(options: CreateAuthOptions): {
-  authError: () => string;
+  authFeedback: () => AuthFeedback;
   authPending: () => boolean;
+  /** A new code is being mailed; only the control that asked for it is busy. */
+  authResending: () => boolean;
   /** What the form asks for; `null` until the server has said. */
   authIdentity: () => AuthPolicy['identity'] | null;
   /** The address a sign-up code was mailed to, while the form waits for it. */
@@ -108,7 +152,11 @@ export function createAuth(options: CreateAuthOptions): {
   /** The password reset page and the step it is on; `null` while sign-in is showing. */
   authReset: () => PasswordResetPage | null;
   attemptSessionRefresh(): Promise<void>;
-  /** Reads the policy the form needs, once; the sign-in screen calls it when shown. */
+  /**
+   * Reads the policy the form needs, once. Boot reads it before the sign-in
+   * card enters; the card calls this when shown, which re-reads only after a
+   * failed read.
+   */
   loadAuthPolicy(): Promise<void>;
   onAuthSubmit(event: SubmitEvent): Promise<void>;
   onAuthCodeSubmit(event: SubmitEvent): Promise<void>;
@@ -125,8 +173,9 @@ export function createAuth(options: CreateAuthOptions): {
   onLogout(): Promise<void>;
   onSessionRejected(): void;
 } {
-  const [authError, setAuthError] = createSignal('');
+  const [authFeedback, setAuthFeedback] = createSignal<AuthFeedback>(NO_FEEDBACK);
   const [authPending, setAuthPending] = createSignal(false);
+  const [authResending, setAuthResending] = createSignal(false);
   const [policy, setPolicy] = createSignal<AuthPolicy | null>(null);
   const [pendingRegistration, setPendingRegistration] =
     createSignal<PendingEmailRegistration | null>(null);
@@ -142,11 +191,31 @@ export function createAuth(options: CreateAuthOptions): {
   let rejecting: ActiveBrowserAccount | null = null;
 
   let policyRequest: Promise<void> | null = null;
+  /**
+   * The feedback showing, as written. Signal writes are read back only after
+   * the queue drains, and the policy read has to know in the same turn whether
+   * the error on the card is still the one it raised.
+   */
+  let shownFeedback = NO_FEEDBACK;
+  /** The error the last failed policy read raised, and the only one its success clears. */
+  let policyFailure: AuthFeedback | null = null;
+  /** Mirrors `authResending`, for the same reason as `shownFeedback`. */
+  let resendInFlight = false;
+
+  function show(next: AuthFeedback): void {
+    shownFeedback = next;
+    setAuthFeedback(next);
+  }
+
+  function clearFeedback(): void {
+    show(NO_FEEDBACK);
+  }
 
   /**
-   * The policy decides which field the form shows, so the sign-in screen reads
-   * it when it is shown, and a session that resumes never asks. A failed read
-   * leaves the form showing only its button, which reads it again.
+   * The policy decides which field the form shows. Boot reads it alongside the
+   * session refresh, and the sign-in card enters only once it has settled, so
+   * the card's first frame already has its fields. A failed read leaves them
+   * in place but read-only, and the button reads it again.
    */
   function loadPolicy(): Promise<void> {
     if (policy() !== null) return Promise.resolve();
@@ -156,15 +225,19 @@ export function createAuth(options: CreateAuthOptions): {
     return policyRequest;
   }
 
+  /**
+   * Its own state, never `authPending`: nobody pressed anything for it. And
+   * its success clears only the error its own failure raised, so a refresh
+   * that failed at boot still says so on the card.
+   */
   async function readPolicy(): Promise<void> {
-    setAuthPending(true);
     try {
       setPolicy(await fetchAuthPolicy(AbortSignal.timeout(8_000)));
-      setAuthError('');
+      if (policyFailure !== null && shownFeedback === policyFailure) clearFeedback();
+      policyFailure = null;
     } catch {
-      setAuthError(NETWORK_FEEDBACK);
-    } finally {
-      setAuthPending(false);
+      policyFailure = failure(NETWORK_FEEDBACK, 'none');
+      show(policyFailure);
     }
   }
 
@@ -185,12 +258,22 @@ export function createAuth(options: CreateAuthOptions): {
   }
 
   async function attemptSessionRefresh(): Promise<void> {
+    // Read alongside the refresh rather than after it, so a boot that ends on
+    // the sign-in card waits for one round trip, not two. The card enters only
+    // once the read has settled: entering first showed a card with no fields,
+    // then inserted them above the button while the centred card was still
+    // springing in. A session that resumes has spent one small read on it.
+    const policyRead = loadPolicy();
+    const enterAuth = async (): Promise<void> => {
+      await policyRead;
+      options.enterAuth();
+    };
     const logoutRetry = await retryPendingLogout(AbortSignal.timeout(4_000));
     if (logoutRetry !== 'none') {
       await browserDelegationStore.clear().catch(() => undefined);
       await retireAccountRefreshCredential();
       clearLocalAccount();
-      options.enterAuth();
+      await enterAuth();
       return;
     }
     // The HttpOnly refresh cookie is invisible to script, but the delegation it
@@ -201,7 +284,7 @@ export function createAuth(options: CreateAuthOptions): {
     // An unreadable vault ends the same way a refresh it could not resume would.
     if (!(await browserDelegationStore.has().catch(() => false))) {
       clearLocalAccount();
-      options.enterAuth();
+      await enterAuth();
       return;
     }
     const accountBeforeRefresh = options.getAccount();
@@ -211,7 +294,7 @@ export function createAuth(options: CreateAuthOptions): {
         definitivelyUnauthorized = true;
         return null;
       }
-      setAuthError(NETWORK_FEEDBACK);
+      show(failure(NETWORK_FEEDBACK, 'none'));
       return null;
     });
     if (session === null) {
@@ -228,7 +311,7 @@ export function createAuth(options: CreateAuthOptions): {
           .catch(() => undefined);
       }
       clearLocalAccount();
-      options.enterAuth();
+      await enterAuth();
       return;
     }
 
@@ -238,7 +321,7 @@ export function createAuth(options: CreateAuthOptions): {
       // expired, corrupted, or wrong-account delegation ends the local session.
       await retireAccountRefreshCredential();
       clearLocalAccount();
-      options.enterAuth();
+      await enterAuth();
       return;
     }
 
@@ -250,24 +333,41 @@ export function createAuth(options: CreateAuthOptions): {
     event.preventDefault();
     const currentPolicy = policy();
     if (currentPolicy === null) {
+      // The fields wait on the policy, and this press is what asks for it
+      // again, so the press is what turns busy.
+      setAuthPending(true);
       await loadPolicy();
+      setAuthPending(false);
       return;
     }
     const form = event.currentTarget as HTMLFormElement;
     const data = new FormData(form);
-    const username = (data.get('username') as string | null)?.trim() || null;
+    const username = (data.get('username') as string | null)?.trim() ?? '';
     const passwordValue = data.get('password');
-    const password = typeof passwordValue === 'string' ? passwordValue : null;
-    if (!username || !password) return;
+    const password = typeof passwordValue === 'string' ? passwordValue : '';
+    // The form is `novalidate`: every check answers here, in the card's own
+    // words and cell, rather than in a browser bubble that pre-empts them.
+    if (username.length === 0) {
+      show(failure(EMPTY_NAME_FEEDBACK[currentPolicy.identity], 'username'));
+      return;
+    }
+    if (currentPolicy.identity === 'email' && !EMAIL_PATTERN.test(username)) {
+      show(failure(EMAIL_FORMAT_FEEDBACK, 'username'));
+      return;
+    }
+    if (password.length === 0) {
+      show(failure(EMPTY_PASSWORD_FEEDBACK, 'password'));
+      return;
+    }
     const policyError = accountPasswordPolicyError(password);
     if (policyError !== null) {
-      setAuthError(policyError);
+      show(failure(policyError, 'password'));
       options.enterAuth();
       return;
     }
 
     setAuthPending(true);
-    setAuthError('');
+    clearFeedback();
     options.enterAuth();
 
     try {
@@ -283,7 +383,7 @@ export function createAuth(options: CreateAuthOptions): {
       installAccount(result.account);
       await loadDevicesAfterAuth(result.account.session, 'authentication');
     } catch (error) {
-      setAuthError(authErrorFeedback(error, identity()));
+      show(authErrorFeedback(error, identity()));
       clearLocalAccount();
       options.enterAuth();
     } finally {
@@ -294,16 +394,17 @@ export function createAuth(options: CreateAuthOptions): {
   async function onAuthCodeSubmit(event: SubmitEvent): Promise<void> {
     event.preventDefault();
     const pending = pendingRegistration();
-    if (pending === null) return;
+    // A resend in flight may replace the flow this code would be checked against.
+    if (pending === null || resendInFlight) return;
     const form = event.currentTarget as HTMLFormElement;
     const codeValue = new FormData(form).get('code');
     const code = typeof codeValue === 'string' ? codeValue.trim() : '';
     if (!/^\d{6}$/.test(code)) {
-      setAuthError(EMAIL_CODE_FEEDBACK);
+      show(failure(CODE_FORMAT_FEEDBACK, 'code'));
       return;
     }
     setAuthPending(true);
-    setAuthError('');
+    clearFeedback();
     try {
       const account = await pending.submit(code);
       setPendingRegistration(null);
@@ -311,14 +412,14 @@ export function createAuth(options: CreateAuthOptions): {
       await loadDevicesAfterAuth(account.session, 'authentication');
     } catch (error) {
       if (isApiError(error) && error.code === 'invalid_email_code') {
-        setAuthError(EMAIL_CODE_FEEDBACK);
+        show(failure(EMAIL_CODE_FEEDBACK, 'code'));
         return;
       }
       // Anything else ended the server's flow; the sign-up starts over.
       setPendingRegistration(null);
-      setAuthError(
+      show(
         isApiError(error) && error.status === STATUS_BAD_REQUEST
-          ? EMAIL_CODE_EXPIRED_FEEDBACK
+          ? failure(EMAIL_CODE_EXPIRED_FEEDBACK, 'username')
           : authErrorFeedback(error, identity()),
       );
       clearLocalAccount();
@@ -327,48 +428,79 @@ export function createAuth(options: CreateAuthOptions): {
     }
   }
 
-  async function onAuthCodeResend(): Promise<void> {
-    const pending = pendingRegistration();
-    if (pending === null) return;
-    setAuthPending(true);
-    setAuthError('');
+  /**
+   * Mails another code. Only the control that asked turns busy: the primary
+   * stays as it was, and success says so in the card's status line.
+   */
+  async function resendCode(
+    resend: () => Promise<void>,
+    sent: string,
+    failed: (cause: unknown) => AuthFeedback | 'ended',
+  ): Promise<void> {
+    if (resendInFlight || authPending()) return;
+    resendInFlight = true;
+    setAuthResending(true);
+    clearFeedback();
     try {
-      await pending.resend();
+      await resend();
+      show(notice(sent));
     } catch (error) {
-      if (isApiError(error) && error.status === STATUS_BAD_REQUEST) {
-        endPendingRegistration();
-        setAuthError(EMAIL_CODE_EXPIRED_FEEDBACK);
-        return;
-      }
-      setAuthError(authErrorFeedback(error, identity()));
+      const answer = failed(error);
+      if (answer !== 'ended') show(answer);
     } finally {
-      setAuthPending(false);
+      resendInFlight = false;
+      setAuthResending(false);
     }
   }
 
+  async function onAuthCodeResend(): Promise<void> {
+    const pending = pendingRegistration();
+    if (pending === null) return;
+    await resendCode(
+      () => pending.resend(),
+      EMAIL_CODE_RESENT_NOTICE,
+      (error) => {
+        if (isApiError(error) && error.status === STATUS_BAD_REQUEST) {
+          endPendingRegistration();
+          return failure(EMAIL_CODE_EXPIRED_FEEDBACK, 'username');
+        }
+        return authErrorFeedback(error, identity());
+      },
+    );
+  }
+
   function onAuthCodeCancel(): void {
+    if (resendInFlight) return;
     endPendingRegistration();
-    setAuthError('');
+    clearFeedback();
   }
 
   function onAuthResetOpen(address: string): void {
     // A username server proves no mailbox; its sign-in never offers this.
     if (policy()?.identity !== 'email') return;
     endPendingRegistration();
-    setAuthError('');
+    clearFeedback();
     setReset({ step: 'address', address });
   }
 
   async function onAuthResetStart(address: string): Promise<void> {
-    if (reset()?.step !== 'address' || address.length === 0) return;
+    if (reset()?.step !== 'address') return;
+    if (address.length === 0) {
+      show(failure(EMPTY_NAME_FEEDBACK.email, 'username'));
+      return;
+    }
+    if (!EMAIL_PATTERN.test(address)) {
+      show(failure(EMAIL_FORMAT_FEEDBACK, 'username'));
+      return;
+    }
     setAuthPending(true);
-    setAuthError('');
+    clearFeedback();
     try {
       setReset(await beginPasswordReset(address));
     } catch (error) {
-      setAuthError(
+      show(
         isApiError(error) && error.status === STATUS_BAD_REQUEST
-          ? RESET_ADDRESS_FEEDBACK
+          ? failure(RESET_ADDRESS_FEEDBACK, 'username')
           : resetErrorFeedback(error),
       );
     } finally {
@@ -379,28 +511,28 @@ export function createAuth(options: CreateAuthOptions): {
   async function onAuthResetCodeSubmit(event: SubmitEvent): Promise<void> {
     event.preventDefault();
     const current = reset();
-    if (current?.step !== 'code') return;
+    if (current?.step !== 'code' || resendInFlight) return;
     const codeValue = new FormData(event.currentTarget as HTMLFormElement).get('code');
     const code = typeof codeValue === 'string' ? codeValue.trim() : '';
     if (!/^\d{6}$/.test(code)) {
-      setAuthError(EMAIL_CODE_FEEDBACK);
+      show(failure(CODE_FORMAT_FEEDBACK, 'code'));
       return;
     }
     setAuthPending(true);
-    setAuthError('');
+    clearFeedback();
     try {
       setReset(await current.submitCode(code));
     } catch (error) {
       if (isApiError(error) && error.code === 'invalid_email_code') {
-        setAuthError(EMAIL_CODE_FEEDBACK);
+        show(failure(EMAIL_CODE_FEEDBACK, 'code'));
       } else if (isApiError(error) && error.status === STATUS_BAD_REQUEST) {
         // The server's flow is gone: its code ran out of time or of guesses.
         // The page goes back to the step that asks for a new one.
         setReset({ step: 'address', address: current.address });
-        setAuthError(RESET_EXPIRED_FEEDBACK);
+        show(failure(RESET_EXPIRED_FEEDBACK, 'username'));
       } else {
         // The flow is untouched; the same code can be tried again.
-        setAuthError(resetErrorFeedback(error));
+        show(resetErrorFeedback(error));
       }
     } finally {
       setAuthPending(false);
@@ -410,15 +542,15 @@ export function createAuth(options: CreateAuthOptions): {
   async function onAuthResetCodeResend(): Promise<void> {
     const current = reset();
     if (current?.step !== 'code') return;
-    setAuthPending(true);
-    setAuthError('');
-    try {
-      setReset(await current.resend());
-    } catch (error) {
-      setAuthError(resetErrorFeedback(error));
-    } finally {
-      setAuthPending(false);
-    }
+    // The notice does not say a code was sent, for the reason the step's own
+    // sentence does not: the server answers an address with no account alike.
+    await resendCode(
+      async () => {
+        setReset(await current.resend());
+      },
+      RESET_CODE_RESENT_NOTICE,
+      resetErrorFeedback,
+    );
   }
 
   async function onAuthResetConfirm(event: SubmitEvent): Promise<void> {
@@ -430,11 +562,11 @@ export function createAuth(options: CreateAuthOptions): {
     const password = typeof passwordValue === 'string' ? passwordValue : '';
     const policyError = accountPasswordPolicyError(password);
     if (policyError !== null) {
-      setAuthError(policyError);
+      show(failure(policyError, 'password'));
       return;
     }
     setAuthPending(true);
-    setAuthError('');
+    clearFeedback();
     try {
       const account = await current.complete(password);
       form.reset();
@@ -450,21 +582,24 @@ export function createAuth(options: CreateAuthOptions): {
         // The server answered the reset itself: it is spent, expired or
         // refused, and only a new code starts another.
         setReset({ step: 'address', address: current.address });
-        setAuthError(
-          error.status === STATUS_BAD_REQUEST ? RESET_EXPIRED_FEEDBACK : RESET_REFUSED_FEEDBACK,
+        show(
+          error.status === STATUS_BAD_REQUEST
+            ? failure(RESET_EXPIRED_FEEDBACK, 'username')
+            : failure(RESET_REFUSED_FEEDBACK, 'none'),
         );
         clearLocalAccount();
         return;
       }
-      setAuthError(resetErrorFeedback(error));
+      show(resetErrorFeedback(error));
     } finally {
       setAuthPending(false);
     }
   }
 
   function onAuthResetCancel(): void {
+    if (resendInFlight) return;
     setReset(null);
-    setAuthError('');
+    clearFeedback();
   }
 
   function onSessionRejected(): void {
@@ -571,8 +706,9 @@ export function createAuth(options: CreateAuthOptions): {
   }
 
   return {
-    authError,
+    authFeedback,
     authPending,
+    authResending,
     authIdentity: () => policy()?.identity ?? null,
     authCodeAddress: () => pendingRegistration()?.address ?? null,
     authReset: reset,
@@ -594,26 +730,38 @@ export function createAuth(options: CreateAuthOptions): {
 }
 
 /** A reset step that failed without the server ending the reset. */
-function resetErrorFeedback(error: unknown): string {
-  if (!isApiError(error)) return NETWORK_FEEDBACK;
-  if (error.code === 'attempts_exhausted') return ACCOUNT_ATTEMPTS_FEEDBACK;
-  if (error.status === STATUS_TOO_MANY_REQUESTS) return RESET_RATE_LIMITED_FEEDBACK;
-  if (error.status === STATUS_SERVICE_UNAVAILABLE) return UNAVAILABLE_FEEDBACK;
-  return NETWORK_FEEDBACK;
+function resetErrorFeedback(error: unknown): AuthFeedback {
+  if (!isApiError(error)) return failure(NETWORK_FEEDBACK, 'none');
+  if (error.code === 'attempts_exhausted') return failure(ACCOUNT_ATTEMPTS_FEEDBACK, 'none');
+  if (error.status === STATUS_TOO_MANY_REQUESTS)
+    return failure(RESET_RATE_LIMITED_FEEDBACK, 'none');
+  if (error.status === STATUS_SERVICE_UNAVAILABLE) return failure(UNAVAILABLE_FEEDBACK, 'none');
+  return failure(NETWORK_FEEDBACK, 'none');
 }
 
-function authErrorFeedback(error: unknown, identity: AuthPolicy['identity']): string {
+/**
+ * A wrong name and a wrong password are one answer from the server, so that
+ * answer selects the password: it is the field most often mistyped, and the
+ * name above it is still in view. An answer about the connection or a limit
+ * moves nothing; no field can fix it.
+ */
+function authErrorFeedback(error: unknown, identity: AuthPolicy['identity']): AuthFeedback {
   if (!isApiError(error))
     return error instanceof Error && error.message.includes('authentication')
-      ? AUTH_FEEDBACK[identity]
-      : NETWORK_FEEDBACK;
-  if (error.code === 'registration_closed') return REGISTRATION_CLOSED_FEEDBACK[identity];
-  if (error.code === 'email_not_accepted') return EMAIL_NOT_ACCEPTED_FEEDBACK;
-  if (error.code === 'attempts_exhausted') return ACCOUNT_ATTEMPTS_FEEDBACK;
-  if (error.code === 'authentication_failed') return AUTH_FEEDBACK[identity];
-  if (error.status === STATUS_UNAUTHORIZED) return AUTH_FEEDBACK[identity];
-  if (error.status === STATUS_BAD_REQUEST) return error.details ?? AUTH_FEEDBACK[identity];
-  if (error.status === STATUS_TOO_MANY_REQUESTS) return RATE_LIMITED_FEEDBACK;
-  if (error.status === STATUS_SERVICE_UNAVAILABLE) return UNAVAILABLE_FEEDBACK;
-  return NETWORK_FEEDBACK;
+      ? failure(AUTH_FEEDBACK[identity], 'password')
+      : failure(NETWORK_FEEDBACK, 'none');
+  if (error.code === 'registration_closed') {
+    return failure(REGISTRATION_CLOSED_FEEDBACK[identity], 'password');
+  }
+  if (error.code === 'email_not_accepted') return failure(EMAIL_NOT_ACCEPTED_FEEDBACK, 'username');
+  if (error.code === 'attempts_exhausted') return failure(ACCOUNT_ATTEMPTS_FEEDBACK, 'none');
+  if (error.code === 'authentication_failed' || error.status === STATUS_UNAUTHORIZED) {
+    return failure(AUTH_FEEDBACK[identity], 'password');
+  }
+  if (error.status === STATUS_BAD_REQUEST) {
+    return failure(error.details ?? AUTH_FEEDBACK[identity], 'password');
+  }
+  if (error.status === STATUS_TOO_MANY_REQUESTS) return failure(RATE_LIMITED_FEEDBACK, 'none');
+  if (error.status === STATUS_SERVICE_UNAVAILABLE) return failure(UNAVAILABLE_FEEDBACK, 'none');
+  return failure(NETWORK_FEEDBACK, 'none');
 }

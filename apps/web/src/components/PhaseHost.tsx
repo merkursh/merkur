@@ -19,6 +19,7 @@ import {
   prefersReducedMotion,
   springTransition,
 } from '../lib/motion';
+import { followVisualViewport } from '../lib/visual-viewport';
 
 /**
  * The switch between the three app phases: splash, login, shell.
@@ -263,6 +264,27 @@ const PhaseLayer: Component<LayerProps> = (props) => {
   let layerEl!: HTMLDivElement;
   let enterMotion: ReturnType<typeof animate> | null = null;
   let exitMotion: ReturnType<typeof animate> | null = null;
+  const [keyboardInset, setKeyboardInset] = createSignal(0);
+
+  onSettled(() => {
+    // iOS opens its keyboard over the layout viewport, which a fixed layer is
+    // placed in, and shrinks only the visual one: the sign-in card's button
+    // and its error sat under the keys. So a centred layer ends where the
+    // visual viewport ends, moved on that viewport's own `resize` and
+    // `scroll` and never otherwise. A pinch zoom shrinks the visual viewport
+    // too, but at a scale other than 1; the keyboard never changes the scale.
+    // The shell sizes itself (`TerminalPanel` follows the same viewport).
+    if (props.entry.phase === 'shell') return;
+    return (
+      followVisualViewport((viewport) =>
+        setKeyboardInset(
+          viewport.scale === 1
+            ? Math.max(0, Math.round(window.innerHeight - viewport.height - viewport.offsetTop))
+            : 0,
+        ),
+      ) ?? undefined
+    );
+  });
 
   onSettled(() => {
     // Forward, an arriving non-shell phase comes from behind and grows into
@@ -342,6 +364,7 @@ const PhaseLayer: Component<LayerProps> = (props) => {
           'shared-arrival': props.entry.arriving(),
         },
       ]}
+      style={{ bottom: keyboardInset() === 0 ? undefined : `${keyboardInset()}px` }}
       aria-hidden={ariaBool(props.entry.exiting())}
       inert={props.entry.exiting()}
     >

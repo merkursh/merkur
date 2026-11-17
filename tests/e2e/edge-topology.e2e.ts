@@ -222,9 +222,8 @@ async function readTickets(sessionId: string): Promise<Tickets> {
 async function receivedBytes(page: Page): Promise<number> {
   return page.evaluate(() => {
     const title =
-      document.querySelector<HTMLElement>(
-        '[role="img"][title*="Traffic: sent above, received below."]',
-      )?.title ?? '';
+      document.querySelector<HTMLElement>('button[title*="Traffic: sent above, received below."]')
+        ?.title ?? '';
     const value = /received ([\d,]+) B/.exec(title)?.[1];
     return value === undefined ? 0 : Number(value.replaceAll(',', ''));
   });

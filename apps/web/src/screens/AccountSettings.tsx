@@ -48,7 +48,7 @@ const AccountSettings: Component<Props> = (props) => (
     <div class="pref-group shrink-0">
       <div class="pref-row">
         <span class="min-w-0 flex-1">
-          <span class="pref-name truncate">{props.username ?? 'Signed in'}</span>
+          <span class="pref-name [overflow-wrap:anywhere]">{props.username ?? 'Signed in'}</span>
           <span class="pref-sub">Browser delegation renews 30 days from sign-in</span>
         </span>
       </div>

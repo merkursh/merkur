@@ -3,6 +3,7 @@ import { type Component, createSignal, onCleanup, onSettled, Show } from 'solid-
 import { warmAccountOpaque } from '../auth/account-opaque';
 import { accountPasswordPolicyError } from '../auth/password-policy';
 import BusyLabel from '../components/BusyLabel';
+import MessageSlot from '../components/MessageSlot';
 import { isApiError } from '../lib/api-error';
 import { ariaBool } from '../lib/aria';
 import { revealDisclosure } from '../lib/motion';
@@ -17,6 +18,10 @@ interface Props {
 }
 
 const FORM_ID = 'change-password-form';
+const ERROR_ID = 'change-password-error';
+
+/** The field an error is about, by its `name`; null for a refusal about the request. */
+type ErrorField = 'current-password' | 'new-password' | 'confirm-password' | null;
 
 /**
  * One row that discloses one form. The row's button is the disclosure and
@@ -28,6 +33,8 @@ const ChangePasswordForm: Component<Props> = (props) => {
   const [open, setOpen] = createSignal(false);
   const [pending, setPending] = createSignal(false);
   const [error, setError] = createSignal('');
+  const [errorField, setErrorField] = createSignal<ErrorField>(null);
+  const [attempt, setAttempt] = createSignal(0);
   const [success, setSuccess] = createSignal(false);
   let request: AbortController | null = null;
   let toggleEl!: HTMLButtonElement;
@@ -42,9 +49,19 @@ const ChangePasswordForm: Component<Props> = (props) => {
       return;
     }
     warmAccountOpaque();
-    setError('');
+    fail('', null);
     setSuccess(false);
     setOpen(true);
+  }
+
+  function fail(message: string, field: ErrorField): void {
+    setError(message);
+    setErrorField(field);
+  }
+
+  /** Correcting the field an error is about clears it: the error no longer describes it. */
+  function fieldInput(field: Exclude<ErrorField, null>): void {
+    if (errorField() === field) fail('', null);
   }
 
   async function submit(event: SubmitEvent & { currentTarget: HTMLFormElement }): Promise<void> {
@@ -55,15 +72,24 @@ const ChangePasswordForm: Component<Props> = (props) => {
     const current = data.get('current-password');
     const next = data.get('new-password');
     if (typeof current !== 'string' || typeof next !== 'string') return;
-    const validation =
-      accountPasswordPolicyError(next) ??
-      (next !== data.get('confirm-password')
-        ? 'The new passwords do not match.'
-        : current === next
-          ? 'Choose a different new password.'
-          : null);
-    setError(validation ?? '');
-    if (validation !== null) return;
+    const policy = accountPasswordPolicyError(next);
+    const validation: readonly [string, Exclude<ErrorField, null>] | null =
+      policy !== null
+        ? [policy, 'new-password']
+        : next !== data.get('confirm-password')
+          ? ['The new passwords do not match.', 'confirm-password']
+          : current === next
+            ? ['Choose a different new password.', 'new-password']
+            : null;
+    setAttempt((count) => count + 1);
+    if (validation !== null) {
+      fail(validation[0], validation[1]);
+      // The caret goes to the field to correct, which reads the error as its description.
+      const field = form.elements.namedItem(validation[1]);
+      if (field instanceof HTMLInputElement) field.focus();
+      return;
+    }
+    fail('', null);
     const controller = new AbortController();
     request = controller;
     setPending(true);
@@ -76,18 +102,22 @@ const ChangePasswordForm: Component<Props> = (props) => {
     } catch (cause) {
       if (controller.signal.aborted) return;
       if (isApiError(cause)) {
-        setError(
-          cause.status === 429
-            ? 'Too many attempts. Wait a moment, then try again.'
-            : cause.status === 503
-              ? 'Authentication is temporarily unavailable. Try again shortly.'
-              : 'Unable to change the password. Check your current password and try again.',
-        );
+        if (cause.status === 429) {
+          fail('Too many attempts. Wait a moment, then try again.', null);
+        } else if (cause.status === 503) {
+          fail('Authentication is temporarily unavailable. Try again shortly.', null);
+        } else {
+          fail(
+            'Unable to change the password. Check your current password and try again.',
+            'current-password',
+          );
+        }
+      } else if (cause instanceof Error && cause.message === 'The current password is incorrect.') {
+        fail(cause.message, 'current-password');
       } else {
-        setError(
-          cause instanceof Error && cause.message === 'The current password is incorrect.'
-            ? cause.message
-            : 'Unable to confirm the change. Check your connection; if it completed, use your new password.',
+        fail(
+          'Unable to confirm the change. Check your connection; if it completed, use your new password.',
+          null,
         );
       }
     } finally {
@@ -123,6 +153,9 @@ const ChangePasswordForm: Component<Props> = (props) => {
           username={props.username}
           pending={pending()}
           error={error()}
+          errorField={errorField()}
+          attempt={attempt()}
+          onFieldInput={fieldInput}
           onSubmit={submit}
         />
       </Show>
@@ -136,6 +169,9 @@ interface FieldsProps {
   readonly username: string | null;
   readonly pending: boolean;
   readonly error: string;
+  readonly errorField: ErrorField;
+  readonly attempt: number;
+  onFieldInput(field: Exclude<ErrorField, null>): void;
   onSubmit(event: SubmitEvent & { currentTarget: HTMLFormElement }): Promise<void>;
 }
 
@@ -145,6 +181,9 @@ interface FieldsProps {
  * on a detached element, where focus is a no-op.
  */
 const PasswordFields: Component<FieldsProps> = (props) => {
+  // Only the field the error is about is invalid, and only while it shows.
+  const invalid = (field: Exclude<ErrorField, null>): boolean =>
+    props.error.length > 0 && props.errorField === field;
   let formEl!: HTMLFormElement;
   let firstField!: HTMLInputElement;
   onSettled(() => {
@@ -169,6 +208,9 @@ const PasswordFields: Component<FieldsProps> = (props) => {
           class="field"
           id="current-password"
           name="current-password"
+          aria-invalid={invalid('current-password') ? 'true' : undefined}
+          aria-describedby={invalid('current-password') ? ERROR_ID : undefined}
+          onInput={() => props.onFieldInput('current-password')}
           type="password"
           autocomplete="current-password"
           required
@@ -187,6 +229,9 @@ const PasswordFields: Component<FieldsProps> = (props) => {
           class="field"
           id="new-password"
           name="new-password"
+          aria-invalid={invalid('new-password') ? 'true' : undefined}
+          aria-describedby={invalid('new-password') ? ERROR_ID : undefined}
+          onInput={() => props.onFieldInput('new-password')}
           type="password"
           autocomplete="new-password"
           required
@@ -200,6 +245,9 @@ const PasswordFields: Component<FieldsProps> = (props) => {
           class="field"
           id="confirm-password"
           name="confirm-password"
+          aria-invalid={invalid('confirm-password') ? 'true' : undefined}
+          aria-describedby={invalid('confirm-password') ? ERROR_ID : undefined}
+          onInput={() => props.onFieldInput('confirm-password')}
           type="password"
           autocomplete="new-password"
           required
@@ -224,14 +272,15 @@ const PasswordFields: Component<FieldsProps> = (props) => {
             onFill
           />
         </button>
-        <Show when={props.error}>
-          <p
-            role="alert"
-            class="min-w-0 flex-1 pt-[6px] text-[12.5px] leading-[1.5] text-badink frame:text-[14px]"
-          >
-            {props.error}
-          </p>
-        </Show>
+        <MessageSlot
+          errorId={ERROR_ID}
+          error={props.error}
+          reserve={[]}
+          attempt={props.attempt}
+          class="min-w-0 flex-1 pt-[6px] text-[12.5px] leading-[1.5] frame:text-[14px]"
+        >
+          {null}
+        </MessageSlot>
       </div>
     </form>
   );

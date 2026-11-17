@@ -274,9 +274,13 @@ fn a_candidate_lost_after_its_final_is_reconciled_on_the_next() {
     harness
         .session
         .handle(NOW + 1_060, closed(first), &mut harness.entropy);
+    // Losing the candidate is a failed attempt, and the host hears of it.
     assert_eq!(
         drain(&mut harness.session),
-        vec![Action::Close { conn: first }]
+        vec![
+            Action::Close { conn: first },
+            Action::RetryScheduled { failures: 1 }
+        ]
     );
 
     // The strike (one RTO after the lapse) starts the next candidate.
@@ -572,9 +576,11 @@ fn a_candidate_the_edge_does_not_take_repins_from_the_server_and_rebinds() {
             .map(|hash| base64::engine::general_purpose::STANDARD.encode(hash))
             .collect(),
     );
-    harness
-        .session
-        .handle(NOW + 140, Event::Renewed(Some(answer)), &mut harness.entropy);
+    harness.session.handle(
+        NOW + 140,
+        Event::Renewed(Some(answer)),
+        &mut harness.entropy,
+    );
     answer_signatures(&mut harness.session, NOW + 140, &mut harness.entropy);
     drain(&mut harness.session);
 
@@ -601,9 +607,11 @@ fn an_answer_without_a_registration_keeps_the_pins() {
         .session
         .handle(NOW + 120, Event::DialFailed(first), &mut harness.entropy);
     drain(&mut harness.session);
-    harness
-        .session
-        .handle(NOW + 140, Event::Renewed(Some(capability())), &mut harness.entropy);
+    harness.session.handle(
+        NOW + 140,
+        Event::Renewed(Some(capability())),
+        &mut harness.entropy,
+    );
     answer_signatures(&mut harness.session, NOW + 140, &mut harness.entropy);
     drain(&mut harness.session);
     let retry = harness.session.next_deadline().unwrap();
@@ -989,6 +997,8 @@ fn initial_signaling_dial_failure_recovers_without_owner_retry() {
         "initial carrier loss retired its owner: {actions:?}"
     );
     assert!(actions.contains(&Action::Status(Status::Reconnecting)));
+    // The host learns that an attempt failed, which is what offers Retry.
+    assert!(actions.contains(&Action::RetryScheduled { failures: 1 }));
     let retry_at = harness
         .session
         .next_deadline()

@@ -57,10 +57,27 @@ Blog). `docs/releases.md` ("Website") covers the image, the deploy workflow and 
   never takes over a preload from script). Module scripts are fetched at low priority
   (`lowPriorityScripts`), so no request chains off the page.
 - Text reads at 4.5:1 or better on the ground it sits on, a mock screen's included: the
-  audit checks text under `aria-hidden` too. Quicksilver's `--faint` is 3.6:1 at best, so
-  no text is set in it; the small print is `--note` (`base.css`), and a terminal's dim
+  audit checks text under `aria-hidden` too. Quicksilver's `--faint` falls to 4.4:1 on a
+  terminal's ground, so no text is set in it; the small print is `--note` (`base.css`), and a terminal's dim
   ink is the palette's overlay 2. A control at rest is quieter by colour, never by
   `opacity`, which takes its text under the ratio.
+
+## Controls
+
+The app's interaction contract holds here too (`premium-ui` skill, `INTERACTION.md`);
+`bun run check:ui` fails on the mechanical breaches.
+
+- A `:hover` rule in hand-written CSS sits inside `@media (hover: hover) and (pointer:
+  fine)`, or a tap leaves it stuck on a phone; nothing is reachable only by hover.
+- A field's text is 16 px or larger on a coarse pointer, or Safari zooms the page.
+- A control's boundary (a field, a toggle track) reads at 3:1 against its ground; a button
+  is found by its label.
+- Every target is 44 px on a coarse pointer.
+- A tab set (the security section's) or any other composite widget is one Tab stop: arrows
+  move the selection, Home and End jump to its ends.
+- Every animation a script starts has a reduced-motion path that lands on the end state at
+  once (`reducedMotion` in `motion/clock.ts`); a stylesheet animation sits under
+  `@media (prefers-reduced-motion: no-preference)`.
 
 ## What moves
 

@@ -201,6 +201,13 @@ pub enum Action {
         failed: bool,
     },
     Status(Status),
+    /// A recovery attempt failed and the next one waits out its backoff.
+    /// `failures` counts consecutive failed attempts since the session was
+    /// last ready, from one. A host offers its own way out (Retry) once an
+    /// attempt has failed, rather than guessing from elapsed time.
+    RetryScheduled {
+        failures: u32,
+    },
     /// Which path now carries the session's sealed frames.
     Path(PathKind),
     /// Proven source address of the committed signaling carrier. It is I/O,
@@ -244,6 +251,7 @@ impl Action {
                 | Self::GraphicsClock { .. }
                 | Self::GraphicsAsset { .. }
                 | Self::Status(_)
+                | Self::RetryScheduled { .. }
                 | Self::Path(_)
         )
     }
@@ -2929,6 +2937,9 @@ impl Session {
         let ceiling = (RECONNECT_BASE_MS << exponent).min(RECONNECT_CEIL_MS);
         let jitter = u64::from(u32::from_be_bytes(entropy.array())) % (ceiling + 1);
         self.retry_at_ms = Some(now_ms + jitter);
+        self.actions.push_back(Action::RetryScheduled {
+            failures: self.failures,
+        });
     }
 
     /// Initial and resumed connection attempts share one recovery owner.

@@ -4,19 +4,26 @@ import { type Component, createEffect, onSettled, Show } from 'solid-js';
 
 import { warmAccountOpaque } from '../auth/account-opaque';
 import BusyLabel from '../components/BusyLabel';
-import MailedCodeForm from '../components/MailedCodeForm';
+import MailedCodeForm, {
+  AUTH_FEEDBACK_ID,
+  AuthFeedbackSlot,
+  feedbackTargets,
+} from '../components/MailedCodeForm';
 import MerkurOrb from '../components/MerkurOrb';
+import type { AuthFeedback } from '../hooks/createAuth';
 import { ariaBool } from '../lib/aria';
 import { NAV_SPRING, springTransition } from '../lib/motion';
 
 interface Props {
   pending: boolean;
-  error: string;
-  /** What the account is named by; null until the server has said. */
+  /** A sign-up's code is being mailed again. */
+  resending: boolean;
+  feedback: AuthFeedback;
+  /** What the account is named by; null when the server could not be asked. */
   identity: 'username' | 'email' | null;
   /** Set while a sign-up waits for the code mailed to this address. */
   codeAddress: string | null;
-  /** The screen is on: read what the form needs to ask for. */
+  /** The screen is on: read what the form needs to ask for, if boot could not. */
   onShown: () => void;
   onSubmit: JSX.EventHandler<HTMLFormElement, SubmitEvent>;
   onCodeSubmit: JSX.EventHandler<HTMLFormElement, SubmitEvent>;
@@ -24,6 +31,13 @@ interface Props {
   onCodeCancel: () => void;
   /** Leave for the password reset page, with whatever address is typed. */
   onResetOpen: (address: string) => void;
+}
+
+/** The name field's caption; before the server has said which, it says both. */
+function nameLabel(identity: Props['identity']): string {
+  if (identity === 'email') return 'Email';
+  if (identity === 'username') return 'Username';
+  return 'Email or username';
 }
 
 /**
@@ -42,9 +56,14 @@ interface Props {
  * list header rather than fading one pair out and another in, and when it
  * ends they come back the same way.
  *
+ * The card enters only once the server has said what an account is named by,
+ * so its first frame has both fields. When it could not be asked, the fields
+ * stay where they are, read-only, and Continue asks again.
+ *
  * On a server that names accounts by email, a new address is not an account
  * until the code mailed to it comes back: the same card then asks for that
- * code instead of the password. The field that was wrong takes focus.
+ * code instead of the password. The field an error is about takes focus; an
+ * error no field can fix leaves focus where it was.
  *
  * Such a server also resets a forgotten password, on a page of its own:
  * `PasswordResetScreen`, which this one only links to.
@@ -53,16 +72,43 @@ const AuthScreen: Component<Props> = (props) => {
   let sectionEl!: HTMLElement;
   let usernameEl: HTMLInputElement | undefined;
   let passwordEl: HTMLInputElement | undefined;
+  let submitEl: HTMLButtonElement | undefined;
 
+  const locked = () => props.pending || props.identity === null;
+  const usernameInvalid = () => feedbackTargets(props.feedback, 'username');
+  const passwordInvalid = () => feedbackTargets(props.feedback, 'password');
+
+  // Where focus lands when the form appears: on arrival, back from the code
+  // step, or once a failed policy read has been answered. The name field, or
+  // the password when the name is already there; before the fields can be
+  // used, the button that asks the server again.
   createEffect(
-    () => props.error,
-    (error) => {
-      // The code step owns its own field.
-      if (error.length === 0 || props.codeAddress !== null) return;
-      requestAnimationFrame(() => {
-        passwordEl?.focus();
-        passwordEl?.select();
-      });
+    () => [props.identity, props.codeAddress] as const,
+    ([identity, codeAddress]) => {
+      // The code step focuses its own field.
+      if (codeAddress !== null) return;
+      if (identity === null) {
+        submitEl?.focus();
+        return;
+      }
+      (usernameEl?.value ? passwordEl : usernameEl)?.focus();
+    },
+  );
+
+  // Created after the effect above, so an error that also returns the card to
+  // its fields (an expired sign-up code) has the last word on focus. Both run
+  // after the DOM has taken the same flush, `readonly` included.
+  createEffect(
+    () => props.feedback,
+    (feedback) => {
+      if (props.codeAddress !== null) return;
+      const field = feedbackTargets(feedback, 'username')
+        ? usernameEl
+        : feedbackTargets(feedback, 'password')
+          ? passwordEl
+          : undefined;
+      field?.focus();
+      field?.select();
     },
   );
 
@@ -86,8 +132,14 @@ const AuthScreen: Component<Props> = (props) => {
       ref={sectionEl}
       id="auth-screen"
       class="slab flex w-full max-w-[400px] flex-col items-center gap-[14px] px-7 pb-7 pt-8 text-center"
+      aria-labelledby="auth-heading"
       aria-busy={ariaBool(props.pending)}
     >
+      {/* The wordmark is the card's visible name; this is the same name in
+      words a screen reader can land on. */}
+      <h1 id="auth-heading" class="sr-only">
+        {props.codeAddress === null ? 'Sign in to Merkur' : 'Create your Merkur account'}
+      </h1>
       <MerkurOrb size={72} class="vt-orb" />
       <p class="wordmark vt-wordmark">Merkur</p>
 
@@ -97,6 +149,9 @@ const AuthScreen: Component<Props> = (props) => {
           <form
             id="auth-form"
             class="mt-[6px] flex w-full flex-col gap-[14px] text-left"
+            // Every check answers in the feedback cell, in the card's words;
+            // a browser bubble would pre-empt it and say something else.
+            novalidate
             onSubmit={(event) => {
               // Busy is not `disabled`, so Enter still submits: the press that
               // started the request is the only one it answers.
@@ -107,73 +162,68 @@ const AuthScreen: Component<Props> = (props) => {
               props.onSubmit(event);
             }}
           >
-            {/* Nothing to fill in until the server has said what an account is
-            named by; the button alone asks it again after a failed read. */}
-            <Show when={props.identity}>
-              {(identity) => (
-                <>
-                  <label class="field-label" for="field-username">
-                    <span class="field-cap">{identity() === 'email' ? 'Email' : 'Username'}</span>
-                    <input
-                      ref={usernameEl}
-                      id="field-username"
-                      name="username"
-                      type={identity() === 'email' ? 'email' : 'text'}
-                      inputmode={identity() === 'email' ? 'email' : undefined}
-                      autocomplete="username"
-                      autocapitalize="none"
-                      autocorrect="off"
-                      spellcheck={false}
-                      required
-                      readonly={props.pending}
-                      aria-disabled={ariaBool(props.pending)}
-                      class="field"
-                    />
-                  </label>
+            <label class="field-label" for="field-username">
+              <span class="field-cap">{nameLabel(props.identity)}</span>
+              <input
+                ref={usernameEl}
+                id="field-username"
+                name="username"
+                type={props.identity === 'email' ? 'email' : 'text'}
+                inputmode={props.identity === 'email' ? 'email' : undefined}
+                autocomplete="username"
+                autocapitalize="none"
+                autocorrect="off"
+                spellcheck={false}
+                readonly={locked()}
+                aria-disabled={ariaBool(locked())}
+                aria-invalid={usernameInvalid() ? 'true' : undefined}
+                aria-describedby={usernameInvalid() ? AUTH_FEEDBACK_ID : undefined}
+                class="field"
+              />
+            </label>
 
-                  <label class="field-label" for="field-password">
-                    <span class="field-cap">Password</span>
-                    <input
-                      ref={passwordEl}
-                      id="field-password"
-                      name="password"
-                      type="password"
-                      autocomplete="current-password"
-                      minlength={12}
-                      required
-                      readonly={props.pending}
-                      aria-disabled={ariaBool(props.pending)}
-                      class={['field', { 'field-bad': props.error.length > 0 }]}
-                    />
-                  </label>
-                  <Show when={identity() === 'email'}>
-                    {/* The reset page asks for the address itself, so nothing
-                    has to be typed here first; what is typed goes along. */}
-                    <button
-                      type="button"
-                      class="btn-quiet btn-sm -mt-1.5 self-end"
-                      disabled={props.pending}
-                      onClick={() => props.onResetOpen(usernameEl?.value.trim() ?? '')}
-                    >
-                      Forgot password?
-                    </button>
-                  </Show>
-                </>
-              )}
+            <label class="field-label" for="field-password">
+              <span class="field-cap">Password</span>
+              <input
+                ref={passwordEl}
+                id="field-password"
+                name="password"
+                type="password"
+                autocomplete="current-password"
+                readonly={locked()}
+                aria-disabled={ariaBool(locked())}
+                aria-invalid={passwordInvalid() ? 'true' : undefined}
+                aria-describedby={passwordInvalid() ? AUTH_FEEDBACK_ID : undefined}
+                class="field"
+              />
+            </label>
+            <Show when={props.identity === 'email'}>
+              {/* The reset page asks for the address itself, so nothing
+              has to be typed here first; what is typed goes along. */}
+              <button
+                type="button"
+                class="btn-quiet btn-sm -mt-1.5 self-end"
+                aria-disabled={ariaBool(props.pending)}
+                onClick={() => {
+                  if (!props.pending) props.onResetOpen(usernameEl?.value.trim() ?? '');
+                }}
+              >
+                Forgot password?
+              </button>
             </Show>
+
+            <AuthFeedbackSlot feedback={props.feedback} />
 
             {/* Busy while the request is in flight, and deliberately drawn at its
             own pressed colour rather than dimmed: the button has not become
             unavailable, it is busy doing the thing it was pressed for. It keeps
             focus, so a keyboard user is still on it when the answer lands. */}
             <button
+              ref={submitEl}
               type="submit"
               aria-busy={ariaBool(props.pending)}
               aria-disabled={ariaBool(props.pending)}
-              class={[
-                'btn-primary btn-lg mt-1 w-full shadow-glow',
-                { 'bg-accentdn': props.pending },
-              ]}
+              class={['btn-primary btn-lg w-full shadow-glow', { 'bg-accentdn': props.pending }]}
             >
               <BusyLabel
                 busy={props.pending}
@@ -197,10 +247,12 @@ const AuthScreen: Component<Props> = (props) => {
               </a>
               .
             </p>
-            {/* Who operates the service, one step from the first screen. */}
+            {/* Who operates the service, one step from the first screen. Alone
+            on its line, so its press area grows to 44px without touching
+            another link's. */}
             <p class="text-center text-[12px] leading-[1.5] text-meta">
               <a
-                class="text-body underline"
+                class="relative text-body underline after:(content-empty absolute inset-x-0 top-1/2 h-11 -translate-y-1/2)"
                 href="https://merkur.sh/contact"
                 target="_blank"
                 rel="noopener"
@@ -219,7 +271,8 @@ const AuthScreen: Component<Props> = (props) => {
             pendingLabel="Creating account…"
             cancelLabel="Use a different email"
             pending={props.pending}
-            error={props.error}
+            resending={props.resending}
+            feedback={props.feedback}
             onSubmit={props.onCodeSubmit}
             onResend={props.onCodeResend}
             onCancel={props.onCodeCancel}
@@ -229,15 +282,6 @@ const AuthScreen: Component<Props> = (props) => {
           </MailedCodeForm>
         )}
       </Show>
-
-      <p
-        id="auth-feedback"
-        class="min-h-[18px] text-[12.5px] leading-[1.55] text-badink"
-        role="alert"
-        aria-live="polite"
-      >
-        {props.error}
-      </p>
     </section>
   );
 };

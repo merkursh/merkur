@@ -113,6 +113,12 @@ export interface VirtualKeyDefinition {
   readonly id: ToolbarKeyId;
   readonly macro?: KeyboardMacro['steps'];
   readonly label: string;
+  /**
+   * The key's name for a screen reader, where the drawn label is a glyph or an
+   * abbreviation that reads badly aloud ('⌫', 'PgUp'). Absent, the label is
+   * the name.
+   */
+  readonly spokenLabel?: string;
   readonly inputKey?: string;
   readonly modifier?: 'ctrl' | 'shift' | 'alt' | 'meta';
   readonly action?: 'paste' | 'fit-window' | 'expand-toolbar' | 'hide';
@@ -148,23 +154,40 @@ const storedPreferences = localValue(STORAGE_KEY, normalizeVirtualKeyboardPrefer
 const PREFERENCES_CHANGED_EVENT = 'merkur:virtual-keyboard-preferences-changed';
 
 export const VIRTUAL_KEY_DEFINITIONS: Record<VirtualKeyId, VirtualKeyDefinition> = {
-  escape: { id: 'escape', label: 'Esc', inputKey: 'Escape' },
+  escape: { id: 'escape', label: 'Esc', spokenLabel: 'Escape', inputKey: 'Escape' },
   tab: { id: 'tab', label: 'Tab', inputKey: 'Tab' },
   ctrl: { id: 'ctrl', label: 'Ctrl', modifier: 'ctrl' },
   shift: { id: 'shift', label: 'Shift', modifier: 'shift', wide: true },
   alt: { id: 'alt', label: 'Alt', modifier: 'alt' },
-  cmd: { id: 'cmd', label: 'Cmd', modifier: 'meta' },
-  'shift-tab': { id: 'shift-tab', label: 'S-Tab', inputKey: 'Shift+Tab', wide: true },
-  'arrow-left': { id: 'arrow-left', label: '←', inputKey: 'ArrowLeft' },
-  'arrow-down': { id: 'arrow-down', label: '↓', inputKey: 'ArrowDown' },
-  'arrow-up': { id: 'arrow-up', label: '↑', inputKey: 'ArrowUp' },
-  'arrow-right': { id: 'arrow-right', label: '→', inputKey: 'ArrowRight' },
+  cmd: { id: 'cmd', label: 'Cmd', spokenLabel: 'Command', modifier: 'meta' },
+  'shift-tab': {
+    id: 'shift-tab',
+    label: 'S-Tab',
+    spokenLabel: 'Shift Tab',
+    inputKey: 'Shift+Tab',
+    wide: true,
+  },
+  'arrow-left': { id: 'arrow-left', label: '←', spokenLabel: 'Left arrow', inputKey: 'ArrowLeft' },
+  'arrow-down': { id: 'arrow-down', label: '↓', spokenLabel: 'Down arrow', inputKey: 'ArrowDown' },
+  'arrow-up': { id: 'arrow-up', label: '↑', spokenLabel: 'Up arrow', inputKey: 'ArrowUp' },
+  'arrow-right': {
+    id: 'arrow-right',
+    label: '→',
+    spokenLabel: 'Right arrow',
+    inputKey: 'ArrowRight',
+  },
   home: { id: 'home', label: 'Home', inputKey: 'Home' },
   end: { id: 'end', label: 'End', inputKey: 'End' },
-  'page-up': { id: 'page-up', label: 'PgUp', inputKey: 'PageUp' },
-  'page-down': { id: 'page-down', label: 'PgDn', inputKey: 'PageDown' },
-  backspace: { id: 'backspace', label: '⌫', inputKey: 'Backspace', wide: true },
-  delete: { id: 'delete', label: 'Del', inputKey: 'Delete' },
+  'page-up': { id: 'page-up', label: 'PgUp', spokenLabel: 'Page Up', inputKey: 'PageUp' },
+  'page-down': { id: 'page-down', label: 'PgDn', spokenLabel: 'Page Down', inputKey: 'PageDown' },
+  backspace: {
+    id: 'backspace',
+    label: '⌫',
+    spokenLabel: 'Backspace',
+    inputKey: 'Backspace',
+    wide: true,
+  },
+  delete: { id: 'delete', label: 'Del', spokenLabel: 'Delete', inputKey: 'Delete' },
   enter: { id: 'enter', label: 'Return', inputKey: 'Enter', wide: true },
   space: { id: 'space', label: 'space', inputKey: ' ', wide: true },
   'key-1': { id: 'key-1', label: '1', inputKey: '1' },
@@ -236,7 +259,7 @@ export const VIRTUAL_KEY_DEFINITIONS: Record<VirtualKeyId, VirtualKeyDefinition>
   'less-than': { id: 'less-than', label: '<', inputKey: '<' },
   'greater-than': { id: 'greater-than', label: '>', inputKey: '>' },
   paste: { id: 'paste', label: 'Paste', action: 'paste', wide: true },
-  'fit-window': { id: 'fit-window', label: 'Fit', action: 'fit-window' },
+  'fit-window': { id: 'fit-window', label: 'Fit', spokenLabel: 'Fit window', action: 'fit-window' },
   'expand-toolbar': { id: 'expand-toolbar', label: 'More', action: 'expand-toolbar', wide: true },
   hide: { id: 'hide', label: 'Hide', action: 'hide', wide: true },
 };

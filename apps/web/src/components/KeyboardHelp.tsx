@@ -29,7 +29,13 @@ const KeyboardHelp: Component = () => {
         Everything here is reachable without the mouse. Press <kbd class="kbd">esc</kbd> to close.
       </p>
 
-      <div class="max-h-[60vh] overflow-y-auto overscroll-contain pr-1">
+      {/* A tab stop of its own: WebKit gives a scroller no keyboard route, and
+          nothing inside it is focusable. */}
+      <section
+        tabindex="0"
+        aria-labelledby="keyboard-help-title"
+        class="scroll-fade focusable-inset max-h-[60vh] overflow-y-auto overscroll-contain pr-1"
+      >
         <For each={sections()}>
           {(section) => (
             <Show when={section.bindings.length > 0}>
@@ -51,7 +57,7 @@ const KeyboardHelp: Component = () => {
             </Show>
           )}
         </For>
-      </div>
+      </section>
     </div>
   );
 };

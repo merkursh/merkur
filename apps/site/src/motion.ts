@@ -8,7 +8,8 @@
  * pictures that change a character or a colour repaint a few pixels at a time.
  *
  * A reader who asked for reduced motion gets the page at rest: the finished
- * session, the fader mid-way, the first security pane, and working controls.
+ * session, the fader mid-way and the first security pane. The controls are
+ * `main.ts`'s, so they work the same either way.
  */
 import { animate } from 'motion';
 
@@ -66,31 +67,8 @@ function playSession(terminal: HTMLElement): void {
   });
 }
 
-/** How long a copy button says it has copied, in ms. */
-const COPIED_HOLD_MS = 1600;
-/** The button's answer to the click: a small press that springs back. */
+/** A copy button's answer to its copy: a small press that springs back. */
 const COPIED = { type: 'spring', visualDuration: 0.25, bounce: 0.4 } as const;
-
-function wireCopy(button: HTMLButtonElement): void {
-  const source = button.parentElement?.querySelector('[data-copy-text]');
-  if (source === null || source === undefined) {
-    throw new Error('site: a copy button has no text beside it');
-  }
-  const label = button.textContent ?? '';
-  let timer = 0;
-  button.addEventListener('click', async () => {
-    await navigator.clipboard.writeText(source.textContent ?? '');
-    button.textContent = 'Copied';
-    // A button that changes colour while it says so (`.mail-copy`) reads this.
-    button.dataset.copied = '';
-    if (!reducedMotion.matches) animate(button, { scale: [0.92, 1] }, COPIED);
-    window.clearTimeout(timer);
-    timer = window.setTimeout(() => {
-      button.textContent = label;
-      delete button.dataset.copied;
-    }, COPIED_HOLD_MS);
-  });
-}
 
 /**
  * Starts everything once the browser has laid out the page it was handed:
@@ -107,10 +85,11 @@ function play(): void {
   }
   for (const root of document.querySelectorAll<HTMLElement>('[data-sec]')) playSecurity(root);
   for (const root of document.querySelectorAll<HTMLElement>('[data-sim]')) playSimulator(root);
-  for (const button of document.querySelectorAll<HTMLButtonElement>('button[data-copy]')) {
-    wireCopy(button);
-  }
   if (reducedMotion.matches) return;
+  // `main.ts` copies and says so; the press is this module's.
+  for (const button of document.querySelectorAll<HTMLButtonElement>('button[data-copy]')) {
+    button.addEventListener('copied', () => animate(button, { scale: [0.92, 1] }, COPIED));
+  }
   playCards();
   playArrival();
   for (const root of document.querySelectorAll<HTMLElement>('[data-mz-squares]')) playSquares(root);

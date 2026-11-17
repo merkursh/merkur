@@ -37,11 +37,13 @@ test('Ctrl-hover shows an OSC 8 target and Ctrl-click opens it; plain URLs open 
 
   // Markers are assembled by printf so the echoed command line never matches.
   // Clear, then print at the home cell: an OSC 8 link whose text is not its
-  // target, one space, and a plain URL.
+  // target, one space, and a plain URL. The column count gives the cell width.
   await page.keyboard.type(
-    `printf '\\033[2J\\033[H\\033]8;;${LINK_ORIGIN}/osc8-target\\033\\\\osc8-link\\033]8;;\\033\\\\ ${LINK_ORIGIN}/plain-target\\n'; printf 'links-%s\\n' printed\n`,
+    `printf '\\033[2J\\033[H\\033]8;;${LINK_ORIGIN}/osc8-target\\033\\\\osc8-link\\033]8;;\\033\\\\ ${LINK_ORIGIN}/plain-target\\n'; printf 'links-%s-%s\\n' printed "$(tput cols)"\n`,
   );
-  await expectOutput(output, 'links-printed');
+  await expectOutput(output, 'links-printed-');
+  const cols = Number(/links-printed-(\d+)/.exec((await output.textContent()) ?? '')?.[1]);
+  expect(cols).toBeGreaterThan(0);
 
   const hover = page.locator('[data-terminal-link-hover]');
   const grid = hover.locator('..');
@@ -49,19 +51,14 @@ test('Ctrl-hover shows an OSC 8 target and Ctrl-click opens it; plain URLs open 
   expect(origin).not.toBeNull();
   if (origin === null) return;
 
-  // Row 0, column 0 is inside the OSC 8 link.
+  // Row 0, column 0 is inside the OSC 8 link. The label and underline are
+  // drawn into a canvas; the target it shows is on the canvas's attribute.
   await page.mouse.move(origin.x + 2, origin.y + 4);
   await page.keyboard.down('Control');
   await page.mouse.move(origin.x + 3, origin.y + 4);
   const label = page.locator('[data-terminal-link-target]');
-  await expect(label).toHaveText(`${LINK_ORIGIN}/osc8-target`);
-
-  // The underline spans the nine cells of `osc8-link`, which gives the cell width.
-  const underline = hover.locator('div').first();
-  const underlineBox = await underline.boundingBox();
-  expect(underlineBox).not.toBeNull();
-  if (underlineBox === null) return;
-  const cellWidth = underlineBox.width / 'osc8-link'.length;
+  await expect(label).toHaveAttribute('data-terminal-link-target', `${LINK_ORIGIN}/osc8-target`);
+  const cellWidth = origin.width / cols;
 
   const osc8Popup = page.context().waitForEvent('page');
   await page.mouse.down();
@@ -71,7 +68,7 @@ test('Ctrl-hover shows an OSC 8 target and Ctrl-click opens it; plain URLs open 
   // Column 12 is inside the plain URL, which starts at column 10.
   const plainX = origin.x + cellWidth * 12 + 1;
   await page.mouse.move(plainX, origin.y + 4);
-  await expect(label).toHaveText(`${LINK_ORIGIN}/plain-target`);
+  await expect(label).toHaveAttribute('data-terminal-link-target', `${LINK_ORIGIN}/plain-target`);
   const plainPopup = page.context().waitForEvent('page');
   await page.mouse.down();
   await page.mouse.up();
@@ -103,7 +100,7 @@ test('a link redrawn away stops opening where it was', async ({ page, linkedDaem
   await page.mouse.move(origin.x + 2, origin.y + 4);
   await page.keyboard.down('Control');
   await page.mouse.move(origin.x + 3, origin.y + 4);
-  await expect(label).toHaveText(`${LINK_ORIGIN}/gone`);
+  await expect(label).toHaveAttribute('data-terminal-link-target', `${LINK_ORIGIN}/gone`);
   await page.keyboard.up('Control');
   await expect(label).toHaveCount(0);
 
@@ -178,26 +175,36 @@ test('a URL the terminal wrapped opens whole; a program-made row break ends it',
   });
   const label = page.locator('[data-terminal-link-target]');
 
+  // One span per row the link covers.
   const programTarget = programUrl.slice(0, cols);
   await page.mouse.move(cell(0, 4).x, cell(0, 4).y);
   await page.keyboard.down('Control');
   await page.mouse.move(cell(0, 5).x, cell(0, 5).y);
-  await expect(label).toHaveText(programTarget);
-  await expect(page.locator('[data-terminal-link-hover] > div')).toHaveCount(2);
+  await expect(label).toHaveAttribute('data-terminal-link-target', programTarget);
+  await expect(page.locator('[data-terminal-link-hover]')).toHaveAttribute(
+    'data-terminal-link-spans',
+    '1',
+  );
   await page.mouse.move(cell(1, 6).x, cell(1, 6).y);
   await expect(label).toHaveCount(0);
 
   const osc8Target = osc8Base.slice(0, 2 * cols + 20);
   await page.mouse.move(cell(8, 5).x, cell(8, 5).y);
-  await expect(label).toHaveText(osc8Target);
+  await expect(label).toHaveAttribute('data-terminal-link-target', osc8Target);
   await page.mouse.move(cell(6, 5).x, cell(6, 5).y);
-  await expect(label).toHaveText(osc8Target);
-  await expect(page.locator('[data-terminal-link-hover] > div')).toHaveCount(4);
+  await expect(label).toHaveAttribute('data-terminal-link-target', osc8Target);
+  await expect(page.locator('[data-terminal-link-hover]')).toHaveAttribute(
+    'data-terminal-link-spans',
+    '3',
+  );
 
   const terminalTarget = terminalUrl.slice(0, cols + 8);
   await page.mouse.move(cell(4, 3).x, cell(4, 3).y);
-  await expect(label).toHaveText(terminalTarget);
-  await expect(page.locator('[data-terminal-link-hover] > div')).toHaveCount(3);
+  await expect(label).toHaveAttribute('data-terminal-link-target', terminalTarget);
+  await expect(page.locator('[data-terminal-link-hover]')).toHaveAttribute(
+    'data-terminal-link-spans',
+    '2',
+  );
   const popup = page.context().waitForEvent('page');
   await page.mouse.down();
   await page.mouse.up();

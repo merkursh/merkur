@@ -578,6 +578,10 @@ impl ClientSession {
                 };
                 11
             }
+            Action::RetryScheduled { failures } => {
+                self.words[0] = failures;
+                21
+            }
             Action::ObservedPath(address) => {
                 *self.metadata = address.to_string();
                 18

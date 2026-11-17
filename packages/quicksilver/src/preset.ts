@@ -30,6 +30,9 @@ export interface QuicksilverPresetOptions {
  * preset after its parent, and the order presets resolve in is the order
  * their rules are numbered and therefore emitted.
  */
+/** Where a pointer can rest over a control: the only place a hover state may exist. */
+const HOVER_MEDIA = '@media (hover: hover) and (pointer: fine)';
+
 export function presetQuicksilver(options: QuicksilverPresetOptions = {}): Preset {
   const faces = options.faces ?? FONT_FACES;
   return {
@@ -78,11 +81,12 @@ export function presetQuicksilver(options: QuicksilverPresetOptions = {}): Prese
         float:
           'inset 0 1px 0 rgba(255,255,255,0.065), 0 2px 4px rgba(0,0,0,0.45), 0 8px 20px -10px rgba(0,0,0,0.80)',
         over: 'inset 0 1px 0 rgba(255,255,255,0.065), 0 4px 8px rgba(0,0,0,0.50), 0 24px 60px -20px rgba(0,0,0,0.95)',
-        // "This row is chosen". A tint alone cannot carry it — even at 26% the
-        // fill is 1.34:1 against the row's own surface. The 1px accent ring is
-        // doing the work at 2.2:1, the fill gives it an interior, and the lit top
-        // edge gives it a body.
-        cursor: 'inset 0 0 0 1px rgba(127,90,240,0.62), inset 0 1px 0 rgba(255,255,255,0.09)',
+        // "This row is chosen", and on a row that draws no focus ring, the focus
+        // indicator itself. A tint alone cannot carry it — even at 26% the fill is
+        // 1.34:1 against the row's own surface — so the ring does the work: opaque
+        // `accentlt`, 4.2:1 against the fill it bounds and 5.6:1 against the
+        // surface outside. The fill gives it an interior, the lit top edge a body.
+        cursor: `inset 0 0 0 1px ${COLORS.accentlt}, inset 0 1px 0 rgba(255,255,255,0.09)`,
         // The one control on a screen that is allowed to emit light: the primary
         // action on the sign-in card. `raise` plus a wide, soft accent halo at
         // rest — painted once, never animated, so it costs a paint and no frames.
@@ -149,9 +153,9 @@ ${CSS_VARIABLES}
        * built-in `focus:ring` utility and silently wins over the shortcut.
        */
       focusable:
-        'outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-color-ring',
+        '[outline-style:none] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-color-ring',
       'focusable-inset':
-        'outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-color-ring',
+        '[outline-style:none] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-color-ring',
 
       /**
        * Buttons. Every variant is one intent applied to `btn`; never restyle from
@@ -184,7 +188,7 @@ ${CSS_VARIABLES}
        * shortcut string cannot tell you which utility won.
        */
       'btn-chrome':
-        'relative shrink-0 rounded-sm border border-solid border-transparent text-[13px] frame:text-[14px] font-medium tracking-[-0.008em] whitespace-nowrap select-none cursor-pointer tap-transparent transition-[background-color,border-color,color,transform] duration-tint active:duration-0 active:scale-[0.97] disabled:(cursor-not-allowed opacity-45) aria-busy:cursor-wait aria-busy:active:scale-100 motion-reduce:transition-none focusable',
+        'relative shrink-0 rounded-sm border border-solid border-transparent text-[13px] frame:text-[14px] font-medium tracking-[-0.008em] whitespace-nowrap select-none cursor-pointer tap-transparent transition-[background-color,border-color,color,transform] duration-tint active:duration-0 active:scale-[0.97] disabled:(cursor-not-allowed opacity-45) [&[aria-disabled=true]:not([aria-busy=true])]:(cursor-not-allowed opacity-45) aria-disabled:active:scale-100 aria-busy:cursor-wait aria-busy:active:scale-100 motion-reduce:transition-none focusable',
       // `after:` carries 44px of hit area whatever the control renders at. The
       // pseudo-element is inert to layout, so a row of buttons keeps its gaps.
       btn: 'btn-chrome inline-flex items-center justify-center gap-[7px] h-8 px-[13px] after:(content-empty absolute inset-x-0 top-1/2 h-11 -translate-y-1/2)',
@@ -207,10 +211,13 @@ ${CSS_VARIABLES}
         'btn-chrome grid place-items-center w-8 h-8 bg-transparent border-line2 text-meta hover:(bg-raised border-line3 text-ink) after:(content-empty absolute left-1/2 top-1/2 h-11 w-11 -translate-x-1/2 -translate-y-1/2)',
 
       // Fields. The border is the only thing that moves on focus; the ring is
-      // added on top of it by `focusable`, never in place of it.
+      // added on top of it by `focusable`, never in place of it. The edge is what
+      // identifies the field (its fill is 1.07:1 against a panel), so it is the
+      // 3:1 `edge`, not a structural line. An invalid field says so through
+      // `aria-invalid`, which is also what a screen reader hears, in the opaque
+      // `bad` (6.3:1) beside a linked message, never by colour alone.
       field:
-        'block w-full h-8 px-[11px] rounded-sm border border-solid border-line2 bg-sunken text-ink text-[13px] frame:text-[15px] transition-[border-color] duration-base hover:border-line3 focus:border-line3 disabled:(opacity-45 cursor-not-allowed) placeholder:text-faint motion-reduce:transition-none focusable',
-      'field-bad': 'border-badline',
+        'block w-full h-8 px-[11px] rounded-sm border border-solid border-edge bg-sunken text-ink text-[13px] frame:text-[15px] transition-[border-color] duration-tint hover:border-edgehi focus:border-edgehi [&[aria-invalid=true]]:border-bad disabled:(opacity-45 cursor-not-allowed) placeholder:text-faint motion-reduce:transition-none focusable',
       'field-label': 'flex flex-col gap-[6px]',
       'field-cap': 'text-[12px] frame:text-[14px] font-medium text-body tracking-[-0.005em]',
 
@@ -311,7 +318,33 @@ ${CSS_VARIABLES}
           return {
             matcher: matcher.slice('hover:'.length),
             selector: (selector) => `${selector}:hover`,
-            parent: '@media (hover: hover) and (pointer: fine)',
+            parent: HOVER_MEDIA,
+          };
+        },
+      },
+      // The same gate for the relational forms, which preset-mini would
+      // otherwise emit as a bare `.group:hover …` and bring sticky hover back.
+      {
+        name: 'group-hover',
+        order: -1,
+        match(matcher) {
+          if (!matcher.startsWith('group-hover:')) return undefined;
+          return {
+            matcher: matcher.slice('group-hover:'.length),
+            selector: (selector) => `.group:hover ${selector}`,
+            parent: HOVER_MEDIA,
+          };
+        },
+      },
+      {
+        name: 'peer-hover',
+        order: -1,
+        match(matcher) {
+          if (!matcher.startsWith('peer-hover:')) return undefined;
+          return {
+            matcher: matcher.slice('peer-hover:'.length),
+            selector: (selector) => `.peer:hover~${selector}`,
+            parent: HOVER_MEDIA,
           };
         },
       },
@@ -343,6 +376,13 @@ ${CSS_VARIABLES}
       // (unlike a runtime `element.style` write, which is CSSOM and exempt). Any
       // constant styling therefore has to reach the element as a class.
       ['tap-transparent', { '-webkit-tap-highlight-color': 'transparent' }],
+      // preset-mini's `outline-none` is `outline: 2px solid transparent`, which
+      // forced colours (Windows high contrast, Zen with Override colours) paints
+      // in a system colour: every control would show a ring at rest, the same
+      // ring it shows focused. Here it removes the outline outright; a surface
+      // whose focus indicator is its own fill (the cursor row) keeps a
+      // transparent outline of its own so forced colours still shows focus.
+      ['outline-none', { 'outline-style': 'none' }],
       // A continuous corner. `superellipse(1.6)` sits between a circular arc (1)
       // and the CSS `squircle` keyword (2), which is where hardware corners live.
       // Engines without `corner-shape` ignore the declaration and draw the same

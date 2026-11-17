@@ -24,14 +24,30 @@ everything latency-sensitive. Browser hot-path modules (the list in
   security and UX implications; exercise them with browser flows when changed.
 - Preserve current UnoCSS/Vite/Solid conventions unless the task is explicitly a larger UI
   change.
-- A control busy with the work it was pressed for is `aria-busy` + `aria-disabled` with a
-  guard in its handler, never `disabled` (that drops focus to the body); its labels share
-  one cell (`BusyLabel`, `.swap-inline`), and a dialog's error takes its description's
-  cell (`MessageSlot`), so nothing moves. Tooltips go through `components/tooltip.ts`, not
-  `title`; the machine row's and `LinkStatus`'s `title`s stay, as e2e reads them.
+- Gate: `bun test apps/web`; worker, prediction, display, or render-path changes also
+  need `test:e2e:latency`.
+
+## UI contract
+
+The rules UI changes break most; `bun run check:ui` fails on the mechanical ones. Depth and
+the house primitives: the `premium-ui` skill's `INTERACTION.md`.
+
 - While the terminal draws, nothing else on its screen changes except through an
   OffscreenCanvas drawn on the main thread, as `LinkStatus` draws its strip and readout.
   Changing text or an element `<canvas>` there rebuilds Gecko's display list, which can
   publish an older terminal frame (`docs/performance.md`); attributes alone are free.
-- Gate: `bun test apps/web`; worker, prediction, display, or render-path changes also
-  need `test:e2e:latency`.
+- Busy or just-changed controls are `aria-disabled` + `aria-busy` with a handler guard, never
+  `disabled` (focus drops to `body`); labels share one cell (`BusyLabel`, `.swap-inline`).
+- A control unavailable for a reason stays focusable, the reason in `aria-describedby`.
+- Focus never lands on `body`: a close returns it to the invoker (`OverlayHost`'s return
+  chain), and a handler that removes the focused control moves focus on itself.
+- Tabs, menus, toolbars, listboxes, tile groups and key grids are one Tab stop with arrows,
+  Home and End (`rovingFocus`, `lib/roving-focus.ts`).
+- A control's boundary (field, switch track, mark) is `edge` (3:1); `line1`/`line2` stay
+  structural; a control glyph is `meta`, never `faint`; status is never colour alone.
+- Clipped text uses `truncatedTooltip`; tooltips use `components/tooltip.ts`, never hold the
+  only copy, and replace `title` (the machine row's and `LinkStatus`'s stay: e2e reads them).
+- An error sets `aria-invalid` + `aria-describedby` only while shown (`MessageSlot`'s
+  `errorId`); results are announced in a live region mounted before them, one per politeness.
+- Targets are 44 px on a coarse pointer; nothing is hover-only; `hover:` only through the
+  gated variant, never a raw `:hover`.

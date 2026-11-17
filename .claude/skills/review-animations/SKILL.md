@@ -1,7 +1,6 @@
 ---
 name: review-animations
-description: Reviews animation and motion code against a high craft bar derived from Emil Kowalski's design engineering philosophy. Default to flagging; approval is earned.
-disable-model-invocation: true
+description: Review motion against a strict craft bar - whether it should move at all, purpose, easing, duration, origin, interruptibility, frequency, frame cost and reduced motion - and flag what fails. Use when reviewing motion or animation code or a diff that adds or changes motion, when an animation feels slow, floaty, janky or wrong, when asked what on a screen should or should not animate or to make it feel more alive, or when auditing the motion of a screen, a feature or the whole codebase. Merkur's values win over the numbers here (premium-ui - Solid 2 and Motion, daily motion at most 250 ms, the springs in apps/web/src/lib/motion.ts). Default to flagging; approval is earned.
 ---
 
 # Reviewing Animations

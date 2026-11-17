@@ -7,6 +7,7 @@ import {
   type KeyboardLayout,
   type KeyboardProfileContext,
   type KeyboardProfileResolver,
+  type KeyboardRepeatConfig,
   type KeyboardTheme,
   type KeyboardTouchModel,
   type ResolvedKeyboardGeometry,
@@ -15,9 +16,10 @@ import type { KeyboardMacro } from '@merkur/shared';
 import '@merkur/keyboard/cupertino.css';
 import { createDomKeyboard, type DomKeyboardController } from '@merkur/keyboard/dom';
 import { TERMINAL_US_LAYOUT } from '@merkur/keyboard/layouts/terminal-us';
-import { type Component, createEffect, For, onSettled, Show } from 'solid-js';
+import { type Component, createEffect, For, onCleanup, onSettled, Show } from 'solid-js';
 import { ariaBool } from '../lib/aria';
 import type { TerminalModifierState } from '../lib/key-record';
+import { rovingFocus } from '../lib/roving-focus';
 import {
   recordKeyboardBreak,
   recordKeyboardCommit,
@@ -54,6 +56,9 @@ interface Props {
   ) => void;
   readonly onProvisionalKey: (definition: VirtualKeyDefinition | null, pointerId: number) => void;
   readonly onModifierToggle: (modifier: keyof TerminalModifierState) => void;
+  /** The touch selection latch, which the quick-access row carries. */
+  readonly selecting: boolean;
+  readonly onSelectionToggle: () => void;
 }
 
 const INLINE_TOOLBAR_PROFILE: KeyboardProfileResolver = (context) => ({
@@ -308,13 +313,15 @@ const VirtualTerminalKeyboard: Component<Props> = (props) => {
 
   return (
     <div hidden={!props.visible} class="shrink-0" data-terminal-keyboard-shell>
-      <Show when={props.visible && props.toolbarKeys.length > 0}>
+      <Show when={props.visible}>
         <QuickAccessToolbar
           keys={props.toolbarKeys}
           macros={props.macros}
           modifiers={props.modifiers}
+          selecting={props.selecting}
           onKeyPress={props.onKeyPress}
           onModifierToggle={props.onModifierToggle}
+          onSelectionToggle={props.onSelectionToggle}
         />
       </Show>
       <div ref={rootEl} data-terminal-custom-keyboard />
@@ -322,70 +329,198 @@ const VirtualTerminalKeyboard: Component<Props> = (props) => {
   );
 };
 
+/**
+ * How a quick-access key commits, read from the main keyboard's definition of
+ * the same key so the two rows behave alike: Backspace, Delete and the arrows
+ * commit on press and repeat while held; everything else, the modifiers and
+ * macros included, commits on release over the key. The row also scrolls
+ * sideways, and a key that committed on press would type whenever a swipe
+ * happened to start on it.
+ */
+interface ToolbarKeyActivation {
+  readonly onPress: boolean;
+  readonly repeat: KeyboardRepeatConfig | undefined;
+}
+
+function toolbarKeyActivation(definition: VirtualKeyDefinition): ToolbarKeyActivation {
+  const key = definition.macro === undefined ? TERMINAL_US_LAYOUT.keys[definition.id] : undefined;
+  return { onPress: key?.activation === 'press', repeat: key?.repeat };
+}
+
+const TOOLBAR_KEY_CLASS =
+  // `h-9` draws the key; `after:` carries its 44px of hit area across the
+  // row's padding and gaps. The ring is drawn inside the key, because the
+  // scroller clips anything outside it.
+  'focusable-inset relative h-9 shrink-0 select-none rounded-sm border border-solid px-[10px] font-mono text-[12.5px] shadow-lift transition-[background-color,border-color,color,transform] duration-tint active:duration-0 active:scale-[0.96] motion-reduce:transition-none after:(content-empty absolute -inset-x-[3px] top-1/2 h-11 -translate-y-1/2)';
+
 const QuickAccessToolbar: Component<{
   readonly macros: readonly KeyboardMacro[];
   readonly keys: readonly ToolbarKeyId[];
   readonly modifiers: TerminalModifierState;
+  readonly selecting: boolean;
   readonly onKeyPress: (
     definition: VirtualKeyDefinition,
     touchStartedAtMs?: number,
     repeat?: boolean,
   ) => void;
   readonly onModifierToggle: (modifier: keyof TerminalModifierState) => void;
-}> = (props) => (
-  <div class="border-t border-solid border-line1 bg-sunken p-2">
-    <div
-      role="toolbar"
-      data-terminal-key-toolbar
-      aria-label="Terminal quick keys"
-      class="flex max-w-full flex-nowrap gap-1.5 overflow-x-auto overscroll-x-contain [scrollbar-width:none] [touch-action:pan-x] [-webkit-overflow-scrolling:touch] [&::-webkit-scrollbar]:hidden"
-    >
-      <For
-        each={props.keys
-          .map((id) => getToolbarKeyDefinition(id, props.macros))
-          .filter((definition): definition is VirtualKeyDefinition => definition !== undefined)}
+  readonly onSelectionToggle: () => void;
+}> = (props) => {
+  // One key is held at a time, as on the main keyboard: a second finger takes
+  // over from the first.
+  let held: {
+    readonly pointerId: number;
+    readonly onPress: boolean;
+    readonly commit: (contactAtMs: number | undefined, repeat: boolean) => void;
+    readonly contactAtMs: number;
+  } | null = null;
+  let repeatTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function letGo(): void {
+    clearTimeout(repeatTimer);
+    repeatTimer = undefined;
+    held = null;
+  }
+  onCleanup(letGo);
+
+  function press(
+    event: PointerEvent & { readonly currentTarget: HTMLButtonElement },
+    onPress: boolean,
+    repeat: KeyboardRepeatConfig | undefined,
+    commit: (contactAtMs: number | undefined, repeat: boolean) => void,
+  ): void {
+    if (event.button !== 0) return;
+    // A touch is captured by the key it lands on, which would keep a finger
+    // that slides off holding it. Released, so leaving the key lets go.
+    const key = event.currentTarget;
+    if (key.hasPointerCapture(event.pointerId)) key.releasePointerCapture(event.pointerId);
+    letGo();
+    // Pointer timestamps share `performance.now()`'s origin; the key path
+    // records in the epoch domain, as the main keyboard's contacts are.
+    const contactAtMs = performance.timeOrigin + event.timeStamp;
+    held = { pointerId: event.pointerId, onPress, commit, contactAtMs };
+    if (!onPress) return;
+    commit(contactAtMs, false);
+    if (repeat === undefined) return;
+    const tick = (): void => {
+      commit(undefined, true);
+      repeatTimer = setTimeout(tick, repeat.intervalMs);
+    };
+    repeatTimer = setTimeout(tick, repeat.delayMs);
+  }
+
+  function release(event: PointerEvent): void {
+    const hold = held;
+    if (hold === null || hold.pointerId !== event.pointerId) return;
+    letGo();
+    if (!hold.onPress) hold.commit(hold.contactAtMs, false);
+  }
+
+  function abandon(event: PointerEvent): void {
+    if (held?.pointerId === event.pointerId) letGo();
+  }
+
+  const commitKey =
+    (definition: VirtualKeyDefinition) =>
+    (contactAtMs: number | undefined, repeat: boolean): void => {
+      if (definition.modifier !== undefined) {
+        props.onModifierToggle(definition.modifier);
+        return;
+      }
+      props.onKeyPress(definition, contactAtMs, repeat);
+      // A toolbar key reaches the terminal between keyboard commits, so it
+      // ends the line the correction analysis holds.
+      recordKeyboardBreak();
+    };
+  const commitSelection = (): void => props.onSelectionToggle();
+
+  return (
+    <div class="border-t border-solid border-line1 bg-sunken px-2 py-1">
+      <div
+        ref={rovingFocus({ axis: 'horizontal', items: '[data-roving-item]' })}
+        role="toolbar"
+        data-terminal-key-toolbar
+        aria-label="Terminal quick keys"
+        class="scroll-fade-x flex max-w-full flex-nowrap gap-1.5 overflow-x-auto overscroll-x-contain py-1 [scrollbar-width:none] [touch-action:pan-x] [-webkit-overflow-scrolling:touch] [&::-webkit-scrollbar]:hidden"
       >
-        {(definition) => {
-          const active = () =>
-            definition.modifier !== undefined && props.modifiers[definition.modifier];
-          return (
-            <button
-              type="button"
-              data-terminal-key={definition.id}
-              data-terminal-toolbar-key={definition.id}
-              aria-pressed={definition.modifier === undefined ? undefined : ariaBool(active())}
-              onClick={(event) => {
-                event.stopPropagation();
-                if (definition.modifier !== undefined) {
-                  props.onModifierToggle(definition.modifier);
-                } else {
-                  props.onKeyPress(definition);
-                  // A toolbar key reaches the terminal between keyboard commits,
-                  // so it ends the line the correction analysis holds.
-                  recordKeyboardBreak();
-                }
-              }}
-              // A held modifier fills with the accent rather than merely
-              // brightening: it is a latch that stays down until the next key
-              // spends it, and that has to read from a thumb's distance.
-              class={[
-                'focusable h-9 shrink-0 select-none rounded-sm border border-solid px-[10px] font-mono text-[12.5px] shadow-lift transition-[background-color,border-color,color,transform] duration-tint active:duration-0 active:scale-[0.96] motion-reduce:transition-none',
-                {
-                  'min-w-16': definition.wide === true,
-                  'min-w-11': definition.wide !== true,
-                  'border-accentline bg-accentsoft text-accentink': active(),
-                  'border-line2 bg-raised text-ink': !active(),
-                },
-              ]}
-            >
-              {definition.label}
-            </button>
-          );
-        }}
-      </For>
+        {/* Touch selects in an explicit mode, latched here: while it is on,
+            the grid is text the browser can select, long-press and copy. */}
+        <button
+          type="button"
+          data-roving-item
+          data-terminal-select-toggle
+          aria-pressed={ariaBool(props.selecting)}
+          onPointerDown={(event) => press(event, false, undefined, commitSelection)}
+          onPointerUp={release}
+          onPointerCancel={abandon}
+          onPointerLeave={abandon}
+          onClick={(event) => {
+            event.stopPropagation();
+            // A pointer committed on its own release; this is the keyboard's
+            // and the screen reader's activation.
+            if (event.detail === 0) commitSelection();
+          }}
+          class={[
+            TOOLBAR_KEY_CLASS,
+            'min-w-16',
+            {
+              'border-accentline bg-accentsoft text-accentink': props.selecting,
+              'border-line2 bg-raised text-ink': !props.selecting,
+            },
+          ]}
+        >
+          Select
+        </button>
+        <For
+          each={props.keys
+            .map((id) => getToolbarKeyDefinition(id, props.macros))
+            .filter((definition): definition is VirtualKeyDefinition => definition !== undefined)}
+        >
+          {(definition) => {
+            const active = () =>
+              definition.modifier !== undefined && props.modifiers[definition.modifier];
+            const { onPress, repeat } = toolbarKeyActivation(definition);
+            const commit = commitKey(definition);
+            return (
+              <button
+                type="button"
+                data-roving-item
+                data-terminal-key={definition.id}
+                data-terminal-toolbar-key={definition.id}
+                aria-label={definition.spokenLabel}
+                aria-pressed={definition.modifier === undefined ? undefined : ariaBool(active())}
+                onPointerDown={(event) => press(event, onPress, repeat, commit)}
+                onPointerUp={release}
+                onPointerCancel={abandon}
+                onPointerLeave={abandon}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  // A pointer committed on press or release already; this is
+                  // the keyboard's and the screen reader's activation.
+                  if (event.detail === 0) commit(undefined, false);
+                }}
+                // A held modifier fills with the accent rather than merely
+                // brightening: it is a latch that stays down until the next key
+                // spends it, and that has to read from a thumb's distance.
+                class={[
+                  TOOLBAR_KEY_CLASS,
+                  {
+                    'min-w-16': definition.wide === true,
+                    'min-w-11': definition.wide !== true,
+                    'border-accentline bg-accentsoft text-accentink': active(),
+                    'border-line2 bg-raised text-ink': !active(),
+                  },
+                ]}
+              >
+                {definition.label}
+              </button>
+            );
+          }}
+        </For>
+      </div>
     </div>
-  </div>
-);
+  );
+};
 
 function activeModifierNames(modifiers: TerminalModifierState): string[] {
   const active: string[] = [];

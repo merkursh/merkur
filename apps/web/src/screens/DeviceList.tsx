@@ -25,6 +25,7 @@ import HoldButton from '../components/HoldButton';
 import MerkurOrb from '../components/MerkurOrb';
 import StatusGlyph, { type MachineStatus } from '../components/StatusGlyph';
 import { tooltip } from '../components/tooltip';
+import { createClipWatch } from '../components/truncated';
 import { createKeybinds } from '../hooks/createKeybinds';
 import { ariaBool } from '../lib/aria';
 import { stepIndex } from '../lib/keybinds';
@@ -37,6 +38,7 @@ import {
 } from '../lib/motion';
 import { createOwnedTimeout } from '../lib/owned-scheduled-callback';
 import { formatExactTime, formatLastSeenCompact } from '../lib/relative-time';
+import { rovingFocus } from '../lib/roving-focus';
 
 /** Per-row entrance step, and the total the whole cascade may occupy. */
 const ROW_STAGGER_MAX_S = 0.03;
@@ -263,6 +265,33 @@ const DeviceList: Component<Props> = (props) => {
     return device.lastSeen === null ? '—' : formatLastSeenCompact(device.lastSeen, nowMs());
   }
 
+  /**
+   * What the row's figure and update chip abbreviate, in words: the row
+   * button's description, so it is read with the row rather than kept in a
+   * tooltip on a span nobody can focus.
+   */
+  function rowFacts(device: Device): string {
+    const facts: string[] = [];
+    if (device.lastSeen !== null) facts.push(`Last seen ${formatExactTime(device.lastSeen)}.`);
+    if (hasUpdateAvailable(device)) {
+      facts.push(
+        `Runs ${device.version}. It updates to ${props.serverRelease} on its next connection.`,
+      );
+    }
+    return facts.join(' ');
+  }
+
+  /**
+   * The row button's tooltip: the name and caption whole, only while either is
+   * cut off. The facts are not in it: the cursor visits rows all day, and a
+   * label rising over every row it rests on is noise on the most used surface
+   * in the app. The facts are the row's `aria-description` for a screen reader,
+   * and the figure and the update chip carry them for a pointer that asks.
+   */
+  function rowTooltip(device: Device, clipped: boolean): string {
+    return clipped ? `${device.name} — ${rowSubtitle(device)}` : '';
+  }
+
   async function copyToClipboard(
     value: string,
     elementId: string,
@@ -275,6 +304,10 @@ const DeviceList: Component<Props> = (props) => {
     } catch {
       const element = document.getElementById(elementId);
       if (element !== null) {
+        // `y` works with the panel folded, and a selection inside a closed
+        // `<details>` is a selection nobody can see or copy by hand.
+        const details = element.closest('details');
+        if (details !== null && !details.open) details.open = true;
         const selection = window.getSelection();
         const range = document.createRange();
         range.selectNodeContents(element);
@@ -288,6 +321,31 @@ const DeviceList: Component<Props> = (props) => {
 
   const copyLinkCommand = (): Promise<void> =>
     copyToClipboard(props.linkCommand, 'link-command', 'command');
+
+  const linkCommandBusy = (): boolean =>
+    props.linkCommandStatus === 'loading' || props.linkCommandStatus === 'refreshing';
+
+  /**
+   * Re-issues the link command, once at a time. The Refresh button stays
+   * focusable while it works (`aria-disabled`, never `disabled`), so this is
+   * the guard that keeps a second press, or `R`, from issuing another.
+   */
+  function refreshLink(): void {
+    if (linkCommandBusy()) return;
+    props.onRefreshLink();
+  }
+
+  /**
+   * What `y` and `R` did, for a screen reader, and for anyone with the panel
+   * folded, where the button that shows the outcome is not on screen. Read
+   * from the same state the buttons show, into one region mounted with the
+   * screen, so each change is heard.
+   */
+  const linkAnnouncement = (): string => {
+    if (copyState() === 'command') return 'Link command copied';
+    if (copyState() === 'error') return 'Copy failed, command selected';
+    return props.linkCommandStatus === 'refreshing' ? 'Refreshing the link command' : '';
+  };
 
   const duplicateCounts = createMemo(() => {
     const counts = new Map<string, number>();
@@ -325,27 +383,77 @@ const DeviceList: Component<Props> = (props) => {
         setOpenMenuDeviceId(null);
         document.getElementById(`device-menu-button-${openId}`)?.focus();
       };
+      // Tab out of the menu, or anything else that hands focus to a control
+      // outside it, closes it: a menu left open behind the focus also holds
+      // the pointer's cursor still (`moveCursorTo`). A null `relatedTarget` is
+      // focus leaving the window, or a Safari click that focuses nothing; the
+      // reader has not gone anywhere, so the menu stays.
+      const closeFromFocusOut = (event: FocusEvent): void => {
+        const root = document.querySelector(`[data-device-menu-root="${CSS.escape(openId)}"]`);
+        if (root === null || !(event.target instanceof Node) || !root.contains(event.target)) {
+          return;
+        }
+        const next = event.relatedTarget;
+        if (next instanceof Node && !root.contains(next)) setOpenMenuDeviceId(null);
+      };
 
       document.addEventListener('pointerdown', closeFromOutside);
       document.addEventListener('keydown', closeFromEscape);
+      document.addEventListener('focusout', closeFromFocusOut);
       return () => {
         document.removeEventListener('pointerdown', closeFromOutside);
         document.removeEventListener('keydown', closeFromEscape);
+        document.removeEventListener('focusout', closeFromFocusOut);
       };
     },
   );
 
-  function toggleMenu(deviceId: string): void {
-    const willOpen = openMenuDeviceId() !== deviceId;
-    setOpenMenuDeviceId(willOpen ? deviceId : null);
-    if (willOpen) {
-      queueMicrotask(() => {
-        document
-          .getElementById(`device-menu-${deviceId}`)
-          ?.querySelector<HTMLElement>('[role="menuitem"]')
-          ?.focus();
-      });
+  /** Whether the row's menu is unavailable: a connect or another change is running. */
+  const menuUnavailable = (device: Device): boolean =>
+    isConnecting(device) || props.operation !== null;
+
+  /** Whether the open menu hangs above its trigger rather than below it. */
+  const [menuAbove, setMenuAbove] = createSignal(false);
+
+  /**
+   * Opens a row's menu and focuses the item `pick` chooses once it is in the
+   * document. Deferred a microtask because the menu is not rendered until the
+   * write above it flushes.
+   *
+   * The menu hangs below its trigger inside the scrolling pane, which clips it
+   * on the last rows. It is measured against the pane before the first frame
+   * paints, and one that would run past the pane's bottom opens upwards when
+   * there is room above. Layout sizes, not the box on screen: the entrance
+   * animation scales the menu, and its first frame is smaller than the menu.
+   */
+  function openMenu(deviceId: string, pick: (menu: HTMLElement) => HTMLElement | null): void {
+    setMenuAbove(false);
+    setOpenMenuDeviceId(deviceId);
+    queueMicrotask(() => {
+      const menu = document.getElementById(`device-menu-${deviceId}`);
+      if (menu === null) return;
+      const root = menu.parentElement;
+      const pane = menu.closest<HTMLElement>('.app-pane');
+      if (root !== null && pane !== null) {
+        const rootBox = root.getBoundingClientRect();
+        const paneBox = pane.getBoundingClientRect();
+        const height = menu.offsetHeight;
+        if (rootBox.bottom + height > paneBox.bottom && rootBox.top - height >= paneBox.top) {
+          setMenuAbove(true);
+          flush();
+        }
+      }
+      pick(menu)?.focus();
+    });
+  }
+
+  function toggleMenu(device: Device): void {
+    if (menuUnavailable(device)) return;
+    if (openMenuDeviceId() === device.id) {
+      setOpenMenuDeviceId(null);
+      return;
     }
+    openMenu(device.id, (menu) => menu.querySelector<HTMLElement>('[role="menuitem"]'));
   }
 
   /**
@@ -354,15 +462,14 @@ const DeviceList: Component<Props> = (props) => {
    * two steps the pointer takes, and the same confirmation.
    */
   function aimRemove(device: Device): void {
-    if (isConnecting(device) || props.operation !== null) return;
-    setOpenMenuDeviceId(device.id);
-    queueMicrotask(() => document.getElementById(`device-remove-${device.id}`)?.focus());
+    if (menuUnavailable(device)) return;
+    openMenu(device.id, () => document.getElementById(`device-remove-${device.id}`));
   }
 
   function removeDevice(device: Device): void {
     setOpenMenuDeviceId(null);
     // The control that confirmed unmounts with the menu, and the menu's trigger
-    // is disabled while the removal runs. The row's own button stays focusable
+    // is unavailable while the removal runs. The row's own button stays focusable
     // through it, so the cursor stays on this row until its departure passes
     // the cursor on.
     sectionEl
@@ -371,10 +478,11 @@ const DeviceList: Component<Props> = (props) => {
     void props.onRemoveDevice(device);
   }
 
-  // The open menu owns `j`/`k` for as long as it is open, and says so by
-  // stopping propagation before the app's keyboard layer sees the press. Keys
-  // it does not handle keep bubbling on purpose: `r` and `x` mean the same
-  // thing here as they do on the row behind it.
+  // The arrows, Home and End, and the one Tab stop are `rovingFocus` on the
+  // menu. The open menu also owns `j`/`k` for as long as it is open, and says
+  // so by stopping propagation before the app's keyboard layer sees the press.
+  // Keys it does not handle keep bubbling on purpose: `r` and `x` mean the
+  // same thing here as they do on the row behind it.
   function onMenuKeyDown(event: KeyboardEvent): void {
     const delta = event.key === 'j' ? 1 : event.key === 'k' ? -1 : null;
     if (delta === null) return;
@@ -500,15 +608,18 @@ const DeviceList: Component<Props> = (props) => {
   //
   // Deferred a microtask because the effect runs on the same turn as the write
   // that grew the list, before `For` has put the rows in the document — the
-  // same reason `toggleMenu` defers reaching for its first menu item. And only
+  // same reason `openMenu` defers reaching for its first menu item. And only
   // taken when nothing inside the list already holds focus, so it cannot yank
   // focus back from a header button the user just tabbed to — nor out of a
   // dialog open over the list, which the list changing under it (a machine
   // another browser removed) used to do, parking the cursor on the first row.
+  //
+  // Not where no pointer is fine: on a phone the cursor is a tint nobody
+  // asked for on a row nobody touched, and there are no keys to act on it.
   createEffect(
     () => props.keysActive && props.devices.length > 0,
     (ready) => {
-      if (!ready) return;
+      if (!ready || !window.matchMedia('(any-pointer: fine)').matches) return;
       queueMicrotask(() => {
         const active = document.activeElement;
         if (active instanceof Element && sectionEl.contains(active)) return;
@@ -569,7 +680,7 @@ const DeviceList: Component<Props> = (props) => {
       { keys: 'n', label: 'New box', run: () => props.onOpenCreateBox() },
       { keys: 'a', label: 'Approve link code', run: () => props.onOpenLinkApproval() },
       { keys: 'y', label: 'Copy link command', run: () => void copyLinkCommand() },
-      { keys: 'R', label: 'Refresh link command', run: () => props.onRefreshLink() },
+      { keys: 'R', label: 'Refresh link command', run: refreshLink },
     ],
   });
 
@@ -937,7 +1048,7 @@ const DeviceList: Component<Props> = (props) => {
       >
         {/* No badge here, deliberately. Whether these rows are being confirmed
             is a fact about each row, and each row already carries it: an
-            unconfirmed glyph is hollow, and it waits out
+            unconfirmed glyph keeps its outline and fades its fill, and it waits out
             `PRESENCE_STALE_GRACE_MS` first, so an ordinary reconnect changes
             nothing on screen. A header chip read the raw status instead, which
             made it the one voice with no grace — it announced every foregrounded
@@ -968,10 +1079,6 @@ const DeviceList: Component<Props> = (props) => {
           </button>
         </div>
 
-        <Show when={props.error.length > 0}>
-          <div class="alert-bad mx-4 mb-2">{props.error}</div>
-        </Show>
-
         <Switch>
           {/* The rows on screen, not the list of record, so the last machine
               to go still fades before the empty state takes its place. */}
@@ -980,152 +1087,197 @@ const DeviceList: Component<Props> = (props) => {
                 scroller's own edge. */}
             <div class="flex flex-col px-[5px] py-[3px]">
               <For each={rows()}>
-                {(device) => (
-                  <div
-                    data-device-row={device.id}
-                    onPointerMove={(event) => moveCursorTo(event.currentTarget)}
-                    class={[
-                      'device-row pr-3',
-                      {
-                        'is-cursor bg-cursor shadow-cursor': cursorRowId() === device.id,
-                        // The row's entrance animation leaves an identity
-                        // transform on it, and any transform but `none` makes
-                        // the row a stacking context — which traps its own
-                        // menu inside it, so the rows BELOW painted their
-                        // last-seen figure and their own dots straight over
-                        // the open menu. Raising the whole row for as long as
-                        // it owns a menu lifts the menu with it.
-                        'z-20': openMenuDeviceId() === device.id,
-                      },
-                    ]}
-                  >
-                    <button
-                      type="button"
-                      // No focus ring: the row's own highlight is this button's
-                      // focus indicator, and drawing both put a rectangle
-                      // inside a bar that already says the same thing.
-                      class="grid min-w-0 flex-1 cursor-pointer grid-cols-[14px_minmax(0,1fr)_auto] items-center gap-x-3 border-none bg-transparent px-3 py-[9px] text-left outline-none transition-opacity duration-fast active:opacity-75 aria-busy:cursor-wait aria-busy:active:opacity-100 motion-reduce:transition-none"
-                      aria-busy={ariaBool(rowBusy(device))}
-                      aria-disabled={ariaBool(rowBusy(device))}
-                      title={
-                        device.status === 'offline'
-                          ? `Start ${device.name}`
-                          : `Connect to ${device.name}`
-                      }
-                      // One click does the obvious thing for the row's state:
-                      // connect when it is reachable, start it when it is not. A
-                      // stopped box otherwise looks dead, which is exactly how
-                      // the reaper used to strand one.
-                      //
-                      // A degraded daemon connects rather than starts: its lease
-                      // is still held, so the machine is running and starting it
-                      // would POST against a box that is already up. Connecting
-                      // while the carrier is away still fails with a 503 until it
-                      // reattaches — the command is refused, not parked.
-                      onClick={() => activateRow(device)}
+                {(device) => {
+                  // The name and the caption cut off at a phone's width; the
+                  // row's button, the one stop in the row, offers them whole.
+                  const clip = createClipWatch();
+                  return (
+                    <div
+                      data-device-row={device.id}
+                      // A mouse, not a finger: a touch that scrolls the list
+                      // passes over rows it is not choosing.
+                      onPointerMove={(event) => {
+                        if (event.pointerType === 'mouse') moveCursorTo(event.currentTarget);
+                      }}
+                      class={[
+                        'device-row pr-3',
+                        {
+                          'is-cursor bg-cursor shadow-cursor': cursorRowId() === device.id,
+                          // The row's entrance animation leaves an identity
+                          // transform on it, and any transform but `none` makes
+                          // the row a stacking context — which traps its own
+                          // menu inside it, so the rows BELOW painted their
+                          // last-seen figure and their own dots straight over
+                          // the open menu. Raising the whole row for as long as
+                          // it owns a menu lifts the menu with it.
+                          'z-20': openMenuDeviceId() === device.id,
+                        },
+                      ]}
                     >
-                      <StatusGlyph
-                        status={rowStatus(device)}
-                        confirmed={presenceVerified()}
-                        label={statusLabel(rowStatus(device), rowPresence())}
-                      />
-                      <span class="flex min-w-0 flex-col gap-[2px]">
-                        <span class="flex min-w-0 items-center gap-2">
-                          <span class="row-name">{device.name}</span>
-                          <Show when={hasDuplicate(device)}>
-                            <span class="chip-warn h-[17px] shrink-0 px-[6px] text-[10px]">
-                              duplicate
-                            </span>
-                          </Show>
-                          <Show when={hasUpdateAvailable(device)}>
-                            <span
-                              ref={tooltip(
-                                () =>
-                                  `Runs ${device.version}. It updates to ${props.serverRelease} on its next connection.`,
-                                { describe: true },
-                              )}
-                              class="chip-accent h-[17px] shrink-0 px-[6px] text-[10px]"
-                            >
-                              ↑ {props.serverRelease}
-                            </span>
-                          </Show>
-                        </span>
-                        <span class="row-meta">{rowSubtitle(device)}</span>
-                      </span>
-                      <span
-                        ref={tooltip(
-                          () =>
-                            device.lastSeen === null
-                              ? ''
-                              : `Last seen ${formatExactTime(device.lastSeen)}`,
-                          { describe: true },
-                        )}
-                        class="row-num"
-                      >
-                        {rowAge(device)}
-                      </span>
-                    </button>
-
-                    <div class="relative shrink-0" data-device-menu-root={device.id}>
                       <button
-                        id={`device-menu-button-${device.id}`}
+                        ref={tooltip(() => rowTooltip(device, clip.clipped()))}
                         type="button"
-                        aria-haspopup="menu"
-                        aria-expanded={ariaBool(openMenuDeviceId() === device.id)}
-                        aria-controls={`device-menu-${device.id}`}
-                        aria-label={`Machine actions for ${device.name}`}
-                        disabled={isConnecting(device) || props.operation !== null}
-                        // 16 px of glyph, 44 px of target: on a phone this is
-                        // the only way to rename or remove, so the press area
-                        // is the button's `after:`, as every `btn` has.
-                        class="focusable relative grid h-6 w-4 cursor-pointer place-items-center border-none bg-transparent text-[14px] leading-none text-faint transition-[color] duration-tint hover:text-ink motion-reduce:transition-none after:(content-empty absolute left-1/2 top-1/2 h-11 w-11 -translate-x-1/2 -translate-y-1/2)"
-                        onClick={() => toggleMenu(device.id)}
+                        // No focus ring: the row's own highlight is this button's
+                        // focus indicator, and drawing both put a rectangle
+                        // inside a bar that already says the same thing.
+                        class="flex min-w-0 flex-1 cursor-pointer border-none bg-transparent p-0 text-left outline-none transition-opacity duration-fast active:opacity-75 aria-busy:cursor-wait aria-busy:active:opacity-100 motion-reduce:transition-none"
+                        aria-busy={ariaBool(rowBusy(device))}
+                        aria-disabled={ariaBool(rowBusy(device))}
+                        // The figure and the chip abbreviate these; a screen
+                        // reader, a keyboard and a phone get them here, where
+                        // the tooltip is not.
+                        aria-description={rowFacts(device) || undefined}
+                        // ui-allow title: the suite finds a machine by this, so
+                        // it stays; the browser's tooltip for it does not (see
+                        // the cell below).
+                        title={
+                          device.status === 'offline'
+                            ? `Start ${device.name}`
+                            : `Connect to ${device.name}`
+                        }
+                        // One click does the obvious thing for the row's state:
+                        // connect when it is reachable, start it when it is not. A
+                        // stopped box otherwise looks dead, which is exactly how
+                        // the reaper used to strand one.
+                        //
+                        // A degraded daemon connects rather than starts: its lease
+                        // is still held, so the machine is running and starting it
+                        // would POST against a box that is already up. Connecting
+                        // while the carrier is away still fails with a 503 until it
+                        // reattaches — the command is refused, not parked.
+                        onClick={() => activateRow(device)}
                       >
-                        ⋯
-                      </button>
-                      <Show when={openMenuDeviceId() === device.id}>
-                        <div
-                          id={`device-menu-${device.id}`}
-                          role="menu"
-                          aria-label={`Actions for ${device.name}`}
-                          onKeyDown={onMenuKeyDown}
-                          class="menu absolute right-0 top-6 z-10 origin-top-right animate-[menu-in_140ms_cubic-bezier(0.23,1,0.32,1)] motion-reduce:animate-none"
+                        {/* The whole face of the button, with an empty `title`
+                          of its own: a descendant's title, even an empty one,
+                          is the one the browser shows, so the row's title
+                          stays for the suite without a native tooltip opening
+                          beside the row's own. */}
+                        <span
+                          // ui-allow title: empty, to silence the row's own
+                          // title under the pointer, not to show one.
+                          title=""
+                          class="grid min-w-0 flex-1 grid-cols-[14px_minmax(0,1fr)_auto] items-center gap-x-3 px-3 py-[9px]"
                         >
-                          <button
-                            type="button"
-                            role="menuitem"
-                            class="btn-menuitem"
-                            onClick={() => openRename(device)}
+                          <StatusGlyph
+                            status={rowStatus(device)}
+                            confirmed={presenceVerified()}
+                            label={statusLabel(rowStatus(device), rowPresence())}
+                          />
+                          <span class="flex min-w-0 flex-col gap-[2px]">
+                            <span class="flex min-w-0 items-center gap-2">
+                              <span ref={clip.watch} class="row-name">
+                                {device.name}
+                              </span>
+                              <Show when={hasDuplicate(device)}>
+                                <span class="chip-warn h-[17px] shrink-0 px-[6px] text-[10px]">
+                                  duplicate
+                                </span>
+                              </Show>
+                              <Show when={hasUpdateAvailable(device)}>
+                                <span
+                                  ref={tooltip(
+                                    () =>
+                                      `Runs ${device.version}. It updates to ${props.serverRelease} on its next connection.`,
+                                  )}
+                                  class="chip-accent h-[17px] shrink-0 px-[6px] text-[10px]"
+                                >
+                                  ↑ {props.serverRelease}
+                                </span>
+                              </Show>
+                            </span>
+                            <span ref={clip.watch} class="row-meta">
+                              {rowSubtitle(device)}
+                            </span>
+                          </span>
+                          <span
+                            ref={tooltip(() =>
+                              device.lastSeen === null
+                                ? ''
+                                : `Last seen ${formatExactTime(device.lastSeen)}`,
+                            )}
+                            class="row-num"
                           >
-                            Rename <span class="kbd keys-only">r</span>
-                          </button>
-                          <div class="menu-sep" />
-                          {/* A destructive action is not a row. Rows are
+                            {rowAge(device)}
+                          </span>
+                        </span>
+                      </button>
+
+                      <div class="relative shrink-0" data-device-menu-root={device.id}>
+                        <button
+                          id={`device-menu-button-${device.id}`}
+                          type="button"
+                          aria-haspopup="menu"
+                          aria-expanded={ariaBool(openMenuDeviceId() === device.id)}
+                          aria-controls={`device-menu-${device.id}`}
+                          aria-label={`Machine actions for ${device.name}`}
+                          // Unavailable, not disabled: focus stays on it, and
+                          // the reason is there to be read.
+                          aria-disabled={ariaBool(menuUnavailable(device))}
+                          aria-describedby={
+                            isConnecting(device)
+                              ? 'device-menu-connecting'
+                              : props.operation !== null
+                                ? 'device-menu-busy'
+                                : undefined
+                          }
+                          // 16 px of glyph, 44 px of target: on a phone this is
+                          // the only way to rename or remove, so the press area
+                          // is the button's `after:`, as every `btn` has.
+                          class="focusable relative grid h-6 w-4 cursor-pointer place-items-center border-none bg-transparent text-[14px] leading-none text-meta transition-[color,opacity] duration-tint hover:text-ink aria-disabled:(cursor-not-allowed opacity-45) motion-reduce:transition-none after:(content-empty absolute left-1/2 top-1/2 h-11 w-11 -translate-x-1/2 -translate-y-1/2)"
+                          onClick={() => toggleMenu(device)}
+                        >
+                          ⋯
+                        </button>
+                        <Show when={openMenuDeviceId() === device.id}>
+                          <div
+                            ref={rovingFocus({ axis: 'vertical' })}
+                            id={`device-menu-${device.id}`}
+                            role="menu"
+                            aria-label={`Actions for ${device.name}`}
+                            onKeyDown={onMenuKeyDown}
+                            class={[
+                              'menu absolute right-0 z-10 animate-[menu-in_140ms_cubic-bezier(0.23,1,0.32,1)] motion-reduce:animate-none',
+                              menuAbove()
+                                ? 'bottom-6 origin-bottom-right'
+                                : 'top-6 origin-top-right',
+                            ]}
+                          >
+                            <button
+                              type="button"
+                              role="menuitem"
+                              class="btn-menuitem"
+                              onClick={() => openRename(device)}
+                            >
+                              Rename <span class="kbd keys-only">r</span>
+                            </button>
+                            <div class="menu-sep" />
+                            {/* A destructive action is not a row. Rows are
                               navigation, and a row that deletes something must
                               not look like a row that opens something, so it
                               leaves the row vocabulary for a formed button
                               below the separator. */}
-                          {/* No horizontal inset, and the same 9px of padding
+                            {/* No horizontal inset, and the same 9px of padding
                               the rows above use: a formed button with the
                               menu-item's own padding puts its key cap on the
                               same vertical line as theirs, which is the only
                               thing in a two-item menu the eye has to compare. */}
-                          <div class="pt-1">
-                            <HoldButton
-                              id={`device-remove-${device.id}`}
-                              role="menuitem"
-                              holdKey="x"
-                              class="btn-danger btn-sm w-full justify-between px-[9px]"
-                              onConfirm={() => removeDevice(device)}
-                            >
-                              Hold to remove <span class="kbd keys-only">x</span>
-                            </HoldButton>
+                            <div class="pt-1">
+                              <HoldButton
+                                id={`device-remove-${device.id}`}
+                                role="menuitem"
+                                holdKey="x"
+                                class="btn-danger btn-sm w-full justify-between px-[9px]"
+                                onConfirm={() => removeDevice(device)}
+                              >
+                                Hold to remove <span class="kbd keys-only">x</span>
+                              </HoldButton>
+                            </div>
                           </div>
-                        </div>
-                      </Show>
+                        </Show>
+                      </div>
                     </div>
-                  </div>
-                )}
+                  );
+                }}
               </For>
             </div>
           </Match>
@@ -1162,6 +1314,27 @@ const DeviceList: Component<Props> = (props) => {
         </Switch>
       </div>
 
+      {/* Below the rows, not above them: arriving above, it pushed every row
+          down under the pointer. Here it takes its height from the bottom of
+          the scroller, and the rows stay where they are. The region is mounted
+          with the screen, so the message arriving in it is announced. */}
+      <div role="alert" class="shrink-0 px-4">
+        <Show when={props.error.length > 0}>
+          <div class="alert-bad my-2">{props.error}</div>
+        </Show>
+      </div>
+      <span class="sr-only" role="status">
+        {linkAnnouncement()}
+      </span>
+      {/* The reasons a row's actions button is unavailable, for its
+          `aria-describedby`; hidden, and read only through that. */}
+      <span id="device-menu-busy" hidden>
+        Another change is in progress
+      </span>
+      <span id="device-menu-connecting" hidden>
+        Connecting to this machine
+      </span>
+
       <Show when={props.machineUsage}>
         {(usage) => (
           <div class="shrink-0 px-3 py-2 text-[11px] text-meta" role="status" data-machine-usage>
@@ -1178,7 +1351,7 @@ const DeviceList: Component<Props> = (props) => {
         linkCommandStatus={props.linkCommandStatus}
         onApprove={props.onOpenLinkApproval}
         onCopyCommand={() => void copyLinkCommand()}
-        onRefresh={props.onRefreshLink}
+        onRefresh={refreshLink}
       />
     </section>
   );
@@ -1212,6 +1385,7 @@ const AddMachineFooter: Component<{
   let panelEl!: HTMLDivElement;
   let reveal: ReturnType<typeof animate> | null = null;
   onCleanup(() => reveal?.stop());
+  const [open, setOpen] = createSignal(!props.hasDevices);
 
   return (
     <details
@@ -1224,44 +1398,74 @@ const AddMachineFooter: Component<{
       // opens itself as the screen's only action and arrives with the screen,
       // under the screen's own fade, which a second fade would multiply.
       onToggle={() => {
+        setOpen(detailsEl.open);
         if (!detailsEl.open || !props.hasDevices) return;
         reveal?.stop();
         reveal = revealDisclosure(panelEl);
       }}
     >
-      <summary class="cursor-pointer select-none">
+      {/* Named for what it opens, not for the key hints that share its line;
+        inset ring, because the frame's `overflow: hidden` shears an outer one
+        at the screen's bottom edge. */}
+      <summary aria-label="Add a machine" class="focusable-inset cursor-pointer select-none">
         <div class="hintbar">
-          <Show
-            when={props.hasDevices}
-            fallback={
+          {/* The hints teach keys; they are not part of the control. A click
+            on one does not toggle the panel, and a screen reader skips them:
+            the help sheet (`?`) lists the same keys. */}
+          <span class="contents" aria-hidden="true" onClick={(event) => event.preventDefault()}>
+            <Show
+              when={props.hasDevices}
+              fallback={
+                <span class="hint keys-only">
+                  <span class="kbd">?</span> all
+                </span>
+              }
+            >
+              <span class="hint keys-only">
+                <span class="kbd">j</span>
+                <span class="kbd">k</span> move
+              </span>
+              <span class="hint keys-only">
+                <span class="kbd">↵</span> connect
+              </span>
+              {/* Moving and connecting are what this screen is for, and `?` is how
+                everything else is found. `n` stays bound and stays in the help
+                sheet and the palette; making a box is not a thing anyone needs
+                reminding of on every visit. */}
               <span class="hint keys-only">
                 <span class="kbd">?</span> all
               </span>
-            }
-          >
-            <span class="hint keys-only">
-              <span class="kbd">j</span>
-              <span class="kbd">k</span> move
-            </span>
-            <span class="hint keys-only">
-              <span class="kbd">↵</span> connect
-            </span>
-            {/* Moving and connecting are what this screen is for, and `?` is how
-              everything else is found. `n` stays bound and stays in the help
-              sheet and the palette; making a box is not a thing anyone needs
-              reminding of on every visit. */}
-            <span class="hint keys-only">
-              <span class="kbd">?</span> all
-            </span>
-          </Show>
+            </Show>
+          </span>
           {/* The chevron turns to point at what it opened. A disclosure whose
             marker never moves reads as a link to somewhere else, so the panel
             appearing below is a surprise rather than the thing it just did. */}
+          {/* With the panel folded, `y` has no button on screen to show its
+            outcome, so the label says it in its own cell, sized by the longer
+            of the two. A failed copy opens the panel on the selected command
+            instead. */}
           <span
             data-add-machine-summary
             class="ml-auto inline-flex items-center gap-[6px] text-[11.5px] font-medium text-body"
           >
-            Add a machine
+            <span class="swap-inline">
+              <span data-on={open() || props.copyState !== 'command'}>Add a machine</span>
+              <span data-on={!open() && props.copyState === 'command'}>
+                <svg
+                  aria-hidden="true"
+                  viewBox="0 0 16 16"
+                  class="tick-draw h-3 w-3"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.9"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <path pathLength="1" d="m3 8.5 3 3 7-7" />
+                </svg>
+                Copied
+              </span>
+            </span>
             <span
               class="add-machine-chevron text-[14px] leading-none text-faint"
               aria-hidden="true"
@@ -1288,16 +1492,28 @@ const AddMachineFooter: Component<{
           <button type="button" onClick={props.onApprove} class="btn-ghost btn-sm">
             Approve
           </button>
-          {/* Disabled rather than absent until there is something to copy.
+          {/* Unavailable rather than absent until there is something to copy.
             Mounting them on arrival reflowed the whole row a second after the
             screen appeared, which moved the Refresh button out from under a
             pointer already travelling towards it. Every outcome shares the
             label's cell and none is wider than the label, so the tick arriving
-            cannot widen the button and wrap Refresh off a 360px row. */}
+            cannot widen the button and wrap Refresh off a 360px row.
+            Unavailable, not disabled: it stays reachable and is described by
+            whatever stands in the command's place (preparing, failed, the
+            machine limit), and copying refuses an empty command. */}
           <button
             type="button"
             onClick={props.onCopyCommand}
-            disabled={props.linkCommand.length === 0}
+            aria-disabled={ariaBool(props.linkCommand.length === 0)}
+            aria-describedby={
+              props.linkCommand.length > 0
+                ? undefined
+                : props.linkCommandStatus === 'limited'
+                  ? 'link-command-limited'
+                  : props.linkCommandStatus === 'error'
+                    ? 'link-command-error'
+                    : 'link-command-preparing'
+            }
             class="btn-primary btn-sm"
           >
             <span class="swap-inline">
@@ -1327,16 +1543,19 @@ const AddMachineFooter: Component<{
             changes to "Refreshing…" is a moving target for a screen reader and
             for the suite, and `aria-busy` says the same thing without moving
             anything. */}
+          {/* Unavailable while the command is on its way, never `disabled`:
+            the press that started a refresh must not drop focus to the page.
+            `onRefresh` refuses a second one. */}
           <button
             type="button"
             onClick={props.onRefresh}
-            disabled={
-              props.linkCommandStatus === 'loading' || props.linkCommandStatus === 'refreshing'
-            }
+            aria-disabled={ariaBool(
+              props.linkCommandStatus === 'loading' || props.linkCommandStatus === 'refreshing',
+            )}
             ref={tooltip(() => 'Refresh the link command')}
             aria-label="Refresh"
             aria-busy={ariaBool(props.linkCommandStatus === 'refreshing')}
-            class="btn-icon btn-chrome ml-auto h-[26px] w-[26px] shrink-0 disabled:cursor-wait"
+            class="btn-icon btn-chrome ml-auto h-[26px] w-[26px] shrink-0"
           >
             <Show
               when={props.linkCommandStatus === 'refreshing'}
@@ -1377,7 +1596,7 @@ const AddMachineFooter: Component<{
         <Show
           when={props.linkCommandStatus !== 'limited'}
           fallback={
-            <p class="text-[12px] leading-[1.5] text-meta" role="status">
+            <p id="link-command-limited" class="text-[12px] leading-[1.5] text-meta" role="status">
               Machine limit reached. Unlink a machine from its menu to add another. Hosted boxes do
               not count toward this limit.
             </p>
@@ -1386,7 +1605,10 @@ const AddMachineFooter: Component<{
           <Show
             when={props.linkCommandStatus !== 'error'}
             fallback={
-              <div class="flex min-h-10 items-center rounded-sm border border-solid border-line2 bg-panel px-3 py-[9px] font-mono text-[12px] leading-[1.5] text-badink">
+              <div
+                id="link-command-error"
+                class="flex min-h-10 items-center rounded-sm border border-solid border-line2 bg-panel px-3 py-[9px] font-mono text-[12px] leading-[1.5] text-badink"
+              >
                 Link command unavailable. Refresh to try again.
               </div>
             }
@@ -1420,7 +1642,7 @@ const AddMachineFooter: Component<{
             props.linkCommandStatus !== 'limited'
           }
         >
-          <span class="sr-only" role="status">
+          <span id="link-command-preparing" class="sr-only" role="status">
             Preparing link command
           </span>
         </Show>

@@ -28,6 +28,8 @@ export interface TransportStartEvents {
   metrics(metrics: Metrics): void;
   linkTick(tick: LinkTick): void;
   signalingStatus(status: SignalingStatus): void;
+  /** A recovery attempt failed: `failures` consecutive, from one. */
+  retryScheduled(failures: number): void;
   dormant(isDormant: boolean): void;
   upgradeOutcome(report: BrowserUpgradeReport): void;
   /** The committed signaling carrier proved `address`: main's network visit follows it. */
@@ -69,6 +71,9 @@ export function createTransportStartEvents(
     },
     signalingStatus(status): void {
       post({ kind: 'signaling_status', startId, status });
+    },
+    retryScheduled(failures): void {
+      post({ kind: 'retry_scheduled', startId, failures });
     },
     dormant(isDormant): void {
       post({ kind: 'dormant', startId, isDormant });

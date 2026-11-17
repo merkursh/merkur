@@ -6,6 +6,7 @@ import {
   createSignal,
   onSettled,
 } from 'solid-js';
+import { ariaBool } from '../lib/aria';
 import { createOwnedAnimationFrame, createOwnedTimeout } from '../lib/owned-scheduled-callback';
 import type { ConnectionQuality, LinkState } from '../session/session-state';
 import {
@@ -39,13 +40,25 @@ const IDLE_QUALITY: ConnectionQuality = {
   seq: 0,
 };
 
+/**
+ * A state as the readout draws it, in at most 15 characters: the readout keeps
+ * 15ch whatever it says, so the header never reflows and the strip beside it
+ * never moves. The whole sentence is the accessible name and the title.
+ */
 const stateLabel = (state: LinkState): string => {
-  if (state === 'relay-paused')
-    return 'Relay paused for the month · direct connection works when available';
-  if (state === 'relay-stopped') return 'Relay monthly budget exhausted';
+  if (state === 'relay-paused') return 'Relay paused';
+  if (state === 'relay-stopped') return 'Relay exhausted';
   if (state === 'connecting') return 'Connecting';
   if (state === 'reconnecting' || state === 'dormant') return 'Reconnecting';
   return 'Disconnected';
+};
+
+const stateSentence = (state: LinkState): string => {
+  if (state === 'relay-paused') {
+    return 'Relay paused for the month · direct connection works when available';
+  }
+  if (state === 'relay-stopped') return 'Relay monthly budget exhausted';
+  return stateLabel(state);
 };
 
 const formatBytes = (n: number): string => {
@@ -55,12 +68,24 @@ const formatBytes = (n: number): string => {
   return `${scaled < 100 ? scaled.toFixed(1) : Math.round(scaled)}${unit}`;
 };
 
-const readoutFigure = (q: ConnectionQuality): string => {
-  if (q.state !== 'ready') return stateLabel(q.state);
+const readyFigure = (q: ConnectionQuality): string => {
   const path = q.path === 'direct' ? 'Direct' : q.path === 'relay' ? 'Relay' : '';
   if (q.rttMs === null) return path || '—';
   return `${path ? `${path} · ` : ''}${Math.round(q.rttMs)}ms`;
 };
+
+const readoutFigure = (q: ConnectionQuality): string =>
+  q.state === 'ready' ? readyFigure(q) : stateLabel(q.state);
+
+const readoutSentence = (q: ConnectionQuality): string =>
+  q.state === 'ready' ? readyFigure(q) : stateSentence(q.state);
+
+/**
+ * Recent display recovery, which the figure's colour also shows: said in a
+ * word as well, because a colour alone says nothing to someone who cannot
+ * tell amber from green.
+ */
+const recovering = (q: ConnectionQuality): boolean => q.state === 'ready' && q.degraded;
 
 const readoutColor = (q: ConnectionQuality): string =>
   q.state === 'ready' ? healthColor(q.rttMs, q.degraded) : IDLE_COLOR;
@@ -118,6 +143,16 @@ const LinkStatus: Component<Props> = (props) => {
   const [rxBytes, setRxBytes] = createSignal(0);
   const [motionReduced, setMotionReduced] = createSignal(false);
   const [mounted, setMounted] = createSignal(false);
+  // A tap swaps the figure for what was sent and received: the strip's
+  // legend and its totals, which touch has no tooltip to show.
+  const [trafficShown, setTrafficShown] = createSignal(false);
+  let showTraffic = false;
+  let repaintReadout: (() => void) | null = null;
+  function toggleTraffic(): void {
+    showTraffic = !showTraffic;
+    setTrafficShown(showTraffic);
+    repaintReadout?.();
+  }
 
   const byteDescription = createMemo(
     () =>
@@ -129,7 +164,7 @@ const LinkStatus: Component<Props> = (props) => {
   );
   const description = createMemo(
     () =>
-      `${readoutFigure(quality())}. Traffic: sent above, received below. ` +
+      `${readoutSentence(quality())}. Traffic: sent above, received below. ` +
       byteDescription() +
       recoveryDescription(),
   );
@@ -182,7 +217,8 @@ const LinkStatus: Component<Props> = (props) => {
       let currentRx = 0;
       let readoutAt = Number.NEGATIVE_INFINITY;
       let readoutDirty = false;
-      let shownTotal = 0;
+      let shownTx = 0;
+      let shownRx = 0;
       let drawingDirty = true;
       let textDirty = true;
       let font: LinkReadoutFont | null = null;
@@ -200,7 +236,8 @@ const LinkStatus: Component<Props> = (props) => {
       function flushReadout(at: number): void {
         setTxBytes(currentTx);
         setRxBytes(currentRx);
-        shownTotal = currentTx + currentRx;
+        shownTx = currentTx;
+        shownRx = currentRx;
         readoutDirty = false;
         readoutAt = at;
         textDirty = true;
@@ -208,9 +245,13 @@ const LinkStatus: Component<Props> = (props) => {
 
       function paintReadout(): void {
         font ??= readReadoutFont(readoutCanvas, textCtx);
-        const figure = readoutFigure(currentQuality);
-        const total = `Σ${formatBytes(shownTotal)}`;
-        const nextWidth = linkReadoutWidth(textCtx, font, figure, total);
+        const figure = showTraffic
+          ? `↑${formatBytes(shownTx)} ↓${formatBytes(shownRx)}`
+          : readoutFigure(currentQuality);
+        const total = `Σ${formatBytes(shownTx + shownRx)}${recovering(currentQuality) ? ' resync' : ''}`;
+        // 15ch, and never more: every line is written to fit it, and a width
+        // that followed the text would move the strip and reflow the header.
+        const nextWidth = linkReadoutWidth(textCtx, font, '', '');
         const nextHeight = Math.ceil(font.lineHeight * 2);
         if (nextWidth !== textWidth || nextHeight !== textHeight) {
           textWidth = nextWidth;
@@ -221,7 +262,14 @@ const LinkStatus: Component<Props> = (props) => {
           readout.height = Math.max(1, Math.round(textHeight * pixelRatio));
           textCtx.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
         }
-        drawLinkReadout(textCtx, font, textWidth, figure, total, readoutColor(currentQuality));
+        drawLinkReadout(
+          textCtx,
+          font,
+          textWidth,
+          figure,
+          total,
+          showTraffic ? IDLE_COLOR : readoutColor(currentQuality),
+        );
       }
 
       const scheduler = createLinkStripScheduler({
@@ -279,6 +327,7 @@ const LinkStatus: Component<Props> = (props) => {
           }
           textDirty = textDirty || readoutFigure(before) !== readoutFigure(next);
           textDirty = textDirty || readoutColor(before) !== readoutColor(next);
+          textDirty = textDirty || recovering(before) !== recovering(next);
           currentQuality = next;
           setQuality(next);
         }
@@ -343,6 +392,10 @@ const LinkStatus: Component<Props> = (props) => {
       }
       resizeCanvas();
       window.addEventListener('resize', resizeCanvas);
+      repaintReadout = () => {
+        textDirty = true;
+        scheduler.invalidate();
+      };
 
       // The terminal screen may set no other text in the mono face, and a
       // canvas never asks for a font to load; measure again once it has.
@@ -384,6 +437,7 @@ const LinkStatus: Component<Props> = (props) => {
 
       return () => {
         disposed = true;
+        repaintReadout = null;
         detach();
         scheduler.pause();
         observer.disconnect();
@@ -393,12 +447,24 @@ const LinkStatus: Component<Props> = (props) => {
     },
   );
 
+  // A button so touch and the keyboard reach the totals: a tap or Enter swaps
+  // the figure line for them. Its press leaves focus where it was, in the
+  // terminal; the keyboard reaches it by Tab.
   return (
-    <div
-      class="flex shrink-0 items-center gap-2.5"
-      role="img"
+    <button
+      type="button"
+      class="focusable relative flex shrink-0 cursor-pointer items-center gap-2.5 rounded-xs border-none bg-transparent p-0 text-inherit tap-transparent after:(content-empty absolute inset-x-0 top-1/2 h-11 -translate-y-1/2)"
       aria-label={description()}
+      aria-pressed={ariaBool(trafficShown())}
+      // ui-allow title: e2e reads the traffic figures from it (`Sent …`,
+      // `Received <n> B`); a tap or Enter shows the same figures on the canvas.
       title={description()}
+      // Not on `pointerdown`: WebKit may then withhold the tap's click.
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={(event) => {
+        event.stopPropagation();
+        toggleTraffic();
+      }}
     >
       <canvas
         ref={(canvas) => {
@@ -413,7 +479,7 @@ const LinkStatus: Component<Props> = (props) => {
         }}
         class="block shrink-0 font-mono text-[12px] leading-[1.25] frame:text-[14px]"
       />
-    </div>
+    </button>
   );
 };
 

@@ -130,11 +130,12 @@ test('touch paste 6: 24 KB paste remains byte ordered', async ({ page, linkedDae
   await expectOutput(output, 'touch-paste-6-ok', 25_000);
 });
 
+// Each key by the name a screen reader gives it, which is not always its glyph.
 const TOOLBAR_BYTE_CASES = [
-  ['escape', 'Esc', 1, '1b'],
+  ['escape', 'Escape', 1, '1b'],
   ['tab', 'Tab', 1, '09'],
-  ['page-up', 'PgUp', 4, '1b5b357e'],
-  ['page-down', 'PgDn', 4, '1b5b367e'],
+  ['page-up', 'Page Up', 4, '1b5b357e'],
+  ['page-down', 'Page Down', 4, '1b5b367e'],
 ] as const;
 
 for (const [index, [name, label, byteCount, expectedHex]] of TOOLBAR_BYTE_CASES.entries()) {

@@ -1,12 +1,32 @@
-import { type Component, createMemo, For, Show } from 'solid-js';
+import { type Component, createEffect, createMemo, createSignal, For, flush, Show } from 'solid-js';
 
 import type { BrowserSessionRecord } from '../auth/account-api';
 import HoldButton from '../components/HoldButton';
+import MessageSlot from '../components/MessageSlot';
 import StatusGlyph from '../components/StatusGlyph';
 import { ariaBool } from '../lib/aria';
 
 /** Shared by the control and the skeleton that reserves its footprint. */
 const REVOKE_OTHERS_CLASS = 'btn-ghost btn-sm';
+
+/** Every error the controller raises, so the slot is their height from the start. */
+const SESSION_ERRORS = [
+  'Unable to load browser sessions.',
+  'Unable to revoke that browser session.',
+  'Unable to revoke other browser sessions.',
+] as const;
+
+/** The busy key of the control that revokes every other browser at once. */
+const OTHERS = '*';
+
+/**
+ * The skeleton's bones appear this long after the list began loading (the
+ * `.skeleton-late` delay in the stylesheet), and once they have, they stay at
+ * least `SKELETON_HOLD_MS`: an answer that lands a moment after they appear
+ * would otherwise flash them.
+ */
+const SKELETON_DELAY_MS = 400;
+const SKELETON_HOLD_MS = 200;
 
 interface Props {
   readonly activeDelegationIds: readonly string[] | null;
@@ -35,18 +55,113 @@ const SessionSettings: Component<Props> = (props) => {
   const otherSessions = (): readonly BrowserSessionRecord[] =>
     visibleSessions().filter((session) => !session.current);
 
+  /** The revocations confirmed and not yet answered, by delegation id or `OTHERS`. */
+  const [acting, setActing] = createSignal<ReadonlySet<string>>(new Set());
+  const [announcement, setAnnouncement] = createSignal('');
+  let othersListEl: HTMLDivElement | undefined;
+  let othersHeadingEl: HTMLHeadingElement | undefined;
+
+  function markActing(key: string, on: boolean): void {
+    setActing((current) => {
+      const next = new Set(current);
+      if (on) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  }
+
+  /**
+   * Revoking removes the row, and the hold control in it had focus. The next
+   * row's control takes it, else the previous one's, else the list's heading,
+   * so a keyboard carries on from where it was rather than from the top.
+   */
+  function refocusOthers(index: number): void {
+    // Moved on already (a pointer elsewhere, a key while it ran): left alone. A
+    // control now disabled for having nothing left to revoke is not "on".
+    const active = document.activeElement;
+    if (
+      active !== null &&
+      active !== document.body &&
+      active.isConnected &&
+      !active.matches(':disabled')
+    ) {
+      return;
+    }
+    const controls = Array.from(
+      othersListEl?.querySelectorAll<HTMLButtonElement>('[data-session-row] button') ?? [],
+    );
+    (controls[index] ?? controls[index - 1] ?? othersHeadingEl)?.focus();
+  }
+
+  async function revokeOne(session: BrowserSessionRecord): Promise<void> {
+    const name = describeClient(session);
+    const index = otherSessions().findIndex((other) => other.delegationId === session.delegationId);
+    markActing(session.delegationId, true);
+    try {
+      await props.onRevoke(session.delegationId);
+    } catch {
+      // The slot above says what failed; the row and its control stay.
+      return;
+    } finally {
+      markActing(session.delegationId, false);
+    }
+    // The list re-read before the promise settled; let the row leave first. The
+    // region empties in the same flush, so the same words twice are heard twice.
+    setAnnouncement('');
+    flush();
+    setAnnouncement(`Revoked ${name}`);
+    refocusOthers(index);
+  }
+
+  async function revokeOthers(): Promise<void> {
+    markActing(OTHERS, true);
+    try {
+      await props.onRevokeOthers();
+    } catch {
+      return;
+    } finally {
+      markActing(OTHERS, false);
+    }
+    setAnnouncement('');
+    flush();
+    setAnnouncement('Revoked every other browser');
+    refocusOthers(0);
+  }
+
+  // The skeleton's minimum hold, counted from when its bones appeared.
+  const waiting = (): boolean => props.pending && visibleSessions().length === 0;
+  const [holding, setHolding] = createSignal(false);
+  let waitStartedAt: number | null = null;
+  createEffect(waiting, (now) => {
+    if (now) {
+      waitStartedAt ??= performance.now();
+      return;
+    }
+    if (waitStartedAt === null) return;
+    const shownFor = performance.now() - waitStartedAt - SKELETON_DELAY_MS;
+    waitStartedAt = null;
+    if (shownFor <= 0 || shownFor >= SKELETON_HOLD_MS) return;
+    setHolding(true);
+    const timer = setTimeout(() => setHolding(false), SKELETON_HOLD_MS - shownFor);
+    return () => clearTimeout(timer);
+  });
+
   return (
     <>
-      <Show when={props.error.length > 0}>
-        <div class="alert-bad" role="alert">
-          {props.error}
-        </div>
-      </Show>
-
-      <Show
-        when={!props.pending || visibleSessions().length > 0}
-        fallback={<SessionSettingsSkeleton />}
+      {/* The description and the error share one cell as tall as the longest
+          error, so a failure never pushes the lists down under the pointer. */}
+      <MessageSlot
+        error={props.error}
+        reserve={SESSION_ERRORS}
+        class="shrink-0 text-[12.5px] leading-[1.5] text-meta frame:text-[14px]"
       >
+        Every browser signed in to this account. Revoking one signs it out.
+      </MessageSlot>
+      <p class="sr-only" role="status">
+        {announcement()}
+      </p>
+
+      <Show when={!waiting() && !holding()} fallback={<SessionSettingsSkeleton />}>
         <Show
           when={visibleSessions().length > 0}
           fallback={
@@ -64,7 +179,7 @@ const SessionSettings: Component<Props> = (props) => {
                 <div class="pref-group">
                   <BrowserSessionRow
                     session={session()}
-                    pending={props.pending}
+                    busy={false}
                     active={activeSessions().has(session().delegationId)}
                     confirmed={props.activeDelegationIds !== null}
                   />
@@ -75,21 +190,27 @@ const SessionSettings: Component<Props> = (props) => {
 
           <section class="flex flex-col gap-2" aria-labelledby="other-browsers-heading">
             <div class="flex items-center justify-between gap-2">
-              <h2 id="other-browsers-heading" class="eyebrow">
+              <h2
+                ref={othersHeadingEl}
+                id="other-browsers-heading"
+                tabindex="-1"
+                class="eyebrow rounded-xs focusable"
+              >
                 Other browsers
               </h2>
               {/* Signing every other browser out is as final as removing a
                   machine, so it asks the same way: a hold, not a click. */}
               <HoldButton
                 label="Hold to revoke all other browsers"
-                disabled={props.pending || otherSessions().length === 0}
-                onConfirm={() => void props.onRevokeOthers().catch(() => undefined)}
+                disabled={otherSessions().length === 0}
+                busy={acting().has(OTHERS)}
+                onConfirm={() => void revokeOthers()}
                 class={REVOKE_OTHERS_CLASS}
               >
                 Hold to revoke others
               </HoldButton>
             </div>
-            <div class="pref-group" aria-busy={ariaBool(props.pending)}>
+            <div ref={othersListEl} class="pref-group" aria-busy={ariaBool(props.pending)}>
               <Show
                 when={otherSessions().length > 0}
                 fallback={<div class="px-4 py-8 text-center text-[13px] text-meta">None</div>}
@@ -98,10 +219,10 @@ const SessionSettings: Component<Props> = (props) => {
                   {(session) => (
                     <BrowserSessionRow
                       session={session}
-                      pending={props.pending}
+                      busy={acting().has(session.delegationId) || acting().has(OTHERS)}
                       active={activeSessions().has(session.delegationId)}
                       confirmed={props.activeDelegationIds !== null}
-                      onRevoke={props.onRevoke}
+                      onRevoke={() => void revokeOne(session)}
                     />
                   )}
                 </For>
@@ -130,7 +251,11 @@ export default SessionSettings;
  */
 const SessionSettingsSkeleton: Component = () => (
   <>
-    <section class="flex flex-col gap-2" role="status" aria-label="Loading browser sessions">
+    <section
+      class="skeleton-late flex flex-col gap-2"
+      role="status"
+      aria-label="Loading browser sessions"
+    >
       <span class="eyebrow" aria-hidden="true">
         Current browser
       </span>
@@ -138,7 +263,7 @@ const SessionSettingsSkeleton: Component = () => (
         <SkeletonRow />
       </div>
     </section>
-    <section class="flex flex-col gap-2" aria-hidden="true">
+    <section class="skeleton-late flex flex-col gap-2" aria-hidden="true">
       <div class="flex items-center justify-between gap-2">
         <span class="eyebrow">Other browsers</span>
         {/* The control itself, unseen, so its footprint is exactly the one the
@@ -169,10 +294,11 @@ const SkeletonRow: Component<{ readonly dim?: boolean }> = (props) => (
 
 const BrowserSessionRow: Component<{
   readonly session: BrowserSessionRecord;
-  readonly pending: boolean;
+  /** Its revocation, or the one revoking every other browser, is under way. */
+  readonly busy: boolean;
   readonly confirmed: boolean;
   readonly active: boolean;
-  onRevoke?(delegationId: string): Promise<void>;
+  onRevoke?(): void;
 }> = (props) => (
   <div data-session-row={props.session.delegationId} class="session-row pref-row">
     <StatusGlyph
@@ -181,8 +307,10 @@ const BrowserSessionRow: Component<{
       label={props.confirmed ? (props.active ? 'Active' : 'Inactive') : 'Activity unconfirmed'}
     />
     <span class="min-w-0 flex-1">
-      <span class="pref-name truncate">{describeClient(props.session)}</span>
-      <span class="pref-sub truncate font-mono text-[11.5px]">
+      {/* Wrapped, not cut off: the name and when it was added are what someone
+          reads before deciding whether to revoke, and a phone has no tooltip. */}
+      <span class="pref-name [overflow-wrap:anywhere]">{describeClient(props.session)}</span>
+      <span class="pref-sub font-mono text-[11.5px] [overflow-wrap:anywhere]">
         {props.confirmed ? (props.active ? 'Active' : 'Inactive') : 'Activity unconfirmed'}
         {' · '}
         {describeOrigin(props.session)}
@@ -192,8 +320,8 @@ const BrowserSessionRow: Component<{
       <HoldButton
         label={`Hold to revoke ${describeClient(props.session)}`}
         holdKey="x"
-        disabled={props.pending}
-        onConfirm={() => void props.onRevoke?.(props.session.delegationId).catch(() => undefined)}
+        busy={props.busy}
+        onConfirm={() => props.onRevoke?.()}
         class="btn-quiet btn-sm text-badink hover:(bg-badsoft text-badink)"
       >
         Hold to revoke

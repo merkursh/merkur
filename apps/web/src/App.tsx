@@ -1,4 +1,4 @@
-import { type Component, createEffect, type Element, Show } from 'solid-js';
+import { type Component, createEffect, createSignal, type Element, Show } from 'solid-js';
 
 import { shellCommands } from './app/commands';
 import { createAppController } from './app/createAppController';
@@ -70,6 +70,28 @@ const App: Component = () => {
     ],
   });
 
+  // Each kind of notice takes the next place in the rail when it appears, and
+  // keeps it while it stays: the toast's later requests replace it in place.
+  let noticesShown = 0;
+  const [bannerOrder, setBannerOrder] = createSignal(0);
+  const [toastOrder, setToastOrder] = createSignal(0);
+  createEffect(
+    () => controller.swUpdate() !== 'none',
+    (shown) => {
+      if (!shown) return;
+      noticesShown += 1;
+      setBannerOrder(noticesShown);
+    },
+  );
+  createEffect(
+    () => controller.openUrlRequests().length > 0,
+    (shown) => {
+      if (!shown) return;
+      noticesShown += 1;
+      setToastOrder(noticesShown);
+    },
+  );
+
   const renderPhase = (phase: AppPhase): Element => {
     switch (phase) {
       case 'bootstrapping':
@@ -83,7 +105,8 @@ const App: Component = () => {
             fallback={
               <AuthScreen
                 pending={controller.authPending()}
-                error={controller.authError()}
+                resending={controller.authResending()}
+                feedback={controller.authFeedback()}
                 identity={controller.authIdentity()}
                 codeAddress={controller.authCodeAddress()}
                 onShown={controller.loadAuthPolicy}
@@ -98,7 +121,8 @@ const App: Component = () => {
             {(reset) => (
               <PasswordResetScreen
                 pending={controller.authPending()}
-                error={controller.authError()}
+                resending={controller.authResending()}
+                feedback={controller.authFeedback()}
                 reset={reset()}
                 onStart={controller.onAuthResetStart}
                 onCodeSubmit={controller.onAuthResetCodeSubmit}
@@ -180,6 +204,7 @@ const App: Component = () => {
               deviceName={controller.selectedDeviceName()}
               status={controller.terminalStatus()}
               statusMode={controller.terminalStatusMode()}
+              retryOffered={controller.terminalRetryOffered()}
               stage={controller.terminalStage()}
               diagnostics={controller.terminalDiagnostics()}
               terminalAppearance={controller.terminalAppearance()}
@@ -217,7 +242,7 @@ const App: Component = () => {
         overlays={controller.overlays()}
         devices={controller.devices()}
         commands={shellCommands(controller)}
-        onDismiss={controller.onOverlayDismiss}
+        onClose={controller.onOverlayClose}
         onApproveDaemonLink={controller.onApproveDaemonLink}
         onPreviewDaemonLink={controller.onPreviewDaemonLink}
         onCreateBox={controller.onCreateBox}
@@ -229,25 +254,31 @@ const App: Component = () => {
       />
 
       <NoticeRail>
-        {/* First, so a notice that arrives never moves the Reload button a
-            reader may already be reaching for. */}
+        {/* In the order they arrived (a flex `order` per notice, set above),
+            so a notice that comes second takes the place below the one
+            already up and never moves the button a reader may already be
+            reaching for. */}
         <Show when={controller.swUpdate() !== 'none'}>
-          <SwUpdateBanner
-            applying={controller.swUpdate() === 'applying'}
-            onReload={controller.onApplySwUpdate}
-          />
+          <div class="flex min-w-0 max-w-full justify-center" style={{ order: bannerOrder() }}>
+            <SwUpdateBanner
+              applying={controller.swUpdate() === 'applying'}
+              onReload={controller.onApplySwUpdate}
+            />
+          </div>
         </Show>
 
         {/* Keyed: each request mounts its own toast, so the next one visibly arrives
             rather than swapping its URL under a pointer that was aimed at the last. */}
         <Show when={controller.openUrlRequests()[0]} keyed>
           {(url) => (
-            <OpenUrlToast
-              url={url}
-              pending={controller.openUrlRequests().length - 1}
-              onOpen={controller.onOpenUrlRequest}
-              onDismiss={controller.onDismissOpenUrlRequest}
-            />
+            <div class="flex min-w-0 max-w-full justify-center" style={{ order: toastOrder() }}>
+              <OpenUrlToast
+                url={url}
+                pending={controller.openUrlRequests().length - 1}
+                onOpen={controller.onOpenUrlRequest}
+                onDismiss={controller.onDismissOpenUrlRequest}
+              />
+            </div>
           )}
         </Show>
       </NoticeRail>

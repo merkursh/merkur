@@ -72,8 +72,8 @@
     "cognitive": 28
   },
   "apps/web/src/transport-worker-client.ts::handleWorkerMessage": {
-    "cyclomatic": 90,
-    "cognitive": 112
+    "cyclomatic": 81,
+    "cognitive": 97
   },
   "packages/keyboard/src/engine.ts::endPointerAt": {
     "cyclomatic": 37,

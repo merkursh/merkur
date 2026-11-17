@@ -321,6 +321,7 @@ export type TransportToMain =
     }
   | ({ kind: 'link_tick'; startId: number } & LinkActivitySnapshot)
   | { kind: 'signaling_status'; startId: number; status: SignalingStatus }
+  | { kind: 'retry_scheduled'; startId: number; failures: number }
   | { kind: 'dormant'; startId: number; isDormant: boolean }
   // One direct-upgrade attempt. The worker measures it but holds no access
   // token, so main posts it on the authenticated telemetry route.

@@ -152,7 +152,11 @@ test('drives the machine list, its actions, and the palette from the keyboard', 
     await page.keyboard.down('MetaRight');
     await page.keyboard.press('k');
     await expect(query).toBeFocused();
-    await expect(query).toHaveAttribute('aria-activedescendant', 'command-option-0');
+    // Option ids follow the command, not its row, so the active descendant
+    // changes when the result under the cursor does.
+    const optionId = async (index: number): Promise<string> =>
+      (await palette.locator(`[data-command-index="${index}"]`).getAttribute('id')) ?? '';
+    await expect(query).toHaveAttribute('aria-activedescendant', await optionId(0));
     // The cursor has to be *visible*, not merely tracked. `bg-cursor` and
     // `bg-transparent` are both plain utilities in the same layer, so a row
     // carrying the pair had its highlight silently overridden by the reset —
@@ -170,10 +174,15 @@ test('drives the machine list, its actions, and the palette from the keyboard', 
     await page.keyboard.down('Control');
     await page.keyboard.press('j');
     await page.keyboard.up('Control');
-    await expect(query).toHaveAttribute('aria-activedescendant', 'command-option-1');
+    await expect(query).toHaveAttribute('aria-activedescendant', await optionId(1));
     await page.keyboard.up('MetaRight');
     await page.keyboard.press('Control+k');
-    await expect(query).toHaveAttribute('aria-activedescendant', 'command-option-0');
+    await expect(query).toHaveAttribute('aria-activedescendant', await optionId(0));
+    // The arrow keys move it too, as a combobox does for every screen reader.
+    await page.keyboard.press('ArrowDown');
+    await expect(query).toHaveAttribute('aria-activedescendant', await optionId(1));
+    await page.keyboard.press('ArrowUp');
+    await expect(query).toHaveAttribute('aria-activedescendant', await optionId(0));
 
     await query.fill('settings');
     const options = palette.getByRole('option');

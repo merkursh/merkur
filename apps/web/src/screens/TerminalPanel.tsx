@@ -1,8 +1,6 @@
 import { createLogger } from '@merkur/logger';
-import { OUT_EASE } from '@merkur/quicksilver/motion';
 import { computeTerminalGrid } from '@merkur/shared';
 import { Effect } from 'effect';
-import { animate } from 'motion';
 import {
   type Accessor,
   type Component,
@@ -11,15 +9,14 @@ import {
   createSignal,
   For,
   getOwner,
-  onCleanup,
   onSettled,
   runWithOwner,
   Show,
 } from 'solid-js';
 import LinkStatus from '../components/LinkStatus';
+import { truncatedTooltip } from '../components/truncated';
 import { ariaBool } from '../lib/aria';
 import type { TerminalModifierState } from '../lib/key-record';
-import { motionDuration } from '../lib/motion';
 import { createOwnedAnimationFrame } from '../lib/owned-scheduled-callback';
 import { createWakeLockAcquisitionGate } from '../lib/wake-lock-acquisition';
 import { terminalElapsedMsSince, terminalPerfNowMs } from '../perf/terminal-latency';
@@ -63,84 +60,6 @@ const logger = createLogger('web-terminal');
 // Fast enough that the panel's "…ms ago" figures read as a live clock, slow
 // enough to stay far off the render path.
 const DIAGNOSTICS_POLL_INTERVAL_MS = 500;
-/**
- * Selection intent is Shift held *alone*, and it is deliberately not the same
- * thing as the Shift key being down.
- *
- * Shift is pressed for every capital letter, so gating directly on the key would
- * fetch the viewport and rebuild the layer on each one, and drop a
- * `pointer-events: auto` surface over the grid mid-sentence. Enabling is
- * therefore deferred briefly and any other key cancels it, which is exactly the
- * difference between "shift-H" and "reaching for a selection". Disabling stays
- * immediate: letting go must never leave the layer over the terminal.
- *
- * One rule covers both platforms. A selectable DOM text layer and a custom
- * touch-gesture terminal cannot share the same pixels, so touch needs an
- * explicit mode; on desktop the same gate already overrides an application's
- * mouse reporting. `TouchEvent.shiftKey` reports only a hardware modifier, which
- * is why the custom keyboard's virtual Shift is read from its own state here.
- */
-const SELECTION_INTENT_DELAY_MS = 200;
-
-function wireSelectionMode(client: TerminalWorkerClient, virtualShift: () => boolean): void {
-  let hardwareShift = false;
-  let intentTimer: ReturnType<typeof setTimeout> | null = null;
-
-  const cancelPendingIntent = (): void => {
-    if (intentTimer === null) return;
-    clearTimeout(intentTimer);
-    intentTimer = null;
-  };
-
-  const sync = (): void => {
-    cancelPendingIntent();
-    if (!(hardwareShift || virtualShift())) {
-      client.setSelectionEnabled(false);
-      return;
-    }
-    intentTimer = setTimeout(() => {
-      intentTimer = null;
-      client.setSelectionEnabled(true);
-    }, SELECTION_INTENT_DELAY_MS);
-  };
-
-  const onKeyDown = (event: KeyboardEvent): void => {
-    if (event.key !== 'Shift') {
-      // Shift plus another key is capitalisation, not a reach for a selection.
-      cancelPendingIntent();
-      return;
-    }
-    if (hardwareShift) return;
-    hardwareShift = true;
-    sync();
-  };
-  const onKeyUp = (event: KeyboardEvent): void => {
-    if (event.key !== 'Shift' || !hardwareShift) return;
-    hardwareShift = false;
-    sync();
-  };
-  // A tab switch mid-drag never delivers the keyup, which would strand the layer
-  // over the grid and swallow every touch that followed.
-  const onBlur = (): void => {
-    if (!hardwareShift) return;
-    hardwareShift = false;
-    sync();
-  };
-  window.addEventListener('keydown', onKeyDown);
-  window.addEventListener('keyup', onKeyUp);
-  window.addEventListener('blur', onBlur);
-  onCleanup(() => {
-    cancelPendingIntent();
-    window.removeEventListener('keydown', onKeyDown);
-    window.removeEventListener('keyup', onKeyUp);
-    window.removeEventListener('blur', onBlur);
-  });
-  createEffect(
-    () => virtualShift(),
-    () => sync(),
-  );
-}
-
 const EMPTY_VIRTUAL_MODIFIERS: TerminalModifierState = {
   shift: false,
   ctrl: false,
@@ -169,6 +88,8 @@ interface Props {
   deviceName: string;
   status: string;
   statusMode: TerminalStatusMode;
+  /** A reconnect attempt has failed: the progress card offers Retry. */
+  retryOffered: boolean;
   stage: TerminalStage;
   diagnostics: TerminalWorkerDiagnostics | null;
   terminalAppearance: TerminalAppearance;
@@ -202,7 +123,6 @@ interface Props {
 const TerminalPanel: Component<Props> = (props) => {
   let panelEl!: HTMLElement;
   let containerEl!: HTMLDivElement;
-  let headerEl!: HTMLElement;
   const touchKeyboardEligible = isTouchKeyboardEligible();
   // `onSettled` may not own computations or cleanups; what its mount creates
   // belongs to the panel, and goes when the panel does.
@@ -234,6 +154,12 @@ const TerminalPanel: Component<Props> = (props) => {
   }
   const [virtualModifiers, setVirtualModifiers] =
     createSignal<TerminalModifierState>(EMPTY_VIRTUAL_MODIFIERS);
+  // The touch selection latch, set from the quick-access row. A selectable
+  // DOM text layer and the touch-gesture terminal cannot share the same
+  // pixels, so touch selects in an explicit mode. It has its own control
+  // rather than following the keyboard's Shift: Shift is pressed for every
+  // capital letter, and none of them is a reach for a selection.
+  const [selectionLatched, setSelectionLatched] = createSignal(false);
 
   // Non-reactive char metrics — only affect col/row computation.
   let charW = 0;
@@ -251,6 +177,8 @@ const TerminalPanel: Component<Props> = (props) => {
   // into its `EditContext`, which collapses the selection the user just made —
   // every mouse selection died on the click that ended its own drag.
   let selectionActive = false;
+  // The pointer pressing the keyboard toggle, until it lifts or leaves.
+  let keyboardTogglePointer: number | null = null;
   let accessibilityMirror: AccessibilityMirror | null = null;
   let lastSyncedCols = 0;
   let lastSyncedRows = 0;
@@ -331,18 +259,6 @@ const TerminalPanel: Component<Props> = (props) => {
   // ── Mount — worker + resize observer ──────────────────────────────────────
 
   onSettled(() => {
-    const headerMotion = animate(
-      headerEl,
-      {
-        opacity: [0, 1],
-        transform: ['translateY(-8px)', 'translateY(0px)'],
-      },
-      {
-        duration: motionDuration(0.16),
-        ease: OUT_EASE,
-      },
-    );
-
     const appearance = props.terminalAppearance;
     const client = createTerminalWorkerClient(
       containerEl,
@@ -453,7 +369,7 @@ const TerminalPanel: Component<Props> = (props) => {
     workerClient = client;
 
     runWithOwner(panelOwner, () => {
-      wireSelectionMode(client, () => virtualModifiers().shift);
+      createEffect(selectionLatched, (latched) => client.setSelectionEnabled(latched));
       // The touch keyboard's Ctrl or Cmd latch turns the next tap on a link into
       // opening it, as holding the key does for a mouse.
       createEffect(
@@ -565,7 +481,6 @@ const TerminalPanel: Component<Props> = (props) => {
       client.close();
       workerClient = null;
       props.onWorkerClose();
-      headerMotion.stop();
     };
   });
 
@@ -856,7 +771,20 @@ const TerminalPanel: Component<Props> = (props) => {
     editingSurface?.blur();
     setNativeKeyboardActive(false);
     if (visible) panelEl.focus({ preventScroll: true });
-    else clearVirtualModifiers();
+    else {
+      clearVirtualModifiers();
+      // Its control goes with the keyboard, so the mode cannot outlive it.
+      setSelectionLatched(false);
+    }
+  }
+
+  function toggleKeyboard(): void {
+    setKeyboardEnabled(!virtualKeyboardPreferences().visible);
+  }
+
+  function toggleSelectionLatch(): void {
+    setSelectionLatched((latched) => !latched);
+    focus();
   }
 
   function updateVirtualKeyboardPreferences(next: VirtualKeyboardPreferences): void {
@@ -937,8 +865,9 @@ const TerminalPanel: Component<Props> = (props) => {
         }
       }}
     >
+      {/* No entrance of its own: the route's view layer carries the screen in,
+          and switching machines from the palette is not an arrival. */}
       <header
-        ref={headerEl}
         class="flex h-12 shrink-0 items-center gap-3 border-b border-solid border-line1 pl-[10px] pr-3"
         // Focus mode hides the chrome, but an error card's only way out is the
         // arrow in this header — so an error brings the header back rather than
@@ -970,23 +899,55 @@ const TerminalPanel: Component<Props> = (props) => {
           </svg>
         </button>
         <div class="min-w-0 flex-1">
-          <p class="truncate text-[13px] font-medium text-ink">{props.deviceName || 'Terminal'}</p>
+          {/* The whole name while it is cut off: a tooltip, and a tab stop
+              only then. The name is set once per panel, so nothing here
+              changes while the terminal draws. */}
+          <p
+            ref={truncatedTooltip(() => props.deviceName || 'Terminal')}
+            class="focusable truncate text-[13px] font-medium text-ink"
+          >
+            {props.deviceName || 'Terminal'}
+          </p>
         </div>
         <div class="ml-auto flex min-w-0 items-center gap-3 sm:ml-0">
-          <Show when={!props.focusMode}>
-            <LinkStatus session={props.session} />
-          </Show>
+          {/* Mounted with the panel: in focus mode the header is not displayed,
+              and the strip pauses itself while it cannot be seen. */}
+          <LinkStatus session={props.session} />
           {touchKeyboardEligible ? (
             <button
               type="button"
-              aria-label={
-                virtualKeyboardPreferences().visible ? 'Disable keyboard' : 'Enable keyboard'
-              }
+              // One name; the state is the pressed state.
+              aria-label="On-screen keyboard"
               aria-pressed={ariaBool(virtualKeyboardPreferences().visible)}
+              // The press keeps focus where it is, so the hidden input and the
+              // keyboard it holds open stay put. A pointer toggles on release
+              // over the button, so sliding off cancels; the keyboard and a
+              // screen reader toggle through the click they send (`detail`
+              // 0). A pointer's own click follows its release and is ignored.
               onPointerDown={(event) => {
                 event.preventDefault();
                 event.stopPropagation();
-                setKeyboardEnabled(!virtualKeyboardPreferences().visible);
+                if (event.button !== 0) return;
+                const button = event.currentTarget;
+                if (button.hasPointerCapture(event.pointerId)) {
+                  button.releasePointerCapture(event.pointerId);
+                }
+                keyboardTogglePointer = event.pointerId;
+              }}
+              onPointerUp={(event) => {
+                if (event.pointerId !== keyboardTogglePointer) return;
+                keyboardTogglePointer = null;
+                toggleKeyboard();
+              }}
+              onPointerCancel={() => {
+                keyboardTogglePointer = null;
+              }}
+              onPointerLeave={() => {
+                keyboardTogglePointer = null;
+              }}
+              onClick={(event) => {
+                event.stopPropagation();
+                if (event.detail === 0) toggleKeyboard();
               }}
               // Drawn pressed rather than merely focused while the keyboard is
               // up: it is a latch, and the quick-access row below it exists only
@@ -1034,6 +995,7 @@ const TerminalPanel: Component<Props> = (props) => {
         <TerminalStatusOverlay
           deviceName={props.deviceName}
           mode={props.statusMode}
+          retryOffered={props.retryOffered}
           stage={props.stage}
           status={props.status}
           onRetry={props.onRetry}
@@ -1053,6 +1015,8 @@ const TerminalPanel: Component<Props> = (props) => {
           onKeyPress={handleVirtualKeyPress}
           onProvisionalKey={handleVirtualKeyPreview}
           onModifierToggle={toggleVirtualModifier}
+          selecting={selectionLatched()}
+          onSelectionToggle={toggleSelectionLatch}
         />
       ) : null}
     </section>
@@ -1092,13 +1056,18 @@ const TerminalDiagnosticsPanel: Component<{
 
   return (
     <details class="absolute bottom-3 right-3 z-10 max-w-[min(460px,calc(100vw-24px))] rounded-md border border-solid border-line2 bg-black/75 px-3 py-2 font-mono text-[11px] text-meta backdrop-blur">
-      <summary class="cursor-pointer select-none text-body">Terminal diagnostics</summary>
+      {/* Development only. Its figures are text rewritten twice a second, and
+          text changing beside the terminal can put an older terminal frame on
+          screen in Firefox (docs/performance.md): closed, it changes nothing. */}
+      <summary class="cursor-pointer select-none text-body">
+        Terminal diagnostics · disturbs presentation while open
+      </summary>
       <dl class="mt-2 grid grid-cols-[96px_1fr] gap-x-3 gap-y-1">
         <For each={entries()}>
           {([key, value]) => (
             <>
               <dt class="text-faint">{key}</dt>
-              <dd class="truncate text-body">{value}</dd>
+              <dd class="min-w-0 text-body [overflow-wrap:anywhere]">{value}</dd>
             </>
           )}
         </For>

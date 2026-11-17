@@ -37,6 +37,7 @@ function pointerHost() {
   const end = source.indexOf('  // ── CSS dimension management', start);
   const functions = [
     'selectionOwnsMouse',
+    'selectionWanted',
     'sendMouseButtonEvent',
     'heldButton',
     'recordButton',
@@ -59,8 +60,13 @@ function pointerHost() {
         records.push(record);
       },
     },
-    selectionEnabled: false,
+    selectionGesture: false,
+    selectionLatched: false,
     selectionLayer: { isVisible: () => false },
+    beginSelectionGesture() {},
+    readSelectionRows() {},
+    linkHoverLayer: { hide() {} },
+    updateLinkTouch() {},
     mouseGesture: createMouseGestureOwner(),
     mouseMotionDeduper: { reset() {} },
     mouseMode: 9,

@@ -1038,18 +1038,20 @@ bun run scripts/profile-project.ts \
 
 ### Terminal Selection Layer
 
-Selection is the browser's, not Merkur's: while Shift is held, a transparent, metric-matched DOM
+Selection is the browser's, not Merkur's: while it is asked for, a transparent, metric-matched DOM
 text layer is mounted over the WebGPU grid so native drag-select, word and line select, right-click
 Copy, and the iOS long-press callout all work, and so a copy reaches the clipboard inside the
 gesture that requested it. That last point is a correctness constraint rather than a nicety —
 WebKit permits a clipboard write only while it is synchronously dispatching the gesture's own
 handler, and the grid lives in WASM inside a worker, so any read-then-write loses the gesture.
 
-The layer is off the render path by construction, and the gate is Shift held *alone* rather than
-Shift being down. That distinction is load-bearing: Shift is pressed for every capital letter, so
-gating on the key itself would fetch the viewport and rebuild the layer mid-word and drop a
-`pointer-events: auto` surface over the grid while the user is typing. Enabling is therefore
-deferred 200 ms and cancelled by any other keydown; disabling stays immediate.
+The layer is off the render path by construction, and Shift alone never asks for it: Shift is
+pressed for every capital letter, so gating on the key would fetch the viewport and rebuild the
+layer mid-word and drop a `pointer-events: auto` surface over the grid while the user is typing. A
+mouse asks with a press made while Shift is held, and the layer then stays until that Shift is
+released (or the window loses focus), so a drag, a double-click and a second drag all find it up.
+Touch asks with the quick-access row's selection latch, its own control, so the on-screen
+keyboard's Shift never mounts it either.
 
 Where a drag starts is the one thing the browser cannot be left to decide. Shift+mousedown is also
 the browser's own "extend the current selection" gesture, so a drag under this gate anchors at
@@ -1061,8 +1063,8 @@ own anchor: the grid cell under the pointer, mapped to a DOM position through th
 wide-character accounting the rows are painted with. It is recorded on `pointerdown`, the event that
 knows the pointer is a mouse, and applied on `mousedown`, because the panel focuses the editing
 surface from a bubbling `pointerdown` handler and moving focus re-parks the browser's base. The same
-anchor is applied again when the layer mounts with a button already down: pressing Shift and the
-button together beats the 200 ms intent delay, so the mount lands mid-drag on a selection the
+anchor is applied again when the layer mounts with a button already down: the press that asks for
+the layer is usually the press that starts the drag, so the mount lands mid-drag on a selection the
 browser anchored before this layer existed.
 
 Two things must then leave that selection alone until the user is done with it.
@@ -1076,19 +1078,22 @@ terminal through a window-level keydown listener, and the editing surface matter
 composition, the emoji picker and dead keys, none of which happen mid-drag.
 
 The second is the application. Mouse reporting is suppressed for any gesture that carries Shift,
-read from the event itself rather than from the layer's mounted state — the mount is 200 ms of
-intent delay plus a worker round trip late, and a press inside that window reaches an application
+read from the event itself rather than from the layer's mounted state — the mount is a worker round
+trip later than the press that asks for it, and a press inside that window reaches an application
 that tracks the mouse, which starts its own selection underneath the browser's. In vim that is two
 selections, and the release never arrives either, because by then the layer is up and swallowing it.
 Ownership is decided at the press and never revisited, so a release is always reported to whoever
 was told about its press; Shift+wheel is swallowed on the same rule, since scrolling an
 application's buffer out from under a live selection is the same confusion.
 
-While mounted it refreshes on a 120 ms debounce driven by the worker's `viewport_stale` event, posted once on the first grid change after a watched read — the
-cursor does not move for every repaint, so watching cursor position would miss output entirely — and
-that refresh is skipped outright whenever a selection is live, so a selection stays anchored to the
-screen it started on. Nothing is mounted otherwise, so the idle cost is zero and the ordinary
-keystroke and display paths are untouched.
+While mounted it only notes the worker's `viewport_stale` event, posted once on the first grid
+change after a watched read — the cursor does not move for every repaint, so watching cursor
+position would miss output entirely. The rows are read again by the next gesture that uses them (a
+Shift press, a touch on the layer), never on a timer: a timer rewrote every row's text while output
+streamed under a layer nobody was touching, and on the terminal screen changing text while the
+terminal draws can publish an older terminal frame in Gecko. A live selection keeps its rows
+regardless, so it stays anchored to the screen it started on. Nothing is mounted otherwise, so the
+idle cost is zero and the ordinary keystroke and display paths are untouched.
 
 Advance calibration is what makes it usable and is measured, not assumed: `charWidth` is
 `widthPhysical / dpr`, which no DOM font's natural advance matches, so each row carries a

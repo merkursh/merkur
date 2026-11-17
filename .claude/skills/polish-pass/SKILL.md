@@ -15,6 +15,8 @@ Photograph the surface before changing anything. Each state at 390 px, at the 46
 breakpoint and at desktop width:
 
 - rest, hover, `:focus-visible` from the keyboard, pressed;
+- the keyboard path: Tab order, arrows inside a composite widget, Escape, and where focus
+  lands after a close or a removal (`premium-ui/INTERACTION.md`); `forced-colors: active`;
 - busy, error, success or outcome, disabled;
 - empty, one item, many items, worst-case data (`break-ui`);
 - entering and leaving, recorded or sampled per frame;
@@ -46,7 +48,8 @@ Firefox and WebKit, not Chromium alone.
 
 ## 3. List findings
 
-One row each, ranked by the checklist's order (Instant, Steady, Caused, Quiet, Exact):
+One row each, ranked by the checklist's order (Instant, Steady, Caused, Quiet, Exact,
+Interaction, Touch):
 
 | # | Seen (state, engine, width) | Rule | Fix, with exact values | Size |
 | --- | --- | --- | --- | --- |

@@ -22,9 +22,11 @@ const RenameDeviceDialog: Component<Props> = (props) => {
   const [name, setName] = createSignal(props.device.name);
   const [submitting, setSubmitting] = createSignal(false);
   const [error, setError] = createSignal('');
+  const [attempt, setAttempt] = createSignal(0);
   // The submit guard has to see the flag it just set; Solid 2 only makes that
   // visible to `submitting()` after the next flush.
   let submittingNow = false;
+  const nameInvalid = (): boolean => error() === NAME_REQUIRED_ERROR;
 
   function setPending(pending: boolean): void {
     submittingNow = pending;
@@ -35,6 +37,7 @@ const RenameDeviceDialog: Component<Props> = (props) => {
   async function submit(event: SubmitEvent): Promise<void> {
     event.preventDefault();
     if (submittingNow) return;
+    setAttempt((count) => count + 1);
 
     const nextName = name().trim();
     if (nextName.length === 0) {
@@ -67,6 +70,8 @@ const RenameDeviceDialog: Component<Props> = (props) => {
         </h2>
         <MessageSlot
           id="rename-device-description"
+          errorId="rename-device-error"
+          attempt={attempt()}
           error={error()}
           reserve={[NAME_REQUIRED_ERROR, CHANGE_FAILED_ERROR]}
           class="text-[12.5px] leading-[1.55] text-meta"
@@ -84,7 +89,9 @@ const RenameDeviceDialog: Component<Props> = (props) => {
           readonly={submitting()}
           aria-disabled={ariaBool(submitting())}
           autocomplete="off"
-          class={['field', { 'field-bad': error() === NAME_REQUIRED_ERROR }]}
+          aria-invalid={nameInvalid() ? 'true' : undefined}
+          aria-describedby={nameInvalid() ? 'rename-device-error' : undefined}
+          class="field"
           {...{ [OVERLAY_AUTOFOCUS_ATTRIBUTE]: '' }}
         />
       </label>
@@ -92,9 +99,11 @@ const RenameDeviceDialog: Component<Props> = (props) => {
       <div class="flex justify-end gap-2">
         <button
           type="button"
-          disabled={submitting()}
+          // Refused while the rename runs (`dismiss` holds off a busy dialog);
+          // unavailable rather than disabled, so it keeps its place for focus.
+          aria-disabled={ariaBool(submitting())}
           onClick={() => props.controls.dismiss()}
-          class="btn-quiet disabled:cursor-wait"
+          class="btn-quiet"
         >
           Cancel
         </button>

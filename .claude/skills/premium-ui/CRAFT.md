@@ -122,4 +122,4 @@ a published source, it says so.
   shipped over a thousand in two years; bugs have a fix deadline set by severity
   ([Quality Wednesdays](https://linear.app/now/quality-wednesdays)).
 - Review your own work the next day, at full speed and in slow motion, and on the real
-  device (`emil-design-eng`).
+  device (`review-animations`).

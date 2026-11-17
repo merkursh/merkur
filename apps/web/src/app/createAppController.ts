@@ -33,7 +33,7 @@ import {
   previewDaemonLink,
 } from '../auth/daemon-link-workflow';
 import { changeBrowserAccountPassword } from '../auth/password-change';
-import { createAuth, type PasswordResetPage } from '../hooks/createAuth';
+import { type AuthFeedback, createAuth, type PasswordResetPage } from '../hooks/createAuth';
 import { type SwUpdateState, useServiceWorkerLifecycle } from '../hooks/useServiceWorkerLifecycle';
 import { isApiError, shouldRefreshSessionRequest } from '../lib/api-error';
 import { loadCachedDeviceList } from '../lib/device-list-cache';
@@ -160,8 +160,10 @@ const OPEN_URL_REQUEST_IDS_KEPT = 16;
 
 export interface AppController {
   readonly browserPresence: Accessor<readonly string[] | null>;
-  readonly authError: Accessor<string>;
+  readonly authFeedback: Accessor<AuthFeedback>;
   readonly authPending: Accessor<boolean>;
+  /** A mailed code is being sent again; only its own control is busy. */
+  readonly authResending: Accessor<boolean>;
   /** What the sign-in form asks for; null until the server has said. */
   readonly authIdentity: Accessor<'username' | 'email' | null>;
   /** The address a sign-up code went to, while the form waits for it. */
@@ -223,6 +225,8 @@ export interface AppController {
   readonly terminalStage: Accessor<TerminalStage>;
   readonly terminalStatus: Accessor<string>;
   readonly terminalStatusMode: Accessor<TerminalStatusMode>;
+  /** A reconnect attempt has failed: the progress card offers Retry. */
+  readonly terminalRetryOffered: Accessor<boolean>;
   loadAuthPolicy(): Promise<void>;
   onAuthSubmit(event: SubmitEvent): Promise<void>;
   onAuthCodeSubmit(event: SubmitEvent): Promise<void>;
@@ -281,7 +285,8 @@ export interface AppController {
   onSettingsBack(): void;
   onSettingsTabChange(tab: SettingsTab): void;
   /** Closes the topmost overlay. The host animates the departing node. */
-  onOverlayDismiss(): void;
+  /** Closes that overlay, wherever it sits in the stack. */
+  onOverlayClose(overlay: Overlay): void;
   /** A phase layer has left the screen; see `Navigation.departed`. */
   onPhaseDeparted(): void;
   onToggleTerminalFocusMode(): void;
@@ -313,6 +318,11 @@ interface TerminalStatusModel {
   readonly transportLabel: string;
   readonly rttMs: number | null;
   readonly signalingReconnecting: boolean;
+  /**
+   * A recovery attempt has failed since the session was last ready: the
+   * session core's fact (`RetryScheduled`), which offers the card's Retry.
+   */
+  readonly retryOffered: boolean;
   readonly detail: string;
 }
 
@@ -379,6 +389,7 @@ export function createAppController(): AppController {
   let rejectedAccount: ActiveBrowserAccount | null = null;
   const [terminalStatus, setTerminalStatus] = createSignal('');
   const [terminalStatusMode, setTerminalStatusMode] = createSignal<TerminalStatusMode>('hidden');
+  const [terminalRetryOffered, setTerminalRetryOffered] = createSignal(false);
   const [terminalDiagnostics, setTerminalDiagnostics] =
     createSignal<TerminalWorkerDiagnostics | null>(null);
   const storedNotificationState = loadTerminalNotificationState();
@@ -553,6 +564,7 @@ export function createAppController(): AppController {
     transportLabel: '',
     rttMs: null,
     signalingReconnecting: false,
+    retryOffered: false,
     detail: '',
   };
 
@@ -588,8 +600,9 @@ export function createAppController(): AppController {
     () => notificationDestination.refresh(),
   );
   const {
-    authError,
+    authFeedback,
     authPending,
+    authResending,
     authIdentity,
     authCodeAddress,
     authReset,
@@ -695,7 +708,12 @@ export function createAppController(): AppController {
     () =>
       session() !== null && remoteTitle() !== ''
         ? `${remoteTitle()} · Merkur`
-        : documentTitle(nav.phase(), nav.route(), selectedDeviceName()),
+        : documentTitle(
+            nav.phase(),
+            authReset() !== null ? 'reset' : authCodeAddress() !== null ? 'code' : 'sign-in',
+            nav.route(),
+            selectedDeviceName(),
+          ),
     (title) => {
       document.title = title;
     },
@@ -793,8 +811,9 @@ export function createAppController(): AppController {
 
   return {
     browserPresence: deviceList.browserPresence,
-    authError,
+    authFeedback,
     authPending,
+    authResending,
     authIdentity,
     authCodeAddress,
     authReset,
@@ -847,6 +866,7 @@ export function createAppController(): AppController {
     terminalStage,
     terminalStatus,
     terminalStatusMode,
+    terminalRetryOffered,
     loadAuthPolicy,
     onAuthSubmit,
     onAuthCodeSubmit,
@@ -985,8 +1005,8 @@ export function createAppController(): AppController {
       nav.replace({ k: 'settings', tab });
       loadSettingsTab(tab);
     },
-    onOverlayDismiss() {
-      nav.popOverlay();
+    onOverlayClose(overlay) {
+      nav.closeOverlay(overlay);
     },
     onToggleTerminalFocusMode() {
       setTerminalFocusMode((current) => !current);
@@ -1344,6 +1364,7 @@ export function createAppController(): AppController {
       transportLabel: '',
       rttMs: null,
       signalingReconnecting: false,
+      retryOffered: false,
       detail: 'Signaling',
     };
     recordStartupMilestone(trace, 'terminal_mount_requested');
@@ -1461,7 +1482,7 @@ export function createAppController(): AppController {
             // wholesale and saying so immediately is honest.
             clearFirstFrameOverlayTimer();
             if (preserveDisplay) {
-              updateStatus({ signalingReconnecting: false });
+              updateStatus({ signalingReconnecting: false, retryOffered: false });
               firstFrameOverlayTimer = setTimeout(() => {
                 firstFrameOverlayTimer = null;
                 if (session() !== next) return;
@@ -1472,6 +1493,7 @@ export function createAppController(): AppController {
               updateStatus({
                 stage: 'first-frame',
                 signalingReconnecting: false,
+                retryOffered: false,
                 detail: 'Display requested',
               });
             }
@@ -1583,7 +1605,7 @@ export function createAppController(): AppController {
               reconnectOverlayTimer = null;
             }
             if (status !== 'reconnecting') {
-              updateStatus({ signalingReconnecting: false });
+              updateStatus({ signalingReconnecting: false, retryOffered: false });
               return;
             }
             reconnectOverlayTimer = setTimeout(() => {
@@ -1591,6 +1613,10 @@ export function createAppController(): AppController {
               if (session() !== next) return;
               updateStatus({ signalingReconnecting: true });
             }, RECONNECT_OVERLAY_GRACE_MS);
+          },
+          onRetryScheduled() {
+            if (session() !== next) return;
+            if (!statusModel.retryOffered) updateStatus({ retryOffered: true });
           },
           onDormant(isDormant: boolean) {
             if (session() !== next) {
@@ -1851,10 +1877,11 @@ export function createAppController(): AppController {
     transportAutotuner = null;
     terminalSessionEpochHandoff.reset();
     displayFrameAppliedForSession = false;
-    statusModel = { ...statusModel, stage: 'idle', detail: '' };
+    statusModel = { ...statusModel, stage: 'idle', retryOffered: false, detail: '' };
     setTerminalStage('idle');
     setTerminalStatus('');
     setTerminalStatusMode('hidden');
+    setTerminalRetryOffered(false);
   }
 
   function updateStatus(next: Partial<TerminalStatusModel>): void {
@@ -1895,6 +1922,7 @@ export function createAppController(): AppController {
     updateStatus({
       stage: 'connected',
       signalingReconnecting: false,
+      retryOffered: false,
       detail: '',
     });
     terminalPanelHandle?.focus();
@@ -1910,6 +1938,7 @@ export function createAppController(): AppController {
     setTerminalStatusMode(
       terminalStatusModeForStage(statusModel.stage, statusModel.signalingReconnecting),
     );
+    setTerminalRetryOffered(statusModel.retryOffered);
   }
 
   function terminalPrimaryLabel(stageLabel: string): string {

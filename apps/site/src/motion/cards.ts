@@ -34,7 +34,8 @@ function playCells(element: HTMLElement): void {
     animateMini(
       cell,
       {
-        color: ['#f8f8fc', '#686871'],
+        // Back to the cell's own ink, `--note` (`base.css`).
+        color: ['#f8f8fc', '#87878f'],
         backgroundColor: ['rgba(127, 90, 240, 0.35)', 'rgba(255, 255, 255, 0.025)'],
       },
       { duration: 0.9, ease: EASE_OUT },

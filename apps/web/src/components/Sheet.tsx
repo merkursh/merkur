@@ -13,6 +13,7 @@ import {
 
 import { suspendKeybinds } from '../hooks/createKeybinds';
 import { trapTabKey } from '../lib/focus-trap';
+import { isTopModal, type ModalHandle, openModal } from '../lib/modal-stack';
 import {
   fadeTransition,
   hintMotion,
@@ -43,10 +44,21 @@ const SCRIM_FADE_S = 0.2;
  */
 const EXIT_S = 0.3;
 
+/** A release moving down faster than this dismisses, however short the drag. */
+const FLICK_PX_PER_MS = 0.5;
+
 interface Props {
   readonly open: boolean;
   readonly title: string;
   readonly onDismiss: () => void;
+  /**
+   * Escape goes to the content first: a pending pick, a half-made selection,
+   * is what Escape cancels. Return true when it was handled; otherwise it
+   * closes the sheet.
+   */
+  readonly onEscape?: () => boolean;
+  /** Content entered from other content in the same sheet: the way back to it. */
+  readonly back?: { readonly label: string; readonly onBack: () => void };
   readonly children: Element;
 }
 
@@ -71,6 +83,8 @@ const Sheet: Component<Props> = (props) => {
         open={props.open}
         title={props.title}
         onDismiss={props.onDismiss}
+        onEscape={props.onEscape}
+        back={props.back}
         onExited={() => setPresent(false)}
       >
         {props.children}
@@ -84,9 +98,20 @@ interface LayerProps extends Props {
 }
 
 const SheetLayer: Component<LayerProps> = (props) => {
+  let layerEl!: HTMLDivElement;
+  let headerEl!: HTMLElement;
   let scrimEl!: HTMLDivElement;
   let panelEl!: HTMLDivElement;
   let doneEl!: HTMLButtonElement;
+  let modal: ModalHandle | null = null;
+  /** A drag of the header, from the press that started it. */
+  let drag: {
+    readonly id: number;
+    readonly startY: number;
+    readonly startAt: number;
+    lastY: number;
+    lastAt: number;
+  } | null = null;
   const titleId = createUniqueId();
   const previouslyFocused =
     document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -99,15 +124,17 @@ const SheetLayer: Component<LayerProps> = (props) => {
   let transition = 0;
 
   onSettled(() => {
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
+    // The scroll lock, the inert screen behind and the stacking order are the
+    // modal stack's, shared with every dialog.
+    modal = openModal(layerEl);
+    layerEl.style.zIndex = String(100 + modal.depth);
     // Capture, so Escape closes the sheet before the screen under it reads the
     // same press as its own way back.
     document.addEventListener('keydown', onKeyDown, true);
 
     return () => {
       document.removeEventListener('keydown', onKeyDown, true);
-      document.body.style.overflow = previousOverflow;
+      modal?.release();
       scrimMotion?.stop();
       panelMotion?.stop();
     };
@@ -149,7 +176,9 @@ const SheetLayer: Component<LayerProps> = (props) => {
       }
 
       // Focus goes back now rather than at unmount: the panel turns inert as
-      // it leaves, and a keyboard user should not wait out the slide.
+      // it leaves, and a keyboard user should not wait out the slide. The
+      // stack hands the keyboard to whatever is underneath at the same moment.
+      modal?.release();
       const active = document.activeElement;
       if (
         previouslyFocused?.isConnected === true &&
@@ -171,10 +200,15 @@ const SheetLayer: Component<LayerProps> = (props) => {
   );
 
   function onKeyDown(event: KeyboardEvent): void {
-    if (!props.open) return;
+    // A dialog opened over the sheet owns the keyboard.
+    if (!props.open || !isTopModal(layerEl)) return;
+    // Escape that ends an IME composition cancels the candidate, nothing more.
+    if (event.isComposing || event.keyCode === 229) return;
     // Ctrl+[ is Escape, as it is for every other surface over the app.
     if (event.key === 'Escape' || (event.ctrlKey && event.key === '[')) {
       event.preventDefault();
+      event.stopPropagation();
+      if (props.onEscape?.() === true) return;
       props.onDismiss();
       return;
     }
@@ -187,13 +221,65 @@ const SheetLayer: Component<LayerProps> = (props) => {
     // on the scrim, and its click must not reach what the scrim covers.
     if (props.open && event.target !== scrimEl) return;
     claimPress();
-    if (props.open) props.onDismiss();
+    // The primary button of the primary pointer only: a right-click or a
+    // second finger on the scrim is not "close".
+    if (props.open && event.isPrimary && event.button === 0) props.onDismiss();
+  }
+
+  /*
+   * The grabber is a handle, so the header drags. The panel follows the
+   * finger down (never up past its resting place); released past a third of
+   * its height, or flicked down, it is dismissed and slides the rest of the
+   * way from where it is; otherwise it springs back with the velocity it had.
+   */
+  function onHeaderPointerDown(event: PointerEvent): void {
+    if (!props.open || !event.isPrimary || event.button !== 0) return;
+    if (event.target instanceof Element && event.target.closest('button') !== null) return;
+    const now = performance.now();
+    drag = {
+      id: event.pointerId,
+      startY: event.clientY,
+      startAt: now,
+      lastY: event.clientY,
+      lastAt: now,
+    };
+    headerEl.setPointerCapture(event.pointerId);
+    panelMotion?.stop();
+  }
+
+  function onHeaderPointerMove(event: PointerEvent): void {
+    if (drag === null || drag.id !== event.pointerId) return;
+    drag.lastY = event.clientY;
+    drag.lastAt = performance.now();
+    // Through Motion, not a raw transform, so the exit or the spring back
+    // starts from where the finger left the panel rather than from zero.
+    panelMotion = animate(
+      panelEl,
+      { y: Math.max(0, event.clientY - drag.startY) },
+      { duration: 0 },
+    );
+  }
+
+  function onHeaderPointerEnd(event: PointerEvent, cancelled: boolean): void {
+    const current = drag;
+    if (current === null || current.id !== event.pointerId) return;
+    drag = null;
+    const offset = Math.max(0, event.clientY - current.startY);
+    const elapsed = Math.max(1, current.lastAt - current.startAt);
+    const velocity = (current.lastY - current.startY) / elapsed; // px per ms, down positive
+    if (!cancelled && (offset > panelEl.offsetHeight / 3 || velocity > FLICK_PX_PER_MS)) {
+      props.onDismiss();
+      return;
+    }
+    panelMotion = animate(panelEl, { y: [offset, 0] }, springTransition(SHEET_SPRING));
+    hintMotion([panelEl], panelMotion, 'transform');
   }
 
   return (
     <Portal>
       <div
-        class="fixed inset-0 z-[100] flex items-end justify-center overflow-hidden"
+        ref={layerEl}
+        class="fixed inset-0 flex items-end justify-center overflow-hidden"
         onPointerDown={onPointerDown}
       >
         <div
@@ -209,13 +295,30 @@ const SheetLayer: Component<LayerProps> = (props) => {
           inert={!props.open}
           class="relative flex max-h-[calc(100dvh-12px)] w-full max-w-[760px] flex-col overflow-hidden rounded-t-lg border border-b-0 border-solid border-line2 bg-panel text-body shadow-over"
         >
-          <header class="shrink-0 border-b border-solid border-line1 px-4 pt-2">
+          <header
+            ref={headerEl}
+            class="shrink-0 touch-none border-b border-solid border-line1 px-4 pt-2"
+            onPointerDown={onHeaderPointerDown}
+            onPointerMove={onHeaderPointerMove}
+            onPointerUp={(event) => onHeaderPointerEnd(event, false)}
+            onPointerCancel={(event) => onHeaderPointerEnd(event, true)}
+          >
             <div aria-hidden="true" class="mx-auto h-1 w-9 rounded-full bg-line3" />
-            <div class="flex h-13 items-center gap-3">
-              <span class="w-12 shrink-0" />
+            <div class="flex h-13 items-stretch gap-3">
+              <Show when={props.back} fallback={<span class="w-12 shrink-0" />}>
+                {(back) => (
+                  <button
+                    type="button"
+                    onClick={() => back().onBack()}
+                    class="focusable w-12 shrink-0 cursor-pointer rounded-xs border-none bg-transparent text-left text-[13px] font-medium text-accentink active:opacity-60"
+                  >
+                    {back().label}
+                  </button>
+                )}
+              </Show>
               <h2
                 id={titleId}
-                class="min-w-0 flex-1 truncate text-center text-[15px] font-semibold text-ink"
+                class="min-w-0 flex-1 self-center text-balance text-center text-[15px] font-semibold text-ink"
               >
                 {props.title}
               </h2>

@@ -1,5 +1,3 @@
-import { SIGNALING_RECONNECT_CEIL_MS } from '@merkur/config/retry-schedules';
-
 export type TerminalStage =
   | 'idle'
   | 'signaling'
@@ -31,24 +29,6 @@ export const TERMINAL_SUCCESS_VISIBLE_MS = 250;
  * confirmation.
  */
 export const RECONNECT_OVERLAY_GRACE_MS = 600;
-
-/**
- * How long a progress overlay may run before it also offers a way out.
- *
- * The overlay is a spinner with no controls — Retry renders only in the error
- * state — so a reconnect that does not resolve leaves the machine list as the
- * user's only exit. That is the workaround this delay exists to make
- * unnecessary, and it was a real one: returning to the list and reconnecting by
- * hand issues a fresh session, which is the one path that clears a wedged
- * carrier. The way back is the header's arrow, on this screen as on every
- * other; the card offers Retry and nothing else.
- *
- * One reconnect ceiling past the grace that decides to cover the terminal at
- * all. A recovery that is going to succeed has had a full backoff cycle to do
- * it, so an ordinary reconnect never flashes controls; a stuck one becomes
- * escapable without leaving the terminal.
- */
-export const RECONNECT_ESCAPE_REVEAL_MS = RECONNECT_OVERLAY_GRACE_MS + SIGNALING_RECONNECT_CEIL_MS;
 
 export function terminalStatusModeForStage(
   stage: TerminalStage,

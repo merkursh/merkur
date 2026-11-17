@@ -52,7 +52,18 @@ export function createBrowserSessionsController(options: {
    */
   let lifetime = new AbortController();
   let loadsInFlight = 0;
-  let mutationInFlight = false;
+  let mutationsInFlight = 0;
+  /**
+   * Revocations run one after another. A second one held while the first is
+   * still signing waits its turn rather than being dropped: its control says
+   * it is busy, so a refusal would leave a confirmed hold that did nothing.
+   */
+  /**
+   * The last queued mutation, as how it settled. The next one waits for it
+   * either way: its failure already reached its caller and the error line, and
+   * must not cancel the revocations queued behind it.
+   */
+  let mutationQueue: Promise<'done' | 'failed'> = Promise.resolve('done');
   /**
    * Loads overlap — an arrival on the tab, a `sessions-changed` frame, a
    * mutation's own re-read — and answer in any order. Only the newest request
@@ -66,7 +77,7 @@ export function createBrowserSessionsController(options: {
   }
 
   function publishPending(): void {
-    setPending(loadsInFlight > 0 || mutationInFlight);
+    setPending(loadsInFlight > 0 || mutationsInFlight > 0);
   }
 
   async function load(): Promise<void> {
@@ -132,14 +143,27 @@ export function createBrowserSessionsController(options: {
    * One revocation at a time, signed against a fresh server clock and followed
    * by a re-read. `run` answers whether it changed anything worth re-reading.
    */
-  async function mutate(
+  function mutate(
     failure: string,
     run: (account: ActiveBrowserAccount, signal: AbortSignal) => Promise<boolean>,
   ): Promise<void> {
-    if (mutationInFlight) return;
     const owner = lifetime;
-    mutationInFlight = true;
+    mutationsInFlight += 1;
     publishPending();
+    const turn = mutationQueue.then(() => runMutation(owner, failure, run));
+    mutationQueue = turn.then(
+      () => 'done' as const,
+      () => 'failed' as const,
+    );
+    return turn;
+  }
+
+  async function runMutation(
+    owner: AbortController,
+    failure: string,
+    run: (account: ActiveBrowserAccount, signal: AbortSignal) => Promise<boolean>,
+  ): Promise<void> {
+    if (owner !== lifetime) return;
     setError('');
     try {
       const account = requireAccount();
@@ -150,7 +174,7 @@ export function createBrowserSessionsController(options: {
       throw cause;
     } finally {
       if (owner === lifetime) {
-        mutationInFlight = false;
+        mutationsInFlight -= 1;
         publishPending();
       }
     }
@@ -213,7 +237,8 @@ export function createBrowserSessionsController(options: {
     lifetime.abort();
     lifetime = new AbortController();
     loadsInFlight = 0;
-    mutationInFlight = false;
+    mutationsInFlight = 0;
+    mutationQueue = Promise.resolve('done');
     serverTimeSnapshot = null;
     publishSessions([]);
     setError('');

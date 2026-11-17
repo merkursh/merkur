@@ -157,7 +157,9 @@ export async function openAddMachine(page: Page): Promise<void> {
   const disclosure = page.locator('[data-add-machine]');
   await expect(disclosure).toBeAttached();
   if ((await disclosure.getAttribute('open')) === null) {
-    await disclosure.locator('summary').click();
+    // The label, not the summary's centre: the key hints sharing its line
+    // do not toggle the panel.
+    await disclosure.locator('[data-add-machine-summary]').click();
   }
   await expect(page.locator('#link-command')).toBeVisible();
 }

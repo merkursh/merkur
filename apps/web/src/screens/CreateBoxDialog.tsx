@@ -11,7 +11,9 @@ import { ariaBool } from '../lib/aria';
  *
  * Boxes are gated per account: until an operator approves it, the dialog is
  * the waitlist instead of the form. `access` is null while the answer is on
- * its way, and the dialog says so rather than guessing either way.
+ * its way. Most accounts that open this can create boxes, so the form is up
+ * from the first frame, read-only and saying it is checking, rather than a
+ * smaller notice the form then replaced at a different size.
  *
  * The password is required because a box runs its own Merkur daemon, and a
  * daemon can only be authorized by the user root key — which is derived from
@@ -29,6 +31,12 @@ interface Props {
 /** Matches the server route and Incus instance naming. */
 const BOX_NAME_PATTERN = /^[a-z][a-z0-9-]{0,62}$/;
 
+const DESCRIPTION_ID = 'create-box-description';
+const ERROR_ID = 'create-box-error';
+
+const FORM_DESCRIPTION =
+  'A sandbox that joins your machines. It runs its own Merkur, so linking it needs your password.';
+const CHECKING_DESCRIPTION = 'Checking whether this account can create boxes…';
 const BOX_NAME_ERROR = 'Use 1-63 characters of a-z, 0-9 or -, starting with a letter.';
 const PASSWORD_REQUIRED_ERROR = 'Enter your Merkur password.';
 const CREATE_FAILED_ERROR =
@@ -80,10 +88,31 @@ function suggestBoxName(): string {
   return `${pick(ADJECTIVES)}-${pick(NOUNS)}`;
 }
 
+/**
+ * Focuses a branch's own control when it replaces the branch that held focus.
+ *
+ * The overlay host focuses the nominated control once, when the dialog opens.
+ * The access answer arriving, or joining the waitlist, swaps the content
+ * later and unmounts the control focus was on, which leaves focus on the page
+ * behind a modal. At open, focus is still on whatever opened the dialog, and
+ * the host's own autofocus follows, so this leaves it alone.
+ */
+function claimFocus(target: HTMLElement): void {
+  const active = document.activeElement;
+  const dialog = target.closest('[aria-modal="true"]');
+  if (active === null || active === document.body || active === dialog) target.focus();
+}
+
 const CreateBoxDialog: Component<Props> = (props) => (
   <Switch>
-    <Match when={props.access?.status === 'approved'}>
-      <CreateBoxForm controls={props.controls} onCreate={props.onCreate} />
+    {/* One branch for checking and approved, so the answer arriving keeps
+        the form, its fields and its focus exactly where they are. */}
+    <Match when={props.access === null || props.access.status === 'approved'}>
+      <CreateBoxForm
+        checking={props.access === null}
+        controls={props.controls}
+        onCreate={props.onCreate}
+      />
     </Match>
     <Match when={props.access?.status === 'waitlisted'}>
       <BoxAccessNotice
@@ -95,13 +124,6 @@ const CreateBoxDialog: Component<Props> = (props) => (
     <Match when={props.access?.status === 'none'}>
       <JoinWaitlist controls={props.controls} onJoin={props.onJoinWaitlist} />
     </Match>
-    <Match when={props.access === null}>
-      <BoxAccessNotice
-        title="New box"
-        body="Checking whether this account can create boxes…"
-        controls={props.controls}
-      />
-    </Match>
   </Switch>
 );
 
@@ -109,42 +131,55 @@ const BoxAccessNotice: Component<{
   readonly title: string;
   readonly body: string;
   readonly controls: OverlayControls;
-}> = (props) => (
-  <div class="dialog">
-    <div class="flex flex-col gap-[5px]">
-      <h2
-        id="create-box-title"
-        class="text-[16px] font-semibold leading-[1.35] tracking-[-0.018em] text-ink"
-      >
-        {props.title}
-      </h2>
-      <p class="text-[12.5px] leading-[1.55] text-meta">{props.body}</p>
+}> = (props) => {
+  let closeEl!: HTMLButtonElement;
+  onSettled(() => claimFocus(closeEl));
+
+  return (
+    <div class="dialog">
+      <div class="flex flex-col gap-[5px]">
+        <h2
+          id="create-box-title"
+          class="text-[16px] font-semibold leading-[1.35] tracking-[-0.018em] text-ink"
+        >
+          {props.title}
+        </h2>
+        <p id={DESCRIPTION_ID} class="text-[12.5px] leading-[1.55] text-meta">
+          {props.body}
+        </p>
+      </div>
+      <div class="flex justify-end gap-2">
+        <button
+          ref={closeEl}
+          type="button"
+          onClick={() => props.controls.dismiss()}
+          class="btn-quiet"
+          {...{ [OVERLAY_AUTOFOCUS_ATTRIBUTE]: '' }}
+        >
+          Close
+        </button>
+      </div>
     </div>
-    <div class="flex justify-end gap-2">
-      <button
-        type="button"
-        onClick={() => props.controls.dismiss()}
-        class="btn-quiet"
-        {...{ [OVERLAY_AUTOFOCUS_ATTRIBUTE]: '' }}
-      >
-        Close
-      </button>
-    </div>
-  </div>
-);
+  );
+};
 
 const JoinWaitlist: Component<{
   readonly controls: OverlayControls;
   onJoin(): Promise<boolean>;
 }> = (props) => {
+  let joinEl!: HTMLButtonElement;
   const [pending, setPendingSignal] = createSignal(false);
   const [error, setError] = createSignal('');
+  const [attempt, setAttempt] = createSignal(0);
   // Same reason as the form below: the guard must see the flag it just set.
   let pendingNow = false;
+
+  onSettled(() => claimFocus(joinEl));
 
   async function join(): Promise<void> {
     if (pendingNow) return;
     pendingNow = true;
+    setAttempt((count) => count + 1);
     setPendingSignal(true);
     props.controls.setBusy(true);
     setError('');
@@ -153,7 +188,8 @@ const JoinWaitlist: Component<{
     setPendingSignal(false);
     props.controls.setBusy(false);
     // On success the account's standing changes and the dialog becomes the
-    // waitlist notice by itself; only a failure needs saying here.
+    // waitlist notice by itself, which takes focus as it mounts; only a
+    // failure needs saying here.
     if (!joined) setError(WAITLIST_FAILED_ERROR);
   }
 
@@ -167,6 +203,9 @@ const JoinWaitlist: Component<{
           New box
         </h2>
         <MessageSlot
+          id={DESCRIPTION_ID}
+          errorId={ERROR_ID}
+          attempt={attempt()}
           error={error()}
           reserve={[WAITLIST_FAILED_ERROR]}
           class="text-[12.5px] leading-[1.55] text-meta"
@@ -179,13 +218,16 @@ const JoinWaitlist: Component<{
       <div class="flex justify-end gap-2">
         <button
           type="button"
-          disabled={pending()}
+          // Refused while the request runs (`dismiss` holds off a busy
+          // dialog); unavailable rather than disabled.
+          aria-disabled={ariaBool(pending())}
           onClick={() => props.controls.dismiss()}
-          class="btn-quiet disabled:cursor-wait"
+          class="btn-quiet"
         >
           Cancel
         </button>
         <button
+          ref={joinEl}
           type="button"
           aria-busy={ariaBool(pending())}
           aria-disabled={ariaBool(pending())}
@@ -207,6 +249,8 @@ const JoinWaitlist: Component<{
 };
 
 const CreateBoxForm: Component<{
+  /** The access answer is still on its way: read-only, and the description says so. */
+  readonly checking: boolean;
   readonly controls: OverlayControls;
   onCreate(boxId: string, password: string): Promise<boolean>;
 }> = (props) => {
@@ -214,13 +258,18 @@ const CreateBoxForm: Component<{
   let passwordInputEl!: HTMLInputElement;
   const [pending, setPendingSignal] = createSignal(false);
   const [error, setError] = createSignal('');
+  const [attempt, setAttempt] = createSignal(0);
   // The submit guard has to see the flag it just set; Solid 2 only makes that
   // visible to `pending()` after the next flush.
   let pendingNow = false;
+  const locked = (): boolean => pending() || props.checking;
+  const nameInvalid = (): boolean => error() === BOX_NAME_ERROR;
+  const passwordInvalid = (): boolean => error() === PASSWORD_REQUIRED_ERROR;
 
   onSettled(() => {
     // Prefilled so creating a box is one field plus the password.
     nameInputEl.value = suggestBoxName();
+    claimFocus(passwordInputEl);
   });
 
   function setPending(next: boolean): void {
@@ -231,15 +280,18 @@ const CreateBoxForm: Component<{
 
   async function submit(event: SubmitEvent): Promise<void> {
     event.preventDefault();
-    if (pendingNow) return;
+    if (pendingNow || props.checking) return;
+    setAttempt((count) => count + 1);
     const boxId = nameInputEl.value.trim();
     const password = passwordInputEl.value;
     if (!BOX_NAME_PATTERN.test(boxId)) {
       setError(BOX_NAME_ERROR);
+      nameInputEl.focus();
       return;
     }
     if (password.length === 0) {
       setError(PASSWORD_REQUIRED_ERROR);
+      passwordInputEl.focus();
       return;
     }
     // Clear the password from the DOM before the await; the approval workflow
@@ -258,7 +310,11 @@ const CreateBoxForm: Component<{
   }
 
   return (
-    <form class="dialog" onSubmit={(event) => void submit(event)}>
+    <form
+      class="dialog"
+      aria-busy={ariaBool(props.checking)}
+      onSubmit={(event) => void submit(event)}
+    >
       <div class="flex flex-col gap-[5px]">
         <h2
           id="create-box-title"
@@ -267,12 +323,20 @@ const CreateBoxForm: Component<{
           New box
         </h2>
         <MessageSlot
+          id={DESCRIPTION_ID}
+          errorId={ERROR_ID}
+          attempt={attempt()}
           error={error()}
-          reserve={[BOX_NAME_ERROR, PASSWORD_REQUIRED_ERROR, CREATE_FAILED_ERROR]}
+          reserve={[
+            FORM_DESCRIPTION,
+            CHECKING_DESCRIPTION,
+            BOX_NAME_ERROR,
+            PASSWORD_REQUIRED_ERROR,
+            CREATE_FAILED_ERROR,
+          ]}
           class="text-[12.5px] leading-[1.55] text-meta"
         >
-          A sandbox that joins your machines. It runs its own Merkur, so linking it needs your
-          password.
+          {props.checking ? CHECKING_DESCRIPTION : FORM_DESCRIPTION}
         </MessageSlot>
       </div>
 
@@ -280,12 +344,14 @@ const CreateBoxForm: Component<{
         <span class="field-cap">Name</span>
         <input
           ref={nameInputEl}
-          readonly={pending()}
+          readonly={locked()}
           aria-disabled={ariaBool(pending())}
+          aria-invalid={nameInvalid() ? 'true' : undefined}
+          aria-describedby={nameInvalid() ? ERROR_ID : undefined}
           autocomplete="off"
           autocapitalize="off"
           spellcheck={false}
-          class={['field font-mono', { 'field-bad': error() === BOX_NAME_ERROR }]}
+          class="field font-mono"
           placeholder="quiet-harbor"
         />
       </label>
@@ -294,10 +360,12 @@ const CreateBoxForm: Component<{
         <input
           ref={passwordInputEl}
           type="password"
-          readonly={pending()}
+          readonly={locked()}
           aria-disabled={ariaBool(pending())}
+          aria-invalid={passwordInvalid() ? 'true' : undefined}
+          aria-describedby={passwordInvalid() ? ERROR_ID : undefined}
           autocomplete="current-password"
-          class={['field', { 'field-bad': error() === PASSWORD_REQUIRED_ERROR }]}
+          class="field"
           {...{ [OVERLAY_AUTOFOCUS_ATTRIBUTE]: '' }}
         />
       </label>
@@ -305,16 +373,21 @@ const CreateBoxForm: Component<{
       <div class="flex justify-end gap-2">
         <button
           type="button"
-          disabled={pending()}
+          // Refused while the box is being made (`dismiss` holds off a busy
+          // dialog); unavailable rather than disabled.
+          aria-disabled={ariaBool(pending())}
           onClick={() => props.controls.dismiss()}
-          class="btn-quiet disabled:cursor-wait"
+          class="btn-quiet"
         >
           Cancel
         </button>
+        {/* Until the access answer lands it is unavailable, and says why: the
+            description is the checking sentence. */}
         <button
           type="submit"
           aria-busy={ariaBool(pending())}
-          aria-disabled={ariaBool(pending())}
+          aria-disabled={ariaBool(locked())}
+          aria-describedby={props.checking ? DESCRIPTION_ID : undefined}
           class="btn-primary"
         >
           <BusyLabel

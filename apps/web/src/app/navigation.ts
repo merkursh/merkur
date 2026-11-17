@@ -111,12 +111,10 @@ export interface Navigation {
   pop(): void;
   setConnection(next: ConnectionStatus): void;
   pushOverlay(overlay: Overlay): void;
-  /** Closes the topmost overlay. Safe to call when none is open. */
-  popOverlay(): void;
   /**
-   * Closes this overlay wherever it sits in the stack. For one that leaves
-   * because of a fact rather than a dismissal, which may have stacked another
-   * above it in the meantime. Safe to call when it is not open.
+   * Closes this overlay wherever it sits in the stack: a dismissal names the
+   * overlay it dismisses, so one that leaves while another has stacked above
+   * it never closes the wrong one. Safe to call when it is not open.
    */
   closeOverlay(overlay: Overlay): void;
 }
@@ -194,10 +192,6 @@ export function createNavigation(): Navigation {
     pushOverlay(overlay) {
       navigationRevision += 1;
       setOverlays((current) => [...current, overlay]);
-    },
-    popOverlay() {
-      navigationRevision += 1;
-      setOverlays((current) => current.slice(0, -1));
     },
     closeOverlay(overlay) {
       navigationRevision += 1;

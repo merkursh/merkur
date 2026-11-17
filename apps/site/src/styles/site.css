@@ -536,11 +536,6 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  transition: color var(--duration-slow) ease;
-}
-
-.tools-list li:hover {
-  color: var(--ink);
 }
 
 .tool-mark {
@@ -1329,12 +1324,7 @@
   width: 48px;
   border-radius: 8px;
   cursor: grab;
-  outline: none;
   touch-action: none;
-}
-
-.fader-tube:focus-visible {
-  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.3);
 }
 
 .fader-track,
@@ -1998,12 +1988,19 @@
   min-width: 0;
   height: 44px;
   padding: 0 14px;
-  border: 1px solid var(--line2);
+  /* The edge that says "a field": 3:1 on its ground, where a structural line is not. */
+  border: 1px solid var(--edge);
   border-radius: var(--radius-sm);
   background: var(--sunken);
   color: var(--ink);
   font-family: var(--ui);
-  font-size: 15px;
+  /* 16px, or Safari zooms the page when the field takes focus. */
+  font-size: 16px;
+  transition: border-color var(--duration-tint) ease;
+}
+
+.waitlist-input:focus {
+  border-color: var(--edgehi);
 }
 
 .waitlist-input::placeholder {
@@ -2037,8 +2034,14 @@
     background-color var(--duration-tint) ease;
 }
 
-.waitlist-button:hover {
-  background: var(--accentlo);
+@media (hover: hover) and (pointer: fine) {
+  .waitlist-input:hover:not([aria-invalid="true"]) {
+    border-color: var(--edgehi);
+  }
+
+  .waitlist-button:hover {
+    background: var(--accentlo);
+  }
 }
 
 .waitlist-button:active {
@@ -2542,9 +2545,14 @@
 /* A tab at rest is quieter by colour, not by opacity, so its three lines stay
    readable: each is set in `--at-rest` while the tab defines it, and in its own
    colour once the tab is selected or under the pointer. */
-.sec3-tab[aria-selected="true"],
-.sec3-tab:hover {
+.sec3-tab[aria-selected="true"] {
   --at-rest: initial;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .sec3-tab:hover {
+    --at-rest: initial;
+  }
 }
 
 @media (scripting: none) {
@@ -2702,8 +2710,10 @@
   color: var(--ground);
 }
 
-.btn-site-light:hover {
-  background: #fff;
+@media (hover: hover) and (pointer: fine) {
+  .btn-site-light:hover {
+    background: #fff;
+  }
 }
 
 .btn-site-light .tool-mark {
@@ -2756,8 +2766,17 @@
   cursor: pointer;
 }
 
-.cmd-button:hover {
-  background: var(--lifted);
+@media (hover: hover) and (pointer: fine) {
+  .cmd-button:hover {
+    background: var(--lifted);
+  }
+}
+
+/* Nothing copies without script; the command is there to select. */
+@media (scripting: none) {
+  .cmd-button {
+    display: none;
+  }
 }
 
 /* Questions */
@@ -2792,6 +2811,12 @@
 
 .q summary::-webkit-details-marker {
   display: none;
+}
+
+/* Inside the question: while it springs open or shut it clips to its height
+   (`motion/unfold.ts`), which would cut a ring drawn outside the summary. */
+.q summary:focus-visible {
+  outline-offset: -2px;
 }
 
 .q-text {
@@ -3163,7 +3188,7 @@
 }
 
 /* The address and its two buttons share one parent: the copy button finds the
-   text it copies there (`wireCopy`, `motion.ts`). */
+   text it copies there (`wireCopy`, `main.ts`). */
 .mail-main {
   display: grid;
   grid-template-columns: auto auto minmax(0, 1fr);
@@ -3186,9 +3211,11 @@
   transition: color var(--duration-tint) ease;
 }
 
-.mail-address:hover,
-.contact-issue:hover {
-  color: #cba6f7;
+@media (hover: hover) and (pointer: fine) {
+  .mail-address:hover,
+  .contact-issue:hover {
+    color: #cba6f7;
+  }
 }
 
 /* Wide enough for either of its words, so saying "Copied" moves nothing. */
@@ -3246,8 +3273,10 @@
   transition: background-color var(--duration-tint) ease;
 }
 
-.mail-topic:hover {
-  background: var(--sunken);
+@media (hover: hover) and (pointer: fine) {
+  .mail-topic:hover {
+    background: var(--sunken);
+  }
 }
 
 /* Inside the card's clipped edge, where a ring outside the row would be cut. */
@@ -3331,8 +3360,10 @@
   transition: color var(--duration-tint) ease;
 }
 
-.imprint-mail a:hover {
-  color: var(--ink);
+@media (hover: hover) and (pointer: fine) {
+  .imprint-mail a:hover {
+    color: var(--ink);
+  }
 }
 
 /*

@@ -147,13 +147,24 @@ export const COLORS = {
   ink: '#f8f8fc', // primary — 16.5:1 on panel
   body: '#b9b9c0', // secondary, body copy — 9.0:1 on panel
   meta: '#9899a1', // metadata, captions — 4.6:1 on the cursor row
-  faint: '#686871', // placeholders and eyebrows only — never carries information
+  // Placeholders and decoration. Solved for 4.5:1 on `sunken` (5.0) and `panel` (4.7), the two
+  // surfaces a placeholder sits on: WCAG 1.4.3 covers placeholder text. A control's glyph never
+  // takes `faint`; it takes `meta`.
+  faint: '#84848d',
   disabled: '#3b3b43', // WCAG 1.4.3 exempts disabled controls
 
   // Lines
   line1: 'rgba(255,255,255,0.06)', // dividers, internal rules
   line2: 'rgba(255,255,255,0.10)', // control and panel outlines
   line3: 'rgba(255,255,255,0.16)', // hover, emphasis
+  /**
+   * The edge that identifies a control: a field, a switch's track, a mark. WCAG 1.4.11 asks
+   * 3:1 of the boundary a person needs to find the control, and a field's fill is 1.07:1
+   * against a panel, so its edge carries the whole job (3.1–3.4:1 on every surface). Lines
+   * stay structural and quiet; a button is identified by its label, so it keeps `line2`.
+   */
+  edge: 'rgba(255,255,255,0.36)',
+  edgehi: 'rgba(255,255,255,0.5)', // a control edge under the pointer or the caret
 
   /**
    * Focus. 2px, not 1.5px: WCAG 2.2 SC 2.4.13 wants an indicator with at least

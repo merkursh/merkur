@@ -34,11 +34,32 @@ const SETTINGS_TAB_LABEL: Record<SettingsTab, string> = {
   account: 'Account',
 };
 
-export function documentTitle(phase: AppPhase, route: Route, deviceName: string): string {
-  // Splash and login are the whole page rather than a place within it, and the
-  // login card carries no wordmark at all — the mark is the name. A verb here
-  // would be the only place in the product that used one.
-  if (phase !== 'shell') return APP_NAME;
+/** Which card the auth phase is showing. */
+export type AuthPage = 'sign-in' | 'code' | 'reset';
+
+/**
+ * The pages the auth phase holds besides sign-in, named by what the card asks
+ * for. The code step is where a user leaves for their mailbox and comes back,
+ * so its tab has to be findable among the others; the reset page is a page of
+ * its own with its own heading, and the title repeats it.
+ */
+const AUTH_PAGE_LABEL: Record<Exclude<AuthPage, 'sign-in'>, string> = {
+  code: 'Check your email',
+  reset: 'Reset password',
+};
+
+export function documentTitle(
+  phase: AppPhase,
+  authPage: AuthPage,
+  route: Route,
+  deviceName: string,
+): string {
+  // Splash and sign-in are the whole page rather than a place within it: the
+  // mark is the name.
+  if (phase === 'bootstrapping') return APP_NAME;
+  if (phase === 'auth') {
+    return authPage === 'sign-in' ? APP_NAME : `${AUTH_PAGE_LABEL[authPage]} — ${APP_NAME}`;
+  }
   return `${routeLabel(route, deviceName)} — ${APP_NAME}`;
 }
 

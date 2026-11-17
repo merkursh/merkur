@@ -21,10 +21,12 @@ what reads as unfinished.
 - Surfaces step in perceived lightness: `ground` L* 2.3, `sunken` 5.6, `panel` 9.0,
   `raised` 12.5, `lifted` 15.9, `pressed` 19.2. Hover and press move one step up the ramp;
   never invent an in-between grey.
-- Text: `ink` for primary, `body` for copy, `meta` for metadata, `faint` for placeholders and
-  eyebrows only (it never carries information). Contrast is noted beside each token.
+- Text: `ink` for primary, `body` for copy, `meta` for metadata, eyebrows and control glyphs,
+  `faint` for placeholders and decoration only. Contrast is noted beside each token.
 - Lines: `line1`/`line2`/`line3` are white at 6, 10 and 16 percent. Dividers take `line1`,
-  outlines `line2`, hover and emphasis `line3`.
+  panel and button outlines `line2`, hover and emphasis `line3`.
+- Edges: `edge` (white at 36 percent, 3:1 or more on every surface) is the boundary that
+  identifies a control (a field, a switch track, a mark); `edgehi` under the pointer or caret.
 - Accent: an OKLCH ladder (`accent`, `accentlo` on hover, `accentdn` on press, `accentlt` for
   small marks, `accentink` for text on a tint). One accent per screen region.
 - Status: `ok`, `warn`, `bad`, each with `*ink`, `*soft` and `*line` variants. Status is never
@@ -56,7 +58,7 @@ what reads as unfinished.
 - Curves: `OUT_EASE` for arrivals and departures, `TRAVEL_EASE` for things crossing the window
   (`packages/quicksilver/src/motion.ts`). CSS and Motion share them.
 - Springs, all stated as visual duration and bounce (`apps/web/src/lib/motion.ts`):
-  `NAV_SPRING` 0.28 s / 0, `PHASE_SPRING` 0.34 s / 0, `SURFACE_SPRING` 0.26 s / 0.22,
+  `NAV_SPRING` 0.22 s / 0, `PHASE_SPRING` 0.34 s / 0, `SURFACE_SPRING` 0.26 s / 0.22,
   `SHEET_SPRING` 0.36 s / 0. Navigation never bounces.
 - Opacity is never a spring: `fadeTransition`, and `dissolveTransition` (linear) for a swap
   between two full-bleed surfaces.
@@ -74,14 +76,16 @@ what reads as unfinished.
 | Labels that swap in one cell | `.swap-inline` with `data-on` | `apps/web/uno.config.ts` |
 | A destructive confirm without a dialog | `HoldButton` (1 s fill, drains on release, leave or blur) | `apps/web/src/components/HoldButton.tsx` |
 | An immediate on/off setting | `ToggleSwitch` | `apps/web/src/components/ToggleSwitch.tsx` |
-| A tooltip | `tooltip()`: 500 ms first open, instant for 300 ms after, 450 ms long press | `apps/web/src/components/tooltip.ts` |
+| A tooltip | `tooltip()`: 500 ms first open, instant for 300 ms after, 450 ms long press; hoverable, Escape closes it without moving focus | `apps/web/src/components/tooltip.ts` |
+| A label that may clip | `truncatedTooltip`, which offers the whole text only while it is clipped | `apps/web/src/components/truncated.ts` |
+| Tabs, a menu, a toolbar, a listbox, a tile group, a key grid | `rovingFocus`: one Tab stop, arrows, Home and End | `apps/web/src/lib/roving-focus.ts` |
 | A dialog or the palette | `OverlayHost`; dialogs land on `SURFACE_SPRING`, the palette appears and leaves in one frame | `apps/web/src/components/OverlayHost.tsx` |
 | A bottom sheet | `Sheet` | `apps/web/src/components/Sheet.tsx` |
 | A screen push or pop | `ViewLayer` | `apps/web/src/components/ViewLayer.tsx` |
 | The splash to shell handover | `PhaseHost`, with the orb and wordmark as view-transition pairs | `apps/web/src/components/PhaseHost.tsx` |
 | A disclosure opening | `revealDisclosure` (opacity and 4 px, space claimed at once) | `apps/web/src/lib/motion.ts` |
 | Key caps and key hints | `.keys-only`, hidden where the primary pointer is coarse | `apps/web/uno.config.ts` |
-| A scroller with rows below its edge | `.scroll-fade` plus `data-more` set from its own scroll geometry | `apps/web/uno.config.ts` |
+| A scroller with rows below its edge | `.scroll-fade`, driven by CSS scroll timelines, plus `scroll-padding` for the faded band | `apps/web/uno.config.ts` |
 | A small control on touch | an `after:` press area of 44 px, as `btn` carries | `packages/quicksilver/src/preset.ts` |
 
 ## Press and focus
@@ -96,5 +100,7 @@ what reads as unfinished.
 
 The classes of gap a review here finds most often: an overlay that animates on a
 high-frequency path, a figure without `tabular-nums`, a busy control made `disabled`, a
-colour or grey that is not on the ramp, a state that changes size, and a screen only ever
-seen with friendly data.
+colour or grey that is not on the ramp, a state that changes size, a screen only ever seen
+with friendly data, a composite widget with a Tab stop per item, focus dropped to `body`
+after a close or a removal, a field edged in `line2`, and clipped text with no way to read
+it ([INTERACTION.md](INTERACTION.md)).

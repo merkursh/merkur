@@ -70,9 +70,12 @@ export function initWaitlist(form: HTMLFormElement): void {
   if (
     !(input instanceof HTMLInputElement) ||
     !(button instanceof HTMLButtonElement) ||
-    !(message instanceof HTMLElement)
+    !(message instanceof HTMLElement) ||
+    message.id === ''
   ) {
-    throw new Error('waitlist: the form needs an email field, a submit button and a status line');
+    throw new Error(
+      'waitlist: the form needs an email field, a submit button and a status line with an id',
+    );
   }
   const label = button.textContent ?? '';
   // Script says what is wrong with the address itself; without script the
@@ -80,10 +83,13 @@ export function initWaitlist(form: HTMLFormElement): void {
   form.noValidate = true;
   let sending = false;
 
+  // While the line says what is wrong, the field names it as its description.
   const say = (text: string, bad: boolean): void => {
     message.textContent = text;
     message.classList.toggle('bad', bad);
     input.setAttribute('aria-invalid', bad ? 'true' : 'false');
+    if (bad) input.setAttribute('aria-describedby', message.id);
+    else input.removeAttribute('aria-describedby');
   };
 
   const arm = (): void => {

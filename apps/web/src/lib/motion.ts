@@ -57,9 +57,11 @@ export interface SpringSpec {
  * Screen push and pop. No bounce whatsoever: navigation that springs past its
  * resting place reads as a toy, and the overshoot lands on text the reader is
  * already trying to fix their eyes on. Short, because screens move in depth
- * rather than across the window and so have very little distance to cover.
+ * rather than across the window and so have very little distance to cover,
+ * and inside the 250 ms a daily surface is allowed: going back to the machine
+ * list happens many times a day.
  */
-export const NAV_SPRING: SpringSpec = { visualDuration: 0.28, bounce: 0 };
+export const NAV_SPRING: SpringSpec = { visualDuration: 0.22, bounce: 0 };
 
 /**
  * The whole app being replaced — splash to login to shell. Slower than a push

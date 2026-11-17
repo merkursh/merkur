@@ -4,8 +4,13 @@ import { type Component, createEffect, onSettled, Show } from 'solid-js';
 
 import type { PasswordResetDevice } from '../auth/account-api';
 import BusyLabel from '../components/BusyLabel';
-import MailedCodeForm from '../components/MailedCodeForm';
+import MailedCodeForm, {
+  AUTH_FEEDBACK_ID,
+  AuthFeedbackSlot,
+  feedbackTargets,
+} from '../components/MailedCodeForm';
 import MerkurOrb from '../components/MerkurOrb';
+import type { AuthFeedback } from '../hooks/createAuth';
 import { ariaBool } from '../lib/aria';
 import { NAV_SPRING, springTransition } from '../lib/motion';
 
@@ -21,7 +26,9 @@ type ResetView =
 
 interface Props {
   pending: boolean;
-  error: string;
+  /** The reset's code is being mailed again. */
+  resending: boolean;
+  feedback: AuthFeedback;
   reset: ResetView;
   /** The first step was submitted with this address. */
   onStart: (address: string) => void;
@@ -46,6 +53,9 @@ interface Props {
  * The orb and the wordmark carry `vt-orb` and `vt-wordmark` as they do on
  * sign-in: the last step signs this browser in, and `PhaseHost` carries both
  * to the machine list header from whichever of the two pages is showing.
+ *
+ * Each step's error sits in the cell above its primary button, and the field
+ * it is about takes focus, as on sign-in.
  */
 const PasswordResetScreen: Component<Props> = (props) => {
   let sectionEl!: HTMLElement;
@@ -62,11 +72,14 @@ const PasswordResetScreen: Component<Props> = (props) => {
       ref={sectionEl}
       id="auth-reset-screen"
       class="slab flex w-full max-w-[400px] flex-col items-center gap-[14px] px-7 pb-7 pt-8 text-center"
+      aria-labelledby="auth-reset-heading"
       aria-busy={ariaBool(props.pending)}
     >
       <MerkurOrb size={72} class="vt-orb" />
       <p class="wordmark vt-wordmark">Merkur</p>
-      <h1 class="text-[15px] font-medium text-ink">Reset password</h1>
+      <h1 id="auth-reset-heading" class="text-[15px] font-medium text-ink">
+        Reset password
+      </h1>
 
       <Show
         when={addressStep(props.reset)}
@@ -83,7 +96,8 @@ const PasswordResetScreen: Component<Props> = (props) => {
                 pendingLabel="Checking…"
                 cancelLabel="Back to sign in"
                 pending={props.pending}
-                error={props.error}
+                resending={props.resending}
+                feedback={props.feedback}
                 onSubmit={props.onCodeSubmit}
                 onResend={props.onCodeResend}
                 onCancel={props.onCancel}
@@ -98,7 +112,7 @@ const PasswordResetScreen: Component<Props> = (props) => {
                 address={confirm().address}
                 devices={confirm().devices}
                 pending={props.pending}
-                error={props.error}
+                feedback={props.feedback}
                 onSubmit={props.onConfirm}
                 onCancel={props.onCancel}
               />
@@ -110,21 +124,12 @@ const PasswordResetScreen: Component<Props> = (props) => {
           <ResetAddressForm
             address={address().address}
             pending={props.pending}
-            error={props.error}
+            feedback={props.feedback}
             onSubmit={props.onStart}
             onCancel={props.onCancel}
           />
         )}
       </Show>
-
-      <p
-        id="auth-feedback"
-        class="min-h-[18px] text-[12.5px] leading-[1.55] text-badink"
-        role="alert"
-        aria-live="polite"
-      >
-        {props.error}
-      </p>
     </section>
   );
 };
@@ -143,26 +148,26 @@ interface ResetAddressProps {
   /** What the field starts with. */
   readonly address: string;
   readonly pending: boolean;
-  readonly error: string;
+  readonly feedback: AuthFeedback;
   onSubmit: (address: string) => void;
   onCancel: () => void;
 }
 
 /**
  * The reset's first step: which account. The field takes focus when the form
- * appears and again, selected, whenever an answer comes back wrong.
+ * appears and again, selected, whenever an answer about it comes back wrong.
  */
 const ResetAddressForm: Component<ResetAddressProps> = (props) => {
   let addressEl!: HTMLInputElement;
+  const addressInvalid = () => feedbackTargets(props.feedback, 'username');
   onSettled(() => addressEl.focus());
   createEffect(
-    () => props.error,
-    (error) => {
-      if (error.length === 0) return;
-      requestAnimationFrame(() => {
-        addressEl.focus();
-        addressEl.select();
-      });
+    () => props.feedback,
+    (feedback) => {
+      // After the DOM has taken the same flush's `readonly`.
+      if (!feedbackTargets(feedback, 'username')) return;
+      addressEl.focus();
+      addressEl.select();
     },
   );
 
@@ -170,6 +175,7 @@ const ResetAddressForm: Component<ResetAddressProps> = (props) => {
     <form
       id="auth-reset-address-form"
       class="mt-[6px] flex w-full flex-col gap-[14px] text-left"
+      novalidate
       onSubmit={(event) => {
         event.preventDefault();
         if (props.pending) return;
@@ -190,18 +196,20 @@ const ResetAddressForm: Component<ResetAddressProps> = (props) => {
           inputmode="email"
           autocomplete="username"
           spellcheck={false}
-          required
           readonly={props.pending}
           aria-disabled={ariaBool(props.pending)}
+          aria-invalid={addressInvalid() ? 'true' : undefined}
+          aria-describedby={addressInvalid() ? AUTH_FEEDBACK_ID : undefined}
           value={props.address}
-          class={['field', { 'field-bad': props.error.length > 0 }]}
+          class="field"
         />
       </label>
+      <AuthFeedbackSlot feedback={props.feedback} />
       <button
         type="submit"
         aria-busy={ariaBool(props.pending)}
         aria-disabled={ariaBool(props.pending)}
-        class={['btn-primary btn-lg mt-1 w-full shadow-glow', { 'bg-accentdn': props.pending }]}
+        class={['btn-primary btn-lg w-full shadow-glow', { 'bg-accentdn': props.pending }]}
       >
         <BusyLabel
           busy={props.pending}
@@ -214,8 +222,10 @@ const ResetAddressForm: Component<ResetAddressProps> = (props) => {
       <button
         type="button"
         class="btn-quiet btn-sm self-center"
-        disabled={props.pending}
-        onClick={() => props.onCancel()}
+        aria-disabled={ariaBool(props.pending)}
+        onClick={() => {
+          if (!props.pending) props.onCancel();
+        }}
       >
         Back to sign in
       </button>
@@ -227,7 +237,7 @@ interface ResetConfirmProps {
   readonly address: string;
   readonly devices: readonly PasswordResetDevice[];
   readonly pending: boolean;
-  readonly error: string;
+  readonly feedback: AuthFeedback;
   onSubmit: JSX.EventHandler<HTMLFormElement, SubmitEvent>;
   onCancel: () => void;
 }
@@ -239,15 +249,15 @@ interface ResetConfirmProps {
  */
 const ResetConfirmForm: Component<ResetConfirmProps> = (props) => {
   let passwordEl!: HTMLInputElement;
+  const passwordInvalid = () => feedbackTargets(props.feedback, 'password');
   onSettled(() => passwordEl.focus());
   createEffect(
-    () => props.error,
-    (error) => {
-      if (error.length === 0) return;
-      requestAnimationFrame(() => {
-        passwordEl.focus();
-        passwordEl.select();
-      });
+    () => props.feedback,
+    (feedback) => {
+      // After the DOM has taken the same flush's `readonly`.
+      if (!feedbackTargets(feedback, 'password')) return;
+      passwordEl.focus();
+      passwordEl.select();
     },
   );
   const names = (box: boolean) =>
@@ -260,6 +270,7 @@ const ResetConfirmForm: Component<ResetConfirmProps> = (props) => {
     <form
       id="auth-reset-confirm-form"
       class="mt-[6px] flex w-full flex-col gap-[14px] text-left"
+      novalidate
       onSubmit={(event) => {
         if (props.pending) {
           event.preventDefault();
@@ -306,18 +317,19 @@ const ResetConfirmForm: Component<ResetConfirmProps> = (props) => {
           name="password"
           type="password"
           autocomplete="new-password"
-          minlength={12}
-          required
           readonly={props.pending}
           aria-disabled={ariaBool(props.pending)}
-          class={['field', { 'field-bad': props.error.length > 0 }]}
+          aria-invalid={passwordInvalid() ? 'true' : undefined}
+          aria-describedby={passwordInvalid() ? AUTH_FEEDBACK_ID : undefined}
+          class="field"
         />
       </label>
+      <AuthFeedbackSlot feedback={props.feedback} />
       <button
         type="submit"
         aria-busy={ariaBool(props.pending)}
         aria-disabled={ariaBool(props.pending)}
-        class="btn-danger btn-lg mt-1 w-full"
+        class="btn-danger btn-lg w-full"
       >
         <BusyLabel
           busy={props.pending}
@@ -329,8 +341,10 @@ const ResetConfirmForm: Component<ResetConfirmProps> = (props) => {
       <button
         type="button"
         class="btn-quiet btn-sm self-center"
-        disabled={props.pending}
-        onClick={() => props.onCancel()}
+        aria-disabled={ariaBool(props.pending)}
+        onClick={() => {
+          if (!props.pending) props.onCancel();
+        }}
       >
         Back to sign in
       </button>

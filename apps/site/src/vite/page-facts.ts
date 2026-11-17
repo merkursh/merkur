@@ -10,7 +10,8 @@
  * - `sim.*`: the commands the "Feels local" terminal types (`sim-script.ts`).
  * - `part.header`, `part.footer`, `part.blogFooter`: the markup pages share
  *   (`src/parts/`).
- * - `blog.link`: the header's link to the blog, in a build that has one.
+ * - `blog.link`, `blog.footLink`: the header's and the footer's links to the
+ *   blog, in a build that has one.
  * - `legal.privacy`, `legal.terms`: the text of the app's own legal pages.
  * - `color.ground`: the ground token, for the `theme-color` meta.
  * - `retrograde.*`: the still of the sky on the page for an address with
@@ -112,7 +113,7 @@ export interface PageFactPaths {
   readonly siteRoot: string;
   /** The repository root. */
   readonly repoRoot: string;
-  /** Whether the build has a blog, so the header links to it. */
+  /** Whether the build has a blog, so the header and the footer link to it. */
   readonly blog: boolean;
 }
 
@@ -123,9 +124,14 @@ const PARTS = {
   blogFooter: 'blog-footer.html',
 } as const;
 
-/** The header's link to the blog; a build with no blog has nothing to link to. */
+/**
+ * The header's link to the blog, in its row of links and again in its narrow
+ * menu; a build with no blog has nothing to link to.
+ */
 const BLOG_LINK =
   '<a href="/blog" data-rybbit-event="nav_click" data-rybbit-prop-to="blog">Blog</a>';
+/** The footer's link to the blog. */
+const BLOG_FOOT_LINK = '<a href="/blog">Blog</a>';
 
 /** The contact page, and the footer's link to it as `src/parts/footer.html` opens it. */
 const CONTACT_PAGE = '/contact.html';
@@ -169,6 +175,7 @@ export function collectPageFacts(
     ['limit.value', { text: String(limit.value) }],
     ['limit.word', { text: limit.word }],
     ['blog.link', { html: paths.blog ? BLOG_LINK : '' }],
+    ['blog.footLink', { html: paths.blog ? BLOG_FOOT_LINK : '' }],
     ['codec.squares', { html: codecSquaresStyle(FIGURES) }],
   ]);
   // A part names facts of its own, so it is filled before any page asks for it.
@@ -200,6 +207,12 @@ export function fillPageFacts(
   return filled;
 }
 
+/** `link` (one opening `<a …>` tag and its text) marked as the current page's. */
+function currentLink(link: string): string {
+  const end = link.indexOf('>');
+  return `${link.slice(0, end)} aria-current="page"${link.slice(end)}`;
+}
+
 export function pageFacts(paths: PageFactPaths, environment: SiteEnvironment): Plugin {
   let facts: Map<string, Fact> | null = null;
   return {
@@ -212,12 +225,12 @@ export function pageFacts(paths: PageFactPaths, environment: SiteEnvironment): P
       handler(html, context) {
         facts ??= collectPageFacts(paths, environment);
         const named = fillPageFacts(html, facts, context.path);
-        // On a page of the blog the header's link to it is the current one, and
-        // on the contact page the footer's.
+        // On a page of the blog the header's links to it are the current ones,
+        // and on the contact page the footer's.
         const filled = context.path.startsWith('/blog')
-          ? named.replace(BLOG_LINK, BLOG_LINK.replace('>', ' aria-current="page">'))
+          ? named.replaceAll(BLOG_LINK, currentLink(BLOG_LINK))
           : context.path === CONTACT_PAGE
-            ? named.replace(CONTACT_LINK, CONTACT_LINK.replace('>', ' aria-current="page">'))
+            ? named.replace(CONTACT_LINK, currentLink(CONTACT_LINK))
             : named;
         return filled.includes(STRUCTURED_DATA_MARK)
           ? filled.replace(STRUCTURED_DATA_MARK, structuredData(filled, environment.siteOrigin))

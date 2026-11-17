@@ -105,6 +105,11 @@ export interface TerminalSessionCallbacks {
     linkSample: LinkQualitySample,
   ): void;
   onSignalingStatus?(status: SignalingStatus): void;
+  /**
+   * A recovery attempt failed and the next waits out its backoff: the session
+   * core's own fact, which is what offers the reconnect card's Retry.
+   */
+  onRetryScheduled?(failures: number): void;
   onDormant?(isDormant: boolean): void;
   /**
    * One direct-upgrade attempt finished. Reported here rather than from the
@@ -540,6 +545,42 @@ export function createTransportSession(
     else callbacks.onOpenUrl?.(message.epoch, message.seq, message.url);
   }
 
+  /**
+   * What the session says about its own state: carrier status, a failed
+   * recovery attempt, dormancy, a direct-upgrade outcome. Only the start that
+   * is current may speak; a replaced one's reports are dropped here, once.
+   */
+  function handleSessionStatus(
+    message: Extract<
+      TransportToMain,
+      { kind: 'signaling_status' | 'retry_scheduled' | 'dormant' | 'upgrade_outcome' }
+    >,
+  ): void {
+    if (message.startId !== activeStartId) return;
+    switch (message.kind) {
+      case 'signaling_status':
+        if (isTerminalPerfRecording()) {
+          emitTransportStateEvent(
+            message.status === 'reconnecting' ? 'signaling_reconnecting' : 'signaling_connected',
+            undefined,
+          );
+        }
+        if (message.status === 'reconnecting') setQualityState('reconnecting');
+        callbacks.onSignalingStatus?.(message.status);
+        return;
+      case 'retry_scheduled':
+        callbacks.onRetryScheduled?.(message.failures);
+        return;
+      case 'dormant':
+        setQualityState(message.isDormant ? 'dormant' : 'ready');
+        callbacks.onDormant?.(message.isDormant);
+        return;
+      case 'upgrade_outcome':
+        callbacks.onUpgradeOutcome?.(message.report);
+        return;
+    }
+  }
+
   async function handleWorkerMessage(message: TransportToMain): Promise<void> {
     switch (message.kind) {
       case 'renew_session': {
@@ -848,33 +889,11 @@ export function createTransportSession(
         );
         return;
       }
-      case 'signaling_status': {
-        if (message.startId !== activeStartId) {
-          return;
-        }
-        if (isTerminalPerfRecording()) {
-          emitTransportStateEvent(
-            message.status === 'reconnecting' ? 'signaling_reconnecting' : 'signaling_connected',
-            undefined,
-          );
-        }
-        if (message.status === 'reconnecting') setQualityState('reconnecting');
-        callbacks.onSignalingStatus?.(message.status);
-        return;
-      }
-      case 'dormant': {
-        if (message.startId !== activeStartId) {
-          return;
-        }
-        setQualityState(message.isDormant ? 'dormant' : 'ready');
-        callbacks.onDormant?.(message.isDormant);
-        return;
-      }
+      case 'signaling_status':
+      case 'retry_scheduled':
+      case 'dormant':
       case 'upgrade_outcome':
-        if (message.startId !== activeStartId) {
-          return;
-        }
-        callbacks.onUpgradeOutcome?.(message.report);
+        handleSessionStatus(message);
         return;
       case 'shutdown_complete':
         finishShutdown();

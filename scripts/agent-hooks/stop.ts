@@ -28,6 +28,10 @@ import { editedFiles, uncommittedEdits } from './session-edits';
  *   anti-slop baseline, so neither runs here.
  * - `scripts/doc-drift.ts --since HEAD --files …`: prose still naming identifiers, paths, script
  *   names and literal values those files removed or changed, the review the agent skips most.
+ * - `scripts/check-ui.ts <files>`: the UI contract over the components and stylesheets among
+ *   those files (a control disabled under its own focus, clipped text with no way to read it,
+ *   a composite widget without arrow keys, a `title` for a tooltip, an ungated hover). It reads
+ *   only those files, so it costs milliseconds; the pre-commit hook and CI hold the same rules.
  *
  * Findings go out as a `systemMessage`, visible to the user, never blocking.
  * `stop_hook_active` means this hook already spoke once for this stop; saying it twice would
@@ -35,6 +39,8 @@ import { editedFiles, uncommittedEdits } from './session-edits';
  */
 
 export const DOC_DRIFT_SCRIPT = path.join('scripts', 'doc-drift.ts');
+export const CHECK_UI_SCRIPT = path.join('scripts', 'check-ui.ts');
+const CHECK_UI_TIMEOUT_MS = 10_000;
 const DOC_DRIFT_TIMEOUT_MS = 20_000;
 const GATES_TIMEOUT_MS = 20_000;
 const MESSAGE_BUDGET_BYTES = 4096;
@@ -77,6 +83,23 @@ function runDocDrift(root: string, files: readonly string[]): string | null {
   return docDriftMessage(result.exitCode, result.stdout.toString());
 }
 
+/** The UI contract speaks only when it found violations, which it signals by exiting 1. */
+export function uiContractMessage(exitCode: number, output: string): string | null {
+  const trimmed = output.trim();
+  if (exitCode !== 1 || trimmed === '') return null;
+  return `UI contract (scripts/check-ui.ts) on the files this session edited:\n${truncateOnLine(trimmed, MESSAGE_BUDGET_BYTES)}`;
+}
+
+function runCheckUi(root: string, files: readonly string[]): string | null {
+  const result = Bun.spawnSync(['bun', CHECK_UI_SCRIPT, ...files], {
+    cwd: root,
+    stdout: 'ignore',
+    stderr: 'pipe',
+    timeout: CHECK_UI_TIMEOUT_MS,
+  });
+  return uiContractMessage(result.exitCode, result.stderr.toString());
+}
+
 /** Print-only: no `--run`, so this selects and reads the cache without executing a gate. */
 function runGates(root: string, files: readonly string[]): string {
   const result = Bun.spawnSync(['bun', 'run', 'gates', '--files', files.join(',')], {
@@ -103,6 +126,10 @@ if (import.meta.main) {
     if (existsSync(path.join(root, DOC_DRIFT_SCRIPT))) {
       const drift = runDocDrift(root, files);
       if (drift !== null) sections.push(drift);
+    }
+    if (existsSync(path.join(root, CHECK_UI_SCRIPT))) {
+      const ui = runCheckUi(root, files);
+      if (ui !== null) sections.push(ui);
     }
     if (sections.length > 0) writeStdout(systemMessageOutput(sections.join('\n\n')));
     return 0;

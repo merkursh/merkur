@@ -7,7 +7,6 @@ import {
   createSignal,
   For,
   Match,
-  onCleanup,
   onSettled,
   Switch,
 } from 'solid-js';
@@ -19,7 +18,8 @@ import { createKeybinds } from '../hooks/createKeybinds';
 import { ariaBool } from '../lib/aria';
 import { focusableWithin } from '../lib/focus-trap';
 import { stepIndex } from '../lib/keybinds';
-import { motionDuration, NAV_SPRING, springTransition } from '../lib/motion';
+import { motionDuration } from '../lib/motion';
+import { rovingFocus } from '../lib/roving-focus';
 import type { TelemetryWorkerStats } from '../telemetry-worker-protocol';
 import type { TerminalAppearance } from '../terminal/appearance';
 import type { TerminalFontFamilyId } from '../terminal/fonts';
@@ -137,7 +137,10 @@ const SettingsScreen: Component<Props> = (props) => {
   function revokeFocusedSession(): void {
     const active = document.activeElement;
     const row = active instanceof Element ? active.closest('[data-session-row]') : null;
-    row?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
+    // A control already revoking is aria-disabled, not disabled: skipped too.
+    row
+      ?.querySelector<HTMLButtonElement>('button:not(:disabled):not([aria-disabled="true"])')
+      ?.focus();
   }
 
   createKeybinds({
@@ -180,62 +183,37 @@ const SettingsScreen: Component<Props> = (props) => {
   });
 
   /**
-   * The panel settles into the tab it is becoming rather than cutting to it.
+   * A tab switch cuts to the new panel. Tabs are switched constantly, by `h`,
+   * `l`, the digits and the arrows, and a panel that travelled in on every
+   * switch would be motion on the most frequent path on the screen.
    *
-   * It travels; it does not fade. Every card here is opaque on a page ground
-   * that is nearly black, so fading the panel in from zero shows that ground
-   * straight through them — which reads as a black flash under the cards
-   * rather than as a transition. Four pixels of travel says the same thing and
-   * never makes anything see-through.
-   *
-   * The transform is cleared the moment it lands. An identity transform left
-   * on this element would make it the containing block for the
-   * `position: fixed` sheet the keyboard tab opens from inside it, so the
-   * sheet would size and place itself against the panel instead of the
-   * viewport — which is exactly how the row menu on the machine list ended up
-   * painted over by the rows below it.
-   *
-   * The scroller also goes back to the top. A tab arriving already scrolled to
-   * wherever the last one was left is the other half of what reads as a jump.
+   * The scroller goes back to the top: a tab arriving already scrolled to
+   * wherever the last one was left reads as a jump.
    */
-  let panelMotion: ReturnType<typeof animate> | null = null;
-  function releasePanelTransform(): void {
-    panelEl.style.transform = '';
-    panelEl.style.willChange = '';
-  }
   createEffect(
     () => props.tab,
     () => {
       panelEl.scrollTop = 0;
-      panelMotion?.stop();
-      releasePanelTransform();
-      const motion = animate(
-        panelEl,
-        { transform: ['translateY(4px)', 'translateY(0px)'] },
-        { duration: motionDuration(0.14), ease: OUT_EASE },
-      );
-      panelMotion = motion;
-      motion.finished.then(releasePanelTransform, releasePanelTransform);
     },
     { defer: true },
   );
-  onCleanup(() => {
-    panelMotion?.stop();
-    releasePanelTransform();
-  });
 
   /**
-   * The ink line is one element carried from tab to tab, so a switch is a
-   * single travel that can be turned back mid-way, never one line vanishing as
-   * another appears. It runs under the label, 8px in from each edge of the
-   * tab, and follows the tabs when their widths change (a webfont landing, the
-   * frame breakpoint) without animating that.
+   * The ink line is one element carried from tab to tab, so a switch never
+   * shows one line vanishing as another appears. It runs under the label, 8px
+   * in from each edge of the tab, and follows the tabs when their widths
+   * change (a webfont landing, the frame breakpoint) without animating that.
+   *
+   * A click glides it over a tint's length, so the eye follows the pointer's
+   * choice; a key (`h`, `l`, a digit, an arrow) moves it at once, because a
+   * keyboard switches tabs in quick runs and the line has to keep up.
    */
   let tabbarEl!: HTMLDivElement;
   let inkEl!: HTMLSpanElement;
   let inkMotion: ReturnType<typeof animate> | null = null;
-  let inkPlaced = false;
-  function placeInk(travel: boolean): void {
+  /** Set by a pointer's click on another tab; read and cleared by the switch it causes. */
+  let pointerSwitch = false;
+  function placeInk(glide: boolean): void {
     const tab = tabbarEl.querySelector<HTMLElement>(`[data-settings-tab="${props.tab}"]`);
     if (tab === null) return;
     const target = { x: tab.offsetLeft + 8, scaleX: Math.max(0, tab.offsetWidth - 16) };
@@ -243,14 +221,23 @@ const SettingsScreen: Component<Props> = (props) => {
     inkMotion = animate(
       inkEl,
       target,
-      travel && inkPlaced ? springTransition(NAV_SPRING) : { duration: 0 },
+      glide ? { duration: motionDuration(0.12), ease: OUT_EASE } : { duration: 0 },
     );
-    inkPlaced = true;
   }
   createEffect(
     () => props.tab,
-    () => placeInk(true),
+    () => {
+      placeInk(pointerSwitch);
+      pointerSwitch = false;
+    },
   );
+
+  // The tab bar is one Tab stop; the arrows, Home and End move along it and
+  // select as they go, as the tab pattern does.
+  function selectMovedTab(item: HTMLElement): void {
+    const tab = props.tabs.find((candidate) => candidate === item.dataset.settingsTab);
+    if (tab !== undefined) props.onTabChange(tab);
+  }
   onSettled(() => {
     const observer = new ResizeObserver(() => placeInk(false));
     for (const tab of tabbarEl.querySelectorAll('[data-settings-tab]')) observer.observe(tab);
@@ -282,15 +269,21 @@ const SettingsScreen: Component<Props> = (props) => {
             <path d="M10 3 5 8l5 5" />
           </svg>
         </button>
-        <h1 class="min-w-0 flex-1 truncate text-center text-[15px] font-semibold text-ink">
-          Settings
-        </h1>
+        <h1 class="min-w-0 flex-1 text-center text-[15px] font-semibold text-ink">Settings</h1>
         {/* The back button's footprint, so the title is centred on the screen
             rather than on what is left of it. */}
         <span class="w-[30px] shrink-0" />
       </header>
 
-      <div ref={tabbarEl} class="tabbar" role="tablist" aria-label="Settings sections">
+      <div
+        ref={(element) => {
+          tabbarEl = element;
+          rovingFocus({ axis: 'horizontal', onMove: selectMovedTab })(element);
+        }}
+        class="tabbar"
+        role="tablist"
+        aria-label="Settings sections"
+      >
         <For each={props.tabs}>
           {(tab) => (
             <button
@@ -300,7 +293,11 @@ const SettingsScreen: Component<Props> = (props) => {
               id={`settings-tab-${tab}`}
               aria-selected={ariaBool(props.tab === tab)}
               aria-controls="settings-panel"
-              onClick={() => props.onTabChange(tab)}
+              onClick={(event) => {
+                // `detail` is 0 for a click synthesised by Enter or Space.
+                pointerSwitch = event.detail > 0 && tab !== props.tab;
+                props.onTabChange(tab);
+              }}
               class={['tab', { 'tab-on': props.tab === tab }]}
             >
               {TAB_LABEL[tab]}

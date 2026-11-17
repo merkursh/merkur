@@ -16,6 +16,7 @@ import {
 import type { BoxAccess } from '../api';
 import type { Overlay } from '../app/navigation';
 import { focusableWithin, trapTabKey } from '../lib/focus-trap';
+import { isTopModal, type ModalHandle, openModal } from '../lib/modal-stack';
 import { fadeTransition, hintMotion, SURFACE_SPRING, springTransition } from '../lib/motion';
 import { claimPress } from '../lib/press-claim';
 import CreateBoxDialog from '../screens/CreateBoxDialog';
@@ -83,13 +84,18 @@ function panelShape(overlay: Overlay): PanelShape {
     case 'create-box':
       return {
         labelledBy: 'create-box-title',
+        describedBy: 'create-box-description',
         widthClass: 'max-w-[420px]',
         padClass: 'p-5',
         anchor: 'center',
       };
     case 'link-approval':
+      // The description names the machine and says to approve only one the
+      // reader just ran the link command on: the check this dialog exists for,
+      // so a screen reader hears it with the title.
       return {
         labelledBy: 'daemon-link-approval-title',
+        describedBy: 'daemon-link-approval-description',
         widthClass: 'max-w-[420px]',
         padClass: 'p-5',
         anchor: 'center',
@@ -152,6 +158,27 @@ interface Entry {
   busyNow: boolean;
   exitingNow: boolean;
   panel: HTMLElement | null;
+  /** The layer's root, the surface it holds on the modal stack. */
+  layer: HTMLElement | null;
+  /**
+   * Where focus goes when this overlay closes, nearest first. Opened from
+   * inside another overlay (the palette running a command, a dialog reopened
+   * while the last one is still leaving), the element that had focus is inside
+   * a surface about to unmount, so the chain carries on to wherever that
+   * surface would have returned focus. The first one still in the document and
+   * able to take focus wins.
+   */
+  readonly returnTo: readonly HTMLElement[];
+}
+
+/** The first element of a return chain that can still take focus. */
+function focusTarget(chain: readonly HTMLElement[]): HTMLElement | null {
+  for (const element of chain) {
+    if (!element.isConnected) continue;
+    if (element.matches(':disabled') || element.closest('[inert]') !== null) continue;
+    return element;
+  }
+  return null;
 }
 
 interface Props {
@@ -159,7 +186,8 @@ interface Props {
   readonly overlays: readonly Overlay[];
   readonly devices: readonly Device[];
   readonly commands: readonly Command[];
-  onDismiss(): void;
+  /** Closes this overlay, wherever it sits in the stack. */
+  onClose(overlay: Overlay): void;
   onApproveDaemonLink(
     code: string,
     password: string,
@@ -179,7 +207,12 @@ interface Props {
 const OverlayHost: Component<Props> = (props) => {
   const [entries, setEntries] = createSignal<readonly Entry[]>([]);
 
-  function createEntry(overlay: Overlay): Entry {
+  function createEntry(overlay: Overlay, current: readonly Entry[]): Entry {
+    const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const owner =
+      active === null ? undefined : current.find((entry) => entry.panel?.contains(active) === true);
+    const returnTo =
+      active === null ? [] : owner === undefined ? [active] : [active, ...owner.returnTo];
     const [exiting, setExiting] = createSignal(false);
     const [busy, setBusy] = createSignal(false);
     const entry: Entry = {
@@ -198,6 +231,8 @@ const OverlayHost: Component<Props> = (props) => {
       busyNow: false,
       exitingNow: false,
       panel: null,
+      layer: null,
+      returnTo,
     };
     return entry;
   }
@@ -214,7 +249,7 @@ const OverlayHost: Component<Props> = (props) => {
         }
         const added = next
           .filter((overlay) => !current.some((entry) => entry.overlay === overlay))
-          .map(createEntry);
+          .map((overlay) => createEntry(overlay, current));
         return added.length === 0 ? current : [...current, ...added];
       });
     },
@@ -237,6 +272,11 @@ const OverlayHost: Component<Props> = (props) => {
     const onKeyDown = (event: KeyboardEvent): void => {
       const entry = activeEntry();
       if (entry === null) return;
+      // A sheet opened over the overlay owns the keyboard.
+      if (entry.layer === null || !isTopModal(entry.layer)) return;
+      // Escape that ends an IME composition belongs to the composition: it
+      // cancels the candidate, and must not also throw away what was typed.
+      if (event.isComposing || event.keyCode === 229) return;
 
       // Ctrl+[ is Escape — it is the same byte, and on this app's audience's
       // hands it is the more likely one. A terminal client whose dialogs
@@ -245,7 +285,7 @@ const OverlayHost: Component<Props> = (props) => {
       if (event.key === 'Escape' || (event.ctrlKey && event.key === '[')) {
         if (entry.busy()) return;
         event.preventDefault();
-        if (entry.dismissible) props.onDismiss();
+        if (entry.dismissible) props.onClose(entry.overlay);
         return;
       }
       if (entry.panel !== null) trapTabKey(event, entry.panel);
@@ -255,30 +295,8 @@ const OverlayHost: Component<Props> = (props) => {
     return () => document.removeEventListener('keydown', onKeyDown);
   });
 
-  // Scroll lock spans the whole stack, entries animating out included, so the
-  // page cannot shift underneath a dialog mid-dismissal. Tracked with an
-  // explicit held value rather than an effect-scoped one: re-reading
-  // `overflow` when a second dialog stacks would capture the locked value and
-  // "restore" to it once the stack emptied.
-  let heldOverflow: string | null = null;
-  function releaseScrollLock(): void {
-    if (heldOverflow === null) return;
-    document.body.style.overflow = heldOverflow;
-    heldOverflow = null;
-  }
-  createEffect(
-    () => entries().length > 0,
-    (locked) => {
-      if (locked) {
-        if (heldOverflow !== null) return;
-        heldOverflow = document.body.style.overflow;
-        document.body.style.overflow = 'hidden';
-        return;
-      }
-      releaseScrollLock();
-    },
-  );
-  onCleanup(releaseScrollLock);
+  // The scroll lock, the inert background and the stacking order belong to
+  // the modal stack (`lib/modal-stack.ts`), shared with sheets.
 
   function renderOverlay(entry: Entry): Element {
     const controls: OverlayControls = {
@@ -286,7 +304,10 @@ const OverlayHost: Component<Props> = (props) => {
         // The plain mirrors, not the accessors: this runs in the same turn as
         // the `setBusy(false)` that precedes it.
         if (entry.busyNow || entry.exitingNow) return;
-        props.onDismiss();
+        // This overlay, not whichever is on top: a dialog whose work finished
+        // under a later one (consent asked while an approval ran) must close
+        // itself, not the question stacked over it.
+        props.onClose(entry.overlay);
       },
       setBusy: entry.setBusy,
     };
@@ -391,13 +412,12 @@ const OverlayHost: Component<Props> = (props) => {
   return (
     <Portal>
       <For each={entries()}>
-        {(entry, index) => (
+        {(entry) => (
           <OverlayLayer
             entry={entry}
-            depth={index()}
             shape={panelShape(entry.overlay)}
             onExited={() => setEntries((current) => current.filter((item) => item !== entry))}
-            onDismiss={props.onDismiss}
+            onDismiss={() => props.onClose(entry.overlay)}
           >
             {renderOverlay(entry)}
           </OverlayLayer>
@@ -411,12 +431,14 @@ export default OverlayHost;
 
 interface LayerProps {
   readonly entry: Entry;
-  readonly depth: number;
   readonly shape: PanelShape;
   readonly children: Element;
   onExited(): void;
   onDismiss(): void;
 }
+
+/** A finger that moves further than this between press and lift was panning. */
+const TOUCH_SLOP_PX = 10;
 
 /**
  * One backdrop and panel. Owns its entrance, its exit, and focus custody for
@@ -425,8 +447,9 @@ interface LayerProps {
 const OverlayLayer: Component<LayerProps> = (props) => {
   let backdropEl!: HTMLDivElement;
   let panelEl!: HTMLDivElement;
-  const previouslyFocused =
-    document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  let modal: ModalHandle | null = null;
+  /** A touch on the backdrop dismisses on release, if it did not become a pan. */
+  let backdropTouch: { readonly id: number; readonly x: number; readonly y: number } | null = null;
   let enterBackdrop: ReturnType<typeof animate> | null = null;
   let enterPanel: ReturnType<typeof animate> | null = null;
   const exitMotion: ReturnType<typeof animate>[] = [];
@@ -439,14 +462,27 @@ const OverlayLayer: Component<LayerProps> = (props) => {
    */
   const instant = props.entry.overlay.k === 'command-palette';
 
+  /** Hands focus back along the entry's chain, if it is still inside this layer or lost. */
+  function returnFocus(): void {
+    const active = document.activeElement;
+    if (active !== null && active !== document.body && !backdropEl.contains(active)) return;
+    focusTarget(props.entry.returnTo)?.focus();
+  }
+
   onSettled(() => {
     props.entry.panel = panelEl;
+    props.entry.layer = backdropEl;
+    modal = openModal(backdropEl);
+    backdropEl.style.zIndex = String(100 + modal.depth);
 
-    // Focus the control the dialog nominated, else whatever is first. Deferred
-    // a microtask so it runs once the body has rendered its fields.
+    // Focus the control the dialog nominated, else whatever is first, else the
+    // panel itself: a dialog that only explains (the shortcut list) has nothing
+    // to focus, and focus left on the row behind it would let Enter act on the
+    // screen under the dialog. Deferred a microtask so it runs once the body
+    // has rendered its fields.
     queueMicrotask(() => {
       const nominated = panelEl.querySelector<HTMLElement>(`[${OVERLAY_AUTOFOCUS_ATTRIBUTE}]`);
-      (nominated ?? focusableWithin(panelEl)[0])?.focus();
+      (nominated ?? focusableWithin(panelEl)[0] ?? panelEl).focus();
     });
     if (instant) return;
 
@@ -471,6 +507,12 @@ const OverlayLayer: Component<LayerProps> = (props) => {
     () => props.entry.exiting(),
     (exiting) => {
       if (!exiting) return;
+      // Leaving starts now: the layer stops taking the keyboard and the
+      // pointer, the surface underneath gets them back, and focus returns
+      // without waiting for the fade.
+      backdropEl.inert = true;
+      modal?.release();
+      returnFocus();
       if (instant) {
         queueMicrotask(() => props.onExited());
         return;
@@ -493,15 +535,19 @@ const OverlayLayer: Component<LayerProps> = (props) => {
 
   onCleanup(() => {
     props.entry.panel = null;
+    props.entry.layer = null;
+    modal?.release();
     enterBackdrop?.stop();
     enterPanel?.stop();
     for (const motion of exitMotion) motion.stop();
     // Reclaim focus only if nothing else has taken it. A dialog that opened
     // another one must not pull focus back out of its replacement.
-    if (previouslyFocused?.isConnected === true && document.activeElement === document.body) {
-      previouslyFocused.focus();
-    }
+    if (document.activeElement === document.body) focusTarget(props.entry.returnTo)?.focus();
   });
+
+  function canDismissFromBackdrop(): boolean {
+    return props.entry.dismissible && !props.entry.busy() && !props.entry.exiting();
+  }
 
   return (
     <div
@@ -512,7 +558,6 @@ const OverlayLayer: Component<LayerProps> = (props) => {
           ? 'items-start justify-items-center pt-[min(14vh,120px)]'
           : 'place-items-center',
       ]}
-      style={{ 'z-index': 100 + props.depth }}
       onPointerDown={(event) => {
         const onBackdrop = event.target === event.currentTarget;
         // A press inside a dialog that is up belongs to the dialog. A press on
@@ -521,9 +566,28 @@ const OverlayLayer: Component<LayerProps> = (props) => {
         // layer covered.
         if (!onBackdrop && !props.entry.exiting()) return;
         claimPress();
-        if (!onBackdrop || !props.entry.dismissible || props.entry.busy() || props.entry.exiting())
+        // Only the primary button of the primary pointer dismisses: a
+        // right-click or a second finger on the dim area is not "close".
+        if (!onBackdrop || !event.isPrimary || event.button !== 0 || !canDismissFromBackdrop())
           return;
+        // A finger may be starting a scroll; it dismisses when it lifts in
+        // place. A mouse dismisses on the press, as a click outside does.
+        if (event.pointerType === 'touch' || event.pointerType === 'pen') {
+          backdropTouch = { id: event.pointerId, x: event.clientX, y: event.clientY };
+          return;
+        }
         props.onDismiss();
+      }}
+      onPointerUp={(event) => {
+        const touch = backdropTouch;
+        backdropTouch = null;
+        if (touch === null || touch.id !== event.pointerId) return;
+        if (Math.hypot(event.clientX - touch.x, event.clientY - touch.y) > TOUCH_SLOP_PX) return;
+        if (event.target !== event.currentTarget || !canDismissFromBackdrop()) return;
+        props.onDismiss();
+      }}
+      onPointerCancel={() => {
+        backdropTouch = null;
       }}
     >
       <div
@@ -532,7 +596,10 @@ const OverlayLayer: Component<LayerProps> = (props) => {
         aria-modal="true"
         aria-labelledby={props.shape.labelledBy}
         aria-describedby={props.shape.describedBy}
-        class={`w-full overflow-hidden rounded-lg border border-solid border-line2 bg-panel text-body shadow-over ${props.shape.widthClass} ${props.shape.padClass}`}
+        // Focusable from script only: the fallback when the dialog holds
+        // nothing else that can take focus.
+        tabindex="-1"
+        class={`w-full overflow-hidden outline-none rounded-lg border border-solid border-line2 bg-panel text-body shadow-over ${props.shape.widthClass} ${props.shape.padClass}`}
       >
         {props.children}
       </div>

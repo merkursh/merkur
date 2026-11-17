@@ -638,14 +638,24 @@ async function exactMarker(output: Locator, marker: string): Promise<void> {
 async function selectionProof(page: Page, needle: string) {
   const beforeDump = validateDirectReferenceDump(await page.evaluate(readCommonDumpInPage));
   const beforeInputSeqs = commonInputIdentities(beforeDump.events);
+  // The layer reads the rows on the Shift press that mounts it, and again on
+  // each press after output overtook them, so each poll presses again.
+  const origin = await page.locator('#terminal-output').boundingBox();
+  if (origin === null) throw new Error('terminal grid has no box');
+  await page.mouse.move(origin.x + 2, origin.y + 2);
   await page.keyboard.down('Shift');
   try {
     const layer = page.locator('.terminal-selection-layer');
-    await expect(layer).toBeVisible({ timeout: 30_000 });
     await expect
-      .poll(async () => (await layer.locator(':scope > div').allTextContents()).join('\n'), {
-        timeout: 30_000,
-      })
+      .poll(
+        async () => {
+          await page.mouse.down();
+          await page.mouse.up();
+          await expect(layer).toBeVisible({ timeout: 30_000 });
+          return (await layer.locator(':scope > div').allTextContents()).join('\n');
+        },
+        { timeout: 30_000 },
+      )
       .toContain(needle);
   } finally {
     await page.evaluate(() => getSelection()?.removeAllRanges());

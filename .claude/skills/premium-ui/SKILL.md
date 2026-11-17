@@ -1,9 +1,17 @@
 ---
 name: premium-ui
-description: What makes an interface feel premium (instant, steady, caused, quiet, exact) and how to build it in Merkur's web app and site on Quicksilver. Use when asked to make UI feel smooth, polished, premium, expensive, nice to use or "like Linear"; when building or reviewing a screen, control, loading, empty or error state, or a colour, type, depth or density decision; or when choosing a component or effect from 21st.dev, Magic UI, Aceternity, shadcn, motion-primitives, interior.dev, Annnimate or a similar collection. Motion mechanics (curves, springs, gestures, frame budget) are in the animate, emil-design-eng, apple-design and animation-performance skills; this skill decides whether and how much, and covers everything that is not motion.
+description: What makes an interface feel premium (instant, steady, caused, quiet, exact) and how to build it in Merkur's web app and site on Quicksilver. Use when asked to make UI feel smooth, polished, premium, expensive, nice to use or "like Linear"; when building or reviewing a screen, control, loading, empty or error state, or a colour, type, depth or density decision; when a control's keyboard, focus, hover, tooltip, error or touch behaviour is built or reviewed; when making the app feel right on a phone; or when choosing a component or effect from 21st.dev, Magic UI, Aceternity, shadcn, motion-primitives, interior.dev, Annnimate or a similar collection. Motion mechanics (curves, springs, gestures, frame budget) are in the animate, apple-design, animation-performance and review-animations skills; this skill decides whether and how much, and covers everything that is not motion.
 ---
 
 # Premium UI
+
+**Merkur's values and stack win over every vendored skill.** `animate`, `apple-design`,
+`animation-performance`, `break-ui` and `review-animations` are copies of a React and Framer
+Motion pack. Where one disagrees with this skill, this skill holds: Solid 2 and Motion's
+`animate()` (no `motion.div`, `useSpring` or `AnimatePresence`), daily motion at most 250 ms,
+the curves and springs in `packages/quicksilver/src/motion.ts` and
+`apps/web/src/lib/motion.ts`, and the token ramp in `packages/quicksilver/src/tokens.ts`.
+Translate their React and Framer examples to that stack before using them.
 
 A premium interface costs the user nothing to operate, and nothing on it happens without a
 cause. People call that smooth, and they mean five measurable properties:
@@ -40,7 +48,8 @@ a template (see [LIBRARIES.md](LIBRARIES.md)).
    nothing else.
 4. **Every interaction has a complete lifecycle.** Start, progress, commit, and a cancel for
    every way it can be abandoned: release, pointer leaving, blur, Escape, unmount, a hidden
-   tab. The keyboard is a second full implementation, not an afterthought.
+   tab. The keyboard is a second full implementation, and touch a third
+   ([INTERACTION.md](INTERACTION.md)).
 5. **Structure stays quiet.** Separate with space and surface steps before lines; a line
    that remains is low-alpha white. Inactive chrome is dimmer than content. Colour carries
    state, never decoration.
@@ -72,21 +81,22 @@ a template (see [LIBRARIES.md](LIBRARIES.md)).
 
 | Need | Skill |
 | --- | --- |
-| Should this animate; curve, duration, spring, exit | `animate`, `emil-design-eng` |
+| Building an animation: curve, duration, spring, exit | `animate` |
 | Drag, swipe, sheets, momentum, rubber-banding | `apple-design` |
 | Dropped frames, which property to animate, `will-change` | `animation-performance` |
-| Critique of motion code | `review-animations` |
-| Where motion is missing | `find-animation-opportunities` |
-| A codebase-wide motion audit | `improve-animations` |
-| Phone feel: tap highlight, 100vh, input zoom, PWA | `mobile-native` |
+| Critique of motion code or a diff; what should or should not move; a codebase-wide motion audit | `review-animations` |
+| Keyboard, focus, hover, tooltips, errors, announcements | this skill, [INTERACTION.md](INTERACTION.md) |
+| Phone feel: touch targets, input zoom, scroll chaining, gesture axes | this skill, [CHECKLIST.md](CHECKLIST.md) (Touch) |
 | Worst-case data | `break-ui` |
-| Naming an effect | `animation-vocabulary` |
-| Finding and fixing small imperfections on one screen | `polish-pass` |
+| Finding and fixing small imperfections on one screen, its motion included | `polish-pass` |
 
 ## References
 
 - [QUICKSILVER.md](QUICKSILVER.md): where each rule already lives in Merkur, the house
   components to reach for, and the values to reuse. Read before writing UI code here.
+- [INTERACTION.md](INTERACTION.md): the interaction contract every control keeps (lifecycle,
+  keyboard, focus, contrast, tooltips, semantics, touch) and the house primitives that keep
+  it. Read before building or reviewing any control.
 - [CRAFT.md](CRAFT.md): the non-motion craft with numbers and sources: perceived speed,
   typography, colour and depth, shape and detail, states, haptics and sound.
 - [LIBRARIES.md](LIBRARIES.md): the component collections, which of their patterns belong in

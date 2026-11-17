@@ -22,7 +22,19 @@ interface Props {
   readonly class: string;
   readonly role?: 'menuitem';
   readonly label?: string;
+  /**
+   * Nothing to act on (no other browsers left to revoke). The control stays
+   * focusable (`aria-disabled`), so a hold that just used it up leaves focus
+   * where it was; `describedBy` names the reason when one is shown.
+   */
   readonly disabled?: boolean;
+  readonly describedBy?: string;
+  /**
+   * The action this control confirmed is running. The control keeps focus and
+   * takes no new hold (`aria-busy` + `aria-disabled`), because a disabled
+   * button drops keyboard focus to the body the moment the hold completes.
+   */
+  readonly busy?: boolean;
   /** A key that holds as Enter and Space do: the action's own shortcut. */
   readonly holdKey?: string;
   readonly children: Element;
@@ -44,7 +56,12 @@ const HoldButton: Component<Props> = (props) => {
   let buttonEl!: HTMLButtonElement;
   let fillEl!: HTMLSpanElement;
   let fillMotion: ReturnType<typeof animate> | null = null;
-  /** The pointer id or key holding the control, or null at rest. */
+  /**
+   * The pointer id or physical key (`KeyboardEvent.code`) holding the control,
+   * or null at rest. The code, not the key: Shift pressed mid-hold turns an `x`
+   * keyup into `X`, and a release keyed on the character would never match,
+   * leaving the fill running to a confirmation nobody is holding for.
+   */
   let heldBy: number | string | null = null;
   /** Bumped by every press and release, so a stale `finished` cannot confirm. */
   let generation = 0;
@@ -95,8 +112,12 @@ const HoldButton: Component<Props> = (props) => {
     hintMotion([fillEl], emptying, 'transform');
   }
 
+  function unavailable(): boolean {
+    return props.disabled === true || props.busy === true;
+  }
+
   function onPointerDown(event: PointerEvent): void {
-    if (event.button !== 0 || props.disabled === true) return;
+    if (event.button !== 0 || unavailable()) return;
     // A touch is captured by the control it lands on, which would keep a finger
     // that slides off it holding. Released, so leaving lets go.
     if (buttonEl.hasPointerCapture(event.pointerId)) {
@@ -110,8 +131,12 @@ const HoldButton: Component<Props> = (props) => {
   }
 
   function isHoldKey(event: KeyboardEvent): boolean {
-    if (event.ctrlKey || event.metaKey || event.altKey || props.disabled === true) return false;
-    return event.key === 'Enter' || event.key === ' ' || event.key === props.holdKey;
+    if (event.ctrlKey || event.metaKey || event.altKey || unavailable()) return false;
+    return (
+      event.key === 'Enter' ||
+      event.key === ' ' ||
+      (props.holdKey !== undefined && event.key.toLowerCase() === props.holdKey)
+    );
   }
 
   function onKeyDown(event: KeyboardEvent): void {
@@ -120,22 +145,31 @@ const HoldButton: Component<Props> = (props) => {
     // not run again while it is being held here.
     event.preventDefault();
     event.stopPropagation();
-    if (!event.repeat) begin(event.key);
+    if (!event.repeat) begin(event.code);
   }
 
   function onKeyUp(event: KeyboardEvent): void {
-    release(event.key);
+    release(event.code);
   }
 
-  // A key released while focus is elsewhere never reaches this control, so
-  // losing focus lets go of whatever was holding it.
-  function onBlur(): void {
+  // A key released while focus is elsewhere never reaches this control, and a
+  // pointer held through a switch to another window or tab never reports its
+  // release (WebKit does not focus a clicked button, so blur alone misses it):
+  // losing focus, the window, or the page lets go of whatever was holding it.
+  function letGo(): void {
     if (heldBy !== null) release(heldBy);
   }
+  function onVisibilityChange(): void {
+    if (document.visibilityState === 'hidden') letGo();
+  }
+  window.addEventListener('blur', letGo);
+  document.addEventListener('visibilitychange', onVisibilityChange);
 
   onCleanup(() => {
     generation += 1;
     fillMotion?.stop();
+    window.removeEventListener('blur', letGo);
+    document.removeEventListener('visibilitychange', onVisibilityChange);
   });
 
   return (
@@ -145,7 +179,12 @@ const HoldButton: Component<Props> = (props) => {
       type="button"
       role={props.role}
       aria-label={props.label}
-      disabled={props.disabled === true}
+      // A screen reader's click (browse mode, a VoiceOver double tap) cannot
+      // hold, so the control says how it is used.
+      aria-description="Press and hold for one second to confirm"
+      aria-busy={props.busy === true ? 'true' : undefined}
+      aria-disabled={unavailable() ? 'true' : undefined}
+      aria-describedby={props.describedBy}
       class={['isolate [-webkit-touch-callout:none]', props.class]}
       onPointerDown={onPointerDown}
       onPointerUp={onPointerEnd}
@@ -153,7 +192,7 @@ const HoldButton: Component<Props> = (props) => {
       onPointerLeave={onPointerEnd}
       onKeyDown={onKeyDown}
       onKeyUp={onKeyUp}
-      onBlur={onBlur}
+      onBlur={letGo}
       // A long press must not raise the context menu over the control it holds.
       onContextMenu={(event) => event.preventDefault()}
     >

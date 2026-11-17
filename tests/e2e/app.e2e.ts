@@ -255,7 +255,9 @@ test('shows machine capacity and restores the link command after unlinking', asy
     }
     const disclosure = page.locator('[data-add-machine]');
     if ((await disclosure.getAttribute('open')) === null) {
-      await disclosure.locator('summary').click();
+      // The label, not the summary's centre: the key hints sharing its line
+      // do not toggle the panel.
+      await disclosure.locator('[data-add-machine-summary]').click();
     }
     await expect(page.locator('#link-command')).toHaveCount(0);
     await expect(page.getByText('Machine limit reached.', { exact: false })).toBeVisible();

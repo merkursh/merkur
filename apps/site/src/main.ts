@@ -1,8 +1,10 @@
 /**
  * The one module every page loads. It wires what the markup declares and does
- * nothing a page does not carry: the Boxes waitlist, questions that open when
- * a link points at them, and, once the page has loaded and painted, Rybbit's
- * script and everything that moves (`motion.ts`).
+ * nothing a page does not carry: the narrow header's menu, the Boxes waitlist,
+ * the security section's tabs, the copy buttons, questions that open when a
+ * link points at them, and, once the page has loaded and painted, Rybbit's
+ * script and everything that moves (`motion.ts`). A control works from here,
+ * before anything moves; `motion.ts` only animates what it does.
  *
  * Analytics are declarative (`data-rybbit-event`), so nothing here calls Rybbit
  * and the page works the same with it blocked.
@@ -10,6 +12,7 @@
 import 'virtual:uno.css';
 import './styles/base.css';
 
+import { wireSecurityTabs } from './security-tabs';
 import { initWaitlist } from './waitlist';
 
 /** The Rybbit event a question's summary names while the question is closed. */
@@ -140,6 +143,67 @@ void firstPaint.then(() => {
 
 for (const form of document.querySelectorAll<HTMLFormElement>('form[data-waitlist]')) {
   initWaitlist(form);
+}
+
+for (const root of document.querySelectorAll<HTMLElement>('[data-sec]')) wireSecurityTabs(root);
+
+/**
+ * The narrow header's menu is a popover (`src/parts/header.html`): the browser
+ * opens and closes it. A link in it to a place on the same page moves the page
+ * and leaves the document as it was, so the menu closes itself on the click.
+ */
+const menu = document.getElementById('site-menu');
+if (menu === null) throw new Error('site: the header has no menu');
+menu.addEventListener('click', (event) => {
+  if (event.target instanceof Element && event.target.closest('a') !== null) menu.hidePopover();
+});
+
+/** How long a copy button says what happened, in ms. */
+const COPY_SAID_MS = 1600;
+
+/**
+ * A copy button copies the text its parent marks `data-copy-text` and says
+ * what happened twice: on its face, in a word that fits the room it keeps for
+ * "Copied", and in the page's one copy status (`data-copy-status`), which a
+ * screen reader announces. `copied` on the button is for `motion.ts`, which springs
+ * its press; `data-copied` is for a button that changes colour while it says so
+ * (`.mail-copy`).
+ */
+function wireCopy(button: HTMLButtonElement, status: HTMLElement): void {
+  const source = button.parentElement?.querySelector('[data-copy-text]');
+  if (source === null || source === undefined) {
+    throw new Error('site: a copy button has no text beside it');
+  }
+  const label = button.textContent ?? '';
+  let timer = 0;
+  const say = (face: string, heard: string, copied: boolean): void => {
+    button.textContent = face;
+    button.toggleAttribute('data-copied', copied);
+    status.textContent = heard;
+    window.clearTimeout(timer);
+    timer = window.setTimeout(() => {
+      button.textContent = label;
+      delete button.dataset.copied;
+      // Emptied, so the next copy is announced even with the same words.
+      status.textContent = '';
+    }, COPY_SAID_MS);
+  };
+  button.addEventListener('click', () => {
+    navigator.clipboard.writeText(source.textContent ?? '').then(
+      () => {
+        say('Copied', 'Copied', true);
+        button.dispatchEvent(new Event('copied'));
+      },
+      () => say('Failed', 'Copy failed', false),
+    );
+  });
+}
+
+const copyButtons = document.querySelectorAll<HTMLButtonElement>('button[data-copy]');
+if (copyButtons.length > 0) {
+  const status = document.querySelector<HTMLElement>('[data-copy-status]');
+  if (status === null) throw new Error('site: a page with a copy button has no copy status');
+  for (const button of copyButtons) wireCopy(button, status);
 }
 
 /**

@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 
 import type { HookInput } from './hook-io';
-import { docDriftMessage, spokeAlready, verificationMessage } from './stop';
+import { docDriftMessage, spokeAlready, uiContractMessage, verificationMessage } from './stop';
 
 function stop(raw: Record<string, unknown>): HookInput {
   return { sessionId: 's', cwd: '/repo', hookEventName: 'Stop', toolName: '', toolInput: {}, raw };
@@ -20,6 +20,15 @@ test('doc drift speaks only on findings, labelled and bounded', () => {
   );
   const bounded = docDriftMessage(1, long) ?? '';
   expect(Buffer.byteLength(bounded, 'utf8')).toBeLessThanOrEqual(4096 + 60);
+});
+
+test('the UI contract speaks only on violations, labelled', () => {
+  expect(uiContractMessage(0, '')).toBeNull();
+  expect(uiContractMessage(1, '  \n')).toBeNull();
+  expect(uiContractMessage(2, 'error: crashed\n')).toBeNull();
+  expect(uiContractMessage(1, 'apps/web/src/A.tsx:3: [disabled] native `disabled`\n')).toBe(
+    'UI contract (scripts/check-ui.ts) on the files this session edited:\napps/web/src/A.tsx:3: [disabled] native `disabled`',
+  );
 });
 
 test('the verification report is the plan without its per-file reasons, handed to CI', () => {

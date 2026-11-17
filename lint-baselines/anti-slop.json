@@ -939,7 +939,7 @@
   "apps/web/src/hooks/createAuth.logout.test.ts": {
     "no-chained-type-assertions": 1,
     "no-known-value-widening": 1,
-    "require-safety-comment-for-type-assertion": 3
+    "require-safety-comment-for-type-assertion": 1
   },
   "apps/web/src/hooks/createAuth.reset.test.ts": {
     "no-chained-type-assertions": 1,
@@ -1122,8 +1122,7 @@
     "require-safety-comment-for-type-assertion": 1
   },
   "apps/web/src/screens/ChangePasswordForm.tsx": {
-    "no-runtime-typeof": 2,
-    "prefer-effect-match": 1
+    "no-runtime-typeof": 2
   },
   "apps/web/src/screens/CreateBoxDialog.tsx": {
     "require-safety-comment-for-type-assertion": 1

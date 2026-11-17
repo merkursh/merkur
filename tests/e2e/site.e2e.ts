@@ -530,7 +530,7 @@ test.describe('analytics', () => {
     await summary.click();
     await page.locator('.closing-actions [data-copy]').click();
     // A link to a section of this page: the address changes and the page stays.
-    await page.locator('header a[href="/#faq"]').click();
+    await page.locator('.top-links a[href="/#faq"]').click();
     await page.waitForURL(/#faq$/);
 
     // Each beacon whole, as the stand-in's script posts it from this page.

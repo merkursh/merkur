@@ -892,6 +892,10 @@ export function createBrowserClientSession(host: BrowserSessionHost) {
         case 11:
           applyStatus(w);
           break;
+        case 21:
+          // A recovery attempt failed; the next waits out its backoff.
+          events?.retryScheduled(w[0] ?? 0);
+          break;
         case 12:
           metricsChanged = true;
           path = w[0] === 1 ? 'direct' : 'relay';

@@ -276,3 +276,165 @@ describe('surfaces', () => {
     expect(card['corner-shape']).toBe('superellipse(1.6)');
   });
 });
+
+/**
+ * Contrast, asserted on the tokens rather than read off a screenshot: a token
+ * change that drops text under 4.5:1 or a control's identifying edge under
+ * 3:1 fails here, before any screen ships it. Colours are composited over the
+ * surface they sit on (alpha tokens), and OKLCH tokens are converted to sRGB
+ * and clipped, as an sRGB display shows them.
+ */
+describe('contrast', () => {
+  type Rgb = readonly [number, number, number];
+
+  function oklchToSrgb(l: number, c: number, hDeg: number): Rgb {
+    const h = (hDeg * Math.PI) / 180;
+    const a = c * Math.cos(h);
+    const b = c * Math.sin(h);
+    const l_ = (l + 0.3963377774 * a + 0.2158037573 * b) ** 3;
+    const m_ = (l - 0.1055613458 * a - 0.0638541728 * b) ** 3;
+    const s_ = (l - 0.0894841775 * a - 1.291485548 * b) ** 3;
+    const linear = [
+      4.0767416621 * l_ - 3.3077115913 * m_ + 0.2309699292 * s_,
+      -1.2684380046 * l_ + 2.6097574011 * m_ - 0.3413193965 * s_,
+      -0.0041960863 * l_ - 0.7034186147 * m_ + 1.707614701 * s_,
+    ];
+    const encode = (value: number): number => {
+      const clipped = Math.min(1, Math.max(0, value));
+      const srgb = clipped <= 0.0031308 ? 12.92 * clipped : 1.055 * clipped ** (1 / 2.4) - 0.055;
+      return Math.round(srgb * 255);
+    };
+    return [encode(linear[0] ?? 0), encode(linear[1] ?? 0), encode(linear[2] ?? 0)];
+  }
+
+  interface Colour {
+    readonly rgb: Rgb;
+    readonly alpha: number;
+  }
+
+  /** A token as sRGB, with its alpha. */
+  function parse(value: string): Colour {
+    const hex = /^#([0-9a-f]{6})$/i.exec(value);
+    if (hex?.[1] !== undefined) {
+      const n = Number.parseInt(hex[1], 16);
+      return { rgb: [(n >> 16) & 255, (n >> 8) & 255, n & 255], alpha: 1 };
+    }
+    const rgba = /^rgba\((\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\)$/.exec(value);
+    if (rgba !== null) {
+      return { rgb: [Number(rgba[1]), Number(rgba[2]), Number(rgba[3])], alpha: Number(rgba[4]) };
+    }
+    const oklch = /^oklch\(([\d.]+)%\s+([\d.]+)\s+([\d.]+)\)$/.exec(value);
+    if (oklch !== null) {
+      return {
+        rgb: oklchToSrgb(Number(oklch[1]) / 100, Number(oklch[2]), Number(oklch[3])),
+        alpha: 1,
+      };
+    }
+    throw new Error(`unparsed colour ${value}`);
+  }
+
+  function over(value: string, base: Rgb): Rgb {
+    const { rgb, alpha } = parse(value);
+    const channel = (i: 0 | 1 | 2): number => Math.round(base[i] + (rgb[i] - base[i]) * alpha);
+    return [channel(0), channel(1), channel(2)];
+  }
+
+  function luminance(rgb: Rgb): number {
+    const channel = (value: number): number => {
+      const c = value / 255;
+      return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    };
+    return 0.2126 * channel(rgb[0]) + 0.7152 * channel(rgb[1]) + 0.0722 * channel(rgb[2]);
+  }
+
+  function ratio(a: Rgb, b: Rgb): number {
+    const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+    return ((hi ?? 0) + 0.05) / ((lo ?? 0) + 0.05);
+  }
+
+  const SURFACES = ['ground', 'sunken', 'panel', 'raised', 'lifted', 'pressed'] as const;
+  const surface = (name: (typeof SURFACES)[number]): Rgb => parse(COLORS[name]).rgb;
+
+  test('text that carries information clears 4.5:1 on every surface', () => {
+    for (const text of ['ink', 'body', 'meta'] as const) {
+      for (const name of SURFACES) {
+        expect({
+          text,
+          name,
+          ratio: ratio(over(COLORS[text], surface(name)), surface(name)) >= 4.5,
+        }).toEqual({ text, name, ratio: true });
+      }
+    }
+  });
+
+  test('a placeholder clears 4.5:1 on the surfaces a field and the palette sit on', () => {
+    for (const name of ['sunken', 'panel'] as const) {
+      expect(ratio(over(COLORS.faint, surface(name)), surface(name))).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  test("a control's identifying edge clears 3:1 on every surface", () => {
+    for (const name of SURFACES) {
+      expect(ratio(over(COLORS.edge, surface(name)), surface(name))).toBeGreaterThanOrEqual(3);
+    }
+  });
+
+  test('the cursor ring clears 3:1 against its own fill and the surface outside it', () => {
+    for (const name of ['ground', 'panel'] as const) {
+      const base = surface(name);
+      const fillTop = over('rgba(127,90,240,0.26)', base);
+      const ring = parse(COLORS.accentlt).rgb;
+      expect(ratio(ring, fillTop)).toBeGreaterThanOrEqual(3);
+      expect(ratio(ring, base)).toBeGreaterThanOrEqual(3);
+    }
+  });
+
+  test('focus rings clear 3:1 where focus lands', () => {
+    for (const ring of ['ring', 'ringaccent', 'ringbad'] as const) {
+      for (const name of ['ground', 'panel', 'raised'] as const) {
+        expect(ratio(over(COLORS[ring], surface(name)), surface(name))).toBeGreaterThanOrEqual(3);
+      }
+    }
+  });
+
+  test('a label on the accent fill clears 4.5:1 at rest, hover and press', () => {
+    for (const fill of ['accent', 'accentlo', 'accentdn'] as const) {
+      expect(ratio([255, 255, 255], parse(COLORS[fill]).rgb)).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+});
+
+describe('interaction states', () => {
+  async function css(tokens: string): Promise<string> {
+    const uno = await generator();
+    return (await uno.generate(tokens, { preflights: false })).css;
+  }
+
+  test('an unavailable control looks unavailable, a busy one does not', async () => {
+    const out = await css('btn-chrome');
+    expect(out).toContain(
+      '.btn-chrome[aria-disabled=true]:not([aria-busy=true]){cursor:not-allowed;opacity:0.45;}',
+    );
+  });
+
+  test('outline-none removes the outline, so forced colours do not ring every control', async () => {
+    expect(await css('outline-none')).toContain('.outline-none{outline-style:none;}');
+    const focusable = await declarations('focusable');
+    expect(focusable['outline-style']).toBe('none');
+  });
+
+  test('a field is outlined at 3:1 and says it is invalid through aria-invalid', async () => {
+    const field = await declarations('field');
+    expect(field['border-color']).toContain('255, 255, 255');
+    expect(field['--un-border-opacity']).toBe('0.36');
+    expect(await css('field')).toContain('.field[aria-invalid=true]{');
+  });
+
+  test('group and peer hover are gated like hover', async () => {
+    const out = await css('group-hover:text-ink peer-hover:text-ink');
+    expect(out).toMatch(
+      /@media \(hover: hover\) and \(pointer: fine\)\{\n\.group:hover \.group-hover\\:text-ink/,
+    );
+    expect(out).toContain('.peer:hover~.peer-hover\\:text-ink');
+  });
+});

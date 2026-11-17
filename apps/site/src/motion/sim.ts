@@ -149,9 +149,16 @@ export function playSimulator(root: HTMLElement): void {
 
   let glide: ReturnType<typeof animate> | null = null;
   const stopGlide = (): void => glide?.stop();
-  /** Moves the fader to `to` on a spring about `ms` long; the only frames this module asks for. */
+  /**
+   * Moves the fader to `to` on a spring about `ms` long; the only frames this
+   * module asks for. A reader who asked for reduced motion has it there at once.
+   */
   const go = (to: number, ms: number): void => {
     stopGlide();
+    if (reducedMotion.matches) {
+      set(to);
+      return;
+    }
     glide = animate(p, to, {
       type: 'spring',
       visualDuration: ms / 1000,

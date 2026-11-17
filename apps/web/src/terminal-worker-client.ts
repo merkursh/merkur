@@ -55,7 +55,7 @@ import {
   type LinkViewport,
   type UrlMatcher,
 } from './terminal/link-detection';
-import { createLinkHoverLayer } from './terminal/link-hover-layer';
+import { createLinkHoverLayer, type LinkHoverGeometry } from './terminal/link-hover-layer';
 import {
   type CellPos,
   createMouseGestureOwner,
@@ -122,10 +122,6 @@ const MM_ALTSCR = TERMINAL_MODE_ALT_SCREEN;
 const WORKER_SHUTDOWN_GRACE_MS = 500;
 const PERF_DISPLAY_RING_BOUNDARY_TIMEOUT_MS = 2_000;
 const PERF_VIEWPORT_READ_TIMEOUT_MS = 2_000;
-// Long enough that a stream of output does not rebuild the layer per frame,
-// short enough that Shift held over changing output still selects what is on
-// screen. Only ever spends a worker round trip while the layer is mounted.
-const SELECTION_REFRESH_DEBOUNCE_MS = 120;
 const logger = createLogger('web-terminal-worker-client');
 
 /** Cursor cell rectangle in CSS pixels, relative to the terminal container. */
@@ -148,9 +144,9 @@ export interface TerminalWorkerClient {
   updateFontFamily(fontFamily: TerminalFontFamily): void;
   updateTheme(theme: TerminalTheme): void;
   /**
-   * Mount or unmount the transparent DOM text layer that lets the browser own
-   * selection and copy. Driven by Shift — hardware on desktop, the custom
-   * keyboard's virtual modifier on touch.
+   * The touch selection latch: mount or unmount the transparent DOM text layer
+   * that lets the browser own selection and copy. A mouse needs no such call:
+   * a press with Shift held mounts the layer until that Shift is released.
    */
   setSelectionEnabled(active: boolean): void;
   /**
@@ -468,13 +464,18 @@ export function createTerminalWorkerClient(
   // get their own response.
   const viewportRowsCallbacks: Array<(text: string, wrapBits: Uint8Array) => void> = [];
   // Selection is the browser's job, and the layer that lets it do that is
-  // mounted only while Shift is active: a selectable text layer and a custom
-  // touch-gesture terminal cannot share the same pixels, and on desktop the
-  // same gate preserves today's shift-overrides-mouse-reporting behaviour.
-  let selectionEnabled = false;
-  let selectionRefreshTimer: ReturnType<typeof setTimeout> | null = null;
-  // The grid changed under the mounted layer's rows. Held across a live
-  // selection, which pins the rows, so they refresh once it collapses.
+  // mounted only while something asks for it: a selectable text layer and a
+  // custom touch-gesture terminal cannot share the same pixels. Two things ask.
+  // A mouse press with Shift held starts a gesture that lasts until that Shift
+  // is released, which also keeps Shift overriding mouse reporting as every
+  // terminal does; Shift alone, which every capital letter presses, asks for
+  // nothing. On touch, the quick-access row's selection latch asks while set.
+  let selectionGesture = false;
+  let selectionLatched = false;
+  // The grid changed under the mounted layer's rows. They are read again by
+  // the next gesture that uses them, never on a timer: a stream of output under
+  // a layer nobody is touching would otherwise rewrite every row over and over.
+  // A live selection pins its rows regardless.
   let selectionLayerStale = false;
   // Grid position of the mouse press a selection drag is running from, or null
   // when no primary button is down. See the anchoring handlers below.
@@ -504,7 +505,13 @@ export function createTerminalWorkerClient(
   // The link a press landed on. It opens on release over the same link, which
   // is what a click is; dragging off cancels.
   let linkPress: { readonly pointerId: number; readonly url: string } | null = null;
-  let linkTouch: { readonly identifier: number; readonly url: string } | null = null;
+  // A latched tap on a link, and where its finger is now.
+  let linkTouch: {
+    readonly identifier: number;
+    readonly url: string;
+    x: number;
+    y: number;
+  } | null = null;
   // The last resolution, reused while the pointer stays in one cell of one read.
   let linkResolvedViewport: LinkViewport | null = null;
   let linkResolvedCell = -1;
@@ -792,18 +799,45 @@ export function createTerminalWorkerClient(
       clearLinkHover();
       return;
     }
-    linkHoverLayer.show(
-      hit,
-      linkViewport?.cols ?? 0,
-      lastCharWidth,
-      lastCharHeight,
-      linkUnderlineColor,
-    );
+    linkHoverLayer.show(hit, linkHoverGeometry(), linkUnderlineColor, null);
     container.style.cursor = 'pointer';
+  }
+
+  /** The grid as the link layer draws over it, in one object reused for every call. */
+  const linkGeometry = { cols: 0, rows: 0, charWidth: 0, charHeight: 0 };
+  function linkHoverGeometry(): LinkHoverGeometry {
+    linkGeometry.cols = cols;
+    linkGeometry.rows = rows;
+    linkGeometry.charWidth = lastCharWidth;
+    linkGeometry.charHeight = lastCharHeight;
+    return linkGeometry;
+  }
+
+  /**
+   * The target of the link under a latched finger, shown above the finger so
+   * the person can read where the tap goes before lifting it. Held only while
+   * the finger stays on that link; the release opens it only then too.
+   */
+  function updateLinkTouch(): void {
+    const tap = linkTouch;
+    if (tap === null) return;
+    const hit = linkAtPoint(tap.x, tap.y);
+    if (hit === null || hit.url !== tap.url) {
+      linkHoverLayer.hide();
+      return;
+    }
+    linkHoverLayer.show(hit, linkHoverGeometry(), linkUnderlineColor, {
+      x: tap.x - containerLeft,
+      y: tap.y - containerTop,
+    });
   }
 
   /** Re-resolve the visible hover against newer inputs: a viewport or matcher. */
   function refreshLinkHover(): void {
+    if (linkTouch !== null) {
+      updateLinkTouch();
+      return;
+    }
     if (linkHoverLayer.isVisible() || linkModifierKeyHeld) updateLinkHover(linkModifierKeyHeld);
   }
 
@@ -811,14 +845,15 @@ export function createTerminalWorkerClient(
    * The grid under the read changed. The read is dropped, not kept for display:
    * its ids and text name cells that may hold other output now, and a press
    * resolved against it would open a link no longer on screen. Re-read only
-   * while the pointer is over the grid with the modifier held, where the
-   * underline has to follow the output; a touch latch re-reads at the tap
-   * instead, so a latch left set costs no read per change.
+   * while the pointer is over the grid with the modifier held, or a latched
+   * finger is on a link, where the underline has to follow the output; a touch
+   * latch otherwise re-reads at the tap, so a latch left set costs no read per
+   * change.
    */
   function invalidateLinkViewport(): void {
     linkViewport = null;
     linkViewportCurrent = false;
-    if (linkModifierKeyHeld && linkPointerInside) prepareLinkResolution();
+    if ((linkModifierKeyHeld && linkPointerInside) || linkTouch !== null) prepareLinkResolution();
   }
 
   function openLink(url: string): void {
@@ -873,10 +908,6 @@ export function createTerminalWorkerClient(
   }
 
   function unmountSelectionLayer(): void {
-    if (selectionRefreshTimer !== null) {
-      clearTimeout(selectionRefreshTimer);
-      selectionRefreshTimer = null;
-    }
     selectionLayer.hide();
     container.style.touchAction = 'none';
     notifySelectionActive(false);
@@ -890,9 +921,13 @@ export function createTerminalWorkerClient(
     callbacks.onSelectionActive(active);
   }
 
+  function selectionWanted(): boolean {
+    return selectionGesture || selectionLatched;
+  }
+
   function mountSelectionLayer(text: string, wrapBits: Uint8Array): void {
-    // Shift may have been released during the worker hop.
-    if (!selectionEnabled) return;
+    // The gesture or the latch may have ended during the worker hop.
+    if (!selectionWanted()) return;
     // No cell metrics yet means no way to place a row. Mounting anyway would
     // build a zero-width layer whose selection rectangles land nowhere.
     if (lastCharWidth <= 0 || lastCharHeight <= 0) return;
@@ -913,52 +948,74 @@ export function createTerminalWorkerClient(
     notifySelectionActive(true);
   }
 
-  function setSelectionEnabled(active: boolean): void {
-    if (active === selectionEnabled) return;
-    selectionEnabled = active;
-    if (!active) {
-      // A live selection outlives the gate. Releasing Shift the instant before
-      // Cmd+C must not delete what is about to be copied; `selectionchange`
-      // tears the layer down once the selection actually collapses.
-      if (!selectionLayer.holdsSelection()) unmountSelectionLayer();
+  /**
+   * Reads the rows for a gesture about to use them: mounts the layer, or
+   * re-reads one whose rows output has overtaken. A live selection keeps the
+   * rows it was made on — extending it must not rebuild them underneath it.
+   */
+  function readSelectionRows(): void {
+    if (selectionLayer.isVisible() && (!selectionLayerStale || selectionLayer.holdsSelection())) {
       return;
     }
-    // Already mounted because a selection outlived the previous gate. Pressing
-    // Shift again to extend it must not rebuild the rows underneath it.
-    if (selectionLayer.isVisible()) return;
-    if (!requestViewportRows(mountSelectionLayer, true)) selectionEnabled = false;
+    requestViewportRows(mountSelectionLayer, true);
+  }
+
+  /**
+   * Takes the layer down once nothing asks for it. A live selection outlives
+   * what asked: releasing Shift the instant before Cmd+C must not delete what
+   * is about to be copied; `selectionchange` tears the layer down once the
+   * selection actually collapses.
+   */
+  function releaseSelectionLayer(): void {
+    if (selectionWanted() || !selectionLayer.isVisible() || selectionLayer.holdsSelection()) {
+      return;
+    }
+    unmountSelectionLayer();
+  }
+
+  /** A mouse press with Shift held: the layer stays until that Shift is released. */
+  function beginSelectionGesture(): void {
+    selectionGesture = true;
+    readSelectionRows();
+  }
+
+  function endSelectionGesture(): void {
+    if (!selectionGesture) return;
+    selectionGesture = false;
+    releaseSelectionLayer();
+  }
+
+  function setSelectionEnabled(active: boolean): void {
+    if (active === selectionLatched) return;
+    selectionLatched = active;
+    if (active) readSelectionRows();
+    else releaseSelectionLayer();
   }
 
   /**
    * Output repainted the canvas underneath the mounted layer. The worker says
-   * so once per read (`viewport_stale`), so a stream of output re-reads at most
-   * once per debounce window rather than once per frame.
+   * so once per read (`viewport_stale`). Only noted: the rows are read again
+   * when a gesture reaches for them (`readSelectionRows`).
    */
   function noteSelectionLayerStale(): void {
-    if (!selectionLayer.isVisible()) return;
-    selectionLayerStale = true;
-    scheduleSelectionRefresh();
+    if (selectionLayer.isVisible()) selectionLayerStale = true;
   }
 
-  // Never mid-selection: a selection belongs to the screen it started on.
-  function scheduleSelectionRefresh(): void {
-    if (!selectionEnabled || selectionRefreshTimer !== null) return;
-    selectionRefreshTimer = setTimeout(() => {
-      selectionRefreshTimer = null;
-      if (!selectionEnabled || selectionLayer.holdsSelection()) return;
-      requestViewportRows(mountSelectionLayer, true);
-    }, SELECTION_REFRESH_DEBOUNCE_MS);
-  }
+  const onSelectionShiftUp = (e: KeyboardEvent): void => {
+    if (e.key === 'Shift') endSelectionGesture();
+  };
+  window.addEventListener('keyup', onSelectionShiftUp);
+  // A tab switch mid-gesture never delivers the keyup, which would strand the
+  // layer over the grid and swallow every press that followed.
+  window.addEventListener('blur', endSelectionGesture);
 
   // Fires for every selection anywhere in the document, so it must cost nothing
   // when the layer is not the thing that changed.
   const onDocumentSelectionChange = (): void => {
     if (!selectionLayer.isVisible() || selectionLayer.holdsSelection()) return;
-    // The selection that pinned stale rows collapsed with Shift still held.
-    if (selectionEnabled) {
-      if (selectionLayerStale) scheduleSelectionRefresh();
-      return;
-    }
+    // The selection collapsed while the gesture or the latch still holds the
+    // layer: its rows stay until the next gesture reads them.
+    if (selectionWanted()) return;
     unmountSelectionLayer();
   };
   document.addEventListener('selectionchange', onDocumentSelectionChange);
@@ -967,16 +1024,16 @@ export function createTerminalWorkerClient(
    * The user is selecting, so the application sees no mouse at all.
    *
    * Shift is read from the event rather than from the layer's mounted state
-   * because that mount is deliberately late: the intent gate defers it 200 ms
-   * and the viewport it needs costs a worker round trip on top. A press inside
-   * that window reaches an application that tracks the mouse, which starts its
-   * own selection underneath the browser's — two selections in vim, and the
-   * application never sees the release either, because by the time it happens
-   * the layer is up and swallowing it. Shift bypassing mouse reporting is also
-   * what every other terminal does, so there is nothing to defer here.
+   * because that mount is late: the viewport it needs costs a worker round
+   * trip after the press that asks for it. A press inside that window reaches
+   * an application that tracks the mouse, which starts its own selection
+   * underneath the browser's — two selections in vim, and the application
+   * never sees the release either, because by the time it happens the layer is
+   * up and swallowing it. Shift bypassing mouse reporting is also what every
+   * other terminal does, so there is nothing to defer here.
    */
   function selectionOwnsMouse(e: { readonly shiftKey: boolean }): boolean {
-    return e.shiftKey || selectionEnabled || selectionLayer.isVisible();
+    return e.shiftKey || selectionWanted() || selectionLayer.isVisible();
   }
 
   function sendMouseButtonEvent(e: PointerEvent, cell: CellPos, release: boolean): void {
@@ -1070,11 +1127,13 @@ export function createTerminalWorkerClient(
         return;
       }
     }
-    // Recorded before the early return, because the layer may not be mounted
-    // yet: pressing Shift and the button together beats the intent timer, and
-    // the mount that follows lands mid-drag on a selection the browser already
-    // anchored somewhere else.
-    if (e.button === 0) selectionDragCaret = pixelToCaret(e.clientX, e.clientY);
+    // Recorded before the early return, because the layer is usually not
+    // mounted yet: this press is what asks for it, and the mount that follows
+    // lands mid-drag on a selection the browser already anchored somewhere else.
+    if (e.button === 0) {
+      selectionDragCaret = pixelToCaret(e.clientX, e.clientY);
+      if (e.shiftKey) beginSelectionGesture();
+    }
     // With Shift down the selection owns the drag: capturing the pointer here
     // would take it away from the browser mid-gesture, and reporting it would
     // hand the application a selection of its own. The `mousedown` handler
@@ -1193,13 +1252,23 @@ export function createTerminalWorkerClient(
     (e: TouchEvent) => {
       // Selection mode hands the finger to the browser: long-press, handles,
       // magnifier and the iOS Copy callout are all default behaviour, and
-      // preventing it here is exactly what suppressed them before.
-      if (selectionLayer.isVisible()) return;
+      // preventing it here is exactly what suppressed them before. This touch
+      // is the gesture the rows are for, so rows that output overtook are read
+      // again now, ahead of the long press.
+      if (selectionLayer.isVisible()) {
+        readSelectionRows();
+        return;
+      }
       e.preventDefault();
       refreshContainerBounds();
       // A finger on the content catches a glide where it is, as on any
       // scroll view.
       stopTouchGlide();
+      // A second finger, or a new tap, ends the link tap before it.
+      if (linkTouch !== null) {
+        linkTouch = null;
+        linkHoverLayer.hide();
+      }
 
       if (e.touches.length === 2) {
         const firstTouch = e.touches.item(0);
@@ -1210,15 +1279,21 @@ export function createTerminalWorkerClient(
       } else if (e.touches.length === 1) {
         const touch = e.touches.item(0);
         if (!touch) return;
-        linkTouch = null;
         if (linkModifierLatched) {
           // Decided on the last read and confirmed on release against the one
           // this tap fetches, so output that moved in between cannot open a
-          // link the finger is no longer on.
+          // link the finger is no longer on. The target shows above the finger
+          // for as long as it rests on the link.
           prepareLinkResolution();
           const hit = linkAtPoint(touch.clientX, touch.clientY);
           if (hit !== null) {
-            linkTouch = { identifier: touch.identifier, url: hit.url };
+            linkTouch = {
+              identifier: touch.identifier,
+              url: hit.url,
+              x: touch.clientX,
+              y: touch.clientY,
+            };
+            updateLinkTouch();
             return;
           }
         }
@@ -1238,6 +1313,17 @@ export function createTerminalWorkerClient(
     (e: TouchEvent) => {
       if (selectionLayer.isVisible()) return;
       e.preventDefault();
+      const tap = linkTouch;
+      if (tap !== null) {
+        for (let index = 0; index < e.changedTouches.length; index++) {
+          const touch = e.changedTouches.item(index);
+          if (touch?.identifier !== tap.identifier) continue;
+          tap.x = touch.clientX;
+          tap.y = touch.clientY;
+          updateLinkTouch();
+        }
+        return;
+      }
       if (touchScrolling && e.touches.length === 2) {
         const firstTouch = e.touches.item(0);
         const secondTouch = e.touches.item(1);
@@ -1275,6 +1361,7 @@ export function createTerminalWorkerClient(
       for (const touch of Array.from(e.changedTouches)) {
         if (touch.identifier !== tap.identifier) continue;
         linkTouch = null;
+        linkHoverLayer.hide();
         if (linkAtPoint(touch.clientX, touch.clientY)?.url === tap.url) {
           openLink(tap.url);
           callbacks.onLinkActivated();
@@ -1290,6 +1377,10 @@ export function createTerminalWorkerClient(
     releaseReportedTouch(e);
     touchScrolling = false;
     stopTouchGlide();
+    if (linkTouch !== null) {
+      linkTouch = null;
+      linkHoverLayer.hide();
+    }
   });
 
   // ── CSS dimension management ───────────────────────────────────────────────
@@ -1492,9 +1583,9 @@ export function createTerminalWorkerClient(
       if (raisedReports !== 0) callbacks.onInputReportsRaised();
       mouseMotionDeduper.reset();
       const isMouseOn = (mouseMode & MM_CLICKS) !== 0;
-      if (!wasMouseOn && isMouseOn) {
-        setSelectionEnabled(false);
-      }
+      // An application that starts tracking the mouse ends a Shift gesture,
+      // as releasing Shift would. The touch latch is the user's to clear.
+      if (!wasMouseOn && isMouseOn) endSelectionGesture();
     } else if (evt.kind === 'viewport_rows_result') {
       const cb = viewportRowsCallbacks.shift();
       cb?.(evt.text, evt.wrapBits);
@@ -1697,7 +1788,10 @@ export function createTerminalWorkerClient(
     clearLinkHover();
     window.removeEventListener('pointerup', onWindowPointerRelease);
     window.removeEventListener('pointercancel', onWindowPointerRelease);
-    selectionEnabled = false;
+    window.removeEventListener('keyup', onSelectionShiftUp);
+    window.removeEventListener('blur', endSelectionGesture);
+    selectionGesture = false;
+    selectionLatched = false;
     stopTouchGlide();
     unmountSelectionLayer();
     selectionLayer.destroy();
