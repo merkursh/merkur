@@ -33,7 +33,7 @@ def module_crates():
         proc_macro_deps = all_crate_deps(proc_macro = True, package_name = "tools/bazel/wasm/term-wasm/crates/fontdue-patch"),
         rustc_env = {"CARGO_MANIFEST_DIR": "$${pwd}/packages/fontdue-patch"},
         target_compatible_with = ["@platforms//cpu:wasm32"],
-        version = "0.9.4",
+        version = "0.9.5",
         deps = [] + all_crate_deps(normal = True, package_name = "tools/bazel/wasm/term-wasm/crates/fontdue-patch"),
     )
     rust_library(

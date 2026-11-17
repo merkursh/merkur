@@ -7,8 +7,6 @@
 #![allow(clippy::style)]
 #![allow(clippy::complexity)]
 #![allow(clippy::misnamed_getters)]
-// Preserve upstream SIMD bit operations; this patch changes outline ownership.
-#![allow(unnecessary_transmutes)]
 
 extern crate alloc;
 

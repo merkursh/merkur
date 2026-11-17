@@ -38,7 +38,7 @@ def sim_crates():
         rustc_env = {"CARGO_MANIFEST_DIR": "$${pwd}/packages/fontdue-patch"},
         tags = ["noclippy"],
         target_compatible_with = SIMULATING,
-        version = "0.9.4",
+        version = "0.9.5",
         deps = [] + all_crate_deps(normal = True, package_name = "tools/bazel/sim/crates/packages-fontdue-patch"),
     )
     rust_library(
