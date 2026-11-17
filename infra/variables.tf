@@ -16,6 +16,18 @@ variable "cloudflare_api_token" {
   sensitive   = true
 }
 
+variable "axiom_api_token" {
+  description = "Axiom advanced API token that manages the organization; Keychain service `axiom-api-token`."
+  type        = string
+  sensitive   = true
+}
+
+variable "axiom_alert_email" {
+  description = "Where Axiom monitors send alerts; Keychain service `axiom-alert-email`, kept out of this public repository."
+  type        = string
+  sensitive   = true
+}
+
 variable "cloudflare_account_id" {
   description = "The Cloudflare account holding the merkur.sh zone."
   type        = string

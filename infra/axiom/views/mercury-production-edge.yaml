@@ -1,0 +1,5 @@
+description: Production events from the edge relay (merkur-edge).
+apl: |-
+  ['mercury']
+  | where ['resource.deployment.environment.name'] == 'production'
+  | where ['service.name'] == 'merkur-edge'

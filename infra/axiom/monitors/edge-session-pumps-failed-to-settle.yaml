@@ -1,0 +1,12 @@
+name: "Merkur — edge session pumps failed to settle"
+description: >-
+  Explicit cleanup failure: a session pump exceeded its teardown deadline and was aborted.
+  Ordinary reliable-lane closure is lifecycle evidence and does not establish a fault.
+interval_minutes: 15
+range_minutes: 30
+operator: Above
+threshold: 0
+apl: |-
+  ['mercury-production-edge']
+  | where body == 'edge: session pump did not settle; aborting'
+  | summarize count()

@@ -1,0 +1,19 @@
+name: "Merkur — browser failure reports spike"
+description: >-
+  Accepted browser failure reports, one span per report (repeats inside a coalescing window
+  are counted only by merkur_browser_errors_total). This is the only signal that a session
+  DIED rather than merely performed badly — every other browser metric requires the thing it
+  measures to still be working, so a transport crash or a worker boot failure shows up here
+  and nowhere else. Break an alert down by merkur.error_source and merkur.error_kind on the
+  Golden Signals dashboard. Baseline at creation was under 1/h. Created 2026-08-28 with the
+  browser error-report surface.
+interval_minutes: 10
+range_minutes: 15
+operator: Above
+threshold: 10
+apl: |-
+  ['mercury-production-server']
+  | where name == 'browser_error_report'
+  | extend o = tostring(['attributes.custom']['merkur.outcome'])
+  | where o == 'success'
+  | summarize count()

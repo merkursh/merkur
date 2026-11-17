@@ -1,0 +1,4 @@
+description: Browser profiling rows on the display path, from datagram arrival to a finished frame.
+apl: |-
+  ['mercury-perf']
+  | where kind in ('display_received', 'worker_display_queued', 'worker_display_applied', 'display_resync', 'render_start', 'render_end', 'frame_complete')

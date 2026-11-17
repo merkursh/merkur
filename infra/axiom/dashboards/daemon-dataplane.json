@@ -1,0 +1,478 @@
+{
+  "charts": [
+    {
+      "id": "dp-waste-ratios",
+      "name": "Row-event ratios to row versions sent — interval counts, not a delivery loss rate",
+      "query": {
+        "apl": "['mercury-production'] | where name == 'daemon_perf_report' | extend sent = toint(['attributes.custom']['merkur.row_versions_sent']), sup = toint(['attributes.custom']['merkur.row_versions_superseded_unapplied']), ident = toint(['attributes.custom']['merkur.row_resends_identical']), resync = toint(['attributes.custom']['merkur.resync_rows_requested']) | where isnotnull(sent) | summarize rows_sent = sum(sent), superseded_pct = round(100.0 * sum(sup) / sum(sent), 2), identical_resend_pct = round(100.0 * sum(ident) / sum(sent), 2), resync_requested_pct = round(100.0 * sum(resync) / sum(sent), 2) by bin_auto(_time) | where rows_sent > 0 | project-away rows_sent"
+      },
+      "sectionId": "d1b2c3d4-0001-4d11-8d11-000000000001",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "dp-rows-sent",
+      "name": "Row versions put on the wire — observed increments per 15m",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_daemon_row_versions_sent_total | where `deployment.environment.name` == \"production\" | map increase | align to 15m using sum | group using sum"
+      },
+      "sectionId": "d1b2c3d4-0001-4d11-8d11-000000000001",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "dp-superseded",
+      "name": "Row versions superseded without an application ACK — observed increments per 15m",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_daemon_row_versions_superseded_unapplied_total | where `deployment.environment.name` == \"production\" | map increase | align to 15m using sum | group using sum"
+      },
+      "sectionId": "d1b2c3d4-0001-4d11-8d11-000000000001",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "dp-identical",
+      "name": "Byte-identical row re-sends — count per 15m (paced by the re-send deadline)",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_daemon_row_resends_identical_total | where `deployment.environment.name` == \"production\" | map increase | align to 15m using sum | group using sum"
+      },
+      "sectionId": "d1b2c3d4-0001-4d11-8d11-000000000001",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "dp-waste-table",
+      "name": "Per-daemon row waste and classified display datagrams — distinct denominators",
+      "query": {
+        "apl": "['mercury-production'] | where name == 'daemon_perf_report' | summarize reports = count(), rows_sent = sum(toint(['attributes.custom']['merkur.row_versions_sent'])), superseded = sum(toint(['attributes.custom']['merkur.row_versions_superseded_unapplied'])), identical_resends = sum(toint(['attributes.custom']['merkur.row_resends_identical'])), resync_rows = sum(toint(['attributes.custom']['merkur.resync_rows_requested'])), rows_disowned = sum(toint(['attributes.custom']['merkur.rows_declared_lost'])), direct_received = sum(toint(['attributes.custom']['merkur.direct_display_datagrams_received'])), direct_recovered_by_fec = sum(toint(['attributes.custom']['merkur.direct_display_datagrams_recovered_by_fec'])), direct_declared_lost = sum(toint(['attributes.custom']['merkur.direct_display_datagrams_declared_lost'])), direct_outcome_unknown = sum(toint(['attributes.custom']['merkur.direct_display_datagrams_outcome_unknown'])), edge_received = sum(toint(['attributes.custom']['merkur.edge_display_datagrams_received'])), edge_recovered_by_fec = sum(toint(['attributes.custom']['merkur.edge_display_datagrams_recovered_by_fec'])), edge_declared_lost = sum(toint(['attributes.custom']['merkur.edge_display_datagrams_declared_lost'])), edge_outcome_unknown = sum(toint(['attributes.custom']['merkur.edge_display_datagrams_outcome_unknown'])) by daemon = tostring(['attributes.custom']['merkur.daemon.id']) | top 20 by rows_sent"
+      },
+      "sectionId": "d1b2c3d4-0001-4d11-8d11-000000000001",
+      "type": "Table"
+    },
+    {
+      "id": "dp-loss-ratio",
+      "name": "Residual display datagram loss % by sole carrier — unknown excluded",
+      "query": {
+        "apl": "['mercury-production'] | where name == 'daemon_perf_report' | summarize direct_received = sum(toint(['attributes.custom']['merkur.direct_display_datagrams_received'])), direct_recovered_by_fec = sum(toint(['attributes.custom']['merkur.direct_display_datagrams_recovered_by_fec'])), direct_declared_lost = sum(toint(['attributes.custom']['merkur.direct_display_datagrams_declared_lost'])), direct_outcome_unknown = sum(toint(['attributes.custom']['merkur.direct_display_datagrams_outcome_unknown'])), edge_received = sum(toint(['attributes.custom']['merkur.edge_display_datagrams_received'])), edge_recovered_by_fec = sum(toint(['attributes.custom']['merkur.edge_display_datagrams_recovered_by_fec'])), edge_declared_lost = sum(toint(['attributes.custom']['merkur.edge_display_datagrams_declared_lost'])), edge_outcome_unknown = sum(toint(['attributes.custom']['merkur.edge_display_datagrams_outcome_unknown'])) by bin_auto(_time) | extend direct_classified = direct_received + direct_recovered_by_fec + direct_declared_lost, edge_classified = edge_received + edge_recovered_by_fec + edge_declared_lost | project _time, direct_residual_pct = iff(direct_classified > 0, 100.0 * direct_declared_lost / direct_classified, real(null)), relay_residual_pct = iff(edge_classified > 0, 100.0 * edge_declared_lost / edge_classified, real(null))"
+      },
+      "sectionId": "d1b2c3d4-0002-4d11-8d11-000000000002",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "dp-datagrams-lost",
+      "name": "Receiver-declared lost display datagrams — direct and relay separately",
+      "query": {
+        "apl": "['mercury-production'] | where name == 'daemon_perf_report' | summarize direct_lost = sum(toint(['attributes.custom']['merkur.direct_display_datagrams_declared_lost'])), relay_lost = sum(toint(['attributes.custom']['merkur.edge_display_datagrams_declared_lost'])) by bin_auto(_time)"
+      },
+      "sectionId": "d1b2c3d4-0002-4d11-8d11-000000000002",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "dp-rows-lost",
+      "name": "Rows declared lost — count per 15m",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_daemon_rows_declared_lost_total | where `deployment.environment.name` == \"production\" | map increase | align to 15m using sum | group using sum"
+      },
+      "sectionId": "d1b2c3d4-0002-4d11-8d11-000000000002",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "dp-resync",
+      "name": "Resync row requests — observed increments per 15m; distinct from classified loss",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_daemon_resync_rows_requested_total | where `deployment.environment.name` == \"production\" | map increase | align to 15m using sum | group using sum"
+      },
+      "sectionId": "d1b2c3d4-0002-4d11-8d11-000000000002",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "dp-fec",
+      "name": "FEC repair datagrams sent — observed increments per 15m",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_daemon_fec_repairs_sent_total | where `deployment.environment.name` == \"production\" | map increase | align to 15m using sum | group using sum"
+      },
+      "sectionId": "d1b2c3d4-0002-4d11-8d11-000000000002",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "dp-wt-arrivals",
+      "name": "Direct-WT arrivals by expected versus unoffered source address",
+      "query": {
+        "apl": "['mercury-production'] | where name == 'daemon_perf_report' | summarize expected = sum(toint(['attributes.custom']['merkur.direct_wt_incoming_expected'])), unexpected = sum(toint(['attributes.custom']['merkur.direct_wt_incoming_unexpected'])), admitted = sum(toint(['attributes.custom']['merkur.direct_wt_admitted'])) by bin_auto(_time)"
+      },
+      "sectionId": "d1b2c3d4-0003-4d11-8d11-000000000003",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "dp-wt-admitted",
+      "name": "Direct WT admissions — observed increments per 1h; compare with arrivals and refusals",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_daemon_direct_wt_admitted_total | where `deployment.environment.name` == \"production\" | map increase | align to 1h using sum | group using sum"
+      },
+      "sectionId": "d1b2c3d4-0003-4d11-8d11-000000000003",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "dp-nat-activity",
+      "name": "NAT traversal activity per window — punch bursts and keepalives sent",
+      "query": {
+        "apl": "['mercury-production'] | where name == 'daemon_perf_report' | summarize punch_bursts = sum(toint(['attributes.custom']['merkur.nat_punch_bursts_sent'])), keepalives = sum(toint(['attributes.custom']['merkur.nat_keepalives_sent'])) by bin_auto(_time)"
+      },
+      "sectionId": "d1b2c3d4-0003-4d11-8d11-000000000003",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "dp-nat-refusals",
+      "name": "NAT punch refusals and side-channel send failures — the punch path failing closed",
+      "query": {
+        "apl": "['mercury-production'] | where name == 'daemon_perf_report' | summarize refused_not_global = sum(toint(['attributes.custom']['merkur.nat_punch_refused_not_global'])), refused_rate_limited = sum(toint(['attributes.custom']['merkur.nat_punch_refused_rate_limited'])), side_channel_failures = sum(toint(['attributes.custom']['merkur.nat_side_channel_send_failures'])) by bin_auto(_time)"
+      },
+      "sectionId": "d1b2c3d4-0003-4d11-8d11-000000000003",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "dp-upgrade-nat",
+      "name": "Daemon-reported NAT mapping class at upgrade time — count per 1h",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_browser_upgrade_nat_total | where `deployment.environment.name` == \"production\" | map increase | align to 1h using sum | group by key using sum"
+      },
+      "sectionId": "d1b2c3d4-0003-4d11-8d11-000000000003",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "dp-ping",
+      "name": "Daemon ping report summaries — quantiles of per-window p50/p95 and worst max",
+      "query": {
+        "apl": "['mercury-production'] | where name == 'daemon_perf_report' | extend p50 = toint(['attributes.custom']['merkur.ping_rtt_p50_ms']), p95 = toint(['attributes.custom']['merkur.ping_rtt_p95_ms']), mx = toint(['attributes.custom']['merkur.ping_rtt_max_ms']) | where p50 > 0 | summarize fleet_p50 = percentile(p50, 50), fleet_p95 = percentile(p95, 95), worst_max = max(mx) by bin_auto(_time)"
+      },
+      "sectionId": "d1b2c3d4-0004-4d11-8d11-000000000004",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "dp-suspend",
+      "name": "Largest wall-clock gap a daemon observed — the laptop-sleep detector",
+      "query": {
+        "apl": "['mercury-production'] | where name == 'daemon_perf_report' | extend gap_s = toint(['attributes.custom']['merkur.suspension_gap_ms_max']) / 1000.0, reconnects = toint(['attributes.custom']['merkur.control_reconnects']) | summarize worst_gap_s = max(gap_s), reconnects = sum(reconnects) by bin_auto(_time)"
+      },
+      "sectionId": "d1b2c3d4-0004-4d11-8d11-000000000004",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "dp-restarts",
+      "name": "Dataplane restarts reported by daemons — count per 1h",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_daemon_reported_dataplane_restarts_total | where `deployment.environment.name` == \"production\" | map increase | align to 1h using sum | group using sum"
+      },
+      "sectionId": "d1b2c3d4-0004-4d11-8d11-000000000004",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "dp-ack-timeouts",
+      "name": "Dataplane acknowledgement timeouts — count per 1h",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_daemon_reported_dataplane_ack_timeouts_total | where `deployment.environment.name` == \"production\" | map increase | align to 1h using sum | group using sum"
+      },
+      "sectionId": "d1b2c3d4-0004-4d11-8d11-000000000004",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "dp-ping-outcome",
+      "name": "Fleet rollup of daemon-observed ping outcomes — count per 15m",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_daemon_reported_ping_outcome_total | where `deployment.environment.name` == \"production\" | map increase | align to 15m using sum | group by key using sum"
+      },
+      "sectionId": "d1b2c3d4-0004-4d11-8d11-000000000004",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "dp-detail",
+      "name": "Per-daemon report detail — spans carry the identity metrics must not",
+      "query": {
+        "apl": "['mercury-production'] | where name == 'daemon_perf_report' | project _time, daemon = tostring(['attributes.custom']['merkur.daemon.id']), ping_p50 = ['attributes.custom']['merkur.ping_rtt_p50_ms'], ping_p95 = ['attributes.custom']['merkur.ping_rtt_p95_ms'], ping_max = ['attributes.custom']['merkur.ping_rtt_max_ms'], suspend_gap_ms = ['attributes.custom']['merkur.suspension_gap_ms_max'], ready = ['attributes.custom']['merkur.dataplane_ready'], reconnects = ['attributes.custom']['merkur.control_reconnects'], rows_sent = ['attributes.custom']['merkur.row_versions_sent'], superseded = ['attributes.custom']['merkur.row_versions_superseded_unapplied'], rows_lost = ['attributes.custom']['merkur.rows_declared_lost'] | order by _time desc | limit 30"
+      },
+      "sectionId": "d1b2c3d4-0004-4d11-8d11-000000000004",
+      "type": "Table"
+    },
+    {
+      "id": "dp-daemon-spans",
+      "name": "Spans the daemon exports itself, relayed through the server — no environment label on these",
+      "query": {
+        "apl": "['mercury'] | where ['service.name'] == 'merkur-daemon' | extend ms = duration / 1ms | summarize spans = count(), p95_ms = round(percentile(ms, 95), 2) by bin_auto(_time), name"
+      },
+      "sectionId": "d1b2c3d4-0004-4d11-8d11-000000000004",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "dp-pre-repair-erasure",
+      "name": "Pre-repair display erasure % — recovered plus lost / classified",
+      "query": {
+        "apl": "['mercury-production'] | where name == 'daemon_perf_report' | summarize direct_received = sum(toint(['attributes.custom']['merkur.direct_display_datagrams_received'])), direct_recovered_by_fec = sum(toint(['attributes.custom']['merkur.direct_display_datagrams_recovered_by_fec'])), direct_declared_lost = sum(toint(['attributes.custom']['merkur.direct_display_datagrams_declared_lost'])), direct_outcome_unknown = sum(toint(['attributes.custom']['merkur.direct_display_datagrams_outcome_unknown'])), edge_received = sum(toint(['attributes.custom']['merkur.edge_display_datagrams_received'])), edge_recovered_by_fec = sum(toint(['attributes.custom']['merkur.edge_display_datagrams_recovered_by_fec'])), edge_declared_lost = sum(toint(['attributes.custom']['merkur.edge_display_datagrams_declared_lost'])), edge_outcome_unknown = sum(toint(['attributes.custom']['merkur.edge_display_datagrams_outcome_unknown'])) by bin_auto(_time) | extend direct_classified = direct_received + direct_recovered_by_fec + direct_declared_lost, edge_classified = edge_received + edge_recovered_by_fec + edge_declared_lost | project _time, direct_pct = iff(direct_classified > 0, 100.0 * (direct_recovered_by_fec + direct_declared_lost) / direct_classified, real(null)), relay_pct = iff(edge_classified > 0, 100.0 * (edge_recovered_by_fec + edge_declared_lost) / edge_classified, real(null))"
+      },
+      "sectionId": "d1b2c3d4-0002-4d11-8d11-000000000002",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "dp-unknown-outcomes",
+      "name": "Display datagram outcomes censored as unknown — excluded from loss ratios",
+      "query": {
+        "apl": "['mercury-production'] | where name == 'daemon_perf_report' | summarize direct_unknown = sum(toint(['attributes.custom']['merkur.direct_display_datagrams_outcome_unknown'])), relay_unknown = sum(toint(['attributes.custom']['merkur.edge_display_datagrams_outcome_unknown'])) by bin_auto(_time)"
+      },
+      "sectionId": "d1b2c3d4-0002-4d11-8d11-000000000002",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "dp-rebind",
+      "name": "Carrier rebind interval outcomes — committed is successful recovery",
+      "query": {
+        "apl": "['mercury-production'] | where name == 'daemon_perf_report' | summarize requests = sum(toint(['attributes.custom']['merkur.rebind_requests'])), accepted = sum(toint(['attributes.custom']['merkur.rebind_accepted'])), refused = sum(toint(['attributes.custom']['merkur.rebind_refused'])), committed = sum(toint(['attributes.custom']['merkur.rebind_committed'])), envelopes_rejected = sum(toint(['attributes.custom']['merkur.rebind_envelopes_rejected'])), events_suppressed = sum(toint(['attributes.custom']['merkur.rebind_events_suppressed'])) by bin_auto(_time)"
+      },
+      "sectionId": "d1b2c3d4-0003-4d11-8d11-000000000003",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "dp-fec-refused",
+      "name": "FEC repair datagrams refused at admission",
+      "query": {
+        "apl": "['mercury-production'] | where name == 'daemon_perf_report' | summarize refused = sum(toint(['attributes.custom']['merkur.fec_repairs_refused'])) by bin_auto(_time)"
+      },
+      "sectionId": "d1b2c3d4-0002-4d11-8d11-000000000002",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "dp-rebind-reasons",
+      "name": "Daemon rebind attempt outcomes — exported spans, diagnostic emission is bounded",
+      "query": {
+        "apl": "['mercury'] | where ['service.name'] == 'merkur-daemon' | where name == 'daemon.session.rebind' | summarize attempts = count(), p95_ms = percentile(duration / 1ms, 95) by bin_auto(_time), outcome = tostring(['attributes.custom']['merkur.rebind_outcome'])"
+      },
+      "sectionId": "d1b2c3d4-0004-4d11-8d11-000000000004",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "dp-direct-arrivals",
+      "name": "Direct listener expected arrivals — observed increments",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_daemon_direct_wt_incoming_expected_total | where `deployment.environment.name` == \"production\" | map increase | align to 5m using sum | group using sum"
+      },
+      "sectionId": "d1b2c3d4-0003-4d11-8d11-000000000003",
+      "type": "TimeSeries"
+    }
+  ],
+  "description": "Daemon interval reports relayed by the server, with fleet counters, per-daemon detail and authenticated recovery outcomes. Display datagrams report received, recovered_by_fec, declared_lost and outcome_unknown. Classified = received + recovered + lost; pre-repair erasure = (recovered + lost)/classified; residual loss = lost/classified. Unknown is excluded and shown separately. Disowned rows and sent row versions count different events and cannot form a loss ratio. Rebind committed establishes successful recovery; accepted alone does not. Counters are differenced per series before aggregation; first observations have no prior baseline. Events describe exported, potentially sampled reports; metrics are unsampled rollups. Missing data is not zero.",
+  "layout": [
+    {
+      "h": 5,
+      "i": "dp-waste-ratios",
+      "w": 12,
+      "x": 0,
+      "y": 0
+    },
+    {
+      "h": 4,
+      "i": "dp-rows-sent",
+      "w": 4,
+      "x": 0,
+      "y": 5
+    },
+    {
+      "h": 4,
+      "i": "dp-superseded",
+      "w": 4,
+      "x": 4,
+      "y": 5
+    },
+    {
+      "h": 4,
+      "i": "dp-identical",
+      "w": 4,
+      "x": 8,
+      "y": 5
+    },
+    {
+      "h": 5,
+      "i": "dp-waste-table",
+      "w": 12,
+      "x": 0,
+      "y": 9
+    },
+    {
+      "h": 4,
+      "i": "dp-loss-ratio",
+      "w": 6,
+      "x": 0,
+      "y": 14
+    },
+    {
+      "h": 4,
+      "i": "dp-resync",
+      "w": 6,
+      "x": 6,
+      "y": 14
+    },
+    {
+      "h": 4,
+      "i": "dp-datagrams-lost",
+      "w": 4,
+      "x": 0,
+      "y": 18
+    },
+    {
+      "h": 4,
+      "i": "dp-rows-lost",
+      "w": 4,
+      "x": 4,
+      "y": 18
+    },
+    {
+      "h": 4,
+      "i": "dp-fec",
+      "w": 4,
+      "x": 8,
+      "y": 18
+    },
+    {
+      "h": 4,
+      "i": "dp-wt-arrivals",
+      "w": 6,
+      "x": 0,
+      "y": 22
+    },
+    {
+      "h": 4,
+      "i": "dp-wt-admitted",
+      "w": 6,
+      "x": 6,
+      "y": 22
+    },
+    {
+      "h": 4,
+      "i": "dp-nat-activity",
+      "w": 4,
+      "x": 0,
+      "y": 26
+    },
+    {
+      "h": 4,
+      "i": "dp-nat-refusals",
+      "w": 4,
+      "x": 4,
+      "y": 26
+    },
+    {
+      "h": 4,
+      "i": "dp-upgrade-nat",
+      "w": 4,
+      "x": 8,
+      "y": 26
+    },
+    {
+      "h": 4,
+      "i": "dp-ping",
+      "w": 6,
+      "x": 0,
+      "y": 30
+    },
+    {
+      "h": 4,
+      "i": "dp-suspend",
+      "w": 6,
+      "x": 6,
+      "y": 30
+    },
+    {
+      "h": 4,
+      "i": "dp-restarts",
+      "w": 4,
+      "x": 0,
+      "y": 34
+    },
+    {
+      "h": 4,
+      "i": "dp-ack-timeouts",
+      "w": 4,
+      "x": 4,
+      "y": 34
+    },
+    {
+      "h": 4,
+      "i": "dp-ping-outcome",
+      "w": 4,
+      "x": 8,
+      "y": 34
+    },
+    {
+      "h": 5,
+      "i": "dp-detail",
+      "w": 12,
+      "x": 0,
+      "y": 38
+    },
+    {
+      "h": 4,
+      "i": "dp-daemon-spans",
+      "w": 12,
+      "x": 0,
+      "y": 43
+    },
+    {
+      "h": 5,
+      "i": "dp-pre-repair-erasure",
+      "w": 12,
+      "x": 0,
+      "y": 47
+    },
+    {
+      "h": 5,
+      "i": "dp-unknown-outcomes",
+      "w": 12,
+      "x": 0,
+      "y": 52
+    },
+    {
+      "h": 5,
+      "i": "dp-rebind",
+      "w": 12,
+      "x": 0,
+      "y": 57
+    },
+    {
+      "h": 5,
+      "i": "dp-fec-refused",
+      "w": 12,
+      "x": 0,
+      "y": 62
+    },
+    {
+      "h": 5,
+      "i": "dp-rebind-reasons",
+      "w": 12,
+      "x": 0,
+      "y": 67
+    },
+    {
+      "h": 5,
+      "i": "dp-direct-arrivals",
+      "w": 12,
+      "x": 0,
+      "y": 72
+    }
+  ],
+  "name": "Merkur — Daemon Dataplane",
+  "refreshTime": 60,
+  "schemaVersion": 2,
+  "sections": [
+    {
+      "id": "d1b2c3d4-0001-4d11-8d11-000000000001",
+      "title": "1 · Display waste — what was sent that rendered nothing"
+    },
+    {
+      "id": "d1b2c3d4-0002-4d11-8d11-000000000002",
+      "title": "2 · Receiver-proven loss and repair"
+    },
+    {
+      "id": "d1b2c3d4-0003-4d11-8d11-000000000003",
+      "title": "3 · Direct path and NAT traversal"
+    },
+    {
+      "id": "d1b2c3d4-0004-4d11-8d11-000000000004",
+      "title": "4 · Daemon health and per-daemon detail"
+    }
+  ],
+  "timeWindowEnd": "qr-now",
+  "timeWindowStart": "qr-now-24h"
+}

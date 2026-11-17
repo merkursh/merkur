@@ -1,0 +1,6 @@
+description: Production warnings and errors logged by the edge relay.
+apl: |-
+  ['mercury']
+  | where ['resource.deployment.environment.name'] == 'production'
+  | where ['service.name'] == 'merkur-edge'
+  | where severity in ('warn', 'error')

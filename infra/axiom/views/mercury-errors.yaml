@@ -1,0 +1,9 @@
+description: >-
+  Production errors from any service: error-severity logs, spans whose outcome is failure,
+  and server responses of 500 and above.
+apl: |-
+  ['mercury']
+  | where ['resource.deployment.environment.name'] == 'production'
+  | where severity == 'error'
+      or tostring(['attributes.custom']['merkur.outcome']) == 'failure'
+      or (kind == 'server' and toint(['attributes.http.response.status_code']) >= 500)

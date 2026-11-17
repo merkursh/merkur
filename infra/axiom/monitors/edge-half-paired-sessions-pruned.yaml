@@ -1,0 +1,16 @@
+name: "Merkur — edge half-paired sessions pruned"
+description: >-
+  A session where one peer attached and its counterpart never arrived. Read per event from the
+  log and summed over attributes.pruned rather than via 'map increase' on the counter, so it
+  is edge-triggered instead of sticky for the life of the edge process. This correlates with
+  user pain: the 17:00 and 18:00 pruning sweeps on 2026-08-24 line up exactly with the two
+  bad-user-minute spikes on the verdict chart. Baseline is 0 for most hours and 2-4 when it
+  fires.
+interval_minutes: 10
+range_minutes: 30
+operator: Above
+threshold: 6
+apl: |-
+  ['mercury-production-edge']
+  | where body startswith 'edge: expired half-paired'
+  | summarize pruned = sum(['attributes.pruned'])

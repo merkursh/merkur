@@ -466,7 +466,7 @@ diagnostics do not print credentials or credential-bearing Redis URLs.
 
 | Key | Meaning | Default |
 | --- | --- | --- |
-| `AXIOM_TOKEN` | Bearer token for every signal | required with the three datasets |
+| `AXIOM_TOKEN` | Ingest-only bearer token for every signal; in production `merkur-server-ingest` (`infra/README.md`) | required with the three datasets |
 | `AXIOM_DATASET` | Trace and log dataset | required |
 | `AXIOM_METRICS_DATASET` | Metrics dataset | required |
 | `AXIOM_PERF_DATASET` | Profiling-row dataset, written through the native ingest API | required |
@@ -862,3 +862,22 @@ Effect registers a metric on its first update, so a counter for a rare event is 
 it fires and then appears at its post-increment value. A rate computed by differencing
 reports zero for the increment that created the series. For a rare event, prefer the span or
 log; where neither exists, read the cumulative value directly.
+
+## Monitors and dashboards
+
+Axiom's datasets, views, monitors, dashboards and ingest tokens are OpenTofu resources in
+`infra/` (`infra/README.md`), never edited in Axiom's UI. A monitor or dashboard query names
+the spans, logs, metrics and attributes this document describes, so a change that renames or
+removes one updates every query under `infra/axiom/` that names it in the same commit, applied
+with `bash scripts/tofu.sh apply` when that change is released. A query left on a removed name
+returns nothing, and a threshold monitor on nothing stays silent.
+
+Queries over the `mercury` dataset start from a view: `mercury-production`, or
+`mercury-production-server` and `mercury-production-edge` for one service. The production
+filter then lives in one place, and a monitor cannot count development traffic by leaving it
+out. Metrics datasets have no views; MPL queries filter `deployment.environment.name`
+themselves. Every monitor emails the owner.
+
+The server and the edge each send with their own ingest-only token, scoped to the datasets that
+service writes: the server's `AXIOM_TOKEN` to all three, the edge's `MERKUR_EDGE_OTLP_TOKEN` to
+`mercury` and `mercury-metrics`.

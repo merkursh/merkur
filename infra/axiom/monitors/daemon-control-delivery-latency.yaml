@@ -1,0 +1,19 @@
+name: "Merkur — daemon control delivery latency"
+description: >-
+  p95 end-to-end daemon control command acknowledgement latency, read from the
+  daemon-control.delivery span duration. The span IS the measurement instrumentCommandDelivery
+  takes, so this is exact. Do NOT point this at merkur_daemon_control_delivery_latency_ms with
+  `align using avg`: that averages the cumulative per-bucket counts of a histogram, which is
+  not a latency at all. Baseline over 24h is p50 65ms / p95 108ms / max 467ms, and the command
+  deadline is 5000ms, so 1000ms is ~9x normal and well clear of noise. Range is 60min because
+  volume is only ~15 deliveries/hour; a 15min window holds too few samples for a stable
+  percentile.
+interval_minutes: 10
+range_minutes: 60
+operator: Above
+threshold: 1000
+apl: |-
+  ['mercury-production']
+  | where name == 'daemon-control.delivery'
+  | extend ms = duration / 1ms
+  | summarize p95 = percentile(ms, 95)

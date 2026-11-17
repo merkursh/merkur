@@ -1,0 +1,18 @@
+name: "Merkur — Redis operation latency p95"
+description: >-
+  Redis is on the critical path for presence, sessions and rate limiting, and is the single
+  busiest instrumented boundary at roughly 45,000 spans a day, but only its hard timeouts were
+  monitored — a Redis that goes slow without timing out was invisible. Baseline is remarkably
+  flat: p50 6.6ms, p95 11-15ms, p99 17-30ms every day for a week. Threshold set at roughly 3x
+  the p95 baseline.
+interval_minutes: 5
+range_minutes: 15
+operator: Above
+threshold: 40
+apl: |-
+  ['mercury-production']
+  | where name == 'redis.operation'
+  | extend ms = duration / 1ms
+  | summarize n = count(), p95 = percentile(ms, 95)
+  | where n >= 100
+  | project redis_p95_ms = round(p95, 2)

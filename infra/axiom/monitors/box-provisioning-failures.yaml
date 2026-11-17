@@ -1,0 +1,15 @@
+name: "Merkur — box provisioning failures"
+description: >-
+  Box lifecycle through boxd had no coverage at all. Boxes are the hosted daemon variant, so a
+  failed start is a user who cannot reach a machine. Observed on 2026-08-24: box_start_failed
+  with errorTag BoxHostError and detail box_not_found, 1 of 9 attempts. Low volume, so this
+  alerts on any occurrence.
+interval_minutes: 10
+range_minutes: 30
+operator: Above
+threshold: 0
+apl: |-
+  ['mercury-production-server']
+  | where body startswith 'box_'
+  | where body endswith '_failed'
+  | summarize count()

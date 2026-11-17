@@ -1,0 +1,16 @@
+name: "Merkur — edge pending pool full"
+description: >-
+  merkur_edge_pending_admissions_total counts only Initials decided while the edge's
+  1024-place pending pool (connections without a verified attach ticket) was full: retry (QUIC
+  Retry to an unproven address), refused (ignored; nothing could yield), displaced_unproven /
+  displaced_stale / displaced_share (a proven dial took another place). Plain admission is not
+  counted, so any non-zero rate means the pool filled, which normal traffic has never done:
+  likely a handshake or stall flood against UDP 4433. The series does not exist until the
+  first such event. displaced_stale or refused rising together point at stalls from many
+  networks (apps/edge/README.md, Before the ticket).
+interval_minutes: 5
+range_minutes: 15
+operator: Above
+threshold: 0
+mpl: |-
+  `mercury-metrics`:merkur_edge_pending_admissions_total | where `deployment.environment.name` == "production" | align to 5m using prom::rate | group by outcome using sum

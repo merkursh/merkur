@@ -1,0 +1,12 @@
+name: "Merkur — session request latency p95"
+interval_minutes: 10
+range_minutes: 30
+operator: Above
+threshold: 750
+apl: |-
+  ['mercury-production']
+  | where name == 'session_request'
+  | extend ms = duration / 1ms
+  | summarize n = count(), p95 = percentile(ms, 95)
+  | where n >= 10
+  | project p95_ms = round(p95, 1)

@@ -1,0 +1,806 @@
+{
+  "charts": [
+    {
+      "id": "bp-input-rtt",
+      "name": "Observed input send → first ACK ms — joined by session and input sequence",
+      "query": {
+        "apl": "['mercury-perf'] | where kind == 'input_ack' | where isnotempty(merkur_session_id) | where input_seq > 0 | summarize ack_ms = min(at_ms), _time = min(_time) by merkur_session_id, input_seq | join kind=inner (['mercury-perf'] | where kind == 'input_sent' | where isnotempty(merkur_session_id) | summarize sent_ms = min(at_ms) by merkur_session_id, input_seq) on merkur_session_id, input_seq | extend rtt_ms = ack_ms - sent_ms | where rtt_ms >= 0 | summarize p50 = percentile(rtt_ms, 50), p95 = percentile(rtt_ms, 95), p99 = percentile(rtt_ms, 99), matched_inputs = count() by bin_auto(_time)"
+      },
+      "sectionId": "e1b2c3d4-0001-4e11-8e11-000000000001",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "bp-input-thresholds",
+      "name": "Matched inputs over ACK thresholds — no upper-tail clipping",
+      "query": {
+        "apl": "['mercury-perf'] | where kind == 'input_ack' | where isnotempty(merkur_session_id) | where input_seq > 0 | summarize ack_ms = min(at_ms), _time = min(_time) by merkur_session_id, input_seq | join kind=inner (['mercury-perf'] | where kind == 'input_sent' | where isnotempty(merkur_session_id) | summarize sent_ms = min(at_ms) by merkur_session_id, input_seq) on merkur_session_id, input_seq | extend rtt_ms = ack_ms - sent_ms | where rtt_ms >= 0 | summarize over_50ms_pct = 100.0 * countif(rtt_ms > 50) / count(), over_150ms_pct = 100.0 * countif(rtt_ms > 150) / count(), over_500ms_pct = 100.0 * countif(rtt_ms > 500) / count() by bin_auto(_time)"
+      },
+      "sectionId": "e1b2c3d4-0001-4e11-8e11-000000000001",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "bp-input-volume",
+      "name": "Input event volume — repeated ACKs and missing profiling rows are not packet loss",
+      "query": {
+        "apl": "['mercury-perf'] | where kind in ('input_queued', 'input_sent', 'input_ack') | summarize events = count() by bin_auto(_time), kind"
+      },
+      "sectionId": "e1b2c3d4-0001-4e11-8e11-000000000001",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "bp-input-bytes",
+      "name": "Keystroke payload bytes — p50 / p95 / max",
+      "query": {
+        "apl": "['mercury-perf'] | where kind == 'input_queued' | summarize p50 = percentile(byte_length, 50), p95 = percentile(byte_length, 95), max_bytes = max(byte_length) by bin_auto(_time)"
+      },
+      "sectionId": "e1b2c3d4-0001-4e11-8e11-000000000001",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "bp-daemon-terms",
+      "name": "Daemon interior p50 µs — all ten measured stages",
+      "query": {
+        "apl": "['mercury-perf'] | where kind == 'daemon_timing' | summarize recv_to_pty_us = percentile(recv_to_pty_us, 50), pty_to_read_us = percentile(pty_to_read_us, 50), grid_apply_us = percentile(grid_apply_us, 50), display_coalesce_us = percentile(display_coalesce_us, 50), select_capture_us = percentile(select_capture_us, 50), prepare_queue_us = percentile(prepare_queue_us, 50), encode_us = percentile(encode_us, 50), compression_us = percentile(compression_us, 50), completion_queue_us = percentile(completion_queue_us, 50), transport_submit_us = percentile(transport_submit_us, 50) by bin_auto(_time)"
+      },
+      "sectionId": "e1b2c3d4-0002-4e11-8e11-000000000002",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "bp-daemon-total",
+      "name": "Daemon interior total µs — p50 / p95 / p99",
+      "query": {
+        "apl": "['mercury-perf'] | where kind == 'daemon_timing' | summarize p50 = round(percentile(daemon_total_us, 50), 1), p95 = round(percentile(daemon_total_us, 95), 1), p99 = round(percentile(daemon_total_us, 99), 1), samples = count() by bin_auto(_time)"
+      },
+      "sectionId": "e1b2c3d4-0002-4e11-8e11-000000000002",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "bp-daemon-share",
+      "name": "Daemon interior stage shares — ten terms / summed measured total",
+      "query": {
+        "apl": "['mercury-perf'] | where kind == 'daemon_timing' | where daemon_total_us > 0 | summarize recv_to_pty_pct = 100.0 * sum(recv_to_pty_us) / sum(daemon_total_us), pty_to_read_pct = 100.0 * sum(pty_to_read_us) / sum(daemon_total_us), grid_apply_pct = 100.0 * sum(grid_apply_us) / sum(daemon_total_us), display_coalesce_pct = 100.0 * sum(display_coalesce_us) / sum(daemon_total_us), select_capture_pct = 100.0 * sum(select_capture_us) / sum(daemon_total_us), prepare_queue_pct = 100.0 * sum(prepare_queue_us) / sum(daemon_total_us), encode_pct = 100.0 * sum(encode_us) / sum(daemon_total_us), compression_pct = 100.0 * sum(compression_us) / sum(daemon_total_us), completion_queue_pct = 100.0 * sum(completion_queue_us) / sum(daemon_total_us), transport_submit_pct = 100.0 * sum(transport_submit_us) / sum(daemon_total_us) by bin_auto(_time)"
+      },
+      "sectionId": "e1b2c3d4-0002-4e11-8e11-000000000002",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "bp-daemon-partition-check",
+      "name": "Timing contract — ten terms present and sum to daemon_total_us",
+      "query": {
+        "apl": "['mercury-perf'] | where kind == 'daemon_timing' | extend summed = recv_to_pty_us + pty_to_read_us + grid_apply_us + display_coalesce_us + select_capture_us + prepare_queue_us + encode_us + compression_us + completion_queue_us + transport_submit_us | summarize samples = count(), missing_terms = countif(isnull(summed)), mismatched = countif(summed != daemon_total_us), worst_drift_us = max(abs(daemon_total_us - summed))"
+      },
+      "sectionId": "e1b2c3d4-0002-4e11-8e11-000000000002",
+      "type": "Table"
+    },
+    {
+      "id": "bp-render-latency",
+      "name": "Render start → submission ms — exact session/render join",
+      "query": {
+        "apl": "['mercury-perf'] | where kind == 'render_end' | where isnotempty(merkur_session_id) | summarize end_ms = min(at_ms), _time = min(_time), ends = count() by merkur_session_id, render_seq | join kind=inner (['mercury-perf'] | where kind == 'render_start' | where isnotempty(merkur_session_id) | summarize start_ms = min(at_ms), starts = count() by merkur_session_id, render_seq) on merkur_session_id, render_seq | where starts == 1 and ends == 1 | extend render_ms = end_ms - start_ms | where render_ms >= 0 | summarize p50 = percentile(render_ms, 50), p95 = percentile(render_ms, 95), p99 = percentile(render_ms, 99), matched_frames = count() by bin_auto(_time)"
+      },
+      "sectionId": "e1b2c3d4-0003-4e11-8e11-000000000003",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "bp-render-gate",
+      "name": "Render admission — immediate / fence / opportunity / fence-and-opportunity",
+      "query": {
+        "apl": "['mercury-perf'] | where kind == 'render_start' | summarize frames = count() by bin_auto(_time), gate"
+      },
+      "sectionId": "e1b2c3d4-0003-4e11-8e11-000000000003",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "bp-render-completion",
+      "name": "GPU queue completion dispositions — latest-submitted / superseded / invalidated",
+      "query": {
+        "apl": "['mercury-perf'] | where kind == 'frame_complete' | summarize frames = count() by bin_auto(_time), completion_disposition"
+      },
+      "sectionId": "e1b2c3d4-0003-4e11-8e11-000000000003",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "bp-floor-delay",
+      "name": "Render admission wait ms — disjoint capacity and cadence intervals",
+      "query": {
+        "apl": "['mercury-perf'] | where kind == 'render_start' | summarize fence_p50 = percentile(fence_wait_ms, 50), fence_p95 = percentile(fence_wait_ms, 95), opportunity_p50 = percentile(opportunity_wait_ms, 50), opportunity_p95 = percentile(opportunity_wait_ms, 95) by bin_auto(_time)"
+      },
+      "sectionId": "e1b2c3d4-0003-4e11-8e11-000000000003",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "bp-render-queue",
+      "name": "Display queue at render start — p95 and maximum; no polling",
+      "query": {
+        "apl": "['mercury-perf'] | where kind == 'render_start' | summarize queued_p95 = percentile(queued_display_frames, 95), queued_max = max(queued_display_frames) by bin_auto(_time)"
+      },
+      "sectionId": "e1b2c3d4-0003-4e11-8e11-000000000003",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "bp-display-volume",
+      "name": "Display bytes received by kind — snapshot vs delta",
+      "query": {
+        "apl": "['mercury-perf'] | where kind == 'display_received' | summarize bytes = sum(byte_length), rows = sum(row_count), frames = count() by bin_auto(_time), display_kind"
+      },
+      "sectionId": "e1b2c3d4-0004-4e11-8e11-000000000004",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "bp-display-pipeline",
+      "name": "Display frames by stage — received / worker-queued / worker-applied",
+      "query": {
+        "apl": "['mercury-perf'] | where kind in ('display_received', 'worker_display_queued', 'worker_display_applied') | summarize frames = count() by bin_auto(_time), kind"
+      },
+      "sectionId": "e1b2c3d4-0004-4e11-8e11-000000000004",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "bp-display-apply-latency",
+      "name": "Worker receipt → decode → apply ms — producer-measured per frame",
+      "query": {
+        "apl": "['mercury-perf'] | where kind == 'worker_display_applied' | summarize receipt_decode_p50 = percentile(worker_receipt_to_decode_ms, 50), receipt_decode_p95 = percentile(worker_receipt_to_decode_ms, 95), decode_apply_p50 = percentile(decode_to_apply_ms, 50), decode_apply_p95 = percentile(decode_to_apply_ms, 95) by bin_auto(_time)"
+      },
+      "sectionId": "e1b2c3d4-0004-4e11-8e11-000000000004",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "bp-resync",
+      "name": "Snapshot requests by reason — only fresh requests start a new recovery",
+      "query": {
+        "apl": "['mercury-perf'] | where kind == 'display_resync' | summarize resyncs = count() by bin_auto(_time), resync_reason"
+      },
+      "sectionId": "e1b2c3d4-0004-4e11-8e11-000000000004",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "bp-resync-table",
+      "name": "Resync reasons — already_pending separates a repeating lineage failure from a new one",
+      "query": {
+        "apl": "['mercury-perf'] | where kind == 'display_resync' | summarize resyncs = count(), last_seen = max(_time) by resync_reason, already_pending | order by resyncs desc"
+      },
+      "sectionId": "e1b2c3d4-0004-4e11-8e11-000000000004",
+      "type": "Table"
+    },
+    {
+      "id": "bp-gate-state",
+      "name": "Prediction gate decisions by current state",
+      "query": {
+        "apl": "['mercury-perf'] | where kind == 'prediction_gate' | summarize decisions = count() by bin_auto(_time), gate_state"
+      },
+      "sectionId": "e1b2c3d4-0005-4e11-8e11-000000000005",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "bp-suppression",
+      "name": "Prediction gate suppression reasons",
+      "query": {
+        "apl": "['mercury-perf'] | where kind == 'prediction_gate' | summarize decisions = count(), last_seen = max(_time) by gate_state, suppression_reason | order by decisions desc | limit 20"
+      },
+      "sectionId": "e1b2c3d4-0005-4e11-8e11-000000000005",
+      "type": "Table"
+    },
+    {
+      "id": "bp-gate-threshold",
+      "name": "Prediction trust evidence — no RTT-based visibility threshold",
+      "query": {
+        "apl": "['mercury-perf'] | where kind == 'prediction_gate' | summarize consecutive_p50 = percentile(trust_consecutive, 50), ratio_p50 = percentile(trust_ratio, 50), window_p50 = percentile(trust_window, 50) by bin_auto(_time)"
+      },
+      "sectionId": "e1b2c3d4-0005-4e11-8e11-000000000005",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "bp-prediction-withdrawn",
+      "name": "Predictions withdrawn — queued vs failed vs discarded on an exact grid mismatch",
+      "query": {
+        "apl": "['mercury-perf'] | where kind == 'prediction_suppressed' | summarize queued = sum(queued_predictions), failed = sum(failed_predictions), discarded = sum(discarded_predictions), events = count() by bin_auto(_time)"
+      },
+      "sectionId": "e1b2c3d4-0005-4e11-8e11-000000000005",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "bp-startup-funnel",
+      "name": "Startup funnel — elapsed ms to each milestone, p50 / p95 / worst",
+      "query": {
+        "apl": "['mercury-perf'] | where kind == 'startup_milestone' | summarize attempts = count(), p50_ms = round(percentile(elapsed_ms, 50), 1), p95_ms = round(percentile(elapsed_ms, 95), 1), worst_ms = max(elapsed_ms) by milestone | order by p50_ms asc"
+      },
+      "sectionId": "e1b2c3d4-0006-4e11-8e11-000000000006",
+      "type": "Table"
+    },
+    {
+      "id": "bp-startup-trend",
+      "name": "Startup milestone latency ms — first-visible is GPU queue completion, not physical paint",
+      "query": {
+        "apl": "['mercury-perf'] | where kind == 'startup_milestone' | where milestone in ('transport_connected', 'first_display_applied', 'first_display_visible') | summarize p50_ms = round(percentile(elapsed_ms, 50), 1), p95_ms = round(percentile(elapsed_ms, 95), 1) by bin_auto(_time), milestone"
+      },
+      "sectionId": "e1b2c3d4-0006-4e11-8e11-000000000006",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "bp-bootstrap-spans",
+      "name": "The same milestones as SPANS — derived in the telemetry worker, so the connect path is one trace",
+      "query": {
+        "apl": "['mercury'] | where ['service.name'] == 'merkur-browser' | extend ms = duration / 1ms | summarize attempts = count(), p50_ms = round(percentile(ms, 50), 1), p95_ms = round(percentile(ms, 95), 1) by bin_auto(_time), name"
+      },
+      "sectionId": "e1b2c3d4-0006-4e11-8e11-000000000006",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "bp-transport-state",
+      "name": "Transport state transitions — reconnect churn is visible here and nowhere else",
+      "query": {
+        "apl": "['mercury-perf'] | where kind == 'transport_state' | summarize transitions = count() by bin_auto(_time), transport_state"
+      },
+      "sectionId": "e1b2c3d4-0006-4e11-8e11-000000000006",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "bp-transport-reasons",
+      "name": "Disconnect reasons — auth-timeout, edge-failed, session-timeout",
+      "query": {
+        "apl": "['mercury-perf'] | where kind == 'transport_state' | where isnotempty(transport_reason) | summarize events = count(), last_seen = max(_time) by transport_state, transport_reason | order by events desc"
+      },
+      "sectionId": "e1b2c3d4-0006-4e11-8e11-000000000006",
+      "type": "Table"
+    },
+    {
+      "id": "bp-joinability",
+      "name": "Join coverage — merkur_session_id for the session join, trace_id for the bootstrap-span join",
+      "query": {
+        "apl": "['mercury-perf'] | summarize rows = count(), stamped = countif(isnotempty(merkur_session_id)), sessions = dcount(merkur_session_id), stamped_pct = round(100.0 * countif(isnotempty(merkur_session_id)) / count(), 2), with_trace_id = countif(isnotempty(trace_id)), traces = dcount(trace_id) by kind | order by rows desc"
+      },
+      "sectionId": "e1b2c3d4-0006-4e11-8e11-000000000006",
+      "type": "Table"
+    },
+    {
+      "id": "bp-input-coverage",
+      "name": "Input join coverage — unmatched sends within this window are incomplete evidence",
+      "query": {
+        "apl": "['mercury-perf'] | where kind == 'input_sent' | where isnotempty(merkur_session_id) | summarize sent_ms = min(at_ms), _time = min(_time) by merkur_session_id, input_seq | join kind=leftouter (['mercury-perf'] | where kind == 'input_ack' | where isnotempty(merkur_session_id) | summarize ack_ms = min(at_ms) by merkur_session_id, input_seq) on merkur_session_id, input_seq | summarize sent_inputs = count(), matched = countif(isnotnull(ack_ms) and ack_ms >= sent_ms), missing_ack = countif(isnull(ack_ms)), invalid_order = countif(isnotnull(ack_ms) and ack_ms < sent_ms) by bin_auto(_time)"
+      },
+      "sectionId": "e1b2c3d4-0001-4e11-8e11-000000000001",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "bp-gpu-readiness",
+      "name": "Submission → observed GPU queue completion ms — not physical visibility",
+      "query": {
+        "apl": "['mercury-perf'] | where kind == 'frame_complete' | where isnotempty(merkur_session_id) | summarize complete_ms = min(at_ms), _time = min(_time), completions = count(), dispositions = make_set(completion_disposition, 4) by merkur_session_id, render_seq | extend completion_disposition = tostring(dispositions[0]) | join kind=inner (['mercury-perf'] | where kind == 'render_end' | where isnotempty(merkur_session_id) and completion_mode == 'gpu-queue' | summarize submitted_ms = min(at_ms), submissions = count() by merkur_session_id, render_seq) on merkur_session_id, render_seq | where completions == 1 and submissions == 1 | extend ready_ms = complete_ms - submitted_ms | where ready_ms >= 0 | summarize p50 = percentile(ready_ms, 50), p95 = percentile(ready_ms, 95), completions = count() by bin_auto(_time), completion_disposition"
+      },
+      "sectionId": "e1b2c3d4-0003-4e11-8e11-000000000003",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "bp-presentation-hold",
+      "name": "Visual apply → renderer submission ms by commit reason",
+      "query": {
+        "apl": "['mercury-perf'] | where kind == 'presentation_commit' | summarize p50 = percentile(first_apply_to_commit_ms, 50), p95 = percentile(first_apply_to_commit_ms, 95), commits = count() by bin_auto(_time), commit_reason"
+      },
+      "sectionId": "e1b2c3d4-0004-4e11-8e11-000000000004",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "bp-presentation-discard",
+      "name": "Presentation transactions discarded — resync / epoch-reset / teardown",
+      "query": {
+        "apl": "['mercury-perf'] | where kind == 'presentation_transaction_discarded' | summarize transactions = count(), datagrams = sum(applied_datagram_count) by bin_auto(_time), discard_reason"
+      },
+      "sectionId": "e1b2c3d4-0004-4e11-8e11-000000000004",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "bp-ring-pressure",
+      "name": "Receive-ring occupied bytes at slice boundaries — distinct from encoded deferrals",
+      "query": {
+        "apl": "['mercury-perf'] | where kind == 'display_pump_complete' | summarize start_bytes_max = max(ring_bytes_at_start), end_bytes_max = max(ring_bytes_at_end), encoded_deferrals_max = max(queue_high_water), pump_ms_p95 = percentile(pump_duration_ms, 95) by bin_auto(_time)"
+      },
+      "sectionId": "e1b2c3d4-0004-4e11-8e11-000000000004",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "bp-cursor-causes",
+      "name": "Backwards drawn-cursor steps by canonical cause",
+      "query": {
+        "apl": "['mercury-perf'] | where kind == 'cursor_step' | summarize steps = count() by bin_auto(_time), cursor_cause"
+      },
+      "sectionId": "e1b2c3d4-0005-4e11-8e11-000000000005",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "bp-prediction-rejects",
+      "name": "Prediction refusals by canonical cause",
+      "query": {
+        "apl": "['mercury-perf'] | where kind == 'prediction_rejected' | summarize rejected = count() by bin_auto(_time), reject_cause"
+      },
+      "sectionId": "e1b2c3d4-0005-4e11-8e11-000000000005",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "bp-carrier-recovery",
+      "name": "Carrier recovery transitions by phase and reason",
+      "query": {
+        "apl": "['mercury-perf'] | where kind == 'carrier_recovery' | summarize transitions = count() by bin_auto(_time), carrier_phase, carrier_reason"
+      },
+      "sectionId": "e1b2c3d4-0006-4e11-8e11-000000000006",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "bp-recovery-detail",
+      "name": "Recovery attempt detail — capability, handshake, all three carriers",
+      "query": {
+        "apl": "['mercury-perf'] | where kind == 'recovery_outcome' | project _time, merkur_session_id, owner_id, attempt_id, recovery_trigger, recovery_phase, recovery_end_reason, cancellation_initiator, duration_ms, capability_remaining_ms, retry_index, backoff_delay_ms, handshake_admission_ms, signaling_outcome, interactive_outcome, bulk_outcome | order by _time desc | limit 30"
+      },
+      "sectionId": "e1b2c3d4-0006-4e11-8e11-000000000006",
+      "type": "Table"
+    },
+    {
+      "id": "bp-carrier-close",
+      "name": "Carrier closures by lane, source and close code",
+      "query": {
+        "apl": "['mercury-perf'] | where kind == 'carrier_closed' | summarize closures = count(), lifetime_p95_ms = percentile(duration_ms, 95) by bin_auto(_time), carrier_lane, carrier_close_source, carrier_close_code"
+      },
+      "sectionId": "e1b2c3d4-0006-4e11-8e11-000000000006",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "bp-main-cadence",
+      "name": "Main-thread frame gaps ms — browser scheduling evidence",
+      "query": {
+        "apl": "['mercury-perf'] | where kind == 'main_frame_cadence' | summarize p50 = percentile(main_frame_gap_ms, 50), p95 = percentile(main_frame_gap_ms, 95), p99 = percentile(main_frame_gap_ms, 99), long_task_supported = countif(long_task_observer_supported == true) by bin_auto(_time)"
+      },
+      "sectionId": "e1b2c3d4-0003-4e11-8e11-000000000003",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "bp-presentation-completeness",
+      "name": "Presentation commit completeness — certificate membership, not physical paint",
+      "query": {
+        "apl": "['mercury-perf'] | where kind == 'presentation_commit' | summarize commits = count(), coherent = countif(presentation_coherent == true), end_seen = countif(end_seen == true), release_frames = sum(release_frame_count), membership_disabled = countif(membership_release_disable_bits > 0), deadline_overrun_p95_ms = percentile(deadline_overrun_ms, 95) by bin_auto(_time), commit_reason"
+      },
+      "sectionId": "e1b2c3d4-0003-4e11-8e11-000000000003",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "bp-gates",
+      "name": "Presentation holds — gate bitset and viewer frame age",
+      "query": {
+        "apl": "['mercury-perf'] | where kind == 'presentation_gate' | summarize observations = count(), age_p95_ms = percentile(viewer_frame_age_ms, 95) by bin_auto(_time), presentation_gates"
+      },
+      "sectionId": "e1b2c3d4-0003-4e11-8e11-000000000003",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "bp-first-display",
+      "name": "First-display fence evidence — accepted and rejected worker completions",
+      "query": {
+        "apl": "['mercury-perf'] | where kind == 'first_display_gate' | summarize accepted = countif(first_display_accepted == true), rejected = countif(first_display_accepted == false) by bin_auto(_time)"
+      },
+      "sectionId": "e1b2c3d4-0006-4e11-8e11-000000000006",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "bp-display-io",
+      "name": "Explicit browser copy and allocation requests by stage — profiled events only",
+      "query": {
+        "apl": "['mercury-perf'] | where kind == 'browser_display_io' | summarize events = count(), admitted = countif(browser_display_io_admitted == true), copies = sum(explicit_copy_count), copied_bytes = sum(explicit_copied_bytes), allocation_requests = sum(explicit_allocation_request_count), requested_bytes = sum(explicit_allocation_requested_bytes), object_requests = sum(explicit_object_allocation_request_count) by bin_auto(_time), browser_display_io_stage"
+      },
+      "sectionId": "e1b2c3d4-0004-4e11-8e11-000000000004",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "bp-attribution",
+      "name": "Daemon attribution counters — per session and epoch peaks, not interval totals",
+      "query": {
+        "apl": "['mercury-perf'] | where kind == 'daemon_timing_status' | where isnotempty(merkur_session_id) | summarize attributed = max(daemon_input_attributed_total), dropped = max(daemon_input_dropped_total), skipped = max(daemon_input_skipped_total), pending_peak = max(daemon_pending_inputs), display_attributed = max(daemon_display_attributed_total), display_dropped = max(daemon_display_dropped_total), last_seen = max(_time) by merkur_session_id, daemon_observation_epoch | order by last_seen desc | limit 30"
+      },
+      "sectionId": "e1b2c3d4-0002-4e11-8e11-000000000002",
+      "type": "Table"
+    },
+    {
+      "id": "bp-owner-time",
+      "name": "Daemon owner CPU and off-CPU µs — alongside the ten-term partition",
+      "query": {
+        "apl": "['mercury-perf'] | where kind == 'daemon_timing' | summarize cpu_p95_us = percentile(owner_cpu_us, 95), off_cpu_p95_us = percentile(owner_off_cpu_us, 95), quinn_wait_p95_us = percentile(owner_quinn_wait_us, 95), registry_wait_p95_us = percentile(owner_registry_wait_us, 95), flush_wait_p95_us = percentile(flush_lock_wait_us, 95), ack_transmit_p95_us = percentile(ack_transmit_us, 95) by bin_auto(_time)"
+      },
+      "sectionId": "e1b2c3d4-0002-4e11-8e11-000000000002",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "bp-egress-model",
+      "name": "Egress model samples — bandwidth and pacing per hop, sampled gauges",
+      "query": {
+        "apl": "['mercury-perf'] | where kind == 'egress_model' | summarize bandwidth_p50 = percentile(egress_model_bw, 50), pacing_p50 = percentile(egress_model_pacing_rate, 50), rtprop_p95_us = percentile(egress_model_rtprop_us, 95), bulk_cap_p50 = percentile(egress_model_bulk_cap, 50), samples = count() by bin_auto(_time), egress_hop"
+      },
+      "sectionId": "e1b2c3d4-0004-4e11-8e11-000000000004",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "bp-egress-pressure",
+      "name": "Egress cumulative observations — inspect exact series, never sum repeated samples",
+      "query": {
+        "apl": "['mercury-perf'] | where kind == 'transport_egress' | project _time, merkur_session_id, daemon_observation_epoch, egress_series, egress_hop, egress_interactive_blocked, egress_interactive_paced, egress_interactive_waited_us, egress_bulk_blocked, egress_bulk_paced, egress_bulk_waited_us | order by _time desc | limit 30"
+      },
+      "sectionId": "e1b2c3d4-0004-4e11-8e11-000000000004",
+      "type": "Table"
+    },
+    {
+      "id": "bp-graphics-assets",
+      "name": "Graphics asset lifecycle — retired failures, phases and completed payload bytes",
+      "query": {
+        "apl": "['mercury-perf'] | where kind == 'graphics_asset' | summarize jobs = count(), failures = countif(graphics_asset_failed == true), completed_bytes = sum(byte_length) by bin_auto(_time), graphics_asset_phase"
+      },
+      "sectionId": "e1b2c3d4-0004-4e11-8e11-000000000004",
+      "type": "TimeSeries"
+    }
+  ],
+  "description": "Opt-in browser profiling from mercury-perf. Input joins use session + input sequence and the first observed ACK; render joins use session + render sequence. Unmatched or ambiguous evidence cannot establish latency; slow samples are retained. Worker durations are producer-measured. Daemon timing has ten additive terms. Admission separates fence and opportunity waits; command readiness is not physical paint. Presentation certificates, recovery outcomes, copy/allocation costs, ring pressure and cadence are separate evidence. Cumulative attribution is partitioned by session and observation epoch. Window boundaries and ring loss can leave joins incomplete. Counter differences run per series before aggregation; first observations have no prior baseline. Events are sampled evidence; metrics are unsampled rollups. Missing data is not zero.",
+  "layout": [
+    {
+      "h": 5,
+      "i": "bp-input-rtt",
+      "w": 8,
+      "x": 0,
+      "y": 0
+    },
+    {
+      "h": 5,
+      "i": "bp-input-thresholds",
+      "w": 4,
+      "x": 8,
+      "y": 0
+    },
+    {
+      "h": 4,
+      "i": "bp-input-volume",
+      "w": 6,
+      "x": 0,
+      "y": 5
+    },
+    {
+      "h": 4,
+      "i": "bp-input-bytes",
+      "w": 6,
+      "x": 6,
+      "y": 5
+    },
+    {
+      "h": 4,
+      "i": "bp-daemon-terms",
+      "w": 6,
+      "x": 0,
+      "y": 9
+    },
+    {
+      "h": 4,
+      "i": "bp-daemon-total",
+      "w": 6,
+      "x": 6,
+      "y": 9
+    },
+    {
+      "h": 4,
+      "i": "bp-daemon-share",
+      "w": 8,
+      "x": 0,
+      "y": 13
+    },
+    {
+      "h": 4,
+      "i": "bp-daemon-partition-check",
+      "w": 4,
+      "x": 8,
+      "y": 13
+    },
+    {
+      "h": 4,
+      "i": "bp-render-latency",
+      "w": 6,
+      "x": 0,
+      "y": 17
+    },
+    {
+      "h": 4,
+      "i": "bp-floor-delay",
+      "w": 6,
+      "x": 6,
+      "y": 17
+    },
+    {
+      "h": 4,
+      "i": "bp-render-gate",
+      "w": 4,
+      "x": 0,
+      "y": 21
+    },
+    {
+      "h": 4,
+      "i": "bp-render-completion",
+      "w": 4,
+      "x": 4,
+      "y": 21
+    },
+    {
+      "h": 4,
+      "i": "bp-render-queue",
+      "w": 4,
+      "x": 8,
+      "y": 21
+    },
+    {
+      "h": 4,
+      "i": "bp-display-pipeline",
+      "w": 6,
+      "x": 0,
+      "y": 25
+    },
+    {
+      "h": 4,
+      "i": "bp-display-apply-latency",
+      "w": 6,
+      "x": 6,
+      "y": 25
+    },
+    {
+      "h": 4,
+      "i": "bp-display-volume",
+      "w": 6,
+      "x": 0,
+      "y": 29
+    },
+    {
+      "h": 4,
+      "i": "bp-resync",
+      "w": 6,
+      "x": 6,
+      "y": 29
+    },
+    {
+      "h": 4,
+      "i": "bp-resync-table",
+      "w": 12,
+      "x": 0,
+      "y": 33
+    },
+    {
+      "h": 4,
+      "i": "bp-gate-state",
+      "w": 6,
+      "x": 0,
+      "y": 37
+    },
+    {
+      "h": 4,
+      "i": "bp-gate-threshold",
+      "w": 6,
+      "x": 6,
+      "y": 37
+    },
+    {
+      "h": 4,
+      "i": "bp-suppression",
+      "w": 6,
+      "x": 0,
+      "y": 41
+    },
+    {
+      "h": 4,
+      "i": "bp-prediction-withdrawn",
+      "w": 6,
+      "x": 6,
+      "y": 41
+    },
+    {
+      "h": 5,
+      "i": "bp-startup-funnel",
+      "w": 6,
+      "x": 0,
+      "y": 45
+    },
+    {
+      "h": 5,
+      "i": "bp-startup-trend",
+      "w": 6,
+      "x": 6,
+      "y": 45
+    },
+    {
+      "h": 4,
+      "i": "bp-bootstrap-spans",
+      "w": 12,
+      "x": 0,
+      "y": 50
+    },
+    {
+      "h": 4,
+      "i": "bp-transport-state",
+      "w": 6,
+      "x": 0,
+      "y": 54
+    },
+    {
+      "h": 4,
+      "i": "bp-transport-reasons",
+      "w": 6,
+      "x": 6,
+      "y": 54
+    },
+    {
+      "h": 4,
+      "i": "bp-joinability",
+      "w": 12,
+      "x": 0,
+      "y": 58
+    },
+    {
+      "h": 5,
+      "i": "bp-input-coverage",
+      "w": 12,
+      "x": 0,
+      "y": 62
+    },
+    {
+      "h": 5,
+      "i": "bp-gpu-readiness",
+      "w": 12,
+      "x": 0,
+      "y": 67
+    },
+    {
+      "h": 5,
+      "i": "bp-presentation-hold",
+      "w": 12,
+      "x": 0,
+      "y": 72
+    },
+    {
+      "h": 5,
+      "i": "bp-presentation-discard",
+      "w": 12,
+      "x": 0,
+      "y": 77
+    },
+    {
+      "h": 5,
+      "i": "bp-ring-pressure",
+      "w": 12,
+      "x": 0,
+      "y": 82
+    },
+    {
+      "h": 5,
+      "i": "bp-cursor-causes",
+      "w": 12,
+      "x": 0,
+      "y": 87
+    },
+    {
+      "h": 5,
+      "i": "bp-prediction-rejects",
+      "w": 12,
+      "x": 0,
+      "y": 92
+    },
+    {
+      "h": 5,
+      "i": "bp-carrier-recovery",
+      "w": 12,
+      "x": 0,
+      "y": 97
+    },
+    {
+      "h": 5,
+      "i": "bp-recovery-detail",
+      "w": 12,
+      "x": 0,
+      "y": 102
+    },
+    {
+      "h": 5,
+      "i": "bp-carrier-close",
+      "w": 12,
+      "x": 0,
+      "y": 107
+    },
+    {
+      "h": 5,
+      "i": "bp-main-cadence",
+      "w": 12,
+      "x": 0,
+      "y": 112
+    },
+    {
+      "h": 5,
+      "i": "bp-presentation-completeness",
+      "w": 12,
+      "x": 0,
+      "y": 117
+    },
+    {
+      "h": 5,
+      "i": "bp-gates",
+      "w": 12,
+      "x": 0,
+      "y": 122
+    },
+    {
+      "h": 5,
+      "i": "bp-first-display",
+      "w": 12,
+      "x": 0,
+      "y": 127
+    },
+    {
+      "h": 5,
+      "i": "bp-display-io",
+      "w": 12,
+      "x": 0,
+      "y": 132
+    },
+    {
+      "h": 5,
+      "i": "bp-attribution",
+      "w": 12,
+      "x": 0,
+      "y": 137
+    },
+    {
+      "h": 5,
+      "i": "bp-owner-time",
+      "w": 12,
+      "x": 0,
+      "y": 142
+    },
+    {
+      "h": 5,
+      "i": "bp-egress-model",
+      "w": 12,
+      "x": 0,
+      "y": 147
+    },
+    {
+      "h": 5,
+      "i": "bp-egress-pressure",
+      "w": 12,
+      "x": 0,
+      "y": 152
+    },
+    {
+      "h": 5,
+      "i": "bp-graphics-assets",
+      "w": 12,
+      "x": 0,
+      "y": 157
+    }
+  ],
+  "name": "Merkur — Browser Profiling",
+  "refreshTime": 60,
+  "schemaVersion": 2,
+  "sections": [
+    {
+      "id": "e1b2c3d4-0001-4e11-8e11-000000000001",
+      "title": "1 · Keystroke round trip (exact, per keystroke)"
+    },
+    {
+      "id": "e1b2c3d4-0002-4e11-8e11-000000000002",
+      "title": "2 · Daemon interior — ten-term partition and attribution"
+    },
+    {
+      "id": "e1b2c3d4-0003-4e11-8e11-000000000003",
+      "title": "3 · Render pipeline"
+    },
+    {
+      "id": "e1b2c3d4-0004-4e11-8e11-000000000004",
+      "title": "4 · Display path and resync"
+    },
+    {
+      "id": "e1b2c3d4-0005-4e11-8e11-000000000005",
+      "title": "5 · Speculative echo — the prediction gate"
+    },
+    {
+      "id": "e1b2c3d4-0006-4e11-8e11-000000000006",
+      "title": "6 · Startup, transport state and joinability"
+    }
+  ],
+  "timeWindowEnd": "qr-now",
+  "timeWindowStart": "qr-now-6h"
+}

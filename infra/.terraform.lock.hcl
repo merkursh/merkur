@@ -1,6 +1,39 @@
 # This file is maintained automatically by "tofu init".
 # Manual edits may be lost in future updates.
 
+provider "registry.opentofu.org/axiomhq/axiom" {
+  version     = "1.9.0"
+  constraints = "~> 1.9"
+  hashes = [
+    "h1:/NT1pjIbGrP1IoMCXiY69o97O4LSlp+jdEdVTXSeFx0=",
+    "h1:/NjMf7ySdkbp5P5AStM1pXLdvwVZim4voD3xJ5vXP7o=",
+    "h1:/P7IdLj9kqR1J1CVi+Wty9wryDokIfiU9dqH54oN0vM=",
+    "h1:1l4lpEr5HBpyUxMJbeqvYsfF6F2YrV6pBcxZPKUuj8Y=",
+    "h1:7XFvNcRagiSkwxM11nxSQ02rQbwP2e0x8afxhB0UmY4=",
+    "h1:MWNmvhM3v7ytYMzcFAc2smCutTYbrP3KFN5YBnYp2Rg=",
+    "h1:PoYqKAqZG9t26BTWpeJM6s3bqOthtSXdRF2T8r/Y7ZY=",
+    "h1:bNOj+D1FYHVCkc7XiPTCTyjYBQjVRaQydOshXDmlxek=",
+    "h1:kHHVmR+SnNos0ZSWeYiPNKCBcQ+G8ZSl4kzEyAhh4q0=",
+    "h1:q+JmfhuUftMnNFzupHMTbjyxbpbm4A6o3OUwR4z9FBM=",
+    "h1:q8Z727TzSNQ80cu3gWRFi+5wsEJUA4ShdzBtGOmGe7E=",
+    "h1:sxOWvJ7Il5utAeeLlJJwpZKOaBlqyLD3BxVZxDHiN6o=",
+    "h1:uX/e2q4xirv1caQnXUh70Z4qPb5LWhoqd0Gqc+rUjaI=",
+    "zh:0417fd96ed320d2040b50f0e3c6d161ce1b6676ad89e480b4fdba05bfb98e977",
+    "zh:0f5834b232eabe732c9588ba5174fe0bc8fb68016dc97939f76ea4a91917583b",
+    "zh:22f8f6a04897af808135f3c12869f6253b9da3571d9776f5db24f91b5c447a0b",
+    "zh:2d9a6840036a2f6d29b137a3a1e46c197bcb3ce02771c142fca8f72fb0acfcfb",
+    "zh:39410b9bfa8cd0abe02aa7c67423a39c2f9e0dd0ddbe0b69ecf9c8669d4e7ea6",
+    "zh:72db069d5e7e968a05d08eaf9c9096c923be8e46be7f5e0b5392ab28dadbb1cf",
+    "zh:78fb5bbd8fa8ba755dc01b6cb885a6c250f1e5c8686f70cdd899b8e59640e3f9",
+    "zh:7e1c3fa4a7dd1a696e7569b97b712f635aa2c18f496f46e2344febc63af13478",
+    "zh:8c47442ee3daf21bc356cf54dc3c698b6cf3dc44792f93452f53e623bc080472",
+    "zh:b12f9e0afd88d31938b001e8c1c9f7594cf5ca40d46120a993da0e1967ccca89",
+    "zh:cab2e83bf051d849c3dc8f880e46902517b0a041e6eabe6a3e80b609bc812f10",
+    "zh:d667138557c172754f29b56012f636391bebf7a8f7308d62d4d9b057b75161a0",
+    "zh:f717bfe0f061c494ab461aac9feabd515f51204ba43fdef22c290d076dbe2489",
+  ]
+}
+
 provider "registry.opentofu.org/cloudflare/cloudflare" {
   version     = "5.28.0"
   constraints = "~> 5.12"

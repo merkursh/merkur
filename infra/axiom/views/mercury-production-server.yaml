@@ -1,0 +1,5 @@
+description: Production events from the application server (merkur-server).
+apl: |-
+  ['mercury']
+  | where ['resource.deployment.environment.name'] == 'production'
+  | where ['service.name'] == 'merkur-server'

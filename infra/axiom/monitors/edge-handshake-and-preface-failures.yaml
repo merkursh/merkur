@@ -1,0 +1,14 @@
+name: "Merkur — edge handshake and preface failures"
+description: >-
+  Moved off merkur_edge_handshake_failures_total, which has never registered in the metrics
+  dataset, so the old monitor was permanently blank. The log covers the same rejections plus
+  routing-preface timeouts and invalid prefaces, which had no metric at all. Baseline is
+  roughly 20 events per day.
+interval_minutes: 10
+range_minutes: 30
+operator: Above
+threshold: 10
+apl: |-
+  ['mercury-production-edge']
+  | where body startswith 'edge: session handshake failed' or body startswith 'edge: invalid routing preface' or body startswith 'edge: routing preface timed out'
+  | summarize count()

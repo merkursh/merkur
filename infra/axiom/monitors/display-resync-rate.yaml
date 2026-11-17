@@ -1,0 +1,15 @@
+name: "Merkur — display resync rate"
+description: >-
+  Replaces the degraded-link-sample-ratio monitor, which could never fire:
+  merkur.degraded_samples is 0 on all 33,084 reports over 30 days because markResyncDegraded()
+  in apps/web/src/session/session-state.ts is called only from its own unit test, so
+  q.degraded is permanently false. Display resyncs are the signal that flag was meant to carry
+  — a resync bumps the daemon's generation and re-sends the whole screen. Counts NEW lineage
+  failures only (already_pending == false), so one repeatedly-failing lineage is not counted
+  many times.
+interval_minutes: 10
+range_minutes: 30
+operator: Above
+threshold: 30
+apl: |-
+  ['mercury-perf'] | where kind == 'display_resync' | where already_pending == false | summarize new_resyncs = count()

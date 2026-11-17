@@ -1,0 +1,10 @@
+name: "Merkur — edge registration publish failures"
+interval_minutes: 10
+range_minutes: 30
+operator: Above
+threshold: 2
+apl: |-
+  ['mercury-production']
+  | where name == 'edge.register.publish'
+  | where tostring(['attributes.custom']['outcome']) != 'ok'
+  | summarize count()

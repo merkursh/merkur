@@ -1,0 +1,490 @@
+{
+  "charts": [
+    {
+      "id": "il-verdict-pct",
+      "name": "Opt-in link report quality % — heartbeat reports, not user-minutes",
+      "query": {
+        "apl": "['mercury-production'] | where name == 'browser_link_report' | extend q = tostring(['attributes.custom']['merkur.session_quality']) | where q in ('good', 'degraded', 'bad') | summarize good_pct = 100.0 * countif(q == 'good') / count(), degraded_pct = 100.0 * countif(q == 'degraded') / count(), bad_pct = 100.0 * countif(q == 'bad') / count() by bin_auto(_time)"
+      },
+      "sectionId": "b1b2c3d4-0001-4b11-8b11-000000000001",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "il-verdict-mix",
+      "name": "Opt-in link report quality — observed counter increments per 5m",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_browser_session_quality_total | where `deployment.environment.name` == \"production\" | map increase | align to 5m using sum | group by key using sum"
+      },
+      "sectionId": "b1b2c3d4-0001-4b11-8b11-000000000001",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "il-rtt-exact",
+      "name": "Link RTT report maxima ms — p50 / p95 / p99 of nonzero reports",
+      "query": {
+        "apl": "['mercury-production'] | where name == 'browser_link_report' | extend rtt_ms = toint(['attributes.custom']['merkur.rtt_max_ms']) | where rtt_ms > 0 | summarize p50 = percentile(rtt_ms, 50), p95 = percentile(rtt_ms, 95), p99 = percentile(rtt_ms, 99) by bin_auto(_time)"
+      },
+      "sectionId": "b1b2c3d4-0002-4b11-8b11-000000000002",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "il-rtt-thresholds",
+      "name": "Opt-in link reports whose maximum RTT exceeds the threshold",
+      "query": {
+        "apl": "['mercury-production'] | where name == 'browser_link_report' | extend rtt_ms = toint(['attributes.custom']['merkur.rtt_max_ms']) | where rtt_ms > 0 | summarize over_50ms_pct = round(100.0 * countif(rtt_ms > 50) / count(), 2), over_100ms_pct = round(100.0 * countif(rtt_ms > 100) / count(), 2), over_200ms_pct = round(100.0 * countif(rtt_ms > 200) / count(), 2) by bin_auto(_time)"
+      },
+      "sectionId": "b1b2c3d4-0002-4b11-8b11-000000000002",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "il-inputack",
+      "name": "ACK report medians ms — quantiles of bucket ceilings, not per-keystroke percentiles",
+      "query": {
+        "apl": "['mercury-production'] | where name == 'browser_link_report' | extend ack_ms = toint(['attributes.custom']['merkur.input_ack_p50_ms']) | where ack_ms > 0 | summarize p50 = percentile(ack_ms, 50), p95 = percentile(ack_ms, 95), typing_windows = count() by bin_auto(_time)"
+      },
+      "sectionId": "b1b2c3d4-0002-4b11-8b11-000000000002",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "il-rtt-bias",
+      "name": "RTT report p95 bucket ceiling versus report maximum — coarsened windows can differ",
+      "query": {
+        "apl": "['mercury-production'] | where name == 'browser_link_report' | extend exact = toint(['attributes.custom']['merkur.rtt_max_ms']), reported = toint(['attributes.custom']['merkur.rtt_p95_ms']) | where exact > 0 | summarize exact_p95 = percentile(exact, 95), reported_bucket_p95 = percentile(reported, 95), exact_p50 = percentile(exact, 50), reported_bucket_p50 = percentile(reported, 50) by bin_auto(_time)"
+      },
+      "sectionId": "b1b2c3d4-0002-4b11-8b11-000000000002",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "il-bytes-rx",
+      "name": "Wire bytes received by reporting browsers — observed bytes per 5m",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_browser_link_rx_bytes_total | where `deployment.environment.name` == \"production\" | map increase | align to 5m using sum | group using sum"
+      },
+      "sectionId": "b1b2c3d4-0002-4b11-8b11-000000000002",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "il-bytes-tx",
+      "name": "Wire bytes sent by reporting browsers — observed bytes per 5m",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_browser_link_tx_bytes_total | where `deployment.environment.name` == \"production\" | map increase | align to 5m using sum | group using sum"
+      },
+      "sectionId": "b1b2c3d4-0002-4b11-8b11-000000000002",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "il-perf-rtt",
+      "name": "Observed input send → first ACK ms — joined by session and input sequence",
+      "query": {
+        "apl": "['mercury-perf'] | where kind == 'input_ack' | where isnotempty(merkur_session_id) | where input_seq > 0 | summarize ack_ms = min(at_ms), _time = min(_time) by merkur_session_id, input_seq | join kind=inner (['mercury-perf'] | where kind == 'input_sent' | where isnotempty(merkur_session_id) | summarize sent_ms = min(at_ms) by merkur_session_id, input_seq) on merkur_session_id, input_seq | extend rtt_ms = ack_ms - sent_ms | where rtt_ms >= 0 | summarize p50 = percentile(rtt_ms, 50), p95 = percentile(rtt_ms, 95), p99 = percentile(rtt_ms, 99), matched_inputs = count() by bin_auto(_time)"
+      },
+      "sectionId": "b1b2c3d4-0007-4b11-8b11-000000000007",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "il-perf-daemon",
+      "name": "Daemon interior p50 µs — all ten measured stages",
+      "query": {
+        "apl": "['mercury-perf'] | where kind == 'daemon_timing' | summarize recv_to_pty_us = percentile(recv_to_pty_us, 50), pty_to_read_us = percentile(pty_to_read_us, 50), grid_apply_us = percentile(grid_apply_us, 50), display_coalesce_us = percentile(display_coalesce_us, 50), select_capture_us = percentile(select_capture_us, 50), prepare_queue_us = percentile(prepare_queue_us, 50), encode_us = percentile(encode_us, 50), compression_us = percentile(compression_us, 50), completion_queue_us = percentile(completion_queue_us, 50), transport_submit_us = percentile(transport_submit_us, 50) by bin_auto(_time)"
+      },
+      "sectionId": "b1b2c3d4-0007-4b11-8b11-000000000007",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "il-daemon-ping",
+      "name": "Daemon ping report summaries — quantiles of per-window p50/p95 and worst max",
+      "query": {
+        "apl": "['mercury-production'] | where name == 'daemon_perf_report' | extend p50 = toint(['attributes.custom']['merkur.ping_rtt_p50_ms']), p95 = toint(['attributes.custom']['merkur.ping_rtt_p95_ms']), mx = toint(['attributes.custom']['merkur.ping_rtt_max_ms']) | where p50 > 0 | summarize fleet_p50 = percentile(p50, 50), fleet_p95 = percentile(p95, 95), worst_max = max(mx) by bin_auto(_time)"
+      },
+      "sectionId": "b1b2c3d4-0003-4b11-8b11-000000000003",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "il-daemon-suspend",
+      "name": "Largest wall-clock gap a daemon observed — the laptop-sleep detector",
+      "query": {
+        "apl": "['mercury-production'] | where name == 'daemon_perf_report' | extend gap_s = toint(['attributes.custom']['merkur.suspension_gap_ms_max']) / 1000.0, reconnects = toint(['attributes.custom']['merkur.control_reconnects']) | summarize worst_gap_s = max(gap_s), reconnects = sum(reconnects) by bin_auto(_time)"
+      },
+      "sectionId": "b1b2c3d4-0003-4b11-8b11-000000000003",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "il-delivery-span",
+      "name": "Daemon control delivery ms — server view (span, exact)",
+      "query": {
+        "apl": "['mercury-production'] | where name == 'daemon-control.delivery' | extend ms = duration / 1ms | summarize p50 = percentile(ms, 50), p95 = percentile(ms, 95), p99 = percentile(ms, 99) by bin_auto(_time)"
+      },
+      "sectionId": "b1b2c3d4-0003-4b11-8b11-000000000003",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "il-daemon-detail",
+      "name": "Per-daemon report detail (spans carry the identity metrics must not)",
+      "query": {
+        "apl": "['mercury-production'] | where name == 'daemon_perf_report' | project _time, daemon = tostring(['attributes.custom']['merkur.daemon.id']), ping_p50 = ['attributes.custom']['merkur.ping_rtt_p50_ms'], ping_p95 = ['attributes.custom']['merkur.ping_rtt_p95_ms'], ping_max = ['attributes.custom']['merkur.ping_rtt_max_ms'], suspend_gap_ms = ['attributes.custom']['merkur.suspension_gap_ms_max'], ready = ['attributes.custom']['merkur.dataplane_ready'], reconnects = ['attributes.custom']['merkur.control_reconnects'] | order by _time desc | limit 25"
+      },
+      "sectionId": "b1b2c3d4-0003-4b11-8b11-000000000003",
+      "type": "Table"
+    },
+    {
+      "id": "il-upgrade-first-attempt",
+      "name": "Direct upgrade outcomes — all reported races, increments per hour",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_browser_upgrade_total | where `deployment.environment.name` == \"production\" | map increase | align to 1h using sum | group by key using sum"
+      },
+      "sectionId": "b1b2c3d4-0004-4b11-8b11-000000000004",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "il-upgrade-rate",
+      "name": "Direct upgrade outcomes % — exported opt-in race reports",
+      "query": {
+        "apl": "['mercury-production'] | where name == 'browser_upgrade_report' | extend outcome = tostring(['attributes.custom']['merkur.upgrade_outcome']) | where outcome in ('selected', 'lost', 'failed') | summarize selected_pct = 100.0 * countif(outcome == 'selected') / count(), lost_pct = 100.0 * countif(outcome == 'lost') / count(), failed_pct = 100.0 * countif(outcome == 'failed') / count(), reports = count() by bin_auto(_time)"
+      },
+      "sectionId": "b1b2c3d4-0004-4b11-8b11-000000000004",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "il-upgrade-disp",
+      "name": "Offered candidate dispositions — count per 15m; no_settle is the filtered-path signal",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_browser_upgrade_candidate_disposition_total | where `deployment.environment.name` == \"production\" | map increase | align to 15m using sum | group by key using sum"
+      },
+      "sectionId": "b1b2c3d4-0004-4b11-8b11-000000000004",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "il-upgrade-winner",
+      "name": "Winning candidate kind — count per 15m; 'none' means the relay carried it",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_browser_upgrade_winner_total | where `deployment.environment.name` == \"production\" | map increase | align to 15m using sum | group by key using sum"
+      },
+      "sectionId": "b1b2c3d4-0004-4b11-8b11-000000000004",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "il-upgrade-admission",
+      "name": "Direct upgrade admission failures — stage and reason from report spans",
+      "query": {
+        "apl": "['mercury-production'] | where name == 'browser_upgrade_report' | extend stage = tostring(['attributes.custom']['merkur.upgrade_admission_stage']), reason = tostring(['attributes.custom']['merkur.upgrade_admission_reason']) | where isnotempty(stage) and stage != 'none' | summarize failures = count() by bin_auto(_time), stage, reason"
+      },
+      "sectionId": "b1b2c3d4-0004-4b11-8b11-000000000004",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "il-edge-drops",
+      "name": "Live mailbox drops per 5m by source role — different timing from teardown QUIC totals",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_edge_route_mailbox_drops_total | where `deployment.environment.name` == \"production\" | map increase | align to 5m using sum | group by role using sum"
+      },
+      "sectionId": "b1b2c3d4-0005-4b11-8b11-000000000005",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "il-edge-datagrams",
+      "name": "QUIC datagram totals reported at teardown — increments per 5m by direction",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_edge_quic_datagrams_total | where `deployment.environment.name` == \"production\" | map increase | align to 5m using sum | group by direction using sum"
+      },
+      "sectionId": "b1b2c3d4-0005-4b11-8b11-000000000005",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "il-edge-loss",
+      "name": "QUIC lost-packet totals reported at teardown — increments per 5m by role",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_edge_quic_packets_lost_total | where `deployment.environment.name` == \"production\" | map increase | align to 5m using sum | group by role using sum"
+      },
+      "sectionId": "b1b2c3d4-0005-4b11-8b11-000000000005",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "il-edge-rtt",
+      "name": "Edge path RTT at session teardown ms — interpolated histogram p50 / p95 / p99",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_edge_session_rtt_ms | where `deployment.environment.name` == \"production\" | bucket by role to 5m using interpolate_cumulative_histogram(rate, 0.50, 0.95, 0.99)"
+      },
+      "sectionId": "b1b2c3d4-0005-4b11-8b11-000000000005",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "il-intake",
+      "name": "Browser report intake — count per 5m; a latency view that hides its own rate limiting is lying",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_browser_link_reports_total | where `deployment.environment.name` == \"production\" | map increase | align to 5m using sum | group by key using sum"
+      },
+      "sectionId": "b1b2c3d4-0006-4b11-8b11-000000000006",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "il-daemon-intake",
+      "name": "Daemon report intake outcomes — count per 5m",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_daemon_perf_reports_total | where `deployment.environment.name` == \"production\" | map increase | align to 5m using sum | group by key using sum"
+      },
+      "sectionId": "b1b2c3d4-0006-4b11-8b11-000000000006",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "il-browser-detail",
+      "name": "Per-heartbeat browser report — quality, maxima, bucket ceilings and sample count",
+      "query": {
+        "apl": "['mercury-production'] | where name == 'browser_link_report' | project _time, verdict = tostring(['attributes.custom']['merkur.session_quality']), rtt_exact_ms = ['attributes.custom']['merkur.rtt_max_ms'], rtt_bucket_p50 = ['attributes.custom']['merkur.rtt_p50_ms'], rtt_bucket_p95 = ['attributes.custom']['merkur.rtt_p95_ms'], ack_p50 = ['attributes.custom']['merkur.input_ack_p50_ms'], samples = ['attributes.custom']['merkur.sample_count'], degraded = ['attributes.custom']['merkur.degraded_samples'], window_ms = ['attributes.custom']['merkur.window_ms'] | order by _time desc | limit 25"
+      },
+      "sectionId": "b1b2c3d4-0006-4b11-8b11-000000000006",
+      "type": "Table"
+    },
+    {
+      "id": "il-input-ack-tail",
+      "name": "ACK report p95 distribution ms — interpolated histogram of report summaries",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_browser_input_ack_rtt_p95_ms | where `deployment.environment.name` == \"production\" | bucket to 5m using interpolate_cumulative_histogram(rate, 0.50, 0.95, 0.99)"
+      },
+      "sectionId": "b1b2c3d4-0002-4b11-8b11-000000000002",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "il-recovery-duration",
+      "name": "Authenticated recovery duration ms — completion signal, per attempt",
+      "query": {
+        "apl": "['mercury-perf'] | where kind == 'recovery_outcome' and recovery_end_reason == 'authenticated' | summarize p50 = percentile(duration_ms, 50), p95 = percentile(duration_ms, 95), attempts = count() by bin_auto(_time), recovery_trigger"
+      },
+      "sectionId": "b1b2c3d4-0005-4b11-8b11-000000000005",
+      "type": "TimeSeries"
+    }
+  ],
+  "description": "Opt-in interaction and transport reports. Quality counts heartbeat reports, normally every 2s; coarsening under a slow send changes report weight. RTT maxima and bucket summaries are labeled separately. Exact observed input RTT joins session + input sequence, uses first ACK, and keeps the slow tail. Upgrade charts include all reported races; reports carry no attempt ordinal. Admission failures use report stage/reason. All browser populations exclude users without reporting consent.\n\nCounter charts show observed increments: map increase runs before align and group. A new cumulative series has no preceding baseline, so its first increment is not reconstructed. Missing data is not evidence of zero events.\n\nEvents/APL populations describe exported telemetry and can be biased by tail sampling. Metrics/MPL reports are unsampled rollups. Data absence is not zero. Edge slots and attachment lifetimes count lanes and peers, not distinct product sessions.",
+  "layout": [
+    {
+      "h": 4,
+      "i": "il-verdict-pct",
+      "w": 8,
+      "x": 0,
+      "y": 0
+    },
+    {
+      "h": 4,
+      "i": "il-verdict-mix",
+      "w": 4,
+      "x": 8,
+      "y": 0
+    },
+    {
+      "h": 4,
+      "i": "il-rtt-exact",
+      "w": 6,
+      "x": 0,
+      "y": 4
+    },
+    {
+      "h": 4,
+      "i": "il-rtt-thresholds",
+      "w": 6,
+      "x": 6,
+      "y": 4
+    },
+    {
+      "h": 4,
+      "i": "il-inputack",
+      "w": 6,
+      "x": 0,
+      "y": 8
+    },
+    {
+      "h": 4,
+      "i": "il-rtt-bias",
+      "w": 6,
+      "x": 6,
+      "y": 8
+    },
+    {
+      "h": 4,
+      "i": "il-bytes-rx",
+      "w": 6,
+      "x": 0,
+      "y": 12
+    },
+    {
+      "h": 4,
+      "i": "il-bytes-tx",
+      "w": 6,
+      "x": 6,
+      "y": 12
+    },
+    {
+      "h": 5,
+      "i": "il-perf-rtt",
+      "w": 6,
+      "x": 0,
+      "y": 16
+    },
+    {
+      "h": 5,
+      "i": "il-perf-daemon",
+      "w": 6,
+      "x": 6,
+      "y": 16
+    },
+    {
+      "h": 4,
+      "i": "il-daemon-ping",
+      "w": 4,
+      "x": 0,
+      "y": 21
+    },
+    {
+      "h": 4,
+      "i": "il-daemon-suspend",
+      "w": 4,
+      "x": 4,
+      "y": 21
+    },
+    {
+      "h": 4,
+      "i": "il-delivery-span",
+      "w": 4,
+      "x": 8,
+      "y": 21
+    },
+    {
+      "h": 5,
+      "i": "il-daemon-detail",
+      "w": 12,
+      "x": 0,
+      "y": 25
+    },
+    {
+      "h": 5,
+      "i": "il-upgrade-first-attempt",
+      "w": 6,
+      "x": 0,
+      "y": 30
+    },
+    {
+      "h": 5,
+      "i": "il-upgrade-rate",
+      "w": 6,
+      "x": 6,
+      "y": 30
+    },
+    {
+      "h": 4,
+      "i": "il-upgrade-disp",
+      "w": 6,
+      "x": 0,
+      "y": 35
+    },
+    {
+      "h": 4,
+      "i": "il-upgrade-winner",
+      "w": 6,
+      "x": 6,
+      "y": 35
+    },
+    {
+      "h": 4,
+      "i": "il-upgrade-admission",
+      "w": 12,
+      "x": 0,
+      "y": 39
+    },
+    {
+      "h": 4,
+      "i": "il-edge-drops",
+      "w": 3,
+      "x": 0,
+      "y": 43
+    },
+    {
+      "h": 4,
+      "i": "il-edge-datagrams",
+      "w": 3,
+      "x": 3,
+      "y": 43
+    },
+    {
+      "h": 4,
+      "i": "il-edge-loss",
+      "w": 3,
+      "x": 6,
+      "y": 43
+    },
+    {
+      "h": 4,
+      "i": "il-edge-rtt",
+      "w": 3,
+      "x": 9,
+      "y": 43
+    },
+    {
+      "h": 4,
+      "i": "il-intake",
+      "w": 6,
+      "x": 0,
+      "y": 47
+    },
+    {
+      "h": 4,
+      "i": "il-daemon-intake",
+      "w": 6,
+      "x": 6,
+      "y": 47
+    },
+    {
+      "h": 5,
+      "i": "il-browser-detail",
+      "w": 12,
+      "x": 0,
+      "y": 51
+    },
+    {
+      "h": 5,
+      "i": "il-input-ack-tail",
+      "w": 12,
+      "x": 0,
+      "y": 56
+    },
+    {
+      "h": 5,
+      "i": "il-recovery-duration",
+      "w": 12,
+      "x": 0,
+      "y": 61
+    }
+  ],
+  "name": "Merkur — Interactive Latency",
+  "refreshTime": 60,
+  "schemaVersion": 2,
+  "sections": [
+    {
+      "id": "b1b2c3d4-0001-4b11-8b11-000000000001",
+      "title": "1 · The verdict"
+    },
+    {
+      "id": "b1b2c3d4-0002-4b11-8b11-000000000002",
+      "title": "2 · Browser-observed latency and bandwidth"
+    },
+    {
+      "id": "b1b2c3d4-0007-4b11-8b11-000000000007",
+      "title": "3 · Observed per-input round trip (mercury-perf)"
+    },
+    {
+      "id": "b1b2c3d4-0003-4b11-8b11-000000000003",
+      "title": "4 · Daemon-observed"
+    },
+    {
+      "id": "b1b2c3d4-0004-4b11-8b11-000000000004",
+      "title": "5 · Direct WebTransport upgrade"
+    },
+    {
+      "id": "b1b2c3d4-0005-4b11-8b11-000000000005",
+      "title": "6 · Edge transport"
+    },
+    {
+      "id": "b1b2c3d4-0006-4b11-8b11-000000000006",
+      "title": "7 · Intake health and raw detail"
+    }
+  ],
+  "timeWindowEnd": "qr-now",
+  "timeWindowStart": "qr-now-6h"
+}

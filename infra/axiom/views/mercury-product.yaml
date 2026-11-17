@@ -1,0 +1,9 @@
+description: >-
+  Production server spans that carry an outcome, without telemetry, relay and machine traffic:
+  what people did and how it went.
+apl: |-
+  ['mercury']
+  | where ['resource.deployment.environment.name'] == 'production'
+  | where ['service.name'] == 'merkur-server'
+  | where isnotempty(tostring(['attributes.custom']['merkur.outcome']))
+  | where name !in ('browser_link_report', 'browser_perf_ingest', 'browser_upgrade_report', 'browser_storage_report', 'browser_error_report', 'browser_trace_relay', 'daemon_perf_report', 'daemon_trace_relay', 'daemon_authorize', 'edge_register', 'terminal_bell_notification')

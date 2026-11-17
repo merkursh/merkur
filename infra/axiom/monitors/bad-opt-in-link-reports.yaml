@@ -1,0 +1,13 @@
+name: "Merkur — bad opt-in link reports"
+interval_minutes: 15
+range_minutes: 60
+operator: Above
+threshold: 20
+apl: |-
+  ['mercury-production']
+  | where name == 'browser_link_report'
+  | extend q = tostring(['attributes.custom']['merkur.session_quality'])
+  | where q in ('good', 'degraded', 'bad')
+  | summarize bad = countif(q == 'bad'), reports = count()
+  | where reports >= 10
+  | project bad_report_pct = 100.0 * bad / reports

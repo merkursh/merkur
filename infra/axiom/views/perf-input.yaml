@@ -1,0 +1,4 @@
+description: Browser profiling rows on the input path, from keypress to daemon timing.
+apl: |-
+  ['mercury-perf']
+  | where kind in ('input_queued', 'input_sent', 'input_ack', 'keyboard_commit', 'daemon_timing')

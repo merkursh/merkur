@@ -1,0 +1,9 @@
+name: "Merkur — refresh token reuse detected"
+interval_minutes: 5
+range_minutes: 5
+operator: Above
+threshold: 0
+apl: |-
+  ['mercury-production']
+  | where body == 'refresh_token_reuse_detected'
+  | summarize count()

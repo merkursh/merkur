@@ -81,7 +81,7 @@ resource "hcloud_server" "nbg_1" {
   image       = "debian-12"
   # No whole-disk backups: a snapshot would hold the database and keyd's keys together. The
   # data goes to R2 nightly and the keys live in the owner's Keychain (deploy/README.md).
-  backups     = false
+  backups = false
   # The disk stays at the smaller type's size, so the host can move down again.
   keep_disk    = true
   ssh_keys     = [hcloud_ssh_key.owner.id]

@@ -1,0 +1,10 @@
+name: "Merkur — daemon control delivery failures"
+interval_minutes: 5
+range_minutes: 15
+operator: Above
+threshold: 0
+apl: |-
+  ['mercury-production-server']
+  | where ['name'] == 'daemon-control.delivery'
+  | where ['error'] == true
+  | summarize count()

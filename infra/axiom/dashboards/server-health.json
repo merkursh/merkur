@@ -1,0 +1,417 @@
+{
+  "charts": [
+    {
+      "id": "srv-ready",
+      "name": "Server ready (min — 1 = accepting traffic)",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_server_ready | where `deployment.environment.name` == \"production\" | align to 5m using min | group using min"
+      },
+      "type": "TimeSeries"
+    },
+    {
+      "id": "srv-outcomes",
+      "name": "Request outcomes — all five merkur.outcome values",
+      "query": {
+        "apl": "['mercury-production'] | where ['service.name'] == 'merkur-server' and kind == 'server' | where isnotempty(tostring(['attributes.custom']['merkur.outcome'])) | summarize count() by bin_auto(_time), outcome = tostring(['attributes.custom']['merkur.outcome'])"
+      },
+      "type": "TimeSeries"
+    },
+    {
+      "id": "srv-restarts",
+      "name": "Server start and shutdown events — cumulative series are scoped to each process",
+      "query": {
+        "apl": "['mercury'] | where ['service.name'] == 'merkur-server' | where body in ('server_started', 'server_shutdown_started') | summarize count() by bin_auto(_time), body"
+      },
+      "type": "TimeSeries"
+    },
+    {
+      "id": "srv-latency",
+      "name": "PRODUCT route duration ms — telemetry, relay and machine paths excluded",
+      "query": {
+        "apl": "['mercury-production'] | where ['service.name'] == 'merkur-server' and kind == 'server' | where isnotempty(tostring(['attributes.custom']['merkur.outcome'])) | where name !in ('edge_register', 'daemon_authorize', 'terminal_bell_notification', 'browser_link_report', 'browser_perf_ingest', 'daemon_perf_report', 'browser_upgrade_report', 'browser_error_report', 'daemon_trace_relay', 'browser_trace_relay') | extend ms = duration / 1ms | summarize p50 = percentile(ms, 50), p95 = percentile(ms, 95), p99 = percentile(ms, 99), calls = count() by bin_auto(_time)"
+      },
+      "type": "TimeSeries"
+    },
+    {
+      "id": "srv-status",
+      "name": "HTTP status codes — now includes 200s, because success spans carry a status too",
+      "query": {
+        "apl": "['mercury-production'] | where ['service.name'] == 'merkur-server' and kind == 'server' | where isnotnull(['attributes.http.response.status_code']) | summarize count() by bin_auto(_time), status = tostring(['attributes.http.response.status_code'])"
+      },
+      "type": "TimeSeries"
+    },
+    {
+      "id": "srv-latency-machine",
+      "name": "Machine-path duration ms — edge register / daemon auth / bell",
+      "query": {
+        "apl": "['mercury-production-server'] | where name in ('edge_register', 'daemon_authorize', 'terminal_bell_notification') | extend ms = duration / 1ms | summarize p50 = percentile(ms, 50), p95 = percentile(ms, 95), p99 = percentile(ms, 99) by bin_auto(_time)"
+      },
+      "type": "TimeSeries"
+    },
+    {
+      "id": "srv-latency-telemetry",
+      "name": "Telemetry route durations — native ingest and span relays include outbound forwarding",
+      "query": {
+        "apl": "['mercury-production-server'] | where name in ('browser_link_report', 'browser_perf_ingest', 'daemon_perf_report', 'browser_upgrade_report', 'browser_error_report', 'daemon_trace_relay', 'browser_trace_relay') | extend ms = duration / 1ms | summarize p50 = percentile(ms, 50), p95 = percentile(ms, 95), p99 = percentile(ms, 99) by bin_auto(_time), name"
+      },
+      "type": "TimeSeries"
+    },
+    {
+      "id": "srv-slowest",
+      "name": "Operations by p95 — errors counted as failure OR 5xx mapped_error, not failure alone",
+      "query": {
+        "apl": "['mercury-production'] | where ['service.name'] == 'merkur-server' and kind == 'server' | extend o = tostring(['attributes.custom']['merkur.outcome']), st = toint(['attributes.http.response.status_code']) | where isnotempty(o) | extend ms = duration / 1ms | summarize calls = count(), errors = countif(o == 'failure' or (o == 'mapped_error' and st >= 500)), client_4xx = countif(o == 'mapped_error' and st < 500), cancelled = countif(o == 'cancelled'), p50_ms = round(percentile(ms, 50), 1), p95_ms = round(percentile(ms, 95), 1), p99_ms = round(percentile(ms, 99), 1) by operation = name | extend error_pct = round(100.0 * errors / calls, 2) | top 25 by p95_ms"
+      },
+      "type": "Table"
+    },
+    {
+      "id": "srv-errors-by-type",
+      "name": "Error classes from the span (attributes.error.type) — no log join needed",
+      "query": {
+        "apl": "['mercury-production-server'] | where isnotempty(['attributes.error.type']) | summarize occurrences = count(), last_seen = max(_time), routes = make_set(name, 10) by error_type = tostring(['attributes.error.type']), outcome = tostring(['attributes.custom']['merkur.outcome']) | top 25 by occurrences"
+      },
+      "type": "Table"
+    },
+    {
+      "id": "srv-failures",
+      "name": "Failure detail from log context — reads `severity`, which is case-normalised",
+      "query": {
+        "apl": "['mercury-production-server'] | where isnotempty(body) | where severity == 'error' or body endswith '_failed' | extend ctx = parse_json(tostring(['attributes.__merkur_context_json'])) | summarize failures = count(), last_seen = max(_time) by body, error_tag = tostring(ctx['errorTag']), detail = tostring(ctx['error']), scope = tostring(['attributes.scope']) | top 25 by failures"
+      },
+      "type": "Table"
+    },
+    {
+      "id": "srv-redis-latency",
+      "name": "Redis operation duration ms — p50 / p95 / p99",
+      "query": {
+        "apl": "['mercury-production'] | where name == 'redis.operation' | extend ms = duration / 1ms | summarize p50 = percentile(ms, 50), p95 = percentile(ms, 95), p99 = percentile(ms, 99) by bin_auto(_time)"
+      },
+      "type": "TimeSeries"
+    },
+    {
+      "id": "srv-redis-calls",
+      "name": "Redis call volume and errors",
+      "query": {
+        "apl": "['mercury-production'] | where name == 'redis.operation' | summarize calls = count(), errors = countif(['error'] == true) by bin_auto(_time)"
+      },
+      "type": "TimeSeries"
+    },
+    {
+      "id": "srv-daemon-conns",
+      "name": "Daemon control connections — sum of replica averages per 5m",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_daemon_control_active_connections | where `deployment.environment.name` == \"production\" | align to 5m using avg | group using sum"
+      },
+      "type": "TimeSeries"
+    },
+    {
+      "id": "srv-daemon-delivery-span",
+      "name": "Daemon control delivery ms — p50 / p95 / p99 (span, exact)",
+      "query": {
+        "apl": "['mercury-production'] | where name == 'daemon-control.delivery' | extend ms = duration / 1ms | summarize p50 = percentile(ms, 50), p95 = percentile(ms, 95), p99 = percentile(ms, 99), n = count() by bin_auto(_time)"
+      },
+      "type": "TimeSeries"
+    },
+    {
+      "id": "srv-daemon-delivery-buckets",
+      "name": "Control delivery latency ms — interpolated histogram p50 / p95 / p99",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_daemon_control_delivery_latency_ms | where `deployment.environment.name` == \"production\" | bucket to 5m using interpolate_cumulative_histogram(rate, 0.50, 0.95, 0.99)"
+      },
+      "type": "TimeSeries"
+    },
+    {
+      "id": "srv-daemon-outcome",
+      "name": "Daemon control delivery outcomes — count per 5m",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_daemon_control_delivery_outcome_total | where `deployment.environment.name` == \"production\" | map increase | align to 5m using sum | group by key using sum"
+      },
+      "type": "TimeSeries"
+    },
+    {
+      "id": "srv-release",
+      "name": "Telemetry forward failures — independent of sampled route spans",
+      "query": {
+        "apl": "['mercury-production-server'] | where body in ('daemon_trace_forward_failed', 'browser_trace_forward_failed', 'browser_perf_forward_failed') | summarize failures = count() by bin_auto(_time), body"
+      },
+      "type": "TimeSeries"
+    },
+    {
+      "id": "srv-errorlogs",
+      "name": "Named operational failure logs — both logger surfaces exported",
+      "query": {
+        "apl": "['mercury-production-server'] | where isnotempty(body) | where body in ('rate_limit_redis_error', 'rate_limit_refund_failed', 'expired_token_cleanup_failed', 'expired_token_cleanup_loop_failed', 'coordination_presence_expiry_scheduler_failed', 'daemon_control_critical_worker_failed', 'daemon_control_ping_timeout', 'daemon_control_unmatched_command_ack', 'refresh_token_reuse_detected', 'daemon_trace_forward_failed', 'browser_trace_forward_failed', 'browser_perf_forward_failed') | summarize events = count(), last_seen = max(_time) by body, severity, scope = tostring(['attributes.scope']) | top 20 by events"
+      },
+      "type": "Table"
+    },
+    {
+      "id": "srv-sampling",
+      "name": "Tail-sampling decision per finished trace — count per 15m; 'evicted' is a defect, not an outcome",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_trace_sampling_total | where `deployment.environment.name` == \"production\" | map increase | align to 15m using sum | group by key using sum"
+      },
+      "type": "TimeSeries"
+    },
+    {
+      "id": "srv-trace-relay",
+      "name": "Span relay — daemons and browsers hold no ingest token, so their traces arrive only through here",
+      "query": {
+        "apl": "['mercury'] | where ['service.name'] == 'merkur-server' | where name in ('daemon_trace_relay', 'browser_trace_relay') or body in ('daemon_trace_forward_failed', 'browser_trace_forward_failed') | summarize daemon_relayed = countif(name == 'daemon_trace_relay'), browser_relayed = countif(name == 'browser_trace_relay'), forward_failed = countif(isnotempty(body)) by bin_auto(_time)"
+      },
+      "type": "TimeSeries"
+    },
+    {
+      "id": "srv-control-overflow",
+      "name": "Control inbound overflows — observed counter increments",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_daemon_control_inbound_overflow_total | where `deployment.environment.name` == \"production\" | map increase | align to 5m using sum | group using sum"
+      },
+      "type": "TimeSeries"
+    },
+    {
+      "id": "srv-control-silence",
+      "name": "Control silence and recovery — observed transitions",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_daemon_control_silent_transition_total | where `deployment.environment.name` == \"production\" | map increase | align to 5m using sum | group by key using sum"
+      },
+      "type": "TimeSeries"
+    },
+    {
+      "id": "srv-redis-deadlines",
+      "name": "Redis operation deadlines — observed counter increments",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_redis_operation_timeout_total | where `deployment.environment.name` == \"production\" | map increase | align to 5m using sum | group using sum"
+      },
+      "type": "TimeSeries"
+    },
+    {
+      "id": "srv-worker-failures",
+      "name": "Background worker failures by worker — observed increments",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_background_worker_failure_total | where `deployment.environment.name` == \"production\" | map increase | align to 5m using sum | group by key using sum"
+      },
+      "type": "TimeSeries"
+    },
+    {
+      "id": "srv-relay-ingest",
+      "name": "Daemon trace relay ingest outcomes — observed increments",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_daemon_trace_ingest_total | where `deployment.environment.name` == \"production\" | map increase | align to 5m using sum | group by key using sum"
+      },
+      "type": "TimeSeries"
+    },
+    {
+      "id": "srv-browser-trace-ingest",
+      "name": "Browser trace relay ingest outcomes — observed increments",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_browser_trace_ingest_total | where `deployment.environment.name` == \"production\" | map increase | align to 5m using sum | group by key using sum"
+      },
+      "type": "TimeSeries"
+    },
+    {
+      "id": "srv-control-ping-timeouts",
+      "name": "Control connections retired after ping deadlines — observed increments",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_daemon_control_ping_timeout_total | where `deployment.environment.name` == \"production\" | map increase | align to 5m using sum | group using sum"
+      },
+      "type": "TimeSeries"
+    }
+  ],
+  "description": "Application-server request outcomes, dependencies and telemetry. HTTP route views use kind=server, and 5xx/mapped errors remain visible. session_request_cancel is a distinct action, not an issuance attempt. Both synchronous and Effect-native logs are exported. Trace counts/percentiles describe the exported population and can be biased when tail sampling drops routine traces. Rare counter alerts use event records or a clearly labeled process-lifetime cumulative value.\n\nCounter charts show observed increments: map increase runs before align and group. A new cumulative series has no preceding baseline, so its first increment is not reconstructed. Missing data is not evidence of zero events.\n\nEvents/APL populations describe exported telemetry and can be biased by tail sampling. Metrics/MPL reports are unsampled rollups. Data absence is not zero. Edge slots and attachment lifetimes count lanes and peers, not distinct product sessions.",
+  "layout": [
+    {
+      "h": 3,
+      "i": "srv-ready",
+      "w": 3,
+      "x": 0,
+      "y": 0
+    },
+    {
+      "h": 3,
+      "i": "srv-outcomes",
+      "w": 6,
+      "x": 3,
+      "y": 0
+    },
+    {
+      "h": 3,
+      "i": "srv-restarts",
+      "w": 3,
+      "x": 9,
+      "y": 0
+    },
+    {
+      "h": 4,
+      "i": "srv-latency",
+      "w": 6,
+      "x": 0,
+      "y": 3
+    },
+    {
+      "h": 4,
+      "i": "srv-status",
+      "w": 6,
+      "x": 6,
+      "y": 3
+    },
+    {
+      "h": 4,
+      "i": "srv-latency-machine",
+      "w": 6,
+      "x": 0,
+      "y": 7
+    },
+    {
+      "h": 4,
+      "i": "srv-latency-telemetry",
+      "w": 6,
+      "x": 6,
+      "y": 7
+    },
+    {
+      "h": 5,
+      "i": "srv-slowest",
+      "w": 12,
+      "x": 0,
+      "y": 11
+    },
+    {
+      "h": 4,
+      "i": "srv-errors-by-type",
+      "w": 6,
+      "x": 0,
+      "y": 16
+    },
+    {
+      "h": 4,
+      "i": "srv-failures",
+      "w": 6,
+      "x": 6,
+      "y": 16
+    },
+    {
+      "h": 4,
+      "i": "srv-redis-latency",
+      "w": 6,
+      "x": 0,
+      "y": 20
+    },
+    {
+      "h": 4,
+      "i": "srv-redis-calls",
+      "w": 6,
+      "x": 6,
+      "y": 20
+    },
+    {
+      "h": 4,
+      "i": "srv-daemon-conns",
+      "w": 6,
+      "x": 0,
+      "y": 24
+    },
+    {
+      "h": 4,
+      "i": "srv-daemon-delivery-span",
+      "w": 6,
+      "x": 6,
+      "y": 24
+    },
+    {
+      "h": 4,
+      "i": "srv-daemon-delivery-buckets",
+      "w": 6,
+      "x": 0,
+      "y": 28
+    },
+    {
+      "h": 4,
+      "i": "srv-daemon-outcome",
+      "w": 6,
+      "x": 6,
+      "y": 28
+    },
+    {
+      "h": 4,
+      "i": "srv-release",
+      "w": 6,
+      "x": 0,
+      "y": 32
+    },
+    {
+      "h": 4,
+      "i": "srv-errorlogs",
+      "w": 6,
+      "x": 6,
+      "y": 32
+    },
+    {
+      "h": 4,
+      "i": "srv-sampling",
+      "w": 6,
+      "x": 0,
+      "y": 36
+    },
+    {
+      "h": 4,
+      "i": "srv-trace-relay",
+      "w": 6,
+      "x": 6,
+      "y": 36
+    },
+    {
+      "h": 5,
+      "i": "srv-control-overflow",
+      "w": 12,
+      "x": 0,
+      "y": 40
+    },
+    {
+      "h": 5,
+      "i": "srv-control-silence",
+      "w": 12,
+      "x": 0,
+      "y": 45
+    },
+    {
+      "h": 5,
+      "i": "srv-redis-deadlines",
+      "w": 12,
+      "x": 0,
+      "y": 50
+    },
+    {
+      "h": 5,
+      "i": "srv-worker-failures",
+      "w": 12,
+      "x": 0,
+      "y": 55
+    },
+    {
+      "h": 5,
+      "i": "srv-relay-ingest",
+      "w": 12,
+      "x": 0,
+      "y": 60
+    },
+    {
+      "h": 5,
+      "i": "srv-browser-trace-ingest",
+      "w": 12,
+      "x": 0,
+      "y": 65
+    },
+    {
+      "h": 5,
+      "i": "srv-control-ping-timeouts",
+      "w": 12,
+      "x": 0,
+      "y": 70
+    }
+  ],
+  "name": "Merkur — Server Health",
+  "refreshTime": 60,
+  "schemaVersion": 2,
+  "timeWindowEnd": "qr-now",
+  "timeWindowStart": "qr-now-6h"
+}

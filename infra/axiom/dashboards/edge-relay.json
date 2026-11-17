@@ -1,0 +1,626 @@
+{
+  "charts": [
+    {
+      "id": "edge-active",
+      "name": "Sum of per-replica peak attached lane slots per 5m, by region",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_edge_sessions_active | where `deployment.environment.name` == \"production\" | align to 5m using max | group by `merkur.edge.region` using sum"
+      },
+      "sectionId": "c1b2c3d4-0001-4c11-8c11-000000000001",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "edge-paired",
+      "name": "Sum of per-replica peak paired lane slots per 5m, by region",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_edge_sessions_paired | where `deployment.environment.name` == \"production\" | align to 5m using max | group by `merkur.edge.region` using sum"
+      },
+      "sectionId": "c1b2c3d4-0001-4c11-8c11-000000000001",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "edge-attach",
+      "name": "Peer attaches by role and outcome — count per 5m",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_edge_session_attach_total | where `deployment.environment.name` == \"production\" | map increase | align to 5m using sum | group by role, outcome using sum"
+      },
+      "sectionId": "c1b2c3d4-0001-4c11-8c11-000000000001",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "edge-splice-dur",
+      "name": "Peer attachment lifetime seconds — exported splice spans, all lanes",
+      "query": {
+        "apl": "['mercury-production'] | where name == 'edge.session.splice' | extend seconds = duration / 1s | summarize p50 = percentile(seconds, 50), p95 = percentile(seconds, 95), attachments = count() by bin_auto(_time)"
+      },
+      "sectionId": "c1b2c3d4-0001-4c11-8c11-000000000001",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "edge-pairfail",
+      "name": "Half-paired lane slots pruned — counterpart absent at expiry",
+      "query": {
+        "apl": "['mercury-production-edge'] | where body startswith 'edge: expired half-paired' | summarize pruned = sum(['attributes.pruned']), sweeps = count() by bin_auto(_time)"
+      },
+      "sectionId": "c1b2c3d4-0001-4c11-8c11-000000000001",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "edge-unpaired-metric",
+      "name": "Unpaired lane slots pruned — observed increments per 15m",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_edge_unpaired_pruned_total | where `deployment.environment.name` == \"production\" | map increase | align to 15m using sum | group using sum"
+      },
+      "sectionId": "c1b2c3d4-0001-4c11-8c11-000000000001",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "edge-sessions",
+      "name": "Recent peer attachments — routing IDs distinguish interactive, bulk and signaling",
+      "query": {
+        "apl": "['mercury-production'] | where name == 'edge.session.splice' | extend lifetime_s = duration / 1s | project _time, session = tostring(['attributes.custom']['merkur.session.id']), role = tostring(['attributes.custom']['merkur.peer.role']), lifetime_s | order by _time desc | limit 30"
+      },
+      "sectionId": "c1b2c3d4-0001-4c11-8c11-000000000001",
+      "type": "Table"
+    },
+    {
+      "id": "edge-datagrams",
+      "name": "QUIC datagram totals reported at teardown — increments per 5m by role and direction",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_edge_quic_datagrams_total | where `deployment.environment.name` == \"production\" | map increase | align to 5m using sum | group by role, direction using sum"
+      },
+      "sectionId": "c1b2c3d4-0002-4c11-8c11-000000000002",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "edge-drops",
+      "name": "Datagram egress drops — count per 5m",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_edge_datagram_egress_drops_total | where `deployment.environment.name` == \"production\" | map increase | align to 5m using sum | group using sum"
+      },
+      "sectionId": "c1b2c3d4-0002-4c11-8c11-000000000002",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "edge-mailbox-drops",
+      "name": "Route mailbox drops by role — count per 5m",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_edge_route_mailbox_drops_total | where `deployment.environment.name` == \"production\" | map increase | align to 5m using sum | group by role using sum"
+      },
+      "sectionId": "c1b2c3d4-0002-4c11-8c11-000000000002",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "edge-quic-sent",
+      "name": "QUIC sent-packet totals reported at teardown — increments per 15m by role",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_edge_quic_packets_sent_total | where `deployment.environment.name` == \"production\" | map increase | align to 15m using sum | group by role using sum"
+      },
+      "sectionId": "c1b2c3d4-0002-4c11-8c11-000000000002",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "edge-quic-loss",
+      "name": "QUIC lost-packet totals reported at teardown — increments per 15m by role",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_edge_quic_packets_lost_total | where `deployment.environment.name` == \"production\" | map increase | align to 15m using sum | group by role using sum"
+      },
+      "sectionId": "c1b2c3d4-0002-4c11-8c11-000000000002",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "edge-congestion",
+      "name": "QUIC congestion-event totals reported at teardown — increments per 15m by role",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_edge_quic_congestion_events_total | where `deployment.environment.name` == \"production\" | map increase | align to 15m using sum | group by role using sum"
+      },
+      "sectionId": "c1b2c3d4-0002-4c11-8c11-000000000002",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "edge-blackholes",
+      "name": "QUIC black-hole totals reported at teardown — increments per 15m by role",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_edge_quic_black_holes_total | where `deployment.environment.name` == \"production\" | map increase | align to 15m using sum | group by role using sum"
+      },
+      "sectionId": "c1b2c3d4-0002-4c11-8c11-000000000002",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "edge-rtt-buckets",
+      "name": "Edge path RTT at session teardown ms — interpolated histogram p50 / p95 / p99",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_edge_session_rtt_ms | where `deployment.environment.name` == \"production\" | bucket by role to 5m using interpolate_cumulative_histogram(rate, 0.50, 0.95, 0.99)"
+      },
+      "sectionId": "c1b2c3d4-0002-4c11-8c11-000000000002",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "edge-mtu-buckets",
+      "name": "Edge path MTU bytes — interpolated histogram p50 / p95 / p99",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_edge_session_mtu_bytes | where `deployment.environment.name` == \"production\" | bucket by role to 5m using interpolate_cumulative_histogram(rate, 0.50, 0.95, 0.99)"
+      },
+      "sectionId": "c1b2c3d4-0002-4c11-8c11-000000000002",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "edge-preface-reasons",
+      "name": "Routing preface rejection detail — use the metric for exact reason labels",
+      "query": {
+        "apl": "['mercury-production-edge'] | where body startswith 'edge: invalid routing preface' | extend reason = case(body contains 'unsupported preface version', 'unsupported_version', body contains 'short preface length', 'short_length', body contains 'no preface stream', 'no_stream', 'other') | summarize events = count() by bin_auto(_time), reason"
+      },
+      "sectionId": "c1b2c3d4-0003-4c11-8c11-000000000003",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "edge-handshake-log",
+      "name": "Handshake, preface and timeout failures — per event from the log",
+      "query": {
+        "apl": "['mercury-production-edge'] | where body startswith 'edge: session handshake failed' or body startswith 'edge: invalid routing preface' or body startswith 'edge: routing preface timed out' | extend kind = case(body startswith 'edge: session handshake failed', 'handshake_failed', body startswith 'edge: routing preface timed out', 'preface_timeout', 'invalid_preface') | summarize events = count() by bin_auto(_time), kind"
+      },
+      "sectionId": "c1b2c3d4-0003-4c11-8c11-000000000003",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "edge-handshake-metric",
+      "name": "Handshake failures (metric) — count per 15m",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_edge_handshake_failures_total | where `deployment.environment.name` == \"production\" | map increase | align to 15m using sum | group using sum"
+      },
+      "sectionId": "c1b2c3d4-0003-4c11-8c11-000000000003",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "edge-lane-churn",
+      "name": "Reliable lane and control-writer lifecycle endings — not all are faults",
+      "query": {
+        "apl": "['mercury-production-edge'] | where body == 'edge: persistent reliable lane ended' or body startswith 'edge: splice control writer failed' | summarize events = count() by bin_auto(_time), body"
+      },
+      "sectionId": "c1b2c3d4-0003-4c11-8c11-000000000003",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "edge-write-timeouts",
+      "name": "Reliable write timeouts (metric) — count per 15m",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_edge_reliable_write_timeouts_total | where `deployment.environment.name` == \"production\" | map increase | align to 15m using sum | group using sum"
+      },
+      "sectionId": "c1b2c3d4-0003-4c11-8c11-000000000003",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "edge-panics",
+      "name": "Edge panic log evidence — contained and fatal events",
+      "query": {
+        "apl": "['mercury'] | where ['service.name'] == 'merkur-edge' | where body contains 'panic' | summarize events = count(), last_seen = max(_time), machines = dcount(tostring(['resource.fly.machine.id'])) by body, severity | top 20 by events"
+      },
+      "sectionId": "c1b2c3d4-0003-4c11-8c11-000000000003",
+      "type": "Table"
+    },
+    {
+      "id": "edge-register",
+      "name": "Registration publish outcomes — count per 5m",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_edge_registration_publish_total | where `deployment.environment.name` == \"production\" | map increase | align to 5m using sum | group by outcome using sum"
+      },
+      "sectionId": "c1b2c3d4-0004-4c11-8c11-000000000004",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "edge-publish-dur",
+      "name": "Registration publish duration ms — p50 / p95",
+      "query": {
+        "apl": "['mercury-production'] | where name == 'edge.register.publish' | extend ms = duration / 1ms | summarize p50 = percentile(ms, 50), p95 = percentile(ms, 95), publishes = count() by bin_auto(_time)"
+      },
+      "sectionId": "c1b2c3d4-0004-4c11-8c11-000000000004",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "edge-register-fail",
+      "name": "Edge registration heartbeat failures — sustained failures can expire discovery",
+      "query": {
+        "apl": "['mercury'] | where ['service.name'] == 'merkur-edge' | where body startswith 'edge: registration heartbeat failed' | summarize failures = count() by bin_auto(_time)"
+      },
+      "sectionId": "c1b2c3d4-0004-4c11-8c11-000000000004",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "edge-certrot-log",
+      "name": "Certificate lifecycle — matches every cert body, not only 'edge: certificate…'",
+      "query": {
+        "apl": "['mercury'] | where ['service.name'] == 'merkur-edge' | where body contains 'certificate' or body contains 'cert generated' | summarize events = count(), last_seen = max(_time) by body, severity | top 20 by last_seen"
+      },
+      "sectionId": "c1b2c3d4-0004-4c11-8c11-000000000004",
+      "type": "Table"
+    },
+    {
+      "id": "edge-cert-rotations",
+      "name": "Certificate rotations (metric) — absent until the first rotation ever fires",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_edge_cert_rotations_total | where `deployment.environment.name` == \"production\" | map increase | align to 1h using sum | group using sum"
+      },
+      "sectionId": "c1b2c3d4-0004-4c11-8c11-000000000004",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "edge-logs-warn",
+      "name": "Edge warnings and errors only (normalised severity)",
+      "query": {
+        "apl": "['mercury-production-edge'] | where isnotempty(body) | where severity in ('warn', 'error') | summarize events = count(), last_seen = max(_time) by body, severity | top 25 by events"
+      },
+      "sectionId": "c1b2c3d4-0005-4c11-8c11-000000000005",
+      "type": "Table"
+    },
+    {
+      "id": "edge-logs",
+      "name": "Edge log events",
+      "query": {
+        "apl": "['mercury-production-edge'] | where isnotempty(body) | summarize events = count() by body, severity | top 25 by events"
+      },
+      "sectionId": "c1b2c3d4-0005-4c11-8c11-000000000005",
+      "type": "Table"
+    },
+    {
+      "id": "edge-pump-settle",
+      "name": "Session pumps exceeding teardown deadline — explicit aborted cleanup",
+      "query": {
+        "apl": "['mercury-production-edge'] | where body == 'edge: session pump did not settle; aborting' | summarize timeouts = count() by bin_auto(_time), pump = tostring(['attributes.pump'])"
+      },
+      "sectionId": "c1b2c3d4-0003-4c11-8c11-000000000003",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "edge-month-bytes",
+      "name": "Charged monthly NIC bytes per replica — includes forfeited reservations",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_edge_egress_month_bytes | where `deployment.environment.name` == \"production\" | align to 5m using max"
+      },
+      "sectionId": "c1b2c3d4-0002-4c11-8c11-000000000002",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "edge-reserved-bytes",
+      "name": "Outstanding NIC byte reservations per replica — sampled gauge",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_edge_egress_reserved_bytes | where `deployment.environment.name` == \"production\" | align to 5m using max"
+      },
+      "sectionId": "c1b2c3d4-0002-4c11-8c11-000000000002",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "edge-budget-state",
+      "name": "NIC budget state per replica — 0 open, 1 signaling only, 2 stopped",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_edge_egress_budget_state | where `deployment.environment.name` == \"production\" | align to 1m using max"
+      },
+      "sectionId": "c1b2c3d4-0002-4c11-8c11-000000000002",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "edge-superseded",
+      "name": "Blocked-leg datagrams superseded — observed increments",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_edge_datagrams_superseded_total | where `deployment.environment.name` == \"production\" | map increase | align to 5m using sum | group using sum"
+      },
+      "sectionId": "c1b2c3d4-0002-4c11-8c11-000000000002",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "edge-peer-paths",
+      "name": "Validated browser path changes — rebinding versus address change",
+      "query": {
+        "apl": "['mercury-production-edge'] | where body == 'edge: peer path validated' | summarize changes = count() by bin_auto(_time), path_kind = tostring(['attributes.kind'])"
+      },
+      "sectionId": "c1b2c3d4-0005-4c11-8c11-000000000005",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "edge-peer-exits",
+      "name": "Peer detach causes by lane — browser silence, timeout and ownership retirement",
+      "query": {
+        "apl": "['mercury-production-edge'] | where body == 'edge: peer detached' | summarize detachments = count() by bin_auto(_time), lane = tostring(['attributes.lane']), cause = tostring(['attributes.cause']), exit = tostring(['attributes.exit'])"
+      },
+      "sectionId": "c1b2c3d4-0001-4c11-8c11-000000000001",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "edge-udp-bytes",
+      "name": "UDP bytes reported at peer teardown — observed increments by role and direction",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_edge_quic_udp_bytes_total | where `deployment.environment.name` == \"production\" | map increase | align to 5m using sum | group by role, direction using sum"
+      },
+      "sectionId": "c1b2c3d4-0002-4c11-8c11-000000000002",
+      "type": "TimeSeries"
+    }
+  ],
+  "description": "Blind edge relay health, forwarding and lifecycle. Slots count routing lanes; splice durations measure peer attachments, not product sessions. RTT/MTU histograms observe teardown. Metric percentiles interpolate cumulative histogram buckets. Counter differences run per series before aggregation; first observations have no prior baseline. QUIC loss differs from receiver-classified display loss. Ordinary reliable-lane closure is lifecycle; pump-settle timeouts are explicit cleanup failures. Rare-event alerts use logs/spans. Events are potentially sampled evidence; metrics are unsampled rollups. Missing data is not zero.",
+  "layout": [
+    {
+      "h": 3,
+      "i": "edge-active",
+      "w": 4,
+      "x": 0,
+      "y": 0
+    },
+    {
+      "h": 3,
+      "i": "edge-paired",
+      "w": 4,
+      "x": 4,
+      "y": 0
+    },
+    {
+      "h": 3,
+      "i": "edge-attach",
+      "w": 4,
+      "x": 8,
+      "y": 0
+    },
+    {
+      "h": 4,
+      "i": "edge-splice-dur",
+      "w": 4,
+      "x": 0,
+      "y": 3
+    },
+    {
+      "h": 4,
+      "i": "edge-pairfail",
+      "w": 4,
+      "x": 4,
+      "y": 3
+    },
+    {
+      "h": 4,
+      "i": "edge-unpaired-metric",
+      "w": 4,
+      "x": 8,
+      "y": 3
+    },
+    {
+      "h": 5,
+      "i": "edge-sessions",
+      "w": 12,
+      "x": 0,
+      "y": 7
+    },
+    {
+      "h": 4,
+      "i": "edge-datagrams",
+      "w": 6,
+      "x": 0,
+      "y": 12
+    },
+    {
+      "h": 4,
+      "i": "edge-drops",
+      "w": 3,
+      "x": 6,
+      "y": 12
+    },
+    {
+      "h": 4,
+      "i": "edge-mailbox-drops",
+      "w": 3,
+      "x": 9,
+      "y": 12
+    },
+    {
+      "h": 4,
+      "i": "edge-quic-sent",
+      "w": 3,
+      "x": 0,
+      "y": 16
+    },
+    {
+      "h": 4,
+      "i": "edge-quic-loss",
+      "w": 3,
+      "x": 3,
+      "y": 16
+    },
+    {
+      "h": 4,
+      "i": "edge-congestion",
+      "w": 3,
+      "x": 6,
+      "y": 16
+    },
+    {
+      "h": 4,
+      "i": "edge-blackholes",
+      "w": 3,
+      "x": 9,
+      "y": 16
+    },
+    {
+      "h": 4,
+      "i": "edge-rtt-buckets",
+      "w": 6,
+      "x": 0,
+      "y": 20
+    },
+    {
+      "h": 4,
+      "i": "edge-mtu-buckets",
+      "w": 6,
+      "x": 6,
+      "y": 20
+    },
+    {
+      "h": 4,
+      "i": "edge-preface-reasons",
+      "w": 6,
+      "x": 0,
+      "y": 24
+    },
+    {
+      "h": 4,
+      "i": "edge-handshake-log",
+      "w": 6,
+      "x": 6,
+      "y": 24
+    },
+    {
+      "h": 4,
+      "i": "edge-handshake-metric",
+      "w": 4,
+      "x": 0,
+      "y": 28
+    },
+    {
+      "h": 4,
+      "i": "edge-lane-churn",
+      "w": 4,
+      "x": 4,
+      "y": 28
+    },
+    {
+      "h": 4,
+      "i": "edge-write-timeouts",
+      "w": 4,
+      "x": 8,
+      "y": 28
+    },
+    {
+      "h": 4,
+      "i": "edge-panics",
+      "w": 12,
+      "x": 0,
+      "y": 32
+    },
+    {
+      "h": 4,
+      "i": "edge-register",
+      "w": 4,
+      "x": 0,
+      "y": 36
+    },
+    {
+      "h": 4,
+      "i": "edge-publish-dur",
+      "w": 4,
+      "x": 4,
+      "y": 36
+    },
+    {
+      "h": 4,
+      "i": "edge-register-fail",
+      "w": 4,
+      "x": 8,
+      "y": 36
+    },
+    {
+      "h": 4,
+      "i": "edge-certrot-log",
+      "w": 8,
+      "x": 0,
+      "y": 40
+    },
+    {
+      "h": 4,
+      "i": "edge-cert-rotations",
+      "w": 4,
+      "x": 8,
+      "y": 40
+    },
+    {
+      "h": 4,
+      "i": "edge-logs-warn",
+      "w": 6,
+      "x": 0,
+      "y": 44
+    },
+    {
+      "h": 4,
+      "i": "edge-logs",
+      "w": 6,
+      "x": 6,
+      "y": 44
+    },
+    {
+      "h": 5,
+      "i": "edge-pump-settle",
+      "w": 12,
+      "x": 0,
+      "y": 48
+    },
+    {
+      "h": 5,
+      "i": "edge-month-bytes",
+      "w": 12,
+      "x": 0,
+      "y": 53
+    },
+    {
+      "h": 5,
+      "i": "edge-reserved-bytes",
+      "w": 12,
+      "x": 0,
+      "y": 58
+    },
+    {
+      "h": 5,
+      "i": "edge-budget-state",
+      "w": 12,
+      "x": 0,
+      "y": 63
+    },
+    {
+      "h": 5,
+      "i": "edge-superseded",
+      "w": 12,
+      "x": 0,
+      "y": 68
+    },
+    {
+      "h": 5,
+      "i": "edge-peer-paths",
+      "w": 12,
+      "x": 0,
+      "y": 73
+    },
+    {
+      "h": 5,
+      "i": "edge-peer-exits",
+      "w": 12,
+      "x": 0,
+      "y": 78
+    },
+    {
+      "h": 5,
+      "i": "edge-udp-bytes",
+      "w": 12,
+      "x": 0,
+      "y": 83
+    }
+  ],
+  "name": "Merkur — Edge Relay",
+  "refreshTime": 60,
+  "schemaVersion": 2,
+  "sections": [
+    {
+      "id": "c1b2c3d4-0001-4c11-8c11-000000000001",
+      "title": "1 · Session lifecycle"
+    },
+    {
+      "id": "c1b2c3d4-0002-4c11-8c11-000000000002",
+      "title": "2 · Loss, congestion and the datagram path"
+    },
+    {
+      "id": "c1b2c3d4-0003-4c11-8c11-000000000003",
+      "title": "3 · Handshake, preface and lane failures"
+    },
+    {
+      "id": "c1b2c3d4-0004-4c11-8c11-000000000004",
+      "title": "4 · Registration and certificates"
+    },
+    {
+      "id": "c1b2c3d4-0005-4c11-8c11-000000000005",
+      "title": "5 · Raw log stream"
+    }
+  ],
+  "timeWindowEnd": "qr-now",
+  "timeWindowStart": "qr-now-6h"
+}

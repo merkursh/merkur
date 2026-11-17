@@ -39,7 +39,8 @@ only other copy of the ones a rebuilt host cannot make anew is in the owner's Ke
 - The app host holds four things of its own.
   - `/etc/merkur/server.env` holds the server's configuration (README's Configuration table),
     with `DB_URL=http://127.0.0.1:8880`, `REDIS_URL` on `127.0.0.1:6379`,
-    `RYBBIT_HOST=http://127.0.0.1:3001` and `TRUSTED_PROXY_HOPS=1`. `/etc/merkur/data.env`
+    `RYBBIT_HOST=http://127.0.0.1:3001`, `TRUSTED_PROXY_HOPS=1`, and `AXIOM_TOKEN` from
+    `bash scripts/tofu.sh output -raw axiom_server_token`. `/etc/merkur/data.env`
     holds `SQLD_AUTH_JWT_KEY` and `DRAGONFLY_PASSWORD`. Both are mode 0600.
   - `/etc/merkur/keyd/`, root-owned and mode 0700, holds `merkur-keyd`'s keys, each a root
     0600 file of canonical unpadded base64url: `opaque-server-setup` (128 bytes),

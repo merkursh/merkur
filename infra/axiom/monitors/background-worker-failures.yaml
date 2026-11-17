@@ -1,0 +1,15 @@
+name: "Merkur — background worker failures"
+description: >-
+  Counts the error logs emitted when a named long-lived Effect fiber fails. Moved off
+  `merkur_background_worker_failure_total | map increase` for the same reason as the Redis
+  monitor: Effect registers a metric on its first update, so a rare-event counter appears
+  already at its post-increment value and `map increase` reports 0 for the increment that
+  created the series. Logs are per-event and have no registration semantics.
+interval_minutes: 5
+range_minutes: 15
+operator: Above
+threshold: 0
+apl: |-
+  ['mercury-production-server']
+  | where body in ('daemon_control_critical_worker_failed','coordination_presence_expiry_scheduler_failed')
+  | summarize count()

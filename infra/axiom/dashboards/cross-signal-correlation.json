@@ -1,0 +1,334 @@
+{
+  "charts": [
+    {
+      "id": "corr-funnel",
+      "name": "Issued sessions and exported peer evidence — exact lane suffixes normalized",
+      "query": {
+        "apl": "['mercury'] | where name == 'session_request' | extend sid = tostring(['attributes.custom']['merkur.session.id']) | where isnotempty(sid) | project sid, _time | join kind=leftouter (['mercury'] | where name == 'edge.session.splice' | extend sid = tostring(['attributes.custom']['merkur.session.id']), role = tostring(['attributes.custom']['merkur.peer.role']) | extend sid = case(sid endswith '#signaling', substring(sid, 0, strlen(sid) - 10), sid endswith '#bulk', substring(sid, 0, strlen(sid) - 5), sid) | summarize roles = make_set(role, 4) by sid | project sid, roles, spliced = 'yes') on sid | summarize issued = count(), reached_edge = countif(spliced == 'yes'), both_roles_observed = countif(array_length(roles) == 2) by bin_auto(_time)"
+      },
+      "sectionId": "f1b2c3d4-0001-4f11-8f11-000000000001",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "corr-dropoff",
+      "name": "Issued sessions without complete exported edge-span evidence — not a failure rate",
+      "query": {
+        "apl": "['mercury'] | where name == 'session_request' | extend sid = tostring(['attributes.custom']['merkur.session.id']) | where isnotempty(sid) | project sid, _time | join kind=leftouter (['mercury'] | where name == 'edge.session.splice' | extend sid = tostring(['attributes.custom']['merkur.session.id']), role = tostring(['attributes.custom']['merkur.peer.role']) | extend sid = case(sid endswith '#signaling', substring(sid, 0, strlen(sid) - 10), sid endswith '#bulk', substring(sid, 0, strlen(sid) - 5), sid) | summarize roles = make_set(role, 4) by sid | project sid, roles, spliced = 'yes') on sid | summarize no_exported_edge_evidence_pct = round(100.0 * countif(isempty(spliced)) / count(), 2), one_role_observed_pct = round(100.0 * countif(spliced == 'yes' and array_length(roles) < 2) / count(), 2) by bin_auto(_time)"
+      },
+      "sectionId": "f1b2c3d4-0001-4f11-8f11-000000000001",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "corr-session-table",
+      "name": "Per-session join — issuance latency, exported peer roles and attachment lifetime",
+      "query": {
+        "apl": "['mercury'] | where name == 'session_request' | extend sid = tostring(['attributes.custom']['merkur.session.id']), issue_ms = round(duration / 1ms, 1), outcome = tostring(['attributes.custom']['merkur.outcome']) | where isnotempty(sid) | project sid, _time, issue_ms, outcome | join kind=leftouter (['mercury'] | where name == 'edge.session.splice' | extend sid = tostring(['attributes.custom']['merkur.session.id']), role = tostring(['attributes.custom']['merkur.peer.role']), life_s = duration / 1s | extend sid = case(sid endswith '#signaling', substring(sid, 0, strlen(sid) - 10), sid endswith '#bulk', substring(sid, 0, strlen(sid) - 5), sid) | summarize peers = make_set(role, 4), splices = count(), longest_life_s = round(max(life_s), 1) by sid) on sid | order by _time desc | limit 40 | project issued_at = _time, sid, outcome, issue_ms, peers, splices, longest_life_s"
+      },
+      "sectionId": "f1b2c3d4-0001-4f11-8f11-000000000001",
+      "type": "Table"
+    },
+    {
+      "id": "corr-orphans",
+      "name": "Issued sessions with no edge splice span in this query window — active sessions may be absent",
+      "query": {
+        "apl": "['mercury'] | where name == 'session_request' | extend sid = tostring(['attributes.custom']['merkur.session.id']), issue_ms = round(duration / 1ms, 1), outcome = tostring(['attributes.custom']['merkur.outcome']) | where isnotempty(sid) | project sid, issued_at = _time, issue_ms, outcome | join kind=leftouter (['mercury'] | where name == 'edge.session.splice' | extend sid = tostring(['attributes.custom']['merkur.session.id']) | extend sid = case(sid endswith '#signaling', substring(sid, 0, strlen(sid) - 10), sid endswith '#bulk', substring(sid, 0, strlen(sid) - 5), sid) | distinct sid | project sid, spliced = 'yes') on sid | where isempty(spliced) | project issued_at, sid, outcome, issue_ms | order by issued_at desc | limit 40"
+      },
+      "sectionId": "f1b2c3d4-0001-4f11-8f11-000000000001",
+      "type": "Table"
+    },
+    {
+      "id": "corr-rtt-loss",
+      "name": "Browser RTT report maxima and receiver-classified datagram loss — same time bins",
+      "query": {
+        "apl": "['mercury-production'] | where name in ('browser_link_report', 'daemon_perf_report') | extend rtt = iff(name == 'browser_link_report' and toint(['attributes.custom']['merkur.rtt_max_ms']) > 0, toint(['attributes.custom']['merkur.rtt_max_ms']), int(null)) | summarize browser_rtt_p95_ms = percentile(rtt, 95), direct_received = sum(toint(['attributes.custom']['merkur.direct_display_datagrams_received'])), direct_recovered_by_fec = sum(toint(['attributes.custom']['merkur.direct_display_datagrams_recovered_by_fec'])), direct_declared_lost = sum(toint(['attributes.custom']['merkur.direct_display_datagrams_declared_lost'])), direct_outcome_unknown = sum(toint(['attributes.custom']['merkur.direct_display_datagrams_outcome_unknown'])), edge_received = sum(toint(['attributes.custom']['merkur.edge_display_datagrams_received'])), edge_recovered_by_fec = sum(toint(['attributes.custom']['merkur.edge_display_datagrams_recovered_by_fec'])), edge_declared_lost = sum(toint(['attributes.custom']['merkur.edge_display_datagrams_declared_lost'])), edge_outcome_unknown = sum(toint(['attributes.custom']['merkur.edge_display_datagrams_outcome_unknown'])) by bin_auto(_time) | extend classified = direct_received + direct_recovered_by_fec + direct_declared_lost + edge_received + edge_recovered_by_fec + edge_declared_lost | project _time, browser_rtt_p95_ms, display_residual_pct = iff(classified > 0, 100.0 * (direct_declared_lost + edge_declared_lost) / classified, real(null))"
+      },
+      "sectionId": "f1b2c3d4-0002-4f11-8f11-000000000002",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "corr-verdict-edge",
+      "name": "Degraded/bad link reports and edge events in the same bin",
+      "query": {
+        "apl": "['mercury-production'] | where name == 'browser_link_report' or (['service.name'] == 'merkur-edge' and isnotempty(body)) | extend q = tostring(['attributes.custom']['merkur.session_quality']) | summarize not_good_windows = countif(q == 'degraded' or q == 'bad'), edge_preface_rejects = countif(body startswith 'edge: invalid routing preface'), edge_lane_ends = countif(body == 'edge: persistent reliable lane ended'), edge_half_paired = countif(body startswith 'edge: expired half-paired') by bin_auto(_time)"
+      },
+      "sectionId": "f1b2c3d4-0002-4f11-8f11-000000000002",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "corr-latency-stack",
+      "name": "Separate latency boundaries — issuance p95, control delivery p95, browser RTT report maxima p95",
+      "query": {
+        "apl": "['mercury-production'] | where name in ('session_request', 'daemon-control.delivery', 'browser_link_report') | extend ms = duration / 1ms, rtt = toint(['attributes.custom']['merkur.rtt_max_ms']) | summarize session_issue_p95 = round(percentile(iff(name == 'session_request', ms, real(null)), 95), 1), control_delivery_p95 = round(percentile(iff(name == 'daemon-control.delivery', ms, real(null)), 95), 1), browser_rtt_p95 = round(percentile(iff(name == 'browser_link_report' and rtt > 0, todouble(rtt), real(null)), 95), 1) by bin_auto(_time)"
+      },
+      "sectionId": "f1b2c3d4-0002-4f11-8f11-000000000002",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "corr-volume-align",
+      "name": "Exported report-span volume by route — subject to trace sampling",
+      "query": {
+        "apl": "['mercury'] | where name in ('browser_link_report', 'browser_perf_ingest', 'daemon_perf_report', 'edge_register', 'daemon_trace_relay', 'browser_trace_relay') | summarize reports = count() by bin_auto(_time), name"
+      },
+      "sectionId": "f1b2c3d4-0002-4f11-8f11-000000000002",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "corr-version-server",
+      "name": "Server behaviour by deployed version — the change axis for every regression question",
+      "query": {
+        "apl": "['mercury-production'] | where ['service.name'] == 'merkur-server' and kind == 'server' | extend o = tostring(['attributes.custom']['merkur.outcome']), st = toint(['attributes.http.response.status_code']), ms = duration / 1ms | where isnotempty(o) | summarize first_seen = min(_time), last_seen = max(_time), calls = count(), errors = countif(o == 'failure' or (o == 'mapped_error' and st >= 500)), p50_ms = round(percentile(ms, 50), 1), p95_ms = round(percentile(ms, 95), 1) by version = tostring(['service.version']) | order by last_seen desc"
+      },
+      "sectionId": "f1b2c3d4-0003-4f11-8f11-000000000003",
+      "type": "Table"
+    },
+    {
+      "id": "corr-version-edge",
+      "name": "Exported edge events by deployment version",
+      "query": {
+        "apl": "['mercury'] | where ['service.name'] == 'merkur-edge' | summarize spans = count() by bin_auto(_time), version = tostring(['service.version'])"
+      },
+      "sectionId": "f1b2c3d4-0003-4f11-8f11-000000000003",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "corr-version-edge-quality",
+      "name": "Edge failures by version — lane churn, preface rejects and panics per rollout",
+      "query": {
+        "apl": "['mercury'] | where ['service.name'] == 'merkur-edge' | where isnotempty(body) | summarize first_seen = min(_time), last_seen = max(_time), log_events = count(), warns = countif(severity == 'warn'), errors = countif(severity == 'error'), panics = countif(body contains 'panic'), preface_rejects = countif(body startswith 'edge: invalid routing preface'), lane_ends = countif(body == 'edge: persistent reliable lane ended') by version = tostring(['service.version']) | order by last_seen desc"
+      },
+      "sectionId": "f1b2c3d4-0003-4f11-8f11-000000000003",
+      "type": "Table"
+    },
+    {
+      "id": "corr-keys",
+      "name": "Join-key coverage — which spans carry the session id and daemon id that make correlation possible",
+      "query": {
+        "apl": "['mercury'] | where isempty(body) and isnotempty(span_id) | extend sid = tostring(['attributes.custom']['merkur.session.id']), did = tostring(['attributes.custom']['merkur.daemon.id']) | summarize spans = count(), with_session_id = countif(isnotempty(sid)), with_daemon_id = countif(isnotempty(did)), with_trace_id = countif(isnotempty(trace_id)), with_parent = countif(isnotempty(parent_span_id)), last_seen = max(_time) by ['service.name'], name | extend session_id_pct = round(100.0 * with_session_id / spans, 1) | order by spans desc | limit 30"
+      },
+      "sectionId": "f1b2c3d4-0004-4f11-8f11-000000000004",
+      "type": "Table"
+    },
+    {
+      "id": "corr-trace-fanout",
+      "name": "Trace fan-out — spans per trace and how many are cross-service",
+      "query": {
+        "apl": "['mercury'] | where isnotempty(span_id) and isempty(body) and isnotempty(trace_id) | summarize spans = count(), services = dcount(['service.name']), service_set = make_set(['service.name'], 4), roots = make_set(iff(isempty(parent_span_id), name, ''), 4) by trace_id | summarize traces = count(), p50_spans = percentile(spans, 50), p95_spans = percentile(spans, 95), max_spans = max(spans), cross_service_traces = countif(services > 1)"
+      },
+      "sectionId": "f1b2c3d4-0004-4f11-8f11-000000000004",
+      "type": "Table"
+    },
+    {
+      "id": "corr-trace-topology",
+      "name": "Trace topology — which services actually share a trace id, since the browser started minting one",
+      "query": {
+        "apl": "['mercury'] | where isnotempty(span_id) and isempty(body) and isnotempty(trace_id) | summarize spans = count(), service_set = make_set(['service.name'], 4), seen = max(_time) by trace_id | summarize traces = count(), median_spans = percentile(spans, 50), last_seen = max(seen) by services = tostring(array_sort_asc(service_set)) | order by traces desc | limit 20"
+      },
+      "sectionId": "f1b2c3d4-0004-4f11-8f11-000000000004",
+      "type": "Table"
+    },
+    {
+      "id": "corr-trace-crossservice",
+      "name": "Exported cross-service trace evidence per time bin — long traces can cross bins",
+      "query": {
+        "apl": "['mercury'] | where isnotempty(span_id) and isempty(body) and isnotempty(trace_id) | summarize svc = dcount(['service.name']), spans = count() by trace_id, bin_auto(_time) | summarize traces = count(), cross_service = countif(svc > 1), p95_spans = percentile(spans, 95) by _time"
+      },
+      "sectionId": "f1b2c3d4-0004-4f11-8f11-000000000004",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "corr-perf-trace",
+      "name": "Profiling rows joined to browser bootstrap spans BY TRACE ID — one hop, no session window",
+      "query": {
+        "apl": "['mercury-perf'] | where isnotempty(trace_id) | summarize perf_rows = count(), milestones = dcount(milestone), last_row = max(_time) by trace_id | join kind=leftouter (['mercury'] | where ['service.name'] == 'merkur-browser' | summarize bootstrap_spans = count(), span_names = make_set(name, 8) by trace_id) on trace_id | project last_row, trace_id, perf_rows, milestones, bootstrap_spans, span_names | order by last_row desc | limit 25"
+      },
+      "sectionId": "f1b2c3d4-0004-4f11-8f11-000000000004",
+      "type": "Table"
+    },
+    {
+      "id": "corr-perf-orphan",
+      "name": "THREE-WAY JOIN — browser profiling rows, server issuance, and edge splice for one session",
+      "query": {
+        "apl": "['mercury-perf'] | where isnotempty(merkur_session_id) | summarize perf_rows = count(), kinds = dcount(kind), last_row = max(_time) by sid = merkur_session_id | join kind=inner (['mercury'] | where name == 'session_request' | extend sid = tostring(['attributes.custom']['merkur.session.id']) | where isnotempty(sid) | project sid, issue_ms = round(duration / 1ms, 1), outcome = tostring(['attributes.custom']['merkur.outcome'])) on sid | join kind=leftouter (['mercury'] | where name == 'edge.session.splice' | extend sid = tostring(['attributes.custom']['merkur.session.id']), role = tostring(['attributes.custom']['merkur.peer.role']), life_s = duration / 1s | extend sid = case(sid endswith '#signaling', substring(sid, 0, strlen(sid) - 10), sid endswith '#bulk', substring(sid, 0, strlen(sid) - 5), sid) | summarize peers = make_set(role, 4), longest_life_s = round(max(life_s), 1) by sid) on sid | project last_row, sid, perf_rows, kinds, issue_ms, outcome, peers, longest_life_s | order by last_row desc | limit 30"
+      },
+      "sectionId": "f1b2c3d4-0004-4f11-8f11-000000000004",
+      "type": "Table"
+    },
+    {
+      "id": "corr-recovery-release",
+      "name": "Recovery outcomes by browser build — authenticated versus terminal refusal",
+      "query": {
+        "apl": "['mercury-perf'] | where kind == 'recovery_outcome' | summarize attempts = count(), authenticated = countif(recovery_end_reason == 'authenticated'), last_seen = max(_time) by merkur_version, recovery_trigger, recovery_end_reason | order by last_seen desc"
+      },
+      "sectionId": "f1b2c3d4-0003-4f11-8f11-000000000003",
+      "type": "Table"
+    },
+    {
+      "id": "corr-edge-lanes",
+      "name": "Exported edge role evidence per product session and lane",
+      "query": {
+        "apl": "['mercury-production'] | where name == 'edge.session.splice' | extend routing_id = tostring(['attributes.custom']['merkur.session.id']), role = tostring(['attributes.custom']['merkur.peer.role']) | extend lane = case(routing_id endswith '#signaling', 'signaling', routing_id endswith '#bulk', 'bulk', 'interactive'), sid = routing_id | extend sid = case(sid endswith '#signaling', substring(sid, 0, strlen(sid) - 10), sid endswith '#bulk', substring(sid, 0, strlen(sid) - 5), sid) | summarize peers = make_set(role, 4), attachments = count(), last_seen = max(_time) by sid, lane | order by last_seen desc | limit 30"
+      },
+      "sectionId": "f1b2c3d4-0001-4f11-8f11-000000000001",
+      "type": "Table"
+    }
+  ],
+  "description": "Correlation of exported traces and opt-in profiling. Session ids join issuance, daemon/browser and edge evidence. Edge splice spans are exported at session end: absence in this query window is not proof of failed attachment or an orphan. Cross-service spans need not carry a deployment environment. Same-bin comparisons are temporal context, not causal joins. Display residual loss uses classified datagrams and excludes unknown outcomes.\n\nCounter charts show observed increments: map increase runs before align and group. A new cumulative series has no preceding baseline, so its first increment is not reconstructed. Missing data is not evidence of zero events.\n\nEvents/APL populations describe exported telemetry and can be biased by tail sampling. Metrics/MPL reports are unsampled rollups. Data absence is not zero. Edge slots and attachment lifetimes count lanes and peers, not distinct product sessions.",
+  "layout": [
+    {
+      "h": 5,
+      "i": "corr-funnel",
+      "w": 8,
+      "x": 0,
+      "y": 0
+    },
+    {
+      "h": 5,
+      "i": "corr-dropoff",
+      "w": 4,
+      "x": 8,
+      "y": 0
+    },
+    {
+      "h": 5,
+      "i": "corr-session-table",
+      "w": 12,
+      "x": 0,
+      "y": 5
+    },
+    {
+      "h": 4,
+      "i": "corr-orphans",
+      "w": 12,
+      "x": 0,
+      "y": 10
+    },
+    {
+      "h": 4,
+      "i": "corr-rtt-loss",
+      "w": 6,
+      "x": 0,
+      "y": 14
+    },
+    {
+      "h": 4,
+      "i": "corr-verdict-edge",
+      "w": 6,
+      "x": 6,
+      "y": 14
+    },
+    {
+      "h": 4,
+      "i": "corr-latency-stack",
+      "w": 6,
+      "x": 0,
+      "y": 18
+    },
+    {
+      "h": 4,
+      "i": "corr-volume-align",
+      "w": 6,
+      "x": 6,
+      "y": 18
+    },
+    {
+      "h": 4,
+      "i": "corr-version-server",
+      "w": 6,
+      "x": 0,
+      "y": 22
+    },
+    {
+      "h": 4,
+      "i": "corr-version-edge",
+      "w": 6,
+      "x": 6,
+      "y": 22
+    },
+    {
+      "h": 4,
+      "i": "corr-version-edge-quality",
+      "w": 12,
+      "x": 0,
+      "y": 26
+    },
+    {
+      "h": 5,
+      "i": "corr-keys",
+      "w": 12,
+      "x": 0,
+      "y": 30
+    },
+    {
+      "h": 4,
+      "i": "corr-trace-crossservice",
+      "w": 12,
+      "x": 0,
+      "y": 35
+    },
+    {
+      "h": 4,
+      "i": "corr-trace-fanout",
+      "w": 6,
+      "x": 0,
+      "y": 39
+    },
+    {
+      "h": 4,
+      "i": "corr-trace-topology",
+      "w": 6,
+      "x": 6,
+      "y": 39
+    },
+    {
+      "h": 5,
+      "i": "corr-perf-trace",
+      "w": 6,
+      "x": 0,
+      "y": 43
+    },
+    {
+      "h": 5,
+      "i": "corr-perf-orphan",
+      "w": 6,
+      "x": 6,
+      "y": 43
+    },
+    {
+      "h": 5,
+      "i": "corr-recovery-release",
+      "w": 12,
+      "x": 0,
+      "y": 48
+    },
+    {
+      "h": 5,
+      "i": "corr-edge-lanes",
+      "w": 12,
+      "x": 0,
+      "y": 53
+    }
+  ],
+  "name": "Merkur — Cross-Signal Correlation",
+  "refreshTime": 60,
+  "schemaVersion": 2,
+  "sections": [
+    {
+      "id": "f1b2c3d4-0001-4f11-8f11-000000000001",
+      "title": "1 · Session join — server issuance to edge splice"
+    },
+    {
+      "id": "f1b2c3d4-0002-4f11-8f11-000000000002",
+      "title": "2 · Time-aligned cross-signal (no shared key exists)"
+    },
+    {
+      "id": "f1b2c3d4-0003-4f11-8f11-000000000003",
+      "title": "3 · Deploy correlation — version as the change axis"
+    },
+    {
+      "id": "f1b2c3d4-0004-4f11-8f11-000000000004",
+      "title": "4 · Join-key coverage — what can be correlated at all"
+    }
+  ],
+  "timeWindowEnd": "qr-now",
+  "timeWindowStart": "qr-now-6h"
+}

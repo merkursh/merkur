@@ -1,0 +1,9 @@
+name: "Merkur — rate limiter degraded"
+interval_minutes: 10
+range_minutes: 15
+operator: Above
+threshold: 5
+apl: |-
+  ['mercury-production']
+  | where body in ('rate_limit_redis_error','rate_limit_refund_failed')
+  | summarize count()

@@ -1,0 +1,207 @@
+{
+  "charts": [
+    {
+      "id": "sec-reuse",
+      "name": "Refresh token reuse detected — a replay of a one-use cookie",
+      "query": {
+        "apl": "['mercury-production'] | where body == 'refresh_token_reuse_detected' | summarize detections = count() by bin_auto(_time)"
+      },
+      "type": "TimeSeries"
+    },
+    {
+      "id": "sec-signin-fail",
+      "name": "Failed auth completions by route and status — auth_request split on url.path",
+      "query": {
+        "apl": "['mercury-production-server'] | where name == 'auth_request' | where ['attributes.http.response.status_code'] >= 400 | summarize attempts = count() by bin_auto(_time), route = tostring(['attributes.url.path']), status = tostring(['attributes.http.response.status_code'])"
+      },
+      "type": "TimeSeries"
+    },
+    {
+      "id": "sec-signin-detail",
+      "name": "Auth route outcomes by status — one span (auth_request), five routes, told apart by url.path",
+      "query": {
+        "apl": "['mercury-production-server'] | where name == 'auth_request' | summarize requests = count(), ok = countif(['attributes.http.response.status_code'] < 400), unauthorized = countif(['attributes.http.response.status_code'] == 401), conflict = countif(['attributes.http.response.status_code'] == 409), rate_limited = countif(['attributes.http.response.status_code'] == 429), server_error = countif(['attributes.http.response.status_code'] >= 500), last_seen = max(_time) by route = tostring(['attributes.url.path']) | order by requests desc"
+      },
+      "type": "Table"
+    },
+    {
+      "id": "sec-401",
+      "name": "Unauthorized, forbidden and rate-limited responses",
+      "query": {
+        "apl": "['mercury-production'] | where kind == 'server' | where ['attributes.http.response.status_code'] in (401, 403, 429) | summarize count() by bin_auto(_time), status = tostring(['attributes.http.response.status_code'])"
+      },
+      "type": "TimeSeries"
+    },
+    {
+      "id": "sec-auth-outcomes",
+      "name": "Auth operation outcomes — success / mapped_error / failure / cancelled",
+      "query": {
+        "apl": "['mercury-production'] | where name startswith 'auth_' | where isnotempty(tostring(['attributes.custom']['merkur.outcome'])) | summarize count() by bin_auto(_time), outcome = tostring(['attributes.custom']['merkur.outcome'])"
+      },
+      "type": "TimeSeries"
+    },
+    {
+      "id": "sec-ratelimit",
+      "name": "Rate limiter degradation — the limiter failing open is a security event",
+      "query": {
+        "apl": "['mercury-production'] | where body in ('rate_limit_redis_error','rate_limit_refund_failed') | summarize count() by bin_auto(_time), body"
+      },
+      "type": "TimeSeries"
+    },
+    {
+      "id": "sec-daemon-auth",
+      "name": "Daemon HTTP identity-proof refusals — verifier nulls are not failed spans",
+      "query": {
+        "apl": "['mercury-production-server'] | where body == 'daemon_http_authentication_rejected' | summarize rejected = count() by bin_auto(_time)"
+      },
+      "type": "TimeSeries"
+    },
+    {
+      "id": "sec-revocation",
+      "name": "Session issuance outcomes",
+      "query": {
+        "apl": "['mercury-production'] | where name startswith 'session_' | where isnotempty(tostring(['attributes.custom']['merkur.outcome'])) | summarize count() by bin_auto(_time), outcome = tostring(['attributes.custom']['merkur.outcome'])"
+      },
+      "type": "TimeSeries"
+    },
+    {
+      "id": "sec-edge-auth",
+      "name": "Edge-side handshake and preface rejections — what never got past the relay",
+      "query": {
+        "apl": "['mercury-production-edge'] | where body startswith 'edge: session handshake failed' or body startswith 'edge: invalid routing preface' or body startswith 'edge: routing preface timed out' | extend kind_of = case(body startswith 'edge: session handshake failed', 'handshake_failed', body startswith 'edge: routing preface timed out', 'preface_timeout', 'invalid_preface') | summarize events = count() by bin_auto(_time), kind_of"
+      },
+      "type": "TimeSeries"
+    },
+    {
+      "id": "sec-security-logs",
+      "name": "Security log events — both Effect-native and synchronous logger records",
+      "query": {
+        "apl": "['mercury-production'] | where isnotempty(body) | where body in ('refresh_token_reuse_detected', 'rate_limit_redis_error', 'rate_limit_refund_failed', 'daemon_control_registered', 'daemon_control_unmatched_command_ack', 'daemon_control_ping_timeout', 'expired_tokens_cleaned') | extend ctx = parse_json(tostring(['attributes.__merkur_context_json'])) | summarize events = count(), last_seen = max(_time) by body, severity, scope = tostring(['attributes.scope']) | order by last_seen desc"
+      },
+      "type": "Table"
+    },
+    {
+      "id": "sec-session-join",
+      "name": "Session id joined across server and edge",
+      "query": {
+        "apl": "['mercury-production'] | where isnotempty(tostring(['attributes.custom']['merkur.session.id'])) | extend ms = duration / 1ms | summarize services = make_set(['service.name']), spans = make_set(name), first_seen = min(_time), total_ms = sum(ms) by session = tostring(['attributes.custom']['merkur.session.id']) | order by first_seen desc | limit 30"
+      },
+      "type": "Table"
+    },
+    {
+      "id": "sec-control-rejected",
+      "name": "Daemon control-link authentication rejections — exported log events",
+      "query": {
+        "apl": "['mercury-production-server'] | where body == 'daemon_control_authentication_failed' | summarize rejections = count() by bin_auto(_time)"
+      },
+      "type": "TimeSeries"
+    },
+    {
+      "id": "sec-email-operations",
+      "name": "Email-code delivery and delegated-browser operations by route",
+      "query": {
+        "apl": "['mercury-production-server'] | where kind == 'server' | where ['attributes.url.path'] startswith '/api/auth/' or ['attributes.url.path'] startswith '/api/browser-sessions' | summarize requests = count(), refused = countif(['attributes.http.response.status_code'] >= 400) by bin_auto(_time), route = tostring(['attributes.url.path'])"
+      },
+      "type": "TimeSeries"
+    }
+  ],
+  "description": "Authentication and session-integrity events from Merkur's current route spans and exported logs. auth_request is split by url.path. Both Effect-native and synchronous logger records reach Axiom. Daemon HTTP authorization and control-link authentication are distinct surfaces. Counts describe exported events; trace sampling can bias span distributions.\n\nCounter charts show observed increments: map increase runs before align and group. A new cumulative series has no preceding baseline, so its first increment is not reconstructed. Missing data is not evidence of zero events.\n\nEvents/APL populations describe exported telemetry and can be biased by tail sampling. Metrics/MPL reports are unsampled rollups. Data absence is not zero. Edge slots and attachment lifetimes count lanes and peers, not distinct product sessions.",
+  "layout": [
+    {
+      "h": 4,
+      "i": "sec-reuse",
+      "w": 6,
+      "x": 0,
+      "y": 0
+    },
+    {
+      "h": 4,
+      "i": "sec-signin-fail",
+      "w": 6,
+      "x": 6,
+      "y": 0
+    },
+    {
+      "h": 4,
+      "i": "sec-signin-detail",
+      "w": 12,
+      "x": 0,
+      "y": 4
+    },
+    {
+      "h": 4,
+      "i": "sec-401",
+      "w": 6,
+      "x": 0,
+      "y": 8
+    },
+    {
+      "h": 4,
+      "i": "sec-auth-outcomes",
+      "w": 6,
+      "x": 6,
+      "y": 8
+    },
+    {
+      "h": 4,
+      "i": "sec-daemon-auth",
+      "w": 6,
+      "x": 0,
+      "y": 12
+    },
+    {
+      "h": 4,
+      "i": "sec-ratelimit",
+      "w": 6,
+      "x": 6,
+      "y": 12
+    },
+    {
+      "h": 4,
+      "i": "sec-edge-auth",
+      "w": 6,
+      "x": 0,
+      "y": 16
+    },
+    {
+      "h": 4,
+      "i": "sec-revocation",
+      "w": 6,
+      "x": 6,
+      "y": 16
+    },
+    {
+      "h": 4,
+      "i": "sec-security-logs",
+      "w": 12,
+      "x": 0,
+      "y": 20
+    },
+    {
+      "h": 5,
+      "i": "sec-session-join",
+      "w": 12,
+      "x": 0,
+      "y": 24
+    },
+    {
+      "h": 5,
+      "i": "sec-control-rejected",
+      "w": 12,
+      "x": 0,
+      "y": 29
+    },
+    {
+      "h": 5,
+      "i": "sec-email-operations",
+      "w": 12,
+      "x": 0,
+      "y": 34
+    }
+  ],
+  "name": "Merkur — Auth & Security",
+  "refreshTime": 60,
+  "schemaVersion": 2,
+  "timeWindowEnd": "qr-now",
+  "timeWindowStart": "qr-now-24h"
+}

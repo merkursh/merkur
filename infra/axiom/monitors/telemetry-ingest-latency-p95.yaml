@@ -1,0 +1,18 @@
+name: "Merkur — telemetry ingest latency p95"
+description: >-
+  POST /api/telemetry/perf blocks on an outbound fetch to Axiom's native ingest API inside the
+  request, so its latency is a direct read on that dependency. It is the second-busiest route
+  on the server at roughly 15,500 requests a day and currently runs p95 122ms because every
+  one of those fetches fails. Once profiling ingest is fixed this should drop sharply; if it
+  climbs instead, the server is spending user-visible request time on telemetry.
+interval_minutes: 15
+range_minutes: 30
+operator: Above
+threshold: 400
+apl: |-
+  ['mercury-production']
+  | where name == 'browser_perf_ingest'
+  | extend ms = duration / 1ms
+  | summarize n = count(), p95 = percentile(ms, 95)
+  | where n >= 30
+  | project ingest_p95_ms = round(p95, 1)

@@ -1,0 +1,494 @@
+{
+  "charts": [
+    {
+      "id": "gs-verdict",
+      "name": "Opt-in link report quality % — heartbeat reports, not user-minutes",
+      "query": {
+        "apl": "['mercury-production'] | where name == 'browser_link_report' | extend q = tostring(['attributes.custom']['merkur.session_quality']) | where q in ('good', 'degraded', 'bad') | summarize good_pct = 100.0 * countif(q == 'good') / count(), degraded_pct = 100.0 * countif(q == 'degraded') / count(), bad_pct = 100.0 * countif(q == 'bad') / count() by bin_auto(_time)"
+      },
+      "sectionId": "a1b2c3d4-0001-4a11-8b11-000000000001",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "gs-verdict-vol",
+      "name": "Opt-in link reports by quality — normally one report per 2s heartbeat",
+      "query": {
+        "apl": "['mercury-production'] | where name == 'browser_link_report' | extend q = tostring(['attributes.custom']['merkur.session_quality']) | extend verdict = iff(isempty(q), 'unlabelled', q) | summarize windows = count() by bin_auto(_time), verdict"
+      },
+      "sectionId": "a1b2c3d4-0001-4a11-8b11-000000000001",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "gs-rtt",
+      "name": "Link RTT report maxima ms — p50 / p95 / p99 of nonzero reports",
+      "query": {
+        "apl": "['mercury-production'] | where name == 'browser_link_report' | extend rtt_ms = toint(['attributes.custom']['merkur.rtt_max_ms']) | where rtt_ms > 0 | summarize p50 = percentile(rtt_ms, 50), p95 = percentile(rtt_ms, 95), p99 = percentile(rtt_ms, 99) by bin_auto(_time)"
+      },
+      "sectionId": "a1b2c3d4-0001-4a11-8b11-000000000001",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "gs-ack",
+      "name": "ACK report medians ms — quantiles of bucket ceilings, not per-keystroke percentiles",
+      "query": {
+        "apl": "['mercury-production'] | where name == 'browser_link_report' | extend ack_ms = toint(['attributes.custom']['merkur.input_ack_p50_ms']) | where ack_ms > 0 | summarize p50 = percentile(ack_ms, 50), p95 = percentile(ack_ms, 95), typing_windows = count() by bin_auto(_time)"
+      },
+      "sectionId": "a1b2c3d4-0001-4a11-8b11-000000000001",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "gs-degraded",
+      "name": "Degraded heartbeat samples % — snapshot request within the previous 5s",
+      "query": {
+        "apl": "['mercury-production'] | where name == 'browser_link_report' | summarize samples = sum(toint(['attributes.custom']['merkur.sample_count'])), degraded = sum(toint(['attributes.custom']['merkur.degraded_samples'])) by bin_auto(_time) | where samples > 0 | project _time, degraded_pct = 100.0 * degraded / samples"
+      },
+      "sectionId": "a1b2c3d4-0001-4a11-8b11-000000000001",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "gs-path",
+      "name": "Transport path mix — count per 5m; is the direct upgrade carrying traffic?",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_browser_link_path_total | where `deployment.environment.name` == \"production\" | map increase | align to 5m using sum | group by key using sum"
+      },
+      "sectionId": "a1b2c3d4-0001-4a11-8b11-000000000001",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "gs-session-sr",
+      "name": "Session request outcomes % — cancelled is a user action, not a failure",
+      "query": {
+        "apl": "['mercury-production'] | where name == 'session_request' | extend o = tostring(['attributes.custom']['merkur.outcome']), st = toint(['attributes.http.response.status_code']) | where o != 'cancelled' | summarize success_pct = round(100.0 * countif(o == 'success') / count(), 2), error_pct = round(100.0 * countif(o == 'failure' or (o == 'mapped_error' and st >= 500)) / count(), 2), client_4xx_pct = round(100.0 * countif(o == 'mapped_error' and st < 500) / count(), 2), attempts = count() by bin_auto(_time)"
+      },
+      "sectionId": "a1b2c3d4-0002-4a11-8b11-000000000002",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "gs-session-lat",
+      "name": "Session request duration ms — p50 / p95 / p99",
+      "query": {
+        "apl": "['mercury-production'] | where name == 'session_request' | extend ms = duration / 1ms | summarize p50 = percentile(ms, 50), p95 = percentile(ms, 95), p99 = percentile(ms, 99) by bin_auto(_time)"
+      },
+      "sectionId": "a1b2c3d4-0002-4a11-8b11-000000000002",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "gs-product-ops",
+      "name": "Product operations — errors are failure OR 5xx mapped_error, telemetry paths excluded",
+      "query": {
+        "apl": "['mercury-production'] | where ['service.name'] == 'merkur-server' and kind == 'server' | extend o = tostring(['attributes.custom']['merkur.outcome']), st = toint(['attributes.http.response.status_code']) | where isnotempty(o) | where name !in ('browser_link_report', 'browser_perf_ingest', 'daemon_perf_report', 'browser_upgrade_report', 'browser_error_report', 'daemon_trace_relay', 'browser_trace_relay', 'edge_register', 'daemon_authorize') | extend ms = duration / 1ms | summarize calls = count(), errors = countif(o == 'failure' or (o == 'mapped_error' and st >= 500)), client_4xx = countif(o == 'mapped_error' and st < 500), p50_ms = round(percentile(ms, 50), 1), p95_ms = round(percentile(ms, 95), 1), p99_ms = round(percentile(ms, 99), 1) by operation = name | extend error_pct = round(100.0 * errors / calls, 2) | top 20 by calls"
+      },
+      "sectionId": "a1b2c3d4-0002-4a11-8b11-000000000002",
+      "type": "Table"
+    },
+    {
+      "id": "gs-failures",
+      "name": "Failure detail — tagged error plus the message that explains it",
+      "query": {
+        "apl": "['mercury-production'] | where isnotempty(body) | where severity == 'error' or body endswith '_failed' | extend ctx = parse_json(tostring(['attributes.__merkur_context_json'])) | summarize failures = count(), last_seen = max(_time) by ['service.name'], body, error_tag = tostring(ctx['errorTag']), detail = tostring(ctx['error']) | top 20 by failures"
+      },
+      "sectionId": "a1b2c3d4-0002-4a11-8b11-000000000002",
+      "type": "Table"
+    },
+    {
+      "id": "gs-ready",
+      "name": "Server ready — 1 only when every readiness component is healthy",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_server_ready | where `deployment.environment.name` == \"production\" | align to 5m using min | group using min"
+      },
+      "sectionId": "a1b2c3d4-0002-4a11-8b11-000000000002",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "gs-perf-ingest",
+      "name": "Browser profiling ingest — count per 5m; 'accepted' must dominate",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_browser_perf_ingest_total | where `deployment.environment.name` == \"production\" | map increase | align to 5m using sum | group by key using sum"
+      },
+      "sectionId": "a1b2c3d4-0003-4a11-8b11-000000000003",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "gs-link-intake",
+      "name": "Report intake outcomes — count per 5m; a telemetry view that hides its own rate limiting is lying",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_browser_link_reports_total | where `deployment.environment.name` == \"production\" | map increase | align to 5m using sum | group by key using sum"
+      },
+      "sectionId": "a1b2c3d4-0003-4a11-8b11-000000000003",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "gs-perf-rows",
+      "name": "Profiling rows forwarded — observed increments per 5m; mercury-perf intake",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_browser_perf_rows_total | where `deployment.environment.name` == \"production\" | map increase | align to 5m using sum | group using sum"
+      },
+      "sectionId": "a1b2c3d4-0003-4a11-8b11-000000000003",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "gs-freshness",
+      "name": "Last observed log/span by service — opt-in and sampling affect volume",
+      "query": {
+        "apl": "['mercury'] | summarize events = count(), last_event = max(_time) by ['service.name'], signal = iff(isnotempty(body), 'log', 'span'), env = tostring(['resource.deployment.environment.name']) | order by last_event desc"
+      },
+      "sectionId": "a1b2c3d4-0003-4a11-8b11-000000000003",
+      "type": "Table"
+    },
+    {
+      "id": "gs-volume-mix",
+      "name": "Ingest volume by class — the Elysia lifecycle spans are gone; what is left is what is paid for",
+      "query": {
+        "apl": "['mercury'] | extend cls = case(['service.name'] != 'merkur-server', tostring(['service.name']), name == 'redis.operation', 'redis', name == 'server.health.refresh' or name startswith 'health.', 'health_probe', name in ('browser_link_report', 'browser_perf_ingest', 'daemon_perf_report', 'browser_upgrade_report', 'browser_error_report', 'daemon_trace_relay', 'browser_trace_relay'), 'telemetry_self', isnotempty(body), 'server_log', 'product') | summarize events = count() by bin_auto(_time), cls"
+      },
+      "sectionId": "a1b2c3d4-0003-4a11-8b11-000000000003",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "gs-sampling",
+      "name": "Tail-sampling decisions — count per 15m; a trace absent from Axiom is explained here or nowhere",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_trace_sampling_total | where `deployment.environment.name` == \"production\" | map increase | align to 15m using sum | group by key using sum"
+      },
+      "sectionId": "a1b2c3d4-0003-4a11-8b11-000000000003",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "gs-trace-relay",
+      "name": "Daemon and browser span relay — no vendor token leaves the server, so nothing arrives without it",
+      "query": {
+        "apl": "['mercury'] | where ['service.name'] == 'merkur-server' | where name in ('daemon_trace_relay', 'browser_trace_relay') or body in ('daemon_trace_forward_failed', 'browser_trace_forward_failed', 'browser_perf_forward_failed') | summarize daemon_relayed = countif(name == 'daemon_trace_relay'), browser_relayed = countif(name == 'browser_trace_relay'), forward_failed = countif(isnotempty(body)) by bin_auto(_time)"
+      },
+      "sectionId": "a1b2c3d4-0003-4a11-8b11-000000000003",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "gs-browser-errors",
+      "name": "Browser failure reports by source and class",
+      "query": {
+        "apl": "['mercury-production'] | where name == 'browser_error_report' | extend src = tostring(['attributes.custom']['merkur.error_source']), knd = tostring(['attributes.custom']['merkur.error_kind']) | where isnotempty(src) | summarize reports = count(), last_seen = max(_time) by source = src, kind = knd | order by reports desc | limit 25"
+      },
+      "sectionId": "a1b2c3d4-0003-4a11-8b11-000000000003",
+      "type": "Table"
+    },
+    {
+      "id": "gs-edge-pairing",
+      "name": "Sum of per-replica peak paired lane slots per 5m, by region",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_edge_sessions_paired | where `deployment.environment.name` == \"production\" | align to 5m using max | group by `merkur.edge.region` using sum"
+      },
+      "sectionId": "a1b2c3d4-0004-4a11-8b11-000000000004",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "gs-pairfail",
+      "name": "Half-paired sessions pruned — a counterpart that never arrived, per event from the log",
+      "query": {
+        "apl": "['mercury-production-edge'] | where body startswith 'edge: expired half-paired' | summarize pruned = sum(['attributes.pruned']), sweeps = count() by bin_auto(_time)"
+      },
+      "sectionId": "a1b2c3d4-0004-4a11-8b11-000000000004",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "gs-quic-loss",
+      "name": "QUIC lost-packet totals reported at teardown — increments per 15m by role",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_edge_quic_packets_lost_total | where `deployment.environment.name` == \"production\" | map increase | align to 15m using sum | group by role using sum"
+      },
+      "sectionId": "a1b2c3d4-0004-4a11-8b11-000000000004",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "gs-upgrade-winner",
+      "name": "Direct-upgrade winner per attempt — observed increments per 15m",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_browser_upgrade_winner_total | where `deployment.environment.name` == \"production\" | map increase | align to 15m using sum | group by key using sum"
+      },
+      "sectionId": "a1b2c3d4-0004-4a11-8b11-000000000004",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "gs-upgrade-disp",
+      "name": "Offered candidate dispositions — count per 15m; no_settle is the filtered-path signal",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_browser_upgrade_candidate_disposition_total | where `deployment.environment.name` == \"production\" | map increase | align to 15m using sum | group by key using sum"
+      },
+      "sectionId": "a1b2c3d4-0004-4a11-8b11-000000000004",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "gs-daemon-waste",
+      "name": "Row versions superseded without an application ACK / row versions sent %",
+      "query": {
+        "apl": "['mercury-production'] | where name == 'daemon_perf_report' | extend sent = toint(['attributes.custom']['merkur.row_versions_sent']), waste = toint(['attributes.custom']['merkur.row_versions_superseded_unapplied']) | where isnotnull(sent) | summarize waste_pct = round(100.0 * sum(waste) / sum(sent), 2), rows_sent = sum(sent) by bin_auto(_time) | where rows_sent > 0"
+      },
+      "sectionId": "a1b2c3d4-0004-4a11-8b11-000000000004",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "gs-metric-freshness",
+      "name": "Readiness by reporting process — stale or absent exporters need investigation",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_server_ready | where `deployment.environment.name` == \"production\" | align to 1m using min"
+      },
+      "sectionId": "a1b2c3d4-0003-4a11-8b11-000000000003",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "gs-recovery-outcomes",
+      "name": "Opt-in recovery attempts by trigger and terminal outcome",
+      "query": {
+        "apl": "['mercury-perf'] | where kind == 'recovery_outcome' | summarize attempts = count() by bin_auto(_time), recovery_trigger, recovery_end_reason"
+      },
+      "sectionId": "a1b2c3d4-0001-4a11-8b11-000000000001",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "gs-browser-error-occurrences",
+      "name": "Reported browser failure occurrences — includes coalesced repeats, observed increments",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_browser_errors_total | where `deployment.environment.name` == \"production\" | map increase | align to 5m using sum | group using sum"
+      },
+      "sectionId": "a1b2c3d4-0001-4a11-8b11-000000000001",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "gs-browser-error-classes",
+      "name": "Browser failure reports by source and class — unsampled observed increments",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_browser_error_total | where `deployment.environment.name` == \"production\" | map increase | align to 5m using sum | group by key using sum"
+      },
+      "sectionId": "a1b2c3d4-0001-4a11-8b11-000000000001",
+      "type": "TimeSeries"
+    }
+  ],
+  "description": "Current product, transport and telemetry signals. Browser quality describes opt-in heartbeat reports, normally every 2s, not sessions or user-minutes. Slow sends can fold multiple samples into one report. RTT panels show quantiles of nonzero report maxima; ACK summaries are bucket-quantised report medians. Exact observed input ACK timing lives on Browser Profiling. Display snapshot requests set the degraded-sample flag. Trace/log freshness, sampling and forwarding are independent signals.\n\nCounter charts show observed increments: map increase runs before align and group. A new cumulative series has no preceding baseline, so its first increment is not reconstructed. Missing data is not evidence of zero events.\n\nEvents/APL populations describe exported telemetry and can be biased by tail sampling. Metrics/MPL reports are unsampled rollups. Data absence is not zero. Edge slots and attachment lifetimes count lanes and peers, not distinct product sessions.",
+  "layout": [
+    {
+      "h": 4,
+      "i": "gs-verdict",
+      "w": 8,
+      "x": 0,
+      "y": 0
+    },
+    {
+      "h": 4,
+      "i": "gs-verdict-vol",
+      "w": 4,
+      "x": 8,
+      "y": 0
+    },
+    {
+      "h": 4,
+      "i": "gs-rtt",
+      "w": 6,
+      "x": 0,
+      "y": 4
+    },
+    {
+      "h": 4,
+      "i": "gs-ack",
+      "w": 6,
+      "x": 6,
+      "y": 4
+    },
+    {
+      "h": 4,
+      "i": "gs-degraded",
+      "w": 6,
+      "x": 0,
+      "y": 8
+    },
+    {
+      "h": 4,
+      "i": "gs-path",
+      "w": 6,
+      "x": 6,
+      "y": 8
+    },
+    {
+      "h": 4,
+      "i": "gs-session-sr",
+      "w": 6,
+      "x": 0,
+      "y": 12
+    },
+    {
+      "h": 4,
+      "i": "gs-session-lat",
+      "w": 6,
+      "x": 6,
+      "y": 12
+    },
+    {
+      "h": 4,
+      "i": "gs-ready",
+      "w": 4,
+      "x": 0,
+      "y": 16
+    },
+    {
+      "h": 4,
+      "i": "gs-product-ops",
+      "w": 8,
+      "x": 4,
+      "y": 16
+    },
+    {
+      "h": 4,
+      "i": "gs-failures",
+      "w": 12,
+      "x": 0,
+      "y": 20
+    },
+    {
+      "h": 4,
+      "i": "gs-perf-ingest",
+      "w": 4,
+      "x": 0,
+      "y": 24
+    },
+    {
+      "h": 4,
+      "i": "gs-link-intake",
+      "w": 4,
+      "x": 4,
+      "y": 24
+    },
+    {
+      "h": 4,
+      "i": "gs-perf-rows",
+      "w": 4,
+      "x": 8,
+      "y": 24
+    },
+    {
+      "h": 4,
+      "i": "gs-volume-mix",
+      "w": 7,
+      "x": 0,
+      "y": 28
+    },
+    {
+      "h": 4,
+      "i": "gs-freshness",
+      "w": 5,
+      "x": 7,
+      "y": 28
+    },
+    {
+      "h": 4,
+      "i": "gs-sampling",
+      "w": 6,
+      "x": 0,
+      "y": 32
+    },
+    {
+      "h": 4,
+      "i": "gs-trace-relay",
+      "w": 6,
+      "x": 6,
+      "y": 32
+    },
+    {
+      "h": 4,
+      "i": "gs-browser-errors",
+      "w": 12,
+      "x": 0,
+      "y": 36
+    },
+    {
+      "h": 4,
+      "i": "gs-edge-pairing",
+      "w": 6,
+      "x": 0,
+      "y": 44
+    },
+    {
+      "h": 4,
+      "i": "gs-pairfail",
+      "w": 6,
+      "x": 6,
+      "y": 44
+    },
+    {
+      "h": 4,
+      "i": "gs-quic-loss",
+      "w": 4,
+      "x": 0,
+      "y": 48
+    },
+    {
+      "h": 4,
+      "i": "gs-upgrade-winner",
+      "w": 4,
+      "x": 4,
+      "y": 48
+    },
+    {
+      "h": 4,
+      "i": "gs-upgrade-disp",
+      "w": 4,
+      "x": 8,
+      "y": 48
+    },
+    {
+      "h": 4,
+      "i": "gs-daemon-waste",
+      "w": 12,
+      "x": 0,
+      "y": 52
+    },
+    {
+      "h": 5,
+      "i": "gs-metric-freshness",
+      "w": 12,
+      "x": 0,
+      "y": 56
+    },
+    {
+      "h": 5,
+      "i": "gs-recovery-outcomes",
+      "w": 12,
+      "x": 0,
+      "y": 61
+    },
+    {
+      "h": 5,
+      "i": "gs-browser-error-occurrences",
+      "w": 12,
+      "x": 0,
+      "y": 66
+    },
+    {
+      "h": 5,
+      "i": "gs-browser-error-classes",
+      "w": 12,
+      "x": 0,
+      "y": 71
+    }
+  ],
+  "name": "Merkur — Golden Signals",
+  "refreshTime": 60,
+  "schemaVersion": 2,
+  "sections": [
+    {
+      "id": "a1b2c3d4-0001-4a11-8b11-000000000001",
+      "title": "1 · Are users having a good time?"
+    },
+    {
+      "id": "a1b2c3d4-0002-4a11-8b11-000000000002",
+      "title": "2 · Is the product working?"
+    },
+    {
+      "id": "a1b2c3d4-0003-4a11-8b11-000000000003",
+      "title": "3 · Is the telemetry telling the truth?"
+    },
+    {
+      "id": "a1b2c3d4-0004-4a11-8b11-000000000004",
+      "title": "4 · Transport and edge"
+    }
+  ],
+  "timeWindowEnd": "qr-now",
+  "timeWindowStart": "qr-now-6h"
+}

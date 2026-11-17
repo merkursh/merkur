@@ -1,4 +1,5 @@
-# Merkur's infrastructure: the Hetzner hosts and the Cloudflare zone.
+# Merkur's infrastructure: the Hetzner hosts, the Cloudflare zone and the Axiom
+# organization.
 #
 # Run it through `scripts/tofu.sh`, which reads every credential from the
 # macOS Keychain. State lives in Cloudflare R2 (EU jurisdiction), encrypted
@@ -18,6 +19,10 @@ terraform {
     tls = {
       source  = "hashicorp/tls"
       version = "~> 4.0"
+    }
+    axiom = {
+      source  = "axiomhq/axiom"
+      version = "~> 1.9"
     }
   }
 
@@ -59,4 +64,8 @@ provider "hcloud" {
 
 provider "cloudflare" {
   api_token = var.cloudflare_api_token
+}
+
+provider "axiom" {
+  api_token = var.axiom_api_token
 }

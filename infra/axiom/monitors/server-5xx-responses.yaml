@@ -1,0 +1,10 @@
+name: "Merkur — server 5xx responses"
+interval_minutes: 5
+range_minutes: 10
+operator: Above
+threshold: 0
+apl: |-
+  ['mercury-production-server']
+  | where ['kind'] == 'server'
+  | where ['attributes.http.response.status_code'] >= 500
+  | summarize count()

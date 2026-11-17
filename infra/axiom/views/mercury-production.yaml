@@ -1,0 +1,6 @@
+description: >-
+  Every production event in the mercury dataset, from any service. Monitors and dashboards
+  start here instead of repeating the environment filter.
+apl: |-
+  ['mercury']
+  | where ['resource.deployment.environment.name'] == 'production'

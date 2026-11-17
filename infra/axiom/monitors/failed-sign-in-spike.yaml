@@ -1,0 +1,18 @@
+name: "Merkur — failed sign-in spike"
+description: >-
+  401s completing a login or registration. Every auth route now shares one span named
+  'auth_request' and is distinguished by attributes.url.path — the old query matched 'POST
+  /api/auth/login/finish' and 'POST /api/auth/continue', Elysia auto-instrumentation span
+  names that stopped existing in the 2026-08-27 tracing cutover (and /api/auth/continue is not
+  a route at all). Refresh 401s are excluded on purpose: an expired refresh cookie is routine,
+  a failed credential is not.
+interval_minutes: 10
+range_minutes: 15
+operator: Above
+threshold: 20
+apl: |-
+  ['mercury-production-server']
+  | where name == 'auth_request'
+  | where ['attributes.url.path'] in ('/api/auth/login/finish', '/api/auth/register/finish')
+  | where ['attributes.http.response.status_code'] == 401
+  | summarize count()

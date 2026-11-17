@@ -1,0 +1,11 @@
+name: "Merkur — route failures"
+interval_minutes: 5
+range_minutes: 10
+operator: Above
+threshold: 0
+apl: |-
+  ['mercury-production-server']
+  | where kind == 'server'
+  | extend o = tostring(['attributes.custom']['merkur.outcome']), st = toint(['attributes.http.response.status_code'])
+  | where o == 'failure' or (o == 'mapped_error' and st >= 500)
+  | summarize count()

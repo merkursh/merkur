@@ -1,0 +1,7 @@
+name: "Merkur — trace ingest volume spike"
+interval_minutes: 30
+range_minutes: 60
+operator: Above
+threshold: 8000
+apl: |-
+  ['mercury'] | where isnotempty(span_id) and isempty(body) | summarize spans = count()

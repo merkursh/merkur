@@ -1,0 +1,15 @@
+name: "Merkur — edge certificate rotation failed"
+description: >-
+  Certificate rotation, hot-reload or identity-activation failure on the edge. Matches
+  'certificate' anywhere in the body: the previous 'startswith edge: certificate' filter
+  missed 'edge: pending certificate identity activation failed', which is the failure that
+  leaves the endpoint on a stale identity.
+interval_minutes: 15
+range_minutes: 60
+operator: Above
+threshold: 0
+apl: |-
+  ['mercury-production-edge']
+  | where body contains 'certificate'
+  | where body contains 'failed'
+  | summarize count()

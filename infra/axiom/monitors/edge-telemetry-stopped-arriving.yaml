@@ -1,0 +1,8 @@
+name: "Merkur — edge telemetry stopped arriving"
+interval_minutes: 15
+range_minutes: 30
+operator: Below
+threshold: 1
+apl: |-
+  ['mercury-production-edge']
+  | summarize count()

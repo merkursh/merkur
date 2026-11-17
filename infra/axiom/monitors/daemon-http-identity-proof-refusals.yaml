@@ -1,0 +1,13 @@
+name: "Merkur — daemon HTTP identity-proof refusals"
+description: >-
+  Unsampled rejection log from the daemon HTTP verifier. A null identity refuses the request
+  without raising an Effect failure; daemon_authorize failure spans describe infrastructure
+  errors instead. Requires the producer correction to be deployed.
+interval_minutes: 10
+range_minutes: 30
+operator: Above
+threshold: 3
+apl: |-
+  ['mercury-production-server']
+  | where body == 'daemon_http_authentication_rejected'
+  | summarize count()

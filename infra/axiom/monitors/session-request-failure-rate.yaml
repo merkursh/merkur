@@ -1,0 +1,12 @@
+name: "Merkur — session request failure rate"
+interval_minutes: 10
+range_minutes: 30
+operator: Above
+threshold: 2
+apl: |-
+  ['mercury-production']
+  | where name == 'session_request'
+  | extend o = tostring(['attributes.custom']['merkur.outcome']), st = toint(['attributes.http.response.status_code'])
+  | summarize attempts = count(), failures = countif(o == 'failure' or (o == 'mapped_error' and st >= 500))
+  | where attempts >= 20
+  | project failure_pct = round(100.0 * failures / attempts, 2)

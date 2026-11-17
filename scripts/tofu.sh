@@ -8,6 +8,8 @@ AWS_SECRET_ACCESS_KEY=$(secret r2-state-secret)
 TF_VAR_state_passphrase=$(secret tofu-state-passphrase)
 TF_VAR_hcloud_token=$(secret hcloud)
 TF_VAR_cloudflare_api_token=$(secret cloudflare-api-token)
+TF_VAR_axiom_api_token=$(secret axiom-api-token)
+TF_VAR_axiom_alert_email=$(secret axiom-alert-email)
 export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY TF_VAR_state_passphrase TF_VAR_hcloud_token \
-  TF_VAR_cloudflare_api_token
+  TF_VAR_cloudflare_api_token TF_VAR_axiom_api_token TF_VAR_axiom_alert_email
 exec tofu -chdir="$(dirname "$0")/../infra" "$@"

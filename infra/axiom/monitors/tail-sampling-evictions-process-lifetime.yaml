@@ -1,0 +1,7 @@
+name: "Merkur — tail-sampling evictions (process lifetime)"
+interval_minutes: 15
+range_minutes: 30
+operator: Above
+threshold: 0
+mpl: |-
+  `mercury-metrics`:merkur_trace_sampling_total | where `deployment.environment.name` == "production" and key == "evicted" | align using max | group using max

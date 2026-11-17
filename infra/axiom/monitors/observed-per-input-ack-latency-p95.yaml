@@ -1,0 +1,7 @@
+name: "Merkur — observed per-input ACK latency p95"
+interval_minutes: 10
+range_minutes: 30
+operator: Above
+threshold: 100
+apl: |-
+  ['mercury-perf'] | where kind == 'input_ack' | where isnotempty(merkur_session_id) | where input_seq > 0 | summarize ack_ms = min(at_ms), _time = min(_time) by merkur_session_id, input_seq | join kind=inner (['mercury-perf'] | where kind == 'input_sent' | where isnotempty(merkur_session_id) | summarize sent_ms = min(at_ms) by merkur_session_id, input_seq) on merkur_session_id, input_seq | extend rtt_ms = ack_ms - sent_ms | where rtt_ms >= 0 | summarize n = count(), p95_ms = percentile(rtt_ms, 95) | where n >= 30 | project p95_ms

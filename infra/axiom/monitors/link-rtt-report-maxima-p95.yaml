@@ -1,0 +1,13 @@
+name: "Merkur — link RTT report maxima p95"
+interval_minutes: 10
+range_minutes: 30
+operator: Above
+threshold: 150
+apl: |-
+  ['mercury-production']
+  | where name == 'browser_link_report'
+  | extend rtt_ms = toint(['attributes.custom']['merkur.rtt_max_ms'])
+  | where rtt_ms > 0
+  | summarize n = count(), p95 = percentile(rtt_ms, 95)
+  | where n >= 50
+  | project rtt_p95_ms = round(p95, 1)

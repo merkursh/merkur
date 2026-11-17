@@ -1,0 +1,10 @@
+name: "Merkur — Redis operation failures"
+interval_minutes: 5
+range_minutes: 15
+operator: Above
+threshold: 0
+apl: |-
+  ['mercury-production']
+  | where name == 'redis.operation'
+  | where ['error'] == true
+  | summarize count()

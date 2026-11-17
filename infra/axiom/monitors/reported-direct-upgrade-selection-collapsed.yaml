@@ -1,0 +1,16 @@
+name: "Merkur — reported direct upgrade selection collapsed"
+description: >-
+  All exported opt-in race reports. The current producer has no attempt ordinal; this is a
+  report-weighted selection fraction, not a first-attempt or fleet success rate.
+interval_minutes: 60
+range_minutes: 360
+operator: Below
+threshold: 15
+apl: |-
+  ['mercury-production']
+  | where name == 'browser_upgrade_report'
+  | extend outcome = tostring(['attributes.custom']['merkur.upgrade_outcome'])
+  | where outcome in ('selected', 'lost', 'failed')
+  | summarize attempts = count(), selected = countif(outcome == 'selected')
+  | where attempts >= 25
+  | project selected_pct = 100.0 * selected / attempts

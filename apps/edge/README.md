@@ -350,7 +350,7 @@ from `EDGE_REGISTRATION_KEYS_JSON`, which `parseEdgeRegistrationKeys`
 | `MERKUR_EDGE_IDENTITY_DIR` | required | Durable directory for the certificate, private key, and exclusive egress ledger. |
 | `RUST_LOG` | `info` | `tracing` env filter. |
 | `MERKUR_EDGE_OTLP_ENDPOINT` | unset | OTLP base URL. Presence is the master switch for telemetry; unset, the edge only logs. |
-| `MERKUR_EDGE_OTLP_TOKEN` | required with endpoint | Bearer token for the OTLP endpoint. |
+| `MERKUR_EDGE_OTLP_TOKEN` | required with endpoint | Bearer token for the OTLP endpoint; in production the ingest-only `merkur-edge-ingest` (`bash scripts/tofu.sh output -raw axiom_edge_token`). |
 | `MERKUR_EDGE_OTLP_DATASET` | required with endpoint | Dataset receiving traces and logs (`x-axiom-dataset`). |
 | `MERKUR_EDGE_OTLP_METRICS_DATASET` | unset | Dataset receiving metrics (`x-axiom-metrics-dataset`). Unset disables metrics only. |
 | `TELEMETRY_ENVIRONMENT` | `development` | `deployment.environment.name` resource attribute. |
@@ -489,7 +489,8 @@ bun run service-hosts render <host> <version> <server-origin> <dir>
 Adding a host: give it a public IPv4 that routes to exactly that machine, a floating IPv4
 assigned to it for the STUN responder's second observer, and its own IPv6 /64; generate a registration key and add it to the server's `EDGE_REGISTRATION_KEYS_JSON`;
 write `/etc/merkur/edge.secrets.env` (`MERKUR_EDGE_ATTACH_TICKET_KEY`,
-`MERKUR_EDGE_REGISTRATION_KEY`, `MERKUR_EDGE_OTLP_TOKEN`) and `/etc/merkur/stun.secrets.env`
+`MERKUR_EDGE_REGISTRATION_KEY`, and `MERKUR_EDGE_OTLP_TOKEN` from `bash scripts/tofu.sh output
+-raw axiom_edge_token`) and `/etc/merkur/stun.secrets.env`
 (`MERKUR_STUN_TICKET_KEY`), both mode 0600; add the deploy key to root's `authorized_keys`;
 add the host to `deploy/service-hosts.json` with its `ssh-ed25519` host key; and set the
 server's `STUN_SERVERS` to `bun run service-hosts stun-servers`. The next release installs
