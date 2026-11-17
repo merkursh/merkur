@@ -2,7 +2,7 @@
   "name": "merkur",
   "private": true,
   "license": "AGPL-3.0-only",
-  "packageManager": "pnpm@11.28.3",
+  "packageManager": "pnpm@11.28.11",
   "scripts": {
     "setup": "bun --bun --no-env-file run scripts/dev-setup.ts",
     "setup:hooks": "bun run scripts/secret-scanning.ts install",
