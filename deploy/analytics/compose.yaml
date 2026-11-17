@@ -46,7 +46,7 @@ services:
       - /var/lib/merkur-analytics/redis:/data
 
   backend:
-    image: ghcr.io/rybbit-io/rybbit-backend:v2.9.0
+    image: ghcr.io/rybbit-io/rybbit-backend:v2.9.2@sha256:e5fc900b59251f4e43f8caef600b0cfd26a63c7b1732e725900bf4ea2ab8a3d7
     restart: unless-stopped
     depends_on: [clickhouse, postgres, redis]
     env_file: /etc/merkur-analytics/secrets.env
