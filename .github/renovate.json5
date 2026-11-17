@@ -275,6 +275,12 @@
       enabled: false,
     },
     {
+      description: "The analytics ClickHouse follows the long-term-support releases (x.3 and x.8) Rybbit runs, plus 26.10's patches until 27.3 ships: ClickHouse does not promise an older release reads a newer one's data, so the line it moves to is the one it stays on",
+      matchFileNames: ['deploy/analytics/compose.yaml'],
+      matchDepNames: ['clickhouse/clickhouse-server'],
+      allowedVersions: '/^(\\d+\\.(3|8)\\.|26\\.10\\.)/',
+    },
+    {
       description: 'Solid is one release candidate across its packages',
       matchPackageNames: ['solid-js', '@solidjs/**'],
       groupName: 'Solid',
