@@ -218,6 +218,7 @@ async fn present(
                     | Output::TerminalUi(_)
                     | Output::Observation(_)
                     | Output::Path(_)
+                    | Output::RetryScheduled { .. }
                     | Output::GeometryState(_) => {}
                 }
             },

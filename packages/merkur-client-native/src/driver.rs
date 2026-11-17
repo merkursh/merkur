@@ -65,6 +65,12 @@ pub enum Output {
         bytes: Vec<u8>,
     },
     Status(Status),
+    /// A recovery attempt failed and the next waits out its backoff;
+    /// `failures` counts consecutive failures since the session was last
+    /// ready. What a host offers its own way out (Retry) on.
+    RetryScheduled {
+        failures: u32,
+    },
     /// Who owns the shared terminal's size, as the daemon last stated it.
     GeometryState(GeometryStatus),
     /// The daemon's animation clock, read within a round trip of `rtt_ms`
@@ -678,6 +684,7 @@ fn host_output(action: Action) -> Option<Output> {
             rtt_ms,
         },
         Action::Status(status) => Output::Status(status),
+        Action::RetryScheduled { failures } => Output::RetryScheduled { failures },
         Action::Path(path) => Output::Path(path),
         Action::Observation(observation) => Output::Observation(observation),
         _ => return None,

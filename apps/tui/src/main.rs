@@ -563,6 +563,9 @@ async fn run_headless(headless: Headless) -> ExitCode {
                 Some(Output::IssuanceRefused(error)) => {
                     emit(json!({ "event": "issuance_refused", "error": format!("{error:?}") }));
                 }
+                Some(Output::RetryScheduled { failures }) => {
+                    emit(json!({ "event": "retry_scheduled", "failures": failures }));
+                }
                 None => {
                     code = ExitCode::SUCCESS;
                     break;
