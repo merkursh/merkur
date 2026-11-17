@@ -123,8 +123,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/user-agent
       disposable-email-domains-js:
-        specifier: ^1.26.0
-        version: 1.26.0
+        specifier: ^2.0.0
+        version: 2.0.0
       effect:
         specifier: 'catalog:'
         version: 4.1.4
@@ -1642,8 +1642,8 @@ packages:
   devlop@1.1.0:
     resolution: {integrity: sha512-RWmIqhcFf1lRYBvNmr7qTNuyCt/7/ns2jbpp1+PalgE/rDQcBT0fioSMUpJ93irlUhC5hrg4cYqe6U+0ImW0rA==}
 
-  disposable-email-domains-js@1.26.0:
-    resolution: {integrity: sha512-pSqALZAiuw6HDC1HqhhtvShRnniUNObQ6kzwa5N280XbyxxCPBZnQQ7fO6Uk/CNTi4cAaKE1UZl3Mc30Zfj4UA==}
+  disposable-email-domains-js@2.0.0:
+    resolution: {integrity: sha512-wAFA5AbDXoTwhkDO99fKBHT0EH00lb8FHr5BighwU+9sCSCJYuwUGVZKZexs1lmzDuqcvd7gmBybrKSIaopahg==}
 
   duplexer@0.1.2:
     resolution: {integrity: sha512-jtD6YG370ZCIi/9GTaJKQxWTZD045+4R4hTk/x1UyoqadyJ9x9CgSi1RlVDQF8U2sxLLSnFkCaMihqljHIWgMg==}
@@ -3618,7 +3618,7 @@ snapshots:
     dependencies:
       dequal: 2.0.3
 
-  disposable-email-domains-js@1.26.0: {}
+  disposable-email-domains-js@2.0.0: {}
 
   duplexer@0.1.2: {}
 
