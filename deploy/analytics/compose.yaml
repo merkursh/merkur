@@ -69,7 +69,7 @@ services:
       - 127.0.0.1:3001:3001
 
   client:
-    image: ghcr.io/rybbit-io/rybbit-client:v2.9.0
+    image: ghcr.io/rybbit-io/rybbit-client:v2.9.2@sha256:9beb1cfe74bbb3bf7d7a74cf5d3b07639610637909f0dfafaa87d3a76b91ce2a
     restart: unless-stopped
     depends_on: [backend]
     environment:
