@@ -26,7 +26,7 @@ import path from 'node:path';
 const root = path.resolve(import.meta.dir, '..');
 
 /** The nightly whose Miri runs the targets. */
-const toolchain = 'nightly-2026-11-13';
+const toolchain = 'nightly-2026-11-17';
 
 interface Target {
   readonly package: string;
