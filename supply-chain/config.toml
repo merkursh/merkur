@@ -1653,11 +1653,6 @@ version = "0.3.104"
 criteria = "safe-to-deploy"
 notes = "Unaudited preexisting dependency; exemption applies only to this exact version."
 
-[[exemptions.webpki-root-certs]]
-version = "1.0.10"
-criteria = "safe-to-deploy"
-notes = "Unaudited preexisting dependency; exemption applies only to this exact version."
-
 [[exemptions.winapi]]
 version = "0.3.9"
 criteria = "safe-to-deploy"

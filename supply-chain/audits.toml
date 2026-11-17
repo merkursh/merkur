@@ -1,6 +1,510 @@
 
 # cargo-vet audits file
 
+[[audits.bit-vec]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-run"
+delta = "0.10.1 -> 0.10.2"
+notes = """
+No unsafe, build script, dependency, process or network change. Bitwise ops mask the
+last partial block inside `process` instead of filling it with ones and fixing it
+afterwards, so nand/nor/xnor change detection is correct; split_off no longer pushes
+a storage block beyond what the result's length needs. Tests are added for both.
+"""
+
+[[audits.cc]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "1.8.0 -> 1.11.2"
+notes = """
+Build-time compiler driver. No build script, no network use; find-msvc-tools rises to
+0.1.15 and a `compile-commands` feature is added, with no new dependency. Processes
+spawned remain the compiler, archiver and, new, Apple libtool, which gets a `.filelist`
+written next to the output library. Cargo variables are read from the env snapshot;
+new flags: `-march=x86-64` for GCC on x86_64 Linux, `-fsanitize=address` when
+CARGO_CFG_SANITIZE has it, opt-in prefix-map remaps. The new unsafe in the `parallel`
+reactor wraps pipe/fcntl, kqueue/kevent, pidfd, OpenSemaphoreA and
+WaitForMultipleObjects, with buffers and handles owned by the caller for each call.
+"""
+
+[[audits.clap]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-run"
+delta = "4.6.7 -> 4.6.8"
+notes = """
+Documentation and manifest changes only: intra-doc link cleanups, master -> main
+branch URLs, the clap_derive pin moves to =4.6.8, and dev-dependency bumps. No code,
+unsafe, build script, process or network change.
+"""
+
+[[audits.clap_lex]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-run"
+delta = "1.1.1 -> 1.1.2"
+notes = """
+Version bump, README license and contributing links pointed at the new tag, and the
+release-metadata changelog URL switched to the `{{repository}}` placeholder; automod
+dev-dependency bump. No code, unsafe, build script, process or network change.
+"""
+
+[[audits.const-oid]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.10.2 -> 0.10.3"
+notes = """
+No build script, unsafe, new dependency, process or network use. The arc decoder
+accumulates base-128 digits with checked_mul/checked_add and returns ArcTooBig on u32
+overflow, replacing a byte-count check that let five-byte arcs above u32::MAX truncate.
+The generated OID database gains RFC 6211 id-aa-cmsAlgorithmProtect
+(1.2.840.113549.1.9.52) under two names. The manifest excludes oiddbgen/; the rest is
+doc links and a regression test.
+"""
+
+[[audits.crc32fast]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "1.5.2 -> 1.5.5"
+notes = """
+build.rs unchanged; no new dependency, process or network use (dev-deps move to
+criterion and rand 0.10; CI workflows added). The crate now denies unsafe_code outside
+the SIMD modules. aarch64 adds a PMULL folding kernel behind runtime `aes` detection
+and splits input with safe slicing instead of `align_to`; every vector load indexes
+`a[..16]` first, so a miscounted length panics. On x86 the 16-byte load becomes a safe
+fn over a bounds-checked slice with SSE2 statically enabled, and the partial-block stack
+copy is replaced by safe overlapping integer loads. combine tables are const-evaluated.
+"""
+
+[[audits.crypto-bigint]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.7.9 -> 0.7.11"
+notes = """
+No build script, unsafe, process or network use; ctutils' minimum rises to 0.4.8 and the
+manifest gains a workspace table. bits()/bits_vartime() become deprecated aliases of
+bit_width(); word-level add, borrow-mask sub, leading/trailing-zero primitives move in
+from ctutils, with Hacker's Delight carry formulas and black_box on Thumb-1 and a fixed
+five-stage soft clz. Montgomery multiply carries are summed as half-words with stated
+bounds; safegcd's delta>0 uses a biased unsigned compare; mul_mod_special selects via
+Limb::select on arm. BoxedMontyForm gains a fixed-N squaring kernel for 24/27/32/35 limbs
+with loops bounded by public sizes only, checked against BigUint in new tests.
+"""
+
+[[audits.ctutils]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.4.5 -> 0.4.8"
+notes = """
+No build script, unsafe, process or network use; cmov's minimum rises to 0.5.4. Non-zero
+tests for u8/u16/u128 share one primitive that black_boxes the input on riscv32 and
+Thumb-1 and the result bit on Thumb-1; u8/u16 less-than widen to the u32 path on Thumb-1;
+CtLt routes through the hardened constructors on Thumb-1 (and u64 on riscv32), and CtGt is
+CtLt with swapped operands. Adds borrowing_sub_mask_u32/u64 sharing the existing
+black_boxed borrow computation. Signed ct_neg uses wrapping_neg, so MIN maps to MIN.
+"""
+
+[[audits.der]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.8.2 -> 0.8.3"
+notes = """
+No build script, unsafe, new dependency, process or network use. BER indefinite-length
+scanning becomes iterative with a 64-level depth cap and rejects primitive indefinite
+lengths; the reader nesting check now allows exactly 64. Binary REAL decoding checks the
+exponent octets are present instead of panicking. SetOfRef decodes each element as T and
+checks pairwise order; Document::decode requires a SEQUENCE. DerOrd for Tag, UtcTime and
+FlagSet compares encoded octets; Option(None, None) is Equal; ContextSpecific ValueOrd and
+bool TryFrom<AnyRef> no longer recurse into themselves. Adds the AsBitStringRef trait.
+"""
+
+[[audits.elliptic-curve]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.14.1 -> 0.14.3"
+notes = """
+No build script, unsafe, new dependency, process or network use; crypto-bigint's minimum
+rises to 0.7.8 and MSRV to 1.87. SecretKey::from_slice pads short slices at the
+most-significant end according to Curve::FIELD_ENDIANNESS, so little-endian curves copy
+into the low bytes; the big-endian offset subtraction is guarded by the length range
+check. The rest is rustdoc markup fixes and a little-endian test curve.
+"""
+
+[[audits.errno]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.3.14 -> 0.3.15"
+notes = """
+Target support only: NuttX joins the __errno list, Fuchsia and mlibc link
+__errno_location, target_os = "qnx" links __get_errno_ptr, plus a clippy::msrv attribute,
+doc links and a CI action bump. No build script, new dependency, process or network use;
+no new unsafe code.
+"""
+
+[[audits.find-msvc-tools]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.1.14 -> 0.1.15"
+notes = """
+Regenerated windows-sys bindings only. No build script, new dependency, process or
+network use. Adds kernel32 `OpenSemaphoreA` and `WaitForMultipleObjects` declarations
+through `windows_link::link!` plus the INFINITE, MAXIMUM_WAIT_OBJECTS, SYNCHRONIZE,
+WAIT_FAILED and WAIT_OBJECT_0 constants, re-exported for cc's Windows jobserver
+reactor. No code in this crate calls them.
+"""
+
+[[audits.flate2]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "1.1.10 -> 1.1.11"
+notes = """
+No build script, process or network use; zlib-rs minimum rises to 0.6.7. Write
+decoders now report UnexpectedEof on truncated streams, sync flush loops across full
+buffers, and output is drained by index instead of `Vec::drain`. Decompress::reset keeps
+window bits and gzip mode, asserts inflateReset2's result, and uses miniz_oxide
+FullReset so the window is cleared. zlib-rs gains compress_uninit/decompress_uninit
+forwarding to its own uninit APIs; the existing write_to_spare_capacity_of_vec clamps
+the length it sets to the Vec's capacity.
+"""
+
+[[audits.icu_collections]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "2.3.0 -> 2.4.0"
+notes = """
+Char16TrieIterator and TrieResult are deprecated in favour of Char16TrieCursor
+(step/value/is_empty) and an alloc-only iter2 walker; both use bounds-checked
+ZeroSlice::get. CodePointTrie stores a null_value, validated in try_new and passed to
+from_parts_unstable_unchecked_v1. Adds CodePointTrieBuilder, a port of ICU4C's
+umutablecptrie with no unsafe, and CodePointInversionList::position. No new unsafe, build
+script, new dependency, process or network use; utf8_iter's minimum rises to 1.0.4.
+try_alloc_map_value derives null_value from error_value (cptrie.rs:838), a logic bug.
+"""
+
+[[audits.icu_locale_core]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "2.3.0 -> 2.4.0"
+notes = """
+Doc-test and formatting changes only: examples that used unimplemented!() now construct
+values, imports are reordered and macro bodies reformatted. tinystr's minimum rises to
+0.8.5 and zerovec's to 0.11.9. No code, unsafe, build script, new dependency, process
+or network change.
+"""
+
+[[audits.icu_normalizer]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "2.3.0 -> 2.4.0"
+notes = """
+Unicode 18 update. Composition lookups move to Char16TrieCursor. The NFD, NFKD and
+UTS 46 constructors now reject data whose U+FFFD trie value lacks NON_ROUND_TRIP_MARKER,
+the invariant the UTF-8 fast path relies on before str::from_utf8_unchecked; the baked
+NFD and NFKD tries set it in both versions. The is_normalized sinks use error-reporting
+UTF-8/UTF-16 iterators, so ill-formed input is no longer reported as normalized. No new
+unsafe, build script, new dependency, process or network use; utf8_iter and utf16_iter
+minimums rise to 1.0.4.
+"""
+
+[[audits.icu_normalizer_data]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "2.3.0 -> 2.4.0"
+notes = """
+Generated data, regenerated from CLDR 49.0.0 and Unicode 18.0.0. With literals masked,
+the five changed .rs.data files differ from 2.3.0 only by the extra null_value argument
+to CodePointTrie::from_parts_unstable_unchecked_v1. U+FFFD keeps NON_ROUND_TRIP_MARKER in
+the NFD and NFKD tries, which icu_normalizer 2.4.0 checks. lib.rs adds version-tag
+macros. build.rs is unchanged. No new dependency, process or network use.
+"""
+
+[[audits.icu_properties]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "2.3.0 -> 2.4.0"
+notes = """
+Unicode 18 update. Adds the Block enumerated property (u16 newtype, TrieValue impl,
+name tables, data markers), and the UnicodeSet parser's :block= now reads Block data
+instead of two hard-coded ranges. New Script and JoiningGroup values; BlisSymbols is
+renamed Blissymbols with a deprecated alias. The parser carries code points as u32, so
+surrogate escapes work in sets and are rejected in strings. data/ ships
+PropertyValueAliases.txt and prop_numbers.txt, which no source file reads. No unsafe,
+build script, new dependency, process or network use; ICU minimums rise to 2.4.0.
+"""
+
+[[audits.icu_properties_data]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "2.3.0 -> 2.4.0"
+notes = """
+Generated data, regenerated from CLDR 49.0.0 and Unicode 18.0.0. With string and number
+literals masked, every changed .rs.data file matches 2.3.0 except for the extra
+null_value argument to CodePointTrie::from_parts_unstable_unchecked_v1 that
+icu_collections 2.4.0 adds. The four new Block files have the same structure as the
+existing enum and name files. lib.rs adds cldr_tag!, unicode_tag! and segmenter_lstm_tag!
+macros. build.rs is unchanged. No new dependency, process or network use.
+"""
+
+[[audits.icu_provider]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "2.3.1 -> 2.4.0"
+notes = """
+The export macro's supported_markers builds its BTreeSet with repeated insert calls
+instead of BTreeSet::from_iter over an array literal. Minimums rise to icu_locale_core
+2.4.0, yoke 0.8.4 and zerovec 0.11.9. No unsafe, build script, new dependency, process
+or network use.
+"""
+
+[[audits.itoa]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "1.0.18 -> 1.0.19"
+notes = """
+Replaces bounds-checked buf[offset] writes with get_unchecked_mut in the digit loops. No
+build script, new dependency, process or network use. Each index is in bounds: the buffer
+is the type's MAX_STR_LEN, offset starts at its length and drops by the digits written,
+which never exceed the type's decimal width; a signed buffer holds one byte more than the
+unsigned_abs digits, so the '-' lands at offset >= 0. Tests gain black_box and CI bumps.
+"""
+
+[[audits.libc]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.2.190 -> 0.2.191"
+notes = """
+FFI declarations only: Apple F_*NOSIGPIPE, ifaliasreq/in6_aliasreq and the SIOC ioctls
+derived from them (SIOCAIFADDR keeps its value), FreeBSD PT_*, Haiku AI_/NI_, Hurd
+POSIX_SPAWN_*, OpenBSD sensordev, QuRT isatty, WASI condattr clock calls, a FreeBSD aarch64
+gpregs/fpregs layout fix, Android prop_info as an extern type, Apple mach items no longer
+macOS-only, AIX f_fsid as c_ulong. build.rs adds three Emscripten cfgs set from the existing
+emcc -dumpversion probe, which runs only for Emscripten targets; no new process, network
+use or dependency.
+"""
+
+[[audits.lock_api]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.4.14 -> 0.5.0"
+notes = """
+API rewrite: raw lock methods return a Guard state that unlock consumes. Wrappers keep it
+in ManuallyDrop and take it once on unlock, map, into_arc or unlocked. Guard Send/Sync now
+come from fields: SharedGuardData is Send+Sync iff T: Sync; ExclusiveGuardData is Send iff
+T: Send and Sync iff T: Sync. Every bound is at least as strict as in 0.4. Adds Condvar
+over a RawCondvar trait. RawReentrantMutex stores the owner's guard in
+UnsafeCell<MaybeUninit>, touched only by the owner. Relock and upgrade/downgrade paths
+abort on panic. Drops RawRwLockRecursive and nightly. Edition 2024, MSRV 1.95. No build
+script, new runtime dependency, process or network use.
+"""
+
+[[audits.log]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.4.34 -> 0.4.35"
+notes = """
+Release-process change: CI workflow edits, a new publish.yml workflow and release-plz.toml,
+changelog and README badge. The only source change drops the html_root_url doc attribute.
+No build script, new dependency, process or network use; no unsafe code changes.
+"""
+
+[[audits.mio]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "1.2.4 -> 1.2.5"
+notes = """
+Adds wasm32-unknown-emscripten cfgs, marks waker events readable on NetBSD, OpenBSD and
+DragonFly, and rewrites the Windows NamedPipe; libc's minimum rises to 0.2.190. No build
+script, new dependency, process or network use. Each overlapped operation now owns a boxed
+repr(C) Op with the OVERLAPPED first; it is leaked to the kernel on submit and reclaimed
+with Box::from_raw once in its completion callback, or at once if submission fails.
+CancelIoEx gets the Op address under the Io lock, read_done sets the buffer length to the
+kernel's byte count within the reserved capacity, and iocp passes a mutable list pointer.
+"""
+
+[[audits.netdev]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.46.3 -> 0.47.0"
+notes = """
+No new dependency or network use; objc2 SystemConfiguration deps become macOS-only and
+build.rs now links SystemConfiguration on macOS only. Darwin/BSD routing-socket parsing
+drops pointer casts for bounds-checked byte slices plus `read_unaligned` of rt_msghdr
+within the length check. New illumos backend issues SIOCGLIFFLAGS/SIOCGLIFMTU ioctls on
+a 376-byte `lifreq` matching the size encoded in the request; iOS DNS uses
+res_9_ninit/getservers with a 552-byte state and MAXNS slots. BSD in6_ifreq is padded
+to the kernel's 288 bytes (const-asserted); Windows SendARP writes into a zeroed
+[u32; 2] and GetAdaptersAddresses into an aligned MaybeUninit adapter buffer.
+"""
+
+[[audits.openssl-probe]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.2.1 -> 0.2.2"
+notes = """
+Adds /etc/ssl/certs/ca-certificates.crt (SmartOS) to the illumos certificate search list
+and edits a Linux comment. No build script, new dependency, process or network use; no
+unsafe code changes.
+"""
+
+[[audits.opentelemetry]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.33.0 -> 0.33.1"
+notes = """
+No build script, unsafe code, dependency change, process or network use. Popping a
+context now moves its span, entries and observer view out of the RefCell borrow
+(ContextToDrop) so their destructors run after the borrow ends, fixing a panic when a
+value's Drop calls Context::current(). TraceState::from_str trims spaces and tabs
+around list members and skips empty members. The rest is documentation.
+"""
+
+[[audits.opentelemetry-appender-tracing]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.33.0 -> 0.33.1"
+notes = """
+Version bump only: the opentelemetry and (dev) opentelemetry_sdk minimums rise to
+0.33.1 and the changelog gains an entry. No source change, build script, unsafe code,
+new dependency, process or network use.
+"""
+
+[[audits.opentelemetry-http]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.33.0 -> 0.33.1"
+notes = """
+Version bump only: the opentelemetry minimum rises to 0.33.1 and the changelog gains an
+entry. No source change, build script, unsafe code, new dependency, process or network
+use.
+"""
+
+[[audits.opentelemetry-otlp]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.33.0 -> 0.33.1"
+notes = """
+Documentation and version bumps only: the README and crate docs declare the logs and
+metrics exporters stable, and the opentelemetry, opentelemetry-http,
+opentelemetry-proto and opentelemetry_sdk minimums rise to 0.33.1. No code change,
+build script, unsafe code, new dependency, process or network use.
+"""
+
+[[audits.opentelemetry-proto]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.33.0 -> 0.33.1"
+notes = """
+No build script, unsafe code, new dependency, process or network use. A new non-default
+file-descriptors feature include_bytes!s src/proto/tonic/descriptors.bin, a protobuf
+FileDescriptorSet of the OTLP protos; the tests/grpc_build.rs generator writes it with
+source_code_info stripped. The upstream opentelemetry-proto sources (.proto files, docs,
+CI config) are now packaged as inert data. Generated metrics code gains serde attributes
+(asInt as string, serde(default), flattened exemplar value) using existing serializers.
+Span grouping moves spans instead of cloning them.
+"""
+
+[[audits.opentelemetry_sdk]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.33.0 -> 0.33.1"
+notes = """
+No build script, unsafe code, process or network use; tracing and tracing-subscriber
+are added as dev-dependencies only. Histogram, Sum, LastValue and PrecomputedSum drop
+non-finite measurements. PeriodicReader logs export failures at error level and logs
+once from a Drop guard when its worker thread unwinds. SdkTracer ignores an invalid
+parent span context. Adds ParentBasedSampler, a ShouldSample that delegates to a
+per-branch sampler. The rest is tests and documentation.
+"""
+
+[[audits.parking_lot]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.12.5 -> 0.13.0"
+notes = """
+Port to lock_api 0.5 and parking_lot_core 0.10. Removes hardware lock elision (its inline
+asm) and the const_* constructors. Plain mutex and rwlock unlocks clear the held bit with
+fetch_sub, unpark only if PARKED_BIT was set, and clear PARKED_BIT under the bucket lock;
+be_fair handoff is gone. A RECURSIVE const parameter replaces recursive reads. Condvar
+becomes lock_api::Condvar over a new RawCondvar with the same requeue logic. The new
+unsafe is parking_lot_core calls with non-unwinding callbacks and Once's
+unwrap_unchecked() on a closure taken once. ci/miri.sh and .github ship unused. No build
+script, process or network use.
+"""
+
+[[audits.parking_lot_core]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.9.12 -> 0.10.0"
+notes = """
+Removes build.rs (a tsan cfg probe) and cfg-if; libc is added on WASI, redox_syscall moves
+to 0.9 and petgraph to 0.8. ThreadData queue fields move into an UnsafeCell that only the
+owner, or a holder of the bucket lock, touches. Links become Option<NonNull>.
+Park/unpark abort on unwind. Fairness timer and be_fair removed. Linux futex calls pass
+kernel-ABI timespecs (futex_time64 first on 32-bit); unpark handles are built before the
+release store. Apple waits use pthread_cond_timedwait_relative_np, and Windows uses
+LazyLock. WordLock uses strict-provenance AtomicPtr. Edition 2024, MSRV 1.95. No process
+or network use.
+"""
+
+[[audits.plist]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "1.10.1 -> 1.10.4"
+notes = '''
+No unsafe, build script, new dependency, process or network use. ASCII plist readers are
+always wrapped in BufReader; quoted strings are collected as bytes and decoded as UTF-8
+(with an error on invalid input), accept `\'`, and unquoted strings end at a newline
+and keep a leading `/`. The binary reader caches scalar objects of up to 8 bytes in a
+tag/content table beside the offset table, with bounds-checked object indices.
+'''
+
+[[audits.prost]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.14.4 -> 0.14.6"
+notes = """
+Version bump only: the optional prost-derive dependency moves to 0.14.6, and the README
+and html_root_url follow. No source change, build script, unsafe code, new dependency,
+process or network use.
+"""
+
+[[audits.prost-derive]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.14.4 -> 0.14.6"
+notes = """
+Proc macro. No build script, unsafe code, process or network use; the itertools upper
+bound widens to <=0.15. Generated map-field merge code now calls the existing
+prost::encoding::check_wire_type(LengthDelimited, wire_type) before merging.
+Ty::from_str matches the enumeration prefix with starts_with/strip_prefix instead of a
+byte slice, which panicked on non-ASCII input; the unwrap follows a starts_with check.
+"""
+
+[[audits.rand]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.10.3 -> 0.10.4"
+notes = """
+No build script, unsafe, new dependency, process or network use. UniformDuration gets a
+hand-written serde Deserialize that rejects sampler states new_inclusive cannot produce
+(offset >= 1e9, seconds carries that overflow u64, a Large seconds sampler whose max is
+not max_secs or that covers one value), fixing a panic in Duration::new on sampling; the
+Large seconds field becomes UniformInt<u64>. StdRng names ChaCha12Rng directly, and
+ThreadRng/StdRng docs add fork and VM snapshot caveats.
+"""
+
+[[audits.redox_syscall]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.5.18 -> 0.9.5"
+notes = """
+Redox-only; here only parking_lot_core uses it, under cfg(target_os = "redox"). Follows
+the kernel ABI: *at/_into syscalls, a Call trait for SYS_CALL with one fd or a packed fd
+list, new flag and verb enums, and the scheme module and Packet are removed. The new
+unsafe is syscall6 on aarch64 and riscv64, a hand-written x86 int 0x80 syscall6, extra
+r9/xmm clobbers on x86_64, and MmioPtr volatile/asm accessors. StdFsCallMeta::deref builds
+a &[u64] over a repr(C, packed) struct that may be misaligned. Dependencies unchanged.
+No build script, process or network use.
+"""
+
 [[audits.rustix]]
 who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
 criteria = "safe-to-deploy"
@@ -14,4 +518,285 @@ passes a null argument; 32-bit Linux uses the *32 uid/gid syscalls; IPV6 multica
 hops use the IPPROTO_IPV6 level; macOS fallocate allocates all or fails; padding
 fields become MaybeUninit wrappers. Each new unsafe block forwards the same
 syscall arguments or marks bytes the kernel reported written.
+"""
+
+[[audits.rustls-pki-types]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "1.15.1 -> 1.16.0"
+notes = """
+No build script, new dependency, process or network use. DnsName validation also rejects
+a final label of "0", or "0x"/"0X" followed by hex digits, per the WHATWG ends-in-a-number
+rule; parsed names drop one trailing dot, and into_owned() is added. The new unsafe block
+in strip_trailing_dot calls from_utf8_unchecked on a str minus its final ASCII '.' byte,
+which stays valid UTF-8. A base64 helper is renamed to match its behaviour, the PEM error
+text now states the existing 256 MB limit, and doc links change.
+"""
+
+[[audits.rustls-webpki]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.103.16 -> 0.103.17"
+notes = """
+No build script, unsafe, new dependency, process or network use. Certificate parsing
+records the RFC 6962 SCT list extension (OID 1.3.6.1.4.1.11129.2.4.2, hand-encoded and
+correct), requiring an OCTET STRING and at most one occurrence. A new pub sct module
+parses the TLS-encoded list with untrusted::Reader into log id and timestamp only, without
+verifying signatures, exposed via EndEntityCert::sct_log_timestamps. Adds spki_for_anchor
+and VerifiedPath::issuer_spki, which re-wrap a trust anchor's SPKI in a SEQUENCE.
+"""
+
+[[audits.schannel]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.1.29 -> 0.1.30"
+notes = """
+Adds CertStoreBuilder with a read_only option (CERT_STORE_READONLY_FLAG);
+CertStore::open_current_user and open_local_machine delegate to it with no extra flags, as
+before. No build script, new dependency, process or network use. The one CertOpenStore
+unsafe call passes the same arguments as the old code, with the NUL-terminated wide name
+alive across the call. Test fingerprint constants change.
+"""
+
+[[audits.serial2]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.2.38 -> 0.2.39"
+notes = """
+Adds SerialPort::close() to report close errors, and set_break returns Unsupported on
+Emscripten. No build script, new dependency, process or network use. The new unsafe blocks
+call libc::close on the fd from File::into_raw_fd (Unix) and CloseHandle on the handle from
+into_raw_handle (Windows); the File is consumed, so the descriptor is closed exactly once.
+"""
+
+[[audits.signal-hook]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.4.5 -> 0.4.6"
+notes = """
+flag::register, register_usize and the two register_conditional_* functions take any
+'static + Send + Sync T: BorrowSignalSafe<Atomic*> instead of an Arc, so &'static atomics
+can be registered. No build script, new dependency, process or network use. BorrowSignalSafe
+is a new unsafe trait requiring a signal-safe borrow; its two impls, for Arc<T> and
+&'static T, are plain derefs, and the handlers call low_level::register as before.
+"""
+
+[[audits.smallvec]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "1.16.3 -> 1.16.5"
+notes = """
+Comment rewrapping in src/lib.rs and formatting of README.md and Cargo.toml.orig; no code
+change. No build script, new dependency, process or network use; no unsafe code changes.
+"""
+
+[[audits.syn]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "3.0.9 -> 3.0.10"
+notes = """
+No unsafe, build script, new dependency, process or network use. The expression
+printer's fixup (src/fixup.rs) passes a flag to skip re-scanning a subexpression the
+caller has already scanned, which removes repeated work on deeply nested range
+expressions; the parenthesization result is unchanged, and test inputs for those cases
+are added. The rest is test helper updates for newer rustc_ast.
+"""
+
+[[audits.tinystr]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.8.4 -> 0.8.5"
+notes = """
+Adds a const TinyAsciiStr::default() that returns EMPTY, plus a Default impl;
+UnvalidatedTinyAsciiStr::default calls it. zerovec's minimum rises to 0.11.9. No
+unsafe, build script, new dependency, process or network use.
+"""
+
+[[audits.tokio]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "1.53.3 -> 1.54.1"
+notes = """
+1.54.0 release plus the 1.54.1 timer revert; MSRV rises to 1.85. No build script, new
+dependency, process or network use; tokio-util leaves dev-dependencies. New unsafe is
+Emscripten-only FFI (jspi.rs promise/timer/uname calls, a guard restoring the scheduler
+pointer), the Windows client open wrapping the CreateFileW handle in OwnedHandle so the
+error path closes it, and dispatch_event holding the existing token-to-ScheduledIo deref.
+The multi-thread inject queue moves behind its own mutex, removing its unsafe Synced API,
+and std Pin::as_deref_mut replaces an unsafe helper. A safe sharded spawn_blocking queue is
+selected by the TOKIO_UNSTABLE_SHARDED_BLOCKING_QUEUE env var even without tokio_unstable.
+"""
+
+[[audits.toml_datetime]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-run"
+delta = "1.1.2+spec-1.1.0 -> 1.1.3+spec-1.1.0"
+notes = """
+Adds a `size_hint` to the datetime MapAccess deserializer in src/de.rs, returning 1
+while the date is still pending and 0 after. Otherwise only the version changes. No
+unsafe, build script, dependency, process or network change.
+"""
+
+[[audits.toml_edit]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-run"
+delta = "0.25.17+spec-1.1.0 -> 0.25.19+spec-1.1.0"
+notes = """
+No unsafe, build script, process or network use; minimums of serde_spanned (1.1.3),
+toml_datetime (1.1.3) and toml_writer (1.2.0) rise. Deserializer map and sequence
+access report `size_hint`, the inline-table serializer implements `serialize_entry`
+directly, and to_string writes into a pre-sized String.
+"""
+
+[[audits.tpm2-protocol]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "1.2.0 -> 1.2.3"
+notes = """
+No build script, unsafe, new dependency, process or network use. Tpm2bIdObject changes
+from a wrapper around the removed TpmsIdObject struct to a sized byte buffer of
+2 * (MAX_DIGEST_SIZE + 2); TPM2_PolicyAC_SendSelect's handle count drops from 3 to 1
+(policySession only, per the TPM 2.0 spec); a digest length check calls deref()
+explicitly.
+"""
+
+[[audits.unicode-width]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.2.2 -> 0.2.3"
+notes = """
+Unicode 17.0.0 -> 18.0.0 and a split of the generated tables.rs into hand-written
+lookup.rs, props.rs and width_info.rs plus generated files under src/gen; adds
+char_iter_width(_cjk) and width-1 rules for U+FF9E/U+FF9F. No build script, unsafe
+code (#![forbid(unsafe_code)] kept), dependency, process or network use. The package
+now uses an include list, so scripts/unicode.py is no longer shipped; the script at the
+vcs commit still downloads the UCD from unicode.org and writes the src/gen files.
+gen/tables.rs holds only static arrays; gen/tables_test.rs is compiled only under
+cfg(test). Spot-read the lookup code and tables.
+"""
+
+[[audits.uuid]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "1.28.0 -> 1.29.3"
+notes = """
+No build script, process or network use. The `atomic` dependency is dropped for
+std AtomicU16 (Cell where 16-bit atomics are absent), the shared v1 context uses
+LazyLock, and zerocopy is gated behind cfg(uuid_unstable); wasm cfgs widen from wasm32
+to target_family = "wasm". Timestamps are stored as u128 nanoseconds with
+saturating conversions; serde visitors are restructured. New NonNilUuid::new_vN
+constructors call `new_unchecked` in unsafe blocks on values whose version bits are
+set by the generator, so they are never nil.
+"""
+
+[[audits.webpki-root-certs]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "1.0.11 -> 1.0.12"
+notes = """
+No build script, unsafe, new dependency, process or network use; only the root list in
+src/lib.rs changes (118 -> 112 roots). Six roots are removed and none added: DigiCert
+Trusted Root G4, QuoVadis Root CA 1 G3, QuoVadis Root CA 3 G3, Buypass Class 2 Root CA,
+Buypass Class 3 Root CA and Certigna Root CA.
+"""
+
+[[audits.winnow]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-run"
+delta = "1.0.4 -> 1.0.5"
+notes = """
+Mechanical lint-driven changes (`Self` in place of type names, literal suffix
+underscores, renamed parameters), ABNF syntax docs, rooted `include` paths and new
+clippy lint settings in the manifest, plus a HexUint impl for usize. No unsafe, build
+script, dependency, process or network change.
+"""
+
+[[audits.xxhash-rust]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.8.19 -> 0.8.21"
+notes = """
+No build script, new dependency, process or network use; a test-only feature is added.
+xxh32 `update` compares `input.len()` against the space left in the 16-byte buffer as
+usize instead of truncating it to u32, which closes a buffer overflow on inputs of 4 GiB
+or more. SecretInput now requires a new `unsafe trait ValidAsRef`, implemented only for
+&[u8], &mut [u8] and [u8; N], whose AsRef always returns the length checked at
+construction.
+"""
+
+[[audits.yoke]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.8.3 -> 0.8.4"
+notes = """
+Adds an AsRef<T> impl for Yoke that forwards to the yokeable output's AsRef. Box's
+CartablePointerLike::into_raw now uses NonNull::from(Box::leak(..)), which removes one
+unsafe block; drop_raw still pairs it with Box::from_raw. The doc examples name their
+transmute types and the clippy lint keys use underscores. yoke-derive's minimum rises to
+0.8.4. No build script, new dependency, process or network use.
+"""
+
+[[audits.zerovec]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.11.8 -> 0.11.9"
+notes = """
+cast_box splits and rebuilds DST metadata through a #[repr(C)] DstMetadata struct instead
+of a (ptr, usize) tuple with unspecified layout, behind const asserts that &T has the
+size and alignment of &[u8]. VarULE's contract adds a slice-like invariant.
+VarZeroVecOwned insert, remove and replace wrap shift and encode_var_ule_write in a
+ClearOnPanic guard that empties the buffer if they unwind, so a panicking EncodeAsVarULE
+cannot leave invalid bytes behind. No build script, new dependency, process or network
+use.
+"""
+
+[[audits.zerovec-derive]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.11.6 -> 0.11.7"
+notes = """
+Proc macro. The generated VarULE::from_bytes_unchecked reads the unsized field's
+metadata by transmuting its reference to a #[repr(C)] FatPtr { ptr, metadata } instead
+of a (usize, usize) tuple. Const asserts check size and alignment, and the slice pointer
+built from the metadata is unchanged. Declares rust-version 1.83. No other codegen
+change, build script, new dependency, process or network use.
+"""
+
+[[audits.zstd]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-run"
+delta = "0.14.3 -> 0.14.4"
+notes = """
+No unsafe, build script, process or network use; zstd-safe rises to 8.3.0 and an
+opt-in `rust-backend` feature forwards to zstd-safe. encode_all buffers up to 128 KiB
+to pledge the size of short inputs; buffer allocations use try_reserve_exact and return
+OutOfMemory; dictionary sample totals use checked_add; Compressor resets its session
+after a failed compress2. Errors now carry a typed `Error` wrapping the zstd code.
+"""
+
+[[audits.zstd-safe]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-run"
+delta = "8.2.0 -> 8.3.0"
+notes = """
+No new dependency, process or network use; build.rs only widens its wasm check to all
+wasm arches. Adds `alloc` and `rust-backend` features and removes the deprecated
+CCtx/DCtx::try_clone (ZSTD_copyCCtx/ZSTD_copyDCtx). Multithreaded CCtx tracking is
+reworked: abandoned frames are drained with ZSTD_e_flush into a 4 KiB stack buffer
+before reset, one-shot calls and drop, and calls that would make zstd 1.5.7 hand out
+an empty or cleared job are refused. The new FFI calls pass in/out buffers that live
+through each call; a second panic in the seekable read callback is forgotten.
+"""
+
+[[audits.zstd-sys]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-run"
+delta = "2.1.2+zstd.1.5.7 -> 2.1.3+zstd.1.5.7"
+notes = """
+Vendored zstd C sources unchanged. New optional dependency libzstd-rs-sys
+=0.0.1-prerelease.2 behind a non-default `rust-backend` feature. build.rs adds a
+wasm64 shim case, drops -fmerge-all-constants, and passes -march=rv64gcv only when
+CARGO_CFG_TARGET_FEATURE has `v` on riscv64; with rust-backend it only points bindgen
+at the vendored headers. No process spawning beyond the existing cc build, no network
+use. License metadata adds BSD-2-Clause for the legacy decoders.
 """
