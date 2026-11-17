@@ -1,0 +1,256 @@
+{
+  "merkur_browser_input_ack_rtt_p50_ms": {
+    "charts": [
+      "il-inputack",
+      "bp-input-rtt"
+    ],
+    "reason": "Report median bucket ceilings and separate per-input matched ACK observations are labeled distinctly."
+  },
+  "merkur_browser_link_degraded_samples_total": {
+    "charts": [
+      "gs-degraded"
+    ],
+    "reason": "Ratio uses interval report numerator and denominator from the same population, including zero-degraded reports; sampled evidence, not a fleet SLO."
+  },
+  "merkur_browser_link_rtt_p50_ms": {
+    "charts": [
+      "il-rtt-bias",
+      "gs-rtt",
+      "il-browser-detail"
+    ],
+    "reason": "Report bucket ceilings and observed maxima are kept distinct; medians are available in report detail. Neither is a raw per-ping percentile."
+  },
+  "merkur_browser_link_rtt_p95_ms": {
+    "charts": [
+      "il-rtt-bias",
+      "gs-rtt",
+      "il-browser-detail"
+    ],
+    "reason": "Report bucket ceilings and observed maxima are kept distinct; medians are available in report detail. Neither is a raw per-ping percentile."
+  },
+  "merkur_browser_link_samples_total": {
+    "charts": [
+      "gs-degraded"
+    ],
+    "reason": "Ratio uses interval report numerator and denominator from the same population, including zero-degraded reports; sampled evidence, not a fleet SLO."
+  },
+  "merkur_browser_link_state_total": {
+    "charts": [
+      "il-browser-detail"
+    ],
+    "reason": "Five-state sample counts remain a diagnostic metric without a dedicated panel. Related report detail supplies quality and latency context; the top-level quality view uses a separate three-verdict counter. These vocabularies are not interchangeable."
+  },
+  "merkur_browser_upgrade_admission_total": {
+    "charts": [
+      "il-upgrade-admission"
+    ],
+    "reason": "Report attributes show admission stage and reason; admission is separate from network selection failure."
+  },
+  "merkur_daemon_direct_display_datagrams_declared_lost_total": {
+    "charts": [
+      "dp-waste-table",
+      "dp-loss-ratio",
+      "dp-pre-repair-erasure",
+      "dp-unknown-outcomes"
+    ],
+    "reason": "Carrier counts and ratios use the interval report attributes. These are sampled report populations, distinct from unsampled metric increments."
+  },
+  "merkur_daemon_direct_display_datagrams_outcome_unknown_total": {
+    "charts": [
+      "dp-waste-table",
+      "dp-loss-ratio",
+      "dp-pre-repair-erasure",
+      "dp-unknown-outcomes"
+    ],
+    "reason": "Carrier counts and ratios use the interval report attributes. These are sampled report populations, distinct from unsampled metric increments."
+  },
+  "merkur_daemon_direct_display_datagrams_received_total": {
+    "charts": [
+      "dp-waste-table",
+      "dp-loss-ratio",
+      "dp-pre-repair-erasure",
+      "dp-unknown-outcomes"
+    ],
+    "reason": "Carrier counts and ratios use the interval report attributes. These are sampled report populations, distinct from unsampled metric increments."
+  },
+  "merkur_daemon_direct_display_datagrams_recovered_by_fec_total": {
+    "charts": [
+      "dp-waste-table",
+      "dp-loss-ratio",
+      "dp-pre-repair-erasure",
+      "dp-unknown-outcomes"
+    ],
+    "reason": "Carrier counts and ratios use the interval report attributes. These are sampled report populations, distinct from unsampled metric increments."
+  },
+  "merkur_daemon_direct_wt_incoming_unexpected_total": {
+    "charts": [
+      "dp-wt-arrivals"
+    ],
+    "reason": "Interval report splits expected, unexpected and admitted direct arrivals."
+  },
+  "merkur_daemon_edge_display_datagrams_declared_lost_total": {
+    "charts": [
+      "dp-waste-table",
+      "dp-loss-ratio",
+      "dp-pre-repair-erasure",
+      "dp-unknown-outcomes"
+    ],
+    "reason": "Carrier counts and ratios use the interval report attributes. These are sampled report populations, distinct from unsampled metric increments."
+  },
+  "merkur_daemon_edge_display_datagrams_outcome_unknown_total": {
+    "charts": [
+      "dp-waste-table",
+      "dp-loss-ratio",
+      "dp-pre-repair-erasure",
+      "dp-unknown-outcomes"
+    ],
+    "reason": "Carrier counts and ratios use the interval report attributes. These are sampled report populations, distinct from unsampled metric increments."
+  },
+  "merkur_daemon_edge_display_datagrams_received_total": {
+    "charts": [
+      "dp-waste-table",
+      "dp-loss-ratio",
+      "dp-pre-repair-erasure",
+      "dp-unknown-outcomes"
+    ],
+    "reason": "Carrier counts and ratios use the interval report attributes. These are sampled report populations, distinct from unsampled metric increments."
+  },
+  "merkur_daemon_edge_display_datagrams_recovered_by_fec_total": {
+    "charts": [
+      "dp-waste-table",
+      "dp-loss-ratio",
+      "dp-pre-repair-erasure",
+      "dp-unknown-outcomes"
+    ],
+    "reason": "Carrier counts and ratios use the interval report attributes. These are sampled report populations, distinct from unsampled metric increments."
+  },
+  "merkur_daemon_fec_repairs_refused_total": {
+    "charts": [
+      "dp-fec-refused"
+    ],
+    "reason": "Interval report counts refused repair admissions independently of repairs sent."
+  },
+  "merkur_daemon_nat_keepalives_total": {
+    "charts": [
+      "dp-nat-activity",
+      "dp-nat-refusals"
+    ],
+    "reason": "Interval report attributes show traversal activity, policy refusals and socket failures together; totals are exported report evidence."
+  },
+  "merkur_daemon_nat_punch_bursts_total": {
+    "charts": [
+      "dp-nat-activity",
+      "dp-nat-refusals"
+    ],
+    "reason": "Interval report attributes show traversal activity, policy refusals and socket failures together; totals are exported report evidence."
+  },
+  "merkur_daemon_nat_punch_refused_not_global_total": {
+    "charts": [
+      "dp-nat-activity",
+      "dp-nat-refusals"
+    ],
+    "reason": "Interval report attributes show traversal activity, policy refusals and socket failures together; totals are exported report evidence."
+  },
+  "merkur_daemon_nat_punch_refused_rate_limited_total": {
+    "charts": [
+      "dp-nat-activity",
+      "dp-nat-refusals"
+    ],
+    "reason": "Interval report attributes show traversal activity, policy refusals and socket failures together; totals are exported report evidence."
+  },
+  "merkur_daemon_nat_side_channel_send_failures_total": {
+    "charts": [
+      "dp-nat-activity",
+      "dp-nat-refusals"
+    ],
+    "reason": "Interval report attributes show traversal activity, policy refusals and socket failures together; totals are exported report evidence."
+  },
+  "merkur_daemon_ping_rtt_p50_ms": {
+    "charts": [
+      "dp-ping",
+      "il-daemon-ping"
+    ],
+    "reason": "Exact report summaries are displayed together. These are quantiles of report summaries, not quantiles of individual pings."
+  },
+  "merkur_daemon_ping_rtt_p95_ms": {
+    "charts": [
+      "dp-ping",
+      "il-daemon-ping"
+    ],
+    "reason": "Exact report summaries are displayed together. These are quantiles of report summaries, not quantiles of individual pings."
+  },
+  "merkur_daemon_rebind_accepted_total": {
+    "charts": [
+      "dp-rebind",
+      "dp-rebind-reasons"
+    ],
+    "reason": "Interval report counts and bounded per-attempt diagnostics show requests, admission, commit, refusals and suppression separately. Acceptance alone is not recovery."
+  },
+  "merkur_daemon_rebind_committed_total": {
+    "charts": [
+      "dp-rebind",
+      "dp-rebind-reasons"
+    ],
+    "reason": "Interval report counts and bounded per-attempt diagnostics show requests, admission, commit, refusals and suppression separately. Acceptance alone is not recovery."
+  },
+  "merkur_daemon_rebind_envelopes_rejected_total": {
+    "charts": [
+      "dp-rebind",
+      "dp-rebind-reasons"
+    ],
+    "reason": "Interval report counts and bounded per-attempt diagnostics show requests, admission, commit, refusals and suppression separately. Acceptance alone is not recovery."
+  },
+  "merkur_daemon_rebind_events_suppressed_total": {
+    "charts": [
+      "dp-rebind",
+      "dp-rebind-reasons"
+    ],
+    "reason": "Interval report counts and bounded per-attempt diagnostics show requests, admission, commit, refusals and suppression separately. Acceptance alone is not recovery."
+  },
+  "merkur_daemon_rebind_refused_total": {
+    "charts": [
+      "dp-rebind",
+      "dp-rebind-reasons"
+    ],
+    "reason": "Interval report counts and bounded per-attempt diagnostics show requests, admission, commit, refusals and suppression separately. Acceptance alone is not recovery."
+  },
+  "merkur_daemon_rebind_requests_total": {
+    "charts": [
+      "dp-rebind",
+      "dp-rebind-reasons"
+    ],
+    "reason": "Interval report counts and bounded per-attempt diagnostics show requests, admission, commit, refusals and suppression separately. Acceptance alone is not recovery."
+  },
+  "merkur_daemon_suspension_gap_ms": {
+    "charts": [
+      "dp-suspend"
+    ],
+    "reason": "The maximum interval suspension gap and reconnect evidence are more actionable than a fleet distribution of report maxima."
+  },
+  "merkur_edge_contained_stream_drop_panics_total": {
+    "charts": [
+      "edge-panics"
+    ],
+    "reason": "Per-event panic logs retain fault context and observe the first rare event without a cumulative baseline."
+  },
+  "merkur_edge_egress_ledger_initialized_total": {
+    "charts": [
+      "edge-month-bytes",
+      "edge-budget-state"
+    ],
+    "reason": "Initialization provenance counter remains diagnostic and has no dedicated panel. Operational state comes from per-replica ledger gauges; first registration has no increment baseline."
+  },
+  "merkur_edge_pump_settle_timeouts_total": {
+    "charts": [
+      "edge-pump-settle"
+    ],
+    "reason": "Per-event cleanup failure logs retain the pump and observe the first rare event without a cumulative baseline; the same event drives the monitor."
+  },
+  "merkur_edge_session_duration_ms": {
+    "charts": [
+      "edge-splice-dur",
+      "edge-sessions"
+    ],
+    "reason": "Exported splice durations measure peer attachment lifetimes at teardown, with role/routing identity detail; not distinct product-session durations."
+  }
+}

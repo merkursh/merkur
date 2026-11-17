@@ -63,6 +63,14 @@ overwrites an edit made in the UI, and anything without the label was made by ha
   `MERKUR_EDGE_OTLP_TOKEN` (`deploy/README.md`).
 
 A monitor or dashboard query names spans, logs and metrics the code emits, so a change that
-renames one changes the queries that name it in the same commit (`docs/observability.md`).
+renames one changes the queries that name it in the same commit. `bun run check:axiom` checks
+every query against the producers' declarations and every declared metric against a chart or
+its entry in `axiom/metric-coverage.json`; a monitor reading `mercury` past the production
+views states why in `all_environments` (`docs/observability.md`).
+
+To change an object: edit its file, run `bun run check:axiom`, then `bash scripts/tofu.sh
+plan` and `apply`, and read the changed dashboard or monitor in Axiom. Axiom has no
+test-notification call; a new notifier is proven by a temporary monitor that always fires and
+the delivery in `GET /v2/monitors/{id}/history`.
 
 The Axiom provider is not signed in OpenTofu's registry; `.terraform.lock.hcl` pins its hashes.

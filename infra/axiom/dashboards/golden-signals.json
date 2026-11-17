@@ -260,6 +260,24 @@
       },
       "sectionId": "a1b2c3d4-0001-4a11-8b11-000000000001",
       "type": "TimeSeries"
+    },
+    {
+      "id": "gs-browser-storage-occurrences",
+      "name": "Browser storage failure occurrences — a read or write that answered null or false; includes coalesced repeats, observed increments",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_browser_storage_failures_total | where `deployment.environment.name` == \"production\" | map increase | align to 5m using sum | group using sum"
+      },
+      "sectionId": "a1b2c3d4-0001-4a11-8b11-000000000001",
+      "type": "TimeSeries"
+    },
+    {
+      "id": "gs-browser-storage-classes",
+      "name": "Browser storage failures by store:failure — unsampled observed increments",
+      "query": {
+        "mpl": "`mercury-metrics`:merkur_browser_storage_failure_total | where `deployment.environment.name` == \"production\" | map increase | align to 5m using sum | group by key using sum"
+      },
+      "sectionId": "a1b2c3d4-0001-4a11-8b11-000000000001",
+      "type": "TimeSeries"
     }
   ],
   "description": "Current product, transport and telemetry signals. Browser quality describes opt-in heartbeat reports, normally every 2s, not sessions or user-minutes. Slow sends can fold multiple samples into one report. RTT panels show quantiles of nonzero report maxima; ACK summaries are bucket-quantised report medians. Exact observed input ACK timing lives on Browser Profiling. Display snapshot requests set the degraded-sample flag. Trace/log freshness, sampling and forwarding are independent signals.\n\nCounter charts show observed increments: map increase runs before align and group. A new cumulative series has no preceding baseline, so its first increment is not reconstructed. Missing data is not evidence of zero events.\n\nEvents/APL populations describe exported telemetry and can be biased by tail sampling. Metrics/MPL reports are unsampled rollups. Data absence is not zero. Edge slots and attachment lifetimes count lanes and peers, not distinct product sessions.",
@@ -466,6 +484,20 @@
       "w": 12,
       "x": 0,
       "y": 71
+    },
+    {
+      "h": 5,
+      "i": "gs-browser-storage-occurrences",
+      "w": 12,
+      "x": 0,
+      "y": 76
+    },
+    {
+      "h": 5,
+      "i": "gs-browser-storage-classes",
+      "w": 12,
+      "x": 0,
+      "y": 81
     }
   ],
   "name": "Merkur — Golden Signals",

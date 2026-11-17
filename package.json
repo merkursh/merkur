@@ -137,6 +137,7 @@
     "check:lint": "biome check .",
     "check:protocol": "bazel test //:protocol",
     "check:docs": "bun run scripts/check-docs.ts",
+    "check:axiom": "bun run scripts/check-axiom.ts",
     "check:bazel-sources": "bun run scripts/bazel-sources.ts --check",
     "check:module-lock": "bun run scripts/check-module-lock.ts",
     "check:figures": "bun run scripts/check-site-figures.ts",

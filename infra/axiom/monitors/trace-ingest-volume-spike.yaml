@@ -3,5 +3,10 @@ interval_minutes: 30
 range_minutes: 60
 operator: Above
 threshold: 8000
+all_environments: >-
+  Axiom bills ingest per organization, so a development loop flooding spans costs the same as
+  production doing it; this monitor counts what every environment sends.
 apl: |-
-  ['mercury'] | where isnotempty(span_id) and isempty(body) | summarize spans = count()
+  ['mercury']
+  | where isnotempty(span_id) and isempty(body)
+  | summarize spans = count()

@@ -858,6 +858,14 @@ counts span records only, excluding logs that share a trace ID. Cumulative attri
 egress observations retain their session, observation epoch, and series identities; summing
 repeated snapshots invents traffic.
 
+Opt-in link quality is weighted by heartbeat report, not by user-minute or by machine, so it
+says nothing about fleet coverage. Failure occurrences include repeats coalesced into one
+report; failure report counts are envelopes. A daemon timing row has ten additive microsecond
+terms, `recv_to_pty_us` through `transport_submit_us`; a missing term or arithmetic drift from
+`daemon_total_us` is shown, never filled, and the owner thread's on- and off-CPU time is
+separate evidence beside them. A rebind succeeded only when it committed: accepted counts
+admissions, not recoveries.
+
 Effect registers a metric on its first update, so a counter for a rare event is absent until
 it fires and then appears at its post-increment value. A rate computed by differencing
 reports zero for the increment that created the series. For a rare event, prefer the span or
@@ -872,10 +880,21 @@ removes one updates every query under `infra/axiom/` that names it in the same c
 with `bash scripts/tofu.sh apply` when that change is released. A query left on a removed name
 returns nothing, and a threshold monitor on nothing stays silent.
 
+`check:axiom` (`scripts/check-axiom.ts`, in `bazel test //:static_gates`) holds that rule. It
+reads the producers' own declarations, the server's Effect metrics, the edge's Rust
+registrations, the span attribute keys and the profiling row schema, and fails on a query that
+names a metric, attribute or profiling field no producer declares, reads a metric against its
+kind (an increase on a gauge, aggregation before each series' increase, a cumulative histogram
+without `interpolate_cumulative_histogram`), or reads a dataset or view that does not exist.
+Every declared metric needs a chart that reads it or an entry in
+`infra/axiom/metric-coverage.json` naming the related charts and why they stand in. The gate
+does not run queries; the plan and Axiom's own validation on apply do.
+
 Queries over the `mercury` dataset start from a view: `mercury-production`, or
 `mercury-production-server` and `mercury-production-edge` for one service. The production
-filter then lives in one place, and a monitor cannot count development traffic by leaving it
-out. Metrics datasets have no views; MPL queries filter `deployment.environment.name`
+filter then lives in one place, and `check:axiom` fails a monitor that reads `mercury`
+directly unless its file says, in `all_environments`, why every environment belongs in its
+count. Metrics datasets have no views; MPL queries filter `deployment.environment.name`
 themselves. Every monitor emails the owner.
 
 The server and the edge each send with their own ingest-only token, scoped to the datasets that

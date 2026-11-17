@@ -166,9 +166,21 @@ scoped_check(
     script = "//scripts:check-span-attributes.ts.module",
 )
 
+# `check:axiom`: the Axiom organization OpenTofu declares against the metrics, span attributes
+# and profiling fields the code emits; the script loads the producers, `data` is the rest.
+scoped_check(
+    name = "check_axiom",
+    data = [
+        "infra/axiom-dashboards.tf",
+        "//apps/edge:files",
+    ] + glob(["infra/axiom/**"]),
+    script = "//scripts:check-axiom.ts.module",
+)
+
 test_suite(
     name = "static_gates",
     tests = [
+        ":check_axiom",
         ":check_bazel_sources",
         ":check_dead",
         ":check_docs",
