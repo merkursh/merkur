@@ -10,7 +10,7 @@ name: analytics
 
 services:
   clickhouse:
-    image: clickhouse/clickhouse-server:26.3.17.4
+    image: clickhouse/clickhouse-server:26.10.5.57@sha256:4c60eed5d046f5cc4cf4633c400093e9f3d09f842e34e1625b6e4c25ecc0ab2f
     restart: unless-stopped
     env_file: /etc/merkur-analytics/secrets.env
     environment:
