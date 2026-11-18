@@ -84,11 +84,13 @@ pub struct SessionAuth {
     pub noise_msg1: String,
 }
 
-/// Flight 3: Noise message 3.
+/// Flight 3: Noise message 3, with its MAC under the new lineage's
+/// generation-zero secret, so no junk final can consume the pending responder.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NoiseFinal {
     pub data: String,
+    pub mac: String,
 }
 
 /// A carrier rebind's first flight, authenticated by the lineage MAC.
@@ -98,6 +100,8 @@ pub struct SessionRebind {
     pub session_id: String,
     pub browser_node_id: String,
     pub rebind_counter: u64,
+    /// Which of this generation's attempts this is, from one; inside the MAC.
+    pub attempt: u64,
     pub client_nonce: String,
     pub encapsulation_key: String,
     pub mac: String,
@@ -384,11 +388,14 @@ impl ClientSignal {
                     && exact(&message.delegation_signature, ML_DSA_87_SIGNATURE_BYTES)
                     && noise_message(&message.noise_msg1)
             }
-            Self::NoiseFinal(message) => noise_message(&message.data),
+            Self::NoiseFinal(message) => {
+                noise_message(&message.data) && exact(&message.mac, SESSION_REBIND_MAC_BYTES)
+            }
             Self::SessionRebind(message) => {
                 is_session_id(&message.session_id)
                     && is_session_id(&message.browser_node_id)
                     && rebind_counter(message.rebind_counter)
+                    && (1..=MAX_SAFE_INTEGER).contains(&message.attempt)
                     && exact(&message.client_nonce, SESSION_NONCE_BYTES)
                     && exact(&message.encapsulation_key, ML_KEM_ENCAPSULATION_KEY_BYTES)
                     && exact(&message.mac, SESSION_REBIND_MAC_BYTES)
@@ -888,7 +895,11 @@ mod tests {
         for current in [
             // No `noise_init`: message 1 is fused into `session_auth` /
             // `session_rebind`, so only message 3 still needs a frame.
-            serde_json::json!({"type": "noise_final", "data": "AA"}),
+            serde_json::json!({
+                "type": "noise_final",
+                "data": "AA",
+                "mac": encode(&[5u8; SESSION_REBIND_MAC_BYTES]),
+            }),
             serde_json::json!({"type": "network_change", "browser_node_id": "browser-1"}),
             serde_json::json!({"type": "webtransport_upgrade_init", "browser_node_id": "browser-1"}),
             serde_json::json!({"type": "webtransport_upgrade_proof", "proof_hex": "00".repeat(64)}),
@@ -938,12 +949,27 @@ mod tests {
             // A retired frame type must be refused outright, not tolerated.
             serde_json::json!({"type": "noise_init", "data": "AA=="}),
             serde_json::json!({"type": "noise_final", "data": "", "extra": 1}),
+            // A final proves itself; one without its MAC is refused.
+            serde_json::json!({"type": "noise_final", "data": "AA"}),
+            serde_json::json!({"type": "noise_final", "data": "AA", "mac": "AA"}),
             // Padded standard base64 is NOT the signaling encoding. Both ends
             // speak canonical base64url; accepting this shape is how a decoder
             // starts disagreeing with the validator about a frame's bytes.
-            serde_json::json!({"type": "noise_final", "data": "AA=="}),
-            serde_json::json!({"type": "noise_final", "data": "++__"}),
-            serde_json::json!({"type": "noise_final", "data": encode(&[1; 300])}),
+            serde_json::json!({
+                "type": "noise_final",
+                "data": "AA==",
+                "mac": encode(&[5u8; SESSION_REBIND_MAC_BYTES]),
+            }),
+            serde_json::json!({
+                "type": "noise_final",
+                "data": "++__",
+                "mac": encode(&[5u8; SESSION_REBIND_MAC_BYTES]),
+            }),
+            serde_json::json!({
+                "type": "noise_final",
+                "data": encode(&[1; 300]),
+                "mac": encode(&[5u8; SESSION_REBIND_MAC_BYTES]),
+            }),
             serde_json::json!({"type": "network_change"}),
             serde_json::json!({"type": "signaling_pong", "extra": 1}),
             serde_json::json!({"type": "data_attach", "lane": "bulk", "nonce": "00"}),
@@ -1010,17 +1036,12 @@ mod tests {
 
     #[test]
     fn rebind_renewal_and_reconcile_carry_their_bounds() {
-        let rebind = serde_json::json!({
-            "type": "session_rebind",
-            "session_id": "session-1",
-            "browser_node_id": "browser-1",
-            "rebind_counter": 3,
-            "client_nonce": encode(&[1u8; SESSION_NONCE_BYTES]),
-            "encapsulation_key": encode(&[2u8; ML_KEM_ENCAPSULATION_KEY_BYTES]),
-            "mac": encode(&[3u8; SESSION_REBIND_MAC_BYTES]),
-            "noise_msg1": encode(&[4u8; 48]),
-        });
+        let rebind = session_rebind();
         assert!(admits(rebind.clone()));
+        // Attempts count from one within a generation.
+        let mut zeroth = rebind.clone();
+        zeroth["attempt"] = 0.into();
+        assert!(!admits(zeroth));
         let mut long_session = rebind;
         long_session["session_id"] = serde_json::Value::String("s".repeat(129));
         assert!(!admits(long_session));
@@ -1072,6 +1093,7 @@ mod tests {
             "session_id": "session-1",
             "browser_node_id": "browser-1",
             "rebind_counter": 3,
+            "attempt": 1,
             "client_nonce": encode(&[1u8; SESSION_NONCE_BYTES]),
             "encapsulation_key": encode(&[2u8; ML_KEM_ENCAPSULATION_KEY_BYTES]),
             "mac": encode(&[3u8; SESSION_REBIND_MAC_BYTES]),

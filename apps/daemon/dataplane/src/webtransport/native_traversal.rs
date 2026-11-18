@@ -667,6 +667,7 @@ mod tests {
             authorization: crate::session::authorization_epoch::AuthorizationEpoch::new(
                 1000, [3; 64], 0, 0.0,
             ),
+            highest_attempt: 0,
             in_flight: None,
             pending_refusal: None,
         });

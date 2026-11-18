@@ -102,7 +102,7 @@ fn a_lost_answer_is_retried_under_the_generation_a_key_cut_left() {
 
     // A rebind commits before the answer arrives.
     let (mut flight, request) =
-        RebindFlight::new(&keeper, names(&daemon), &[0x5a; 32], &mut entropy).unwrap();
+        RebindFlight::new(&mut keeper, names(&daemon), &[0x5a; 32], &mut entropy).unwrap();
     let (rebound, in_flight) = daemon.answer(&request, 1);
     let successor = flight.complete(&mut keeper, &rebound).unwrap().unwrap();
     daemon.commit(in_flight, &successor.final_flight);

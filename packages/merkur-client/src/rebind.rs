@@ -68,7 +68,7 @@ impl RebindFlight {
     /// `nonce` is the candidate's routing nonce: the edge forwards it to the
     /// daemon beside the proof stream, and the MAC covers it here.
     pub fn new(
-        keeper: &RebindKeeper,
+        keeper: &mut RebindKeeper,
         lineage: Lineage<'_>,
         nonce: &[u8; SESSION_NONCE_BYTES],
         entropy: &mut impl Entropy,
@@ -76,11 +76,14 @@ impl RebindFlight {
         let mut seed = Zeroizing::new([0u8; ML_KEM_KEYGEN_SEED_BYTES]);
         entropy.fill(&mut *seed);
         let bootstrap = RebindClientBootstrap::new(*seed);
+        // A new flight is a new attempt; a retransmission resends this one.
+        let attempt = keeper.begin_attempt();
         let preamble = keeper
             .request_transcript(
                 lineage.session_id,
                 lineage.browser_node_id,
                 lineage.daemon_id,
+                attempt,
                 nonce,
                 bootstrap.encapsulation_key(),
             )
@@ -103,6 +106,7 @@ impl RebindFlight {
             session_id: lineage.session_id.into(),
             browser_node_id: lineage.browser_node_id.into(),
             rebind_counter: keeper.counter(),
+            attempt,
             client_nonce: encode(nonce),
             encapsulation_key: encode(bootstrap.encapsulation_key()),
             mac: encode(&mac),

@@ -3362,6 +3362,10 @@ pub struct RebindState {
     /// aged out independently of any single carrier gap.
     pub genesis_at_ms: f64,
     pub authorization: crate::session::authorization_epoch::AuthorizationEpoch,
+    /// The highest attempt a proven request named at this generation, zero for
+    /// none. A fresh request must name a higher one, so a captured earlier
+    /// attempt replayed later cannot displace a newer one. Reset at commit.
+    pub highest_attempt: u64,
     /// The attempt awaiting its Noise handshake, if any.
     pub in_flight: Option<InFlightRebind>,
     /// One authenticated refusal awaiting a signaling lane; never unbounded history.

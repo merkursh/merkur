@@ -323,6 +323,7 @@ impl DaemonLineage {
             &request.browser_node_id,
             self.daemon_id,
             request.rebind_counter,
+            request.attempt,
             &self.lineage,
             &nonce,
             &key.clone().try_into().unwrap(),

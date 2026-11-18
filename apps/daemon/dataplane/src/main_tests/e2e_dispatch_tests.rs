@@ -51,6 +51,7 @@ fn rebind_handshake_peer(
         peer_id,
         "daemon-rebind",
         0,
+        1,
         &lineage,
         &[0x71; 32],
         &[0x33; merkur_e2e::ML_KEM_ENCAPSULATION_KEY_BYTES],
@@ -107,6 +108,7 @@ fn rebind_handshake_peer(
             0,
             0.0,
         ),
+        highest_attempt: 1,
         in_flight: Some(InFlightRebind {
             candidate: None,
             request_digest: [0x99; 64],
@@ -225,7 +227,17 @@ fn noise_final_envelope(peer: &PeerDisplayState, msg3: &[u8]) -> ClientSignal {
             mac: base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(mac),
         })
     } else {
-        ClientSignal::NoiseFinal(NoiseFinal { data })
+        let lineage = peer
+            .rebind
+            .as_ref()
+            .expect("a genesis peer holds its lineage");
+        let mac =
+            merkur_e2e::compute_rebind_final_mac(&lineage.secret, &lineage.lineage_digest, msg3)
+                .unwrap();
+        ClientSignal::NoiseFinal(NoiseFinal {
+            data,
+            mac: base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(mac),
+        })
     }
 }
 
@@ -280,6 +292,65 @@ async fn forged_final_preserves_the_responder_and_expiry_retires_it() {
     );
     assert_eq!(peers[peer_id].rebind.as_ref().unwrap().counter, 0);
     assert!(peers[peer_id].noise.is_some());
+}
+
+/// A genesis final proves itself before it may touch the one-use responder:
+/// junk an on-path party injects ahead of the browser's flight 3 is dropped,
+/// and the browser's own final still completes the session.
+#[tokio::test]
+async fn a_forged_genesis_final_leaves_the_responder_for_the_real_one() {
+    use merkur_wire::signaling::NoiseFinal;
+    let peer_id = "genesis-final";
+    let (mut peer, _, _, msg3, _) = rebind_handshake_peer(peer_id);
+    peer.noise = None;
+    peer.rebind.as_mut().expect("lineage").in_flight = None;
+    let real = noise_final_envelope(&peer, &msg3);
+    let encode = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+    let mut peers = PeerMap::from([(peer_id.into(), peer)]);
+    let (tx, _output) = crate::ipc::events::test_event_sink();
+    let mut telemetry = session::rebind_flow::RebindTelemetry::new(tx);
+    let network = Arc::new(RwLock::new(NetworkState::new()));
+    for forged in [
+        ClientSignal::NoiseFinal(NoiseFinal {
+            data: encode(&[0x41; 48]),
+            mac: encode(&[0; 64]),
+        }),
+        ClientSignal::NoiseFinal(NoiseFinal {
+            data: encode(&msg3),
+            mac: encode(&[0; 64]),
+        }),
+    ] {
+        assert!(
+            handle_noise_final(
+                peer_id,
+                &forged,
+                &mut peers,
+                &None,
+                &network,
+                &mut telemetry,
+                20.0,
+                None
+            )
+            .await
+            .is_none()
+        );
+        assert!(
+            peers[peer_id].noise_handshake.is_some(),
+            "a forged genesis final consumed the responder"
+        );
+    }
+    handle_noise_final(
+        peer_id,
+        &real,
+        &mut peers,
+        &None,
+        &network,
+        &mut telemetry,
+        30.0,
+        None,
+    )
+    .await;
+    assert!(peers[peer_id].noise.is_some(), "the real final completes");
 }
 
 #[tokio::test]
@@ -669,7 +740,8 @@ async fn a_first_authentication_offers_its_manifest_again_once_noise_completes()
     let peer_id = "browser-first-auth";
     let (mut peer, _incumbent, _browser, msg3, _) = rebind_handshake_peer(peer_id);
     peer.noise = None;
-    peer.rebind = None;
+    // A genesis: its lineage stands at generation zero with nothing in flight.
+    peer.rebind.as_mut().expect("lineage").in_flight = None;
     peer.browser_address = Some("203.0.113.9".parse().expect("browser address"));
     // A choice from an earlier Noise session; announcements count within one.
     peer.carrier_announcement = Some(merkur_wire::protocol::CarrierPrimary {
@@ -760,7 +832,7 @@ async fn noise_final_releases_overtaking_ciphertext_without_copying_or_losing_cr
         let (mut peer, mut incumbent, mut browser, msg3, _) = rebind_handshake_peer(peer_id);
         if !rebind {
             peer.noise = None;
-            peer.rebind = None;
+            peer.rebind.as_mut().expect("lineage").in_flight = None;
         }
         let mut peers = PeerMap::from([(peer_id.into(), peer)]);
         let mut scratch = Vec::new();

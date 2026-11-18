@@ -40,7 +40,7 @@ fn a_delayed_incumbent_reconciliation_cannot_cancel_a_different_attempt() {
     let mut entropy = Counter(0);
     let (mut keeper, daemon, _) = start_lineage(&mut entropy);
     let (mut first, request) =
-        RebindFlight::new(&keeper, names(&daemon), &[1; 32], &mut entropy).unwrap();
+        RebindFlight::new(&mut keeper, names(&daemon), &[1; 32], &mut entropy).unwrap();
     let (ready, _) = daemon.answer(&request, 1);
     first.complete(&mut keeper, &ready).unwrap().unwrap();
     let old = Reconcile::new(&keeper, names(&daemon), &mut entropy).unwrap();
@@ -50,7 +50,7 @@ fn a_delayed_incumbent_reconciliation_cannot_cancel_a_different_attempt() {
     // valid attempt now holds the same predecessor generation and secret.
     keeper.abandon();
     let (mut second, request) =
-        RebindFlight::new(&keeper, names(&daemon), &[2; 32], &mut entropy).unwrap();
+        RebindFlight::new(&mut keeper, names(&daemon), &[2; 32], &mut entropy).unwrap();
     let (ready, _) = daemon.answer(&request, 1);
     second.complete(&mut keeper, &ready).unwrap().unwrap();
     let pending = *keeper.pending_attempt_digest().unwrap();
@@ -96,7 +96,7 @@ fn explore_order(order: [Event; 4], commit_final: bool) {
     let renewed = daemon.renew(&sent, delegate().public_key(), 1_800_000_300_000);
 
     let (mut flight, request) =
-        RebindFlight::new(&keeper, names(&daemon), &[3; 32], &mut entropy).unwrap();
+        RebindFlight::new(&mut keeper, names(&daemon), &[3; 32], &mut entropy).unwrap();
     let (ready, in_flight) = daemon.answer(&request, 1);
     let successor = flight.complete(&mut keeper, &ready).unwrap().unwrap();
     let mut daemon_transport =

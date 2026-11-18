@@ -281,7 +281,7 @@ fn deliver_ready(harness: &mut Harness, now_ms: u64) -> (NoiseTransport, [u8; 16
         &mut harness.entropy,
     );
     let mut actions = drain(&mut harness.session);
-    let ClientSignal::NoiseFinal(NoiseFinal { data }) = signal(&actions[0]) else {
+    let ClientSignal::NoiseFinal(NoiseFinal { data, .. }) = signal(&actions[0]) else {
         panic!("flight 3 leaves first: {actions:?}");
     };
     let fence = actions

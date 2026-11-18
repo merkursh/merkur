@@ -174,6 +174,8 @@ pub(crate) struct RebindRequest {
     pub session_id: String,
     pub browser_node_id: String,
     pub counter: u64,
+    /// Which of this generation's attempts the browser is making.
+    pub attempt: u64,
     pub client_nonce: [u8; 32],
     pub encapsulation_key: Box<[u8; 1568]>,
     pub mac: [u8; 64],
@@ -427,6 +429,7 @@ pub(crate) async fn handle_session_rebind(
         &request.browser_node_id,
         daemon_id,
         request.counter,
+        request.attempt,
         &rebind.lineage_digest,
         &request.client_nonce,
         &request.encapsulation_key,
@@ -549,6 +552,13 @@ pub(crate) async fn handle_session_rebind(
             flight.noise_msg2.clone(),
         ),
         None => {
+            // Not a retransmission, so a new attempt: it must be newer than any
+            // this generation has seen. An earlier attempt captured and replayed
+            // after a newer one still proves possession, but cannot displace it.
+            if request.attempt <= rebind.highest_attempt {
+                return refuse(RebindRefusal::StaleGeneration);
+            }
+            rebind.highest_attempt = request.attempt;
             let daemon_nonce = match identity.generate_random() {
                 Ok(nonce) => nonce,
                 Err(error) => {
@@ -838,6 +848,7 @@ pub(crate) fn commit_rebind(
     // zeroizing, and this is the byte string the whole lineage rests on.
     rebind.secret.copy_from_slice(&successor_secret);
     rebind.counter = rebind.counter.saturating_add(1);
+    rebind.highest_attempt = 0;
     rebind.pending_refusal = None;
     if let Some(window) = peer.edge_rebind.as_mut() {
         window.rebinds_used = rebind.counter;
@@ -1019,11 +1030,17 @@ mod tests {
     /// property under test. Built against the same preamble prologue the
     /// browser would use.
     fn test_msg1(counter: u64) -> Vec<u8> {
+        test_msg1_at(counter, 1)
+    }
+
+    /// [`test_msg1`] for a given attempt, whose preamble its prologue binds.
+    fn test_msg1_at(counter: u64, attempt: u64) -> Vec<u8> {
         let preamble = merkur_e2e::build_rebind_request_transcript(
             "session-from-server",
             "browser-node",
             "daemon-node",
             counter,
+            attempt,
             &LINEAGE,
             &[0x71; 32],
             &[0x33; 1568],
@@ -1067,6 +1084,7 @@ mod tests {
             session_id: "session-from-server".to_string(),
             browser_node_id: "browser-node".to_string(),
             counter,
+            attempt: 1,
             client_nonce: [0x71; 32],
             encapsulation_key: Box::new([0x33; 1568]),
             mac: [0u8; 64],
@@ -1082,6 +1100,7 @@ mod tests {
             "b",
             "d",
             0,
+            1,
             &LINEAGE,
             &[0x71; 32],
             &[0x33; 1568],
@@ -1120,6 +1139,7 @@ mod tests {
                 crate::auth::unix_time_ms().unwrap(),
                 now_ms,
             ),
+            highest_attempt: 0,
             in_flight: None,
             pending_refusal: None,
         });
@@ -1164,12 +1184,20 @@ mod tests {
     /// answer path requires. `request_at` alone carries a zero MAC and is only
     /// good for the checks that run before the proof.
     fn signed_request_at(counter: u64) -> RebindRequest {
+        signed_attempt_at(counter, 1)
+    }
+
+    /// [`signed_request_at`] for a given attempt of the generation.
+    fn signed_attempt_at(counter: u64, attempt: u64) -> RebindRequest {
         let mut request = request_at(counter);
+        request.attempt = attempt;
+        request.noise_msg1 = test_msg1_at(counter, attempt);
         let preamble = merkur_e2e::build_rebind_request_transcript(
             &request.session_id,
             &request.browser_node_id,
             "daemon-node",
             counter,
+            request.attempt,
             &LINEAGE,
             &request.client_nonce,
             &request.encapsulation_key,
@@ -1195,6 +1223,72 @@ mod tests {
     /// daemon retained the other, and the handshake would fail on precisely the
     /// lossy path rebind exists to remove. Any such change must keep this test
     /// green by retaining the responder and its message bytes.
+    /// An earlier attempt of the generation, captured and replayed after a
+    /// newer one, still proves possession of the chaining secret, but it can
+    /// no longer replace the newer attempt's responder.
+    #[tokio::test]
+    async fn a_replayed_earlier_attempt_cannot_displace_a_newer_one() {
+        async fn admit(
+            request: RebindRequest,
+            peers: &mut PeerMap,
+            identity: &Option<DaemonIdentity>,
+            network_state: &Arc<RwLock<NetworkState>>,
+        ) -> RebindAdmission {
+            handle_session_rebind(
+                "browser-node",
+                request,
+                peers,
+                identity,
+                "daemon-node",
+                network_state,
+                &mut rebind_telemetry(),
+                true,
+                0.0,
+                &test_static(),
+                None,
+            )
+            .await
+        }
+        let identity = Some(test_identity());
+        let mut peers = HashMap::new();
+        peers.insert("browser-node".into(), rebindable_peer(0.0));
+        let network_state = Arc::new(RwLock::new(NetworkState::new()));
+        let earlier = signed_attempt_at(0, 1);
+        assert_eq!(
+            admit(earlier.clone(), &mut peers, &identity, &network_state).await,
+            RebindAdmission::Accepted
+        );
+        assert_eq!(
+            admit(
+                signed_attempt_at(0, 2),
+                &mut peers,
+                &identity,
+                &network_state
+            )
+            .await,
+            RebindAdmission::Accepted
+        );
+        let newer = peers["browser-node"]
+            .rebind
+            .as_ref()
+            .and_then(|rebind| rebind.in_flight.as_ref())
+            .expect("the newer attempt is in flight")
+            .request_digest;
+
+        assert_eq!(
+            admit(earlier, &mut peers, &identity, &network_state).await,
+            RebindAdmission::Rejected,
+            "a replayed earlier attempt was answered"
+        );
+        let held = peers["browser-node"]
+            .rebind
+            .as_ref()
+            .and_then(|rebind| rebind.in_flight.as_ref())
+            .expect("an attempt is still in flight")
+            .request_digest;
+        assert_eq!(held, newer, "the replay displaced the newer attempt");
+    }
+
     #[tokio::test]
     async fn a_repeated_flight_is_answered_identically() {
         let identity = Some(test_identity());
@@ -1399,6 +1493,7 @@ mod tests {
                 &request.browser_node_id,
                 "daemon-node",
                 request.counter,
+                request.attempt,
                 &LINEAGE,
                 &request.client_nonce,
                 &request.encapsulation_key,
@@ -1434,6 +1529,7 @@ mod tests {
             &request.browser_node_id,
             "daemon-node",
             request.counter,
+            request.attempt,
             &LINEAGE,
             &request.client_nonce,
             &request.encapsulation_key,

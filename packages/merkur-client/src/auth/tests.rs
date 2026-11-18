@@ -31,7 +31,7 @@ fn three_flights_establish_the_same_transport_as_the_daemon() {
     let mut established = bound.complete(&ready).unwrap();
     assert_eq!(established.next_expected_input_seq, 1);
 
-    let ClientSignal::NoiseFinal(NoiseFinal { data }) = &established.noise_final else {
+    let ClientSignal::NoiseFinal(NoiseFinal { data, .. }) = &established.noise_final else {
         panic!("flight 3 is noise_final");
     };
     responder

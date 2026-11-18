@@ -321,10 +321,14 @@ impl BoundAuth {
         let transport = handshake
             .into_transport()
             .map_err(|_| AuthError::HandshakeFailed)?;
+        let Ok(final_mac) = rebind.genesis_final_mac(&noise_msg3) else {
+            return Err(AuthError::HandshakeFailed);
+        };
         Ok(Established {
             transport,
             noise_final: ClientSignal::NoiseFinal(NoiseFinal {
                 data: encode(&noise_msg3),
+                mac: encode(&final_mac),
             }),
             rebind,
             direct_upgrade_secret: Zeroizing::new(*secrets.direct_upgrade_secret()),

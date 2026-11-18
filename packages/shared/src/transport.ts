@@ -66,7 +66,7 @@ export const DISPLAY_DATAGRAM_RECEIVE_QUEUE_DEPTH = 256;
 
 /**
  * A wire fact: the largest sealed record either end admits, counter and tag included
- * (`merkur_e2e::MAX_TRANSPORT_FRAME_BYTES`).
+ * (`merkur_e2e::MAX_TRANSPORT_FRAME_BYTES`). The e2e-wasm conformance test pins the two.
  */
 export const MAX_TRANSPORT_FRAME_BYTES = 8 * 1024 * 1024;
 

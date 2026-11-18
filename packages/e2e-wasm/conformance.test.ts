@@ -21,7 +21,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { ml_dsa87 } from '@noble/post-quantum/ml-dsa.js';
 import { ml_kem1024 } from '@noble/post-quantum/ml-kem.js';
-import { LOGICAL_CHANNELS } from '../shared/src/transport';
+import { LOGICAL_CHANNELS, MAX_TRANSPORT_FRAME_BYTES } from '../shared/src/transport';
 import * as e2eWasm from './pkg/e2e_wasm.js';
 
 const REPO_ROOT = path.resolve(import.meta.dir, '../..');
@@ -48,6 +48,10 @@ beforeAll(async () => {
 });
 
 describe('e2e-wasm wire conformance', () => {
+  test('the browser bounds a received record by the sealed-record bound the binding admits', () => {
+    expect(e2eWasm.max_transport_frame_bytes()).toBe(MAX_TRANSPORT_FRAME_BYTES);
+  });
+
   test('content chunks survive reorder, unrelated traffic and WASM growth; epoch retirement revokes them', () => {
     const { initiator, responder } = establishPair();
     const descriptor = contentDescriptor(16_384 * 2 + 7, 1, 2);

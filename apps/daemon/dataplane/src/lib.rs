@@ -4988,6 +4988,7 @@ async fn handle_signaling_message(
                     session_id: message.session_id.clone(),
                     browser_node_id: message.browser_node_id.clone(),
                     counter: message.rebind_counter,
+                    attempt: message.attempt,
                     client_nonce: decode_canonical_array::<{ merkur_e2e::SESSION_NONCE_BYTES }>(
                         &message.client_nonce,
                     )
@@ -5235,10 +5236,10 @@ async fn handle_noise_final(
     now_ms: f64,
     candidate: Option<&Arc<edge_candidate::CandidateReply>>,
 ) -> Option<std::collections::VecDeque<PeerMessage>> {
-    // A genesis `noise_final`, or a rebind's `rebind_final` with its MAC.
-    let (data, rebind_mac) = match final_flight {
-        ClientSignal::NoiseFinal(message) => (&message.data, None),
-        ClientSignal::RebindFinal(message) => (&message.data, Some(&message.mac)),
+    // A genesis `noise_final` or a rebind's `rebind_final`, each with its MAC.
+    let (data, mac, rebind) = match final_flight {
+        ClientSignal::NoiseFinal(message) => (&message.data, &message.mac, false),
+        ClientSignal::RebindFinal(message) => (&message.data, &message.mac, true),
         _ => return None,
     };
     if !is_authenticated_peer(peers, effective_peer_id) {
@@ -5251,36 +5252,41 @@ async fn handle_noise_final(
         return None;
     };
     // Authenticate before taking the one-use Noise state. Junk and stale final
-    // flights cannot consume the real browser's pending responder.
-    if let Some(flight) = peers
-        .get(effective_peer_id)
-        .and_then(|p| p.rebind.as_ref())
-        .and_then(|r| r.in_flight.as_ref())
-    {
-        match (
-            flight.candidate.as_ref().and_then(std::sync::Weak::upgrade),
-            candidate,
-        ) {
-            (Some(owner), Some(candidate))
-                if Arc::ptr_eq(&owner, candidate) && !candidate.is_closed() => {}
-            (None, None) if flight.candidate.is_none() => {}
-            _ => return None,
+    // flights cannot consume the real browser's pending responder: a rebind's
+    // final proves itself under the tentative successor secret and its exact
+    // attempt, a genesis final under the lineage's generation-zero secret and
+    // the lineage digest, which commits to the signed response it completes.
+    let Ok(mac) = decode_canonical_array::<64>(mac) else {
+        return None;
+    };
+    let lineage = peers.get(effective_peer_id)?.rebind.as_ref()?;
+    let proven = match (lineage.in_flight.as_ref(), rebind) {
+        (Some(flight), true) => {
+            match (
+                flight.candidate.as_ref().and_then(std::sync::Weak::upgrade),
+                candidate,
+            ) {
+                (Some(owner), Some(candidate))
+                    if Arc::ptr_eq(&owner, candidate) && !candidate.is_closed() => {}
+                (None, None) if flight.candidate.is_none() => {}
+                _ => return None,
+            }
+            merkur_e2e::verify_rebind_final_mac(
+                flight.successor.rebind_secret(),
+                &flight.request_digest,
+                &msg3,
+                &mac,
+            )
         }
-        let mac = rebind_mac.and_then(|mac| decode_canonical_array::<64>(mac).ok());
-        if rebind_mac.is_none()
-            || mac.is_none_or(|mac| {
-                merkur_e2e::verify_rebind_final_mac(
-                    flight.successor.rebind_secret(),
-                    &flight.request_digest,
-                    &msg3,
-                    &mac,
-                )
-                .is_err()
-            })
-        {
-            return None;
-        }
-    } else if rebind_mac.is_some() {
+        (None, false) if lineage.counter == 0 => merkur_e2e::verify_rebind_final_mac(
+            &lineage.secret,
+            &lineage.lineage_digest,
+            &msg3,
+            &mac,
+        ),
+        _ => return None,
+    };
+    if proven.is_err() {
         return None;
     }
     let Some(pending) = peers

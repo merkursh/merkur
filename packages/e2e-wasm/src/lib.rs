@@ -51,6 +51,13 @@ pub use content::{E2eContentReceiver, E2eContentSender};
 /// allocate is bounded here rather than by whatever length it claims.
 const MAX_FRAME_BYTES: usize = merkur_e2e::MAX_TRANSPORT_FRAME_BYTES;
 
+/// The sealed-record bound, for the conformance test that pins
+/// `@merkur/shared`'s `MAX_TRANSPORT_FRAME_BYTES` to it.
+#[wasm_bindgen]
+pub fn max_transport_frame_bytes() -> usize {
+    MAX_FRAME_BYTES
+}
+
 /// `open` returns the plaintext length, or this sentinel when the frame was
 /// dropped. A drop is the EXPECTED outcome for a duplicate delivered over a
 /// second transport, so it is an ordinary return value and not an exception.
@@ -678,6 +685,7 @@ impl RebindKeeper {
         session_id: &str,
         browser_node_id: &str,
         daemon_id: &str,
+        attempt: u64,
         client_nonce: &[u8],
         encapsulation_key: &[u8],
     ) -> Result<Vec<u8>, JsError> {
@@ -687,7 +695,7 @@ impl RebindKeeper {
             encapsulation_key,
         )?;
         self.keeper()?
-            .request_transcript(session_id, browser_node_id, daemon_id, nonce, key)
+            .request_transcript(session_id, browser_node_id, daemon_id, attempt, nonce, key)
             .map_err(js_error)
     }
 

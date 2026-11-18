@@ -23,6 +23,9 @@ use crate::{
 pub struct RebindKeeper {
     secret: [u8; SESSION_REBIND_SECRET_BYTES],
     counter: u64,
+    /// The last attempt issued at this generation; the next request names one
+    /// more, so the daemon can refuse an earlier attempt replayed after it.
+    attempts: u64,
     lineage: [u8; SESSION_COMMITMENT_BYTES],
     /// Successor derived but not yet proven committed by the daemon.
     pending: Option<PendingRebind>,
@@ -53,6 +56,7 @@ impl RebindKeeper {
         Ok(Self {
             secret: *rebind_secret,
             counter: 0,
+            attempts: 0,
             lineage: crate::compute_rebind_lineage_digest(response_transcript)?,
             pending: None,
         })
@@ -147,6 +151,15 @@ impl RebindKeeper {
         }
     }
 
+    /// The genesis final's MAC: under the generation-zero secret, with the
+    /// lineage digest (which commits to the signed response) as its attempt.
+    pub fn genesis_final_mac(&self, message: &[u8]) -> Result<[u8; 64], SessionCryptoError> {
+        if self.counter != 0 || self.pending.is_some() {
+            return Err(SessionCryptoError::InvalidTranscript);
+        }
+        crate::compute_rebind_final_mac(&self.secret, &self.lineage, message)
+    }
+
     pub fn final_mac(&self, message: &[u8]) -> Result<[u8; 64], SessionCryptoError> {
         let pending = self
             .pending
@@ -202,6 +215,12 @@ impl RebindKeeper {
         .is_ok()
     }
 
+    /// Issues the next attempt at this generation.
+    pub fn begin_attempt(&mut self) -> u64 {
+        self.attempts = self.attempts.saturating_add(1);
+        self.attempts
+    }
+
     /// The request PREAMBLE — what the successor Noise prologue binds. Message 1
     /// is not in here and cannot be: it is written under that prologue.
     pub fn request_transcript(
@@ -209,6 +228,7 @@ impl RebindKeeper {
         session_id: &str,
         browser_node_id: &str,
         daemon_id: &str,
+        attempt: u64,
         client_nonce: &[u8; SESSION_NONCE_BYTES],
         encapsulation_key: &[u8; ML_KEM_ENCAPSULATION_KEY_BYTES],
     ) -> Result<Vec<u8>, SessionCryptoError> {
@@ -217,6 +237,7 @@ impl RebindKeeper {
             browser_node_id,
             daemon_id,
             self.counter,
+            attempt,
             &self.lineage,
             client_nonce,
             encapsulation_key,
@@ -332,6 +353,7 @@ impl RebindKeeper {
         self.secret.zeroize();
         self.secret = pending.secret;
         self.counter = pending.counter;
+        self.attempts = 0;
         Ok(())
     }
 

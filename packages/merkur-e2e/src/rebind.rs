@@ -105,6 +105,7 @@ pub fn build_rebind_request_transcript(
     browser_node_id: &str,
     daemon_id: &str,
     rebind_counter: u64,
+    attempt: u64,
     lineage_digest: &[u8; SESSION_COMMITMENT_BYTES],
     client_nonce: &[u8; SESSION_NONCE_BYTES],
     encapsulation_key: &[u8; ML_KEM_ENCAPSULATION_KEY_BYTES],
@@ -123,6 +124,9 @@ pub fn build_rebind_request_transcript(
     transcript.field(5, lineage_digest);
     transcript.field(6, client_nonce);
     transcript.field(7, encapsulation_key);
+    // Which of this generation's attempts the request is. Inside the MAC, so a
+    // captured earlier attempt replayed later cannot displace a newer one.
+    transcript.field(8, &attempt.to_be_bytes());
     Ok(transcript.finish())
 }
 
@@ -656,6 +660,7 @@ mod tests {
             "browser-node",
             "daemon-node",
             counter,
+            1,
             &LINEAGE,
             &[0x71; SESSION_NONCE_BYTES],
             key,
@@ -776,6 +781,7 @@ mod tests {
                 "browser-node",
                 "daemon-node",
                 7,
+                1,
                 &LINEAGE,
                 &[0x71; SESSION_NONCE_BYTES],
                 key,
@@ -785,6 +791,7 @@ mod tests {
                 "other-browser",
                 "daemon-node",
                 7,
+                1,
                 &LINEAGE,
                 &[0x71; SESSION_NONCE_BYTES],
                 key,
@@ -794,6 +801,7 @@ mod tests {
                 "browser-node",
                 "other-daemon",
                 7,
+                1,
                 &LINEAGE,
                 &[0x71; SESSION_NONCE_BYTES],
                 key,
@@ -804,6 +812,7 @@ mod tests {
                 "browser-node",
                 "daemon-node",
                 8,
+                1,
                 &LINEAGE,
                 &[0x71; SESSION_NONCE_BYTES],
                 key,
@@ -813,6 +822,7 @@ mod tests {
                 "browser-node",
                 "daemon-node",
                 7,
+                1,
                 &[0x1e; SESSION_COMMITMENT_BYTES],
                 &[0x71; SESSION_NONCE_BYTES],
                 key,
@@ -822,8 +832,20 @@ mod tests {
                 "browser-node",
                 "daemon-node",
                 7,
+                1,
                 &LINEAGE,
                 &[0x72; SESSION_NONCE_BYTES],
+                key,
+            ),
+            // The attempt orders a generation's attempts.
+            build_rebind_request_transcript(
+                "session-from-server",
+                "browser-node",
+                "daemon-node",
+                7,
+                2,
+                &LINEAGE,
+                &[0x71; SESSION_NONCE_BYTES],
                 key,
             ),
         ];
@@ -950,6 +972,7 @@ pub mod vectors {
     pub const VECTOR_BROWSER_NODE_ID: &str = "browser-node";
     pub const VECTOR_DAEMON_ID: &str = "daemon-node";
     pub const VECTOR_COUNTER: u64 = 3;
+    pub const VECTOR_ATTEMPT: u64 = 2;
     pub const VECTOR_CLIENT_NONCE: [u8; SESSION_NONCE_BYTES] = [0x71; SESSION_NONCE_BYTES];
     pub const VECTOR_DAEMON_NONCE: [u8; SESSION_NONCE_BYTES] = [0x55; SESSION_NONCE_BYTES];
     pub const VECTOR_KEYGEN_SEED: [u8; ML_KEM_KEYGEN_SEED_BYTES] = [0x11; ML_KEM_KEYGEN_SEED_BYTES];
@@ -981,6 +1004,7 @@ pub mod vectors {
             VECTOR_BROWSER_NODE_ID,
             VECTOR_DAEMON_ID,
             VECTOR_COUNTER,
+            VECTOR_ATTEMPT,
             &VECTOR_LINEAGE_DIGEST,
             &VECTOR_CLIENT_NONCE,
             client.encapsulation_key(),
@@ -1085,6 +1109,11 @@ mod committed_vector {
             "committed rebind vector drifted at rebind_counter"
         );
         assert_eq!(
+            pinned["attempt"].as_u64(),
+            Some(VECTOR_ATTEMPT),
+            "committed rebind vector drifted at attempt"
+        );
+        assert_eq!(
             pinned["next_expected_input_seq"].as_u64(),
             Some(u64::from(VECTOR_NEXT_EXPECTED_INPUT_SEQ)),
             "committed rebind vector drifted at next_expected_input_seq"
@@ -1105,6 +1134,7 @@ mod committed_vector {
     "browser_node_id": "{}",
     "daemon_id": "{}",
     "rebind_counter": {},
+    "attempt": {},
     "client_nonce_hex": "{}",
     "noise_msg1_hex": "{}",
     "noise_msg2_hex": "{}",
@@ -1127,6 +1157,7 @@ mod committed_vector {
             VECTOR_BROWSER_NODE_ID,
             VECTOR_DAEMON_ID,
             VECTOR_COUNTER,
+            VECTOR_ATTEMPT,
             hex(&VECTOR_CLIENT_NONCE),
             hex(&VECTOR_NOISE_MSG1),
             hex(&VECTOR_NOISE_MSG2),

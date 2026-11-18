@@ -48,7 +48,7 @@ fn a_rebind_commits_only_on_the_successor_acknowledgement() {
     let mut entropy = Counter(0);
     let (mut keeper, mut daemon) = genesis(&mut entropy);
     let (mut flight, request) =
-        RebindFlight::new(&keeper, names(&daemon), &NONCE, &mut entropy).unwrap();
+        RebindFlight::new(&mut keeper, names(&daemon), &NONCE, &mut entropy).unwrap();
     assert!(request.is_valid(), "the dataplane admits it");
     let ClientSignal::SessionRebind(sent) = &request else {
         unreachable!()
@@ -75,7 +75,8 @@ fn a_rebind_commits_only_on_the_successor_acknowledgement() {
     assert_eq!(keeper.counter(), 1);
 
     // The next generation rebinds from the promoted secret.
-    let (_, request) = RebindFlight::new(&keeper, names(&daemon), &NONCE, &mut entropy).unwrap();
+    let (_, request) =
+        RebindFlight::new(&mut keeper, names(&daemon), &NONCE, &mut entropy).unwrap();
     daemon.answer(&request, 9);
 }
 
@@ -84,7 +85,7 @@ fn a_spoofed_answer_changes_nothing_and_the_real_one_still_completes() {
     let mut entropy = Counter(0);
     let (mut keeper, daemon) = genesis(&mut entropy);
     let (mut flight, request) =
-        RebindFlight::new(&keeper, names(&daemon), &NONCE, &mut entropy).unwrap();
+        RebindFlight::new(&mut keeper, names(&daemon), &NONCE, &mut entropy).unwrap();
     let (rebound, _) = daemon.answer(&request, 9);
     let DaemonSignal::SessionRebound {
         daemon_nonce,
@@ -112,9 +113,9 @@ fn a_spoofed_answer_changes_nothing_and_the_real_one_still_completes() {
 #[test]
 fn only_an_authenticated_refusal_of_this_request_is_read() {
     let mut entropy = Counter(0);
-    let (keeper, daemon) = genesis(&mut entropy);
+    let (mut keeper, daemon) = genesis(&mut entropy);
     let (flight, request) =
-        RebindFlight::new(&keeper, names(&daemon), &NONCE, &mut entropy).unwrap();
+        RebindFlight::new(&mut keeper, names(&daemon), &NONCE, &mut entropy).unwrap();
     let (_, in_flight) = daemon.answer(&request, 9);
     let refused = daemon.refuse(&in_flight, "lineage_expired");
     assert_eq!(flight.refusal(&keeper, &refused), Some("lineage_expired"));
@@ -130,7 +131,7 @@ fn only_an_authenticated_refusal_of_this_request_is_read() {
 
     // A refusal of another request under the same lineage is not this one's.
     let (other, other_request) =
-        RebindFlight::new(&keeper, names(&daemon), &[0x5b; 32], &mut entropy).unwrap();
+        RebindFlight::new(&mut keeper, names(&daemon), &[0x5b; 32], &mut entropy).unwrap();
     let (_, other_in_flight) = daemon.answer(&other_request, 9);
     let refused_other = daemon.refuse(&other_in_flight, "policy");
     assert_eq!(flight.refusal(&keeper, &refused_other), None);
@@ -142,7 +143,7 @@ fn a_lost_final_is_reconciled_back_to_the_current_generation() {
     let mut entropy = Counter(0);
     let (mut keeper, daemon) = genesis(&mut entropy);
     let (mut flight, request) =
-        RebindFlight::new(&keeper, names(&daemon), &NONCE, &mut entropy).unwrap();
+        RebindFlight::new(&mut keeper, names(&daemon), &NONCE, &mut entropy).unwrap();
     let (rebound, _) = daemon.answer(&request, 9);
     flight.complete(&mut keeper, &rebound).unwrap().unwrap();
     // The final never arrived: the daemon still holds generation 0.

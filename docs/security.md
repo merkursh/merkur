@@ -674,7 +674,10 @@ flights and avoids a signature-to-PSK dependency cycle. Both ends complete
 preamble. It binds the request rather than the response because the browser writes Noise message 1
 in the same flight as its request, before any response exists; the response is bound anyway, because
 the PSK is derived over the signed response transcript and `XXpsk3` mixes it before the transport
-keys split. Terminal channels open only after Noise succeeds.
+keys split. The final flight carrying message 3 also proves itself before the daemon reads it:
+its MAC is under the new lineage's generation-zero chaining secret with the lineage digest, which
+commits to the signed response, so a final injected ahead of the browser's cannot consume the
+one-use responder. Terminal channels open only after Noise succeeds.
 
 Merkur owns the record envelope and admits ciphertext records up to 8 MiB including the 5-byte
 counter and 16-byte tag; the display codec separately limits frames to 2 MiB. Records are
@@ -725,6 +728,10 @@ authenticates the committed successor before browser publication.
   until the exact-attempt successor commit acknowledgement verifies.
 - **Flight 2 is re-emitted byte for byte** on a repeated flight 1, including the resync point, so a
   retransmission cannot authenticate a different transcript.
+- **A newer attempt cannot be displaced by an older one.** Each request names its attempt within
+  the generation, inside the MAC. A request that is not a retransmission must name a newer
+  attempt than any the daemon has seen at that generation, so a captured earlier attempt replayed
+  later proves possession yet cannot replace a newer attempt's responder.
 
 Noise message 2 carries no `Psk` token, so both ends send it empty. The daemon retains the incumbent
 Noise state through failed successor handshakes and cuts keys only after message 3 authenticates;

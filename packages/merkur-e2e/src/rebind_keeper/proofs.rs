@@ -189,6 +189,7 @@ fn proof_rebind_keeper_chain() {
     let mut keeper = RebindKeeper {
         secret: symbolic(),
         counter,
+        attempts: kani::any(),
         lineage: [0; 64],
         pending,
     };

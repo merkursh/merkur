@@ -477,26 +477,28 @@ pub(crate) async fn finish_identity_signature(
     // generation counter starts at zero and the lineage digest — which every
     // later generation's transcript binds — commits to the exact ML-DSA-signed
     // response that authorized it.
+    // The genesis final proves itself under this lineage, so a session without
+    // one cannot complete.
     peer.clear_rebind_material();
-    match crate::e2e::compute_rebind_lineage_digest(&response_transcript) {
-        Ok(lineage_digest) => {
-            peer.rebind = Some(crate::connection::RebindState {
-                secret: *session_secrets.rebind_secret(),
-                counter: 0,
-                lineage_digest,
-                genesis_at_ms: now_ms,
-                authorization,
-                in_flight: None,
-                pending_refusal: None,
-            });
-        }
+    let lineage_digest = match crate::e2e::compute_rebind_lineage_digest(&response_transcript) {
+        Ok(lineage_digest) => lineage_digest,
         Err(error) => {
-            // Not fatal: the session is fully authenticated and usable. It
-            // simply cannot take the fast reconnect path, and falls back to the
-            // ordinary fresh-authentication reconnect it uses today.
             warn!(peer = effective_peer_id, %error, "rebind lineage unavailable");
+            crate::session::resume::park_disconnected_peer(parked, peer, now_ms);
+            return reject_session_auth(network_state, effective_peer_id, "authentication failed")
+                .await;
         }
-    }
+    };
+    peer.rebind = Some(crate::connection::RebindState {
+        secret: *session_secrets.rebind_secret(),
+        counter: 0,
+        lineage_digest,
+        genesis_at_ms: now_ms,
+        authorization,
+        highest_attempt: 0,
+        in_flight: None,
+        pending_refusal: None,
+    });
 
     let ready = DaemonSignal::SessionReady {
         daemon_nonce: URL_SAFE_NO_PAD.encode(daemon_nonce),
@@ -1135,6 +1137,7 @@ mod tests {
                 now,
                 0.0,
             ),
+            highest_attempt: 0,
             in_flight: None,
             pending_refusal: None,
         });

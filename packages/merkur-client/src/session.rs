@@ -2489,7 +2489,7 @@ impl Session {
                 browser_node_id: &self.config.browser_node_id,
                 daemon_id: &self.daemon_id,
             };
-            RebindFlight::new(&established.rebind, lineage, &candidate.nonce, entropy).map(
+            RebindFlight::new(&mut established.rebind, lineage, &candidate.nonce, entropy).map(
                 |(flight, request)| {
                     candidate.stage = CandidateStage::Rebinding(Box::new(flight));
                     candidate.deadline_ms = Some(now_ms + AUTH_PHASE_WATCHDOG_MS);

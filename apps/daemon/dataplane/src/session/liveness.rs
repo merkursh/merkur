@@ -1780,6 +1780,7 @@ mod tests {
                 0,
                 now_ms,
             ),
+            highest_attempt: 0,
             in_flight: None,
             pending_refusal: None,
         });
