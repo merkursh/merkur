@@ -21,6 +21,7 @@ import {
   startClientAndServerLogin,
   TEST_CLIENT,
   useAuthServiceFixture,
+  verifiedLogin,
 } from './auth-service-fixture';
 
 useAuthServiceFixture();
@@ -118,7 +119,7 @@ describe('password changes', () => {
     await Effect.runPromise(service.changePassword(browser(actor), first));
     await expect(
       Effect.runPromise(
-        service.finishLogin({
+        verifiedLogin({
           flowId: pendingLogin.server.flowId,
           finishLoginRequest: finish.finishLoginRequest,
           delegationCertificate: actor.certificate,

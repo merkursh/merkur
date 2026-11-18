@@ -33,6 +33,7 @@ import {
   TEST_CLIENT,
   useAuthServiceFixture,
   useEmailIdentity,
+  verifiedLogin,
 } from './auth-service-fixture';
 import { createDeviceService, DeviceServiceTag } from './device-service';
 
@@ -361,8 +362,16 @@ describe('password reset', () => {
     expect(oldLogin.server.userId).toBe(before.userId);
     expect(() => finishClientLogin(OLD_PASSWORD, oldLogin)).toThrow();
     const newLogin = await startLogin(NEW_PASSWORD);
-    expect(finishClientLogin(NEW_PASSWORD, newLogin)).toBeDefined();
-    expect(newLogin.server.rootEpoch).toBe(2);
+    // A start names no epoch, so it tells nobody the account was reset; the
+    // proven password learns it.
+    expect('rootEpoch' in newLogin.server).toBe(false);
+    const proven = await Effect.runPromise(
+      service.verifyLogin({
+        flowId: newLogin.server.flowId,
+        finishLoginRequest: finishClientLogin(NEW_PASSWORD, newLogin).finishLoginRequest,
+      }),
+    );
+    expect(proven.rootEpoch).toBe(2);
     expect(newLogin.server.rootPublicKey).toBe(NEW_ROOT_PUBLIC_KEY);
     expect(newLogin.server.rootPublicKey).not.toBe(ROOT_PUBLIC_KEY);
 
@@ -534,7 +543,7 @@ describe('password reset', () => {
     expect(await db.selectFrom('users').select('id').execute()).toHaveLength(1);
     await expect(
       Effect.runPromise(
-        service.finishLogin({
+        verifiedLogin({
           flowId: proven,
           finishLoginRequest: 'q'.repeat(86),
           delegationCertificate: account.certificate,

@@ -110,12 +110,25 @@ const AuthLoginStartResponse = Type.Object(
     loginResponse: OpaqueLoginResponse,
     rootPublicKey: MlDsaPublicKey,
     rootEnvelope: RootEnvelope,
-    rootEpoch: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
     delegationIssuedAt: Timestamp,
     delegationExpiresAt: Timestamp,
   },
   { additionalProperties: false },
 );
+
+/**
+ * A proven password: the flow that installs this browser's delegation and the
+ * root epoch it must name, which no start tells.
+ */
+export const AuthLoginVerifiedResponse = Type.Object(
+  {
+    flowId: FlowId,
+    rootEpoch: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
+  },
+  { additionalProperties: false },
+);
+
+export type AuthLoginVerifiedResponse = Static<typeof AuthLoginVerifiedResponse>;
 
 const AuthRegistrationStartResponse = Type.Object(
   {

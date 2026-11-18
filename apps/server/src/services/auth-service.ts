@@ -177,9 +177,14 @@ export interface LoginStartResult {
   readonly loginResponse: string;
   readonly rootPublicKey: string;
   readonly rootEnvelope: RootEnvelope;
-  readonly rootEpoch: number;
   readonly delegationIssuedAt: number;
   readonly delegationExpiresAt: number;
+}
+
+/** A proven password: the flow that installs the delegation, and the epoch it must name. */
+export interface LoginVerifiedResult {
+  readonly flowId: string;
+  readonly rootEpoch: number;
 }
 
 export interface AuthStartResult {
@@ -308,9 +313,18 @@ export interface AuthService {
     },
     admit: (address: string) => Effect.Effect<A, E, R>,
   ): Effect.Effect<RegistrationFinished<A>, AuthFailure | E, R>;
-  finishLogin(input: {
+  /**
+   * Proves the password a sign-in start began. Only a proven password learns
+   * the account's root epoch, so a start answers alike for an account that was
+   * reset, one that never was, and a name with no account.
+   */
+  verifyLogin(input: {
     readonly flowId: string;
     readonly finishLoginRequest: string;
+  }): Effect.Effect<LoginVerifiedResult, AuthFailure>;
+  /** Installs the delegation a verified sign-in signed, once, and issues its session. */
+  finishLogin(input: {
+    readonly flowId: string;
     readonly delegationCertificate: UserDelegationCertificate;
     readonly client: BrowserClient;
   }): Effect.Effect<AuthSessionResult, AuthFailure>;
@@ -594,7 +608,6 @@ export function createAuthService(
                   nonce: user.root_envelope_nonce,
                   ciphertext: user.root_envelope_ciphertext,
                 },
-          rootEpoch: user?.root_epoch ?? USER_ROOT_INITIAL_EPOCH,
           delegationIssuedAt,
           delegationExpiresAt,
         },
@@ -762,25 +775,43 @@ export function createAuthService(
       return { session, admitted };
     }),
 
-    finishLogin: Effect.fnUntraced(function* (input: Parameters<AuthService['finishLogin']>[0]) {
+    verifyLogin: Effect.fnUntraced(function* (input: Parameters<AuthService['verifyLogin']>[0]) {
       const flow = yield* flowStore.consumeStart(input.flowId);
       if (flow === null) return yield* invalidFlow();
       const verified = yield* verifyPassword(flow, input.finishLoginRequest, 'login-finish');
-      if (!verified || !flow.accountExists) {
+      if (!verified || !flow.accountExists || flow.credentialFingerprint === null) {
         return yield* new AuthError({
           code: 'invalid_credentials',
           message: 'Invalid username or password',
           ...(flow.accountExists ? { userId: flow.userId } : {}),
         });
       }
+      const user = yield* findUserById(db, flow.userId);
+      // The account the password was proven for, as it still is: a reset or a
+      // change since the start leaves this password nothing to unlock.
+      if (
+        user === undefined ||
+        credentialFingerprint(user.opaque_registration_record) !== flow.credentialFingerprint
+      ) {
+        return yield* invalidCredentials();
+      }
+      const flowId = yield* flowStore.createLoginVerified({
+        kind: 'login-verified',
+        userId: flow.userId,
+        credentialFingerprint: flow.credentialFingerprint,
+        rootEpoch: user.root_epoch,
+        delegationIssuedAt: flow.delegationIssuedAt,
+        delegationExpiresAt: flow.delegationExpiresAt,
+      });
+      return { flowId, rootEpoch: user.root_epoch };
+    }),
+
+    finishLogin: Effect.fnUntraced(function* (input: Parameters<AuthService['finishLogin']>[0]) {
+      const flow = yield* flowStore.consumeLoginVerified(input.flowId);
+      if (flow === null) return yield* invalidFlow();
       const now = yield* Clock.currentTimeMillis;
       const user = yield* findUserById(db, flow.userId);
-      if (user === undefined) {
-        return yield* new AuthError({
-          code: 'invalid_credentials',
-          message: 'Invalid username or password',
-        });
-      }
+      if (user === undefined) return yield* invalidCredentials();
       const certificate = yield* verifyDelegationForUser(
         input.delegationCertificate,
         user,

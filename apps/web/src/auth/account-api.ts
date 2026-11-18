@@ -2,6 +2,7 @@ import { isRecord, traceparentHeader } from '@merkur/shared';
 import {
   AccountDeletionResponse,
   AuthEmailCodeResponse,
+  AuthLoginVerifiedResponse,
   AuthPasswordChangeStartResponse,
   AuthPolicyResponse,
   AuthResetCodeResponse,
@@ -37,6 +38,7 @@ export type {
 } from '@merkur/shared/api-schema';
 export type AccountSessionResponse = AuthSessionResponse;
 export type AuthenticationStartResponse = AuthStartResponse;
+export type LoginVerifiedResponse = AuthLoginVerifiedResponse;
 export type BrowserSessionsResponse = BrowserSessionListResponse;
 export type DaemonLinkInspectResponse = DaemonLinkClaimInspectResponse;
 export type PasswordResetProof = AuthResetVerifyResponse;
@@ -79,6 +81,11 @@ const asPasswordChangeStart = compileRequire(
 const asAuthenticationStart = compileRequire(
   AuthStartResponse,
   'Invalid account authentication start response',
+);
+
+const asLoginVerified = compileRequire(
+  AuthLoginVerifiedResponse,
+  'Invalid account sign-in verification response',
 );
 
 const asBrowserSessions = compileRequire(
@@ -236,23 +243,33 @@ export async function finishRegistrationRequest(
   );
 }
 
+/** Proves the password; only its answer names the account's root epoch. */
 export async function finishLoginRequest(
   flowId: string,
   finishLoginRequestValue: string,
+  signal?: AbortSignal,
+): Promise<LoginVerifiedResponse> {
+  return asLoginVerified(
+    await requestJson('/api/auth/login/finish', {
+      method: 'POST',
+      body: { flowId, finishLoginRequest: finishLoginRequestValue },
+      signal,
+    }),
+  );
+}
+
+/** Installs the delegation a verified sign-in signed, under the flow its proof returned. */
+export async function finishLoginDelegationRequest(
+  flowId: string,
   delegationCertificate: UserDelegationCertificate,
   signal?: AbortSignal,
 ): Promise<AccountSessionResponse> {
   return asAccountSession(
     await withAccountCookieLock(
       () =>
-        requestJson('/api/auth/login/finish', {
+        requestJson('/api/auth/login/delegation', {
           method: 'POST',
-          body: {
-            flowId,
-            finishLoginRequest: finishLoginRequestValue,
-            delegationCertificate,
-            installed: isInstalledApp(),
-          },
+          body: { flowId, delegationCertificate, installed: isInstalledApp() },
           signal,
         }),
       signal,

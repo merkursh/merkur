@@ -12,6 +12,7 @@ import {
   AccountDeletionResponse,
   AccountTelemetry,
   AuthEmailCodeResponse,
+  AuthLoginVerifiedResponse,
   AuthPasswordChangeStartResponse,
   AuthPolicyResponse,
   AuthResetCodeResponse,
@@ -236,6 +237,13 @@ export const ApiModels = {
     {
       flowId: t.String({ minLength: 43, maxLength: 43 }),
       finishLoginRequest: t.String({ minLength: 86, maxLength: 86 }),
+    },
+    { additionalProperties: false },
+  ),
+  AuthLoginVerifiedResponse,
+  AuthLoginDelegationBody: t.Object(
+    {
+      flowId: t.String({ minLength: 43, maxLength: 43 }),
       delegationCertificate: UserDelegationCertificate,
       installed: t.Boolean(),
     },

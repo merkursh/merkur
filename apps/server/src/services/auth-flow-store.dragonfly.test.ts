@@ -5,6 +5,7 @@ import { Effect, Fiber } from 'effect';
 import {
   type AuthStartFlow,
   createAuthFlowStore,
+  type LoginVerifiedFlow,
   type PasswordResetCodeFlow,
   type PasswordResetFlow,
 } from './auth-flow-store';
@@ -156,6 +157,59 @@ if (dragonflyUrl === undefined) {
       expect(await Effect.runPromise(store.attachEmailCode(expiredCode, mac))).toBeNull();
       expect(await Effect.runPromise(store.checkEmailCode(expiredCode, mac))).toBe('missing');
       expect(await first.exists(`auth:flow-code:${expiredCode}`)).toBe(false);
+    } finally {
+      first.close();
+      second.close();
+    }
+  });
+
+  test('a verified sign-in installs once, and only as a verified sign-in', async () => {
+    const first = new RedisClient(dragonflyUrl);
+    const second = new RedisClient(dragonflyUrl);
+    await Promise.all([first.connect(), second.connect()]);
+    try {
+      const stores = [createAuthFlowStore(service(first)), createAuthFlowStore(service(second))];
+      const store = stores[0];
+      if (store === undefined) throw new Error('missing flow store');
+      const flow: LoginVerifiedFlow = {
+        kind: 'login-verified',
+        userId: 'verified-test',
+        credentialFingerprint: 'a'.repeat(64),
+        rootEpoch: 3,
+        delegationIssuedAt: 1_000,
+        delegationExpiresAt: 2_592_001_000,
+      };
+      const id = await Effect.runPromise(store.createLoginVerified(flow));
+      const ttl = await first.pttl(`auth:flow:${id}`);
+      expect(ttl).toBeGreaterThan(0);
+      expect(ttl).toBeLessThanOrEqual(120_000);
+      const results = await Promise.all(
+        Array.from({ length: 16 }, (_, index) => {
+          const consumer = stores[index % stores.length];
+          if (consumer === undefined) throw new Error('missing flow consumer');
+          return Effect.runPromise(consumer.consumeLoginVerified(id));
+        }),
+      );
+      expect(results.filter((value) => value !== null)).toEqual([flow]);
+
+      // A start is no proven password, and a proven password starts nothing.
+      const asStart = await Effect.runPromise(store.createLoginVerified(flow));
+      expect(await Effect.runPromise(store.consumeStart(asStart))).toBeNull();
+      expect(await Effect.runPromise(store.consumeLoginVerified(asStart))).toBeNull();
+      const start = await Effect.runPromise(
+        store.createStart({
+          kind: 'auth-start',
+          userId: 'verified-test',
+          username: 'verified-test',
+          loginHandle: 'A'.repeat(43),
+          accountExists: true,
+          credentialFingerprint: 'a'.repeat(64),
+          registrationAllowed: false,
+          delegationIssuedAt: 1_000,
+          delegationExpiresAt: 2_592_001_000,
+        }),
+      );
+      expect(await Effect.runPromise(store.consumeLoginVerified(start))).toBeNull();
     } finally {
       first.close();
       second.close();

@@ -132,9 +132,15 @@ Login and registration are distinct two-phase OPAQUE ceremonies behind one form.
 both client-start messages to `/api/auth/start`; the server answers both branches with one flow id
 and the same response shape, using the OPAQUE fake-record path and secret-HMAC-derived synthetic
 material for an unknown username, so repeated starts cannot reveal whether an account exists. A
-valid OPAQUE login result selects `/api/auth/login/finish`; only the client's explicit no-login
-result selects `/api/auth/register/finish`, and no error switches ceremonies. The flow is consumed
-atomically on the first finish. With `AUTH_ALLOW_REGISTRATION` off, every registration finish
+start names no root epoch, so it cannot reveal that an account was reset either. A valid OPAQUE
+login result selects `/api/auth/login/finish`; only the client's explicit no-login result selects
+`/api/auth/register/finish`, and no error switches ceremonies. The flow is consumed atomically on
+the first finish. A login finish proves the password through keyd and answers only then with the
+account's root epoch and a one-use, two-minute flow bound to the record it proved;
+`/api/auth/login/delegation` installs the delegation signed at that epoch under that flow, while
+the account still holds that record. Unlocking the root for a management action takes the epoch
+from the account's own verified delegation, and the server refuses a statement signed at another.
+With `AUTH_ALLOW_REGISTRATION` off, every registration finish
 answers `registration_closed` without consulting account existence, because a wrong password on an
 existing account also reaches that finish and an existence-dependent refusal would enumerate
 usernames.

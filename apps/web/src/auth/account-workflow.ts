@@ -13,6 +13,7 @@ import {
   type AccountSessionResponse,
   type AuthenticationStartResponse,
   type AuthPolicy,
+  finishLoginDelegationRequest,
   finishLoginRequest,
   finishRegistrationRequest,
   requestEmailCode,
@@ -377,11 +378,18 @@ async function finishBrowserAccountLogin(
       USER_AUTHORIZATION_PUBLIC_KEY_BYTES,
       'user-root public key',
     );
+    // The password is proven first: only that answer names the root epoch the
+    // delegation must carry.
+    const verified = await finishLoginRequest(
+      serverStart.flowId,
+      opaqueFinish.finishLoginRequest,
+      signal,
+    );
     ownedDelegation = allowStoredDelegation
       ? await loadReusableBrowserDelegation(
           serverStart.userId,
           rootPublicKey,
-          serverStart.rootEpoch,
+          verified.rootEpoch,
           serverStart.delegationIssuedAt,
         )
       : null;
@@ -400,7 +408,7 @@ async function finishBrowserAccountLogin(
         const createdDelegation = createBrowserDelegation(rootSeed, {
           userId: serverStart.userId,
           serverOrigin: globalThis.location.origin,
-          rootEpoch: serverStart.rootEpoch,
+          rootEpoch: verified.rootEpoch,
           issuedAt: serverStart.delegationIssuedAt,
           expiresAt: serverStart.delegationExpiresAt,
         });
@@ -415,12 +423,7 @@ async function finishBrowserAccountLogin(
       opaqueFinish.exportKey.fill(0);
       certificate = ownedDelegation.certificate;
     }
-    const session = await finishLoginRequest(
-      serverStart.flowId,
-      opaqueFinish.finishLoginRequest,
-      certificate,
-      signal,
-    );
+    const session = await finishLoginDelegationRequest(verified.flowId, certificate, signal);
     assertSessionMatchesCertificate(session, certificate);
     await markAccountSessionEstablished();
     return {
@@ -538,19 +541,16 @@ export async function unlockUserRootForAccount(
       USER_AUTHORIZATION_PUBLIC_KEY_BYTES,
       'user-root public key',
     );
-    assertRootUnlockMatchesAccount(
-      account,
-      serverStart.userId,
-      serverStart.rootPublicKey,
-      serverStart.rootEpoch,
-    );
+    assertRootUnlockMatchesAccount(account, serverStart.userId, serverStart.rootPublicKey);
     rootSeed = await decryptUserRootSeed(
       serverStart.rootEnvelope,
       opaqueFinish.exportKey,
       serverStart.userId,
       rootPublicKey,
     );
-    return { rootSeed, rootPublicKey, rootEpoch: serverStart.rootEpoch };
+    // No start names the epoch; the account's own verified delegation does, and
+    // the server refuses any statement signed at another.
+    return { rootSeed, rootPublicKey, rootEpoch: account.certificate.rootEpoch };
   } catch (error) {
     rootSeed?.fill(0);
     rootPublicKey?.fill(0);
@@ -572,13 +572,8 @@ function assertRootUnlockMatchesAccount(
   account: ActiveBrowserAccount,
   userId: string,
   rootPublicKey: string,
-  rootEpoch: number,
 ): void {
-  if (
-    userId !== account.session.userId ||
-    rootPublicKey !== account.rootPublicKey ||
-    rootEpoch !== account.certificate.rootEpoch
-  ) {
+  if (userId !== account.session.userId || rootPublicKey !== account.rootPublicKey) {
     throw new Error('Password unlock returned a different user root');
   }
 }

@@ -446,9 +446,6 @@
     "no-manual-tagged-construction": 1,
     "no-weak-assertion": 1
   },
-  "apps/server/src/services/auth-service-reset.test.ts": {
-    "no-weak-assertion": 1
-  },
   "apps/server/src/services/auth-service.test.ts": {
     "comment-provenance": 1
   },

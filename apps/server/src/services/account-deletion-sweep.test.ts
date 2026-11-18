@@ -14,6 +14,7 @@ import {
   startClientAndServerLogin,
   TEST_CLIENT,
   useAuthServiceFixture,
+  verifiedLogin,
 } from './auth-service-fixture';
 import { BoxHostError, type BoxHostService, BoxHostServiceTag } from './box-host-service';
 import { drainBoxRemovalsEffect } from './box-removal';
@@ -79,7 +80,7 @@ describe('account deletion sweep', () => {
               const login = await startClientAndServerLogin(OLD_PASSWORD);
               const finish = finishClientLogin(OLD_PASSWORD, login);
               await Effect.runPromise(
-                service.finishLogin({
+                verifiedLogin({
                   flowId: login.server.flowId,
                   finishLoginRequest: finish.finishLoginRequest,
                   delegationCertificate: actor.certificate,

@@ -38,6 +38,7 @@ import {
   TEST_CLIENT,
   USERNAME,
   useAuthServiceFixture,
+  verifiedLogin,
 } from './auth-service-fixture';
 import { deliverPendingNotifications } from './notification-outbox-service';
 
@@ -78,7 +79,7 @@ describe('AuthService user-root OPAQUE flows', () => {
 
     await expect(
       Effect.runPromise(
-        service.finishLogin({
+        verifiedLogin({
           flowId: started.server.login.flowId,
           finishLoginRequest: 'A'.repeat(86),
           delegationCertificate: registered.certificate,
@@ -209,7 +210,7 @@ describe('AuthService user-root OPAQUE flows', () => {
 
     const clientFinish = finishClientLogin(OLD_PASSWORD, login);
     const result = await Effect.runPromise(
-      service.finishLogin({
+      verifiedLogin({
         flowId: login.server.flowId,
         finishLoginRequest: clientFinish.finishLoginRequest,
         delegationCertificate: registered.certificate,
@@ -223,6 +224,34 @@ describe('AuthService user-root OPAQUE flows', () => {
     expect(login.server.delegationIssuedAt).not.toBe(registered.certificate.issuedAt);
   });
 
+  test('a proven password installs one delegation, once, under its own flow', async () => {
+    const registered = await registerAccount(OLD_PASSWORD, 0x25, 'delegation-proven');
+    const login = await startClientAndServerLogin(OLD_PASSWORD);
+    const { finishLoginRequest } = finishClientLogin(OLD_PASSWORD, login);
+    const proven = await Effect.runPromise(
+      service.verifyLogin({ flowId: login.server.flowId, finishLoginRequest }),
+    );
+    expect(proven.rootEpoch).toBe(1);
+    expect(proven.flowId).not.toBe(login.server.flowId);
+    // The proof spends the start.
+    await expect(
+      Effect.runPromise(service.verifyLogin({ flowId: login.server.flowId, finishLoginRequest })),
+    ).rejects.toMatchObject({ code: 'invalid_flow' });
+    const install = (flowId: string) =>
+      Effect.runPromise(
+        service.finishLogin({
+          flowId,
+          delegationCertificate: registered.certificate,
+          client: TEST_CLIENT,
+        }),
+      );
+    // A start is no proven password.
+    const unproven = await startClientAndServerLogin(OLD_PASSWORD);
+    await expect(install(unproven.server.flowId)).rejects.toMatchObject({ code: 'invalid_flow' });
+    expect((await install(proven.flowId)).delegationId).toBe('delegation-proven');
+    await expect(install(proven.flowId)).rejects.toMatchObject({ code: 'invalid_flow' });
+  });
+
   test('reports an invalid login delegation as a typed authentication failure', async () => {
     const registered = await registerAccount(OLD_PASSWORD, 0x24, 'delegation-valid');
     const login = await startClientAndServerLogin(OLD_PASSWORD);
@@ -230,7 +259,7 @@ describe('AuthService user-root OPAQUE flows', () => {
 
     await expect(
       Effect.runPromise(
-        service.finishLogin({
+        verifiedLogin({
           flowId: login.server.flowId,
           finishLoginRequest: clientFinish.finishLoginRequest,
           client: TEST_CLIENT,

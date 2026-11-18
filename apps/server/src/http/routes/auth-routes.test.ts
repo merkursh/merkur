@@ -53,7 +53,6 @@ describe('auth routes', () => {
         loginResponse: encoded(320, 2),
         rootPublicKey: encoded(2_592, 3),
         rootEnvelope: { nonce: encoded(12, 4), ciphertext: encoded(48, 5) },
-        rootEpoch: 1,
         delegationIssuedAt: 1_000,
         delegationExpiresAt: 2_592_001_000,
       },
@@ -109,7 +108,6 @@ describe('auth routes', () => {
             loginResponse: encoded(320, 2),
             rootPublicKey: encoded(2_592, 3),
             rootEnvelope: { nonce: encoded(12, 4), ciphertext: encoded(48, 5) },
-            rootEpoch: 1,
             delegationIssuedAt: 1_000,
             delegationExpiresAt: 2_592_001_000,
           },
@@ -157,7 +155,7 @@ describe('auth routes', () => {
   test('normalizes expected finish failures to one external error', async () => {
     const service: AuthService = {
       ...unexpectedAuthService(),
-      finishLogin: () =>
+      verifyLogin: () =>
         Effect.fail(
           new AuthError({
             code: 'invalid_credentials',
@@ -169,8 +167,6 @@ describe('auth routes', () => {
       request('/api/auth/login/finish', {
         flowId: 'f'.repeat(43),
         finishLoginRequest: 'q'.repeat(86),
-        delegationCertificate: delegationCertificate(),
-        installed: false,
       }),
     );
 
@@ -208,49 +204,72 @@ describe('auth routes', () => {
     });
   });
 
-  test('a completed sign-in hands its rate-limit slot back', async () => {
+  test('a proven password answers its epoch and hands its rate-limit slot back', async () => {
     const refunded: RateLimitReservation[] = [];
     const service: AuthService = {
       ...unexpectedAuthService(),
-      finishLogin: () =>
-        Effect.succeed({
-          accessToken: 'access-token',
-          userId: 'user-1',
-          delegationId: 'delegation-1',
-          delegationExpiresAt: 2_592_001_000,
-          serverTimeMs: 1_000,
-          refreshCookieHeader: '__Host-merkur_refresh=issued; HttpOnly; Path=/',
-          deletionCancelled: false,
-        }),
+      verifyLogin: () => Effect.succeed({ flowId: 'g'.repeat(43), rootEpoch: 3 }),
     };
 
     const response = await createApp(service, countingRateLimit(refunded)).handle(
       request('/api/auth/login/finish', {
         flowId: 'f'.repeat(43),
         finishLoginRequest: 'q'.repeat(86),
+      }),
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('set-cookie')).toBeNull();
+    expect(await response.json()).toEqual({ flowId: 'g'.repeat(43), rootEpoch: 3 });
+    // Only the IP slot is reserved on finish; the username limit guards start.
+    expect(refunded).toEqual([{ key: 'auth:finish:ip:unknown', windowId: 7 }]);
+  });
+
+  test('a verified sign-in installs its delegation and hands its slot back', async () => {
+    const refunded: RateLimitReservation[] = [];
+    const observed: unknown[] = [];
+    const service: AuthService = {
+      ...unexpectedAuthService(),
+      finishLogin: (input) =>
+        Effect.sync(() => {
+          observed.push(input.flowId);
+          return {
+            accessToken: 'access-token',
+            userId: 'user-1',
+            delegationId: 'delegation-1',
+            delegationExpiresAt: 2_592_001_000,
+            serverTimeMs: 1_000,
+            refreshCookieHeader: '__Host-merkur_refresh=issued; HttpOnly; Path=/',
+            deletionCancelled: false,
+          };
+        }),
+    };
+
+    const response = await createApp(service, countingRateLimit(refunded)).handle(
+      request('/api/auth/login/delegation', {
+        flowId: 'g'.repeat(43),
         delegationCertificate: delegationCertificate(),
         installed: false,
       }),
     );
 
     expect(response.status).toBe(200);
-    // Only the IP slot is reserved on finish; the username limit guards start.
-    expect(refunded).toEqual([{ key: 'auth:finish:ip:unknown', windowId: 7 }]);
+    expect(response.headers.get('set-cookie')).toContain('__Host-merkur_refresh=issued');
+    expect(observed).toEqual(['g'.repeat(43)]);
+    expect(refunded).toEqual([{ key: 'auth:delegation:ip:unknown', windowId: 7 }]);
   });
 
   test('a failed sign-in keeps spending the guessing budget', async () => {
     const refunded: RateLimitReservation[] = [];
     const service: AuthService = {
       ...unexpectedAuthService(),
-      finishLogin: () => Effect.fail(new AuthError({ code: 'invalid_credentials', message: 'no' })),
+      verifyLogin: () => Effect.fail(new AuthError({ code: 'invalid_credentials', message: 'no' })),
     };
 
     const response = await createApp(service, countingRateLimit(refunded)).handle(
       request('/api/auth/login/finish', {
         flowId: 'f'.repeat(43),
         finishLoginRequest: 'q'.repeat(86),
-        delegationCertificate: delegationCertificate(),
-        installed: false,
       }),
     );
 
@@ -279,9 +298,8 @@ describe('auth routes', () => {
     };
 
     const response = await createApp(service, brokenRefund).handle(
-      request('/api/auth/login/finish', {
+      request('/api/auth/login/delegation', {
         flowId: 'f'.repeat(43),
-        finishLoginRequest: 'q'.repeat(86),
         delegationCertificate: delegationCertificate(),
         installed: false,
       }),
@@ -1161,6 +1179,7 @@ function unexpectedAuthService(): AuthService {
     startAuth: () => unexpected('startAuth'),
     requestEmailCode: () => unexpected('requestEmailCode'),
     finishRegistration: () => unexpected('finishRegistration'),
+    verifyLogin: () => unexpected('verifyLogin'),
     finishLogin: () => unexpected('finishLogin'),
     startPasswordChange: () => unexpected('startPasswordChange'),
     changePassword: () => unexpected('changePassword'),

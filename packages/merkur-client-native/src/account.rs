@@ -1,9 +1,11 @@
 //! The account API, as the browser's `account-api.ts` speaks it.
 //!
 //! Sign-in runs OPAQUE against `/api/auth/start` and `/api/auth/login/finish`,
+//! whose answer to a proven password is the only one that names the root epoch,
 //! opens the user-root envelope with the export key, and has the root sign a
-//! fresh delegation for this device. The root seed and the password never
-//! outlive the call. The server answers with an access token and sets the
+//! fresh delegation for this device, installed by `/api/auth/login/delegation`.
+//! The root seed and the password never outlive the call. The server answers
+//! that last step with an access token and sets the
 //! rotating `__Host-merkur_refresh` cookie, which [`RefreshCredential`] carries back
 //! on `/api/auth/refresh`.
 
@@ -227,9 +229,17 @@ struct LoginStart {
     login_response: String,
     root_public_key: String,
     root_envelope: RootEnvelope,
-    root_epoch: u64,
     delegation_issued_at: u64,
     delegation_expires_at: u64,
+}
+
+/// A proven password: the flow that installs this device's delegation and the
+/// root epoch it must name, which no start tells.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LoginVerified {
+    flow_id: String,
+    root_epoch: u64,
 }
 
 #[derive(Deserialize)]
@@ -251,7 +261,6 @@ impl AuthenticationStart {
             && !login.user_id.is_empty()
             && !login.login_response.is_empty()
             && !registration.registration_response.is_empty()
-            && login.root_epoch >= 1
             && login
                 .delegation_expires_at
                 .checked_sub(login.delegation_issued_at)
@@ -276,6 +285,12 @@ struct StartBody<'a> {
 struct FinishBody<'a> {
     flow_id: &'a str,
     finish_login_request: &'a str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DelegationBody<'a> {
+    flow_id: &'a str,
     delegation_certificate: &'a DelegationCertificate,
     /// A browser reports whether it runs as an installed app; a terminal
     /// client never does.
@@ -363,21 +378,36 @@ impl Account {
         if expected.server_origin != self.origin {
             return Err(AccountError::Invalid("root origin"));
         }
-        let (login, _finished, root) = self.authenticate_root(username, password).await?;
-        if login.user_id != expected.certificate.user_id
-            || login.root_epoch != expected.certificate.root_epoch
-            || *root.public_key != *expected.root_public_key
+        let (login, _finished, key, public_key) =
+            self.authenticate_root(username, password).await?;
+        if login.user_id != expected.certificate.user_id || *public_key != *expected.root_public_key
         {
             return Err(AccountError::Invalid("stored account root changed"));
         }
-        Ok(root)
+        // No start names the epoch; the stored, verified delegation does, and
+        // the server refuses any statement signed at another.
+        Ok(UnlockedRoot {
+            key,
+            public_key,
+            user_id: login.user_id,
+            root_epoch: expected.certificate.root_epoch,
+            origin: self.origin.clone(),
+        })
     }
 
     async fn authenticate_root(
         &self,
         username: &str,
         password: Zeroizing<String>,
-    ) -> Result<(LoginStart, opaque::LoginFinish, UnlockedRoot), AccountError> {
+    ) -> Result<
+        (
+            LoginStart,
+            opaque::LoginFinish,
+            SigningKey,
+            Box<[u8; PUBLIC_KEY_BYTES]>,
+        ),
+        AccountError,
+    > {
         let started = opaque::start(password.as_bytes()).map_err(AccountError::Opaque)?;
         let (start, _): (AuthenticationStart, _) = self
             .post(
@@ -425,15 +455,7 @@ impl Account {
         let key = SigningKey::from_seed(&mut *Zeroizing::new(*root_seed))
             .map_err(|_| AccountError::Invalid("user-root seed"))?;
         drop(root_seed);
-
-        let root = UnlockedRoot {
-            key,
-            public_key: root_public_key,
-            user_id: login.user_id.clone(),
-            root_epoch: login.root_epoch,
-            origin: self.origin.clone(),
-        };
-        Ok((login, finished, root))
+        Ok((login, finished, key, root_public_key))
     }
 
     /// Signs in with `password` and mints this device's delegation to
@@ -445,17 +467,30 @@ impl Account {
         delegate: &[u8; PUBLIC_KEY_BYTES],
         entropy: &mut impl Entropy,
     ) -> Result<SignedIn, AccountError> {
-        let (login, finished, root) = self.authenticate_root(username, password).await?;
+        let (login, finished, root_key, root_public_key) =
+            self.authenticate_root(username, password).await?;
         let opaque::LoginFinish {
             finish_request,
             export_key,
         } = finished;
         drop(export_key);
-        let UnlockedRoot {
-            key: root_key,
-            public_key: root_public_key,
-            ..
-        } = root;
+
+        // The password is proven first: only that answer names the root epoch
+        // the delegation must carry.
+        let (verified, _): (LoginVerified, _) = self
+            .post(
+                "/api/auth/login/finish",
+                Some(json(&FinishBody {
+                    flow_id: &login.flow_id,
+                    finish_login_request: &finish_request,
+                })?),
+                None,
+                None,
+            )
+            .await?;
+        if verified.flow_id.is_empty() || verified.root_epoch < 1 {
+            return Err(AccountError::Invalid("sign-in verification"));
+        }
 
         let certificate = DelegationCertificate::create(
             DelegationPayload {
@@ -469,7 +504,7 @@ impl Account {
                     .map(|scope| scope.to_string())
                     .collect(),
                 server_origin: self.origin.clone(),
-                root_epoch: login.root_epoch,
+                root_epoch: verified.root_epoch,
                 issued_at: login.delegation_issued_at,
                 expires_at: login.delegation_expires_at,
             },
@@ -481,10 +516,9 @@ impl Account {
 
         let (session, refresh): (AccountSession, _) = self
             .post(
-                "/api/auth/login/finish",
-                Some(json(&FinishBody {
-                    flow_id: &login.flow_id,
-                    finish_login_request: &finish_request,
+                "/api/auth/login/delegation",
+                Some(json(&DelegationBody {
+                    flow_id: &verified.flow_id,
                     delegation_certificate: &certificate,
                     installed: false,
                 })?),

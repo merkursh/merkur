@@ -116,6 +116,7 @@ describe('browser login delegation recovery', () => {
     let starts = 0;
     let finishes = 0;
     const serverStates = new Map<string, string>();
+    const verifiedFlows = new Set<string>();
     const presentedCertificates: UserDelegationCertificate[] = [];
     Object.defineProperty(globalThis, 'fetch', {
       configurable: true,
@@ -151,7 +152,6 @@ describe('browser login delegation recovery', () => {
                 starts === 1
                   ? { ...rootEnvelope, ciphertext: Buffer.alloc(48).toString('base64url') }
                   : rootEnvelope,
-              rootEpoch: 1,
               delegationIssuedAt: issuedAt,
               delegationExpiresAt: issuedAt + USER_DELEGATION_LIFETIME_MS,
             },
@@ -164,18 +164,23 @@ describe('browser login delegation recovery', () => {
             },
           });
         }
-        if (path !== '/api/auth/login/finish') throw new Error(`Unexpected request: ${path}`);
+        if (path === '/api/auth/login/finish') {
+          const serverLoginState = serverStates.get(String(body.flowId));
+          if (serverLoginState === undefined) throw new Error('Unknown OPAQUE flow');
+          opaque.server.finishLogin({
+            serverLoginState,
+            finishLoginRequest: String(body.finishLoginRequest),
+            identifiers: { client: USER_ID, server: ORIGIN },
+          });
+          serverStates.delete(String(body.flowId));
+          verifiedFlows.add(flowIdNamed(`verified-${starts}`));
+          return jsonResponse({ flowId: flowIdNamed(`verified-${starts}`), rootEpoch: 1 });
+        }
+        if (path !== '/api/auth/login/delegation') throw new Error(`Unexpected request: ${path}`);
+        if (!verifiedFlows.delete(String(body.flowId))) throw new Error('Unverified sign-in');
         finishes += 1;
         assertSecretsRetired();
         expect(unlockedRootSeeds.length).toBe(finishes === 1 ? 0 : 1);
-        const flowId = String(body.flowId);
-        const serverLoginState = serverStates.get(flowId);
-        if (serverLoginState === undefined) throw new Error('Unknown OPAQUE flow');
-        opaque.server.finishLogin({
-          serverLoginState,
-          finishLoginRequest: String(body.finishLoginRequest),
-          identifiers: { client: USER_ID, server: ORIGIN },
-        });
         const certificate = body.delegationCertificate as UserDelegationCertificate;
         presentedCertificates.push(certificate);
         if (finishes === 1) {
@@ -282,7 +287,6 @@ describe('browser login delegation recovery', () => {
               loginResponse: login.loginResponse,
               rootPublicKey: rootPublicKeyEncoded,
               rootEnvelope,
-              rootEpoch: 1,
               delegationIssuedAt: issuedAt,
               delegationExpiresAt: issuedAt + USER_DELEGATION_LIFETIME_MS,
             },

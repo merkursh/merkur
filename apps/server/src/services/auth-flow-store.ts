@@ -107,7 +107,26 @@ export interface PasswordChangeFlow {
   readonly credentialFingerprint: string;
 }
 
-type StoredFlow = AuthStartFlow | PasswordResetCodeFlow | PasswordResetFlow | PasswordChangeFlow;
+/**
+ * A sign-in whose password keyd has verified: the capability, once, to install
+ * a delegation at `rootEpoch` while the account still holds the credential the
+ * fingerprint names. Only this flow tells a caller the account's epoch.
+ */
+export interface LoginVerifiedFlow {
+  readonly kind: 'login-verified';
+  readonly userId: string;
+  readonly credentialFingerprint: string;
+  readonly rootEpoch: number;
+  readonly delegationIssuedAt: number;
+  readonly delegationExpiresAt: number;
+}
+
+type StoredFlow =
+  | AuthStartFlow
+  | PasswordResetCodeFlow
+  | PasswordResetFlow
+  | PasswordChangeFlow
+  | LoginVerifiedFlow;
 
 export type EmailCodeCheck = 'match' | 'mismatch' | 'exhausted' | 'missing';
 
@@ -132,6 +151,8 @@ export interface AuthFlowStore {
   consumeReset(flowId: string): Effect.Effect<PasswordResetFlow | null, RedisError>;
   createPasswordChange(flow: PasswordChangeFlow): Effect.Effect<string, RedisError>;
   consumePasswordChange(flowId: string): Effect.Effect<PasswordChangeFlow | null, RedisError>;
+  createLoginVerified(flow: LoginVerifiedFlow): Effect.Effect<string, RedisError>;
+  consumeLoginVerified(flowId: string): Effect.Effect<LoginVerifiedFlow | null, RedisError>;
   /**
    * Extends the flow to the mailed-code lifetime and records `mac` as its code,
    * replacing any earlier one. Attempts carry over a resend, so resending buys
@@ -162,6 +183,9 @@ export function createAuthFlowStore(redis: RedisService): AuthFlowStore {
     createPasswordChange: (flow) => createFlow(redis, flow, AUTH_FLOW_TTL_MS),
     consumePasswordChange: (flowId) =>
       readFlow(redis, 'GETDEL', flowId).pipe(Effect.map(passwordChangeOf)),
+    createLoginVerified: (flow) => createFlow(redis, flow, AUTH_FLOW_TTL_MS),
+    consumeLoginVerified: (flowId) =>
+      readFlow(redis, 'GETDEL', flowId).pipe(Effect.map(loginVerifiedOf)),
     attachEmailCode: (flowId, mac) => attachEmailCode(redis, flowId, mac),
     checkEmailCode: (flowId, mac) => checkEmailCode(redis, flowId, mac),
     discardEmailCode: (flowId) =>
@@ -217,6 +241,10 @@ function resetOf(flow: StoredFlow | null): PasswordResetFlow | null {
 
 function passwordChangeOf(flow: StoredFlow | null): PasswordChangeFlow | null {
   return flow?.kind === 'password-change' ? flow : null;
+}
+
+function loginVerifiedOf(flow: StoredFlow | null): LoginVerifiedFlow | null {
+  return flow?.kind === 'login-verified' ? flow : null;
 }
 
 function attachEmailCode(
@@ -281,7 +309,8 @@ function parseStoredFlow(value: unknown): StoredFlow | null {
     parseAuthStartFlow(parsed) ??
     parseResetCodeFlow(parsed) ??
     parseResetFlow(parsed) ??
-    parsePasswordChangeFlow(parsed);
+    parsePasswordChangeFlow(parsed) ??
+    parseLoginVerifiedFlow(parsed);
   if (flow === null) throw new Error('Authentication flow fields are malformed');
   return flow;
 }
@@ -404,6 +433,35 @@ function parsePasswordChangeFlow(parsed: StoredFlowFields): PasswordChangeFlow |
       userId: parsed.userId,
       loginHandle: parsed.loginHandle,
       credentialFingerprint: parsed.credentialFingerprint,
+    };
+  }
+  return null;
+}
+
+function parseLoginVerifiedFlow(parsed: StoredFlowFields): LoginVerifiedFlow | null {
+  if (
+    parsed.kind === 'login-verified' &&
+    hasExactKeys(parsed, [
+      'kind',
+      'userId',
+      'credentialFingerprint',
+      'rootEpoch',
+      'delegationIssuedAt',
+      'delegationExpiresAt',
+    ]) &&
+    isIdentifier(parsed.userId) &&
+    isFingerprint(parsed.credentialFingerprint) &&
+    isRootEpoch(parsed.rootEpoch) &&
+    isTimestamp(parsed.delegationIssuedAt) &&
+    isTimestamp(parsed.delegationExpiresAt)
+  ) {
+    return {
+      kind: 'login-verified',
+      userId: parsed.userId,
+      credentialFingerprint: parsed.credentialFingerprint,
+      rootEpoch: parsed.rootEpoch,
+      delegationIssuedAt: parsed.delegationIssuedAt,
+      delegationExpiresAt: parsed.delegationExpiresAt,
     };
   }
   return null;

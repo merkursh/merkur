@@ -10,7 +10,11 @@
 import { afterAll, afterEach, beforeAll, beforeEach, expect, setDefaultTimeout } from 'bun:test';
 import { rm } from 'node:fs/promises';
 import path from 'node:path';
-import { AuthSessionResponse, AuthStartResponse } from '@merkur/shared/api-schema';
+import {
+  AuthLoginVerifiedResponse,
+  AuthSessionResponse,
+  AuthStartResponse,
+} from '@merkur/shared/api-schema';
 import { OPAQUE_PASSWORD_STRETCHING } from '@merkur/shared/opaque-password-policy';
 import {
   createUserDelegationCertificate,
@@ -243,7 +247,7 @@ export async function loginWithNewDelegation(
     login.server.delegationExpiresAt,
   );
   const session = await Effect.runPromise(
-    service.finishLogin({
+    verifiedLogin({
       flowId: login.server.flowId,
       finishLoginRequest: clientFinish.finishLoginRequest,
       delegationCertificate: certificate,
@@ -252,6 +256,31 @@ export async function loginWithNewDelegation(
   );
   expectSessionResponse(session);
   return { delegate, certificate, session };
+}
+
+/**
+ * A sign-in's two finishes, as the browser makes them: the password proven
+ * (whose answer is the only one that names the epoch), then the delegation
+ * installed under the flow that proof returned.
+ */
+export function verifiedLogin(input: {
+  readonly flowId: string;
+  readonly finishLoginRequest: string;
+  readonly delegationCertificate: UserDelegationCertificate;
+  readonly client: typeof TEST_CLIENT;
+}) {
+  return Effect.gen(function* () {
+    const verified = yield* service.verifyLogin({
+      flowId: input.flowId,
+      finishLoginRequest: input.finishLoginRequest,
+    });
+    expect(Value.Check(AuthLoginVerifiedResponse, verified)).toBe(true);
+    return yield* service.finishLogin({
+      flowId: verified.flowId,
+      delegationCertificate: input.delegationCertificate,
+      client: input.client,
+    });
+  });
 }
 
 export async function startClientAndServerLogin(password: string) {

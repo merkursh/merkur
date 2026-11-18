@@ -440,11 +440,10 @@ export function authRoutesPlugin({
       {
         body: ApiModels.AuthLoginFinishBody,
         response: {
-          200: ApiModels.AuthSessionResponse,
+          200: ApiModels.AuthLoginVerifiedResponse,
           400: ApiModels.ErrorResponse,
           401: ApiModels.ErrorResponse,
           403: ApiModels.ErrorResponse,
-          409: ApiModels.ErrorResponse,
           429: ApiModels.ErrorResponse,
           503: ApiModels.ErrorResponse,
         },
@@ -455,15 +454,12 @@ export function authRoutesPlugin({
         const program = Effect.gen(function* () {
           const reservations = yield* rateLimit(request, server, 'finish');
           const service = yield* AuthServiceTag;
-          const session = yield* service.finishLogin({
-            ...body,
-            client: parseBrowserClient(request.headers, body.installed),
-          });
-          // The session is issued and the refresh-token row is written, so this
-          // attempt was legitimate and must not spend the guessing budget. The
-          // refund never fails the request; a Redis problem just keeps the count.
+          const verified = yield* service.verifyLogin(body);
+          // keyd proved the password, so this attempt was no guess and must not
+          // spend the guessing budget. The refund never fails the request; a
+          // Redis problem just keeps the count.
           yield* refundRateLimitReservations(reservations);
-          return session;
+          return verified;
         }).pipe(
           Effect.tapError((error) => {
             if (
@@ -491,6 +487,37 @@ export function authRoutesPlugin({
             );
           }),
         );
+        return runRouteEffect(runServerProgram, program, routeOptions(logger, set, request));
+      },
+    )
+    .post(
+      '/api/auth/login/delegation',
+      {
+        body: ApiModels.AuthLoginDelegationBody,
+        response: {
+          200: ApiModels.AuthSessionResponse,
+          400: ApiModels.ErrorResponse,
+          401: ApiModels.ErrorResponse,
+          403: ApiModels.ErrorResponse,
+          409: ApiModels.ErrorResponse,
+          429: ApiModels.ErrorResponse,
+          503: ApiModels.ErrorResponse,
+        },
+      },
+      async ({ body, request, server, set }) => {
+        const rejected = rejectInvalidCookieRequest(request);
+        if (rejected !== null) return rejected;
+        const program = Effect.gen(function* () {
+          // Only a proven password reaches this step, and its flow is one-use.
+          const reservations = yield* rateLimit(request, server, 'delegation');
+          const service = yield* AuthServiceTag;
+          const session = yield* service.finishLogin({
+            ...body,
+            client: parseBrowserClient(request.headers, body.installed),
+          });
+          yield* refundRateLimitReservations(reservations);
+          return session;
+        });
         const result = await runRouteEffect(
           runServerProgram,
           program,

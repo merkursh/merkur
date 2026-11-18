@@ -8,6 +8,7 @@ import { installBrowserLocks } from '../../../../tests/helpers/browser-locks';
 import {
   type AuthenticationStartResponse,
   fetchAuthPolicy,
+  finishLoginDelegationRequest,
   finishLoginRequest,
   finishPasswordResetRequest,
   finishRegistrationRequest,
@@ -107,6 +108,8 @@ describe('account authentication start API', () => {
 
   test('rejects a branch offering any delegation lifetime but the one, and a malformed branch', async () => {
     const { login, registration } = authenticationStartResponse();
+    // A start never names the epoch; one that does is out of contract.
+    const namingEpoch = { ...login, rootEpoch: 1 };
     const cases: ReadonlyArray<readonly [AuthenticationStartResponse, string]> = [
       [
         { login: { ...login, delegationExpiresAt: login.delegationExpiresAt + 1 }, registration },
@@ -134,8 +137,8 @@ describe('account authentication start API', () => {
         'Invalid account authentication start response at /login/rootEnvelope/nonce (pattern)',
       ],
       [
-        { login: { ...login, rootEpoch: 0 }, registration },
-        'Invalid account authentication start response at /login/rootEpoch (minimum)',
+        { login: namingEpoch, registration },
+        'Invalid account authentication start response at /login',
       ],
       [
         // 32 bytes leave two spare bits in the last character; `R` sets them.
@@ -306,7 +309,6 @@ function authenticationStartResponse(): AuthenticationStartResponse {
       loginResponse: LOGIN_RESPONSE,
       rootPublicKey: encoded(2_592, 1),
       rootEnvelope: { nonce: encoded(12, 2), ciphertext: encoded(48, 3) },
-      rootEpoch: 1,
       delegationIssuedAt: ISSUED_AT,
       delegationExpiresAt,
     },
@@ -446,8 +448,13 @@ for (const finish of ['login', 'registration', 'reset'] as const) {
           cookie = '';
           return jsonResponse({ ok: true });
         }
-        const ceremony = finish === 'registration' ? 'register' : finish;
-        if (path !== `/api/auth/${ceremony}/finish`) throw new Error(`unexpected ${path}`);
+        // The step that issues the session, and so its cookie.
+        const issuing = {
+          registration: '/api/auth/register/finish',
+          login: '/api/auth/login/delegation',
+          reset: '/api/auth/reset/finish',
+        }[finish];
+        if (path !== issuing) throw new Error(`unexpected ${path}`);
         cookie = 'fresh';
         return jsonResponse({
           accessToken: 'fresh-token',
@@ -473,7 +480,7 @@ for (const finish of ['login', 'registration', 'reset'] as const) {
         if (finish === 'registration')
           return finishRegistrationRequest({ ...body, emailCode: null });
         if (finish === 'reset') return finishPasswordResetRequest(body);
-        return finishLoginRequest(ONE_USE_FLOW, 'finish', certificate);
+        return finishLoginDelegationRequest(ONE_USE_FLOW, certificate);
       });
       // Both branches are real progress signals: unprotected login completes,
       // while protected delivery instead queues behind the first response.
@@ -488,6 +495,23 @@ for (const finish of ['login', 'registration', 'reset'] as const) {
     }
   });
 }
+
+test('a sign-in verification is read as exactly a flow and an epoch', async () => {
+  const cases = [
+    [{ flowId: ONE_USE_FLOW, rootEpoch: 2 }, true],
+    [{ flowId: ONE_USE_FLOW, rootEpoch: 0 }, false],
+    [{ flowId: ONE_USE_FLOW, rootEpoch: 2, accessToken: 'token' }, false],
+  ] as const;
+  for (const [body, valid] of cases) {
+    Object.defineProperty(globalThis, 'fetch', {
+      configurable: true,
+      value: () => Promise.resolve(jsonResponse(body)),
+    });
+    const verified = finishLoginRequest(ONE_USE_FLOW, 'finish');
+    if (valid) expect(await verified).toEqual(body);
+    else await expect(verified).rejects.toThrow('Invalid account sign-in verification response');
+  }
+});
 
 test('a cancelled authentication finish never delivers after waiting for the cookie lock', async () => {
   const restoreLocks = installBrowserLocks();
@@ -514,9 +538,8 @@ test('a cancelled authentication finish never delivers after waiting for the coo
   try {
     await started;
     const controller = new AbortController();
-    const finish = finishLoginRequest(
+    const finish = finishLoginDelegationRequest(
       ONE_USE_FLOW,
-      'finish',
       TEST_DELEGATION_CERTIFICATE,
       controller.signal,
     );
