@@ -65,6 +65,8 @@ test('palette Tab containment excludes negative tabindex buttons', () => {
   let active = query;
   const context = {
     HTMLElement: FocusTarget,
+    // None of the targets is an input, so no radio group collapses them.
+    HTMLInputElement: class {},
     document: {
       get activeElement() {
         return active;
