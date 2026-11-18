@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { DISPLAY_DATAGRAM_RECEIVE_QUEUE_DEPTH } from '@merkur/shared';
+import { DISPLAY_DATAGRAM_RECEIVE_QUEUE_DEPTH, MAX_TRANSPORT_FRAME_BYTES } from '@merkur/shared';
 import { carrierChunks } from '../../../../scripts/perf/carrier-reader-fixture';
 import { CarrierReader, carrierRecord, dialClientCarrier } from './client-carrier';
 
@@ -338,6 +338,35 @@ describe('native carrier framing', () => {
       new Uint8Array(64),
     );
   });
+  test('a record is bounded by the sealed-record bound, not a larger local one', async () => {
+    const header = new Uint8Array(4);
+    new DataView(header.buffer).setUint32(0, MAX_TRANSPORT_FRAME_BYTES + 1);
+    await expect(reader([header]).record()).rejects.toThrow('exceeds its bound');
+  });
+
+  test('a claimed length allocates nothing until its bytes arrive', async () => {
+    const header = new Uint8Array(4);
+    new DataView(header.buffer).setUint32(0, MAX_TRANSPORT_FRAME_BYTES);
+    const allocations: number[] = [];
+    const Native = globalThis.Uint8Array;
+    const counting = new Proxy(Native, {
+      construct(target, args: unknown[]) {
+        const made: Uint8Array = Reflect.construct(target, args);
+        allocations.push(made.byteLength);
+        return made;
+      },
+    });
+    globalThis.Uint8Array = counting;
+    try {
+      await expect(reader([header, Uint8Array.of(1, 2, 3)]).record()).rejects.toThrow(
+        'ended within a record',
+      );
+    } finally {
+      globalThis.Uint8Array = Native;
+    }
+    expect(allocations.filter((size) => size >= MAX_TRANSPORT_FRAME_BYTES)).toEqual([]);
+  });
+
   test('split headers and adjacent records retain exact payload boundaries', async () => {
     const first = carrierRecord(Uint8Array.of(1, 2, 3));
     const second = carrierRecord(Uint8Array.of(9));

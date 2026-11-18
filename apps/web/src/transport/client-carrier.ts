@@ -1,4 +1,8 @@
-import { DISPLAY_DATAGRAM_RECEIVE_QUEUE_DEPTH, RETIRED_SOURCE_STREAM_CODE } from '@merkur/shared';
+import {
+  DISPLAY_DATAGRAM_RECEIVE_QUEUE_DEPTH,
+  MAX_TRANSPORT_FRAME_BYTES,
+  RETIRED_SOURCE_STREAM_CODE,
+} from '@merkur/shared';
 
 // Browser I/O for Session actions. This module frames opaque records; Rust
 // alone authenticates, assigns input sequences and decides carrier ownership.
@@ -187,7 +191,7 @@ async function nativeTransport(
   return transport;
 }
 
-const MAX_RECORD_BYTES = 16 * 1024 * 1024;
+const MAX_RECORD_BYTES = MAX_TRANSPORT_FRAME_BYTES;
 const MAX_PROOF_BYTES = 64 * 1024;
 // Four persistent terminal channels and four finite graphics jobs may occupy
 // native readers. Hold incoming-stream credit before accepting another stream.
@@ -201,26 +205,51 @@ export class CarrierReader {
 
   constructor(private readonly reader: ReadableStreamDefaultReader<Uint8Array>) {}
 
+  /** Views of a record's chunks while it arrives; emptied once the record is copied out. */
+  private readonly parts: Uint8Array[] = [];
+
+  /**
+   * The next `length` bytes, in a buffer of their own. A run across chunks is gathered as views
+   * and copied out once its last byte has arrived, so memory follows the bytes that came, never
+   * a length a header claimed.
+   */
   async exact(length: number, cleanEnd = false): Promise<Uint8Array | null> {
-    const result = new Uint8Array(length);
-    let written = 0;
-    while (written < length) {
-      if (this.offset === this.chunk.byteLength) {
+    if (this.chunk.byteLength - this.offset >= length) {
+      const owned = this.chunk.slice(this.offset, this.offset + length);
+      this.offset += length;
+      return owned;
+    }
+    const parts = this.parts;
+    let gathered = 0;
+    try {
+      if (this.offset < this.chunk.byteLength) {
+        parts.push(this.chunk.subarray(this.offset));
+        gathered = this.chunk.byteLength - this.offset;
+        this.offset = this.chunk.byteLength;
+      }
+      while (gathered < length) {
         const next = await this.reader.read();
         if (next.done) {
-          if (cleanEnd && written === 0) return null;
+          if (cleanEnd && gathered === 0) return null;
           throw new Error('terminal carrier stream ended within a record');
         }
         this.chunk = next.value;
-        this.offset = 0;
-        if (this.chunk.byteLength === 0) continue;
+        const count = Math.min(length - gathered, this.chunk.byteLength);
+        this.offset = count;
+        if (count === 0) continue;
+        parts.push(this.chunk.subarray(0, count));
+        gathered += count;
       }
-      const count = Math.min(length - written, this.chunk.byteLength - this.offset);
-      result.set(this.chunk.subarray(this.offset, this.offset + count), written);
-      written += count;
-      this.offset += count;
+      const result = new Uint8Array(length);
+      let written = 0;
+      for (const part of parts) {
+        result.set(part, written);
+        written += part.byteLength;
+      }
+      return result;
+    } finally {
+      parts.length = 0;
     }
-    return result;
   }
 
   async record(maximum = MAX_RECORD_BYTES): Promise<Uint8Array | null> {

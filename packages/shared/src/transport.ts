@@ -64,6 +64,12 @@ export function shouldPreserveInputOnDisconnect(reason: string): boolean {
  */
 export const DISPLAY_DATAGRAM_RECEIVE_QUEUE_DEPTH = 256;
 
+/**
+ * A wire fact: the largest sealed record either end admits, counter and tag included
+ * (`merkur_e2e::MAX_TRANSPORT_FRAME_BYTES`).
+ */
+export const MAX_TRANSPORT_FRAME_BYTES = 8 * 1024 * 1024;
+
 export const TRANSPORT_CHANNEL_ID = {
   signaling: 0x00,
   pty: 0x01,

@@ -677,8 +677,10 @@ rather than a redial; Chromium performs no WebTransport migration, so a browser-
 the full carrier rebind.
 
 Browser reliable readers accumulate the four-byte big-endian record length directly from native
-chunks, including split headers. Each bounded body owns its buffer. An end before any header byte
-is clean completion; an end within a header or body is a truncated record.
+chunks, including split headers. The bound is the sealed-record bound both ends admit
+(`MAX_TRANSPORT_FRAME_BYTES`, 8 MiB). Each bounded body owns its buffer, allocated once its last
+byte has arrived, so a header claiming a length reserves nothing on its own. An end before any
+header byte is clean completion; an end within a header or body is a truncated record.
 
 ### Edge egress admission
 
