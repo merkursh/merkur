@@ -188,9 +188,13 @@ impl Service {
         match (current, record) {
             (None, None) => Ok(None),
             (Some(digest), Some(record)) if digest == record_digest(record) => {
-                ServerRegistration::<Suite>::deserialize(record)
-                    .map(|record| Some((digest, record)))
-                    .map_err(|_| Response::status(STATUS_INVALID))
+                match ServerRegistration::<Suite>::deserialize(record) {
+                    Ok(record) => Ok(Some((digest, record))),
+                    Err(error) => {
+                        tracing::error!(%error, "keyd: a registered record does not deserialize");
+                        Err(Response::status(STATUS_INVALID))
+                    }
+                }
             }
             _ => Err(Response::status(STATUS_INVALID)),
         }

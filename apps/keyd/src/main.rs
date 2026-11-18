@@ -88,9 +88,10 @@ fn import_records() -> Result<(), String> {
         };
         let record = base64::engine::general_purpose::URL_SAFE_NO_PAD
             .decode(record)
-            .map_err(|_| format!("line {}: the record is not base64url", number + 1))?;
-        opaque_ke::ServerRegistration::<keys::Suite>::deserialize(&record)
-            .map_err(|_| format!("line {}: not an OPAQUE registration record", number + 1))?;
+            .map_err(|error| format!("line {}: the record is not base64url: {error}", number + 1))?;
+        opaque_ke::ServerRegistration::<keys::Suite>::deserialize(&record).map_err(|error| {
+            format!("line {}: not an OPAQUE registration record: {error}", number + 1)
+        })?;
         if user_id.is_empty() || registry.current(user_id).is_some() {
             return Err(format!("line {}: empty or repeated user id", number + 1));
         }
