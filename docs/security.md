@@ -379,10 +379,13 @@ session-ready, and backfills a newly linked daemon with every statement that sti
 target. Database-generated commit sequences order statements and their daemon outboxes; equal
 or decreasing timestamps and random nonce order cannot move a later revocation ahead of its signer. Statements have no maximum delivery age: the actor certificate is verified at the signed
 issuance time, and every target satisfies `issuedAt < expiresAt <= issuedAt + 30 days`.
-A tombstone denies only while `now < expiresAt`, so a statement backdated with a long-expired
-actor key can produce only inert tombstones and cannot deny a live delegation. Expired tombstones
-remain persisted so replayed delivery still protects against clock rollback. Signature, root,
-origin, target and actor-revocation checks also apply to aged delivery.
+A tombstone denies only while `now < expiresAt`, so a statement can deny nothing more than 30 days
+after its actor's certificate expired. Within that reach a backdated statement could still name a
+live delegation, so a revoked actor's statements are refused until 30 days past its own tombstone's
+`expiresAt`; only an actor that expired unrevoked keeps that window, because a late genuine
+statement and a backdated one are indistinguishable. Expired tombstones remain persisted so
+replayed delivery still protects against clock rollback. Signature, root, origin, target and
+actor-revocation checks also apply to aged delivery.
 
 Config mutations hold one kernel file lock across the fresh read, enrollment or lineage check,
 and durable replacement. The lock file stays in place across replacement and removal; the kernel

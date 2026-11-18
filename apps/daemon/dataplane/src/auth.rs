@@ -212,11 +212,18 @@ impl UserAuthorization {
                 .get(&target.delegation_id)
                 .is_some_and(|expires_at| *expires_at >= target.expires_at)
         });
+        // The actor is checked at the statement's own `issued_at`, which it
+        // chooses, so a revoked actor can backdate a statement to before its
+        // expiry and name targets up to one delegation lifetime past it. Its
+        // revocation authority therefore stays withdrawn for that whole reach,
+        // not only until its own certificate would have expired.
         if !is_idempotent_noop
             && self
                 .revoked_delegations
                 .get(&statement.actor_delegation_id)
-                .is_some_and(|expires_at| now_ms < *expires_at)
+                .is_some_and(|expires_at| {
+                    now_ms < expires_at.saturating_add(USER_DELEGATION_LIFETIME_MS)
+                })
         {
             return Err(AuthError::RevokedDelegation);
         }
@@ -1273,6 +1280,76 @@ mod tests {
             Err(AuthError::InvalidRevocation)
         );
         assert_eq!(authorization.revoked_delegations.len(), 1);
+    }
+
+    #[test]
+    fn revoked_actor_cannot_backdate_a_revocation_after_its_tombstone_expires() {
+        let (vector, _) = revocation_vector();
+        let actor_expires_at = vector.certificate.expires_at;
+        let mut authorization = UserAuthorization::new(
+            &vector.root_public_key,
+            vector.root_epoch,
+            &vector.server_origin,
+            &vector.daemon_binding,
+            &vector.daemon_binding.daemon_id,
+            &decode_canonical_array(&vector.daemon_identity_key_commitment).unwrap(),
+            &[RevocationTarget {
+                delegation_id: vector.delegation_id.clone(),
+                expires_at: actor_expires_at,
+            }],
+        )
+        .unwrap();
+        let actor_key =
+            merkur_authorization::SigningKey::from_seed(&mut std::array::from_fn::<u8, 32, _>(
+                |index| 0x20 + u8::try_from(index).unwrap(),
+            ))
+            .unwrap();
+        // Dated just inside the actor's validity, naming a live delegation
+        // until one lifetime past that date.
+        let issued_at = actor_expires_at - 1;
+        let backdated = RevocationStatement::create(
+            merkur_authorization::RevocationPayload {
+                user_id: vector.user_id.clone(),
+                root_key_commitment: vector.root_key_commitment.clone(),
+                actor_delegation_id: vector.delegation_id.clone(),
+                targets: vec![RevocationTarget {
+                    delegation_id: "live-delegation".into(),
+                    expires_at: issued_at + USER_DELEGATION_LIFETIME_MS,
+                }],
+                issued_at,
+                nonce: URL_SAFE_NO_PAD.encode([0x74; 32]),
+            },
+            &actor_key,
+            [0x75; 32],
+        )
+        .unwrap();
+
+        // Past the actor's own tombstone, while the target would still be live.
+        let day_ms = 24 * 60 * 60 * 1000;
+        let now = actor_expires_at + day_ms;
+        assert!(now < backdated.targets[0].expires_at);
+        assert_eq!(
+            authorization.apply_revocation_at(&vector.certificate, &backdated, now),
+            Err(AuthError::RevokedDelegation)
+        );
+        assert!(
+            !authorization
+                .revoked_delegations
+                .contains_key("live-delegation")
+        );
+
+        // Once every target it could name has expired, the statement can deny nothing.
+        let later = actor_expires_at + USER_DELEGATION_LIFETIME_MS;
+        assert_eq!(
+            authorization.apply_revocation_at(&vector.certificate, &backdated, later),
+            Ok(backdated.targets.clone())
+        );
+        assert!(
+            authorization
+                .revoked_delegations
+                .values()
+                .all(|expiry| *expiry <= later)
+        );
     }
 
     #[test]
