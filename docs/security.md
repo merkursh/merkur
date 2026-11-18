@@ -589,11 +589,16 @@ exact request and is consumed by its handler without repeating verification. Red
 | --- | --- |
 | WSS authentication deadline, including registration | 5 seconds |
 | Pending WSS authentications per replica | 1,024 |
-| WSS attempts per source IP / per daemon, per minute | 60 / 30 |
+| WSS attempts per source address / verified connections per daemon, per minute | 60 / 30 |
 | Management body size | 4 MiB, no content encoding |
 | Proof validity / permitted future skew | 60 seconds / 30 seconds |
 | Nonce retention | 121 seconds |
-| Management attempts per daemon per minute | 120 |
+| Unverified management proofs per source address / verified requests per daemon, per minute | 60 / 120 |
+
+Before a proof verifies, only its sender's address is charged: anyone can name a daemon, so a
+charge to the daemon then would let a stranger spend its budget and keep it from reconnecting. A
+proof that verifies hands its sender's charge back, so many daemons behind one address (a box host)
+never accumulate it, and only then charges the daemon.
 
 After replay-state loss, keep management HTTP closed for the retention window. On hardware hosts,
 no key extracted from disk permits impersonation: a resident pair has neither secret outside the

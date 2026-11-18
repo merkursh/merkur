@@ -20,7 +20,13 @@ import {
 } from '../../services/daemon-control-service';
 import { DeviceServiceTag } from '../../services/device-service';
 import { type IpZone, zoneForIp } from '../../services/ip-region';
-import { withinRateLimitsEffect } from '../../services/rate-limit-service';
+import {
+  enforceRateLimitFailClosed,
+  type RateLimitReservation,
+  RateLimitServiceTag,
+  refundRateLimit,
+  withinRateLimitsEffect,
+} from '../../services/rate-limit-service';
 import { resolveRateLimitSource } from '../client-ip';
 
 const DAEMON_CONTROL_PATH = '/api/daemon/control';
@@ -33,9 +39,11 @@ const AUTHENTICATION_TIMEOUT_MS = 5_000;
 const MAX_PENDING_AUTHENTICATIONS = 1_024;
 const DAEMON_RESUME_PRESENCE_HEADER = 'x-merkur-resume-presence';
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-// A linked daemon reconnects with backoff, so these only cap unauthenticated
-// churn against signature verification. The daemon id is attacker-chosen, but
-// keying on it still stops one identity from monopolising the check.
+// A linked daemon reconnects with backoff, so these only cap churn. Before the
+// proof verifies, only the sender's address is charged: the daemon id is
+// attacker-chosen, and charging it then would let anyone lock a daemon out. A
+// verified proof hands that charge back, so many daemons behind one address (a
+// box host) never accumulate it, and only then is the daemon itself charged.
 const UPGRADE_RATE_LIMIT_WINDOW_MS = 60_000;
 const UPGRADE_IP_LIMIT = 60;
 const UPGRADE_DAEMON_LIMIT = 30;
@@ -56,6 +64,8 @@ export interface DaemonControlUpgradeCredentials {
 interface PendingAuthentication {
   readonly credentials: DaemonControlUpgradeCredentials;
   readonly zone: IpZone | null;
+  /** The sender's charge, handed back once the proof verifies. */
+  readonly sourceCharge: ReadonlyArray<RateLimitReservation>;
   readonly nonce: string;
   readonly deadline: number;
   readonly timer: ReturnType<typeof setTimeout>;
@@ -100,7 +110,7 @@ export function daemonControlRoutesPlugin({
       .use(websocket())
       // Derive runs once at upgrade. beforeHandle also runs for every WS message,
       // which would charge authenticated commands against unauthenticated churn.
-      .derive(async ({ request, server }) => {
+      .derive(async ({ request, server, set }) => {
         if (!secureControlOrigin) return status(STATUS_UPGRADE_REQUIRED, '');
         const credentials = parseDaemonControlUpgradeCredentials(request);
         if (credentials === null) return status(STATUS_UNAUTHORIZED, '');
@@ -113,23 +123,35 @@ export function daemonControlRoutesPlugin({
           return status(STATUS_SERVICE_UNAVAILABLE, '');
         const clientIp = resolveRateLimitSource(request, server, trustedProxyHops);
         try {
-          const allowed = await runServerProgram(
-            withinRateLimitsEffect([
-              {
-                key: `daemon-control:ip:${clientIp}`,
-                limit: UPGRADE_IP_LIMIT,
-                windowMs: UPGRADE_RATE_LIMIT_WINDOW_MS,
-              },
-              {
-                key: `daemon-control:daemon:${credentials.daemonId}`,
-                limit: UPGRADE_DAEMON_LIMIT,
-                windowMs: UPGRADE_RATE_LIMIT_WINDOW_MS,
-              },
-            ]),
+          const charge = await runServerProgram(
+            Effect.gen(function* () {
+              const limits = yield* RateLimitServiceTag;
+              return yield* enforceRateLimitFailClosed(limits, [
+                {
+                  key: `daemon-control:ip:${clientIp}`,
+                  limit: UPGRADE_IP_LIMIT,
+                  windowMs: UPGRADE_RATE_LIMIT_WINDOW_MS,
+                },
+              ]).pipe(
+                Effect.map((sourceCharge) => ({ admitted: true as const, sourceCharge })),
+                Effect.catchTag('RateLimitedError', (limited) =>
+                  Effect.succeed({ admitted: false as const, retryAfterMs: limited.retryAfterMs }),
+                ),
+              );
+            }),
             { signal: request.signal },
           );
-          if (!allowed) return status(STATUS_TOO_MANY_REQUESTS, '');
-          return { daemonControlUpgrade: { credentials, zone: zoneForIp(clientIp) } };
+          if (!charge.admitted) {
+            set.headers['retry-after'] = String(Math.ceil(charge.retryAfterMs / 1_000));
+            return status(STATUS_TOO_MANY_REQUESTS, '');
+          }
+          return {
+            daemonControlUpgrade: {
+              credentials,
+              zone: zoneForIp(clientIp),
+              sourceCharge: charge.sourceCharge,
+            },
+          };
         } catch {
           return status(STATUS_SERVICE_UNAVAILABLE, '');
         }
@@ -211,6 +233,25 @@ export function daemonControlRoutesPlugin({
               ) {
                 retirePending(ws.request);
                 ws.close(1008, 'unauthorized');
+                return;
+              }
+              const admitted = await runServerProgram(
+                Effect.gen(function* () {
+                  const limits = yield* RateLimitServiceTag;
+                  yield* refundRateLimit(limits, entry.sourceCharge);
+                  return yield* withinRateLimitsEffect([
+                    {
+                      key: `daemon-control:daemon:${daemonId}`,
+                      limit: UPGRADE_DAEMON_LIMIT,
+                      windowMs: UPGRADE_RATE_LIMIT_WINDOW_MS,
+                    },
+                  ]);
+                }),
+              );
+              if (entry.closed) return;
+              if (!admitted) {
+                retirePending(ws.request);
+                ws.close(1008, 'rate_limited');
                 return;
               }
               const connectionId = crypto.randomUUID();

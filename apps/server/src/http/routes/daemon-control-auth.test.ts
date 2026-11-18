@@ -153,7 +153,7 @@ describe('daemon control proof boundary', () => {
     }
   });
 
-  test('charges upgrade rate limits once, never for proof or command messages', async () => {
+  test('charges the sender at upgrade and the daemon only once its proof verifies', async () => {
     const checks: string[] = [];
     const received: unknown[] = [];
     const acknowledged = Promise.withResolvers<void>();
@@ -177,9 +177,13 @@ describe('daemon control proof boundary', () => {
     });
     try {
       const c = await h.connect();
-      expect(checks).toHaveLength(2);
+      // Anyone can name a daemon, so nothing is charged to it before its proof.
+      expect(checks).toHaveLength(1);
+      expect(checks[0]).toStartWith('daemon-control:ip:');
       c.socket.send(proof(h.origin, c.nonce));
       await c.waitForFrames(2);
+      expect(checks).toHaveLength(2);
+      expect(checks[1]).toStartWith('daemon-control:daemon:');
       const ack = { type: 'command_ack', commandId: 'command-1', status: 'accepted' };
       c.socket.send(JSON.stringify(ack));
       await acknowledged.promise;

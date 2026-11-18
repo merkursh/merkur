@@ -822,6 +822,7 @@ MODULES = {
             "//packages/auth:src/index.ts.module",
             ":package.json.module",
             ":src/config.ts.module",
+            ":src/http/client-ip.ts.module",
             ":src/http/effect-route.ts.module",
             ":src/middleware/authenticated-user.ts.module",
             ":src/services/device-service.ts.module",

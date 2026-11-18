@@ -12,8 +12,13 @@ import type { Logger } from '../logger';
 import { UnauthorizedRequestError } from '../middleware/authenticated-user';
 import type { runServerProgram } from '../runtime';
 import { DeviceServiceTag } from '../services/device-service';
-import { enforceRateLimitFailClosed, RateLimitServiceTag } from '../services/rate-limit-service';
+import {
+  enforceRateLimitFailClosed,
+  RateLimitServiceTag,
+  refundRateLimit,
+} from '../services/rate-limit-service';
 import { RedisServiceTag } from '../services/redis-service';
+import { type RequestIpSource, resolveRateLimitSource } from './client-ip';
 import { runLoggedEffect } from './effect-route';
 
 interface DaemonIdentity {
@@ -48,10 +53,20 @@ async function readDaemonBody(request: Request): Promise<Uint8Array> {
   return chunks.length === 1 && chunks[0] !== undefined ? chunks[0] : Buffer.concat(chunks, size);
 }
 
+/** The transform context a daemon route's authentication reads. */
+export interface DaemonRequestContext {
+  request: Request;
+  body: unknown;
+  readonly server: RequestIpSource | null;
+}
+
 /** With automatic parsing disabled, authenticate before decoding or schema validation. */
 export function createDaemonRequestAuth(runProgram: typeof runServerProgram, logger: Logger) {
-  async function readAuthenticatedText(request: Request): Promise<string> {
-    const bytes = await runLoggedEffect(runProgram, authorizeDaemonRequestEffect(request), {
+  async function readAuthenticatedText(
+    request: Request,
+    server: RequestIpSource | null,
+  ): Promise<string> {
+    const bytes = await runLoggedEffect(runProgram, authorizeDaemonRequestEffect(request, server), {
       logger,
       eventName: 'daemon_authorize_failed',
       request,
@@ -67,11 +82,11 @@ export function createDaemonRequestAuth(runProgram: typeof runServerProgram, log
   }
 
   return {
-    async json(context: { request: Request; body: unknown }): Promise<void> {
-      context.body = JSON.parse(await readAuthenticatedText(context.request));
+    async json(context: DaemonRequestContext): Promise<void> {
+      context.body = JSON.parse(await readAuthenticatedText(context.request, context.server));
     },
-    async text(context: { request: Request; body: unknown }): Promise<void> {
-      context.body = await readAuthenticatedText(context.request);
+    async text(context: DaemonRequestContext): Promise<void> {
+      context.body = await readAuthenticatedText(context.request, context.server);
     },
   };
 }
@@ -82,7 +97,20 @@ export function authorizeDaemonRequest(request: Request): DaemonIdentity | null 
   return identity;
 }
 
-const authorizeDaemonRequestEffect = Effect.fnUntraced(function* (request: Request) {
+/**
+ * Proofs a source may send that do not verify, per minute. Only failures count: a verified proof
+ * hands its charge back, so many daemons behind one address (a box host) never accumulate it.
+ * It bounds the signature checks a source can make the server run for nothing.
+ */
+const UNVERIFIED_PROOFS_PER_SOURCE = 60;
+/** Verified requests one daemon may make per minute. */
+const VERIFIED_REQUESTS_PER_DAEMON = 120;
+const DAEMON_PROOF_WINDOW_MS = 60_000;
+
+const authorizeDaemonRequestEffect = Effect.fnUntraced(function* (
+  request: Request,
+  server: RequestIpSource | null,
+) {
   const now = yield* Clock.currentTimeMillis;
   const proof = parseDaemonHttpProof(request.headers, now);
   if (proof === null) return null;
@@ -92,10 +120,17 @@ const authorizeDaemonRequestEffect = Effect.fnUntraced(function* (request: Reque
   });
   const bodyDigest = daemonBodyDigest(bytes);
   const limits = yield* RateLimitServiceTag;
-  yield* enforceRateLimitFailClosed(limits, [
-    { key: `daemon-proof:${proof.daemonId}`, limit: 120, windowMs: 60_000 },
-  ]);
   const config = yield* ServerConfigService;
+  // Charged to the sender, never to the daemon a proof names: anyone can name a daemon, so a
+  // charge before verification would let them spend its budget and lock it out.
+  const source = resolveRateLimitSource(request, server, config.trustedProxyHops);
+  const unverified = yield* enforceRateLimitFailClosed(limits, [
+    {
+      key: `daemon-proof:source:${source}`,
+      limit: UNVERIFIED_PROOFS_PER_SOURCE,
+      windowMs: DAEMON_PROOF_WINDOW_MS,
+    },
+  ]);
   const incoming = new URL(request.url);
   // The configured public origin is authoritative behind a reverse proxy.
   // Host and forwarded headers cannot select a different signature audience.
@@ -116,6 +151,14 @@ const authorizeDaemonRequestEffect = Effect.fnUntraced(function* (request: Reque
     proof.p256Signature,
   );
   if (identity === null) return null;
+  yield* refundRateLimit(limits, unverified);
+  yield* enforceRateLimitFailClosed(limits, [
+    {
+      key: `daemon-proof:${identity.daemonId}`,
+      limit: VERIFIED_REQUESTS_PER_DAEMON,
+      windowMs: DAEMON_PROOF_WINDOW_MS,
+    },
+  ]);
   const redis = yield* RedisServiceTag;
   const claimed = yield* redis.useCommands((client) =>
     client.sendCommand([

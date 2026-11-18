@@ -208,7 +208,7 @@ describe('daemon HTTP proof boundary', () => {
     const auth = createDaemonRequestAuth(f.runProgram, f.logger);
     const request = new Request(URL, { method: 'POST', headers: await proof(), body: BODY });
     const copy = request.clone();
-    const context: Parameters<typeof auth.json>[0] = { request, body: undefined };
+    const context: Parameters<typeof auth.json>[0] = { request, body: undefined, server: null };
     expect(authorizeDaemonRequest(request)).toBeNull();
     await auth.json(context);
     expect(context.body).toEqual({ value: 1 });
@@ -334,6 +334,35 @@ describe('daemon HTTP proof boundary', () => {
     );
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ daemonId: 'daemon-1', userId: 'user-1', boxId: null });
+  });
+
+  test('charges a proof that fails to its sender, never to the daemon it names', async () => {
+    const charged: string[] = [];
+    const refunded: string[] = [];
+    const h = app({
+      rateLimit: {
+        consume: (rule) =>
+          Effect.sync(() => {
+            charged.push(rule.key);
+            return { allowed: true as const, windowId: 1 };
+          }),
+        refund: (reservation) => Effect.sync(() => void refunded.push(reservation.key)),
+      },
+    });
+    // A proof whose body does not match its signature names daemon-1 but proves nothing.
+    const forged = await h.server.handle(
+      new Request(URL, { method: 'POST', headers: await proof(), body: '{}' }),
+    );
+    expect(forged.status).toBe(401);
+    expect(charged).toEqual(['daemon-proof:source:unknown']);
+    expect(refunded).toEqual([]);
+
+    const verified = await h.server.handle(
+      new Request(URL, { method: 'POST', headers: await proof(), body: BODY }),
+    );
+    expect(verified.status).toBe(200);
+    expect(charged.slice(1)).toEqual(['daemon-proof:source:unknown', 'daemon-proof:daemon-1']);
+    expect(refunded).toEqual(['daemon-proof:source:unknown']);
   });
 
   test('admits one concurrent copy across replicas and does not spend invalid proofs', async () => {
