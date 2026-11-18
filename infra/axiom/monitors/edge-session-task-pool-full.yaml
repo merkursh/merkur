@@ -1,0 +1,15 @@
+name: "Merkur — edge session task pool full"
+description: >-
+  merkur_edge_session_task_admissions_total counts only ticketed sessions decided while the
+  edge's 9216 session tasks (two per splice session plus 1024, shared by tenant) were all held:
+  refused (no task could yield to it) or displaced_share (the newcomer took the
+  oldest task of the tenant holding the most). Plain admission is not counted, so any non-zero
+  rate means the pool filled, which normal traffic has never done: one account holding far more
+  sessions than it uses, or a flood of ticketed dials (apps/edge/README.md). The series does not
+  exist until the first such event.
+interval_minutes: 5
+range_minutes: 15
+operator: Above
+threshold: 0
+mpl: |-
+  `mercury-metrics`:merkur_edge_session_task_admissions_total | where `deployment.environment.name` == "production" | align to 5m using prom::rate | group by outcome using sum

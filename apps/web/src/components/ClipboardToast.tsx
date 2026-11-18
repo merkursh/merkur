@@ -1,8 +1,7 @@
-import { animate } from 'motion';
-import { type Component, onSettled } from 'solid-js';
+import type { Component } from 'solid-js';
 
 import { clipboardPreview, clipboardSize } from '../app/clipboard-request';
-import { fadeTransition } from '../lib/motion';
+import { fadeInOnSettle, singleClick } from './request-toast';
 import { truncatedTooltip } from './truncated';
 
 /**
@@ -21,24 +20,10 @@ const ClipboardToast: Component<{
   onDismiss(): void;
 }> = (props) => {
   let toastEl!: HTMLDivElement;
-
-  onSettled(() => {
-    // Fades, never slides: Copy and Dismiss are the hit targets from the
-    // first frame, and a click made while they were travelling would land
-    // where they had been.
-    const toastMotion = animate(toastEl, { opacity: [0, 1] }, fadeTransition(0.12));
-    return () => toastMotion.stop();
-  });
+  fadeInOnSettle(() => toastEl);
 
   const size = (): string => clipboardSize(props.text);
   const preview = (): string => clipboardPreview(props.text);
-  // The second click of a double-click lands on whatever replaced this toast;
-  // a request is answered only by a click aimed at it.
-  const single =
-    (answer: () => void) =>
-    (e: MouseEvent): void => {
-      if (e.detail <= 1) answer();
-    };
 
   return (
     <div
@@ -56,10 +41,10 @@ const ClipboardToast: Component<{
           {preview()}
         </p>
       </div>
-      <button type="button" class="btn-ghost btn-sm" onClick={single(props.onDismiss)}>
+      <button type="button" class="btn-ghost btn-sm" onClick={singleClick(props.onDismiss)}>
         Dismiss
       </button>
-      <button type="button" class="btn-primary btn-sm" onClick={single(props.onCopy)}>
+      <button type="button" class="btn-primary btn-sm" onClick={singleClick(props.onCopy)}>
         Copy
       </button>
     </div>

@@ -3046,12 +3046,10 @@ MODULES = {
             ":tsconfig.json.module",
         ],
         "src/components/ClipboardToast.tsx": [
-            "//apps/web:node_modules/motion",
-            "//apps/web:node_modules/solid-js",
             ":package.json.module",
             ":src/app/clipboard-request.ts.module",
+            ":src/components/request-toast.ts.module",
             ":src/components/truncated.ts.module",
-            ":src/lib/motion.ts.module",
             ":tsconfig.json.module",
         ],
         "src/components/CommandPalette.test.ts": [
@@ -3137,12 +3135,10 @@ MODULES = {
             ":tsconfig.json.module",
         ],
         "src/components/OpenUrlToast.tsx": [
-            "//apps/web:node_modules/motion",
-            "//apps/web:node_modules/solid-js",
             ":package.json.module",
+            ":src/components/request-toast.ts.module",
             ":src/components/truncated.ts.module",
             ":src/hooks/createKeybinds.ts.module",
-            ":src/lib/motion.ts.module",
             ":tsconfig.json.module",
         ],
         "src/components/overlay-controls.ts": [
@@ -3174,6 +3170,13 @@ MODULES = {
             ":src/lib/aria.ts.module",
             ":src/lib/motion.ts.module",
             ":src/lib/visual-viewport.ts.module",
+            ":tsconfig.json.module",
+        ],
+        "src/components/request-toast.ts": [
+            "//apps/web:node_modules/motion",
+            "//apps/web:node_modules/solid-js",
+            ":package.json.module",
+            ":src/lib/motion.ts.module",
             ":tsconfig.json.module",
         ],
         "src/components/Sheet.tsx": [
@@ -5374,6 +5377,7 @@ MODULES = {
             ":src/components/link-strip.test.ts.module",
             ":src/components/link-strip.ts.module",
             ":src/components/overlay-controls.ts.module",
+            ":src/components/request-toast.ts.module",
             ":src/components/terminal-view-lifetime.test.ts.module",
             ":src/components/terminal-view-lifetime.ts.module",
             ":src/components/tooltip-zone.test.ts.module",
@@ -9706,6 +9710,7 @@ TYPE_INPUTS = {
             "src/components/link-strip.test.ts",
             "src/components/link-strip.ts",
             "src/components/overlay-controls.ts",
+            "src/components/request-toast.ts",
             "src/components/terminal-view-lifetime.test.ts",
             "src/components/terminal-view-lifetime.ts",
             "src/components/tooltip-zone.test.ts",

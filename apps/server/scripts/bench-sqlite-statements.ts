@@ -239,6 +239,11 @@ async function buildWorkloads(): Promise<Workload[]> {
     authStart: noKeyd,
     registrationResponse: noKeyd,
     loginFinish: noKeyd,
+    register: noKeyd,
+    passwordChangeStart: noKeyd,
+    passwordChangeFinish: noKeyd,
+    reset: noKeyd,
+    forget: noKeyd,
     signCapability: noKeyd,
     vapidJwt: noKeyd,
   };

@@ -1,8 +1,7 @@
-import { animate } from 'motion';
-import { type Component, onSettled } from 'solid-js';
+import type { Component } from 'solid-js';
 
 import { createKeybinds } from '../hooks/createKeybinds';
-import { fadeTransition } from '../lib/motion';
+import { fadeInOnSettle, singleClick } from './request-toast';
 import { truncatedTooltip } from './truncated';
 
 /**
@@ -28,14 +27,7 @@ const OpenUrlToast: Component<{
   onDismiss(): void;
 }> = (props) => {
   let toastEl!: HTMLDivElement;
-
-  onSettled(() => {
-    // Fades, never slides: Open and Dismiss are the hit targets from the
-    // first frame, and a click made while they were still travelling would
-    // land where they had been.
-    const toastMotion = animate(toastEl, { opacity: [0, 1] }, fadeTransition(0.12));
-    return () => toastMotion.stop();
-  });
+  fadeInOnSettle(() => toastEl);
 
   createKeybinds({
     title: 'Requested URL',
@@ -47,13 +39,6 @@ const OpenUrlToast: Component<{
   });
 
   const host = (): string => new URL(props.url).host;
-  // The second click of a double-click lands on whatever replaced this toast;
-  // a request is answered only by a click aimed at it.
-  const single =
-    (answer: () => void) =>
-    (e: MouseEvent): void => {
-      if (e.detail <= 1) answer();
-    };
 
   return (
     <div
@@ -81,7 +66,7 @@ const OpenUrlToast: Component<{
         type="button"
         class="btn-ghost btn-sm"
         aria-keyshortcuts="Meta+."
-        onClick={single(props.onDismiss)}
+        onClick={singleClick(props.onDismiss)}
       >
         Dismiss
       </button>
@@ -89,7 +74,7 @@ const OpenUrlToast: Component<{
         type="button"
         class="btn-primary btn-sm"
         aria-keyshortcuts="Meta+O"
-        onClick={single(props.onOpen)}
+        onClick={singleClick(props.onOpen)}
       >
         Open
       </button>

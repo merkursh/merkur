@@ -77,6 +77,18 @@ const RESET_GUESS_WINDOW_MS = 86_400_000;
 const REGISTER_GUESS_LIMIT = 5;
 const REGISTER_GUESS_WINDOW_MS = 86_400_000;
 
+/** The refusals every unauthenticated auth step can answer. */
+const REFUSALS = {
+  400: ApiModels.ErrorResponse,
+  403: ApiModels.ErrorResponse,
+  429: ApiModels.ErrorResponse,
+  503: ApiModels.ErrorResponse,
+};
+/** A step that checks a password, a code or a bearer token can also answer 401. */
+const CREDENTIAL_REFUSALS = { ...REFUSALS, 401: ApiModels.ErrorResponse };
+/** A step that creates an account or a delegation can also lose a race: 409. */
+const CONFLICT_REFUSALS = { ...CREDENTIAL_REFUSALS, 409: ApiModels.ErrorResponse };
+
 interface AuthRoutesOptions {
   readonly authorizeRequest: (request: Request) => Promise<AuthenticatedBrowser | null>;
   readonly runServerProgram: typeof runServerProgram;
@@ -229,13 +241,7 @@ export function authRoutesPlugin({
       '/api/auth/register/code',
       {
         body: ApiModels.AuthEmailCodeBody,
-        response: {
-          200: ApiModels.AuthEmailCodeResponse,
-          400: ApiModels.ErrorResponse,
-          403: ApiModels.ErrorResponse,
-          429: ApiModels.ErrorResponse,
-          503: ApiModels.ErrorResponse,
-        },
+        response: { 200: ApiModels.AuthEmailCodeResponse, ...REFUSALS },
       },
       async ({ body, request, server, set }) => {
         const rejected = rejectInvalidCookieRequest(request);
@@ -253,13 +259,7 @@ export function authRoutesPlugin({
       '/api/auth/reset/code',
       {
         body: ApiModels.AuthResetCodeBody,
-        response: {
-          200: ApiModels.AuthResetCodeResponse,
-          400: ApiModels.ErrorResponse,
-          403: ApiModels.ErrorResponse,
-          429: ApiModels.ErrorResponse,
-          503: ApiModels.ErrorResponse,
-        },
+        response: { 200: ApiModels.AuthResetCodeResponse, ...REFUSALS },
       },
       async ({ body, request, server, set }) => {
         const rejected = rejectInvalidCookieRequest(request);
@@ -281,13 +281,7 @@ export function authRoutesPlugin({
       '/api/auth/reset/verify',
       {
         body: ApiModels.AuthResetVerifyBody,
-        response: {
-          200: ApiModels.AuthResetVerifyResponse,
-          400: ApiModels.ErrorResponse,
-          403: ApiModels.ErrorResponse,
-          429: ApiModels.ErrorResponse,
-          503: ApiModels.ErrorResponse,
-        },
+        response: { 200: ApiModels.AuthResetVerifyResponse, ...REFUSALS },
       },
       async ({ body, request, server, set }) => {
         const rejected = rejectInvalidCookieRequest(request);
@@ -311,13 +305,7 @@ export function authRoutesPlugin({
       '/api/auth/reset/start',
       {
         body: ApiModels.AuthResetStartBody,
-        response: {
-          200: ApiModels.AuthResetStartResponse,
-          400: ApiModels.ErrorResponse,
-          403: ApiModels.ErrorResponse,
-          429: ApiModels.ErrorResponse,
-          503: ApiModels.ErrorResponse,
-        },
+        response: { 200: ApiModels.AuthResetStartResponse, ...REFUSALS },
       },
       async ({ body, request, server, set }) => {
         const rejected = rejectInvalidCookieRequest(request);
@@ -334,14 +322,7 @@ export function authRoutesPlugin({
       '/api/auth/reset/finish',
       {
         body: ApiModels.AuthResetFinishBody,
-        response: {
-          200: ApiModels.AuthSessionResponse,
-          400: ApiModels.ErrorResponse,
-          401: ApiModels.ErrorResponse,
-          403: ApiModels.ErrorResponse,
-          429: ApiModels.ErrorResponse,
-          503: ApiModels.ErrorResponse,
-        },
+        response: { 200: ApiModels.AuthSessionResponse, ...CREDENTIAL_REFUSALS },
       },
       async ({ body, request, server, set }) => {
         const rejected = rejectInvalidCookieRequest(request);
@@ -367,13 +348,7 @@ export function authRoutesPlugin({
       '/api/auth/start',
       {
         body: ApiModels.AuthStartBody,
-        response: {
-          200: ApiModels.AuthStartResponse,
-          400: ApiModels.ErrorResponse,
-          403: ApiModels.ErrorResponse,
-          429: ApiModels.ErrorResponse,
-          503: ApiModels.ErrorResponse,
-        },
+        response: { 200: ApiModels.AuthStartResponse, ...REFUSALS },
       },
       async ({ body, request, server, set }) => {
         const rejected = rejectInvalidCookieRequest(request);
@@ -394,15 +369,7 @@ export function authRoutesPlugin({
       '/api/auth/register/finish',
       {
         body: ApiModels.AuthRegisterFinishBody,
-        response: {
-          200: ApiModels.AuthSessionResponse,
-          400: ApiModels.ErrorResponse,
-          401: ApiModels.ErrorResponse,
-          403: ApiModels.ErrorResponse,
-          409: ApiModels.ErrorResponse,
-          429: ApiModels.ErrorResponse,
-          503: ApiModels.ErrorResponse,
-        },
+        response: { 200: ApiModels.AuthSessionResponse, ...CONFLICT_REFUSALS },
       },
       async ({ body, request, server, set }) => {
         const rejected = rejectInvalidCookieRequest(request);
@@ -439,14 +406,7 @@ export function authRoutesPlugin({
       '/api/auth/login/finish',
       {
         body: ApiModels.AuthLoginFinishBody,
-        response: {
-          200: ApiModels.AuthLoginVerifiedResponse,
-          400: ApiModels.ErrorResponse,
-          401: ApiModels.ErrorResponse,
-          403: ApiModels.ErrorResponse,
-          429: ApiModels.ErrorResponse,
-          503: ApiModels.ErrorResponse,
-        },
+        response: { 200: ApiModels.AuthLoginVerifiedResponse, ...CREDENTIAL_REFUSALS },
       },
       async ({ body, request, server, set }) => {
         const rejected = rejectInvalidCookieRequest(request);
@@ -494,15 +454,7 @@ export function authRoutesPlugin({
       '/api/auth/login/delegation',
       {
         body: ApiModels.AuthLoginDelegationBody,
-        response: {
-          200: ApiModels.AuthSessionResponse,
-          400: ApiModels.ErrorResponse,
-          401: ApiModels.ErrorResponse,
-          403: ApiModels.ErrorResponse,
-          409: ApiModels.ErrorResponse,
-          429: ApiModels.ErrorResponse,
-          503: ApiModels.ErrorResponse,
-        },
+        response: { 200: ApiModels.AuthSessionResponse, ...CONFLICT_REFUSALS },
       },
       async ({ body, request, server, set }) => {
         const rejected = rejectInvalidCookieRequest(request);
@@ -594,14 +546,7 @@ export function authRoutesPlugin({
           '/password/start',
           {
             body: ApiModels.AuthPasswordChangeStartBody,
-            response: {
-              200: ApiModels.AuthPasswordChangeStartResponse,
-              400: ApiModels.ErrorResponse,
-              401: ApiModels.ErrorResponse,
-              403: ApiModels.ErrorResponse,
-              429: ApiModels.ErrorResponse,
-              503: ApiModels.ErrorResponse,
-            },
+            response: { 200: ApiModels.AuthPasswordChangeStartResponse, ...CREDENTIAL_REFUSALS },
           },
           async ({ body, request, server, set, userId, delegationId, delegationExpiresAt }) => {
             const rejected = rejectInvalidCookieRequest(request);
@@ -624,14 +569,7 @@ export function authRoutesPlugin({
           '/password',
           {
             body: ApiModels.AuthPasswordChangeBody,
-            response: {
-              200: ApiModels.AuthSessionResponse,
-              400: ApiModels.ErrorResponse,
-              401: ApiModels.ErrorResponse,
-              403: ApiModels.ErrorResponse,
-              429: ApiModels.ErrorResponse,
-              503: ApiModels.ErrorResponse,
-            },
+            response: { 200: ApiModels.AuthSessionResponse, ...CREDENTIAL_REFUSALS },
           },
           async ({ body, request, server, set, userId, delegationId, delegationExpiresAt }) => {
             const rejected = rejectInvalidCookieRequest(request);
