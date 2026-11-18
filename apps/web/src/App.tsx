@@ -3,6 +3,7 @@ import { type Component, createEffect, createSignal, type Element, Show } from '
 import { shellCommands } from './app/commands';
 import { createAppController } from './app/createAppController';
 import { type AppPhase, SETTINGS_TABS } from './app/navigation';
+import ClipboardToast from './components/ClipboardToast';
 import NoticeRail from './components/NoticeRail';
 import OpenUrlToast from './components/OpenUrlToast';
 import OverlayHost from './components/OverlayHost';
@@ -89,6 +90,15 @@ const App: Component = () => {
       if (!shown) return;
       noticesShown += 1;
       setToastOrder(noticesShown);
+    },
+  );
+  const [clipboardOrder, setClipboardOrder] = createSignal(0);
+  createEffect(
+    () => controller.clipboardRequest() !== null,
+    (shown) => {
+      if (!shown) return;
+      noticesShown += 1;
+      setClipboardOrder(noticesShown);
     },
   );
 
@@ -277,6 +287,20 @@ const App: Component = () => {
                 pending={controller.openUrlRequests().length - 1}
                 onOpen={controller.onOpenUrlRequest}
                 onDismiss={controller.onDismissOpenUrlRequest}
+              />
+            </div>
+          )}
+        </Show>
+
+        {/* Keyed for the same reason: a newer request replaces the text, and a
+            click aimed at the last one must not copy it. */}
+        <Show when={controller.clipboardRequest()} keyed>
+          {(text) => (
+            <div class="flex min-w-0 max-w-full justify-center" style={{ order: clipboardOrder() }}>
+              <ClipboardToast
+                text={text}
+                onCopy={controller.onCopyClipboardRequest}
+                onDismiss={controller.onDismissClipboardRequest}
               />
             </div>
           )}

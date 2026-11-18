@@ -120,6 +120,7 @@ import type {
 } from '../transport-worker-protocol';
 import { createBoxAccessController } from './box-access-controller';
 import { createBrowserSessionsController } from './browser-sessions-controller';
+import { createClipboardRequests } from './clipboard-request';
 import { createConnectionAttemptOwner } from './connection-attempt';
 import {
   createDeviceListController,
@@ -205,6 +206,11 @@ export interface AppController {
   /** Open the oldest request inside the click that asked for it. */
   onOpenUrlRequest(): void;
   onDismissOpenUrlRequest(): void;
+  /** The newest clipboard write a program in the terminal asked for; nothing is copied yet. */
+  readonly clipboardRequest: Accessor<string | null>;
+  /** Copy it inside the click that answers it. */
+  onCopyClipboardRequest(): void;
+  onDismissClipboardRequest(): void;
   onApplySwUpdate(): void;
   readonly terminalAppearance: Accessor<TerminalAppearance>;
   readonly terminalDiagnostics: Accessor<TerminalWorkerDiagnostics | null>;
@@ -402,6 +408,14 @@ export function createAppController(): AppController {
   const [remoteTitle, setRemoteTitle] = createSignal('');
   const [swUpdate, setSwUpdate] = createSignal<SwUpdateState>('none');
   const [openUrlRequests, setOpenUrlRequests] = createSignal<readonly string[]>([]);
+  const clipboardRequests = createClipboardRequests(
+    (text) =>
+      navigator.clipboard === undefined
+        ? Promise.reject(new Error('Clipboard API unavailable'))
+        : navigator.clipboard.writeText(text),
+    // No text: what a program copied is the user's business.
+    (errorName) => logger.warn('terminal_clipboard_write_refused', { errorName }),
+  );
   const [terminalAppearance, setTerminalAppearance] = createSignal(loadTerminalAppearance());
   const [terminalRings, setTerminalRings] = createSignal<TerminalRingBundle | null>(null);
   const [terminalStage, setTerminalStage] = createSignal<TerminalStage>('idle');
@@ -853,6 +867,9 @@ export function createAppController(): AppController {
     onDismissOpenUrlRequest() {
       setOpenUrlRequests((requests) => requests.slice(1));
     },
+    clipboardRequest: clipboardRequests.pending,
+    onCopyClipboardRequest: clipboardRequests.copy,
+    onDismissClipboardRequest: clipboardRequests.dismiss,
     onApplySwUpdate,
     terminalAppearance,
     terminalDiagnostics,
@@ -1382,6 +1399,8 @@ export function createAppController(): AppController {
 
     let next: TerminalSession;
     handledOpenUrlRequests.length = 0;
+    // A request belongs to the session that made it.
+    clipboardRequests.dismiss();
     try {
       next = createTransportSession(
         {
@@ -1392,11 +1411,9 @@ export function createAppController(): AppController {
                 setRemoteTitle(effect.title);
                 break;
               case 'clipboard':
-                // Web clipboard APIs have no primary selection. Only the focused
-                // active session can copy; a terminal can never query it.
-                if (effect.selection === 'c' && document.hasFocus() && navigator.clipboard) {
-                  void navigator.clipboard.writeText(effect.text).catch(() => undefined);
-                }
+                // Web clipboard APIs have no primary selection, and a terminal can
+                // never query it. A program asks; the user's click copies.
+                if (effect.selection === 'c') clipboardRequests.offer(effect.text);
                 break;
               case 'notification':
                 if (terminalNotificationState() === 'enabled') {

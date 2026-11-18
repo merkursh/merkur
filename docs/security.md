@@ -1049,8 +1049,14 @@ The terminal client forwards its selected tab's title and restores the host's or
 exit. Bells and desktop notifications may come from any live tab. Clipboard publication requires
 the focused, selected live session with no dialog, rechecked when composing the host frame.
 The client emits only a fixed base64 OSC 52 write and wipes owned clipboard text and frame
-buffers. Headless output reports the byte count without printing clipboard contents. Browser
-clipboard writes require the active focused session and platform permission; browser notifications
+buffers. Headless output reports the byte count without printing clipboard contents; the terminal
+client leaves the policy for writes to its own host terminal, whose OSC 52 setting governs it.
+
+In the browser, programs ask and the user's activation copies, as with links. Anything that
+reaches the terminal can ask, a `cat` of a hostile file included, so a clipboard effect writes
+nothing on arrival: it is held, a newer request replacing it, and offered in a toast that shows
+its size and first line with every control and direction override replaced. Copy calls the
+clipboard inside its own click; switching sessions drops the request. Browser notifications
 follow the account's existing notification preference. Disabling confirms server removal and
 browser unsubscription before clearing the browser preference; a failed removal leaves it enabled
 and reports the error in Settings.
