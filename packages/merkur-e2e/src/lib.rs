@@ -22,6 +22,7 @@
 use snow::{HandshakeState, types::Cipher};
 use zeroize::Zeroizing;
 
+mod box_link;
 mod content;
 mod hybrid;
 pub mod traversal;
@@ -33,6 +34,7 @@ mod renewal;
 #[cfg(all(target_arch = "wasm32", not(feature = "std")))]
 mod wasm_chacha;
 
+pub use box_link::*;
 pub use content::*;
 pub use hybrid::*;
 pub use identity::*;

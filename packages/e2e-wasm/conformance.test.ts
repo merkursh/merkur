@@ -689,6 +689,36 @@ function open(
   return length < 0 ? null : view.output.slice(0, length);
 }
 
+describe('hosted box link', () => {
+  const ORIGIN = 'https://app.merkur.test';
+  const CODE = `claim-1.${'A'.repeat(43)}`;
+
+  test('the box host key is FIPS 203 key generation from its seed', () => {
+    const seed = fill(64);
+    const expected = ml_kem1024.keygen(seed.slice()).publicKey;
+    const host = new e2eWasm.BoxHostKey(seed);
+    expect(seed.every((byte) => byte === 0)).toBe(true);
+    expect(hex(host.encapsulationKey)).toBe(hex(expected));
+    host.free();
+  });
+
+  test('a browser opens, once, the code the box host sealed to its request', () => {
+    const host = new e2eWasm.BoxHostKey(fill(64));
+    const randomness = fill(32);
+    const request = new e2eWasm.BoxLinkRequest(host.encapsulationKey, 'box-1', ORIGIN, randomness);
+    expect(randomness.every((byte) => byte === 0)).toBe(true);
+    const sealed = host.sealLinkCode(request.ciphertext, 'box-1', ORIGIN, CODE);
+    expect(new TextDecoder().decode(sealed)).not.toContain('claim-1');
+    expect(request.open(sealed)).toBe(CODE);
+    expect(() => request.open(sealed)).toThrow('already opened');
+
+    const other = new e2eWasm.BoxLinkRequest(host.encapsulationKey, 'box-1', ORIGIN, fill(32));
+    const misdirected = host.sealLinkCode(other.ciphertext, 'box-2', ORIGIN, CODE);
+    expect(() => other.open(misdirected)).toThrow('did not authenticate');
+    host.free();
+  });
+});
+
 function laneOf(channel: (typeof LOGICAL_CHANNELS)[number]): number {
   return LOGICAL_CHANNELS.indexOf(channel);
 }

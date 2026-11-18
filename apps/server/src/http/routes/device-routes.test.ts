@@ -102,7 +102,7 @@ describe('device routes', () => {
           createLinked: (boxId) =>
             Effect.sync(() => {
               created.push(boxId);
-              return { boxId, linkCode: 'code' };
+              return { boxId, sealedLinkCode: 'S'.repeat(40) };
             }),
           start: () => Effect.die('unexpected start'),
           remove: () => Effect.die('unexpected remove'),
@@ -121,7 +121,7 @@ describe('device routes', () => {
         new Request('https://merkur.test/api/boxes', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ boxId }),
+          body: JSON.stringify({ boxId, linkKeyCiphertext: 'C'.repeat(2_091) }),
         }),
       );
     await db

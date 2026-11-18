@@ -29,16 +29,21 @@ export class BoxHostUnconfiguredError extends Data.TaggedError('BoxHostUnconfigu
 export interface CreatedBox {
   readonly boxId: string;
   /**
-   * Code the box's daemon emitted. The browser approves it with the account
-   * password; nothing server-side can, since approval needs the user root key.
+   * The code the box's daemon emitted, sealed by the box host to the browser's
+   * link request. Only that browser opens it and approves it with the account
+   * password; the server holds no key to it.
    */
-  readonly linkCode: string;
+  readonly sealedLinkCode: string;
 }
+
+/** 1 to 256 bytes of code and a 16-byte tag, as unpadded base64url. */
+const SEALED_LINK_CODE = /^[A-Za-z0-9_-]{23,363}$/u;
 
 export interface BoxHostService {
   createLinked(
     boxId: string,
     linkToken: string,
+    linkKeyCiphertext: string,
   ): Effect.Effect<CreatedBox, BoxHostError | BoxHostUnconfiguredError>;
   /**
    * Starts a stopped box.
@@ -140,20 +145,21 @@ export function createBoxHostService(options: BoxHostOptions): BoxHostService {
   };
 
   return {
-    createLinked(boxId, linkToken) {
+    createLinked(boxId, linkToken, linkKeyCiphertext) {
       return request('createLinked', '/boxes/linked', {
         method: 'POST',
-        body: { name: boxId, serverOrigin: options.serverOrigin, linkToken },
+        body: { name: boxId, serverOrigin: options.serverOrigin, linkToken, linkKeyCiphertext },
       }).pipe(
         Effect.flatMap((body) => {
-          const linkCode = isRecord(body) && typeof body.linkCode === 'string' ? body.linkCode : '';
-          if (linkCode === '') {
+          const sealedLinkCode =
+            isRecord(body) && typeof body.sealedLinkCode === 'string' ? body.sealedLinkCode : '';
+          if (!SEALED_LINK_CODE.test(sealedLinkCode)) {
             return new BoxHostError({
               operation: 'createLinked',
-              message: 'box host returned no link code',
+              message: 'box host returned no sealed link code',
             });
           }
-          return Effect.succeed({ boxId, linkCode });
+          return Effect.succeed({ boxId, sealedLinkCode });
         }),
       );
     },

@@ -334,11 +334,12 @@ export const BoxCreatedResponse = Type.Object(
     // The name the box was asked for, as the box host knows it; not an encoding.
     boxId: Text(1),
     /**
-     * Code the new box's daemon emitted. It must be approved with the account
-     * password before the box finishes linking and appears as a device. A claim
-     * id and a secret joined by a dot, so not one encoding either.
+     * The code the new box's daemon emitted, sealed by the box host to the
+     * browser's link request: 1 to 256 bytes and a 16-byte tag, unpadded
+     * base64url, which only that browser opens. It must be approved with the
+     * account password before the box finishes linking and appears as a device.
      */
-    linkCode: Text(1),
+    sealedLinkCode: Type.String({ pattern: '^[A-Za-z0-9_-]{23,363}$' }),
   },
   { additionalProperties: false },
 );

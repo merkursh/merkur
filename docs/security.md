@@ -472,6 +472,18 @@ whose token it was never given.
 
 The server never receives the raw link secret. It can refuse or delay a link but cannot replace the
 identity the browser authenticated. Relinking the same lineage keeps the identity and tombstones.
+
+A hosted box's daemon prints its code inside a container the server asked the box host to
+create, so the code must not travel back through the server in the clear: whoever reads it can
+answer the claim with a daemon key of its own, and the browser's root would bind that key. The
+browser encapsulates to the box host's ML-KEM-1024 key, which its build pins as
+`VITE_MERKUR_BOX_HOST_KEY`, sends the ciphertext with the create request and keeps the opener. The
+box host decapsulates and returns the code sealed under
+`HKDF-SHA-512(salt "merkur-box-link\0", shared secret, box id ‖ origin ‖ SHA-512(ciphertext))`
+with ChaCha20-Poly1305, bound to the box and origin (`merkur_e2e::box_link`). The server relays a
+ciphertext each way and holds no key to either; a box host that is not the pinned one cannot
+produce a code the browser opens. The box host is trusted as the machine's operator, as a local
+machine's owner is. A build without the pin creates no boxes.
 No daemon API key exists. The first completion queues a device resync in the link transaction,
 so open lists load the device with its current presence. Completed-claim replay returns success
 without another device invalidation.

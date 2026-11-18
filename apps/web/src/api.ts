@@ -444,22 +444,31 @@ export type CreatedBox = BoxCreatedResponse;
 /**
  * Creates a box that runs its own Merkur daemon.
  *
- * Returns once the daemon has emitted its link code, not once it is linked —
- * approval requires the user root key, so the caller completes the flow.
+ * Returns once the daemon has emitted its link code, sealed to
+ * `linkKeyCiphertext`'s request, not once it is linked: approval requires the
+ * user root key, so the caller opens the code and completes the flow.
  */
 export function createBoxEffect(
   accessToken: string,
   boxId: string,
+  linkKeyCiphertext: string,
 ): Effect.Effect<CreatedBox, Error> {
   return edenEffect((signal) =>
-    api.api.boxes.post({ boxId }, authenticatedRequestOptions(accessToken, signal)),
+    api.api.boxes.post(
+      { boxId, linkKeyCiphertext },
+      authenticatedRequestOptions(accessToken, signal),
+    ),
   ).pipe(
     Effect.flatMap((response) => Effect.try({ try: () => asCreatedBox(response), catch: toError })),
   );
 }
 
-export async function createBox(accessToken: string, boxId: string): Promise<CreatedBox> {
-  return Effect.runPromise(createBoxEffect(accessToken, boxId));
+export async function createBox(
+  accessToken: string,
+  boxId: string,
+  linkKeyCiphertext: string,
+): Promise<CreatedBox> {
+  return Effect.runPromise(createBoxEffect(accessToken, boxId, linkKeyCiphertext));
 }
 
 /** Whether this account may create boxes, and whether it runs the waitlist. */

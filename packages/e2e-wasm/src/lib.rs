@@ -362,6 +362,95 @@ impl E2eHandshake {
     }
 }
 
+/// A browser's request for a hosted box's link code, sealed to the pinned
+/// box-host key so the server relaying it never learns the code. The key that
+/// opens the answer stays in Wasm and opens once.
+#[wasm_bindgen]
+pub struct BoxLinkRequest {
+    inner: Option<merkur_e2e::BoxLinkRequest>,
+}
+
+#[wasm_bindgen]
+impl BoxLinkRequest {
+    /// Encapsulates to `box_host_key` with 32 caller-provided random bytes,
+    /// which are wiped.
+    #[wasm_bindgen(constructor)]
+    pub fn new(
+        box_host_key: &[u8],
+        box_id: &str,
+        origin: &str,
+        randomness: &mut [u8],
+    ) -> Result<BoxLinkRequest, JsError> {
+        let seed: Result<[u8; merkur_e2e::ML_KEM_ENCAPS_RANDOM_BYTES], _> =
+            (*randomness).try_into();
+        randomness.fill(0);
+        let seed = seed.map_err(|_length| JsError::new("box link randomness must be 32 bytes"))?;
+        let inner = merkur_e2e::BoxLinkRequest::new(box_host_key, box_id, origin, seed)
+            .map_err(|error| JsError::new(&error.to_string()))?;
+        Ok(Self { inner: Some(inner) })
+    }
+
+    /// The ML-KEM ciphertext the box host decapsulates.
+    #[wasm_bindgen(getter)]
+    pub fn ciphertext(&self) -> Result<Vec<u8>, JsError> {
+        self.inner
+            .as_ref()
+            .map(|inner| inner.ciphertext().to_vec())
+            .ok_or_else(|| JsError::new("box link request already opened"))
+    }
+
+    /// Opens the box host's sealed answer into the link code. Consumes the
+    /// request on every path.
+    pub fn open(&mut self, sealed: &[u8]) -> Result<String, JsError> {
+        let inner = self
+            .inner
+            .take()
+            .ok_or_else(|| JsError::new("box link request already opened"))?;
+        let code = inner
+            .open(sealed)
+            .map_err(|error| JsError::new(&error.to_string()))?;
+        String::from_utf8(code.to_vec()).map_err(|_utf8| JsError::new("box link code is not text"))
+    }
+}
+
+/// The box host's static ML-KEM-1024 key, which boxd loads from its credential
+/// and answers each linked-box request with.
+#[wasm_bindgen]
+pub struct BoxHostKey {
+    inner: merkur_e2e::BoxHostKey,
+}
+
+#[wasm_bindgen]
+impl BoxHostKey {
+    /// Expands the 64-byte seed, which is wiped.
+    #[wasm_bindgen(constructor)]
+    pub fn new(seed: &mut [u8]) -> Result<BoxHostKey, JsError> {
+        let inner = merkur_e2e::BoxHostKey::from_seed(seed)
+            .map_err(|error| JsError::new(&error.to_string()))?;
+        Ok(Self { inner })
+    }
+
+    /// The 1,568-byte key browsers pin.
+    #[wasm_bindgen(getter, js_name = encapsulationKey)]
+    pub fn encapsulation_key(&self) -> Vec<u8> {
+        self.inner.encapsulation_key().to_vec()
+    }
+
+    /// Seals `code` to the browser whose request carried `ciphertext`.
+    #[wasm_bindgen(js_name = sealLinkCode)]
+    pub fn seal_link_code(
+        &self,
+        ciphertext: &[u8],
+        box_id: &str,
+        origin: &str,
+        code: &str,
+    ) -> Result<Vec<u8>, JsError> {
+        self.inner
+            .seal_link_code(ciphertext, box_id, origin, code.as_bytes())
+            .map_err(|error| JsError::new(&error.to_string()))
+    }
+}
+
 /// One-shot browser ML-KEM-1024 bootstrap. The 3,168-byte decapsulation key is
 /// held only inside Wasm and zeroized when this object is completed or dropped.
 #[wasm_bindgen]

@@ -59,7 +59,7 @@ function makeApp(signedInAs: string | null) {
     createLinked: (boxId) =>
       Effect.sync(() => {
         createdBoxes.push(boxId);
-        return { boxId, linkCode: 'claim.secret' };
+        return { boxId, sealedLinkCode: 'S'.repeat(40) };
       }),
     start: () => Effect.die(new Error('unexpected box start')),
     remove: () => Effect.die(new Error('unexpected box remove')),
@@ -105,6 +105,9 @@ function makeApp(signedInAs: string | null) {
     );
 }
 
+/** The browser's ML-KEM-1024 ciphertext to the box host, as the route admits it. */
+const LINK_KEY_CIPHERTEXT = 'C'.repeat(2_091);
+
 function post(path: string, body: unknown = {}): Request {
   return new Request(`https://merkur.test${path}`, {
     method: 'POST',
@@ -125,7 +128,9 @@ describe('box access routes', () => {
     expect(access.status).toBe(200);
     expect(await access.json()).toEqual({ status: 'none' });
 
-    const create = await app.handle(post('/api/boxes', { boxId: 'quiet-harbor' }));
+    const create = await app.handle(
+      post('/api/boxes', { boxId: 'quiet-harbor', linkKeyCiphertext: LINK_KEY_CIPHERTEXT }),
+    );
     expect(create.status).toBe(403);
     expect(await create.json()).toEqual({ error: 'box_access_required' });
     expect(createdBoxes).toEqual([]);
@@ -137,7 +142,13 @@ describe('box access routes', () => {
     const joined = await alice.handle(post('/api/boxes/waitlist'));
     expect(joined.status).toBe(200);
     expect(await joined.json()).toEqual({ status: 'waitlisted' });
-    expect((await alice.handle(post('/api/boxes', { boxId: 'quiet-harbor' }))).status).toBe(403);
+    expect(
+      (
+        await alice.handle(
+          post('/api/boxes', { boxId: 'quiet-harbor', linkKeyCiphertext: LINK_KEY_CIPHERTEXT }),
+        )
+      ).status,
+    ).toBe(403);
 
     await db
       .updateTable('box_access')
@@ -148,7 +159,9 @@ describe('box access routes', () => {
     expect(await (await alice.handle(get('/api/boxes/access'))).json()).toEqual({
       status: 'approved',
     });
-    const create = await alice.handle(post('/api/boxes', { boxId: 'quiet-harbor' }));
+    const create = await alice.handle(
+      post('/api/boxes', { boxId: 'quiet-harbor', linkKeyCiphertext: LINK_KEY_CIPHERTEXT }),
+    );
     expect(create.status).toBe(200);
     expect(createdBoxes).toEqual(['quiet-harbor']);
   });

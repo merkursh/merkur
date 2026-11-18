@@ -27,6 +27,7 @@ import {
 import type { BrowserSessionRecord } from '../auth/account-api';
 import { requestAccountDeletion } from '../auth/account-deletion';
 import { type ActiveBrowserAccount, resumeBrowserAccount } from '../auth/account-workflow';
+import { requestBoxLink } from '../auth/box-link';
 import {
   approvePermanentDaemonLink,
   type DaemonLinkApprovalOutcome,
@@ -931,10 +932,18 @@ export function createAppController(): AppController {
       const currentAccount = account();
       if (currentAccount === null) return false;
       try {
-        const created = await createBox(currentAccount.session.accessToken, boxId);
+        // The box host seals the code to this request, so the server that
+        // relays it never holds a code it could answer with a key of its own.
+        const linkRequest = await requestBoxLink(boxId, globalThis.location.origin);
+        const created = await createBox(
+          currentAccount.session.accessToken,
+          boxId,
+          linkRequest.ciphertext,
+        );
+        const linkCode = linkRequest.open(created.sealedLinkCode);
         // The box's daemon is already polling for this approval; until it
         // lands, the container exists but is not a device.
-        await approvePermanentDaemonLink(currentAccount, created.linkCode, password);
+        await approvePermanentDaemonLink(currentAccount, linkCode, password);
         // The new row arrives on the live stream as an `added` delta, in this
         // tab and every other one; nothing here needs to refetch.
         return true;

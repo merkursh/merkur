@@ -174,6 +174,13 @@ export function deviceRoutesPlugin({
           // than surfacing as an opaque failure from the box host.
           body: t.Object({
             boxId: t.String({ minLength: 1, maxLength: 63, pattern: '^[a-z][a-z0-9-]*$' }),
+            // The browser's ML-KEM-1024 ciphertext to the box host's pinned key.
+            // The server relays it and the sealed code back, and opens neither.
+            linkKeyCiphertext: t.String({
+              minLength: 2_091,
+              maxLength: 2_091,
+              pattern: '^[A-Za-z0-9_-]+$',
+            }),
           }),
           response: {
             200: ApiModels.BoxCreatedResponse,
@@ -194,10 +201,11 @@ export function deviceRoutesPlugin({
               const deviceService = yield* DeviceServiceTag;
               const boxHost = yield* BoxHostServiceTag;
               // The box's daemon links itself with this token, then waits for
-              // the browser to approve the code below with the account
-              // password — nothing here can approve it.
+              // the browser to approve its code with the account password. The
+              // code comes back sealed to the browser: nothing here can read
+              // or approve it.
               const token = yield* deviceService.createLinkToken(userId, body.boxId);
-              return yield* boxHost.createLinked(body.boxId, token.token);
+              return yield* boxHost.createLinked(body.boxId, token.token, body.linkKeyCiphertext);
             }),
             {
               logger,

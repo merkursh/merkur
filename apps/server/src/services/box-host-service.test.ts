@@ -121,3 +121,39 @@ test('an absent box host refuses provisioning before issuing HTTP', async () => 
   expect(Result.isFailure(result)).toBe(true);
   if (Result.isFailure(result)) expect(result.failure).toBeInstanceOf(BoxHostUnconfiguredError);
 });
+
+test('a linked box relays the browser ciphertext and takes back only a sealed code', async () => {
+  const sent: unknown[] = [];
+  const answers = [{ sealedLinkCode: 'S'.repeat(40) }, { linkCode: 'claim.secret' }];
+  const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(
+    Object.assign(
+      async (_url: RequestInfo | URL, init?: RequestInit) => {
+        sent.push(JSON.parse(String(init?.body)));
+        return Response.json(answers.shift());
+      },
+      { preconnect: fetch.preconnect },
+    ),
+  );
+  try {
+    const service = createBoxHostService(options);
+    const created = await Effect.runPromise(
+      service.createLinked('box-1', 'token', 'C'.repeat(2_091)),
+    );
+    expect(created).toEqual({ boxId: 'box-1', sealedLinkCode: 'S'.repeat(40) });
+    expect(sent).toEqual([
+      {
+        name: 'box-1',
+        serverOrigin: 'https://merkur.test',
+        linkToken: 'token',
+        linkKeyCiphertext: 'C'.repeat(2_091),
+      },
+    ]);
+    // A host that answers with a readable code is out of contract.
+    const plain = await Effect.runPromise(
+      service.createLinked('box-2', 'token', 'C'.repeat(2_091)).pipe(Effect.result),
+    );
+    expect(Result.isFailure(plain)).toBe(true);
+  } finally {
+    fetchSpy.mockRestore();
+  }
+});
