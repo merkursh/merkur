@@ -418,15 +418,16 @@ impl SessionClientBootstrap {
             .ok_or_else(|| JsError::new("session bootstrap already consumed"))?;
         merkur_e2e::validate_session_response_msg2(response_transcript, noise_msg2)
             .map_err(js_error)?;
+        let response = merkur_e2e::verify_daemon_response(
+            daemon_identity_public_key,
+            daemon_identity_p256_public_key,
+            response_transcript.to_vec(),
+            daemon_signature,
+            p256_signature,
+        )
+        .map_err(|error| JsError::new(&error.to_string()))?;
         let secrets = inner
-            .complete(
-                ciphertext,
-                daemon_identity_public_key,
-                daemon_identity_p256_public_key,
-                daemon_signature,
-                p256_signature,
-                response_transcript,
-            )
+            .complete(ciphertext, &response)
             .map_err(|error| JsError::new(&error.to_string()))?;
         let noise = pending
             .inner

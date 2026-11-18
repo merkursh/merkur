@@ -595,8 +595,48 @@ impl Session {
         self.direct.spent.clear();
     }
 
+    /// A manifest or punch outcome from the daemon. The edge carries both, so
+    /// each is read only once the daemon's traversal-key MAC over it verifies
+    /// under this session's current direct-upgrade secret: a relay cannot
+    /// substitute the certificate pin, a candidate or a punch verdict.
+    pub(super) fn on_direct_signal(&mut self, now_ms: u64, signal: DaemonSignal) {
+        let (Phase::Established(established), Some(issued)) = (&self.phase, self.issued.as_ref())
+        else {
+            return;
+        };
+        let (DaemonSignal::WebtransportManifest { mac, .. }
+        | DaemonSignal::WebtransportPunch { mac, .. }) = &signal
+        else {
+            return;
+        };
+        let authentic = signal.direct_transcript().is_some_and(|transcript| {
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(mac)
+                .is_ok_and(|tag| {
+                    merkur_e2e::traversal::TraversalKey::derive(
+                        &established.direct_upgrade_secret,
+                        &issued.session_id,
+                    )
+                    .is_ok_and(|key| key.verifies(true, &transcript, &tag))
+                })
+        });
+        if !authentic {
+            return;
+        }
+        if let DaemonSignal::WebtransportPunch {
+            generation,
+            outcome,
+            ..
+        } = signal
+        {
+            self.on_direct_punch(now_ms, generation, outcome);
+        } else {
+            self.on_direct_manifest(now_ms, signal);
+        }
+    }
+
     /// A manifest landed: it replaces any earlier one.
-    pub(super) fn on_direct_manifest(&mut self, now_ms: u64, signal: DaemonSignal) {
+    fn on_direct_manifest(&mut self, now_ms: u64, signal: DaemonSignal) {
         let DaemonSignal::WebtransportManifest {
             generation,
             cert_hash,
@@ -605,6 +645,7 @@ impl Session {
             browser_address,
             punch,
             admission_pending,
+            ..
         } = signal
         else {
             return;

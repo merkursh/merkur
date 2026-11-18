@@ -5,7 +5,9 @@ use merkur_authorization::{decode_len, encode};
 use merkur_wire::signaling::{ClientSignal, DaemonSignal};
 
 use super::*;
-use crate::test_support::{BROWSER_NODE_ID, Counter, account, answer, delegate, issuance, key, sign};
+use crate::test_support::{
+    BROWSER_NODE_ID, Counter, account, answer, delegate, establish, issuance, key, sign,
+};
 
 #[test]
 fn three_flights_establish_the_same_transport_as_the_daemon() {
@@ -28,7 +30,7 @@ fn three_flights_establish_the_same_transport_as_the_daemon() {
     );
 
     let (ready, mut responder, _) = answer(&daemon, &flight, delegate().public_key());
-    let mut established = bound.complete(&ready).unwrap();
+    let mut established = establish(bound, &ready).unwrap();
     assert_eq!(established.next_expected_input_seq, 1);
 
     let ClientSignal::NoiseFinal(NoiseFinal { data, .. }) = &established.noise_final else {
@@ -70,7 +72,7 @@ fn a_daemon_the_root_never_bound_is_refused_before_anything_is_signed() {
 }
 
 #[test]
-fn a_forged_answer_is_refused_before_decapsulation() {
+fn a_forged_answer_is_refused_and_the_attempt_still_takes_the_real_one() {
     let (delegation, daemon, binding) = account();
     let issued = issuance(&daemon, binding);
     let mut entropy = Counter(0);
@@ -89,7 +91,7 @@ fn a_forged_answer_is_refused_before_decapsulation() {
         p256_signature,
         noise_msg2,
         ..
-    } = ready
+    } = ready.clone()
     else {
         unreachable!()
     };
@@ -103,9 +105,10 @@ fn a_forged_answer_is_refused_before_decapsulation() {
         noise_msg2,
     };
     assert!(matches!(
-        bound.complete(&forged),
+        bound.verify(&forged),
         Err(AuthError::DaemonAuthFailed)
     ));
+    assert_eq!(establish(bound, &ready).unwrap().next_expected_input_seq, 1);
 }
 
 #[test]
@@ -160,16 +163,15 @@ fn a_disclosed_bootstrap_psk_cannot_substitute_the_identity_signed_noise_respons
         &real_msg2,
     )
     .unwrap();
-    let secrets = disclosed
-        .complete(
-            &ciphertext,
-            &bound.daemon_public_key[..],
-            &bound.daemon_p256,
-            &signature,
-            &classical_signature,
-            &response,
-        )
-        .unwrap();
+    let response = merkur_e2e::verify_daemon_response(
+        &bound.daemon_public_key[..],
+        &bound.daemon_p256,
+        response,
+        &signature,
+        &classical_signature,
+    )
+    .unwrap();
+    let secrets = disclosed.complete(&ciphertext, &response).unwrap();
     let ClientSignal::SessionAuth(auth) = &flight else {
         unreachable!()
     };
@@ -202,7 +204,7 @@ fn a_disclosed_bootstrap_psk_cannot_substitute_the_identity_signed_noise_respons
     let _fake_with_correct_psk = fake.install_psk(secrets.noise_psk()).unwrap();
     *noise_msg2 = encode(&substituted_msg2);
     assert!(matches!(
-        bound.complete(&ready),
+        bound.verify(&ready),
         Err(AuthError::DaemonAuthFailed)
     ));
 }

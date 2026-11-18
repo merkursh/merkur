@@ -523,6 +523,9 @@ pub enum DaemonSignal {
     /// validated on its committed signaling attachment: the one the manifest
     /// was built for and its punch aimed at. `generation` orders a peer's
     /// manifests, and a punch outcome names the generation it belongs to.
+    /// `mac` is the daemon's traversal-key MAC over
+    /// [`DaemonSignal::direct_transcript`]: the edge carries it, so only the
+    /// MAC makes the certificate pin and the candidates the daemon's.
     WebtransportManifest {
         generation: u64,
         cert_hash: String,
@@ -531,11 +534,14 @@ pub enum DaemonSignal {
         browser_address: IpAddr,
         punch: PunchState,
         admission_pending: bool,
+        mac: String,
     },
-    /// What became of the punch a `pending` manifest promised.
+    /// What became of the punch a `pending` manifest promised, MACed as the
+    /// manifest is.
     WebtransportPunch {
         generation: u64,
         outcome: PunchOutcome,
+        mac: String,
     },
     /// Leg two of the direct upgrade, on the direct attachment's control
     /// stream: the nonce the proof covers, and the provisional peer id the
@@ -569,6 +575,8 @@ pub fn webtransport_upgrade_proof_payload(
 /// above what a daemon emits: a manifest over it is refused whole.
 pub const MAX_WEBTRANSPORT_OFFER_CANDIDATES: usize = 10;
 const DIRECT_CERT_HASH_BASE64_CHARS: usize = 44;
+/// The HMAC-SHA-512 tag of a manifest or punch outcome.
+const DIRECT_SIGNAL_MAC_BYTES: usize = 64;
 const UPGRADE_NONCE_HEX_CHARS: usize = 64;
 const TEMP_PEER_ID_PREFIX: &str = "wt-pending-";
 
@@ -728,9 +736,11 @@ impl DaemonSignal {
                 generation,
                 cert_hash,
                 candidates,
+                mac,
                 ..
             } => {
                 *generation <= MAX_SAFE_INTEGER
+                    && exact(mac, DIRECT_SIGNAL_MAC_BYTES)
                     && cert_hash.len() == DIRECT_CERT_HASH_BASE64_CHARS
                     && cert_hash.bytes().all(|byte| {
                         byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'=')
@@ -740,7 +750,9 @@ impl DaemonSignal {
                         candidate.port != 0 && candidate.admission <= MAX_SAFE_INTEGER
                     })
             }
-            Self::WebtransportPunch { generation, .. } => *generation <= MAX_SAFE_INTEGER,
+            Self::WebtransportPunch {
+                generation, mac, ..
+            } => *generation <= MAX_SAFE_INTEGER && exact(mac, DIRECT_SIGNAL_MAC_BYTES),
             Self::WebtransportUpgradeChallenge {
                 nonce_hex,
                 temp_peer_id,
@@ -1281,11 +1293,61 @@ mod tests {
             "browser_address": "198.51.100.7",
             "punch": "pending",
             "admission_pending": false,
+            "mac": "A".repeat(86),
         })
     }
 
     fn daemon(value: serde_json::Value) -> Option<DaemonSignal> {
         DaemonSignal::parse(value.to_string().as_bytes())
+    }
+
+    #[test]
+    fn the_direct_transcript_covers_every_field_but_the_mac() {
+        let base = daemon(manifest()).unwrap().direct_transcript().unwrap();
+        for (field, value) in [
+            ("generation", serde_json::json!(4)),
+            (
+                "cert_hash",
+                serde_json::json!("A83vEjRWeJCrze8SNFZ4kKvN7xI0VniQq83vEjRWeJA="),
+            ),
+            ("candidates", serde_json::json!([])),
+            (
+                "nat",
+                serde_json::json!({
+                    "public_ip": null,
+                    "nat_type": "endpoint_independent",
+                    "hairpin": false,
+                    "nat_filtering": "port_dependent",
+                }),
+            ),
+            ("browser_address", serde_json::json!("198.51.100.8")),
+            ("punch", serde_json::json!("none")),
+            ("admission_pending", serde_json::json!(true)),
+        ] {
+            let mut changed = manifest();
+            changed[field] = value;
+            let changed = daemon(changed).unwrap().direct_transcript().unwrap();
+            assert_ne!(changed, base, "{field} is covered");
+        }
+        let mut remacced = manifest();
+        remacced["mac"] = serde_json::json!("B".repeat(85) + "A");
+        assert_eq!(
+            daemon(remacced).unwrap().direct_transcript().unwrap(),
+            base
+        );
+        let punch = |outcome: &str| {
+            daemon(serde_json::json!({
+                "type": "webtransport_punch",
+                "generation": 3,
+                "outcome": outcome,
+                "mac": "A".repeat(86),
+            }))
+            .unwrap()
+            .direct_transcript()
+            .unwrap()
+        };
+        assert_ne!(punch("dispatched"), punch("refused"));
+        assert_ne!(punch("dispatched"), base, "domain-separated from a manifest");
     }
 
     #[test]
@@ -1349,11 +1411,22 @@ mod tests {
                 "type": "webtransport_punch",
                 "generation": 3,
                 "outcome": "superseded",
+                "mac": "A".repeat(86),
             })),
             Some(DaemonSignal::WebtransportPunch {
                 generation: 3,
                 outcome: PunchOutcome::Superseded,
+                mac: "A".repeat(86),
             })
+        );
+        assert_eq!(
+            daemon(serde_json::json!({
+                "type": "webtransport_punch",
+                "generation": 3,
+                "outcome": "superseded",
+            })),
+            None,
+            "an outcome without its MAC is refused"
         );
         let challenge = |nonce: &str, temp: &str| {
             daemon(serde_json::json!({

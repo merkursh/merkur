@@ -453,7 +453,10 @@ impl Owner {
                 {
                     let mut manifest = request.manifest;
                     manifest["admission_pending"] = false.into();
-                    return Some((request.identity.peer, manifest.to_string().into_bytes()));
+                    let sealed = peers.get(&request.identity.peer).and_then(|peer| {
+                        crate::session::wt_upgrade_flow::seal_direct_signal(peer, manifest)
+                    })?;
+                    return Some((request.identity.peer, sealed));
                 }
                 let epoch = request.epoch;
                 let owner_identity = request.identity.clone();
@@ -494,7 +497,10 @@ impl Owner {
             return None;
         }
         work.bindings.extend(prepared.bindings);
-        Some((identity.peer, prepared.manifest.to_string().into_bytes()))
+        let sealed = peers.get(&identity.peer).and_then(|peer| {
+            crate::session::wt_upgrade_flow::seal_direct_signal(peer, prepared.manifest)
+        })?;
+        Some((identity.peer, sealed))
     }
 
     pub fn reconcile(&mut self, peers: &PeerMap) {

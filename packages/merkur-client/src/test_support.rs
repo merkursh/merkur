@@ -14,8 +14,14 @@ use merkur_e2e::{
 use merkur_wire::signaling::{ClientSignal, DaemonSignal, RebindFinal, SessionAuth};
 
 use crate::Entropy;
-use crate::auth::Delegation;
+use crate::auth::{AuthError, BoundAuth, Delegation, Established};
 use crate::issuance::Issuance;
+
+/// Step 3 whole: the answer verified, then the attempt consumed.
+pub fn establish(bound: BoundAuth, ready: &DaemonSignal) -> Result<Established, AuthError> {
+    let verified = bound.verify(ready)?;
+    bound.complete(verified)
+}
 
 pub const ORIGIN: &str = "https://merkur.example";
 pub const NOW: u64 = 1_800_000_000_000;
@@ -293,6 +299,14 @@ pub struct RebindInFlight {
     request_digest: [u8; 64],
     successor: merkur_e2e::SessionSecrets,
     responder: NoiseHandshake,
+}
+
+impl RebindInFlight {
+    /// The successor's direct-upgrade secret, which keys what the daemon
+    /// offers on the candidate before it commits.
+    pub fn direct_upgrade_secret(&self) -> &[u8; 32] {
+        self.successor.direct_upgrade_secret()
+    }
 }
 
 impl DaemonLineage {

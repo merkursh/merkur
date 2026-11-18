@@ -70,10 +70,48 @@ fn manifest(
         browser_address: browser_address.parse().unwrap(),
         punch,
         admission_pending: false,
+        mac: String::new(),
     }
 }
 
+fn punch(generation: u64, outcome: PunchOutcome) -> DaemonSignal {
+    DaemonSignal::WebtransportPunch {
+        generation,
+        outcome,
+        mac: String::new(),
+    }
+}
+
+/// `signal` with the daemon's MAC, under the traversal key it derives from
+/// its current generation's direct-upgrade secret.
+fn sealed(harness: &Harness, signal: DaemonSignal) -> DaemonSignal {
+    sealed_under(&harness.lineage.direct_upgrade_secret, signal)
+}
+
+fn sealed_under(direct_upgrade_secret: &[u8; 32], mut signal: DaemonSignal) -> DaemonSignal {
+    let key =
+        merkur_e2e::traversal::TraversalKey::derive(direct_upgrade_secret, "session-1").unwrap();
+    let tag = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .encode(key.mac(true, &signal.direct_transcript().unwrap()));
+    if let DaemonSignal::WebtransportManifest { mac, .. }
+    | DaemonSignal::WebtransportPunch { mac, .. } = &mut signal
+    {
+        *mac = tag;
+    }
+    signal
+}
+
+/// Delivers `signal` on signaling; a manifest or punch outcome without a MAC
+/// is first sealed as the daemon would.
 fn deliver_signal(harness: &mut Harness, now_ms: u64, signal: &DaemonSignal) -> Vec<Action> {
+    let signal = if let DaemonSignal::WebtransportManifest { mac, .. }
+    | DaemonSignal::WebtransportPunch { mac, .. } = signal
+        && mac.is_empty()
+    {
+        sealed(harness, signal.clone())
+    } else {
+        signal.clone()
+    };
     let json = signal.to_json();
     harness.session.handle(
         now_ms,
@@ -645,16 +683,64 @@ fn a_punched_candidate_waits_for_its_manifests_punch() {
         vec![addr(HOST4)],
         "srflx is punched toward an IPv4 client"
     );
-    let punch = |generation, outcome| DaemonSignal::WebtransportPunch {
-        generation,
-        outcome,
-    };
     let other = deliver_signal(&mut harness, NOW + 110, &punch(0, PunchOutcome::Dispatched));
     assert!(dials(&other).is_empty(), "another manifest's punch");
     let superseded = deliver_signal(&mut harness, NOW + 120, &punch(1, PunchOutcome::Superseded));
     assert!(dials(&superseded).is_empty());
     let dispatched = deliver_signal(&mut harness, NOW + 125, &punch(1, PunchOutcome::Dispatched));
     assert_eq!(dialed(&dispatched), vec![addr(SRFLX)]);
+}
+
+#[test]
+fn a_relayed_manifest_or_punch_the_daemon_did_not_mac_is_ignored() {
+    let (mut harness, _) = ready();
+    observed(&mut harness, NOW + 40, CLIENT);
+    let genuine = sealed(
+        &harness,
+        manifest(1, vec![srflx(), host4()], CLIENT, PunchState::Pending),
+    );
+    // The daemon's MAC over another certificate and candidate set.
+    let DaemonSignal::WebtransportManifest { mac, .. } = &genuine else {
+        unreachable!()
+    };
+    let mut substituted = manifest(1, vec![host4()], CLIENT, PunchState::Pending);
+    if let DaemonSignal::WebtransportManifest {
+        cert_hash,
+        mac: forged,
+        ..
+    } = &mut substituted
+    {
+        *cert_hash = base64::engine::general_purpose::STANDARD.encode([0xcd; 32]);
+        forged.clone_from(mac);
+    }
+    assert!(dials(&deliver_signal(&mut harness, NOW + 100, &substituted)).is_empty());
+
+    // Had it been adopted, the genuine manifest of the same generation under
+    // another certificate would be refused. It is adopted, and only its own
+    // punch outcome counts: a relabelled one would release srflx at once.
+    assert_eq!(
+        dialed(&deliver_signal(&mut harness, NOW + 110, &genuine)),
+        vec![addr(HOST4)]
+    );
+    let DaemonSignal::WebtransportPunch { mac, .. } =
+        sealed(&harness, punch(1, PunchOutcome::Refused))
+    else {
+        unreachable!()
+    };
+    let relabelled = DaemonSignal::WebtransportPunch {
+        generation: 1,
+        outcome: PunchOutcome::Dispatched,
+        mac,
+    };
+    assert!(dials(&deliver_signal(&mut harness, NOW + 120, &relabelled)).is_empty());
+    assert_eq!(
+        dialed(&deliver_signal(
+            &mut harness,
+            NOW + 125,
+            &punch(1, PunchOutcome::Dispatched)
+        )),
+        vec![addr(SRFLX)]
+    );
 }
 
 #[test]
@@ -957,9 +1043,12 @@ fn a_rebind_retires_the_direct_path_and_upgrades_under_the_successors_key() {
     drain(&mut harness.session);
     let candidate = escalate(&mut harness);
     let (rebound, in_flight) = rebind(&mut harness, candidate, NOW + 1_040);
-    // The daemon offers the successor its direct path on the candidate; it
-    // waits for the commit.
-    let offer = manifest(5, vec![host4()], CLIENT, PunchState::None);
+    // The daemon offers the successor its direct path on the candidate, under
+    // the successor's key; it waits for the commit.
+    let offer = sealed_under(
+        in_flight.direct_upgrade_secret(),
+        manifest(5, vec![host4()], CLIENT, PunchState::None),
+    );
     deliver_proof(&mut harness, NOW + 1_045, candidate, &offer);
     assert!(drain(&mut harness.session).is_empty());
     deliver_proof(&mut harness, NOW + 1_050, candidate, &rebound);

@@ -661,7 +661,7 @@
       "clippy::cast_possible_truncation": 6,
       "clippy::cast_sign_loss": 5,
       "clippy::too_many_lines": 2,
-      "clippy::wildcard_enum_match_arm": 10
+      "clippy::wildcard_enum_match_arm": 9
     },
     "packages/merkur-client/src/session/direct.rs": {
       "clippy::wildcard_enum_match_arm": 4

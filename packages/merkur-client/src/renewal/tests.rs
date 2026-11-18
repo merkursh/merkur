@@ -7,7 +7,7 @@ use super::*;
 use crate::auth::PendingAuth;
 use crate::rebind::RebindFlight;
 use crate::test_support::{
-    BROWSER_NODE_ID, Counter, DaemonLineage, account, answer, delegate, issuance,
+    BROWSER_NODE_ID, Counter, DaemonLineage, account, answer, delegate, establish, issuance,
     prepare_renewal, sign,
 };
 
@@ -24,7 +24,7 @@ fn genesis(entropy: &mut Counter) -> (RebindKeeper, DaemonLineage, Delegation) {
     )
     .unwrap();
     let (ready, _, lineage) = answer(&daemon, &flight, delegate().public_key());
-    (bound.complete(&ready).unwrap().rebind, lineage, delegation)
+    (establish(bound, &ready).unwrap().rebind, lineage, delegation)
 }
 
 fn names(daemon: &DaemonLineage) -> Lineage<'_> {

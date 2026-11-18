@@ -2310,10 +2310,13 @@ impl Session {
             return;
         };
         match signal {
-            // The daemon's answer to flight 1, and unsigned: it ends an attempt
-            // the daemon has not yet proved itself to, never a session it has.
+            // The daemon's answer to flight 1, and unsigned, so anyone on the
+            // path can send it: it ends this attempt, whose issuance is spent,
+            // and recovery asks the server for another. Only an authenticated
+            // source (the server's refusal, a verified daemon signal) ends the
+            // session.
             DaemonSignal::AuthFailed { .. } if matches!(self.phase, Phase::Dialing { .. }) => {
-                return self.fail(CloseReason::AuthRejected);
+                return self.attempt_failed(now_ms, entropy);
             }
             DaemonSignal::SessionRenewed { .. } => {
                 return self.on_renewal_answer(now_ms, &signal, entropy);
@@ -2321,20 +2324,24 @@ impl Session {
             DaemonSignal::WebtransportTraversalOffer(offer) => {
                 return self.on_native_traversal_offer(now_ms, offer);
             }
-            DaemonSignal::WebtransportManifest { .. } => {
-                return self.on_direct_manifest(now_ms, signal);
+            DaemonSignal::WebtransportManifest { .. } | DaemonSignal::WebtransportPunch { .. } => {
+                return self.on_direct_signal(now_ms, signal);
             }
-            DaemonSignal::WebtransportPunch {
-                generation,
-                outcome,
-            } => return self.on_direct_punch(now_ms, generation, outcome),
             _ => {}
         }
         if let (Phase::Dialing { bound, .. }, DaemonSignal::SessionReady { .. }) =
             (&mut self.phase, &signal)
         {
+            // Verified before the attempt is consumed: an answer that is not
+            // the daemon's for this request leaves it waiting for the real one.
+            let Some(verified) = bound
+                .as_deref()
+                .and_then(|bound| bound.verify(&signal).ok())
+            else {
+                return;
+            };
             let Some(bound) = bound.take() else { return };
-            match bound.complete(&signal) {
+            match bound.complete(verified) {
                 Ok(done) => {
                     let lanes = self.lanes.as_mut().expect("dialing owns lanes");
                     self.actions.push_back(Action::SendReliable {
@@ -2725,17 +2732,9 @@ impl Session {
         if let Some(address) = candidate.observed_address {
             self.on_carrier_address(now_ms, address);
         }
+        // Read under the successor's secret, which is the session's now.
         for signal in std::mem::take(&mut candidate.direct) {
-            match signal {
-                DaemonSignal::WebtransportManifest { .. } => {
-                    self.on_direct_manifest(now_ms, signal);
-                }
-                DaemonSignal::WebtransportPunch {
-                    generation,
-                    outcome,
-                } => self.on_direct_punch(now_ms, generation, outcome),
-                _ => {}
-            }
+            self.on_direct_signal(now_ms, signal);
         }
         // A renewal in flight follows the key cut onto the new signaling
         // attachment; otherwise an epoch near its generation budget is

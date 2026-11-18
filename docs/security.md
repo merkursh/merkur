@@ -67,6 +67,9 @@ compromised.
 signaling it forwards names the account, delegation, daemon, and session, and its timing
 observations are the traffic-analysis surface disclaimed under
 [Security Non-Goals](#security-non-goals). Nothing it sees lets it authorize, substitute, or decrypt.
+The direct-path manifests and punch outcomes it carries are MACed under the session's traversal
+key, so it cannot pin the browser's direct dial to an endpoint or certificate of its own
+([Transport](transport.md)).
 
 The edge does check admission. Every routing preface carries a server-signed attach ticket, and
 an unticketed or forged peer is closed before it holds a splice slot, so the relay carries only
@@ -767,7 +770,9 @@ MAC domain binds the reason and the digest of the exact request, including the g
 identities, nonce, KEM key and Noise message 1. The browser verifies it against its locally
 retained request before acting; forged, stale or malformed refusals are
 ignored. A generic unsigned `auth_failed` cannot terminate a rebind carrier, including after
-its answer is accepted, or an already authenticated issuance carrier. A refused request therefore
+its answer is accepted, or an already authenticated issuance carrier; during a fresh issuance's
+authentication it ends only that attempt, and recovery requests another issuance. A
+`session_ready` that does not verify leaves the attempt for the daemon's own. A refused request therefore
 need not wait for the authentication watchdog while its daemon is responsive.
 
 Candidate routing is separate from session authority. The routing nonce in a candidate preface

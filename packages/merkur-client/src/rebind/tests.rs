@@ -7,7 +7,7 @@ use merkur_wire::signaling::{ClientSignal, DaemonSignal};
 use super::*;
 use crate::auth::PendingAuth;
 use crate::test_support::{
-    BROWSER_NODE_ID, Counter, DaemonLineage, account, answer, delegate, issuance, sign,
+    BROWSER_NODE_ID, Counter, DaemonLineage, account, answer, delegate, establish, issuance, sign,
 };
 
 const NONCE: [u8; 32] = [0x5a; 32];
@@ -24,7 +24,7 @@ fn genesis(entropy: &mut Counter) -> (RebindKeeper, DaemonLineage) {
     )
     .unwrap();
     let (ready, _, lineage) = answer(&daemon, &flight, delegate().public_key());
-    (bound.complete(&ready).unwrap().rebind, lineage)
+    (establish(bound, &ready).unwrap().rebind, lineage)
 }
 
 fn names(daemon: &DaemonLineage) -> Lineage<'_> {

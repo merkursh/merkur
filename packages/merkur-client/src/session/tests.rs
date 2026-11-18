@@ -1155,35 +1155,6 @@ fn a_refused_or_mismatched_issuance_closes_the_session() {
 }
 
 #[test]
-fn auth_failed_closes_every_attachment() {
-    let mut harness = authenticating();
-    let refusal = br#"{"type":"auth_failed","reason":"capability"}"#;
-    harness.session.handle(
-        NOW + 20,
-        Event::Reliable {
-            conn: harness.signaling,
-            source: DAEMON_ATTACHMENT,
-            channel: CHANNEL_SIGNALING,
-            payload: refusal,
-        },
-        &mut harness.entropy,
-    );
-    assert_eq!(
-        drain(&mut harness.session),
-        vec![
-            Action::Close {
-                conn: harness.signaling
-            },
-            Action::Close {
-                conn: harness.interactive
-            },
-            Action::Close { conn: harness.bulk },
-            Action::Status(Status::Closed(CloseReason::AuthRejected)),
-        ]
-    );
-}
-
-#[test]
 fn link_definitions_reach_the_viewer_only_from_reliable_control() {
     let (mut harness, mut daemon) = ready();
     let frame = encode_proto_frame(MSG_TYPE_DISPLAY_LINK_TABLE, &[1]);
@@ -1887,6 +1858,82 @@ fn an_unsigned_auth_failed_cannot_end_an_authenticated_session_and_the_servers_d
     h.session.handle_timeout(NOW + 100_000, &mut h.entropy);
     assert!(drain(&mut h.session).is_empty());
     assert!(h.session.next_deadline().is_none());
+}
+
+fn deliver_signal(h: &mut Harness, now_ms: u64, signal: &DaemonSignal) -> Vec<Action> {
+    let json = signal.to_json();
+    h.session.handle(
+        now_ms,
+        Event::Reliable {
+            conn: h.signaling,
+            source: DAEMON_ATTACHMENT,
+            channel: CHANNEL_SIGNALING,
+            payload: json.as_bytes(),
+        },
+        &mut h.entropy,
+    );
+    drain(&mut h.session)
+}
+
+#[test]
+fn a_forged_session_ready_leaves_the_attempt_for_the_daemons_own() {
+    let mut h = authenticating();
+    let DaemonSignal::SessionReady {
+        daemon_nonce,
+        ciphertext,
+        daemon_signature,
+        p256_signature,
+        noise_msg2,
+        ..
+    } = h.ready.clone()
+    else {
+        unreachable!()
+    };
+    // The daemon's own fields under another input watermark than it signed.
+    let forged = DaemonSignal::SessionReady {
+        daemon_nonce,
+        ciphertext,
+        next_expected_input_seq: 8,
+        daemon_signature,
+        p256_signature,
+        noise_msg2,
+    };
+    assert_eq!(deliver_signal(&mut h, NOW + 10, &forged), []);
+    assert!(!h.session.is_closed());
+    assert!(matches!(h.session.phase, Phase::Dialing { .. }));
+    deliver_ready(&mut h, NOW + 20);
+    assert!(matches!(h.session.phase, Phase::Established(_)));
+}
+
+#[test]
+fn an_unsigned_auth_failed_while_dialing_ends_only_the_attempt() {
+    let mut h = authenticating();
+    let failure = DaemonSignal::AuthFailed {
+        reason: "session_rejected".into(),
+    };
+    assert_eq!(
+        deliver_signal(&mut h, NOW + 10, &failure),
+        [
+            Action::Status(Status::Reconnecting),
+            Action::Close { conn: h.signaling },
+            Action::Close {
+                conn: h.interactive
+            },
+            Action::Close { conn: h.bulk },
+            Action::RetryScheduled { failures: 1 },
+        ]
+    );
+    assert!(!h.session.is_closed());
+    // Recovery asks the server for a fresh issuance; the spent one is gone.
+    let retry = h.session.next_deadline().expect("a retry is scheduled");
+    h.session.handle_timeout(retry, &mut h.entropy);
+    let actions = drain(&mut h.session);
+    assert!(
+        actions
+            .iter()
+            .any(|action| matches!(action, Action::RequestIssuance(_))),
+        "{actions:?}"
+    );
 }
 
 #[test]

@@ -425,7 +425,8 @@ pub(crate) async fn emit_webtransport_manifest(
     {
         return webtransport::native_traversal::refresh(wt_state, network_state, peer).await;
     }
-    let Some(browser_address) = peer.browser_address else {
+    // A manifest is sent only sealed, under the key its authentication set.
+    let (Some(browser_address), Some(_)) = (peer.browser_address, peer.upgrade_secret) else {
         return false;
     };
     let Some(wt) = wt_state else {
@@ -476,29 +477,49 @@ pub(crate) async fn emit_webtransport_manifest(
     }
     webtransport::admission::queue(wt, &wt_guard, peer, &mut manifest);
     drop(wt_guard);
+    let punch_state = manifest["punch"].as_str().unwrap_or("none").to_owned();
+    let Some(sealed) = seal_direct_signal(peer, manifest) else {
+        return false;
+    };
     webtransport::note_offered_browser(browser_address);
     info!(
         peer = %peer.peer_id,
         generation,
         %browser_address,
         candidates = candidates.len(),
-        punch = manifest["punch"].as_str().unwrap_or("none"),
+        punch = punch_state,
         "webtransport_manifest"
     );
-    crate::edge_candidate::reply(
-        network_state,
-        &peer.peer_id,
-        candidate,
-        manifest.to_string().into_bytes(),
-        false,
-    )
-    .await;
+    crate::edge_candidate::reply(network_state, &peer.peer_id, candidate, sealed, false).await;
     true
+}
+
+/// A manifest or punch outcome as sent: with the daemon's traversal-key MAC
+/// over [`merkur_wire::signaling::DaemonSignal::direct_transcript`], under the
+/// peer's current direct-upgrade secret. The edge carries both, and the
+/// browser reads neither without it. `None` for a peer without that secret.
+pub(crate) fn seal_direct_signal(
+    peer: &PeerDisplayState,
+    mut message: serde_json::Value,
+) -> Option<Vec<u8>> {
+    use base64::Engine;
+    use serde::Deserialize;
+    let secret = peer.upgrade_secret.as_ref()?;
+    let key = merkur_e2e::traversal::TraversalKey::derive(secret, &peer.signal_session_id).ok()?;
+    message["mac"] = serde_json::Value::String(String::new());
+    let transcript = merkur_wire::signaling::DaemonSignal::deserialize(&message)
+        .ok()?
+        .direct_transcript()?;
+    message["mac"] = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .encode(key.mac(true, &transcript))
+        .into();
+    Some(message.to_string().into_bytes())
 }
 
 /// Tell the browser what became of the punch queued for one manifest.
 pub(crate) async fn send_punch_outcome(
     network_state: &Arc<RwLock<NetworkState>>,
+    peers: &PeerMap,
     disposition: &webtransport::traversal::Disposition,
 ) {
     let message = serde_json::json!({
@@ -506,12 +527,13 @@ pub(crate) async fn send_punch_outcome(
         "generation": disposition.manifest_generation,
         "outcome": disposition.outcome,
     });
-    crate::network::send_signaling_to_peer(
-        network_state,
-        &disposition.peer,
-        message.to_string().into_bytes(),
-    )
-    .await;
+    let Some(sealed) = peers
+        .get(&disposition.peer)
+        .and_then(|peer| seal_direct_signal(peer, message))
+    else {
+        return;
+    };
+    crate::network::send_signaling_to_peer(network_state, &disposition.peer, sealed).await;
 }
 
 pub(crate) fn is_webtransport_upgrade_ctrl_message(
@@ -648,12 +670,35 @@ mod punch_plan_tests {
         serde_json::from_slice(&bytes).expect("signaling json")
     }
 
+    /// An authenticated peer: its session and direct-upgrade secret.
+    fn keyed_peer() -> crate::connection::PeerDisplayState {
+        let mut peer = crate::connection::PeerDisplayState::new(
+            "browser-1".into(),
+            crate::connection::PeerTransport::Edge,
+        );
+        peer.signal_session_id = "session-1".into();
+        peer.upgrade_secret = Some([7; 32]);
+        peer
+    }
+
+    /// The signal parses as the browser parses it, and the daemon's MAC over
+    /// it verifies under the peer's traversal key.
+    fn assert_sealed(message: &serde_json::Value) {
+        use base64::Engine;
+        let signal = merkur_wire::signaling::DaemonSignal::parse(message.to_string().as_bytes())
+            .expect("a valid direct signal");
+        let tag = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(message["mac"].as_str().expect("a mac"))
+            .unwrap();
+        let key = merkur_e2e::traversal::TraversalKey::derive(&[7; 32], "session-1").unwrap();
+        assert!(key.verifies(true, &signal.direct_transcript().unwrap(), &tag));
+    }
+
     /// No manifest goes out before the edge has proven the browser's address.
     /// Once it has, every manifest names that address, the daemon's whole
     /// candidate set with each candidate's scope, and a new generation.
     #[tokio::test]
     async fn a_manifest_waits_for_the_address_and_each_one_advances_the_generation() {
-        use crate::connection::{PeerDisplayState, PeerTransport};
         use crate::webtransport::stun::NatMapping;
         let mut initial = state(NatMapping::EndpointIndependent, "port_independent");
         initial.candidates = vec![
@@ -662,7 +707,7 @@ mod punch_plan_tests {
         ];
         let wt = Some(Arc::new(RwLock::new(initial)));
         let (network, mut capture) = capture_network("browser-1").await;
-        let mut peer = PeerDisplayState::new("browser-1".into(), PeerTransport::Edge);
+        let mut peer = keyed_peer();
 
         assert!(
             !emit_webtransport_manifest(&wt, &network, &mut peer, None).await,
@@ -670,9 +715,16 @@ mod punch_plan_tests {
         );
         assert_eq!(peer.manifest_generation, 0);
 
+        // Nor before authentication has set the key that seals it.
         peer.browser_address = Some("203.0.113.9".parse().unwrap());
+        let secret = peer.upgrade_secret.take();
+        assert!(!emit_webtransport_manifest(&wt, &network, &mut peer, None).await);
+        assert_eq!(peer.manifest_generation, 0);
+        peer.upgrade_secret = secret;
+
         assert!(emit_webtransport_manifest(&wt, &network, &mut peer, None).await);
         let manifest = next_json(&mut capture).await;
+        assert_sealed(&manifest);
         assert_eq!(manifest["type"], "webtransport_manifest");
         assert_eq!(manifest["generation"], 1);
         assert_eq!(manifest["browser_address"], "203.0.113.9");
@@ -701,7 +753,6 @@ mod punch_plan_tests {
     /// generation, and queues the punch toward the address it was built for.
     #[tokio::test]
     async fn a_punched_manifest_queues_its_punch_under_its_own_generation() {
-        use crate::connection::{PeerDisplayState, PeerTransport};
         use crate::webtransport::stun::NatMapping;
         let mut initial = state(NatMapping::EndpointIndependent, "port_independent");
         initial.candidates = vec![candidate("198.51.100.7", CandidateFlavor::Srflx)];
@@ -709,11 +760,12 @@ mod punch_plan_tests {
         initial.traversal_requests = Some(requests);
         let wt = Some(Arc::new(RwLock::new(initial)));
         let (network, mut capture) = capture_network("browser-1").await;
-        let mut peer = PeerDisplayState::new("browser-1".into(), PeerTransport::Edge);
+        let mut peer = keyed_peer();
         peer.browser_address = Some("203.0.113.9".parse().unwrap());
 
         assert!(emit_webtransport_manifest(&wt, &network, &mut peer, None).await);
         let manifest = next_json(&mut capture).await;
+        assert_sealed(&manifest);
         assert_eq!(manifest["punch"], "pending");
         let request = queued.try_recv().expect("a queued punch");
         assert_eq!(request.manifest_generation, 1);
@@ -726,8 +778,11 @@ mod punch_plan_tests {
     #[tokio::test]
     async fn a_punch_outcome_names_the_manifest_it_belongs_to() {
         let (network, mut capture) = capture_network("browser-1").await;
+        let mut peers = PeerMap::default();
+        peers.insert("browser-1".into(), keyed_peer());
         send_punch_outcome(
             &network,
+            &peers,
             &crate::webtransport::traversal::Disposition {
                 peer: "browser-1".into(),
                 manifest_generation: 3,
@@ -735,8 +790,11 @@ mod punch_plan_tests {
             },
         )
         .await;
+        let mut outcome = next_json(&mut capture).await;
+        assert_sealed(&outcome);
+        outcome.as_object_mut().unwrap().remove("mac");
         assert_eq!(
-            next_json(&mut capture).await,
+            outcome,
             serde_json::json!({ "type": "webtransport_punch", "generation": 3, "outcome": "dispatched" })
         );
     }

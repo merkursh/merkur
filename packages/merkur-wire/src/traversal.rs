@@ -1,4 +1,5 @@
-//! Native socket candidates. Browser signaling is unchanged.
+//! Native socket candidates, and the transcripts the traversal key MACs for
+//! the browser's direct-path manifest and punch outcome.
 
 use crate::signaling::{CandidateKind, DirectCandidate};
 use serde::{Deserialize, Serialize};
@@ -158,6 +159,87 @@ impl Snapshot {
     }
 }
 
+fn scope(value: crate::signaling::CandidateScope) -> u8 {
+    match value {
+        crate::signaling::CandidateScope::Public => 0,
+        crate::signaling::CandidateScope::Local => 1,
+    }
+}
+
+impl crate::signaling::DaemonSignal {
+    /// What the daemon's traversal key MACs for a browser direct-path manifest
+    /// or punch outcome: every field the browser acts on, `mac` excepted.
+    /// `None` for any other signal.
+    pub fn direct_transcript(&self) -> Option<Vec<u8>> {
+        use crate::signaling::{DaemonSignal, NatFiltering, NatType, PunchOutcome, PunchState};
+        if let DaemonSignal::WebtransportPunch {
+            generation,
+            outcome,
+            ..
+        } = self
+        {
+            let mut out = b"merkur-traversal/punch\0".to_vec();
+            out.extend_from_slice(&generation.to_be_bytes());
+            out.push(match outcome {
+                PunchOutcome::Dispatched => 0,
+                PunchOutcome::Refused => 1,
+                PunchOutcome::Superseded => 2,
+                PunchOutcome::Expired => 3,
+            });
+            return Some(out);
+        }
+        let DaemonSignal::WebtransportManifest {
+            generation,
+            cert_hash,
+            candidates,
+            nat,
+            browser_address,
+            punch,
+            admission_pending,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        let mut out = b"merkur-traversal/manifest\0".to_vec();
+        out.extend_from_slice(&generation.to_be_bytes());
+        bytes(&mut out, cert_hash.as_bytes());
+        out.extend_from_slice(&(candidates.len() as u64).to_be_bytes());
+        for candidate in candidates {
+            address(&mut out, SocketAddr::new(candidate.addr, candidate.port));
+            out.push(kind(candidate.kind));
+            out.push(scope(candidate.scope));
+            out.extend_from_slice(&candidate.admission.to_be_bytes());
+        }
+        match &nat.public_ip {
+            Some(ip) => {
+                out.push(1);
+                bytes(&mut out, ip.as_bytes());
+            }
+            None => out.push(0),
+        }
+        out.push(match nat.nat_type {
+            NatType::EndpointIndependent => 0,
+            NatType::EndpointDependent => 1,
+            NatType::None => 2,
+        });
+        out.push(u8::from(nat.hairpin));
+        out.push(match nat.nat_filtering {
+            NatFiltering::EndpointIndependent => 0,
+            NatFiltering::PortIndependent => 1,
+            NatFiltering::PortDependent => 2,
+            NatFiltering::Unknown => 3,
+        });
+        address(&mut out, SocketAddr::new(*browser_address, 0));
+        out.push(match punch {
+            PunchState::Pending => 0,
+            PunchState::None => 1,
+        });
+        out.push(u8::from(*admission_pending));
+        Some(out)
+    }
+}
+
 impl Offer {
     pub fn is_valid(&self) -> bool {
         self.client_generation > 0
@@ -182,10 +264,7 @@ impl Offer {
         for candidate in &self.candidates {
             address(&mut out, SocketAddr::new(candidate.addr, candidate.port));
             out.push(kind(candidate.kind));
-            out.push(match candidate.scope {
-                crate::signaling::CandidateScope::Public => 0,
-                crate::signaling::CandidateScope::Local => 1,
-            });
+            out.push(scope(candidate.scope));
         }
         out
     }

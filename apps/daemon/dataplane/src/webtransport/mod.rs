@@ -881,6 +881,7 @@ pub fn manifest_json(
         "browser_address": browser_address,
         "punch": if punch { "pending" } else { "none" },
         "admission_pending": false,
+        "mac": "",
     })
 }
 

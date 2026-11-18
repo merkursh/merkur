@@ -193,13 +193,16 @@ export interface SignalingWebTransportManifestMessage {
   readonly browserAddress: string;
   readonly punch: WebTransportPunchState;
   readonly admissionPending: boolean;
+  /** The daemon's traversal-key MAC; the browser reads nothing without it. */
+  readonly mac: string;
 }
 
-/** The outcome of the punch a `pending` manifest promised. */
+/** The outcome of the punch a `pending` manifest promised, MACed as the manifest is. */
 export interface SignalingWebTransportPunchMessage {
   readonly type: 'webtransport_punch';
   readonly generation: number;
   readonly outcome: WebTransportPunchOutcome;
+  readonly mac: string;
 }
 
 export type SignalingInboundMessage =

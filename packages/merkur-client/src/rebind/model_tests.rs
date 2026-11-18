@@ -10,7 +10,7 @@ use crate::auth::{Delegation, PendingAuth};
 use crate::issuance::RenewalCapability;
 use crate::renewal::Renewal;
 use crate::test_support::{
-    BROWSER_NODE_ID, Counter, DaemonLineage, account, answer, delegate, issuance,
+    BROWSER_NODE_ID, Counter, DaemonLineage, account, answer, delegate, establish, issuance,
     prepare_renewal, sign,
 };
 
@@ -24,7 +24,7 @@ fn start_lineage(entropy: &mut Counter) -> (RebindKeeper, DaemonLineage, Delegat
     )
     .unwrap();
     let (ready, _, lineage) = answer(&daemon, &auth, delegate().public_key());
-    (bound.complete(&ready).unwrap().rebind, lineage, delegation)
+    (establish(bound, &ready).unwrap().rebind, lineage, delegation)
 }
 
 fn names(daemon: &DaemonLineage) -> Lineage<'_> {

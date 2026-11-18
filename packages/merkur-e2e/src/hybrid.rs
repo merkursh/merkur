@@ -486,6 +486,44 @@ pub fn verify_daemon_identity_signature(
     })
 }
 
+/// A response transcript whose two daemon identity signatures verified. Only
+/// [`verify_daemon_response`] makes one, and a client bootstrap completes only
+/// on one, so an answer is checked once and before anything is consumed.
+pub struct VerifiedResponse {
+    transcript: Vec<u8>,
+    daemon_signature: Box<[u8; DAEMON_IDENTITY_SIGNATURE_BYTES]>,
+}
+
+impl VerifiedResponse {
+    pub fn transcript(&self) -> &[u8] {
+        &self.transcript
+    }
+}
+
+/// [`verify_daemon_identity_signature`], keeping what it verified.
+pub fn verify_daemon_response(
+    public_key: &[u8],
+    p256_public_key: &[u8],
+    response_transcript: Vec<u8>,
+    signature: &[u8],
+    p256_signature: &[u8],
+) -> Result<VerifiedResponse, SessionCryptoError> {
+    verify_daemon_identity_signature(
+        public_key,
+        p256_public_key,
+        &response_transcript,
+        signature,
+        p256_signature,
+    )?;
+    Ok(VerifiedResponse {
+        transcript: response_transcript,
+        daemon_signature: Box::new(copy_exact::<DAEMON_IDENTITY_SIGNATURE_BYTES>(
+            "daemon_signature",
+            signature,
+        )?),
+    })
+}
+
 /// Verifies one ML-DSA-87 signature under a FIPS 204 external context.
 ///
 /// The single ML-DSA verifier for every Merkur signature: the daemon identity
@@ -550,24 +588,14 @@ impl SessionClientBootstrap {
         &self.encapsulation_key
     }
 
-    /// Verifies the static daemon identity before decapsulating and deriving
-    /// the session keys. A failed signature consumes this one-use bootstrap.
+    /// Decapsulates and derives the session keys for a response whose static
+    /// daemon identity already verified, so only the daemon's own answer
+    /// consumes this one-use bootstrap.
     pub fn complete(
         self,
         ciphertext: &[u8],
-        daemon_identity_public_key: &[u8],
-        daemon_identity_p256_public_key: &[u8],
-        daemon_signature: &[u8],
-        p256_signature: &[u8],
-        response_transcript: &[u8],
+        response: &VerifiedResponse,
     ) -> Result<SessionBootstrapSecrets, SessionCryptoError> {
-        verify_daemon_identity_signature(
-            daemon_identity_public_key,
-            daemon_identity_p256_public_key,
-            response_transcript,
-            daemon_signature,
-            p256_signature,
-        )?;
         let ciphertext_bytes = copy_exact::<ML_KEM_CIPHERTEXT_BYTES>("ciphertext", ciphertext)?;
         let ciphertext = MlKem1024Ciphertext::from(ciphertext_bytes);
         let private_key = MlKem1024PrivateKey::from(&*self.decapsulation_key);
@@ -580,8 +608,11 @@ impl SessionClientBootstrap {
         let mut shared_secret = Zeroizing::new(mlkem1024::decapsulate(&private_key, &ciphertext));
         let mut private_bytes: [u8; ML_KEM_DECAPSULATION_KEY_BYTES] = private_key.into();
         private_bytes.zeroize();
-        let secrets =
-            derive_session_secrets(&*shared_secret, daemon_signature, response_transcript);
+        let secrets = derive_session_secrets(
+            &*shared_secret,
+            &response.daemon_signature[..],
+            &response.transcript,
+        );
         shared_secret.zeroize();
         secrets
     }
@@ -1056,25 +1087,16 @@ mod tests {
                 &response_tbs,
             ))
             .unwrap();
-        verify_daemon_identity_signature(
+        let verified = verify_daemon_response(
             identity.public_key(),
             &p256.public_key(),
-            &response_tbs,
+            response_tbs.clone(),
             &signature,
             &p256_sig,
         )
         .unwrap();
 
-        let client_secrets = client
-            .complete(
-                server.ciphertext(),
-                identity.public_key(),
-                &p256.public_key(),
-                &signature,
-                &p256_sig,
-                &response_tbs,
-            )
-            .unwrap();
+        let client_secrets = client.complete(server.ciphertext(), &verified).unwrap();
         let server_secrets = server.complete(&signature, &response_tbs).unwrap();
 
         assert_eq!(client_secrets.as_bytes(), server_secrets.as_bytes());

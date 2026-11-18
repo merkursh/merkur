@@ -328,10 +328,12 @@ States). The server returns a relative `sessionTokenExpiresInMs` beside the abso
 the browser snapshots only the relative value into its monotonic clock, minus the HTTPS round
 trip and a 1 s safety margin, so a borrowed phone's wall clock is never trusted.
 
-An explicit `auth_failed` from the current signaling attachment terminates the session during
-authentication only: the record is unsigned, so once the daemon has authenticated it is
-ignored. A final HTTP 401 or 403 from issuance or renewal, after the
-account's one access-token refresh attempt, also terminates authorization: queued input is wiped
+Only an authenticated source ends a session. `auth_failed` is unsigned, so anyone on the path
+can send it: during authentication it ends that attempt, whose issuance is spent, and recovery
+requests a fresh one; once the daemon has authenticated it is ignored. A `session_ready` is
+verified against the attempt before the attempt is consumed, so one that does not verify leaves
+the attempt waiting for the daemon's own. A final HTTP 401 or 403 from issuance or renewal, after
+the account's one access-token refresh attempt, terminates authorization: queued input is wiped
 and all incumbent and candidate carriers retire. Transport closure and HTTP availability failures
 do not establish revocation and retain their ordinary recovery behavior.
 
@@ -794,7 +796,7 @@ candidate's connection carries its own validated address in its candidate metada
 becomes the browser's address when the candidate commits.
 
 The daemon sends `webtransport_manifest` `{generation, certHash, candidates, nat,
-browserAddress, punch, admissionPending}` once authentication completes and the address is known, in either
+browserAddress, punch, admissionPending, mac}` once authentication completes and the address is known, in either
 order; again when the first Noise handshake completes, because router preparation binds only an
 E2E-ready session and the first manifest left before it could be queued; when a rebind commits;
 when the committed carrier's address changes, which is how a
@@ -803,7 +805,13 @@ change. `generation` orders one peer's manifests. `admission_pending` means rout
 preparation or allocation observation is still running. Successful preparations progressively
 extend the same generation; an observed allocation replaces its requested endpoint in that
 generation. The last result carries the complete candidate set and `admission_pending: false`.
-Older generations and duplicate final results do not start another constructor. LAN, host, explicit mapping and IPv6 candidates need not wait;
+Older generations and duplicate final results do not start another constructor. Every manifest
+and punch outcome carries `mac`, the daemon's HMAC-SHA-512 under the traversal key derived from
+the current direct-upgrade secret and session id, over a canonical transcript of every field the
+browser acts on. The edge carries both, so the browser reads neither until the MAC verifies: a
+relay cannot substitute the certificate pin, a candidate, the address or a punch verdict. One
+offered on a rebind candidate is read under the successor's secret once it commits.
+LAN, host, explicit mapping and IPv6 candidates need not wait;
 reflexive IPv4 candidates wait until a helper endpoint is offered before spending a handshake.
 They do not wait for that endpoint's allocation observation or intermediate mapping acquisition.
 
@@ -821,7 +829,7 @@ DTLS, or RTP and solicits no reply.
   punch toward a private, CGNAT, unique-local, loopback, or link-local address is refused
   outright, since same-NAT is where a LAN candidate already wins and punching there would be an
   internal scan primitive. The punch runs off the owner loop, and every one queued ends in
-  exactly one `webtransport_punch` `{generation, outcome}`: `dispatched`, `refused`,
+  exactly one `webtransport_punch` `{generation, outcome, mac}`: `dispatched`, `refused`,
   `superseded`, or `expired`. The manifest says `punch: pending` when it queued one.
 
 The browser dials a punched candidate, `srflx` toward an IPv4 browser or a global `host6` toward

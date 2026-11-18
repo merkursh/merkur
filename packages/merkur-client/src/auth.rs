@@ -8,11 +8,12 @@
 //!    delegate's proof over `preamble || msg1` is the host's to sign, wherever
 //!    its key lives; [`UnsignedAuth::sign`] verifies that signature and yields
 //!    flight 1 (`session_auth`).
-//! 3. [`BoundAuth::complete`] rebuilds the response transcript from the
-//!    fields it will act on, verifies both daemon identity signatures before it
-//!    decapsulates, derives the Noise PSK, the direct-upgrade key and the rebind
-//!    chaining secret, and only then reads Noise message 2 and writes message 3
-//!    (flight 3, `noise_final`).
+//! 3. [`BoundAuth::verify`] rebuilds the response transcript from the fields
+//!    it will act on and verifies both daemon identity signatures without
+//!    consuming the attempt; [`BoundAuth::complete`] then decapsulates, derives
+//!    the Noise PSK, the direct-upgrade key and the rebind chaining secret, and
+//!    only then reads Noise message 2 and writes message 3 (flight 3,
+//!    `noise_final`).
 //!
 //! Every value a later step needs is captured once, in the step that verified
 //! it; nothing is re-read from the wire.
@@ -250,8 +251,20 @@ pub struct Established {
     pub next_expected_input_seq: u32,
 }
 
+/// A `session_ready` whose daemon identity signatures verified over this
+/// attempt's response transcript; only [`BoundAuth::complete`] consumes one.
+pub struct VerifiedReady {
+    response: merkur_e2e::VerifiedResponse,
+    ciphertext: [u8; ML_KEM_CIPHERTEXT_BYTES],
+    noise_msg2: Vec<u8>,
+    next_expected_input_seq: u32,
+}
+
 impl BoundAuth {
-    pub fn complete(self, ready: &DaemonSignal) -> Result<Established, AuthError> {
+    /// Checks `ready` against this attempt without consuming it. The edge
+    /// carries it unauthenticated, so an answer that is not the daemon's own
+    /// for this request leaves the attempt waiting for the one that is.
+    pub fn verify(&self, ready: &DaemonSignal) -> Result<VerifiedReady, AuthError> {
         let DaemonSignal::SessionReady {
             daemon_nonce,
             ciphertext,
@@ -291,26 +304,44 @@ impl BoundAuth {
             &noise_msg2,
         )
         .map_err(|_| AuthError::DaemonAuthFailed)?;
-        // Both identity signatures are verified before decapsulation.
+        let Ok(response) = merkur_e2e::verify_daemon_response(
+            &self.daemon_public_key[..],
+            &self.daemon_p256,
+            response,
+            &daemon_signature,
+            &p256_signature,
+        ) else {
+            return Err(AuthError::DaemonAuthFailed);
+        };
+        Ok(VerifiedReady {
+            response,
+            ciphertext,
+            noise_msg2,
+            next_expected_input_seq,
+        })
+    }
+
+    /// Step 3 on a verified answer: decapsulate, read message 2, write message 3.
+    pub fn complete(self, ready: VerifiedReady) -> Result<Established, AuthError> {
+        let VerifiedReady {
+            response,
+            ciphertext,
+            noise_msg2,
+            next_expected_input_seq,
+        } = ready;
         let secrets = self
             .bootstrap
-            .complete(
-                &ciphertext,
-                &self.daemon_public_key[..],
-                &self.daemon_p256,
-                &daemon_signature,
-                &p256_signature,
-                &response,
-            )
+            .complete(&ciphertext, &response)
             .map_err(|_| AuthError::DaemonAuthFailed)?;
+        let response = response.transcript();
         let pending = self
             .noise
             .read_authenticated_msg2(&noise_msg2)
             .map_err(|_| AuthError::HandshakeFailed)?;
         let secrets = secrets
-            .bind_noise(pending.checkpoint(), &response)
+            .bind_noise(pending.checkpoint(), response)
             .map_err(|_| AuthError::DaemonAuthFailed)?;
-        let rebind = RebindKeeper::from_session(secrets.rebind_secret(), &response)
+        let rebind = RebindKeeper::from_session(secrets.rebind_secret(), response)
             .map_err(|_| AuthError::DaemonAuthFailed)?;
         let mut handshake = pending
             .install_psk(secrets.noise_psk())

@@ -1730,7 +1730,7 @@ async fn run(host: Host) -> Result<(), Box<dyn std::error::Error>> {
                 // Each punch's outcome, addressed to the manifest it served.
                 let dispositions: Vec<_> = traversal.take_dispositions().collect();
                 for disposition in &dispositions {
-                    session::wt_upgrade_flow::send_punch_outcome(&network_state, disposition).await;
+                    session::wt_upgrade_flow::send_punch_outcome(&network_state, &registry.peers, disposition).await;
                 }
             }
 
