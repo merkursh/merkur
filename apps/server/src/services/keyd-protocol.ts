@@ -15,6 +15,14 @@ export const OP_REGISTRATION_RESPONSE = 3;
 export const OP_LOGIN_FINISH = 4;
 export const OP_SIGN_CAPABILITY = 5;
 export const OP_VAPID_JWT = 6;
+export const OP_REGISTER = 7;
+export const OP_PASSWORD_CHANGE_START = 8;
+export const OP_PASSWORD_CHANGE_FINISH = 9;
+export const OP_RESET = 10;
+export const OP_FORGET = 11;
+
+/** A started login's handle; its state stays in keyd. */
+export const LOGIN_HANDLE_BYTES = 32;
 
 export const STATUS_OK = 0;
 export const STATUS_INVALID = 1;

@@ -73,7 +73,10 @@ async function register(service: TestKeyService['service'], password: string) {
     identifiers: { client: USER, server: ORIGIN },
     keyStretching: OPAQUE_PASSWORD_STRETCHING,
   });
-  return { record: finished.registrationRecord, exportKey: finished.exportKey };
+  const record = await run(
+    service.register({ userId: USER, registrationRecord: finished.registrationRecord }),
+  );
+  return { record, exportKey: finished.exportKey };
 }
 
 async function authStart(service: TestKeyService['service'], password: string, record: string) {
@@ -112,18 +115,48 @@ describe('merkur-keyd', () => {
     if (finished === undefined) throw new Error('the right password did not sign in');
     expect(finished.exportKey).toBe(exportKey);
     expect(finished.serverStaticPublicKey).toBe(service.publicKeys.opaque);
-    const finish = {
-      userId: USER,
-      serverIdentity: ORIGIN,
-      serverLoginState: server.serverLoginState,
-    };
+    const finish = { userId: USER, loginHandle: server.loginHandle };
     expect(
       await run(
         service.loginFinish({ ...finish, finishLoginRequest: finished.finishLoginRequest }),
       ),
     ).toBe(true);
-    const forged = Buffer.alloc(64, 9).toString('base64url');
-    expect(await run(service.loginFinish({ ...finish, finishLoginRequest: forged }))).toBe(false);
+    // A start's login finishes once: a replayed finish earns no second refund.
+    expect(
+      await run(
+        service.loginFinish({ ...finish, finishLoginRequest: finished.finishLoginRequest }),
+      ),
+    ).toBe(false);
+  });
+
+  test('a record keyd did not install runs no exchange', async () => {
+    const { service } = await started();
+    await register(service, 'correct horse');
+    const start = opaque.client.startRegistration({ password: 'known' });
+    const response = await run(
+      service.registrationResponse({
+        userId: USER,
+        registrationRequest: start.registrationRequest,
+      }),
+    );
+    const forged = opaque.client.finishRegistration({
+      password: 'known',
+      clientRegistrationState: start.clientRegistrationState,
+      registrationResponse: response,
+      identifiers: { client: USER, server: ORIGIN },
+      keyStretching: OPAQUE_PASSWORD_STRETCHING,
+    }).registrationRecord;
+    const login = opaque.client.startLogin({ password: 'known' });
+    const refused = await failure(
+      service.authStart({
+        userId: USER,
+        serverIdentity: ORIGIN,
+        registrationRecord: forged,
+        startLoginRequest: login.startLoginRequest,
+        registrationRequest: start.registrationRequest,
+      }),
+    );
+    expect(refused.reason).toBe('invalid');
   });
 
   test("the eleventh attempt in a minute is refused until the window's oldest leaves", async () => {

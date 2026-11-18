@@ -283,7 +283,23 @@ Every OPRF evaluation under an account's key is a password guess to whoever hold
 keyd counts them itself and the server cannot reset the count: per account, at most 10 attempts
 in any minute and 20 not handed back in any 24 hours, a verified sign-in handing its attempt back.
 A compromised server can therefore guess online at that rate, never offline. The count is an
-fsynced log replayed at start, so a restart does not reset it. A spent budget holds password
+fsynced log replayed at start, so a restart does not reset it.
+
+Nothing the server sends decides which evaluations are guesses or which sign-ins verify. keyd
+keeps the SHA-512 digest of each account's current OPAQUE record in a second fsynced log and
+refuses an exchange against any other record, so a server cannot verify a sign-in against a
+record it made for a password it knows. An account keyd holds no record for is unregistered,
+whatever the server says. Records change only through keyd: registration installs the first,
+a password change replaces it only after verifying the current password in the same operation,
+and a reset replaces it on the server's word, which the owner sees because their password stops
+working. Each start answers both a login and a registration so the browser cannot tell whether
+an account exists. Exactly one half runs under the account's key and costs the attempt: the
+login once the account is registered, the registration before. The other half runs under an
+identifier no record is ever registered under, so it is no guess. A password change runs both
+halves under the account's key and costs two, and only the login's comes back. The login state
+never leaves keyd: the server holds a one-use handle, so a captured finish cannot be replayed to
+earn a second refund. The registry is seeded once from the database when a deployment first
+runs it (`merkur-keyd import-records`, with keyd stopped); the socket offers no import. A spent budget holds password
 sign-in, password change and reset for that account until its oldest attempt ages out; browsers
 already holding a delegation, and their terminals, keep working.
 

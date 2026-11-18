@@ -92,19 +92,24 @@ export const AuthSessionResponse = Type.Object(
 
 export type AuthSessionResponse = Static<typeof AuthSessionResponse>;
 
+const OpaqueLoginResponse = Base64Url(320);
+
+/** The account root, sealed under a key only the password's export key derives. */
+const RootEnvelope = Type.Object(
+  {
+    nonce: Base64Url(12),
+    ciphertext: Base64Url(48),
+  },
+  { additionalProperties: false },
+);
+
 const AuthLoginStartResponse = Type.Object(
   {
     flowId: FlowId,
     userId: Id,
-    loginResponse: Base64Url(320),
+    loginResponse: OpaqueLoginResponse,
     rootPublicKey: MlDsaPublicKey,
-    rootEnvelope: Type.Object(
-      {
-        nonce: Base64Url(12),
-        ciphertext: Base64Url(48),
-      },
-      { additionalProperties: false },
-    ),
+    rootEnvelope: RootEnvelope,
     rootEpoch: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
     delegationIssuedAt: Timestamp,
     delegationExpiresAt: Timestamp,
@@ -132,6 +137,19 @@ export const AuthStartResponse = Type.Object(
 );
 
 export type AuthStartResponse = Static<typeof AuthStartResponse>;
+
+/** A signed-in browser's password change: both OPAQUE halves and the envelope to rewrap. */
+export const AuthPasswordChangeStartResponse = Type.Object(
+  {
+    flowId: FlowId,
+    loginResponse: OpaqueLoginResponse,
+    registrationResponse: OpaqueRegistrationResponse,
+    rootEnvelope: RootEnvelope,
+  },
+  { additionalProperties: false },
+);
+
+export type AuthPasswordChangeStartResponse = Static<typeof AuthPasswordChangeStartResponse>;
 
 /** What this server names accounts by, and whether it accepts new ones. */
 export const AuthPolicyResponse = Type.Object(

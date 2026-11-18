@@ -15,6 +15,7 @@ mod budget;
 mod keys;
 mod locked;
 mod ops;
+mod registry;
 mod server;
 mod wire;
 
@@ -32,10 +33,11 @@ fn main() -> ExitCode {
         .with_ansi(false)
         .with_writer(std::io::stderr)
         .init();
-    let result = if std::env::args().len() == 1 {
-        serve()
-    } else {
-        Err("merkur-keyd takes no arguments".to_string())
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let result = match arguments.as_slice() {
+        [] => serve(),
+        [command] if command == "import-records" => import_records(),
+        _ => Err("usage: merkur-keyd [import-records]".to_string()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -61,8 +63,44 @@ fn serve() -> Result<(), String> {
         u64::try_from(now_ms).map_err(|error| format!("the clock is out of range: {error}"))?,
     )
     .map_err(|error| format!("attempt log: {error}"))?;
-    let service = Arc::new(ops::Service::new(keys, budget));
+    let registry = registry::Registry::open(&state.join("registry.log"))
+        .map_err(|error| format!("record registry: {error}"))?;
+    let service = Arc::new(ops::Service::new(keys, budget, registry));
     server::serve(service, &socket).map_err(|error| format!("socket: {error}"))
+}
+
+/// Seeds the record registry from the accounts the database holds, once, when
+/// a deployment first runs a keyd that keeps one. Reads `user_id<TAB>record`
+/// lines (the record as unpadded base64url) from stdin. An operator runs it as
+/// keyd's user while keyd is stopped, so the log has one writer; the socket
+/// offers no such operation, so a server can never seed records of its own.
+fn import_records() -> Result<(), String> {
+    use base64::Engine;
+    use std::io::BufRead;
+    let state = required_path("STATE_DIRECTORY")?;
+    let mut registry = registry::Registry::open(&state.join("registry.log"))
+        .map_err(|error| format!("record registry: {error}"))?;
+    let mut imported = 0usize;
+    for (number, line) in std::io::stdin().lock().lines().enumerate() {
+        let line = line.map_err(|error| format!("stdin: {error}"))?;
+        let Some((user_id, record)) = line.split_once('\t') else {
+            return Err(format!("line {}: expected user_id<TAB>record", number + 1));
+        };
+        let record = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(record)
+            .map_err(|_| format!("line {}: the record is not base64url", number + 1))?;
+        opaque_ke::ServerRegistration::<keys::Suite>::deserialize(&record)
+            .map_err(|_| format!("line {}: not an OPAQUE registration record", number + 1))?;
+        if user_id.is_empty() || registry.current(user_id).is_some() {
+            return Err(format!("line {}: empty or repeated user id", number + 1));
+        }
+        registry
+            .install(user_id, &record)
+            .map_err(|error| format!("record registry: {error}"))?;
+        imported += 1;
+    }
+    tracing::info!(imported, "keyd: records imported");
+    Ok(())
 }
 
 fn required_path(name: &str) -> Result<PathBuf, String> {

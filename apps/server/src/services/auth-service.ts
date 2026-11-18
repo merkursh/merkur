@@ -121,6 +121,9 @@ function keyFailure(operation: string) {
         });
       case 'invalid':
         return new AuthError({ code: 'invalid_request', message: 'Invalid OPAQUE message' });
+      // keyd holds a record where an install expected none, or none where it expected one.
+      case 'refused':
+        return invalidCredentialsError();
       default:
         return infrastructureError('keyd', operation)(error);
     }
@@ -311,6 +314,23 @@ export interface AuthService {
     readonly delegationCertificate: UserDelegationCertificate;
     readonly client: BrowserClient;
   }): Effect.Effect<AuthSessionResult, AuthFailure>;
+  /**
+   * A signed-in browser's password change start: proves the current password and registers the
+   * new one in one exchange, both under the account's key, and returns the root envelope the
+   * current password unwraps.
+   */
+  startPasswordChange(
+    browser: AuthenticatedBrowser,
+    input: { readonly startLoginRequest: string; readonly registrationRequest: string },
+  ): Effect.Effect<
+    {
+      readonly flowId: string;
+      readonly loginResponse: string;
+      readonly registrationResponse: string;
+      readonly rootEnvelope: RootEnvelope;
+    },
+    AuthFailure
+  >;
   changePassword(
     browser: AuthenticatedBrowser,
     input: {
@@ -469,16 +489,51 @@ export function createAuthService(
    * Whether the finish proves the password the flow's start was answered for. A malformed
    * finish is a wrong password; keyd failing is the server failing.
    */
+  /**
+   * Removes an account's record from keyd: one whose database write failed, or an erased
+   * account's. keyd failing is logged: until that record is forgotten, the name cannot sign up
+   * again, since user ids follow from names.
+   */
+  const forgetRecord = (userId: string, operation: string) =>
+    keys.forget(userId).pipe(
+      Effect.catchTag('KeyServiceError', (error) =>
+        Effect.sync(() =>
+          logger.error('keyd_forget_failed', {
+            operation,
+            reason: error.reason,
+            message: error.message,
+          }),
+        ),
+      ),
+    );
+
+  /**
+   * Puts `record` back in keyd after it replaced it for a write the database then refused, so
+   * keyd and the database agree on the password again. keyd failing too is logged: the account
+   * then signs in with neither password until the two are brought back in step.
+   */
+  const restoreRecord = (userId: string, record: string, operation: string) =>
+    keys.reset({ userId, registrationRecord: record }).pipe(
+      Effect.catchTag('KeyServiceError', (error) =>
+        Effect.sync(() =>
+          logger.error('keyd_restore_after_failed_write', {
+            operation,
+            reason: error.reason,
+            message: error.message,
+          }),
+        ),
+      ),
+    );
+
   const verifyPassword = (
-    flow: { readonly userId: string; readonly serverLoginState: string },
+    flow: { readonly userId: string; readonly loginHandle: string },
     finishLoginRequest: string,
     operation: string,
   ) =>
     keys
       .loginFinish({
         userId: flow.userId,
-        serverIdentity: config.publicOrigin,
-        serverLoginState: flow.serverLoginState,
+        loginHandle: flow.loginHandle,
         finishLoginRequest,
       })
       .pipe(
@@ -515,7 +570,7 @@ export function createAuthService(
         kind: 'auth-start',
         userId,
         username: normalizedUsername,
-        serverLoginState: login.serverLoginState,
+        loginHandle: login.loginHandle,
         accountExists,
         credentialFingerprint:
           user === undefined ? null : credentialFingerprint(user.opaque_registration_record),
@@ -648,6 +703,12 @@ export function createAuthService(
         config,
         now,
       );
+      // keyd installs the record first: it refuses an account it already holds one for, which
+      // also settles two sign-ups racing for one name. A transaction that then fails takes the
+      // record back out of keyd, so the name stays free.
+      const registrationRecord = yield* keys
+        .register({ userId: flow.userId, registrationRecord: input.registrationRecord })
+        .pipe(Effect.mapError(keyFailure('register')));
       const session = yield* withDatabaseTransaction(db, (trx) =>
         tryDatabaseTransactionPromise({
           try: async () => {
@@ -678,7 +739,7 @@ export function createAuthService(
               .values({
                 id: flow.userId,
                 username: flow.username,
-                opaque_registration_record: input.registrationRecord,
+                opaque_registration_record: registrationRecord,
                 root_public_key: input.rootPublicKey,
                 root_key_commitment: material.rootKeyCommitment,
                 root_epoch: USER_ROOT_INITIAL_EPOCH,
@@ -696,7 +757,7 @@ export function createAuthService(
           },
           catch: normalizeAuthInfrastructureError('finish-registration'),
         }),
-      );
+      ).pipe(Effect.tapError(() => forgetRecord(flow.userId, 'finish-registration')));
       yield* wakeNotifications;
       return { session, admitted };
     }),
@@ -761,11 +822,9 @@ export function createAuthService(
       browser: AuthenticatedBrowser,
       input: Parameters<AuthService['changePassword']>[1],
     ) {
-      const flow = yield* flowStore.consumeStart(input.flowId);
+      const flow = yield* flowStore.consumePasswordChange(input.flowId);
       if (flow === null) return yield* invalidFlow();
-      if (!flow.accountExists || flow.userId !== browser.userId) return yield* invalidCredentials();
-      const verified = yield* verifyPassword(flow, input.finishLoginRequest, 'change-password');
-      if (!verified) return yield* invalidCredentials();
+      if (flow.userId !== browser.userId) return yield* invalidCredentials();
       const envelope = yield* Effect.try({
         try: () => {
           validateOpaqueRegistrationRecord(input.registrationRecord);
@@ -774,6 +833,24 @@ export function createAuthService(
         catch: () =>
           new AuthError({ code: 'invalid_request', message: 'Invalid password change material' }),
       });
+      const current = yield* findUserById(db, browser.userId);
+      if (
+        current === undefined ||
+        credentialFingerprint(current.opaque_registration_record) !== flow.credentialFingerprint
+      ) {
+        return yield* invalidCredentials();
+      }
+      // keyd verifies the current password and, only then, installs the new record, in one
+      // operation: no caller can change a password it does not know.
+      const registrationRecord = yield* keys
+        .passwordChangeFinish({
+          userId: browser.userId,
+          loginHandle: flow.loginHandle,
+          finishLoginRequest: input.finishLoginRequest,
+          registrationRecord: input.registrationRecord,
+        })
+        .pipe(Effect.mapError(keyFailure('change-password')));
+      if (registrationRecord === null) return yield* invalidCredentials();
       const now = yield* Clock.currentTimeMillis;
       const session = yield* withDatabaseTransaction(db, (trx) =>
         tryDatabaseTransactionPromise({
@@ -821,7 +898,7 @@ export function createAuthService(
             await trx
               .updateTable('users')
               .set({
-                opaque_registration_record: input.registrationRecord,
+                opaque_registration_record: registrationRecord,
                 root_envelope_nonce: envelope.nonce,
                 root_envelope_ciphertext: envelope.ciphertext,
               })
@@ -832,9 +909,45 @@ export function createAuthService(
           },
           catch: normalizeAuthInfrastructureError('change-password'),
         }),
+      ).pipe(
+        Effect.tapError(() =>
+          restoreRecord(browser.userId, current.opaque_registration_record, 'change-password'),
+        ),
       );
       if (input.revocation !== null) yield* wakeNotifications;
       return session;
+    }),
+
+    startPasswordChange: Effect.fnUntraced(function* (
+      browser: AuthenticatedBrowser,
+      input: Parameters<AuthService['startPasswordChange']>[1],
+    ) {
+      const user = yield* findUserById(db, browser.userId);
+      if (user === undefined) return yield* invalidCredentials();
+      const started = yield* keys
+        .passwordChangeStart({
+          userId: browser.userId,
+          serverIdentity: config.publicOrigin,
+          registrationRecord: user.opaque_registration_record,
+          startLoginRequest: input.startLoginRequest,
+          registrationRequest: input.registrationRequest,
+        })
+        .pipe(Effect.mapError(keyFailure('password-change-start')));
+      const flowId = yield* flowStore.createPasswordChange({
+        kind: 'password-change',
+        userId: browser.userId,
+        loginHandle: started.loginHandle,
+        credentialFingerprint: credentialFingerprint(user.opaque_registration_record),
+      });
+      return {
+        flowId,
+        loginResponse: started.loginResponse,
+        registrationResponse: started.registrationResponse,
+        rootEnvelope: {
+          nonce: user.root_envelope_nonce,
+          ciphertext: user.root_envelope_ciphertext,
+        },
+      };
     }),
 
     requestPasswordResetCode: Effect.fnUntraced(function* <E, R>(
@@ -949,11 +1062,35 @@ export function createAuthService(
         config,
         now,
       );
+      // A credential that moved since the code was mailed leaves this reset no authority.
+      const current = yield* findUserById(db, flow.userId);
+      if (
+        current === undefined ||
+        credentialFingerprint(current.opaque_registration_record) !== flow.credentialFingerprint
+      ) {
+        return yield* invalidFlow();
+      }
+      // The mailbox proof is this server's to check; keyd replaces the record on its word.
+      const registrationRecord = yield* keys
+        .reset({ userId: flow.userId, registrationRecord: input.registrationRecord })
+        .pipe(Effect.mapError(keyFailure('finish-password-reset')));
       const reset = yield* withDatabaseTransaction(db, (trx) =>
         tryDatabaseTransactionPromise({
-          try: () => finishPasswordResetTransaction(trx, flow, input, material, config, now),
+          try: () =>
+            finishPasswordResetTransaction(
+              trx,
+              flow,
+              { ...input, registrationRecord },
+              material,
+              config,
+              now,
+            ),
           catch: normalizeAuthInfrastructureError('finish-password-reset'),
         }),
+      ).pipe(
+        Effect.tapError(() =>
+          restoreRecord(flow.userId, current.opaque_registration_record, 'finish-password-reset'),
+        ),
       );
       yield* wakeNotifications;
       yield* logWithLoggerEffect(logger, 'info', 'account_password_reset', {
@@ -1163,7 +1300,7 @@ export function createAuthService(
 
     purgeAccount: Effect.fnUntraced(function* (userId: string) {
       const now = yield* Clock.currentTimeMillis;
-      yield* withDatabaseTransaction(db, (trx) =>
+      const purged = yield* withDatabaseTransaction(db, (trx) =>
         tryDatabaseTransactionPromise({
           try: async () => {
             const eligible = await trx
@@ -1172,14 +1309,16 @@ export function createAuthService(
               .where('id', '=', userId)
               .where('deletion_scheduled_at', '<=', now)
               .executeTakeFirst();
-            if (eligible === undefined) return;
+            if (eligible === undefined) return false;
             const boxes = await readAccountBoxes(trx, userId);
             await queueBoxRemovals(trx, boxes.owned, now);
             await trx.deleteFrom('users').where('id', '=', userId).execute();
+            return true;
           },
           catch: infrastructureError('auth', 'purge-account'),
         }),
       );
+      if (purged) yield* forgetRecord(userId, 'purge-account');
     }),
   };
 }

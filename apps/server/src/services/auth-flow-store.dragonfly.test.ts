@@ -99,7 +99,7 @@ if (dragonflyUrl === undefined) {
         kind: 'auth-start',
         userId: 'password-test',
         username: 'password-test',
-        serverLoginState: 'opaque-state',
+        loginHandle: 'A'.repeat(43),
         accountExists: true,
         credentialFingerprint: 'a'.repeat(64),
         registrationAllowed: true,

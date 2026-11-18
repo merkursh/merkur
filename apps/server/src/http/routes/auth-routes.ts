@@ -561,41 +561,73 @@ export function authRoutesPlugin({
       },
     )
     .group('/api/auth', (api) =>
-      api.use(authenticatedApiPlugin({ authorizeRequest })).post(
-        '/password',
-        {
-          body: ApiModels.AuthPasswordChangeBody,
-          response: {
-            200: ApiModels.AuthSessionResponse,
-            400: ApiModels.ErrorResponse,
-            401: ApiModels.ErrorResponse,
-            403: ApiModels.ErrorResponse,
-            429: ApiModels.ErrorResponse,
-            503: ApiModels.ErrorResponse,
+      api
+        .use(authenticatedApiPlugin({ authorizeRequest }))
+        .post(
+          '/password/start',
+          {
+            body: ApiModels.AuthPasswordChangeStartBody,
+            response: {
+              200: ApiModels.AuthPasswordChangeStartResponse,
+              400: ApiModels.ErrorResponse,
+              401: ApiModels.ErrorResponse,
+              403: ApiModels.ErrorResponse,
+              429: ApiModels.ErrorResponse,
+              503: ApiModels.ErrorResponse,
+            },
           },
-        },
-        async ({ body, request, server, set, userId, delegationId, delegationExpiresAt }) => {
-          const rejected = rejectInvalidCookieRequest(request);
-          if (rejected !== null) return rejected;
-          const result = await runRouteEffect(
-            runServerProgram,
-            Effect.gen(function* () {
-              const reservations = yield* rateLimit(request, server, 'finish');
-              const service = yield* AuthServiceTag;
-              const session = yield* service.changePassword(
-                { userId, delegationId, delegationExpiresAt },
-                body,
-              );
-              yield* refundRateLimitReservations(reservations);
-              const control = yield* DaemonControlServiceTag;
-              yield* control.flushUserDelegationRevocations(userId);
-              return session;
-            }),
-            routeOptions(logger, set, request),
-          );
-          return respondWithAuthSession(result, set);
-        },
-      ),
+          async ({ body, request, server, set, userId, delegationId, delegationExpiresAt }) => {
+            const rejected = rejectInvalidCookieRequest(request);
+            if (rejected !== null) return rejected;
+            return runRouteEffect(
+              runServerProgram,
+              Effect.gen(function* () {
+                yield* rateLimit(request, server, 'start');
+                const service = yield* AuthServiceTag;
+                return yield* service.startPasswordChange(
+                  { userId, delegationId, delegationExpiresAt },
+                  body,
+                );
+              }),
+              routeOptions(logger, set, request),
+            );
+          },
+        )
+        .post(
+          '/password',
+          {
+            body: ApiModels.AuthPasswordChangeBody,
+            response: {
+              200: ApiModels.AuthSessionResponse,
+              400: ApiModels.ErrorResponse,
+              401: ApiModels.ErrorResponse,
+              403: ApiModels.ErrorResponse,
+              429: ApiModels.ErrorResponse,
+              503: ApiModels.ErrorResponse,
+            },
+          },
+          async ({ body, request, server, set, userId, delegationId, delegationExpiresAt }) => {
+            const rejected = rejectInvalidCookieRequest(request);
+            if (rejected !== null) return rejected;
+            const result = await runRouteEffect(
+              runServerProgram,
+              Effect.gen(function* () {
+                const reservations = yield* rateLimit(request, server, 'finish');
+                const service = yield* AuthServiceTag;
+                const session = yield* service.changePassword(
+                  { userId, delegationId, delegationExpiresAt },
+                  body,
+                );
+                yield* refundRateLimitReservations(reservations);
+                const control = yield* DaemonControlServiceTag;
+                yield* control.flushUserDelegationRevocations(userId);
+                return session;
+              }),
+              routeOptions(logger, set, request),
+            );
+            return respondWithAuthSession(result, set);
+          },
+        ),
     );
 }
 

@@ -352,6 +352,7 @@ function createAuthService(): AuthService {
     requestEmailCode: () => unexpected('requestEmailCode'),
     finishRegistration: () => unexpected('finishRegistration'),
     finishLogin: () => unexpected('finishLogin'),
+    startPasswordChange: () => unexpected('startPasswordChange'),
     changePassword: () => unexpected('changePassword'),
     requestPasswordResetCode: () => unexpected('requestPasswordResetCode'),
     verifyPasswordResetCode: () => unexpected('verifyPasswordResetCode'),

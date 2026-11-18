@@ -434,7 +434,7 @@
   "apps/server/src/services/auth-flow-store.ts": {
     "no-runtime-typeof": 12,
     "no-unknown-parameters": 1,
-    "no-unsafe-dictionary-type": 3
+    "no-unsafe-dictionary-type": 1
   },
   "apps/server/src/services/auth-service-email.test.ts": {
     "no-weak-assertion": 1

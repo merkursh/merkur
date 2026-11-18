@@ -16,6 +16,15 @@ pub const OP_REGISTRATION_RESPONSE: u8 = 3;
 pub const OP_LOGIN_FINISH: u8 = 4;
 pub const OP_SIGN_CAPABILITY: u8 = 5;
 pub const OP_VAPID_JWT: u8 = 6;
+pub const OP_REGISTER: u8 = 7;
+pub const OP_PASSWORD_CHANGE_START: u8 = 8;
+pub const OP_PASSWORD_CHANGE_FINISH: u8 = 9;
+pub const OP_RESET: u8 = 10;
+pub const OP_FORGET: u8 = 11;
+
+/// A pending login's handle. The login state stays in keyd, so a finish can be
+/// verified, and its attempt handed back, once.
+pub const LOGIN_HANDLE_BYTES: usize = 32;
 
 pub const STATUS_OK: u8 = 0;
 /// A field that does not decode, or a message OPAQUE refuses.
@@ -47,9 +56,32 @@ pub enum Request<'a> {
     },
     LoginFinish {
         user_id: &'a str,
-        server_identity: &'a str,
-        state: &'a [u8],
+        handle: &'a [u8; LOGIN_HANDLE_BYTES],
         finish: &'a [u8],
+    },
+    Register {
+        user_id: &'a str,
+        upload: &'a [u8],
+    },
+    PasswordChangeStart {
+        user_id: &'a str,
+        server_identity: &'a str,
+        record: &'a [u8],
+        login_request: &'a [u8],
+        registration_request: &'a [u8],
+    },
+    PasswordChangeFinish {
+        user_id: &'a str,
+        handle: &'a [u8; LOGIN_HANDLE_BYTES],
+        finish: &'a [u8],
+        upload: &'a [u8],
+    },
+    Reset {
+        user_id: &'a str,
+        upload: &'a [u8],
+    },
+    Forget {
+        user_id: &'a str,
     },
     SignCapability {
         segment: &'a str,
@@ -84,9 +116,32 @@ pub fn decode(body: &[u8]) -> Option<Request<'_>> {
         },
         OP_LOGIN_FINISH => Request::LoginFinish {
             user_id: fields.identifier()?,
-            server_identity: fields.identifier()?,
-            state: fields.bytes()?,
+            handle: fields.handle()?,
             finish: fields.bytes()?,
+        },
+        OP_REGISTER => Request::Register {
+            user_id: fields.identifier()?,
+            upload: fields.bytes()?,
+        },
+        OP_PASSWORD_CHANGE_START => Request::PasswordChangeStart {
+            user_id: fields.identifier()?,
+            server_identity: fields.identifier()?,
+            record: fields.bytes()?,
+            login_request: fields.bytes()?,
+            registration_request: fields.bytes()?,
+        },
+        OP_PASSWORD_CHANGE_FINISH => Request::PasswordChangeFinish {
+            user_id: fields.identifier()?,
+            handle: fields.handle()?,
+            finish: fields.bytes()?,
+            upload: fields.bytes()?,
+        },
+        OP_RESET => Request::Reset {
+            user_id: fields.identifier()?,
+            upload: fields.bytes()?,
+        },
+        OP_FORGET => Request::Forget {
+            user_id: fields.identifier()?,
         },
         OP_SIGN_CAPABILITY => Request::SignCapability {
             segment: fields.text()?,
@@ -118,6 +173,10 @@ impl<'a> Fields<'a> {
     fn identifier(&mut self) -> Option<&'a str> {
         self.text()
             .filter(|value| !value.is_empty() && value.len() <= MAX_IDENTIFIER_BYTES)
+    }
+
+    fn handle(&mut self) -> Option<&'a [u8; LOGIN_HANDLE_BYTES]> {
+        self.bytes()?.try_into().ok()
     }
 }
 

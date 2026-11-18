@@ -1,5 +1,5 @@
 import { changePasswordSession } from '../api';
-import { listBrowserSessions, startAuthenticationRequest } from './account-api';
+import { listBrowserSessions, startPasswordChangeRequest } from './account-api';
 import {
   finishAccountLogin,
   finishAccountRegistration,
@@ -27,23 +27,18 @@ export async function changeBrowserAccountPassword(
     startAccountLogin(currentPassword),
     startAccountRegistration(newPassword),
   ]);
-  const started = await startAuthenticationRequest(
-    account.username,
-    login.startLoginRequest,
-    registration.registrationRequest,
+  const started = await startPasswordChangeRequest(
+    account.session.accessToken,
+    {
+      startLoginRequest: login.startLoginRequest,
+      registrationRequest: registration.registrationRequest,
+    },
     signal,
   );
-  if (
-    started.login.userId !== account.session.userId ||
-    started.login.rootPublicKey !== account.rootPublicKey ||
-    started.login.rootEpoch !== account.certificate.rootEpoch
-  ) {
-    throw new Error('Account authentication failed.');
-  }
   const oldLogin = await finishAccountLogin(
     currentPassword,
     login.clientLoginState,
-    started.login.loginResponse,
+    started.loginResponse,
     account.session.userId,
     globalThis.location.origin,
     signal,
@@ -57,14 +52,14 @@ export async function changeBrowserAccountPassword(
     const replacement = await finishAccountRegistration(
       newPassword,
       registration.clientRegistrationState,
-      started.registration.registrationResponse,
+      started.registrationResponse,
       account.session.userId,
       globalThis.location.origin,
       signal,
     );
     newExportKey = replacement.exportKey;
     rootSeed = await decryptUserRootSeed(
-      started.login.rootEnvelope,
+      started.rootEnvelope,
       oldLogin.exportKey,
       account.session.userId,
       unlocked.rootPublicKey,
@@ -93,7 +88,7 @@ export async function changeBrowserAccountPassword(
     const session = await changePasswordSession(
       account.session.accessToken,
       {
-        flowId: started.login.flowId,
+        flowId: started.flowId,
         finishLoginRequest: oldLogin.finishLoginRequest,
         registrationRecord: replacement.registrationRecord,
         rootEnvelope,

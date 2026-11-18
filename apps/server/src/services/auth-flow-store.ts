@@ -55,7 +55,8 @@ export interface AuthStartFlow {
   readonly kind: 'auth-start';
   readonly userId: string;
   readonly username: string;
-  readonly serverLoginState: string;
+  /** keyd's handle for the started login, whose state never leaves keyd. */
+  readonly loginHandle: string;
   readonly accountExists: boolean;
   readonly credentialFingerprint: string | null;
   readonly registrationAllowed: boolean;
@@ -95,7 +96,18 @@ export interface PasswordResetFlow {
   readonly delegationExpiresAt: number;
 }
 
-type StoredFlow = AuthStartFlow | PasswordResetCodeFlow | PasswordResetFlow;
+/**
+ * A signed-in browser's password change, started against the account's current record. Its
+ * finish verifies the current password and installs the new record in one keyd operation.
+ */
+export interface PasswordChangeFlow {
+  readonly kind: 'password-change';
+  readonly userId: string;
+  readonly loginHandle: string;
+  readonly credentialFingerprint: string;
+}
+
+type StoredFlow = AuthStartFlow | PasswordResetCodeFlow | PasswordResetFlow | PasswordChangeFlow;
 
 export type EmailCodeCheck = 'match' | 'mismatch' | 'exhausted' | 'missing';
 
@@ -118,6 +130,8 @@ export interface AuthFlowStore {
   /** Reads a proven reset without consuming it; only its finish spends it. */
   peekReset(flowId: string): Effect.Effect<PasswordResetFlow | null, RedisError>;
   consumeReset(flowId: string): Effect.Effect<PasswordResetFlow | null, RedisError>;
+  createPasswordChange(flow: PasswordChangeFlow): Effect.Effect<string, RedisError>;
+  consumePasswordChange(flowId: string): Effect.Effect<PasswordChangeFlow | null, RedisError>;
   /**
    * Extends the flow to the mailed-code lifetime and records `mac` as its code,
    * replacing any earlier one. Attempts carry over a resend, so resending buys
@@ -145,6 +159,9 @@ export function createAuthFlowStore(redis: RedisService): AuthFlowStore {
     createReset: (flow) => createFlow(redis, flow, AUTH_EMAIL_FLOW_TTL_MS),
     peekReset: (flowId) => readFlow(redis, 'GET', flowId).pipe(Effect.map(resetOf)),
     consumeReset: (flowId) => readFlow(redis, 'GETDEL', flowId).pipe(Effect.map(resetOf)),
+    createPasswordChange: (flow) => createFlow(redis, flow, AUTH_FLOW_TTL_MS),
+    consumePasswordChange: (flowId) =>
+      readFlow(redis, 'GETDEL', flowId).pipe(Effect.map(passwordChangeOf)),
     attachEmailCode: (flowId, mac) => attachEmailCode(redis, flowId, mac),
     checkEmailCode: (flowId, mac) => checkEmailCode(redis, flowId, mac),
     discardEmailCode: (flowId) =>
@@ -196,6 +213,10 @@ function resetCodeOf(flow: StoredFlow | null): PasswordResetCodeFlow | null {
 
 function resetOf(flow: StoredFlow | null): PasswordResetFlow | null {
   return flow?.kind === 'password-reset' ? flow : null;
+}
+
+function passwordChangeOf(flow: StoredFlow | null): PasswordChangeFlow | null {
+  return flow?.kind === 'password-change' ? flow : null;
 }
 
 function attachEmailCode(
@@ -256,19 +277,26 @@ function parseStoredFlow(value: unknown): StoredFlow | null {
     throw new Error('Authentication flow JSON is malformed', { cause: error });
   }
   if (!isRecord(parsed)) throw new Error('Authentication flow is malformed');
-  const flow = parseAuthStartFlow(parsed) ?? parseResetCodeFlow(parsed) ?? parseResetFlow(parsed);
+  const flow =
+    parseAuthStartFlow(parsed) ??
+    parseResetCodeFlow(parsed) ??
+    parseResetFlow(parsed) ??
+    parsePasswordChangeFlow(parsed);
   if (flow === null) throw new Error('Authentication flow fields are malformed');
   return flow;
 }
 
-function parseAuthStartFlow(parsed: Record<string, unknown>): AuthStartFlow | null {
+/** A stored flow's fields as JSON gave them, before one kind's parser admits them. */
+type StoredFlowFields = Record<string, unknown>;
+
+function parseAuthStartFlow(parsed: StoredFlowFields): AuthStartFlow | null {
   if (
     parsed.kind === 'auth-start' &&
     hasExactKeys(parsed, [
       'kind',
       'userId',
       'username',
-      'serverLoginState',
+      'loginHandle',
       'accountExists',
       'credentialFingerprint',
       'registrationAllowed',
@@ -278,8 +306,7 @@ function parseAuthStartFlow(parsed: Record<string, unknown>): AuthStartFlow | nu
     isIdentifier(parsed.userId) &&
     typeof parsed.username === 'string' &&
     parsed.username.length > 0 &&
-    typeof parsed.serverLoginState === 'string' &&
-    parsed.serverLoginState.length > 0 &&
+    isLoginHandle(parsed.loginHandle) &&
     typeof parsed.accountExists === 'boolean' &&
     (parsed.credentialFingerprint === null || isFingerprint(parsed.credentialFingerprint)) &&
     typeof parsed.registrationAllowed === 'boolean' &&
@@ -290,7 +317,7 @@ function parseAuthStartFlow(parsed: Record<string, unknown>): AuthStartFlow | nu
       kind: 'auth-start',
       userId: parsed.userId,
       username: parsed.username,
-      serverLoginState: parsed.serverLoginState,
+      loginHandle: parsed.loginHandle,
       accountExists: parsed.accountExists,
       credentialFingerprint: parsed.credentialFingerprint,
       registrationAllowed: parsed.registrationAllowed,
@@ -301,7 +328,7 @@ function parseAuthStartFlow(parsed: Record<string, unknown>): AuthStartFlow | nu
   return null;
 }
 
-function parseResetCodeFlow(parsed: Record<string, unknown>): PasswordResetCodeFlow | null {
+function parseResetCodeFlow(parsed: StoredFlowFields): PasswordResetCodeFlow | null {
   if (
     parsed.kind === 'password-reset-code' &&
     hasExactKeys(parsed, [
@@ -331,7 +358,7 @@ function parseResetCodeFlow(parsed: Record<string, unknown>): PasswordResetCodeF
   return null;
 }
 
-function parseResetFlow(parsed: Record<string, unknown>): PasswordResetFlow | null {
+function parseResetFlow(parsed: StoredFlowFields): PasswordResetFlow | null {
   if (
     parsed.kind === 'password-reset' &&
     hasExactKeys(parsed, [
@@ -362,6 +389,29 @@ function parseResetFlow(parsed: Record<string, unknown>): PasswordResetFlow | nu
     };
   }
   return null;
+}
+
+function parsePasswordChangeFlow(parsed: StoredFlowFields): PasswordChangeFlow | null {
+  if (
+    parsed.kind === 'password-change' &&
+    hasExactKeys(parsed, ['kind', 'userId', 'loginHandle', 'credentialFingerprint']) &&
+    isIdentifier(parsed.userId) &&
+    isLoginHandle(parsed.loginHandle) &&
+    isFingerprint(parsed.credentialFingerprint)
+  ) {
+    return {
+      kind: 'password-change',
+      userId: parsed.userId,
+      loginHandle: parsed.loginHandle,
+      credentialFingerprint: parsed.credentialFingerprint,
+    };
+  }
+  return null;
+}
+
+/** keyd's 32-byte login handle, as canonical base64url: the shape of a flow id. */
+function isLoginHandle(value: unknown): value is string {
+  return typeof value === 'string' && isCanonicalFlowId(value);
 }
 
 function flowKey(flowId: string): string {

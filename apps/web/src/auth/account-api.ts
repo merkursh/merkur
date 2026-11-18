@@ -2,6 +2,7 @@ import { isRecord, traceparentHeader } from '@merkur/shared';
 import {
   AccountDeletionResponse,
   AuthEmailCodeResponse,
+  AuthPasswordChangeStartResponse,
   AuthPolicyResponse,
   AuthResetCodeResponse,
   AuthResetStartResponse,
@@ -69,6 +70,11 @@ const asPasswordResetStart = compileRequire(
 );
 
 const asAccountSession = compileRequire(AuthSessionResponse, 'Invalid account session response');
+
+const asPasswordChangeStart = compileRequire(
+  AuthPasswordChangeStartResponse,
+  'Invalid password change start response',
+);
 
 const asAuthenticationStart = compileRequire(
   AuthStartResponse,
@@ -401,6 +407,25 @@ interface RequestJsonOptions {
   readonly body?: unknown;
   readonly accessToken?: string;
   readonly signal?: AbortSignal;
+}
+
+/**
+ * Starts a signed-in password change: proves the current password and registers the new one in
+ * one exchange, and returns the root envelope the current password unwraps.
+ */
+export async function startPasswordChangeRequest(
+  accessToken: string,
+  body: { readonly startLoginRequest: string; readonly registrationRequest: string },
+  signal?: AbortSignal,
+): Promise<AuthPasswordChangeStartResponse> {
+  return asPasswordChangeStart(
+    await requestJson('/api/auth/password/start', {
+      method: 'POST',
+      accessToken,
+      body,
+      signal,
+    }),
+  );
 }
 
 export async function changeAccountPasswordRequest(

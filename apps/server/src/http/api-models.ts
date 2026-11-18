@@ -12,6 +12,7 @@ import {
   AccountDeletionResponse,
   AccountTelemetry,
   AuthEmailCodeResponse,
+  AuthPasswordChangeStartResponse,
   AuthPolicyResponse,
   AuthResetCodeResponse,
   AuthResetStartResponse,
@@ -195,6 +196,14 @@ export const ApiModels = {
     { additionalProperties: false },
   ),
   AuthStartResponse,
+  AuthPasswordChangeStartBody: t.Object(
+    {
+      startLoginRequest: t.String({ minLength: 128, maxLength: 128 }),
+      registrationRequest: t.String({ minLength: 43, maxLength: 43, pattern: '^[A-Za-z0-9_-]+$' }),
+    },
+    { additionalProperties: false },
+  ),
+  AuthPasswordChangeStartResponse,
   AuthPolicyResponse,
   AuthEmailCodeBody: t.Object(
     { flowId: t.String({ minLength: 43, maxLength: 43 }) },

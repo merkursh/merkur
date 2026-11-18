@@ -3,10 +3,16 @@ import { ServerConfigService } from '../config';
 import { createLogger } from '../logger';
 import {
   encodeRequest,
+  LOGIN_HANDLE_BYTES,
   OP_AUTH_START,
+  OP_FORGET,
   OP_LOGIN_FINISH,
+  OP_PASSWORD_CHANGE_FINISH,
+  OP_PASSWORD_CHANGE_START,
   OP_PUBLIC_KEYS,
+  OP_REGISTER,
   OP_REGISTRATION_RESPONSE,
+  OP_RESET,
   OP_SIGN_CAPABILITY,
   OP_VAPID_JWT,
   type RequestField,
@@ -27,7 +33,6 @@ const OPAQUE_REGISTRATION_RESPONSE_BYTES = 64;
 const OPAQUE_REGISTRATION_RECORD_BYTES = 192;
 const OPAQUE_LOGIN_REQUEST_BYTES = 96;
 const OPAQUE_LOGIN_RESPONSE_BYTES = 320;
-const OPAQUE_LOGIN_STATE_BYTES = 128;
 const OPAQUE_LOGIN_FINISH_BYTES = 64;
 const CAPABILITY_PUBLIC_KEY_BYTES = 2_592;
 const CAPABILITY_SIGNATURE_BYTES = 4_627;
@@ -62,7 +67,8 @@ export interface KeydPublicKeys {
 }
 
 export interface KeydAuthStart {
-  readonly serverLoginState: string;
+  /** Names the started login, whose state stays in keyd, for its one finish. */
+  readonly loginHandle: string;
   readonly loginResponse: string;
   readonly registrationResponse: string;
 }
@@ -74,7 +80,10 @@ export interface KeydAuthStart {
  */
 export interface KeyService {
   readonly publicKeys: KeydPublicKeys;
-  /** One OPRF evaluation pair for a sign-in or sign-up start; spends the account's attempt. */
+  /**
+   * A sign-in or sign-up start; spends the account's attempt. The record must be the one keyd
+   * holds for the account, or `null` for an account it holds none for.
+   */
   authStart(input: {
     readonly userId: string;
     readonly serverIdentity: string;
@@ -87,13 +96,42 @@ export interface KeyService {
     readonly userId: string;
     readonly registrationRequest: string;
   }): Effect.Effect<string, KeyServiceError>;
-  /** Whether the password was right; a right one hands the account's attempt back. */
+  /** Whether the password was right, once per start; a right one hands its attempt back. */
   loginFinish(input: {
     readonly userId: string;
-    readonly serverIdentity: string;
-    readonly serverLoginState: string;
+    readonly loginHandle: string;
     readonly finishLoginRequest: string;
   }): Effect.Effect<boolean, KeyServiceError>;
+  /** Installs a new account's first record; returns the record to store. */
+  register(input: {
+    readonly userId: string;
+    readonly registrationRecord: string;
+  }): Effect.Effect<string, KeyServiceError>;
+  /** A password change's start: both halves under the account's key; spends two attempts. */
+  passwordChangeStart(input: {
+    readonly userId: string;
+    readonly serverIdentity: string;
+    readonly registrationRecord: string;
+    readonly startLoginRequest: string;
+    readonly registrationRequest: string;
+  }): Effect.Effect<KeydAuthStart, KeyServiceError>;
+  /**
+   * Verifies the current password and, only then, installs the new record: the record to store,
+   * or `null` for a wrong password.
+   */
+  passwordChangeFinish(input: {
+    readonly userId: string;
+    readonly loginHandle: string;
+    readonly finishLoginRequest: string;
+    readonly registrationRecord: string;
+  }): Effect.Effect<string | null, KeyServiceError>;
+  /** Replaces a registered account's record on the server's mailbox proof; returns it. */
+  reset(input: {
+    readonly userId: string;
+    readonly registrationRecord: string;
+  }): Effect.Effect<string, KeyServiceError>;
+  /** Removes an erased account's record. */
+  forget(userId: string): Effect.Effect<void, KeyServiceError>;
   /** The ML-DSA-87 signature over a payload segment issued within keyd's skew of now. */
   signCapability(payloadSegment: string): Effect.Effect<Uint8Array, KeyServiceError>;
   /** An RFC 8292 VAPID JWT for one push service origin, and its expiry in Unix seconds. */
@@ -176,28 +214,78 @@ const makeKeyService = Effect.fnUntraced(function* (connection: KeydConnection) 
     ),
   );
 
+  const start = (
+    op: number,
+    input: {
+      readonly userId: string;
+      readonly serverIdentity: string;
+      readonly registrationRecord: string | null;
+      readonly startLoginRequest: string;
+      readonly registrationRequest: string;
+    },
+  ) =>
+    Effect.gen(function* () {
+      const fields = yield* canonical(() => [
+        textField(input.userId),
+        textField(input.serverIdentity),
+        input.registrationRecord === null
+          ? new Uint8Array(0)
+          : decode(input.registrationRecord, OPAQUE_REGISTRATION_RECORD_BYTES),
+        decode(input.startLoginRequest, OPAQUE_LOGIN_REQUEST_BYTES),
+        decode(input.registrationRequest, OPAQUE_REGISTRATION_REQUEST_BYTES),
+      ]);
+      const reader = yield* request(op, fields);
+      return yield* read(() => {
+        const result: KeydAuthStart = {
+          loginHandle: encode(exact(reader.bytes(), LOGIN_HANDLE_BYTES)),
+          loginResponse: encode(exact(reader.bytes(), OPAQUE_LOGIN_RESPONSE_BYTES)),
+          registrationResponse: encode(exact(reader.bytes(), OPAQUE_REGISTRATION_RESPONSE_BYTES)),
+        };
+        reader.end();
+        return result;
+      });
+    });
+  /** An install's answer: the record keyd now holds for the account. */
+  const install = (op: number, userId: string, registrationRecord: string) =>
+    Effect.gen(function* () {
+      const fields = yield* canonical(() => [
+        textField(userId),
+        decode(registrationRecord, OPAQUE_REGISTRATION_RECORD_BYTES),
+      ]);
+      const reader = yield* request(op, fields);
+      return yield* read(() => {
+        const record = encode(exact(reader.bytes(), OPAQUE_REGISTRATION_RECORD_BYTES));
+        reader.end();
+        return record;
+      });
+    });
+
   return {
     publicKeys: keys,
-    authStart: (input) =>
+    authStart: (input) => start(OP_AUTH_START, input),
+    passwordChangeStart: (input) => start(OP_PASSWORD_CHANGE_START, input),
+    register: (input) => install(OP_REGISTER, input.userId, input.registrationRecord),
+    reset: (input) => install(OP_RESET, input.userId, input.registrationRecord),
+    forget: (userId) =>
+      request(OP_FORGET, [textField(userId)]).pipe(
+        Effect.flatMap((reader) => read(() => reader.end())),
+      ),
+    passwordChangeFinish: (input) =>
       Effect.gen(function* () {
         const fields = yield* canonical(() => [
           textField(input.userId),
-          textField(input.serverIdentity),
-          input.registrationRecord === null
-            ? new Uint8Array(0)
-            : decode(input.registrationRecord, OPAQUE_REGISTRATION_RECORD_BYTES),
-          decode(input.startLoginRequest, OPAQUE_LOGIN_REQUEST_BYTES),
-          decode(input.registrationRequest, OPAQUE_REGISTRATION_REQUEST_BYTES),
+          decode(input.loginHandle, LOGIN_HANDLE_BYTES),
+          decode(input.finishLoginRequest, OPAQUE_LOGIN_FINISH_BYTES),
+          decode(input.registrationRecord, OPAQUE_REGISTRATION_RECORD_BYTES),
         ]);
-        const reader = yield* request(OP_AUTH_START, fields);
+        const reader = yield* request(OP_PASSWORD_CHANGE_FINISH, fields);
         return yield* read(() => {
-          const result = {
-            serverLoginState: encode(exact(reader.bytes(), OPAQUE_LOGIN_STATE_BYTES)),
-            loginResponse: encode(exact(reader.bytes(), OPAQUE_LOGIN_RESPONSE_BYTES)),
-            registrationResponse: encode(exact(reader.bytes(), OPAQUE_REGISTRATION_RESPONSE_BYTES)),
-          };
+          const verified = reader.u8() === 1;
+          const record = verified
+            ? encode(exact(reader.bytes(), OPAQUE_REGISTRATION_RECORD_BYTES))
+            : null;
           reader.end();
-          return result;
+          return record;
         });
       }),
     registrationResponse: (input) =>
@@ -217,8 +305,7 @@ const makeKeyService = Effect.fnUntraced(function* (connection: KeydConnection) 
       Effect.gen(function* () {
         const fields = yield* canonical(() => [
           textField(input.userId),
-          textField(input.serverIdentity),
-          decode(input.serverLoginState, OPAQUE_LOGIN_STATE_BYTES),
+          decode(input.loginHandle, LOGIN_HANDLE_BYTES),
           decode(input.finishLoginRequest, OPAQUE_LOGIN_FINISH_BYTES),
         ]);
         const reader = yield* request(OP_LOGIN_FINISH, fields);

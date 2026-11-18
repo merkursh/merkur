@@ -20,7 +20,6 @@ import {
   service,
   startClientAndServerLogin,
   TEST_CLIENT,
-  USERNAME,
   useAuthServiceFixture,
 } from './auth-service-fixture';
 
@@ -191,6 +190,10 @@ describe('password changes', () => {
         service.refresh(other.session.refreshCookieHeader.split(';')[0] ?? ''),
       ),
     ).not.toBeNull();
+    // keyd had installed the new record before the write failed; it is back on the old one.
+    await sql`DROP TRIGGER reject_password_update`.execute(db);
+    const signedIn = await loginWithNewDelegation(OLD_PASSWORD, 0x25, 'after-failure');
+    expect(signedIn.certificate.delegationId).toBe('after-failure');
   }, 30_000);
 });
 
@@ -198,13 +201,23 @@ async function preparePasswordChange(actor: Awaited<ReturnType<typeof registerAc
   const login = opaque.client.startLogin({ password: OLD_PASSWORD });
   const registration = opaque.client.startRegistration({ password: NEW_PASSWORD });
   const start = await Effect.runPromise(
-    service.startAuth(USERNAME, login.startLoginRequest, registration.registrationRequest),
+    service.startPasswordChange(browser(actor), {
+      startLoginRequest: login.startLoginRequest,
+      registrationRequest: registration.registrationRequest,
+    }),
   );
-  const oldFinish = finishClientLogin(OLD_PASSWORD, { client: login, server: start.login });
+  const oldFinish = opaque.client.finishLogin({
+    password: OLD_PASSWORD,
+    clientLoginState: login.clientLoginState,
+    loginResponse: start.loginResponse,
+    identifiers: { client: actor.userId, server: ORIGIN },
+    keyStretching: OPAQUE_PASSWORD_STRETCHING,
+  });
+  if (oldFinish === undefined) throw new Error('the current password did not verify');
   const replacement = opaque.client.finishRegistration({
     password: NEW_PASSWORD,
     clientRegistrationState: registration.clientRegistrationState,
-    registrationResponse: start.registration.registrationResponse,
+    registrationResponse: start.registrationResponse,
     identifiers: { client: actor.userId, server: ORIGIN },
     keyStretching: OPAQUE_PASSWORD_STRETCHING,
   });
@@ -214,7 +227,7 @@ async function preparePasswordChange(actor: Awaited<ReturnType<typeof registerAc
     .map(({ delegationId, expiresAt }) => ({ delegationId, expiresAt }))
     .sort((a, b) => (a.delegationId < b.delegationId ? -1 : 1));
   return {
-    flowId: start.login.flowId,
+    flowId: start.flowId,
     finishLoginRequest: oldFinish.finishLoginRequest,
     registrationRecord: replacement.registrationRecord,
     rootEnvelope: envelope(0x33),
