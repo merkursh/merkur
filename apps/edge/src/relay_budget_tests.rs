@@ -260,14 +260,21 @@ async fn relay_data_pause_attach_and_rollover_are_signaling_only() {
     }
 }
 
-#[tokio::test]
-async fn relay_data_pause_reaches_a_candidate_waiting_for_its_daemon() {
-    use crate::egress_budget::BudgetState;
-    let (client, url, _registry, budget, task) = budget_harness(BudgetState::SignalingOnly);
+/// Dials a candidate carrier for `session_id` and returns its connection and
+/// the edge's lifecycle stream to it.
+async fn dial_candidate(
+    client: &Endpoint<wtransport::endpoint::endpoint_side::Client>,
+    url: &str,
+    session_id: &str,
+) -> (
+    wtransport::Connection,
+    wtransport::SendStream,
+    wtransport::RecvStream,
+) {
     let connection = client.connect(url).await.unwrap();
-    let (mut send, mut recv) = connection.open_bi().await.unwrap().await.unwrap();
+    let (mut send, recv) = connection.open_bi().await.unwrap().await.unwrap();
     let preface = RoutingPreface {
-        session_id: "candidate#signaling".into(),
+        session_id: session_id.into(),
         role: Role::Browser,
         version: PREFACE_VERSION,
         attachment: RoutingAttachment::Candidate {
@@ -276,7 +283,7 @@ async fn relay_data_pause_reaches_a_candidate_waiting_for_its_daemon() {
         daemon_id: crate::attach_ticket::TEST_DAEMON_ID.into(),
         ticket: crate::attach_ticket::test_ticket(
             crate::attach_ticket::TicketRole::Browser,
-            "candidate#signaling",
+            session_id,
         ),
     };
     let json = serde_json::to_vec(&preface).unwrap();
@@ -284,9 +291,50 @@ async fn relay_data_pause_reaches_a_candidate_waiting_for_its_daemon() {
         .await
         .unwrap();
     send.write_all(&json).await.unwrap();
+    (connection, send, recv)
+}
+
+/// A candidate with no daemon to bridge to is told so and released once it
+/// has the answer, never held for the proof lifetime: otherwise one account's
+/// dials at a session without a daemon would occupy session tasks for free.
+#[tokio::test]
+async fn a_candidate_without_a_daemon_is_answered_and_releases_its_task_at_once() {
+    use crate::egress_budget::BudgetState;
+    let (client, url, registry, _budget, task) = budget_harness(BudgetState::Open);
+    let (connection, _send, mut recv) = dial_candidate(&client, &url, "absent#signaling").await;
     assert!(matches!(
         tests::read_test_lifecycle(&mut recv).await,
         SpliceControlEvent::CounterpartPresent { present: false, .. }
+    ));
+    let mut rest = Vec::new();
+    tokio::time::timeout(Duration::from_secs(2), recv.read_to_end(&mut rest))
+        .await
+        .expect("the answered candidate's stream was left open")
+        .expect("the answered candidate's stream finished cleanly");
+    assert!(rest.is_empty(), "nothing follows the final answer");
+    tokio::time::timeout(Duration::from_secs(2), connection.closed())
+        .await
+        .expect("the answered candidate was not closed");
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while registry.available_session_tasks() != crate::splice::MAX_SPLICE_SESSION_TASKS {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the answered candidate kept its session task");
+    task.abort();
+}
+
+#[tokio::test]
+async fn relay_data_pause_reaches_a_candidate_waiting_for_its_daemon() {
+    use crate::egress_budget::BudgetState;
+    let (client, url, _registry, budget, task) = budget_harness(BudgetState::SignalingOnly);
+    let (_daemon, _daemon_control, _daemon_lifecycle, _quote) =
+        tests::attach_test_peer(&client, &url, "candidate#signaling", Role::Daemon).await;
+    let (connection, _send, mut recv) = dial_candidate(&client, &url, "candidate#signaling").await;
+    assert!(matches!(
+        tests::read_test_lifecycle(&mut recv).await,
+        SpliceControlEvent::CounterpartPresent { present: true, .. }
     ));
     assert_eq!(
         tests::read_test_lifecycle(&mut recv).await,

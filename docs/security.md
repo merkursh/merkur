@@ -74,7 +74,9 @@ sessions the server issued for a machine still linked to an account. A daemon's 
 daemon and expires 90 s after issue; one rides every control lease, so an unlinked daemon, or one
 whose control connection is down, stops being admitted within a lifetime. A browser's ticket
 names its session and daemon and never expires, because renewal and rebind reach the edge
-without the server; it admits nothing without a live daemon ticket for the same daemon. A ticket
+without the server; it admits nothing without a live daemon ticket for the same daemon, and a
+candidate dial whose session has no daemon is answered and closed once the browser has the
+answer. A ticket
 is admission, not authority: it grants no session and replaces none of the checks above. A
 leaked deployment key would let its holder relay through the edge, and nothing more.
 
@@ -90,9 +92,9 @@ buffer, and stream reassembly keeps no more than a small multiple of the credit 
 spent, however they are fragmented, gapped or repeated.
 
 Every ticket also names its account as an opaque tenant (an HMAC of the account id), and the
-edge shares its session labels, candidate bridges, and process-wide reliable and finite byte
-budgets by tenant. In a full registry, the tenant holding the most gives up its oldest session
-to a tenant that holds fewer. A full byte budget closes the heaviest tenant's connection with
+edge shares its session labels, ticketed session tasks, candidate bridges, and process-wide
+reliable and finite byte budgets by tenant. In a full registry or task pool, the tenant holding
+the most gives up its oldest session or task to a tenant that holds fewer. A full byte budget closes the heaviest tenant's connection with
 the largest reservation, so bytes declared and never sent block only their own account. One account
 therefore cannot keep another below an equal share, however many sessions its own linked
 machine opens. What still bounds a determined attacker is how many accounts they can create

@@ -52,20 +52,22 @@ pub(super) async fn admit(
         .await
         .map_err(|_| ())?
         .map_err(|_| ())?;
+    let Some(crate::splice::CandidateTarget {
+        attachment_id: daemon_attachment,
+        connection: daemon,
+        mut place,
+        slot: _slot,
+    }) = target
+    else {
+        // An absent daemon is this candidate's final answer, and the browser
+        // escalates to issuance on it. The caller's close would discard a
+        // presence record still queued, so the task ends once the browser has
+        // acknowledged it: a candidate with no daemon holds its session task
+        // for that delivery, not for the proof lifetime.
+        let _ = timeout_at(deadline, control.finish()).await;
+        return Err(());
+    };
     let proof = async {
-        let Some(crate::splice::CandidateTarget {
-            attachment_id: daemon_attachment,
-            connection: daemon,
-            mut place,
-            slot: _slot,
-        }) = target
-        else {
-            // An absent daemon is this candidate's final answer, and the browser
-            // escalates to issuance on it. A local close would discard the queued
-            // presence record, so the browser closes; the proof lifetime bounds it.
-            let _ = timeout_at(deadline, browser.closed()).await;
-            return Err(());
-        };
         // A bridge whose place a tenant holding fewer took ends at once.
         let bridge = bridge(
             browser,

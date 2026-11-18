@@ -972,7 +972,9 @@ pub struct SpliceRegistry {
     /// Durable record and finite transfer bytes in flight, shared by tenant.
     global_reliable_bytes: FairBytes,
     global_finite_bytes: FairBytes,
-    global_session_tasks: Arc<Semaphore>,
+    /// Ticketed session tasks, shared between tenants: a full pool gives a
+    /// tenant holding fewer the oldest task of the tenant holding the most.
+    global_session_tasks: FairPool<Tenant>,
     /// Proof bridges in flight, shared between tenants.
     candidate_bridges: FairPool<Tenant>,
 }
@@ -1005,7 +1007,7 @@ impl SpliceRegistry {
             reliable_bytes_per_direction: SPLICE_RELIABLE_BYTES_PER_DIRECTION,
             global_reliable_bytes: FairBytes::with_capacity(SPLICE_RELIABLE_BYTES_GLOBAL),
             global_finite_bytes: FairBytes::with_capacity(SPLICE_FINITE_BYTES_GLOBAL),
-            global_session_tasks: Arc::new(Semaphore::new(MAX_SPLICE_SESSION_TASKS)),
+            global_session_tasks: FairPool::with_capacity(MAX_SPLICE_SESSION_TASKS),
             candidate_bridges: FairPool::with_capacity(CANDIDATE_BRIDGES),
         }
     }
@@ -1061,13 +1063,31 @@ impl SpliceRegistry {
         self.sessions.write()
     }
 
-    /// Admit one ticketed transport session for its complete task lifetime, or
-    /// `None` when every task is taken. Never waits: a connection that cannot
-    /// run now is closed rather than queued. Acquisition never holds the
-    /// session-registry lock. The returned permit must outlive all per-session
-    /// pumps and their child tasks.
-    pub fn try_acquire_session_task(&self) -> Option<OwnedSemaphorePermit> {
-        self.global_session_tasks.clone().try_acquire_owned().ok()
+    /// Admit one ticketed transport session of `tenant` for its complete task
+    /// lifetime, or `None` when every task is taken and `tenant` already holds
+    /// its share. A full pool takes the oldest task of the tenant holding the
+    /// most for a tenant holding fewer, so one account cannot keep another
+    /// from an equal share however many connections it opens. Never waits: a
+    /// connection that cannot run now is closed rather than queued.
+    /// Acquisition never holds the session-registry lock. The returned place
+    /// must outlive all per-session pumps and their child tasks, and its
+    /// holder ends the session once [`Place::displaced`] completes.
+    pub(crate) fn try_acquire_session_task(&self, tenant: Tenant) -> Option<Place<Tenant>> {
+        match self
+            .global_session_tasks
+            .admit(tenant, true, tokio::time::Instant::now())
+        {
+            Admission::Admitted(place, displaced) => {
+                if let Some(displaced) = displaced {
+                    metrics::record_session_task_admission(displaced.as_metric_label());
+                }
+                Some(place)
+            }
+            Admission::Retry | Admission::Refused => {
+                metrics::record_session_task_admission("refused");
+                None
+            }
+        }
     }
 
     /// Attach a peer (identified by its routing preface) to a session slot,
@@ -1609,7 +1629,7 @@ impl SpliceRegistry {
     /// Accepted-session admissions no session task holds.
     #[cfg(test)]
     pub(crate) fn available_session_tasks(&self) -> usize {
-        self.global_session_tasks.available_permits()
+        self.global_session_tasks.available()
     }
 
     /// The edge's end of the connection attached for `role` under `session_id`.
@@ -1649,7 +1669,7 @@ impl SpliceRegistry {
             reliable_bytes_per_direction,
             global_reliable_bytes: FairBytes::with_capacity(global_reliable_bytes),
             global_finite_bytes: FairBytes::with_capacity(SPLICE_FINITE_BYTES_GLOBAL),
-            global_session_tasks: Arc::new(Semaphore::new(MAX_SPLICE_SESSION_TASKS)),
+            global_session_tasks: FairPool::with_capacity(MAX_SPLICE_SESSION_TASKS),
             candidate_bridges: FairPool::with_capacity(CANDIDATE_BRIDGES),
         }
     }
@@ -2949,24 +2969,57 @@ mod tests {
     #[test]
     fn session_task_admission_exhausts_and_recovers_across_registry_clones() {
         let mut registry = SpliceRegistry::with_limits(1, Duration::from_secs(60));
-        registry.global_session_tasks = Arc::new(Semaphore::new(1));
+        registry.global_session_tasks = FairPool::with_capacity(1);
+        let tenant = test_tenant();
         let first = registry
-            .try_acquire_session_task()
+            .try_acquire_session_task(tenant)
             .expect("first session task");
-        assert_eq!(registry.global_session_tasks.available_permits(), 0);
+        assert_eq!(registry.available_session_tasks(), 0);
         let other = registry.clone();
         assert!(
-            other.try_acquire_session_task().is_none(),
+            other.try_acquire_session_task(tenant).is_none(),
             "session task bypassed exhausted admission"
         );
 
         drop(first);
         let recovered = other
-            .try_acquire_session_task()
-            .expect("recovered session task permit");
-        assert_eq!(registry.global_session_tasks.available_permits(), 0);
+            .try_acquire_session_task(tenant)
+            .expect("recovered session task");
+        assert_eq!(registry.available_session_tasks(), 0);
         drop(recovered);
-        assert_eq!(registry.global_session_tasks.available_permits(), 1);
+        assert_eq!(registry.available_session_tasks(), 1);
+    }
+
+    /// One account filling every session task cannot keep another out: the
+    /// newcomer takes the flooding account's oldest task, which is told to end.
+    #[tokio::test]
+    async fn a_flooding_tenant_gives_up_session_tasks_to_one_holding_fewer() {
+        let mut registry = SpliceRegistry::with_limits(4, Duration::from_secs(60));
+        registry.global_session_tasks = FairPool::with_capacity(4);
+        let flooding = test_tenant();
+        let other = crate::attach_ticket::test_key().tenant("other-account");
+        let mut held: Vec<_> = (0..4)
+            .map(|_| {
+                registry
+                    .try_acquire_session_task(flooding)
+                    .expect("room for the flood")
+            })
+            .collect();
+        assert!(
+            registry.try_acquire_session_task(flooding).is_none(),
+            "a tenant holding every task takes no more"
+        );
+
+        let admitted = registry
+            .try_acquire_session_task(other)
+            .expect("a tenant holding none is admitted into a full pool");
+        tokio::time::timeout(Duration::from_secs(1), held[0].displaced())
+            .await
+            .expect("the flooding tenant's oldest task is displaced");
+        assert_eq!(registry.available_session_tasks(), 0);
+        drop(admitted);
+        held.clear();
+        assert_eq!(registry.available_session_tasks(), 4);
     }
 
     #[tokio::test]

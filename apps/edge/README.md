@@ -130,6 +130,13 @@ closed with the counterpart-detached code, so neither redials. Otherwise the att
 refused. A full candidate pool works the same way: a bridge of the tenant holding the most
 ends at once, and a candidate that would only take an equal share is refused.
 
+So do the 9216 ticketed session tasks. A ticketed connection holds one from preface admission
+until it closes, whatever it attaches as. When the pool is full, a connection of a tenant that
+would still hold fewer takes the oldest task of the tenant holding the most, which closes its
+connection with `edge-share`; a connection that would only draw level is closed with
+`edge-capacity`. A candidate whose session has no daemon to bridge to holds its task only until
+the browser has acknowledged that answer, then the edge closes it.
+
 The process-wide reliable and finite byte budgets are shared the same way
 (`src/fair_bytes.rs`). A record or transfer reserves its whole declared length when its header
 arrives and holds it until it lands. No transfer can then stall halfway, and no two
@@ -239,7 +246,7 @@ budgets are logical record credits, not a process RSS cap.
 | Connections awaiting a verified ticket | 1024, shared by source network |
 | First packet to verified ticket | 10 s |
 | Pending place safe from a newcomer of a network holding no more | 3 s |
-| Ticketed session tasks | 9216 (two per splice session plus 1024) |
+| Ticketed session tasks | 9216 (two per splice session plus 1024), shared by tenant |
 
 ## Monthly egress budget
 
@@ -385,6 +392,7 @@ With a metrics dataset configured the edge registers these instruments
 | `merkur_edge_session_attach_total` | counter | Attach attempts by `role` and `outcome`. |
 | `merkur_edge_handshake_failures_total` | counter | Sessions rejected before splice admission. |
 | `merkur_edge_pending_admissions_total` | counter | Pending-pool decisions other than plain admission, by `outcome`: `retry`, `refused`, or the place a full pool gave: `displaced_unproven`, `displaced_stale`, `displaced_share`. |
+| `merkur_edge_session_task_admissions_total` | counter | Session-task pool decisions other than plain admission, by `outcome`: `refused`, or `displaced_share` when a full pool gave a newcomer another tenant's task. |
 | `merkur_edge_datagram_egress_drops_total` | counter | Datagrams dropped at egress under backpressure. |
 | `merkur_edge_datagrams_superseded_total` | counter | Unsent datagrams discarded when a browser leg blocked. |
 | `merkur_edge_contained_stream_drop_panics_total` | counter | Panics contained while closing a QUIC stream; non-zero means a poisoned quinn mutex. |

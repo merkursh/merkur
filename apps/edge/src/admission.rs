@@ -239,6 +239,12 @@ impl<K: Copy + Eq + Hash> FairPool<K> {
     pub(crate) fn len(&self) -> usize {
         self.state.lock().len
     }
+
+    /// Places no holder occupies.
+    #[cfg(test)]
+    pub(crate) fn available(&self) -> usize {
+        self.capacity - self.len()
+    }
 }
 
 impl<K: Copy + Eq + Hash> PoolState<K> {

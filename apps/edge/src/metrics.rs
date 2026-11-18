@@ -72,6 +72,7 @@ struct EdgeInstruments {
     attach_total: Counter<u64>,
     handshake_failures_total: Counter<u64>,
     pending_admissions_total: Counter<u64>,
+    session_task_admissions_total: Counter<u64>,
     datagram_egress_drops_total: Counter<u64>,
     datagrams_superseded_total: Counter<u64>,
     contained_stream_drop_panics_total: Counter<u64>,
@@ -145,6 +146,10 @@ static INSTRUMENTS: LazyLock<EdgeInstruments> = LazyLock::new(|| {
         pending_admissions_total: meter
             .u64_counter("merkur_edge_pending_admissions_total")
             .with_description("Connection attempts the full pending pool retried or refused")
+            .build(),
+        session_task_admissions_total: meter
+            .u64_counter("merkur_edge_session_task_admissions_total")
+            .with_description("Ticketed sessions the full task pool refused or displaced")
             .build(),
         datagram_egress_drops_total: meter
             .u64_counter("merkur_edge_datagram_egress_drops_total")
@@ -259,6 +264,14 @@ pub fn record_handshake_failure(reason: &'static str) {
 pub fn record_pending_admission(outcome: &'static str) {
     INSTRUMENTS
         .pending_admissions_total
+        .add(1, &[KeyValue::new("outcome", outcome)]);
+}
+
+/// A session-task pool decision other than plain admission: `refused`, or the
+/// place a full pool gave (`displaced_share`).
+pub fn record_session_task_admission(outcome: &'static str) {
+    INSTRUMENTS
+        .session_task_admissions_total
         .add(1, &[KeyValue::new("outcome", outcome)]);
 }
 

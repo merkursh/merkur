@@ -460,13 +460,13 @@ async fn accept_loop_with(
                 }
             };
             // Covers preface admission, attached pumps, and teardown. No
-            // ticketed session task can outlive this process-wide permit.
-            let Some(session_task_permit) = registry.try_acquire_session_task() else {
+            // ticketed session task can outlive its place in the tenant-shared
+            // pool, and a place another tenant takes ends the session below.
+            let Some(mut session_task) = registry.try_acquire_session_task(tenant) else {
                 metrics::record_handshake_failure("capacity");
                 connection.close(VarInt::from_u32(CLOSE_CODE), b"edge-capacity");
                 return;
             };
-            let _session_task_permit = session_task_permit;
             drop(admitted);
 
             let session = async {
@@ -560,6 +560,10 @@ async fn accept_loop_with(
                 _ = &mut session => {}
                 _ = async { let _ = stopped.wait_for(|state| *state == BudgetState::Stopped).await; } => {
                     connection.close(VarInt::from_u32(EGRESS_BUDGET_CLOSE_CODE), EGRESS_BUDGET_CLOSE_REASON);
+                    session.await;
+                }
+                () = session_task.displaced() => {
+                    connection.close(VarInt::from_u32(CLOSE_CODE), b"edge-share");
                     session.await;
                 }
             }
