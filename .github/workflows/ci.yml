@@ -52,6 +52,31 @@ jobs:
           # neither the key nor the labels.
           "$(go env GOPATH)/bin/actionlint" -ignore 'unexpected key "queue" for "concurrency" section' \
             -ignore 'label "ubuntu-26\.04(-arm)?" is unknown'
+  # Every commit a push brings that touches the session crypto, the dataplane's session code,
+  # account authentication or the wire protocol carries a security review bound to its diff
+  # (`scripts/security-review.ts`), pushed as a note in refs/notes/security-review.
+  security-review:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+      - name: Review notes for the pushed commits
+        env:
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+          SERVER_URL: ${{ github.server_url }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          git fetch --no-tags "$SERVER_URL/$REPOSITORY" "+refs/notes/security-review:refs/notes/security-review" || true
+          case "$BEFORE" in *[!0]*) base="$BEFORE" ;; *) base="$AFTER~1" ;; esac
+          bun run scripts/security-review.ts verify "$base" "$AFTER"
   integration:
     needs: artifacts
     strategy:

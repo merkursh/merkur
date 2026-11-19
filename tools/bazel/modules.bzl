@@ -8081,6 +8081,15 @@ MODULES = {
             ":trufflehog.json.module",
             ":tsconfig.json.module",
         ],
+        "security-review.test.ts": [
+            "//:package.json.module",
+            ":security-review.ts.module",
+            ":tsconfig.json.module",
+        ],
+        "security-review.ts": [
+            "//:package.json.module",
+            ":tsconfig.json.module",
+        ],
         "service-hosts.test.ts": [
             "//:package.json.module",
             ":service-hosts.ts.module",
@@ -11373,6 +11382,8 @@ TYPE_INPUTS = {
             "rust-lint.ts",
             "secret-scanning.test.ts",
             "secret-scanning.ts",
+            "security-review.test.ts",
+            "security-review.ts",
             "service-hosts.test.ts",
             "service-hosts.ts",
             "sign-release-manifest.test.ts",

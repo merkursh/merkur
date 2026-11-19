@@ -9,6 +9,11 @@ fi
 if [ -f scripts/codeql-local.ts ]; then
   bun run scripts/codeql-local.ts staged
 fi
+# A change to the session crypto, the dataplane's session code, account authentication or the
+# wire protocol needs a security review recorded for exactly what is staged.
+if [ -f scripts/security-review.ts ]; then
+  bun run scripts/security-review.ts check-staged
+fi
 # The generated package list and module graph a commit carries, held to that commit's own files:
 # generated from a checkout of the index, which holds no other session's work. A script without
 # the mode would take the flag for a rewrite.

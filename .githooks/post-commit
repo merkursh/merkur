@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+# Attaches the security review recorded for the commit's diff as a note in
+# refs/notes/security-review; `git push origin refs/notes/security-review` publishes it.
+if [ -f scripts/security-review.ts ]; then
+  bun run scripts/security-review.ts attach
+fi
