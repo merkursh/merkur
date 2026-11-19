@@ -4,7 +4,8 @@ import Security
 
 // C ABI: zero means success; failures are fixed codes, never exceptions or
 // messages containing material. 1 = no Secure Enclave, 2 = operation failed,
-// 3 = this enclave cannot hold an ML-DSA-87 key. Each returned opaque handle
+// 3 = this enclave cannot hold an ML-DSA-87 key (before macOS 26, or an
+// Intel Mac's T2 enclave that refused one). Each returned opaque handle
 // has one Rust owner, released through `merkur_enclave_release`.
 private enum EnclaveFailure: Error { case malformed, unavailable }
 
@@ -60,6 +61,15 @@ private func emit(_ blob: Data, _ output: UnsafeMutablePointer<UInt8>, _ capacit
     guard blob.count <= capacity else { throw EnclaveFailure.malformed }
     blob.copyBytes(to: output, count: blob.count)
     length.pointee = blob.count
+}
+
+// Whether this Mac is Apple silicon, whatever architecture this build runs as:
+// `hw.optional.arm64` reads 1 there, also to a Rosetta process, and does not
+// exist on an Intel Mac.
+private func appleSilicon() -> Bool {
+    var value: Int32 = 0
+    var size = MemoryLayout<Int32>.size
+    return sysctlbyname("hw.optional.arm64", &value, &size, nil, 0) == 0 && value == 1
 }
 
 @_cdecl("merkur_enclave_available")
@@ -145,7 +155,16 @@ func merkurEnclaveMlDsaCreate(
         let key: SecureEnclave.MLDSA87.PrivateKey
         do {
             key = try SecureEnclave.MLDSA87.PrivateKey(accessControl: try accessControl())
-        } catch { return 3 }
+        } catch {
+            // CryptoKit names no "this enclave has no ML-DSA" error, so an error
+            // is never read as one. An Apple silicon enclave holds ML-DSA-87 on
+            // macOS 26: its failure is a fault, and creation fails rather than
+            // pinning the sealed seed for good. The hardware decides, not this
+            // build's architecture, so an x86_64 build under Rosetta fails too.
+            // A T2 enclave is the one that may not hold the key; it seals the
+            // seed instead.
+            return appleSilicon() ? 2 : 3
+        }
         do {
             let pk = key.publicKey.rawRepresentation
             guard pk.count == 2592 else { throw EnclaveFailure.malformed }

@@ -260,7 +260,11 @@ export function runLinkCommandEffect(
                   ? 'Use --identity-backend software only if you choose to store the identity on disk'
                   : error.code === 'binary_not_found'
                     ? 'Build or install merkur-dataplane first'
-                    : 'Use --replace-identity to link a new identity on this machine',
+                    : error.code === 'backend_failure' &&
+                        (existingConfig === null || parsedArgs.replaceIdentity)
+                      ? // Creating the key failed: nothing was pinned, so the same command can run again.
+                        'The key chip failed to create the identity; run the same command again'
+                      : 'Use --replace-identity to link a new identity on this machine',
             });
             return Effect.succeed(null);
           }),

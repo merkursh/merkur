@@ -3,8 +3,12 @@
 //! The P-256 key always lives in the chip. The ML-DSA-87 key does too when
 //! the chip can hold one (*resident*); otherwise the chip seals a fresh seed
 //! bound to the P-256 public key and the expanded key lives in locked memory
-//! (*sealed seed*). The chip's own answer at creation decides, never an OS
-//! version, and the material pins it:
+//! (*sealed seed*). Which one a chip offers is decided at creation and the
+//! material pins it. A chip with no interface for the key (a TPM, the Secure
+//! Enclave before macOS 26) seals the seed. An Apple silicon enclave holds
+//! ML-DSA-87, and its failure to create one fails creation, so a fault there
+//! never pins the weaker variant. An Intel Mac's T2 enclave may lack the key
+//! and CryptoKit names no error for that, so any error there seals the seed:
 //!
 //! `chip u8 || variant u8 || field(P-256 key) || field(ML-DSA key | sealed seed)
 //! || SHA-256(everything before)`, each field a 2-byte big-endian length and

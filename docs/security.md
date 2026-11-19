@@ -529,12 +529,16 @@ same primitive and ignores its P-256 half. The stored label is `hardware` or `so
 
 | Label | Selected when | Where the keys live |
 | --- | --- | --- |
-| `hardware` | A key chip answers: the Secure Enclave on macOS 14 and newer, a TPM 2.0 at `/dev/tpmrm0` on Linux | P-256 always in the chip. ML-DSA-87 in the chip when it can hold one (*resident*: the Secure Enclave from macOS 26); otherwise the chip seals a fresh 32-byte seed, bound to the P-256 public key, and the expanded key lives in locked memory (*sealed seed*: the Secure Enclave on macOS 14–25 with HPKE `P256_SHA256_AES_GCM_256`, info `merkur-key-custody-seal\0`; a TPM KEYEDHASH object under a deterministic owner-hierarchy primary, with no persistent or NV handles). |
+| `hardware` | A key chip answers: the Secure Enclave on macOS 14 and newer, a TPM 2.0 at `/dev/tpmrm0` on Linux | P-256 always in the chip. ML-DSA-87 in the chip when it can hold one (*resident*: the Apple silicon Secure Enclave from macOS 26); otherwise the chip seals a fresh 32-byte seed, bound to the P-256 public key, and the expanded key lives in locked memory (*sealed seed*: the Secure Enclave on macOS 14–25, or a T2 enclave that refuses an ML-DSA-87 key, with HPKE `P256_SHA256_AES_GCM_256`, info `merkur-key-custody-seal\0`; a TPM KEYEDHASH object under a deterministic owner-hierarchy primary, with no persistent or NV handles). |
 | `software` | Only by explicit `merkur link <origin> --identity-backend software`; boxes always | The 32-byte seed; P-256 derives from it with HKDF-SHA-512 (info `merkur-daemon-identity-p256\0 || u32be(counter)`). Copying the material copies the identity. |
 
-The chip's own answer at creation decides the variant, never an OS version, and the material pins
-it: `chip || variant || field(P-256 key) || field(ML-DSA key or sealed seed) || SHA-256(all
-before)`. The digest is checked before any chip parses a blob. CryptoKit traps on some corrupted
+The variant is decided at creation and the material pins it. CryptoKit names no error for an
+enclave that cannot hold ML-DSA-87. On macOS 26 an Apple silicon Mac (`hw.optional.arm64`, which
+a Rosetta process reads too) holds the key, so a creation failure there fails the link rather
+than pinning the sealed seed. An Intel Mac's T2 enclave may lack the key, so any creation error
+there selects the sealed seed, a fault included. The material is
+`chip || variant || field(P-256 key) || field(ML-DSA key or sealed seed) || SHA-256(all before)`.
+The digest is checked before any chip parses a blob. CryptoKit traps on some corrupted
 enclave ML-DSA blobs instead of throwing, and corrupted enclave blobs abort the per-user `ctkd`
 agent; the digest turns corruption into a refusal. It is not authentication: a writer of the stored
 material can already stop the daemon. Windows maps onto the same five chip operations through the
