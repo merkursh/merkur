@@ -68,7 +68,9 @@ signaling it forwards names the account, delegation, daemon, and session, and it
 observations are the traffic-analysis surface disclaimed under
 [Security Non-Goals](#security-non-goals). Nothing it sees lets it authorize, substitute, or decrypt.
 The direct-path manifests and punch outcomes it carries are MACed under the session's traversal
-key, so it cannot pin the browser's direct dial to an endpoint or certificate of its own
+key, so it cannot pin the browser's direct dial to an endpoint or certificate of its own, and the
+browser's own direct-path notices (admission done, direct path lost) carry that key's client-side
+MAC, so it cannot close a live direct path or release router admission early
 ([Transport](transport.md)).
 
 The edge does check admission. Every routing preface carries a server-signed attach ticket, and
@@ -132,7 +134,10 @@ Login and registration are distinct two-phase OPAQUE ceremonies behind one form.
 both client-start messages to `/api/auth/start`; the server answers both branches with one flow id
 and the same response shape, using the OPAQUE fake-record path and secret-HMAC-derived synthetic
 material for an unknown username, so repeated starts cannot reveal whether an account exists. A
-start names no root epoch, so it cannot reveal that an account was reset either. A valid OPAQUE
+start does answer with the account's root public key and envelope, so polling one name shows
+when they change: a reset or a password change is visible to anyone who knows the name. The
+synthetic material for a name without an account follows from `TOKEN_HMAC_SECRET`, so starts
+taken on both sides of a rotation of that secret do tell an account from a missing one. A valid OPAQUE
 login result selects `/api/auth/login/finish`; only the client's explicit no-login result selects
 `/api/auth/register/finish`, and no error switches ceremonies. The flow is consumed atomically on
 the first finish. A login finish proves the password through keyd and answers only then with the
@@ -729,7 +734,8 @@ without the full server round trip, while still proving it is the same authorize
 The session combiner emits a third output beside the Noise PSK and upgrade secret: a 64-byte
 chaining secret, `RS`, the only secret allowed to authorize a successor without the server. Within
 the rebind window the browser re-attaches to the daemon tunnel the edge still holds. The exchange is
-two flights, each authenticated by HMAC-SHA-512 under a use-separated subkey of `RS`: the browser
+three flights (request, answer, final) and a reconciliation, each authenticated by HMAC-SHA-512
+under a use-separated subkey of `RS`: the browser
 sends a fresh nonce and a one-use ML-KEM-1024 encapsulation key; the daemon answers with its nonce,
 the ciphertext, and the keystroke resync point. Both sides run `RS || ml_kem_shared_secret` through
 the bootstrap combiner to produce a new PSK and purpose-separated seeds. The private
@@ -1265,6 +1271,51 @@ crate, whose own bookkeeping Stacked Borrows rejects before any of Merkur's test
 span recorder's rings pass Miri in their single-threaded tests on Linux, but the test of four
 concurrent producers does not finish in the job's time, and on macOS a span's time is read
 with inline assembly, which Miri does not interpret.
+
+## Protocol Assurance
+
+Five checks look at the session protocol itself rather than at its parsers.
+
+- **A specification and a second implementation of it.**
+  [`session-wire-spec.md`](session-wire-spec.md) states the protocol byte for byte: every
+  transcript, derivation, MAC, frame layout and receiver check. `packages/session-spec`
+  implements it in TypeScript over `@noble`, written from that document alone. It reproduces
+  every committed vector and interoperates with `merkur-e2e` through `e2e-wasm` in both
+  roles (handshake, every lane, rebind, reconcile, renewal, content), and each side refuses a
+  frame or transcript the other produced with one field changed. A behaviour the two
+  implementations disagree on is a defect in the code or in the document.
+
+- **No plaintext on the wire.** `bun run test:e2e:plaintext` (`tests/e2e/wire-plaintext.e2e.ts`,
+  in CI's integration matrix) types a random marker into a session as a paste, prints it, and sets
+  it as the window title. The harness's delay proxy writes every UDP datagram either peer
+  exchanges with the edge to a pcap (`WIRE_CAPTURE_DIR`), and Chromium logs its TLS secrets, so
+  tshark removes QUIC from the browser's connections and the check reads what the edge received
+  and forwarded: every raw datagram, every decrypted QUIC DATAGRAM and every stream reassembled
+  by offset (`scripts/wire-plaintext.ts`). The marker must appear in none of them. Two controls
+  keep it from passing on a capture it cannot read: the browser's connections must decrypt, and
+  the `session_auth` the browser sends on the plaintext signaling channel must be found in them.
+  The daemon's own connections are searched only as raw datagrams, since its TLS secrets are not
+  logged; the edge forwards the same sealed frames on both legs.
+- **Mutation testing.** `cargo mutants -p merkur-e2e` mutates the session crypto (comparisons,
+  bounds, MAC routing, transcript builders) and runs its tests; a mutant that survives is a
+  property no test would notice breaking. The crate's own tests kill every mutant that changes
+  behaviour except six on secret accessors and the rebind keeper's completion, which the
+  client's and the dataplane's tests exercise. The rest are equivalent: formatting, the
+  zeroization a drop performs, code compiled only for Kani, bounds an inner function checks
+  again, and operators no input can tell apart.
+- **Attack tests.** Each attack the model above rules out has a test that performs it and
+  asserts refusal with no state changed: a signed response with any field changed or taken from
+  another request, a frame reflected to its sender, a frame replayed across lanes or beyond the
+  window, a rebind request, final or reconcile from another session, generation or attempt, a
+  renewal by a revoked delegation, and a capability replayed within its acceptance window.
+- **A security review on every change to these paths.** `.githooks/pre-commit` refuses a commit
+  whose staged diff touches the session crypto, the dataplane's session code, account
+  authentication or the wire protocol (`SECURITY_REVIEW_PATHS` in `scripts/security-review.ts`)
+  unless a review was recorded for exactly that diff (`bun run security-review record
+  <report>`, keyed by the diff's SHA-256). `.githooks/post-commit` attaches it to the commit as a
+  note in `refs/notes/security-review`, which is pushed with the commit, and CI's
+  `security-review` job fails a pushed commit on those paths whose note names another diff or is
+  missing.
 
 ## Dependency Source And Audit Policy
 
