@@ -1,0 +1,9 @@
+name: Set up Bun
+description: >-
+  Install the Bun release `.bun-version` names from the archive whose SHA-256 Bazel pins in
+  `tools/bazel/bun/extensions.bzl`, so CI runs exactly the bytes every build accepts
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: bash "$GITHUB_ACTION_PATH/install.sh"

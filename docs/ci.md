@@ -152,8 +152,9 @@ assurance and secret scanning run on it like on any other. Nothing merges on its
   branch: a `delta` audit from the exempted or audited version it replaces
   ([policy](security.md#dependency-source-and-audit-policy)).
 - A Bun release opens its pull request like any other: `build:bun-archives` pins the release's
-  archive checksums in `tools/bazel/bun/extensions.bzl` from its `SHASUMS256.txt`, and Bazel
-  fetches each archive against them.
+  archive checksums in `tools/bazel/bun/extensions.bzl`, hashed from the archives it downloads, and Bazel
+  fetches each archive against them. Every workflow installs Bun through
+  `.github/actions/setup-bun`, which checks the runner's archive against the same pin.
 - Four updates wait on the dashboard until they are ticked, because the version is not the
   whole change: LLVM and TruffleHog are installed by archive checksum,
   Kani is tied to a nightly toolchain, and a vendored patch crate moves by carrying its patches

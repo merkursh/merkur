@@ -15,7 +15,9 @@ describe('install script', () => {
   });
 
   test("downloads this server's release from its store and hands verification to merkur setup", () => {
-    expect(script).toContain('MERKUR_RELEASE_BASE:-https://merkur.test/api/releases/v1.2.3}"');
+    expect(script).toContain("release_base='https://merkur.test/api/releases/v1.2.3'");
+    // The store is the serving origin's own; nothing in the environment points it elsewhere.
+    expect(script).not.toContain('MERKUR_RELEASE_BASE');
     expect(script).toContain('for file in "$artifact" merkur-release.json merkur-release.sig; do');
     expect(script).toContain('"$work/unpacked/merkur" setup \\');
     // The script itself verifies nothing: one verifier, the updater's, in the binary.

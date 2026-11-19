@@ -22,9 +22,6 @@ export const INSTALL_SCRIPT_CONTENT_TYPE = 'text/x-shellscript; charset=utf-8';
  * With `MERKUR_LINK_TOKEN` in its environment — the browser's link command
  * puts it there — setup goes on to link this machine to the origin that served
  * the script and installs the service once the link is approved.
- *
- * `MERKUR_RELEASE_BASE` points the downloads at another directory of release
- * assets; the installer test serves test-signed artifacts through it.
  */
 export function renderInstallScript(publicOrigin: string, release: string): string {
   const releaseBase = `${publicOrigin}${RELEASE_FILES_PATH}/${release}`;
@@ -39,7 +36,7 @@ export function renderInstallScript(publicOrigin: string, release: string): stri
 # verified against that key.
 set -eu
 
-release_base="\${MERKUR_RELEASE_BASE:-${releaseBase}}"
+release_base=${quotePosix(releaseBase)}
 
 fail() {
   printf 'merkur install: %s\\n' "$1" >&2
