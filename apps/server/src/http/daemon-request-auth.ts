@@ -31,6 +31,9 @@ const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
 
 /** Read once, with a byte bound even for chunked requests, before schema parsing. */
 async function readDaemonBody(request: Request): Promise<Uint8Array> {
+  if (Number(request.headers.get('content-length')) > MAX_DAEMON_HTTP_BODY_BYTES) {
+    throw new Error('Daemon request is too large');
+  }
   const reader = request.body?.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
@@ -114,15 +117,11 @@ const authorizeDaemonRequestEffect = Effect.fnUntraced(function* (
   const now = yield* Clock.currentTimeMillis;
   const proof = parseDaemonHttpProof(request.headers, now);
   if (proof === null) return null;
-  const bytes = yield* Effect.tryPromise({
-    try: () => readDaemonBody(request),
-    catch: (cause) => new ParseError(cause instanceof Error ? cause : undefined),
-  });
-  const bodyDigest = daemonBodyDigest(bytes);
   const limits = yield* RateLimitServiceTag;
   const config = yield* ServerConfigService;
   // Charged to the sender, never to the daemon a proof names: anyone can name a daemon, so a
-  // charge before verification would let them spend its budget and lock it out.
+  // charge before verification would let them spend its budget and lock it out. Charged before
+  // the body is read, so a source over its limit costs the server no read and no digest.
   const source = resolveRateLimitSource(request, server, config.trustedProxyHops);
   const unverified = yield* enforceRateLimitFailClosed(limits, [
     {
@@ -131,6 +130,11 @@ const authorizeDaemonRequestEffect = Effect.fnUntraced(function* (
       windowMs: DAEMON_PROOF_WINDOW_MS,
     },
   ]);
+  const bytes = yield* Effect.tryPromise({
+    try: () => readDaemonBody(request),
+    catch: (cause) => new ParseError(cause instanceof Error ? cause : undefined),
+  });
+  const bodyDigest = daemonBodyDigest(bytes);
   const incoming = new URL(request.url);
   // The configured public origin is authoritative behind a reverse proxy.
   // Host and forwarded headers cannot select a different signature audience.

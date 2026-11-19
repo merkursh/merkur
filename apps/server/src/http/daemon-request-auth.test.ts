@@ -365,6 +365,43 @@ describe('daemon HTTP proof boundary', () => {
     expect(refunded).toEqual(['daemon-proof:source:unknown']);
   });
 
+  test('a source over its limit costs no body read, and a declared oversize body none either', async () => {
+    const h = app({
+      rateLimit: {
+        consume: () => Effect.sync(() => ({ allowed: false as const, retryAfterMs: 1_000 })),
+        refund: () => Effect.void,
+      },
+    });
+    const request = new Request(URL, { method: 'POST', headers: await proof(), body: BODY });
+    const stream = request.body;
+    if (stream === null) throw new Error('Missing test body');
+    const reader = spyOn(stream, 'getReader');
+    try {
+      expect((await h.server.handle(request)).status).toBeGreaterThanOrEqual(400);
+      expect(reader).not.toHaveBeenCalled();
+      expect(h.admitted).toBe(0);
+    } finally {
+      reader.mockRestore();
+    }
+
+    const open = app();
+    const declared = new Request(URL, {
+      method: 'POST',
+      headers: { ...(await proof()), 'content-length': String(MAX_DAEMON_HTTP_BODY_BYTES + 1) },
+      body: BODY,
+    });
+    const declaredStream = declared.body;
+    if (declaredStream === null) throw new Error('Missing test body');
+    const declaredReader = spyOn(declaredStream, 'getReader');
+    try {
+      expect((await open.server.handle(declared)).status).toBeGreaterThanOrEqual(400);
+      expect(declaredReader).not.toHaveBeenCalled();
+      expect(open.admitted).toBe(0);
+    } finally {
+      declaredReader.mockRestore();
+    }
+  });
+
   test('admits one concurrent copy across replicas and does not spend invalid proofs', async () => {
     const nonces = new Set<string>();
     const first = app({ nonces });

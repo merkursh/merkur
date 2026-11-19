@@ -12,16 +12,52 @@ import type { SignedRevocation } from './auth-service';
 import {
   browser,
   db,
+  envelope,
   loginWithNewDelegation,
   OLD_PASSWORD,
   ROOT,
   ROOT_KEY_COMMITMENT,
+  ROOT_PUBLIC_KEY,
   registerAccount,
   service,
+  startClientAndServerAuth,
+  TEST_CLIENT,
   useAuthServiceFixture,
 } from './auth-service-fixture';
 
 useAuthServiceFixture();
+
+describe('registration finish', () => {
+  // A finish with material that does not validate must not say whether the name has an account:
+  // the existence check runs after validation, so both get the material's refusal.
+  test('malformed material gets one answer whether or not the name exists', async () => {
+    const actor = await registerAccount(OLD_PASSWORD, 0x41, 'existing-name');
+    const refusal = async (username: string) => {
+      const started = await startClientAndServerAuth('another password', username);
+      const error = await Effect.runPromise(
+        Effect.flip(
+          service.finishRegistration(
+            {
+              flowId: started.server.registration.flowId,
+              emailCode: null,
+              registrationRecord: 'not-a-registration-record',
+              rootPublicKey: ROOT_PUBLIC_KEY,
+              rootEnvelope: envelope(0x41),
+              delegationCertificate: actor.certificate,
+              client: TEST_CLIENT,
+            },
+            () => Effect.void,
+          ),
+        ),
+      );
+      return 'code' in error ? error.code : error._tag;
+    };
+    const existing = await refusal('user@example.com');
+    const fresh = await refusal('nobody-here@example.com');
+    expect(existing).toBe(fresh);
+    expect(existing).not.toBe('invalid_credentials');
+  });
+});
 
 describe('account suspension', () => {
   test('a suspended account cannot sign in, and can again once restored', async () => {

@@ -522,20 +522,39 @@ export function createAuthService(
     );
 
   /**
-   * Puts `record` back in keyd after it replaced it for a write the database then refused, so
-   * keyd and the database agree on the password again. keyd failing too is logged: the account
-   * then signs in with neither password until the two are brought back in step.
+   * Brings keyd back to the record the database holds after a write keyd went first for and the
+   * database then failed. The database's row is the truth, and it is read again rather than
+   * assumed: a failure can follow a commit whose reply was lost, or another write can have
+   * committed meanwhile, so the record keyd held before is not necessarily the one to put back.
+   * No row means no account, and keyd forgets the name. A commit that lands after this read (this
+   * operation's own, still in flight, or another's) is not covered; that needs keyd to compare
+   * the record it replaces. keyd or
+   * the read failing too is logged: until the two are brought back in step the account signs in
+   * with neither password. The operations that call it run uninterruptibly, so a request whose
+   * client went away still reconciles.
    */
-  const restoreRecord = (userId: string, record: string, operation: string) =>
-    keys.reset({ userId, registrationRecord: record }).pipe(
-      Effect.catchTag('KeyServiceError', (error) =>
-        Effect.sync(() =>
-          logger.error('keyd_restore_after_failed_write', {
-            operation,
-            reason: error.reason,
-            message: error.message,
-          }),
-        ),
+  const reconcileRecord = (userId: string, operation: string) =>
+    findUserById(db, userId).pipe(
+      Effect.flatMap((row) =>
+        row === undefined
+          ? forgetRecord(userId, operation)
+          : keys.reset({ userId, registrationRecord: row.opaque_registration_record }).pipe(
+              Effect.catchTag('KeyServiceError', (error) =>
+                Effect.sync(() =>
+                  logger.error('keyd_restore_after_failed_write', {
+                    operation,
+                    reason: error.reason,
+                    message: error.message,
+                  }),
+                ),
+              ),
+            ),
+      ),
+      Effect.catch((error) =>
+        logWithLoggerEffect(logger, 'error', 'keyd_reconcile_read_failed', {
+          operation,
+          ...errorLogContext(error),
+        }),
       ),
     );
 
@@ -703,9 +722,9 @@ export function createAuthService(
           'This server is not accepting new accounts',
         );
       }
-      if (!flow.registrationAllowed || flow.accountExists) {
-        return yield* invalidCredentials();
-      }
+      // Material is checked before the account's existence, so malformed material gets one
+      // answer for a name that exists and one that does not: the order would otherwise tell a
+      // caller which usernames exist without spending a sign-up.
       const now = yield* Clock.currentTimeMillis;
       const material = yield* validateRegistrationMaterial(
         input,
@@ -716,6 +735,9 @@ export function createAuthService(
         config,
         now,
       );
+      if (!flow.registrationAllowed || flow.accountExists) {
+        return yield* invalidCredentials();
+      }
       // keyd installs the record first: it refuses an account it already holds one for, which
       // also settles two sign-ups racing for one name. A transaction that then fails takes the
       // record back out of keyd, so the name stays free.
@@ -770,10 +792,10 @@ export function createAuthService(
           },
           catch: normalizeAuthInfrastructureError('finish-registration'),
         }),
-      ).pipe(Effect.tapError(() => forgetRecord(flow.userId, 'finish-registration')));
+      ).pipe(Effect.tapError(() => reconcileRecord(flow.userId, 'finish-registration')));
       yield* wakeNotifications;
       return { session, admitted };
-    }),
+    }, Effect.uninterruptible),
 
     verifyLogin: Effect.fnUntraced(function* (input: Parameters<AuthService['verifyLogin']>[0]) {
       const flow = yield* flowStore.consumeStart(input.flowId);
@@ -940,14 +962,10 @@ export function createAuthService(
           },
           catch: normalizeAuthInfrastructureError('change-password'),
         }),
-      ).pipe(
-        Effect.tapError(() =>
-          restoreRecord(browser.userId, current.opaque_registration_record, 'change-password'),
-        ),
-      );
+      ).pipe(Effect.tapError(() => reconcileRecord(browser.userId, 'change-password')));
       if (input.revocation !== null) yield* wakeNotifications;
       return session;
-    }),
+    }, Effect.uninterruptible),
 
     startPasswordChange: Effect.fnUntraced(function* (
       browser: AuthenticatedBrowser,
@@ -1118,11 +1136,7 @@ export function createAuthService(
             ),
           catch: normalizeAuthInfrastructureError('finish-password-reset'),
         }),
-      ).pipe(
-        Effect.tapError(() =>
-          restoreRecord(flow.userId, current.opaque_registration_record, 'finish-password-reset'),
-        ),
-      );
+      ).pipe(Effect.tapError(() => reconcileRecord(flow.userId, 'finish-password-reset')));
       yield* wakeNotifications;
       yield* logWithLoggerEffect(logger, 'info', 'account_password_reset', {
         userId: flow.userId,
@@ -1149,7 +1163,7 @@ export function createAuthService(
           ),
         );
       return reset.session;
-    }),
+    }, Effect.uninterruptible),
 
     refresh: Effect.fnUntraced(function* (cookieHeader: string | null) {
       const parsedCookie = readRefreshCookie(cookieHeader);
