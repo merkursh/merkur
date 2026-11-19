@@ -297,7 +297,17 @@ Every OPRF evaluation under an account's key is a password guess to whoever hold
 keyd counts them itself and the server cannot reset the count: per account, at most 10 attempts
 in any minute and 20 not handed back in any 24 hours, a verified sign-in handing its attempt back.
 A compromised server can therefore guess online at that rate, never offline. The count is an
-fsynced log replayed at start, so a restart does not reset it.
+fsynced log replayed at start, so a restart does not reset it. Every name is counted the same way,
+registered or not, so the budget never answers differently for an account that exists. Counts live
+in an exact table of the 2^20 most recently spent names; a spray of made-up names that fills it
+folds the least recently spent name (none spent within three minutes) into a count-min sketch of
+unrefunded attempts in four-hour slices, rather than refusing new names. The sketch can only
+overcount, so folding never hands an account its spent attempts back, and a name's day count is
+its exact attempts plus its sketch estimate. The sketch's changed slices are saved before the log
+is rewritten, so a crash between the two, or a rewrite deferred for a full disk, counts a folded
+attempt twice, never zero times. The limit is load: from about 750 made-up names a second,
+sustained for a day, fresh names start to read as spent, every name alike, and past about 5,800 a
+second the table refuses every new name alike.
 
 Nothing the server sends decides which evaluations are guesses or which sign-ins verify. keyd
 keeps the SHA-512 digest of each account's current OPAQUE record in a second fsynced log and
