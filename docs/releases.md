@@ -487,7 +487,9 @@ The public site is `apps/site`, served from the app host behind Cloudflare at
 `https://merkur.sh`; `www.merkur.sh` reaches the same server, which answers every path there
 with a 308 to the bare host. The app is a different origin, `https://app.merkur.sh`: the
 app's origin is bound into OPAQUE and delegation, and the site shares nothing with it. The
-site answers one path on the app's behalf, `/install`, with a 308 to the app's installer, so `curl -fsSL merkur.sh/install | sh` works as the page prints it.
+page prints the app's own installer, `curl -fsSL https://app.merkur.sh/install | sh`, and the site
+answers no path on the app's behalf: the script that installs a daemon comes only from a host a
+release deploys, never from the site, which deploys from `main` unsigned.
 [Deploy site](../.github/workflows/deploy-site.yml) runs for each commit of `main` whose CI
 run ends green, and can be dispatched by hand. The app is released only by a tag.
 

@@ -66,7 +66,7 @@ export function llmsText(
     `> ${meta(home, 'name="description"', HOME)}`,
     [
       `- App: ${environment.appOrigin}/`,
-      `- Install on macOS or Linux: \`curl -fsSL ${new URL(environment.siteOrigin).host}/install | sh\``,
+      `- Install on macOS or Linux: \`curl -fsSL ${environment.appOrigin}/install | sh\``,
     ].join('\n'),
     'Questions the home page answers:',
     questions.map(({ question, answer }) => `- **${question}** ${answer}`).join('\n'),

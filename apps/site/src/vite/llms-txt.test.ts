@@ -34,7 +34,7 @@ describe('llms.txt', () => {
 > A terminal & more, free for five machines.
 
 - App: https://app.merkur.sh/
-- Install on macOS or Linux: \`curl -fsSL merkur.sh/install | sh\`
+- Install on macOS or Linux: \`curl -fsSL https://app.merkur.sh/install | sh\`
 
 Questions the home page answers:
 

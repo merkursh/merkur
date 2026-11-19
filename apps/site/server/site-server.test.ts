@@ -158,15 +158,10 @@ function expectSecurityHeaders(response: { headers: { get(name: string): string 
 }
 
 describe('the addresses the server answers without a file', () => {
-  test('/install sends a client to the app’s installer, and takes no body', async () => {
+  test('/install is not the site’s: the installer is only the app’s, which a release signs', async () => {
     const response = await fetch(url('/install'), { redirect: 'manual' });
-    expect(response.status).toBe(308);
-    expect(response.headers.get('location')).toBe(`${API_ORIGIN}/install`);
-    expect(response.headers.get('cache-tag')).toBe('merkur-site-build');
-    expectSecurityHeaders(response);
-    const posted = await fetch(url('/install'), { method: 'POST', redirect: 'manual' });
-    expect(posted.status).toBe(405);
-    expect(posted.headers.get('allow')).toBe('GET, HEAD');
+    expect(response.status).toBe(404);
+    expect(response.headers.get('location')).toBeNull();
   });
 
   test('the www alias answers with the same address on the bare host', async () => {
@@ -176,12 +171,6 @@ describe('the addresses the server answers without a file', () => {
     );
     expect(response.status).toBe(308);
     expect(response.headers.get('location')).toBe('https://merkur.sh/security?from=mail');
-    // Even the installer's address: one hop to the bare host, the next to the app.
-    const install = await rawRequest(
-      port,
-      'GET /install HTTP/1.1\r\nHost: www.merkur.sh\r\nConnection: close\r\n\r\n',
-    );
-    expect(install.headers.get('location')).toBe('https://merkur.sh/install');
   });
 });
 

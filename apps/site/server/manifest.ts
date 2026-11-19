@@ -44,11 +44,7 @@ const CONTENT_TYPE_PATTERN =
 /** Where the server answers the speculation rules it writes from the routes. */
 export const SPECULATION_RULES_PATH = '/speculation-rules.json';
 /** Paths the server answers itself; no manifest entry may shadow them. */
-const RESERVED_PATHS: ReadonlySet<string> = new Set([
-  '/healthz',
-  '/install',
-  SPECULATION_RULES_PATH,
-]);
+const RESERVED_PATHS: ReadonlySet<string> = new Set(['/healthz', SPECULATION_RULES_PATH]);
 const RESERVED_PREFIX = '/analytics/';
 
 export async function readSiteManifest(distDirectory: string): Promise<SiteManifest> {

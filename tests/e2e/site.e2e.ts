@@ -40,7 +40,6 @@ const AFTER_LOAD_RESOURCE =
 
 const REVALIDATED = 'public, max-age=0, s-maxage=31536000';
 const IMMUTABLE = 'public, max-age=31536000, immutable';
-const REDIRECTED = 'public, max-age=3600';
 
 function readManifest(): SiteManifest {
   return parseSiteManifest(
@@ -219,18 +218,13 @@ test.describe('headers', () => {
     expectHeaders(health, { ...security, 'cache-control': 'no-store' });
   });
 
-  test('the installer address answers with the app’s own, for curl to follow', async ({
+  test('the site serves no installer: the page prints the app’s, which a release signs', async ({
     request,
   }) => {
     const response = await request.get('/install', { maxRedirects: 0 });
 
-    expect(response.status()).toBe(308);
-    expectHeaders(response, {
-      ...securityHeaders(readManifest()),
-      location: `${APP_ORIGIN}/install`,
-      'cache-control': REDIRECTED,
-    });
-    expect((await request.post('/install', { maxRedirects: 0 })).status()).toBe(405);
+    expect(response.status()).toBe(404);
+    expect(response.headers().location).toBeUndefined();
   });
 });
 
@@ -990,7 +984,7 @@ test.describe('what moves', () => {
     await copy.click();
     await expect(copy).toHaveText('Copied');
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
-      'curl -fsSL merkur.sh/install | sh',
+      'curl -fsSL https://app.merkur.sh/install | sh',
     );
     // Its press has sprung back before the row is measured again.
     await expect

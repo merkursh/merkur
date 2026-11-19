@@ -49,12 +49,6 @@ const BUILD_CACHE_TAG = { 'cache-tag': 'merkur-site-build' } as const;
 const NO_STORE = 'no-store';
 const HTML_CONTENT_TYPE = 'text/html; charset=utf-8';
 const HEALTH_PATH = '/healthz';
-/**
- * The installer is the app's (`apps/server/src/http/install-script.ts`), but
- * the command the site prints names the site: `curl -fsSL merkur.sh/install`.
- * curl follows this to the app, which serves the script for its own origin.
- */
-const INSTALL_PATH = '/install';
 /** The site has one host. Its `www.` alias answers with the same address on the bare host. */
 const WWW_PREFIX = 'www.';
 const STATUS_PERMANENT_REDIRECT = 308;
@@ -78,9 +72,8 @@ const URL_PATTERN_SYNTAX = /[\\:*?+(){}]/g;
  * the page is whole when the click lands and the passage between pages has
  * both of its ends. A browser that does not read the header fetches nothing.
  *
- * The list is the manifest's routes and nothing else. `/install` answers with a
- * redirect to the app and the analytics paths record a visit, so neither may be
- * fetched on a guess; a route is a document this server holds in memory, and
+ * The list is the manifest's routes and nothing else. The analytics paths record
+ * a visit, so they may not be fetched on a guess; a route is a document this server holds in memory, and
  * rendering one early costs a response it would have sent anyway. A rendered
  * page records nothing until the visitor arrives (`src/main.ts`).
  */
@@ -124,8 +117,6 @@ export interface LoadedSite {
   readonly notFound: StaticResource;
   /** Security headers and `Vary`, on every response the server sends. */
   readonly baseHeaders: Readonly<Record<string, string>>;
-  /** Where `/install` sends a client: the app's own installer. */
-  readonly installLocation: string;
 }
 
 export interface SiteServerOptions {
@@ -222,7 +213,6 @@ export async function loadSite(distDirectory: string, apiOrigin: string): Promis
     resources,
     notFound: await loadDocument(distDirectory, manifest.notFound, base, NOT_FOUND_CACHE_CONTROL),
     baseHeaders: base,
-    installLocation: `${apiOrigin}${INSTALL_PATH}`,
   };
 }
 
@@ -282,11 +272,6 @@ function createSiteFetch(
       return redirect(
         `https://${url.hostname.slice(WWW_PREFIX.length)}${url.pathname}${url.search}`,
       );
-    }
-    if (url.pathname === INSTALL_PATH) {
-      return readOnly
-        ? redirect(site.installLocation)
-        : new Response(null, { status: 405, headers: onlyGetHead });
     }
 
     if (url.pathname === HEALTH_PATH) {
