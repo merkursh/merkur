@@ -528,6 +528,11 @@ mod tests {
             b"msg2",
             &answer
         ));
+    }
+
+    #[test]
+    fn renewal_proofs_are_under_the_current_generation() {
+        let keeper = pending(4);
         let intent = keeper
             .renewal_intent("s", "b", "d", &[9; SESSION_NONCE_BYTES])
             .unwrap();

@@ -152,7 +152,7 @@ pub fn parse_repair(payload: &[u8]) -> Option<(RepairHeader, &[u8])> {
         return None;
     }
     let body = &payload[REPAIR_HEADER_BYTES..];
-    let declared = usize::from(u16::from_be_bytes([payload[2], payload[3]]));
+    let declared = usize::from(u16::from_be_bytes(payload.get(2..4)?.try_into().ok()?));
     if body.len() != repair_body_len(recovery_shards, shard_size) || declared != body.len() {
         return None;
     }
