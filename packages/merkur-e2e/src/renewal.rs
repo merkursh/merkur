@@ -157,6 +157,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_renewal_commitment_binds_an_intent_and_nothing_else() {
+        let intent = build_session_renewal_intent("s", "b", "d", &[1; 64], &[2; 32]).unwrap();
+        let other = build_session_renewal_intent("s", "b", "d", &[1; 64], &[3; 32]).unwrap();
+        let commitment = compute_session_renewal_commitment(&intent).unwrap();
+        assert_ne!(commitment, compute_session_renewal_commitment(&other).unwrap());
+        assert_ne!(commitment, [0; SESSION_COMMITMENT_BYTES]);
+        let expected: [u8; 64] = Sha512::new()
+            .chain_update(COMMITMENT_DOMAIN)
+            .chain_update(&intent)
+            .finalize()
+            .into();
+        assert_eq!(commitment, expected);
+        assert_eq!(
+            compute_session_renewal_commitment(b"not an intent"),
+            Err(SessionCryptoError::InvalidTranscript)
+        );
+    }
+
+    #[test]
+    fn a_refused_renewal_states_no_grant() {
+        let intent = build_session_renewal_intent("s", "b", "d", &[1; 64], &[2; 32]).unwrap();
+        let proof =
+            build_session_renewal_delegation_proof(&intent, "capability", b"certificate").unwrap();
+        let request = build_session_renewal_request_transcript(&proof, b"signature", 7).unwrap();
+        assert!(response_transcript(&request, 0, 0, false).is_ok());
+        assert!(response_transcript(&request, 5, 0, false).is_err(), "an expiry");
+        assert!(response_transcript(&request, 0, 5, false).is_err(), "a generation base");
+        assert!(response_transcript(&request, 5, 5, true).is_ok());
+        assert!(response_transcript(b"other", 5, 5, true).is_err());
+        assert_ne!(
+            response_transcript(&request, 5, 5, true).unwrap(),
+            response_transcript(&request, 5, 6, true).unwrap()
+        );
+    }
+
+    #[test]
     fn renewal_binds_identity_capability_certificate_and_current_generation() {
         let intent = build_session_renewal_intent("s", "b", "d", &[1; 64], &[2; 32]).unwrap();
         let proof =

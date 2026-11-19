@@ -482,6 +482,104 @@ async fn a_client_loss_notice_closes_only_the_attachment_it_names() {
     assert_eq!(webtransport::connection_id_of("wt-pending-x"), None);
 }
 
+/// Sends one client signal through the dataplane's signaling handler.
+async fn deliver(
+    peer: &Arc<str>,
+    payload: &[u8],
+    wt_state: &Option<Arc<RwLock<WebTransportState>>>,
+    registry: &mut PeerRegistry,
+) {
+    let (event_tx, _event_output) = test_event_sink();
+    let mut rebind_telemetry = session::rebind_flow::RebindTelemetry::new(event_tx.clone());
+    let (terminal_event_tx, _terminal_event_rx) = crossbeam_channel::unbounded();
+    let mut terminal = TerminalState::new(80, 24, terminal_event_tx);
+    let network_state = Arc::new(RwLock::new(NetworkState::new()));
+    let (identity_completion_tx, _identity_completion_rx) = mpsc::channel(1);
+    handle_signaling_message(
+        peer,
+        peer,
+        payload,
+        &None,
+        &None,
+        wt_state,
+        &network_state,
+        &event_tx,
+        &mut rebind_telemetry,
+        registry,
+        &mut terminal,
+        0.0,
+        &None,
+        None,
+        &[],
+        true,
+        &identity_completion_tx,
+        None,
+    )
+    .await;
+}
+
+/// A direct-path notice the edge forged (its MAC under a key the edge does not
+/// hold) changes nothing; the browser's own, under the session's traversal key,
+/// does what it says: it releases admission, or closes the attachment it names.
+#[tokio::test]
+async fn only_a_proven_direct_path_notice_reaches_the_handler() {
+    use merkur_wire::signaling::ClientSignal;
+    const REAL_ID: &str = "browser-a";
+    const CURRENT: u64 = 12;
+    let state = wt_state_with_current_connection(REAL_ID, CURRENT);
+    let pair = webtransport::loopback_pair().await;
+    state
+        .write()
+        .await
+        .sessions
+        .insert(REAL_ID.into(), Arc::clone(&pair.daemon));
+    let wt_state = Some(state);
+    let mut peer = PeerDisplayState::new(REAL_ID.into(), PeerTransport::Edge);
+    peer.authenticated = true;
+    peer.signal_session_id = "session-1".into();
+    peer.upgrade_secret = Some([7; 32]);
+    peer.manifest_generation = 3;
+    let mut registry = PeerRegistry::new();
+    registry.peers.insert(REAL_ID.into(), peer);
+    let id: Arc<str> = Arc::from(REAL_ID);
+    let key = merkur_e2e::traversal::TraversalKey::derive(&[7; 32], "session-1").unwrap();
+    let seal = |mut notice: ClientSignal, key: &merkur_e2e::traversal::TraversalKey| {
+        let tag = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(key.mac(false, &notice.direct_transcript().unwrap()));
+        if let ClientSignal::WebtransportAdmissionDone { mac, .. }
+        | ClientSignal::WebtransportDirectLost { mac, .. } = &mut notice
+        {
+            *mac = tag;
+        }
+        notice.to_json().into_bytes()
+    };
+    let forger = merkur_e2e::traversal::TraversalKey::derive(&[8; 32], "session-1").unwrap();
+    let done = ClientSignal::WebtransportAdmissionDone {
+        generation: 3,
+        mac: String::new(),
+    };
+    let lost = ClientSignal::WebtransportDirectLost {
+        temp_peer_id: format!("wt-pending-{CURRENT}"),
+        mac: String::new(),
+    };
+
+    deliver(&id, &seal(done.clone(), &forger), &wt_state, &mut registry).await;
+    deliver(&id, &seal(lost.clone(), &forger), &wt_state, &mut registry).await;
+    assert_eq!(registry.peers[REAL_ID].admission_done_generation, None);
+    assert!(
+        !pair.daemon.is_closed(),
+        "a forged loss notice closes nothing"
+    );
+
+    deliver(&id, &seal(done, &key), &wt_state, &mut registry).await;
+    assert_eq!(registry.peers[REAL_ID].admission_done_generation, Some(3));
+    deliver(&id, &seal(lost, &key), &wt_state, &mut registry).await;
+    assert!(
+        pair.daemon.is_closed(),
+        "the browser's own notice closes its attachment"
+    );
+}
+
 #[tokio::test]
 async fn stale_a_disconnect_after_b_install_cannot_remove_or_demote_b() {
     const REAL_ID: &str = "browser-a";

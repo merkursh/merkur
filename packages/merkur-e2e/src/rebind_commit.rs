@@ -137,6 +137,130 @@ pub fn verify_rebind_final_mac(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A reconciliation request spelled field by field, so each field's tag,
+    /// length and value can be bent on its own.
+    fn spelled(fields: &[(u8, Vec<u8>)]) -> Vec<u8> {
+        let mut out = REQUEST.to_vec();
+        out.push(0);
+        for (tag, value) in fields {
+            out.push(*tag);
+            out.extend_from_slice(&(value.len() as u64).to_be_bytes());
+            out.extend_from_slice(value);
+        }
+        out
+    }
+
+    fn canonical_fields() -> Vec<(u8, Vec<u8>)> {
+        vec![
+            (1, b"s".to_vec()),
+            (2, b"b".to_vec()),
+            (3, b"d".to_vec()),
+            (4, vec![3; 64]),
+            (5, 7u64.to_be_bytes().to_vec()),
+            (6, vec![9; 64]),
+            (7, vec![4; 32]),
+        ]
+    }
+
+    #[test]
+    fn the_attempt_is_read_only_from_a_canonical_request() {
+        let request =
+            build_rebind_reconciliation("s", "b", "d", &[3; 64], 7, &[9; 64], &[4; 32]).unwrap();
+        assert_eq!(request, spelled(&canonical_fields()));
+        assert_eq!(reconciliation_attempt(&request), Some([9; 64]));
+        let other =
+            build_rebind_reconciliation("s", "b", "d", &[3; 64], 7, &[8; 64], &[4; 32]).unwrap();
+        assert_eq!(reconciliation_attempt(&other), Some([8; 64]));
+
+        // Every truncation and any trailing byte is refused.
+        for cut in 0..request.len() {
+            assert_eq!(
+                reconciliation_attempt(&request[..cut]),
+                None,
+                "cut at {cut}"
+            );
+        }
+        let mut trailing = request.clone();
+        trailing.push(0);
+        assert_eq!(reconciliation_attempt(&trailing), None);
+
+        // The domain and its separator are exact.
+        let mut domain = request.clone();
+        domain[0] ^= 1;
+        assert_eq!(reconciliation_attempt(&domain), None);
+        let mut separator = request.clone();
+        separator[REQUEST.len()] = 1;
+        assert_eq!(reconciliation_attempt(&separator), None);
+
+        for index in 0..7 {
+            // A field under another tag.
+            let mut fields = canonical_fields();
+            fields[index].0 = if index == 6 { 1 } else { fields[index].0 + 1 };
+            assert_eq!(
+                reconciliation_attempt(&spelled(&fields)),
+                None,
+                "tag {index}"
+            );
+            // A field one byte longer or shorter, and an empty one.
+            for change in [1isize, -1] {
+                let mut fields = canonical_fields();
+                let value = &mut fields[index].1;
+                if change > 0 {
+                    value.push(0);
+                } else {
+                    value.pop();
+                }
+                let refused = reconciliation_attempt(&spelled(&fields)).is_none();
+                // A one-byte name stays a valid (non-empty) string when grown.
+                assert!(
+                    refused || (index < 3 && change > 0),
+                    "length {index} {change}"
+                );
+            }
+            let mut fields = canonical_fields();
+            fields[index].1.clear();
+            assert_eq!(
+                reconciliation_attempt(&spelled(&fields)),
+                None,
+                "empty {index}"
+            );
+        }
+
+        // A declared length past the end is refused, not trusted.
+        let mut lying = request;
+        let length = REQUEST.len() + 2;
+        lying[length..length + 8].copy_from_slice(&u64::MAX.to_be_bytes());
+        assert_eq!(reconciliation_attempt(&lying), None);
+    }
+
+    #[test]
+    fn a_reconciliation_proof_binds_its_secret_request_and_domain() {
+        let secret = [1; 64];
+        let request =
+            build_rebind_reconciliation("s", "b", "d", &[3; 64], 7, &[2; 64], &[4; 32]).unwrap();
+        let proof = compute_rebind_reconciliation_mac(&secret, &request).unwrap();
+        verify_rebind_reconciliation_mac(&secret, &request, &proof).unwrap();
+        assert!(verify_rebind_reconciliation_mac(&[2; 64], &request, &proof).is_err());
+        let mut forged = proof;
+        forged[63] ^= 1;
+        assert!(verify_rebind_reconciliation_mac(&secret, &request, &forged).is_err());
+        let mut other = request.clone();
+        let last = other.len() - 1;
+        other[last] ^= 1;
+        assert!(verify_rebind_reconciliation_mac(&secret, &other, &proof).is_err());
+        assert_eq!(
+            verify_rebind_reconciliation_mac(&secret, b"merkur-rebind-final\0", &proof),
+            Err(SessionCryptoError::InvalidTranscript)
+        );
+        assert_eq!(
+            compute_rebind_reconciliation_mac(&secret, b"not a request"),
+            Err(SessionCryptoError::InvalidTranscript)
+        );
+        // The request MAC is not the response MAC: the two directions differ.
+        let answer = compute_rebind_reconciliation_response_mac(&secret, &request, 7).unwrap();
+        assert_ne!(answer, proof);
+    }
     #[test]
     fn commit_proofs_bind_attempt_direction_nonce_and_generation() {
         let secret = [1; 64];

@@ -174,6 +174,31 @@ fn authorized_targets(
     Some(targets)
 }
 
+/// Whether a browser's direct-path notice (admission done, direct path lost)
+/// carries the client-direction MAC of this peer's traversal key. The edge
+/// carries signaling, so an unproven notice is the edge's word: acting on it
+/// would let a relay close the direct path or release router admission early.
+pub(crate) fn client_notice_proven(
+    peer: &PeerDisplayState,
+    notice: &merkur_wire::signaling::ClientSignal,
+) -> bool {
+    use merkur_wire::signaling::ClientSignal;
+    let (ClientSignal::WebtransportAdmissionDone { mac, .. }
+    | ClientSignal::WebtransportDirectLost { mac, .. }) = notice
+    else {
+        return false;
+    };
+    let (Some(secret), Some(transcript), Some(tag)) = (
+        peer.upgrade_secret.as_ref(),
+        notice.direct_transcript(),
+        decode::<64>(mac),
+    ) else {
+        return false;
+    };
+    TraversalKey::derive(secret, &peer.signal_session_id)
+        .is_ok_and(|key| key.verifies(false, &transcript, &tag))
+}
+
 pub(crate) async fn accept_snapshot(
     wt_state: &Option<Arc<RwLock<WebTransportState>>>,
     network_state: &Arc<RwLock<NetworkState>>,
@@ -746,6 +771,72 @@ mod tests {
         delayed.receipt_key = URL_SAFE_NO_PAD.encode([8; 32]);
         assert!(!register(&mut peer, &delayed));
         assert!(!running.is_finished());
+    }
+
+    #[test]
+    fn a_direct_path_notice_is_acted_on_only_with_the_clients_traversal_mac() {
+        use merkur_wire::signaling::ClientSignal;
+        let peer = peer();
+        let key = TraversalKey::derive(
+            peer.upgrade_secret.as_ref().unwrap(),
+            &peer.signal_session_id,
+        )
+        .unwrap();
+        let seal = |mut notice: ClientSignal, daemon: bool| {
+            let tag = URL_SAFE_NO_PAD.encode(key.mac(daemon, &notice.direct_transcript().unwrap()));
+            if let ClientSignal::WebtransportAdmissionDone { mac, .. }
+            | ClientSignal::WebtransportDirectLost { mac, .. } = &mut notice
+            {
+                *mac = tag;
+            }
+            notice
+        };
+        let lost = ClientSignal::WebtransportDirectLost {
+            temp_peer_id: "wt-pending-7".into(),
+            mac: String::new(),
+        };
+        let done = ClientSignal::WebtransportAdmissionDone {
+            generation: 3,
+            mac: String::new(),
+        };
+        for notice in [lost, done] {
+            assert!(client_notice_proven(&peer, &seal(notice.clone(), false)));
+            assert!(
+                !client_notice_proven(&peer, &notice),
+                "an edge without the key cannot send one"
+            );
+            assert!(
+                !client_notice_proven(&peer, &seal(notice.clone(), true)),
+                "the daemon's own direction is not the client's"
+            );
+        }
+        // A MAC binds the attachment it names: one lifted onto another id fails.
+        let ClientSignal::WebtransportDirectLost { mac, .. } = seal(
+            ClientSignal::WebtransportDirectLost {
+                temp_peer_id: "wt-pending-7".into(),
+                mac: String::new(),
+            },
+            false,
+        ) else {
+            unreachable!()
+        };
+        assert!(!client_notice_proven(
+            &peer,
+            &ClientSignal::WebtransportDirectLost {
+                temp_peer_id: "wt-pending-8".into(),
+                mac,
+            }
+        ));
+        let mut without_secret = peer;
+        without_secret.upgrade_secret = None;
+        let proven = seal(
+            ClientSignal::WebtransportAdmissionDone {
+                generation: 3,
+                mac: String::new(),
+            },
+            false,
+        );
+        assert!(!client_notice_proven(&without_secret, &proven));
     }
 
     #[tokio::test]

@@ -638,12 +638,47 @@ fn direct_lost(actions: &[Action]) -> Vec<String> {
             else {
                 return None;
             };
-            let ClientSignal::WebtransportDirectLost { temp_peer_id } = signal(action) else {
+            let ClientSignal::WebtransportDirectLost { temp_peer_id, .. } = signal(action) else {
                 return None;
             };
             Some(temp_peer_id)
         })
         .collect()
+}
+
+/// Whether every direct-path notice in `actions` carries the client-direction
+/// MAC of the traversal key from `direct_upgrade_secret`, and at least one is
+/// there: the daemon acts on none without it.
+fn notices_proven(direct_upgrade_secret: &[u8; 32], actions: &[Action]) -> bool {
+    let key =
+        merkur_e2e::traversal::TraversalKey::derive(direct_upgrade_secret, "session-1").unwrap();
+    let notices: Vec<ClientSignal> = actions
+        .iter()
+        .filter(|action| {
+            matches!(
+                action,
+                Action::SendReliable {
+                    channel: CHANNEL_SIGNALING,
+                    ..
+                }
+            )
+        })
+        .map(signal)
+        .filter(|notice| notice.direct_transcript().is_some())
+        .collect();
+    !notices.is_empty()
+        && notices.iter().all(|notice| {
+            let (ClientSignal::WebtransportDirectLost { mac, .. }
+            | ClientSignal::WebtransportAdmissionDone { mac, .. }) = notice
+            else {
+                return false;
+            };
+            let Ok(tag) = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(mac) else {
+                return false;
+            };
+            let transcript = notice.direct_transcript().unwrap();
+            key.verifies(false, &transcript, &tag) && !key.verifies(true, &transcript, &tag)
+        })
 }
 
 fn adopted() -> (Harness, NoiseTransport, ConnId) {
@@ -807,6 +842,10 @@ fn a_lost_direct_path_hands_input_back_to_the_relay_and_races_again() {
         ("lost", Some("host4"))
     );
     assert_eq!(direct_lost(&actions), vec![TEMP_PEER.to_string()]);
+    assert!(
+        notices_proven(&harness.lineage.direct_upgrade_secret, &actions),
+        "the notice carries the client-direction traversal MAC"
+    );
     // The unacknowledged keystroke goes out again on the relay, whole.
     let relayed: Vec<Action> = actions
         .iter()

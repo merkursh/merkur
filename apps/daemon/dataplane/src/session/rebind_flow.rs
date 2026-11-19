@@ -210,7 +210,10 @@ fn admissible(
     // checked below, plus the bounds in this function. An attacker holding that
     // secret could complete a rebind against an armed window just as easily, so
     // the window adds no security here — only a race.
-    if !peer.authenticated {
+    // A rebind replaces an established session's keys, so it waits for genesis
+    // Noise to complete, as renewal and reconcile do: before the genesis final,
+    // the one-use responder it would displace is the genesis one.
+    if !peer.authenticated || peer.noise.is_none() {
         return Err(RebindRefusal::NotRebinding);
     }
     // A direct carrier is deliberately NOT an exclusion. Its liveness verdict
@@ -243,6 +246,22 @@ fn admissible(
         return Err(RebindRefusal::GenerationBudgetExhausted);
     }
     Ok(())
+}
+
+/// Whether the authorization that admitted a rebind's first flight still holds
+/// when its final arrives: the lineage epoch has not ended and the control link,
+/// over which revocations arrive, is still fresh. The final can land up to an
+/// in-flight lifetime after flight 1, and the key cut it triggers is the
+/// rebind's effect, so it is checked again there.
+pub(crate) fn still_authorized(
+    rebind: &crate::connection::RebindState,
+    control_link_fresh: bool,
+    now_ms: f64,
+) -> bool {
+    control_link_fresh
+        && !rebind
+            .authorization
+            .expired(crate::auth::unix_time_ms().unwrap_or(u64::MAX), now_ms)
 }
 
 /// Events this outcome channel will admit per heartbeat tick.
@@ -540,6 +559,10 @@ pub(crate) async fn handle_session_rebind(
     // ends. A replay leaves it `None`: the responder that produced the retained
     // message 2 is already on the peer, and rebuilding would strand it.
     let mut peer_handshake: Option<crate::e2e::NoiseHandshake> = None;
+    // A fresh attempt's flight, installed with its responder only once every
+    // fallible step of the answer has succeeded: a refusal in between leaves the
+    // previous attempt's flight paired with the previous attempt's responder.
+    let mut new_flight: Option<InFlightRebind> = None;
     let replay = rebind
         .in_flight
         .as_mut()
@@ -648,7 +671,7 @@ pub(crate) async fn handle_session_rebind(
             // handshake completes. The message-2 bytes are retained with it so a
             // verbatim repeat is answered identically rather than with a fresh
             // ephemeral the retained responder could never finish.
-            rebind.in_flight = Some(InFlightRebind {
+            new_flight = Some(InFlightRebind {
                 candidate: candidate.map(Arc::downgrade),
                 request_digest,
                 daemon_nonce,
@@ -698,6 +721,9 @@ pub(crate) async fn handle_session_rebind(
     // generation on a proof alone, which is exactly the replay this design
     // avoids. A replay leaves `peer_handshake` as `None` and therefore leaves
     // the responder that produced the retained message 2 exactly where it is.
+    if let Some(flight) = new_flight {
+        rebind.in_flight = Some(flight);
+    }
     let lineage_age_ms = (now_ms - rebind.genesis_at_ms).max(0.0);
     let answered_fresh = peer_handshake.is_some();
     if let Some(handshake) = peer_handshake {
@@ -842,11 +868,16 @@ pub(crate) fn commit_rebind(
         .max(0.0)
         .min(f64::from(u32::MAX)) as u32;
     peer.native_traversal = None;
-    peer.upgrade_secret = Some(*flight.successor.direct_upgrade_secret());
-    let successor_secret = *flight.successor.rebind_secret();
-    // Overwrite in place: assigning would drop the predecessor without
-    // zeroizing, and this is the byte string the whole lineage rests on.
-    rebind.secret.copy_from_slice(&successor_secret);
+    // Both secrets are overwritten in place, never assigned: an assignment
+    // drops the predecessor without wiping it, and a copy through a local
+    // leaves one on the stack.
+    match peer.upgrade_secret.as_mut() {
+        Some(secret) => secret.copy_from_slice(flight.successor.direct_upgrade_secret()),
+        None => peer.upgrade_secret = Some(*flight.successor.direct_upgrade_secret()),
+    }
+    rebind
+        .secret
+        .copy_from_slice(flight.successor.rebind_secret());
     rebind.counter = rebind.counter.saturating_add(1);
     rebind.highest_attempt = 0;
     rebind.pending_refusal = None;
@@ -1121,6 +1152,42 @@ mod tests {
             .unwrap()
     }
 
+    #[test]
+    fn a_key_cut_needs_the_authorization_flight_one_was_admitted_under() {
+        let peer = rebindable_peer(0.0);
+        let lineage = peer.rebind.as_ref().unwrap();
+        assert!(still_authorized(lineage, true, 1.0));
+        assert!(
+            !still_authorized(lineage, false, 1.0),
+            "a stale control link"
+        );
+        let mut expired = rebindable_peer(0.0);
+        let wall = crate::auth::unix_time_ms().unwrap();
+        expired.rebind.as_mut().unwrap().authorization =
+            crate::session::authorization_epoch::AuthorizationEpoch::new(
+                wall - 1,
+                [0; 64],
+                wall - 2,
+                0.0,
+            );
+        assert!(
+            !still_authorized(expired.rebind.as_ref().unwrap(), true, 1.0),
+            "an ended epoch"
+        );
+    }
+
+    #[test]
+    fn a_rebind_before_genesis_noise_completes_is_refused() {
+        let mut peer = rebindable_peer(0.0);
+        peer.noise = None;
+        assert_eq!(
+            admissible(&peer, true, 1.0),
+            Err(RebindRefusal::NotRebinding)
+        );
+        peer.noise = Some(established_noise_pair().0);
+        assert_eq!(admissible(&peer, true, 1.0), Ok(()));
+    }
+
     fn rebindable_peer(now_ms: f64) -> PeerDisplayState {
         let mut peer = PeerDisplayState::new("browser-node".into(), PeerTransport::Edge);
         peer.authenticated = true;
@@ -1147,6 +1214,8 @@ mod tests {
             deadline_ms: now_ms + SessionPolicy::REBIND_WINDOW_MS as f64,
             rebinds_used: 0,
         });
+        // Genesis Noise has completed: a rebind replaces an established session.
+        peer.noise = Some(established_noise_pair().0);
         peer
     }
 

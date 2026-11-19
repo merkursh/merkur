@@ -55,12 +55,24 @@ pub enum ClientSignal {
     WebtransportUpgradeInit(WebtransportUpgradeInit),
     WebtransportUpgradeProof(WebtransportUpgradeProof),
     WebtransportOutcome(WebtransportOutcome),
-    WebtransportAdmissionDone { generation: u64 },
+    /// The client has dialled what the manifest of `generation` offered, so the
+    /// daemon may release its router admission. MACed under the client
+    /// direction of the session's traversal key, like everything else that
+    /// steers the direct path: the edge carries signaling and could otherwise
+    /// release admission before the browser dials.
+    WebtransportAdmissionDone {
+        generation: u64,
+        mac: String,
+    },
     /// The client retired its adopted direct attachment, named by the
     /// provisional id its challenge carried. A dead path delivers no close, so
     /// the daemon learns of it here, on signaling, and retires exactly that
-    /// attachment; a successor adopted meanwhile has another id.
-    WebtransportDirectLost { temp_peer_id: String },
+    /// attachment; a successor adopted meanwhile has another id. MACed as
+    /// above: unproven, the edge could close every direct path it saw come up.
+    WebtransportDirectLost {
+        temp_peer_id: String,
+        mac: String,
+    },
     NetworkChange(NetworkChange),
     SignalingPong {},
     DataAttach(DataClaim),
@@ -430,8 +442,12 @@ impl ClientSignal {
                         .bytes()
                         .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
             }
-            Self::WebtransportAdmissionDone { generation } => *generation <= MAX_SAFE_INTEGER,
-            Self::WebtransportDirectLost { temp_peer_id } => is_temp_peer_id(temp_peer_id),
+            Self::WebtransportAdmissionDone { generation, mac } => {
+                *generation <= MAX_SAFE_INTEGER && exact(mac, SESSION_REBIND_MAC_BYTES)
+            }
+            Self::WebtransportDirectLost { temp_peer_id, mac } => {
+                is_temp_peer_id(temp_peer_id) && exact(mac, SESSION_REBIND_MAC_BYTES)
+            }
             Self::WebtransportOutcome(report) => {
                 let winner_matches = match report.outcome.as_str() {
                     // `lost` is a path that carried traffic and then died, so it
@@ -1331,10 +1347,7 @@ mod tests {
         }
         let mut remacced = manifest();
         remacced["mac"] = serde_json::json!("B".repeat(85) + "A");
-        assert_eq!(
-            daemon(remacced).unwrap().direct_transcript().unwrap(),
-            base
-        );
+        assert_eq!(daemon(remacced).unwrap().direct_transcript().unwrap(), base);
         let punch = |outcome: &str| {
             daemon(serde_json::json!({
                 "type": "webtransport_punch",
@@ -1347,7 +1360,11 @@ mod tests {
             .unwrap()
         };
         assert_ne!(punch("dispatched"), punch("refused"));
-        assert_ne!(punch("dispatched"), base, "domain-separated from a manifest");
+        assert_ne!(
+            punch("dispatched"),
+            base,
+            "domain-separated from a manifest"
+        );
     }
 
     #[test]
@@ -1452,23 +1469,59 @@ mod tests {
     }
 
     #[test]
-    fn a_lost_direct_attachment_is_named_by_its_challenge_id() {
-        let lost = |temp: &str| {
+    fn a_lost_direct_attachment_is_named_by_its_challenge_id_and_carries_a_mac() {
+        let mac = "A".repeat(86);
+        let lost = |temp: &str, mac: &str| {
             ClientSignal::parse(
-                serde_json::json!({ "type": "webtransport_direct_lost", "temp_peer_id": temp })
-                    .to_string()
-                    .as_bytes(),
+                serde_json::json!({
+                    "type": "webtransport_direct_lost",
+                    "temp_peer_id": temp,
+                    "mac": mac,
+                })
+                .to_string()
+                .as_bytes(),
             )
         };
         assert_eq!(
-            lost("wt-pending-3"),
+            lost("wt-pending-3", &mac),
             Some(ClientSignal::WebtransportDirectLost {
-                temp_peer_id: "wt-pending-3".into()
+                temp_peer_id: "wt-pending-3".into(),
+                mac: mac.clone(),
             })
         );
         for temp in ["wt-pending-03", "wt-pending-", "peer-3"] {
-            assert_eq!(lost(temp), None, "{temp}");
+            assert_eq!(lost(temp, &mac), None, "{temp}");
         }
+        assert_eq!(lost("wt-pending-3", "short"), None, "a MAC is 64 bytes");
+        let unproven = ClientSignal::parse(
+            br#"{"type":"webtransport_direct_lost","temp_peer_id":"wt-pending-3"}"#,
+        );
+        assert_eq!(unproven, None, "an unproven notice is not a signal");
+    }
+
+    #[test]
+    fn direct_notices_bind_their_fields_and_purpose() {
+        let lost = |temp: &str| ClientSignal::WebtransportDirectLost {
+            temp_peer_id: temp.into(),
+            mac: String::new(),
+        };
+        let done = |generation| ClientSignal::WebtransportAdmissionDone {
+            generation,
+            mac: String::new(),
+        };
+        let transcripts = [
+            lost("wt-pending-3").direct_transcript(),
+            lost("wt-pending-4").direct_transcript(),
+            done(3).direct_transcript(),
+            done(4).direct_transcript(),
+        ];
+        for (index, transcript) in transcripts.iter().enumerate() {
+            assert!(transcript.is_some());
+            for other in &transcripts[index + 1..] {
+                assert_ne!(transcript, other);
+            }
+        }
+        assert_eq!(ClientSignal::SignalingPong {}.direct_transcript(), None);
     }
 
     #[test]
@@ -1525,9 +1578,9 @@ mod tests {
         );
         for _ in 0..100_000 {
             if raw {
-                drop(std::hint::black_box(serde_json::from_slice::<ClientSignal>(
-                    std::hint::black_box(json.as_bytes()),
-                )));
+                drop(std::hint::black_box(
+                    serde_json::from_slice::<ClientSignal>(std::hint::black_box(json.as_bytes())),
+                ));
             } else {
                 std::hint::black_box(ClientSignal::parse(std::hint::black_box(json.as_bytes())));
             }

@@ -278,8 +278,10 @@ then leaving the path. The whole exchange after issuance is three flights.
    transcript includes a digest of the verified delegation proof, so the signatures and the key
    derivation bind the authorization chain. The browser requires both signatures before it
    decapsulates.
-8. Both ends run HKDF-SHA-512 over the ML-KEM shared secret and the signed response transcript.
-   Independent labels derive the Noise PSK and the direct-upgrade key. **Flight 3** is Noise
+8. Both ends run HKDF-SHA-512 over the ML-KEM shared secret, salted with the signed response
+   transcript and the daemon's ML-DSA signature, which yields the Noise PSK. The direct-upgrade
+   key and the rebind secret come from a second HKDF that also mixes in the Noise chaining-key
+   checkpoint after message 2. **Flight 3** is Noise
    message 3 of `Noise_XXpsk3_25519_ChaChaPoly_SHA512`. The prologue binds the session id, the
    canonical `daemonId`, and the request transcript hash. Terminal channels open only after Noise
    is established.
@@ -990,8 +992,10 @@ QUIC connection open until the idle timeout, and every sealed frame would ride i
 Each heartbeat ping goes out on both providers (`IncumbentLink`). When the relay answers a ping
 whose copy the adopted path carried, the adopted path has one RTO more to answer it; silence
 past that retires the path: the client closes it, falls back to the relay, races again, and
-sends `webtransport_direct_lost` `{temp_peer_id}` on signaling, since a close on the dead path
-never arrives. The daemon closes the session only while the registry still holds that exact
+sends `webtransport_direct_lost` `{temp_peer_id, mac}` on signaling, since a close on the dead path
+never arrives. The MAC is the client direction of the session's traversal key over the notice
+(`ClientSignal::direct_transcript`), as is `webtransport_admission_done`'s: the edge carries
+signaling, and the daemon acts on neither notice without it. The daemon closes the session only while the registry still holds that exact
 connection (`wt-pending-{connection_id}`), so a notice that crosses a successor's upgrade leaves
 the successor serving.
 

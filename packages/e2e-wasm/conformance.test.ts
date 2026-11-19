@@ -398,7 +398,6 @@ describe('e2e-wasm wire conformance', () => {
       const rejected = new e2eWasm.SessionClientBootstrap(new Uint8Array(64).fill(0x11));
       expect(() =>
         rejected.complete(
-          encapsulated.cipherText,
           daemonIdentity.publicKey,
           p256Key,
           mldsa ?? new Uint8Array(),
@@ -411,7 +410,6 @@ describe('e2e-wasm wire conformance', () => {
       rejected.free();
     }
     const firstOutput = first.complete(
-      encapsulated.cipherText,
       daemonIdentity.publicKey,
       p256Key,
       signature,
@@ -431,7 +429,6 @@ describe('e2e-wasm wire conformance', () => {
     expect(keeper.counter).toBe(0n);
     expect(() =>
       first.complete(
-        encapsulated.cipherText,
         daemonIdentity.publicKey,
         p256Key,
         signature,

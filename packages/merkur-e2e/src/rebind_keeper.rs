@@ -41,8 +41,8 @@ struct PendingRebind {
 pub struct RebindOutcome {
     /// `noise_psk[32] || direct_upgrade_secret[32]`.
     pub transport_secrets: zeroize::Zeroizing<[u8; 2 * SESSION_SECRET_BYTES]>,
-    /// SHA-512 of the rebind response transcript, bound into the successor
-    /// Noise prologue exactly as the genesis response digest is.
+    /// SHA-512 of the rebind response transcript. The successor's Noise
+    /// prologue binds the request preamble, not this digest.
     pub prologue_digest: [u8; 64],
 }
 
@@ -343,8 +343,8 @@ impl RebindKeeper {
     }
 
     /// Commits the tentative successor and wipes its predecessor. Call it only
-    /// on proof the daemon committed too: the first inbound frame that opens
-    /// under the successor generation.
+    /// on proof the daemon committed too: its verified
+    /// `session_rebind_reconciled` naming the successor.
     pub fn promote(&mut self) -> Result<(), SessionCryptoError> {
         let pending = self
             .pending
@@ -377,3 +377,242 @@ impl Drop for RebindKeeper {
 
 #[cfg(kani)]
 mod proofs;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CURRENT: [u8; SESSION_REBIND_SECRET_BYTES] = [0x11; SESSION_REBIND_SECRET_BYTES];
+    const SUCCESSOR: [u8; SESSION_REBIND_SECRET_BYTES] = [0x22; SESSION_REBIND_SECRET_BYTES];
+    const ATTEMPT: [u8; 64] = [0x33; 64];
+
+    fn keeper() -> RebindKeeper {
+        RebindKeeper::from_session(&CURRENT, b"merkur-response\0genesis").unwrap()
+    }
+
+    /// A keeper at generation `counter` holding a tentative successor, as a
+    /// verified answer leaves it.
+    fn pending(counter: u64) -> RebindKeeper {
+        let mut keeper = keeper();
+        keeper.counter = counter;
+        keeper.pending = Some(PendingRebind {
+            secret: SUCCESSOR,
+            counter: counter + 1,
+            attempt: ATTEMPT,
+        });
+        keeper
+    }
+
+    fn keeper_at(counter: u64) -> RebindKeeper {
+        let mut keeper = keeper();
+        keeper.counter = counter;
+        keeper
+    }
+
+    fn reconciliation(keeper: &RebindKeeper) -> Vec<u8> {
+        keeper
+            .reconciliation_transcript("s", "b", "d", &[4; 32])
+            .unwrap()
+    }
+
+    #[test]
+    fn a_fresh_keeper_holds_generation_zero_and_no_successor() {
+        let keeper = keeper();
+        assert_eq!(keeper.counter(), 0);
+        assert!(!keeper.has_pending());
+        assert_eq!(keeper.pending_attempt_digest(), None);
+        assert!(
+            keeper
+                .reconciliation_transcript("s", "b", "d", &[4; 32])
+                .is_err()
+        );
+        assert!(keeper.final_mac(b"msg3").is_err());
+        assert!(keeper.reconciliation_mac(b"x", true).is_err());
+        // The genesis final is MACed under generation zero with the lineage.
+        assert_eq!(
+            keeper.genesis_final_mac(b"msg3").unwrap(),
+            crate::compute_rebind_final_mac(&CURRENT, &keeper.lineage, b"msg3").unwrap()
+        );
+    }
+
+    #[test]
+    fn every_proof_is_under_the_generation_it_belongs_to() {
+        let keeper = pending(4);
+        assert_eq!(keeper.counter(), 4);
+        assert!(keeper.has_pending());
+        assert_eq!(keeper.pending_attempt_digest(), Some(&ATTEMPT));
+        assert!(keeper.genesis_final_mac(b"msg3").is_err(), "not at genesis");
+        // Either condition alone ends the genesis final: a later generation, or
+        // a successor in flight at generation zero.
+        assert!(
+            pending(0).genesis_final_mac(b"msg3").is_err(),
+            "a successor in flight"
+        );
+        let mut later = keeper_at(3);
+        later.pending = None;
+        assert!(
+            later.genesis_final_mac(b"msg3").is_err(),
+            "a later generation"
+        );
+        assert_eq!(
+            keeper.final_mac(b"msg3").unwrap(),
+            crate::compute_rebind_final_mac(&SUCCESSOR, &ATTEMPT, b"msg3").unwrap()
+        );
+        let request = reconciliation(&keeper);
+        assert_eq!(
+            crate::rebind_commit::reconciliation_attempt(&request),
+            Some(ATTEMPT)
+        );
+        assert_eq!(
+            keeper.reconciliation_mac(&request, false).unwrap(),
+            crate::compute_rebind_reconciliation_mac(&CURRENT, &request).unwrap()
+        );
+        assert_eq!(
+            keeper.reconciliation_mac(&request, true).unwrap(),
+            crate::compute_rebind_reconciliation_mac(&SUCCESSOR, &request).unwrap()
+        );
+        let transcript = keeper
+            .request_transcript(
+                "s",
+                "b",
+                "d",
+                2,
+                &[5; 32],
+                &[6; ML_KEM_ENCAPSULATION_KEY_BYTES],
+            )
+            .unwrap();
+        assert_eq!(
+            transcript,
+            crate::build_rebind_request_transcript(
+                "s",
+                "b",
+                "d",
+                4,
+                2,
+                &keeper.lineage,
+                &[5; 32],
+                &[6; ML_KEM_ENCAPSULATION_KEY_BYTES]
+            )
+            .unwrap()
+        );
+        assert_eq!(
+            keeper.request_mac(&transcript).unwrap(),
+            crate::compute_rebind_request_mac(&CURRENT, &transcript).unwrap()
+        );
+        let bound = crate::bind_rebind_request_msg1(&transcript, b"msg1").unwrap();
+        let refusal =
+            crate::compute_rebind_refusal_mac(&CURRENT, &bound, "lineage_expired").unwrap();
+        assert!(keeper.verify_refusal(&bound, "lineage_expired", &refusal));
+        assert!(!keeper.verify_refusal(&bound, "control_link_stale", &refusal));
+        let response = crate::build_rebind_response_transcript(
+            &bound,
+            &[7; SESSION_NONCE_BYTES],
+            &[8; ML_KEM_CIPHERTEXT_BYTES],
+            9,
+        )
+        .unwrap();
+        let answer = crate::compute_rebind_response_mac(&CURRENT, &response, b"msg2").unwrap();
+        assert!(keeper.verify_response(
+            &bound,
+            &[7; SESSION_NONCE_BYTES],
+            &[8; ML_KEM_CIPHERTEXT_BYTES],
+            9,
+            b"msg2",
+            &answer
+        ));
+        assert!(!keeper.verify_response(
+            &bound,
+            &[7; SESSION_NONCE_BYTES],
+            &[8; ML_KEM_CIPHERTEXT_BYTES],
+            10,
+            b"msg2",
+            &answer
+        ));
+        let intent = keeper
+            .renewal_intent("s", "b", "d", &[9; SESSION_NONCE_BYTES])
+            .unwrap();
+        assert_eq!(
+            intent,
+            crate::build_session_renewal_intent("s", "b", "d", &keeper.lineage, &[9; 32]).unwrap()
+        );
+        let proof = crate::build_session_renewal_delegation_proof(&intent, "c", b"cert").unwrap();
+        let renewal = keeper.renewal_request(&proof, b"signature").unwrap();
+        assert_eq!(
+            renewal,
+            crate::build_session_renewal_request_transcript(&proof, b"signature", 4).unwrap()
+        );
+        assert_eq!(
+            keeper.renewal_mac(&renewal).unwrap(),
+            crate::compute_session_renewal_request_mac(&CURRENT, &renewal).unwrap()
+        );
+        let granted =
+            crate::compute_session_renewal_response_mac(&CURRENT, &renewal, 50, 4, true).unwrap();
+        assert!(keeper.verify_renewal(&renewal, 50, 4, true, &granted));
+        assert!(!keeper.verify_renewal(&renewal, 51, 4, true, &granted));
+    }
+
+    #[test]
+    fn attempts_count_up_from_one_and_restart_at_promotion() {
+        let mut keeper = pending(0);
+        assert_eq!(keeper.begin_attempt(), 1);
+        assert_eq!(keeper.begin_attempt(), 2);
+        keeper.promote().unwrap();
+        assert_eq!(keeper.counter(), 1);
+        assert_eq!(keeper.begin_attempt(), 1);
+        assert!(keeper.promote().is_err(), "nothing left to promote");
+    }
+
+    #[test]
+    fn reconcile_settles_only_its_own_attempt_under_a_proven_answer() {
+        // The current generation's answer cancels the successor.
+        let mut keeper = pending(4);
+        let request = reconciliation(&keeper);
+        let cancel =
+            crate::compute_rebind_reconciliation_response_mac(&CURRENT, &request, 4).unwrap();
+        assert!(
+            !keeper.reconcile(&request, 4, &[0; 64]),
+            "an unproven answer"
+        );
+        assert!(keeper.has_pending());
+        assert!(keeper.reconcile(&request, 4, &cancel));
+        assert!(!keeper.has_pending());
+        assert_eq!(keeper.counter(), 4);
+        assert_eq!(keeper.secret, CURRENT);
+
+        // The successor's answer commits it.
+        let mut keeper = pending(4);
+        let commit =
+            crate::compute_rebind_reconciliation_response_mac(&SUCCESSOR, &request, 5).unwrap();
+        assert!(
+            !keeper.reconcile(&request, 4, &commit),
+            "under the wrong generation"
+        );
+        assert!(keeper.reconcile(&request, 5, &commit));
+        assert_eq!(keeper.counter(), 5);
+        assert_eq!(keeper.secret, SUCCESSOR);
+        assert!(!keeper.has_pending());
+
+        // Another generation, or another attempt, settles nothing.
+        let mut keeper = pending(4);
+        let other =
+            crate::compute_rebind_reconciliation_response_mac(&CURRENT, &request, 6).unwrap();
+        assert!(!keeper.reconcile(&request, 6, &other));
+        let foreign = crate::build_rebind_reconciliation(
+            "s",
+            "b",
+            "d",
+            &keeper.lineage,
+            4,
+            &[0x44; 64],
+            &[4; 32],
+        )
+        .unwrap();
+        let foreign_mac =
+            crate::compute_rebind_reconciliation_response_mac(&CURRENT, &foreign, 4).unwrap();
+        assert!(!keeper.reconcile(&foreign, 4, &foreign_mac));
+        assert!(keeper.has_pending());
+        // With nothing pending there is nothing to reconcile.
+        keeper.abandon();
+        assert!(!keeper.reconcile(&request, 4, &cancel));
+    }
+}

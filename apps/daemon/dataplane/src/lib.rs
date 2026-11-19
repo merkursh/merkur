@@ -5092,6 +5092,7 @@ async fn handle_signaling_message(
                 rebind_telemetry,
                 now_ms,
                 candidate,
+                control_link_fresh,
             )
             .await;
             action.wake_display_flush = completed.is_some();
@@ -5160,11 +5161,12 @@ async fn handle_signaling_message(
 
         ClientSignal::SignalingPong {} => {}
 
-        ClientSignal::WebtransportAdmissionDone { generation } => {
-            if let Some(peer) = peers
-                .get_mut(effective_peer_id)
-                .filter(|peer| peer.authenticated && peer.manifest_generation == *generation)
-            {
+        ClientSignal::WebtransportAdmissionDone { generation, .. } => {
+            if let Some(peer) = peers.get_mut(effective_peer_id).filter(|peer| {
+                peer.authenticated
+                    && peer.manifest_generation == *generation
+                    && webtransport::native_traversal::client_notice_proven(peer, &signal)
+            }) {
                 peer.admission_done_generation = Some(*generation);
                 if let Some(state) = wt_state
                     && let Some(requests) = &state.read().await.admission_requests
@@ -5177,8 +5179,10 @@ async fn handle_signaling_message(
         }
         // A dead direct path delivers no close; the client says which
         // attachment it retired, and only that one closes here.
-        ClientSignal::WebtransportDirectLost { temp_peer_id } => {
-            if is_authenticated_peer(peers, effective_peer_id)
+        ClientSignal::WebtransportDirectLost { temp_peer_id, .. } => {
+            if peers
+                .get(effective_peer_id)
+                .is_some_and(|peer| peer.authenticated && webtransport::native_traversal::client_notice_proven(peer, &signal))
                 && let Some(wt) = wt_state
                 && let Some(connection_id) = webtransport::connection_id_of(temp_peer_id)
                 && webtransport::close_peer_if_current(
@@ -5235,6 +5239,7 @@ async fn handle_noise_final(
     rebind_telemetry: &mut session::rebind_flow::RebindTelemetry,
     now_ms: f64,
     candidate: Option<&Arc<edge_candidate::CandidateReply>>,
+    control_link_fresh: bool,
 ) -> Option<std::collections::VecDeque<PeerMessage>> {
     // A genesis `noise_final` or a rebind's `rebind_final`, each with its MAC.
     let (data, mac, rebind) = match final_flight {
@@ -5287,6 +5292,22 @@ async fn handle_noise_final(
         _ => return None,
     };
     if proven.is_err() {
+        return None;
+    }
+    // A proven final cuts the keys only while the authorization that admitted
+    // its first flight still holds; otherwise the attempt ends and the
+    // incumbent stays.
+    if rebind && !session::rebind_flow::still_authorized(lineage, control_link_fresh, now_ms) {
+        if let Some(peer) = peers.get_mut(effective_peer_id) {
+            info!(
+                peer = effective_peer_id,
+                "rebind final after its authorization lapsed; dropped"
+            );
+            if let Some(lineage) = peer.rebind.as_mut() {
+                lineage.in_flight = None;
+            }
+            peer.noise_handshake = None;
+        }
         return None;
     }
     let Some(pending) = peers

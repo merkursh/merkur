@@ -1201,6 +1201,122 @@ mod tests {
         )
     }
 
+    /// Attack matrix, reflection: a frame fed back to the side that sealed it
+    /// does not open there, on either sub-lane, so an on-path party cannot
+    /// echo a peer's own input or display back at it.
+    #[test]
+    fn a_reflected_frame_does_not_open_at_its_sender() {
+        let (mut browser, mut daemon) = established_pair(&[4u8; 32], b"reflection");
+        let stream = browser.seal_stream(1, b"keys").unwrap();
+        let datagram = browser.seal_datagram(1, b"keys").unwrap();
+        assert_eq!(browser.open_stream(1, &stream), Err(OpenReject::Auth));
+        assert_eq!(browser.open_datagram(1, &datagram), Err(OpenReject::Auth));
+        let display = daemon.seal_stream(3, b"rows").unwrap();
+        assert_eq!(daemon.open_stream(3, &display), Err(OpenReject::Auth));
+        // The intended receivers still open them: the refusals spent nothing.
+        assert_eq!(daemon.open_stream(1, &stream).unwrap(), b"keys");
+        assert_eq!(daemon.open_datagram(1, &datagram).unwrap(), b"keys");
+        assert_eq!(browser.open_stream(3, &display).unwrap(), b"rows");
+    }
+
+    #[test]
+    fn a_lane_is_exhausted_only_once_its_last_counter_is_sealed() {
+        let (mut transport, _) = established_pair(&[9u8; 32], b"exhaustion-edge");
+        assert!(!transport.exhausted(), "a fresh transport has every nonce");
+        transport.send_datagram[4] = COUNTER_MASK;
+        assert!(!transport.exhausted(), "the last counter is still usable");
+        transport.seal_datagram(4, b"last").unwrap();
+        assert!(transport.exhausted());
+    }
+
+    #[test]
+    fn frame_and_buffer_bounds_are_exact() {
+        let (mut browser, mut daemon) = established_pair(&[3u8; 32], b"bounds");
+        // A buffer exactly the frame's size seals and opens; one byte less is
+        // refused and spends no counter.
+        let plaintext = [7u8; 2];
+        let mut short = [0u8; 2 + FRAME_OVERHEAD - 1];
+        assert!(matches!(
+            browser.seal_into(1, false, &plaintext, &mut short),
+            Err(NoiseError::BufferTooSmall)
+        ));
+        let mut framed = [0u8; 2 + FRAME_OVERHEAD];
+        let written = browser.seal_into(1, false, &plaintext, &mut framed).unwrap();
+        assert_eq!(written, framed.len());
+        assert_eq!(&framed[..COUNTER_BYTES], &[0; COUNTER_BYTES], "no counter was spent");
+
+        let mut out_short = [0u8; 2 + TAG_BYTES - 1];
+        assert!(matches!(
+            daemon.open_into(1, false, &framed, &mut out_short),
+            Err(OpenReject::Auth)
+        ));
+        let mut out = [0u8; 2 + TAG_BYTES];
+        assert_eq!(daemon.open_into(1, false, &framed, &mut out), Ok(2));
+        assert_eq!(&out[..2], &plaintext);
+
+        // An unknown lane is refused on every path, whatever the frame.
+        let frame = browser.seal_stream(1, b"lane").unwrap();
+        assert!(matches!(browser.seal_stream(LANE_COUNT, b"x"), Err(NoiseError::InvalidFrame)));
+        let mut buffer = [0u8; 64];
+        assert!(matches!(
+            browser.seal_into(LANE_COUNT, true, b"x", &mut buffer),
+            Err(NoiseError::InvalidFrame)
+        ));
+        assert_eq!(daemon.open_stream(LANE_COUNT, &frame), Err(OpenReject::Auth));
+        assert_eq!(
+            daemon.open_into(LANE_COUNT, false, &frame, &mut buffer),
+            Err(OpenReject::Auth)
+        );
+        assert_eq!(daemon.open_stream(1, &frame).unwrap(), b"lane");
+
+        // The largest plaintext a record carries, and one byte more.
+        let largest = vec![0u8; MAX_TRANSPORT_FRAME_BYTES - FRAME_OVERHEAD];
+        assert_eq!(
+            browser.seal_stream(2, &largest).unwrap().len(),
+            MAX_TRANSPORT_FRAME_BYTES
+        );
+        let too_large = vec![0u8; MAX_TRANSPORT_FRAME_BYTES - FRAME_OVERHEAD + 1];
+        assert!(matches!(browser.seal_stream(2, &too_large), Err(NoiseError::InvalidFrame)));
+    }
+
+    #[test]
+    fn the_replay_window_moves_by_whole_words() {
+        for gap in [64u64, 128, 512] {
+            let mut window = ReplayWindow::default();
+            window.advance(10);
+            window.advance(9);
+            window.advance(10 + gap);
+            assert!(!window.check(10), "{gap}: the old high-water is remembered");
+            assert!(!window.check(9), "{gap}: and the counter below it");
+            assert!(window.check(11), "{gap}: a skipped counter is still fresh");
+            assert!(!window.check(10 + gap), "{gap}: the new high-water is a replay");
+        }
+    }
+
+    #[test]
+    fn a_handshake_is_complete_only_after_its_last_message() {
+        let (browser_static, _) = generate_static_keypair().unwrap();
+        let (daemon_static, _) = generate_static_keypair().unwrap();
+        let mut init = NoiseHandshake::new_initiator(&browser_static, &[1; 32], b"p").unwrap();
+        let mut resp = NoiseHandshake::new_responder(&daemon_static, &[1; 32], b"p").unwrap();
+        assert!(!init.is_complete() && !resp.is_complete());
+        let msg1 = init.write_message(b"").unwrap();
+        resp.read_message(&msg1).unwrap();
+        let msg2 = resp.write_message(b"").unwrap();
+        init.read_message(&msg2).unwrap();
+        assert!(!resp.is_complete(), "the responder still waits for message 3");
+    }
+
+    #[test]
+    fn static_keypairs_are_x25519_and_fresh() {
+        let (first_secret, first_public) = generate_static_keypair().unwrap();
+        let (second_secret, second_public) = generate_static_keypair().unwrap();
+        assert_eq!((first_secret.len(), first_public.len()), (32, 32));
+        assert_ne!(first_secret, second_secret);
+        assert_ne!(first_public, second_public);
+        assert_ne!(first_secret, first_public);
+    }
+
     #[test]
     fn sealing_fails_closed_after_the_last_40_bit_lane_nonce() {
         let (mut transport, _) = established_pair(&[9u8; 32], b"nonce-exhaustion-test");

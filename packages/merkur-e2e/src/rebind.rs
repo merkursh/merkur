@@ -153,8 +153,11 @@ pub fn bind_rebind_request_msg1(
     require_nonempty("noise_msg1", noise_msg1)?;
     let mut bound = Vec::with_capacity(request_preamble.len() + 16 + noise_msg1.len());
     bound.extend_from_slice(request_preamble);
-    // Same field encoding the transcript itself uses, so the result stays a
-    // canonical transcript rather than an ad-hoc concatenation.
+    // Message 1 under an eight-byte tag 8 and an eight-byte length, as genesis
+    // appends its own under tag 7: wider than a transcript field's one-byte tag
+    // (and sharing the value of the `attempt` field's), but the preamble holds a
+    // fixed set of length-framed fields, so preamble and message 1 still split
+    // one way only.
     bound.extend_from_slice(&8u64.to_be_bytes());
     bound.extend_from_slice(&(noise_msg1.len() as u64).to_be_bytes());
     bound.extend_from_slice(noise_msg1);
@@ -556,6 +559,51 @@ mod tests {
     /// A stand-in for Noise message 1, which now rides flight 1 and is bound
     /// into the request transcript so the MAC authenticates it.
     const MSG1: [u8; 4] = [0xa1, 0xa2, 0xa3, 0xa4];
+
+    #[test]
+    fn a_refusal_reason_is_a_short_token() {
+        let client = RebindClientBootstrap::new([0x13; ML_KEM_KEYGEN_SEED_BYTES]);
+        let bound =
+            bind_rebind_request_msg1(&request(7, client.encapsulation_key()), &MSG1).unwrap();
+        for reason in ["lineage_expired", "crypto:nonce", "a9", &"x".repeat(96)] {
+            let transcript = refusal_transcript(&bound, reason).unwrap();
+            assert!(transcript.ends_with(reason.as_bytes()), "{reason}");
+            assert_eq!(transcript.len(), 64 + reason.len());
+        }
+        for reason in ["", "Upper", "dash-ed", "space d", &"x".repeat(97), "é"] {
+            assert_eq!(
+                refusal_transcript(&bound, reason),
+                Err(SessionCryptoError::InvalidTranscript),
+                "{reason}"
+            );
+        }
+        // A refusal proves only a real rebind request.
+        assert!(refusal_transcript(b"not a request", "lineage_expired").is_err());
+    }
+
+    #[test]
+    fn an_answer_needs_a_response_transcript_and_message_two() {
+        let (response, _) = {
+            let client = RebindClientBootstrap::new([0x14; ML_KEM_KEYGEN_SEED_BYTES]);
+            let bound =
+                bind_rebind_request_msg1(&request(3, client.encapsulation_key()), &MSG1).unwrap();
+            (
+                build_rebind_response_transcript(&bound, &[1; SESSION_NONCE_BYTES], &[2; ML_KEM_CIPHERTEXT_BYTES], 9)
+                    .unwrap(),
+                (),
+            )
+        };
+        let mac = compute_rebind_response_mac(&RS, &response, b"msg2").unwrap();
+        assert!(verify_rebind_response_mac(&RS, &response, b"msg2", &mac).is_ok());
+        assert_eq!(
+            compute_rebind_response_mac(&RS, &response, b""),
+            Err(SessionCryptoError::InvalidTranscript)
+        );
+        assert_eq!(
+            compute_rebind_response_mac(&RS, b"merkur-rebind/request\0", b"msg2"),
+            Err(SessionCryptoError::InvalidTranscript)
+        );
+    }
     const MSG2: [u8; 4] = [0xb1, 0xb2, 0xb3, 0xb4];
 
     #[test]

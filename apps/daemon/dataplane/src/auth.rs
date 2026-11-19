@@ -60,13 +60,29 @@ impl UserAuthorization {
         capability: &str,
         signature: &[u8; ML_DSA_87_SIGNATURE_BYTES],
     ) -> Result<(), AuthError> {
-        let (key, canonical) = self.validate_certificate_at(
+        self.authorize_renewal_at(
             certificate,
-            &self.user_id,
             delegation_id,
+            intent,
+            capability,
+            signature,
             unix_time_ms()?,
-            true,
-        )?;
+        )
+    }
+
+    fn authorize_renewal_at(
+        &self,
+        certificate: &DelegationCertificate,
+        delegation_id: &str,
+        intent: &[u8],
+        capability: &str,
+        signature: &[u8; ML_DSA_87_SIGNATURE_BYTES],
+        now_ms: u64,
+    ) -> Result<(), AuthError> {
+        // A renewal skips the server, so this daemon's tombstones are the only
+        // revocation check it meets.
+        let (key, canonical) =
+            self.validate_certificate_at(certificate, &self.user_id, delegation_id, now_ms, true)?;
         let proof =
             merkur_e2e::build_session_renewal_delegation_proof(intent, capability, &canonical)
                 .map_err(|_| AuthError::InvalidDelegationProof)?;
@@ -963,6 +979,23 @@ mod tests {
         assert!(identity.claim_request_commitment_at([0; COMMITMENT_BYTES], expired_at));
     }
 
+    /// Attack matrix, capability replay: a commitment stays claimed for as long
+    /// as any capability it could come from is still accepted. At its first use
+    /// at `t`, a capability has `iat <= t + skew` and `e <= iat + max`, and it is
+    /// accepted while `now < e`, so until `t + max + skew` at the latest: the
+    /// last millisecond of that window is still a replay.
+    #[test]
+    fn a_claimed_commitment_outlives_every_capability_that_could_carry_it() {
+        let identity = daemon_identity();
+        let first_use = 10_000;
+        assert!(identity.claim_request_commitment_at([7; COMMITMENT_BYTES], first_use));
+        let latest_expiry = first_use + SESSION_TOKEN_CLOCK_SKEW_MS + SESSION_TOKEN_MAX_LIFETIME_MS;
+        assert!(
+            !identity.claim_request_commitment_at([7; COMMITMENT_BYTES], latest_expiry - 1),
+            "still accepted, still a replay"
+        );
+    }
+
     #[test]
     fn identity_signing_rng_failure_fails_closed_without_fallback() {
         let identity = daemon_identity();
@@ -1280,6 +1313,43 @@ mod tests {
             Err(AuthError::InvalidRevocation)
         );
         assert_eq!(authorization.revoked_delegations.len(), 1);
+    }
+
+    /// Attack matrix, renewal: a delegation this daemon holds a tombstone for
+    /// cannot renew a session's authorization, before any signature work; the
+    /// same request is refused only by its (absent) proof once nothing revokes it.
+    #[test]
+    fn a_revoked_delegation_cannot_renew() {
+        let (vector, _) = revocation_vector();
+        let now = vector.certificate.issued_at + 1;
+        let authorization = |revoked: &[RevocationTarget]| {
+            UserAuthorization::new(
+                &vector.root_public_key,
+                vector.root_epoch,
+                &vector.server_origin,
+                &vector.daemon_binding,
+                &vector.daemon_binding.daemon_id,
+                &decode_canonical_array(&vector.daemon_identity_key_commitment).unwrap(),
+                revoked,
+            )
+            .unwrap()
+        };
+        let revoked = authorization(&[RevocationTarget {
+            delegation_id: vector.delegation_id.clone(),
+            expires_at: vector.certificate.expires_at,
+        }]);
+        let renew = |authorization: &UserAuthorization| {
+            authorization.authorize_renewal_at(
+                &vector.certificate,
+                &vector.delegation_id,
+                b"intent",
+                "capability",
+                &[0; ML_DSA_87_SIGNATURE_BYTES],
+                now,
+            )
+        };
+        assert_eq!(renew(&revoked), Err(AuthError::RevokedDelegation));
+        assert_eq!(renew(&authorization(&[])), Err(AuthError::InvalidDelegationProof));
     }
 
     #[test]

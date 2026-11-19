@@ -232,6 +232,41 @@ mod tests {
     }
 
     #[test]
+    fn a_code_of_the_largest_length_opens_and_one_byte_more_is_refused() {
+        let host = host();
+        let request =
+            || BoxLinkRequest::new(host.encapsulation_key(), "box-1", ORIGIN, [3; 32]).unwrap();
+        let largest = vec![b'c'; BOX_LINK_CODE_MAX_BYTES];
+        let sealed = host
+            .seal_link_code(request().ciphertext(), "box-1", ORIGIN, &largest)
+            .unwrap();
+        assert_eq!(&**request().open(&sealed).unwrap(), &largest[..]);
+        let longer = vec![b'c'; BOX_LINK_CODE_MAX_BYTES + 1];
+        assert_eq!(
+            host.seal_link_code(request().ciphertext(), "box-1", ORIGIN, &longer)
+                .err(),
+            Some(BoxLinkError::CodeLength)
+        );
+        let mut oversized = sealed;
+        oversized.push(0);
+        assert_eq!(
+            request().open(&oversized).err(),
+            Some(BoxLinkError::CodeLength)
+        );
+        assert_eq!(
+            request().open(&[0; BOX_LINK_TAG_BYTES]).err(),
+            Some(BoxLinkError::CodeLength)
+        );
+    }
+
+    #[test]
+    fn the_associated_data_names_its_domain_then_the_box_and_origin() {
+        let data = associated_data(b"names");
+        assert!(data.starts_with(AD_DOMAIN));
+        assert_eq!(&data[AD_DOMAIN.len()..], b"names");
+    }
+
+    #[test]
     fn the_browser_opens_the_code_the_box_host_sealed_to_its_request() {
         let host = host();
         let request =

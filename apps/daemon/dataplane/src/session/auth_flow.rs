@@ -247,7 +247,8 @@ pub(crate) async fn handle_session_auth(
     }
     let next_expected_input_seq = peer.keystroke_next_expected_seq;
 
-    // Bound to the WHOLE request, message 1 included.
+    // The request preamble's digest; message 1 is bound by the signatures and
+    // the response transcript, never by the prologue, which must exist first.
     let prologue_digest = match merkur_e2e::hash_session_request_transcript(&request_transcript) {
         Ok(hash) => hash,
         Err(_) => {

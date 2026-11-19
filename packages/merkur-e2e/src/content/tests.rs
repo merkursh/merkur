@@ -491,3 +491,55 @@ fn write_content_vector() {
     )
     .unwrap();
 }
+
+#[test]
+fn the_chunk_and_object_bounds_are_wire_facts() {
+    assert_eq!(CONTENT_CHUNK_BYTES, 16_384);
+    assert_eq!(CONTENT_MAX_OBJECT_BYTES, 8 * 1024 * 1024);
+    let desc = descriptor(9, 0, 1);
+    assert_eq!(desc.object(), &[0x44; 32]);
+    let mut requests = ContentRequests::default();
+    let largest = u32::try_from(CONTENT_MAX_OBJECT_BYTES).unwrap();
+    assert!(requests.whole(1, [0; 32], largest).is_ok());
+    let mut requests = ContentRequests::default();
+    assert_eq!(
+        requests.whole(1, [0; 32], largest + 1),
+        Err(ContentError::Invalid)
+    );
+}
+
+#[test]
+fn every_buffer_and_record_bound_is_exact() {
+    let (mut a, mut b) = pair(6);
+    let desc = descriptor(9, 0, 1);
+    let mut tx = a.content_sender(desc).unwrap();
+    let mut rx = receive_exact(&mut b, desc, tx.header()).unwrap();
+    assert_eq!(tx.next_ordinal(), 0);
+    let mut short = vec![0; 9 + CONTENT_CHUNK_OVERHEAD - 1];
+    assert_eq!(
+        tx.seal_next(&[5; 9], &mut short),
+        Err(ContentError::Invalid)
+    );
+    assert_eq!(tx.next_ordinal(), 0, "a refused seal spends no ordinal");
+    let record = seal(&mut tx, &[5; 9]);
+    assert_eq!(tx.next_ordinal(), 1);
+
+    // A record shorter than its own header is refused before it is read.
+    for length in 0..CONTENT_CHUNK_OVERHEAD {
+        let mut out = vec![0; 64];
+        assert_eq!(
+            rx.open_chunk(&record[..length.min(record.len())], &mut out),
+            Err(ContentError::Invalid),
+            "{length}"
+        );
+    }
+    // An output one byte short of the plaintext and its tag is refused.
+    let mut out_short = vec![0; 9 + 16 - 1];
+    assert_eq!(
+        rx.open_chunk(&record, &mut out_short),
+        Err(ContentError::Invalid)
+    );
+    let mut out = vec![0; 9 + 16];
+    assert_eq!(rx.open_chunk(&record, &mut out).unwrap().len, 9);
+    assert_eq!(&out[..9], &[5; 9]);
+}

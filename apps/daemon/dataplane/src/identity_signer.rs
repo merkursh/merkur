@@ -24,8 +24,8 @@ pub enum ManagementPurpose {
 impl ManagementPurpose {
     pub fn context(self) -> &'static [u8] {
         match self {
-            Self::Http => b"merkur-daemon-http",
-            Self::Control => b"merkur-daemon-control",
+            Self::Http => merkur_e2e::DAEMON_HTTP_PROOF_CONTEXT,
+            Self::Control => merkur_e2e::DAEMON_CONTROL_PROOF_CONTEXT,
         }
     }
 }

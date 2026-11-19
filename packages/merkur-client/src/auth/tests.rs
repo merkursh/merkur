@@ -66,7 +66,9 @@ fn a_daemon_the_root_never_bound_is_refused_before_anything_is_signed() {
     let mut entropy = Counter(0);
     let pending = PendingAuth::new(&mut entropy);
     assert!(matches!(
-        pending.bind(&issued, &delegation, BROWSER_NODE_ID).map(|_| ()),
+        pending
+            .bind(&issued, &delegation, BROWSER_NODE_ID)
+            .map(|_| ()),
         Err(AuthError::DaemonNotAuthorized)
     ));
 }
@@ -108,6 +110,111 @@ fn a_forged_answer_is_refused_and_the_attempt_still_takes_the_real_one() {
         bound.verify(&forged),
         Err(AuthError::DaemonAuthFailed)
     ));
+    assert_eq!(establish(bound, &ready).unwrap().next_expected_input_seq, 1);
+}
+
+/// Attack matrix, session response: every field the daemon signs, changed by
+/// one byte, and the daemon's genuine answer to another request, are each
+/// refused without consuming the attempt.
+#[test]
+fn an_answer_with_any_field_changed_or_from_another_request_is_refused() {
+    let (delegation, daemon, binding) = account();
+    let issued = issuance(&daemon, binding);
+    let mut entropy = Counter(0);
+    let (bound, flight) = sign(
+        PendingAuth::new(&mut entropy)
+            .bind(&issued, &delegation, BROWSER_NODE_ID)
+            .unwrap(),
+        &delegation,
+    )
+    .unwrap();
+    let mut other_entropy = Counter(7);
+    let (_, other_flight) = sign(
+        PendingAuth::new(&mut other_entropy)
+            .bind(&issued, &delegation, BROWSER_NODE_ID)
+            .unwrap(),
+        &delegation,
+    )
+    .unwrap();
+    let (ready, _, _) = answer(&daemon, &flight, delegate().public_key());
+    let (other, _, _) = answer(&daemon, &other_flight, delegate().public_key());
+    let fields = |signal: &DaemonSignal| {
+        let DaemonSignal::SessionReady {
+            daemon_nonce,
+            ciphertext,
+            next_expected_input_seq,
+            daemon_signature,
+            p256_signature,
+            noise_msg2,
+        } = signal.clone()
+        else {
+            unreachable!()
+        };
+        (
+            daemon_nonce,
+            ciphertext,
+            next_expected_input_seq,
+            daemon_signature,
+            p256_signature,
+            noise_msg2,
+        )
+    };
+    let (nonce, ciphertext, sequence, signature, p256, msg2) = fields(&ready);
+    // One byte of a field changed: the test daemon's nonce is fixed, so a
+    // field lifted from its other answer could be the same bytes.
+    let flip = |field: &String| {
+        use base64::Engine;
+        let engine = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        let mut bytes = engine.decode(field).unwrap();
+        bytes[0] ^= 1;
+        engine.encode(bytes)
+    };
+    let (o_nonce, o_ciphertext, o_signature, o_p256, o_msg2) = (
+        flip(&nonce),
+        flip(&ciphertext),
+        flip(&signature),
+        flip(&p256),
+        flip(&msg2),
+    );
+    let ready_with =
+        |nonce: &String, ciphertext: &String, signature: &String, p256: &String, msg2: &String| {
+            DaemonSignal::SessionReady {
+                daemon_nonce: nonce.clone(),
+                ciphertext: ciphertext.clone(),
+                next_expected_input_seq: sequence,
+                daemon_signature: signature.clone(),
+                p256_signature: p256.clone(),
+                noise_msg2: msg2.clone(),
+            }
+        };
+    for (name, forged) in [
+        (
+            "daemon nonce",
+            ready_with(&o_nonce, &ciphertext, &signature, &p256, &msg2),
+        ),
+        (
+            "ciphertext",
+            ready_with(&nonce, &o_ciphertext, &signature, &p256, &msg2),
+        ),
+        (
+            "ML-DSA signature",
+            ready_with(&nonce, &ciphertext, &o_signature, &p256, &msg2),
+        ),
+        (
+            "P-256 signature",
+            ready_with(&nonce, &ciphertext, &signature, &o_p256, &msg2),
+        ),
+        (
+            "message 2",
+            ready_with(&nonce, &ciphertext, &signature, &p256, &o_msg2),
+        ),
+        ("another request's answer", other),
+    ] {
+        assert!(
+            matches!(bound.verify(&forged), Err(AuthError::DaemonAuthFailed)),
+            "{name}"
+        );
+    }
     assert_eq!(establish(bound, &ready).unwrap().next_expected_input_seq, 1);
 }
 
@@ -171,7 +278,7 @@ fn a_disclosed_bootstrap_psk_cannot_substitute_the_identity_signed_noise_respons
         &classical_signature,
     )
     .unwrap();
-    let secrets = disclosed.complete(&ciphertext, &response).unwrap();
+    let secrets = disclosed.complete(&response).unwrap();
     let ClientSignal::SessionAuth(auth) = &flight else {
         unreachable!()
     };

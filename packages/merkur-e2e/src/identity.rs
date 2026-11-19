@@ -15,8 +15,19 @@ use crate::SessionCryptoError;
 pub const DAEMON_IDENTITY_P256_PUBLIC_KEY_BYTES: usize = 65;
 pub const DAEMON_IDENTITY_P256_SIGNATURE_BYTES: usize = 64;
 
+/// The contexts the daemon's management proofs sign under: HTTP requests and
+/// the control link. With [`crate::DAEMON_IDENTITY_SIGNATURE_CONTEXT`] they
+/// are every context a daemon P-256 key signs under.
+pub const DAEMON_HTTP_PROOF_CONTEXT: &[u8] = b"merkur-daemon-http";
+pub const DAEMON_CONTROL_PROOF_CONTEXT: &[u8] = b"merkur-daemon-control";
+
 /// ECDSA signs this digest directly, without another SHA-256. APIs that hash
 /// internally must receive `context || u64le(transcript.len) || transcript`.
+///
+/// The context is not length-framed, so the contexts in use must be
+/// prefix-free: one that extends another would let a transcript chosen under
+/// the shorter (management proofs take theirs from Bun over IPC) alias a digest
+/// under the longer. `the_signing_contexts_are_prefix_free` holds the set.
 pub fn daemon_p256_digest(context: &[u8], transcript: &[u8]) -> [u8; 32] {
     Sha256::new()
         .chain_update(context)
@@ -105,6 +116,39 @@ impl SoftwareP256SigningKey {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_public_key_is_an_uncompressed_point_of_exact_length() {
+        let key = SoftwareP256SigningKey::from_seed(&[9; 32]).unwrap();
+        let public = key.public_key();
+        assert!(validate_daemon_p256_public_key(&public).is_ok());
+        let mut compressed = public;
+        compressed[0] = 2;
+        assert!(validate_daemon_p256_public_key(&compressed).is_err(), "a compressed tag");
+        assert!(validate_daemon_p256_public_key(&public[..64]).is_err(), "a short key");
+        let mut longer = public.to_vec();
+        longer.push(0);
+        assert!(validate_daemon_p256_public_key(&longer).is_err(), "a long key");
+    }
+
+    #[test]
+    fn the_signing_contexts_are_prefix_free() {
+        let contexts = [
+            crate::DAEMON_IDENTITY_SIGNATURE_CONTEXT,
+            DAEMON_HTTP_PROOF_CONTEXT,
+            DAEMON_CONTROL_PROOF_CONTEXT,
+        ];
+        for (index, context) in contexts.iter().enumerate() {
+            for (other_index, other) in contexts.iter().enumerate() {
+                assert!(
+                    index == other_index || !other.starts_with(context),
+                    "{} is a prefix of {}",
+                    String::from_utf8_lossy(context),
+                    String::from_utf8_lossy(other)
+                );
+            }
+        }
+    }
+
     use super::*;
 
     #[test]

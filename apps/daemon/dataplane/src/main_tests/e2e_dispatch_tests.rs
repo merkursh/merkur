@@ -154,6 +154,7 @@ async fn committed_rebind_waits_for_data_without_reopening_a_carrier_gap() {
             &mut telemetry,
             25.0,
             None,
+            true,
         )
         .await
         .is_some()
@@ -264,7 +265,8 @@ async fn forged_final_preserves_the_responder_and_expiry_retires_it() {
             &network,
             &mut telemetry,
             20.0,
-            None
+            None,
+            true,
         )
         .await
         .is_none()
@@ -285,13 +287,51 @@ async fn forged_final_preserves_the_responder_and_expiry_retires_it() {
             &network,
             &mut telemetry,
             30_000.0,
-            None
+            None,
+            true,
         )
         .await
         .is_none()
     );
     assert_eq!(peers[peer_id].rebind.as_ref().unwrap().counter, 0);
     assert!(peers[peer_id].noise.is_some());
+}
+
+/// A proven rebind final whose control link went stale since flight 1 cuts no
+/// keys: the revocations it would be checked against may be out of date, so the
+/// attempt ends and the incumbent stays, exactly as at admission.
+#[tokio::test]
+async fn a_proven_final_after_the_control_link_went_stale_leaves_the_incumbent() {
+    let peer_id = "stale-final";
+    let (peer, _, _, msg3, _) = rebind_handshake_peer(peer_id);
+    let final_frame = noise_final_envelope(&peer, &msg3);
+    let mut peers = PeerMap::from([(peer_id.into(), peer)]);
+    let (tx, _output) = crate::ipc::events::test_event_sink();
+    let mut telemetry = session::rebind_flow::RebindTelemetry::new(tx);
+    let network = Arc::new(RwLock::new(NetworkState::new()));
+    assert!(
+        handle_noise_final(
+            peer_id,
+            &final_frame,
+            &mut peers,
+            &None,
+            &network,
+            &mut telemetry,
+            20.0,
+            None,
+            false,
+        )
+        .await
+        .is_none()
+    );
+    let peer = &peers[peer_id];
+    assert_eq!(peer.rebind.as_ref().unwrap().counter, 0, "no key cut");
+    assert!(
+        peer.rebind.as_ref().unwrap().in_flight.is_none(),
+        "the attempt ended"
+    );
+    assert!(peer.noise_handshake.is_none(), "its responder went with it");
+    assert!(peer.noise.is_some(), "the incumbent session stays");
 }
 
 /// A genesis final proves itself before it may touch the one-use responder:
@@ -329,7 +369,8 @@ async fn a_forged_genesis_final_leaves_the_responder_for_the_real_one() {
                 &network,
                 &mut telemetry,
                 20.0,
-                None
+                None,
+                true,
             )
             .await
             .is_none()
@@ -348,9 +389,77 @@ async fn a_forged_genesis_final_leaves_the_responder_for_the_real_one() {
         &mut telemetry,
         30.0,
         None,
+        true,
     )
     .await;
     assert!(peers[peer_id].noise.is_some(), "the real final completes");
+}
+
+/// Attack matrix, reconcile: a proven query naming another attempt than the
+/// one in flight cancels nothing and is not answered, so a captured query
+/// cannot end a later attempt at the same generation.
+#[tokio::test]
+async fn a_reconcile_for_another_attempt_leaves_the_flight_in_place() {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
+    use merkur_wire::signaling::SessionRebindReconcile;
+    use session::reconcile_flow::reconcile;
+    let peer_id = "reconcile-browser";
+    let (peer, _, _, _, _) = rebind_handshake_peer(peer_id);
+    let r = peer.rebind.as_ref().unwrap();
+    let in_flight = r.in_flight.as_ref().unwrap().request_digest;
+    let other_attempt = [0x55; 64];
+    assert_ne!(in_flight, other_attempt);
+    let transcript = merkur_e2e::build_rebind_reconciliation(
+        "session-rebind",
+        peer_id,
+        "daemon-rebind",
+        &r.lineage_digest,
+        0,
+        &other_attempt,
+        &[0x77; 32],
+    )
+    .unwrap();
+    let mac = merkur_e2e::compute_rebind_reconciliation_mac(&r.secret, &transcript).unwrap();
+    let request = SessionRebindReconcile {
+        session_id: "session-rebind".into(),
+        browser_node_id: peer_id.into(),
+        rebind_counter: 0,
+        client_nonce: B64.encode([0x77; 32]),
+        attempt_digest: B64.encode(other_attempt),
+        mac: B64.encode(mac),
+        successor_mac: B64.encode([0; 64]),
+    };
+    let mut peers = PeerMap::from([(peer_id.into(), peer)]);
+    let network = Arc::new(RwLock::new(NetworkState::new()));
+    let (tx, mut answers) = mpsc::unbounded_channel();
+    network::register_edge_signaling(
+        &network,
+        peer_id,
+        Arc::new(edge_tunnel::EdgeTunnel::new_capture(tx)),
+    )
+    .await;
+    reconcile(
+        peer_id,
+        "daemon-rebind",
+        &request,
+        &mut peers,
+        &network,
+        None,
+    )
+    .await;
+    assert!(answers.try_recv().is_err(), "no answer for another attempt");
+    let peer = &peers[peer_id];
+    assert_eq!(
+        peer.rebind
+            .as_ref()
+            .unwrap()
+            .in_flight
+            .as_ref()
+            .map(|f| f.request_digest),
+        Some(in_flight),
+        "the attempt in flight stays"
+    );
+    assert!(peer.noise_handshake.is_some(), "and so does its responder");
 }
 
 #[tokio::test]
@@ -401,7 +510,8 @@ async fn uncertain_commit_reconciles_both_outcomes_without_a_spent_secret() {
                     &network,
                     &mut telemetry,
                     20.0,
-                    None
+                    None,
+                    true,
                 )
                 .await
                 .is_some()
@@ -469,7 +579,8 @@ async fn uncertain_commit_reconciles_both_outcomes_without_a_spent_secret() {
                 &network,
                 &mut telemetry,
                 30.0,
-                None
+                None,
+                true,
             )
             .await
             .is_none()
@@ -500,6 +611,7 @@ async fn failed_rebind_final_leaves_the_incumbent_session_and_direct_path_usable
         &mut telemetry,
         20.0,
         None,
+        true,
     )
     .await;
     assert!(accepted.is_none());
@@ -642,6 +754,7 @@ async fn successful_rebind_retires_direct_commits_and_sends_a_manifest_for_the_n
             &mut telemetry,
             24.0,
             Some(&other),
+            true,
         )
         .await
         .is_none()
@@ -663,6 +776,7 @@ async fn successful_rebind_retires_direct_commits_and_sends_a_manifest_for_the_n
         &mut telemetry,
         25.0,
         Some(&candidate),
+        true,
     )
     .await;
     assert!(accepted.is_some());
@@ -793,6 +907,7 @@ async fn a_first_authentication_offers_its_manifest_again_once_noise_completes()
             &mut telemetry,
             20.0,
             None,
+            true,
         )
         .await
         .is_some()
@@ -888,6 +1003,7 @@ async fn noise_final_releases_overtaking_ciphertext_without_copying_or_losing_cr
             &mut telemetry,
             20.0,
             None,
+            true,
         )
         .await
         .unwrap();
@@ -945,7 +1061,8 @@ async fn failed_noise_final_discards_overtaking_ciphertext_and_releases_credit()
             &Arc::new(RwLock::new(NetworkState::new())),
             &mut telemetry,
             20.0,
-            None
+            None,
+            true,
         )
         .await
         .is_none()

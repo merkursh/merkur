@@ -166,6 +166,26 @@ fn scope(value: crate::signaling::CandidateScope) -> u8 {
     }
 }
 
+impl crate::signaling::ClientSignal {
+    /// What the client direction of the traversal key MACs for a direct-path
+    /// notice the daemon acts on: every field it acts on, `mac` excepted.
+    /// `None` for any other signal.
+    pub fn direct_transcript(&self) -> Option<Vec<u8>> {
+        use crate::signaling::ClientSignal;
+        if let ClientSignal::WebtransportAdmissionDone { generation, .. } = self {
+            let mut out = b"merkur-traversal/admission-done\0".to_vec();
+            out.extend_from_slice(&generation.to_be_bytes());
+            return Some(out);
+        }
+        let ClientSignal::WebtransportDirectLost { temp_peer_id, .. } = self else {
+            return None;
+        };
+        let mut out = b"merkur-traversal/direct-lost\0".to_vec();
+        bytes(&mut out, temp_peer_id.as_bytes());
+        Some(out)
+    }
+}
+
 impl crate::signaling::DaemonSignal {
     /// What the daemon's traversal key MACs for a browser direct-path manifest
     /// or punch outcome: every field the browser acts on, `mac` excepted.

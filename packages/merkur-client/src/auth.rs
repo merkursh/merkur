@@ -255,7 +255,6 @@ pub struct Established {
 /// attempt's response transcript; only [`BoundAuth::complete`] consumes one.
 pub struct VerifiedReady {
     response: merkur_e2e::VerifiedResponse,
-    ciphertext: [u8; ML_KEM_CIPHERTEXT_BYTES],
     noise_msg2: Vec<u8>,
     next_expected_input_seq: u32,
 }
@@ -315,7 +314,6 @@ impl BoundAuth {
         };
         Ok(VerifiedReady {
             response,
-            ciphertext,
             noise_msg2,
             next_expected_input_seq,
         })
@@ -325,13 +323,12 @@ impl BoundAuth {
     pub fn complete(self, ready: VerifiedReady) -> Result<Established, AuthError> {
         let VerifiedReady {
             response,
-            ciphertext,
             noise_msg2,
             next_expected_input_seq,
         } = ready;
         let secrets = self
             .bootstrap
-            .complete(&ciphertext, &response)
+            .complete(&response)
             .map_err(|_| AuthError::DaemonAuthFailed)?;
         let response = response.transcript();
         let pending = self

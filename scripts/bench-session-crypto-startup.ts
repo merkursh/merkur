@@ -213,7 +213,6 @@ function runSessionBootstrap(daemonIdentity: e2eWasm.MlDsa87SigningKey): void {
     if (s > order / 2n)
       Buffer.from((order - s).toString(16).padStart(64, '0'), 'hex').copy(p256Signature, 32);
     bootstrapOutput = bootstrap.complete(
-      ciphertext,
       daemonPublicKey,
       p256PublicKey,
       daemonSignature,

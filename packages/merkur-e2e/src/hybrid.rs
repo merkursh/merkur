@@ -235,8 +235,10 @@ pub fn bind_session_request_msg1(
     require_nonempty("noise_msg1", noise_msg1)?;
     let mut bound = Vec::with_capacity(request_preamble.len() + 16 + noise_msg1.len());
     bound.extend_from_slice(request_preamble);
-    // Field 7, in the same encoding the transcript itself uses, so the result
-    // stays a canonical transcript rather than an ad-hoc concatenation.
+    // Message 1 under an eight-byte tag 7 and an eight-byte length. The tag is
+    // wider than a transcript field's one-byte tag, but the preamble holds a
+    // fixed set of length-framed fields, so preamble and message 1 still split
+    // one way only.
     bound.extend_from_slice(&7u64.to_be_bytes());
     bound.extend_from_slice(&(noise_msg1.len() as u64).to_be_bytes());
     bound.extend_from_slice(noise_msg1);
@@ -486,11 +488,14 @@ pub fn verify_daemon_identity_signature(
     })
 }
 
-/// A response transcript whose two daemon identity signatures verified. Only
-/// [`verify_daemon_response`] makes one, and a client bootstrap completes only
-/// on one, so an answer is checked once and before anything is consumed.
+/// A response transcript whose two daemon identity signatures verified, with
+/// the ML-KEM ciphertext it signs. Only [`verify_daemon_response`] makes one,
+/// and a client bootstrap completes only on one, decapsulating that ciphertext
+/// and no other: an answer is checked once, before anything is consumed, and
+/// the key it yields is the one the daemon signed for.
 pub struct VerifiedResponse {
     transcript: Vec<u8>,
+    ciphertext: Box<[u8; ML_KEM_CIPHERTEXT_BYTES]>,
     daemon_signature: Box<[u8; DAEMON_IDENTITY_SIGNATURE_BYTES]>,
 }
 
@@ -498,6 +503,49 @@ impl VerifiedResponse {
     pub fn transcript(&self) -> &[u8] {
         &self.transcript
     }
+
+    pub fn ciphertext(&self) -> &[u8; ML_KEM_CIPHERTEXT_BYTES] {
+        &self.ciphertext
+    }
+}
+
+/// The ciphertext field of a response transcript, read from its fixed layout:
+/// request digest, authorization digest, daemon nonce, then the ciphertext,
+/// each tagged and length-framed as [`build_session_response_transcript`]
+/// writes them. Anything else is not a response transcript.
+fn response_ciphertext(
+    transcript: &[u8],
+) -> Result<[u8; ML_KEM_CIPHERTEXT_BYTES], SessionCryptoError> {
+    if !has_domain(transcript, RESPONSE_DOMAIN) {
+        return Err(SessionCryptoError::InvalidTranscript);
+    }
+    let mut rest = transcript
+        .get(RESPONSE_DOMAIN.len() + 1..)
+        .ok_or(SessionCryptoError::InvalidTranscript)?;
+    for (tag, length) in [
+        (1u8, 64usize),
+        (2, SESSION_COMMITMENT_BYTES),
+        (3, SESSION_NONCE_BYTES),
+        (4, ML_KEM_CIPHERTEXT_BYTES),
+    ] {
+        let (&actual, tail) = rest
+            .split_first()
+            .ok_or(SessionCryptoError::InvalidTranscript)?;
+        let (declared, tail) = tail
+            .split_first_chunk::<8>()
+            .ok_or(SessionCryptoError::InvalidTranscript)?;
+        if actual != tag || *declared != (length as u64).to_be_bytes() {
+            return Err(SessionCryptoError::InvalidTranscript);
+        }
+        let (value, tail) = tail
+            .split_at_checked(length)
+            .ok_or(SessionCryptoError::InvalidTranscript)?;
+        if tag == 4 {
+            return copy_exact::<ML_KEM_CIPHERTEXT_BYTES>("ciphertext", value);
+        }
+        rest = tail;
+    }
+    Err(SessionCryptoError::InvalidTranscript)
 }
 
 /// [`verify_daemon_identity_signature`], keeping what it verified.
@@ -515,8 +563,10 @@ pub fn verify_daemon_response(
         signature,
         p256_signature,
     )?;
+    let ciphertext = Box::new(response_ciphertext(&response_transcript)?);
     Ok(VerifiedResponse {
         transcript: response_transcript,
+        ciphertext,
         daemon_signature: Box::new(copy_exact::<DAEMON_IDENTITY_SIGNATURE_BYTES>(
             "daemon_signature",
             signature,
@@ -588,16 +638,14 @@ impl SessionClientBootstrap {
         &self.encapsulation_key
     }
 
-    /// Decapsulates and derives the session keys for a response whose static
-    /// daemon identity already verified, so only the daemon's own answer
-    /// consumes this one-use bootstrap.
+    /// Decapsulates the ciphertext a verified response signs and derives the
+    /// session keys, so only the daemon's own answer consumes this one-use
+    /// bootstrap, and only for the key the daemon signed for.
     pub fn complete(
         self,
-        ciphertext: &[u8],
         response: &VerifiedResponse,
     ) -> Result<SessionBootstrapSecrets, SessionCryptoError> {
-        let ciphertext_bytes = copy_exact::<ML_KEM_CIPHERTEXT_BYTES>("ciphertext", ciphertext)?;
-        let ciphertext = MlKem1024Ciphertext::from(ciphertext_bytes);
+        let ciphertext = MlKem1024Ciphertext::from(*response.ciphertext());
         let private_key = MlKem1024PrivateKey::from(&*self.decapsulation_key);
         if !mlkem1024::validate_private_key(&private_key, &ciphertext) {
             let mut private_bytes: [u8; ML_KEM_DECAPSULATION_KEY_BYTES] = private_key.into();
@@ -1056,6 +1104,85 @@ mod tests {
     }
 
     #[test]
+    fn the_identity_signer_and_secrets_expose_their_own_bytes() {
+        let key = DaemonIdentitySigningKey::from_seed(&mut [0x61; DAEMON_IDENTITY_SEED_BYTES]).unwrap();
+        let signer: &dyn MlDsa87Signer = &key;
+        assert_eq!(signer.public_key(), key.public_key());
+        let signature = signer
+            .sign_with_context(b"ctx", b"message", [0x62; DAEMON_IDENTITY_SIGNING_RANDOM_BYTES])
+            .unwrap();
+        assert!(verify_ml_dsa87(key.public_key(), b"ctx", b"message", &signature).is_ok());
+        let p256 = crate::SoftwareP256SigningKey::from_seed(&[0x63; 32]).unwrap().public_key();
+        assert_eq!(
+            key.public_key_hash(&p256).unwrap(),
+            compute_daemon_identity_key_hash(key.public_key(), &p256).unwrap()
+        );
+    }
+
+    #[test]
+    fn the_plain_digests_and_mac_match_their_standards() {
+        // FIPS 180-4 and RFC 4231 test case 2.
+        assert_eq!(
+            sha256(b"abc")[..4],
+            [0xba, 0x78, 0x16, 0xbf],
+            "SHA-256(abc)"
+        );
+        assert_eq!(sha512(b"abc")[..4], [0xdd, 0xaf, 0x35, 0xa1], "SHA-512(abc)");
+        assert_eq!(
+            hmac_sha512(b"Jefe", b"what do ya want for nothing?").unwrap()[..4],
+            [0x16, 0x4b, 0x7a, 0x7b],
+            "HMAC-SHA-512"
+        );
+    }
+
+    #[test]
+    fn transcript_hashes_take_only_their_own_domain() {
+        let client = SessionClientBootstrap::new([0x31; ML_KEM_KEYGEN_SEED_BYTES]);
+        let preamble = request(client.encapsulation_key());
+        let bound = bind_session_request_msg1(&preamble, b"msg1").unwrap();
+        assert!(bound.starts_with(&preamble) && bound.ends_with(b"msg1"));
+        assert_eq!(bound.len(), preamble.len() + 16 + 4);
+        assert_eq!(
+            bind_session_request_msg1(b"merkur-other\0", b"msg1"),
+            Err(SessionCryptoError::InvalidTranscript)
+        );
+        assert_eq!(
+            hash_session_request_transcript(&preamble).unwrap(),
+            <[u8; 64]>::from(Sha512::digest(&preamble))
+        );
+        assert!(hash_session_request_transcript(b"merkur-other\0x").is_err());
+        let response = build_session_response_transcript(
+            &bound,
+            &[0x22; SESSION_COMMITMENT_BYTES],
+            &[0x33; SESSION_NONCE_BYTES],
+            &[0x44; ML_KEM_CIPHERTEXT_BYTES],
+            5,
+            b"msg2",
+        )
+        .unwrap();
+        assert_eq!(
+            hash_session_response_transcript(&response).unwrap(),
+            <[u8; 64]>::from(Sha512::digest(&response))
+        );
+        assert!(hash_session_response_transcript(&preamble).is_err());
+        // A domain is followed by its separator.
+        assert!(!has_domain(RESPONSE_DOMAIN, RESPONSE_DOMAIN));
+        let mut bare = RESPONSE_DOMAIN.to_vec();
+        bare.push(1);
+        assert!(!has_domain(&bare, RESPONSE_DOMAIN));
+        bare[RESPONSE_DOMAIN.len()] = 0;
+        assert!(has_domain(&bare, RESPONSE_DOMAIN));
+        // Message 2 is exactly the response's final field.
+        assert!(validate_session_response_msg2(&response, b"msg2").is_ok());
+        assert!(validate_session_response_msg2(&response, b"sg2").is_err());
+        assert!(validate_session_response_msg2(&preamble, b"msg1").is_err());
+        let mut retagged = response;
+        let tag = retagged.len() - 4 - 9;
+        retagged[tag] = 5;
+        assert!(validate_session_response_msg2(&retagged, b"msg2").is_err());
+    }
+
+    #[test]
     fn deterministic_ml_kem_and_signed_combiner_agree() {
         let client = SessionClientBootstrap::new([0x11; ML_KEM_KEYGEN_SEED_BYTES]);
         let request_tbs = request(client.encapsulation_key());
@@ -1096,7 +1223,30 @@ mod tests {
         )
         .unwrap();
 
-        let client_secrets = client.complete(server.ciphertext(), &verified).unwrap();
+        // The bootstrap decapsulates the ciphertext the daemon signed, read
+        // from the transcript itself: no caller can hand it another one.
+        assert_eq!(verified.ciphertext(), server.ciphertext());
+        assert_eq!(verified.transcript(), &response_tbs[..]);
+        assert_eq!(
+            response_ciphertext(&response_tbs[..response_tbs.len() - 1]).unwrap(),
+            *server.ciphertext(),
+            "the ciphertext field precedes the fields a cut can reach"
+        );
+        let domain_end = RESPONSE_DOMAIN.len() + 1;
+        for cut in [domain_end, domain_end + 9 + 64 + 9 + 64 + 9 + 32 + 9 + 10] {
+            assert_eq!(
+                response_ciphertext(&response_tbs[..cut]),
+                Err(SessionCryptoError::InvalidTranscript)
+            );
+        }
+        let mut retagged = response_tbs.clone();
+        retagged[domain_end] = 2;
+        assert_eq!(
+            response_ciphertext(&retagged),
+            Err(SessionCryptoError::InvalidTranscript)
+        );
+
+        let client_secrets = client.complete(&verified).unwrap();
         let server_secrets = server.complete(&signature, &response_tbs).unwrap();
 
         assert_eq!(client_secrets.as_bytes(), server_secrets.as_bytes());

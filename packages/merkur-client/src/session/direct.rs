@@ -1014,15 +1014,17 @@ impl Session {
         if silent {
             self.actions.push_back(Action::Close { conn: path.conn });
         }
-        if let Some(lanes) = &self.lanes {
+        // Without an established session's secret there is nothing to prove the
+        // notice with; the daemon's own idle timeout retires the dead path then.
+        let notice = self.direct_notice(ClientSignal::WebtransportDirectLost {
+            temp_peer_id: path.temp_peer_id,
+            mac: String::new(),
+        });
+        if let (Some(lanes), Some(notice)) = (&self.lanes, notice) {
             self.actions.push_back(Action::SendReliable {
                 conn: lanes.signaling,
                 channel: merkur_wire::protocol::CHANNEL_SIGNALING,
-                payload: ClientSignal::WebtransportDirectLost {
-                    temp_peer_id: path.temp_peer_id,
-                }
-                .to_json()
-                .into_bytes(),
+                payload: notice.to_json().into_bytes(),
             });
         }
         self.report_direct("lost", Some(path.kind), path.nat_type, Vec::new(), None);
@@ -1268,14 +1270,44 @@ impl Session {
             return;
         };
         let generation = manifest.generation;
+        let conn = lanes.signaling;
+        let Some(notice) = self.direct_notice(ClientSignal::WebtransportAdmissionDone {
+            generation,
+            mac: String::new(),
+        }) else {
+            return;
+        };
         self.direct.admission_done = Some(generation);
         self.actions.push_back(Action::SendReliable {
-            conn: lanes.signaling,
+            conn,
             channel: merkur_wire::protocol::CHANNEL_SIGNALING,
-            payload: ClientSignal::WebtransportAdmissionDone { generation }
-                .to_json()
-                .into_bytes(),
+            payload: notice.to_json().into_bytes(),
         });
+    }
+
+    /// A direct-path notice with its MAC under the client direction of this
+    /// session's traversal key, which the daemon checks before acting on it, or
+    /// `None` while no established session holds the secret the key comes from.
+    fn direct_notice(&self, mut notice: ClientSignal) -> Option<ClientSignal> {
+        let (Phase::Established(established), Some(issued)) = (&self.phase, self.issued.as_ref())
+        else {
+            return None;
+        };
+        let transcript = notice.direct_transcript()?;
+        let key = merkur_e2e::traversal::TraversalKey::derive(
+            &established.direct_upgrade_secret,
+            &issued.session_id,
+        )
+        .ok()?;
+        let tag =
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(key.mac(false, &transcript));
+        let (ClientSignal::WebtransportAdmissionDone { mac, .. }
+        | ClientSignal::WebtransportDirectLost { mac, .. }) = &mut notice
+        else {
+            return None;
+        };
+        *mac = tag;
+        Some(notice)
     }
 
     /// What one attempt came to, for the daemon's log. A race that dialled

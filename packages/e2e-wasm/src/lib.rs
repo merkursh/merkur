@@ -492,7 +492,6 @@ impl SessionClientBootstrap {
     /// that protection.
     pub fn complete(
         &mut self,
-        ciphertext: &[u8],
         daemon_identity_public_key: &[u8],
         daemon_identity_p256_public_key: &[u8],
         daemon_signature: &[u8],
@@ -516,7 +515,7 @@ impl SessionClientBootstrap {
         )
         .map_err(|error| JsError::new(&error.to_string()))?;
         let secrets = inner
-            .complete(ciphertext, &response)
+            .complete(&response)
             .map_err(|error| JsError::new(&error.to_string()))?;
         let noise = pending
             .inner
