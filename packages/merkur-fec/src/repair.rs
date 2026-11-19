@@ -125,8 +125,9 @@ pub fn repair_header_bytes(
 /// Split a repair datagram into its header and recovery body.
 ///
 /// Returns `None` for anything malformed — truncated, zero shards, shard counts
-/// past what the codec supports, or a body that does not hold exactly
-/// [`repair_body_len`] bytes.
+/// past what the codec supports, a body that does not hold exactly
+/// [`repair_body_len`] bytes, or a header whose `body_len` names another length,
+/// so each repair has one spelling.
 pub fn parse_repair(payload: &[u8]) -> Option<(RepairHeader, &[u8])> {
     if payload.len() < REPAIR_HEADER_BYTES {
         return None;
@@ -151,7 +152,8 @@ pub fn parse_repair(payload: &[u8]) -> Option<(RepairHeader, &[u8])> {
         return None;
     }
     let body = &payload[REPAIR_HEADER_BYTES..];
-    if body.len() != repair_body_len(recovery_shards, shard_size) {
+    let declared = usize::from(u16::from_be_bytes([payload[2], payload[3]]));
+    if body.len() != repair_body_len(recovery_shards, shard_size) || declared != body.len() {
         return None;
     }
     Some((header, body))
@@ -408,6 +410,15 @@ mod tests {
             parse_repair(&good[..REPAIR_HEADER_BYTES + 4]).is_none(),
             "accepted a body that does not match its shards"
         );
+        // The declared length names any length but the body's.
+        for declared in [0, body_len - 1, body_len + 1, usize::from(u16::MAX)] {
+            let mut misdeclared = good.clone();
+            misdeclared[2..4].copy_from_slice(&u16::try_from(declared).unwrap().to_be_bytes());
+            assert!(
+                parse_repair(&misdeclared).is_none(),
+                "accepted body_len {declared}"
+            );
+        }
         // Zero shards.
         let mut zero = repair_header_bytes(
             0x21,
