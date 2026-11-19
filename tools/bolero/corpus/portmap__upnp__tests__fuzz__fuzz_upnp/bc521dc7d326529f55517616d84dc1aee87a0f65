@@ -1,0 +1,12 @@
+<?xdevice-1-0">
+<URLBase>http://192.168.1.1:5000/ÿÿÿÿÿÿÿ</URLBase>evice:WANConnectionDevrLcst>
+<service>
+<serviceType>urn:schemas-upnp-org:service:WANIPv6FirewallControl:1</serviceType>
+<controlUiceType>uerviceType>
+<controlURL>ctl/IPConn1</controlURL>
+</service>
+<service>
+<serviceType>urn:schemas-upnp-org:service:WANIPConnection:2</serviceType>
+<controlURL>http://192.169.1.1:5000/ct=1IPConn</controlURL>
+</service>
+</ACHE-CONTROLvice></deviGGGG

@@ -1,0 +1,9 @@
+<?xn="0.>ÿÿÿÿÿÿ
+<service>
+<serviceType>urn:schemas-upnp-org:service:WANIPv6FirewallControl:1</serviceType>
+<controlURL>/ctl/IP6F</controlURL>
+</service>
+<service>
+<serviceType>urn:schemas-upnp-org:service:WANIPConnection:1</serviceType>
+<controlURL>ctl/IPConn1</controlURL>
+</service>rviceTypevoot>

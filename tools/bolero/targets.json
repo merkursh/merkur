@@ -2,8 +2,8 @@
   {
     "crate": "merkur-wire",
     "source": "wire.rs",
-    "tests": ["fuzz_wire"],
-    "maxLength": 4096,
+    "tests": ["fuzz_wire", "signaling::fuzz_signaling"],
+    "maxLength": 32768,
     "proofs": ["proof_proto_frame", "proof_data_handshake"]
   },
   {
@@ -28,9 +28,41 @@
   },
   {
     "crate": "merkur-e2e",
-    "tests": [],
+    "source": "e2e.rs",
+    "tests": ["fuzz_noise_open", "fuzz_content"],
     "maxLength": 4096,
     "proofs": ["proof_rebind_keeper_chain"]
+  },
+  {
+    "crate": "merkur-edge-protocol",
+    "source": "edge.rs",
+    "tests": ["fuzz_edge_protocol"],
+    "maxLength": 4100
+  },
+  {
+    "crate": "merkur-authorization",
+    "source": "authorization.rs",
+    "tests": [
+      "fuzz_authorization_records",
+      "fuzz_session_capability",
+      "fuzz_link_code_and_base64url"
+    ],
+    "maxLength": 16384
+  },
+  {
+    "crate": "merkur-traversal",
+    "source": "portmap.rs",
+    "tests": ["fuzz_portmap", "portmap::upnp::tests::fuzz::fuzz_upnp"],
+    "maxLength": 16384,
+    "proofs": ["proof_natpmp_answer", "proof_pcp_announce", "proof_announcement_agrees"],
+    "features": ["ring/std"]
+  },
+  {
+    "crate": "merkur-fec",
+    "source": "fec.rs",
+    "tests": ["fuzz_fec_repair", "fuzz_fec_decode"],
+    "maxLength": 4096,
+    "proofs": ["proof_fec_repair_header"]
   },
   {
     "crate": "term-wasm",

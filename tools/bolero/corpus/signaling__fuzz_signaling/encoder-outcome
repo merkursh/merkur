@@ -1,0 +1,1 @@
+{"type":"webtransport_outcome","outcome":"selected","admission_stage":"ack","admission_reason":"none","nat_type":"endpoint_independent","winner_kind":"srflx","candidates":[{"kind":"srflx","disposition":"won"}]}

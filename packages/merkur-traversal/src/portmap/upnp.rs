@@ -846,6 +846,11 @@ pub fn log_refusal(action: &'static str, error: SoapError) {
 pub mod tests {
     use super::*;
 
+    #[cfg(merkur_fuzz)]
+    mod fuzz {
+        include!("../../../../tools/bolero/upnp.rs");
+    }
+
     #[test]
     fn chunk_size_overflow_is_rejected() {
         let response =

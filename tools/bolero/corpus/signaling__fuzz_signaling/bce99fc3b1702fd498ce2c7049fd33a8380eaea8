@@ -1,0 +1,1 @@
+{"type":"webtransport_traversal_offer","client_generation":2,"generation":3,"cert_hash":"AAAAAA%AAAAAAAAAAAAAAAAAAAAAAAAAAA-AAAAAAAA=","candidates":[{"addr":"198.5.10.9","port":4,"kind":"nat_map","scope":"public","admission":0}],"mac":"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm"}

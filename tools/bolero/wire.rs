@@ -8,6 +8,8 @@ mod bounded {
     include!("bounded.rs");
 }
 use bounded::bounded;
+#[path = "signaling.rs"]
+mod signaling;
 
 #[test]
 fn fuzz_wire() {

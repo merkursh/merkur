@@ -1,0 +1,1 @@
+{"type":"webtransport_candidates","generation":3,"bindings":[{"id":1,"family":4,"candidates":[{"address":"198.51.1.7:40000","kind":"srflx","observation":{"ticket":"tttttt","transaction":"rrrrrrrrrrrrrrrrrrr"}}]}],"mac":"mmmmmmmm"}

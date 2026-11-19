@@ -19,6 +19,13 @@ interface Target {
   maxLength: number;
   /** Bounded harnesses `kani` verifies; each also runs in `smoke`. */
   proofs?: string[];
+  /**
+   * `dependency/feature` pairs a single-package build needs that the crate's
+   * manifest leaves to workspace unification. Campaigns and proofs build one
+   * package, and Kani passes no `--features` to the `cargo rustc` it runs, so
+   * they join the generated member's default features.
+   */
+  features?: string[];
 }
 
 const targets: Target[] = targetList;
@@ -75,6 +82,11 @@ async function prepare(): Promise<void> {
       name: target.crate.replaceAll('-', '_'),
       path: path.join(original, 'src', 'lib.rs'),
     };
+    if (target.features !== undefined) {
+      const features = table(generated.features ?? {});
+      const defaults = Array.isArray(features.default) ? features.default : [];
+      generated.features = { ...features, default: [...defaults, ...target.features] };
+    }
     generated['dev-dependencies'] = {
       ...table(generated['dev-dependencies'] ?? {}),
       bolero: `=${boleroVersion}`,

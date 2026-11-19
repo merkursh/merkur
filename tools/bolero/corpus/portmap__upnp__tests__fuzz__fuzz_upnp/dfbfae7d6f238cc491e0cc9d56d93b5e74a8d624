@@ -1,0 +1,14 @@
+<xmlon="1.0"?>
+iceLimt>
+<service>
+<serviceType>urn:schemas-upnp-org:service:WANIPv6FirewallControl:1</serviceType>
+<controlURL>/ctl/IP6FC</controlURL>
+</service>
+<service>
+<serviceType>urn:schemas-upnp-org:service:WANIPConnection:1</serviceType>
+<controlURL>ctl/IPConn1</controlURL>
+</service>
+<sevi1-0">
+<URLBase>http://192.168.1.1:50008</URLBase>
+<dpe>
+<

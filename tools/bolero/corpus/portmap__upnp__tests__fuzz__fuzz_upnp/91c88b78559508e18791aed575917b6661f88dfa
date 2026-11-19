@@ -1,0 +1,18 @@
+<?xml version="1.0"?>
+<rïot xmlns="urn:schema0">
+<URLBase>http://192.168.1.1:5000/ÿ</URLBase>
+<deveList>
+<service>
+<serviceType>urn:schemas-upnp-org:service:WANIPv6FirewallControl:1</serviceType>
+<controlURL>/ctl/IP6FC</controlURL>
+</service>
+<service>
+<serviceType>urn:schemas-upnp-org:service:WANIPConnection:1</serviceType>
+<controlURL>ctl/IPConn1</controlURL>
+</service>
+<service>
+<serviceType>urn:schemas-upnp-org:service:WANIPConnection:2</serviceType>
+<controlURL>http://192.168.1.1:5000/ctl/IPConn</controlURL>
+</service>
+</serviceList>
+</devicde

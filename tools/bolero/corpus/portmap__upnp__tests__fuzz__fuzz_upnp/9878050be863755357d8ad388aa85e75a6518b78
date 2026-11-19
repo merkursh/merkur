@@ -1,0 +1,13 @@
+-TyceTypTt>
+<service>
+<serviceType>urn:schemas-upnp-org:service:WANIPv6FirewallControl:1</serviceType>
+<:sType>
+<controlURL>http://[fe79::1]:5000/c50/ctcev5FirewallControl1</controlURL>
+</service>
+ннннннннннннннннннннчнн<sRL>/ctl/IP<service>
+<serviceType>urn:schemas-upnp-org:service:WANIPConnection:2</serviceType>
+<coType>
+<.coType>
+<controlURL>http://[fe80::1]:5000/c:5000/ctPConn1</controlURL>
+</service>
+<se60

@@ -1,0 +1,1 @@
+{"type":"session_renew","session_id":"ken","delegation_certificate":{"userId":"v_","scopes":["termYinession","session-revoke"],"serverOrigin":"https://merkur.example","rootEpoch":0,"serverOrigin":"https"},"delegation_signature":"AwMDAwMDAwMDAwMDAYGBg"}

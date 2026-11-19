@@ -1,0 +1,1 @@
+{"type":"webtransport_manifest","generation":5,"cert_hash":"AAAAAA;AAAAAAAAAAAAAAAAA<","candidates":[{"addr":"191.168.1.20","port":4433,"kind":"host4","scope":"local","admission":1}],"admission_pending":false,"mac":"CQQkJCQkJCQkJCQkJCQkJCQkJCQ"}
