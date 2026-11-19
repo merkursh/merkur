@@ -217,8 +217,10 @@ statements name this workflow, the tag and the commit
 ([provenance and SBOMs](releases.md#provenance-and-sboms)). `deploy` waits for it: a release
 is published only with them, and a failed `attest` is rerun like any failure after retention.
 
-Signing and deployment restore the verified WASM bundle from the release run's required CI
-producer before loading the cryptographic helpers. Neither job compiles that bundle.
+Signing and deployment load the cryptographic helpers' WASM bundle through `bazel run
+//tools/bazel/wasm:sync`, which takes it from the remote cache when main's or the tag's CI built
+it. Only push, tag, schedule and dispatch runs write that cache; a pull request reads it with a
+read-only key, so nothing a pull request builds can become the bundle a release signs with.
 
 ## Recovery
 

@@ -105,6 +105,7 @@ jobs:
           rust: 'false'
           bazel: 'true'
           buildbuddy-api-key: ${{ secrets.BUILDBUDDY_API_KEY }}
+          buildbuddy-read-api-key: ${{ secrets.BUILDBUDDY_READ_API_KEY }}
           browser: 'true'
       # Cache hits: the artifacts job built both. The harnesses sync the native programs again
       # themselves, as Bazel's no-op.
@@ -150,6 +151,7 @@ jobs:
           rust: 'false'
           bazel: 'true'
           buildbuddy-api-key: ${{ secrets.BUILDBUDDY_API_KEY }}
+          buildbuddy-read-api-key: ${{ secrets.BUILDBUDDY_READ_API_KEY }}
           browser: 'true'
       # Cache hits: the artifacts job built both. The harnesses sync the native programs again
       # themselves, as Bazel's no-op.

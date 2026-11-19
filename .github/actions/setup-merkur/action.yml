@@ -17,7 +17,10 @@ inputs:
     description: Install Bazel at `.bazelversion` and connect it to the shared remote cache
     default: 'false'
   buildbuddy-api-key:
-    description: The remote cache's API key; empty on a fork's pull request, which then builds locally
+    description: The remote cache's write key, which only a push, tag, schedule or dispatch run uses
+    default: ''
+  buildbuddy-read-api-key:
+    description: The remote cache's read-only key, which a pull request run uses
     default: ''
 runs:
   using: composite
@@ -36,6 +39,7 @@ runs:
       uses: ./.github/actions/setup-bazel
       with:
         buildbuddy-api-key: ${{ inputs.buildbuddy-api-key }}
+        buildbuddy-read-api-key: ${{ inputs.buildbuddy-read-api-key }}
     - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
       with:
         node-version-file: .node-version

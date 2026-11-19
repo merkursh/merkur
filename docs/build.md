@@ -64,8 +64,11 @@ each command's first remote lookup opens a new connection to the cache, which co
 test run 1.7 s of its 2.3 s from Europe. Switching between the two keeps the analysis cache.
 `.bazelrc.local` (ignored) holds the `--remote_header=x-buildbuddy-api-key=...` line, the key
 coming from the Keychain. CI writes the same file from the `BUILDBUDDY_API_KEY` secret with
-`--config=ci`, the only writer. A fork's
-pull request has no key and builds everything itself. Blobs travel zstd-compressed both ways
+`--config=ci`, the only writer, but only on a push, tag, schedule or dispatch run: the file is
+readable by every build script and test the run executes, and a pull request runs dependency
+updates nobody has merged, so it gets the read-only `BUILDBUDDY_READ_API_KEY` and uploads
+nothing (`.github/actions/setup-bazel`). A fork's pull request, or any pull request while the
+repository holds no read-only key, has no key and builds everything itself. Blobs travel zstd-compressed both ways
 (`--remote_cache_compression`); a digest names the uncompressed bytes. A runner restores no
 repository cache: `--config=ci` fetches every archive through BuildBuddy's Remote Asset API
 (`--experimental_remote_downloader`), which serves a checksum it has fetched once from its own

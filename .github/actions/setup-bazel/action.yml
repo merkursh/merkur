@@ -2,7 +2,12 @@ name: Set up Bazel
 description: Install Bazel at `.bazelversion` and connect it to the shared remote cache
 inputs:
   buildbuddy-api-key:
-    description: The remote cache's API key; empty on a fork's pull request, which then builds locally
+    description: The remote cache's write key, which only a push, tag, schedule or dispatch run uses
+    default: ''
+  buildbuddy-read-api-key:
+    description: >-
+      The remote cache's read-only key, which a pull request run uses; empty on a fork's pull
+      request, or until the repository holds one, and that run then builds locally
     default: ''
 runs:
   using: composite
@@ -22,16 +27,28 @@ runs:
       # archive through BuildBuddy's Remote Asset API, and a fork's pull request from its source.
       with:
         bazelisk-cache: true
-    # CI is the remote cache's only writer (`--config=ci`), and resolves only what the commit's
-    # module lockfile pins (`--lockfile_mode=error`).
-    - if: inputs.buildbuddy-api-key != ''
+    # CI on main and tags is the remote cache's only writer (`--config=ci`), and resolves only what
+    # the commit's module lockfile pins (`--lockfile_mode=error`). The key sits in `.bazelrc.local`,
+    # where every build script and test the run executes can read it, so a pull request, whose
+    # dependency updates run code nobody has merged, gets the read-only key and never the write
+    # key: what it builds cannot become an action result that a release signs.
+    - if: github.event_name != 'pull_request' && inputs.buildbuddy-api-key != ''
       shell: bash
       env:
         BUILDBUDDY_API_KEY: ${{ inputs.buildbuddy-api-key }}
       run: |
         printf 'common --config=ci\ncommon --remote_header=x-buildbuddy-api-key=%s\n' "$BUILDBUDDY_API_KEY" > .bazelrc.local
-    # A fork's pull request has no key: the commands that name `--config=remote-cache` read no
-    # remote cache there, rather than one that refuses them.
-    - if: inputs.buildbuddy-api-key == ''
+    - if: github.event_name == 'pull_request' && inputs.buildbuddy-read-api-key != ''
+      shell: bash
+      env:
+        BUILDBUDDY_READ_API_KEY: ${{ inputs.buildbuddy-read-api-key }}
+      run: |
+        printf 'common --config=ci\ncommon --noremote_upload_local_results\ncommon --remote_header=x-buildbuddy-api-key=%s\n' "$BUILDBUDDY_READ_API_KEY" > .bazelrc.local
+    # With no key for this run (a fork's pull request, or a pull request before the repository
+    # holds a read-only key) the commands that name `--config=remote-cache` read no remote cache,
+    # rather than one that refuses them.
+    - if: >-
+        (github.event_name == 'pull_request' && inputs.buildbuddy-read-api-key == '') ||
+        (github.event_name != 'pull_request' && inputs.buildbuddy-api-key == '')
       shell: bash
       run: printf 'common:remote-cache --remote_cache=\n' > .bazelrc.local

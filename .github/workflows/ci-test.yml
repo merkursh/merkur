@@ -10,6 +10,8 @@ on:
     secrets:
       BUILDBUDDY_API_KEY:
         required: false
+      BUILDBUDDY_READ_API_KEY:
+        required: false
 permissions:
   contents: read
 jobs:
@@ -46,6 +48,7 @@ jobs:
           rust-cache: 'false'
           bazel: 'true'
           buildbuddy-api-key: ${{ secrets.BUILDBUDDY_API_KEY }}
+          buildbuddy-read-api-key: ${{ secrets.BUILDBUDDY_READ_API_KEY }}
       # The browsers the tests launch are Bazel's. On Linux the runner supplies their shared
       # libraries, Mesa's Vulkan drivers and a virtual display, and the WebGPU tests run headed
       # on it. The display's number is fixed: it is part of every test's cache key.

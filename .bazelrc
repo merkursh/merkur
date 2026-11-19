@@ -87,7 +87,8 @@ build --host_macos_minimum_os=13.0
 common --enable_platform_specific_config
 common:macos --xcode_version_config=//tools/bazel:xcode
 
-# BuildBuddy's remote cache, which CI alone writes. A workstation reads it on the commands that
+# BuildBuddy's remote cache, which CI on main, tags and schedules alone writes; a pull request
+# reads it with a read-only key (`.github/actions/setup-bazel`). A workstation reads it on the commands that
 # build the whole tree or install its programs (`test:unit`, `check`, `build:native`,
 # `build:wasm`), which name `--config=remote-cache`: what CI built and the workstation never did
 # is fetched there. Every other command, the edit loop's, uses only the disk cache, since an edit
