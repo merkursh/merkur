@@ -40,6 +40,7 @@ PACKAGES = [
     "//packages/profile",
     "//packages/protocol",
     "//packages/quicksilver",
+    "//packages/session-spec",
     "//packages/shared",
     "//packages/term-wasm",
     "//packages/user-agent",
@@ -90,6 +91,7 @@ WORKSPACE_LINKS = {
     "@merkur/protocol": "packages/protocol",
     "@merkur/quicksilver": "packages/quicksilver",
     "@merkur/server": "apps/server",
+    "@merkur/session-spec": "packages/session-spec",
     "@merkur/shared": "packages/shared",
     "@merkur/site": "apps/site",
     "@merkur/user-agent": "packages/user-agent",
@@ -179,6 +181,12 @@ THIRD_PARTY_DEPENDENCIES = {
         "@unocss/preset-uno",
         "unocss",
         "vite",
+    ],
+    "packages/session-spec": [
+        "@noble/ciphers",
+        "@noble/curves",
+        "@noble/hashes",
+        "@noble/post-quantum",
     ],
     "packages/shared": [
         "effect",

@@ -526,6 +526,21 @@ importers:
         specifier: ^8.3.7
         version: 8.3.7(@types/node@25.6.0)(jiti@2.6.1)(yaml@2.9.1)
 
+  packages/session-spec:
+    dependencies:
+      '@noble/ciphers':
+        specifier: 2.4.0
+        version: 2.4.0
+      '@noble/curves':
+        specifier: 2.4.0
+        version: 2.4.0
+      '@noble/hashes':
+        specifier: 2.4.0
+        version: 2.4.0
+      '@noble/post-quantum':
+        specifier: 'catalog:'
+        version: 0.7.1
+
   packages/shared:
     dependencies:
       effect:
