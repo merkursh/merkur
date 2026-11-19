@@ -434,7 +434,8 @@ export class Daemon {
     // Step 3.
     if (!verifyChainMac(lineage.rs, REBIND_REQUEST_MAC, bound, message.mac)) return undefined;
     const digest = attemptDigest(bound);
-    // Step 4 (D8).
+    // Step 4 (D8). An established peer's genesis `noise_final` was accepted.
+    if (peer.transport === undefined) return this.refusal(digest, lineage.rs, 'not_rebinding');
     const now = this.config.now();
     if ((this.config.controlLinkFresh ?? (() => true))() === false) {
       return this.refusal(digest, lineage.rs, 'control_link_stale');

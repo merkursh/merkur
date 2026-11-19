@@ -1005,6 +1005,21 @@ describe('rebind: Rust RebindKeeper ↔ TS daemon', () => {
     expect(keeper.verifyRefusal(r.bound, refused.reason, flipByte(refused.mac, 63))).toBe(false);
   });
 
+  test('a proven rebind before the genesis noise_final is refused not_rebinding (D8)', () => {
+    const g = rustGenesis();
+    const { output } = completeRustGenesis(g);
+    const e = { ...g, keeper: output.takeRebindKeeper() };
+    expect(peerOf(g.world).transport).toBeUndefined();
+    const r = rustRebindFlight(e, 1n);
+    const refused = parseDaemonMessage(
+      g.world.daemon.handle(g.world.ids.browserNodeId, r.flight) ?? '',
+    );
+    if (refused.type !== 'session_rebind_refused') throw new Error('not refused');
+    expect(refused.reason).toBe('not_rebinding');
+    expect(e.keeper.verifyRefusal(r.bound, refused.reason, refused.mac)).toBe(true);
+    expect(peerOf(g.world).inFlight).toBeUndefined();
+  });
+
   test('renewal: Rust-built transcripts equal TS ones; the TS daemon accepts; Rust verifies the answer', () => {
     const e = established();
     const { world, keeper } = e;
