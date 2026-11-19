@@ -1,0 +1,44 @@
+Security-Review-Diff: sha256:9433da2684042f141ae0fca6cc8fde2f3073af07ea062622f155a9d6511ad240
+
+# Security review: keyd call deadlines, connection fence, compare-and-set restore
+
+Reviewer: independent read-only review agent, two rounds over the staged diff and the keyd,
+key-service and auth-service code.
+
+## Round 1 findings, all resolved
+1. Medium: a token FENCE could reach keyd before the abandoned socket's BIND, so the fence was a
+   no-op and a write behind the late BIND committed. Resolved by replacing tokens with keyd's
+   accept order: each accepted connection is numbered in the accept loop, FENCE raises a floor to
+   the fencing connection's number, and a record write commits only from a connection numbered
+   at or above it, under the registry mutex. Test: `a_fence_stops_every_write_from_a_connection_
+   accepted_before_it` (the fenced connection had read nothing before the fence).
+2. Low/Medium: the client's abandoned-token list grew per dial. Resolved: no tokens; one
+   `fenceNext` flag set only when the server gives up on an opened socket, cleared when a fence
+   is answered; a socket keyd closed itself needs no fence (its thread exited).
+3. Medium (pre-existing): registry compaction ran before the triggering write reached memory, and
+   a failed sync left memory and log out of step. Resolved: compaction runs after the in-memory
+   write; a record write that fails to reach the log, or a compaction failing after its rename,
+   aborts keyd so log replay is the only truth. A compaction that fails while staging keeps the
+   old (complete, in-step) log, so a full disk does not crash-loop keyd.
+4. Low: `internal` was not reconciled. Resolved: every record-write failure except
+   invalid/refused/exhausted is taken back.
+5. Low: the caveat about this operation's own late database commit is stated in the comment.
+6/7. Docs and nits fixed.
+
+## Round 2 findings, resolved
+1. Medium: the reconcile retry ended before an aborted keyd restarts (RestartSec=2s). Resolved:
+   capped exponential, 8 retries, about 20 s.
+2. Low/Medium: abort on ENOSPC during compaction. Resolved as in round-1 item 3.
+3. Low: a fenced connection was refused forever. Resolved: keyd ends a connection once fenced.
+4. Nit: doc wrapping fixed.
+
+## Checked and sound
+- RESTORE grants nothing a reset or forget does not; it never acts on an unregistered account.
+- The browser cannot influence fences; it can only undo its own unconfirmed write.
+- Timers cleared on every path; no double settle; no hang.
+- systemd: an automatic keyd restart does not stop the server (Requires= propagates only
+  explicit stops).
+
+Verification: bazel test //apps/keyd:unit and nine keyd-backed server suites (auth-service*,
+auth-routes, key-service.keyd, key-service-connection, install-script) pass; check:types passes;
+//:rust_lint passes.
