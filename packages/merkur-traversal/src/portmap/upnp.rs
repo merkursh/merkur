@@ -221,7 +221,8 @@ async fn discover_selected(
             return verdict(inner_nat);
         }
         seen.push(location.to_string());
-        let Some(url) = parse_http_url(location) else {
+        // The description must come from the device that answered.
+        let Some(url) = parse_http_url(location).filter(|url| url.address.ip() == from.ip()) else {
             continue;
         };
         debug!(%from, location, "igd: device answered the search");
@@ -314,11 +315,15 @@ pub async fn discover_v6(egress: &super::EgressPath6, window: Duration) -> Optio
     let mut buf = [0u8; SSDP_RESPONSE_BYTES];
     let mut seen = Vec::with_capacity(MAX_DEVICES);
     loop {
-        let (len, _) = tokio::time::timeout_at(deadline, socket.recv_from(&mut buf))
+        let (len, from) = tokio::time::timeout_at(deadline, socket.recv_from(&mut buf))
             .await
             .ok()?
             .ok()?;
-        let Some(mut url) = ssdp_location(&buf[..len]).and_then(parse_http_url) else {
+        // The description must come from the device that answered.
+        let Some(mut url) = ssdp_location(&buf[..len])
+            .and_then(parse_http_url)
+            .filter(|url| url.address.ip() == from.ip())
+        else {
             continue;
         };
         if !scope_v6(&mut url.address, egress.interface_index) {
@@ -409,6 +414,9 @@ fn parse_http_url(url: &str) -> Option<HttpUrl> {
         };
         SocketAddr::new(IpAddr::V4(host.parse::<Ipv4Addr>().ok()?), port)
     };
+    if !is_request_target(path) {
+        return None;
+    }
     Some(HttpUrl {
         address,
         host: authority.to_string(),
@@ -416,14 +424,31 @@ fn parse_http_url(url: &str) -> Option<HttpUrl> {
     })
 }
 
+/// Whether `path` can stand as an HTTP request-target: visible ASCII only, so
+/// no space, CR or LF, and none of the characters RFC 3986 excludes. The path
+/// comes from a LAN device's answer and is written into the request line; a
+/// space or a line break there would let the device add request lines and
+/// headers of its own.
+fn is_request_target(path: &str) -> bool {
+    path.starts_with('/')
+        && path
+            .bytes()
+            .all(|byte| byte.is_ascii_graphic() && !b"\"<>\\^`{|}".contains(&byte))
+}
+
 /// Resolve a control URL from the description: absolute, relative to
 /// `URLBase`, or relative to the description's own origin.
+///
+/// The control URL must name the host that served the description: a device
+/// on the LAN answers for itself, never for another address it would have the
+/// daemon post to.
 fn resolve_control_url(base: &HttpUrl, url_base: Option<&str>, control: &str) -> Option<HttpUrl> {
     if control.starts_with("http://") {
-        return parse_http_url(control);
+        return parse_http_url(control).filter(|url| url.address.ip() == base.address.ip());
     }
     let origin = match url_base.and_then(parse_http_url) {
-        Some(base) => base,
+        Some(origin) if origin.address.ip() == base.address.ip() => origin,
+        Some(_) => return None,
         None => base.clone(),
     };
     let path = if control.starts_with('/') {
@@ -436,6 +461,9 @@ fn resolve_control_url(base: &HttpUrl, url_base: Option<&str>, control: &str) ->
         path.push_str(control);
         path
     };
+    if !is_request_target(&path) {
+        return None;
+    }
     Some(HttpUrl {
         address: origin.address,
         host: origin.host,
@@ -861,6 +889,61 @@ pub mod tests {
 
     fn location() -> HttpUrl {
         parse_http_url("http://192.168.1.1:1900/rootDesc.xml").unwrap()
+    }
+
+    /// A LAN device chooses the description and the control URL, which are
+    /// written into the request line and decide where the daemon posts: a path
+    /// that could add request lines, or a URL naming another host, is refused.
+    #[test]
+    fn a_control_url_cannot_inject_request_lines_or_name_another_host() {
+        for path in [
+            "/ctl HTTP/1.1\r\nX-Injected: 1\r\n\r\nPOST /x",
+            "/ctl\nX: 1",
+            "/c tl",
+            "/ctl\u{0}",
+            "/ctl<script>",
+        ] {
+            assert_eq!(
+                parse_http_url(&format!("http://192.168.1.1{path}")),
+                None,
+                "{path:?}"
+            );
+            let service = format!(
+                "<service><serviceType>{WAN_IP_CONNECTION_1}</serviceType><controlURL>{path}</controlURL></service>"
+            );
+            assert!(
+                parse_description(&location(), &service).wan.is_none(),
+                "{path:?}"
+            );
+        }
+        for foreign in [
+            "http://127.0.0.1:631/admin",
+            "http://192.168.1.2:5000/ctl",
+            "http://[::1]:80/ctl",
+        ] {
+            let service = format!(
+                "<service><serviceType>{WAN_IP_CONNECTION_1}</serviceType><controlURL>{foreign}</controlURL></service>"
+            );
+            assert!(
+                parse_description(&location(), &service).wan.is_none(),
+                "{foreign}"
+            );
+            let based = format!(
+                "<URLBase>{foreign}</URLBase><service><serviceType>{WAN_IP_CONNECTION_1}</serviceType><controlURL>ctl</controlURL></service>"
+            );
+            assert!(
+                parse_description(&location(), &based).wan.is_none(),
+                "base {foreign}"
+            );
+        }
+        // The same host on another port is the device's own.
+        let own = format!(
+            "<service><serviceType>{WAN_IP_CONNECTION_1}</serviceType><controlURL>http://192.168.1.1:49000/ctl?x=1%20y</controlURL></service>"
+        );
+        assert_eq!(
+            parse_description(&location(), &own).wan.unwrap().path,
+            "/ctl?x=1%20y"
+        );
     }
 
     #[test]
