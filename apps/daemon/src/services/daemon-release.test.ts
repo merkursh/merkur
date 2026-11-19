@@ -223,6 +223,11 @@ describe('release convergence', () => {
           }),
         );
       }
+      // Staging leaves the rollback floor where it was: a release that is staged and never
+      // activated must not refuse reinstalling or relinking the live one.
+      expect((await Effect.runPromise(readReleaseTrustFloorEffect(installRoot, 1))).sequence).toBe(
+        1,
+      );
       // A second stager of a staged release finds it complete and changes nothing.
       await Effect.runPromise(
         stageVerifiedReleaseEffect({ installRoot, candidate: candidate('v1.2.0', 3), artifactUrl }),

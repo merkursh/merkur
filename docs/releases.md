@@ -264,13 +264,14 @@ Before every control dial the daemon reads `GET /api/release`. The same release 
 other ends the control client, and the daemon converges:
 
 1. **Stage.** Fetch the manifest and signature for that exact tag from
-   `/api/releases/<tag>/`, verify them, download the archive, raise the rollback floor and
-   extract it into `versions/<tag>`. This usually happened already: the release workflow puts
+   `/api/releases/<tag>/`, verify them against the rollback floor, download the archive and
+   extract it into `versions/<tag>`. Staging leaves the floor where it is: a release that is
+   staged and never goes live cannot refuse reinstalling or relinking the live one. This usually happened already: the release workflow puts
    the next release into the store before deploying its server, the running server watches the
    store and announces it (`release_staged`, and `stagedRelease` on `registered`), and every
    registered daemon stages it then.
 2. **Activate.** Check the staged identity against the current rollback floor under the trust-state
-   lock, point `current` at the release, and prune inactive releases only after taking their
+   lock, raise the floor to it, point `current` at the release, and prune inactive releases only after taking their
    `.owner.lock` exclusively without blocking. Each running daemon holds its actual executable's
    release under a shared ownership lock until its scope ends or it execs; acquisition also
    takes the trust-state lock, so it cannot race pruning. Before requesting a dataplane

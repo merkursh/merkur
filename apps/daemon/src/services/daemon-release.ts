@@ -227,8 +227,9 @@ export function stageReleaseEffect(input: {
 
 /**
  * Stages one release whose manifest has already been verified: streams the artifact through
- * the manifest's size and SHA-512 checks, raises the rollback floor, and extracts it into
- * `versions/<version>` through a sibling directory renamed into place.
+ * the manifest's size and SHA-512 checks and extracts it into `versions/<version>` through a
+ * sibling directory renamed into place. The rollback floor rises only when a release goes live
+ * (`activateReleaseEffect`), so a staged release that never does cannot refuse the live one.
  *
  * Shared by staging, which downloads from the server's store, and `setup`, which reads the
  * tarball the installer already fetched through a `file:` URL. One pipeline, so the first
@@ -264,10 +265,6 @@ export function stageVerifiedReleaseEffect(input: {
             artifactPath,
             candidate.artifact,
           );
-          yield* persistReleaseTrustFloorEffect(installRoot, {
-            manifestSha512: candidate.manifestSha512,
-            sequence: candidate.manifest.sequence,
-          });
           yield* extractTarballEffect(artifactPath, stagingDirectory);
           yield* verifyVersionedDaemonExecutablesEffect(
             resolveVersionedDaemonExecutables(stagingDirectory),
@@ -375,6 +372,8 @@ export function activateReleaseEffect(input: {
             message: 'refusing a different manifest at the persisted release sequence',
           });
         }
+        // The floor rises as the release goes live, under the same lock as the swap below.
+        yield* writeReleaseTrustStateEffect(input.installRoot, identity);
         if (input.handoff) {
           yield* Effect.tryPromise({
             try: async () => {
