@@ -56,9 +56,6 @@ interface Props {
   ) => void;
   readonly onProvisionalKey: (definition: VirtualKeyDefinition | null, pointerId: number) => void;
   readonly onModifierToggle: (modifier: keyof TerminalModifierState) => void;
-  /** The touch selection latch, which the quick-access row carries. */
-  readonly selecting: boolean;
-  readonly onSelectionToggle: () => void;
 }
 
 const INLINE_TOOLBAR_PROFILE: KeyboardProfileResolver = (context) => ({
@@ -318,10 +315,8 @@ const VirtualTerminalKeyboard: Component<Props> = (props) => {
           keys={props.toolbarKeys}
           macros={props.macros}
           modifiers={props.modifiers}
-          selecting={props.selecting}
           onKeyPress={props.onKeyPress}
           onModifierToggle={props.onModifierToggle}
-          onSelectionToggle={props.onSelectionToggle}
         />
       </Show>
       <div ref={rootEl} data-terminal-custom-keyboard />
@@ -357,14 +352,12 @@ const QuickAccessToolbar: Component<{
   readonly macros: readonly KeyboardMacro[];
   readonly keys: readonly ToolbarKeyId[];
   readonly modifiers: TerminalModifierState;
-  readonly selecting: boolean;
   readonly onKeyPress: (
     definition: VirtualKeyDefinition,
     touchStartedAtMs?: number,
     repeat?: boolean,
   ) => void;
   readonly onModifierToggle: (modifier: keyof TerminalModifierState) => void;
-  readonly onSelectionToggle: () => void;
 }> = (props) => {
   // One key is held at a time, as on the main keyboard: a second finger takes
   // over from the first.
@@ -432,7 +425,6 @@ const QuickAccessToolbar: Component<{
       // ends the line the correction analysis holds.
       recordKeyboardBreak();
     };
-  const commitSelection = (): void => props.onSelectionToggle();
 
   return (
     <div class="border-t border-solid border-line1 bg-sunken px-2 py-1">
@@ -443,34 +435,6 @@ const QuickAccessToolbar: Component<{
         aria-label="Terminal quick keys"
         class="scroll-fade-x flex max-w-full flex-nowrap gap-1.5 overflow-x-auto overscroll-x-contain py-1 [scrollbar-width:none] [touch-action:pan-x] [-webkit-overflow-scrolling:touch] [&::-webkit-scrollbar]:hidden"
       >
-        {/* Touch selects in an explicit mode, latched here: while it is on,
-            the grid is text the browser can select, long-press and copy. */}
-        <button
-          type="button"
-          data-roving-item
-          data-terminal-select-toggle
-          aria-pressed={ariaBool(props.selecting)}
-          onPointerDown={(event) => press(event, false, undefined, commitSelection)}
-          onPointerUp={release}
-          onPointerCancel={abandon}
-          onPointerLeave={abandon}
-          onClick={(event) => {
-            event.stopPropagation();
-            // A pointer committed on its own release; this is the keyboard's
-            // and the screen reader's activation.
-            if (event.detail === 0) commitSelection();
-          }}
-          class={[
-            TOOLBAR_KEY_CLASS,
-            'min-w-16',
-            {
-              'border-accentline bg-accentsoft text-accentink': props.selecting,
-              'border-line2 bg-raised text-ink': !props.selecting,
-            },
-          ]}
-        >
-          Select
-        </button>
         <For
           each={props.keys
             .map((id) => getToolbarKeyDefinition(id, props.macros))

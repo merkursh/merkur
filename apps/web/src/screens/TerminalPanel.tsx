@@ -154,12 +154,6 @@ const TerminalPanel: Component<Props> = (props) => {
   }
   const [virtualModifiers, setVirtualModifiers] =
     createSignal<TerminalModifierState>(EMPTY_VIRTUAL_MODIFIERS);
-  // The touch selection latch, set from the quick-access row. A selectable
-  // DOM text layer and the touch-gesture terminal cannot share the same
-  // pixels, so touch selects in an explicit mode. It has its own control
-  // rather than following the keyboard's Shift: Shift is pressed for every
-  // capital letter, and none of them is a reach for a selection.
-  const [selectionLatched, setSelectionLatched] = createSignal(false);
 
   // Non-reactive char metrics — only affect col/row computation.
   let charW = 0;
@@ -369,7 +363,14 @@ const TerminalPanel: Component<Props> = (props) => {
     workerClient = client;
 
     runWithOwner(panelOwner, () => {
-      createEffect(selectionLatched, (latched) => client.setSelectionEnabled(latched));
+      // The touch keyboard's Shift latch is the touch selection mode, as a held
+      // Shift is a mouse's. A selectable DOM text layer and the touch-gesture
+      // terminal cannot share the same pixels, so touch selects only while it
+      // is latched; the next key spends it and takes the layer down with it.
+      createEffect(
+        () => virtualModifiers().shift,
+        (latched) => client.setSelectionEnabled(latched),
+      );
       // The touch keyboard's Ctrl or Cmd latch turns the next tap on a link into
       // opening it, as holding the key does for a mouse.
       createEffect(
@@ -771,20 +772,12 @@ const TerminalPanel: Component<Props> = (props) => {
     editingSurface?.blur();
     setNativeKeyboardActive(false);
     if (visible) panelEl.focus({ preventScroll: true });
-    else {
-      clearVirtualModifiers();
-      // Its control goes with the keyboard, so the mode cannot outlive it.
-      setSelectionLatched(false);
-    }
+    // The latches, the selection mode among them, go with the keyboard.
+    else clearVirtualModifiers();
   }
 
   function toggleKeyboard(): void {
     setKeyboardEnabled(!virtualKeyboardPreferences().visible);
-  }
-
-  function toggleSelectionLatch(): void {
-    setSelectionLatched((latched) => !latched);
-    focus();
   }
 
   function updateVirtualKeyboardPreferences(next: VirtualKeyboardPreferences): void {
@@ -1015,8 +1008,6 @@ const TerminalPanel: Component<Props> = (props) => {
           onKeyPress={handleVirtualKeyPress}
           onProvisionalKey={handleVirtualKeyPreview}
           onModifierToggle={toggleVirtualModifier}
-          selecting={selectionLatched()}
-          onSelectionToggle={toggleSelectionLatch}
         />
       ) : null}
     </section>

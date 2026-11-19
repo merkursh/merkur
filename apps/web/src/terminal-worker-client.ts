@@ -144,7 +144,7 @@ export interface TerminalWorkerClient {
   updateFontFamily(fontFamily: TerminalFontFamily): void;
   updateTheme(theme: TerminalTheme): void;
   /**
-   * The touch selection latch: mount or unmount the transparent DOM text layer
+   * The touch keyboard's Shift latch: mount or unmount the transparent DOM text layer
    * that lets the browser own selection and copy. A mouse needs no such call:
    * a press with Shift held mounts the layer until that Shift is released.
    */
@@ -469,7 +469,7 @@ export function createTerminalWorkerClient(
   // A mouse press with Shift held starts a gesture that lasts until that Shift
   // is released, which also keeps Shift overriding mouse reporting as every
   // terminal does; Shift alone, which every capital letter presses, asks for
-  // nothing. On touch, the quick-access row's selection latch asks while set.
+  // nothing. On touch, the on-screen keyboard's Shift latch asks while set.
   let selectionGesture = false;
   let selectionLatched = false;
   // The grid changed under the mounted layer's rows. They are read again by

@@ -1050,8 +1050,10 @@ pressed for every capital letter, so gating on the key would fetch the viewport 
 layer mid-word and drop a `pointer-events: auto` surface over the grid while the user is typing. A
 mouse asks with a press made while Shift is held, and the layer then stays until that Shift is
 released (or the window loses focus), so a drag, a double-click and a second drag all find it up.
-Touch asks with the quick-access row's selection latch, its own control, so the on-screen
-keyboard's Shift never mounts it either.
+Touch asks with the on-screen keyboard's Shift, which is a latch rather than a held key: the layer
+stays up while Shift is latched, and the key that spends the latch takes it down. A capital typed
+that way costs one viewport read at the Shift tap; the keys being typed sit outside the grid, so
+the surface over it never intercepts them.
 
 Where a drag starts is the one thing the browser cannot be left to decide. Shift+mousedown is also
 the browser's own "extend the current selection" gesture, so a drag under this gate anchors at
