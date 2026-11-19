@@ -619,6 +619,7 @@ No single command runs every spec. Each spec belongs to exactly one config:
 | `test:e2e:latency:impaired` | `playwright.edge.config.mjs` | `typical`, 3% loss, moderate reorder | `transport-latency` | one Playwright run, `--workers=1` |
 | `test:e2e:transport:impaired` | `playwright.edge.config.mjs` | `typical`, 3% loss, moderate reorder | `terminal`, `terminal-geometry-matrix`, `terminal-input-matrix`, `terminal-performance-matrix`, `terminal-touch`, `terminal-touch-matrix`, `transport-latency` | one Playwright run |
 | `test:e2e:transport:impaired:functional` | `playwright.edge.config.mjs` | `typical`, 3% loss, moderate reorder | `terminal`, `terminal-geometry-matrix`, `terminal-input-matrix`, `terminal-touch`, `terminal-touch-matrix` | one Playwright run, `--workers=1` |
+| `test:e2e:plaintext` | `playwright.edge.config.mjs` | `fast` | `wire-plaintext` | one Playwright run, `--workers=1` |
 | `test:e2e:rebind` | `playwright.edge.config.mjs` | `fast` | `carrier-rebind`, `tui-rebind` | one Playwright run, `--workers=1` |
 | `test:e2e:handover` | `playwright.edge.config.mjs` | `FORCE_EDGE=0`, `fast` | `network-handover`, `tui-direct` | one Playwright run, `--workers=1` |
 | `test:e2e:transport:reorder` | `playwright.edge.config.mjs` | `typical`, `handshake-split` scenario | `edge-handshake-reorder` | one Playwright run, `--workers=1` |

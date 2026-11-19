@@ -57,6 +57,7 @@
     "test:e2e:latency:impaired": "EDGE_NETWORK_PROFILE=typical EDGE_NETWORK_DATAGRAM_LOSS_PERCENT=3 EDGE_NETWORK_REORDER=moderate bun run scripts/run-edge-harness.ts transport-latency.e2e.ts --workers=1",
     "test:e2e:transport:impaired": "EDGE_NETWORK_PROFILE=typical EDGE_NETWORK_DATAGRAM_LOSS_PERCENT=3 EDGE_NETWORK_REORDER=moderate bun run scripts/run-edge-harness.ts terminal.e2e.ts terminal-geometry-matrix.e2e.ts terminal-input-matrix.e2e.ts terminal-performance-matrix.e2e.ts terminal-touch.e2e.ts terminal-touch-matrix.e2e.ts transport-latency.e2e.ts",
     "test:e2e:transport:impaired:functional": "EDGE_NETWORK_PROFILE=typical EDGE_NETWORK_DATAGRAM_LOSS_PERCENT=3 EDGE_NETWORK_REORDER=moderate bun run scripts/run-edge-harness.ts terminal.e2e.ts terminal-geometry-matrix.e2e.ts terminal-input-matrix.e2e.ts terminal-touch.e2e.ts terminal-touch-matrix.e2e.ts --workers=1",
+    "test:e2e:plaintext": "EDGE_NETWORK_PROFILE=fast WIRE_CAPTURE_DIR=test-results/wire-capture bun run scripts/run-edge-harness.ts wire-plaintext.e2e.ts --workers=1",
     "test:e2e:rebind": "EDGE_NETWORK_PROFILE=fast bun run scripts/run-edge-harness.ts carrier-rebind.e2e.ts tui-rebind.e2e.ts --workers=1",
     "test:e2e:handover": "FORCE_EDGE=0 EDGE_NETWORK_PROFILE=fast bun run scripts/run-edge-harness.ts network-handover.e2e.ts tui-direct.e2e.ts --workers=1",
     "test:e2e:transport:reorder": "EDGE_NETWORK_PROFILE=typical EDGE_NETWORK_SCENARIO=handshake-split bun run scripts/run-edge-harness.ts edge-handshake-reorder.e2e.ts --workers=1",

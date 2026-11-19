@@ -48,6 +48,7 @@ export default defineConfig({
     '**/tui-direct.e2e.ts',
     '**/tui-headless.e2e.ts',
     '**/tui-rebind.e2e.ts',
+    '**/wire-plaintext.e2e.ts',
   ],
   globalSetup: './tests/e2e/global-setup.ts',
   globalTeardown: './tests/e2e/global-teardown.ts',
@@ -98,6 +99,10 @@ export default defineConfig({
                   ]
                 : []),
               ...(process.env.PW_E2E_NETLOG ? [`--log-net-log=${process.env.PW_E2E_NETLOG}`] : []),
+              // `test:e2e:plaintext` decrypts the browser's QUIC connections with these.
+              ...(process.env.SSLKEYLOGFILE
+                ? [`--ssl-key-log-file=${process.env.SSLKEYLOGFILE}`]
+                : []),
             ]
           : [],
     },

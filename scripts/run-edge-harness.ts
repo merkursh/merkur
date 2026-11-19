@@ -62,7 +62,7 @@
  * fully-parallelizing its ~40 independent tests is the actual win.
  */
 import { type ChildProcess, spawn } from 'node:child_process';
-import { accessSync, constants, mkdirSync, mkdtempSync } from 'node:fs';
+import { accessSync, constants, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -510,9 +510,25 @@ async function startEdge(): Promise<string> {
   return certHash;
 }
 
+/**
+ * `test:e2e:plaintext` names a capture directory. It starts empty, and the proxy and
+ * Chromium, which run in other working directories, get absolute paths: the proxy's pcap
+ * files and the browser's TLS key log, which the spec reads after the session.
+ */
+function prepareWireCapture(): void {
+  const directory = process.env.WIRE_CAPTURE_DIR;
+  if (directory === undefined) return;
+  const absolute = path.resolve(directory);
+  rmSync(absolute, { recursive: true, force: true });
+  mkdirSync(absolute, { recursive: true });
+  process.env.WIRE_CAPTURE_DIR = absolute;
+  process.env.SSLKEYLOGFILE = path.join(absolute, 'tls-keys.log');
+}
+
 async function startProxy(): Promise<void> {
   if (NETWORK === null) throw new Error('cannot start delay_proxy without a network profile');
   requireExecutable(PROXY_BIN, 'cargo build --release -p merkur-edge --bins');
+  prepareWireCapture();
   const proxy = track(
     spawn(PROXY_BIN, [], {
       env: {

@@ -65,6 +65,8 @@
 //! phone's do when it moves networks under a connection that migrates. The old
 //! socket stays read. `ipv4-loopback` needs a dual-stack upstream listener.
 
+#[path = "delay_proxy/capture.rs"]
+mod capture;
 #[path = "delay_proxy/link.rs"]
 mod link;
 
@@ -1866,6 +1868,9 @@ struct UpstreamReader {
     /// still crosses it.
     lose_after_link: bool,
     downstream_tx: mpsc::UnboundedSender<DelayedPacket>,
+    /// The relay's client and upstream, as the wire capture names them.
+    client: SocketAddr,
+    upstream: SocketAddr,
 }
 
 impl UpstreamReader {
@@ -1882,10 +1887,15 @@ impl UpstreamReader {
             role,
             lose_after_link,
             downstream_tx,
+            client,
+            upstream,
         } = self;
         tokio::spawn(async move {
             let mut rbuf = vec![0u8; 65535];
             while let Ok(m) = socket.recv(&mut rbuf).await {
+                if let Some(datagram) = rbuf.get(..m) {
+                    capture::record(upstream, client, datagram);
+                }
                 let pending = match relay_state.try_acquire_packet(&activity_clock) {
                     Ok(pending) => pending,
                     Err(LeaseRefusal::Closed) => break,
@@ -2402,6 +2412,8 @@ impl ProxyRuntime {
                     role: listener_id.role,
                     lose_after_link,
                     downstream_tx,
+                    client,
+                    upstream,
                 };
                 let upstream_reader = reader.clone().spawn(up);
                 self.clients.insert(
@@ -2600,6 +2612,7 @@ async fn main() {
         .unwrap_or_else(|_| "[::1]:4433".into())
         .parse()
         .expect("UPSTREAM addr");
+    capture::init_from_env();
     let impairment_config = ImpairmentConfig::from_env();
     let split_one_rtt = impairment_config.split_one_rtt();
     // Harness-only control socket. The latency fixture resets every relay's
@@ -2973,12 +2986,15 @@ async fn on_client_datagram(
         );
         return;
     }
+    let data = &buf[..n];
+    if let Some(upstream) = runtime.listeners.get(listener).map(|listener| listener.upstream) {
+        capture::record(client, upstream, data);
+    }
     runtime.prune_finished_relays();
     // A receive can win the select after a packet lease returns capacity but
     // before its notification is consumed. Drain the owned admission against
     // current state before another source can observe a full handoff.
     runtime.retry_pending_admission(handoff).await;
-    let data = &buf[..n];
 
     // Retain the exact first packet already owned by this source's handoff;
     // retransmissions cannot grow memory or replace it.

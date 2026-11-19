@@ -8207,6 +8207,15 @@ MODULES = {
             "//packages/shared:src/release-signature.ts.module",
             ":tsconfig.json.module",
         ],
+        "wire-plaintext.test.ts": [
+            "//:package.json.module",
+            ":tsconfig.json.module",
+            ":wire-plaintext.ts.module",
+        ],
+        "wire-plaintext.ts": [
+            "//:package.json.module",
+            ":tsconfig.json.module",
+        ],
         "worker-rollout.test.ts": [
             "//:package.json.module",
             ":tsconfig.json.module",
@@ -11393,6 +11402,8 @@ TYPE_INPUTS = {
             "wasm-artifact-manifests.ts",
             "web-build-signature.test.ts",
             "web-build-signature.ts",
+            "wire-plaintext.test.ts",
+            "wire-plaintext.ts",
             "worker-rollout.test.ts",
         ],
         "tests/tsconfig.json": [
@@ -11410,6 +11421,7 @@ TYPE_INPUTS = {
             "perf/paired-tail.ts",
             "test-executables.ts",
             "test-process.ts",
+            "wire-plaintext.ts",
         ],
     },
     "tests": {
@@ -11564,6 +11576,7 @@ TYPE_INPUTS = {
             "e2e/tui-nat.e2e.ts",
             "e2e/tui-rebind.e2e.ts",
             "e2e/wait-edge-registration.ts",
+            "e2e/wire-plaintext.e2e.ts",
             "helpers/browser-locks.ts",
             "helpers/lifecycle-clock.test.ts",
             "helpers/lifecycle-clock.ts",
