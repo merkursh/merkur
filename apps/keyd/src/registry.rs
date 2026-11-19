@@ -68,7 +68,7 @@ impl Registry {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
-        let log = write_compacted(path, &records)?;
+        let log = compact(path, &records)?;
         Ok(Self {
             records,
             path: path.to_path_buf(),
@@ -88,6 +88,7 @@ impl Registry {
         let digest = record_digest(record);
         self.append(INSTALL, &key, &digest)?;
         self.records.insert(key, digest);
+        self.compact_if_due()?;
         Ok(digest)
     }
 
@@ -99,7 +100,7 @@ impl Registry {
         }
         self.append(FORGET, &key, &[0; DIGEST_BYTES])?;
         self.records.remove(&key);
-        Ok(())
+        self.compact_if_due()
     }
 
     fn append(&mut self, kind: u8, key: &AccountKey, digest: &RecordDigest) -> io::Result<()> {
@@ -110,8 +111,14 @@ impl Registry {
         self.log.write_all(&entry)?;
         self.log.sync_data()?;
         self.appended += 1;
+        Ok(())
+    }
+
+    /// Rewrites the log once it outgrows what is live. It runs after the write
+    /// that grew it reached memory, so the compacted log holds that write.
+    fn compact_if_due(&mut self) -> io::Result<()> {
         if self.appended > COMPACTION_FLOOR.max(self.records.len().saturating_mul(4)) {
-            self.log = write_compacted(&self.path, &self.records)?;
+            self.log = compact(&self.path, &self.records)?;
             self.appended = 0;
         }
         Ok(())
@@ -150,9 +157,12 @@ fn parse_entry(entry: &[u8; ENTRY_BYTES]) -> io::Result<(u8, AccountKey, RecordD
     Ok((kind, key, digest))
 }
 
-/// Writes the live records beside the log, fsyncs, renames over it, fsyncs the
-/// directory, and returns the new log open for appending.
-fn write_compacted(path: &Path, records: &HashMap<AccountKey, RecordDigest>) -> io::Result<File> {
+/// Rewrites the log holding only the live records and returns it open for
+/// appending. Staging the rewrite can fail (a full disk) with the old log still
+/// complete and in step with memory, so that keeps the old log and says so; a
+/// failure from the rename on is returned, since the open log may then be the
+/// unlinked one.
+fn compact(path: &Path, records: &HashMap<AccountKey, RecordDigest>) -> io::Result<File> {
     let staged = path.with_extension("log.new");
     let mut bytes = Vec::with_capacity(records.len() * ENTRY_BYTES);
     for (key, digest) in records {
@@ -160,10 +170,16 @@ fn write_compacted(path: &Path, records: &HashMap<AccountKey, RecordDigest>) -> 
         bytes.extend_from_slice(key);
         bytes.extend_from_slice(digest);
     }
-    {
-        let mut file = File::create(&staged)?;
+    let written = File::create(&staged).and_then(|mut file| {
         file.write_all(&bytes)?;
-        file.sync_all()?;
+        file.sync_all()
+    });
+    if let Err(error) = written {
+        tracing::warn!(%error, "keyd: record registry compaction deferred");
+        if let Err(error) = fs::remove_file(&staged) {
+            tracing::debug!(%error, "keyd: no staged registry to remove");
+        }
+        return OpenOptions::new().create(true).append(true).open(path);
     }
     fs::rename(&staged, path)?;
     if let Some(directory) = path.parent() {

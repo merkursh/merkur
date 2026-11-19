@@ -2,7 +2,8 @@
 //! returns key material.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::io;
+use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
@@ -39,7 +40,7 @@ const MAX_VAPID_SUBJECT_BYTES: usize = 512;
 
 /// How long a started login waits for its finish: the server's sign-in flow
 /// lifetime, after which the flow is gone anyway.
-const LOGIN_LIFETIME_MS: u64 = 2 * 60 * 1_000;
+pub(crate) const LOGIN_LIFETIME_MS: u64 = 2 * 60 * 1_000;
 /// Resource bound: logins started and not finished. Each spent an attempt, so
 /// an account holds at most `budget::MINUTE_LIMIT` per minute of
 /// `LOGIN_LIFETIME_MS`; this caps the whole table against a server starting
@@ -62,10 +63,35 @@ struct PendingLogin {
     expires_at_ms: u64,
 }
 
+/// One accepted socket: its place in keyd's accept order, which is the order
+/// the server dialed them in.
+pub struct Connection {
+    number: u64,
+}
+
+impl Connection {
+    pub fn new(number: u64) -> Self {
+        Self { number }
+    }
+}
+
+/// The record registry and the fence, under one lock, so a fence and a record
+/// write are ordered by it. A fence raises `floor` to the fencing connection's
+/// number, and a record write commits only from a connection numbered at or
+/// above it: once `FENCE` answers, no write from any connection accepted
+/// before the fencing one commits, whatever that connection has or has not
+/// read yet. The server fences when it gives up on a socket, so a write it
+/// could not hear the end of has landed before it reads the account's state
+/// again, or never lands.
+struct Records {
+    registry: Registry,
+    floor: u64,
+}
+
 pub struct Service {
     keys: Locked<Keys>,
     budget: Mutex<Budget>,
-    registry: Mutex<Registry>,
+    records: Mutex<Records>,
     pending: Mutex<HashMap<[u8; LOGIN_HANDLE_BYTES], PendingLogin>>,
     rng: SystemRandom,
 }
@@ -75,23 +101,64 @@ impl Service {
         Self {
             keys,
             budget: Mutex::new(budget),
-            registry: Mutex::new(registry),
+            records: Mutex::new(Records { registry, floor: 0 }),
             pending: Mutex::new(HashMap::new()),
             rng: SystemRandom::new(),
         }
     }
 
-    /// One framed response for one request body.
-    pub fn handle(&self, body: &[u8]) -> Vec<u8> {
+    /// One framed response for one request body, on `connection`.
+    pub fn handle(&self, body: &[u8], connection: &Connection) -> Vec<u8> {
         let now_ms = now_ms();
         let response = match crate::wire::decode(body) {
             None => Response::status(STATUS_INVALID),
-            Some(request) => self.answer(request, now_ms),
+            Some(request) => self.answer(request, connection, now_ms),
         };
         response.frame()
     }
 
-    fn answer(&self, request: Request<'_>, now_ms: u64) -> Response {
+    fn records(&self) -> MutexGuard<'_, Records> {
+        self.records
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// Whether a later connection fenced this one. Its socket is then ended:
+    /// it could never write a record again, and its client redials.
+    pub fn fenced(&self, connection: &Connection) -> bool {
+        connection.number < self.records().floor
+    }
+
+    fn fence(&self, connection: &Connection) -> Response {
+        let mut records = self.records();
+        records.floor = records.floor.max(connection.number);
+        Response::status(STATUS_OK)
+    }
+
+    /// Runs one record write for `connection`, under the lock a fence takes,
+    /// unless a later connection fenced it. A write that fails to reach the
+    /// log, or a compaction that fails after its rename, ends keyd: memory and
+    /// the log could disagree, and the replay at the next start is the one
+    /// account of record writes there is.
+    fn write(
+        &self,
+        connection: &Connection,
+        write: impl FnOnce(&mut Registry) -> io::Result<Response>,
+    ) -> Response {
+        let mut records = self.records();
+        if connection.number < records.floor {
+            return Response::status(STATUS_REFUSED);
+        }
+        match write(&mut records.registry) {
+            Ok(response) => response,
+            Err(error) => {
+                tracing::error!(%error, "keyd: record registry write failed; stopping");
+                std::process::abort();
+            }
+        }
+    }
+
+    fn answer(&self, request: Request<'_>, connection: &Connection, now_ms: u64) -> Response {
         match request {
             Request::PublicKeys => Response::status(STATUS_OK)
                 .bytes(&self.keys.opaque_public_key)
@@ -124,7 +191,7 @@ impl Service {
                 handle,
                 finish,
             } => self.login_finish(user_id, handle, finish, now_ms),
-            Request::Register { user_id, upload } => self.register(user_id, upload),
+            Request::Register { user_id, upload } => self.register(connection, user_id, upload),
             Request::PasswordChangeStart {
                 user_id,
                 server_identity,
@@ -144,9 +211,15 @@ impl Service {
                 handle,
                 finish,
                 upload,
-            } => self.password_change_finish(user_id, handle, finish, upload, now_ms),
-            Request::Reset { user_id, upload } => self.reset(user_id, upload),
-            Request::Forget { user_id } => self.forget(user_id),
+            } => self.password_change_finish(connection, user_id, handle, finish, upload, now_ms),
+            Request::Reset { user_id, upload } => self.reset(connection, user_id, upload),
+            Request::Forget { user_id } => self.forget(connection, user_id),
+            Request::Restore {
+                user_id,
+                installed,
+                record,
+            } => self.restore(connection, user_id, installed, record),
+            Request::Fence => self.fence(connection),
             Request::SignCapability { segment } => self.sign_capability(segment, now_ms),
             Request::VapidJwt { audience, subject } => self.vapid_jwt(audience, subject, now_ms),
         }
@@ -180,11 +253,7 @@ impl Service {
         user_id: &str,
         record: Option<&[u8]>,
     ) -> Result<Option<(RecordDigest, ServerRegistration<Suite>)>, Response> {
-        let current = self
-            .registry
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .current(user_id);
+        let current = self.records().registry.current(user_id);
         match (current, record) {
             (None, None) => Ok(None),
             (Some(digest), Some(record)) if digest == record_digest(record) => {
@@ -380,11 +449,7 @@ impl Service {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .remove(handle)?;
-        let current = self
-            .registry
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .current(user_id);
+        let current = self.records().registry.current(user_id);
         (login.user_id == user_id
             && login.password_change == password_change
             && login.expires_at_ms > now_ms
@@ -422,50 +487,27 @@ impl Service {
         }
     }
 
-    /// Makes the record `upload` finishes the account's current one and
-    /// returns it for the server to store.
-    fn install(&self, user_id: &str, upload: &[u8]) -> Result<Vec<u8>, Response> {
-        let Ok(upload) = RegistrationUpload::<Suite>::deserialize(upload) else {
-            return Err(Response::status(STATUS_INVALID));
-        };
-        let record = ServerRegistration::<Suite>::finish(upload)
-            .serialize()
-            .to_vec();
-        self.registry
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .install(user_id, &record)
-            .map_err(|error| {
-                tracing::error!(%error, "keyd: record registry write failed");
-                Response::status(STATUS_INTERNAL)
-            })?;
-        Ok(record)
-    }
-
-    fn is_registered(&self, user_id: &str) -> bool {
-        self.registry
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .current(user_id)
-            .is_some()
-    }
-
     /// A new account's first record. An account keyd already holds a record
     /// for is never registered over: that is a reset.
-    fn register(&self, user_id: &str, upload: &[u8]) -> Response {
-        if self.is_registered(user_id) {
-            return Response::status(STATUS_REFUSED);
-        }
-        match self.install(user_id, upload) {
-            Ok(record) => Response::status(STATUS_OK).bytes(&record),
-            Err(refusal) => refusal,
-        }
+    fn register(&self, connection: &Connection, user_id: &str, upload: &[u8]) -> Response {
+        let record = match finished_record(upload) {
+            Ok(record) => record,
+            Err(refusal) => return refusal,
+        };
+        self.write(connection, |registry| {
+            if registry.current(user_id).is_some() {
+                return Ok(Response::status(STATUS_REFUSED));
+            }
+            registry.install(user_id, &record)?;
+            Ok(Response::status(STATUS_OK).bytes(&record))
+        })
     }
 
     /// Replaces the record only once the current password verified in the
     /// same operation, so no caller can change a password it does not know.
     fn password_change_finish(
         &self,
+        connection: &Connection,
         user_id: &str,
         handle: &[u8; LOGIN_HANDLE_BYTES],
         finish: &[u8],
@@ -475,12 +517,16 @@ impl Service {
         let Some(login) = self.take_login(user_id, handle, true, now_ms) else {
             return Response::status(STATUS_OK).u8(0);
         };
-        match self
-            .verify_login(login, finish, now_ms)
-            .and_then(|verified| verified.then(|| self.install(user_id, upload)).transpose())
-        {
-            Ok(Some(record)) => Response::status(STATUS_OK).u8(1).bytes(&record),
-            Ok(None) => Response::status(STATUS_OK).u8(0),
+        let record = match finished_record(upload) {
+            Ok(record) => record,
+            Err(refusal) => return refusal,
+        };
+        match self.verify_login(login, finish, now_ms) {
+            Ok(true) => self.write(connection, |registry| {
+                registry.install(user_id, &record)?;
+                Ok(Response::status(STATUS_OK).u8(1).bytes(&record))
+            }),
+            Ok(false) => Response::status(STATUS_OK).u8(0),
             Err(refusal) => refusal,
         }
     }
@@ -488,29 +534,60 @@ impl Service {
     /// A reset replaces the record on the server's word: the mailbox proof is
     /// the server's to check, and the owner sees it, since the old password
     /// stops working.
-    fn reset(&self, user_id: &str, upload: &[u8]) -> Response {
-        if !self.is_registered(user_id) {
-            return Response::status(STATUS_REFUSED);
-        }
-        match self.install(user_id, upload) {
-            Ok(record) => Response::status(STATUS_OK).bytes(&record),
-            Err(refusal) => refusal,
-        }
+    fn reset(&self, connection: &Connection, user_id: &str, upload: &[u8]) -> Response {
+        let record = match finished_record(upload) {
+            Ok(record) => record,
+            Err(refusal) => return refusal,
+        };
+        self.write(connection, |registry| {
+            if registry.current(user_id).is_none() {
+                return Ok(Response::status(STATUS_REFUSED));
+            }
+            registry.install(user_id, &record)?;
+            Ok(Response::status(STATUS_OK).bytes(&record))
+        })
     }
 
-    fn forget(&self, user_id: &str) -> Response {
-        let forgotten = self
-            .registry
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .forget(user_id);
-        match forgotten {
-            Ok(()) => Response::status(STATUS_OK),
-            Err(error) => {
-                tracing::error!(%error, "keyd: record registry write failed");
-                Response::status(STATUS_INTERNAL)
+    fn forget(&self, connection: &Connection, user_id: &str) -> Response {
+        self.write(connection, |registry| {
+            registry.forget(user_id)?;
+            Ok(Response::status(STATUS_OK))
+        })
+    }
+
+    /// Takes back a write whose database half failed: puts `record` back (or
+    /// none, for an account the database holds no row for) only while keyd
+    /// still holds `installed`, the record that write asked for. A record any
+    /// other write put there since is newer than the server's view and stays.
+    /// This grants nothing a reset or a forget does not: it can only replace
+    /// the record the server named, and only with one the server holds.
+    fn restore(
+        &self,
+        connection: &Connection,
+        user_id: &str,
+        installed: &[u8],
+        record: Option<&[u8]>,
+    ) -> Response {
+        let installed = match finished_record(installed) {
+            Ok(installed) => record_digest(&installed),
+            Err(refusal) => return refusal,
+        };
+        let record = match record.map(finished_record).transpose() {
+            Ok(record) => record,
+            Err(refusal) => return refusal,
+        };
+        self.write(connection, |registry| {
+            if registry.current(user_id) != Some(installed) {
+                return Ok(Response::status(STATUS_OK).u8(0));
             }
-        }
+            match &record {
+                Some(record) => {
+                    registry.install(user_id, record)?;
+                }
+                None => registry.forget(user_id)?,
+            }
+            Ok(Response::status(STATUS_OK).u8(1))
+        })
     }
 
     fn registration_response(&self, user_id: &str, request: &[u8], now_ms: u64) -> Response {
@@ -610,6 +687,17 @@ impl Service {
     }
 }
 
+/// The record a registration upload finishes, in the one encoding keyd stores
+/// and digests.
+fn finished_record(upload: &[u8]) -> Result<Vec<u8>, Response> {
+    let Ok(upload) = RegistrationUpload::<Suite>::deserialize(upload) else {
+        return Err(Response::status(STATUS_INVALID));
+    };
+    Ok(ServerRegistration::<Suite>::finish(upload)
+        .serialize()
+        .to_vec())
+}
+
 /// The credential identifier of the half of a start that is no guess.
 fn decoy_identifier(user_id: &str) -> Vec<u8> {
     let mut identifier = Vec::with_capacity(DECOY_IDENTIFIER.len() + user_id.len());
@@ -663,6 +751,18 @@ mod tests {
         (Service::new(keys, budget, registry), dir)
     }
 
+    impl Service {
+        /// One request on a connection keyd just accepted.
+        fn call(&self, body: &[u8]) -> Vec<u8> {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static ACCEPTED: AtomicU64 = AtomicU64::new(1_000);
+            self.handle(
+                body,
+                &Connection::new(ACCEPTED.fetch_add(1, Ordering::Relaxed)),
+            )
+        }
+    }
+
     fn request(op: u8, fields: &[&[u8]]) -> Vec<u8> {
         let mut body = vec![op];
         for field in fields {
@@ -684,7 +784,7 @@ mod tests {
         let (service, dir) = service("capability");
         let now = now_ms();
         let segment = segment(now, now + 60_000);
-        let frame = service.handle(&request(OP_SIGN_CAPABILITY, &[segment.as_bytes()]));
+        let frame = service.call(&request(OP_SIGN_CAPABILITY, &[segment.as_bytes()]));
         assert_eq!(frame[4], STATUS_OK);
         let signature = &frame[7..];
         assert_eq!(signature.len(), merkur_authorization::SIGNATURE_BYTES);
@@ -715,7 +815,7 @@ mod tests {
         use super::*;
         use crate::wire::{
             OP_AUTH_START, OP_FORGET, OP_LOGIN_FINISH, OP_PASSWORD_CHANGE_FINISH,
-            OP_PASSWORD_CHANGE_START, OP_REGISTER, OP_REGISTRATION_RESPONSE,
+            OP_PASSWORD_CHANGE_START, OP_REGISTER, OP_REGISTRATION_RESPONSE, OP_RESET, OP_RESTORE,
         };
         use opaque_ke::{
             ClientLogin, ClientLoginFinishParameters, ClientRegistration,
@@ -757,7 +857,7 @@ mod tests {
         fn sign_up(service: &Service, password: &[u8]) -> Vec<u8> {
             let login = ClientLogin::<Suite>::start(&mut OsRng, password).unwrap();
             let client = ClientRegistration::<Suite>::start(&mut OsRng, password).unwrap();
-            let started = fields(&service.handle(&request(
+            let started = fields(&service.call(&request(
                 OP_AUTH_START,
                 &[
                     USER.as_bytes(),
@@ -768,7 +868,7 @@ mod tests {
                 ],
             )));
             let upload = upload(client, password, &started[2]);
-            fields(&service.handle(&request(OP_REGISTER, &[USER.as_bytes(), &upload]))).remove(0)
+            fields(&service.call(&request(OP_REGISTER, &[USER.as_bytes(), &upload]))).remove(0)
         }
 
         /// Starts a sign-in against `record` and answers its finish, or `None`
@@ -780,7 +880,7 @@ mod tests {
         ) -> (Vec<u8>, Option<Vec<u8>>) {
             let login = ClientLogin::<Suite>::start(&mut OsRng, password).unwrap();
             let registration = ClientRegistration::<Suite>::start(&mut OsRng, password).unwrap();
-            let started = fields(&service.handle(&request(
+            let started = fields(&service.call(&request(
                 OP_AUTH_START,
                 &[
                     USER.as_bytes(),
@@ -804,7 +904,7 @@ mod tests {
         }
 
         fn finish(service: &Service, handle: &[u8], finish: &[u8]) -> bool {
-            let answer = service.handle(&request(
+            let answer = service.call(&request(
                 OP_LOGIN_FINISH,
                 &[USER.as_bytes(), handle, finish],
             ));
@@ -835,7 +935,7 @@ mod tests {
             let (service, dir) = service("opaque-forged");
             sign_up(&service, b"correct horse");
             let client = ClientRegistration::<Suite>::start(&mut OsRng, b"known").unwrap();
-            let response = fields(&service.handle(&request(
+            let response = fields(&service.call(&request(
                 OP_REGISTRATION_RESPONSE,
                 &[USER.as_bytes(), &client.message.serialize()],
             )));
@@ -846,7 +946,7 @@ mod tests {
             let login = ClientLogin::<Suite>::start(&mut OsRng, b"known").unwrap();
             let registration = ClientRegistration::<Suite>::start(&mut OsRng, b"known").unwrap();
             for record in [&forged[..], b""] {
-                let answer = service.handle(&request(
+                let answer = service.call(&request(
                     OP_AUTH_START,
                     &[
                         USER.as_bytes(),
@@ -869,14 +969,14 @@ mod tests {
             let (service, dir) = service("opaque-decoy");
             let client = ClientRegistration::<Suite>::start(&mut OsRng, b"guess").unwrap();
             let blinded = client.message.serialize();
-            let real = fields(&service.handle(&request(
+            let real = fields(&service.call(&request(
                 OP_REGISTRATION_RESPONSE,
                 &[USER.as_bytes(), &blinded],
             )))
             .remove(0);
             let start = |record: &[u8]| {
                 let login = ClientLogin::<Suite>::start(&mut OsRng, b"guess").unwrap();
-                fields(&service.handle(&request(
+                fields(&service.call(&request(
                     OP_AUTH_START,
                     &[
                         USER.as_bytes(),
@@ -920,7 +1020,7 @@ mod tests {
                 let login = ClientLogin::<Suite>::start(&mut OsRng, b"wrong").unwrap();
                 let registration =
                     ClientRegistration::<Suite>::start(&mut OsRng, b"wrong").unwrap();
-                let answer = service.handle(&request(
+                let answer = service.call(&request(
                     OP_AUTH_START,
                     &[
                         USER.as_bytes(),
@@ -943,7 +1043,7 @@ mod tests {
         ) -> Option<Vec<u8>> {
             let login = ClientLogin::<Suite>::start(&mut OsRng, old).unwrap();
             let client = ClientRegistration::<Suite>::start(&mut OsRng, new).unwrap();
-            let started = fields(&service.handle(&request(
+            let started = fields(&service.call(&request(
                 OP_PASSWORD_CHANGE_START,
                 &[
                     USER.as_bytes(),
@@ -966,7 +1066,7 @@ mod tests {
                     |finish| finish.message.serialize().to_vec(),
                 );
             let upload = upload(client, new, &started[2]);
-            let answer = service.handle(&request(
+            let answer = service.call(&request(
                 OP_PASSWORD_CHANGE_FINISH,
                 &[USER.as_bytes(), &started[0], &finish, &upload],
             ));
@@ -989,7 +1089,7 @@ mod tests {
                 .expect("the right current password changes it");
             let (handle, _) = start_sign_in(&service, &changed, b"new");
             assert!(!handle.is_empty());
-            let stale = service.handle(&request(
+            let stale = service.call(&request(
                 OP_AUTH_START,
                 &[
                     USER.as_bytes(),
@@ -1008,19 +1108,80 @@ mod tests {
             let (service, dir) = service("opaque-forget");
             sign_up(&service, b"correct horse");
             let client = ClientRegistration::<Suite>::start(&mut OsRng, b"other").unwrap();
-            let response = fields(&service.handle(&request(
+            let response = fields(&service.call(&request(
                 OP_REGISTRATION_RESPONSE,
                 &[USER.as_bytes(), &client.message.serialize()],
             )));
             let upload = upload(client, b"other", &response[0]);
-            let refused = service.handle(&request(OP_REGISTER, &[USER.as_bytes(), &upload]));
+            let refused = service.call(&request(OP_REGISTER, &[USER.as_bytes(), &upload]));
             assert_eq!(refused[4], STATUS_REFUSED);
             assert_eq!(
-                service.handle(&request(OP_FORGET, &[USER.as_bytes()]))[4],
+                service.call(&request(OP_FORGET, &[USER.as_bytes()]))[4],
                 STATUS_OK
             );
-            let registered = service.handle(&request(OP_REGISTER, &[USER.as_bytes(), &upload]));
+            let registered = service.call(&request(OP_REGISTER, &[USER.as_bytes(), &upload]));
             assert_eq!(registered[4], STATUS_OK);
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+
+        /// A registration upload for `password`, from a fresh registration start.
+        fn new_upload(service: &Service, password: &[u8]) -> Vec<u8> {
+            let client = ClientRegistration::<Suite>::start(&mut OsRng, password).unwrap();
+            let response = fields(&service.call(&request(
+                OP_REGISTRATION_RESPONSE,
+                &[USER.as_bytes(), &client.message.serialize()],
+            )));
+            upload(client, password, &response[0])
+        }
+
+        #[test]
+        fn a_restore_takes_back_only_the_record_its_write_installed() {
+            let (service, dir) = service("opaque-restore");
+            let first = sign_up(&service, b"correct horse");
+            let second = new_upload(&service, b"battery staple");
+            let reset = fields(&service.call(&request(OP_RESET, &[USER.as_bytes(), &second])));
+            let current = |service: &Service| service.records().registry.current(USER);
+            assert_eq!(current(&service), Some(record_digest(&reset[0])));
+
+            // A restore naming a record keyd does not hold changes nothing.
+            let answer = service.call(&request(OP_RESTORE, &[USER.as_bytes(), &first, &first]));
+            assert_eq!((answer[4], answer[5]), (STATUS_OK, 0));
+            assert_eq!(current(&service), Some(record_digest(&second)));
+
+            // The write that installed `second` failed in the database: put `first` back.
+            let answer = service.call(&request(OP_RESTORE, &[USER.as_bytes(), &second, &first]));
+            assert_eq!((answer[4], answer[5]), (STATUS_OK, 1));
+            assert_eq!(current(&service), Some(record_digest(&first)));
+
+            // No row in the database: the restore forgets the account it installed.
+            let answer = service.call(&request(OP_RESTORE, &[USER.as_bytes(), &first, b""]));
+            assert_eq!((answer[4], answer[5]), (STATUS_OK, 1));
+            assert_eq!(current(&service), None);
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+
+        #[test]
+        fn a_fence_stops_every_write_from_a_connection_accepted_before_it() {
+            let (service, dir) = service("opaque-fence");
+            let upload = new_upload(&service, b"correct horse");
+            let register = request(OP_REGISTER, &[USER.as_bytes(), &upload]);
+            // `stuck` was accepted first and has read nothing yet; the server gave up
+            // on it and fenced from `next`, accepted after it.
+            let stuck = Connection::new(1);
+            let next = Connection::new(2);
+            assert_eq!(
+                service.handle(&request(crate::wire::OP_FENCE, &[]), &next)[4],
+                STATUS_OK
+            );
+            assert_eq!(service.handle(&register, &stuck)[4], STATUS_REFUSED);
+            assert_eq!(service.records().registry.current(USER), None);
+            // Reads still answer on it; only record writes are cut off.
+            assert_eq!(
+                service.handle(&request(crate::wire::OP_PUBLIC_KEYS, &[]), &stuck)[4],
+                STATUS_OK
+            );
+            // The fencing connection, and any accepted later, write.
+            assert_eq!(service.handle(&register, &next)[4], STATUS_OK);
             std::fs::remove_dir_all(dir).unwrap();
         }
     }
@@ -1034,7 +1195,7 @@ mod tests {
             (now + 120_000, now + 180_000),
             (now - 40_000, now + 200_000),
         ] {
-            let frame = service.handle(&request(OP_SIGN_CAPABILITY, &[segment(iat, e).as_bytes()]));
+            let frame = service.call(&request(OP_SIGN_CAPABILITY, &[segment(iat, e).as_bytes()]));
             assert_eq!(frame[4], STATUS_REFUSED, "iat {iat} e {e}");
         }
         std::fs::remove_dir_all(dir).unwrap();
@@ -1045,7 +1206,7 @@ mod tests {
         use p256::ecdsa::VerifyingKey;
         use p256::ecdsa::signature::hazmat::PrehashVerifier;
         let (service, dir) = service("vapid");
-        let frame = service.handle(&request(
+        let frame = service.call(&request(
             OP_VAPID_JWT,
             &[b"https://push.example", b"mailto:ops@merkur.example"],
         ));
@@ -1070,7 +1231,7 @@ mod tests {
                 &signature,
             )
             .unwrap();
-        let refused = service.handle(&request(
+        let refused = service.call(&request(
             OP_VAPID_JWT,
             &[b"http://push.example", b"mailto:a@b"],
         ));

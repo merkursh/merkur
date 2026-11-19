@@ -21,6 +21,8 @@ pub const OP_PASSWORD_CHANGE_START: u8 = 8;
 pub const OP_PASSWORD_CHANGE_FINISH: u8 = 9;
 pub const OP_RESET: u8 = 10;
 pub const OP_FORGET: u8 = 11;
+pub const OP_RESTORE: u8 = 12;
+pub const OP_FENCE: u8 = 13;
 
 /// A pending login's handle. The login state stays in keyd, so a finish can be
 /// verified, and its attempt handed back, once.
@@ -31,7 +33,8 @@ pub const STATUS_OK: u8 = 0;
 pub const STATUS_INVALID: u8 = 1;
 /// The account's attempt budget is spent; a `u32le` retry-after in seconds follows.
 pub const STATUS_EXHAUSTED: u8 = 2;
-/// A capability whose times keyd will not sign.
+/// A capability whose times keyd will not sign; a registration over a record
+/// keyd holds, or a reset of none; a record write from a fenced connection.
 pub const STATUS_REFUSED: u8 = 3;
 /// This deployment holds no key for the operation (web push unconfigured).
 pub const STATUS_UNAVAILABLE: u8 = 4;
@@ -83,6 +86,16 @@ pub enum Request<'a> {
     Forget {
         user_id: &'a str,
     },
+    /// Puts back `record` (or no record) only while keyd still holds the one
+    /// `installed` names: the record a write that then failed asked for.
+    Restore {
+        user_id: &'a str,
+        installed: &'a [u8],
+        record: Option<&'a [u8]>,
+    },
+    /// No record write from a connection keyd accepted before this one
+    /// commits after this answers.
+    Fence,
     SignCapability {
         segment: &'a str,
     },
@@ -143,6 +156,17 @@ pub fn decode(body: &[u8]) -> Option<Request<'_>> {
         OP_FORGET => Request::Forget {
             user_id: fields.identifier()?,
         },
+        OP_RESTORE => {
+            let user_id = fields.identifier()?;
+            let installed = fields.bytes()?;
+            let record = fields.bytes()?;
+            Request::Restore {
+                user_id,
+                installed,
+                record: (!record.is_empty()).then_some(record),
+            }
+        }
+        OP_FENCE => Request::Fence,
         OP_SIGN_CAPABILITY => Request::SignCapability {
             segment: fields.text()?,
         },

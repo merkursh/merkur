@@ -1512,6 +1512,7 @@ MODULES = {
             "//packages/shared:src/user-authorization.ts.module",
             ":package.json.module",
             ":src/services/auth-service-fixture.ts.module",
+            ":src/services/key-service.ts.module",
             ":tsconfig.json.module",
         ],
         "src/services/auth-service-email.test.ts": [
@@ -1575,6 +1576,7 @@ MODULES = {
             "//apps/server:node_modules/effect",
             "//apps/server:node_modules/kysely",
             "//packages/auth:src/index.ts.module",
+            "//packages/config:src/index.ts.module",
             "//packages/shared:src/user-authorization.ts.module",
             ":package.json.module",
             ":src/config.ts.module",
@@ -1958,6 +1960,13 @@ MODULES = {
         "src/services/ip-region.ts": [
             ":package.json.module",
             ":src/services/ip-region-table.generated.ts.module",
+            ":tsconfig.json.module",
+        ],
+        "src/services/key-service-connection.test.ts": [
+            "//apps/server:node_modules/effect",
+            ":package.json.module",
+            ":src/services/key-service.ts.module",
+            ":src/services/keyd-protocol.ts.module",
             ":tsconfig.json.module",
         ],
         "src/services/key-service.keyd.test.ts": [
@@ -9420,6 +9429,7 @@ TYPE_INPUTS = {
             "src/services/ip-region-table.generated.ts",
             "src/services/ip-region.test.ts",
             "src/services/ip-region.ts",
+            "src/services/key-service-connection.test.ts",
             "src/services/key-service.keyd.test.ts",
             "src/services/key-service.ts",
             "src/services/keyboard-settings-service.test.ts",

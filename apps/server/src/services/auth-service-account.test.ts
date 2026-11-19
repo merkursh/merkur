@@ -13,6 +13,8 @@ import {
   browser,
   db,
   envelope,
+  finishRegistration,
+  keys,
   loginWithNewDelegation,
   OLD_PASSWORD,
   ROOT,
@@ -23,7 +25,9 @@ import {
   startClientAndServerAuth,
   TEST_CLIENT,
   useAuthServiceFixture,
+  useKeyOverrides,
 } from './auth-service-fixture';
+import { KeyServiceError } from './key-service';
 
 useAuthServiceFixture();
 
@@ -386,5 +390,47 @@ describe('account deletion', () => {
         .execute();
       expect(rows).toEqual([]);
     }
+  });
+});
+
+describe('a keyd record write whose answer is lost', () => {
+  // keyd installed the record and its answer never came (a dead socket, a missed deadline):
+  // the database was never written, so the write is taken back and the name stays free.
+  test('is taken back, so the name is free and keyd holds no record for it', async () => {
+    useKeyOverrides({
+      register: (input) =>
+        keys.service
+          .register(input)
+          .pipe(
+            Effect.andThen(
+              Effect.fail(new KeyServiceError({ reason: 'unreachable', message: 'answer lost' })),
+            ),
+          ),
+    });
+    const started = await startClientAndServerAuth(OLD_PASSWORD);
+    await expect(finishRegistration(started, 0x31, 'delegation-lost')).rejects.toThrow();
+    expect(
+      await db
+        .selectFrom('users')
+        .select('id')
+        .where('id', '=', started.server.registration.userId)
+        .execute(),
+    ).toEqual([]);
+
+    // With keyd answering again, the same name registers: keyd forgot the record it installed.
+    useKeyOverrides({});
+    await registerAccount(OLD_PASSWORD, 0x32, 'delegation-again');
+  });
+
+  // keyd never received the write: the take-back finds another record (none) and changes nothing.
+  test('changes nothing when keyd never installed it', async () => {
+    useKeyOverrides({
+      register: () =>
+        Effect.fail(new KeyServiceError({ reason: 'unreachable', message: 'never sent' })),
+    });
+    const started = await startClientAndServerAuth(OLD_PASSWORD);
+    await expect(finishRegistration(started, 0x33, 'delegation-unsent')).rejects.toThrow();
+    useKeyOverrides({});
+    await registerAccount(OLD_PASSWORD, 0x34, 'delegation-fresh');
   });
 });

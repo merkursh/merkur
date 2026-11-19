@@ -61,9 +61,13 @@ The composition root resolves infrastructure and application dependencies once, 
 `KEYD_SOCKET` and reads its public keys before any service starts; an unreachable keyd, or one
 whose OPAQUE key is not the web build's pin, fails startup. One socket carries every key
 operation, requests answered in order; a closed socket fails what was in flight and the next
-request dials again. The session service owns establishment, capability
-renewal, cancellation and revocation; HTTP handlers translate its results and errors. Database,
-Redis and telemetry retain their runtime scopes and finalizer order.
+request dials again. Each request has a 10-second deadline, and a missed one gives up the socket
+the same way, so a keyd that stops answering cannot hang sign-in. The socket after one the server
+gave up on sends a fence first. keyd numbers connections in accept order, and once it answers the
+fence, no record write from a connection accepted before it commits. The session service owns
+establishment, capability renewal, cancellation and revocation; HTTP handlers translate its
+results and errors. Database, Redis and telemetry retain their runtime scopes and finalizer
+order.
 
 The composition root snapshots runtime configuration into an Effect ConfigProvider and
 supplies the immutable compiled web-public-key pin separately. Text credentials remain

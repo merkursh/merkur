@@ -5,6 +5,7 @@ import {
   encodeRequest,
   LOGIN_HANDLE_BYTES,
   OP_AUTH_START,
+  OP_FENCE,
   OP_FORGET,
   OP_LOGIN_FINISH,
   OP_PASSWORD_CHANGE_FINISH,
@@ -13,6 +14,7 @@ import {
   OP_REGISTER,
   OP_REGISTRATION_RESPONSE,
   OP_RESET,
+  OP_RESTORE,
   OP_SIGN_CAPABILITY,
   OP_VAPID_JWT,
   type RequestField,
@@ -132,6 +134,17 @@ export interface KeyService {
   }): Effect.Effect<string, KeyServiceError>;
   /** Removes an erased account's record. */
   forget(userId: string): Effect.Effect<void, KeyServiceError>;
+  /**
+   * Takes back a record write whose database half failed, or whose answer never came: keyd puts
+   * `record` back (forgets the account when `null`) only while it still holds `installedRecord`,
+   * the record that write asked for. A record another write installed since stays. Whether keyd
+   * replaced anything.
+   */
+  restore(input: {
+    readonly userId: string;
+    readonly installedRecord: string;
+    readonly record: string | null;
+  }): Effect.Effect<boolean, KeyServiceError>;
   /** The ML-DSA-87 signature over a payload segment issued within keyd's skew of now. */
   signCapability(payloadSegment: string): Effect.Effect<Uint8Array, KeyServiceError>;
   /** An RFC 8292 VAPID JWT for one push service origin, and its expiry in Unix seconds. */
@@ -270,6 +283,22 @@ const makeKeyService = Effect.fnUntraced(function* (connection: KeydConnection) 
       request(OP_FORGET, [textField(userId)]).pipe(
         Effect.flatMap((reader) => read(() => reader.end())),
       ),
+    restore: (input) =>
+      Effect.gen(function* () {
+        const fields = yield* canonical(() => [
+          textField(input.userId),
+          decode(input.installedRecord, OPAQUE_REGISTRATION_RECORD_BYTES),
+          input.record === null
+            ? new Uint8Array(0)
+            : decode(input.record, OPAQUE_REGISTRATION_RECORD_BYTES),
+        ]);
+        const reader = yield* request(OP_RESTORE, fields);
+        return yield* read(() => {
+          const replaced = reader.u8() === 1;
+          reader.end();
+          return replaced;
+        });
+      }),
     passwordChangeFinish: (input) =>
       Effect.gen(function* () {
         const fields = yield* canonical(() => [
@@ -368,7 +397,7 @@ function readStatus(body: Uint8Array): Effect.Effect<ResponseReader, KeyServiceE
           return Effect.fail(
             new KeyServiceError({
               reason: 'refused',
-              message: 'keyd refused the capability times',
+              message: 'keyd refused: capability times, a record to install, or a fenced write',
             }),
           );
         case STATUS_UNAVAILABLE:
@@ -421,12 +450,29 @@ function encode(value: Uint8Array): string {
 interface Pending {
   readonly resolve: (body: Uint8Array) => void;
   readonly reject: (error: Error) => void;
+  readonly deadline: ReturnType<typeof setTimeout>;
 }
+
+/**
+ * Resource bound: how long one request may wait for keyd's answer, counted from when it was
+ * queued. keyd's slowest operation, an ML-DSA-87 signature or a log compaction's fsync, takes
+ * milliseconds; a keyd that has answered nothing for this long is stuck, and waiting on it would
+ * hang every sign-in behind it.
+ */
+const KEYD_CALL_DEADLINE_MS = 10_000;
 
 /**
  * One socket to keyd, dialed on first use and again after it closes. Requests are written in
  * order and keyd answers in order, so a FIFO pairs each response with its request. A closed or
- * out-of-step socket fails every request in flight; nothing is retried.
+ * out-of-step socket, or one past a request's deadline, fails every request in flight; nothing is
+ * retried.
+ *
+ * A socket the server gives up on (a missed deadline, a stream out of step) may still carry a
+ * record write keyd has read and not finished, or not read yet. The next socket's first request
+ * is then a fence: keyd numbers connections in accept order, and once it answers, no write from
+ * a connection accepted before the fencing one commits. A reconcile queued behind the fence
+ * therefore reads keyd's final state. A socket keyd closed itself needs none: its thread has
+ * exited and writes nothing more.
  */
 function createKeydConnection(socketPath: string): KeydConnection {
   const logger = createLogger('key-service');
@@ -434,6 +480,36 @@ function createKeydConnection(socketPath: string): KeydConnection {
   // can only fail what was sent on it, never what its successor carries.
   let active: Dialed | null = null;
   let closed = false;
+  let fenceNext = false;
+
+  const fail = (dialed: Dialed, error: Error, givenUp: boolean) => {
+    if (dialed.failed) return;
+    dialed.failed = true;
+    if (active === dialed) active = null;
+    if (givenUp && dialed.open !== null) fenceNext = true;
+    const pending = dialed.pending;
+    dialed.pending = [];
+    dialed.unsent = [];
+    for (const request of pending) {
+      clearTimeout(request.deadline);
+      request.reject(error);
+    }
+    dialed.open?.end();
+  };
+
+  const enqueue = (
+    dialed: Dialed,
+    frame: Uint8Array,
+    settle: { resolve: (body: Uint8Array) => void; reject: (error: Error) => void },
+  ) => {
+    const deadline = setTimeout(
+      () => fail(dialed, new Error(`keyd did not answer within ${KEYD_CALL_DEADLINE_MS} ms`), true),
+      KEYD_CALL_DEADLINE_MS,
+    );
+    dialed.pending.push({ ...settle, deadline });
+    dialed.unsent.push(frame);
+    if (dialed.open !== null) flush(dialed, dialed.open);
+  };
 
   const dial = (): Dialed => {
     const dialed: Dialed = {
@@ -443,15 +519,15 @@ function createKeydConnection(socketPath: string): KeydConnection {
       buffered: new Uint8Array(0),
       failed: false,
     };
-    const fail = (error: Error) => {
-      if (dialed.failed) return;
-      dialed.failed = true;
-      if (active === dialed) active = null;
-      const pending = dialed.pending;
-      dialed.pending = [];
-      dialed.unsent = [];
-      for (const request of pending) request.reject(error);
-    };
+    if (fenceNext) {
+      enqueue(dialed, encodeRequest(OP_FENCE, []), {
+        resolve: (body) => {
+          if (body.byteLength === 1 && body[0] === STATUS_OK) fenceNext = false;
+          else fail(dialed, new Error('keyd refused the fence'), true);
+        },
+        reject: () => {},
+      });
+    }
     const socket = Bun.connect({
       unix: socketPath,
       socket: {
@@ -464,7 +540,11 @@ function createKeydConnection(socketPath: string): KeydConnection {
             frames = takeFrames(joined);
           } catch (error) {
             open.end();
-            fail(error instanceof Error ? error : new Error('keyd stream out of step'));
+            fail(
+              dialed,
+              error instanceof Error ? error : new Error('keyd stream out of step'),
+              true,
+            );
             return;
           }
           dialed.buffered = frames.rest;
@@ -472,9 +552,10 @@ function createKeydConnection(socketPath: string): KeydConnection {
             const request = dialed.pending.shift();
             if (request === undefined) {
               open.end();
-              fail(new Error('keyd answered a request it was not sent'));
+              fail(dialed, new Error('keyd answered a request it was not sent'), true);
               return;
             }
+            clearTimeout(request.deadline);
             request.resolve(body);
           }
         },
@@ -484,10 +565,10 @@ function createKeydConnection(socketPath: string): KeydConnection {
         close() {
           if (dialed.pending.length > 0)
             logger.warn('keyd_connection_closed', { inFlight: dialed.pending.length });
-          fail(new Error('keyd closed the connection'));
+          fail(dialed, new Error('keyd closed the connection'), false);
         },
         error(_open, error) {
-          fail(error);
+          fail(dialed, error, true);
         },
       },
     });
@@ -498,7 +579,7 @@ function createKeydConnection(socketPath: string): KeydConnection {
         if (closed || dialed.failed) open.end();
         else flush(dialed, open);
       },
-      (cause: Error) => fail(cause),
+      (cause: Error) => fail(dialed, cause, false),
     );
     return dialed;
   };
@@ -508,16 +589,17 @@ function createKeydConnection(socketPath: string): KeydConnection {
       if (closed) return Promise.reject(new Error('the keyd connection is closed'));
       active ??= dial();
       const dialed = active;
-      return new Promise<Uint8Array>((resolve, reject) => {
-        dialed.pending.push({ resolve, reject });
-        dialed.unsent.push(frame);
-        if (dialed.open !== null) flush(dialed, dialed.open);
-      });
+      return new Promise<Uint8Array>((resolve, reject) =>
+        enqueue(dialed, frame, { resolve, reject }),
+      );
     },
     close() {
       closed = true;
       const current = active;
       active = null;
+      if (current !== null) {
+        for (const request of current.pending) clearTimeout(request.deadline);
+      }
       // A socket still dialing ends itself when it opens.
       current?.open?.end();
     },

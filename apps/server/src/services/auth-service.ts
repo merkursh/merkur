@@ -9,6 +9,7 @@ import {
   validateOpaqueRegistrationRecord,
   verifyAccessToken,
 } from '@merkur/auth';
+import { KEYD_RECONCILE_RETRY } from '@merkur/config';
 import type { BrowserClient } from '@merkur/shared';
 import {
   type AccountDeletionStatement,
@@ -522,41 +523,51 @@ export function createAuthService(
     );
 
   /**
-   * Brings keyd back to the record the database holds after a write keyd went first for and the
-   * database then failed. The database's row is the truth, and it is read again rather than
-   * assumed: a failure can follow a commit whose reply was lost, or another write can have
-   * committed meanwhile, so the record keyd held before is not necessarily the one to put back.
-   * No row means no account, and keyd forgets the name. A commit that lands after this read (this
-   * operation's own, still in flight, or another's) is not covered; that needs keyd to compare
-   * the record it replaces. keyd or
-   * the read failing too is logged: until the two are brought back in step the account signs in
-   * with neither password. The operations that call it run uninterruptibly, so a request whose
-   * client went away still reconciles.
+   * Takes back a record write keyd went first for when its database half failed, or when keyd's
+   * answer to it was lost or unreadable. keyd puts back the record the database holds, or forgets
+   * the name when the database holds no row, only while it still holds `installedRecord`, the
+   * record this write asked for: a record another write installed since is newer than this read,
+   * and stays. The row is read again rather than assumed, since a failure can follow a commit
+   * whose reply was lost. A socket the client gave up on is fenced before this request, so a
+   * write still in flight on it has landed or never will. Not covered: this operation's own
+   * database commit landing after the read (a commit the client reported failed); keyd then
+   * holds the old record and the database the new one. Retried a few times, each under keyd's
+   * call deadline; still failing, it is logged: until the two are brought back in step the
+   * account signs in with neither password. The operations that call it run uninterruptibly, so
+   * a request whose client went away still reconciles.
    */
-  const reconcileRecord = (userId: string, operation: string) =>
+  const reconcileRecord = (userId: string, installedRecord: string, operation: string) =>
     findUserById(db, userId).pipe(
       Effect.flatMap((row) =>
-        row === undefined
-          ? forgetRecord(userId, operation)
-          : keys.reset({ userId, registrationRecord: row.opaque_registration_record }).pipe(
-              Effect.catchTag('KeyServiceError', (error) =>
-                Effect.sync(() =>
-                  logger.error('keyd_restore_after_failed_write', {
-                    operation,
-                    reason: error.reason,
-                    message: error.message,
-                  }),
-                ),
-              ),
-            ),
+        keys.restore({
+          userId,
+          installedRecord,
+          record: row?.opaque_registration_record ?? null,
+        }),
+      ),
+      Effect.retry(KEYD_RECONCILE_RETRY),
+      Effect.flatMap((replaced) =>
+        logWithLoggerEffect(logger, 'warn', 'keyd_record_reconciled', { operation, replaced }),
       ),
       Effect.catch((error) =>
-        logWithLoggerEffect(logger, 'error', 'keyd_reconcile_read_failed', {
+        logWithLoggerEffect(logger, 'error', 'keyd_reconcile_failed', {
           operation,
           ...errorLogContext(error),
         }),
       ),
     );
+
+  /**
+   * A keyd record write's failure, after taking it back unless keyd refused it before writing
+   * (`invalid`, `refused`, `exhausted`). Any other failure may follow a write that committed: a
+   * lost or unreadable answer, a missed deadline.
+   */
+  const recordWriteFailure =
+    (userId: string, installedRecord: string, operation: string) => (error: KeyServiceError) =>
+      (error.reason === 'invalid' || error.reason === 'refused' || error.reason === 'exhausted'
+        ? Effect.void
+        : reconcileRecord(userId, installedRecord, operation)
+      ).pipe(Effect.andThen(Effect.fail(keyFailure(operation)(error))));
 
   const verifyPassword = (
     flow: { readonly userId: string; readonly loginHandle: string },
@@ -743,7 +754,12 @@ export function createAuthService(
       // record back out of keyd, so the name stays free.
       const registrationRecord = yield* keys
         .register({ userId: flow.userId, registrationRecord: input.registrationRecord })
-        .pipe(Effect.mapError(keyFailure('register')));
+        .pipe(
+          Effect.catchTag(
+            'KeyServiceError',
+            recordWriteFailure(flow.userId, input.registrationRecord, 'register'),
+          ),
+        );
       const session = yield* withDatabaseTransaction(db, (trx) =>
         tryDatabaseTransactionPromise({
           try: async () => {
@@ -792,7 +808,11 @@ export function createAuthService(
           },
           catch: normalizeAuthInfrastructureError('finish-registration'),
         }),
-      ).pipe(Effect.tapError(() => reconcileRecord(flow.userId, 'finish-registration')));
+      ).pipe(
+        Effect.tapError(() =>
+          reconcileRecord(flow.userId, registrationRecord, 'finish-registration'),
+        ),
+      );
       yield* wakeNotifications;
       return { session, admitted };
     }, Effect.uninterruptible),
@@ -902,7 +922,12 @@ export function createAuthService(
           finishLoginRequest: input.finishLoginRequest,
           registrationRecord: input.registrationRecord,
         })
-        .pipe(Effect.mapError(keyFailure('change-password')));
+        .pipe(
+          Effect.catchTag(
+            'KeyServiceError',
+            recordWriteFailure(browser.userId, input.registrationRecord, 'change-password'),
+          ),
+        );
       if (registrationRecord === null) return yield* invalidCredentials();
       const now = yield* Clock.currentTimeMillis;
       const session = yield* withDatabaseTransaction(db, (trx) =>
@@ -962,7 +987,11 @@ export function createAuthService(
           },
           catch: normalizeAuthInfrastructureError('change-password'),
         }),
-      ).pipe(Effect.tapError(() => reconcileRecord(browser.userId, 'change-password')));
+      ).pipe(
+        Effect.tapError(() =>
+          reconcileRecord(browser.userId, registrationRecord, 'change-password'),
+        ),
+      );
       if (input.revocation !== null) yield* wakeNotifications;
       return session;
     }, Effect.uninterruptible),
@@ -1122,7 +1151,12 @@ export function createAuthService(
       // The mailbox proof is this server's to check; keyd replaces the record on its word.
       const registrationRecord = yield* keys
         .reset({ userId: flow.userId, registrationRecord: input.registrationRecord })
-        .pipe(Effect.mapError(keyFailure('finish-password-reset')));
+        .pipe(
+          Effect.catchTag(
+            'KeyServiceError',
+            recordWriteFailure(flow.userId, input.registrationRecord, 'finish-password-reset'),
+          ),
+        );
       const reset = yield* withDatabaseTransaction(db, (trx) =>
         tryDatabaseTransactionPromise({
           try: () =>
@@ -1136,7 +1170,11 @@ export function createAuthService(
             ),
           catch: normalizeAuthInfrastructureError('finish-password-reset'),
         }),
-      ).pipe(Effect.tapError(() => reconcileRecord(flow.userId, 'finish-password-reset')));
+      ).pipe(
+        Effect.tapError(() =>
+          reconcileRecord(flow.userId, registrationRecord, 'finish-password-reset'),
+        ),
+      );
       yield* wakeNotifications;
       yield* logWithLoggerEffect(logger, 'info', 'account_password_reset', {
         userId: flow.userId,

@@ -242,6 +242,36 @@ describe('merkur-keyd', () => {
     ).toBe(true);
   });
 
+  test('a restore takes back only the record its write installed', async () => {
+    const { service } = await started();
+    const { record } = await register(service, 'correct horse');
+    // A record for another password, as a write that never landed would have asked for.
+    const start = opaque.client.startRegistration({ password: 'battery staple' });
+    const response = await run(
+      service.registrationResponse({
+        userId: USER,
+        registrationRequest: start.registrationRequest,
+      }),
+    );
+    const other = opaque.client.finishRegistration({
+      password: 'battery staple',
+      clientRegistrationState: start.clientRegistrationState,
+      registrationResponse: response,
+      identifiers: { client: USER, server: ORIGIN },
+      keyStretching: OPAQUE_PASSWORD_STRETCHING,
+    }).registrationRecord;
+
+    // keyd holds `record`, not `other`: the restore changes nothing.
+    expect(await run(service.restore({ userId: USER, installedRecord: other, record: null }))).toBe(
+      false,
+    );
+    // The registration's database half failed: keyd forgets the name it installed.
+    expect(
+      await run(service.restore({ userId: USER, installedRecord: record, record: null })),
+    ).toBe(true);
+    expect(await run(service.register({ userId: USER, registrationRecord: other }))).toBe(other);
+  });
+
   test('a stopped keyd fails the request, and the next is dialed afresh', async () => {
     const running = await started();
     const socket = running.keyd.socket;

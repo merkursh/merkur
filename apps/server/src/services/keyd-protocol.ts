@@ -20,6 +20,8 @@ export const OP_PASSWORD_CHANGE_START = 8;
 export const OP_PASSWORD_CHANGE_FINISH = 9;
 export const OP_RESET = 10;
 export const OP_FORGET = 11;
+export const OP_RESTORE = 12;
+export const OP_FENCE = 13;
 
 /** A started login's handle; its state stays in keyd. */
 export const LOGIN_HANDLE_BYTES = 32;

@@ -36,6 +36,7 @@ import {
   type AuthSessionResult,
   createAuthService,
 } from './auth-service';
+import type { KeyService } from './key-service';
 import { keydCredentials, startTestKeyService, type TestKeyService } from './keyd-test-support';
 import type { MailSender } from './mail-sender';
 import { deliverPendingNotifications } from './notification-outbox-service';
@@ -100,6 +101,29 @@ export function useAuthServiceFixture(): void {
 
 export function setService(next: AuthService): void {
   service = next;
+}
+
+/** Replaces the fixture's service with one whose keyd calls `override` names are replaced. */
+export function useKeyOverrides(override: Partial<KeyService>): void {
+  service = createAuthService(
+    db,
+    createFakeRedis(),
+    { ...keys.service, ...override },
+    {
+      accessToken: {
+        hmacKey: new Uint8Array(64).fill(0x44),
+        issuer: 'merkur-test',
+        audience: 'merkur-test',
+      },
+      tokenHmacSecret: 'test-token-hmac-secret',
+      allowRegistration: true,
+      identity: { kind: 'username' },
+      publicOrigin: ORIGIN,
+    },
+    deliverPendingNotifications(db, createFakeRedis(), {
+      getDaemonPresence: () => Effect.succeed(null),
+    }).pipe(Effect.orDie),
+  );
 }
 
 export interface SentMail {

@@ -306,9 +306,16 @@ record it made for a password it knows. An account keyd holds no record for is u
 whatever the server says. Records change only through keyd: registration installs the first,
 a password change replaces it only after verifying the current password in the same operation,
 and a reset replaces it on the server's word, which the owner sees because their password stops
-working. Each start answers both a login and a registration so the browser cannot tell whether
-an account exists. Exactly one half runs under the account's key and costs the attempt: the
-login once the account is registered, the registration before. The other half runs under an
+working. keyd writes first and the database second. When the database write fails, or keyd's
+answer is lost, the server takes the write back: keyd restores the record the database holds (or
+forgets the name) only while it still holds the record that write installed, so a newer write is
+never undone. The server fences a socket it gave up on first: keyd numbers connections in accept
+order and, once the fence answers, commits no record write from an earlier one. A record write
+that fails to reach keyd's log stops keyd, so its log replay is the only account of record
+writes. The restore grants nothing a reset or a forget does not. Each start answers both a login
+and a registration so the browser cannot tell whether an account exists. Exactly one half runs
+under the account's key and costs the attempt: the login once the account is registered, the
+registration before. The other half runs under an
 identifier no record is ever registered under, so it is no guess. A password change runs both
 halves under the account's key and costs two, and only the login's comes back. The login state
 never leaves keyd: the server holds a one-use handle, so a captured finish cannot be replayed to
