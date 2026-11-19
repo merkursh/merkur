@@ -1345,17 +1345,41 @@ Six checks look at the session protocol itself rather than at its parsers.
   note in `refs/notes/security-review`, which is pushed with the commit, and CI's
   `security-review` job fails a pushed commit on those paths whose note names another diff or is
   missing.
-- **A symbolic model.** [`tools/tamarin`](../tools/tamarin/README.md) models genesis and the
-  carrier rebind in Tamarin against a Dolev-Yao network, a compromised server and leaked keys.
-  Proved for genesis: an honest session completes, also with the server and the browser's own
-  delegate compromised; the browser's traffic key and the daemon's PSK stay secret with the server
-  compromised and either primitive family broken; a completing browser agrees injectively with
-  the daemon and has authenticated its identity key; and a daemon accepts only a root-certified,
-  unrevoked delegation whose holder signed that exact request. For the rebind, a full rebind to
-  generation one is proved reachable. Rebind secrecy, uniqueness and agreement, forward secrecy,
-  daemon-side agreement and the hybrid lemmas have no verdict, so they are not machine-checked.
-  The README lists every lemma, its verdict and each abstraction (one composite signature, an
-  ideal KEM, Noise reduced to its `ee` term) with the code it stands for.
+- **A symbolic model, every lemma proved.** [`tools/tamarin`](../tools/tamarin/README.md) holds
+  two Tamarin theories against a Dolev-Yao network, a compromised server, leaked long-term keys
+  and broken primitive families, and Tamarin proves every lemma in both: the 30 of
+  `merkur_session.spthy` (genesis) and the 25 of `merkur_rebind.spthy` (the carrier rebind).
+  For genesis: an honest session completes, also with the server compromised and with the
+  browser's own delegate compromised (`exec_genesis`, `exec_genesis_server_compromised`,
+  `exec_kci`). With the server compromised, each end's traffic key stays secret unless that
+  end's peer keys leaked or both primitive families broke, each PSK unless the peer keys leaked
+  or ML-KEM broke, and either family alone keeps the browser's traffic key; long-term keys
+  leaking afterwards expose nothing (`secrecy_browser_key`, `secrecy_daemon_key`,
+  `secrecy_daemon_psk`, `pq_secrecy_genesis`, `pq_secrecy_browser_psk`,
+  `classical_secrecy_genesis`, `forward_secrecy_genesis`, `forward_secrecy_genesis_daemon`,
+  `forward_secrecy_browser_psk`). Browser and daemon agree injectively, and the browser has
+  authenticated the daemon's identity key, also after its own delegate key leaked
+  (`agreement_browser_injective`, `agreement_daemon_injective`, `daemon_authentication`,
+  `kci_delegate_compromise`). A daemon accepts only a root-certified, unrevoked delegation whose
+  holder signed that exact request (`browser_authorization_root`,
+  `browser_authorization_delegate`, `revocation_authenticity`). Each end's genesis chaining
+  secret leaks only through a reveal, that end's peer keys, or both families breaking
+  (`handoff_secret_browser`, `handoff_secret_daemon`). For the rebind, at every generation:
+  chaining secrets stay secret, by induction over generations (`chain_secret`,
+  `chain_secret_daemon`, `chain_secret_browser`); the daemon commits and the browser publishes
+  each generation at most once (`commit_unique_daemon`, `commit_unique_browser`); both ends
+  agree on the attempt and its key, and a browser cancels only on the daemon's own answer
+  (`agreement_daemon`, `agreement_browser`, `agreement_cancel`); the traffic key is secret, and
+  stays secret when a chaining secret leaks later (`rebind_key_secrecy`, `forward_secrecy`); and
+  each step is reachable, up to two consecutive rebinds (`exec_answer`, `exec_accept`,
+  `exec_commit`, `exec_rebind`, `exec_second_answer`, `exec_two_rebinds`). The remaining lemmas
+  are helpers the proofs reuse (`key_*`, `daemon_prk_secret`, `daemon_ck2_secret`,
+  `daemon_noise_secret`, `d_order`, `b_order`, `d_created_order`, `b_created_order`,
+  `d_use_created`, `b_use_created`, `secret_owner`). The join between the theories, that a
+  completed genesis is the rebind theory's starting state, is argued in the README rather than
+  proved by Tamarin, since a combined theory does not finish precomputing. The README lists every
+  lemma with its step count, and each abstraction (one composite signature, an ideal KEM, Noise
+  reduced to its `ee` term) with the code it stands for.
 
 ## Dependency Source And Audit Policy
 
