@@ -1,0 +1,964 @@
+theory MerkurSession
+begin
+
+/*
+ * Merkur terminal-session bootstrap and carrier rebind.
+ *
+ * Roles: user root, server (session-capability signer), browser (initiator),
+ * daemon (responder). The edge and every network path are the Dolev-Yao
+ * adversary. tools/tamarin/README.md lists the abstractions against the code,
+ * the sub-model flags (GENESIS_ONLY, EXEC_MIN) and the verdict of each lemma.
+ */
+
+builtins: diffie-hellman, signing, hashing
+
+// ML-KEM-1024 as an abstract KEM: the encapsulator picks the shared secret.
+functions: kpk/1, kenc/2, kdec/2 [destructor], mac/2
+equations: kdec(sk, kenc(m, kpk(sk))) = m
+
+// ---------------------------------------------------------------------------
+// Restrictions
+
+restriction OneServerKey:
+  "All #i #j. ServerInit() @ #i & ServerInit() @ #j ==> #i = #j"
+
+restriction OneRootPerUser:
+  "All U #i #j. RootInit(U) @ #i & RootInit(U) @ #j ==> #i = #j"
+
+restriction OneIdentityPerDaemon:
+  "All D #i #j. DaemonInit(D) @ #i & DaemonInit(D) @ #j ==> #i = #j"
+
+// A persisted tombstone refuses every later use of that delegation at that
+// daemon: new authentication, the final, and every rebind (the daemon evicts
+// live, dialing and parked peers of a revoked delegation).
+restriction Tombstone:
+  "All D g #i #j. CheckNotRevoked(D, g) @ #i & DaemonRevoked(D, g) @ #j ==> #i < #j"
+
+// ---------------------------------------------------------------------------
+// Long-term keys and their compromise
+
+rule Server_Key:
+    [ Fr(~ssk) ]
+  --[ ServerInit(), ServerKeyIs(~ssk) ]->
+    [ !ServerKey(~ssk), Out(pk(~ssk)) ]
+
+// The key service's capability key leaks: the adversary can sign any
+// capability and inject any control-link offer (a fully compromised server).
+#ifdef EXEC_MIN
+#else
+rule Server_Compromise:
+    [ !ServerKey(ssk) ]
+  --[ ServerReveal() ]->
+    [ !ServerCompromised(), Out(ssk) ]
+#endif
+
+#ifdef EXEC_MIN
+#else
+rule Compromised_Server_Offer:
+    [ !ServerCompromised(), In(<D, U, gid, sid, cn, ek>) ]
+  --[ ForgedOffer(D, sid) ]->
+    [ ControlOffer(D, U, gid, sid, cn, ek) ]
+#endif
+
+rule Root_Init:
+    [ Fr(~rsk) ]
+  --[ RootInit($U), RootKey($U, ~rsk) ]->
+    [ !Root($U, ~rsk), Out(pk(~rsk)) ]
+
+#ifdef EXEC_MIN
+#else
+rule Root_Reveal:
+    [ !Root(U, rsk) ]
+  --[ RootReveal(U) ]->
+    [ Out(rsk) ]
+#endif
+
+// A browser profile generates a delegate key; the unlocked root certifies it.
+rule Delegate:
+    let cert = <'delegation', U, pk(rsk), ~gid, pk(~dsk)>
+    in
+    [ !Root(U, rsk), Fr(~gid), Fr(~dsk) ]
+  --[ Delegated(U, ~gid, pk(~dsk)), DelegateKey(~gid, ~dsk) ]->
+    [ !Delegation(U, ~gid, ~dsk, rsk, cert, sign(cert, rsk)),
+      Out(<cert, sign(cert, rsk)>) ]
+
+#ifdef EXEC_MIN
+#else
+rule Delegate_Reveal:
+    [ !Delegation(U, gid, dsk, rsk, cert, csig) ]
+  --[ DelegateReveal(gid) ]->
+    [ Out(dsk) ]
+#endif
+
+// Linking: the root binds the daemon's permanent identity key to its id.
+// The daemon pins the root public key and its own binding.
+rule Daemon_Link:
+    let pkid = pk(~idsk)
+        bind = <'binding', U, pk(rsk), $D, pkid>
+    in
+    [ !Root(U, rsk), Fr(~idsk) ]
+  --[ DaemonInit($D), Linked(U, $D, pkid), IdentityKey($D, ~idsk) ]->
+    [ !Daemon($D, ~idsk, U, rsk),
+      !DaemonPub($D, U, pkid, sign(bind, rsk)),
+      Out(<pkid, sign(bind, rsk)>) ]
+
+#ifdef EXEC_MIN
+#else
+rule Identity_Reveal:
+    [ !Daemon(D, idsk, U, rsk) ]
+  --[ IdentityReveal(D) ]->
+    [ Out(idsk) ]
+#endif
+
+// A daemon process mints a process-ephemeral, unpinned Noise static key.
+rule Daemon_Process:
+    [ !Daemon(D, idsk, U, rsk), Fr(~sr) ]
+  --[ DaemonProcess(D), DhSecret(~sr) ]->
+    [ !DaemonStatic(D, ~sr), !DhKey(~sr), Out('g'^~sr) ]
+
+// "Quantum" and classical breaks, one switch per primitive family.
+// DH_Break hands the adversary every X25519 secret (harvest now, decrypt later).
+#ifdef EXEC_MIN
+#else
+rule DH_Break:
+    [ !DhKey(x) ]
+  --[ DhBreak() ]->
+    [ Out(x) ]
+#endif
+
+// KEM_Break hands the adversary every ML-KEM decapsulation key.
+#ifdef EXEC_MIN
+#else
+rule KEM_Break:
+    [ !KemKey(k) ]
+  --[ KemBreak() ]->
+    [ Out(k) ]
+#endif
+
+// ---------------------------------------------------------------------------
+// Revocation: an actor delegate signs; the daemon verifies actor certificate and
+// statement and persists the tombstone. Delivery is via the server, so the
+// network (adversary) schedules, delays or suppresses it.
+
+#ifdef EXEC_MIN
+#else
+rule Browser_Revoke:
+    let st = <'revocation', U, agid, tgid>
+    in
+    [ !Delegation(U, agid, adsk, rsk, acert, acsig),
+      !Delegation(U, tgid, tdsk, rsk, tcert, tcsig) ]
+  --[ RevocationSigned(U, agid, tgid) ]->
+    [ Out(<st, sign(st, adsk), acert, acsig>) ]
+#endif
+
+#ifdef EXEC_MIN
+#else
+rule Daemon_Apply_Revocation:
+    let acert = <'delegation', U, pk(rsk), agid, pk(adsk)>
+        st = <'revocation', U, agid, tgid>
+    in
+    [ !Daemon(D, idsk, U, rsk), In(<st, sign(st, adsk), acert, sign(acert, rsk)>) ]
+  --[ DaemonRevoked(D, tgid), RevocationApplied(D, U, agid, tgid) ]->
+    [ ]
+#endif
+
+// ---------------------------------------------------------------------------
+// Issuance. The browser's request to the server is account-authenticated (TLS
+// plus access token): a linear fact. Everything the server sends back, and the
+// whole edge signaling, crosses the network.
+
+rule Browser_Start:
+    [ !Delegation(U, gid, dsk, rsk, cert, csig), Fr(~cn), Fr(~ksk) ]
+  --[ BrowserStart(U, gid, $D, $BN, ~cn), KemSecret(~ksk) ]->
+    [ BIssue(U, gid, $D, $BN, ~cn, ~ksk),
+      !KemKey(~ksk),
+      IssueRequest(U, gid, $BN, $D, ~cn, kpk(~ksk)) ]
+
+rule Server_Issue:
+    let q = h(<'req', cn, ek>)
+        k = h(<'idkey', pkid>)
+        cap = <'cap', U, gid, BN, D, ~sid, k, q>
+        tok = <cap, sign(cap, ssk)>
+    in
+    [ IssueRequest(U, gid, BN, D, cn, ek), !ServerKey(ssk),
+      !DaemonPub(D, U, pkid, bsig), Fr(~sid) ]
+  --[ Issued(~sid, U, gid, D) ]->
+    [ ControlOffer(D, U, gid, ~sid, cn, ek),
+      Out(<~sid, tok, pkid, bsig>) ]
+
+// Flight 1: request preamble, Noise message 1 under a prologue that binds the
+// preamble, and the delegate signature over preamble || msg1 and the
+// certificate digest.
+rule Browser_Flight1:
+    let ek = kpk(~ksk)
+        bind = <'binding', U, pk(rsk), D, pk(idsk)>
+        pre = <'sreq', h(tok), sid, BN, D, ~cn, ek>
+        prol = <'prologue', sid, D, h(pre)>
+        m1 = 'g'^~ei
+        req = <pre, m1>
+        proof = <'dproof', h(req), h(cert)>
+        dsig = sign(proof, dsk)
+        adig = h(<'dauth', h(proof), h(dsig)>)
+    in
+    [ BIssue(U, gid, D, BN, ~cn, ~ksk),
+      !Delegation(U, gid, dsk, rsk, cert, csig),
+      In(<sid, tok, pk(idsk), sign(bind, rsk)>),
+      Fr(~ei), Fr(~si) ]
+  --[ BrowserRequest(sid, U, gid, D, BN, req), DhSecret(~ei), DhSecret(~si) ]->
+    [ BWait(U, gid, D, BN, sid, ~ksk, ~ei, ~si, idsk, prol, req, adig),
+      !DhKey(~ei), !DhKey(~si),
+      Out(<~cn, ek, cert, csig, dsig, m1>) ]
+
+// The daemon matches the control offer first, then the capability (d, s, u,
+// g, b, k, q), the root-signed certificate, the tombstones and the delegate
+// signature. It prepares Noise message 2, signs the response transcript that
+// binds it, and derives the bootstrap secrets.
+rule Daemon_Respond:
+    let cap = <'cap', U, gid, BN, D, sid, h(<'idkey', pk(idsk)>), h(<'req', cn, ek>)>
+        tok = <cap, sign(cap, ssk)>
+        cert = <'delegation', U, pk(rsk), gid, pk(dsk)>
+        pre = <'sreq', h(tok), sid, BN, D, cn, ek>
+        prol = <'prologue', sid, D, h(pre)>
+        req = <pre, X>
+        proof = <'dproof', h(req), h(cert)>
+        dsig = sign(proof, dsk)
+        adig = h(<'dauth', h(proof), h(dsig)>)
+        ct = kenc(~ss, ek)
+        m2 = <'g'^~er, 'g'^sr>
+        ck2 = h(<'ck2', X^~er>)
+        h2 = h(<'h2', prol, X, m2>)
+        resp = <'sresp', h(req), adig, ~dn, ct, m2>
+        rsig = sign(<'ready', resp>, idsk)
+        prk = h(<'kdf', h(resp), ~ss>)
+        psk = h(<'psk', prk>)
+        du0 = h(<'du', prk>)
+        rs0 = h(<'rs', prk>)
+        prk2 = h(<'hyb', h2, h(resp), du0, rs0, ck2>)
+        up = h(<'hdu', prk2>)
+        RS = h(<'hrs', prk2>)
+        L = h(<'lineage', resp>)
+    in
+    [ !Daemon(D, idsk, U, rsk), !DaemonStatic(D, sr), !ServerKey(ssk),
+      ControlOffer(D, U, gid, sid, cn, ek),
+      In(<tok, sid, cn, ek, cert, sign(cert, rsk), dsig, X>),
+      Fr(~ss), Fr(~dn), Fr(~er) ]
+  --[ CheckNotRevoked(D, gid),
+      DaemonRunning(sid, U, gid, D, BN, resp, psk, RS),
+      DaemonAuthorized(sid, U, gid, D, pk(dsk), req),
+      DhSecret(~er) ]->
+    [ DWait(U, gid, D, BN, sid, ~er, ck2, h2, psk, RS, L, resp),
+      !DhKey(~er),
+      Out(<~dn, ct, rsig, m2>) ]
+
+// The browser rebuilds the response from fields it acts on, verifies the
+// daemon identity signature before decapsulating or reading message 2, binds
+// the message-2 checkpoint, installs the PSK and writes message 3 with the
+// genesis final MAC under the generation-zero chaining secret and lineage.
+rule Browser_Ready:
+    let m1 = 'g'^~ei
+        m2 = <ER, SR>
+        resp = <'sresp', h(req), adig, dn, ct, m2>
+        ss = kdec(~ksk, ct)
+        prk = h(<'kdf', h(resp), ss>)
+        psk = h(<'psk', prk>)
+        du0 = h(<'du', prk>)
+        rs0 = h(<'rs', prk>)
+        ck2 = h(<'ck2', ER^~ei>)
+        h2 = h(<'h2', prol, m1, m2>)
+        prk2 = h(<'hyb', h2, h(resp), du0, rs0, ck2>)
+        up = h(<'hdu', prk2>)
+        RS = h(<'hrs', prk2>)
+        L = h(<'lineage', resp>)
+        Y = 'g'^~si
+        ck3 = h(<'ck3', ck2, psk>)
+        h3 = h(<'h3', h2, Y>)
+        m3 = <Y, mac(h3, ck3)>
+        kt = h(<'split', ck3>)
+        fmac = mac(<'final', L, m3>, h(<'mk', RS>))
+    in
+    [ BWait(U, gid, D, BN, sid, ~ksk, ~ei, ~si, idsk, prol, req, adig),
+      In(<dn, ct, sign(<'ready', resp>, idsk), m2>) ]
+  --[ BrowserCommit(sid, U, gid, D, BN, resp, psk, RS, kt),
+      BrowserRunning(sid, U, gid, D, BN, resp, kt),
+      GenesisB(L, U, D),
+      Lineage(L, 'zero', RS) ]->
+    [ BLin(sid, U, gid, D, BN, L, 'zero', RS),
+      !LineageSecret(L, RS),
+      Out(<m3, fmac>) ]
+
+// The final proves itself before the daemon touches the one-use responder;
+// then message 3 completes XXpsk3 and the transport keys split.
+rule Daemon_Final:
+    let ck3 = h(<'ck3', ck2, psk>)
+        h3 = h(<'h3', h2, Y>)
+        m3 = <Y, mac(h3, ck3)>
+        kt = h(<'split', ck3>)
+    in
+    [ DWait(U, gid, D, BN, sid, ~er, ck2, h2, psk, RS, L, resp),
+      In(<m3, mac(<'final', L, m3>, h(<'mk', RS>))>) ]
+  --[ CheckNotRevoked(D, gid),
+      DaemonCommit(sid, U, gid, D, BN, resp, kt),
+      GenesisD(L, U, gid),
+      DLineage(L, 'zero', RS) ]->
+    [ DLin(sid, U, gid, D, BN, L, 'zero', RS), !LineageSecret(L, RS) ]
+
+#ifdef GENESIS_ONLY
+#else
+// The daemon installs the generation-zero lineage when it sends session_ready,
+// before the genesis final arrives, so a valid rebind proof can start a
+// successor without the genesis Noise final (which then can no longer
+// complete: its responder was replaced).
+#endif
+#ifdef GENESIS_ONLY | EXEC_MIN
+#else
+rule Daemon_Lineage_Before_Final:
+    [ DWait(U, gid, D, BN, sid, er, ck2, h2, psk, RS, L, resp) ]
+  --[ GenesisD(L, U, gid), DLineage(L, 'zero', RS) ]->
+    [ DLin(sid, U, gid, D, BN, L, 'zero', RS), !LineageSecret(L, RS) ]
+#endif
+#ifdef GENESIS_ONLY
+#else
+
+// ---------------------------------------------------------------------------
+// Carrier rebind. Authorized only by the chaining secret RS of the current
+// generation. Generations are Peano terms: 'zero', <'S', g>, ...
+
+// Flight 1: fresh nonce, one-use ML-KEM key and Noise message 1 under a
+// prologue over the rebind preamble, MACed (with message 1) under RS.
+rule Browser_Rebind_Request:
+    let rek = kpk(~rksk)
+        pre = <'rreq', sid, BN, D, gen, L, ~rn, rek>
+        prol = <'prologue', sid, D, h(pre)>
+        m1 = 'g'^~rei
+        req = <pre, m1>
+        rmac = mac(<'rreqmac', req>, h(<'mk', RS>))
+    in
+    [ BLin(sid, U, gid, D, BN, L, gen, RS), Fr(~rn), Fr(~rksk), Fr(~rei), Fr(~rsi) ]
+  --[ BrowserRebindStart(L, gen, h(req)), KemSecret(~rksk), DhSecret(~rei), DhSecret(~rsi) ]->
+    [ BRWait(sid, U, gid, D, BN, L, gen, RS, ~rksk, ~rei, ~rsi, prol, req),
+      !KemKey(~rksk), !DhKey(~rei), !DhKey(~rsi),
+      Out(<~rn, rek, m1, rmac>) ]
+
+// The browser may give up on an attempt and keep its incumbent generation.
+#endif
+#ifdef GENESIS_ONLY | EXEC_MIN
+#else
+rule Browser_Rebind_Abandon_Wait:
+    [ BRWait(sid, U, gid, D, BN, L, gen, RS, rksk, rei, rsi, prol, req) ]
+  --[ BrowserRebindAbandon(L, gen), Lineage(L, gen, RS) ]->
+    [ BLin(sid, U, gid, D, BN, L, gen, RS) ]
+#endif
+#ifdef GENESIS_ONLY
+#else
+
+// Daemon flight 2: exact generation (pattern match), MAC under RS, fresh
+// encapsulation, successor combiner RS || ss, message 2 and the answer MAC
+// over the response transcript and message 2. RS stays live; the successor
+// is held.
+rule Daemon_Rebind_Respond:
+    let pre = <'rreq', sid, BN, D, gen, L, rn, rek>
+        prol = <'prologue', sid, D, h(pre)>
+        req = <pre, X>
+        A = h(req)
+        rct = kenc(~rss, rek)
+        resp = <'rresp', A, ~rdn, rct>
+        prk = h(<'rkdf', h(resp), RS, ~rss>)
+        psk = h(<'psk', prk>)
+        du0 = h(<'du', prk>)
+        rs0 = h(<'rs', prk>)
+        m2 = <'g'^~rer, 'g'^sr>
+        ck2 = h(<'ck2', X^~rer>)
+        h2 = h(<'h2', prol, X, m2>)
+        prk2 = h(<'hyb', h2, h(resp), du0, rs0, ck2>)
+        RS2 = h(<'hrs', prk2>)
+        amac = mac(<'ranswer', resp, m2>, h(<'mk', RS>))
+    in
+    [ DLin(sid, U, gid, D, BN, L, gen, RS), !DaemonStatic(D, sr),
+      In(<rn, rek, X, mac(<'rreqmac', req>, h(<'mk', RS>))>),
+      Fr(~rss), Fr(~rdn), Fr(~rer) ]
+  --[ CheckNotRevoked(D, gid),
+      DaemonRebindRunning(L, gen, A, RS2),
+      DhSecret(~rer) ]->
+    [ DRPend(sid, U, gid, D, BN, L, gen, RS, A, ~rer, ck2, h2, psk, RS2),
+      !DhKey(~rer),
+      Out(<~rdn, rct, m2, amac>) ]
+
+// Attempt expiry, a newer attempt, or a verified predecessor reconciliation
+// clears the held responder and successor; the incumbent stays.
+#endif
+#ifdef GENESIS_ONLY | EXEC_MIN
+#else
+rule Daemon_Rebind_Abandon:
+    [ DRPend(sid, U, gid, D, BN, L, gen, RS, A, rer, ck2, h2, psk, RS2) ]
+  --[ DaemonRebindAbandon(L, gen, A), DLineage(L, gen, RS) ]->
+    [ DLin(sid, U, gid, D, BN, L, gen, RS) ]
+#endif
+#ifdef GENESIS_ONLY
+#else
+
+// The browser verifies the answer MAC before decapsulating or reading
+// message 2, derives the successor, writes message 3 and the final MAC under
+// the tentative successor secret and the exact attempt digest. RS and RS2
+// are both kept until the daemon proves its commit.
+rule Browser_Rebind_Answer:
+    let m1 = 'g'^~rei
+        A = h(req)
+        m2 = <ER, SR>
+        resp = <'rresp', A, rdn, rct>
+        ss = kdec(~rksk, rct)
+        prk = h(<'rkdf', h(resp), RS, ss>)
+        psk = h(<'psk', prk>)
+        du0 = h(<'du', prk>)
+        rs0 = h(<'rs', prk>)
+        ck2 = h(<'ck2', ER^~rei>)
+        h2 = h(<'h2', prol, m1, m2>)
+        prk2 = h(<'hyb', h2, h(resp), du0, rs0, ck2>)
+        RS2 = h(<'hrs', prk2>)
+        Y = 'g'^~rsi
+        ck3 = h(<'ck3', ck2, psk>)
+        h3 = h(<'h3', h2, Y>)
+        m3 = <Y, mac(h3, ck3)>
+        kt = h(<'split', ck3>)
+        fmac = mac(<'final', A, m3>, h(<'mk', RS2>))
+    in
+    [ BRWait(sid, U, gid, D, BN, L, gen, RS, ~rksk, ~rei, ~rsi, prol, req),
+      In(<rdn, rct, m2, mac(<'ranswer', resp, m2>, h(<'mk', RS>))>) ]
+  --[ BrowserRebindRunning(L, gen, A, RS2),
+      BrowserRebindKey(L, gen, A, kt) ]->
+    [ BRPend(sid, U, gid, D, BN, L, gen, RS, A, RS2, kt),
+      Out(<m3, fmac>) ]
+
+// The daemon's one commit point: final MAC under the held successor and exact
+// attempt, then message 3; RS is replaced by RS2 and the generation advances.
+rule Daemon_Rebind_Final:
+    let ck3 = h(<'ck3', ck2, psk>)
+        h3 = h(<'h3', h2, Y>)
+        m3 = <Y, mac(h3, ck3)>
+        kt = h(<'split', ck3>)
+    in
+    [ DRPend(sid, U, gid, D, BN, L, gen, RS, A, ~rer, ck2, h2, psk, RS2),
+      In(<m3, mac(<'final', A, m3>, h(<'mk', RS2>))>) ]
+  --[ CheckNotRevoked(D, gid),
+      DaemonRebindCommit(L, gen, A, kt),
+      DLineage(L, <'S', gen>, RS2) ]->
+    [ DLin(sid, U, gid, D, BN, L, <'S', gen>, RS2), !LineageSecret(L, RS2) ]
+
+// Reconciliation query: fresh nonce, identities, lineage, incumbent
+// generation and exact attempt, proven under both possible secrets.
+rule Browser_Rebind_Query:
+    let q = <'recq', sid, BN, D, L, gen, A, ~qn>
+    in
+    [ BRPend(sid, U, gid, D, BN, L, gen, RS, A, RS2, kt), Fr(~qn) ]
+  --[ BrowserRebindQuery(L, gen, A) ]->
+    [ BRQuery(sid, U, gid, D, BN, L, gen, RS, A, RS2, kt, q),
+      Out(<~qn, mac(<'recqmac', q>, h(<'mk', RS>)), mac(<'recqmac', q>, h(<'mk', RS2>))>) ]
+
+// Daemon at the successor generation: the successor proof verifies under its
+// committed secret; it acknowledges the successor counter.
+rule Daemon_Reconcile_Successor:
+    let gS = <'S', gen>
+        q = <'recq', sid, BN, D, L, gen, A, qn>
+    in
+    [ DLin(sid, U, gid, D, BN, L, gS, RSc),
+      In(<A, qn, pmac, mac(<'recqmac', q>, h(<'mk', RSc>))>) ]
+  --[ DaemonReconciled(L, gS, A), DLineage(L, gS, RSc) ]->
+    [ DLin(sid, U, gid, D, BN, L, gS, RSc),
+      Out(mac(<'recresp', h(q), gS>, h(<'mk', RSc>))) ]
+
+// Daemon still at the incumbent generation with the exact attempt pending:
+// the predecessor proof cancels that attempt and acknowledges the incumbent.
+#endif
+#ifdef GENESIS_ONLY | EXEC_MIN
+#else
+rule Daemon_Reconcile_Cancel:
+    let q = <'recq', sid, BN, D, L, gen, A, qn>
+    in
+    [ DRPend(sid, U, gid, D, BN, L, gen, RS, A, rer, ck2, h2, psk, RS2),
+      In(<A, qn, mac(<'recqmac', q>, h(<'mk', RS>)), smac>) ]
+  --[ DaemonReconcileCancel(L, gen, A), DLineage(L, gen, RS) ]->
+    [ DLin(sid, U, gid, D, BN, L, gen, RS),
+      Out(mac(<'recresp', h(q), gen>, h(<'mk', RS>))) ]
+#endif
+#ifdef GENESIS_ONLY
+#else
+
+// Daemon at the incumbent generation with nothing pending.
+#endif
+#ifdef GENESIS_ONLY | EXEC_MIN
+#else
+rule Daemon_Reconcile_Idle:
+    let q = <'recq', sid, BN, D, L, gen, A, qn>
+    in
+    [ DLin(sid, U, gid, D, BN, L, gen, RS),
+      In(<A, qn, mac(<'recqmac', q>, h(<'mk', RS>)), smac>) ]
+  --[ DaemonReconcileIdle(L, gen, A), DLineage(L, gen, RS) ]->
+    [ DLin(sid, U, gid, D, BN, L, gen, RS),
+      Out(mac(<'recresp', h(q), gen>, h(<'mk', RS>))) ]
+#endif
+#ifdef GENESIS_ONLY
+#else
+
+// Browser publication: only the exact-attempt successor acknowledgement
+// promotes RS2 and the generation.
+rule Browser_Rebind_Promote:
+    [ BRQuery(sid, U, gid, D, BN, L, gen, RS, A, RS2, kt, q),
+      In(mac(<'recresp', h(q), <'S', gen>>, h(<'mk', RS2>))) ]
+  --[ BrowserRebindCommit(L, gen, A, kt),
+      Lineage(L, <'S', gen>, RS2) ]->
+    [ BLin(sid, U, gid, D, BN, L, <'S', gen>, RS2), !LineageSecret(L, RS2) ]
+
+// A verified incumbent acknowledgement abandons the tentative successor.
+#endif
+#ifdef GENESIS_ONLY | EXEC_MIN
+#else
+rule Browser_Rebind_Cancelled:
+    [ BRQuery(sid, U, gid, D, BN, L, gen, RS, A, RS2, kt, q),
+      In(mac(<'recresp', h(q), gen>, h(<'mk', RS>))) ]
+  --[ BrowserRebindCancelled(L, gen, A), Lineage(L, gen, RS) ]->
+    [ BLin(sid, U, gid, D, BN, L, gen, RS) ]
+#endif
+#ifdef GENESIS_ONLY
+#else
+
+// Compromise of a retained chaining secret (process memory of either end).
+// Every chaining secret a lineage ever held is recorded once, where it is
+// created; the reveal reads that record and leaves the lineage state alone.
+// Every chaining secret is the 'hrs' expansion of the combiner, so matching
+// that shape is exact.
+#endif
+#ifdef GENESIS_ONLY | EXEC_MIN
+#else
+rule Lineage_Reveal:
+    [ !LineageSecret(L, h(<'hrs', prk>)) ]
+  --[ LineageReveal(L) ]->
+    [ Out(h(<'hrs', prk>)) ]
+#endif
+#ifdef GENESIS_ONLY
+#else
+
+#endif
+
+// ===========================================================================
+// Lemmas
+//
+// Compromise vocabulary used in the exceptions:
+//   browser lineage L compromised  = its genesis peer's identity or root key
+//                                    leaked, or RS of L leaked, or both
+//                                    primitive families broke;
+//   daemon lineage L compromised   = its genesis delegate or root key leaked,
+//                                    or RS of L leaked, or both families broke.
+
+// --- 0. Key custody (helper lemmas, reused by the others) -------------------
+// A long-term key, a KEM decapsulation key or a DH exponent is known to the
+// adversary only after the rule that leaks it fired.
+
+lemma key_root [reuse]:
+  "All U k #i #j. RootKey(U, k) @ #i & K(k) @ #j ==> Ex #r. RootReveal(U) @ #r"
+
+lemma key_delegate [reuse]:
+  "All g k #i #j. DelegateKey(g, k) @ #i & K(k) @ #j ==> Ex #r. DelegateReveal(g) @ #r"
+
+lemma key_identity [reuse]:
+  "All D k #i #j. IdentityKey(D, k) @ #i & K(k) @ #j ==> Ex #r. IdentityReveal(D) @ #r"
+
+lemma key_server [reuse]:
+  "All k #i #j. ServerKeyIs(k) @ #i & K(k) @ #j ==> Ex #r. ServerReveal() @ #r"
+
+lemma key_kem [reuse]:
+  "All k #i #j. KemSecret(k) @ #i & K(k) @ #j ==> Ex #r. KemBreak() @ #r"
+
+lemma key_dh [reuse]:
+  "All k #i #j. DhSecret(k) @ #i & K(k) @ #j ==> Ex #r. DhBreak() @ #r"
+
+// --- 1. Executability -------------------------------------------------------
+
+lemma exec_genesis [heuristic=c]:
+  exists-trace
+  "Ex sid U gid D BN resp kt #i #j.
+     BrowserRunning(sid, U, gid, D, BN, resp, kt) @ #i &
+     DaemonCommit(sid, U, gid, D, BN, resp, kt) @ #j &
+     (All U1 U2 #a #b. RootInit(U1) @ #a & RootInit(U2) @ #b ==> #a = #b) &
+     (All D1 D2 #a #b. DaemonInit(D1) @ #a & DaemonInit(D2) @ #b ==> #a = #b) &
+     (All D1 D2 #a #b. DaemonProcess(D1) @ #a & DaemonProcess(D2) @ #b ==> #a = #b) &
+     (All a1 b1 c1 a2 b2 c2 #a #b. Delegated(a1, b1, c1) @ #a & Delegated(a2, b2, c2) @ #b ==> #a = #b) &
+     (All a1 b1 c1 d1 e1 a2 b2 c2 d2 e2 #a #b.
+        BrowserStart(a1, b1, c1, d1, e1) @ #a & BrowserStart(a2, b2, c2, d2, e2) @ #b ==> #a = #b) &
+     not (Ex a b c d #r. RevocationApplied(a, b, c, d) @ #r) &
+     not (Ex #r. RootReveal(U) @ #r) &
+     not (Ex #r. IdentityReveal(D) @ #r) &
+     not (Ex g #r. DelegateReveal(g) @ #r) &
+     not (Ex #r. ServerReveal() @ #r) &
+     not (Ex #r. DhBreak() @ #r) & not (Ex #r. KemBreak() @ #r)"
+
+// Non-vacuity of the compromised-server claims: a session still completes
+// after the capability key leaked.
+lemma exec_genesis_server_compromised [heuristic=c]:
+  exists-trace
+  "Ex sid U gid D BN resp kt #i #j #s.
+     ServerReveal() @ #s & #s < #i &
+     BrowserRunning(sid, U, gid, D, BN, resp, kt) @ #i &
+     DaemonCommit(sid, U, gid, D, BN, resp, kt) @ #j &
+     (All U1 U2 #a #b. RootInit(U1) @ #a & RootInit(U2) @ #b ==> #a = #b) &
+     (All D1 D2 #a #b. DaemonInit(D1) @ #a & DaemonInit(D2) @ #b ==> #a = #b) &
+     (All D1 D2 #a #b. DaemonProcess(D1) @ #a & DaemonProcess(D2) @ #b ==> #a = #b) &
+     (All a1 b1 c1 a2 b2 c2 #a #b. Delegated(a1, b1, c1) @ #a & Delegated(a2, b2, c2) @ #b ==> #a = #b) &
+     (All a1 b1 c1 d1 e1 a2 b2 c2 d2 e2 #a #b.
+        BrowserStart(a1, b1, c1, d1, e1) @ #a & BrowserStart(a2, b2, c2, d2, e2) @ #b ==> #a = #b) &
+     not (Ex a b c d #r. RevocationApplied(a, b, c, d) @ #r) &
+     not (Ex #r. DhBreak() @ #r) & not (Ex #r. KemBreak() @ #r)"
+
+#ifdef GENESIS_ONLY
+#else
+lemma exec_rebind [heuristic=c]:
+  exists-trace
+  "Ex L A kt #i #j.
+     DaemonRebindCommit(L, 'zero', A, kt) @ #i &
+     BrowserRebindCommit(L, 'zero', A, kt) @ #j &
+     (All U1 U2 #a #b. RootInit(U1) @ #a & RootInit(U2) @ #b ==> #a = #b) &
+     (All D1 D2 #a #b. DaemonInit(D1) @ #a & DaemonInit(D2) @ #b ==> #a = #b) &
+     (All D1 D2 #a #b. DaemonProcess(D1) @ #a & DaemonProcess(D2) @ #b ==> #a = #b) &
+     (All a1 b1 c1 a2 b2 c2 #a #b. Delegated(a1, b1, c1) @ #a & Delegated(a2, b2, c2) @ #b ==> #a = #b) &
+     (All a1 b1 c1 d1 e1 a2 b2 c2 d2 e2 #a #b.
+        BrowserStart(a1, b1, c1, d1, e1) @ #a & BrowserStart(a2, b2, c2, d2, e2) @ #b ==> #a = #b) &
+     not (Ex #r. LineageReveal(L) @ #r) &
+     not (Ex U #r. RootReveal(U) @ #r) &
+     not (Ex D #r. IdentityReveal(D) @ #r) &
+     not (Ex g #r. DelegateReveal(g) @ #r) &
+     not (Ex #r. DhBreak() @ #r) & not (Ex #r. KemBreak() @ #r)"
+
+// Rebind milestones, each a shorter witness than exec_rebind: the daemon
+// answers a MAC-valid request, the browser accepts that answer, the daemon
+// commits the successor.
+lemma exec_rebind_answer [heuristic=c]:
+  exists-trace
+  "Ex L A RS2 #i.
+     DaemonRebindRunning(L, 'zero', A, RS2) @ #i &
+     (All U1 U2 #a #b. RootInit(U1) @ #a & RootInit(U2) @ #b ==> #a = #b) &
+     (All D1 D2 #a #b. DaemonInit(D1) @ #a & DaemonInit(D2) @ #b ==> #a = #b) &
+     (All D1 D2 #a #b. DaemonProcess(D1) @ #a & DaemonProcess(D2) @ #b ==> #a = #b) &
+     (All a1 b1 c1 a2 b2 c2 #a #b. Delegated(a1, b1, c1) @ #a & Delegated(a2, b2, c2) @ #b ==> #a = #b) &
+     (All a1 b1 c1 d1 e1 a2 b2 c2 d2 e2 #a #b.
+        BrowserStart(a1, b1, c1, d1, e1) @ #a & BrowserStart(a2, b2, c2, d2, e2) @ #b ==> #a = #b)"
+
+lemma exec_rebind_accept [heuristic=c]:
+  exists-trace
+  "Ex L A RS2 kt #i #j.
+     DaemonRebindRunning(L, 'zero', A, RS2) @ #i &
+     BrowserRebindKey(L, 'zero', A, kt) @ #j &
+     (All U1 U2 #a #b. RootInit(U1) @ #a & RootInit(U2) @ #b ==> #a = #b) &
+     (All D1 D2 #a #b. DaemonInit(D1) @ #a & DaemonInit(D2) @ #b ==> #a = #b) &
+     (All D1 D2 #a #b. DaemonProcess(D1) @ #a & DaemonProcess(D2) @ #b ==> #a = #b) &
+     (All a1 b1 c1 a2 b2 c2 #a #b. Delegated(a1, b1, c1) @ #a & Delegated(a2, b2, c2) @ #b ==> #a = #b) &
+     (All a1 b1 c1 d1 e1 a2 b2 c2 d2 e2 #a #b.
+        BrowserStart(a1, b1, c1, d1, e1) @ #a & BrowserStart(a2, b2, c2, d2, e2) @ #b ==> #a = #b)"
+
+lemma exec_rebind_commit [heuristic=c]:
+  exists-trace
+  "Ex L A kt #i #j.
+     BrowserRebindKey(L, 'zero', A, kt) @ #j &
+     DaemonRebindCommit(L, 'zero', A, kt) @ #i &
+     (All U1 U2 #a #b. RootInit(U1) @ #a & RootInit(U2) @ #b ==> #a = #b) &
+     (All D1 D2 #a #b. DaemonInit(D1) @ #a & DaemonInit(D2) @ #b ==> #a = #b) &
+     (All D1 D2 #a #b. DaemonProcess(D1) @ #a & DaemonProcess(D2) @ #b ==> #a = #b) &
+     (All a1 b1 c1 a2 b2 c2 #a #b. Delegated(a1, b1, c1) @ #a & Delegated(a2, b2, c2) @ #b ==> #a = #b) &
+     (All a1 b1 c1 d1 e1 a2 b2 c2 d2 e2 #a #b.
+        BrowserStart(a1, b1, c1, d1, e1) @ #a & BrowserStart(a2, b2, c2, d2, e2) @ #b ==> #a = #b)"
+
+lemma exec_second_rebind [heuristic=c]:
+  exists-trace
+  "Ex L A kt #i.
+     BrowserRebindCommit(L, <'S', 'zero'>, A, kt) @ #i &
+     (All U1 U2 #a #b. RootInit(U1) @ #a & RootInit(U2) @ #b ==> #a = #b) &
+     (All D1 D2 #a #b. DaemonInit(D1) @ #a & DaemonInit(D2) @ #b ==> #a = #b) &
+     (All D1 D2 #a #b. DaemonProcess(D1) @ #a & DaemonProcess(D2) @ #b ==> #a = #b) &
+     (All a1 b1 c1 a2 b2 c2 #a #b. Delegated(a1, b1, c1) @ #a & Delegated(a2, b2, c2) @ #b ==> #a = #b) &
+     (All a1 b1 c1 d1 e1 a2 b2 c2 d2 e2 #a #b.
+        BrowserStart(a1, b1, c1, d1, e1) @ #a & BrowserStart(a2, b2, c2, d2, e2) @ #b ==> #a = #b) &
+     not (Ex #r. LineageReveal(L) @ #r) &
+     not (Ex U #r. RootReveal(U) @ #r) &
+     not (Ex D #r. IdentityReveal(D) @ #r) &
+     not (Ex g #r. DelegateReveal(g) @ #r) &
+     not (Ex #r. DhBreak() @ #r) & not (Ex #r. KemBreak() @ #r)"
+
+#endif
+
+// --- 2. Secrecy of session traffic keys ------------------------------------
+// No exception names the server: its capability key, its control link and
+// every issuance message are adversarial. The edge is the network.
+
+lemma secrecy_browser_key:
+  "All sid U gid D BN resp psk RS kt #i.
+     BrowserCommit(sid, U, gid, D, BN, resp, psk, RS, kt) @ #i
+     ==> not (Ex #k. K(kt) @ #k)
+       | (Ex #r. IdentityReveal(D) @ #r)
+       | (Ex #r. RootReveal(U) @ #r)
+       | ((Ex #r. DhBreak() @ #r) & (Ex #s. KemBreak() @ #s))"
+
+lemma secrecy_daemon_key:
+  "All sid U gid D BN resp kt #i.
+     DaemonCommit(sid, U, gid, D, BN, resp, kt) @ #i
+     ==> not (Ex #k. K(kt) @ #k)
+       | (Ex #r. DelegateReveal(gid) @ #r)
+       | (Ex #r. RootReveal(U) @ #r)
+       | ((Ex #r. DhBreak() @ #r) & (Ex #s. KemBreak() @ #s))"
+
+// The daemon's PSK depends only on the ML-KEM secret and the response, and
+// XXpsk3 mixes it into the chaining key the traffic keys split from, so its
+// secrecy carries the post-quantum claim from the daemon's side.
+lemma secrecy_daemon_psk:
+  "All sid U gid D BN resp psk RS #i.
+     DaemonRunning(sid, U, gid, D, BN, resp, psk, RS) @ #i
+     ==> not (Ex #k. K(psk) @ #k)
+       | (Ex #r. DelegateReveal(gid) @ #r)
+       | (Ex #r. RootReveal(U) @ #r)
+       | (Ex #r. KemBreak() @ #r)"
+
+// --- 3. Injective agreement -------------------------------------------------
+
+// Daemon -> browser: a browser that completes agrees with a daemon run on
+// session, user, delegation, daemon, browser node, the response transcript
+// (which binds the request, Noise messages 1 and 2, the delegation proof
+// digest, both nonces and the KEM ciphertext), PSK and RS; and no other
+// browser run completes on that transcript.
+lemma agreement_browser_injective:
+  "All sid U gid D BN resp psk RS kt #i.
+     BrowserCommit(sid, U, gid, D, BN, resp, psk, RS, kt) @ #i
+     ==> (Ex #j. DaemonRunning(sid, U, gid, D, BN, resp, psk, RS) @ #j & #j < #i
+           & not (Ex sid2 U2 gid2 D2 BN2 psk2 RS2 kt2 #i2.
+                    BrowserCommit(sid2, U2, gid2, D2, BN2, resp, psk2, RS2, kt2) @ #i2
+                    & not (#i2 = #i)))
+       | (Ex #r. IdentityReveal(D) @ #r & #r < #i)
+       | (Ex #r. RootReveal(U) @ #r & #r < #i)"
+
+// Browser -> daemon: a daemon that commits agrees with a browser run on the
+// same values and the traffic key, and no other daemon run commits that key.
+lemma agreement_daemon_injective:
+  "All sid U gid D BN resp kt #i.
+     DaemonCommit(sid, U, gid, D, BN, resp, kt) @ #i
+     ==> (Ex #j. BrowserRunning(sid, U, gid, D, BN, resp, kt) @ #j & #j < #i
+           & not (Ex sid2 U2 gid2 D2 BN2 resp2 #i2.
+                    DaemonCommit(sid2, U2, gid2, D2, BN2, resp2, kt) @ #i2
+                    & not (#i2 = #i)))
+       | (Ex #r. DelegateReveal(gid) @ #r & #r < #i)
+       | (Ex #r. RootReveal(U) @ #r & #r < #i)
+       | ((Ex #r. DhBreak() @ #r) & (Ex #s. KemBreak() @ #s))"
+
+// --- 4. Daemon authentication ------------------------------------------------
+// A browser completing with D implies D's permanent identity ran the
+// responder for that session. The server and the browser's own delegate may
+// be compromised.
+lemma daemon_authentication:
+  "All sid U gid D BN resp psk RS kt #i.
+     BrowserCommit(sid, U, gid, D, BN, resp, psk, RS, kt) @ #i
+     ==> (Ex psk2 RS2 #j. DaemonRunning(sid, U, gid, D, BN, resp, psk2, RS2) @ #j & #j < #i)
+       | (Ex #r. IdentityReveal(D) @ #r & #r < #i)
+       | (Ex #r. RootReveal(U) @ #r & #r < #i)"
+
+// --- 5. Browser authorization ------------------------------------------------
+// A daemon accepting a request implies the root certified that delegate key
+// under that delegation id, and no tombstone for it reached the daemon first.
+lemma browser_authorization_root:
+  "All sid U gid D dpk req #i.
+     DaemonAuthorized(sid, U, gid, D, dpk, req) @ #i
+     ==> ((Ex #j. Delegated(U, gid, dpk) @ #j & #j < #i)
+          & not (Ex #k. DaemonRevoked(D, gid) @ #k & #k < #i))
+       | (Ex #r. RootReveal(U) @ #r & #r < #i)"
+
+// ... and that the holder of that delegation signed this exact request.
+lemma browser_authorization_delegate:
+  "All sid U gid D dpk req #i.
+     DaemonAuthorized(sid, U, gid, D, dpk, req) @ #i
+     ==> (Ex BN #j. BrowserRequest(sid, U, gid, D, BN, req) @ #j & #j < #i)
+       | (Ex #r. DelegateReveal(gid) @ #r & #r < #i)
+       | (Ex #r. RootReveal(U) @ #r & #r < #i)"
+
+// A tombstone comes from a delegate of the same root.
+lemma revocation_authenticity:
+  "All D U agid tgid #i.
+     RevocationApplied(D, U, agid, tgid) @ #i
+     ==> (Ex #j. RevocationSigned(U, agid, tgid) @ #j & #j < #i)
+       | (Ex #r. DelegateReveal(agid) @ #r & #r < #i)
+       | (Ex #r. RootReveal(U) @ #r & #r < #i)"
+
+#ifdef GENESIS_ONLY
+#else
+// --- 6. Rebind: chain secrecy, replay and agreement -------------------------
+
+// Every chaining secret the browser holds stays secret.
+lemma rebind_chain_secret_browser [use_induction, reuse]:
+  "All L gen RS #i.
+     Lineage(L, gen, RS) @ #i
+     ==> not (Ex #k. K(RS) @ #k)
+       | (Ex U D #c #r. GenesisB(L, U, D) @ #c & IdentityReveal(D) @ #r)
+       | (Ex U D #c #r. GenesisB(L, U, D) @ #c & RootReveal(U) @ #r)
+       | (Ex #r. LineageReveal(L) @ #r)
+       | ((Ex #r. DhBreak() @ #r) & (Ex #s. KemBreak() @ #s))"
+
+// Every chaining secret the daemon holds stays secret.
+lemma rebind_chain_secret_daemon [use_induction, reuse]:
+  "All L gen RS #i.
+     DLineage(L, gen, RS) @ #i
+     ==> not (Ex #k. K(RS) @ #k)
+       | (Ex U g #c #r. GenesisD(L, U, g) @ #c & DelegateReveal(g) @ #r)
+       | (Ex U g #c #r. GenesisD(L, U, g) @ #c & RootReveal(U) @ #r)
+       | (Ex #r. LineageReveal(L) @ #r)
+       | ((Ex #r. DhBreak() @ #r) & (Ex #s. KemBreak() @ #s))"
+
+// Replay: the daemon commits a generation of a lineage at most once, so no
+// request (however often replayed) is accepted twice at a generation.
+lemma rebind_daemon_commit_unique [use_induction]:
+  "All L gen A1 A2 k1 k2 #i #j.
+     DaemonRebindCommit(L, gen, A1, k1) @ #i &
+     DaemonRebindCommit(L, gen, A2, k2) @ #j
+     ==> #i = #j"
+
+// The browser publishes a generation of a lineage at most once.
+lemma rebind_browser_commit_unique [use_induction]:
+  "All L gen A1 A2 k1 k2 #i #j.
+     BrowserRebindCommit(L, gen, A1, k1) @ #i &
+     BrowserRebindCommit(L, gen, A2, k2) @ #j
+     ==> #i = #j"
+
+// Daemon commit at generation n of lineage L -> the browser ran exactly that
+// attempt (lineage, which fixes session/browser/daemon; generation; attempt
+// digest; traffic key). With uniqueness, injective agreement on the counter.
+lemma rebind_agreement_daemon:
+  "All L gen A kt #i.
+     DaemonRebindCommit(L, gen, A, kt) @ #i
+     ==> (Ex #j. BrowserRebindKey(L, gen, A, kt) @ #j & #j < #i)
+       | (Ex U g #c #r. GenesisD(L, U, g) @ #c & DelegateReveal(g) @ #r)
+       | (Ex U g #c #r. GenesisD(L, U, g) @ #c & RootReveal(U) @ #r)
+       | (Ex #r. LineageReveal(L) @ #r)
+       | ((Ex #r. DhBreak() @ #r) & (Ex #s. KemBreak() @ #s))"
+
+// Browser publication of generation n+1 -> the daemon committed exactly that
+// attempt and key at generation n.
+lemma rebind_agreement_browser:
+  "All L gen A kt #i.
+     BrowserRebindCommit(L, gen, A, kt) @ #i
+     ==> (Ex #j. DaemonRebindCommit(L, gen, A, kt) @ #j & #j < #i)
+       | (Ex U D #c #r. GenesisB(L, U, D) @ #c & IdentityReveal(D) @ #r)
+       | (Ex U D #c #r. GenesisB(L, U, D) @ #c & RootReveal(U) @ #r)
+       | (Ex #r. LineageReveal(L) @ #r)
+       | ((Ex #r. DhBreak() @ #r) & (Ex #s. KemBreak() @ #s))"
+
+// A rebind successor's traffic key is secret.
+lemma rebind_key_secrecy:
+  "All L gen A kt #i.
+     BrowserRebindCommit(L, gen, A, kt) @ #i
+     ==> not (Ex #k. K(kt) @ #k)
+       | (Ex U D #c #r. GenesisB(L, U, D) @ #c & IdentityReveal(D) @ #r)
+       | (Ex U D #c #r. GenesisB(L, U, D) @ #c & RootReveal(U) @ #r)
+       | (Ex #r. LineageReveal(L) @ #r)
+       | ((Ex #r. DhBreak() @ #r) & (Ex #s. KemBreak() @ #s))"
+
+#endif
+
+// --- 7. Forward secrecy ------------------------------------------------------
+// Every long-term key (daemon identity, root, delegate, server) may leak after
+// the session completed; only an identity or root leak before completion
+// (active impersonation) is excluded.
+lemma forward_secrecy_genesis:
+  "All sid U gid D BN resp psk RS kt #i.
+     BrowserCommit(sid, U, gid, D, BN, resp, psk, RS, kt) @ #i
+     ==> not (Ex #k. K(kt) @ #k)
+       | (Ex #r. IdentityReveal(D) @ #r & #r < #i)
+       | (Ex #r. RootReveal(U) @ #r & #r < #i)
+       | ((Ex #r. DhBreak() @ #r) & (Ex #s. KemBreak() @ #s))"
+
+// The same for the daemon's key: delegate and root may leak afterwards.
+lemma forward_secrecy_genesis_daemon:
+  "All sid U gid D BN resp kt #i.
+     DaemonCommit(sid, U, gid, D, BN, resp, kt) @ #i
+     ==> not (Ex #k. K(kt) @ #k)
+       | (Ex #r. DelegateReveal(gid) @ #r & #r < #i)
+       | (Ex #r. RootReveal(U) @ #r & #r < #i)
+       | ((Ex #r. DhBreak() @ #r) & (Ex #s. KemBreak() @ #s))"
+
+#ifdef GENESIS_ONLY
+#else
+// A later leak of the chaining secret (any generation, either end) and of
+// every long-term key does not expose a rebind generation's traffic key that
+// was published before it.
+lemma forward_secrecy_rebind:
+  "All L gen A kt #i.
+     BrowserRebindCommit(L, gen, A, kt) @ #i
+     ==> not (Ex #k. K(kt) @ #k)
+       | (Ex U D #c #r. GenesisB(L, U, D) @ #c & IdentityReveal(D) @ #r & #r < #c)
+       | (Ex U D #c #r. GenesisB(L, U, D) @ #c & RootReveal(U) @ #r & #r < #c)
+       | (Ex #r. LineageReveal(L) @ #r & #r < #i)
+       | ((Ex #r. DhBreak() @ #r) & (Ex #s. KemBreak() @ #s))"
+
+#endif
+
+// --- Hybrid claims -----------------------------------------------------------
+// Post-quantum: every X25519 secret leaks; ML-KEM alone keeps the key.
+lemma pq_secrecy_genesis:
+  "All sid U gid D BN resp psk RS kt #i.
+     BrowserCommit(sid, U, gid, D, BN, resp, psk, RS, kt) @ #i
+     ==> not (Ex #k. K(kt) @ #k)
+       | (Ex #r. IdentityReveal(D) @ #r)
+       | (Ex #r. RootReveal(U) @ #r)
+       | (Ex #r. KemBreak() @ #r)"
+
+// The same claim at the PSK, which depends only on ML-KEM and the response:
+// every X25519 secret may leak, and the traffic keys hash over this PSK.
+lemma pq_secrecy_browser_psk:
+  "All sid U gid D BN resp psk RS kt #i.
+     BrowserCommit(sid, U, gid, D, BN, resp, psk, RS, kt) @ #i
+     ==> not (Ex #k. K(psk) @ #k)
+       | (Ex #r. IdentityReveal(D) @ #r)
+       | (Ex #r. RootReveal(U) @ #r)
+       | (Ex #r. KemBreak() @ #r)"
+
+// Forward secrecy of that PSK: every long-term key may leak after completion.
+lemma forward_secrecy_browser_psk:
+  "All sid U gid D BN resp psk RS kt #i.
+     BrowserCommit(sid, U, gid, D, BN, resp, psk, RS, kt) @ #i
+     ==> not (Ex #k. K(psk) @ #k)
+       | (Ex #r. IdentityReveal(D) @ #r & #r < #i)
+       | (Ex #r. RootReveal(U) @ #r & #r < #i)
+       | (Ex #r. KemBreak() @ #r)"
+
+// Classical defence in depth: every ML-KEM key leaks; X25519 alone keeps it.
+lemma classical_secrecy_genesis:
+  "All sid U gid D BN resp psk RS kt #i.
+     BrowserCommit(sid, U, gid, D, BN, resp, psk, RS, kt) @ #i
+     ==> not (Ex #k. K(kt) @ #k)
+       | (Ex #r. IdentityReveal(D) @ #r)
+       | (Ex #r. RootReveal(U) @ #r)
+       | (Ex #r. DhBreak() @ #r)"
+
+// --- 8. Key-compromise impersonation ----------------------------------------
+// The browser's own delegate key and the server key leak before the session:
+// the adversary still cannot impersonate D to that browser, nor learn its key.
+lemma kci_delegate_compromise:
+  "All sid U gid D BN resp psk RS kt #i #c #s.
+     BrowserCommit(sid, U, gid, D, BN, resp, psk, RS, kt) @ #i &
+     DelegateReveal(gid) @ #c & #c < #i & ServerReveal() @ #s & #s < #i
+     ==> ((Ex psk2 RS2 #j. DaemonRunning(sid, U, gid, D, BN, resp, psk2, RS2) @ #j & #j < #i)
+          & not (Ex #k. K(kt) @ #k))
+       | (Ex #r. IdentityReveal(D) @ #r)
+       | (Ex #r. RootReveal(U) @ #r)
+       | ((Ex #r. DhBreak() @ #r) & (Ex #s2. KemBreak() @ #s2))"
+
+// KCI non-vacuity: a session completes on both ends after the browser's own
+// delegate key and the server key leaked.
+lemma exec_kci [heuristic=c]:
+  exists-trace
+  "Ex sid U gid D BN resp psk RS kt #i #j #c #s.
+     BrowserCommit(sid, U, gid, D, BN, resp, psk, RS, kt) @ #i &
+     DaemonCommit(sid, U, gid, D, BN, resp, kt) @ #j &
+     DelegateReveal(gid) @ #c & #c < #i & ServerReveal() @ #s & #s < #i &
+     (All U1 U2 #a #b. RootInit(U1) @ #a & RootInit(U2) @ #b ==> #a = #b) &
+     (All D1 D2 #a #b. DaemonInit(D1) @ #a & DaemonInit(D2) @ #b ==> #a = #b) &
+     (All D1 D2 #a #b. DaemonProcess(D1) @ #a & DaemonProcess(D2) @ #b ==> #a = #b) &
+     (All a1 b1 c1 a2 b2 c2 #a #b. Delegated(a1, b1, c1) @ #a & Delegated(a2, b2, c2) @ #b ==> #a = #b) &
+     (All a1 b1 c1 d1 e1 a2 b2 c2 d2 e2 #a #b.
+        BrowserStart(a1, b1, c1, d1, e1) @ #a & BrowserStart(a2, b2, c2, d2, e2) @ #b ==> #a = #b) &
+     not (Ex a b c d #r. RevocationApplied(a, b, c, d) @ #r) &
+     not (Ex #r. RootReveal(U) @ #r) &
+     not (Ex #r. IdentityReveal(D) @ #r) &
+     not (Ex #r. DhBreak() @ #r) & not (Ex #r. KemBreak() @ #r)"
+
+end

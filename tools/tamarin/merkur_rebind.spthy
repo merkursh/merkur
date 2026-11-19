@@ -1,0 +1,426 @@
+theory MerkurRebind
+begin
+
+/*
+ * Merkur carrier rebind, on its own.
+ *
+ * merkur_session.spthy models genesis and rebind together; this theory takes
+ * the genesis result as its starting point. A setup rule installs one
+ * lineage: a generation-zero chaining secret RS that one browser run and one
+ * daemon run share and nobody else knows. Lineage_Reveal is its compromise.
+ * Everything after that (request, answer, final, commit, reconciliation, and
+ * chaining across generations) is modelled as in merkur_session.spthy, with
+ * the same abstractions. tools/tamarin/README.md ties them to the code.
+ */
+
+builtins: diffie-hellman, hashing
+
+// ML-KEM-1024 as an abstract KEM: the encapsulator picks the shared secret.
+functions: kpk/1, kenc/2, kdec/2 [destructor], mac/2
+equations: kdec(sk, kenc(m, kpk(sk))) = m
+
+// ---------------------------------------------------------------------------
+// Setup and compromise
+
+// The genesis bootstrap's result: one lineage L (the digest of the signed
+// genesis response), its identifiers, the daemon's process Noise static, and
+// a generation-zero chaining secret shaped as the combiner's 'hrs' output.
+// L is public, as the digest of the public genesis response is.
+rule Setup:
+    let RS = h(<'hrs', ~seed>)
+    in
+    [ Fr(~L), Fr(~seed), Fr(~sid), Fr(~sr) ]
+  --[ Setup(~L), Lineage(~L, 'zero', RS), DLineage(~L, 'zero', RS),
+      DhSecret(~sr) ]->
+    [ !Lin(~L, ~sid, $BN, $D, ~sr),
+      BLin(~L, 'zero', RS), DLin(~L, 'zero', RS),
+      !LineageSecret(~L, RS), !DhKey(~sr),
+      Out(<~L, ~sid, 'g'^~sr>) ]
+
+// A chaining secret leaks from either end's memory. Every secret a lineage
+// ever held is recorded where it is created.
+rule Lineage_Reveal:
+    [ !LineageSecret(L, h(<'hrs', prk>)) ]
+  --[ LineageReveal(L) ]->
+    [ Out(h(<'hrs', prk>)) ]
+
+// Every X25519 secret leaks (a quantum adversary).
+rule DH_Break:
+    [ !DhKey(x) ]
+  --[ DhBreak() ]->
+    [ Out(x) ]
+
+// Every ML-KEM decapsulation key leaks.
+rule KEM_Break:
+    [ !KemKey(k) ]
+  --[ KemBreak() ]->
+    [ Out(k) ]
+
+// ---------------------------------------------------------------------------
+// Rebind. Generations are Peano terms: 'zero', <'S', g>, ...
+
+// Flight 1: fresh nonce, one-use ML-KEM key and Noise message 1 under a
+// prologue over the request preamble, MACed (with message 1) under RS. The
+// session id, browser node and counter are not re-emitted: the adversary
+// knows them and the daemon uses its own copies under the MAC.
+rule Browser_Rebind_Request:
+    let rek = kpk(~rksk)
+        pre = <'rreq', sid, BN, D, gen, L, ~rn, rek>
+        prol = <'prologue', sid, D, h(pre)>
+        m1 = 'g'^~rei
+        req = <pre, m1>
+        rmac = mac(<'rreqmac', req>, h(<'mk', RS>))
+    in
+    [ BLin(L, gen, RS), !Lin(L, sid, BN, D, sr),
+      Fr(~rn), Fr(~rksk), Fr(~rei), Fr(~rsi) ]
+  --[ BrowserRebindStart(L, gen, h(req)),
+      KemSecret(~rksk), DhSecret(~rei), DhSecret(~rsi) ]->
+    [ BRWait(L, gen, RS, ~rksk, ~rei, ~rsi, prol, req),
+      !KemKey(~rksk), !DhKey(~rei), !DhKey(~rsi),
+      Out(<~rn, rek, m1, rmac>) ]
+
+// The browser may give up on an attempt and keep its incumbent generation.
+rule Browser_Rebind_Abandon_Wait:
+    [ BRWait(L, gen, RS, rksk, rei, rsi, prol, req) ]
+  --[ BrowserRebindAbandon(L, gen), Lineage(L, gen, RS) ]->
+    [ BLin(L, gen, RS) ]
+
+// Flight 2: exact generation (its own state), MAC under RS, fresh
+// encapsulation, successor combiner RS || ss, message 2 and the answer MAC.
+// RS stays live; the successor is held.
+rule Daemon_Rebind_Respond:
+    let pre = <'rreq', sid, BN, D, gen, L, rn, rek>
+        prol = <'prologue', sid, D, h(pre)>
+        req = <pre, X>
+        A = h(req)
+        rct = kenc(~rss, rek)
+        resp = <'rresp', A, ~rdn, rct>
+        prk = h(<'rkdf', h(resp), RS, ~rss>)
+        psk = h(<'psk', prk>)
+        du0 = h(<'du', prk>)
+        rs0 = h(<'rs', prk>)
+        m2 = <'g'^~rer, 'g'^sr>
+        ck2 = h(<'ck2', X^~rer>)
+        h2 = h(<'h2', prol, X, m2>)
+        prk2 = h(<'hyb', h2, h(resp), du0, rs0, ck2>)
+        RS2 = h(<'hrs', prk2>)
+        amac = mac(<'ranswer', resp, m2>, h(<'mk', RS>))
+    in
+    [ DLin(L, gen, RS), !Lin(L, sid, BN, D, sr),
+      In(<rn, rek, X, mac(<'rreqmac', req>, h(<'mk', RS>))>),
+      Fr(~rss), Fr(~rdn), Fr(~rer) ]
+  --[ DaemonRebindRunning(L, gen, A, RS2), DhSecret(~rer) ]->
+    [ DRPend(L, gen, RS, A, ~rer, ck2, h2, psk, RS2),
+      !DhKey(~rer),
+      Out(<~rdn, rct, m2, amac>) ]
+
+// Attempt expiry, a newer attempt, or a verified predecessor reconciliation
+// clears the held responder and successor; the incumbent stays.
+rule Daemon_Rebind_Abandon:
+    [ DRPend(L, gen, RS, A, rer, ck2, h2, psk, RS2) ]
+  --[ DaemonRebindAbandon(L, gen, A), DLineage(L, gen, RS) ]->
+    [ DLin(L, gen, RS) ]
+
+// The browser verifies the answer MAC before decapsulating or reading
+// message 2, derives the successor, and writes message 3 with the final MAC
+// under the tentative successor and the exact attempt digest.
+rule Browser_Rebind_Answer:
+    let m1 = 'g'^~rei
+        A = h(req)
+        m2 = <ER, SR>
+        resp = <'rresp', A, rdn, rct>
+        ss = kdec(~rksk, rct)
+        prk = h(<'rkdf', h(resp), RS, ss>)
+        psk = h(<'psk', prk>)
+        du0 = h(<'du', prk>)
+        rs0 = h(<'rs', prk>)
+        ck2 = h(<'ck2', ER^~rei>)
+        h2 = h(<'h2', prol, m1, m2>)
+        prk2 = h(<'hyb', h2, h(resp), du0, rs0, ck2>)
+        RS2 = h(<'hrs', prk2>)
+        Y = 'g'^~rsi
+        ck3 = h(<'ck3', ck2, psk>)
+        h3 = h(<'h3', h2, Y>)
+        m3 = <Y, mac(h3, ck3)>
+        kt = h(<'split', ck3>)
+        fmac = mac(<'final', A, m3>, h(<'mk', RS2>))
+    in
+    [ BRWait(L, gen, RS, ~rksk, ~rei, ~rsi, prol, req),
+      In(<rdn, rct, m2, mac(<'ranswer', resp, m2>, h(<'mk', RS>))>) ]
+  --[ BrowserRebindRunning(L, gen, A, RS2),
+      BrowserRebindKey(L, gen, A, kt) ]->
+    [ BRPend(L, gen, RS, A, RS2, kt),
+      Out(<m3, fmac>) ]
+
+// The daemon's one commit point: final MAC under the held successor and the
+// exact attempt, then message 3; RS is replaced by RS2 and the generation
+// advances.
+rule Daemon_Rebind_Final:
+    let ck3 = h(<'ck3', ck2, psk>)
+        h3 = h(<'h3', h2, Y>)
+        m3 = <Y, mac(h3, ck3)>
+        kt = h(<'split', ck3>)
+    in
+    [ DRPend(L, gen, RS, A, ~rer, ck2, h2, psk, RS2),
+      In(<m3, mac(<'final', A, m3>, h(<'mk', RS2>))>) ]
+  --[ DaemonRebindCommit(L, gen, A, kt),
+      DLineage(L, <'S', gen>, RS2) ]->
+    [ DLin(L, <'S', gen>, RS2), !LineageSecret(L, RS2) ]
+
+// Reconciliation query: fresh nonce, identities, lineage, incumbent
+// generation and exact attempt, proven under both possible secrets.
+rule Browser_Rebind_Query:
+    let q = <'recq', sid, BN, D, L, gen, A, ~qn>
+    in
+    [ BRPend(L, gen, RS, A, RS2, kt), !Lin(L, sid, BN, D, sr), Fr(~qn) ]
+  --[ BrowserRebindQuery(L, gen, A) ]->
+    [ BRQuery(L, gen, RS, A, RS2, kt, q),
+      Out(<~qn, mac(<'recqmac', q>, h(<'mk', RS>)), mac(<'recqmac', q>, h(<'mk', RS2>))>) ]
+
+// Daemon at the successor generation: the successor proof verifies under its
+// committed secret; it acknowledges the successor counter.
+rule Daemon_Reconcile_Successor:
+    let gS = <'S', gen>
+        q = <'recq', sid, BN, D, L, gen, A, qn>
+    in
+    [ DLin(L, gS, RSc), !Lin(L, sid, BN, D, sr),
+      In(<A, qn, pmac, mac(<'recqmac', q>, h(<'mk', RSc>))>) ]
+  --[ DaemonReconciled(L, gS, A), DLineage(L, gS, RSc) ]->
+    [ DLin(L, gS, RSc),
+      Out(mac(<'recresp', h(q), gS>, h(<'mk', RSc>))) ]
+
+// Daemon still at the incumbent generation with the exact attempt pending:
+// the predecessor proof cancels that attempt and acknowledges the incumbent.
+rule Daemon_Reconcile_Cancel:
+    let q = <'recq', sid, BN, D, L, gen, A, qn>
+    in
+    [ DRPend(L, gen, RS, A, rer, ck2, h2, psk, RS2), !Lin(L, sid, BN, D, sr),
+      In(<A, qn, mac(<'recqmac', q>, h(<'mk', RS>)), smac>) ]
+  --[ DaemonReconcileCancel(L, gen, A), DLineage(L, gen, RS) ]->
+    [ DLin(L, gen, RS),
+      Out(mac(<'recresp', h(q), gen>, h(<'mk', RS>))) ]
+
+// Daemon at the incumbent generation with nothing pending.
+rule Daemon_Reconcile_Idle:
+    let q = <'recq', sid, BN, D, L, gen, A, qn>
+    in
+    [ DLin(L, gen, RS), !Lin(L, sid, BN, D, sr),
+      In(<A, qn, mac(<'recqmac', q>, h(<'mk', RS>)), smac>) ]
+  --[ DaemonReconcileIdle(L, gen, A), DLineage(L, gen, RS) ]->
+    [ DLin(L, gen, RS),
+      Out(mac(<'recresp', h(q), gen>, h(<'mk', RS>))) ]
+
+// Browser publication: only the exact-attempt successor acknowledgement
+// promotes RS2 and the generation.
+rule Browser_Rebind_Promote:
+    [ BRQuery(L, gen, RS, A, RS2, kt, q),
+      In(mac(<'recresp', h(q), <'S', gen>>, h(<'mk', RS2>))) ]
+  --[ BrowserRebindCommit(L, gen, A, kt),
+      Lineage(L, <'S', gen>, RS2) ]->
+    [ BLin(L, <'S', gen>, RS2), !LineageSecret(L, RS2) ]
+
+// A verified incumbent acknowledgement abandons the tentative successor.
+rule Browser_Rebind_Cancelled:
+    [ BRQuery(L, gen, RS, A, RS2, kt, q),
+      In(mac(<'recresp', h(q), gen>, h(<'mk', RS>))) ]
+  --[ BrowserRebindCancelled(L, gen, A), Lineage(L, gen, RS) ]->
+    [ BLin(L, gen, RS) ]
+
+// ===========================================================================
+// Lemmas
+//
+// "L compromised" below means: a chaining secret of L leaked, or both
+// primitive families broke.
+
+// --- Key custody (helpers, reused) -------------------------------------------
+
+lemma key_kem [reuse]:
+  "All k #i #j. KemSecret(k) @ #i & K(k) @ #j ==> Ex #r. KemBreak() @ #r"
+
+lemma key_dh [reuse]:
+  "All k #i #j. DhSecret(k) @ #i & K(k) @ #j ==> Ex #r. DhBreak() @ #r"
+
+// --- Executability -----------------------------------------------------------
+// One lineage, no abandoned, cancelled or idle-reconciled attempt, at most one
+// successor acknowledgement per generation, nothing leaked: the honest path.
+
+lemma exec_answer:
+  exists-trace
+  "Ex L A RS2 #i.
+     DaemonRebindRunning(L, 'zero', A, RS2) @ #i &
+     (All l1 l2 #a #b. Setup(l1) @ #a & Setup(l2) @ #b ==> #a = #b) &
+     (All l g a1 a2 #a #b. DaemonReconciled(l, g, a1) @ #a & DaemonReconciled(l, g, a2) @ #b
+        ==> #a = #b) &
+     not (Ex l g #r. BrowserRebindAbandon(l, g) @ #r) &
+     not (Ex l g a #r. BrowserRebindCancelled(l, g, a) @ #r) &
+     not (Ex l g a #r. DaemonRebindAbandon(l, g, a) @ #r) &
+     not (Ex l g a #r. DaemonReconcileCancel(l, g, a) @ #r) &
+     not (Ex l g a #r. DaemonReconcileIdle(l, g, a) @ #r) &
+     not (Ex l #r. LineageReveal(l) @ #r) &
+     not (Ex #r. DhBreak() @ #r) & not (Ex #r. KemBreak() @ #r)"
+
+lemma exec_accept:
+  exists-trace
+  "Ex L A RS2 kt #i #j.
+     DaemonRebindRunning(L, 'zero', A, RS2) @ #i &
+     BrowserRebindKey(L, 'zero', A, kt) @ #j &
+     (All l1 l2 #a #b. Setup(l1) @ #a & Setup(l2) @ #b ==> #a = #b) &
+     (All l g a1 a2 #a #b. DaemonReconciled(l, g, a1) @ #a & DaemonReconciled(l, g, a2) @ #b
+        ==> #a = #b) &
+     not (Ex l g #r. BrowserRebindAbandon(l, g) @ #r) &
+     not (Ex l g a #r. BrowserRebindCancelled(l, g, a) @ #r) &
+     not (Ex l g a #r. DaemonRebindAbandon(l, g, a) @ #r) &
+     not (Ex l g a #r. DaemonReconcileCancel(l, g, a) @ #r) &
+     not (Ex l g a #r. DaemonReconcileIdle(l, g, a) @ #r) &
+     not (Ex l #r. LineageReveal(l) @ #r) &
+     not (Ex #r. DhBreak() @ #r) & not (Ex #r. KemBreak() @ #r)"
+
+lemma exec_commit:
+  exists-trace
+  "Ex L A kt #i #j.
+     BrowserRebindKey(L, 'zero', A, kt) @ #j &
+     DaemonRebindCommit(L, 'zero', A, kt) @ #i &
+     (All l1 l2 #a #b. Setup(l1) @ #a & Setup(l2) @ #b ==> #a = #b) &
+     (All l g a1 a2 #a #b. DaemonReconciled(l, g, a1) @ #a & DaemonReconciled(l, g, a2) @ #b
+        ==> #a = #b) &
+     not (Ex l g #r. BrowserRebindAbandon(l, g) @ #r) &
+     not (Ex l g a #r. BrowserRebindCancelled(l, g, a) @ #r) &
+     not (Ex l g a #r. DaemonRebindAbandon(l, g, a) @ #r) &
+     not (Ex l g a #r. DaemonReconcileCancel(l, g, a) @ #r) &
+     not (Ex l g a #r. DaemonReconcileIdle(l, g, a) @ #r) &
+     not (Ex l #r. LineageReveal(l) @ #r) &
+     not (Ex #r. DhBreak() @ #r) & not (Ex #r. KemBreak() @ #r)"
+
+lemma exec_rebind:
+  exists-trace
+  "Ex L A kt #i #j.
+     DaemonRebindCommit(L, 'zero', A, kt) @ #i &
+     BrowserRebindCommit(L, 'zero', A, kt) @ #j &
+     (All l1 l2 #a #b. Setup(l1) @ #a & Setup(l2) @ #b ==> #a = #b) &
+     (All l g a1 a2 #a #b. DaemonReconciled(l, g, a1) @ #a & DaemonReconciled(l, g, a2) @ #b
+        ==> #a = #b) &
+     not (Ex l g #r. BrowserRebindAbandon(l, g) @ #r) &
+     not (Ex l g a #r. BrowserRebindCancelled(l, g, a) @ #r) &
+     not (Ex l g a #r. DaemonRebindAbandon(l, g, a) @ #r) &
+     not (Ex l g a #r. DaemonReconcileCancel(l, g, a) @ #r) &
+     not (Ex l g a #r. DaemonReconcileIdle(l, g, a) @ #r) &
+     not (Ex l #r. LineageReveal(l) @ #r) &
+     not (Ex #r. DhBreak() @ #r) & not (Ex #r. KemBreak() @ #r)"
+
+// After a full rebind, the daemon accepts a request MACed under the successor
+// RS1 at generation one: the chain carries into the next generation.
+lemma exec_second_answer:
+  exists-trace
+  "Ex L A0 k0 A1 RS2 #i #j.
+     BrowserRebindCommit(L, 'zero', A0, k0) @ #i &
+     DaemonRebindRunning(L, <'S', 'zero'>, A1, RS2) @ #j &
+     (All l1 l2 #a #b. Setup(l1) @ #a & Setup(l2) @ #b ==> #a = #b) &
+     (All l g a1 a2 #a #b. DaemonReconciled(l, g, a1) @ #a & DaemonReconciled(l, g, a2) @ #b
+        ==> #a = #b) &
+     not (Ex l g #r. BrowserRebindAbandon(l, g) @ #r) &
+     not (Ex l g a #r. BrowserRebindCancelled(l, g, a) @ #r) &
+     not (Ex l g a #r. DaemonRebindAbandon(l, g, a) @ #r) &
+     not (Ex l g a #r. DaemonReconcileCancel(l, g, a) @ #r) &
+     not (Ex l g a #r. DaemonReconcileIdle(l, g, a) @ #r) &
+     not (Ex l #r. LineageReveal(l) @ #r) &
+     not (Ex #r. DhBreak() @ #r) & not (Ex #r. KemBreak() @ #r)"
+
+lemma exec_two_rebinds:
+  exists-trace
+  "Ex L A0 k0 A1 k1 #i #j.
+     BrowserRebindCommit(L, 'zero', A0, k0) @ #i &
+     BrowserRebindCommit(L, <'S', 'zero'>, A1, k1) @ #j &
+     (All l1 l2 #a #b. Setup(l1) @ #a & Setup(l2) @ #b ==> #a = #b) &
+     (All l g a1 a2 #a #b. DaemonReconciled(l, g, a1) @ #a & DaemonReconciled(l, g, a2) @ #b
+        ==> #a = #b) &
+     not (Ex l g #r. BrowserRebindAbandon(l, g) @ #r) &
+     not (Ex l g a #r. BrowserRebindCancelled(l, g, a) @ #r) &
+     not (Ex l g a #r. DaemonRebindAbandon(l, g, a) @ #r) &
+     not (Ex l g a #r. DaemonReconcileCancel(l, g, a) @ #r) &
+     not (Ex l g a #r. DaemonReconcileIdle(l, g, a) @ #r) &
+     not (Ex l #r. LineageReveal(l) @ #r) &
+     not (Ex #r. DhBreak() @ #r) & not (Ex #r. KemBreak() @ #r)"
+
+// --- Chain secrecy -----------------------------------------------------------
+
+lemma chain_secret_browser [use_induction, reuse]:
+  "All L gen RS #i.
+     Lineage(L, gen, RS) @ #i
+     ==> not (Ex #k. K(RS) @ #k)
+       | (Ex #r. LineageReveal(L) @ #r)
+       | ((Ex #r. DhBreak() @ #r) & (Ex #s. KemBreak() @ #s))"
+
+lemma chain_secret_daemon [use_induction, reuse]:
+  "All L gen RS #i.
+     DLineage(L, gen, RS) @ #i
+     ==> not (Ex #k. K(RS) @ #k)
+       | (Ex #r. LineageReveal(L) @ #r)
+       | ((Ex #r. DhBreak() @ #r) & (Ex #s. KemBreak() @ #s))"
+
+// --- Replay: one commit per generation --------------------------------------
+
+lemma commit_unique_daemon [use_induction]:
+  "All L gen A1 A2 k1 k2 #i #j.
+     DaemonRebindCommit(L, gen, A1, k1) @ #i &
+     DaemonRebindCommit(L, gen, A2, k2) @ #j
+     ==> #i = #j"
+
+lemma commit_unique_browser [use_induction]:
+  "All L gen A1 A2 k1 k2 #i #j.
+     BrowserRebindCommit(L, gen, A1, k1) @ #i &
+     BrowserRebindCommit(L, gen, A2, k2) @ #j
+     ==> #i = #j"
+
+// --- Agreement ---------------------------------------------------------------
+
+// Daemon commit at generation n -> the browser ran exactly that attempt of
+// that lineage and generation and derived that key. With commit uniqueness,
+// injective agreement on the counter.
+lemma agreement_daemon:
+  "All L gen A kt #i.
+     DaemonRebindCommit(L, gen, A, kt) @ #i
+     ==> (Ex #j. BrowserRebindKey(L, gen, A, kt) @ #j & #j < #i)
+       | (Ex #r. LineageReveal(L) @ #r)
+       | ((Ex #r. DhBreak() @ #r) & (Ex #s. KemBreak() @ #s))"
+
+// Browser publication of generation n+1 -> the daemon committed exactly that
+// attempt and key at generation n, and acknowledged that exact query.
+lemma agreement_browser:
+  "All L gen A kt #i.
+     BrowserRebindCommit(L, gen, A, kt) @ #i
+     ==> ((Ex #j. DaemonRebindCommit(L, gen, A, kt) @ #j & #j < #i)
+          & (Ex #c. DaemonReconciled(L, <'S', gen>, A) @ #c & #c < #i))
+       | (Ex #r. LineageReveal(L) @ #r)
+       | ((Ex #r. DhBreak() @ #r) & (Ex #s. KemBreak() @ #s))"
+
+// A browser abandons a tentative successor only on the daemon's own
+// incumbent answer for that exact attempt.
+lemma agreement_cancel:
+  "All L gen A #i.
+     BrowserRebindCancelled(L, gen, A) @ #i
+     ==> (Ex #j. DaemonReconcileCancel(L, gen, A) @ #j & #j < #i)
+       | (Ex #j. DaemonReconcileIdle(L, gen, A) @ #j & #j < #i)
+       | (Ex #r. LineageReveal(L) @ #r)
+       | ((Ex #r. DhBreak() @ #r) & (Ex #s. KemBreak() @ #s))"
+
+// --- Key secrecy and forward secrecy -----------------------------------------
+
+lemma rebind_key_secrecy:
+  "All L gen A kt #i.
+     BrowserRebindCommit(L, gen, A, kt) @ #i
+     ==> not (Ex #k. K(kt) @ #k)
+       | (Ex #r. LineageReveal(L) @ #r)
+       | ((Ex #r. DhBreak() @ #r) & (Ex #s. KemBreak() @ #s))"
+
+// Any chaining secret of the lineage (this generation's, its successor's,
+// or a later one's) leaking after the browser derived a generation's key does
+// not expose that key.
+lemma forward_secrecy:
+  "All L gen A kt #i #j.
+     BrowserRebindKey(L, gen, A, kt) @ #j &
+     BrowserRebindCommit(L, gen, A, kt) @ #i
+     ==> not (Ex #k. K(kt) @ #k)
+       | (Ex #r. LineageReveal(L) @ #r & #r < #j)
+       | ((Ex #r. DhBreak() @ #r) & (Ex #s. KemBreak() @ #s))"
+
+end

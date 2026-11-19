@@ -1233,13 +1233,21 @@ merges when a maintainer merges it, after the same checks as any other pull requ
 
 ## Parser And Ownership Assurance
 
-[`tools/bolero`](../tools/bolero/README.md) runs the actual wire and STUN parsers and the
-terminal display ingress, staging and MZ decode boundaries.
+[`tools/bolero`](../tools/bolero/README.md) runs the actual wire and STUN parsers, the
+channel-0x00 signaling decoder, the edge's preface and splice events, the user-authorization
+records and session capability, link codes, the NAT-PMP, PCP and UPnP router parsers, the FEC
+repair parse and decode, the sealed-frame and content open paths of an established session,
+and the terminal display ingress, staging and MZ decode boundaries.
 `bun run test:fuzz:smoke` checks encoder seeds and replays a fixed seed;
-`bun run test:fuzz:campaign 10000` runs five bounded
-coverage-guided libFuzzer campaigns and retains corpus and crash artifacts. Tests check
-canonical framing, authenticated STUN mutation rejection, unchanged display authority
-before apply, released staging budgets and decoder recovery after rejection. Input bounds
+`bun run test:fuzz:campaign 10000` runs a bounded coverage-guided libFuzzer campaign per
+target and retains corpus and crash artifacts; `tools/bolero/corpus` holds a minimised corpus
+per target. Tests check canonical framing and re-encoding, authenticated STUN mutation
+rejection, that a refused sealed frame leaves the replay window unchanged, that a router
+parser reads nothing past its fixed prefix, that a UPnP control path stays one request-line
+token, unchanged display authority before apply, released staging budgets and decoder
+recovery after rejection. A crash a campaign finds is kept as a regression test beside its
+target. Kani proves the NAT-PMP answer, PCP announcement and FEC repair header parses for
+every input up to their bounds. Input bounds
 and a finite campaign are coverage limits, not proofs of arbitrary hostile input safety.
 Bolero has an independent generated workspace and retained lockfile because its generator
 pins a dependency version that differs from the production graph. It compiles the original
@@ -1274,7 +1282,7 @@ with inline assembly, which Miri does not interpret.
 
 ## Protocol Assurance
 
-Five checks look at the session protocol itself rather than at its parsers.
+Six checks look at the session protocol itself rather than at its parsers.
 
 - **A specification and a second implementation of it.**
   [`session-wire-spec.md`](session-wire-spec.md) states the protocol byte for byte: every
@@ -1316,6 +1324,17 @@ Five checks look at the session protocol itself rather than at its parsers.
   note in `refs/notes/security-review`, which is pushed with the commit, and CI's
   `security-review` job fails a pushed commit on those paths whose note names another diff or is
   missing.
+- **A symbolic model.** [`tools/tamarin`](../tools/tamarin/README.md) models genesis and the
+  carrier rebind in Tamarin against a Dolev-Yao network, a compromised server and leaked keys.
+  Proved for genesis: an honest session completes, also with the server and the browser's own
+  delegate compromised; the browser's traffic key and the daemon's PSK stay secret with the server
+  compromised and either primitive family broken; a completing browser agrees injectively with
+  the daemon and has authenticated its identity key; and a daemon accepts only a root-certified,
+  unrevoked delegation whose holder signed that exact request. For the rebind, a full rebind to
+  generation one is proved reachable. Rebind secrecy, uniqueness and agreement, forward secrecy,
+  daemon-side agreement and the hybrid lemmas have no verdict, so they are not machine-checked.
+  The README lists every lemma, its verdict and each abstraction (one composite signature, an
+  ideal KEM, Noise reduced to its `ee` term) with the code it stands for.
 
 ## Dependency Source And Audit Policy
 
