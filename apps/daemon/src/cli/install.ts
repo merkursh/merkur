@@ -239,6 +239,11 @@ function launchdLogDirectoryPath(): string {
   return path.join(merkurInstallRootPath(), 'logs');
 }
 
+/**
+ * Both units forbid core files: the daemon holds a software-custody identity seed and its
+ * session state in a process that cannot wipe a JavaScript string, and a core file would write
+ * them to disk. The dataplane, which owns the expanded keys, disables its own as well.
+ */
 export function buildLaunchdPlist(
   programArguments: readonly string[],
   logDirectory: string,
@@ -263,6 +268,16 @@ ${programArgumentsXml}
   <true/>
   <key>ExitTimeOut</key>
   <integer>0</integer>
+  <key>SoftResourceLimits</key>
+  <dict>
+    <key>Core</key>
+    <integer>0</integer>
+  </dict>
+  <key>HardResourceLimits</key>
+  <dict>
+    <key>Core</key>
+    <integer>0</integer>
+  </dict>
   <key>StandardOutPath</key>
   <string>${escapeXml(path.join(logDirectory, 'daemon.log'))}</string>
   <key>StandardErrorPath</key>
@@ -285,6 +300,7 @@ Restart=always
 RestartSec=2
 KillMode=mixed
 TimeoutStopSec=infinity
+LimitCORE=0
 
 [Install]
 WantedBy=default.target

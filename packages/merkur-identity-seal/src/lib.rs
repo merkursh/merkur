@@ -167,7 +167,8 @@ pub fn open(seal: &IdentitySealWire) -> Result<Box<dyn KeyCustody>, SealError> {
     );
     if material.is_empty()
         || material.len() > MATERIAL_MAX_BYTES
-        || URL_SAFE_NO_PAD.encode(&*material) != seal.material
+        // Compared in a wiping buffer: for software custody this is the seed.
+        || *Zeroizing::new(URL_SAFE_NO_PAD.encode(&*material)) != seal.material
     {
         return Err(SealError::InvalidMaterial);
     }

@@ -41,7 +41,7 @@ fn custody(seed: Zeroizing<[u8; 32]>) -> Result<Box<dyn KeyCustody>, SealError> 
     ))?)?;
     let p256 = Locked::new(SoftwareP256SigningKey::from_seed(&seed)?)?;
     Ok(Box::new(SoftwareCustody {
-        seed: Locked::new(*seed)?,
+        seed: super::memory::locked_seed(&seed)?,
         mldsa,
         p256,
     }))

@@ -84,6 +84,18 @@ impl<T> Deref for Locked<T> {
         unsafe { self.pointer.as_ref() }
     }
 }
+/// A 32-byte seed copied from the caller's buffer straight into a zeroed
+/// locked mapping, rather than moved in by value, which would leave a stack
+/// copy behind. Only the seed: the expanded keys are built by their own
+/// constructors and moved in, which leaves copies Rust gives no way to wipe.
+pub(crate) fn locked_seed(seed: &[u8; 32]) -> Result<Locked<[u8; 32]>, SealError> {
+    let locked = Locked::new([0; 32])?;
+    // SAFETY: `locked` owns an initialized `[u8; 32]` in its mapping, and no
+    // reference to it exists yet, so this write aliases nothing.
+    unsafe { (*locked.pointer.as_ptr()).copy_from_slice(seed) };
+    Ok(locked)
+}
+
 impl<T> Drop for Locked<T> {
     fn drop(&mut self) {
         // SAFETY: `pointer` holds the value `new` wrote and nothing else owns
@@ -117,5 +129,17 @@ pub(super) fn disable_core_dumps() -> Result<(), SealError> {
         Ok(())
     } else {
         Err(SealError::Memory(io::Error::last_os_error()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_locked_seed_holds_the_seed_it_was_given() {
+        let seed = [0x5a; 32];
+        let locked = locked_seed(&seed).expect("lock a seed");
+        assert_eq!(*locked, seed);
     }
 }

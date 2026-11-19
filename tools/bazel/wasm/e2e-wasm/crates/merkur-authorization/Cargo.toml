@@ -11,7 +11,10 @@ path = "../../../../../../packages/merkur-authorization/src/lib.rs"
 
 [dependencies]
 merkur-e2e = { path = "../merkur-e2e", default-features = false }
-aes-gcm = { version = "=0.10.3", default-features = false, features = ["aes", "alloc"] }
+aes-gcm = { version = "=0.10.3", default-features = false, features = ["aes", "alloc", "zeroize"] }
+aes = { version = "=0.8.4", default-features = false, features = ["zeroize"] }
+ghash = { version = "=0.5.1", default-features = false, features = ["zeroize"] }
+polyval = { version = "=0.6.2", default-features = false, features = ["zeroize"] }
 base64 = { version = "0.23", default-features = false, features = ["alloc"] }
 hkdf = { version = "=0.12.4", default-features = false }
 serde = { version = "1", default-features = false, features = ["derive", "std"] }

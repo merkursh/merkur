@@ -19,7 +19,13 @@ wasm = ["merkur-e2e/wasm"]
 
 [dependencies]
 merkur-e2e = { path = "../merkur-e2e", default-features = false }
-aes-gcm = { version = "=0.10.3", default-features = false, features = ["aes", "alloc"] }
+aes-gcm = { version = "=0.10.3", default-features = false, features = ["aes", "alloc", "zeroize"] }
+# Named only for their `zeroize` features, which `aes-gcm`'s own does not enable: a dropped root
+# envelope cipher wipes its AES round keys and, on aarch64 and wasm32, its GHASH key and state
+# (POLYVAL's). polyval 0.6's x86_64 backend picker has no Drop, so there the GHASH state is left.
+aes = { version = "=0.8.4", default-features = false, features = ["zeroize"] }
+ghash = { version = "=0.5.1", default-features = false, features = ["zeroize"] }
+polyval = { version = "=0.6.2", default-features = false, features = ["zeroize"] }
 base64 = { version = "0.23", default-features = false, features = ["alloc"] }
 hkdf = { version = "=0.12.4", default-features = false }
 serde = { version = "1", default-features = false, features = ["derive", "std"] }
@@ -27,6 +33,10 @@ serde_json = { version = "1", default-features = false, features = ["std"] }
 sha2 = { version = "=0.10.9", default-features = false }
 subtle = { version = "=2.6.1", default-features = false }
 zeroize = { version = "=1.9.1", default-features = false, features = ["alloc"] }
+
+# `aes`, `ghash` and `polyval` are feature switches, never named in code, so `cargo shear` cannot see their use.
+[package.metadata.cargo-shear]
+ignored = ["aes", "ghash", "polyval"]
 
 [lints]
 workspace = true

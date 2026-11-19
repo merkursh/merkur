@@ -24,6 +24,7 @@ Restart=always
 RestartSec=2
 KillMode=mixed
 TimeoutStopSec=infinity
+LimitCORE=0
 
 [Install]
 WantedBy=default.target
@@ -49,6 +50,10 @@ describe('CLI and daemon service dispatch', () => {
   test('launchd lets the daemon finish its owned child cleanup', () => {
     const plist = buildLaunchdPlist(['/home/user/merkur', 'daemon'], '/home/user/.merkur/logs');
     expect(plist).toContain('<key>ExitTimeOut</key>\n  <integer>0</integer>');
+    // No core file: the daemon can hold a software-custody seed it cannot wipe.
+    expect(plist).toContain(
+      '<key>HardResourceLimits</key>\n  <dict>\n    <key>Core</key>\n    <integer>0</integer>',
+    );
     expect(plist).toContain('<key>KeepAlive</key>\n  <true/>');
   });
   test('launchd writes the service output inside the owner-only install root', () => {

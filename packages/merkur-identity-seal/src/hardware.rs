@@ -201,7 +201,7 @@ fn sealed_seed<C: Chip>(seed: Zeroizing<[u8; 32]>) -> Result<MlDsaKey<C>, SealEr
         key: Locked::new(DaemonIdentitySigningKey::from_seed(&mut *Zeroizing::new(
             *seed,
         ))?)?,
-        seed: Locked::new(*seed)?,
+        seed: super::memory::locked_seed(&seed)?,
     })
 }
 
