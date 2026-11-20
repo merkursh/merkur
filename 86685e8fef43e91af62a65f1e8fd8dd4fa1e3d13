@@ -1,0 +1,111 @@
+Security-Review-Diff: sha256:a1873ee7b1644f3f2b24af990c131e5029a717bd35cd4f5b7b23ccf315f90a88
+
+# Security review: closing every open finding from the return and connect review
+
+Scope: the staged diff after fa1f3c13.
+- **Server:** issuance store, issuance service, session service and routes.
+- **Daemon:** the direct listener's pre-authentication budget, and an upgrade-flow comment.
+- **Client core:** renewal and STUN requests now name their issuance; recovery over the LAN while
+  the edge is down.
+- **Web host and simulator** mirrors of the client changes.
+- **Rebind theory:** generation agreement and one bind per challenge.
+- **Test infrastructure:** the latency report's fence for confirmed predictions, a stale
+  performance-matrix assertion, delay-proxy test isolation, and the iOS harness's driver port.
+- **Docs.**
+
+## Authority changes
+
+1. **`/sessions/renew` and `/sessions/stun` only for the delegation's own session.**
+   - Each request now names the committed issuance that bound its session (`issuanceId`).
+   - The server requires that record to be this delegation's, for the same session, daemon
+     and browser, before it signs a capability or registers a traversal key. Otherwise the
+     request fails as `SessionNotIssuedError` (409 `session_not_issued`), which leaks
+     nothing about other delegations.
+   - Before this, any delegation of the account could get a capability naming another
+     delegation's session. The daemon's lineage MAC and delegation checks still stood behind
+     it, so this closes a defence-in-depth gap.
+   - Reading the committed record extends its TTL, compare-and-set on the exact record read,
+     so a session that keeps renewing keeps the record it is checked against.
+2. **`/sessions/request/cancel` scoped to the delegation.** The issuance service's `cancel`
+   takes the delegation and leaves another delegation's issuance as it is (`Missing`). Every
+   internal caller passes the principal's own delegation.
+3. **One resume successor per lineage.**
+   - A resume claims `merkur:sessions:resume:<sha256(user, predecessor)>` for its successor
+     before delivery, compare-and-set by Lua.
+   - A second resume of the same lineage conflicts while the claimant can still commit
+     (allocating, unexpired prepared, or committed), and takes the claim over once it can't.
+     The decision comes from the claimant's own record, not from a timer.
+   - The claim is released after the outcome is settled: the refused successor cancelled,
+     or the predecessor cancelled. So no later resume finds the lineage committed while
+     another successor exists.
+   - The key's TTL is the committed record's lifetime: a resource bound for a server that
+     stops mid-resume.
+4. **Direct listener pre-authentication budget.**
+   - A connection that has not upgraded holds a place in a budget of 64, at most 22 per
+     IPv4 /24 or IPv6 /48 (two browsers racing every manifest candidate plus the remembered
+     endpoint). It no longer holds one of the 64 authenticated session slots.
+   - It takes an authenticated slot only when its upgrade completes, and is closed if none
+     is free.
+   - So a flood from any source cannot displace upgraded sessions, and one network fills
+     only its share.
+
+## Recovery over the LAN while the edge is down
+
+The edge attachment failing no longer ends a rebind whose flights ride the direct
+connection, or that has sent none yet; the attempt ends with that connection.
+
+A session committed that way stands on its direct path with no relay:
+- an edge candidate is redialled on the reconnect backoff and joins with
+  `session_rebind_join`, under the same MAC and nonce checks as before;
+- a refused join is followed by another;
+- the direct path closing before an edge joins ends the incumbent (trigger `direct-closed`).
+
+Nothing new is accepted on any carrier. The daemon still requires the lineage MAC, the
+fused successor challenge, and control-lease freshness for a rebind.
+
+## Model
+
+- `BrowserProve` carries its generation.
+- `direct_binding` concludes the proof is for the generation the daemon binds at.
+- The challenge is a linear fact that one bind consumes, as the code consumes it.
+- New lemma `direct_bind_once`: a challenge binds at most once.
+- All lemmas re-proved with `tamarin:prove merkur_rebind.spthy`.
+
+## Considered and not changed
+
+- **The edge replaying a captured flight on its own direct connection.** It can only replay
+  what it already carries, and it could drop that instead. The answer reaches only its own
+  connection, so the browser sends no final and nothing commits or binds. After fa1f3c13
+  the replay also steers no address or manifest. This is the same power as dropping.
+- **A successor proof processed before its final.** This can't happen: both ride one ordered
+  control stream and the owner loop finishes each record before the next. That dependency
+  is now stated at the owner check.
+
+## Test infrastructure findings (no product behaviour changed)
+
+- **Latency report.** A drawn prediction confirmed by an authoritative frame changes no
+  pixels, so the report credited the next unrelated visual change, about 500 ms later. It now
+  credits the first fenced commit after the last frame that drew the prediction whose barrier
+  and echo horizon both cover the input.
+- **Performance matrix.** The spec's early-release list predated 4ce2cd8b, which gave complete
+  membership the early opportunity in the display contract.
+- **Delay proxy.** Three tests shared a process-global lease counter while one moved it; they
+  now take turns.
+- **Redis transport errors** now carry their cause in the message.
+
+## Verification
+
+- `bazel test` passed for:
+  - `//apps/daemon/dataplane:unit`, `//packages/merkur-client:unit`,
+    `//packages/merkur-client-native:unit`, `//apps/edge:unit` and `//apps/edge:delay_proxy_unit`
+    (three times);
+  - the three server session suites;
+  - `//tools/bazel/sim:all`;
+  - `//:rust_lint`.
+- Fake-Redis and Dragonfly issuance tests: the Dragonfly suite ran in a throwaway colima VM,
+  8/8.
+- Each new client and report test fails with its fix removed.
+- `test:e2e:latency` 3/3; the performance-matrix burst tests 3/3; `test:e2e:rebind` 12, with 1
+  skipped (pre-existing); `test:e2e:handover` with `FORCE_EDGE=0` 5/5; the full
+  `test:e2e:transport`.
+- `tamarin:prove merkur_rebind.spthy`.
