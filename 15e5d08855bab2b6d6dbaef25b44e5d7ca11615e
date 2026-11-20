@@ -1,0 +1,104 @@
+Security-Review-Diff: sha256:70b97bd262708b5c0a115945888017dd8d62e164cda927c32e2daf6585e86e74
+
+# Security review: rebind over the direct path, and the edge candidate's join
+
+Scope: the staged diff of Phase 5 Step A (daemon `edge_candidate.rs`, `lib.rs`,
+`session/{rebind_flow,reconcile_flow,wt_upgrade_flow}.rs`; client `session.rs`,
+`session/direct.rs`; `merkur-e2e` join MACs and keeper; `merkur-wire` messages; the
+session spec and its TS mirror; the rebind Tamarin theory).
+
+## New attack surface
+
+1. A direct connection to the daemon's listener, which any source can open, may now
+   carry a rebind's flights before its upgrade.
+   - The first control record must be `session_rebind`, `session_rebind_reconcile` or
+     `session_renew`. Each flow answers only after the chaining-secret MAC verifies
+     (rebind: `verify_rebind_request_mac` before `refuse_proven`; reconcile: before any
+     reply; renewal: MAC before public-key work and before any reply). The daemon closes
+     the connection when that first record produced no answer
+     (`CandidateReply::answered`). An unproven connection therefore costs a QUIC
+     handshake, one JSON parse and one HMAC, then closes. Later records are limited to
+     the same four MAC-gated flights.
+   - The record's `browser_node_id` names the lineage, and every later record is still
+     MAC-checked against that peer's state. No other client signal reaches a handler.
+   - Not changed: unupgraded connections already shared the 64 session slots with live
+     ones. The plan's per-/24 pending budget was not added: the main listener already
+     admitted unclaimed sources, and a manifest race opens up to 10 pending connections
+     from one source. This is a pre-existing exposure, noted for the final review.
+2. Replay by the blind edge. The edge sees edge-candidate flights in the clear and could
+   replay one over a direct connection. A replayed request passes the MAC. It cannot
+   displace an attempt whose owner is still open (the owner check). If it becomes the
+   owner, it cannot finish, because Noise message 3 needs the client's ephemeral; the
+   attempt then expires. The effect is denial of service, which the edge already has.
+3. Binding the direct connection. A direct carrier has no edge-attested routing nonce, so
+   the daemon skips the nonce comparison for direct replies only (`is_direct`).
+   - The binding is the upgrade challenge the daemon sends behind its answer, owned by
+     generation `counter + 1`.
+   - The proof is the existing upgrade HMAC under the successor's
+     `direct_upgrade_secret`, which exists only after message 2 and on the daemon only
+     after commit. `handle_wt_upgrade_proof` checks the owner generation against the
+     committed counter, so the connection is admitted only after the commit.
+   - The proof names this connection's temp id and nonce.
+   - Ordering: final, reconcile and proof ride one control stream and one serialized
+     owner loop. Replies go through the connection's own control sender, in order with
+     the ACK (`Responses::Direct`).
+4. Edge selection by join.
+   - `session_rebind_join` is a MAC under the committed chaining secret over session,
+     browser, daemon, lineage, counter and the routing nonce the edge forwarded for the
+     candidate it arrived on.
+   - It is refused on a direct reply, on a closed candidate, with an attempt in flight,
+     or for another counter.
+   - Only then does it `commit()` the candidate and answer with select.
+   - The client attaches data lanes only after verifying the `session_rebind_joined`
+     MAC against its retained request. No routing preface leaves before the commit is
+     verified: the join is sent after the reconcile answer proved the commit.
+5. Client.
+   - The remembered endpoint is only the daemon's own listener (admission 0), browser
+     only, pinned by certificate hash. It is dropped when an authenticated manifest names
+     another certificate.
+   - Flights go to the first carrier that connected. A direct carrier lost after its
+     final moves the successor to `uncertain`, so it is reconciled on the edge before any
+     new attempt.
+   - Every abandoned direct dial is closed (`cancel_candidate`, `adopt_direct_dial`).
+   - Signaling-only notices are withheld while signaling is not up.
+
+## Formal model
+
+`merkur_rebind.spthy` adds challenge, proof, bind, join, select and joined rules, outside
+`EXEC_MIN`. They read persistent committed-generation records. This is an
+over-approximation: either end may act for any generation it held. The upgrade secret
+is modelled as `h('hdu', RS)`, which gives the adversary more than the code's sibling
+expansion does.
+
+- Proved: `direct_binding`, `join_selection`, `join_agreement`, `exec_join` and
+  `exec_direct_bind`.
+- The stored `exec_two_rebinds` proof still replays under `EXEC_MIN`.
+- `tamarin:prove` recorded the whole theory.
+
+## Verification
+
+- Rust unit suites pass: client, dataplane, e2e and wire. New tests cover the direct
+  flights, the successor proof, the join, a forged join answer, the edge-carried
+  upgrade, and direct loss after the final.
+- The daemon test covers the challenge owner, the commit over direct, and that a join
+  is refused for another nonce, the spent secret, a stale counter, or a direct carrier.
+- `session-spec` passes, including the new direct-carrier and join flows.
+- `rust:lint` passes at baseline. `test:sim` passes 11/11.
+- `test:e2e:rebind`: 12 passed, 1 skipped. `test:e2e:handover` passes 4/5; the fifth,
+  `tui-direct`, passes after the assertion fix.
+
+## Also in this diff
+
+- `session-routes.ts`: the issue and resume routes (Phase 3) share one helper for the browser
+  address, the service call, the error mapping and the `server-timing` header, and one error
+  map. The principal is passed explicitly. Behaviour is unchanged; the route test passes.
+- `tui-direct.e2e.ts`: the relay now carries the start before the upgrade's ack (Phases 2 and
+  4 made it ready sooner), so the spec asserts that nothing leaves the direct path once it is
+  adopted, which is its stated property.
+
+## Findings
+
+None blocking. Two known limits are carried to the final review:
+- the per-source pending budget, which is pre-existing;
+- recovery while the edge is down: when the edge candidate ends, the attempt ends with
+  it, even with a live direct carrier.
