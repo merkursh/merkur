@@ -9,7 +9,7 @@ use super::*;
 use crate::test_support::answer_signatures;
 
 /// The candidate dial in `actions`, and its routing nonce.
-fn candidate_dial(actions: &[Action]) -> (ConnId, String) {
+pub(super) fn candidate_dial(actions: &[Action]) -> (ConnId, String) {
     actions
         .iter()
         .find_map(|action| match action {

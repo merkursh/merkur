@@ -849,6 +849,163 @@ async fn successful_rebind_retires_direct_commits_and_sends_a_manifest_for_the_n
     );
 }
 
+/// `browser-direct-rebind`'s join of the candidate with routing nonce `nonce`
+/// to generation `counter`, under `secret`, and the transcript it proves.
+fn join_request(
+    lineage: &[u8; 64],
+    nonce: [u8; 32],
+    secret: &[u8; 64],
+    counter: u64,
+) -> (Vec<u8>, merkur_wire::signaling::SessionRebindJoin) {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
+    let transcript = merkur_e2e::build_rebind_join(
+        "session-rebind",
+        "browser-direct-rebind",
+        "daemon-rebind",
+        lineage,
+        counter,
+        &nonce,
+    )
+    .unwrap();
+    let mac = merkur_e2e::compute_rebind_join_mac(secret, &transcript).unwrap();
+    let request = merkur_wire::signaling::SessionRebindJoin {
+        session_id: "session-rebind".into(),
+        browser_node_id: "browser-direct-rebind".into(),
+        rebind_counter: counter,
+        mac: B64.encode(mac),
+    };
+    (transcript, request)
+}
+
+#[tokio::test]
+async fn a_direct_rebind_is_challenged_for_its_successor_and_its_edge_candidate_joins_it() {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
+    use merkur_wire::signaling::DaemonSignal;
+    use network::peer::ReliablePayload;
+    use session::wt_upgrade_flow::challenge_direct_candidate;
+    let peer_id = "browser-direct-rebind";
+    let (peer, _incumbent, _successor, msg3, successor_upgrade) = rebind_handshake_peer(peer_id);
+    let lan: std::net::IpAddr = "192.168.1.20".parse().unwrap();
+    let (control, mut written) = mpsc::channel(8);
+    let direct = edge_candidate::CandidateReply::direct(lan, control);
+    let mut peers = PeerMap::from([(peer_id.into(), peer)]);
+    peers
+        .get_mut(peer_id)
+        .and_then(|peer| peer.rebind.as_mut())
+        .and_then(|rebind| rebind.in_flight.as_mut())
+        .unwrap()
+        .candidate = Some(Arc::downgrade(&direct));
+    let identity = Some(
+        crate::auth::DaemonIdentity::new(
+            &B64.encode([0x33; merkur_e2e::DAEMON_IDENTITY_SEED_BYTES]),
+            "daemon-rebind",
+        )
+        .unwrap(),
+    );
+
+    // The answered rebind's connection is challenged for the successor
+    // generation, on its own control stream; a repeat keeps the challenge.
+    let mut pending = HashMap::new();
+    for _ in 0..2 {
+        challenge_direct_candidate(
+            "wt-pending-9",
+            peer_id,
+            &direct,
+            &identity,
+            &peers,
+            &mut pending,
+            10.0,
+        );
+    }
+    let Ok(ReliablePayload::Heap(bytes)) = written.try_recv() else {
+        panic!("one challenge record");
+    };
+    assert!(written.try_recv().is_err(), "a repeat keeps the first");
+    let Some(DaemonSignal::WebtransportUpgradeChallenge {
+        nonce_hex,
+        temp_peer_id,
+    }) = DaemonSignal::parse(&bytes)
+    else {
+        panic!("a challenge");
+    };
+    assert_eq!(temp_peer_id, "wt-pending-9");
+    assert_eq!(pending["wt-pending-9"].nonce_hex, nonce_hex);
+    assert_eq!(
+        pending["wt-pending-9"].owner,
+        ("session-rebind".to_string(), 1),
+        "only the committed successor's proof can claim it"
+    );
+
+    // The final on the direct connection commits; its source is the peer's.
+    let (event_tx, _event_output) = crate::ipc::events::test_event_sink();
+    let mut telemetry = session::rebind_flow::RebindTelemetry::new(event_tx);
+    let network = Arc::new(RwLock::new(NetworkState::new()));
+    assert!(
+        handle_noise_final(
+            peer_id,
+            &noise_final_envelope(&peers[peer_id], &msg3),
+            &mut peers,
+            &None,
+            &network,
+            &mut telemetry,
+            20.0,
+            Some(&direct),
+            true,
+        )
+        .await
+        .is_some()
+    );
+    assert_eq!(peers[peer_id].browser_address, Some(lan));
+    assert_eq!(peers[peer_id].upgrade_secret, Some(successor_upgrade));
+    only_its_own_join_selects_an_edge_candidate(&peers, &direct);
+}
+
+/// The edge candidate joins the generation `browser-direct-rebind` committed:
+/// only its own routing nonce, under the committed secret, for the committed
+/// counter, selects it, and a direct carrier selects nothing.
+fn only_its_own_join_selects_an_edge_candidate(
+    peers: &PeerMap,
+    direct: &Arc<edge_candidate::CandidateReply>,
+) {
+    use merkur_wire::signaling::DaemonSignal;
+    use session::reconcile_flow::join;
+    let peer_id = "browser-direct-rebind";
+    let rebind = peers[peer_id].rebind.as_ref().unwrap();
+    let (secret, lineage) = (rebind.secret, rebind.lineage_digest);
+    let join_for =
+        |nonce, secret: &[u8; 64], counter| join_request(&lineage, nonce, secret, counter);
+    let (edge, mut edge_rx) = edge_candidate::CandidateReply::test_pair([4; 32]);
+    for (_, forged) in [
+        join_for([5; 32], &secret, 1),
+        join_for([4; 32], &[0x5c; 64], 1),
+        join_for([4; 32], &secret, 0),
+    ] {
+        assert!(!join(peer_id, "daemon-rebind", &forged, peers, &edge));
+    }
+    let (transcript, request) = join_for([4; 32], &secret, 1);
+    assert!(
+        !join(peer_id, "daemon-rebind", &request, peers, direct),
+        "a direct carrier has nothing to select"
+    );
+    assert!(edge_rx.try_recv().is_err(), "nothing unproven is answered");
+    assert!(join(peer_id, "daemon-rebind", &request, peers, &edge));
+    let (selected, bytes) = edge_rx.try_recv().unwrap();
+    assert!(selected, "the proven join selects its candidate");
+    let Some(DaemonSignal::SessionRebindJoined {
+        rebind_counter: 1,
+        mac,
+    }) = DaemonSignal::parse(&bytes)
+    else {
+        panic!("the join's answer");
+    };
+    merkur_e2e::verify_rebind_joined_mac(
+        &secret,
+        &transcript,
+        &decode_canonical_array::<64>(&mac).unwrap(),
+    )
+    .unwrap();
+}
+
 #[tokio::test]
 async fn a_first_authentication_offers_its_manifest_again_once_noise_completes() {
     let peer_id = "browser-first-auth";

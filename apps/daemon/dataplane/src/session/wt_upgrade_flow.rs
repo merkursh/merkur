@@ -7,7 +7,7 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 use tracing::{info, warn};
 
-use merkur_wire::signaling::{WebtransportUpgradeInit, WebtransportUpgradeProof};
+use merkur_wire::signaling::{DaemonSignal, WebtransportUpgradeInit, WebtransportUpgradeProof};
 
 use crate::auth::DaemonIdentity;
 use crate::connection::{PeerDisplayState, PeerMap};
@@ -153,6 +153,60 @@ pub(crate) async fn handle_wt_upgrade_init(
         challenge.to_string().into_bytes(),
     )
     .await;
+}
+
+/// A rebind answered on a direct connection before its upgrade is challenged
+/// in the same flight. The browser answers behind its final, under the
+/// successor's upgrade secret, so the proof can bind this exact connection
+/// only once that successor commits; the challenge is owned by the successor
+/// generation for the same reason. A retransmitted request keeps the first
+/// challenge.
+pub(crate) fn challenge_direct_candidate(
+    raw_peer_id: &str,
+    browser_node_id: &str,
+    candidate: &crate::edge_candidate::CandidateReply,
+    daemon_identity: &Option<DaemonIdentity>,
+    peers: &PeerMap,
+    wt_upgrade_pending: &mut HashMap<String, WtUpgradePending>,
+    now_ms: f64,
+) {
+    if wt_upgrade_pending.contains_key(raw_peer_id) {
+        return;
+    }
+    let (Some(da), Some(peer)) = (daemon_identity, peers.get(browser_node_id)) else {
+        return;
+    };
+    let Some(rebind) = peer
+        .rebind
+        .as_ref()
+        .filter(|state| state.in_flight.is_some())
+    else {
+        return;
+    };
+    let Ok(nonce) = da.generate_random() else {
+        warn!("direct candidate challenge randomness unavailable");
+        return;
+    };
+    let nonce_hex = wt_upgrade::hex_encode_nonce(&nonce);
+    wt_upgrade_pending.insert(
+        raw_peer_id.to_string(),
+        WtUpgradePending {
+            browser_node_id: browser_node_id.to_string(),
+            nonce_hex: nonce_hex.clone(),
+            issued_at_ms: now_ms,
+            proof_arrival: None,
+            owner: (peer.signal_session_id.clone(), rebind.counter + 1),
+        },
+    );
+    candidate.send(
+        DaemonSignal::WebtransportUpgradeChallenge {
+            nonce_hex,
+            temp_peer_id: raw_peer_id.to_string(),
+        }
+        .to_json()
+        .into_bytes(),
+        false,
+    );
 }
 
 #[expect(

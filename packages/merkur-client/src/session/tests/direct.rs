@@ -13,7 +13,7 @@ use merkur_wire::signaling::{
     WebtransportUpgradeProof, webtransport_upgrade_proof_payload,
 };
 
-use super::recovery::{deliver_proof, escalate, proofs, rebind};
+use super::recovery::{candidate_dial, deliver_proof, escalate, proofs, rebind};
 use super::*;
 
 const CERT_HASH: [u8; 32] = [0xab; 32];
@@ -1071,15 +1071,21 @@ fn relay_only_never_races_the_direct_path() {
     assert_eq!(harness.session.next_deadline(), Some(NOW + 1_030));
 }
 
-#[test]
-fn a_rebind_retires_the_direct_path_and_upgrades_under_the_successors_key() {
+/// An adopted path whose fresh authenticated probe lapses at the shared
+/// fixture edge, `NOW + 1_030`: the upgrade's measured pongs ended the
+/// initial ladder.
+fn armed() -> (Harness, ConnId) {
     let (mut harness, _, local) = adopted();
-    // The upgrade's measured pongs ended the initial ladder. Arm a fresh
-    // authenticated probe whose actual RTO lapses at the shared fixture edge.
     let start = NOW + 1_030 - harness.session.heartbeat.rto_ms().ceil() as u64;
     let (heartbeat, mut link) = harness.session.liveness();
     heartbeat.send_immediate_ping(start, &mut link);
     drain(&mut harness.session);
+    (harness, local)
+}
+
+#[test]
+fn a_rebind_retires_the_direct_path_and_upgrades_under_the_successors_key() {
+    let (mut harness, local) = armed();
     let candidate = escalate(&mut harness);
     let (rebound, in_flight) = rebind(&mut harness, candidate, NOW + 1_040);
     // The daemon offers the successor its direct path on the candidate, under
@@ -1649,4 +1655,329 @@ fn a_prepared_tuple_supersedes_a_duplicate_hint_even_after_failure() {
     );
     let next = manifest(2, vec![prepared], CLIENT, PunchState::None);
     assert!(dials(&deliver_signal(&mut harness, NOW + 120, &next)).is_empty());
+}
+
+/// A return after a path was adopted at host4: the edge candidate with its
+/// routing nonce, and the dial to the adopted endpoint beside it.
+fn returned() -> (Harness, ConnId, [u8; 32], ConnId) {
+    let (mut harness, _) = armed();
+    harness
+        .session
+        .handle_timeout(NOW + 1_030, &mut harness.entropy);
+    let actions = drain(&mut harness.session);
+    let (candidate, nonce) = candidate_dial(&actions);
+    let direct = actions
+        .iter()
+        .find_map(|action| {
+            if let Action::DialDirect {
+                conn,
+                addr: at,
+                cert_hash,
+                admission: 0,
+                ..
+            } = action
+                && *at == addr(HOST4)
+                && *cert_hash == CERT_HASH
+            {
+                Some(*conn)
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| panic!("the adopted endpoint is dialled beside the edge: {actions:?}"));
+    let nonce = merkur_authorization::decode_exact::<32>(&nonce, "nonce").unwrap();
+    (harness, candidate, nonce, direct)
+}
+
+/// The records `actions` sends on `conn`'s control stream.
+fn control_records(actions: &[Action], conn: ConnId) -> Vec<ClientSignal> {
+    actions
+        .iter()
+        .filter_map(|action| {
+            if let Action::SendReliable {
+                conn: to,
+                channel: CHANNEL_CTRL,
+                payload,
+            } = action
+                && *to == conn
+            {
+                Some(ClientSignal::parse(payload).expect("a control record"))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn sends_proof(actions: &[Action]) -> bool {
+    actions
+        .iter()
+        .any(|action| matches!(action, Action::SendProof { .. }))
+}
+
+/// The upgrade proof for [`challenge`] under `secret`.
+fn proof_under(harness: &Harness, secret: &[u8; 32]) -> String {
+    let payload = webtransport_upgrade_proof_payload(
+        NONCE,
+        "session-1",
+        BROWSER_NODE_ID,
+        harness.lineage.daemon_id,
+        TEMP_PEER,
+    );
+    hex(&merkur_e2e::hmac_sha512(secret, payload.as_bytes()).unwrap())
+}
+
+#[test]
+fn a_return_rebinds_on_the_adopted_endpoint_and_its_edge_candidate_joins_the_commit() {
+    let (mut harness, candidate, nonce, direct) = returned();
+    // The direct handshake lands first: the flights ride it, none the edge.
+    harness
+        .session
+        .handle(NOW + 1_035, Event::Connected(direct), &mut harness.entropy);
+    let actions = drain(&mut harness.session);
+    assert!(!sends_proof(&actions), "{actions:?}");
+    let [request @ ClientSignal::SessionRebind(_)] = &control_records(&actions, direct)[..] else {
+        panic!("session_rebind on the direct connection: {actions:?}");
+    };
+    let (rebound, in_flight) = harness.lineage.answer(request, 7);
+    let successor_upgrade = *in_flight.direct_upgrade_secret();
+    // The edge connecting now carries nothing: the flights have a carrier.
+    harness.session.handle(
+        NOW + 1_038,
+        Event::Connected(candidate),
+        &mut harness.entropy,
+    );
+    assert!(!sends_proof(&drain(&mut harness.session)));
+
+    let actions = direct_control(
+        &mut harness,
+        NOW + 1_040,
+        direct,
+        rebound.to_json().as_bytes(),
+    );
+    let sent = control_records(&actions, direct);
+    let [final_flight @ ClientSignal::RebindFinal(_), reconcile] = &sent[..] else {
+        panic!("the final and the reconcile on the direct connection: {sent:?}");
+    };
+    // The challenge behind the daemon's answer is proven under the
+    // successor's upgrade key, behind the final.
+    let actions = direct_control(&mut harness, NOW + 1_041, direct, &challenge());
+    let [ClientSignal::WebtransportUpgradeProof(WebtransportUpgradeProof { proof_hex })] =
+        &control_records(&actions, direct)[..]
+    else {
+        panic!("the proof alone: {actions:?}");
+    };
+    assert_eq!(*proof_hex, proof_under(&harness, &successor_upgrade));
+    assert_ne!(
+        *proof_hex,
+        expected_proof(&harness),
+        "not the incumbent's key"
+    );
+
+    harness.lineage.commit(in_flight, final_flight);
+    let acknowledgement = harness.lineage.reconcile(reconcile);
+    let actions = direct_control(
+        &mut harness,
+        NOW + 1_050,
+        direct,
+        acknowledgement.to_json().as_bytes(),
+    );
+    // Committed: the incumbent's attachments close, the edge candidate asks
+    // to join, and no data attachment dials before it has.
+    for conn in [harness.signaling, harness.interactive, harness.bulk] {
+        assert!(actions.contains(&Action::Close { conn }), "{actions:?}");
+    }
+    assert!(
+        !actions
+            .iter()
+            .any(|action| matches!(action, Action::Dial { .. } | Action::Preface { .. })),
+        "{actions:?}"
+    );
+    let joins = proofs(&actions, candidate);
+    let [join @ ClientSignal::SessionRebindJoin(_)] = &joins[..] else {
+        panic!("the join alone: {joins:?}");
+    };
+    assert!(
+        harness.lineage.join(join, &[0; 32]).is_none(),
+        "the join covers its own candidate's nonce"
+    );
+    let joined = harness.lineage.join(join, &nonce).expect("a proven join");
+
+    // The acknowledgement of the proof adopts the direct connection.
+    direct_control(&mut harness, NOW + 1_055, direct, &UPGRADE_ACK);
+    assert_eq!(harness.session.direct.path(), Some(direct));
+    assert!(harness.session.is_ready());
+
+    // The answered join makes the candidate signaling; the data attachments
+    // dial now.
+    deliver_proof(&mut harness, NOW + 1_060, candidate, &joined);
+    let lanes: Vec<EdgeLane> = drain(&mut harness.session)
+        .iter()
+        .filter_map(|action| {
+            if let Action::Dial {
+                lane,
+                preface: Some(_),
+                candidate: false,
+                ..
+            } = action
+            {
+                Some(*lane)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(lanes, [EdgeLane::Interactive, EdgeLane::Bulk]);
+}
+
+#[test]
+fn a_join_answer_the_daemon_did_not_prove_selects_nothing() {
+    let (mut harness, candidate, nonce, direct) = returned();
+    harness
+        .session
+        .handle(NOW + 1_035, Event::Connected(direct), &mut harness.entropy);
+    let actions = drain(&mut harness.session);
+    let [request] = &control_records(&actions, direct)[..] else {
+        panic!("{actions:?}");
+    };
+    let (rebound, in_flight) = harness.lineage.answer(request, 7);
+    let actions = direct_control(
+        &mut harness,
+        NOW + 1_040,
+        direct,
+        rebound.to_json().as_bytes(),
+    );
+    let [final_flight, reconcile] = &control_records(&actions, direct)[..] else {
+        panic!("{actions:?}");
+    };
+    harness.lineage.commit(in_flight, final_flight);
+    let acknowledgement = harness.lineage.reconcile(reconcile);
+    direct_control(
+        &mut harness,
+        NOW + 1_050,
+        direct,
+        acknowledgement.to_json().as_bytes(),
+    );
+    harness.session.handle(
+        NOW + 1_052,
+        Event::Connected(candidate),
+        &mut harness.entropy,
+    );
+    let joins = proofs(&drain(&mut harness.session), candidate);
+    let [join] = &joins[..] else {
+        panic!("the join leaves once the candidate connects: {joins:?}");
+    };
+    let Some(DaemonSignal::SessionRebindJoined {
+        rebind_counter,
+        mac,
+    }) = harness.lineage.join(join, &nonce)
+    else {
+        panic!("a proven join");
+    };
+    // A forged answer, or one for another generation, is ignored.
+    let mut forged = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(&mac)
+        .unwrap();
+    forged[0] ^= 1;
+    for answer in [
+        DaemonSignal::SessionRebindJoined {
+            rebind_counter,
+            mac: base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&forged),
+        },
+        DaemonSignal::SessionRebindJoined {
+            rebind_counter: rebind_counter + 1,
+            mac: mac.clone(),
+        },
+    ] {
+        deliver_proof(&mut harness, NOW + 1_060, candidate, &answer);
+        assert!(
+            !drain(&mut harness.session)
+                .iter()
+                .any(|action| matches!(action, Action::Dial { .. })),
+            "an unproven answer attaches nothing"
+        );
+    }
+    deliver_proof(
+        &mut harness,
+        NOW + 1_061,
+        candidate,
+        &DaemonSignal::SessionRebindJoined {
+            rebind_counter,
+            mac,
+        },
+    );
+    assert!(
+        drain(&mut harness.session)
+            .iter()
+            .any(|action| matches!(action, Action::Dial { .. }))
+    );
+}
+
+#[test]
+fn a_return_the_edge_carried_upgrades_the_connected_direct_dial_once_committed() {
+    let (mut harness, candidate, _, direct) = returned();
+    let (rebound, in_flight) = rebind(&mut harness, candidate, NOW + 1_040);
+    // The direct handshake lands second: it carries nothing until the commit.
+    harness
+        .session
+        .handle(NOW + 1_042, Event::Connected(direct), &mut harness.entropy);
+    assert!(control_records(&drain(&mut harness.session), direct).is_empty());
+    deliver_proof(&mut harness, NOW + 1_045, candidate, &rebound);
+    let sent = proofs(&drain(&mut harness.session), candidate);
+    let [final_flight, reconcile] = &sent[..] else {
+        panic!("{sent:?}");
+    };
+    harness.lineage.commit(in_flight, final_flight);
+    let acknowledgement = harness.lineage.reconcile(reconcile);
+    deliver_proof(&mut harness, NOW + 1_050, candidate, &acknowledgement);
+    let actions = drain(&mut harness.session);
+    // The commit is known to both sides: the ordinary upgrade runs on the
+    // already connected dial, under the successor's key.
+    upgrade(&mut harness, NOW + 1_060, direct, &actions);
+    assert_eq!(harness.session.direct.path(), Some(direct));
+}
+
+#[test]
+fn a_direct_carrier_lost_after_its_final_hands_the_reconcile_to_the_edge() {
+    let (mut harness, candidate, _, direct) = returned();
+    harness
+        .session
+        .handle(NOW + 1_035, Event::Connected(direct), &mut harness.entropy);
+    let actions = drain(&mut harness.session);
+    let [request] = &control_records(&actions, direct)[..] else {
+        panic!("{actions:?}");
+    };
+    let (rebound, in_flight) = harness.lineage.answer(request, 7);
+    harness.session.handle(
+        NOW + 1_038,
+        Event::Connected(candidate),
+        &mut harness.entropy,
+    );
+    drain(&mut harness.session);
+    let actions = direct_control(
+        &mut harness,
+        NOW + 1_040,
+        direct,
+        rebound.to_json().as_bytes(),
+    );
+    let [final_flight, _] = &control_records(&actions, direct)[..] else {
+        panic!("{actions:?}");
+    };
+    // The daemon committed, and the connection died before saying so.
+    harness.lineage.commit(in_flight, final_flight);
+    harness
+        .session
+        .handle(NOW + 1_045, closed(direct), &mut harness.entropy);
+    let sent = proofs(&drain(&mut harness.session), candidate);
+    let [reconcile @ ClientSignal::SessionRebindReconcile(_)] = &sent[..] else {
+        panic!("the edge asks which side the daemon is on: {sent:?}");
+    };
+    // Committed: the edge rebinds from the successor, with a fresh attempt.
+    let acknowledgement = harness.lineage.reconcile(reconcile);
+    deliver_proof(&mut harness, NOW + 1_050, candidate, &acknowledgement);
+    let sent = proofs(&drain(&mut harness.session), candidate);
+    assert!(
+        matches!(&sent[..], [ClientSignal::SessionRebind(_)]),
+        "{sent:?}"
+    );
 }

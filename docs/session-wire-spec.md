@@ -240,6 +240,10 @@ Every HKDF info string, hash domain and MAC domain, as exact bytes:
 | `merkur-rebind-reconcile/response` | Reconcile response transcript domain |
 | `merkur-rebind-reconcile/request-mac\0` | MAC domain, reconcile request |
 | `merkur-rebind-reconcile/response-mac\0` | MAC domain, reconcile response |
+| `merkur-rebind-join/request` | Join request transcript domain |
+| `merkur-rebind-join/response` | Join response transcript domain |
+| `merkur-rebind-join/request-mac\0` | MAC domain, join request |
+| `merkur-rebind-join/response-mac\0` | MAC domain, join response |
 | `merkur-session-renewal/intent` | Renewal intent domain |
 | `merkur-session-renewal/commitment\0` | Renewal `q` commitment prefix |
 | `merkur-session-renewal/delegation` | Renewal delegate proof domain |
@@ -284,6 +288,7 @@ Source: `packages/merkur-client/src/session.rs::send_sealed_datagram_inner`, `on
 | Durable stream | `channel:u8` once at stream start (high bit clear), then repeated `body_len:u32be \|\| body`; for channels `0x01..0x05` each `body` is one sealed record, for `0x00` each `body` is one JSON message |
 | Finite stream | `(0x80 \| 0x07):u8 \|\| total:u32be \|\| content_header \|\| chunk_record…` then FIN; `total` is the exact byte count after the 5-byte prefix |
 | Rebind candidate proof stream | Repeated `len:u32be \|\| JSON message`; the daemon's replies carry one edge-facing selection byte before that envelope, which the edge strips |
+| Direct rebind carrier | A direct connection before its upgrade (§8) carries a rebind's flights and the daemon's replies as JSON records on its ctrl durable stream, unsealed; nothing on it selects |
 
 The edge relay prepends `source_attachment:u64be` once per stream on egress; that prefix is a
 relay artifact and never part of a sealed record. The channel byte is not authenticated: binding
@@ -312,6 +317,7 @@ Client → daemon:
 | `session_rebind` | `session_id`, `browser_node_id` strings 1–128 bytes; `rebind_counter` integer `< 2^53 − 1`; `attempt` integer `1 ≤ a ≤ 2^53 − 1`; `client_nonce` 32; `encapsulation_key` 1568; `mac` 64; `noise_msg1` 1–256 |
 | `rebind_final` | `data` 1–256; `mac` 64 |
 | `session_rebind_reconcile` | `session_id`, `browser_node_id` 1–128 bytes; `rebind_counter` `< 2^53 − 1`; `client_nonce` 32; `attempt_digest` 64; `mac` 64; `successor_mac` 64 |
+| `session_rebind_join` | `session_id`, `browser_node_id` 1–128 bytes; `rebind_counter` `< 2^53 − 1`; `mac` 64 |
 | `session_renew` | `session_id`, `browser_node_id` 1–128 bytes; `rebind_counter` `< 2^53 − 1`; `client_nonce` 32; `session_token` 1–8192 bytes; `delegation_certificate` object; `delegation_signature` 4627; `mac` 64 |
 | `webtransport_upgrade_init` | `browser_node_id` 1–128 bytes |
 | `webtransport_upgrade_proof` | `proof_hex`: exactly 128 characters `[0-9a-f]` |
@@ -327,6 +333,7 @@ Daemon → client:
 | `session_rebound` | `daemon_nonce` 32; `ciphertext` 1568; `next_expected_input_seq` `1 ≤ x ≤ 2^32 − 1`; `mac` 64; `noise_msg2` 1–256 |
 | `session_rebind_refused` | `reason` string 1–96 bytes; `mac` 64 |
 | `session_rebind_reconciled` | `client_nonce` 32; `rebind_counter` integer `≤ 2^53 − 1`; `mac` 64 |
+| `session_rebind_joined` | `rebind_counter` integer `≤ 2^53 − 1`; `mac` 64 |
 | `session_renewed` | `client_nonce` 32; `rebind_counter` `≤ 2^53 − 1`; `accepted` boolean (JSON `true`/`false`); `expires_at_ms` `≤ 2^53 − 1`; `generation_base` `≤ rebind_counter`; `mac` 64 |
 | `webtransport_upgrade_challenge` | `nonce_hex`: 64 characters `[0-9a-f]`; `temp_peer_id`: `wt-pending-` followed by a canonical decimal `u64` (no leading zero except `0`) |
 
@@ -770,6 +777,12 @@ proof_hex = lowercase hex of proof                                // 128 charact
 Vector `session-auth.json` `webtransport_upgrade`: `payload_utf8` is the payload above and
 `proof_hex` its HMAC under `upgrade_secret_hex`.
 
+A direct attachment may carry a rebind before its upgrade (§9.10). The daemon then sends the
+challenge (leg 2) unprompted, right behind its `session_rebound`, and binds it to the successor
+generation `n + 1`. The client answers it (leg 3) behind its `rebind_final` and reconcile query,
+under the successor's `direct_upgrade_secret'`; the daemon reads the proof only after the final, so
+the attachment is admitted (leg 4) only once that successor committed.
+
 ### 8.1 Traversal key and direct-path notices
 
 Source: `packages/merkur-e2e/src/traversal.rs::TraversalKey`,
@@ -951,7 +964,42 @@ session_rebind_reconciled.mac = MAC(RS_m, "merkur-rebind-reconcile/response-mac\
 
 `SHA512(Q)` is a plain digest, not `DH`.
 
-### 9.10 State machine (normative)
+### 9.10 Direct carrier and join
+
+Source: `build_rebind_join`, `compute_rebind_join_mac`, `compute_rebind_joined_mac`;
+`apps/daemon/dataplane/src/session/reconcile_flow.rs::join`
+
+A client that adopted a direct attachment on the daemon's own listener dials that endpoint again
+beside the edge candidate when it rebinds, and its flights (renewal, reconcile, rebind, final)
+ride whichever of the two connects first. On a direct attachment they travel as in §3.2; the
+request's `client_nonce` is still the edge candidate's routing nonce, but no edge attests it there,
+so the daemon does not compare it. The attachment is bound by the challenge of §8, not by the
+nonce. The first record on a direct attachment MUST be a `session_rebind`,
+`session_rebind_reconcile` or `session_renew`; the daemon closes the attachment unless that record
+is answered, which happens only after its MAC verifies.
+
+Once a direct carrier commits, the edge candidate becomes signaling by joining the committed
+generation `m` on its proof stream:
+
+```text
+J = T("merkur-rebind-join/request";
+      utf8(session_id), utf8(browser_node_id), utf8(daemon_id),   // 1, 2, 3
+      lineage,                                                     // 4, 64
+      u64be(m),                                                    // 5
+      nonce)                                                       // 6, 32: the candidate's routing nonce
+session_rebind_join.mac   = MAC(RS_m, "merkur-rebind-join/request-mac\0", J)
+W = T("merkur-rebind-join/response"; SHA512(J))
+session_rebind_joined.mac = MAC(RS_m, "merkur-rebind-join/response-mac\0", W)
+```
+
+`session_rebind_join` carries `rebind_counter = m` and no nonce. The daemon rebuilds `J` with the
+routing nonce the edge forwarded for the candidate the join arrived on, and answers only when that
+candidate is an edge candidate and open, the peer is established with no attempt in flight,
+`rebind_counter` equals its counter, and the MAC verifies; the answer selects the candidate. A
+join captured on one candidate therefore selects no other. The client attaches its data lanes
+only after it verifies `session_rebind_joined` under `RS_m` against its retained `J`.
+
+### 9.11 State machine (normative)
 
 Client:
 
@@ -1218,14 +1266,15 @@ stays usable. Failure in steps 4–7: the attempt fails.
 
 A flight arrives either on the incumbent signaling stream or on a **candidate**: a fresh edge
 attachment the client opened for this rebind, whose routing preface carried a 32-byte routing
-nonce and whose proof stream carries the flight. The daemon records, with each in-flight attempt,
-the candidate it was answered on (or none).
+nonce and whose proof stream carries the flight, or a direct attachment before its upgrade
+(§9.10), whose ctrl stream carries it. The daemon records, with each in-flight attempt, the
+candidate it was answered on (or none).
 
 Silent (no reply), in this order:
 
 1. The peer exists.
-2. If the flight arrived on a candidate: the candidate is open; its routing nonce equals
-   `client_nonce`; and the in-flight attempt, if any, was not answered on a *different* candidate
+2. If the flight arrived on a candidate: the candidate is open; an edge candidate's routing nonce
+   equals `client_nonce`; and the in-flight attempt, if any, was not answered on a *different* candidate
    that is still open (an attempt answered on the incumbent stream, or on a candidate that has
    since closed, does not block).
 3. The peer is authenticated (§3.4) and has a lineage.
@@ -1248,7 +1297,8 @@ After the MAC verifies:
     message 2, run §6.10 with `Sr`, install the successor PSK, compute the answer MAC (§9.4).
     Failure: authenticated refusal `crypto:<stage>`; the previous in-flight attempt stays.
 13. Replace the in-flight attempt (recording the candidate, if any) and its pending responder,
-    and send `session_rebound`. The incumbent transport stays installed.
+    and send `session_rebound`. The incumbent transport stays installed. On a direct attachment
+    with no challenge pending, follow it with the challenge of §8, bound to `counter + 1`.
 
 ### 12.5 Daemon receiving `noise_final` or `rebind_final`
 
@@ -1264,7 +1314,7 @@ After the MAC verifies:
    static present. Failure: drop (the responder is consumed).
 5. Split, install the transport (the peer is now established). For a rebind, commit (§9.8).
 
-### 12.6 Client receiving `session_rebound`, `session_rebind_refused`, `session_rebind_reconciled`
+### 12.6 Client receiving `session_rebound`, `session_rebind_refused`, `session_rebind_reconciled`, `session_rebind_joined`
 
 1. `session_rebound`: decode; rebuild `Sr` from the retained `Rr` and the received fields; verify
    the answer MAC under `RS_n` over `Ans`. Only then read message 2 (empty payload), decapsulate
@@ -1276,6 +1326,9 @@ After the MAC verifies:
    successor exists; `rebind_counter` is `n` (verify under `RS_n`) or `n + 1` (verify under
    `RS_{n+1}`); the MAC verifies over `Z`; the query's attempt digest equals the tentative one.
    Then C4 or C5. Failure: ignore.
+4. `session_rebind_joined`: a join is outstanding on the candidate it arrived on;
+   `rebind_counter` equals the keeper's counter; the MAC verifies under `RS_m` over `W` for the
+   retained `J` (§9.10). Failure: ignore.
 
 ### 12.7 Transport records
 
@@ -1285,7 +1338,8 @@ As §7.4. Never deliver plaintext from a failed open; never open on a channel wi
 
 On `webtransport_upgrade_init`, the peer named by `browser_node_id` MUST be authenticated (§3.4),
 else the daemon replies `{"type":"webtransport_upgrade_rejected","reason":"not_authenticated"}`.
-It records the peer's session id and rebind counter with a fresh challenge. On the proof:
+It records the peer's session id and rebind counter with a fresh challenge; a challenge sent
+unprompted behind a direct carrier's `session_rebound` records `counter + 1` (§8). On the proof:
 
 1. A challenge is pending for this attachment and is at most 30 000 ms old (an expired challenge
    is consumed and rejected).
@@ -1296,7 +1350,7 @@ It records the peer's session id and rebind counter with a fresh challenge. On t
 4. Consume the challenge, then verify the HMAC (§8) in constant time. Failure: reject.
 5. Adopt the attachment and send the ack.
 
-### 12.9 Daemon receiving `session_renew` and `session_rebind_reconcile`
+### 12.9 Daemon receiving `session_renew`, `session_rebind_reconcile` and `session_rebind_join`
 
 1. The peer is established (§3.4) and has a lineage; `session_id` equals the peer's session id
    and `browser_node_id` the delivering peer id. Failure: silent.
@@ -1305,3 +1359,6 @@ It records the peer's session id and rebind counter with a fresh challenge. On t
    §11; their failure yields an authenticated refusal (`accepted = false`).
 3. Reconcile: build `Q` from the request's fields, the peer's lineage and the daemon's own id;
    select `mac` or `successor_mac` per D7 and verify it under the current `RS`. Failure: silent.
+4. Join (only on an edge candidate, §9.10): no attempt is in flight; `rebind_counter = counter`;
+   build `J` with the candidate's forwarded routing nonce and verify `mac` under the current `RS`.
+   Failure: silent. Then answer `session_rebind_joined`, which selects the candidate.

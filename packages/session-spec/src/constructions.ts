@@ -334,6 +334,32 @@ export function reconcileResponseTranscript(request: Uint8Array, counter: bigint
   return transcript('merkur-rebind-reconcile/response', SHA512(request), u64be(counter));
 }
 
+export const JOIN_REQUEST_MAC = 'merkur-rebind-join/request-mac\0';
+export const JOIN_RESPONSE_MAC = 'merkur-rebind-join/response-mac\0';
+
+/** §9.10 `J`: `nonce` is the edge candidate's routing nonce. */
+export function joinRequestTranscript(
+  ids: RebindIds,
+  lineage: Uint8Array,
+  counter: bigint,
+  nonce: Uint8Array,
+): Uint8Array {
+  return transcript(
+    'merkur-rebind-join/request',
+    nonEmpty(ids.sessionId, 'session_id'),
+    nonEmpty(ids.browserNodeId, 'browser_node_id'),
+    nonEmpty(ids.daemonId, 'daemon_id'),
+    exact(lineage, 64, 'lineage'),
+    u64be(counter),
+    exact(nonce, 32, 'nonce'),
+  );
+}
+
+/** §9.10 `W`. */
+export function joinResponseTranscript(request: Uint8Array): Uint8Array {
+  return transcript('merkur-rebind-join/response', SHA512(request));
+}
+
 // ------------------------------------------------------------------------- renewal (§11)
 
 export const RENEWAL_REQUEST_MAC = 'merkur-session-renewal/request-mac\0';

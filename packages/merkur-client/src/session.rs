@@ -44,7 +44,7 @@ use merkur_wire::protocol::{
     decode_proto_frame, encode_data_handshake_frame, encode_probed_input_run_into,
     encode_proto_frame, parse_open_url,
 };
-use merkur_wire::signaling::{ClientSignal, DaemonSignal, DataClaim, DataLane};
+use merkur_wire::signaling::{ClientSignal, DaemonSignal, DataClaim, DataLane, SessionRebindJoin};
 use merkur_wire::{protocol::MSG_TYPE_TERMINAL_UI, terminal_ui::TerminalUi};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -501,6 +501,11 @@ struct Candidate {
     /// Direct-path manifests and punch outcomes the daemon answered on the
     /// proof stream, for the successor lineage they belong to.
     direct: Vec<DaemonSignal>,
+    /// The carrier this attempt's flights ride: whichever of the edge
+    /// attachment and the direct connection connected first.
+    flight: Option<ConnId>,
+    /// The daemon's remembered direct endpoint, dialled beside the edge.
+    direct_dial: Option<direct::DirectDial>,
 }
 
 enum CandidateStage {
@@ -578,6 +583,16 @@ struct Lanes {
     /// The edge paused relay data: no data attachment is dialed until it
     /// resumes.
     relay_paused: bool,
+    /// Signaling is an edge candidate whose generation another carrier
+    /// committed: it carries nothing until its join is answered.
+    joining: Option<Join>,
+}
+
+struct Join {
+    /// The candidate's routing nonce, which the join's MAC covers.
+    nonce: [u8; 32],
+    /// The join request as sent, which the answer's MAC covers.
+    request: Option<Vec<u8>>,
 }
 
 /// One data attachment, owned apart from the signaling attachment as the
@@ -1010,6 +1025,7 @@ impl Session {
             self.lanes.as_ref().is_some_and(|lanes| {
                 [lanes.signaling, lanes.interactive, lanes.bulk].contains(&conn)
             }) || self.direct.owns(conn)
+                || self.is_direct_dial(conn)
                 || self
                     .candidate
                     .as_ref()
@@ -1487,7 +1503,7 @@ impl Session {
                 channel: CHANNEL_CTRL,
                 payload,
                 ..
-            } if self.direct.upgrading(conn) => self.on_direct_control(now_ms, conn, payload),
+            } if self.unadopted_direct(conn) => self.on_direct_record(now_ms, conn, payload, entropy),
             Event::Connected(conn) => self.on_connected(now_ms, conn, entropy),
             Event::DialFailed(conn) => self.on_closed(now_ms, conn, false, false, entropy),
             Event::Closed {
@@ -1644,10 +1660,8 @@ impl Session {
                 };
                 candidate.retransmit_ms = Some(now_ms + self.heartbeat.rto_ms().ceil() as u64);
                 if let Some(flight) = flight {
-                    self.actions.push_back(Action::SendProof {
-                        conn: candidate.conn,
-                        payload: flight.into_bytes(),
-                    });
+                    self.actions
+                        .push_back(Self::flight_action(candidate, flight.into_bytes()));
                 }
             }
         }
@@ -2255,6 +2269,7 @@ impl Session {
             signaling_up: false,
             data,
             relay_paused: false,
+            joining: None,
         });
         self.phase = Phase::Dialing {
             unsigned: Some(Unsigned {
@@ -2275,10 +2290,16 @@ impl Session {
         {
             return self.on_candidate_connected(now_ms, entropy);
         }
+        if self.is_direct_dial(conn) {
+            return self.on_direct_dial_connected(now_ms, entropy);
+        }
         let Some(lanes) = self.lanes.as_mut() else {
             return;
         };
         self.recovery.lane(conn, LaneOutcome::Ready);
+        if conn == lanes.signaling && lanes.joining.is_some() {
+            return self.send_join();
+        }
         if conn == lanes.signaling {
             lanes.signaling_up = true;
             // The host writes a dial's preface as it opens it.
@@ -2750,6 +2771,7 @@ impl Session {
             self.hold(&edge, EdgeLane::Interactive);
             self.hold(&edge, EdgeLane::Bulk);
         }
+        let direct_dial = self.dial_direct_hint();
         self.candidate = Some(Box::new(Candidate {
             conn,
             nonce,
@@ -2762,16 +2784,18 @@ impl Session {
             relay_paused: false,
             observed_address: None,
             direct: Vec::new(),
+            flight: None,
+            direct_dial,
         }));
     }
 
-    /// The candidate is attached: settle an earlier uncertain commit first,
-    /// then rebind.
+    /// The candidate is attached: its flights leave on it unless the direct
+    /// connection beside it was first.
     fn on_candidate_connected(&mut self, now_ms: u64, entropy: &mut impl Entropy) {
         let Some(candidate) = self.candidate.as_mut() else {
             return;
         };
-        if candidate.connected || !matches!(candidate.stage, CandidateStage::Dialing) {
+        if candidate.connected {
             return;
         }
         candidate.connected = true;
@@ -2779,6 +2803,57 @@ impl Session {
         // The host writes a dial's preface as it opens it.
         let carrier = self.recovery.phase(now_ms, RecoveryPhase::PrefaceSent);
         self.publish_recovery(carrier);
+        self.take_flights(now_ms, true, entropy);
+    }
+
+    /// The rebind's direct connection completed its handshake.
+    fn on_direct_dial_connected(&mut self, now_ms: u64, entropy: &mut impl Entropy) {
+        if let Some(dial) = self
+            .candidate
+            .as_mut()
+            .and_then(|candidate| candidate.direct_dial.as_mut())
+        {
+            dial.connected = true;
+        }
+        self.take_flights(now_ms, false, entropy);
+    }
+
+    /// The first carrier to connect takes the attempt's flights; the other
+    /// waits. `edge` names which one just connected.
+    fn take_flights(&mut self, now_ms: u64, edge: bool, entropy: &mut impl Entropy) {
+        let Some(candidate) = self.candidate.as_mut() else {
+            return;
+        };
+        if candidate.flight.is_some() || !matches!(candidate.stage, CandidateStage::Dialing) {
+            return;
+        }
+        candidate.flight = if edge {
+            Some(candidate.conn)
+        } else {
+            candidate.direct_dial.as_ref().map(|dial| dial.conn)
+        };
+        self.begin_flights(now_ms, entropy);
+    }
+
+    /// One record on the attempt's flight carrier: the edge attachment's
+    /// proof stream, or the direct connection's control stream.
+    fn flight_action(candidate: &Candidate, payload: Vec<u8>) -> Action {
+        match candidate.flight {
+            Some(conn) if conn != candidate.conn => Action::SendReliable {
+                conn,
+                channel: CHANNEL_CTRL,
+                payload,
+            },
+            _ => Action::SendProof {
+                conn: candidate.conn,
+                payload,
+            },
+        }
+    }
+
+    /// The flight carrier is up: settle an earlier uncertain commit first,
+    /// then rebind.
+    fn begin_flights(&mut self, now_ms: u64, entropy: &mut impl Entropy) {
         // A renewal signed while the candidate dialed leaves first. The proof
         // stream is one FIFO and the daemon admits a renewal from the lineage's
         // holder on a candidate, so the rebind request behind it is judged
@@ -2804,10 +2879,10 @@ impl Session {
             daemon_id: &self.daemon_id,
         };
         if let Some(reconcile) = Reconcile::new(&established.rebind, lineage, entropy) {
-            self.actions.push_back(Action::SendProof {
-                conn: candidate.conn,
-                payload: reconcile.flight.to_json().into_bytes(),
-            });
+            self.actions.push_back(Self::flight_action(
+                candidate,
+                reconcile.flight.to_json().into_bytes(),
+            ));
             candidate.deadline_ms = Some(now_ms + AUTH_PHASE_WATCHDOG_MS);
             candidate.retransmit_ms = Some(now_ms + rto_ms);
             candidate.stage = CandidateStage::Reconciling(reconcile);
@@ -2835,16 +2910,13 @@ impl Session {
                     candidate.stage = CandidateStage::Rebinding(Box::new(flight));
                     candidate.deadline_ms = Some(now_ms + AUTH_PHASE_WATCHDOG_MS);
                     candidate.retransmit_ms = None;
-                    (candidate.conn, request)
+                    Self::flight_action(candidate, request.to_json().into_bytes())
                 },
             )
         };
         match request {
-            Ok((conn, request)) => {
-                self.actions.push_back(Action::SendProof {
-                    conn,
-                    payload: request.to_json().into_bytes(),
-                });
+            Ok(action) => {
+                self.actions.push_back(action);
                 let written = self.recovery.phase(now_ms, RecoveryPhase::AuthWritten);
                 self.publish_recovery(written);
             }
@@ -2852,12 +2924,25 @@ impl Session {
         }
     }
 
+    /// One record on the attempt's flight carrier, or the direct
+    /// connection's upgrade challenge, which the daemon sends behind its
+    /// rebind answer there.
     fn on_proof(&mut self, now_ms: u64, conn: ConnId, payload: &[u8], entropy: &mut impl Entropy) {
         if self
-            .candidate
+            .lanes
             .as_ref()
-            .is_none_or(|candidate| candidate.conn != conn)
+            .is_some_and(|lanes| lanes.signaling == conn && lanes.joining.is_some())
         {
+            return self.on_joined(payload, entropy);
+        }
+        let Some(candidate) = self.candidate.as_ref() else {
+            return;
+        };
+        let direct = candidate
+            .direct_dial
+            .as_ref()
+            .is_some_and(|dial| dial.conn == conn);
+        if candidate.flight != Some(conn) && !direct {
             return;
         }
         // Anything else on the proof stream (a manifest, a punch outcome) is
@@ -2865,6 +2950,19 @@ impl Session {
         let Some(signal) = DaemonSignal::parse(payload) else {
             return;
         };
+        if let DaemonSignal::WebtransportUpgradeChallenge {
+            nonce_hex,
+            temp_peer_id,
+        } = signal
+        {
+            if direct {
+                self.on_direct_dial_challenge(nonce_hex, temp_peer_id);
+            }
+            return;
+        }
+        if candidate.flight != Some(conn) {
+            return;
+        }
         match signal {
             DaemonSignal::SessionRenewed { .. } => {
                 return self.on_renewal_answer(now_ms, &signal, entropy);
@@ -2935,23 +3033,25 @@ impl Session {
                     Ok(Some(successor)) => {
                         let answered = self.recovery.phase(now_ms, RecoveryPhase::SessionReady);
                         Self::push_recovery(&mut self.actions, answered);
-                        self.actions.push_back(Action::SendProof {
-                            conn,
-                            payload: successor.final_flight.to_json().into_bytes(),
-                        });
+                        self.actions.push_back(Self::flight_action(
+                            candidate,
+                            successor.final_flight.to_json().into_bytes(),
+                        ));
                         candidate.final_sent = true;
                         let reconcile = Reconcile::new(&established.rebind, lineage, entropy)
                             .expect("a completed rebind leaves its successor pending");
-                        self.actions.push_back(Action::SendProof {
-                            conn,
-                            payload: reconcile.flight.to_json().into_bytes(),
-                        });
+                        self.actions.push_back(Self::flight_action(
+                            candidate,
+                            reconcile.flight.to_json().into_bytes(),
+                        ));
                         candidate.deadline_ms = Some(now_ms + AUTH_PHASE_WATCHDOG_MS);
                         candidate.retransmit_ms = Some(now_ms + rto_ms);
                         candidate.stage = CandidateStage::Committing {
                             reconcile,
                             successor: Box::new(successor),
                         };
+                        // A direct carrier's upgrade proof rides behind them.
+                        self.prove_direct_dial();
                     }
                     Err(_) => {
                         established.rebind.abandon();
@@ -2991,12 +3091,70 @@ impl Session {
         self.actions.push_back(Action::Close {
             conn: candidate.conn,
         });
+        if let Some(dial) = &candidate.direct_dial {
+            self.actions.push_back(Action::Close { conn: dial.conn });
+        }
         // The successor's held data lanes go with it.
         self.release_held();
         if let CandidateStage::Committing { successor, .. } = candidate.stage
             && let Phase::Established(established) = &mut self.phase
         {
             established.uncertain = Some(successor);
+        }
+    }
+
+    /// A control record on a direct connection before its adoption: the
+    /// upgrade's own, or a rebind's flight answer on the candidate's dial.
+    fn on_direct_record(
+        &mut self,
+        now_ms: u64,
+        conn: ConnId,
+        payload: &[u8],
+        entropy: &mut impl Entropy,
+    ) {
+        if self.direct.upgrading(conn) {
+            self.on_direct_control(now_ms, conn, payload);
+        } else {
+            self.on_proof(now_ms, conn, payload, entropy);
+        }
+    }
+
+    /// A direct connection inside its upgrade, or a rebind's direct dial.
+    fn unadopted_direct(&self, conn: ConnId) -> bool {
+        self.direct.upgrading(conn) || self.is_direct_dial(conn)
+    }
+
+    fn is_direct_dial(&self, conn: ConnId) -> bool {
+        self.candidate
+            .as_ref()
+            .and_then(|candidate| candidate.direct_dial.as_ref())
+            .is_some_and(|dial| dial.conn == conn)
+    }
+
+    /// The rebind's direct connection ended. Flights it carried move to the
+    /// edge attachment: a final it carried leaves the successor uncertain,
+    /// which the edge reconciles first, and anything earlier starts over.
+    fn direct_dial_ended(&mut self, now_ms: u64, entropy: &mut impl Entropy) {
+        let Some(candidate) = self.candidate.as_mut() else {
+            return;
+        };
+        let Some(dial) = candidate.direct_dial.take() else {
+            return;
+        };
+        if candidate.flight != Some(dial.conn) {
+            return;
+        }
+        candidate.flight = None;
+        candidate.retransmit_ms = None;
+        if let CandidateStage::Committing { successor, .. } =
+            std::mem::replace(&mut candidate.stage, CandidateStage::Dialing)
+            && let Phase::Established(established) = &mut self.phase
+        {
+            established.uncertain = Some(successor);
+        }
+        if candidate.connected {
+            candidate.flight = Some(candidate.conn);
+            self.begin_flights(now_ms, entropy);
         }
     }
 
@@ -3040,11 +3198,21 @@ impl Session {
         // The direct path was keyed to the lineage that just ended; the
         // network it was dialled from carries over.
         self.reset_direct(true);
+        // The rebind's direct connection becomes the successor's direct path
+        // through its upgrade.
+        let via_direct = candidate
+            .direct_dial
+            .as_ref()
+            .is_some_and(|dial| candidate.flight == Some(dial.conn));
+        if let Some(dial) = candidate.direct_dial.take() {
+            self.adopt_direct_dial(now_ms, dial, via_direct);
+        }
         self.close_lanes();
         self.heartbeat.stop();
-        // A paused relay takes no data attachment until it resumes.
+        // A paused relay takes no data attachment until it resumes, and an
+        // edge candidate that has yet to join none until it has.
         let paused = candidate.relay_paused;
-        let (interactive, bulk) = if paused {
+        let (interactive, bulk) = if paused || via_direct {
             (self.next_conn_id(), self.next_conn_id())
         } else {
             (
@@ -3057,16 +3225,23 @@ impl Session {
         let mut data = [DataAttachment::default(), DataAttachment::default()];
         for lane in &mut data {
             lane.nonce = entropy.array();
-            lane.dials = u32::from(!paused);
+            lane.dials = u32::from(!paused && !via_direct);
         }
         self.lanes = Some(Lanes {
             signaling: candidate.conn,
             interactive,
             bulk,
-            signaling_up: true,
+            signaling_up: !via_direct,
             data,
             relay_paused: paused,
+            joining: via_direct.then_some(Join {
+                nonce: candidate.nonce,
+                request: None,
+            }),
         });
+        if via_direct && candidate.connected {
+            self.send_join();
+        }
         if paused {
             self.actions.push_back(Action::Status(Status::RelayPaused));
         }
@@ -3112,6 +3287,82 @@ impl Session {
                 >= crate::renewal::MAX_REBIND_GENERATIONS - 1
         {
             self.start_renewal(now_ms, false, entropy);
+        }
+    }
+
+    /// Ask the daemon to select the joining edge candidate as the committed
+    /// generation's signaling attachment, proven under that generation's
+    /// secret over the candidate's routing nonce.
+    fn send_join(&mut self) {
+        let (Some(lanes), Phase::Established(established), Some(issued)) =
+            (self.lanes.as_mut(), &self.phase, self.issued.as_ref())
+        else {
+            return;
+        };
+        let Some(join) = lanes.joining.as_mut() else {
+            return;
+        };
+        let Ok((request, mac)) = established.rebind.join(
+            &issued.session_id,
+            &self.config.browser_node_id,
+            &self.daemon_id,
+            &join.nonce,
+        ) else {
+            return;
+        };
+        join.request = Some(request);
+        let flight = ClientSignal::SessionRebindJoin(SessionRebindJoin {
+            session_id: issued.session_id.clone(),
+            browser_node_id: self.config.browser_node_id.clone(),
+            rebind_counter: established.rebind.counter(),
+            mac: encode(&mac),
+        });
+        self.actions.push_back(Action::SendProof {
+            conn: lanes.signaling,
+            payload: flight.to_json().into_bytes(),
+        });
+    }
+
+    /// The daemon proved the join: the edge selected the candidate, which is
+    /// the signaling attachment now, and the data attachments follow it.
+    fn on_joined(&mut self, payload: &[u8], entropy: &mut impl Entropy) {
+        let Some(DaemonSignal::SessionRebindJoined {
+            rebind_counter,
+            mac,
+        }) = DaemonSignal::parse(payload)
+        else {
+            return;
+        };
+        let (Some(lanes), Phase::Established(established)) = (self.lanes.as_mut(), &self.phase)
+        else {
+            return;
+        };
+        let proven = lanes
+            .joining
+            .as_ref()
+            .and_then(|join| join.request.as_deref())
+            .zip(merkur_authorization::decode_exact::<64>(&mac, "mac").ok())
+            .is_some_and(|(request, mac)| {
+                established
+                    .rebind
+                    .verify_joined(request, rebind_counter, &mac)
+            });
+        if !proven {
+            return;
+        }
+        lanes.joining = None;
+        lanes.signaling_up = true;
+        let paused = lanes.relay_paused;
+        // What the direct path held back for a live signaling attachment.
+        self.finish_admission();
+        if paused {
+            return;
+        }
+        for index in 0..2 {
+            if let Some(lanes) = self.lanes.as_mut() {
+                lanes.data[index].redials = 0;
+            }
+            self.redial_data_attachment(index, entropy);
         }
     }
 
@@ -3295,14 +3546,11 @@ impl Session {
             self.candidate.as_ref(),
             self.lanes.as_ref(),
         ) {
-            // A candidate still dialing has no proof stream yet; its
-            // connection sends the flight.
-            (true, Some(candidate), _) if candidate.connected => {
-                self.actions.push_back(Action::SendProof {
-                    conn: candidate.conn,
-                    payload,
-                })
-            }
+            // A candidate still dialing has no carrier for flights yet; the
+            // first to connect sends the flight.
+            (true, Some(candidate), _) if candidate.flight.is_some() => self
+                .actions
+                .push_back(Self::flight_action(candidate, payload)),
             // Without a live signaling attachment the flight waits for the
             // retransmit, or for the candidate that publishes one.
             (false, _, Some(lanes)) if lanes.signaling_up => {
@@ -3471,6 +3719,9 @@ impl Session {
     ) {
         if self.held_ended(conn) {
             return;
+        }
+        if self.is_direct_dial(conn) {
+            return self.direct_dial_ended(now_ms, entropy);
         }
         self.recovery.lane(
             conn,

@@ -830,6 +830,19 @@ The edge selects only on the daemon's committed reply stream and only while its 
 attachment still exists. The browser additionally requires the end-to-end commit MAC: the blind
 edge has no key-cut authority. Input sequence numbers survive this cut unchanged.
 
+A rebind's flights may instead ride a direct connection to the daemon's listener, which any
+source can open. Its first record must be a rebind, reconcile or renewal flight naming a lineage
+under its chaining-secret MAC; the daemon answers nothing before that MAC verifies and closes a
+connection whose first record went unanswered, so an unproven connection costs one HMAC. No edge
+attests a routing nonce there, so the connection is bound otherwise: the daemon sends an upgrade
+challenge for the successor generation behind its answer, and admits the connection as the
+successor's direct path only for a proof under the successor's upgrade secret, read after the
+commit. A captured proof names its own connection's challenge and binds no other. The edge
+candidate beside it becomes signaling only through `session_rebind_join`, a MAC under the
+committed chaining secret over the routing nonce the edge forwarded for that candidate, so a join
+captured on one candidate selects no other, and the browser attaches data only after the daemon's
+MAC-authenticated answer.
+
 ### Renewing carrier authorization
 
 An established lineage can obtain a fresh bounded epoch without a new session or key cut. The
@@ -1348,7 +1361,7 @@ Six checks look at the session protocol itself rather than at its parsers.
 - **A symbolic model, every lemma proved.** [`tools/tamarin`](../tools/tamarin/README.md) holds
   two Tamarin theories against a Dolev-Yao network, a compromised server, leaked long-term keys
   and broken primitive families, and Tamarin proves every lemma in both: the 30 of
-  `merkur_session.spthy` (genesis) and the 25 of `merkur_rebind.spthy` (the carrier rebind).
+  `merkur_session.spthy` (genesis) and the 30 of `merkur_rebind.spthy` (the carrier rebind).
   For genesis: an honest session completes, also with the server compromised and with the
   browser's own delegate compromised (`exec_genesis`, `exec_genesis_server_compromised`,
   `exec_kci`). With the server compromised, each end's traffic key stays secret unless that
@@ -1370,9 +1383,13 @@ Six checks look at the session protocol itself rather than at its parsers.
   each generation at most once (`commit_unique_daemon`, `commit_unique_browser`); both ends
   agree on the attempt and its key, and a browser cancels only on the daemon's own answer
   (`agreement_daemon`, `agreement_browser`, `agreement_cancel`); the traffic key is secret, and
-  stays secret when a chaining secret leaks later (`rebind_key_secrecy`, `forward_secrecy`); and
-  each step is reachable, up to two consecutive rebinds (`exec_answer`, `exec_accept`,
-  `exec_commit`, `exec_rebind`, `exec_second_answer`, `exec_two_rebinds`). The remaining lemmas
+  stays secret when a chaining secret leaks later (`rebind_key_secrecy`, `forward_secrecy`); a
+  direct connection that carried a rebind is bound only by the browser's proof for that exact
+  connection under the committed generation's upgrade secret, and an edge candidate is selected
+  only by the browser's join for its own routing nonce (`direct_binding`, `join_selection`,
+  `join_agreement`); and each step is reachable, up to two consecutive rebinds, a join and a
+  direct binding (`exec_answer`, `exec_accept`, `exec_commit`, `exec_rebind`,
+  `exec_second_answer`, `exec_two_rebinds`, `exec_join`, `exec_direct_bind`). The remaining lemmas
   are helpers the proofs reuse (`key_*`, `daemon_prk_secret`, `daemon_ck2_secret`,
   `daemon_noise_secret`, `d_order`, `b_order`, `d_created_order`, `b_created_order`,
   `d_use_created`, `b_use_created`, `secret_owner`). The join between the theories, that a

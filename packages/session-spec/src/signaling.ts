@@ -67,6 +67,12 @@ export const CLIENT_MESSAGES = {
     mac: bytes(64),
     successor_mac: bytes(64),
   },
+  session_rebind_join: {
+    session_id: ID,
+    browser_node_id: ID,
+    rebind_counter: COUNTER,
+    mac: bytes(64),
+  },
   session_renew: {
     session_id: ID,
     browser_node_id: ID,
@@ -101,6 +107,10 @@ export const DAEMON_MESSAGES = {
   session_rebind_refused: { reason: str(1, 96), mac: bytes(64) },
   session_rebind_reconciled: {
     client_nonce: bytes(32),
+    rebind_counter: int(0, SAFE),
+    mac: bytes(64),
+  },
+  session_rebind_joined: {
     rebind_counter: int(0, SAFE),
     mac: bytes(64),
   },

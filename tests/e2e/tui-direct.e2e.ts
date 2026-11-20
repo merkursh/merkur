@@ -21,6 +21,9 @@ test('the headless client upgrades to the direct path and types over it', async 
     await client.next((event) => event.event === 'path' && event.path === 'Direct', 15_000);
     await typeAndObserve(client.child, 'direct');
     await floodAndSee(client, `tui-direct-${process.pid}`, 200);
-    expect(paths(), 'the direct path is kept').toEqual(['Direct']);
+    // The relay may carry the session first, until the upgrade's ack; once
+    // adopted, nothing moves it off the direct path.
+    const seen = paths();
+    expect(seen.slice(seen.indexOf('Direct')), 'the direct path is kept').toEqual(['Direct']);
   });
 });

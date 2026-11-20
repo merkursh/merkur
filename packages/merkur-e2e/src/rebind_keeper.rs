@@ -114,6 +114,28 @@ impl RebindKeeper {
         crate::compute_rebind_reconciliation_mac(secret, request)
     }
 
+    /// A join of edge candidate `nonce` to the committed generation, and its
+    /// MAC under that generation's secret.
+    pub fn join(
+        &self,
+        session: &str,
+        browser: &str,
+        daemon: &str,
+        nonce: &[u8; 32],
+    ) -> Result<(Vec<u8>, [u8; 64]), SessionCryptoError> {
+        let request =
+            crate::build_rebind_join(session, browser, daemon, &self.lineage, self.counter, nonce)?;
+        let mac = crate::compute_rebind_join_mac(&self.secret, &request)?;
+        Ok((request, mac))
+    }
+
+    /// Whether the daemon proved it joined `request` under the generation it
+    /// was made in.
+    pub fn verify_joined(&self, request: &[u8], counter: u64, mac: &[u8]) -> bool {
+        counter == self.counter
+            && crate::verify_rebind_joined_mac(&self.secret, request, mac).is_ok()
+    }
+
     /// The current-generation answer cancels exactly the uncertain successor;
     /// the successor-generation answer proves the daemon already committed it.
     pub fn reconcile(&mut self, request: &[u8], counter: u64, mac: &[u8]) -> bool {

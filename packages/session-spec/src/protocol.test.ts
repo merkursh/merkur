@@ -632,3 +632,57 @@ describe('signaling strictness (§3.3, §12.1)', () => {
     expect(fromHex('00ff')).toEqual(Uint8Array.of(0, 255));
   });
 });
+
+describe('direct carrier and join (§9.10)', () => {
+  test('a rebind on a direct carrier binds it by the successor challenge; the edge joins', () => {
+    const world = makeWorld();
+    const session: ClientSession = genesis(world).session;
+    const peerId = world.ids.browserNodeId;
+    const direct = { id: 'direct', routingNonce: undefined };
+    const edgeNonce = randomBytes(32);
+    const edge = { id: 'edge', routingNonce: edgeNonce };
+    // A direct carrier attests no routing nonce, so the request's is not compared.
+    const rebound = world.daemon.handle(peerId, session.startRebind(edgeNonce), direct) ?? '';
+    expect(JSON.parse(rebound).type).toBe('session_rebound');
+    const challenge = world.daemon.successorChallenge('attachment', peerId) ?? '';
+    expect(world.daemon.successorChallenge('attachment', peerId)).toBeUndefined();
+    const flights = session.onSessionRebound(rebound);
+    if (flights === undefined) throw new Error('rebound refused');
+    const proof = session.onSuccessorChallenge(challenge) ?? '';
+    // Under the incumbent's key the proof is another one.
+    expect(session.onUpgradeChallenge(challenge)).not.toBe(proof);
+    world.daemon.handle(peerId, flights[0], direct);
+    expect(daemonPeer(world).lineage?.counter).toBe(1n);
+    expect(session.onReconciled(world.daemon.handle(peerId, flights[1], direct) ?? '')).toBe(
+      'promoted',
+    );
+    expect(isUpgradeAck(world.daemon.upgrade('attachment', proof) ?? new Uint8Array())).toBe(true);
+
+    // Only the edge candidate's own nonce, under the committed secret, joins it.
+    const join = session.joinQuery(edgeNonce);
+    expect(world.daemon.handle(peerId, join, direct)).toBeUndefined();
+    expect(
+      world.daemon.handle(peerId, join, { id: 'other', routingNonce: randomBytes(32) }),
+    ).toBeUndefined();
+    expect(world.daemon.handle(peerId, flip(join, 'mac', 3), edge)).toBeUndefined();
+    expect(world.daemon.handle(peerId, put(join, 'rebind_counter', 0), edge)).toBeUndefined();
+    const joined = world.daemon.handle(peerId, join, edge) ?? '';
+    expect(JSON.parse(joined).type).toBe('session_rebind_joined');
+    expect(session.onJoined(flip(joined, 'mac', 3))).toBe(false);
+    expect(session.onJoined(joined)).toBe(true);
+    expect(session.onJoined(joined)).toBe(false);
+  });
+
+  test('a successor challenge is refused before that successor commits', () => {
+    const world = makeWorld();
+    const session: ClientSession = genesis(world).session;
+    const peerId = world.ids.browserNodeId;
+    const direct = { id: 'direct', routingNonce: undefined };
+    const rebound = world.daemon.handle(peerId, session.startRebind(randomBytes(32)), direct);
+    const challenge = world.daemon.successorChallenge('attachment', peerId) ?? '';
+    session.onSessionRebound(rebound ?? '');
+    const proof = session.onSuccessorChallenge(challenge) ?? '';
+    // The final never arrived: the challenge's generation is not the peer's.
+    expect(world.daemon.upgrade('attachment', proof)).toBeUndefined();
+  });
+});

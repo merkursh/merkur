@@ -247,12 +247,12 @@
         }
       ],
       "followed": {
-        "sha256": "f8798ca1a528355ecbea6c59607a3047a5031db057babe9a6dcf649e1bb42c35",
-        "basis": "Server-directed resume: start_session gains resumes_session_id and the dataplane refuses a start while it holds that lineage; the client sends one resume request whose answer is either the existing renewal capability or the existing issuance. Issuance and renewal replies are adversarial in the model; no message, transcript, MAC, KDF or receiver check changes. Standby claims now wait for the edge's lifecycle answer (liveness only)."
+        "sha256": "64bab1cd5b0544bdc2df7ad20daba5eeb520578bed18b19a3552a75ba43b9d5c",
+        "basis": "Genesis is unchanged: the daemon's lib.rs adds direct-carrier routing and the join dispatch, the client's session.rs the direct dial, flight carrier and join, and the wire spec the join and direct-carrier sections; all of these are rebind-theory protocol (proved there), and no genesis message, transcript, KDF input, MAC or receiver check changed"
       }
     },
     "merkur_rebind.spthy": {
-      "sha256": "5224d58565cc60a64e4d9127786dc6c7762a3c31507897b0d906517036ac56b7",
+      "sha256": "167766c880bc57da019b55af497651f7b77bd67905f61a734935af2ddc20691b",
       "lemmas": [
         {
           "name": "key_kem",
@@ -260,7 +260,7 @@
           "execMin": false,
           "stored": false,
           "steps": 4,
-          "seconds": 3
+          "seconds": 4
         },
         {
           "name": "key_dh",
@@ -268,7 +268,7 @@
           "execMin": false,
           "stored": false,
           "steps": 13,
-          "seconds": 3
+          "seconds": 4
         },
         {
           "name": "d_order",
@@ -276,7 +276,7 @@
           "execMin": false,
           "stored": false,
           "steps": 61,
-          "seconds": 3
+          "seconds": 4
         },
         {
           "name": "b_order",
@@ -284,7 +284,7 @@
           "execMin": false,
           "stored": false,
           "steps": 61,
-          "seconds": 3
+          "seconds": 4
         },
         {
           "name": "d_created_order",
@@ -292,7 +292,7 @@
           "execMin": false,
           "stored": false,
           "steps": 143,
-          "seconds": 5
+          "seconds": 6
         },
         {
           "name": "b_created_order",
@@ -300,7 +300,7 @@
           "execMin": false,
           "stored": false,
           "steps": 110,
-          "seconds": 5
+          "seconds": 6
         },
         {
           "name": "d_use_created",
@@ -316,7 +316,7 @@
           "execMin": false,
           "stored": false,
           "steps": 20,
-          "seconds": 3
+          "seconds": 4
         },
         {
           "name": "exec_answer",
@@ -332,7 +332,7 @@
           "execMin": false,
           "stored": false,
           "steps": 28,
-          "seconds": 5
+          "seconds": 6
         },
         {
           "name": "exec_commit",
@@ -340,7 +340,7 @@
           "execMin": false,
           "stored": false,
           "steps": 42,
-          "seconds": 13
+          "seconds": 14
         },
         {
           "name": "exec_rebind",
@@ -348,7 +348,7 @@
           "execMin": false,
           "stored": false,
           "steps": 62,
-          "seconds": 26
+          "seconds": 28
         },
         {
           "name": "exec_second_answer",
@@ -356,7 +356,7 @@
           "execMin": false,
           "stored": false,
           "steps": 93,
-          "seconds": 62
+          "seconds": 67
         },
         {
           "name": "secret_owner",
@@ -364,7 +364,7 @@
           "execMin": false,
           "stored": false,
           "steps": 18,
-          "seconds": 3
+          "seconds": 4
         },
         {
           "name": "chain_secret",
@@ -372,7 +372,7 @@
           "execMin": false,
           "stored": false,
           "steps": 703,
-          "seconds": 50
+          "seconds": 57
         },
         {
           "name": "chain_secret_daemon",
@@ -380,7 +380,7 @@
           "execMin": false,
           "stored": false,
           "steps": 16,
-          "seconds": 3
+          "seconds": 4
         },
         {
           "name": "chain_secret_browser",
@@ -388,7 +388,7 @@
           "execMin": false,
           "stored": false,
           "steps": 16,
-          "seconds": 3
+          "seconds": 4
         },
         {
           "name": "exec_two_rebinds",
@@ -396,7 +396,7 @@
           "execMin": true,
           "stored": true,
           "steps": 407,
-          "seconds": 178
+          "seconds": 204
         },
         {
           "name": "commit_unique_daemon",
@@ -404,7 +404,7 @@
           "execMin": false,
           "stored": false,
           "steps": 4,
-          "seconds": 3
+          "seconds": 4
         },
         {
           "name": "commit_unique_browser",
@@ -412,7 +412,7 @@
           "execMin": false,
           "stored": false,
           "steps": 4,
-          "seconds": 3
+          "seconds": 4
         },
         {
           "name": "agreement_daemon",
@@ -439,6 +439,46 @@
           "seconds": 4
         },
         {
+          "name": "exec_join",
+          "kind": "exists-trace",
+          "execMin": false,
+          "stored": false,
+          "steps": 10,
+          "seconds": 4
+        },
+        {
+          "name": "exec_direct_bind",
+          "kind": "exists-trace",
+          "execMin": false,
+          "stored": false,
+          "steps": 54,
+          "seconds": 13
+        },
+        {
+          "name": "direct_binding",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 28,
+          "seconds": 4
+        },
+        {
+          "name": "join_selection",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 27,
+          "seconds": 4
+        },
+        {
+          "name": "join_agreement",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 27,
+          "seconds": 4
+        },
+        {
           "name": "rebind_key_secrecy",
           "kind": "all-traces",
           "execMin": false,
@@ -452,12 +492,12 @@
           "execMin": false,
           "stored": false,
           "steps": 98,
-          "seconds": 22
+          "seconds": 29
         }
       ],
       "followed": {
-        "sha256": "cb218b31cfd0fe7c14d8be68c0a95ed81553b3b16f54fc499ef3ae1d18e4dfe4",
-        "basis": "Server-directed resume: start_session gains resumes_session_id and the dataplane refuses a start while it holds that lineage; the client sends one resume request whose answer is either the existing renewal capability or the existing issuance. Issuance and renewal replies are adversarial in the model; no message, transcript, MAC, KDF or receiver check changes. Standby claims now wait for the edge's lifecycle answer (liveness only)."
+        "sha256": "2ba2350f85d5f52b48d6419f0c8ea927d3faf449fea31f2f019e6ed07918f285",
+        "basis": "proof"
       }
     }
   }

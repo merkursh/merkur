@@ -110,6 +110,79 @@ pub fn verify_rebind_reconciliation_response_mac(
     verify_rebind_mac(secret, RESPONSE_MAC, &response(request, counter)?, mac)
 }
 
+const JOIN: &[u8] = b"merkur-rebind-join/request";
+const JOIN_MAC: &[u8] = b"merkur-rebind-join/request-mac\0";
+const JOINED_MAC: &[u8] = b"merkur-rebind-join/response-mac\0";
+
+/// A join of candidate `nonce` to generation `counter`, which another carrier
+/// committed. The nonce is the routing nonce the edge forwards for the
+/// candidate, so a join captured on one candidate selects no other.
+pub fn build_rebind_join(
+    session: &str,
+    browser: &str,
+    daemon: &str,
+    lineage: &[u8; 64],
+    counter: u64,
+    nonce: &[u8; 32],
+) -> Result<Vec<u8>, SessionCryptoError> {
+    require_nonempty("session", session.as_bytes())?;
+    require_nonempty("browser", browser.as_bytes())?;
+    require_nonempty("daemon", daemon.as_bytes())?;
+    let mut t = BinaryTranscript::new(JOIN);
+    t.field(1, session.as_bytes());
+    t.field(2, browser.as_bytes());
+    t.field(3, daemon.as_bytes());
+    t.field(4, lineage);
+    t.field(5, &counter.to_be_bytes());
+    t.field(6, nonce);
+    Ok(t.finish())
+}
+
+fn joined(request: &[u8]) -> Result<Vec<u8>, SessionCryptoError> {
+    if !has_domain(request, JOIN) {
+        return Err(SessionCryptoError::InvalidTranscript);
+    }
+    let mut t = BinaryTranscript::new(b"merkur-rebind-join/response");
+    t.field(1, &Sha512::digest(request));
+    Ok(t.finish())
+}
+
+pub fn compute_rebind_join_mac(
+    secret: &[u8; 64],
+    request: &[u8],
+) -> Result<[u8; 64], SessionCryptoError> {
+    if !has_domain(request, JOIN) {
+        return Err(SessionCryptoError::InvalidTranscript);
+    }
+    rebind_mac(secret, JOIN_MAC, request)
+}
+
+pub fn verify_rebind_join_mac(
+    secret: &[u8; 64],
+    request: &[u8],
+    mac: &[u8],
+) -> Result<(), SessionCryptoError> {
+    if !has_domain(request, JOIN) {
+        return Err(SessionCryptoError::InvalidTranscript);
+    }
+    verify_rebind_mac(secret, JOIN_MAC, request, mac)
+}
+
+pub fn compute_rebind_joined_mac(
+    secret: &[u8; 64],
+    request: &[u8],
+) -> Result<[u8; 64], SessionCryptoError> {
+    rebind_mac(secret, JOINED_MAC, &joined(request)?)
+}
+
+pub fn verify_rebind_joined_mac(
+    secret: &[u8; 64],
+    request: &[u8],
+    mac: &[u8],
+) -> Result<(), SessionCryptoError> {
+    verify_rebind_mac(secret, JOINED_MAC, &joined(request)?, mac)
+}
+
 fn final_transcript(attempt: &[u8; 64], message: &[u8]) -> Vec<u8> {
     let mut t = BinaryTranscript::new(b"merkur-rebind-final");
     t.field(1, attempt);
@@ -280,5 +353,30 @@ mod tests {
         verify_rebind_final_mac(&secret, &attempt, b"msg3", &final_mac).unwrap();
         assert!(verify_rebind_final_mac(&secret, &[3; 64], b"msg3", &final_mac).is_err());
         assert!(verify_rebind_final_mac(&secret, &attempt, b"forged", &final_mac).is_err());
+    }
+
+    #[test]
+    fn a_join_binds_its_secret_generation_and_candidate_nonce() {
+        let secret = [1; 64];
+        let request = build_rebind_join("s", "b", "d", &[3; 64], 8, &[4; 32]).unwrap();
+        let proof = compute_rebind_join_mac(&secret, &request).unwrap();
+        verify_rebind_join_mac(&secret, &request, &proof).unwrap();
+        assert!(verify_rebind_join_mac(&[2; 64], &request, &proof).is_err());
+        // Another candidate's nonce, or another generation, is another join.
+        let other = build_rebind_join("s", "b", "d", &[3; 64], 8, &[5; 32]).unwrap();
+        assert!(verify_rebind_join_mac(&secret, &other, &proof).is_err());
+        let later = build_rebind_join("s", "b", "d", &[3; 64], 9, &[4; 32]).unwrap();
+        assert!(verify_rebind_join_mac(&secret, &later, &proof).is_err());
+        // Neither direction's proof stands for the other, nor for a reconcile.
+        let answer = compute_rebind_joined_mac(&secret, &request).unwrap();
+        verify_rebind_joined_mac(&secret, &request, &answer).unwrap();
+        assert!(verify_rebind_joined_mac(&secret, &request, &proof).is_err());
+        assert!(verify_rebind_joined_mac(&secret, &other, &answer).is_err());
+        let reconcile =
+            build_rebind_reconciliation("s", "b", "d", &[3; 64], 8, &[2; 64], &[4; 32]).unwrap();
+        assert_eq!(
+            verify_rebind_join_mac(&secret, &reconcile, &proof),
+            Err(SessionCryptoError::InvalidTranscript)
+        );
     }
 }

@@ -1,4 +1,7 @@
-//! Bounded, attachment-owned signaling for a tentative browser carrier.
+//! Bounded, attachment-owned signaling for a tentative browser carrier: an
+//! edge candidate's proof stream, or a direct connection's control stream
+//! before its upgrade.
+use crate::network::peer::ReliablePayload;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -8,14 +11,28 @@ use wtransport::{Connection, RecvStream, SendStream};
 const MAX_RECORD: usize = 64 * 1024;
 const ATTEMPT_LIFETIME: Duration = Duration::from_secs(10);
 
+/// Where a candidate's answers go.
+enum Responses {
+    /// The edge candidate's serving task, which writes each answer behind the
+    /// selection byte the edge reads.
+    Edge(mpsc::Sender<(bool, Vec<u8>)>),
+    /// A direct connection's control stream, in order with every other record
+    /// the daemon writes there. Nothing on it selects anything.
+    Direct(mpsc::Sender<ReliablePayload>),
+}
+
 pub(crate) struct CandidateReply {
     pub(crate) nonce: [u8; 32],
-    /// The candidate carrier's proven source address, as the edge validated
-    /// it. A rebind that commits this candidate offers against it.
+    /// The candidate carrier's proven source address: the one the edge
+    /// validated, or the direct connection's own. A rebind that commits this
+    /// candidate offers against it.
     pub(crate) browser_address: std::net::IpAddr,
     closed: AtomicBool,
     committed: AtomicBool,
-    responses: mpsc::Sender<(bool, Vec<u8>)>,
+    /// Something proven was answered on it: no flight is answered before its
+    /// MAC verified.
+    answered: AtomicBool,
+    responses: Responses,
 }
 
 impl CandidateReply {
@@ -28,31 +45,69 @@ impl CandidateReply {
                 browser_address: std::net::Ipv4Addr::new(203, 0, 113, 9).into(),
                 closed: AtomicBool::new(false),
                 committed: AtomicBool::new(false),
-                responses,
+                answered: AtomicBool::new(false),
+                responses: Responses::Edge(responses),
             }),
             receiver,
         )
     }
 
+    /// A direct connection before its upgrade: `control` is its control
+    /// stream, `address` its source. No edge forwards a routing nonce for it,
+    /// so it has none: what binds the connection to a committed generation is
+    /// the upgrade challenge it answers on that connection.
+    pub(crate) fn direct(
+        address: std::net::IpAddr,
+        control: mpsc::Sender<ReliablePayload>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            nonce: [0; 32],
+            browser_address: address.to_canonical(),
+            closed: AtomicBool::new(false),
+            committed: AtomicBool::new(false),
+            answered: AtomicBool::new(false),
+            responses: Responses::Direct(control),
+        })
+    }
+
     pub(crate) fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Acquire)
+            || matches!(&self.responses, Responses::Direct(control) if control.is_closed())
+    }
+    pub(crate) fn is_direct(&self) -> bool {
+        matches!(self.responses, Responses::Direct(_))
+    }
+    pub(crate) fn answered(&self) -> bool {
+        self.answered.load(Ordering::Acquire)
+    }
+    /// The carrier ended: nothing more is answered on it.
+    pub(crate) fn close(&self) {
+        self.closed.store(true, Ordering::Release);
     }
     pub(crate) fn commit(&self) {
         self.committed.store(true, Ordering::Release);
     }
     pub(crate) fn send(&self, bytes: Vec<u8>, select: bool) -> bool {
-        !self.is_closed()
-            && self
-                .responses
+        if self.is_closed() {
+            return false;
+        }
+        let sent = match &self.responses {
+            Responses::Edge(responses) => responses
                 .try_send((select && self.committed.load(Ordering::Acquire), bytes))
-                .is_ok()
+                .is_ok(),
+            Responses::Direct(control) => control.try_send(ReliablePayload::Heap(bytes)).is_ok(),
+        };
+        if sent {
+            self.answered.store(true, Ordering::Release);
+        }
+        sent
     }
 }
 
 struct CloseReply(Arc<CandidateReply>);
 impl Drop for CloseReply {
     fn drop(&mut self) {
-        self.0.closed.store(true, Ordering::Release);
+        self.0.close();
     }
 }
 
@@ -118,7 +173,8 @@ async fn serve(mut send: SendStream, mut recv: RecvStream, events: mpsc::Sender<
         browser_address: metadata.browser_address.to_canonical(),
         closed: AtomicBool::new(false),
         committed: AtomicBool::new(false),
-        responses,
+        answered: AtomicBool::new(false),
+        responses: Responses::Edge(responses),
     });
     let _close_reply = CloseReply(reply.clone());
     send.set_priority(100);
@@ -158,7 +214,7 @@ async fn serve(mut send: SendStream, mut recv: RecvStream, events: mpsc::Sender<
             break;
         }
     }
-    reply.closed.store(true, Ordering::Release);
+    reply.close();
     readers.shutdown().await;
     let _ = events
         .send(CandidateMessage {
@@ -204,9 +260,12 @@ mod tests {
             browser_address: std::net::Ipv4Addr::new(203, 0, 113, 9).into(),
             closed: AtomicBool::new(false),
             committed: AtomicBool::new(false),
-            responses,
+            answered: AtomicBool::new(false),
+            responses: Responses::Edge(responses),
         });
+        assert!(!candidate.answered());
         assert!(candidate.send(vec![1], true));
+        assert!(candidate.answered());
         assert_eq!(received.try_recv().unwrap(), (false, vec![1]));
         candidate.commit();
         assert!(candidate.send(vec![2], true));
@@ -227,10 +286,32 @@ mod tests {
             browser_address: std::net::Ipv4Addr::new(203, 0, 113, 9).into(),
             closed: AtomicBool::new(false),
             committed: AtomicBool::new(false),
-            responses,
+            answered: AtomicBool::new(false),
+            responses: Responses::Edge(responses),
         };
         assert!(candidate.send(vec![1], false));
         assert!(candidate.send(vec![2], false));
+        assert!(!candidate.send(vec![3], false));
+    }
+
+    #[test]
+    fn a_direct_candidate_answers_in_order_on_its_control_stream_and_never_selects() {
+        let (control, mut written) = mpsc::channel(4);
+        let candidate =
+            CandidateReply::direct(std::net::Ipv4Addr::new(192, 168, 1, 9).into(), control);
+        assert!(candidate.is_direct());
+        candidate.commit();
+        assert!(candidate.send(vec![1], true));
+        assert!(candidate.send(vec![2], false));
+        for expected in [vec![1], vec![2]] {
+            let Ok(ReliablePayload::Heap(bytes)) = written.try_recv() else {
+                panic!("one record per answer");
+            };
+            assert_eq!(bytes, expected);
+        }
+        // The connection's end closes the reply even before the owner hears it.
+        drop(written);
+        assert!(candidate.is_closed());
         assert!(!candidate.send(vec![3], false));
     }
 }

@@ -104,7 +104,9 @@ Tamarin's default search does not terminate on most of these lemmas. Four things
 - **Tactics.** Each theory defines goal rankings (`tactic:` blocks, named in each lemma's
   `heuristic`), with a comment saying what each settles first. In the rebind theory they
   resolve pending-attempt states, which have one producer each, and never unroll an idle
-  state's loop; they settle the MAC a conclusion rests on before anything else. In the session
+  state's loop; they settle the MAC a conclusion rests on before anything else. The
+  direct-carrier and join lemmas use `held`, which resolves the persistent records those rules
+  read before the MAC and its chaining secret. In the session
   theory, `genesis` splits the authentication cases first and then walks the traffic key's
   derivation down to the KEM secret and the Diffie-Hellman term.
 - **A stored proof.** `exec_two_rebinds` carries its proof after its formula, one step per line.
@@ -183,31 +185,36 @@ What the session theory establishes:
 
 | Lemma | Item | Statement | Kind | Verdict | Time |
 | --- | --- | --- | --- | --- | --- |
-| `key_kem` | - | Helper: an ML-KEM decapsulation key is known only after `KEM_Break`. | all-traces | verified (4 steps) | 3 s |
-| `key_dh` | - | Helper: an X25519 secret is known only after `DH_Break`. | all-traces | verified (13 steps) | 3 s |
-| `d_order` | - | Helper: the daemon's state uses are ordered and the generation never goes down. | all-traces | verified (61 steps) | 3 s |
-| `b_order` | - | Helper: the same for the browser. | all-traces | verified (61 steps) | 3 s |
-| `d_created_order` | - | Helper: a daemon state created at generation n is never used below n. | all-traces | verified (143 steps) | 5 s |
-| `b_created_order` | - | Helper: the same for the browser. | all-traces | verified (110 steps) | 5 s |
+| `key_kem` | - | Helper: an ML-KEM decapsulation key is known only after `KEM_Break`. | all-traces | verified (4 steps) | 4 s |
+| `key_dh` | - | Helper: an X25519 secret is known only after `DH_Break`. | all-traces | verified (13 steps) | 4 s |
+| `d_order` | - | Helper: the daemon's state uses are ordered and the generation never goes down. | all-traces | verified (61 steps) | 4 s |
+| `b_order` | - | Helper: the same for the browser. | all-traces | verified (61 steps) | 4 s |
+| `d_created_order` | - | Helper: a daemon state created at generation n is never used below n. | all-traces | verified (143 steps) | 6 s |
+| `b_created_order` | - | Helper: the same for the browser. | all-traces | verified (110 steps) | 6 s |
 | `d_use_created` | - | Helper: every secret a daemon state holds was created (by `Setup` or a commit) before it is used. | all-traces | verified (31 steps) | 4 s |
-| `b_use_created` | - | Helper: the same for the browser (by `Setup` or a publication). | all-traces | verified (20 steps) | 3 s |
+| `b_use_created` | - | Helper: the same for the browser (by `Setup` or a publication). | all-traces | verified (20 steps) | 4 s |
 | `exec_answer` | 1 | The daemon answers a MAC-valid request at generation one. | exists-trace | verified (16 steps) | 4 s |
-| `exec_accept` | 1 | The browser accepts that answer: MAC, decapsulation, successor derivation. | exists-trace | verified (28 steps) | 5 s |
-| `exec_commit` | 1 | The daemon commits that successor on the browser's final. | exists-trace | verified (42 steps) | 13 s |
-| `exec_rebind` | 1 | A full rebind: the daemon commits, acknowledges the reconciliation query, and the browser publishes generation two. | exists-trace | verified (62 steps) | 26 s |
-| `exec_second_answer` | 1 | After a full rebind, the daemon accepts a request MACed under the successor secret at generation two. | exists-trace | verified (93 steps) | 62 s |
-| `exec_two_rebinds` | 1 | Two consecutive full rebinds, each with its reconciliation query and answer. | exists-trace, `EXEC_MIN`, stored proof | verified (407 steps) | 178 s |
-| `secret_owner` | - | Helper: a chaining secret is recorded under one lineage only. | all-traces | verified (18 steps) | 3 s |
-| `chain_secret` | 2, 7 | Every chaining secret either end ever holds is derived by the adversary only after a chaining secret of that lineage was revealed, or both primitive families broke (induction over generations). | all-traces | verified (703 steps) | 50 s |
-| `chain_secret_daemon` | 2, 7 | Every chaining secret the daemon creates is known only after an earlier reveal of that lineage, or both families broke. | all-traces | verified (16 steps) | 3 s |
-| `chain_secret_browser` | 2, 7 | The same for every chaining secret the browser creates. | all-traces | verified (16 steps) | 3 s |
-| `commit_unique_daemon` | 6 | The daemon commits each generation of a lineage at most once: no request, final or reconciliation replay yields a second commit. | all-traces | verified (4 steps) | 3 s |
-| `commit_unique_browser` | 6 | The browser publishes each generation of a lineage at most once. | all-traces | verified (4 steps) | 3 s |
+| `exec_accept` | 1 | The browser accepts that answer: MAC, decapsulation, successor derivation. | exists-trace | verified (28 steps) | 6 s |
+| `exec_commit` | 1 | The daemon commits that successor on the browser's final. | exists-trace | verified (42 steps) | 14 s |
+| `exec_rebind` | 1 | A full rebind: the daemon commits, acknowledges the reconciliation query, and the browser publishes generation two. | exists-trace | verified (62 steps) | 28 s |
+| `exec_second_answer` | 1 | After a full rebind, the daemon accepts a request MACed under the successor secret at generation two. | exists-trace | verified (93 steps) | 67 s |
+| `exec_two_rebinds` | 1 | Two consecutive full rebinds, each with its reconciliation query and answer. | exists-trace, `EXEC_MIN`, stored proof | verified (407 steps) | 204 s |
+| `secret_owner` | - | Helper: a chaining secret is recorded under one lineage only. | all-traces | verified (18 steps) | 4 s |
+| `chain_secret` | 2, 7 | Every chaining secret either end ever holds is derived by the adversary only after a chaining secret of that lineage was revealed, or both primitive families broke (induction over generations). | all-traces | verified (703 steps) | 57 s |
+| `chain_secret_daemon` | 2, 7 | Every chaining secret the daemon creates is known only after an earlier reveal of that lineage, or both families broke. | all-traces | verified (16 steps) | 4 s |
+| `chain_secret_browser` | 2, 7 | The same for every chaining secret the browser creates. | all-traces | verified (16 steps) | 4 s |
+| `commit_unique_daemon` | 6 | The daemon commits each generation of a lineage at most once: no request, final or reconciliation replay yields a second commit. | all-traces | verified (4 steps) | 4 s |
+| `commit_unique_browser` | 6 | The browser publishes each generation of a lineage at most once. | all-traces | verified (4 steps) | 4 s |
 | `agreement_daemon` | 6 | A daemon commit at generation n implies the browser ran exactly that attempt (lineage, generation, attempt digest) and derived that key. | all-traces | verified (21 steps) | 4 s |
 | `agreement_browser` | 6 | A browser publication of generation n+1 implies the daemon committed exactly that attempt and key at n and acknowledged that exact query. | all-traces | verified (45 steps) | 4 s |
 | `agreement_cancel` | 6 | A browser abandons a tentative successor only on the daemon's own incumbent answer for that exact attempt. | all-traces | verified (25 steps) | 4 s |
+| `exec_join` | 1 | An honest join selects its edge candidate and the browser hears so. | exists-trace | verified (10 steps) | 4 s |
+| `exec_direct_bind` | 1 | A rebind whose browser proved a challenged direct connection behind its final binds that connection once the daemon commits. | exists-trace | verified (54 steps) | 13 s |
+| `direct_binding` | 6 | The daemon binds a direct connection only to the browser's proof for that exact connection, under the upgrade secret of the generation the daemon committed. | all-traces | verified (28 steps) | 4 s |
+| `join_selection` | 6 | The daemon selects an edge candidate only for a join the browser made for that candidate's routing nonce at that generation. | all-traces | verified (27 steps) | 4 s |
+| `join_agreement` | 6 | The browser takes a joined candidate as signaling only after the daemon selected exactly that candidate at that generation. | all-traces | verified (27 steps) | 4 s |
 | `rebind_key_secrecy` | 2 | A published rebind generation's traffic key is secret. | all-traces | verified (25 steps) | 4 s |
-| `forward_secrecy` | 7 | Any chaining secret of the lineage leaking after the browser derived a generation's key does not expose that key. | all-traces | verified (98 steps) | 22 s |
+| `forward_secrecy` | 7 | Any chaining secret of the lineage leaking after the browser derived a generation's key does not expose that key. | all-traces | verified (98 steps) | 29 s |
 
 What the rebind theory establishes, for every generation:
 
@@ -219,6 +226,10 @@ What the rebind theory establishes, for every generation:
   key; a browser publication means the daemon committed exactly that attempt and key and
   acknowledged that exact query; a browser cancels a tentative successor only on the daemon's
   own answer for that attempt.
+- **Direct carrier and join.** A direct connection that carried a rebind is bound only by the
+  browser's proof for that exact connection under the committed generation's upgrade secret; an
+  edge candidate is selected only by the browser's join for its own routing nonce, and the
+  browser believes the selection only on the daemon's answer.
 - **Key secrecy and forward secrecy.** A rebind generation's traffic key is secret, and stays
   secret when any chaining secret of the lineage leaks after the browser derived it.
 - **Reachability.** A full rebind, the next generation's request, and two consecutive full
@@ -290,7 +301,12 @@ tentative `RS'` and the exact attempt digest. The daemon commits (replaces `RS`,
 generation) only at the final. The browser keeps both secrets until a reconciliation answer
 for the successor generation, MACed under `RS'` and bound to its exact query, promotes it. The
 rules also cover a predecessor answer that cancels the pending attempt, daemon expiry or
-replacement of an attempt, and the browser abandoning an attempt.
+replacement of an attempt, and the browser abandoning an attempt. Beside the full theory (not
+`EXEC_MIN`), the daemon challenges any direct connection, the browser proves a challenge under a
+tentative successor's upgrade secret, and the daemon binds the connection under a committed
+generation's; the browser joins an edge candidate's routing nonce under a generation it holds,
+the daemon selects the candidate whose nonce the edge forwarded, and the browser hears the
+answer.
 
 **Compromise.** Each of these is a rule the adversary may fire at any time:
 
@@ -331,6 +347,8 @@ Each row names what a reviewer must check against the code.
 | The rebind and reconciliation wire messages do not carry the session id, browser node, counter or attempt digest in clear; the daemon rebuilds them from its state | `handle_session_rebind`, `rebind_flow.rs:418-458`; `reconcile_flow.rs:22-45` | The adversary already knows these values, and the MAC covers the daemon's own copy, so leaving them out of the wire term changes nothing. Re-emitting them would leave Tamarin's source precomputation unbounded. |
 | A rebind may start once the daemon sent `session_ready`, before the genesis final | lineage installed at `session/auth_flow.rs:482-501`, before `noise_final` (`lib.rs:5262-5291`) | Session theory: `Daemon_Lineage_Before_Final`, covered by `handoff_secret_daemon`. Rebind theory: the daemon's state exists from `Setup`. |
 | Rebind theory: genesis is a `Setup` rule giving one browser and one daemon the same fresh secret and public lineage `L`, plus the genesis final MAC as an oracle | Daemon installs `RebindState { secret, counter: 0, lineage_digest }` at `session/auth_flow.rs:482-501`; browser `RebindKeeper::from_session`, `packages/merkur-e2e/src/rebind_keeper.rs:52-63`; `L = H(genesis response)`, `rebind.rs:86-94` | The composition step, argued above: the session theory's handoff and agreement lemmas prove the premise, and the oracle gives the adversary at least what genesis reveals under the secret. `L` is public because the genesis response is. |
+| Rebind theory: the direct-carrier and join rules read the generations each end committed and the browser's tentative successors (persistent `!BHeld`, `!DHeld`, `!BTentative`), not the live state | `challenge_direct_candidate` and `handle_wt_upgrade_proof`, `session/wt_upgrade_flow.rs`; `reconcile_flow::join`; `prove_direct_dial`, `send_join`, `on_joined`, `packages/merkur-client/src/session.rs` and `session/direct.rs` | An over-approximation: either end may act for any generation it ever held, where the code acts only for the current one (the daemon's join also requires no attempt in flight). It adds behaviours only, and leaves the stored `exec_two_rebinds` replay untouched, since the state loops it walks gain no producer. |
+| Rebind theory: a generation's direct-upgrade secret is `h(<'hdu', RS>)` of its chaining secret | `bind_noise`, `hybrid.rs`, expands both from the same key as siblings | Stronger for the adversary: here `RS` gives the upgrade secret, which the code's sibling expansion does not. |
 | Rebind theory: no tombstone restriction | `lib.rs:2711-2757` | Removing a restriction only adds traces, so no rebind lemma depends on revocation. |
 | Witnesses name the honest path's milestones and allow one request, answer, query and acknowledgement per generation | `rebind_flow.rs:975`, `reconcile_flow.rs:45-69` | They state that the honest path exists. The safety lemmas range over every behaviour, these included. |
 | Revocation is a restriction refusing every check after the tombstone | `validate_certificate_at`, `auth.rs:249-290`; eviction of live, dialing and parked peers, `apps/daemon/dataplane/src/lib.rs:2711-2757` | It assumes eviction is complete: every peer and dial of that delegation, at every later check. |
@@ -341,8 +359,9 @@ Each row names what a reviewer must check against the code.
 - Time: capability and certificate expiry, the 60-second rebind window, the eight-generation
   epoch, control-link freshness, and authorization renewal (`renewal.rs`), which changes no
   keys. Revocation is modelled by order of events, not time.
-- The direct WebTransport upgrade secret, traversal MACs, and edge admission tickets. The
-  upgrade secret is derived exactly as `RS` is, so the same lemmas would apply to it.
+- The ordinary direct WebTransport upgrade (its proof under the current generation's secret),
+  traversal MACs, and edge admission tickets. Only the upgrade of a direct connection that
+  carried a rebind is modelled, abstracted as above.
 - The record layer: nonces, counters and replay windows on terminal traffic.
 - Refusals (`session_rebind_refused`), which change no state on either side.
 - OPAQUE, the root envelope, password reset and root-epoch rotation.

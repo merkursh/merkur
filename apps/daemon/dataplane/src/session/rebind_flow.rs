@@ -416,7 +416,12 @@ pub(crate) async fn handle_session_rebind(
         return refuse(RebindRefusal::UnknownPeer);
     };
     if let Some(candidate) = candidate {
-        if candidate.is_closed() || candidate.nonce != request.client_nonce {
+        // An edge candidate's request names the routing nonce the edge
+        // forwarded for it. A direct carrier has none; it is bound by the
+        // upgrade challenge it answers after the commit.
+        if candidate.is_closed()
+            || (!candidate.is_direct() && candidate.nonce != request.client_nonce)
+        {
             return refuse(RebindRefusal::BadProof);
         }
         if peer

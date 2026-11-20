@@ -475,6 +475,22 @@ without retiring the incumbent. Connectivity and resume hints can start the same
 The candidate uses an isolated proof stream, so a completed edge dial alone cannot displace a
 working session.
 
+A browser that adopted a direct path on the daemon's own listener remembers that endpoint
+(address and certificate pin; a router admission or a native pair is never remembered) until a
+manifest names another certificate. Every candidate also dials it, beside the edge attachment,
+and the attempt's flights ride whichever handshake completes first. On the direct connection they
+are records on its control stream before any upgrade; the daemon answers there, and closes the
+connection unless its first record proved the lineage. Behind its rebind answer the daemon sends
+the upgrade challenge unprompted, bound to the successor generation; the client answers it behind
+its final, under the successor's upgrade secret, so the daemon admits the connection as the
+successor's direct path only once that successor committed. The edge candidate then joins the
+committed generation with `session_rebind_join`, proven under the committed chaining secret over
+the routing nonce the edge forwarded for it; the daemon's answer selects it as signaling, and the
+data attachments follow only then. A direct connection that ends mid-attempt hands the flights to
+the edge attachment: a final it carried is reconciled there first. When the edge attachment
+carried the flights, a direct connection that completed its handshake runs the ordinary upgrade
+once the commit is acknowledged; one still dialling closes.
+
 A dead carrier need not report its death. A WebTransport that died while the page was suspended
 can stay open in the browser with a datagram write that never settles. The browser host writes
 datagrams on one lane per carrier (`apps/web/src/transport/carrier-datagram-lanes.ts`): a stalled

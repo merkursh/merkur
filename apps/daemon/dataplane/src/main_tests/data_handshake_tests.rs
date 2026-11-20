@@ -336,6 +336,7 @@ async fn final_peer_disconnect_releases_bulk_generation_ownership() {
         edge_dials: std::mem::take(&mut edge_dials),
         wt_temp_to_real: std::mem::take(&mut wt_temp_to_real),
         wt_upgrade_pending: HashMap::new(),
+        direct_candidates: HashMap::new(),
     };
 
     let path_survived = handle_direct_webtransport_disconnected_event(
@@ -482,6 +483,7 @@ async fn current_direct_disconnect_requeues_only_its_attempts_before_edge_reoffe
         edge_dials: HashMap::new(),
         wt_temp_to_real: HashMap::new(),
         wt_upgrade_pending: HashMap::new(),
+        direct_candidates: HashMap::new(),
     };
 
     assert!(

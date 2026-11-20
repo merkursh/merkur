@@ -52,6 +52,7 @@ pub enum ClientSignal {
     RebindFinal(RebindFinal),
     SessionRenew(SessionRenew),
     SessionRebindReconcile(SessionRebindReconcile),
+    SessionRebindJoin(SessionRebindJoin),
     WebtransportUpgradeInit(WebtransportUpgradeInit),
     WebtransportUpgradeProof(WebtransportUpgradeProof),
     WebtransportOutcome(WebtransportOutcome),
@@ -153,6 +154,19 @@ pub struct SessionRebindReconcile {
     pub attempt_digest: String,
     pub mac: String,
     pub successor_mac: String,
+}
+
+/// Asks the edge, through the daemon, to select this candidate as the
+/// signaling attachment of a generation another carrier committed. The MAC is
+/// under that generation's secret and covers the routing nonce the edge
+/// forwards for this candidate, which the message itself does not carry.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionRebindJoin {
+    pub session_id: String,
+    pub browser_node_id: String,
+    pub rebind_counter: u64,
+    pub mac: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -434,6 +448,12 @@ impl ClientSignal {
                     && exact(&message.mac, SESSION_REBIND_MAC_BYTES)
                     && exact(&message.successor_mac, SESSION_REBIND_MAC_BYTES)
             }
+            Self::SessionRebindJoin(message) => {
+                is_session_id(&message.session_id)
+                    && is_session_id(&message.browser_node_id)
+                    && rebind_counter(message.rebind_counter)
+                    && exact(&message.mac, SESSION_REBIND_MAC_BYTES)
+            }
             Self::WebtransportUpgradeInit(message) => is_session_id(&message.browser_node_id),
             Self::WebtransportUpgradeProof(message) => {
                 message.proof_hex.len() == 128
@@ -521,6 +541,12 @@ pub enum DaemonSignal {
     /// commit acknowledgement the edge selects a candidate on.
     SessionRebindReconciled {
         client_nonce: String,
+        rebind_counter: u64,
+        mac: String,
+    },
+    /// The join was proven: the edge selects the candidate it crossed, and the
+    /// MAC under the same generation's secret tells the client so.
+    SessionRebindJoined {
         rebind_counter: u64,
         mac: String,
     },
@@ -733,6 +759,10 @@ impl DaemonSignal {
                     && *rebind_counter <= MAX_SAFE_INTEGER
                     && exact(mac, SESSION_REBIND_MAC_BYTES)
             }
+            Self::SessionRebindJoined {
+                rebind_counter,
+                mac,
+            } => *rebind_counter <= MAX_SAFE_INTEGER && exact(mac, SESSION_REBIND_MAC_BYTES),
             Self::SessionRenewed {
                 client_nonce,
                 rebind_counter,

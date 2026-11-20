@@ -540,4 +540,35 @@ impl DaemonLineage {
             mac: encode(&mac),
         }
     }
+
+    /// The daemon's answer to a join that crossed the edge candidate with
+    /// routing nonce `nonce`, as `reconcile_flow::join` gives it.
+    pub fn join(&self, flight: &ClientSignal, nonce: &[u8; 32]) -> Option<DaemonSignal> {
+        let ClientSignal::SessionRebindJoin(request) = flight else {
+            return None;
+        };
+        if request.rebind_counter != self.counter {
+            return None;
+        }
+        let transcript = merkur_e2e::build_rebind_join(
+            &request.session_id,
+            &request.browser_node_id,
+            self.daemon_id,
+            &self.lineage,
+            request.rebind_counter,
+            nonce,
+        )
+        .unwrap();
+        merkur_e2e::verify_rebind_join_mac(
+            &self.secret,
+            &transcript,
+            &decode_len(&request.mac, 64, "mac").unwrap(),
+        )
+        .ok()?;
+        let mac = merkur_e2e::compute_rebind_joined_mac(&self.secret, &transcript).unwrap();
+        Some(DaemonSignal::SessionRebindJoined {
+            rebind_counter: self.counter,
+            mac: encode(&mac),
+        })
+    }
 }

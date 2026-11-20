@@ -13,6 +13,10 @@ import {
   genesisCombiner,
   genesisRequestPreamble,
   genesisResponseTranscript,
+  JOIN_REQUEST_MAC,
+  JOIN_RESPONSE_MAC,
+  joinRequestTranscript,
+  joinResponseTranscript,
   lineageDigest,
   REBIND_REFUSAL_MAC,
   REBIND_REQUEST_MAC,
@@ -260,6 +264,7 @@ export class ClientSession {
   private attempt: Attempt | undefined;
   private tentative: Tentative | undefined;
   private query: ReconcileQuery | undefined;
+  private join: { readonly transcript: Uint8Array; readonly counter: bigint } | undefined;
   private renewal: { readonly request: Uint8Array; readonly nonce: Uint8Array } | undefined;
 
   constructor(
@@ -558,7 +563,58 @@ export class ClientSession {
     }
   }
 
+  // ------------------------------------------------------------------------- join (§9.10)
+
+  /** Joins the edge candidate with routing nonce `nonce` to the committed generation. */
+  joinQuery(nonce: Uint8Array): string {
+    const transcript = joinRequestTranscript(this.ids, this.lineage, this.counterValue, nonce);
+    this.join = { transcript, counter: this.counterValue };
+    return encodeMessage({
+      type: 'session_rebind_join',
+      session_id: this.ids.sessionId,
+      browser_node_id: this.ids.browserNodeId,
+      rebind_counter: Number(this.counterValue),
+      mac: chainMac(this.chainingSecret, JOIN_REQUEST_MAC, transcript),
+    });
+  }
+
+  /** §12.6 step 4: whether the daemon proved the outstanding join. */
+  onJoined(text: string): boolean {
+    const join = this.join;
+    if (join === undefined || join.counter !== this.counterValue) return false;
+    try {
+      const message = parseDaemonMessage(text);
+      if (message.type !== 'session_rebind_joined') return false;
+      if (BigInt(message.rebind_counter) !== join.counter) return false;
+      if (
+        !verifyChainMac(
+          this.chainingSecret,
+          JOIN_RESPONSE_MAC,
+          joinResponseTranscript(join.transcript),
+          message.mac,
+        )
+      ) {
+        return false;
+      }
+      this.join = undefined;
+      return true;
+    } catch (error) {
+      if (!(error instanceof SpecError)) throw error;
+      return false;
+    }
+  }
+
   // ------------------------------------------------------------------------ upgrade (§8)
+
+  /**
+   * §8 on a direct rebind carrier: the proof for the challenge behind `session_rebound`, under
+   * the tentative successor's upgrade secret.
+   */
+  onSuccessorChallenge(text: string): string | undefined {
+    const tentative = this.tentative;
+    if (tentative === undefined) return undefined;
+    return this.prove(text, tentative.secrets.directUpgradeSecret);
+  }
 
   upgradeInit(): string {
     return encodeMessage({
@@ -568,6 +624,10 @@ export class ClientSession {
   }
 
   onUpgradeChallenge(text: string): string | undefined {
+    return this.prove(text, this.directUpgradeSecret);
+  }
+
+  private prove(text: string, secret: Uint8Array): string | undefined {
     try {
       const message = parseDaemonMessage(text);
       if (message.type !== 'webtransport_upgrade_challenge') return undefined;
@@ -578,7 +638,7 @@ export class ClientSession {
         this.ids.daemonId,
         message.temp_peer_id,
       );
-      const proof = upgradeProof(this.directUpgradeSecret, payload);
+      const proof = upgradeProof(secret, payload);
       let proofHex = '';
       for (const byte of proof) proofHex += byte.toString(16).padStart(2, '0');
       return encodeMessage({ type: 'webtransport_upgrade_proof', proof_hex: proofHex });

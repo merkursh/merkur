@@ -3,13 +3,14 @@ import { isIpAddress } from '@merkur/shared';
 import { Effect, Match } from 'effect';
 import { Elysia, status, t } from 'elysia';
 import type { Logger } from '../../logger';
-import type { runServerProgram } from '../../runtime';
+import type { runServerProgram, ServerRuntimeContext } from '../../runtime';
 import type { AuthenticatedBrowser } from '../../services/auth-service';
 import {
   type SessionCancellationError,
   type SessionRenewalError,
   type SessionRequestDiagnostics,
   type SessionRequestError,
+  type SessionService,
   SessionServiceTag,
   type SessionStunError,
 } from '../../services/session-service';
@@ -34,6 +35,12 @@ const SessionCapabilityErrorResponses = {
   400: t.Object({ error: t.String() }),
   401: t.Object({ error: t.String() }),
   503: t.Object({ error: t.String() }),
+};
+
+/** An issuance route can also be refused for a conflicting session. */
+const SessionIssuanceErrorResponses = {
+  ...SessionCapabilityErrorResponses,
+  409: t.Object({ error: t.String() }),
 };
 
 const SessionBootstrapFields = {
@@ -151,6 +158,11 @@ function formatDuration(durationMs: number): string {
  * resolution as the rate-limit keys rather than the client-controlled end of
  * `X-Forwarded-For`.
  */
+/** The authenticated account and delegation a session request runs for. */
+function principal(context: { readonly userId: string; readonly delegationId: string }) {
+  return { userId: context.userId, delegationId: context.delegationId };
+}
+
 function extractBrowserIp(
   request: Request,
   server: RequestIpSource | null,
@@ -166,6 +178,38 @@ export function sessionRoutesPlugin({
   logger,
   trustedProxyHops,
 }: SessionRoutesOptions) {
+  /**
+   * An issuance route's answer. Its `server-timing` header reports the stages
+   * only for a request that reached success or same-user presence.
+   */
+  const timedIssuance = async <A>(
+    context: {
+      readonly request: Request;
+      readonly server: RequestIpSource | null;
+      readonly set: { headers: Record<string, string | number | string[]> };
+    },
+    eventName: string,
+    program: (
+      sessions: SessionService,
+      browserIp: string | null,
+      timings: SessionRequestDiagnostics,
+    ) => Effect.Effect<A, SessionRequestError, ServerRuntimeContext>,
+  ) => {
+    const { request, server, set } = context;
+    const startedAt = performance.now();
+    const timings: SessionRequestDiagnostics = {};
+    const browserIp = extractBrowserIp(request, server, trustedProxyHops);
+    const result = await runRouteEffect(
+      runServerProgram,
+      Effect.flatMap(SessionServiceTag, (sessions) => program(sessions, browserIp, timings)),
+      { logger, eventName, request, signal: request.signal, mapError: mapSessionRequestError },
+    );
+    set.headers[SERVER_TIMING_HEADER] = formatSessionRequestServerTiming(
+      performance.now() - startedAt,
+      timings.requestSucceeded || timings.sameUserPresenceEstablished ? timings : {},
+    );
+    return result;
+  };
   return new Elysia({ name: 'session-routes' }).group('/api', (api) =>
     api
       .use(authenticatedApiPlugin({ authorizeRequest }))
@@ -237,76 +281,26 @@ export function sessionRoutesPlugin({
         '/sessions/request',
         {
           body: SessionRequestBody,
-          response: {
-            200: SessionRequestWithEdgeResponse,
-            400: t.Object({ error: t.String() }),
-            401: t.Object({ error: t.String() }),
-            409: t.Object({ error: t.String() }),
-            503: t.Object({ error: t.String() }),
-          },
+          response: { 200: SessionRequestWithEdgeResponse, ...SessionIssuanceErrorResponses },
         },
-        async ({ body, set, userId, delegationId, request, server }) => {
-          const routeStartedAt = performance.now();
-          const stageTimings: SessionRequestDiagnostics = {};
-          const browserIp = extractBrowserIp(request, server, trustedProxyHops);
-
-          const program = Effect.flatMap(SessionServiceTag, (sessions) =>
-            sessions.request({ userId, delegationId }, body, browserIp, stageTimings),
-          );
-
-          const result = await runRouteEffect(runServerProgram, program, {
-            logger,
-            eventName: 'session_request_failed',
-            request,
-            signal: request.signal,
-            mapError: mapSessionRequestError,
-          });
-          set.headers[SERVER_TIMING_HEADER] = formatSessionRequestServerTiming(
-            performance.now() - routeStartedAt,
-            stageTimings.requestSucceeded || stageTimings.sameUserPresenceEstablished
-              ? stageTimings
-              : {},
-          );
-          return result;
-        },
+        (context) =>
+          timedIssuance(context, 'session_request_failed', (sessions, browserIp, timings) =>
+            sessions.request(principal(context), context.body, browserIp, timings),
+          ),
       )
       .post(
         '/sessions/resume',
         {
           body: SessionResumeBody,
-          response: {
-            200: SessionResumeResponse,
-            400: t.Object({ error: t.String() }),
-            401: t.Object({ error: t.String() }),
-            409: t.Object({ error: t.String() }),
-            503: t.Object({ error: t.String() }),
-          },
+          response: { 200: SessionResumeResponse, ...SessionIssuanceErrorResponses },
         },
-        async ({ body, set, userId, delegationId, request, server }) => {
-          // The daemon decides: while it holds the lineage it installs nothing
-          // and this answers with that lineage's renewal; otherwise a fresh
-          // issuance, and the lineage's own issuance is retired.
-          const routeStartedAt = performance.now();
-          const stageTimings: SessionRequestDiagnostics = {};
-          const browserIp = extractBrowserIp(request, server, trustedProxyHops);
-          const program = Effect.flatMap(SessionServiceTag, (sessions) =>
-            sessions.resume({ userId, delegationId }, body, browserIp, stageTimings),
-          );
-          const result = await runRouteEffect(runServerProgram, program, {
-            logger,
-            eventName: 'session_resume_failed',
-            request,
-            signal: request.signal,
-            mapError: mapSessionRequestError,
-          });
-          set.headers[SERVER_TIMING_HEADER] = formatSessionRequestServerTiming(
-            performance.now() - routeStartedAt,
-            stageTimings.requestSucceeded || stageTimings.sameUserPresenceEstablished
-              ? stageTimings
-              : {},
-          );
-          return result;
-        },
+        // The daemon decides: while it holds the lineage it installs nothing
+        // and this answers with that lineage's renewal; otherwise a fresh
+        // issuance, and the lineage's own issuance is retired.
+        (context) =>
+          timedIssuance(context, 'session_resume_failed', (sessions, browserIp, timings) =>
+            sessions.resume(principal(context), context.body, browserIp, timings),
+          ),
       )
       .post(
         '/sessions/request/cancel',

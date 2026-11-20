@@ -2999,6 +2999,43 @@ async fn run(host: Host) -> Result<(), Box<dyn std::error::Error>> {
                             &network_state, &mut registry.peers, &effective_peer_id,
                             ingress.lane, now_ms_since(start_instant),
                         ).await;
+                    } else if msg.channel_id == CHANNEL_CTRL
+                        && msg.edge_ingress.is_none()
+                        && webtransport::connection_id_of(&msg.peer_node_id).is_some()
+                        && !registry.wt_temp_to_real.contains_key(&*msg.peer_node_id)
+                        && !is_webtransport_upgrade_ctrl_message(&msg, &registry.wt_temp_to_real)
+                    {
+                        let record = direct_candidate_record(
+                            &msg.peer_node_id, &msg.payload, &mut registry.direct_candidates, &wt_state,
+                        ).await;
+                        let refuse = match record {
+                            Some((browser, reply, first)) => {
+                                let now_ms = now_ms_since(start_instant);
+                                let action = handle_signaling_message(
+                                    &browser, &msg.peer_node_id, &msg.payload, &session_authority,
+                                    &user_authorization, &wt_state, &network_state, &event_tx,
+                                    &mut rebind_telemetry, &mut registry, &mut terminal, now_ms,
+                                    &daemon_identity, None, &daemon_static,
+                                    now_ms - last_control_lease_at_ms
+                                        < session::policy::SessionPolicy::REBIND_CONTROL_FRESHNESS_MS as f64,
+                                    &identity_completion_tx, Some(&reply),
+                                ).await;
+                                flush_now |= action.wake_display_flush;
+                                first && !reply.answered()
+                            }
+                            None => !registry.direct_candidates.contains_key(&*msg.peer_node_id),
+                        };
+                        if refuse {
+                            // Unproven: the connection got its one record.
+                            if let Some(candidate) = registry.direct_candidates.remove(&*msg.peer_node_id) {
+                                candidate.reply.close();
+                            }
+                            if let Some(wt) = &wt_state {
+                                webtransport::close_peer_if_current(
+                                    wt, &msg.peer_node_id, msg.connection_id, b"direct-candidate-unproven",
+                                ).await;
+                            }
+                        }
                     } else if is_signaling_message(&msg)
                         || is_webtransport_upgrade_ctrl_message(&msg, &registry.wt_temp_to_real)
                     {
@@ -3490,15 +3527,7 @@ async fn run(host: Host) -> Result<(), Box<dyn std::error::Error>> {
                             });
                             if !current { break 'lane_event; }
                             match message.payload {
-                                None => {
-                                    if let Some(peer) = registry.peers.get_mut(peer_id.as_ref())
-                                        && peer.rebind.as_ref().and_then(|r| r.in_flight.as_ref())
-                                            .and_then(|f| f.candidate.as_ref()).and_then(std::sync::Weak::upgrade)
-                                            .is_some_and(|owner| Arc::ptr_eq(&owner, &message.reply)) {
-                                        if let Some(rebind) = peer.rebind.as_mut() { rebind.in_flight = None; }
-                                        peer.noise_handshake = None;
-                                    }
-                                }
+                                None => retire_candidate_flight(&mut registry.peers, &peer_id, &message.reply),
                                 Some(payload) if !message.reply.is_closed() => {
                                     let now_ms = now_ms_since(start_instant);
                                     let action = handle_signaling_message(
@@ -4776,8 +4805,13 @@ async fn handle_direct_webtransport_disconnected_event(
         peers,
         parked: parked_peers,
         edge_dials,
+        direct_candidates,
         ..
     } = registry;
+    if let Some(candidate) = direct_candidates.remove(peer_id.as_str()) {
+        candidate.reply.close();
+        retire_candidate_flight(peers, &candidate.browser, &candidate.reply);
+    }
     let real_id = wt_temp_to_real
         .remove(&peer_id)
         .unwrap_or_else(|| Arc::from(peer_id.as_str()));
@@ -5026,7 +5060,7 @@ async fn handle_signaling_message(
                     .as_ref()
                     .map(|identity| identity.daemon_id().to_string())
                     .unwrap_or_default();
-                let _admission = crate::session::rebind_flow::handle_session_rebind(
+                let admission = crate::session::rebind_flow::handle_session_rebind(
                     effective_peer_id,
                     request,
                     peers,
@@ -5040,6 +5074,32 @@ async fn handle_signaling_message(
                     candidate,
                 )
                 .await;
+                if matches!(
+                    admission,
+                    crate::session::rebind_flow::RebindAdmission::Accepted
+                ) && let Some(candidate) = candidate.filter(|candidate| candidate.is_direct())
+                {
+                    crate::session::wt_upgrade_flow::challenge_direct_candidate(
+                        raw_peer_id,
+                        effective_peer_id,
+                        candidate,
+                        daemon_identity,
+                        peers,
+                        wt_upgrade_pending,
+                        now_ms,
+                    );
+                }
+            }
+        }
+        ClientSignal::SessionRebindJoin(message) => {
+            if let (Some(candidate), Some(identity)) = (candidate, daemon_identity.as_ref()) {
+                crate::session::reconcile_flow::join(
+                    effective_peer_id,
+                    identity.daemon_id(),
+                    message,
+                    peers,
+                    candidate,
+                );
             }
         }
         ClientSignal::SessionAuth(message) => {
@@ -6929,6 +6989,16 @@ struct PeerRegistry {
     wt_temp_to_real: HashMap<String, Arc<str>>,
     /// In-flight direct-WebTransport upgrades, keyed by temporary id.
     wt_upgrade_pending: HashMap<String, WtUpgradePending>,
+    /// Direct connections carrying a rebind before their upgrade, keyed by
+    /// the `wt-pending-` id their challenge names.
+    direct_candidates: HashMap<Arc<str>, DirectCandidate>,
+}
+
+/// A direct connection answering a rebind before its upgrade: the lineage its
+/// first flight named, and the reply owner its flights are answered through.
+struct DirectCandidate {
+    browser: Arc<str>,
+    reply: Arc<edge_candidate::CandidateReply>,
 }
 
 impl PeerRegistry {
@@ -6940,7 +7010,87 @@ impl PeerRegistry {
             edge_dials: HashMap::new(),
             wt_temp_to_real: HashMap::new(),
             wt_upgrade_pending: HashMap::new(),
+            direct_candidates: HashMap::new(),
         }
+    }
+}
+
+/// A record on a direct connection's control stream before its upgrade: one
+/// of a rebind's flights, answered on that connection. The first must name a
+/// lineage under its MAC (a rebind, reconcile or renewal) and is the only
+/// record an unproven connection gets: the caller closes it unless that
+/// record was answered. Returns whose lineage the record is for, its reply
+/// owner, and whether it is the first.
+async fn direct_candidate_record(
+    temp_peer_id: &Arc<str>,
+    payload: &[u8],
+    direct_candidates: &mut HashMap<Arc<str>, DirectCandidate>,
+    wt_state: &Option<Arc<RwLock<WebTransportState>>>,
+) -> Option<(Arc<str>, Arc<edge_candidate::CandidateReply>, bool)> {
+    let signal = ClientSignal::admit(payload).ok()?;
+    if let Some(known) = direct_candidates.get(temp_peer_id) {
+        return matches!(
+            signal,
+            ClientSignal::SessionRebind(_)
+                | ClientSignal::RebindFinal(_)
+                | ClientSignal::SessionRebindReconcile(_)
+                | ClientSignal::SessionRenew(_)
+        )
+        .then(|| (Arc::clone(&known.browser), Arc::clone(&known.reply), false));
+    }
+    let browser = if let ClientSignal::SessionRebind(message) = &signal {
+        &message.browser_node_id
+    } else if let ClientSignal::SessionRebindReconcile(message) = &signal {
+        &message.browser_node_id
+    } else if let ClientSignal::SessionRenew(message) = &signal {
+        &message.browser_node_id
+    } else {
+        return None;
+    };
+    let (control, address) = {
+        let state = wt_state.as_ref()?.read().await;
+        (
+            state
+                .peer_connections
+                .get(&**temp_peer_id)?
+                .senders
+                .ctrl
+                .clone(),
+            state.sessions.get(&**temp_peer_id)?.remote_address().ip(),
+        )
+    };
+    let browser: Arc<str> = Arc::from(browser.as_str());
+    let reply = edge_candidate::CandidateReply::direct(address, control);
+    direct_candidates.insert(
+        Arc::clone(temp_peer_id),
+        DirectCandidate {
+            browser: Arc::clone(&browser),
+            reply: Arc::clone(&reply),
+        },
+    );
+    Some((browser, reply, true))
+}
+
+/// A candidate's carrier ended: an attempt it owned ends with it, so a
+/// retransmission on another carrier is answered afresh.
+fn retire_candidate_flight(
+    peers: &mut PeerMap,
+    peer_id: &str,
+    reply: &Arc<edge_candidate::CandidateReply>,
+) {
+    if let Some(peer) = peers.get_mut(peer_id)
+        && peer
+            .rebind
+            .as_ref()
+            .and_then(|r| r.in_flight.as_ref())
+            .and_then(|f| f.candidate.as_ref())
+            .and_then(std::sync::Weak::upgrade)
+            .is_some_and(|owner| Arc::ptr_eq(&owner, reply))
+    {
+        if let Some(rebind) = peer.rebind.as_mut() {
+            rebind.in_flight = None;
+        }
+        peer.noise_handshake = None;
     }
 }
 

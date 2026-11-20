@@ -44,6 +44,7 @@ rule Setup:
       DhSecret(~sr) ]->
     [ !Lin(~L, ~sid, $BN, $D, ~sr), !GenesisSecret(~L, RS),
       BSt(~L, %1, RS, 'idle'), DSt(~L, %1, RS, 'idle'),
+      !BHeld(~L, %1, RS), !DHeld(~L, %1, RS),
       !LineageSecret(~L, RS), !DhKey(~sr),
       Out(<~L, ~sid, 'g'^~sr>) ]
 
@@ -192,7 +193,7 @@ rule Browser_Rebind_Answer:
       In(<rdn, rct, m2, mac(<'ranswer', resp, m2>, h(<'mk', RS>))>) ]
   --[ BUse(L, %gen, RS), BrowserRebindRunning(L, %gen, A, RS2),
       BrowserRebindKey(L, %gen, A, kt) ]->
-    [ BSt(L, %gen, RS, <'pend', A, RS2, kt>),
+    [ BSt(L, %gen, RS, <'pend', A, RS2, kt>), !BTentative(L, %gen, A, RS2),
       Out(<m3, fmac>) ]
 
 // The daemon's one commit point: final MAC under the held successor and the
@@ -209,7 +210,7 @@ rule Daemon_Rebind_Final:
       In(<m3, mac(<'final', A, m3>, h(<'mk', RS2>))>) ]
   --[ DUse(L, %gen, RS), DaemonRebindCommit(L, %gen, A, kt),
       DLineage(L, %gen %+ %1, RS2), SecretOf(L, RS2) ]->
-    [ DSt(L, %gen %+ %1, RS2, 'idle'), !LineageSecret(L, RS2) ]
+    [ DSt(L, %gen %+ %1, RS2, 'idle'), !DHeld(L, %gen %+ %1, RS2), !LineageSecret(L, RS2) ]
 
 // Reconciliation query: fresh nonce, identities, lineage, incumbent
 // generation and exact attempt, proven under both possible secrets.
@@ -273,7 +274,7 @@ rule Browser_Rebind_Promote:
       In(mac(<'recresp', h(q), %gen %+ %1>, h(<'mk', RS2>))) ]
   --[ BUse(L, %gen, RS), BrowserRebindCommit(L, %gen, A, kt),
       Lineage(L, %gen %+ %1, RS2), SecretOf(L, RS2) ]->
-    [ BSt(L, %gen %+ %1, RS2, 'idle'), !LineageSecret(L, RS2) ]
+    [ BSt(L, %gen %+ %1, RS2, 'idle'), !BHeld(L, %gen %+ %1, RS2), !LineageSecret(L, RS2) ]
 
 // A verified incumbent acknowledgement abandons the tentative successor.
 #ifdef EXEC_MIN
@@ -285,6 +286,91 @@ rule Browser_Rebind_Cancelled:
       In(mac(<'recresp', h(q), %gen>, h(<'mk', RS>))) ]
   --[ BUse(L, %gen, RS), BrowserRebindCancelled(L, %gen, A) ]->
     [ BSt(L, %gen, RS, 'idle') ]
+#endif
+
+// ---------------------------------------------------------------------------
+// Direct carrier and join
+//
+// A rebind's flights may ride a direct connection instead of the edge
+// candidate. Carriers are the adversary's network either way; what the code
+// adds is a binding of that connection and a selection of the edge candidate.
+// Both run only beside the full theory: EXEC_MIN drops them. They read the
+// generations each end committed (!BHeld, !DHeld) and the browser's tentative
+// successors (!BTentative) instead of the state loops, which over-approximates:
+// either end may act for any generation it ever held, never only the current
+// one, so what holds here holds for the code's narrower rule.
+
+// The daemon challenges a direct connection t with a fresh nonce cc, behind
+// its answer there. Any connection can be challenged.
+#ifdef EXEC_MIN
+#else
+rule Daemon_Direct_Challenge:
+    [ Fr(~cc), Fr(~t) ]
+  -->
+    [ !DChallenge(~cc, ~t), Out(<~cc, ~t>) ]
+#endif
+
+// The browser answers a challenge behind its final, under the tentative
+// successor's upgrade secret. The model derives that secret from RS2, which
+// gives an adversary holding RS2 the upgrade secret too: more power than the
+// code's sibling expansion grants, so what holds here holds there.
+#ifdef EXEC_MIN
+#else
+rule Browser_Direct_Prove:
+    let DU = h(<'hdu', RS2>)
+    in
+    [ !BTentative(L, gen, A, RS2), !Lin(L, sid, BN, D, sr), In(<cc, t>) ]
+  --[ BrowserProve(L, t, DU) ]->
+    [ Out(mac(<'upg', cc, sid, BN, D, t>, DU)) ]
+#endif
+
+// The daemon binds a challenged connection only at a committed generation,
+// under that generation's upgrade secret.
+#ifdef EXEC_MIN
+#else
+rule Daemon_Direct_Bind:
+    let DU = h(<'hdu', RS>)
+    in
+    [ !DHeld(L, %gen, RS), !Lin(L, sid, BN, D, sr), !DChallenge(cc, t),
+      In(mac(<'upg', cc, sid, BN, D, t>, DU)) ]
+  --[ DaemonBind(L, %gen, t, DU) ]->
+    [ ]
+#endif
+
+// The browser joins an edge candidate with routing nonce cn to the
+// generation it holds, under that generation's secret.
+#ifdef EXEC_MIN
+#else
+rule Browser_Join:
+    let j = <'join', sid, BN, D, L, %gen, ~cn>
+    in
+    [ !BHeld(L, %gen, RS), !Lin(L, sid, BN, D, sr), Fr(~cn) ]
+  --[ BrowserJoin(L, %gen, ~cn) ]->
+    [ !BJoin(L, %gen, ~cn, j, RS),
+      Out(<~cn, mac(<'joinmac', j>, h(<'mk', RS>))>) ]
+#endif
+
+// The edge, the adversary, forwards the routing nonce of the candidate the
+// join arrived on. The daemon selects that candidate if the join verifies
+// over that nonce under a generation it committed.
+#ifdef EXEC_MIN
+#else
+rule Daemon_Join:
+    let j = <'join', sid, BN, D, L, %gen, cn>
+    in
+    [ !DHeld(L, %gen, RS), !Lin(L, sid, BN, D, sr),
+      In(<cn, mac(<'joinmac', j>, h(<'mk', RS>))>) ]
+  --[ DaemonSelect(L, %gen, cn) ]->
+    [ Out(mac(<'joined', h(j)>, h(<'mk', RS>))) ]
+#endif
+
+// The browser takes the candidate as signaling only on the daemon's answer.
+#ifdef EXEC_MIN
+#else
+rule Browser_Joined:
+    [ !BJoin(L, %gen, cn, j, RS), In(mac(<'joined', h(j)>, h(<'mk', RS>))) ]
+  --[ BrowserJoined(L, %gen, cn) ]->
+    [ ]
 #endif
 
 // ===========================================================================
@@ -357,7 +443,7 @@ prio:
 prio:
   regex "^!KU[(] h[(]<'(mk|split|ck3|psk|rkdf|hyb|du|rs)'"
 prio:
-  regex "^!KU[(] mac[(]<'(final|recresp|ranswer)'"
+  regex "^!KU[(] mac[(]<'(final|recresp|ranswer|joinmac|joined|upg)'"
 prio:
   regex "^!LineageSecret[(]"
 prio:
@@ -395,6 +481,30 @@ deprio:
   regex "^!KU[(]"
 deprio:
   regex "^(Lineage|SecretOf|DUse|BUse)[(]"
+deprio:
+  regex "^(DSt|BSt)[(]"
+
+// `held` is for the direct-carrier and join lemmas: it resolves the persistent
+// records those rules read (which generation an end held, the join it made,
+// the challenge), then the MAC the conclusion rests on and the chaining
+// secret under it, and never unrolls a state loop, which those rules do not use.
+
+tactic: held
+presort: s
+prio:
+  regex "^!(BHeld|DHeld|BJoin|BTentative|DChallenge)[(]"
+prio:
+  regex "^!KU[(] mac[(]<'(joined|joinmac|upg)'"
+prio:
+  regex "^!KU[(] h[(]<'(hrs|mk|hdu)'"
+prio:
+  regex "∥"
+prio:
+  regex "^!LineageSecret[(]"
+deprio:
+  regex "^!KU[(]"
+deprio:
+  regex "^(D?Lineage|SecretOf|DUse|BUse)[(]"
 deprio:
   regex "^(DSt|BSt)[(]"
 
@@ -1766,6 +1876,62 @@ lemma agreement_cancel [heuristic={auth}, hide_lemma=d_order, hide_lemma=b_order
      BrowserRebindCancelled(L, gen, A) @ #i
      ==> (Ex #j. DaemonReconcileCancel(L, gen, A) @ #j & #j < #i)
        | (Ex #j. DaemonReconcileIdle(L, gen, A) @ #j & #j < #i)
+       | (Ex #r. LineageReveal(L) @ #r)
+       | ((Ex #r. DhBreak() @ #r) & (Ex #s. KemBreak() @ #s))"
+
+// --- Direct carrier and join -------------------------------------------------
+
+// An honest join selects its candidate and the browser hears so.
+lemma exec_join:
+  exists-trace
+  "Ex L cn #j #s #a.
+     BrowserJoin(L, %1, cn) @ #j & DaemonSelect(L, %1, cn) @ #s &
+     BrowserJoined(L, %1, cn) @ #a
+     & not (Ex #r. LineageReveal(L) @ #r)
+     & not (Ex #r. DhBreak() @ #r) & not (Ex #s2. KemBreak() @ #s2)"
+
+// A rebind whose browser proved a challenged connection behind its final
+// binds that connection once the daemon commits.
+lemma exec_direct_bind:
+  exists-trace
+  "Ex L t DU A kt #c #p #b.
+     DaemonRebindCommit(L, %1, A, kt) @ #c & BrowserProve(L, t, DU) @ #p &
+     DaemonBind(L, %1 %+ %1, t, DU) @ #b &
+     (All l1 l2 #a #b2. Setup(l1) @ #a & Setup(l2) @ #b2 ==> #a = #b2) &
+     not (Ex l g #r. BrowserRebindAbandon(l, g) @ #r) &
+     not (Ex l g a #r. BrowserRebindCancelled(l, g, a) @ #r) &
+     not (Ex l g a #r. DaemonRebindAbandon(l, g, a) @ #r) &
+     not (Ex l g a #r. DaemonReconcileCancel(l, g, a) @ #r) &
+     not (Ex l g a #r. DaemonReconcileIdle(l, g, a) @ #r) &
+     not (Ex l #r. LineageReveal(l) @ #r) &
+     not (Ex #r. DhBreak() @ #r) & not (Ex #r. KemBreak() @ #r)"
+
+// The daemon binds a direct connection only to the browser's proof for that
+// exact connection, under the upgrade secret of the generation the daemon
+// committed: a proof made for another connection, or under another
+// generation, binds nothing.
+lemma direct_binding [heuristic={held}, hide_lemma=d_order, hide_lemma=b_order, hide_lemma=d_created_order, hide_lemma=b_created_order]:
+  "All L gen t DU #i.
+     DaemonBind(L, gen, t, DU) @ #i
+     ==> (Ex #j. BrowserProve(L, t, DU) @ #j & #j < #i)
+       | (Ex #r. LineageReveal(L) @ #r)
+       | ((Ex #r. DhBreak() @ #r) & (Ex #s. KemBreak() @ #s))"
+
+// The daemon selects an edge candidate only for a join the browser made for
+// that candidate's nonce at that generation.
+lemma join_selection [heuristic={held}, hide_lemma=d_order, hide_lemma=b_order, hide_lemma=d_created_order, hide_lemma=b_created_order]:
+  "All L gen cn #i.
+     DaemonSelect(L, gen, cn) @ #i
+     ==> (Ex #j. BrowserJoin(L, gen, cn) @ #j & #j < #i)
+       | (Ex #r. LineageReveal(L) @ #r)
+       | ((Ex #r. DhBreak() @ #r) & (Ex #s. KemBreak() @ #s))"
+
+// The browser takes a joined candidate as signaling only after the daemon
+// selected exactly that candidate at that generation.
+lemma join_agreement [heuristic={held}, hide_lemma=d_order, hide_lemma=b_order, hide_lemma=d_created_order, hide_lemma=b_created_order]:
+  "All L gen cn #i.
+     BrowserJoined(L, gen, cn) @ #i
+     ==> (Ex #j. DaemonSelect(L, gen, cn) @ #j & #j < #i)
        | (Ex #r. LineageReveal(L) @ #r)
        | ((Ex #r. DhBreak() @ #r) & (Ex #s. KemBreak() @ #s))"
 

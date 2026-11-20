@@ -37,7 +37,7 @@ use merkur_wire::signaling::{
     WebtransportUpgradeProof, webtransport_upgrade_proof_payload,
 };
 
-use super::{Action, ConnId, Phase, Session};
+use super::{Action, CandidateStage, ConnId, Phase, Session};
 use crate::hex;
 use crate::liveness::PathKind;
 
@@ -143,6 +143,27 @@ struct Upgrade {
     temp_peer_id: Option<String>,
 }
 
+/// The last endpoint on the daemon's own listener this client adopted: a
+/// rebind dials it beside the edge, and its flights ride whichever connects
+/// first.
+#[derive(Clone, Copy)]
+pub(super) struct DirectHint {
+    endpoint: Endpoint,
+    kind: CandidateKind,
+    nat_type: NatType,
+}
+
+/// A rebind's direct connection to [`DirectHint`]'s endpoint, and the
+/// upgrade challenge the daemon answered its rebind with there.
+pub(super) struct DirectDial {
+    pub(super) conn: ConnId,
+    hint: DirectHint,
+    pub(super) connected: bool,
+    /// `(nonce_hex, temp_peer_id)`.
+    challenge: Option<(String, String)>,
+    pub(super) proof_sent: bool,
+}
+
 struct Adopted {
     conn: ConnId,
     kind: CandidateKind,
@@ -209,6 +230,8 @@ pub(super) struct Direct {
     path: Option<Adopted>,
     probe: DirectProbe,
     admission_done: Option<u64>,
+    /// Outlives every lineage; a manifest under another certificate ends it.
+    hint: Option<DirectHint>,
 }
 
 impl Direct {
@@ -692,6 +715,15 @@ impl Session {
                 self.actions.push_back(Action::Close { conn: upgrade.conn });
             }
         }
+        // The daemon serves another certificate now: the remembered endpoint
+        // no longer answers under its pin.
+        if self
+            .direct
+            .hint
+            .is_some_and(|hint| hint.endpoint.cert_hash != cert_hash)
+        {
+            self.direct.hint = None;
+        }
         self.direct.manifest = Some(Manifest {
             generation,
             cert_hash,
@@ -1020,7 +1052,10 @@ impl Session {
             temp_peer_id: path.temp_peer_id,
             mac: String::new(),
         });
-        if let (Some(lanes), Some(notice)) = (&self.lanes, notice) {
+        if let (Some(lanes), Some(notice)) = (
+            self.lanes.as_ref().filter(|lanes| lanes.signaling_up),
+            notice,
+        ) {
             self.actions.push_back(Action::SendReliable {
                 conn: lanes.signaling,
                 channel: merkur_wire::protocol::CHANNEL_SIGNALING,
@@ -1159,32 +1194,20 @@ impl Session {
                 else {
                     return self.fail_upgrade(now_ms, Stage::Challenge, "invalid");
                 };
-                let (Phase::Established(established), Some(issued)) =
-                    (&self.phase, self.issued.as_ref())
-                else {
+                let Phase::Established(established) = &self.phase else {
                     return self.fail_upgrade(now_ms, Stage::Challenge, "invalid");
                 };
-                let proof_payload = zeroize::Zeroizing::new(webtransport_upgrade_proof_payload(
-                    &nonce_hex,
-                    &issued.session_id,
-                    &self.config.browser_node_id,
-                    &self.daemon_id,
-                    &temp_peer_id,
-                ));
-                let Ok(proof) = merkur_e2e::hmac_sha512(
+                let Some(proof) = self.upgrade_proof(
                     &*established.direct_upgrade_secret,
-                    proof_payload.as_bytes(),
+                    &nonce_hex,
+                    &temp_peer_id,
                 ) else {
                     return self.fail_upgrade(now_ms, Stage::Challenge, "crypto");
                 };
-                let proof = zeroize::Zeroizing::new(proof);
-                let signal = ClientSignal::WebtransportUpgradeProof(WebtransportUpgradeProof {
-                    proof_hex: hex(&*proof),
-                });
                 self.actions.push_back(Action::SendReliable {
                     conn,
                     channel: CHANNEL_CTRL,
-                    payload: signal.to_json().into_bytes(),
+                    payload: proof,
                 });
                 if let Some(upgrade) = self.direct.upgrade.as_mut() {
                     upgrade.stage = Stage::Ack;
@@ -1198,6 +1221,7 @@ impl Session {
                 }
                 let Some(Upgrade {
                     conn,
+                    endpoint,
                     kind,
                     nat_type,
                     report,
@@ -1207,6 +1231,16 @@ impl Session {
                 else {
                     return;
                 };
+                // Only the daemon's own listener outlives a lineage: a router
+                // admission is prepared for one manifest, and a native pair
+                // only for the binding that checked it.
+                if !self.direct.native && endpoint.admission == 0 {
+                    self.direct.hint = Some(DirectHint {
+                        endpoint,
+                        kind,
+                        nat_type,
+                    });
+                }
                 self.direct.path = Some(Adopted {
                     conn,
                     kind,
@@ -1225,6 +1259,140 @@ impl Session {
                 self.report_direct("selected", Some(kind), nat_type, report, None);
             }
         }
+    }
+
+    /// `webtransport_upgrade_proof` for the challenge `nonce_hex` that named
+    /// this attachment `temp_peer_id`, under `secret`.
+    fn upgrade_proof(&self, secret: &[u8], nonce_hex: &str, temp_peer_id: &str) -> Option<Vec<u8>> {
+        let issued = self.issued.as_ref()?;
+        let payload = zeroize::Zeroizing::new(webtransport_upgrade_proof_payload(
+            nonce_hex,
+            &issued.session_id,
+            &self.config.browser_node_id,
+            &self.daemon_id,
+            temp_peer_id,
+        ));
+        let proof =
+            zeroize::Zeroizing::new(merkur_e2e::hmac_sha512(secret, payload.as_bytes()).ok()?);
+        let signal = ClientSignal::WebtransportUpgradeProof(WebtransportUpgradeProof {
+            proof_hex: hex(&*proof),
+        });
+        Some(signal.to_json().into_bytes())
+    }
+
+    /// Dial the remembered endpoint beside a rebind's edge attachment.
+    pub(super) fn dial_direct_hint(&mut self) -> Option<DirectDial> {
+        let hint = self.direct.hint.filter(|_| !self.config.relay_only)?;
+        let conn = self.next_conn_id();
+        self.actions.push_back(Action::DialDirect {
+            conn,
+            addr: hint.endpoint.addr,
+            cert_hash: hint.endpoint.cert_hash,
+            binding: hint.endpoint.binding,
+            admission: 0,
+        });
+        Some(DirectDial {
+            conn,
+            hint,
+            connected: false,
+            challenge: None,
+            proof_sent: false,
+        })
+    }
+
+    /// The daemon challenged the direct connection a rebind rides, behind its
+    /// answer there. The first challenge stands for the connection.
+    pub(super) fn on_direct_dial_challenge(&mut self, nonce_hex: String, temp_peer_id: String) {
+        if let Some(dial) = self
+            .candidate
+            .as_mut()
+            .and_then(|candidate| candidate.direct_dial.as_mut())
+            && dial.challenge.is_none()
+        {
+            dial.challenge = Some((nonce_hex, temp_peer_id));
+        }
+        self.prove_direct_dial();
+    }
+
+    /// Answer the direct connection's challenge once the successor exists,
+    /// under the successor's upgrade secret and behind its final: the proof
+    /// binds the connection only once the daemon commits that successor.
+    pub(super) fn prove_direct_dial(&mut self) {
+        let Some(candidate) = self.candidate.as_ref() else {
+            return;
+        };
+        let (Some(dial), CandidateStage::Committing { successor, .. }) =
+            (candidate.direct_dial.as_ref(), &candidate.stage)
+        else {
+            return;
+        };
+        let Some((nonce_hex, temp_peer_id)) = dial
+            .challenge
+            .as_ref()
+            .filter(|_| !dial.proof_sent && candidate.flight == Some(dial.conn))
+        else {
+            return;
+        };
+        let Some(proof) =
+            self.upgrade_proof(&*successor.direct_upgrade_secret, nonce_hex, temp_peer_id)
+        else {
+            return;
+        };
+        let conn = dial.conn;
+        self.actions.push_back(Action::SendReliable {
+            conn,
+            channel: CHANNEL_CTRL,
+            payload: proof,
+        });
+        if let Some(dial) = self
+            .candidate
+            .as_mut()
+            .and_then(|candidate| candidate.direct_dial.as_mut())
+        {
+            dial.proof_sent = true;
+        }
+    }
+
+    /// The successor committed. The rebind's direct connection awaits the
+    /// acknowledgement of the proof it already sent, or, connected beside
+    /// an edge that carried the flights, runs the ordinary upgrade; one that
+    /// can do neither closes.
+    pub(super) fn adopt_direct_dial(
+        &mut self,
+        now_ms: u64,
+        dial: DirectDial,
+        flights_direct: bool,
+    ) {
+        let (stage, deadline_ms, temp_peer_id) = if dial.proof_sent {
+            (
+                Stage::Ack,
+                now_ms + ACK_TIMEOUT_MS,
+                dial.challenge.map(|(_, temp_peer_id)| temp_peer_id),
+            )
+        } else if dial.connected && !flights_direct {
+            let init = ClientSignal::WebtransportUpgradeInit(WebtransportUpgradeInit {
+                browser_node_id: self.config.browser_node_id.clone(),
+            });
+            self.actions.push_back(Action::SendReliable {
+                conn: dial.conn,
+                channel: CHANNEL_CTRL,
+                payload: init.to_json().into_bytes(),
+            });
+            (Stage::Challenge, now_ms + CHALLENGE_TIMEOUT_MS, None)
+        } else {
+            self.actions.push_back(Action::Close { conn: dial.conn });
+            return;
+        };
+        self.direct.upgrade = Some(Upgrade {
+            conn: dial.conn,
+            endpoint: dial.hint.endpoint,
+            kind: dial.hint.kind,
+            stage,
+            deadline_ms,
+            nat_type: dial.hint.nat_type,
+            report: Vec::new(),
+            temp_peer_id,
+        });
     }
 
     /// The winner's authenticated upgrade failed: it is spent here, and what
@@ -1252,7 +1420,7 @@ impl Session {
         self.refresh_direct(now_ms);
     }
 
-    fn finish_admission(&mut self) {
+    pub(super) fn finish_admission(&mut self) {
         if self.direct.native {
             return;
         }
@@ -1266,7 +1434,7 @@ impl Session {
         {
             return;
         }
-        let Some(lanes) = &self.lanes else {
+        let Some(lanes) = self.lanes.as_ref().filter(|lanes| lanes.signaling_up) else {
             return;
         };
         let generation = manifest.generation;
@@ -1327,7 +1495,9 @@ impl Session {
         {
             return;
         }
-        let Some(lanes) = self.lanes.as_ref() else {
+        // Nothing carries it without a live signaling attachment, and a joining
+        // edge candidate carries nothing until its join is answered.
+        let Some(lanes) = self.lanes.as_ref().filter(|lanes| lanes.signaling_up) else {
             return;
         };
         let (stage, reason) = admission.unwrap_or(("none", "none"));

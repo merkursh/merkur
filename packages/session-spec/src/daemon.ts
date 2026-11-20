@@ -14,6 +14,10 @@ import {
   genesisCombiner,
   genesisRequestPreamble,
   genesisResponseTranscript,
+  JOIN_REQUEST_MAC,
+  JOIN_RESPONSE_MAC,
+  joinRequestTranscript,
+  joinResponseTranscript,
   lineageDigest,
   REBIND_REFUSAL_MAC,
   REBIND_REQUEST_MAC,
@@ -79,9 +83,13 @@ export interface Offer {
   readonly ek: Uint8Array;
 }
 
+/**
+ * A rebind candidate carrier. An edge candidate's routing nonce is the one the edge forwarded; a
+ * direct attachment before its upgrade has none (§9.10).
+ */
 export interface Candidate {
   readonly id: string;
-  readonly routingNonce: Uint8Array;
+  readonly routingNonce: Uint8Array | undefined;
 }
 
 export const AUTH_FAILED = encodeMessage({ type: 'auth_failed', reason: 'session_rejected' });
@@ -202,6 +210,8 @@ export class Daemon {
         return this.onRebind(peerId, message, candidate);
       case 'session_rebind_reconcile':
         return this.onReconcile(peerId, message);
+      case 'session_rebind_join':
+        return this.onJoin(peerId, message, candidate);
       case 'session_renew':
         return this.onRenew(peerId, message);
       default:
@@ -408,7 +418,9 @@ export class Daemon {
     const candidate = via?.id;
     if (via !== undefined) {
       this.openCandidates.add(via.id);
-      if (!ctEqual(message.client_nonce, via.routingNonce)) return undefined;
+      if (via.routingNonce !== undefined && !ctEqual(message.client_nonce, via.routingNonce)) {
+        return undefined;
+      }
       const owner = peer.inFlight?.candidate;
       if (owner !== undefined && owner !== via.id && this.openCandidates.has(owner)) {
         return undefined;
@@ -572,6 +584,37 @@ export class Daemon {
     });
   }
 
+  // --------------------------------------------------------------------------- §9.10 join
+
+  private onJoin(
+    peerId: string,
+    message: Extract<ClientMessage, { type: 'session_rebind_join' }>,
+    via: Candidate | undefined,
+  ): string | undefined {
+    const routingNonce = via?.routingNonce;
+    if (via === undefined || routingNonce === undefined) return undefined;
+    this.openCandidates.add(via.id);
+    const established = this.established(peerId, message);
+    if (established === undefined) return undefined;
+    const { peer, lineage } = established;
+    this.expireAttempt(peer);
+    if (peer.inFlight !== undefined) return undefined;
+    const m = BigInt(message.rebind_counter);
+    if (m !== lineage.counter) return undefined;
+    const transcript = joinRequestTranscript(
+      { sessionId: message.session_id, browserNodeId: peerId, daemonId: this.config.daemonId },
+      lineage.lineage,
+      m,
+      routingNonce,
+    );
+    if (!verifyChainMac(lineage.rs, JOIN_REQUEST_MAC, transcript, message.mac)) return undefined;
+    return encodeMessage({
+      type: 'session_rebind_joined',
+      rebind_counter: Number(m),
+      mac: chainMac(lineage.rs, JOIN_RESPONSE_MAC, joinResponseTranscript(transcript)),
+    });
+  }
+
   // -------------------------------------------------------------------------- §11 renewal
 
   private onRenew(
@@ -664,6 +707,21 @@ export class Daemon {
     }
     if (message.type !== 'webtransport_upgrade_init') return undefined;
     const peer = this.peers.get(message.browser_node_id);
+    return this.issueChallenge(
+      attachment,
+      message.browser_node_id,
+      peer?.sessionId,
+      peer?.lineage?.counter,
+    );
+  }
+
+  /** Leg 2's record, owned by the peer's session and generation `counter`. */
+  private issueChallenge(
+    attachment: string,
+    peerId: string,
+    sessionId: string | undefined,
+    counter: bigint | undefined,
+  ): string {
     const nonceHex = hex(this.random(32));
     const tempPeerId = `wt-pending-${this.nextTempPeer}`;
     this.nextTempPeer += 1n;
@@ -671,15 +729,27 @@ export class Daemon {
       nonceHex,
       tempPeerId,
       issuedAt: this.config.now(),
-      peerId: message.browser_node_id,
-      sessionId: peer?.sessionId,
-      counter: peer?.lineage?.counter,
+      peerId,
+      sessionId,
+      counter,
     });
     return encodeMessage({
       type: 'webtransport_upgrade_challenge',
       nonce_hex: nonceHex,
       temp_peer_id: tempPeerId,
     });
+  }
+
+  /**
+   * §8 on a direct rebind carrier: the challenge sent unprompted behind `session_rebound`,
+   * bound to the successor generation. A second call keeps the first challenge.
+   */
+  successorChallenge(attachment: string, peerId: string): string | undefined {
+    const peer = this.peers.get(peerId);
+    const lineage = peer?.lineage;
+    if (peer?.inFlight === undefined || lineage === undefined) return undefined;
+    if (this.challenges.has(attachment)) return undefined;
+    return this.issueChallenge(attachment, peerId, peer.sessionId, lineage.counter + 1n);
   }
 
   /** Leg 4: the ack bytes, or `undefined` for a rejection. */
