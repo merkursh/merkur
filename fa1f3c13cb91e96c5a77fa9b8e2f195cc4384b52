@@ -1,0 +1,120 @@
+Security-Review-Diff: sha256:ef5d601ada76e80fda5a528089a2358d6308c4e2bc693d4371eac1a88527fe5f
+
+# Security review: fixes from the independent review of the return and connect work
+
+Scope: the staged diff after 1e7b912a. It fixes what four independent reviewers found in
+63efa2cd..1e7b912a (daemon dataplane, edge and server, client core and web host, Tamarin model
+and spec). The changes are in the daemon dataplane (`lib.rs`, `session/auth_flow.rs`,
+`edge_tunnel.rs`), the edge (`relay_standby.rs`), the server (`session-service.ts`), the client
+core (`session.rs`, `session/direct.rs`), the native and web hosts, the TS session spec, the
+rebind theory, and the docs.
+
+## Findings fixed
+
+1. **Join and direct genesis never ran (functional, daemon).** The candidate filter in
+   `handle_signaling_message` admitted only rebind, reconcile, renew and final records, so
+   `session_rebind_join`, a direct `session_auth` and the genesis `noise_final` were dropped.
+   The earlier tests called the handlers directly. The fix is `candidate_admits`, a
+   per-carrier allowlist:
+   - a rebind's flights are admitted on either carrier;
+   - a join only on an edge candidate (it proves that candidate's routing nonce);
+   - genesis only on a direct connection (it is matched to the server's offer).
+
+   Nothing else is admitted on a tentative carrier. Tests:
+   `each_tentative_carrier_admits_only_its_own_flights`, and a dispatch-level test where a join
+   reaches its handler only on an edge candidate.
+2. **A replayed flight could steer the daemon's address (daemon).** The edge sees rebind and
+   genesis flights in clear, and anyone can open a direct connection. A replay over the edge's
+   own direct connection could:
+   - set `peer.browser_address` (to which the daemon offers its direct path and punches) to an
+     address the edge chose;
+   - route the successor's manifest to that connection.
+
+   Now a direct carrier never supplies `browser_address` at the rebind commit, at genesis or
+   at the identity-signature completion; the edge-proven address stands. Manifests go only to
+   edge candidates or to signaling. What is left is denial of service the edge already has.
+3. **Records queued behind a refused direct connection were parsed (daemon).** A
+   `direct_refused` set keyed by the temporary id drops them unread until the disconnect event
+   clears the entry. Every direct disconnect clears it.
+4. **The edge accepted any standby restatement (edge).** A renewal must now move the ticket's
+   expiry strictly later, or the standby is closed with `bad-standby`. Every non-renewal costs
+   the daemon its standby, so the edge's verification work follows the lease cadence. Tickets
+   are a deterministic HMAC over (daemon, tenant, expiry in seconds), so two issued within one
+   second are the same bytes. The daemon keeper therefore restates only a ticket different from
+   the one the standby holds (`EdgeStandby::renew`), and an honest re-issue never closes it.
+5. **Standbys outlived de-listing (daemon).** A lease that no longer lists an edge closes the
+   standbys parked there (`standby-delisted`). `take_standby` refuses an unlisted edge. A
+   keeper whose standby ended unclaimed waits for a newer ticket before it dials again, so an
+   edge that refuses a ticket is not redialled under the same ticket.
+6. **Resume edge cases (server).**
+   - A start that named no lineage can no longer be refused as `lineage_held`.
+   - A refused issuance's cancel runs uninterruptibly, so the superseded session is retired
+     exactly once.
+7. **A lapsed resume disabled recovery (client).** A resume shared the renewal's fence (web)
+   and task owner (native), so a renewal started meanwhile discarded the resume's answer. That
+   left `self.resume` set forever, and every later `counterpart_present: false` waited on it.
+   Now:
+   - a resume has its own fence and task owner;
+   - a renewal that settles without the answer (the 10 s watchdog) ends the resume;
+   - a candidate that met no daemon then issues.
+8. **A dial queued behind its own close could open (client).** `poll_close_action` now removes
+   a queued `Dial` and `DialDirect` for the closed connection, as it already did for sends and
+   prefaces.
+9. **The remembered endpoint was dialled from every network (client, privacy).** A dial to it
+   that fails its handshake now forgets it (`RememberDirect(None)`), so it is not dialled
+   again until a path is adopted on the daemon's listener again.
+10. **Unbounded proof-stream buffer (client).** A candidate keeps only the newest manifest and
+    the newest punch it has not yet verified.
+
+## Model and spec
+
+- **`direct_binding` (M1).** The lemma did not express "only the connection that answered its
+  challenge". The model now has the browser dial its own connection (`Browser_Direct_Dial`,
+  `!BConn`). A challenge on connection `c` reaches only `c`'s dialer (`ChalOn`, the
+  certificate pin, stated as an assumption). The lemma concludes `BrowserDial(L, c)` and a
+  proof for that exact `c`.
+- **The ordinary upgrade (M2).** It uses the same key and payload as the successor proof, and
+  is now a rule (`Browser_Ordinary_Prove`), so the adversary has every proof the browser
+  really makes.
+- **New reachability lemmas.** `exec_ordinary_bind`, and `exec_join_committed` (L3: a join at
+  the generation a rebind committed).
+- **TS spec.**
+  - `onJoined` checks the candidate it arrived on (D3).
+  - `onJoin` refuses a closed candidate (D2).
+  - `onJoin` no longer expires the attempt before its in-flight check, matching the Rust; §9.10
+    states the rule (D1).
+- **§8.** The upgrade payload's newline joining is not injective, and nothing relies on it: the
+  key is one lineage generation's, and the daemon fills the other fields with its own
+  fixed-format values (D6).
+- **Prose.** The join's claim is qualified to non-edge parties (L2), and security.md now covers
+  standby admission.
+
+## Findings not changed, with reasons
+
+- **S1 (the edge answers a challenge for the browser).** Does not hold. The client answers a
+  challenge only from its own direct dial (`on_proof`, `prove_direct_dial`), and the theory now
+  proves the property with the dial modelled.
+- **Client finding 2 (a server `Issued` answer tears down a live incumbent).**
+  - The server can already end any session through the daemon control link
+    (`retireSupersededSession`).
+  - An honest `Issued` means the daemon no longer holds the lineage, so the incumbent is being
+    retired anyway.
+  - Ignoring the answer would only cost a second issuance. A guard was tried and reverted: it
+    also swallowed the absent-counterpart path.
+- **Upgrade secret leaking alone.** It crosses into the transport worker beside the Noise PSK.
+  This is stated in the abstractions table; no lemma assumes it secret apart from `RS`.
+
+## Verification
+
+- `bazel test` passed for:
+  - `//apps/daemon/dataplane:unit`, `//packages/merkur-client:unit`,
+    `//packages/merkur-client-native:unit` and `//apps/edge:unit`;
+  - `//apps/server:src/services/session-service.test` and
+    `//apps/server:src/http/routes/session-routes.test`;
+  - `//:rust_lint`.
+- Each new client test fails with its fix removed.
+- `bun test packages/session-spec`; type checks for web and session-spec; `check:docs` (only the
+  untracked vendored `infra/.terraform` fails); doc-drift clean.
+- `test:e2e:rebind`: 12 passed, 1 skipped (pre-existing skip).
+- `test:e2e:handover` with `FORCE_EDGE=0`.
+- `tamarin:prove merkur_rebind`.
