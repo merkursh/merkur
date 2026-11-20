@@ -533,7 +533,7 @@ describe('Redis transport generations', () => {
     }
   });
 
-  test('interrupted operations fence retained clients and retire pending native commands', async () => {
+  test('interrupted operations fence retained clients and keep a healthy connection', async () => {
     const native = commandTransportFixture();
     try {
       await Effect.runPromise(
@@ -546,16 +546,105 @@ describe('Redis transport generations', () => {
                 RedisTransportError,
               );
             });
+            const connections = native.states.length;
             native.stallNext = true;
             const interrupted = yield* redis
               .useCommands((client) => client.sendCommand(['INCR', 'once']))
               .pipe(Effect.forkChild);
             yield* Effect.yieldNow;
             yield* Fiber.interrupt(interrupted);
-            yield* TestClock.adjust('0 millis');
+            // The reply it was owed still arrives on the same connection,
+            // which later operations keep using.
+            const connection = native.states.find((state) => state.pending.size > 0);
+            if (connection === undefined) throw new Error('no pending native command');
+            connection.stalled = false;
+            connection.release(0, 1);
             expect(native.pending()).toBe(0);
             expect(native.count('INCR')).toBe(1);
             expect(yield* redis.useCommands((client) => client.sendCommand(['PING']))).toBe('PONG');
+            expect(native.states.length).toBe(connections);
+          }),
+        ).pipe(Effect.provide(TestClock.layer())),
+      );
+    } finally {
+      native.restore();
+    }
+  });
+
+  test('a stalled transport is retired by the operation deadline, freeing its pending commands', async () => {
+    const native = commandTransportFixture();
+    try {
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const redis = yield* createRedisServiceEffect('redis://localhost:1', { error() {} });
+            native.stallNext = true;
+            const interrupted = yield* redis
+              .useCommands((client) => client.sendCommand(['INCR', 'once']))
+              .pipe(Effect.forkChild);
+            yield* Effect.yieldNow;
+            yield* Fiber.interrupt(interrupted);
+            expect(native.pending()).toBe(1);
+            const stalled = yield* redis
+              .useCommands((client) => client.sendCommand(['PING']))
+              .pipe(Effect.flip, Effect.forkChild);
+            yield* Effect.yieldNow;
+            yield* TestClock.adjust('5 seconds');
+            expect(yield* Fiber.join(stalled)).toBeInstanceOf(RedisTimeoutError);
+            expect(native.pending()).toBe(0);
+            expect(native.count('INCR')).toBe(1);
+            yield* TestClock.adjust('1 second');
+            expect(yield* redis.useCommands((client) => client.sendCommand(['PING']))).toBe('PONG');
+          }),
+        ).pipe(Effect.provide(TestClock.layer())),
+      );
+    } finally {
+      native.restore();
+    }
+  });
+
+  test('a command issued while the successor connects waits for it', async () => {
+    const native = commandTransportFixture();
+    try {
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const redis = yield* createRedisServiceEffect('redis://localhost:1', { error() {} });
+            const gate = Promise.withResolvers<void>();
+            native.holdNextConnect(gate.promise);
+            // The server drops the connection: the reconnect loop creates the
+            // successor, whose connect is held.
+            native.states[0]?.client.close();
+            yield* TestClock.adjust('1 second');
+            const waiting = yield* redis
+              .useCommands((client) => client.sendCommand(['PING']))
+              .pipe(Effect.forkChild);
+            yield* Effect.yieldNow;
+            expect(native.count('PING')).toBe(0);
+            gate.resolve();
+            expect(yield* Fiber.join(waiting)).toBe('PONG');
+          }),
+        ).pipe(Effect.provide(TestClock.layer())),
+      );
+    } finally {
+      native.restore();
+    }
+  });
+
+  test('the shared transport refuses commands that leave connection state', async () => {
+    const native = commandTransportFixture();
+    try {
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const redis = yield* createRedisServiceEffect('redis://localhost:1', { error() {} });
+            for (const command of ['MULTI', 'watch', 'SUBSCRIBE', 'BLPOP']) {
+              const refused = yield* redis
+                .useCommands((client) => client.sendCommand([command, 'key']))
+                .pipe(Effect.flip);
+              expect(refused).toBeInstanceOf(RedisTransportError);
+            }
+            expect(native.calls).toEqual([]);
           }),
         ).pipe(Effect.provide(TestClock.layer())),
       );
@@ -737,11 +826,16 @@ function commandTransportFixture() {
   }> = [];
   const calls: Array<{ command: string; args: string[] }> = [];
   const scripts = new Set<string>();
+  let heldConnect: Promise<void> | undefined;
   const fixture = {
     scripts,
     states,
     calls,
     stallNext: false,
+    /** Holds the next connect until `gate` settles. */
+    holdNextConnect: (gate: Promise<void>) => {
+      heldConnect = gate;
+    },
     count: (command: string) => calls.filter((call) => call.command === command).length,
     pending: () => states.reduce((sum, state) => sum + state.pending.size, 0),
     clearHistory: () => {
@@ -758,6 +852,9 @@ function commandTransportFixture() {
   const connect = spyOn(RedisClient.prototype, 'connect').mockImplementation(async function (
     this: RedisClient,
   ) {
+    const gate = heldConnect;
+    heldConnect = undefined;
+    if (gate !== undefined) await gate;
     const pending = new Map<number, Pending>();
     states.push({
       client: this,

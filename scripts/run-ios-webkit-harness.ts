@@ -1,13 +1,13 @@
 import { spawn } from 'node:child_process';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import type { AppPhase, ConnectionStatus } from '../apps/web/src/app/navigation';
 
 const ROOT = path.resolve(import.meta.dir, '..');
-const ARTIFACT_ROOT = path.join(ROOT, 'test-results', 'ios-webkit-harness', 'latest');
 const SAFARIDRIVER = '/System/Cryptexes/App/usr/bin/safaridriver';
-const DRIVER_PORT = 55_55;
+// A port the OS hands out: a fixed one collides with whatever already
+// listens there (5555 is the Android emulator's adb port).
+const DRIVER_PORT = freePort();
 const DEFAULT_DEVICE_NAME = 'iPhone 17 Pro';
 const MIN_CONNECTED_SURFACE_SAMPLES = 8;
 
@@ -30,9 +30,24 @@ interface WebDriverError {
   readonly stacktrace?: string;
 }
 
+function freePort(): number {
+  const listener = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } });
+  const { port } = listener;
+  listener.stop(true);
+  return port;
+}
+
+/**
+ * The harness persists nothing: each artifact is one stdout line the caller
+ * attaches to its test, and the last line is the run's summary.
+ */
+function emitArtifact(name: string, contentType: string, bytes: Buffer): void {
+  process.stdout.write(
+    `${JSON.stringify({ artifact: { name, contentType, base64: bytes.toString('base64') } })}\n`,
+  );
+}
+
 const options = parseOptions(process.argv.slice(2));
-rmSync(ARTIFACT_ROOT, { recursive: true, force: true });
-mkdirSync(ARTIFACT_ROOT, { recursive: true });
 
 const driverLog: string[] = [];
 const driver = spawn(SAFARIDRIVER, ['--diagnose', '-p', String(DRIVER_PORT)], {
@@ -64,7 +79,7 @@ try {
     await traceStartup();
   } else {
     process.stdout.write(
-      `${JSON.stringify({ artifactRoot: ARTIFACT_ROOT, device: options.deviceName, reason: 'no-webgpu-adapter' })}\n`,
+      `${JSON.stringify({ device: options.deviceName, reason: 'no-webgpu-adapter' })}\n`,
     );
   }
 } catch (error) {
@@ -79,7 +94,7 @@ try {
     await request('DELETE', `/session/${sessionId}`).catch(() => undefined);
   }
   driver.kill('SIGTERM');
-  writeFileSync(path.join(ARTIFACT_ROOT, 'safaridriver.log'), driverLog.join(''));
+  emitArtifact('safaridriver.log', 'text/plain', Buffer.from(driverLog.join(''), 'utf8'));
 }
 
 /** Sign in if needed, then trace a cold and a repeat connection. */
@@ -103,7 +118,6 @@ async function traceStartup(): Promise<void> {
   const trace = await saveTrace();
   process.stdout.write(
     `${JSON.stringify({
-      artifactRoot: ARTIFACT_ROOT,
       device: options.deviceName,
       reason: 'complete',
       sampleCount:
@@ -143,9 +157,13 @@ async function saveTrace(): Promise<unknown> {
       };
     })()
   `);
-  writeFileSync(
-    path.join(ARTIFACT_ROOT, 'trace.json'),
-    `${JSON.stringify({ schemaVersion: 1, deviceName: options.deviceName, trace }, null, 2)}\n`,
+  emitArtifact(
+    'trace.json',
+    'application/json',
+    Buffer.from(
+      `${JSON.stringify({ schemaVersion: 1, deviceName: options.deviceName, trace }, null, 2)}\n`,
+      'utf8',
+    ),
   );
   return trace;
 }
@@ -299,7 +317,7 @@ async function hasWebGpuAdapter(): Promise<boolean> {
 async function captureScreenshot(filename: string): Promise<void> {
   const png = await command('GET', '/screenshot');
   if (typeof png !== 'string') throw new Error('SafariDriver returned an invalid screenshot');
-  writeFileSync(path.join(ARTIFACT_ROOT, filename), Buffer.from(png, 'base64'));
+  emitArtifact(filename, 'image/png', Buffer.from(png, 'base64'));
 }
 
 async function command(method: string, endpoint: string, body?: unknown): Promise<unknown> {

@@ -1,6 +1,4 @@
-import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
+import { spawn } from 'node:child_process';
 
 import type { ConnectionStatus } from '../../apps/web/src/app/navigation';
 import { expect, test } from './fixtures/daemon-process';
@@ -12,7 +10,7 @@ test('real iOS WebKit cold and repeat startup trace', async ({
   linkedDaemon,
 }, testInfo) => {
   if (typeof baseURL !== 'string') throw new Error('iOS WebKit harness requires baseURL');
-  const result = spawnSync(
+  const child = spawn(
     'bun',
     [
       'run',
@@ -26,13 +24,50 @@ test('real iOS WebKit cold and repeat startup trace', async ({
       '--daemon-name',
       linkedDaemon.daemonName,
     ],
-    { cwd: process.cwd(), encoding: 'utf8' },
+    { cwd: process.cwd(), stdio: ['ignore', 'pipe', 'pipe'] },
   );
-  const stdout = result.stdout ?? '';
-  const stderr = result.stderr ?? '';
-  expect(result.status, stderr || stdout).toBe(0);
-  const summary = JSON.parse(stdout.trim().split('\n').at(-1) ?? '{}') as {
-    artifactRoot?: string;
+  // The harness persists nothing: each artifact arrives as one stdout line and
+  // is attached here, a failed run's included; the last other line is the summary.
+  const artifacts = new Map<string, Buffer>();
+  const lines: string[] = [];
+  let pending = '';
+  let stderr = '';
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', (chunk: string) => {
+    pending += chunk;
+    const complete = pending.split('\n');
+    pending = complete.pop() ?? '';
+    lines.push(...complete.filter((line) => line.length > 0));
+  });
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data', (chunk: string) => {
+    stderr += chunk;
+  });
+  const status = await new Promise<number | null>((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', resolve);
+  });
+  if (pending.length > 0) lines.push(pending);
+  let summaryLine = '{}';
+  for (const line of lines) {
+    // SAFETY: every stdout line is one the harness wrote with JSON.stringify:
+    // an artifact record or the summary, and only artifact records name `artifact`.
+    const record = JSON.parse(line) as {
+      artifact?: { name: string; contentType: string; base64: string };
+    };
+    if (record.artifact === undefined) {
+      summaryLine = line;
+      continue;
+    }
+    const body = Buffer.from(record.artifact.base64, 'base64');
+    artifacts.set(record.artifact.name, body);
+    await testInfo.attach(`ios-webkit-${record.artifact.name}`, {
+      body,
+      contentType: record.artifact.contentType,
+    });
+  }
+  expect(status, stderr || summaryLine).toBe(0);
+  const summary = JSON.parse(summaryLine) as {
     device?: string;
     reason?: string;
     sampleCount?: number;
@@ -43,10 +78,9 @@ test('real iOS WebKit cold and repeat startup trace', async ({
   );
   expect(summary.reason).toBe('complete');
   expect(summary.sampleCount ?? 0).toBeGreaterThan(20);
-  if (summary.artifactRoot === undefined) throw new Error('iOS artifact root missing');
-  const artifact = JSON.parse(
-    readFileSync(path.join(summary.artifactRoot, 'trace.json'), 'utf8'),
-  ) as {
+  const traceBody = artifacts.get('trace.json');
+  if (traceBody === undefined) throw new Error('iOS trace artifact missing');
+  const artifact = JSON.parse(traceBody.toString('utf8')) as {
     trace?: {
       samples?: Array<{
         phase?: string;
@@ -88,9 +122,4 @@ test('real iOS WebKit cold and repeat startup trace', async ({
     expect(Math.abs(canvas.backingWidth - canvas.width * dpr)).toBeLessThanOrEqual(3);
     expect(Math.abs(canvas.backingHeight - canvas.height * dpr)).toBeLessThanOrEqual(3);
   }
-
-  await testInfo.attach('ios-webkit-trace.json', {
-    path: path.join(summary.artifactRoot, 'trace.json'),
-    contentType: 'application/json',
-  });
 });

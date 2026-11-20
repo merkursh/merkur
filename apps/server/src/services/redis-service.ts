@@ -18,6 +18,31 @@ import { redisOperationTimeoutCounter } from '../observability/metrics';
 import type { RedisScript } from './redis-script';
 
 const COMMAND_QUEUE_MAX_LENGTH = 1_000;
+/**
+ * Commands that leave state on the connection that carries them (a
+ * transaction, a watch, a subscription, a selected database) or block it. The
+ * shared command transport refuses them, so any operation can end at any point,
+ * an interrupted one included, and leave the connection as every other caller
+ * expects it.
+ */
+const CONNECTION_STATEFUL_COMMANDS = new Set([
+  'MULTI',
+  'WATCH',
+  'SUBSCRIBE',
+  'PSUBSCRIBE',
+  'SSUBSCRIBE',
+  'MONITOR',
+  'SELECT',
+  'BLPOP',
+  'BRPOP',
+  'BLMOVE',
+  'BLMPOP',
+  'BRPOPLPUSH',
+  'BZPOPMIN',
+  'BZPOPMAX',
+  'BZMPOP',
+  'WAIT',
+]);
 const REDIS_RECONNECT_SCHEDULE = Schedule.min([
   Schedule.exponential('50 millis'),
   Schedule.spaced('1 second'),
@@ -277,6 +302,11 @@ interface RedisCommandGeneration extends RedisCommandState {
   readonly native: RedisClient;
   callers: number;
   retired: boolean;
+  /** The native client finished connecting: commands may be sent on it. */
+  connected: boolean;
+  /** Settles once: with nothing once connected, or with the error that retired it first. */
+  readonly ready: Promise<RedisError | undefined>;
+  readonly settleReady: (error?: RedisError) => void;
 }
 
 class RedisCommandLease implements RedisCommandClient {
@@ -289,6 +319,12 @@ class RedisCommandLease implements RedisCommandClient {
     }
     const [command, ...parameters] = args;
     if (command === undefined) throw new RedisReplyError('command', 'must not be empty');
+    if (CONNECTION_STATEFUL_COMMANDS.has(command.toUpperCase())) {
+      throw new RedisTransportError(
+        'Redis.commands',
+        new Error(`${command} leaves connection state; the shared transport refuses it`),
+      );
+    }
     if (generation.pending >= COMMAND_QUEUE_MAX_LENGTH) {
       throw new RedisTransportError('Redis.commands', new Error('Redis command queue is full'));
     }
@@ -344,18 +380,30 @@ const createRedisCommandTransport = Effect.fnUntraced(function* (
   const retire = (generation: RedisCommandGeneration): void => {
     if (closed || generation.retired) return;
     generation.retired = true;
+    generation.settleReady(
+      new RedisTransportError('Redis.commands', new Error('Redis transport is retired')),
+    );
     health.available = false;
     Queue.offerUnsafe(disconnected, undefined);
     closeRetired(generation);
   };
   const create = (): RedisCommandGeneration => {
     const native = createRedisClient(redisUrl);
+    const ready = Promise.withResolvers<RedisError | undefined>();
+    let settled = false;
     const generation: RedisCommandGeneration = {
       native,
       pending: 0,
       callers: 0,
       retired: false,
       closed: false,
+      connected: false,
+      ready: ready.promise,
+      settleReady: (error) => {
+        if (settled) return;
+        settled = true;
+        ready.resolve(error);
+      },
     };
     generations.add(generation);
     native.onconnect = () => {
@@ -374,6 +422,12 @@ const createRedisCommandTransport = Effect.fnUntraced(function* (
     if (current.retired) current = create();
     const generation = current;
     return connectRedisClient(generation.native).pipe(
+      Effect.tap(() =>
+        Effect.sync(() => {
+          generation.connected = true;
+          generation.settleReady();
+        }),
+      ),
       Effect.tapError(() => Effect.sync(() => retire(generation))),
     );
   });
@@ -403,21 +457,33 @@ const createRedisCommandTransport = Effect.fnUntraced(function* (
         }
         const lease = new RedisCommandLease(generation);
         generation.callers += 1;
+        // A generation the reconnect loop has just created is current before it
+        // connects. Its commands wait for the connection, inside the operation's
+        // deadline, instead of meeting a client that cannot send yet.
+        const connected = generation.connected;
         return runRedisOperation(
-          () => Promise.resolve(fn(lease)),
+          () =>
+            connected
+              ? Promise.resolve(fn(lease))
+              : generation.ready.then((retired) => {
+                  if (retired !== undefined) throw retired;
+                  return fn(lease);
+                }),
           operation,
           (error) => {
             if (generation === current && !generation.retired) {
               updateRedisOperationHealth(health, error);
-              if (error instanceof RedisTimeoutError) retire(generation);
+              // A stalled command on a live connection retires it; a wait for a
+              // connection that is still being made is the connect deadline's.
+              if (error instanceof RedisTimeoutError && connected) retire(generation);
             }
           },
-          (exit) => {
+          () => {
+            // The lease ends here, so a coroutine that resumes after its
+            // operation ended (an interrupted one) cannot send again, and no
+            // command it already sent leaves state on the connection.
             lease.generation = undefined;
             generation.callers -= 1;
-            // An interrupted coroutine can still own native sends or resume after an await.
-            if (Exit.isFailure(exit) && Option.isNone(Exit.findErrorOption(exit)))
-              retire(generation);
             closeRetired(generation);
           },
         );
