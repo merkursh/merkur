@@ -1,0 +1,105 @@
+name: Tamarin
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+# A full proof takes hours. A newer run waits behind it instead of cancelling it, so a proof of
+# any content either finishes or is proved again by a later run of the same content.
+concurrency:
+  group: tamarin-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # The content a full proof covers: the gate, this workflow, the theories and the record's
+  # proofs. Not the followed-code digests, which a confirmation changes without touching a proof.
+  key:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+      proved: ${{ steps.lookup.outputs.cache-hit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: key
+        shell: bash
+        run: |
+          sum=$({ sha256sum scripts/tamarin.ts .github/workflows/tamarin.yml tools/tamarin/*.spthy
+                  jq -S 'del(.theories[].followed)' tools/tamarin/proofs.json; } | sha256sum | cut -d' ' -f1)
+          echo "key=tamarin-proved-$sum" >> "$GITHUB_OUTPUT"
+      - id: lookup
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .tamarin-proved
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+  # Every lemma, in shares balanced by recorded time, with the pinned Tamarin and Maude.
+  proof:
+    needs: key
+    if: needs.key.outputs.proved != 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - name: Pinned Tamarin and Maude
+        run: |
+          mkdir -p "$RUNNER_TEMP/tamarin"
+          bun scripts/tamarin.ts pins > "$RUNNER_TEMP/tamarin/pins"
+          cd "$RUNNER_TEMP/tamarin"
+          while read -r url sum file; do
+            curl -sSfL -o "$file" "$url"
+            printf '%s  %s\n' "$sum" "$file" | sha256sum -c -
+          done < pins
+          tar xzf tamarin.tar.gz && unzip -q maude.zip && chmod +x tamarin-prover maude
+          echo "$RUNNER_TEMP/tamarin" >> "$GITHUB_PATH"
+      - env:
+          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+          REPORT: ${{ runner.temp }}/verified-${{ matrix.shard }}
+        run: |
+          bun run tamarin:verify --shard "$SHARD" --report "$REPORT" \
+            --jobs 1 --threads 4 --heap 10 --timeout 7200
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tamarin-verified-${{ matrix.shard }}
+          path: ${{ runner.temp }}/verified-${{ matrix.shard }}
+          retention-days: 1
+  # The shares together verified exactly the record's lemmas; only then is the content proved.
+  proved:
+    needs: [key, proof]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: tamarin-verified-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/verified
+      - env:
+          VERIFIED: ${{ runner.temp }}/verified
+        run: bun scripts/tamarin.ts covered "$VERIFIED"
+      - env:
+          KEY: ${{ needs.key.outputs.key }}
+        run: mkdir -p .tamarin-proved && echo "$KEY" > .tamarin-proved/key
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .tamarin-proved
+          key: ${{ needs.key.outputs.key }}

@@ -8300,6 +8300,16 @@ MODULES = {
             "//:package.json.module",
             ":tsconfig.json.module",
         ],
+        "tamarin.test.ts": [
+            "//:package.json.module",
+            ":security-review.ts.module",
+            ":tamarin.ts.module",
+            ":tsconfig.json.module",
+        ],
+        "tamarin.ts": [
+            "//:package.json.module",
+            ":tsconfig.json.module",
+        ],
         "term-wasm-current-glue.test.ts": [
             "//:package.json.module",
             ":term-wasm-current-glue.ts.module",
@@ -11591,6 +11601,8 @@ TYPE_INPUTS = {
             "sim-workspace.ts",
             "simulate-keyboard-accuracy.ts",
             "source-scan.ts",
+            "tamarin.test.ts",
+            "tamarin.ts",
             "term-wasm-current-glue.test.ts",
             "term-wasm-current-glue.ts",
             "term-wasm-ingress-fixture.ts",

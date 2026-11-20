@@ -122,16 +122,16 @@ describe('post-quantum user authorization', () => {
     const requestTranscript = new Uint8Array(
       Buffer.from(vector.requestTranscriptBase64Url, 'base64url'),
     );
-    const proofTranscript = buildSessionDelegationProofTranscript(
+    const { proofTranscript, signature: delegationSignature } = signSessionDelegationProof(
       requestTranscript,
       vector.certificate,
-    );
-    expect(encodeUserAuthorizationBytes(proofTranscript)).toBe(vector.proofTranscriptBase64Url);
-    const delegationSignature = signSessionDelegationProof(
-      proofTranscript,
       delegate,
       new Uint8Array(32).fill(0xa2),
     );
+    expect(proofTranscript).toEqual(
+      buildSessionDelegationProofTranscript(requestTranscript, vector.certificate),
+    );
+    expect(encodeUserAuthorizationBytes(proofTranscript)).toBe(vector.proofTranscriptBase64Url);
     expect(encodeUserAuthorizationBytes(delegationSignature)).toBe(vector.delegationSignature);
     expect(
       encodeUserAuthorizationBytes(
@@ -218,8 +218,12 @@ describe('post-quantum user authorization', () => {
   test('binds the delegate proof and response authorization digest to the exact request', () => {
     const { delegate, certificate } = makeCertificate();
     const request = sessionRequest('exact-capability-and-ml-kem-request');
-    const proof = buildSessionDelegationProofTranscript(request, certificate);
-    const signature = signSessionDelegationProof(proof, delegate, new Uint8Array(32).fill(0x44));
+    const { proofTranscript: proof, signature } = signSessionDelegationProof(
+      request,
+      certificate,
+      delegate,
+      new Uint8Array(32).fill(0x44),
+    );
     expect(signature).toHaveLength(USER_AUTHORIZATION_SIGNATURE_BYTES);
     expect(verifySessionDelegationProof(proof, signature, delegate.publicKey)).toBe(true);
 

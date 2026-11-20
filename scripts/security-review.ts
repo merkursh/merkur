@@ -40,6 +40,20 @@ export const SECURITY_REVIEW_PATHS: readonly string[] = [
   'apps/server/src/http/routes/auth-routes.ts',
   'apps/server/src/http/daemon-request-auth.ts',
   'apps/server/src/http/edge-registration-auth.ts',
+  // The Tamarin theories, their proof record and the gate that keeps them proved: a model
+  // change, or a confirmation that a code change leaves the model valid, is judged with the
+  // code it follows. Every file a theory follows is a review path (`scripts/tamarin.test.ts`).
+  'tools/tamarin',
+  'scripts/tamarin.ts',
+  '.github/workflows/tamarin.yml',
+  'docs/session-wire-spec.md',
+  'apps/daemon/dataplane/src/lib.rs',
+  'apps/daemon/dataplane/src/identity_signer.rs',
+  'packages/merkur-client/src/session.rs',
+  'packages/merkur-client/src/renewal.rs',
+  'packages/shared/src/user-authorization.ts',
+  'packages/merkur-client-native/src/driver.rs',
+  'apps/web/src/auth/browser-delegation.ts',
 ];
 
 export const NOTES_REF = 'refs/notes/security-review';

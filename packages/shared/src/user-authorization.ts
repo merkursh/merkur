@@ -283,12 +283,22 @@ export function buildSessionDelegationProofTranscript(
   );
 }
 
+/**
+ * The delegate's signature over its exact per-session proof, which this builds from the request
+ * transcript and certificate itself: nothing signs other bytes under the session-delegation
+ * context, which `tools/tamarin` assumes.
+ */
 export function signSessionDelegationProof(
-  proofTranscript: Uint8Array,
+  requestTranscript: Uint8Array,
+  certificate: UserDelegationCertificate,
   delegateKey: MlDsa87SigningKey,
   signingEntropy?: Uint8Array,
-): Uint8Array {
-  return signBytes(proofTranscript, delegateKey, SESSION_DELEGATION_CONTEXT, signingEntropy);
+) {
+  const proofTranscript = buildSessionDelegationProofTranscript(requestTranscript, certificate);
+  return {
+    proofTranscript,
+    signature: signBytes(proofTranscript, delegateKey, SESSION_DELEGATION_CONTEXT, signingEntropy),
+  };
 }
 
 export function verifySessionDelegationProof(

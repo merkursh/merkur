@@ -1339,12 +1339,12 @@ Six checks look at the session protocol itself rather than at its parsers.
   renewal by a revoked delegation, and a capability replayed within its acceptance window.
 - **A security review on every change to these paths.** `.githooks/pre-commit` refuses a commit
   whose staged diff touches the session crypto, the dataplane's session code, account
-  authentication or the wire protocol (`SECURITY_REVIEW_PATHS` in `scripts/security-review.ts`)
-  unless a review was recorded for exactly that diff (`bun run security-review record
-  <report>`, keyed by the diff's SHA-256). `.githooks/post-commit` attaches it to the commit as a
-  note in `refs/notes/security-review`, which is pushed with the commit, and CI's
-  `security-review` job fails a pushed commit on those paths whose note names another diff or is
-  missing.
+  authentication, the wire protocol, or the Tamarin theories and the code they model
+  (`SECURITY_REVIEW_PATHS` in `scripts/security-review.ts`) unless a review was recorded for
+  exactly that diff (`bun run security-review record <report>`, keyed by the diff's SHA-256).
+  `.githooks/post-commit` attaches it to the commit as a note in `refs/notes/security-review`,
+  which is pushed with the commit, and CI's `security-review` job fails a pushed commit on those
+  paths whose note names another diff or is missing.
 - **A symbolic model, every lemma proved.** [`tools/tamarin`](../tools/tamarin/README.md) holds
   two Tamarin theories against a Dolev-Yao network, a compromised server, leaked long-term keys
   and broken primitive families, and Tamarin proves every lemma in both: the 30 of
@@ -1379,7 +1379,13 @@ Six checks look at the session protocol itself rather than at its parsers.
   completed genesis is the rebind theory's starting state, is argued in the README rather than
   proved by Tamarin, since a combined theory does not finish precomputing. The README lists every
   lemma with its step count, and each abstraction (one composite signature, an ideal KEM, Noise
-  reduced to its `ee` term) with the code it stands for.
+  reduced to its `ee` term) with the code it stands for. The theories cannot drift from the code
+  unnoticed: `tools/tamarin/proofs.json` pins each proved theory and the code and wire spec it
+  models (`THEORIES` in `scripts/tamarin.ts`) by SHA-256, and `bun run check:tamarin`, in
+  pre-commit and CI, refuses a commit that changes either without `tamarin:prove`, which records
+  only when every lemma verifies with the pinned Tamarin and Maude, or `tamarin:confirm` with the
+  reason the modelled protocol is unchanged. CI proves every lemma again for any theories, proofs
+  or gate it has not yet seen pass in full.
 
 ## Dependency Source And Audit Policy
 

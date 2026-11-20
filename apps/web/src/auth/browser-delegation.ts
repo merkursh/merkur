@@ -1,5 +1,4 @@
 import {
-  buildSessionDelegationProofTranscript,
   createDelegationRevocationStatement,
   createUserDelegationCertificate,
   type DelegationRevocationStatement,
@@ -121,8 +120,12 @@ export function createBrowserSessionProof(
     if (!equalBytes(delegatePublicKey, expectedPublicKey)) {
       throw new Error('Browser delegate seed does not match its certificate');
     }
-    proofTranscript = buildSessionDelegationProofTranscript(requestTranscript, certificate);
-    signature = signSessionDelegationProof(proofTranscript, delegateKey, entropy);
+    ({ proofTranscript, signature } = signSessionDelegationProof(
+      requestTranscript,
+      certificate,
+      delegateKey,
+      entropy,
+    ));
     return {
       certificate,
       signature: encodeUserAuthorizationBytes(signature),

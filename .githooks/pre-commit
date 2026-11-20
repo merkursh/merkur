@@ -14,6 +14,14 @@ fi
 if [ -f scripts/security-review.ts ]; then
   bun run scripts/security-review.ts check-staged
 fi
+# The Tamarin theories as staged are the ones proved, and the code they model has not changed
+# since they were proved or confirmed (`tools/tamarin/proofs.json`). Hashes only, no prover.
+# Until HEAD or the index carries the record, the gate is not adopted on this branch.
+if [ -f scripts/tamarin.ts ] &&
+  { git cat-file -e HEAD:tools/tamarin/proofs.json 2>/dev/null ||
+    git cat-file -e :tools/tamarin/proofs.json 2>/dev/null; }; then
+  bun run scripts/tamarin.ts check --staged
+fi
 # The generated package list and module graph a commit carries, held to that commit's own files:
 # generated from a checkout of the index, which holds no other session's work. A script without
 # the mode would take the flag for a rewrite.

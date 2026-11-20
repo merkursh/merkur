@@ -593,6 +593,7 @@ lemma chain_secret_browser [reuse]:
 // It follows the chain lemmas so the search closes every branch where the
 // adversary forges a MAC under a chaining secret in one step, instead of
 // unrolling that secret's derivation back to Setup. Proved under EXEC_MIN.
+// tamarin-prove: -D=EXEC_MIN
 lemma exec_two_rebinds [hide_lemma=d_order, hide_lemma=b_order, hide_lemma=d_created_order, hide_lemma=b_created_order]:
   exists-trace
   "Ex L A0 k0 A1 k1 RS1 RS2 #q0 #r0 #b0 #c0 #y0 #a0 #p0 #q1 #r1 #b1 #c1 #y1 #a1 #p1.

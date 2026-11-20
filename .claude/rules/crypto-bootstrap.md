@@ -6,6 +6,19 @@ paths:
   - "apps/daemon/dataplane/src/session/**"
   - "apps/daemon/dataplane/src/auth.rs"
   - "apps/web/src/session/**"
+  - "packages/merkur-authorization/**"
+  - "packages/merkur-client/src/auth.rs"
+  - "packages/merkur-client/src/rebind.rs"
+  - "docs/session-wire-spec.md"
+  - "tools/tamarin/**"
+  - "scripts/tamarin.ts"
+  - "apps/daemon/dataplane/src/lib.rs"
+  - "apps/daemon/dataplane/src/identity_signer.rs"
+  - "packages/merkur-client/src/session.rs"
+  - "packages/merkur-client/src/renewal.rs"
+  - "packages/shared/src/user-authorization.ts"
+  - "packages/merkur-client-native/src/driver.rs"
+  - "apps/web/src/auth/browser-delegation.ts"
 ---
 
 # Session bootstrap, delegation, and carrier rebind
@@ -33,6 +46,17 @@ buffers in linear memory rather than allocating per frame.
   The incumbent Noise/direct generation stays usable while a successor is tentative; only
   a fully validated successor triggers the transactional key cut. Bounds live in
   `SessionPolicy` and are mirrored in `packages/config/src/reconnect-policy.ts`.
+- The Tamarin theories in `tools/tamarin` model genesis and the rebind, and every lemma is
+  proved. `THEORIES` in `scripts/tamarin.ts` lists the code and spec each theory models, and
+  `tools/tamarin/proofs.json` pins those files and the proved theories by digest. A commit that
+  changes a transcript, KDF input, MAC tag, message, state transition or receiver check there
+  updates the theory and runs `bun run tamarin:prove [theory]`, which records only if every
+  lemma verifies. A change that leaves the modelled protocol as it was runs
+  `bun run tamarin:confirm "<why>"`. Never confirm a change the theories do not express, and
+  never weaken a lemma to make it prove: say what failed. Both run on what is staged.
+  `check:tamarin` (pre-commit and CI) refuses a commit with neither, and every followed file,
+  `tools/tamarin` and `scripts/tamarin.ts` are security-review paths. A file that comes to hold
+  such a message, derivation, MAC or check joins its theory's list in `THEORIES`.
 - Bootstrap crypto never enters the per-frame input, display, ACK, FEC, or render path.
 - User root and browser delegations are browser-side; the server stores an OPAQUE
   registration record, never a password or hash.

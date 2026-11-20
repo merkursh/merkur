@@ -396,6 +396,7 @@ lemma key_dh [reuse]:
 
 // --- 1. Executability -------------------------------------------------------
 
+// tamarin-prove: -D=EXEC_MIN
 lemma exec_genesis [heuristic=c]:
   exists-trace
   "Ex sid U gid D BN resp kt #i #j.
@@ -416,6 +417,7 @@ lemma exec_genesis [heuristic=c]:
 
 // Non-vacuity of the compromised-server claims: a session still completes
 // after the capability key leaked.
+// tamarin-prove: -D=EXEC_MIN
 lemma exec_genesis_server_compromised [heuristic=c]:
   exists-trace
   "Ex sid U gid D BN resp kt #i #j #s.
@@ -433,6 +435,7 @@ lemma exec_genesis_server_compromised [heuristic=c]:
 
 // KCI non-vacuity: a session completes on both ends after the browser's own
 // delegate key and the server key leaked.
+// tamarin-prove: -D=EXEC_MIN
 lemma exec_kci [heuristic=c]:
   exists-trace
   "Ex sid U gid D BN resp psk RS kt #i #j #c #s.

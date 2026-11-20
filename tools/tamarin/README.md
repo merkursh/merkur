@@ -12,11 +12,47 @@ Maude 3.5. Every lemma in both theories is proved; the tables below give each on
   computes from that secret (the genesis final MAC) for any message it chooses.
 
 The prose these theories check is in [docs/security.md](../../docs/security.md): Trust
-Boundaries, Browser Delegations, Session Establishment, Carrier Rebind. The code they follow is
-`packages/merkur-e2e`, `packages/merkur-authorization`, `packages/merkur-client/src/auth.rs` and
-`apps/daemon/dataplane/src/{auth.rs,lib.rs,session/*}`.
+Boundaries, Browser Delegations, Session Establishment, Carrier Rebind. The code each theory
+follows is listed under its name in `THEORIES` in `scripts/tamarin.ts`: every file its
+abstractions cite and every file holding a message, derivation, MAC or receiver check it states,
+in `packages/merkur-e2e`, `packages/merkur-authorization`, `packages/merkur-client`, the
+dataplane's `lib.rs`, `auth.rs` and session flows, and `docs/session-wire-spec.md`.
 
-## Running
+## Keeping the theories in step
+
+`proofs.json` records, for each theory, the SHA-256 of the bytes Tamarin proved, every lemma with
+its quantifier, proof model and verdict, and the SHA-256 of the code that theory follows, with
+its basis: a proof run, or the reason a confirmation gave. `bun run check:tamarin` runs in
+pre-commit (on what is staged) and in CI, and refuses a commit when:
+
+- a theory differs from the one proved, or a lemma has no verified proof;
+- the code a theory follows changed since that theory was last proved or confirmed;
+- a theory is malformed for the gate: an `EXEC_MIN` marker not directly above an exists-trace
+  lemma, an `#ifdef EXEC_MIN` branch that adds anything, another preprocessor flag, an
+  `#include`, or a `.spthy` file `THEORIES` does not name;
+- the README cites code no theory follows, or its verdict cells disagree with the record.
+
+A change to followed code ends in one of two commands, run on what is staged, in the same
+commit:
+
+- `bun run tamarin:prove [theory...]`, after bringing the theory in step. It proves every lemma
+  of the changed theories with the pinned Tamarin 1.12.0 and Maude 3.5.1, on a private copy of
+  the staged bytes. A lemma counts as proved only when Tamarin reports every wellformedness check
+  successful, lists exactly the theory's lemmas with their quantifiers, and verifies it. The
+  record and the verdict cells are written only if every lemma verified.
+- `bun run tamarin:confirm "<why>"`, when the change leaves the modelled protocol as it was (a
+  refactor, a log line, a test). The record keeps the reason. The theories must still match
+  their proofs. Proving an unchanged theory again does not stand in for this.
+
+Every followed file, `tools/tamarin`, `scripts/tamarin.ts` and its workflow are security-review
+paths, so the reviewer of a code change sees the code and judges the model change or the
+confirmation with it. The `Tamarin` workflow (`.github/workflows/tamarin.yml`) proves every
+lemma again (`bun run tamarin:verify`, in shares balanced by recorded time) unless a full proof
+already passed for the same gate, workflow, theories and proofs. No push cancels a running
+proof, and the cache entry that marks the content proved is written only after the shares'
+reports together name exactly the record's lemmas.
+
+## Running by hand
 
 The machine is shared: give Tamarin a few cores and a heap cap, and prove each lemma on its own.
 
@@ -73,8 +109,9 @@ Tamarin's default search does not terminate on most of these lemmas. Four things
 
 ## Lemmas and verdicts
 
-"Verified (n steps)" is Tamarin's proof, each lemma proved alone. Time is wall-clock on a shared
-M4 Max under load, with `+RTS -N3 -M8G -RTS`.
+"Verified (n steps)" is Tamarin's proof, each lemma proved alone. `tamarin:prove` writes the last
+three cells of every row from `proofs.json`; the rest is prose. Time is wall-clock on the machine
+that last proved it, with several lemmas proving at once.
 
 ### Session theory: `merkur_session.spthy`
 
@@ -90,9 +127,9 @@ replay and agreement, 7 forward secrecy, 8 key-compromise impersonation.
 | `key_server` | 0 | Helper: the capability key is known only after `Server_Compromise`. | all-traces | verified (3 steps) | 11 s |
 | `key_kem` | 0 | Helper: an ML-KEM decapsulation key is known only after `KEM_Break`. | all-traces | verified (4 steps) | 11 s |
 | `key_dh` | 0 | Helper: an X25519 secret is known only after `DH_Break`. | all-traces | verified (21 steps) | 13 s |
-| `exec_genesis` | 1 | An honest genesis completes on both ends (one root, daemon, delegation, browser), with nothing compromised. `EXEC_MIN`. | exists-trace | verified (27 steps) | not recorded |
-| `exec_genesis_server_compromised` | 1 | The same after the server capability key leaked. `EXEC_MIN`. | exists-trace | verified (28 steps) | not recorded |
-| `exec_kci` | 1, 8 | The same after the browser's own delegate key and the server key leaked. `EXEC_MIN`. | exists-trace | verified (29 steps) | not recorded |
+| `exec_genesis` | 1 | An honest genesis completes on both ends (one root, daemon, delegation, browser), with nothing compromised. | exists-trace | verified (27 steps) | not recorded |
+| `exec_genesis_server_compromised` | 1 | The same after the server capability key leaked. | exists-trace | verified (28 steps) | not recorded |
+| `exec_kci` | 1, 8 | The same after the browser's own delegate key and the server key leaked. | exists-trace | verified (29 steps) | not recorded |
 | `secrecy_browser_key` | 2 | The browser's traffic key is secret unless the daemon identity or root key leaked or both primitive families broke. No server exception. | all-traces | verified (166 steps) | 99 s |
 | `secrecy_daemon_psk` | 2 | The daemon's Noise PSK is secret unless the delegate or root key leaked or ML-KEM broke. | all-traces | verified (456 steps) | 181 s |
 | `agreement_browser_injective` | 3 | A completing browser agrees with a daemon run on session, user, delegation, daemon, browser node, full response transcript, PSK and chaining secret, and no other browser run completes on that transcript. | all-traces | verified (52 steps) | 17 s |
@@ -151,7 +188,7 @@ What the session theory establishes:
 | `exec_commit` | 1 | The daemon commits that successor on the browser's final. | exists-trace | verified (42 steps) | 19 s |
 | `exec_rebind` | 1 | A full rebind: the daemon commits, acknowledges the reconciliation query, and the browser publishes generation two. | exists-trace | verified (62 steps) | 41 s |
 | `exec_second_answer` | 1 | After a full rebind, the daemon accepts a request MACed under the successor secret at generation two. | exists-trace | verified (93 steps) | 93 s |
-| `exec_two_rebinds` | 1 | Two consecutive full rebinds, each with its reconciliation query and answer. `EXEC_MIN`. | exists-trace | verified (369 steps) | 573 s |
+| `exec_two_rebinds` | 1 | Two consecutive full rebinds, each with its reconciliation query and answer. | exists-trace | verified (369 steps) | 573 s |
 | `secret_owner` | - | Helper: a chaining secret is recorded under one lineage only. | all-traces | verified (18 steps) | 2 s |
 | `chain_secret` | 2, 7 | Every chaining secret either end ever holds is derived by the adversary only after a chaining secret of that lineage was revealed, or both primitive families broke (induction over generations). | all-traces | verified (703 steps) | 91 s |
 | `chain_secret_daemon` | 2, 7 | Every chaining secret the daemon creates is known only after an earlier reveal of that lineage, or both families broke. | all-traces | verified (16 steps) | 2 s |
@@ -269,6 +306,7 @@ Each row names what a reviewer must check against the code.
 | --- | --- | --- |
 | One signature per daemon response, standing for the mandatory ML-DSA-87 + P-256 pair | `verify_daemon_identity_signature`, `packages/merkur-e2e/src/hybrid.rs:460` (both verified, 470-480) | Sound for unforgeability: a forgery of the pair needs a forgery of each. The model never breaks a signature scheme, so it says nothing about one breaking alone. |
 | Signatures are Tamarin's deterministic `sign/verify`, checked by pattern-matching the signed term | ML-DSA-87 hedged signing, `hybrid.rs:400`; `records.rs:184-297` | Sound for authentication. Hedged signatures differ per call, and the model gives the adversary at most what it has in reality (it can replay a signature it saw). Message recovery from a signature is not modelled; every signed message is sent in clear or is derivable anyway. |
+| Each long-term key signs only what the model gives it: the daemon identity key session responses, the root delegations and daemon bindings, a delegate session proofs and revocations. A delegate also signs renewal proofs, under the session-proof context | Contexts: daemon `merkur-session-ready`, `hybrid.rs:58`; its management proofs `merkur-daemon-http` and `merkur-daemon-control`, `identity.rs:21-22`, chosen only through `ManagementPurpose`, `identity_signer.rs:20-30`; root `merkur-browser-delegation`, `merkur-daemon-binding` and `merkur-account-deletion`, delegate `merkur-session-delegation` and `merkur-delegation-revocation`, `user-authorization.ts:23-27`; a delegate signs only proofs the client core built, through `sign_session_delegation_proof` (`client_session.rs:812`, `driver.rs:361`), and `signSessionDelegationProof` builds its proof from the request itself; the browser's root and delegate signatures, `browser-delegation.ts` renewal proofs, `merkur-e2e/src/renewal.rs:17`, prepared by `merkur-client/src/renewal.rs` and raised with genesis proofs by `merkur-client/src/session.rs` | Sound because every other signature a key makes carries another ML-DSA context and P-256 domain, or, for a renewal proof, another transcript domain (`merkur-session-renewal/delegation` against the genesis proof's `merkur-session-delegation-proof\0`, `hybrid.rs:64`) under the same context, and the daemon verifies against a proof it rebuilds, so it never verifies as a modelled statement: a management proof, a renewal proof or an account deletion gives the adversary nothing the model leaves out. A path that signed caller-chosen bytes under a modelled context would be a signing oracle the model excludes, so every one of these files is followed. |
 | ML-KEM-1024 is `kenc(ss, kpk(sk))` / `kdec`, where the encapsulator chooses `ss`; `kdec` only reduces on a well-formed ciphertext | `SessionServerEncapsulation::new`, `hybrid.rs:631`; `SessionClientBootstrap::complete`, `hybrid.rs:594`; `RebindClientBootstrap::complete`, `rebind.rs:485` | IND-CCA KEM idealisation. Implicit rejection (a pseudo-random secret for a bad ciphertext) is collapsed to "no decapsulation"; the browser decapsulates only after the signature or answer MAC verified, so it only ever sees authenticated ciphertexts. |
 | Noise `XXpsk3` keeps one DH term: `ck2 = H(ee)`, `h2 = H(prologue, msg1, msg2)`, `ck3 = H(ck2, psk)`, `msg3 = <s_i, MAC_{ck3}(h3)>`, transport key `H(ck3)`. `es`, `se`, and the psk-mode mixing of ephemeral publics into the chaining key are left out | `PendingNoiseInitiator`/`PendingNoiseResponder`/`AwaitingNoisePsk`, `packages/merkur-e2e/src/lib.rs:116-217`; `into_transport`, `lib.rs:400`; client static is fresh per session, `packages/merkur-client/src/auth.rs:147`; daemon static is per process, `lib.rs:305-316` | Sound for every lemma here: dropping KDF inputs, secret or public, only makes the adversary stronger. Both statics are unpinned and never authenticate anyone (the daemon is authenticated by its signature or answer MAC, the browser by its delegate signature or `RS`), so `es` and `se` add only defence-in-depth secrecy, and `ee` alone carries the classical secret. The prologue enters only the handshake hash, as in Noise. The encryption of the statics and the empty payload tags are dropped. The two Split keys are one symbolic key. With all four DH terms, every hash match between the two views has dozens of AC unifiers. |
 | The message-2 checkpoint is `ck2` itself (the raw Split of the chaining key after `ee`, `es`) plus `h2` | `AwaitingNoisePsk::new`, `lib.rs:167-176`; `bind_noise`, `hybrid.rs:770-806` | Raw Split is a PRF of `ck2`; using `ck2` gives the adversary the same knowledge. |

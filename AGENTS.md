@@ -54,15 +54,15 @@ is that same daemon inside a container on a box host, which the server reaches a
 | Releases, signing, rollout | `docs/releases.md` | skill `release` |
 | Bazel build and test, cache, toolchain pins, baselines | `docs/build.md` | skill `verify` |
 
-Read the area's doc before non-trivial work, and the recorded outcomes of earlier
-experiments before a performance change, so one is not re-run.
+Read the area's doc before non-trivial work, and recorded experiment outcomes before a
+performance change.
 
 ## Finding Code
 
 Code lookups go through CodeGraph (`codegraph explore "<question, symbols or file>"`, or
 the `codegraph_explore` MCP tool); its source is safe to `Edit` from. Grep over source
-runs with a hook warning: use it for what the index cannot answer (a literal string, a
-comment, every match of a pattern).
+runs with a hook warning: use it for what the index cannot answer (literals, comments,
+every match of a pattern).
 
 ## Single Version, Hard Cutover
 
@@ -141,7 +141,7 @@ CI verifies; this machine runs the narrowest proof. Several sessions and Docker 
 share it, so tree-wide runs (the static gates, `bun run gates --run`, `check`, test
 suites, e2e, long Docker runs) happen locally only when the owner asks for one. Locally,
 run the one test file or `bazel test //<crate dir>:unit --test_arg=<filter>` that reproduces
-the failure and then passes. Pre-commit checks the index (secrets, ratchet, slop, CodeQL, Bazel graph);
+the failure and then passes. Pre-commit checks the index (secrets, ratchet, slop, CodeQL, Bazel graph, Tamarin);
 never bypass it. Then commit, push, and follow the CI run (`gh run watch`) to its end; a
 red run your change caused is fixed in the next commit. Do not chase failures provably
 outside the change.
@@ -151,6 +151,8 @@ outside the change.
 - A protocol, channel-ID, IPC, framing or crypto change also runs `check:protocol`
   locally; CI's `test:e2e:transport` shards prove the sessions, which `check` and
   `test:unit` cannot.
+- Code the Tamarin theories model is committed with `tamarin:prove` or `tamarin:confirm`
+  (`tools/tamarin/README.md`).
 - Prose and licence changes need only `check:docs`; questions and analyses run nothing.
 - "Skip verification" skips the local proof too. Report what was skipped.
 - A gate red on committed `main` that you can fix in minutes, fix; one red from another
@@ -162,8 +164,7 @@ Prose is part of the cutover: run `check:docs`, then
 `bun run scripts/doc-drift.ts --since <base>`, then re-read the area's docs (the
 `close-the-loop` skill). Reference
 docs and READMEs state the current system only: no migration history or provenance.
-Dated results, open items and unbuilt designs are never written into this tree. A doc that
-contradicts the code is a bug: say so.
+A doc that contradicts the code is a bug: say so.
 
 ## Sessions, Commits, Reports
 

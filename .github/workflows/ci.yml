@@ -75,6 +75,18 @@ jobs:
           git fetch --no-tags "$SERVER_URL/$REPOSITORY" "+refs/notes/security-review:refs/notes/security-review" || true
           case "$BEFORE" in *[!0]*) base="$BEFORE" ;; *) base="$AFTER~1" ;; esac
           bun run scripts/security-review.ts verify "$base" "$AFTER"
+  # The Tamarin theories stay proved and in step with the code they model (`scripts/tamarin.ts`):
+  # the proof record against the theories, the followed code and the README. The proofs
+  # themselves run in `tamarin.yml`, which no push cancels.
+  tamarin:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - run: bun run check:tamarin
   integration:
     needs: artifacts
     strategy:
@@ -174,7 +186,7 @@ jobs:
   required:
     name: CI required
     if: always()
-    needs: [artifacts, artifacts-macos, test, workflow, integration, transport]
+    needs: [artifacts, artifacts-macos, test, workflow, tamarin, integration, transport]
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
