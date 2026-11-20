@@ -669,6 +669,7 @@ describe('transport worker client start ownership', () => {
         daemonId: 'daemon-a',
         browserNodeId: 'browser-a',
         sessionId: 'session-1',
+        issuanceId: 'issuance-1',
         commitment: Buffer.alloc(64, 3).toString('base64url'),
         edgeWtUrl: 'https://edge.example:4433/',
       });

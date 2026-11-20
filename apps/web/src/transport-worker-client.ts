@@ -644,6 +644,7 @@ export function createTransportSession(
           daemonId: message.daemonId,
           browserNodeId: message.browserNodeId,
           sessionId: message.sessionId,
+          issuanceId: message.issuanceId,
           commitment: message.commitment,
           edgeWtUrl: message.edgeWtUrl,
         },

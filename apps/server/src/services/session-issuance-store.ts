@@ -27,6 +27,7 @@ const ISSUANCE_WAIT_GRACE_MS = 250;
 const ISSUANCE_KEY_PREFIX = 'merkur:sessions:issuance:';
 const ISSUANCE_LOCK_KEY_PREFIX = 'merkur:sessions:issuance-lock:';
 const ISSUANCE_CHANNEL_PREFIX = 'merkur:sessions:issuance-events:';
+const RESUME_KEY_PREFIX = 'merkur:sessions:resume:';
 const INITIALIZE_LEASE_AND_READ_SCRIPT = defineRedisScript(
   'session-issuance-initialize-lease-and-read',
   `
@@ -174,6 +175,44 @@ end
 return ttl
 `,
 );
+// A committed record kept for another lifetime, only while it is the record
+// that was read.
+const KEEP_IF_CURRENT_SCRIPT = defineRedisScript(
+  'session-issuance-keep-if-current',
+  `
+if redis.call('GET', KEYS[1]) ~= ARGV[1] then
+  return 0
+end
+redis.call('PEXPIRE', KEYS[1], ARGV[2])
+return 1
+`,
+);
+
+// The one successor a resume of a lineage is delivering: claimed when no
+// claim exists or the expected (dead) claimant still holds it.
+const CLAIM_RESUME_SCRIPT = defineRedisScript(
+  'session-issuance-claim-resume',
+  `
+local current = redis.call('GET', KEYS[1])
+if current ~= (ARGV[1] ~= '' and ARGV[1] or false) then
+  return 0
+end
+redis.call('SET', KEYS[1], ARGV[2], 'PX', ARGV[3])
+return 1
+`,
+);
+
+const RELEASE_RESUME_SCRIPT = defineRedisScript(
+  'session-issuance-release-resume',
+  `
+if redis.call('GET', KEYS[1]) ~= ARGV[1] then
+  return 0
+end
+redis.call('DEL', KEYS[1])
+return 1
+`,
+);
+
 export const SESSION_ISSUANCE_SCRIPTS = [
   INITIALIZE_LEASE_AND_READ_SCRIPT,
   ACQUIRE_LEASE_AND_READ_SCRIPT,
@@ -184,6 +223,9 @@ export const SESSION_ISSUANCE_SCRIPTS = [
   SUPERSEDE_AND_RESERVE_SCRIPT,
   RELEASE_IF_OWNER_SCRIPT,
   EXPECTED_SNAPSHOT_LEASE_TTL_SCRIPT,
+  KEEP_IF_CURRENT_SCRIPT,
+  CLAIM_RESUME_SCRIPT,
+  RELEASE_RESUME_SCRIPT,
 ] as const;
 
 export interface StoredSnapshot {
@@ -208,6 +250,16 @@ export function issuanceKeys(userId: string, issuanceId: string): IssuanceKeys {
     lock: `${ISSUANCE_LOCK_KEY_PREFIX}${digest}`,
     channel: `${ISSUANCE_CHANNEL_PREFIX}${digest}`,
   };
+}
+
+/** Where the successor a resume of `predecessorIssuanceId` delivers is claimed. */
+export function resumeKey(userId: string, predecessorIssuanceId: string): string {
+  const digest = new Bun.CryptoHasher('sha256')
+    .update(userId)
+    .update('\0')
+    .update(predecessorIssuanceId)
+    .digest('base64url');
+  return `${RESUME_KEY_PREFIX}${digest}`;
 }
 
 interface InitializedSnapshot {
@@ -481,6 +533,62 @@ export function supersedeAndReserve(
       supersededPredecessorRaw ?? expectedPredecessorRaw ?? '',
       expectedPredecessorRaw === null ? '1' : '0',
     ],
+  );
+}
+
+/**
+ * Keeps the committed record `expectedRaw` for another
+ * `COMMITTED_ISSUANCE_TTL_MS`: a session that keeps renewing keeps the record
+ * its renewals and resumes are checked against.
+ */
+export function keepIfCurrent(
+  redis: RedisService,
+  keys: IssuanceKeys,
+  expectedRaw: string,
+): Effect.Effect<boolean, RedisError> {
+  return evalBoolean(
+    redis,
+    KEEP_IF_CURRENT_SCRIPT,
+    [keys.record],
+    [expectedRaw, String(COMMITTED_ISSUANCE_TTL_MS)],
+  );
+}
+
+/**
+ * Claims `key` for `successorIssuanceId` when it is unclaimed (`expected`
+ * empty) or still held by `expected`. The claim lasts as long as the
+ * predecessor's committed record can: a resource bound, for a server that
+ * stopped before releasing it.
+ */
+export function claimResume(
+  redis: RedisService,
+  key: string,
+  expected: string,
+  successorIssuanceId: string,
+): Effect.Effect<boolean, RedisError> {
+  return evalBoolean(
+    redis,
+    CLAIM_RESUME_SCRIPT,
+    [key],
+    [expected, successorIssuanceId, String(COMMITTED_ISSUANCE_TTL_MS)],
+  );
+}
+
+export function releaseResume(
+  redis: RedisService,
+  key: string,
+  successorIssuanceId: string,
+): Effect.Effect<boolean, RedisError> {
+  return evalBoolean(redis, RELEASE_RESUME_SCRIPT, [key], [successorIssuanceId]);
+}
+
+/** Who claims a resume of a lineage now, if anyone. */
+export function readResumeClaim(
+  redis: RedisService,
+  key: string,
+): Effect.Effect<string | null, RedisError> {
+  return redis.useCommands(async (commands: RedisCommandClient) =>
+    parseRedisOptionalString(await commands.sendCommand(['GET', key]), 'session resume claim'),
   );
 }
 

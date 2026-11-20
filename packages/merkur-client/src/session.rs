@@ -514,6 +514,9 @@ struct Candidate {
     flight: Option<ConnId>,
     /// The daemon's remembered direct endpoint, dialled beside the edge.
     direct_dial: Option<direct::DirectDial>,
+    /// The edge attachment ended while the direct connection still carried
+    /// the attempt: it goes on there alone, and ends with it.
+    edge_down: bool,
 }
 
 enum CandidateStage {
@@ -598,6 +601,11 @@ struct Lanes {
     /// retired; one that connects before signaling first came up waits for
     /// it to carry its claim.
     signaling_ended: bool,
+    /// While the direct path carries the session and the edge took no join,
+    /// when a fresh edge candidate is dialled to join it, and how many
+    /// joining candidates failed in a row.
+    join_redial_ms: Option<u64>,
+    join_failures: u32,
 }
 
 struct Join {
@@ -1514,7 +1522,8 @@ impl Session {
                 self.on_direct_connected(now_ms, conn)
             }
             Event::DialFailed(conn) | Event::Closed { conn, .. } if self.direct.owns(conn) => {
-                self.on_direct_closed(now_ms, conn)
+                self.on_direct_closed(now_ms, conn);
+                self.relayless_path_check(now_ms, entropy);
             }
             Event::Reliable {
                 conn,
@@ -1600,6 +1609,7 @@ impl Session {
             .renewal
             .as_ref()
             .and_then(|renewal| renewal.retransmit_ms);
+        let join = self.lanes.as_ref().and_then(|lanes| lanes.join_redial_ms);
         let signing = match &self.phase {
             Phase::Dialing {
                 unsigned: Some(waiting),
@@ -1615,6 +1625,7 @@ impl Session {
             .chain(self.retry_at_ms)
             .chain(self.maintenance_ms)
             .chain(renewal)
+            .chain(join)
             .chain(self.resume_watchdog_ms)
             .chain(self.direct.next_deadline())
             .min()
@@ -1650,7 +1661,7 @@ impl Session {
             self.resume_watchdog_ms = None;
             self.request_display_snapshot(now_ms);
         }
-        self.handle_direct_timeout(now_ms);
+        self.handle_direct_path_timeouts(now_ms, entropy);
         if self.maintenance_ms.is_some_and(|at| at <= now_ms) {
             self.maintenance_ms = None;
             self.start_renewal(now_ms, false, entropy);
@@ -2289,6 +2300,8 @@ impl Session {
             relay_paused: false,
             joining: None,
             signaling_ended: false,
+            join_redial_ms: None,
+            join_failures: 0,
         });
         self.phase = Phase::Dialing {
             unsigned: Some(Unsigned {
@@ -2823,6 +2836,7 @@ impl Session {
             direct: Vec::new(),
             flight: None,
             direct_dial,
+            edge_down: false,
         }));
     }
 
@@ -3249,6 +3263,13 @@ impl Session {
         let Some(dial) = candidate.direct_dial.take() else {
             return;
         };
+        if candidate.edge_down {
+            // Its edge attachment is gone too: nothing carries the attempt.
+            if !dial.connected {
+                self.forget_direct_hint();
+            }
+            return self.candidate_ended(now_ms, entropy);
+        }
         if !dial.connected {
             return self.forget_direct_hint();
         }
@@ -3349,10 +3370,18 @@ impl Session {
                 nonce: candidate.nonce,
                 request: None,
             }),
-            signaling_ended: false,
+            signaling_ended: candidate.edge_down,
+            join_redial_ms: None,
+            join_failures: 0,
         });
         if via_direct && candidate.connected {
             self.send_join();
+        }
+        // The rebind committed over the LAN while the edge was down: the
+        // session stands on its direct path, and an edge candidate joins it
+        // once the edge answers.
+        if candidate.edge_down {
+            self.schedule_join(now_ms, entropy);
         }
         if paused {
             self.actions.push_back(Action::Status(Status::RelayPaused));
@@ -3433,6 +3462,70 @@ impl Session {
             conn: lanes.signaling,
             payload: flight.to_json().into_bytes(),
         });
+    }
+
+    /// The next edge candidate to join a session the direct path carries, on
+    /// the reconnect backoff: no event says the edge is back, so it is asked.
+    fn schedule_join(&mut self, now_ms: u64, entropy: &mut impl Entropy) {
+        let Some(lanes) = self.lanes.as_mut() else {
+            return;
+        };
+        let exponent = lanes.join_failures.min(4);
+        lanes.join_failures = lanes.join_failures.saturating_add(1);
+        let ceiling = (RECONNECT_BASE_MS << exponent).min(RECONNECT_CEIL_MS);
+        let jitter = u64::from(u32::from_be_bytes(entropy.array())) % (ceiling + 1);
+        lanes.join_redial_ms = Some(now_ms + jitter);
+    }
+
+    /// Dial a fresh edge candidate as the signaling attachment that joins the
+    /// generation the direct path carries.
+    fn redial_join(&mut self, entropy: &mut impl Entropy) {
+        let nonce: [u8; 32] = entropy.array();
+        let conn = self.dial(
+            EdgeLane::Signaling,
+            RoutingAttachment::Candidate {
+                nonce: encode(&nonce),
+            },
+        );
+        if let Some(lanes) = self.lanes.as_mut() {
+            lanes.join_redial_ms = None;
+            lanes.signaling = conn;
+            lanes.signaling_ended = false;
+            lanes.joining = Some(Join {
+                nonce,
+                request: None,
+            });
+        }
+    }
+
+    /// The direct path's deadlines, and the edge candidate that is due to join
+    /// a session the direct path carries alone.
+    fn handle_direct_path_timeouts(&mut self, now_ms: u64, entropy: &mut impl Entropy) {
+        self.handle_direct_timeout(now_ms);
+        self.relayless_path_check(now_ms, entropy);
+        if self
+            .lanes
+            .as_ref()
+            .and_then(|lanes| lanes.join_redial_ms)
+            .is_some_and(|at| at <= now_ms)
+        {
+            self.redial_join(entropy);
+        }
+    }
+
+    /// A session with no relay, its joining edge gone, stands on its direct
+    /// path alone: once that path is gone too, the incumbent ended.
+    fn relayless_path_check(&mut self, now_ms: u64, entropy: &mut impl Entropy) {
+        let relayless = self
+            .lanes
+            .as_ref()
+            .is_some_and(|lanes| lanes.joining.is_some() && lanes.signaling_ended);
+        if relayless && !self.direct.carries() && matches!(self.phase, Phase::Established(_)) {
+            if let Some(lanes) = self.lanes.as_mut() {
+                lanes.join_redial_ms = None;
+            }
+            self.incumbent_ended(now_ms, RecoveryTrigger::DirectClosed, entropy);
+        }
     }
 
     /// The daemon proved the join: the edge selected the candidate, which is
@@ -3559,9 +3652,11 @@ impl Session {
         entropy: &mut impl Entropy,
     ) -> Option<RenewalRequest> {
         let started = {
-            let (Phase::Established(established), Some(issued)) =
-                (&self.phase, self.issued.as_ref())
-            else {
+            let (Phase::Established(established), Some(issued), Some(issuance_id)) = (
+                &self.phase,
+                self.issued.as_ref(),
+                self.issuance_id.as_deref(),
+            ) else {
                 return None;
             };
             let lineage = Lineage {
@@ -3572,6 +3667,7 @@ impl Session {
             Renewal::new(
                 &established.rebind,
                 lineage,
+                issuance_id,
                 &self.delegation.certificate.delegation_id,
                 &issued.edge_wt_url,
                 entropy,
@@ -3855,7 +3951,21 @@ impl Session {
             .as_ref()
             .is_some_and(|candidate| candidate.conn == conn)
         {
-            self.candidate_ended(now_ms, entropy);
+            // An attempt whose flights ride the direct connection, or have
+            // yet to leave, goes on there: the edge is not needed to rebind
+            // over the LAN.
+            let carried_on = self.candidate.as_mut().is_some_and(|candidate| {
+                let direct =
+                    candidate.direct_dial.is_some() && candidate.flight != Some(candidate.conn);
+                if direct {
+                    candidate.edge_down = true;
+                    candidate.connected = false;
+                }
+                direct
+            });
+            if !carried_on {
+                self.candidate_ended(now_ms, entropy);
+            }
             if !connected {
                 // The edge did not take the dial. A browser cannot tell a
                 // certificate it no longer pins from an unreachable edge, so
@@ -3872,6 +3982,12 @@ impl Session {
         if conn == lanes.interactive || conn == lanes.bulk {
             let index = usize::from(conn == lanes.bulk);
             return self.data_attachment_ended(now_ms, index, connected, egress_budget, entropy);
+        }
+        if conn == lanes.signaling && lanes.joining.is_some() && self.direct.carries() {
+            // The edge took no join while the direct path carries the
+            // session: nothing was lost, and a fresh candidate joins later.
+            lanes.signaling_ended = true;
+            return self.schedule_join(now_ms, entropy);
         }
         if conn == lanes.signaling {
             let retire_unconfirmed =

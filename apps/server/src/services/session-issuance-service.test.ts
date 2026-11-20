@@ -795,7 +795,9 @@ describe('SessionIssuanceService', () => {
     const committed = await Effect.runPromise(service.issue(input, immediateCallbacks()));
     redis.nowMs = 301_000;
 
-    const cancellation = await Effect.runPromise(service.cancel(input.userId, input.issuanceId));
+    const cancellation = await Effect.runPromise(
+      service.cancel(input.userId, input.delegationId, input.issuanceId),
+    );
 
     expect(cancellation).toMatchObject({
       _tag: 'Cancelled',
@@ -803,6 +805,57 @@ describe('SessionIssuanceService', () => {
       daemonId: input.daemonId,
       browserNodeId: input.browserNodeId,
     });
+  });
+
+  test("another delegation's cancel leaves the issuance as it is", async () => {
+    const redis = new FakeRedis();
+    const service = createSessionIssuanceService(redis.service, () => redis.nowMs);
+    const committed = await Effect.runPromise(service.issue(input, immediateCallbacks()));
+    const foreign = await Effect.runPromise(
+      service.cancel(input.userId, 'delegation-2', input.issuanceId),
+    );
+    expect(foreign._tag).toBe('Missing');
+    expect(await Effect.runPromise(service.committed(input.userId, input.issuanceId))).toEqual({
+      sessionId: committed.sessionId,
+      delegationId: input.delegationId,
+      daemonId: input.daemonId,
+      browserNodeId: input.browserNodeId,
+    });
+  });
+
+  test('reading a committed issuance keeps it for another committed lifetime', async () => {
+    const redis = new FakeRedis();
+    const service = createSessionIssuanceService(redis.service, () => redis.nowMs);
+    await Effect.runPromise(service.issue(input, immediateCallbacks()));
+    for (const at of [80_000_000, 160_000_000, 240_000_000]) {
+      redis.nowMs = at;
+      expect(await Effect.runPromise(service.committed(input.userId, input.issuanceId))).not.toBe(
+        null,
+      );
+    }
+    redis.nowMs = 240_000_000 + 86_400_000;
+    expect(await Effect.runPromise(service.committed(input.userId, input.issuanceId))).toBe(null);
+  });
+
+  test('one successor at a time resumes a lineage; a claimant that can no longer commit is replaced', async () => {
+    const redis = new FakeRedis();
+    const service = createSessionIssuanceService(redis.service, () => redis.nowMs);
+    const claim = (successor: string) =>
+      Effect.runPromise(service.claimResume(input.userId, input.issuanceId, successor));
+    const first = { ...input, issuanceId: 'resume-1' };
+    redis.seedAllocatingIssuance(first, 'session-resume-1');
+    expect(await claim('resume-1')).toBe(true);
+    // The same successor again (a retry) holds it; another conflicts.
+    expect(await claim('resume-1')).toBe(true);
+    expect(await claim('resume-2')).toBe(false);
+    // Cancelled, the first can no longer commit: the next takes over.
+    await Effect.runPromise(service.cancel(input.userId, input.delegationId, 'resume-1'));
+    expect(await claim('resume-2')).toBe(true);
+    // Released by its holder only.
+    await Effect.runPromise(service.releaseResume(input.userId, input.issuanceId, 'resume-1'));
+    expect(await claim('resume-3')).toBe(true);
+    await Effect.runPromise(service.releaseResume(input.userId, input.issuanceId, 'resume-3'));
+    expect(await claim('resume-4')).toBe(true);
   });
 
   test('atomically retires a predecessor only for a fresh bootstrap in the same lineage', async () => {
@@ -859,7 +912,9 @@ describe('SessionIssuanceService', () => {
 
     expect(await Effect.runPromise(service.supersede(supersession))).toEqual({ _tag: 'Missing' });
     expect(await Effect.runPromise(service.supersede(supersession))).toEqual({ _tag: 'Missing' });
-    expect(await Effect.runPromise(service.cancel(input.userId, input.issuanceId))).toEqual({
+    expect(
+      await Effect.runPromise(service.cancel(input.userId, input.delegationId, input.issuanceId)),
+    ).toEqual({
       _tag: 'Missing',
     });
 
@@ -1125,7 +1180,9 @@ describe('SessionIssuanceService', () => {
 
     const oldIssue = Effect.runPromise(Effect.result(service.issue(input, callbacks)));
     await deliveryStarted.promise;
-    const cancellation = await Effect.runPromise(service.cancel(input.userId, input.issuanceId));
+    const cancellation = await Effect.runPromise(
+      service.cancel(input.userId, input.delegationId, input.issuanceId),
+    );
     releaseDelivery.resolve(undefined);
     const oldResult = await oldIssue;
 
@@ -1287,7 +1344,16 @@ class FakeRedis {
       return this.set(args) as T;
     }
     if (command === 'EVAL') {
-      return this.eval(args) as T;
+      // The keep-alive and resume-claim scripts each name one key.
+      return (
+        args[2] === '1'
+          ? this.evalOneKey(
+              required(args[1], 'EVAL script'),
+              required(args[3], 'key'),
+              args.slice(4),
+            )
+          : this.eval(args)
+      ) as T;
     }
     throw new Error(`unsupported fake Redis command: ${command}`);
   }
@@ -1480,6 +1546,29 @@ class FakeRedis {
     this.strings.delete(recordKey);
     this.strings.delete(lockKey);
     this.publish(channel, 'changed');
+    return 1;
+  }
+
+  // The keep-alive, resume-claim and resume-release scripts.
+  private evalOneKey(script: string, key: string, argv: string[]): number {
+    const current = this.get(key);
+    if (script.includes("'PEXPIRE'")) {
+      const stored = this.strings.get(key);
+      if (current !== required(argv[0], 'keep expected') || stored === undefined) return 0;
+      stored.expiresAtMs = this.nowMs + Number(required(argv[1], 'keep TTL'));
+      return 1;
+    }
+    if (script.includes("'DEL'")) {
+      if (current !== required(argv[0], 'release holder')) return 0;
+      this.strings.delete(key);
+      return 1;
+    }
+    const expected = required(argv[0], 'claim expected');
+    if (current !== (expected === '' ? null : expected)) return 0;
+    this.strings.set(key, {
+      value: required(argv[1], 'claim holder'),
+      expiresAtMs: this.nowMs + Number(required(argv[2], 'claim TTL')),
+    });
     return 1;
   }
 

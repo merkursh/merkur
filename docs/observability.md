@@ -270,7 +270,7 @@ sees one. A few derived quantities are worth knowing how to read:
   one `attempt_id` are its step timings. Both carry `owner_id`, `attempt_id`, `carrier_id`,
   `issuance_id`, and `merkur_session_id` (empty before issuance returns), `recovery_trigger`
   (`initial`, `edge-closed`, `edge-egress-budget`, `connectivity-hint`, `page-resumed`,
-  `pong-deadline-lapsed`, `keys-exhausted`), `recovery_path` (`rebind` or `issuance`), the last
+  `pong-deadline-lapsed`, `keys-exhausted`, `direct-closed`), `recovery_path` (`rebind` or `issuance`), the last
   `recovery_phase`, typed `recovery_end_reason`, and `cancellation_initiator`. Timing fields are
   `duration_ms` from the attempt's start, `capability_remaining_ms` at its start,
   `retry_index`, `backoff_delay_ms`, and `handshake_admission_ms`, the time the page's edge

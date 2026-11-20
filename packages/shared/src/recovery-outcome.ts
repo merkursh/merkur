@@ -79,6 +79,7 @@ export const RECOVERY_TRIGGERS = [
   'page-resumed',
   'pong-deadline-lapsed',
   'keys-exhausted',
+  'direct-closed',
 ] as const;
 
 /**

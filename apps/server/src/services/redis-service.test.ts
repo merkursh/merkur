@@ -655,7 +655,8 @@ describe('Redis transport generations', () => {
                   scriptLoad: undefined,
                   publish: undefined,
                   subscription: undefined,
-                  transportError: 'Redis transport failed during `Redis.commands`',
+                  transportError:
+                    'Redis transport failed during `Redis.commands`: connection closed',
                   replyError: 'Invalid TEST reply: must be exact',
                 };
                 for (const [name, run] of Object.entries(workloads)) {

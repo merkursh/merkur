@@ -56,6 +56,7 @@ impl Renewal {
     pub fn new(
         keeper: &RebindKeeper,
         lineage: Lineage<'_>,
+        issuance_id: &str,
         delegation_id: &str,
         edge_wt_url: &str,
         entropy: &mut impl Entropy,
@@ -82,6 +83,7 @@ impl Renewal {
                 daemon_id: lineage.daemon_id.into(),
                 browser_node_id: lineage.browser_node_id.into(),
                 session_id: lineage.session_id.into(),
+                issuance_id: issuance_id.into(),
                 delegation_id: delegation_id.into(),
                 commitment: encode(&commitment),
                 edge_wt_url: edge_wt_url.into(),

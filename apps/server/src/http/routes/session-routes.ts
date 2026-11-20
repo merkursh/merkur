@@ -29,11 +29,14 @@ const SessionIdentityFields = {
   browserNodeId: t.String({ minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9_-]+$' }),
   sessionId: t.String({ minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9_-]+$' }),
   delegationId: t.String({ minLength: 1, maxLength: 128 }),
+  /** The committed issuance that bound the session, checked against it. */
+  issuanceId: t.String({ minLength: 1, maxLength: 128 }),
 };
 
 const SessionCapabilityErrorResponses = {
   400: t.Object({ error: t.String() }),
   401: t.Object({ error: t.String() }),
+  409: t.Object({ error: t.String() }),
   503: t.Object({ error: t.String() }),
 };
 
@@ -312,9 +315,11 @@ export function sessionRoutesPlugin({
             503: t.Object({ error: t.String() }),
           },
         },
-        async ({ body, request, userId }) => {
+        async ({ body, request, userId, delegationId }) => {
           const program = Effect.flatMap(SessionServiceTag, (sessions) =>
-            sessions.cancel(userId, body.issuanceId).pipe(Effect.as({ ok: true as const })),
+            sessions
+              .cancel({ userId, delegationId }, body.issuanceId)
+              .pipe(Effect.as({ ok: true as const })),
           );
 
           return runRouteEffect(runServerProgram, program, {
@@ -369,9 +374,12 @@ function mapSessionRenewalError(error: SessionRenewalError) {
   switch (error._tag) {
     case 'DelegationMismatchError':
       return status(STATUS_UNAUTHORIZED, { error: 'delegation_mismatch' as const });
+    case 'SessionNotIssuedError':
+      return status(STATUS_CONFLICT, { error: 'session_not_issued' as const });
     case 'DaemonNotConnectedError':
       return status(STATUS_BAD_REQUEST, { error: 'daemon not connected' as const });
     case 'RedisError':
+    case 'SessionIssuanceStateError':
       return mapSessionCancelError(error);
     case 'InfrastructureError':
     case 'SessionIdentityStateError':
@@ -384,6 +392,7 @@ function mapSessionRenewalError(error: SessionRenewalError) {
 function mapSessionRequestError(error: SessionRequestError) {
   switch (error._tag) {
     case 'DelegationMismatchError':
+    case 'SessionNotIssuedError':
     case 'DaemonNotConnectedError':
     case 'InfrastructureError':
     case 'SessionIdentityStateError':

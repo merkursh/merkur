@@ -30,6 +30,8 @@ import { createStunTicketIssuer, deriveStunObservationKey } from './stun-ticket-
 
 export class DaemonNotConnectedError extends Data.TaggedError('DaemonNotConnectedError') {}
 export class DelegationMismatchError extends Data.TaggedError('DelegationMismatchError') {}
+/** No committed issuance of the caller's delegation bound the session named. */
+export class SessionNotIssuedError extends Data.TaggedError('SessionNotIssuedError') {}
 export class EdgeTemporarilyUnavailableError extends Data.TaggedError(
   'EdgeTemporarilyUnavailableError',
 ) {}
@@ -60,21 +62,22 @@ interface SessionResumeInput extends Omit<SessionRequestInput, 'supersedesIssuan
   readonly edgeWtUrl: string;
 }
 
-interface SessionRenewalInput {
+/** A live session, named by the issuance that bound it. */
+interface SessionLineageInput {
   readonly daemonId: string;
   readonly browserNodeId: string;
   readonly delegationId: string;
   readonly sessionId: string;
+  readonly issuanceId: string;
+}
+
+interface SessionRenewalInput extends SessionLineageInput {
   readonly commitment: string;
   /** The edge the session's attachments dial, whose hashes the answer states. */
   readonly edgeWtUrl: string;
 }
 
-interface SessionStunInput {
-  readonly daemonId: string;
-  readonly browserNodeId: string;
-  readonly delegationId: string;
-  readonly sessionId: string;
+interface SessionStunInput extends SessionLineageInput {
   readonly rebindCounter: number;
   readonly generation: number;
 }
@@ -121,6 +124,8 @@ export type SessionRenewalError =
   | SessionIdentityStateError
   | DaemonNotConnectedError
   | DelegationMismatchError
+  | SessionNotIssuedError
+  | SessionIssuanceStateError
   | RedisError;
 
 export type SessionRequestError =
@@ -162,7 +167,11 @@ export interface SessionService {
     browserIp: string | null,
     diagnostics: SessionRequestDiagnostics,
   ): Effect.Effect<SessionResumeResponse, SessionRequestError>;
-  cancel(userId: string, issuanceId: string): Effect.Effect<void, SessionCancellationError>;
+  /** Cancels an issuance the caller's delegation made; any other is left alone. */
+  cancel(
+    principal: SessionPrincipal,
+    issuanceId: string,
+  ): Effect.Effect<void, SessionCancellationError>;
   revokeAll(userId: string): Effect.Effect<void, RedisError>;
 }
 
@@ -251,13 +260,32 @@ export const SessionServiceLive = Layer.effect(
       });
     });
 
-    const stun = Effect.fnUntraced(function* (
+    // A session-scoped grant names a session this delegation's own committed
+    // issuance bound, for that daemon and browser.
+    const requireIssued = Effect.fnUntraced(function* (
       principal: SessionPrincipal,
-      input: SessionStunInput,
+      input: SessionLineageInput,
     ) {
       if (input.delegationId !== principal.delegationId) {
         return yield* new DelegationMismatchError();
       }
+      const lineage = yield* sessionIssuance.committed(principal.userId, input.issuanceId);
+      if (
+        lineage === null ||
+        lineage.delegationId !== principal.delegationId ||
+        lineage.daemonId !== input.daemonId ||
+        lineage.browserNodeId !== input.browserNodeId ||
+        lineage.sessionId !== input.sessionId
+      ) {
+        return yield* new SessionNotIssuedError();
+      }
+    });
+
+    const stun = Effect.fnUntraced(function* (
+      principal: SessionPrincipal,
+      input: SessionStunInput,
+    ) {
+      yield* requireIssued(principal, input);
       yield* resolveIdentity(principal.userId, input.daemonId);
       const presence = yield* coordination.getDaemonPresence(input.daemonId);
       if (presence === null || presence.userId !== principal.userId) {
@@ -290,9 +318,7 @@ export const SessionServiceLive = Layer.effect(
       principal: SessionPrincipal,
       input: SessionRenewalInput,
     ) {
-      if (input.delegationId !== principal.delegationId) {
-        return yield* Effect.fail(new DelegationMismatchError());
-      }
+      yield* requireIssued(principal, input);
       const identity = yield* resolveIdentity(principal.userId, input.daemonId);
       // The edge rotates its certificate under live sessions; each renewal
       // restates the one the session's attachments dial.
@@ -538,10 +564,14 @@ export const SessionServiceLive = Layer.effect(
       browserIp: string | null,
       diagnostics: SessionRequestDiagnostics,
     ) => issueSession(principal, input, browserIp, diagnostics, '');
-    const cancel = Effect.fnUntraced(function* (userId: string, issuanceId: string) {
-      const cancellation = yield* sessionIssuance.cancel(userId, issuanceId);
+    const cancel = Effect.fnUntraced(function* (principal: SessionPrincipal, issuanceId: string) {
+      const cancellation = yield* sessionIssuance.cancel(
+        principal.userId,
+        principal.delegationId,
+        issuanceId,
+      );
       if (cancellation._tag === 'Cancelled') {
-        yield* retireCancelledSession(cancellation, userId, coordination, daemonControl);
+        yield* retireCancelledSession(cancellation, principal.userId, coordination, daemonControl);
       }
     });
     const resume = Effect.fnUntraced(function* (
@@ -572,7 +602,11 @@ export const SessionServiceLive = Layer.effect(
       // start that named a lineage can be refused for holding it.
       const retireRefused = Effect.uninterruptible(
         Effect.gen(function* () {
-          const refused = yield* sessionIssuance.cancel(principal.userId, input.issuanceId);
+          const refused = yield* sessionIssuance.cancel(
+            principal.userId,
+            principal.delegationId,
+            input.issuanceId,
+          );
           if (Predicate.isTagged(refused, 'Cancelled')) {
             yield* retireSupersededSession(
               refused,
@@ -585,30 +619,28 @@ export const SessionServiceLive = Layer.effect(
           return null;
         }),
       );
-      const issued = yield* issueSession(principal, input, browserIp, diagnostics, lineage).pipe(
-        Effect.map((response) => ({ kind: 'issued' as const, ...response })),
-        Effect.catchTag('ControlCommandRejected', (rejected) =>
-          Effect.gen(function* () {
-            if (rejected.reason !== 'lineage_held' || lineage === '') {
-              return yield* Effect.fail(rejected);
-            }
-            return yield* retireRefused;
-          }),
-        ),
-      );
-      if (issued === null) {
-        const renewal = yield* renew(principal, {
-          daemonId: input.daemonId,
-          browserNodeId: input.browserNodeId,
-          delegationId: input.delegationId,
-          sessionId: lineage,
-          commitment: input.commitment,
-          edgeWtUrl: input.edgeWtUrl,
-        });
-        return { kind: 'held' as const, ...renewal };
+      // One successor at a time is delivered for a lineage: a second resume
+      // of it conflicts while the first is issued, so no committed successor
+      // is left behind the one the daemon kept.
+      if (
+        lineage !== '' &&
+        !(yield* sessionIssuance.claimResume(
+          principal.userId,
+          input.resumesIssuanceId,
+          input.issuanceId,
+        ))
+      ) {
+        return yield* new SessionIssuanceConflictError({ issuanceId: input.issuanceId });
       }
-      if (lineage !== '') {
-        const retired = yield* sessionIssuance.cancel(principal.userId, input.resumesIssuanceId);
+      // The issued successor retires the lineage's issuance before the claim
+      // is released, so no later resume finds that lineage committed again.
+      const retirePredecessor = Effect.gen(function* () {
+        if (lineage === '') return;
+        const retired = yield* sessionIssuance.cancel(
+          principal.userId,
+          principal.delegationId,
+          input.resumesIssuanceId,
+        );
         if (Predicate.isTagged(retired, 'Cancelled')) {
           yield* retireSupersededSession(
             retired,
@@ -618,6 +650,45 @@ export const SessionServiceLive = Layer.effect(
             logger,
           );
         }
+      });
+      const issued = yield* issueSession(principal, input, browserIp, diagnostics, lineage).pipe(
+        Effect.map((response) => ({ kind: 'issued' as const, ...response })),
+        Effect.tap(() => retirePredecessor),
+        Effect.catchTag('ControlCommandRejected', (rejected) =>
+          Effect.gen(function* () {
+            if (rejected.reason !== 'lineage_held' || lineage === '') {
+              return yield* Effect.fail(rejected);
+            }
+            return yield* retireRefused;
+          }),
+        ),
+        Effect.ensuring(
+          lineage === ''
+            ? Effect.void
+            : sessionIssuance
+                .releaseResume(principal.userId, input.resumesIssuanceId, input.issuanceId)
+                .pipe(
+                  // A claim left behind is settled by the next resume from
+                  // its claimant's own record; the failure is only reported.
+                  Effect.catch((error) =>
+                    logWithLoggerEffect(logger, 'warn', 'session_resume_claim_release_failed', {
+                      error: String(error),
+                    }),
+                  ),
+                ),
+        ),
+      );
+      if (issued === null) {
+        const renewal = yield* renew(principal, {
+          daemonId: input.daemonId,
+          browserNodeId: input.browserNodeId,
+          delegationId: input.delegationId,
+          sessionId: lineage,
+          issuanceId: input.resumesIssuanceId,
+          commitment: input.commitment,
+          edgeWtUrl: input.edgeWtUrl,
+        });
+        return { kind: 'held' as const, ...renewal };
       }
       return issued;
     });

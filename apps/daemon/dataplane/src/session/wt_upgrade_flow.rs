@@ -277,6 +277,11 @@ pub(crate) async fn handle_wt_upgrade_proof(
         );
         return;
     }
+    // A successor's challenge is owned by the generation its final commits.
+    // The browser sends the proof behind that final on the same ordered
+    // control stream, and the owner loop finishes each record before the
+    // next, so a proof that finds another generation answers a final that
+    // never committed.
     if peer.signal_session_id != pending.owner.0
         || peer.rebind.as_ref().map_or(0, |state| state.counter) != pending.owner.1
         || wt

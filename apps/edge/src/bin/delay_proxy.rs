@@ -3722,6 +3722,11 @@ async fn wait_until_precise(deadline: Instant) {
 mod tests {
     use super::*;
 
+    /// Tests that read or move the process-wide relay-lease exhaustion count
+    /// take turns: the test that exhausts a lease would otherwise move the
+    /// count under the tests that assert their own runs left it alone.
+    static LEASE_EXHAUSTION_COUNT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     fn decode_proxy_control_response_chunks(
         responses: &[Vec<u8>],
         expected_kind: &str,
@@ -5997,6 +6002,7 @@ mod tests {
     /// packet leaves before the last one enters.
     #[tokio::test]
     async fn upstream_leg_carries_a_2048_packet_burst_in_order() {
+        let _count = LEASE_EXHAUSTION_COUNT.lock().await;
         const PACKETS: u32 = 2_048;
         let edge = UdpSocket::bind("[::1]:0").await.expect("bind edge");
         let impairment = typical_impairment(ReorderMode::Moderate);
@@ -6098,6 +6104,7 @@ mod tests {
     /// and everything it already holds.
     #[tokio::test]
     async fn lease_exhaustion_is_counted_and_keeps_the_relay() {
+        let _count = LEASE_EXHAUSTION_COUNT.lock().await;
         let edge = UdpSocket::bind("[::1]:0").await.expect("bind edge");
         let impairment = test_impairment();
         let mut runtime =
@@ -6293,6 +6300,7 @@ mod tests {
     /// cannot hold is a bottleneck drop, never a harness drop.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn one_uplink_queues_every_relay_of_its_role_and_drops_past_its_buffer() {
+        let _count = LEASE_EXHAUSTION_COUNT.lock().await;
         // 1,200-byte payloads occupy 1,248 bytes: 9.984 ms at 1 Mbit/s, and
         // four of them fill the buffer.
         let uplink = LinkConfig::parse(Role::Browser, LinkDirection::Up, "1000000:4992")

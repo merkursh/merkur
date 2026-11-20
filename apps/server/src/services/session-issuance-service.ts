@@ -32,14 +32,19 @@ import {
 import {
   acquireLeaseAndReadSnapshot,
   COMMITTED_ISSUANCE_TTL_MS,
+  claimResume,
   deleteIfOwner,
   type IssuanceKeys,
   initializeLeaseAndReadSnapshot,
   issuanceKeys,
+  keepIfCurrent,
+  readResumeClaim,
   readSnapshot,
   reclaimAndAbandon,
   releaseIfOwner,
+  releaseResume,
   replaceIfCurrent,
+  resumeKey,
   SESSION_ISSUANCE_SCRIPTS,
   type StoredSnapshot,
   storeIfCurrent,
@@ -62,8 +67,13 @@ export interface SessionIssuanceService {
     input: SessionIssuanceInput,
     callbacks: SessionIssuanceCallbacks<PrepareError, DeliveryError, CompensationError>,
   ): Effect.Effect<SessionIssuanceResponse, SessionIssuanceError | PrepareError | DeliveryError>;
+  /**
+   * Cancels an issuance of `userId` that `delegationId` made; another
+   * delegation's issuance is left as it is and reads as missing.
+   */
   cancel(
     userId: string,
+    delegationId: string,
     issuanceId: string,
   ): Effect.Effect<SessionIssuanceCancellation, RedisError | SessionIssuanceStateError>;
   /**
@@ -81,11 +91,30 @@ export interface SessionIssuanceService {
   /**
    * The session a committed issuance of `userId` bound, with the lineage it
    * belongs to; null for any other state or an issuance this user never held.
+   * Reading it keeps the record for another committed lifetime, so a session
+   * that keeps renewing keeps the record its renewals are checked against.
    */
   committed(
     userId: string,
     issuanceId: string,
   ): Effect.Effect<CommittedLineage | null, RedisError | SessionIssuanceStateError>;
+  /**
+   * Claims the resume of the lineage `predecessorIssuanceId` committed for
+   * `successorIssuanceId`, so one successor at a time is delivered for it.
+   * False while another successor is being issued or has committed for it.
+   * A claimant whose issuance can no longer commit (cancelled, expired,
+   * gone) is replaced.
+   */
+  claimResume(
+    userId: string,
+    predecessorIssuanceId: string,
+    successorIssuanceId: string,
+  ): Effect.Effect<boolean, RedisError | SessionIssuanceStateError>;
+  releaseResume(
+    userId: string,
+    predecessorIssuanceId: string,
+    successorIssuanceId: string,
+  ): Effect.Effect<void, RedisError>;
 }
 
 /** Who a committed issuance's session belongs to, as its record states it. */
@@ -300,7 +329,11 @@ export function createSessionIssuanceService(
       );
     });
 
-  const cancel = Effect.fnUntraced(function* (userId: string, issuanceId: string) {
+  const cancel = Effect.fnUntraced(function* (
+    userId: string,
+    delegationId: string,
+    issuanceId: string,
+  ) {
     const keys = issuanceKeys(userId, issuanceId);
     while (true) {
       const snapshot = yield* readSnapshot(redis, keys, issuanceId);
@@ -311,6 +344,7 @@ export function createSessionIssuanceService(
           message: 'Session issuance user binding does not match its storage key',
         });
       }
+      if (snapshot.record.delegationId !== delegationId) return { _tag: 'Missing' as const };
       if (snapshot.record.state === 'superseded_missing') {
         // The tombstone protects against a late predecessor issue; there is
         // no predecessor daemon session or presence to retire.
@@ -449,18 +483,62 @@ export function createSessionIssuanceService(
     }
   });
   const committed = Effect.fnUntraced(function* (userId: string, issuanceId: string) {
-    const snapshot = yield* readSnapshot(redis, issuanceKeys(userId, issuanceId), issuanceId);
-    if (
-      snapshot === null ||
-      snapshot.record.userId !== userId ||
-      snapshot.record.state !== 'committed'
-    ) {
-      return null;
+    const keys = issuanceKeys(userId, issuanceId);
+    while (true) {
+      const snapshot = yield* readSnapshot(redis, keys, issuanceId);
+      if (
+        snapshot === null ||
+        snapshot.record.userId !== userId ||
+        snapshot.record.state !== 'committed'
+      ) {
+        return null;
+      }
+      if (!(yield* keepIfCurrent(redis, keys, snapshot.raw))) continue;
+      const { sessionId, delegationId, daemonId, browserNodeId } = snapshot.record;
+      return { sessionId, delegationId, daemonId, browserNodeId };
     }
-    const { sessionId, delegationId, daemonId, browserNodeId } = snapshot.record;
-    return { sessionId, delegationId, daemonId, browserNodeId };
   });
-  return { issue, cancel, supersede, committed } satisfies SessionIssuanceService;
+  // Whether the issuance `issuanceId` of `userId` can still commit, or did.
+  const issuable = Effect.fnUntraced(function* (userId: string, issuanceId: string) {
+    const snapshot = yield* readSnapshot(redis, issuanceKeys(userId, issuanceId), issuanceId);
+    if (snapshot === null) return false;
+    switch (snapshot.record.state) {
+      case 'allocating':
+      case 'committed':
+        return true;
+      case 'prepared':
+        return !credentialsExpired(snapshot.record.expiresAtMs, now());
+      default:
+        return false;
+    }
+  });
+  const claim = Effect.fnUntraced(function* (
+    userId: string,
+    predecessorIssuanceId: string,
+    successorIssuanceId: string,
+  ) {
+    const key = resumeKey(userId, predecessorIssuanceId);
+    while (true) {
+      if (yield* claimResume(redis, key, '', successorIssuanceId)) return true;
+      const claimant = yield* readResumeClaim(redis, key);
+      if (claimant === null) continue;
+      if (claimant === successorIssuanceId) return true;
+      if (yield* issuable(userId, claimant)) return false;
+      if (yield* claimResume(redis, key, claimant, successorIssuanceId)) return true;
+    }
+  });
+  const release = (userId: string, predecessorIssuanceId: string, successorIssuanceId: string) =>
+    releaseResume(redis, resumeKey(userId, predecessorIssuanceId), successorIssuanceId).pipe(
+      Effect.asVoid,
+    );
+  return {
+    issue,
+    cancel,
+    supersede,
+    committed,
+    claimResume: claim,
+    releaseResume: release,
+  } satisfies SessionIssuanceService;
 }
 
 interface PreparedCandidateCache {

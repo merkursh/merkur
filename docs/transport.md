@@ -447,7 +447,11 @@ last held, and the daemon decides between them: the server delivers the bootstra
 record of the issuance), and the dataplane refuses it as `lineage_held` while it still holds that
 browser's lineage of that session (`session::liveness::holds_lineage`). A refused start installs
 nothing and the server answers with the renewal capability, signed without reaching the daemon
-again; an accepted one is the answer, and the server then retires the old issuance.
+again; an accepted one is the answer, and the server then retires the old issuance. One successor
+at a time is delivered for a lineage: a resume claims it before delivery and releases it once the
+refused successor or the retired old issuance is settled. A second resume of the same lineage
+meanwhile is a conflict, unless the claimant's issuance can no longer commit (cancelled, expired
+or gone), so the daemon never keeps one successor while another stays committed.
 
 A held answer is a renewal routed through the candidate. Signed while the candidate dials, it
 leaves on the candidate's proof stream ahead of the rebind request, and the daemon, which admits a
@@ -478,8 +482,9 @@ working session.
 A browser that adopted a direct path on the daemon's own listener remembers that endpoint
 (address and certificate pin; a router admission or a native pair is never remembered) until a
 manifest names another certificate or a dial to it fails its handshake, so an endpoint
-unreachable from the network the browser is on now is not dialled again. Every candidate also dials it, beside the edge attachment,
-and the attempt's flights ride whichever handshake completes first. On the direct connection they
+unreachable from the network the browser is on now is not dialled again. Every candidate also
+dials it, beside the edge attachment, and the attempt's flights ride whichever handshake
+completes first. On the direct connection they
 are records on its control stream before any upgrade; the daemon answers there, and closes the
 connection unless its first record proved the lineage. Behind its rebind answer the daemon sends
 the upgrade challenge unprompted, bound to the successor generation; the client answers it behind
@@ -491,6 +496,14 @@ data attachments follow only then. A direct connection that ends mid-attempt han
 the edge attachment: a final it carried is reconciled there first. When the edge attachment
 carried the flights, a direct connection that completed its handshake runs the ordinary upgrade
 once the commit is acknowledged; one still dialling closes.
+
+The edge is not needed to rebind over the LAN. An edge attachment that fails or ends while the
+direct connection carries the flights, or before any left, leaves the attempt to the direct
+connection alone, and the attempt ends only with it. A session committed that way stands on its
+direct path with no relay: a fresh edge candidate is dialled on the reconnect backoff (no event
+says the edge is back) and joins as above once the edge answers, and one the edge refuses is
+followed by another. Only when the direct path itself closes before an edge joined does the
+session recover, with the trigger `direct-closed`.
 
 A dead carrier need not report its death. A WebTransport that died while the page was suspended
 can stay open in the browser with a datagram write that never settles. The browser host writes

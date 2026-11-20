@@ -6,10 +6,12 @@ import { DeviceServiceTag } from './device-service';
 import { type EdgeRegistration, EdgeRegistryServiceTag } from './edge-registry-service';
 import { KeyServiceTag } from './key-service';
 import { RealtimeCoordinationServiceTag } from './realtime-coordination-service';
+import { SessionIssuanceConflictError } from './session-issuance-contract';
 import { SessionIssuanceServiceTag } from './session-issuance-service';
 import {
   DelegationMismatchError,
   SessionIdentityStateError,
+  SessionNotIssuedError,
   SessionServiceLive,
   SessionServiceTag,
 } from './session-service';
@@ -53,8 +55,16 @@ const renewal = {
   browserNodeId: request.browserNodeId,
   delegationId: request.delegationId,
   sessionId: 'live-session',
+  issuanceId: 'live-issuance',
   commitment: Buffer.alloc(64, 3).toString('base64url'),
   edgeWtUrl: SESSION_EDGE.edgeWtUrl,
+};
+/** What the committed `live-issuance` bound. */
+const LIVE_LINEAGE = {
+  sessionId: 'live-session',
+  delegationId: TEST_DELEGATION_ID,
+  daemonId: 'daemon-1',
+  browserNodeId: 'browser-1',
 };
 
 function serviceLayer(
@@ -78,6 +88,8 @@ function serviceLayer(
         Layer.succeed(DaemonControlServiceTag, createFakeControl([], false, coordination)),
         Layer.succeed(SessionIssuanceServiceTag, {
           ...issuance,
+          committed: (_userId, issuanceId) =>
+            Effect.succeed(issuanceId === 'live-issuance' ? LIVE_LINEAGE : null),
           supersede: () =>
             Effect.sync(() => {
               events.push('supersede');
@@ -157,6 +169,23 @@ describe('SessionService renewal', () => {
     expect(renewed.sessionToken.length).toBeGreaterThan(0);
   });
 
+  test('a session no committed issuance of this delegation bound is not renewed', async () => {
+    for (const named of [
+      { ...renewal, issuanceId: 'unknown-issuance' },
+      { ...renewal, sessionId: 'another-session' },
+      { ...renewal, browserNodeId: 'another-browser' },
+      { ...renewal, daemonId: 'another-daemon' },
+    ]) {
+      const outcome = await Effect.runPromise(
+        Effect.flatMap(SessionServiceTag, (sessions) =>
+          Effect.result(sessions.renew(principal, named)),
+        ).pipe(Effect.provide(serviceLayer(DAEMON_BINDING_JSON, []))),
+      );
+      expect(Result.isFailure(outcome)).toBe(true);
+      if (Result.isFailure(outcome)) expect(outcome.failure).toBeInstanceOf(SessionNotIssuedError);
+    }
+  });
+
   test('states no hashes for an edge the registry no longer holds', async () => {
     const renewed = await Effect.runPromise(
       Effect.flatMap(SessionServiceTag, (sessions) => sessions.renew(principal, renewal)).pipe(
@@ -181,10 +210,16 @@ describe('SessionService resume', () => {
   };
 
   /** The service with a daemon that answers `held` or installs, and what each side saw. */
-  function resumeLayer(held: boolean | 'always', predecessorBrowser = request.browserNodeId) {
+  function resumeLayer(
+    held: boolean | 'always',
+    predecessorBrowser = request.browserNodeId,
+    claimed = true,
+  ) {
     const resumes: string[] = [];
     const cancelled: string[] = [];
-    const seen = { resumes, cancelled };
+    // The resume claim's history, in order with the cancellations.
+    const claims: string[] = [];
+    const seen = { resumes, cancelled, claims };
     const coordination = createFakeCoordination({});
     const control = createFakeControl([], false, coordination);
     const issuance = createFakeSessionIssuanceService();
@@ -227,10 +262,20 @@ describe('SessionService resume', () => {
                     }
                   : null,
               ),
-            cancel: (userId, issuanceId) =>
-              Effect.sync(() => seen.cancelled.push(issuanceId)).pipe(
-                Effect.andThen(issuance.cancel(userId, issuanceId)),
-              ),
+            cancel: (userId, delegationId, issuanceId) =>
+              Effect.sync(() => {
+                seen.cancelled.push(issuanceId);
+                seen.claims.push(`cancel ${issuanceId}`);
+              }).pipe(Effect.andThen(issuance.cancel(userId, delegationId, issuanceId))),
+            claimResume: (_userId, predecessor, successor) =>
+              Effect.sync(() => {
+                seen.claims.push(`claim ${predecessor} ${successor}`);
+                return claimed;
+              }),
+            releaseResume: (_userId, predecessor, successor) =>
+              Effect.sync(() => {
+                seen.claims.push(`release ${predecessor} ${successor}`);
+              }),
           }),
         ),
       ),
@@ -266,6 +311,37 @@ describe('SessionService resume', () => {
     const answer = await resume(layer);
     expect(answer.kind).toBe('issued');
     expect(seen.resumes).toEqual(['']);
+    expect(seen.cancelled).toEqual([]);
+  });
+
+  test('the claim is released after the outcome: the refused successor, or the retired predecessor', async () => {
+    const held = resumeLayer(true);
+    await resume(held.layer);
+    expect(held.seen.claims).toEqual([
+      'claim predecessor successor',
+      'cancel successor',
+      'release predecessor successor',
+    ]);
+    const issued = resumeLayer(false);
+    await resume(issued.layer);
+    expect(issued.seen.claims).toEqual([
+      'claim predecessor successor',
+      'cancel predecessor',
+      'release predecessor successor',
+    ]);
+  });
+
+  test('a lineage another resume is issuing for conflicts, and nothing is delivered', async () => {
+    const { layer, seen } = resumeLayer(false, request.browserNodeId, false);
+    const outcome = await Effect.runPromise(
+      Effect.flatMap(SessionServiceTag, (sessions) =>
+        Effect.result(sessions.resume(principal, resumeInput, null, {})),
+      ).pipe(Effect.provide(layer)),
+    );
+    expect(Result.isFailure(outcome)).toBe(true);
+    if (Result.isFailure(outcome))
+      expect(outcome.failure).toBeInstanceOf(SessionIssuanceConflictError);
+    expect(seen.resumes).toEqual([]);
     expect(seen.cancelled).toEqual([]);
   });
 

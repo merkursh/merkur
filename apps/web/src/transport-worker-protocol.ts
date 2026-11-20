@@ -95,6 +95,8 @@ export interface RenewSessionRequest {
   readonly daemonId: string;
   readonly browserNodeId: string;
   readonly sessionId: string;
+  /** The issuance that bound `sessionId`, which the server checks it against. */
+  readonly issuanceId: string;
   readonly commitment: string;
   /** The edge the session's attachments dial, whose hashes the answer states. */
   readonly edgeWtUrl: string;

@@ -302,6 +302,11 @@ impl Direct {
             .is_some_and(|upgrade| upgrade.conn == conn)
     }
 
+    /// Whether a direct attachment carries the session or is upgrading to.
+    pub(super) fn carries(&self) -> bool {
+        self.path.is_some() || self.upgrade.is_some()
+    }
+
     pub(super) fn owns(&self, conn: ConnId) -> bool {
         self.path() == Some(conn)
             || self
@@ -499,6 +504,7 @@ impl Session {
                 daemon_id: self.daemon_id.clone(),
                 browser_node_id: self.config.browser_node_id.clone(),
                 session_id: issued.session_id.clone(),
+                issuance_id: self.issuance_id.clone()?,
                 delegation_id: self.delegation.certificate.delegation_id.clone(),
                 rebind_counter: established.rebind.counter(),
                 generation: 0,

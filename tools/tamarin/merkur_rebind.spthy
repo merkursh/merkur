@@ -321,7 +321,7 @@ rule Browser_Direct_Dial:
 rule Daemon_Direct_Challenge:
     [ Fr(~cc), Fr(~t), In(c) ]
   -->
-    [ !DChallenge(~cc, ~t, c), ChalOn(c, ~cc, ~t), Out(<~cc, ~t>) ]
+    [ DChallenge(~cc, ~t, c), ChalOn(c, ~cc, ~t), Out(<~cc, ~t>) ]
 #endif
 
 // The browser answers a challenge that arrived on its own dial, behind its
@@ -334,8 +334,8 @@ rule Daemon_Direct_Challenge:
 rule Browser_Direct_Prove:
     let DU = h(<'hdu', RS2>)
     in
-    [ !BTentative(L, gen, A, RS2), !Lin(L, sid, BN, D, sr), !BConn(L, c), ChalOn(c, cc, t) ]
-  --[ BrowserProve(L, c, t, DU) ]->
+    [ !BTentative(L, %gen, A, RS2), !Lin(L, sid, BN, D, sr), !BConn(L, c), ChalOn(c, cc, t) ]
+  --[ BrowserProve(L, %gen %+ %1, c, t, DU) ]->
     [ Out(mac(<'upg', cc, sid, BN, D, t>, DU)) ]
 #endif
 
@@ -346,8 +346,8 @@ rule Browser_Direct_Prove:
 rule Browser_Ordinary_Prove:
     let DU = h(<'hdu', RS>)
     in
-    [ !BHeld(L, gen, RS), !Lin(L, sid, BN, D, sr), !BConn(L, c), ChalOn(c, cc, t) ]
-  --[ BrowserProve(L, c, t, DU) ]->
+    [ !BHeld(L, %gen, RS), !Lin(L, sid, BN, D, sr), !BConn(L, c), ChalOn(c, cc, t) ]
+  --[ BrowserProve(L, %gen, c, t, DU) ]->
     [ Out(mac(<'upg', cc, sid, BN, D, t>, DU)) ]
 #endif
 
@@ -358,7 +358,7 @@ rule Browser_Ordinary_Prove:
 rule Daemon_Direct_Bind:
     let DU = h(<'hdu', RS>)
     in
-    [ !DHeld(L, %gen, RS), !Lin(L, sid, BN, D, sr), !DChallenge(cc, t, c),
+    [ !DHeld(L, %gen, RS), !Lin(L, sid, BN, D, sr), DChallenge(cc, t, c),
       In(mac(<'upg', cc, sid, BN, D, t>, DU)) ]
   --[ DaemonBind(L, %gen, c, t, DU) ]->
     [ ]
@@ -519,7 +519,7 @@ deprio:
 tactic: held
 presort: s
 prio:
-  regex "^!(BHeld|DHeld|BJoin|BTentative|DChallenge|BConn)[(]"
+  regex "^!(BHeld|DHeld|BJoin|BTentative|BConn)[(]|^DChallenge[(]"
 prio:
   regex "^!KU[(] mac[(]<'(joined|joinmac|upg)'"
 prio:
@@ -1922,7 +1922,7 @@ lemma exec_join:
 lemma exec_direct_bind:
   exists-trace
   "Ex L c t DU A kt #c #p #b.
-     DaemonRebindCommit(L, %1, A, kt) @ #c & BrowserProve(L, c, t, DU) @ #p &
+     DaemonRebindCommit(L, %1, A, kt) @ #c & BrowserProve(L, %1 %+ %1, c, t, DU) @ #p &
      DaemonBind(L, %1 %+ %1, c, t, DU) @ #b &
      (All l1 l2 #a #b2. Setup(l1) @ #a & Setup(l2) @ #b2 ==> #a = #b2) &
      not (Ex l g #r. BrowserRebindAbandon(l, g) @ #r) &
@@ -1937,7 +1937,7 @@ lemma exec_direct_bind:
 lemma exec_ordinary_bind:
   exists-trace
   "Ex L c t DU #d #p #b.
-     BrowserDial(L, c) @ #d & BrowserProve(L, c, t, DU) @ #p &
+     BrowserDial(L, c) @ #d & BrowserProve(L, %1, c, t, DU) @ #p &
      DaemonBind(L, %1, c, t, DU) @ #b &
      not (Ex l #r. LineageReveal(l) @ #r) &
      not (Ex #r. DhBreak() @ #r) & not (Ex #r. KemBreak() @ #r)"
@@ -1967,9 +1967,15 @@ lemma exec_join_committed:
 lemma direct_binding [heuristic={held}, hide_lemma=d_order, hide_lemma=b_order, hide_lemma=d_created_order, hide_lemma=b_created_order]:
   "All L gen c t DU #i.
      DaemonBind(L, gen, c, t, DU) @ #i
-     ==> (Ex #d #j. BrowserDial(L, c) @ #d & BrowserProve(L, c, t, DU) @ #j & #j < #i)
+     ==> (Ex #d #j. BrowserDial(L, c) @ #d & BrowserProve(L, gen, c, t, DU) @ #j & #j < #i)
        | (Ex #r. LineageReveal(L) @ #r)
        | ((Ex #r. DhBreak() @ #r) & (Ex #s. KemBreak() @ #s))"
+
+// A challenge binds at most one connection once: the daemon consumes it.
+lemma direct_bind_once [heuristic={held}]:
+  "All L1 L2 g1 g2 c1 c2 t D1 D2 #i #j.
+     DaemonBind(L1, g1, c1, t, D1) @ #i & DaemonBind(L2, g2, c2, t, D2) @ #j
+     ==> #i = #j"
 
 // The daemon selects an edge candidate only for a join the browser made for
 // that candidate's nonce at that generation.

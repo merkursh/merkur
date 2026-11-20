@@ -30,6 +30,9 @@ pub enum RecoveryTrigger {
     PongDeadlineLapsed,
     /// A lane sealed its last counter under the session's keys.
     KeysExhausted,
+    /// The direct path that carried the session alone, with no edge
+    /// attachment joined, closed.
+    DirectClosed,
 }
 
 /// Which way an attempt tries to make the session ready.

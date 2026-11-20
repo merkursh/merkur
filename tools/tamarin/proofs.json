@@ -247,12 +247,12 @@
         }
       ],
       "followed": {
-        "sha256": "9a13e6e6502fea38dc38648bd5b140e520c4efcbe54fdcff158b426bd263700a",
-        "basis": "The session theory's followed code changed only outside the modelled protocol: the daemon admits each tentative carrier's own flights before dispatch, takes no browser address or manifest route from a direct connection, and drops records behind a refused one; genesis messages, transcripts, MACs and receiver checks are unchanged"
+        "sha256": "25666d94d681b1b1297cc43d95ac4da59b18461c1cbbd65afee682a2c5e70800",
+        "basis": "The session theory's followed client code changed outside the modelled protocol: the renewal request now names its issuance for a server-side ownership check, and the client recovers over its direct path while the edge is down; no capability, transcript, KDF input, MAC or receiver check changed"
       }
     },
     "merkur_rebind.spthy": {
-      "sha256": "f34e87c3d0378a997d7e671833720656d44154c0cda72313c91a4aa6639e6ddf",
+      "sha256": "3ccd065ef9a45b6f13e8e755762de60fbc2bc844a3c8466508c7c0f0a6257912",
       "lemmas": [
         {
           "name": "key_kem",
@@ -340,7 +340,7 @@
           "execMin": false,
           "stored": false,
           "steps": 42,
-          "seconds": 15
+          "seconds": 16
         },
         {
           "name": "exec_rebind",
@@ -348,7 +348,7 @@
           "execMin": false,
           "stored": false,
           "steps": 62,
-          "seconds": 28
+          "seconds": 30
         },
         {
           "name": "exec_second_answer",
@@ -356,7 +356,7 @@
           "execMin": false,
           "stored": false,
           "steps": 93,
-          "seconds": 73
+          "seconds": 75
         },
         {
           "name": "secret_owner",
@@ -372,7 +372,7 @@
           "execMin": false,
           "stored": false,
           "steps": 703,
-          "seconds": 62
+          "seconds": 58
         },
         {
           "name": "chain_secret_daemon",
@@ -396,7 +396,7 @@
           "execMin": true,
           "stored": true,
           "steps": 407,
-          "seconds": 215
+          "seconds": 218
         },
         {
           "name": "commit_unique_daemon",
@@ -428,7 +428,7 @@
           "execMin": false,
           "stored": false,
           "steps": 45,
-          "seconds": 5
+          "seconds": 4
         },
         {
           "name": "agreement_cancel",
@@ -468,7 +468,7 @@
           "execMin": false,
           "stored": false,
           "steps": 90,
-          "seconds": 68
+          "seconds": 80
         },
         {
           "name": "direct_binding",
@@ -476,6 +476,14 @@
           "execMin": false,
           "stored": false,
           "steps": 30,
+          "seconds": 4
+        },
+        {
+          "name": "direct_bind_once",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 12,
           "seconds": 4
         },
         {
@@ -512,7 +520,7 @@
         }
       ],
       "followed": {
-        "sha256": "a43b04c190205ca7ec7e148b61fe3681aee5e96cbbb3431c6de64655f136178a",
+        "sha256": "d75420d21d441b690fb98f9a4c0cefab95876b1f2acfdafb900b86f735d8e6e0",
         "basis": "proof"
       }
     }

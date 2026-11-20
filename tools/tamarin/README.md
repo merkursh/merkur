@@ -195,24 +195,25 @@ What the session theory establishes:
 | `b_use_created` | - | Helper: the same for the browser (by `Setup` or a publication). | all-traces | verified (20 steps) | 4 s |
 | `exec_answer` | 1 | The daemon answers a MAC-valid request at generation one. | exists-trace | verified (16 steps) | 4 s |
 | `exec_accept` | 1 | The browser accepts that answer: MAC, decapsulation, successor derivation. | exists-trace | verified (28 steps) | 6 s |
-| `exec_commit` | 1 | The daemon commits that successor on the browser's final. | exists-trace | verified (42 steps) | 15 s |
-| `exec_rebind` | 1 | A full rebind: the daemon commits, acknowledges the reconciliation query, and the browser publishes generation two. | exists-trace | verified (62 steps) | 28 s |
-| `exec_second_answer` | 1 | After a full rebind, the daemon accepts a request MACed under the successor secret at generation two. | exists-trace | verified (93 steps) | 73 s |
-| `exec_two_rebinds` | 1 | Two consecutive full rebinds, each with its reconciliation query and answer. | exists-trace, `EXEC_MIN`, stored proof | verified (407 steps) | 215 s |
+| `exec_commit` | 1 | The daemon commits that successor on the browser's final. | exists-trace | verified (42 steps) | 16 s |
+| `exec_rebind` | 1 | A full rebind: the daemon commits, acknowledges the reconciliation query, and the browser publishes generation two. | exists-trace | verified (62 steps) | 30 s |
+| `exec_second_answer` | 1 | After a full rebind, the daemon accepts a request MACed under the successor secret at generation two. | exists-trace | verified (93 steps) | 75 s |
+| `exec_two_rebinds` | 1 | Two consecutive full rebinds, each with its reconciliation query and answer. | exists-trace, `EXEC_MIN`, stored proof | verified (407 steps) | 218 s |
 | `secret_owner` | - | Helper: a chaining secret is recorded under one lineage only. | all-traces | verified (18 steps) | 4 s |
-| `chain_secret` | 2, 7 | Every chaining secret either end ever holds is derived by the adversary only after a chaining secret of that lineage was revealed, or both primitive families broke (induction over generations). | all-traces | verified (703 steps) | 62 s |
+| `chain_secret` | 2, 7 | Every chaining secret either end ever holds is derived by the adversary only after a chaining secret of that lineage was revealed, or both primitive families broke (induction over generations). | all-traces | verified (703 steps) | 58 s |
 | `chain_secret_daemon` | 2, 7 | Every chaining secret the daemon creates is known only after an earlier reveal of that lineage, or both families broke. | all-traces | verified (16 steps) | 4 s |
 | `chain_secret_browser` | 2, 7 | The same for every chaining secret the browser creates. | all-traces | verified (16 steps) | 4 s |
 | `commit_unique_daemon` | 6 | The daemon commits each generation of a lineage at most once: no request, final or reconciliation replay yields a second commit. | all-traces | verified (4 steps) | 4 s |
 | `commit_unique_browser` | 6 | The browser publishes each generation of a lineage at most once. | all-traces | verified (4 steps) | 4 s |
 | `agreement_daemon` | 6 | A daemon commit at generation n implies the browser ran exactly that attempt (lineage, generation, attempt digest) and derived that key. | all-traces | verified (21 steps) | 4 s |
-| `agreement_browser` | 6 | A browser publication of generation n+1 implies the daemon committed exactly that attempt and key at n and acknowledged that exact query. | all-traces | verified (45 steps) | 5 s |
+| `agreement_browser` | 6 | A browser publication of generation n+1 implies the daemon committed exactly that attempt and key at n and acknowledged that exact query. | all-traces | verified (45 steps) | 4 s |
 | `agreement_cancel` | 6 | A browser abandons a tentative successor only on the daemon's own incumbent answer for that exact attempt. | all-traces | verified (25 steps) | 4 s |
 | `exec_join` | 1 | An honest join selects its edge candidate and the browser hears so. | exists-trace | verified (10 steps) | 4 s |
 | `exec_direct_bind` | 1 | A rebind whose browser proved a challenged direct connection behind its final binds that connection once the daemon commits. | exists-trace | verified (56 steps) | 18 s |
 | `exec_ordinary_bind` | 1 | The ordinary upgrade at genesis binds the browser's own dial. | exists-trace | verified (13 steps) | 4 s |
-| `exec_join_committed` | 1 | After a rebind the browser committed, its join at the committed generation selects the edge candidate and the browser hears so. | exists-trace | verified (90 steps) | 68 s |
-| `direct_binding` | 6 | The daemon binds a direct connection only to a dial of the browser's, on the browser's proof for that exact connection, under the upgrade secret of the generation the daemon committed. | all-traces | verified (30 steps) | 4 s |
+| `exec_join_committed` | 1 | After a rebind the browser committed, its join at the committed generation selects the edge candidate and the browser hears so. | exists-trace | verified (90 steps) | 80 s |
+| `direct_binding` | 6 | The daemon binds a direct connection only to a dial of the browser's, on the browser's proof for that exact connection at the generation the daemon committed, under that generation's upgrade secret. | all-traces | verified (30 steps) | 4 s |
+| `direct_bind_once` | 6 | A challenge binds at most one connection once: the daemon consumes it. | all-traces | verified (12 steps) | 4 s |
 | `join_selection` | 6 | The daemon selects an edge candidate only for a join the browser made for that candidate's routing nonce at that generation. | all-traces | verified (27 steps) | 4 s |
 | `join_agreement` | 6 | The browser takes a joined candidate as signaling only after the daemon selected exactly that candidate at that generation. | all-traces | verified (27 steps) | 4 s |
 | `rebind_key_secrecy` | 2 | A published rebind generation's traffic key is secret. | all-traces | verified (25 steps) | 4 s |

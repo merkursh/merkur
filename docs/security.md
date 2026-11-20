@@ -841,7 +841,11 @@ under its chaining-secret MAC, or a genesis flight 1 matching a pending server o
 (session, nonce and ML-KEM key) before any signature work. The daemon answers nothing before
 that check passes, refuses genesis there in silence, and closes a connection whose first record
 was neither answered nor accepted, so an unproven connection costs one HMAC or one offer lookup.
-Records already queued behind that first one are dropped unread. The edge sees these flights in
+Records already queued behind that first one are dropped unread. Until its upgrade proves it, a
+direct connection holds a place in a pre-authentication budget of 64, at most 22 from one source
+network (an IPv4 /24, an IPv6 /48: two browsers racing every manifest candidate and their
+remembered endpoint), never one of the 64 authenticated sessions' slots, so a flood can delay new
+direct paths but displaces no session. The edge sees these flights in
 clear and can replay one over a direct connection of its own, so a direct connection never
 supplies the browser address the daemon offers its direct path against (the edge-proven one
 stands) and never carries a manifest before its upgrade. At most, such a replay delays or
@@ -861,9 +865,13 @@ MAC-authenticated answer.
 
 An established lineage can obtain a fresh bounded epoch without a new session or key cut. The
 worker creates an intent bound to the session, browser, daemon, genesis lineage and fresh nonce.
-`POST /api/sessions/renew` authenticates the account/delegation and current daemon ownership, and
-signs the intent commitment into a new capability. It allocates no issuance and sends no daemon
-control command. The browser delegate signs the capability, intent and canonical certificate;
+`POST /api/sessions/renew` authenticates the account/delegation and current daemon ownership,
+requires the committed issuance the request names to be that delegation's issuance of that
+session, daemon and browser, and signs the intent commitment into a new capability. Reading that
+record keeps it for another committed lifetime (24 h), so a session that keeps renewing keeps it.
+`POST /api/sessions/stun` makes the same check, and `POST /api/sessions/request/cancel` cancels
+only an issuance the caller's delegation made. A renewal allocates no issuance and sends no
+daemon control command. The browser delegate signs the capability, intent and canonical certificate;
 the current chaining secret then authenticates that signed request and current generation.
 
 The daemon verifies possession before public-key work, then the server capability, daemon identity,

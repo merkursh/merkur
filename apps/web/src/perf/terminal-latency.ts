@@ -2968,36 +2968,40 @@ function analyzeTerminalLatency(
       presentationExposureFenceComplete = false;
     }
   }
-  const visualPresentationFences = visualPresentationCommits
-    .map((commit) => ({
-      commit,
-      frame: presentationFrameCompleteByRenderSeq.get(commit.renderSeq),
-      renderEnd: presentationRenderEndBySeq.get(commit.renderSeq),
-    }))
-    .filter(
-      (
-        pair,
-      ): pair is {
-        commit: Extract<TerminalPerfEvent, { kind: 'presentation_commit' }>;
-        frame: Extract<TerminalPerfEvent, { kind: 'frame_complete' }>;
-        renderEnd: Extract<TerminalPerfEvent, { kind: 'render_end' }> & {
-          completionMode: 'gpu-queue';
-        };
-      } =>
-        pair.frame !== undefined &&
-        pair.renderEnd?.completionMode === 'gpu-queue' &&
-        pair.renderEnd.atMs >= pair.commit.atMs &&
-        pair.frame.atMs >= pair.commit.atMs &&
-        pair.frame.previousPollAtMs <= pair.frame.atMs &&
-        pair.frame.atMs >= pair.renderEnd.atMs,
-    )
-    .map(({ commit, frame, renderEnd }) => ({
-      atMs: frame.atMs,
-      commit,
-      frame,
-      renderEnd,
-    }))
-    .sort((left, right) => left.atMs - right.atMs);
+  const fencedPresentations = (
+    commits: readonly Extract<TerminalPerfEvent, { kind: 'presentation_commit' }>[],
+  ) =>
+    commits
+      .map((commit) => ({
+        commit,
+        frame: presentationFrameCompleteByRenderSeq.get(commit.renderSeq),
+        renderEnd: presentationRenderEndBySeq.get(commit.renderSeq),
+      }))
+      .filter(
+        (
+          pair,
+        ): pair is {
+          commit: Extract<TerminalPerfEvent, { kind: 'presentation_commit' }>;
+          frame: Extract<TerminalPerfEvent, { kind: 'frame_complete' }>;
+          renderEnd: Extract<TerminalPerfEvent, { kind: 'render_end' }> & {
+            completionMode: 'gpu-queue';
+          };
+        } =>
+          pair.frame !== undefined &&
+          pair.renderEnd?.completionMode === 'gpu-queue' &&
+          pair.renderEnd.atMs >= pair.commit.atMs &&
+          pair.frame.atMs >= pair.commit.atMs &&
+          pair.frame.previousPollAtMs <= pair.frame.atMs &&
+          pair.frame.atMs >= pair.renderEnd.atMs,
+      )
+      .map(({ commit, frame, renderEnd }) => ({
+        atMs: frame.atMs,
+        commit,
+        frame,
+        renderEnd,
+      }))
+      .sort((left, right) => left.atMs - right.atMs);
+  const visualPresentationFences = fencedPresentations(visualPresentationCommits);
   const measuredPresentationFences = visualPresentationFences.filter((pair) =>
     measuredWindowByTransaction.has(
       displayFrameKey(pair.commit.generation, pair.commit.transactionSeq),
@@ -3309,6 +3313,12 @@ function analyzeTerminalLatency(
     (entry) => entry.commit.displayEchoHorizonSeq,
   );
 
+  const firstConfirmedPredictions = firstConfirmedPredictionFences(
+    inputs,
+    frameComplete,
+    fencedPresentations(presentationCommits),
+  );
+
   const samples: TerminalLatencySample[] = [];
   let completedPresentationEligibleInputCount = 0;
   let completedPresentationCensoredInputCount = 0;
@@ -3333,10 +3343,13 @@ function analyzeTerminalLatency(
             displayFrameKey(firstDisplayApply.generation, firstDisplayApply.displaySeq),
           );
     const firstDisplayPaint = firstDisplayPaints[inputIndex];
-    const firstVisualPresentation = firstAnsweringFence(
-      firstVisualPresentations[inputIndex],
-      firstAnsweringPresentations[inputIndex],
-      firstDisplayApply,
+    const firstVisualPresentation = earlierFence(
+      firstAnsweringFence(
+        firstVisualPresentations[inputIndex],
+        firstAnsweringPresentations[inputIndex],
+        firstDisplayApply,
+      ),
+      firstConfirmedPredictions[inputIndex],
     );
     let completedSenderPresentationAtMs: number | undefined;
     const measurementWindow = findPresentationMeasurementWindow(
@@ -5547,6 +5560,69 @@ type FencedCommit = {
  * its answer once an applied frame has confirmed the input, at whichever of
  * that fence and that frame came later. The earlier of the two answers.
  */
+/**
+ * A drawn prediction the authoritative state confirms changes no pixels: the
+ * confirming build differs in nothing from the prediction's build, even when
+ * that build was superseded before its fence, so no submission that changed
+ * authoritative geometry answers the input. Its answer is the first fenced
+ * submission after the last frame that drew the prediction whose barrier and
+ * echo horizon both cover the input: the pixels on screen are the
+ * authoritative state's from then on. A frame whose prediction list was
+ * truncated may draw any input it covers. Only an input some frame drew as a
+ * prediction is answered here.
+ */
+function firstConfirmedPredictionFences<TFence extends FencedCommit & { readonly atMs: number }>(
+  inputs: readonly Extract<TerminalPerfEvent, { kind: 'input_queued' }>[],
+  frames: readonly Extract<TerminalPerfEvent, { kind: 'frame_complete' }>[],
+  fences: readonly TFence[],
+): (TFence | undefined)[] {
+  const lastDrawnAtMs = new Map<number, number>();
+  const truncated: Extract<TerminalPerfEvent, { kind: 'frame_complete' }>[] = [];
+  for (const frame of frames) {
+    for (const inputSeq of frame.visiblePredictionInputSeqs) {
+      lastDrawnAtMs.set(inputSeq, Math.max(lastDrawnAtMs.get(inputSeq) ?? frame.atMs, frame.atMs));
+    }
+    if (frame.visiblePredictionInputSeqsTruncated) truncated.push(frame);
+  }
+  const search = inputs.map((input) => {
+    const drawn = lastDrawnAtMs.get(input.inputSeq);
+    if (drawn === undefined) return { ...input, atMs: Number.POSITIVE_INFINITY };
+    let drawnAtMs = drawn;
+    for (const frame of truncated) {
+      if (
+        inputSequenceAtOrAfter(frame.predictionInputSeq, input.inputSeq) &&
+        !inputSequenceAtOrAfter(frame.displayInputSeq, input.inputSeq)
+      ) {
+        drawnAtMs = Math.max(drawnAtMs, frame.atMs);
+      }
+    }
+    // Strictly after the last frame that drew it: that frame's own fence
+    // still showed the prediction.
+    return { ...input, atMs: nextTimestampAfter(Math.max(input.atMs, drawnAtMs)) };
+  });
+  return new FirstSequenceAtOrAfterIndex(fences.length).match(fences, search, (entry) =>
+    inputSequenceAtOrAfter(entry.commit.displayInputSeq, entry.commit.displayEchoHorizonSeq)
+      ? entry.commit.displayEchoHorizonSeq
+      : entry.commit.displayInputSeq,
+  );
+}
+
+/** The earlier of an answering fence and a confirmed prediction's fence. */
+function earlierFence(
+  answering: { readonly commit: FencedCommit['commit']; readonly atMs: number } | undefined,
+  confirmed: FencedCommit | undefined,
+): { readonly commit: FencedCommit['commit']; readonly atMs: number } | undefined {
+  if (confirmed === undefined) return answering;
+  if (answering !== undefined && answering.atMs <= confirmed.frame.atMs) return answering;
+  return { commit: confirmed.commit, atMs: confirmed.frame.atMs };
+}
+
+/** The next representable timestamp after `atMs`. */
+function nextTimestampAfter(atMs: number): number {
+  const next = atMs + Math.max(Number.EPSILON, Math.abs(atMs) * Number.EPSILON);
+  return next > atMs ? next : atMs + 1e-3;
+}
+
 function firstAnsweringFence(
   covering: FencedCommit | undefined,
   possible: FencedCommit | undefined,

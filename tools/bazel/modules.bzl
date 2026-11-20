@@ -2294,6 +2294,7 @@ MODULES = {
             ":src/services/edge-registry-service.ts.module",
             ":src/services/key-service.ts.module",
             ":src/services/realtime-coordination-service.ts.module",
+            ":src/services/session-issuance-contract.ts.module",
             ":src/services/session-issuance-service.ts.module",
             ":src/services/session-service.ts.module",
             ":src/services/session-test-fixture.ts.module",

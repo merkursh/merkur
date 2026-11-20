@@ -49,8 +49,15 @@ const EDGE_URL: &str = "https://edge.example:4433";
 fn a_renewal_the_daemon_verifies_opens_an_epoch_at_the_current_generation() {
     let mut entropy = Counter(0);
     let (keeper, mut daemon, delegation) = genesis(&mut entropy);
-    let (mut renewal, request) =
-        Renewal::new(&keeper, names(&daemon), "delegation-1", EDGE_URL, &mut entropy).unwrap();
+    let (mut renewal, request) = Renewal::new(
+        &keeper,
+        names(&daemon),
+        "issuance-1",
+        "delegation-1",
+        EDGE_URL,
+        &mut entropy,
+    )
+    .unwrap();
     assert_eq!(request.session_id, daemon.session_id);
     assert_eq!(request.delegation_id, "delegation-1");
     assert_eq!(request.edge_wt_url, EDGE_URL);
@@ -95,8 +102,15 @@ fn a_renewal_the_daemon_verifies_opens_an_epoch_at_the_current_generation() {
 fn a_lost_answer_is_retried_under_the_generation_a_key_cut_left() {
     let mut entropy = Counter(0);
     let (mut keeper, mut daemon, delegation) = genesis(&mut entropy);
-    let (mut renewal, _) =
-        Renewal::new(&keeper, names(&daemon), "delegation-1", EDGE_URL, &mut entropy).unwrap();
+    let (mut renewal, _) = Renewal::new(
+        &keeper,
+        names(&daemon),
+        "issuance-1",
+        "delegation-1",
+        EDGE_URL,
+        &mut entropy,
+    )
+    .unwrap();
     assert!(prepare_renewal(&mut renewal, capability(), &delegation));
     let lost = renewal.flight(&keeper, names(&daemon)).unwrap();
 

@@ -74,15 +74,15 @@ enum Event {
 fn explore_order(order: [Event; 4], commit_final: bool) {
     let mut entropy = Counter(0);
     let (mut keeper, mut daemon, delegation) = start_lineage(&mut entropy);
-    let (mut renewal, _) =
-        Renewal::new(
-            &keeper,
-            names(&daemon),
-            "delegation-1",
-            "https://edge.example:4433",
-            &mut entropy,
-        )
-        .unwrap();
+    let (mut renewal, _) = Renewal::new(
+        &keeper,
+        names(&daemon),
+        "issuance-1",
+        "delegation-1",
+        "https://edge.example:4433",
+        &mut entropy,
+    )
+    .unwrap();
     assert!(prepare_renewal(
         &mut renewal,
         RenewalCapability {

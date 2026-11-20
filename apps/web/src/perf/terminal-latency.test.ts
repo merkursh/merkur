@@ -1642,6 +1642,54 @@ describe('buildTerminalLatencyReport', () => {
     expect(invalid.displayPipeline.workerReceiptToDecodeMs.complete).toBe(false);
   });
 
+  test('a visible prediction the authoritative state confirms is answered at that fence', () => {
+    // Drawn as a prediction, then confirmed by a frame that changes no pixels:
+    // that frame's fence answers the input, not the next visual change.
+    const predicted = [
+      inputQueued(100, 1),
+      { kind: 'prediction_applied', atMs: 101, inputSeq: 1 },
+      renderStart(102, { renderSeq: 1, displayInputSeq: 0, predictionInputSeq: 1 }),
+      renderEnd(103, {
+        renderSeq: 1,
+        displayInputSeq: 0,
+        predictionInputSeq: 1,
+        visiblePredictionInputSeqs: [1],
+      }),
+      frameComplete(105, {
+        renderSeq: 1,
+        displayInputSeq: 0,
+        predictionInputSeq: 1,
+        visiblePredictionInputSeqs: [1],
+      }),
+      displayEvent('worker_display_applied', 110, 1, 1),
+    ] satisfies TerminalPerfEvent[];
+    const confirmed = (stillDrawn: boolean) =>
+      [
+        renderStart(111, { renderSeq: 2 }),
+        renderEnd(112, { renderSeq: 2 }),
+        presentationCommit(112, { renderSeq: 2, authoritativeVisualChange: false }),
+        frameComplete(115, {
+          renderSeq: 2,
+          predictionInputSeq: stillDrawn ? 1 : 0,
+          visiblePredictionInputSeqs: stillDrawn ? [1] : [],
+        }),
+        renderStart(300, { renderSeq: 3 }),
+        renderEnd(301, { renderSeq: 3 }),
+        presentationCommit(301, {
+          renderSeq: 3,
+          transactionSeq: 2,
+          authoritativeVisualChange: true,
+        }),
+        frameComplete(305, { renderSeq: 3 }),
+      ] satisfies TerminalPerfEvent[];
+
+    const answered = buildTerminalLatencyReport([...predicted, ...confirmed(false)]);
+    expect(answered.samples[0]?.inputToAuthoritativeVisualFenceMs).toBe(15);
+    // A frame that still draws the prediction answers nothing.
+    const pending = buildTerminalLatencyReport([...predicted, ...confirmed(true)]);
+    expect(pending.samples[0]?.inputToAuthoritativeVisualFenceMs).toBe(205);
+  });
+
   test('does not label absent completion evidence as GPU queue completion', () => {
     const events = [
       inputQueued(100),

@@ -173,6 +173,7 @@ function init(message: Extract<MainToTransport, { kind: 'init' }>): void {
           daemonId: request.daemonId,
           browserNodeId: request.browserNodeId,
           sessionId: request.sessionId,
+          issuanceId: request.issuanceId,
           commitment: request.commitment,
           edgeWtUrl: request.edgeWtUrl,
         }),

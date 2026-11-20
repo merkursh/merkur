@@ -1675,8 +1675,9 @@ function assertPresentationCoherence(
   // after its predecessor even though they committed on consecutive rAFs.
   // Every unframed ordinary commit must instead own a distinct, increasing rAF,
   // unless it was released early, inside the task that closed it: a met
-  // closure claim or a paced close, which the worker admits at most once per
-  // frame and which carries no rAF (`releaseFrameTimeMs` 0).
+  // closure claim, a paced close or complete membership through END, which
+  // the worker admits at most once per frame and which carries no rAF
+  // (`releaseFrameTimeMs` 0; docs/display-invariants.md).
   let windowOpen = false;
   let lastReleaseFrameTimeMs = 0;
   let commitsInWindow = 0;
@@ -1700,7 +1701,9 @@ function assertPresentationCoherence(
         expect(event.releaseFrameCount, diagnostic).toBeGreaterThan(0);
       }
       if (!options.framed && event.releaseFrameTimeMs === 0) {
-        expect(['paced-complete', 'closure-complete'], diagnostic).toContain(event.reason);
+        expect(['paced-complete', 'closure-complete', 'membership-complete'], diagnostic).toContain(
+          event.reason,
+        );
       } else if (!options.framed) {
         expect(event.releaseFrameTimeMs, diagnostic).toBeGreaterThan(lastReleaseFrameTimeMs);
         lastReleaseFrameTimeMs = event.releaseFrameTimeMs;

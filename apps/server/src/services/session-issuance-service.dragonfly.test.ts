@@ -19,6 +19,8 @@ import { SessionIssuanceServiceLive, SessionIssuanceServiceTag } from './session
 
 const dragonflyUrl = process.env.DRAGONFLY_TEST_URL;
 const CONCURRENT_ISSUES = 32;
+/** How long one live-Dragonfly program may take before the test fails. */
+const DRAGONFLY_PROGRAM_DEADLINE = '10 seconds';
 const COMMITTED_ISSUANCE_TTL_MS = 86_400_000;
 const ISSUANCE_RECORD_PREFIX = 'merkur:sessions:issuance:';
 const ISSUANCE_LOCK_PREFIX = 'merkur:sessions:issuance-lock:';
@@ -38,6 +40,62 @@ if (dragonflyUrl === undefined) {
   test.skip('deduplicates concurrent session issuance through live Dragonfly', () => {});
 } else {
   describe('SessionIssuanceService Dragonfly integration', () => {
+    test('claims one resume successor per lineage and scopes cancellation to its delegation', async () => {
+      const suffix = randomUUID();
+      const predecessor: SessionIssuanceInput = {
+        issuanceId: `dragonfly-lineage-${suffix}`,
+        userId: `dragonfly-user-${suffix}`,
+        delegationId: `dragonfly-delegation-${suffix}`,
+        daemonId: `dragonfly-daemon-${suffix}`,
+        browserNodeId: `dragonfly-browser-${suffix}`,
+        daemonIdentityKeyCommitment: DAEMON_IDENTITY_KEY_COMMITMENT,
+        sessionRequestCommitment: SESSION_REQUEST_COMMITMENT,
+      };
+      const first: SessionIssuanceInput = {
+        ...predecessor,
+        issuanceId: `dragonfly-resume-1-${suffix}`,
+        sessionRequestCommitment: SUCCESSOR_SESSION_REQUEST_COMMITMENT,
+      };
+      const counters: CallbackCounters = {
+        prepared: () => {},
+        delivered: () => {},
+        compensated: () => {},
+      };
+      const program = Effect.gen(function* () {
+        const issuance = yield* SessionIssuanceServiceTag;
+        const committed = yield* issuance.issue(predecessor, callbacksFor(predecessor, counters));
+        const lineage = yield* issuance.committed(predecessor.userId, predecessor.issuanceId);
+        expect(lineage?.sessionId).toBe(committed.sessionId);
+        // Another delegation's cancel leaves it committed.
+        const foreign = yield* issuance.cancel(
+          predecessor.userId,
+          `other-${suffix}`,
+          predecessor.issuanceId,
+        );
+        expect(foreign._tag).toBe('Missing');
+        const claim = (successor: string) =>
+          issuance.claimResume(predecessor.userId, predecessor.issuanceId, successor);
+        yield* issuance.issue(first, callbacksFor(first, counters));
+        expect(yield* claim(first.issuanceId)).toBe(true);
+        expect(yield* claim(first.issuanceId)).toBe(true);
+        // A committed claimant holds it.
+        expect(yield* claim(`dragonfly-resume-2-${suffix}`)).toBe(false);
+        yield* issuance.cancel(first.userId, first.delegationId, first.issuanceId);
+        expect(yield* claim(`dragonfly-resume-2-${suffix}`)).toBe(true);
+        yield* issuance.releaseResume(
+          predecessor.userId,
+          predecessor.issuanceId,
+          `dragonfly-resume-2-${suffix}`,
+        );
+        expect(yield* claim(`dragonfly-resume-3-${suffix}`)).toBe(true);
+      });
+      await Effect.runPromise(
+        provideLayerAroundScopedProgram(program, createIssuanceLayer(dragonflyUrl)).pipe(
+          Effect.timeout(DRAGONFLY_PROGRAM_DEADLINE),
+        ),
+      );
+    });
+
     test('rejects prepared and cached identities that disagree with their durable owner', async () => {
       const suffix = randomUUID();
       const input: SessionIssuanceInput = {
@@ -524,7 +582,13 @@ if (dragonflyUrl === undefined) {
 
           expect(yield* issuance.supersede(supersession)).toEqual({ _tag: 'Missing' });
           expect(yield* issuance.supersede(supersession)).toEqual({ _tag: 'Missing' });
-          expect(yield* issuance.cancel(predecessor.userId, predecessor.issuanceId)).toEqual({
+          expect(
+            yield* issuance.cancel(
+              predecessor.userId,
+              predecessor.delegationId,
+              predecessor.issuanceId,
+            ),
+          ).toEqual({
             _tag: 'Missing',
           });
 

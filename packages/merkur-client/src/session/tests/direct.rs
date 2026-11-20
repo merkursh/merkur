@@ -1830,6 +1830,158 @@ fn a_return_rebinds_on_the_adopted_endpoint_and_its_edge_candidate_joins_the_com
     assert_eq!(lanes, [EdgeLane::Interactive, EdgeLane::Bulk]);
 }
 
+/// A return while the edge is down: the edge candidate fails, the rebind
+/// commits over the LAN alone, and the adopted path carries the session.
+fn returned_over_the_lan_alone() -> (Harness, ConnId) {
+    let (mut harness, candidate, _, direct) = returned();
+    harness.session.handle(
+        NOW + 1_032,
+        Event::DialFailed(candidate),
+        &mut harness.entropy,
+    );
+    drain(&mut harness.session);
+    harness
+        .session
+        .handle(NOW + 1_035, Event::Connected(direct), &mut harness.entropy);
+    let actions = drain(&mut harness.session);
+    let [request @ ClientSignal::SessionRebind(_)] = &control_records(&actions, direct)[..] else {
+        panic!("session_rebind on the direct connection: {actions:?}");
+    };
+    let (rebound, in_flight) = harness.lineage.answer(request, 7);
+    let actions = direct_control(
+        &mut harness,
+        NOW + 1_040,
+        direct,
+        rebound.to_json().as_bytes(),
+    );
+    let sent = control_records(&actions, direct);
+    let [final_flight @ ClientSignal::RebindFinal(_), reconcile] = &sent[..] else {
+        panic!("the final and the reconcile on the direct connection: {sent:?}");
+    };
+    direct_control(&mut harness, NOW + 1_041, direct, &challenge());
+    harness.lineage.commit(in_flight, final_flight);
+    let acknowledgement = harness.lineage.reconcile(reconcile);
+    let actions = direct_control(
+        &mut harness,
+        NOW + 1_050,
+        direct,
+        acknowledgement.to_json().as_bytes(),
+    );
+    assert!(
+        !actions.iter().any(|action| matches!(
+            action,
+            Action::Dial { .. } | Action::SendProof { .. } | Action::RequestIssuance(_)
+        )),
+        "nothing waits on the edge: {actions:?}"
+    );
+    direct_control(&mut harness, NOW + 1_055, direct, &UPGRADE_ACK);
+    assert_eq!(harness.session.direct.path(), Some(direct));
+    assert!(harness.session.is_ready());
+    (harness, direct)
+}
+
+/// Runs the session's deadlines until one dials an edge candidate; its
+/// connection and routing nonce.
+fn next_join_candidate(harness: &mut Harness) -> (ConnId, [u8; 32]) {
+    for _ in 0..8 {
+        let deadline = harness.session.next_deadline().expect("a deadline");
+        harness
+            .session
+            .handle_timeout(deadline, &mut harness.entropy);
+        let actions = drain(&mut harness.session);
+        if actions.iter().any(|action| {
+            matches!(
+                action,
+                Action::Dial {
+                    candidate: true,
+                    ..
+                }
+            )
+        }) {
+            let (conn, nonce) = candidate_dial(&actions);
+            return (
+                conn,
+                merkur_authorization::decode_exact::<32>(&nonce, "nonce").unwrap(),
+            );
+        }
+        assert!(
+            !actions
+                .iter()
+                .any(|action| matches!(action, Action::RequestIssuance(_))),
+            "{actions:?}"
+        );
+    }
+    panic!("no edge candidate came to join");
+}
+
+#[test]
+fn a_return_while_the_edge_is_down_rebinds_over_the_lan_and_joins_the_edge_later() {
+    let (mut harness, _) = returned_over_the_lan_alone();
+    // The first join candidate finds the edge still down: another follows,
+    // and the session stays on its direct path meanwhile.
+    let (first, _) = next_join_candidate(&mut harness);
+    harness
+        .session
+        .handle(NOW + 9_000, Event::DialFailed(first), &mut harness.entropy);
+    assert!(
+        !drain(&mut harness.session)
+            .iter()
+            .any(|action| matches!(action, Action::Status(Status::Reconnecting))),
+    );
+    assert!(harness.session.is_ready());
+    let (second, nonce) = next_join_candidate(&mut harness);
+    let now = harness.session.next_deadline().unwrap_or(NOW + 20_000);
+    harness
+        .session
+        .handle(now, Event::Connected(second), &mut harness.entropy);
+    let joins = proofs(&drain(&mut harness.session), second);
+    let [join @ ClientSignal::SessionRebindJoin(_)] = &joins[..] else {
+        panic!("the join on the new candidate: {joins:?}");
+    };
+    let joined = harness.lineage.join(join, &nonce).expect("a proven join");
+    deliver_proof(&mut harness, now + 5, second, &joined);
+    let lanes: Vec<EdgeLane> = drain(&mut harness.session)
+        .iter()
+        .filter_map(|action| {
+            if let Action::Dial {
+                lane,
+                preface: Some(_),
+                candidate: false,
+                ..
+            } = action
+            {
+                Some(*lane)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(lanes, [EdgeLane::Interactive, EdgeLane::Bulk]);
+}
+
+#[test]
+fn a_session_on_its_direct_path_alone_recovers_when_that_path_closes() {
+    let (mut harness, direct) = returned_over_the_lan_alone();
+    harness
+        .session
+        .handle(NOW + 2_000, closed(direct), &mut harness.entropy);
+    let actions = drain(&mut harness.session);
+    assert!(
+        actions.contains(&Action::Status(Status::Reconnecting)),
+        "{actions:?}"
+    );
+    assert!(
+        actions.iter().any(|action| matches!(
+            action,
+            Action::Dial {
+                candidate: true,
+                ..
+            }
+        )),
+        "a rebind starts: {actions:?}"
+    );
+}
+
 #[test]
 fn a_join_answer_the_daemon_did_not_prove_selects_nothing() {
     let (mut harness, candidate, nonce, direct) = returned();

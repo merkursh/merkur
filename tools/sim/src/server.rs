@@ -529,6 +529,7 @@ impl Server {
                     daemon_id: request.daemon_id,
                     browser_node_id: request.browser_node_id,
                     session_id,
+                    issuance_id: request.resumes_issuance_id,
                     delegation_id: request.delegation_id,
                     commitment: request.commitment,
                     edge_wt_url: request.edge_wt_url,
@@ -552,6 +553,24 @@ impl Server {
         };
         if request.daemon_id != DAEMON_ID || request.delegation_id != DELEGATION_ID {
             return Err(refused("unknown_daemon"));
+        }
+        // Only a session an issuance of this client bound, as the server's
+        // committed record decides.
+        let issued = self
+            .issuances
+            .lock()
+            .expect("issuances")
+            .iter()
+            .any(|issued| {
+                issued.issuance_id == request.issuance_id
+                    && issued.session_id == request.session_id
+                    && issued.browser_node_id == request.browser_node_id
+            });
+        if !issued {
+            return Err(AccountError::Refused {
+                status: 409,
+                code: "session_not_issued".into(),
+            });
         }
         let session_token = self
             .account

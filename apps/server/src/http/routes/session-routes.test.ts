@@ -80,6 +80,22 @@ function makeRunServerProgram(
     )) as typeof runServerProgram;
 }
 
+/** Issuances whose `native-issuance` bound the native client's `session-1`. */
+const nativeSessionIssuance: SessionIssuanceService = {
+  ...createFakeSessionIssuanceService(),
+  committed: (_userId, issuanceId) =>
+    Effect.succeed(
+      issuanceId === 'native-issuance'
+        ? {
+            sessionId: 'session-1',
+            delegationId: TEST_DELEGATION_ID,
+            daemonId: 'daemon-1',
+            browserNodeId: 'native-1',
+          }
+        : null,
+    ),
+};
+
 function buildApp(input: {
   readonly config: ServerConfig;
   readonly coordination: RealtimeCoordinationService;
@@ -103,7 +119,7 @@ function buildApp(input: {
           input.deliveryFailure ?? false,
           input.coordination,
         ),
-      input.sessionIssuance ?? createFakeSessionIssuanceService(),
+      input.sessionIssuance ?? nativeSessionIssuance,
       createFakeDeviceService(
         input.daemonIdentityPublicKey === undefined
           ? DAEMON_IDENTITY_PUBLIC_KEY
@@ -442,8 +458,9 @@ describe('session-routes /sessions/request edge fields', () => {
     const sentDaemonMessages: SentDaemonMessage[] = [];
     const sessionIssuance: SessionIssuanceService = {
       ...createFakeSessionIssuanceService(),
-      cancel: (userId, issuanceId) => {
+      cancel: (userId, delegationId, issuanceId) => {
         expect(userId).toBe(TEST_USER_ID);
+        expect(delegationId).toBe(TEST_DELEGATION_ID);
         expect(issuanceId).toBe('issuance-old');
         return Effect.succeed({
           _tag: 'Cancelled' as const,
@@ -687,9 +704,27 @@ describe('session authorization renewal', () => {
         },
       }),
       edgeRegistrations: [edge],
+      sessionIssuance: {
+        ...createFakeSessionIssuanceService(),
+        committed: (_userId, issuanceId) =>
+          Effect.succeed(
+            issuanceId === 'existing-issuance'
+              ? {
+                  sessionId: 'existing-session',
+                  delegationId: TEST_DELEGATION_ID,
+                  daemonId: 'daemon-1',
+                  browserNodeId: 'browser-1',
+                }
+              : null,
+          ),
+      },
     });
     const commitment = Buffer.alloc(64, 91).toString('base64url');
-    const request = (delegationId = TEST_DELEGATION_ID, edgeWtUrl = edge.edgeWtUrl) =>
+    const request = (
+      delegationId = TEST_DELEGATION_ID,
+      edgeWtUrl = edge.edgeWtUrl,
+      issuanceId = 'existing-issuance',
+    ) =>
       app.handle(
         new Request('https://merkur.example/api/sessions/renew', {
           method: 'POST',
@@ -699,11 +734,16 @@ describe('session authorization renewal', () => {
             daemonId: 'daemon-1',
             browserNodeId: 'browser-1',
             sessionId: 'existing-session',
+            issuanceId,
             commitment,
             edgeWtUrl,
           }),
         }),
       );
+    // A session no committed issuance of this delegation bound is refused.
+    const unissued = await request(TEST_DELEGATION_ID, edge.edgeWtUrl, 'another-issuance');
+    expect(unissued.status).toBe(409);
+    expect(await unissued.json()).toEqual({ error: 'session_not_issued' });
     const response = await request();
     expect(response.status).toBe(200);
     const body = (await response.json()) as {
@@ -737,6 +777,7 @@ describe('native STUN credentials', () => {
     daemonId: 'daemon-1',
     browserNodeId: 'native-1',
     sessionId: 'session-1',
+    issuanceId: 'native-issuance',
     delegationId: TEST_DELEGATION_ID,
     rebindCounter: 3,
     generation: 4,
@@ -847,5 +888,13 @@ describe('native STUN credentials', () => {
     expect(
       (await request(buildApp({ config, coordination: createFakeCoordination({}) }))).status,
     ).toBe(400);
+    // A session this delegation's own committed issuance did not bind.
+    expect(
+      (await request(buildApp({ config, coordination }), { issuanceId: 'another-issuance' }))
+        .status,
+    ).toBe(409);
+    expect(
+      (await request(buildApp({ config, coordination }), { sessionId: 'another-session' })).status,
+    ).toBe(409);
   });
 });

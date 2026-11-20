@@ -17,6 +17,8 @@ pub struct StunCredentialRequest {
     pub daemon_id: String,
     pub browser_node_id: String,
     pub session_id: String,
+    /// The issuance that bound `session_id`, which the server checks it against.
+    pub issuance_id: String,
     pub delegation_id: String,
     pub rebind_counter: u64,
     /// The native owner allocates this before requesting a discovery credential.
@@ -111,6 +113,8 @@ pub struct RenewalRequest {
     pub daemon_id: String,
     pub browser_node_id: String,
     pub session_id: String,
+    /// The issuance that bound `session_id`, which the server checks it against.
+    pub issuance_id: String,
     pub delegation_id: String,
     /// The renewal intent's commitment, bound into the capability.
     pub commitment: String,
@@ -231,13 +235,14 @@ mod tests {
             daemon_id: "d".into(),
             browser_node_id: "b".into(),
             session_id: "s".into(),
+            issuance_id: "i".into(),
             delegation_id: "g".into(),
             commitment: "c".into(),
             edge_wt_url: "https://edge.example:4433".into(),
         };
         assert_eq!(
             serde_json::to_string(&request).unwrap(),
-            r#"{"daemonId":"d","browserNodeId":"b","sessionId":"s","delegationId":"g","commitment":"c","edgeWtUrl":"https://edge.example:4433"}"#
+            r#"{"daemonId":"d","browserNodeId":"b","sessionId":"s","issuanceId":"i","delegationId":"g","commitment":"c","edgeWtUrl":"https://edge.example:4433"}"#
         );
         let served = base64::engine::general_purpose::STANDARD.encode([1; 32]);
         let next = base64::engine::general_purpose::STANDARD.encode([2; 32]);

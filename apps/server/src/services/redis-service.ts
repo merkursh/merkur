@@ -43,9 +43,13 @@ export class RedisTransportError extends RedisError {
     readonly operation: string,
     cause: unknown,
   ) {
+    // The client's own reason (a closed socket, a reset, a refused connect)
+    // rides the message: the logs print the message, and a transport failure
+    // that names no reason cannot be told apart from another.
+    const reason = cause instanceof Error ? cause.message : String(cause);
     super({
       cause,
-      message: `Redis transport failed during \`${operation}\``,
+      message: `Redis transport failed during \`${operation}\`: ${reason}`,
     });
   }
 }

@@ -2,6 +2,7 @@ pub use merkur_traversal::{AddressCandidate, CandidateFlavor, discovery_socket, 
 pub(crate) mod admission;
 mod direct_session;
 pub(crate) mod native_traversal;
+mod preauth;
 pub(crate) mod router_grants;
 
 pub mod pairing;
@@ -48,7 +49,9 @@ const CHANNEL_BIND_TIMEOUT_MS: u64 = 2_000;
 const POST_BIND_UPGRADE_TIMEOUT_MS: u64 = 10_000;
 /// Direct WebTransport is an opportunistic latency upgrade, not an unbounded
 /// public-session worker pool. This is deliberately generous for a single
-/// interactive daemon while bounding half-open QUIC handshakes and their tasks.
+/// interactive daemon. It bounds authenticated sessions; connections not yet
+/// upgraded hold places in the pre-authentication budget instead
+/// (`preauth::MAX_PREAUTH_CONNECTIONS`).
 const MAX_CONCURRENT_SESSIONS: usize = 64;
 /// Quinn defaults to a 1 MiB outbound datagram FIFO. At terminal-sized packet
 /// rates that can preserve hundreds of milliseconds of obsolete display under
@@ -443,6 +446,7 @@ pub struct WebTransportState {
     pub(crate) admission_claims: HashMap<String, Arc<admission::Claim>>,
     connection_listeners: HashMap<u64, u64>,
     session_slots: Arc<Semaphore>,
+    preauth: preauth::PreauthBudget,
     pub discovery_socket: Option<Arc<discovery_socket::DiscoverySocket>>,
     /// The live port-mapping lease, when one has been won.
     ///
@@ -520,6 +524,7 @@ impl WebTransportState {
             admission_claims: HashMap::new(),
             connection_listeners: HashMap::new(),
             session_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_SESSIONS)),
+            preauth: preauth::PreauthBudget::default(),
             discovery_socket: None,
             port_lease: None,
             v6_pinhole: None,
@@ -1876,7 +1881,10 @@ async fn accept_loop(
 ) -> Vec<RetiredWebTransportConnection> {
     let listener_id = claim.as_ref().map_or(0, |claim| claim.id);
     let discovery_socket = state.read().await.discovery_socket.clone();
-    let session_slots = state.read().await.session_slots.clone();
+    let (session_slots, preauth) = {
+        let state = state.read().await;
+        (state.session_slots.clone(), state.preauth.clone())
+    };
     let mut session_tasks = tokio::task::JoinSet::new();
 
     loop {
@@ -1922,9 +1930,11 @@ async fn accept_loop(
             incoming.refuse();
             continue;
         }
-        let Some(session_slot) = try_reserve_session_slot(&session_slots) else {
-            // Reject before spawning: at most MAX_CONCURRENT_SESSIONS session
-            // supervisors can exist even under a public UDP connection flood.
+        // Reject before spawning: an unauthenticated connection holds a place
+        // in the pre-authentication budget, never an authenticated session's
+        // slot, so a public UDP flood bounds the supervisors it can start and
+        // never displaces a session.
+        let Some(preauth_permit) = preauth.admit(incoming.remote_address().ip()) else {
             incoming.refuse();
             let rejected = OVER_CAPACITY_SESSION_REJECTIONS
                 .fetch_add(1, Ordering::Relaxed)
@@ -1932,20 +1942,23 @@ async fn accept_loop(
             if rejected == 1 || rejected.is_power_of_two() {
                 warn!(
                     rejected,
-                    max_sessions = MAX_CONCURRENT_SESSIONS,
-                    "rejecting WebTransport connection because session capacity is full"
+                    max_preauth = preauth::MAX_PREAUTH_CONNECTIONS,
+                    max_per_network = preauth::MAX_PREAUTH_PER_NETWORK,
+                    "rejecting WebTransport connection: pre-authentication budget full"
                 );
             }
             continue;
         };
 
         let state = state.clone();
+        let session_slots = session_slots.clone();
         let message_tx = message_tx.clone();
         let peer_event_tx = peer_event_tx.clone();
 
         let claim = claim.clone();
         session_tasks.spawn(async move {
-            let _session_slot = session_slot;
+            let mut preauth_permit = Some(preauth_permit);
+            let mut _session_slot = None;
             let connection =
                 match tokio::time::timeout(Duration::from_millis(SESSION_SETUP_TIMEOUT_MS), async {
                     let quic = incoming.into_quic_incoming().accept()?.await?;
@@ -2191,7 +2204,16 @@ async fn accept_loop(
                                 "WebTransport post-bind upgrade signal owner disappeared"
                             );
                         }
-                        None
+                        // Proven: the connection leaves the pre-authentication
+                        // budget for an authenticated session's slot.
+                        match try_reserve_session_slot(&session_slots) {
+                            Some(slot) => {
+                                _session_slot = Some(slot);
+                                drop(preauth_permit.take());
+                                None
+                            }
+                            None => Some("webtransport session capacity full".to_string()),
+                        }
                     }
                     _ = &mut upgrade_deadline => {
                         if claim_pending_upgrade_expiry(&state, &temp_peer_id, conn_id).await {
