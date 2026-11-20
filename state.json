@@ -4534,7 +4534,7 @@
       "run": "manual-20261120-v0940",
       "attempt": 1,
       "sequence": 163,
-      "phase": "reserved",
+      "phase": "signing",
       "events": [
         {
           "phase": "reserved",
@@ -4542,6 +4542,10 @@
             "manual": true,
             "reason": "Owner requested a workstation release: GitHub hid the merkur-sh org and Actions creates no runs"
           }
+        },
+        {
+          "phase": "signing",
+          "evidence": {}
         }
       ],
       "configuration": {
