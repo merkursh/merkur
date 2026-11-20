@@ -148,15 +148,6 @@ const SessionSettings: Component<Props> = (props) => {
 
   return (
     <>
-      {/* The description and the error share one cell as tall as the longest
-          error, so a failure never pushes the lists down under the pointer. */}
-      <MessageSlot
-        error={props.error}
-        reserve={SESSION_ERRORS}
-        class="shrink-0 text-[12.5px] leading-[1.5] text-meta frame:text-[14px]"
-      >
-        Every browser signed in to this account. Revoking one signs it out.
-      </MessageSlot>
       <p class="sr-only" role="status">
         {announcement()}
       </p>
@@ -231,6 +222,17 @@ const SessionSettings: Component<Props> = (props) => {
           </section>
         </Show>
       </Show>
+
+      {/* Below the lists, the description and the error share one cell as tall as
+          the longest error: a failure takes the description's place and moves
+          nothing above it. */}
+      <MessageSlot
+        error={props.error}
+        reserve={SESSION_ERRORS}
+        class="shrink-0 text-[12.5px] leading-[1.5] text-meta frame:text-[14px]"
+      >
+        Every browser signed in to this account. Revoking one signs it out.
+      </MessageSlot>
     </>
   );
 };
