@@ -78,6 +78,22 @@ export interface SessionIssuanceService {
     SessionIssuanceCancellation,
     RedisError | SessionIssuanceStateError | SessionIssuanceConflictError
   >;
+  /**
+   * The session a committed issuance of `userId` bound, with the lineage it
+   * belongs to; null for any other state or an issuance this user never held.
+   */
+  committed(
+    userId: string,
+    issuanceId: string,
+  ): Effect.Effect<CommittedLineage | null, RedisError | SessionIssuanceStateError>;
+}
+
+/** Who a committed issuance's session belongs to, as its record states it. */
+export interface CommittedLineage {
+  readonly sessionId: string;
+  readonly delegationId: string;
+  readonly daemonId: string;
+  readonly browserNodeId: string;
 }
 
 export class SessionIssuanceServiceTag extends Context.Service<
@@ -432,7 +448,19 @@ export function createSessionIssuanceService(
       });
     }
   });
-  return { issue, cancel, supersede } satisfies SessionIssuanceService;
+  const committed = Effect.fnUntraced(function* (userId: string, issuanceId: string) {
+    const snapshot = yield* readSnapshot(redis, issuanceKeys(userId, issuanceId), issuanceId);
+    if (
+      snapshot === null ||
+      snapshot.record.userId !== userId ||
+      snapshot.record.state !== 'committed'
+    ) {
+      return null;
+    }
+    const { sessionId, delegationId, daemonId, browserNodeId } = snapshot.record;
+    return { sessionId, delegationId, daemonId, browserNodeId };
+  });
+  return { issue, cancel, supersede, committed } satisfies SessionIssuanceService;
 }
 
 interface PreparedCandidateCache {

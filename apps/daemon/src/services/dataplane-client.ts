@@ -423,6 +423,8 @@ export interface DataplaneClient {
     encapsulationKey: string,
     edgeWtUrl: string,
     edgeCertHashes: readonly string[],
+    /** The session a returning browser's start replaces, or empty (`lineage_held`). */
+    resumesSessionId: string,
   ): Effect.Effect<DataplaneCommandResult>;
   cancelSessionEffect(
     commandId: string,
@@ -776,6 +778,7 @@ function makeDataplaneClient(
       encapsulationKey: string,
       edgeWtUrl: string,
       edgeCertHashes: readonly string[],
+      resumesSessionId: string,
     ): Effect.Effect<DataplaneCommandResult> {
       return requestAcknowledgedCommandEffect(commandId, CMD_START_SESSION, {
         command_id: commandId,
@@ -787,6 +790,7 @@ function makeDataplaneClient(
         encapsulation_key: encapsulationKey,
         edge_wt_url: edgeWtUrl,
         edge_cert_hashes: edgeCertHashes,
+        resumes_session_id: resumesSessionId,
       });
     },
 

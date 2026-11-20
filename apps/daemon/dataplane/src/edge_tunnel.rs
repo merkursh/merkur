@@ -622,11 +622,16 @@ impl EdgeAdmission {
 
     /// The standby parked for `lane` at `url`, now this caller's to claim.
     fn take_standby(&self, url: &str, lane: EdgeLane) -> Option<EdgeStandby> {
-        let parked = self
-            .standby_slots()
-            .get_mut(url)?
-            .get_mut(standby_slot(lane))?
-            .take()?;
+        let pins = self.pins(url)?;
+        let mut slots = self.standby_slots();
+        let slot = slots.get_mut(url)?.get_mut(standby_slot(lane))?;
+        if !slot
+            .as_ref()
+            .is_some_and(|parked| *parked.standby.pins == *pins)
+        {
+            return None;
+        }
+        let parked = slot.take()?;
         parked.taken.notify_one();
         Some(parked.standby)
     }
@@ -904,6 +909,9 @@ pub(crate) struct EdgeStandby {
     send: wtransport::SendStream,
     control_recv: wtransport::RecvStream,
     lane: EdgeLane,
+    /// The certificate hashes it was dialed under: a lease naming others
+    /// retires it.
+    pins: Arc<[[u8; 32]]>,
 }
 
 struct ParkedStandby {
@@ -923,11 +931,11 @@ fn standby_slot(lane: EdgeLane) -> usize {
 impl EdgeStandby {
     async fn open(
         url: &str,
-        pins: &[[u8; 32]],
+        pins: Arc<[[u8; 32]]>,
         lane: EdgeLane,
         credential: &EdgeCredential,
     ) -> Result<Self, String> {
-        let endpoint = edge_endpoint(pins, lane, true)?;
+        let endpoint = edge_endpoint(&pins, lane, true)?;
         let conn = endpoint
             .connect(url)
             .await
@@ -942,6 +950,7 @@ impl EdgeStandby {
             send,
             control_recv,
             lane,
+            pins,
         })
     }
 
@@ -954,14 +963,19 @@ impl EdgeStandby {
             .map_err(|e| format!("edge standby renewal write: {e}"))
     }
 
-    /// This standby as the tunnel of `session_id`.
+    /// This standby as the tunnel of `session_id`, once the edge answers it.
+    /// The edge answers every tunnel it attaches at once; a standby whose edge
+    /// went away (a restart, a new identity) cannot, and its connection learns
+    /// that from the reset its claim provokes, or not before its idle timeout,
+    /// so the claim is bounded as any connect attempt is.
     async fn claim(
         self,
         session_id: &str,
         probe_group: &wtransport::quinn::ProbeGroup,
         credential: &EdgeCredential,
     ) -> Result<EdgeTunnel, String> {
-        EdgeTunnel::attach(
+        let conn = Arc::clone(&self.conn);
+        let tunnel = EdgeTunnel::attach(
             self.endpoint,
             self.conn,
             self.send,
@@ -971,7 +985,21 @@ impl EdgeStandby {
             probe_group,
             credential,
         )
+        .await?;
+        let mut heard = tunnel.edge_heard.clone();
+        let answered = tokio::time::timeout(EDGE_CONNECT_ATTEMPT_TIMEOUT, async {
+            tokio::select! {
+                heard = heard.wait_for(|heard| *heard) => heard.is_ok(),
+                _ = conn.closed() => false,
+            }
+        })
         .await
+        .unwrap_or(false);
+        if !answered {
+            tunnel.close();
+            return Err("the edge did not answer the standby's claim".to_string());
+        }
+        Ok(tunnel)
     }
 }
 
@@ -988,7 +1016,7 @@ pub async fn keep_standby(admission: EdgeAdmission, url: String, lane: EdgeLane)
         };
         let opened = tokio::time::timeout(
             EDGE_CONNECT_ATTEMPT_TIMEOUT,
-            EdgeStandby::open(&url, &pins, lane, &credential),
+            EdgeStandby::open(&url, Arc::clone(&pins), lane, &credential),
         )
         .await;
         let Ok(Ok(standby)) = opened else {
@@ -1016,6 +1044,12 @@ pub async fn keep_standby(admission: EdgeAdmission, url: String, lane: EdgeLane)
                     let Some(mut standby) = admission.unpark_standby(&url, lane, &conn) else {
                         continue;
                     };
+                    // A lease naming other certificates for this edge: the
+                    // standby is pinned to what it no longer serves.
+                    if admission.pins(&url).as_deref() != Some(&*standby.pins) {
+                        conn.close(wtransport::VarInt::from_u32(0), b"standby-pins-changed");
+                        break true;
+                    }
                     if standby.renew(&credential).await.is_err() {
                         conn.close(wtransport::VarInt::from_u32(0), b"standby-renewal-failed");
                         break false;
@@ -1172,6 +1206,7 @@ pub async fn announce_incarnation(
 /// ordinary liveness reconciliation.
 fn spawn_lifecycle_reader(
     mut recv: wtransport::RecvStream,
+    heard: watch::Sender<bool>,
     state: watch::Sender<CounterpartState>,
     relay_data_paused: watch::Sender<Option<bool>>,
     browser_path: watch::Sender<Option<EdgeBrowserPath>>,
@@ -1200,6 +1235,7 @@ fn spawn_lifecycle_reader(
             if recv.read_exact(body).await.is_err() {
                 return;
             }
+            heard.send_if_modified(|heard| !std::mem::replace(heard, true));
             let Ok(event) = serde_json::from_slice::<SpliceControlEvent>(body) else {
                 warn!(session_id = %session_id, "unparsable edge control event");
                 return;
@@ -1636,6 +1672,9 @@ pub struct EdgeTunnel {
     /// True while the browser half is absent. Read on the reliable admission
     /// path, so it is an atomic rather than a watch borrow.
     counterpart_absent: Arc<AtomicBool>,
+    /// Set once the edge's first lifecycle record arrives: the edge answers
+    /// every tunnel it attaches at once, so this proves it took the preface.
+    edge_heard: watch::Receiver<bool>,
     /// Cancellation handles for the independent lifecycle and advisory quote
     /// reader tasks owned by this carrier generation, and for the writer of
     /// its contention requests, which owns the quote stream's request half.
@@ -2646,8 +2685,10 @@ impl EdgeTunnel {
         let counterpart_absent = Arc::new(AtomicBool::new(true));
         let (relay_data_paused, _) = watch::channel(None);
         let (browser_path_tx, browser_path) = watch::channel(None);
+        let (heard, edge_heard) = watch::channel(false);
         let lifecycle_reader_abort = spawn_lifecycle_reader(
             control_recv,
+            heard,
             counterpart_tx,
             relay_data_paused.clone(),
             browser_path_tx,
@@ -2692,6 +2733,7 @@ impl EdgeTunnel {
             #[cfg(test)]
             blocked_controls: None,
             counterpart_absent,
+            edge_heard,
             lifecycle_reader_abort: Some(lifecycle_reader_abort),
             delivery_quote_reader_abort: Some(delivery_quote_reader_abort),
             contention_requests_abort: Some(contention_requests_abort),
@@ -2854,6 +2896,7 @@ impl EdgeTunnel {
                 downstream,
             }),
             counterpart_absent: Arc::new(AtomicBool::new(false)),
+            edge_heard: watch::channel(true).1,
             lifecycle_reader_abort: None,
             delivery_quote_reader_abort: None,
             contention_requests_abort: None,
@@ -2896,6 +2939,7 @@ impl EdgeTunnel {
             unblock_watcher_abort: None,
             blocked_controls: None,
             counterpart_absent: Arc::new(AtomicBool::new(false)),
+            edge_heard: watch::channel(true).1,
             lifecycle_reader_abort: None,
             delivery_quote_reader_abort: None,
             contention_requests_abort: None,
@@ -5541,7 +5585,7 @@ mod tests {
                 .accept()
                 .await
                 .expect("accept");
-            let (_lifecycle, mut routing) = conn.accept_bi().await.expect("routing stream");
+            let (mut lifecycle, mut routing) = conn.accept_bi().await.expect("routing stream");
             let mut records = Vec::new();
             for _ in 0..3 {
                 let mut length = [0; 4];
@@ -5559,13 +5603,23 @@ mod tests {
                 .read_exact(&mut preface)
                 .await
                 .expect("quote preface");
-            (conn, records)
+            // As an edge answers every tunnel it attaches.
+            let absent =
+                br#"{"type":"counterpart_present","present":false,"counterpart_attachment_id":null}"#;
+            let length = u32::try_from(absent.len()).expect("a short record");
+            lifecycle
+                .write_all(&length.to_be_bytes())
+                .await
+                .expect("lifecycle header");
+            lifecycle.write_all(absent).await.expect("lifecycle body");
+            (conn, records, lifecycle)
         };
+        admission.update("test-ticket", vec![(url.clone(), vec![cert.cert_hash])]);
         let daemon = async {
-            let mut standby =
-                EdgeStandby::open(&url, &[cert.cert_hash], EdgeLane::Signaling, &credential)
-                    .await
-                    .expect("standby");
+            let pins = admission.pins(&url).expect("the lease's pins");
+            let mut standby = EdgeStandby::open(&url, pins, EdgeLane::Signaling, &credential)
+                .await
+                .expect("standby");
             standby.renew(&credential).await.expect("renewal");
             admission.park_standby(&url, standby, Arc::new(tokio::sync::Notify::new()));
             let claimed = admission
@@ -5577,7 +5631,7 @@ mod tests {
                 .await
                 .expect("claimed tunnel")
         };
-        let ((_edge, records), _tunnel) = tokio::join!(edge, daemon);
+        let ((_edge, records, _lifecycle), _tunnel) = tokio::join!(edge, daemon);
         let attachments: Vec<_> = records.iter().map(|record| &record.attachment).collect();
         let standby = RoutingAttachment::Standby {
             incarnation: credential.incarnation.to_string(),

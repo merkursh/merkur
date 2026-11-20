@@ -36,7 +36,7 @@ const SessionCapabilityErrorResponses = {
   503: t.Object({ error: t.String() }),
 };
 
-const SessionRequestBody = t.Object({
+const SessionBootstrapFields = {
   daemonId: t.String({ minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9_-]+$' }),
   browserNodeId: t.String({ minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9_-]+$' }),
   delegationId: t.String({ minLength: 1, maxLength: 128 }),
@@ -51,7 +51,37 @@ const SessionRequestBody = t.Object({
     pattern: '^[A-Za-z0-9_-]{2090}[AEIMQUYcgkosw048]$',
   }),
   issuanceId: t.String({ minLength: 1, maxLength: 128 }),
+};
+
+const SessionRequestBody = t.Object({
+  ...SessionBootstrapFields,
   supersedesIssuanceId: t.Optional(t.String({ minLength: 1, maxLength: 128 })),
+});
+
+const SessionRenewalCommitment = t.String({
+  minLength: 86,
+  maxLength: 86,
+  pattern: '^[A-Za-z0-9_-]{85}[AQgw]$',
+});
+
+const SessionRenewedFields = {
+  sessionToken: t.String({ minLength: 1 }),
+  sessionTokenExpiresInMs: t.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
+  edgeCertHashes: t.Union([
+    t.Array(t.String({ minLength: 1 }), { minItems: 1, maxItems: 2 }),
+    t.Null(),
+  ]),
+};
+
+/**
+ * A returning browser's bootstrap and renewal fields, and the issuance whose
+ * session it may still rebind.
+ */
+const SessionResumeBody = t.Object({
+  ...SessionBootstrapFields,
+  resumesIssuanceId: t.String({ minLength: 1, maxLength: 128 }),
+  commitment: SessionRenewalCommitment,
+  edgeWtUrl: t.String({ minLength: 1, maxLength: 2_048 }),
 });
 
 const SessionRequestCancelBody = t.Object({
@@ -60,7 +90,7 @@ const SessionRequestCancelBody = t.Object({
 
 // The /sessions/request 200 body carries the exact edge relay coordinates;
 // daemonId is the Noise prologue identity label.
-const SessionRequestWithEdgeResponse = t.Object({
+const SessionIssuedFields = {
   daemonId: t.String({ minLength: 1 }),
   daemonIdentityPublicKey: t.String({
     minLength: 3_456,
@@ -80,7 +110,14 @@ const SessionRequestWithEdgeResponse = t.Object({
   edgeWtUrl: t.String({ minLength: 1 }),
   edgeCertHashes: t.Array(t.String({ minLength: 1 }), { minItems: 1, maxItems: 2 }),
   edgeAttachTicket: t.String({ minLength: 56, maxLength: 56, pattern: '^[A-Za-z0-9_-]+$' }),
-});
+};
+
+const SessionRequestWithEdgeResponse = t.Object(SessionIssuedFields);
+
+const SessionResumeResponse = t.Union([
+  t.Object({ kind: t.Literal('held'), ...SessionRenewedFields }),
+  t.Object({ kind: t.Literal('issued'), ...SessionIssuedFields }),
+]);
 
 interface SessionRoutesOptions {
   readonly runServerProgram: typeof runServerProgram;
@@ -171,22 +208,11 @@ export function sessionRoutesPlugin({
         {
           body: t.Object({
             ...SessionIdentityFields,
-            commitment: t.String({
-              minLength: 86,
-              maxLength: 86,
-              pattern: '^[A-Za-z0-9_-]{85}[AQgw]$',
-            }),
+            commitment: SessionRenewalCommitment,
             edgeWtUrl: t.String({ minLength: 1, maxLength: 2_048 }),
           }),
           response: {
-            200: t.Object({
-              sessionToken: t.String({ minLength: 1 }),
-              sessionTokenExpiresInMs: t.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
-              edgeCertHashes: t.Union([
-                t.Array(t.String({ minLength: 1 }), { minItems: 1, maxItems: 2 }),
-                t.Null(),
-              ]),
-            }),
+            200: t.Object(SessionRenewedFields),
             ...SessionCapabilityErrorResponses,
           },
         },
@@ -231,6 +257,44 @@ export function sessionRoutesPlugin({
           const result = await runRouteEffect(runServerProgram, program, {
             logger,
             eventName: 'session_request_failed',
+            request,
+            signal: request.signal,
+            mapError: mapSessionRequestError,
+          });
+          set.headers[SERVER_TIMING_HEADER] = formatSessionRequestServerTiming(
+            performance.now() - routeStartedAt,
+            stageTimings.requestSucceeded || stageTimings.sameUserPresenceEstablished
+              ? stageTimings
+              : {},
+          );
+          return result;
+        },
+      )
+      .post(
+        '/sessions/resume',
+        {
+          body: SessionResumeBody,
+          response: {
+            200: SessionResumeResponse,
+            400: t.Object({ error: t.String() }),
+            401: t.Object({ error: t.String() }),
+            409: t.Object({ error: t.String() }),
+            503: t.Object({ error: t.String() }),
+          },
+        },
+        async ({ body, set, userId, delegationId, request, server }) => {
+          // The daemon decides: while it holds the lineage it installs nothing
+          // and this answers with that lineage's renewal; otherwise a fresh
+          // issuance, and the lineage's own issuance is retired.
+          const routeStartedAt = performance.now();
+          const stageTimings: SessionRequestDiagnostics = {};
+          const browserIp = extractBrowserIp(request, server, trustedProxyHops);
+          const program = Effect.flatMap(SessionServiceTag, (sessions) =>
+            sessions.resume({ userId, delegationId }, body, browserIp, stageTimings),
+          );
+          const result = await runRouteEffect(runServerProgram, program, {
+            logger,
+            eventName: 'session_resume_failed',
             request,
             signal: request.signal,
             mapError: mapSessionRequestError,

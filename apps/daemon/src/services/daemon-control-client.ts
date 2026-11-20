@@ -1600,6 +1600,7 @@ function runDataplaneCommand(
           command.offer.encapsulationKey,
           command.offer.edgeWtUrl,
           command.offer.edgeCertHashes,
+          command.offer.resumesSessionId,
         )
       : command.type === 'session_cancel'
         ? dataplane.cancelSessionEffect(command.commandId, command.sessionId, command.browserNodeId)

@@ -56,7 +56,9 @@ use self::recovery::{
 };
 use crate::auth::{AuthError, BoundAuth, Delegation, PendingAuth, UnsignedAuth};
 use crate::input_sequence::InputMapping;
-use crate::issuance::{Issuance, IssuanceRequest, RenewalCapability, RenewalRequest};
+use crate::issuance::{
+    Issuance, IssuanceRequest, RenewalCapability, RenewalRequest, ResumeRequest, Resumed,
+};
 use crate::liveness::{Heartbeat, LivenessLink, PathKind, Verdict};
 use crate::rebind::{Lineage, RebindFlight, Reconcile, Successor};
 use crate::renewal::Renewal;
@@ -107,6 +109,10 @@ pub enum Action {
     /// `POST` the request to [`crate::issuance::RENEWAL_PATH`] with the account
     /// access token and answer with [`Event::Renewed`].
     RequestRenewal(RenewalRequest),
+    /// `POST` the request to [`crate::issuance::RESUME_PATH`] with the account
+    /// access token and answer with [`Event::Resumed`], or
+    /// [`Event::AuthorizationDenied`].
+    RequestResume(ResumeRequest),
     /// Open a WebTransport connection to `url`, pinned to `cert_hashes`, write
     /// `preface` on its first bidirectional stream, and report splice events
     /// read from that stream's reverse direction. A `candidate` then opens a
@@ -374,6 +380,9 @@ pub enum Event<'a> {
     /// Carrier loss and network errors must never be converted to this event.
     AuthorizationDenied,
     Renewed(Option<RenewalCapability>),
+    /// The answer to [`Action::RequestResume`], or None when it failed or its
+    /// shape is invalid.
+    Resumed(Option<Resumed>),
     Connected(ConnId),
     DialFailed(ConnId),
     Splice(ConnId, SpliceControlEvent),
@@ -643,6 +652,9 @@ pub struct Session {
     /// lifetime on the session's clock.
     capability_expires_ms: Option<u64>,
     renewal: Option<Box<RenewalState>>,
+    /// The fresh bootstrap a returning page's resume request carries, for an
+    /// answer that the daemon no longer holds its lineage.
+    resume: Option<Box<PendingResume>>,
     /// When the epoch is renewed ahead of its expiry, at half the lifetime
     /// the server stated. It schedules work; only the daemon's proof grants.
     maintenance_ms: Option<u64>,
@@ -673,6 +685,14 @@ pub struct Session {
     signature_requests: VecDeque<SignatureRequest>,
     /// Request ids are never reused, so a late answer cannot sign a newer proof.
     next_signature: u64,
+}
+
+/// A resume request in flight: the issuance it holds ready.
+struct PendingResume {
+    pending: Box<PendingAuth>,
+    issuance_id: String,
+    /// The candidate found no daemon at the edge; the answer still decides.
+    absent: bool,
 }
 
 /// The one renewal in flight.
@@ -820,6 +840,7 @@ impl Session {
             backoff_delay_ms: 0,
             capability_expires_ms: None,
             renewal: None,
+            resume: None,
             maintenance_ms: None,
             generation_base: 0,
             display_acks: ReliableAcks::default(),
@@ -1309,6 +1330,7 @@ impl Session {
         // The host retires every carrier it holds, held ones too.
         self.held = None;
         self.renewal = None;
+        self.resume = None;
         self.retry_at_ms = None;
         self.maintenance_ms = None;
         self.resume_watchdog_ms = None;
@@ -1355,6 +1377,21 @@ impl Session {
     /// A fresh issuance for the current daemon. It supersedes the last one, and
     /// unacknowledged input carries over.
     fn issue(&mut self, now_ms: u64, entropy: &mut impl Entropy) {
+        let pending = PendingAuth::new(entropy);
+        let issuance_id = uuid_v4(entropy);
+        self.begin_issuance(now_ms, pending, issuance_id, true);
+    }
+
+    /// Everything the session being replaced held ends, and `pending` waits
+    /// for its issuance: one this asks for (`request`), or a resume's that the
+    /// server answered with already.
+    fn begin_issuance(
+        &mut self,
+        now_ms: u64,
+        pending: PendingAuth,
+        issuance_id: String,
+        request: bool,
+    ) {
         // A new session: its daemon may be another process, on another
         // network for all this one knows.
         self.reset_direct(false);
@@ -1370,12 +1407,10 @@ impl Session {
         self.incumbent_lost = false;
         self.rebind_refused = false;
         self.renewal = None;
+        self.resume = None;
         self.maintenance_ms = None;
         self.resume_watchdog_ms = None;
         self.generation_base = 0;
-        let pending = PendingAuth::new(entropy);
-        let (client_nonce, encapsulation_key) = pending.request_fields();
-        let issuance_id = uuid_v4(entropy);
         let supersedes_issuance_id = self.issuance_id.replace(issuance_id.clone());
         self.begin_attempt(now_ms, RecoveryPath::Issuance);
         self.actions.push_back(Action::Status(if self.recovering {
@@ -1383,23 +1418,26 @@ impl Session {
         } else {
             Status::Connecting
         }));
-        self.actions
-            .push_back(Action::RequestIssuance(IssuanceRequest {
-                delegation_id: self.delegation.certificate.delegation_id.clone(),
-                daemon_id: self.daemon_id.clone(),
-                browser_node_id: self.config.browser_node_id.clone(),
-                issuance_id,
-                supersedes_issuance_id,
-                client_nonce,
-                encapsulation_key,
-            }));
-        // The server anchors a daemon's sessions on one edge: its three lanes
-        // complete their handshakes while it answers.
         self.release_held();
-        if let Some(edge) = self.edge_hint.clone() {
-            for lane in [EdgeLane::Signaling, EdgeLane::Interactive, EdgeLane::Bulk] {
-                let conn = self.hold(&edge, lane);
-                self.recovery.dialed(conn, attempt_lane(lane));
+        if request {
+            let (client_nonce, encapsulation_key) = pending.request_fields();
+            self.actions
+                .push_back(Action::RequestIssuance(IssuanceRequest {
+                    delegation_id: self.delegation.certificate.delegation_id.clone(),
+                    daemon_id: self.daemon_id.clone(),
+                    browser_node_id: self.config.browser_node_id.clone(),
+                    issuance_id,
+                    supersedes_issuance_id,
+                    client_nonce,
+                    encapsulation_key,
+                }));
+            // The server anchors a daemon's sessions on one edge: its three
+            // lanes complete their handshakes while it answers.
+            if let Some(edge) = self.edge_hint.clone() {
+                for lane in [EdgeLane::Signaling, EdgeLane::Interactive, EdgeLane::Bulk] {
+                    let conn = self.hold(&edge, lane);
+                    self.recovery.dialed(conn, attempt_lane(lane));
+                }
             }
         }
         self.phase = Phase::Issuing {
@@ -1437,6 +1475,7 @@ impl Session {
             }
             Event::Issued(issuance) => self.on_issued(now_ms, issuance, entropy),
             Event::Renewed(capability) => self.on_renewed(now_ms, capability, entropy),
+            Event::Resumed(answer) => self.on_resumed(now_ms, answer, entropy),
             Event::Connected(conn) if self.direct.owns(conn) => {
                 self.on_direct_connected(now_ms, conn)
             }
@@ -1659,15 +1698,17 @@ impl Session {
         self.wake_recovery(now_ms, RecoveryTrigger::ConnectivityHint, entropy);
     }
 
-    /// The page came back from the background. Its carriers may be zombies
-    /// and its authorization epoch may have lapsed while nothing ran, so one
-    /// probe, one candidate and one renewal start together: the renewal rides
-    /// the candidate ahead of its rebind request, and a lapsed epoch costs no
-    /// refusal round trip. The incumbent still wins if it answers first.
+    /// The page came back from the background. Its carriers may be zombies,
+    /// its authorization epoch may have lapsed while nothing ran, and its
+    /// lineage may have outlived the daemon's hold, so one probe, one
+    /// candidate and one resume request start together. The daemon answers
+    /// the request: while it holds the lineage, with a renewal that rides the
+    /// candidate ahead of its rebind request; otherwise with a fresh issuance.
+    /// The incumbent still wins if it answers first.
     pub fn resumed(&mut self, now_ms: u64, entropy: &mut impl Entropy) {
         self.wake_recovery(now_ms, RecoveryTrigger::PageResumed, entropy);
         if self.candidate.is_some() {
-            self.start_renewal(now_ms, true, entropy);
+            self.start_resume(now_ms, entropy);
         }
         self.coalesce_io_retries();
     }
@@ -3084,11 +3125,81 @@ impl Session {
             }
             return;
         }
+        if let Some(request) = self.renewal_started(now_ms, via_candidate, entropy) {
+            self.actions.push_back(Action::RequestRenewal(request));
+        }
+    }
+
+    /// A returning page's request: the renewal [`Self::start_renewal`] asks
+    /// for, beside a fresh bootstrap the server issues instead when the daemon
+    /// no longer holds the lineage.
+    fn start_resume(&mut self, now_ms: u64, entropy: &mut impl Entropy) {
+        let Some(resumes_issuance_id) = self
+            .issuance_id
+            .clone()
+            .filter(|_| self.renewal.is_none() && self.resume.is_none())
+        else {
+            return self.start_renewal(now_ms, true, entropy);
+        };
+        let Some(renewal) = self.renewal_started(now_ms, true, entropy) else {
+            return;
+        };
+        let pending = PendingAuth::new(entropy);
+        let (client_nonce, encapsulation_key) = pending.request_fields();
+        let issuance_id = uuid_v4(entropy);
+        self.actions.push_back(Action::RequestResume(ResumeRequest {
+            delegation_id: renewal.delegation_id,
+            daemon_id: renewal.daemon_id,
+            browser_node_id: renewal.browser_node_id,
+            issuance_id: issuance_id.clone(),
+            resumes_issuance_id,
+            client_nonce,
+            encapsulation_key,
+            commitment: renewal.commitment,
+            edge_wt_url: renewal.edge_wt_url,
+        }));
+        self.resume = Some(Box::new(PendingResume {
+            pending: Box::new(pending),
+            issuance_id,
+            absent: false,
+        }));
+    }
+
+    /// The daemon's verdict through the server. A held lineage renews and
+    /// rebinds, unless its candidate found no daemon at the edge, which
+    /// starts over; a lineage it no longer holds takes the issuance.
+    fn on_resumed(&mut self, now_ms: u64, answer: Option<Resumed>, entropy: &mut impl Entropy) {
+        let Some(resume) = self.resume.take() else {
+            return;
+        };
+        match answer {
+            Some(Resumed::Issued(issuance)) => {
+                self.recovering = true;
+                self.begin_issuance(now_ms, *resume.pending, resume.issuance_id, false);
+                self.on_issued(now_ms, Some(issuance), entropy);
+            }
+            Some(Resumed::Held(_)) | None if resume.absent => {
+                self.recovering = true;
+                self.issue(now_ms, entropy);
+            }
+            Some(Resumed::Held(capability)) => self.on_renewed(now_ms, Some(capability), entropy),
+            None => self.on_renewed(now_ms, None, entropy),
+        }
+    }
+
+    /// The renewal of the current epoch, routed `via_candidate` or on
+    /// signaling: its state, and the request for its capability.
+    fn renewal_started(
+        &mut self,
+        now_ms: u64,
+        via_candidate: bool,
+        entropy: &mut impl Entropy,
+    ) -> Option<RenewalRequest> {
         let started = {
             let (Phase::Established(established), Some(issued)) =
                 (&self.phase, self.issued.as_ref())
             else {
-                return;
+                return None;
             };
             let lineage = Lineage {
                 session_id: &issued.session_id,
@@ -3104,9 +3215,9 @@ impl Session {
             )
         };
         let Some((renewal, request)) = started else {
-            return self.settle_renewal(now_ms, None, entropy);
+            self.settle_renewal(now_ms, None, entropy);
+            return None;
         };
-        self.actions.push_back(Action::RequestRenewal(request));
         self.renewal = Some(Box::new(RenewalState {
             renewal,
             signature: None,
@@ -3115,6 +3226,7 @@ impl Session {
             // Checks the attempt's bound even before the capability arrives.
             retransmit_ms: Some(now_ms + AUTH_PHASE_WATCHDOG_MS),
         }));
+        Some(request)
     }
 
     fn on_renewed(
@@ -3591,6 +3703,11 @@ impl Session {
                     );
                     self.publish_recovery(ended);
                     self.cancel_candidate();
+                    // A resume in flight carries the daemon's own verdict.
+                    if let Some(resume) = self.resume.as_mut() {
+                        resume.absent = true;
+                        return;
+                    }
                     self.recovering = true;
                     self.issue(now_ms, entropy);
                 }

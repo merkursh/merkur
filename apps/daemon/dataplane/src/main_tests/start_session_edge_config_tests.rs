@@ -15,6 +15,7 @@ fn start_session_payload(session_id: &str, browser_node_id: &str) -> Vec<u8> {
         "edge_cert_hashes": [
             base64::engine::general_purpose::STANDARD.encode([7_u8; 32])
         ],
+        "resumes_session_id": "",
     }))
     .unwrap()
 }
@@ -319,6 +320,7 @@ async fn cancel_before_late_start_rejects_only_the_exact_tuple() {
     let mut next_generation = 0;
     let payload = start_session_payload("session-1", "browser-1");
     handle_start_session(
+        &harness.registry.peers,
         &mut harness.registry.edge_dials,
         &mut harness.cancelled,
         &mut next_generation,
@@ -330,6 +332,44 @@ async fn cancel_before_late_start_rejects_only_the_exact_tuple() {
     );
     assert!(harness.registry.edge_dials.is_empty());
     assert_eq!(next_generation, 0, "late start allocated no lane owner");
+}
+
+/// The daemon decides whether a returning browser rebinds or starts over: a
+/// start naming the lineage it still holds for that browser installs nothing.
+#[tokio::test]
+async fn a_start_resuming_a_held_lineage_is_refused_and_installs_nothing() {
+    let mut harness = CancelHarness::new();
+    let mut peer = crate::session::liveness::lineage_peer(100.0);
+    peer.signal_session_id = "session-0".into();
+    harness.registry.peers.insert("browser-1".into(), peer);
+    let (attach_tx, _attach_rx) = mpsc::channel(1);
+    let mut next_generation = 0;
+    let mut start = |harness: &mut CancelHarness, resumes: &str| {
+        let mut payload: serde_json::Value =
+            serde_json::from_slice(&start_session_payload("session-1", "browser-1")).unwrap();
+        payload["resumes_session_id"] = resumes.into();
+        handle_start_session(
+            &harness.registry.peers,
+            &mut harness.registry.edge_dials,
+            &mut harness.cancelled,
+            &mut next_generation,
+            &attach_tx,
+            &edge_tunnel::EdgeAdmission::for_test(),
+            &harness.event_tx,
+            &serde_json::to_vec(&payload).unwrap(),
+            101.0,
+        )
+    };
+    assert!(
+        !start(&mut harness, "session-0"),
+        "the held lineage rebinds"
+    );
+    assert!(harness.registry.edge_dials.is_empty());
+    assert!(
+        start(&mut harness, "session-gone"),
+        "a lineage this daemon no longer holds starts over"
+    );
+    assert!(harness.registry.edge_dials.contains_key("browser-1"));
 }
 
 #[tokio::test]
@@ -830,6 +870,7 @@ async fn preauth_admission_is_capped_without_counting_two_lanes() {
     let mut cancelled = CancelledSessions::default();
     let payload = start_session_payload("session-over-cap", "browser-over-cap");
     assert!(!handle_start_session(
+        &PeerMap::default(),
         &mut dials,
         &mut cancelled,
         &mut next_generation,
@@ -1467,6 +1508,7 @@ async fn reused_session_id_cannot_replace_the_pending_pq_tuple() {
     let mut cancelled = CancelledSessions::default();
     let generation_before_rejection = next_generation;
     assert!(!handle_start_session(
+        &PeerMap::default(),
         &mut dials,
         &mut cancelled,
         &mut next_generation,

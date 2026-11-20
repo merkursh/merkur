@@ -2535,6 +2535,7 @@ async fn run(host: Host) -> Result<(), Box<dyn std::error::Error>> {
                         // authenticated WebSocket control plane. Dial the edge
                         // and bring up the browser-facing carrier before auth.
                         handle_start_session(
+                            &registry.peers,
                             &mut registry.edge_dials,
                             &mut cancelled_sessions,
                             &mut next_edge_lane_generation,
@@ -8051,7 +8052,12 @@ fn apply_edge_admission(admission: &edge_tunnel::EdgeAdmission, cmd: UpdateEdgeA
 /// over `edge_attach_tx`, where the run loop registers it as the signaling lane and
 /// wires its inbound receivers (BEFORE auth). `edge_dials` retains the latest
 /// rendezvous generation so late results cannot replace a newer session.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the owner loop's state a session start reads and changes, borrowed field by field"
+)]
 fn handle_start_session(
+    peers: &PeerMap,
     edge_dials: &mut HashMap<String, EdgeDialState>,
     cancelled_sessions: &mut CancelledSessions,
     next_edge_lane_generation: &mut EdgeLaneGeneration,
@@ -8086,6 +8092,16 @@ fn handle_start_session(
     if cmd.browser_node_id.is_empty() {
         warn!("start_session with empty browser_node_id; ignoring");
         reject_command(event_tx, &cmd.command_id, "invalid_command");
+        return false;
+    }
+    // A returning browser whose lineage this daemon still holds rebinds it;
+    // the server answers it with a renewal instead of this session.
+    if !cmd.resumes_session_id.is_empty()
+        && peers
+            .get(cmd.browser_node_id.as_str())
+            .is_some_and(|peer| session::liveness::holds_lineage(peer, &cmd.resumes_session_id))
+    {
+        reject_command(event_tx, &cmd.command_id, "lineage_held");
         return false;
     }
     let pending_request = match PendingSessionRequest::from_encoded(

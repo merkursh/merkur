@@ -42,6 +42,7 @@ const SESSION_OFFER = {
   encapsulationKey: ENCAPSULATION_KEY,
   edgeWtUrl: 'https://edge.example/session',
   edgeCertHashes: [CERT_HASH],
+  resumesSessionId: 'session-0',
 } as const;
 
 const DELEGATION_CERTIFICATE = {

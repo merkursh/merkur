@@ -247,8 +247,8 @@
         }
       ],
       "followed": {
-        "sha256": "d3e8810d02dd9f8f3ff3ab37e2f116938a0c1d6262857e018e7ccb0b80fd5c61",
-        "basis": "Daemon standby edge connections: a new routing attachment the edge admits by the daemon ticket and later claims with an ordinary tunnel preface. Routing prefaces and the edge are outside the modelled protocol (the edge is adversarial); no message, transcript, MAC, KDF or receiver check changes."
+        "sha256": "f8798ca1a528355ecbea6c59607a3047a5031db057babe9a6dcf649e1bb42c35",
+        "basis": "Server-directed resume: start_session gains resumes_session_id and the dataplane refuses a start while it holds that lineage; the client sends one resume request whose answer is either the existing renewal capability or the existing issuance. Issuance and renewal replies are adversarial in the model; no message, transcript, MAC, KDF or receiver check changes. Standby claims now wait for the edge's lifecycle answer (liveness only)."
       }
     },
     "merkur_rebind.spthy": {
@@ -456,8 +456,8 @@
         }
       ],
       "followed": {
-        "sha256": "6c64ed155753a9a10ac14feae61fb6839d87ca97f5f3a9fed2b9c7ad64f50ea1",
-        "basis": "Daemon standby edge connections: a new routing attachment the edge admits by the daemon ticket and later claims with an ordinary tunnel preface. Routing prefaces and the edge are outside the modelled protocol (the edge is adversarial); no message, transcript, MAC, KDF or receiver check changes."
+        "sha256": "cb218b31cfd0fe7c14d8be68c0a95ed81553b3b16f54fc499ef3ae1d18e4dfe4",
+        "basis": "Server-directed resume: start_session gains resumes_session_id and the dataplane refuses a start while it holds that lineage; the client sends one resume request whose answer is either the existing renewal capability or the existing issuance. Issuance and renewal replies are adversarial in the model; no message, transcript, MAC, KDF or receiver check changes. Standby claims now wait for the edge's lifecycle answer (liveness only)."
       }
     }
   }

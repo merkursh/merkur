@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use futures::future::BoxFuture;
 use merkur_client::issuance::{
-    Issuance, IssuanceRequest, RenewalCapability, RenewalRequest, StunCredentialRequest,
+    Issuance, IssuanceRequest, RenewalCapability, RenewalRequest, ResumeRequest, Resumed,
+    StunCredentialRequest,
 };
 
 use crate::account::{Account, AccountError, Credentials};
@@ -19,6 +20,9 @@ pub trait Issuer: Send + Sync {
         &self,
         request: RenewalRequest,
     ) -> BoxFuture<'_, Result<RenewalCapability, AccountError>>;
+    /// A returning client's request: the renewal while the daemon still holds
+    /// the lineage, a fresh issuance otherwise.
+    fn resume(&self, request: ResumeRequest) -> BoxFuture<'_, Result<Resumed, AccountError>>;
     fn stun(
         &self,
         request: StunCredentialRequest,
@@ -73,6 +77,17 @@ impl Issuer for AccountIssuer {
             account
                 .authorized(&self.credentials, |token| async move {
                     account.request_renewal(&token, request).await
+                })
+                .await
+        })
+    }
+
+    fn resume(&self, request: ResumeRequest) -> BoxFuture<'_, Result<Resumed, AccountError>> {
+        Box::pin(async move {
+            let (account, request) = (&self.account, &request);
+            account
+                .authorized(&self.credentials, |token| async move {
+                    account.request_resume(&token, request).await
                 })
                 .await
         })

@@ -27,6 +27,8 @@ import type {
   RenewSessionRequest,
   RenewSessionResult,
   RequestSessionResult,
+  ResumeSessionRequest,
+  ResumeSessionResult,
   TransportHintParams,
 } from '../transport-worker-protocol';
 import { createCarrierDatagramLanes } from './carrier-datagram-lanes';
@@ -90,6 +92,7 @@ export interface BrowserSessionHost {
     encapsulationKey: string;
   }): Promise<RequestSessionResult>;
   renew(request: RenewSessionRequest): Promise<RenewSessionResult>;
+  resume(request: ResumeSessionRequest): Promise<ResumeSessionResult>;
   directDial(
     endpoint: string,
     admission: number,
@@ -586,6 +589,35 @@ export function createBrowserClientSession(host: BrowserSessionHost) {
     }
   }
 
+  /**
+   * A returning page: the daemon answers through the server whether it still
+   * holds the lineage (a renewal) or not (an issuance).
+   */
+  async function resume(owner: number, request: ResumeSessionRequest): Promise<void> {
+    const requestOwner = ++renewalRequest;
+    const current = (): boolean =>
+      active && owner === generation && requestOwner === renewalRequest && session !== null;
+    let answer = '';
+    try {
+      answer = JSON.stringify(await host.resume(request));
+    } catch (error) {
+      if (!current() || session === null) return;
+      logger.warn('session account request failed', {
+        operation: 'resume',
+        issuanceId: request.issuanceId,
+        error: String(error),
+        code: error instanceof SessionRpcError ? error.code : undefined,
+      });
+      if (error instanceof SessionRpcError && error.code === 'authorization_rejected') {
+        session.authorization_denied(performance.now());
+        return drive();
+      }
+    }
+    if (!current() || session === null) return;
+    session.resumed_answer(performance.now(), answer);
+    return drive();
+  }
+
   function drainIoAction(owner: number, kind: number, conn: bigint, w: Uint32Array): void {
     if (session === null) return;
     switch (kind) {
@@ -672,6 +704,13 @@ export function createBrowserClientSession(host: BrowserSessionHost) {
         );
         break;
       }
+      case 24:
+        // SAFETY: the metadata is the core's own serde serialization of its
+        // `ResumeRequest`, which `ResumeSessionRequest` mirrors field for field.
+        void resume(owner, JSON.parse(session.action_metadata()) as ResumeSessionRequest).catch(
+          failed,
+        );
+        break;
       case 3:
       case 4: {
         const metadata = JSON.parse(session.action_metadata()) as {

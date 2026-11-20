@@ -18,7 +18,8 @@ use merkur_authorization::{
 };
 use merkur_client::auth::Delegation;
 use merkur_client::issuance::{
-    ISSUANCE_PATH, Issuance, IssuanceRequest, RENEWAL_PATH, RenewalCapability, RenewalRequest,
+    ISSUANCE_PATH, Issuance, IssuanceRequest, RENEWAL_PATH, RESUME_PATH, RenewalCapability,
+    RenewalRequest, ResumeRequest, Resumed,
 };
 use merkur_client::{Entropy, uuid_v4};
 use reqwest::header::{self, HeaderValue};
@@ -674,6 +675,20 @@ impl Account {
             .await?;
         let body = response.bytes().await?;
         RenewalCapability::parse(&body).ok_or(AccountError::Invalid("renewal capability"))
+    }
+
+    /// Asks the server whether the daemon still holds `request`'s lineage:
+    /// its renewal capability if so, a fresh issuance otherwise.
+    pub async fn request_resume(
+        &self,
+        access_token: &str,
+        request: &ResumeRequest,
+    ) -> Result<Resumed, AccountError> {
+        let response = self
+            .send(RESUME_PATH, Some(json(request)?), Some(access_token), None)
+            .await?;
+        let body = response.bytes().await?;
+        Resumed::parse(&body).ok_or(AccountError::Invalid("resume answer"))
     }
 
     async fn post<T: DeserializeOwned>(

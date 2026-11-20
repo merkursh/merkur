@@ -146,6 +146,23 @@ export async function createClientSessionFixture() {
       metadata: session.action_metadata(),
     };
   }
+  /** Held dials waiting for their preface, by lane. */
+  const held = new Map<bigint, number>();
+  /** A dial whose preface the edge has: connected, and its counterpart present. */
+  function attach(conn: bigint, lane: number, candidate: boolean): void {
+    if (lane === 0 && !candidate) signaling = conn;
+    if (lane === 1) interactive = conn;
+    session.connected(now, conn);
+    session.splice(
+      now,
+      conn,
+      JSON.stringify({
+        type: 'counterpart_present',
+        present: true,
+        counterpart_attachment_id: 42,
+      }),
+    );
+  }
   const signalingCounts = { records: 0, bytes: 0, interactiveReceipts: 0, bulkReceipts: 0 };
   async function transmit(value: SessionFixtureAction): Promise<void> {
     if ((value.kind === 5 && value.channel === 0) || value.kind === 6) {
@@ -281,21 +298,18 @@ export async function createClientSessionFixture() {
         else if (kind === 3) {
           carriers.add(value.conn);
           const words = new Uint32Array(memory.buffer, session.action_words_ptr(), 12);
-          const candidate = words[3] === 1;
-          if (words[2] === 0 && !candidate) signaling = value.conn;
-          if (words[2] === 1) interactive = value.conn;
-          session.connected(now, value.conn);
-          session.splice(
-            now,
-            value.conn,
-            JSON.stringify({
-              type: 'counterpart_present',
-              present: true,
-              counterpart_attachment_id: 42,
-            }),
-          );
-        } else if (kind === 8) carriers.delete(value.conn);
-        else if (kind === 5 || kind === 6 || kind === 7) {
+          const lane = words[2] ?? 0;
+          // A held dial attaches once the core names its preface (code 23).
+          if (words[4] === 1) held.set(value.conn, lane);
+          else attach(value.conn, lane, words[3] === 1);
+        } else if (kind === 23) {
+          const lane = held.get(value.conn);
+          held.delete(value.conn);
+          if (lane !== undefined) attach(value.conn, lane, false);
+        } else if (kind === 8) {
+          carriers.delete(value.conn);
+          held.delete(value.conn);
+        } else if (kind === 5 || kind === 6 || kind === 7) {
           if (kind === 7 && value.topSequence !== 0)
             session.input_datagram_sent(now, value.conn, value.topSequence);
           if (wire !== undefined) await wire(value, () => transmit(value));
@@ -318,7 +332,8 @@ export async function createClientSessionFixture() {
       await peer.close();
     },
   };
-  session.connect(init.issuance.daemonId);
+  // A cold connect that remembers no edge: every lane dials once the server answers.
+  session.connect(now, init.issuance.daemonId, '', []);
   await fixture.settle();
   assert(session.is_ready(), 'the real hybrid/Noise/data attachment reached Ready');
   return fixture;

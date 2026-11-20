@@ -4,7 +4,7 @@ import {
   TEST_DAEMON_BINDING,
   TEST_DAEMON_P256_PUBLIC_KEY,
 } from '../auth/test-authorization-fixtures';
-import { parseSessionRequestResponse } from './session-response';
+import { parseSessionRequestResponse, parseSessionResumeResponse } from './session-response';
 
 const CURRENT_CERT_HASH = Buffer.alloc(32, 1).toString('base64');
 const NEXT_CERT_HASH = Buffer.alloc(32, 2).toString('base64');
@@ -116,5 +116,34 @@ describe('current session response contract', () => {
         relayUrl: 'https://relay.example',
       }),
     ).toBeNull();
+  });
+});
+
+describe('resume response contract', () => {
+  test('a held lineage answers with its renewal; any other with the issuance', () => {
+    const renewal = {
+      sessionToken: 'token',
+      sessionTokenExpiresInMs: 60_000,
+      edgeCertHashes: null,
+    };
+    expect(parseSessionResumeResponse({ kind: 'held', ...renewal })).toEqual({
+      kind: 'held',
+      ...renewal,
+    });
+    expect(parseSessionResumeResponse({ kind: 'issued', ...CURRENT_RESPONSE })).toEqual({
+      kind: 'issued',
+      ...CURRENT_RESPONSE,
+    });
+  });
+
+  test('refuses an answer of another kind, or an issuance that is a renewal', () => {
+    expect(parseSessionResumeResponse({ kind: 'resumed', ...CURRENT_RESPONSE })).toBeNull();
+    const renewalAnswer = {
+      kind: 'issued',
+      sessionToken: 'token',
+      sessionTokenExpiresInMs: 60_000,
+      edgeCertHashes: null,
+    };
+    expect(parseSessionResumeResponse(renewalAnswer)).toBeNull();
   });
 });

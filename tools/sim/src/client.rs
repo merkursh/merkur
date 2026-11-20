@@ -219,6 +219,7 @@ async fn present(
                     | Output::Observation(_)
                     | Output::Path(_)
                     | Output::RetryScheduled { .. }
+                    | Output::Recovery { .. }
                     | Output::GeometryState(_) => {}
                 }
             },

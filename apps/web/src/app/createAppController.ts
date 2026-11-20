@@ -21,6 +21,7 @@ import {
   reportBrowserStorage,
   reportBrowserUpgrade,
   requestSession,
+  resumeSession,
   saveAccountTelemetry,
   startDeviceBox,
 } from '../api';
@@ -1685,6 +1686,13 @@ export function createAppController(): AppController {
             };
           },
           renewSession: renewSessionWithRefresh,
+          resumeSession: (request, signal) =>
+            withSessionAuthorization(signal, async (token, delegationId) => {
+              const answer = await resumeSession(token, delegationId, request, signal);
+              return answer.kind === 'held'
+                ? answer
+                : { kind: 'issued' as const, ...toRequestSessionResult(answer) };
+            }),
           requestSession: (
             daemonId,
             browserNodeId,

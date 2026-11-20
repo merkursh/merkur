@@ -156,6 +156,10 @@ pub struct StartSessionCmd {
     pub encapsulation_key: String,
     pub edge_wt_url: String,
     pub edge_cert_hashes: Vec<String>,
+    /// The session this one replaces on a returning browser, or empty. While
+    /// this daemon still holds that session's rebind lineage for the browser,
+    /// the start is refused as `lineage_held`: the browser rebinds instead.
+    pub resumes_session_id: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -282,6 +286,7 @@ mod tests {
                     "encapsulation_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
                     "edge_wt_url":"https://edge.example",
                     "edge_cert_hashes":["AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="],
+                    "resumes_session_id":"",
                     "surplus":true
                 }"#,
             )

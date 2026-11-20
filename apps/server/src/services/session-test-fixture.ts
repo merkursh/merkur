@@ -319,6 +319,7 @@ export function createFakeSessionIssuanceService(): SessionIssuanceService {
     },
     cancel: () => Effect.succeed({ _tag: 'Missing' }),
     supersede: () => Effect.succeed({ _tag: 'Missing' }),
+    committed: () => Effect.succeed(null),
   };
 }
 

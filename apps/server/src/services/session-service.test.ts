@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { Effect, Layer, Result } from 'effect';
 import { ServerConfigService } from '../config';
-import { DaemonControlServiceTag } from './daemon-control-service';
+import { ControlCommandRejected, DaemonControlServiceTag } from './daemon-control-service';
 import { DeviceServiceTag } from './device-service';
 import { type EdgeRegistration, EdgeRegistryServiceTag } from './edge-registry-service';
 import { KeyServiceTag } from './key-service';
@@ -164,5 +164,108 @@ describe('SessionService renewal', () => {
       ),
     );
     expect(renewed.edgeCertHashes).toBeNull();
+  });
+});
+
+describe('SessionService resume', () => {
+  const resumeInput = {
+    daemonId: request.daemonId,
+    browserNodeId: request.browserNodeId,
+    delegationId: request.delegationId,
+    issuanceId: 'successor',
+    resumesIssuanceId: 'predecessor',
+    clientNonce: request.clientNonce,
+    encapsulationKey: request.encapsulationKey,
+    commitment: renewal.commitment,
+    edgeWtUrl: renewal.edgeWtUrl,
+  };
+
+  /** The service with a daemon that answers `held` or installs, and what each side saw. */
+  function resumeLayer(held: boolean, predecessorBrowser = request.browserNodeId) {
+    const resumes: string[] = [];
+    const cancelled: string[] = [];
+    const seen = { resumes, cancelled };
+    const coordination = createFakeCoordination({});
+    const control = createFakeControl([], false, coordination);
+    const issuance = createFakeSessionIssuanceService();
+    const layer = SessionServiceLive.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          Layer.succeed(ServerConfigService, createFakeConfig()),
+          Layer.succeed(KeyServiceTag, sessionKeys()),
+          Layer.succeed(
+            DeviceServiceTag,
+            createFakeDeviceService(DAEMON_IDENTITY_PUBLIC_KEY, DAEMON_BINDING_JSON),
+          ),
+          Layer.succeed(RealtimeCoordinationServiceTag, coordination),
+          Layer.succeed(EdgeRegistryServiceTag, createFakeEdgeRegistry({})),
+          Layer.succeed(DaemonControlServiceTag, {
+            ...control,
+            startSession: (input) => {
+              seen.resumes.push(input.offer.resumesSessionId);
+              return held && input.offer.resumesSessionId !== ''
+                ? Effect.fail(
+                    new ControlCommandRejected({
+                      daemonId: input.presence.daemonId,
+                      commandId: 'command-1',
+                      reason: 'lineage_held',
+                    }),
+                  )
+                : control.startSession(input);
+            },
+          }),
+          Layer.succeed(SessionIssuanceServiceTag, {
+            ...issuance,
+            committed: (_userId, issuanceId) =>
+              Effect.succeed(
+                issuanceId === 'predecessor'
+                  ? {
+                      sessionId: 'live-session',
+                      delegationId: TEST_DELEGATION_ID,
+                      daemonId: request.daemonId,
+                      browserNodeId: predecessorBrowser,
+                    }
+                  : null,
+              ),
+            cancel: (userId, issuanceId) =>
+              Effect.sync(() => seen.cancelled.push(issuanceId)).pipe(
+                Effect.andThen(issuance.cancel(userId, issuanceId)),
+              ),
+          }),
+        ),
+      ),
+    );
+    return { layer, seen };
+  }
+
+  const resume = (layer: ReturnType<typeof resumeLayer>['layer']) =>
+    Effect.runPromise(
+      Effect.flatMap(SessionServiceTag, (sessions) =>
+        sessions.resume(principal, resumeInput, null, {}),
+      ).pipe(Effect.provide(layer)),
+    );
+
+  test('a lineage the daemon holds is renewed, and the prepared successor retired', async () => {
+    const { layer, seen } = resumeLayer(true);
+    const answer = await resume(layer);
+    expect(answer.kind).toBe('held');
+    expect(seen.resumes).toEqual(['live-session']);
+    expect(seen.cancelled).toEqual(['successor']);
+  });
+
+  test("a lineage the daemon no longer holds is issued afresh, and the predecessor's retired", async () => {
+    const { layer, seen } = resumeLayer(false);
+    const answer = await resume(layer);
+    expect(answer.kind).toBe('issued');
+    expect(seen.resumes).toEqual(['live-session']);
+    expect(seen.cancelled).toEqual(['predecessor']);
+  });
+
+  test("another browser's issuance names no lineage, whatever the request claims", async () => {
+    const { layer, seen } = resumeLayer(true, 'another-browser');
+    const answer = await resume(layer);
+    expect(answer.kind).toBe('issued');
+    expect(seen.resumes).toEqual(['']);
+    expect(seen.cancelled).toEqual([]);
   });
 });

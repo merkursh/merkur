@@ -286,6 +286,7 @@ if (dragonflyUrl === undefined) {
                 encapsulationKey: Buffer.alloc(1_568, 9).toString('base64url'),
                 edgeWtUrl: 'https://edge.example/integration',
                 edgeCertHashes: [CERT_HASH],
+                resumesSessionId: '',
               },
             })
             .pipe(

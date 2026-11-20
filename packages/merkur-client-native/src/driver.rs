@@ -143,6 +143,7 @@ impl Drop for Command {
 enum Task {
     Issued(Result<Box<merkur_client::issuance::Issuance>, AccountError>),
     Renewed(Result<merkur_client::issuance::RenewalCapability, AccountError>),
+    Resumed(Result<merkur_client::issuance::Resumed, AccountError>),
     /// The delegate's signature for one session request; `None` when the
     /// signer failed.
     Signed(u64, Option<Box<[u8; SIGNATURE_BYTES]>>),
@@ -232,7 +233,7 @@ impl OwnedTasks {
     fn finish(&mut self, task: &Task) {
         let owner = match task {
             Task::Issued(_) => TaskOwner::Issuance,
-            Task::Renewed(_) => TaskOwner::Renewal,
+            Task::Renewed(_) | Task::Resumed(_) => TaskOwner::Renewal,
             Task::Signed(id, _) => TaskOwner::Signature(*id),
             Task::Dialed(conn, _) => TaskOwner::Dial(*conn),
             Task::Carrier(_) => return,
@@ -396,6 +397,14 @@ async fn drive_session(
                     owned_tasks.spawn(TaskOwner::Renewal, async move {
                         let renewed = issuer.renew(request).await;
                         let _ = tasks.send(Task::Renewed(renewed)).await;
+                    });
+                }
+                // One renewal at a time: a resume carries the renewal.
+                Action::RequestResume(request) => {
+                    let (issuer, tasks) = (Arc::clone(&issuer), tasks.clone());
+                    owned_tasks.spawn(TaskOwner::Renewal, async move {
+                        let resumed = issuer.resume(request).await;
+                        drop(tasks.send(Task::Resumed(resumed)).await);
                     });
                 }
                 Action::Dial {
@@ -792,6 +801,11 @@ fn deliver(
         }
         // Other renewal failures end only that renewal; the session decides.
         Task::Renewed(renewed) => session.handle(now_ms, Event::Renewed(renewed.ok()), entropy),
+        Task::Resumed(Err(error)) if error.authorization_denied() => {
+            *output = Some(error);
+            session.handle(now_ms, Event::AuthorizationDenied, entropy);
+        }
+        Task::Resumed(resumed) => session.handle(now_ms, Event::Resumed(resumed.ok()), entropy),
         Task::Signed(id, signature) => session.signed(now_ms, id, signature.as_deref(), entropy),
         Task::Dialed(conn, dialed) => {
             let Some(index) = dialing.iter().position(|pending| *pending == conn) else {

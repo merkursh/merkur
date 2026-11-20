@@ -16,7 +16,9 @@ use merkur_authorization::{
     decode_len, encode, root_key_commitment,
 };
 use merkur_client::auth::Delegation;
-use merkur_client::issuance::{Issuance, IssuanceRequest, RenewalCapability, RenewalRequest};
+use merkur_client::issuance::{
+    Issuance, IssuanceRequest, RenewalCapability, RenewalRequest, ResumeRequest, Resumed,
+};
 use merkur_client_native::account::AccountError;
 use merkur_client_native::issuer::Issuer;
 use merkur_e2e::SoftwareP256SigningKey;
@@ -375,11 +377,6 @@ impl Server {
         if request.daemon_id != DAEMON_ID || request.delegation_id != DELEGATION_ID {
             return Err(refused(400, "unknown_daemon"));
         }
-        let Some(hashes) = *self.edge_cert.borrow() else {
-            return Err(refused(503, "no_edge"));
-        };
-        let edge_url = edge_url();
-        let cert_hashes = cert_hashes_base64(&hashes);
         // The predecessor is retracted before its successor starts.
         let predecessor = request
             .supersedes_issuance_id
@@ -391,23 +388,48 @@ impl Server {
                     .find(|issued| issued.issuance_id == *superseded)
                     .map(|issued| (issued.session_id.clone(), issued.browser_node_id.clone()))
             });
-        let number = self.issued() + 1;
         if let Some((session_id, browser_node_id)) = predecessor {
-            let command = serde_json::to_vec(&serde_json::json!({
-                "command_id": format!("cancel-{number}"),
-                "session_id": session_id,
-                "browser_node_id": browser_node_id,
-            }))
-            .expect("a session_cancel command");
-            if self.daemon.send(Control::Cancel { command }).await.is_ok() {
-                self.cancels.fetch_add(1, Ordering::Relaxed);
-            }
+            self.cancel_session(session_id, browser_node_id).await;
         }
+        self.start_session(&request, "")
+            .await?
+            .ok_or_else(|| refused(503, "daemon_offline"))
+    }
+
+    async fn cancel_session(&self, session_id: String, browser_node_id: String) {
+        let command = serde_json::to_vec(&serde_json::json!({
+            "command_id": format!("cancel-{}", self.cancels.load(Ordering::Relaxed) + 1),
+            "session_id": session_id,
+            "browser_node_id": browser_node_id,
+        }))
+        .expect("a session_cancel command");
+        if self.daemon.send(Control::Cancel { command }).await.is_ok() {
+            self.cancels.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// A session for `request`, unless the daemon refuses its start: `None`,
+    /// which for a start `resumes` a lineage means the daemon still holds it.
+    async fn start_session(
+        &self,
+        request: &IssuanceRequest,
+        resumes: &str,
+    ) -> Result<Option<Box<Issuance>>, AccountError> {
+        let refused = |status: u16, code: &str| AccountError::Refused {
+            status,
+            code: code.into(),
+        };
+        let Some(hashes) = *self.edge_cert.borrow() else {
+            return Err(refused(503, "no_edge"));
+        };
+        let edge_url = edge_url();
+        let cert_hashes = cert_hashes_base64(&hashes);
+        let number = self.issued() + 1;
         let session_id = format!("session-{number}");
         let issued_at = now_ms();
         let token = self
             .account
-            .session_token(&request, &session_id, issued_at)
+            .session_token(request, &session_id, issued_at)
             .map_err(|code| refused(400, code))?;
         let command_id = format!("start-{number}");
         let command = serde_json::to_vec(&serde_json::json!({
@@ -420,6 +442,7 @@ impl Server {
             "encapsulation_key": request.encapsulation_key,
             "edge_wt_url": edge_url,
             "edge_cert_hashes": cert_hashes,
+            "resumes_session_id": resumes,
         }))
         .expect("a session_start command");
         let (accepted, answer) = oneshot::channel();
@@ -432,8 +455,11 @@ impl Server {
             })
             .await
             .is_ok();
-        if !delivered || answer.await != Ok(true) {
+        if !delivered {
             return Err(refused(503, "daemon_offline"));
+        }
+        if answer.await != Ok(true) {
+            return Ok(None);
         }
         let ticket = merkur_edge::sim::issue_ticket(
             &self.account.edge_ticket_key,
@@ -449,7 +475,7 @@ impl Server {
             session_id: session_id.clone(),
             browser_node_id: request.browser_node_id.clone(),
         });
-        Ok(Box::new(Issuance {
+        Ok(Some(Box::new(Issuance {
             daemon_id: DAEMON_ID.into(),
             daemon_identity_public_key: encode(&self.account.daemon_public_key),
             daemon_identity_p256_public_key: encode(&self.account.daemon_p256_public_key),
@@ -461,7 +487,58 @@ impl Server {
             edge_wt_url: edge_url,
             edge_cert_hashes: cert_hashes,
             edge_attach_ticket: ticket,
-        }))
+        })))
+    }
+
+    /// As the server answers a returning browser: the daemon decides whether
+    /// it still holds the lineage `resumes_issuance_id` issued.
+    async fn resume_session(&self, request: ResumeRequest) -> Result<Resumed, AccountError> {
+        let lineage = {
+            let issuances = self.issuances.lock().expect("issuances");
+            issuances
+                .iter()
+                .find(|issued| {
+                    issued.issuance_id == request.resumes_issuance_id
+                        && issued.browser_node_id == request.browser_node_id
+                })
+                .map(|issued| issued.session_id.clone())
+        };
+        let issuance = IssuanceRequest {
+            delegation_id: request.delegation_id.clone(),
+            daemon_id: request.daemon_id.clone(),
+            browser_node_id: request.browser_node_id.clone(),
+            issuance_id: request.issuance_id.clone(),
+            supersedes_issuance_id: None,
+            client_nonce: request.client_nonce.clone(),
+            encapsulation_key: request.encapsulation_key.clone(),
+        };
+        match (
+            self.start_session(&issuance, lineage.as_deref().unwrap_or_default())
+                .await?,
+            lineage,
+        ) {
+            (Some(issued), lineage) => {
+                if let Some(session_id) = lineage {
+                    self.cancel_session(session_id, request.browser_node_id.clone())
+                        .await;
+                }
+                Ok(Resumed::Issued(issued))
+            }
+            (None, Some(session_id)) => self
+                .renew_session(&RenewalRequest {
+                    daemon_id: request.daemon_id,
+                    browser_node_id: request.browser_node_id,
+                    session_id,
+                    delegation_id: request.delegation_id,
+                    commitment: request.commitment,
+                    edge_wt_url: request.edge_wt_url,
+                })
+                .map(Resumed::Held),
+            (None, None) => Err(AccountError::Refused {
+                status: 503,
+                code: "daemon_offline".into(),
+            }),
+        }
     }
 
     /// A fresh capability over the renewal intent's commitment, and the named
@@ -528,5 +605,9 @@ impl Issuer for Server {
         request: RenewalRequest,
     ) -> BoxFuture<'_, Result<RenewalCapability, AccountError>> {
         Box::pin(async move { self.renew_session(&request) })
+    }
+
+    fn resume(&self, request: ResumeRequest) -> BoxFuture<'_, Result<Resumed, AccountError>> {
+        Box::pin(self.resume_session(request))
     }
 }

@@ -820,6 +820,20 @@ fn capability() -> crate::issuance::RenewalCapability {
     }
 }
 
+/// The one resume request in `actions`.
+fn resume_request(actions: &[Action]) -> &crate::issuance::ResumeRequest {
+    actions
+        .iter()
+        .find_map(|action| {
+            if let Action::RequestResume(request) = action {
+                Some(request)
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| panic!("a resume request in {actions:?}"))
+}
+
 /// The one renewal request in `actions`.
 fn renewal_request(actions: &[Action]) -> &crate::issuance::RenewalRequest {
     actions
@@ -958,7 +972,9 @@ fn a_resumed_page_renews_ahead_of_its_rebind_on_one_candidate() {
     harness.session.resumed(NOW + 5_000, &mut harness.entropy);
     let actions: Vec<Action> = std::iter::from_fn(|| harness.session.poll_action()).collect();
     let (candidate, _) = candidate_dial(&actions);
-    renewal_request(&actions);
+    let request = resume_request(&actions);
+    assert_ne!(request.issuance_id, request.resumes_issuance_id);
+    assert_eq!(request.edge_wt_url, "https://edge.merkur.example:4433");
     let opened = actions
         .iter()
         .find_map(|action| {
@@ -976,9 +992,10 @@ fn a_resumed_page_renews_ahead_of_its_rebind_on_one_candidate() {
     assert_eq!(opened.trigger, RecoveryTrigger::PageResumed);
     assert_eq!(opened.path, RecoveryPath::Rebind);
 
+    // The daemon still holds the lineage: the answer is its renewal.
     harness.session.handle(
         NOW + 5_060,
-        Event::Renewed(Some(capability())),
+        Event::Resumed(Some(crate::issuance::Resumed::Held(capability()))),
         &mut harness.entropy,
     );
     answer_signatures(&mut harness.session, NOW + 5_061, &mut harness.entropy);
@@ -1007,6 +1024,123 @@ fn a_resumed_page_renews_ahead_of_its_rebind_on_one_candidate() {
         .lineage
         .renew(renew, &harness.delegate_public_key, 1_900_000_000_000);
     harness.lineage.answer(request, 7);
+}
+
+/// A returning page whose lineage the daemon no longer holds takes the issuance
+/// its resume request prepared: the candidate ends, and the issued lanes dial.
+#[test]
+fn a_resume_answered_with_an_issuance_takes_it() {
+    let (mut harness, _) = ready();
+    harness.session.resumed(NOW + 5_000, &mut harness.entropy);
+    let actions = drain(&mut harness.session);
+    let (candidate, _) = candidate_dial(&actions);
+    let resumed = resume_request(&actions).clone();
+    let (_, daemon, binding) = account();
+    harness.session.handle(
+        NOW + 5_060,
+        Event::Resumed(Some(crate::issuance::Resumed::Issued(issuance(
+            &daemon, binding,
+        )))),
+        &mut harness.entropy,
+    );
+    let actions = drain(&mut harness.session);
+    assert!(
+        actions.contains(&Action::Close { conn: candidate }),
+        "{actions:?}"
+    );
+    assert!(
+        !actions
+            .iter()
+            .any(|action| matches!(action, Action::RequestIssuance(_))),
+        "the answer was the issuance: {actions:?}"
+    );
+    let attached = actions
+        .iter()
+        .filter(|action| {
+            matches!(
+                action,
+                Action::Dial {
+                    preface: Some(_),
+                    ..
+                } | Action::Preface { .. }
+            )
+        })
+        .count();
+    assert_eq!(attached, 3, "the issued lanes attach: {actions:?}");
+    assert!(
+        harness.session.take_signature_request().is_some(),
+        "flight 1 is signed for the issued session"
+    );
+    // That issuance is the session's now: the attempt that fails next is
+    // retried with an issuance superseding it.
+    for _ in 0..2 {
+        harness.session.handle_timeout(
+            harness.session.next_deadline().unwrap(),
+            &mut harness.entropy,
+        );
+    }
+    let retried = drain(&mut harness.session);
+    let Some(Action::RequestIssuance(next)) = retried
+        .iter()
+        .find(|action| matches!(action, Action::RequestIssuance(_)))
+    else {
+        panic!("{retried:?}");
+    };
+    assert_eq!(
+        next.supersedes_issuance_id.as_ref(),
+        Some(&resumed.issuance_id)
+    );
+}
+
+/// The edge finding no daemon for the candidate does not issue a second time
+/// while the resume request carries the daemon's own verdict.
+#[test]
+fn an_absent_counterpart_waits_for_the_resume_answer() {
+    for held in [false, true] {
+        let (mut harness, _) = ready();
+        harness.session.resumed(NOW + 5_000, &mut harness.entropy);
+        let actions = drain(&mut harness.session);
+        let (candidate, _) = candidate_dial(&actions);
+        harness.session.handle(
+            NOW + 5_040,
+            Event::Splice(
+                candidate,
+                SpliceControlEvent::CounterpartPresent {
+                    present: false,
+                    counterpart_attachment_id: None,
+                },
+            ),
+            &mut harness.entropy,
+        );
+        let actions = drain(&mut harness.session);
+        assert!(
+            !actions
+                .iter()
+                .any(|action| matches!(action, Action::RequestIssuance(_))),
+            "{actions:?}"
+        );
+        let answer = if held {
+            crate::issuance::Resumed::Held(capability())
+        } else {
+            let (_, daemon, binding) = account();
+            crate::issuance::Resumed::Issued(issuance(&daemon, binding))
+        };
+        harness.session.handle(
+            NOW + 5_060,
+            Event::Resumed(Some(answer)),
+            &mut harness.entropy,
+        );
+        let actions = drain(&mut harness.session);
+        // Held but unreachable at the edge starts over; otherwise the
+        // answer's issuance is taken.
+        assert_eq!(
+            actions
+                .iter()
+                .any(|action| matches!(action, Action::RequestIssuance(_))),
+            held,
+            "{actions:?}"
+        );
+    }
 }
 
 fn action_conn(action: &Action) -> Option<ConnId> {

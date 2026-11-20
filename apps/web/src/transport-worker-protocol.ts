@@ -59,6 +59,26 @@ export interface RequestSessionResult {
   readonly edgeAttachTicket: string;
 }
 
+/**
+ * A returning page's request: a fresh issuance's bootstrap and the renewal of
+ * the session `resumesIssuanceId` issued. The daemon decides which applies.
+ */
+export interface ResumeSessionRequest {
+  readonly daemonId: string;
+  readonly browserNodeId: string;
+  readonly issuanceId: string;
+  readonly resumesIssuanceId: string;
+  readonly clientNonce: string;
+  readonly encapsulationKey: string;
+  readonly commitment: string;
+  readonly edgeWtUrl: string;
+}
+
+/** The lineage's renewal while the daemon holds it; a fresh issuance otherwise. */
+export type ResumeSessionResult =
+  | ({ readonly kind: 'held' } & RenewSessionResult)
+  | ({ readonly kind: 'issued' } & RequestSessionResult);
+
 /** An issued session's edge, as the issuance named it. Not a secret. */
 export interface RememberedEdge {
   readonly url: string;
@@ -117,6 +137,22 @@ export type MainToTransport =
     }
   | {
       kind: 'renew_session_result';
+      startId: number;
+      requestId: number;
+      error: string;
+      errorCode?: SessionIssuanceErrorCode;
+      result?: never;
+    }
+  | {
+      kind: 'resume_session_result';
+      startId: number;
+      requestId: number;
+      result: ResumeSessionResult;
+      error?: never;
+      errorCode?: never;
+    }
+  | {
+      kind: 'resume_session_result';
       startId: number;
       requestId: number;
       error: string;
@@ -268,6 +304,7 @@ export type TransportToMain =
     }
   | { kind: 'abandon_issuance'; issuanceId: string }
   | ({ kind: 'renew_session'; startId: number; requestId: number } & RenewSessionRequest)
+  | ({ kind: 'resume_session'; startId: number; requestId: number } & ResumeSessionRequest)
   | { kind: 'direct_dial'; startId: number; requestId: number; endpoint: string; admission: number }
   | {
       kind: 'direct_dial_settle';

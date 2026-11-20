@@ -139,6 +139,12 @@ export interface DaemonControlSessionOffer {
   readonly encapsulationKey: string;
   readonly edgeWtUrl: string;
   readonly edgeCertHashes: readonly string[];
+  /**
+   * The session this one replaces for a returning browser, or empty. The
+   * daemon refuses the offer as `lineage_held` while it still holds that
+   * session's rebind lineage for the browser.
+   */
+  readonly resumesSessionId: string;
 }
 
 export interface DaemonControlSessionStartMessage {
@@ -392,6 +398,7 @@ const SESSION_OFFER_KEYS = [
   'encapsulationKey',
   'edgeWtUrl',
   'edgeCertHashes',
+  'resumesSessionId',
 ] as const;
 
 export function parseDaemonControlServerMessage(raw: unknown): DaemonControlServerMessage | null {
@@ -1077,9 +1084,12 @@ function parseSessionOffer(value: unknown): DaemonControlSessionOffer | null {
   }
   const userId = readIdentifier(value.userId);
   const delegationId = readIdentifier(value.delegationId);
+  const resumesSessionId =
+    value.resumesSessionId === '' ? '' : readIdentifier(value.resumesSessionId);
   if (
     userId === null ||
     delegationId === null ||
+    resumesSessionId === null ||
     !isCanonicalBase64UrlBytes(value.clientNonce, SESSION_CLIENT_NONCE_BYTES) ||
     !isCanonicalBase64UrlBytes(value.encapsulationKey, ML_KEM_1024_ENCAPSULATION_KEY_BYTES)
   ) {
@@ -1095,6 +1105,7 @@ function parseSessionOffer(value: unknown): DaemonControlSessionOffer | null {
     encapsulationKey: value.encapsulationKey,
     edgeWtUrl: value.edgeWtUrl,
     edgeCertHashes: value.edgeCertHashes,
+    resumesSessionId,
   };
 }
 

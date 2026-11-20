@@ -36,6 +36,8 @@ import {
   type MainToTransport,
   type RenewSessionResult,
   type RequestSessionResult,
+  type ResumeSessionResult,
+  type SessionIssuanceErrorCode,
   type TransportToMain,
 } from './transport-worker-protocol';
 
@@ -44,6 +46,7 @@ const inputWake = createTaskWake();
 const viewerOutputWake = createTaskWake();
 const requests = createStartOwnedRpcRegistry<RequestSessionResult>();
 const renewals = createStartOwnedRpcRegistry<RenewSessionResult>();
+const resumes = createStartOwnedRpcRegistry<ResumeSessionResult>();
 const directDials = createStartOwnedRpcRegistry<boolean>();
 let core: ReturnType<typeof createBrowserClientSession> | null = null;
 let inputSab: SharedArrayBuffer | null = null;
@@ -110,6 +113,7 @@ function init(message: Extract<MainToTransport, { kind: 'init' }>): void {
     beginRequests(startId): void {
       requests.beginOwner(startId);
       renewals.beginOwner(startId);
+      resumes.beginOwner(startId);
       directDials.beginOwner(startId);
     },
     inputSent(sequence): void {
@@ -140,6 +144,7 @@ function init(message: Extract<MainToTransport, { kind: 'init' }>): void {
     endRequests(): void {
       requests.closeOwner('session retired');
       renewals.closeOwner('session retired');
+      resumes.closeOwner('session retired');
       directDials.closeOwner('session retired');
     },
     request(request): Promise<RequestSessionResult> {
@@ -171,6 +176,11 @@ function init(message: Extract<MainToTransport, { kind: 'init' }>): void {
           commitment: request.commitment,
           edgeWtUrl: request.edgeWtUrl,
         }),
+      );
+    },
+    resume(request): Promise<ResumeSessionResult> {
+      return resumes.request((requestId, startId) =>
+        post({ kind: 'resume_session', startId, requestId, ...request }),
       );
     },
     async directDial(endpoint, admission) {
@@ -222,31 +232,35 @@ function init(message: Extract<MainToTransport, { kind: 'init' }>): void {
   post({ kind: 'ready' });
 }
 
+/** One account request's answer from main, or its failure. */
+function settleSessionRpc<T>(
+  registry: ReturnType<typeof createStartOwnedRpcRegistry<T>>,
+  value: { readonly startId: number; readonly requestId: number } & (
+    | { readonly result: T; readonly error?: never; readonly errorCode?: never }
+    | {
+        readonly error: string;
+        readonly errorCode?: SessionIssuanceErrorCode;
+        readonly result?: never;
+      }
+  ),
+): void {
+  if (value.error !== undefined)
+    registry.reject(
+      value.startId,
+      value.requestId,
+      new SessionRpcError(value.error, value.errorCode),
+    );
+  else registry.resolve(value.startId, value.requestId, value.result);
+}
+
 function message(value: MainToTransport): void {
   if (value.kind === 'init') {
     init(value);
     return;
   }
-  if (value.kind === 'request_session_result') {
-    if (value.error !== undefined)
-      requests.reject(
-        value.startId,
-        value.requestId,
-        new SessionRpcError(value.error, value.errorCode),
-      );
-    else requests.resolve(value.startId, value.requestId, value.result);
-    return;
-  }
-  if (value.kind === 'renew_session_result') {
-    if (value.error !== undefined)
-      renewals.reject(
-        value.startId,
-        value.requestId,
-        new SessionRpcError(value.error, value.errorCode),
-      );
-    else renewals.resolve(value.startId, value.requestId, value.result);
-    return;
-  }
+  if (value.kind === 'request_session_result') return settleSessionRpc(requests, value);
+  if (value.kind === 'renew_session_result') return settleSessionRpc(renewals, value);
+  if (value.kind === 'resume_session_result') return settleSessionRpc(resumes, value);
   if (value.kind === 'direct_dial_result') {
     if (!directDials.resolve(value.startId, value.requestId, value.allowed) && value.allowed)
       post({

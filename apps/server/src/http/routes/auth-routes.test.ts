@@ -1130,6 +1130,7 @@ function createApp(
     Layer.succeed(RateLimitServiceTag, rateLimit),
     Layer.succeed(SessionServiceTag, {
       request: () => Effect.die('unexpected session request'),
+      resume: () => Effect.die('unexpected session resume'),
       stun: () => Effect.die('unexpected session STUN credential'),
       renew: () => Effect.die('unexpected session renewal'),
       cancel: () => Effect.die('unexpected session cancel'),

@@ -141,6 +141,51 @@ impl RenewalCapability {
     }
 }
 
+/// `POST` with the account access token from a returning browser: a fresh
+/// issuance's bootstrap and the renewal of the session `resumes_issuance_id`
+/// issued. The daemon decides between them: while it still holds that
+/// session's lineage the answer is the renewal ([`Resumed::Held`]), otherwise
+/// the issuance ([`Resumed::Issued`]) and the server retires the old one.
+pub const RESUME_PATH: &str = "/api/sessions/resume";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResumeRequest {
+    pub delegation_id: String,
+    pub daemon_id: String,
+    pub browser_node_id: String,
+    pub issuance_id: String,
+    pub resumes_issuance_id: String,
+    pub client_nonce: String,
+    pub encapsulation_key: String,
+    /// The renewal intent's commitment, as [`RenewalRequest::commitment`].
+    pub commitment: String,
+    /// The edge the held session's attachments dial.
+    pub edge_wt_url: String,
+}
+
+/// The server's answer to a [`ResumeRequest`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Resumed {
+    Held(RenewalCapability),
+    Issued(Box<Issuance>),
+}
+
+impl Resumed {
+    /// The answer, validated exactly as the renewal or the issuance it carries.
+    pub fn parse(json: &[u8]) -> Option<Self> {
+        let mut value: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_slice(json).ok()?;
+        let kind = value.remove("kind")?;
+        let body = serde_json::to_vec(&value).ok()?;
+        match kind.as_str()? {
+            "held" => RenewalCapability::parse(&body).map(Self::Held),
+            "issued" => Issuance::parse(&body).map(|issued| Self::Issued(Box::new(issued))),
+            _ => None,
+        }
+    }
+}
+
 /// One or two distinct standard-base64 SHA-256 hashes: an edge's served
 /// certificate and the one it serves next.
 fn is_pin_set(hashes: &[String]) -> bool {

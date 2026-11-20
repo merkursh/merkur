@@ -33,9 +33,15 @@ import type { BrowserLinkReportBody } from './perf/telemetry-reporter';
 import {
   parseSessionRenewResponse,
   parseSessionRequestResponse,
+  parseSessionResumeResponse,
   type SessionRequestResponse,
+  type SessionResumeResponse,
 } from './session/session-response';
-import type { RenewSessionRequest, RenewSessionResult } from './transport-worker-protocol';
+import type {
+  RenewSessionRequest,
+  RenewSessionResult,
+  ResumeSessionRequest,
+} from './transport-worker-protocol';
 
 export { isApiError } from './lib/api-error';
 export type { SessionRequestResponse } from './session/session-response';
@@ -390,6 +396,31 @@ export function renewSession(
     ).pipe(
       Effect.flatMap((response) => {
         const parsed = parseSessionRenewResponse(response);
+        if (parsed === null) {
+          return Effect.fail(new ApiError(200, 'invalid_session_response'));
+        }
+        return Effect.succeed(parsed);
+      }),
+    ),
+  );
+}
+
+/** A returning page's request; the daemon decides between its two answers. */
+export function resumeSession(
+  accessToken: string,
+  delegationId: string,
+  request: ResumeSessionRequest,
+  signal: AbortSignal,
+): Promise<SessionResumeResponse> {
+  return Effect.runPromise(
+    edenEffect((effectSignal) =>
+      api.api.sessions.resume.post(
+        { ...request, delegationId },
+        authenticatedRequestOptions(accessToken, combineAbortSignals(effectSignal, signal)),
+      ),
+    ).pipe(
+      Effect.flatMap((response) => {
+        const parsed = parseSessionResumeResponse(response);
         if (parsed === null) {
           return Effect.fail(new ApiError(200, 'invalid_session_response'));
         }

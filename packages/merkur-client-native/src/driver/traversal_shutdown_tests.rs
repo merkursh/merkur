@@ -2,7 +2,8 @@ use super::*;
 use crate::traversal::socket::pinhole_tests::{OwnedPinhole, owned_pinhole};
 use futures::future::BoxFuture;
 use merkur_client::issuance::{
-    Issuance, IssuanceRequest, RenewalCapability, RenewalRequest, StunCredentialRequest,
+    Issuance, IssuanceRequest, RenewalCapability, RenewalRequest, ResumeRequest, Resumed,
+    StunCredentialRequest,
 };
 
 struct PendingIssuer;
@@ -14,6 +15,9 @@ impl Issuer for PendingIssuer {
         Box::pin(std::future::pending())
     }
     fn renew(&self, _: RenewalRequest) -> BoxFuture<'_, Result<RenewalCapability, AccountError>> {
+        Box::pin(std::future::pending())
+    }
+    fn resume(&self, _: ResumeRequest) -> BoxFuture<'_, Result<Resumed, AccountError>> {
         Box::pin(std::future::pending())
     }
     fn stun(

@@ -231,6 +231,7 @@ describe('session-routes /sessions/request edge fields', () => {
       edgeCertHashes: [VALID_CERT_HASH],
       clientNonce: CLIENT_NONCE,
       encapsulationKey: ENCAPSULATION_KEY,
+      resumesSessionId: '',
     });
   });
 
@@ -296,6 +297,7 @@ describe('session-routes /sessions/request edge fields', () => {
       edgeCertHashes: body.edgeCertHashes,
       clientNonce: CLIENT_NONCE,
       encapsulationKey: ENCAPSULATION_KEY,
+      resumesSessionId: '',
     });
     expect(['https://iad-1.edge.example:4433', 'https://fra-1.edge.example:4433']).toContain(
       String(body.edgeWtUrl),

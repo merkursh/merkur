@@ -618,6 +618,7 @@ describe('daemon control connection', () => {
               encapsulationKey: ENCAPSULATION_KEY,
               edgeWtUrl: 'https://edge.example/session',
               edgeCertHashes: [CERT_HASH],
+              resumesSessionId: '',
             },
             '',
           );
@@ -682,6 +683,7 @@ describe('daemon control connection', () => {
               encapsulationKey: ENCAPSULATION_KEY,
               edgeWtUrl: 'https://edge.example/session',
               edgeCertHashes: [CERT_HASH],
+              resumesSessionId: '',
             },
             '',
           );
@@ -749,6 +751,7 @@ describe('daemon control connection', () => {
               encapsulationKey: ENCAPSULATION_KEY,
               edgeWtUrl: 'https://edge.example/session',
               edgeCertHashes: [CERT_HASH],
+              resumesSessionId: '',
             },
             '',
           );
@@ -883,6 +886,7 @@ describe('daemon control connection', () => {
           encapsulationKey: ENCAPSULATION_KEY,
           edgeWtUrl: 'https://edge.example/session',
           edgeCertHashes: [CERT_HASH],
+          resumesSessionId: '',
         },
         '',
       ),
@@ -899,6 +903,7 @@ describe('daemon control connection', () => {
         ENCAPSULATION_KEY,
         'https://edge.example/session',
         [CERT_HASH],
+        '',
       ],
     ]);
     expect(outboundMessages(socket)).toHaveLength(0);
@@ -1279,6 +1284,7 @@ describe('daemon control connection', () => {
             encapsulationKey: ENCAPSULATION_KEY,
             edgeWtUrl: 'https://edge.example/session',
             edgeCertHashes: [CERT_HASH],
+            resumesSessionId: '',
           },
           '',
         ),
@@ -1728,6 +1734,7 @@ describe('daemon control connection', () => {
             encapsulationKey: ENCAPSULATION_KEY,
             edgeWtUrl: 'https://edge.example/session',
             edgeCertHashes: [CERT_HASH],
+            resumesSessionId: '',
           },
           '',
         ),
@@ -1746,6 +1753,7 @@ describe('daemon control connection', () => {
           encapsulationKey: ENCAPSULATION_KEY,
           edgeWtUrl: 'https://edge.example/session',
           edgeCertHashes: [CERT_HASH],
+          resumesSessionId: '',
         },
         '',
       ),
@@ -1804,6 +1812,7 @@ describe('daemon control connection', () => {
           encapsulationKey: ENCAPSULATION_KEY,
           edgeWtUrl: 'https://edge.example/session',
           edgeCertHashes: [CERT_HASH],
+          resumesSessionId: '',
         },
         '',
       ),
@@ -1854,6 +1863,7 @@ describe('daemon control connection', () => {
           encapsulationKey: ENCAPSULATION_KEY,
           edgeWtUrl: 'https://edge.example/session',
           edgeCertHashes: [CERT_HASH],
+          resumesSessionId: '',
         },
         '',
       ),
@@ -2052,6 +2062,7 @@ function createHarness(
       encapsulationKey: string,
       edgeWtUrl: string,
       edgeCertHashes: readonly string[],
+      resumesSessionId: string,
     ): Effect.Effect<DataplaneCommandResult>;
     registerTraversalEffect(
       commandId: string,

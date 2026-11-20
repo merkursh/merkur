@@ -61,6 +61,7 @@ const SESSION_OFFER = {
   encapsulationKey: Buffer.alloc(1_568, 9).toString('base64url'),
   edgeWtUrl: 'https://edge.example/wt',
   edgeCertHashes: [CERT_HASH],
+  resumesSessionId: '',
 } as const;
 
 /**

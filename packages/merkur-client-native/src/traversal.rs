@@ -1370,6 +1370,13 @@ mod tests {
         > {
             unreachable!("closed session cannot renew")
         }
+        fn resume(
+            &self,
+            _: merkur_client::issuance::ResumeRequest,
+        ) -> futures::future::BoxFuture<'_, Result<merkur_client::issuance::Resumed, AccountError>>
+        {
+            unreachable!("closed session cannot resume")
+        }
         fn stun(
             &self,
             _: merkur_client::issuance::StunCredentialRequest,

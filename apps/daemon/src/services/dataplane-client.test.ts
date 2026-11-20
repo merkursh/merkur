@@ -331,6 +331,7 @@ describe('DataplaneClient lifecycle', () => {
         'encapsulation-key',
         'https://edge.example/session',
         ['hash'],
+        '',
       ),
     );
     required(sidecars[0]).emitClose(0);
@@ -1060,6 +1061,7 @@ describe('DataplaneClient acknowledged commands', () => {
         'encapsulation-key',
         'https://edge.example/session',
         ['hash-a'],
+        'session-0',
       ),
     );
     const cancel = Effect.runPromise(
@@ -1077,6 +1079,7 @@ describe('DataplaneClient acknowledged commands', () => {
       encapsulation_key: 'encapsulation-key',
       edge_wt_url: 'https://edge.example/session',
       edge_cert_hashes: ['hash-a'],
+      resumes_session_id: 'session-0',
     });
     expect(JSON.parse(new TextDecoder().decode(frames[1]?.payload))).toEqual({
       command_id: 'command-cancel',

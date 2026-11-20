@@ -8,7 +8,7 @@ import {
 import { MAX_STUN_SERVERS } from '@merkur/daemon-control-protocol';
 import { normalizeEdgeWebTransportUrl, spanAttributes } from '@merkur/shared';
 import { type DaemonBinding, parseDaemonBinding } from '@merkur/shared/user-authorization';
-import { Clock, Context, Data, Effect, Fiber, Layer } from 'effect';
+import { Clock, Context, Data, Effect, Fiber, Layer, Predicate } from 'effect';
 
 import { ServerConfigService } from '../config';
 import { createLogger, logWithLoggerEffect } from '../logger';
@@ -46,6 +46,18 @@ interface SessionRequestInput {
   readonly encapsulationKey: string;
   readonly issuanceId: string;
   readonly supersedesIssuanceId?: string;
+}
+
+/**
+ * A returning browser's request: a fresh issuance's fields, its renewal's, and
+ * the issuance whose session it may still rebind. The daemon decides which.
+ */
+interface SessionResumeInput extends Omit<SessionRequestInput, 'supersedesIssuanceId'> {
+  readonly resumesIssuanceId: string;
+  /** The renewal's request commitment, signed into the capability if held. */
+  readonly commitment: string;
+  /** The edge the held session's attachments dial. */
+  readonly edgeWtUrl: string;
 }
 
 interface SessionRenewalInput {
@@ -90,6 +102,20 @@ interface SessionResponse {
 
 type SessionPrincipal = Pick<AuthenticatedBrowser, 'userId' | 'delegationId'>;
 
+interface SessionRenewalResponse {
+  readonly sessionToken: string;
+  readonly sessionTokenExpiresInMs: number;
+  /**
+   * The named edge's certificate hashes as its registration states them
+   * now, or null while the registry holds no live registration for it.
+   */
+  readonly edgeCertHashes: string[] | null;
+}
+
+export type SessionResumeResponse =
+  | ({ readonly kind: 'held' } & SessionRenewalResponse)
+  | ({ readonly kind: 'issued' } & SessionResponse);
+
 export type SessionRenewalError =
   | InfrastructureError
   | SessionIdentityStateError
@@ -124,18 +150,18 @@ export interface SessionService {
   renew(
     principal: SessionPrincipal,
     input: SessionRenewalInput,
-  ): Effect.Effect<
-    {
-      readonly sessionToken: string;
-      readonly sessionTokenExpiresInMs: number;
-      /**
-       * The named edge's certificate hashes as its registration states them
-       * now, or null while the registry holds no live registration for it.
-       */
-      readonly edgeCertHashes: string[] | null;
-    },
-    SessionRenewalError
-  >;
+  ): Effect.Effect<SessionRenewalResponse, SessionRenewalError>;
+  /**
+   * The daemon still holds the lineage: a renewal of it, which the browser
+   * rebinds under. Otherwise a fresh issuance, and the lineage's issuance is
+   * retired.
+   */
+  resume(
+    principal: SessionPrincipal,
+    input: SessionResumeInput,
+    browserIp: string | null,
+    diagnostics: SessionRequestDiagnostics,
+  ): Effect.Effect<SessionResumeResponse, SessionRequestError>;
   cancel(userId: string, issuanceId: string): Effect.Effect<void, SessionCancellationError>;
   revokeAll(userId: string): Effect.Effect<void, RedisError>;
 }
@@ -291,11 +317,12 @@ export const SessionServiceLive = Layer.effect(
         }),
       };
     });
-    const request = Effect.fnUntraced(function* (
+    const issueSession = Effect.fnUntraced(function* (
       principal: SessionPrincipal,
       input: SessionRequestInput,
       browserIp: string | null,
       diagnostics: SessionRequestDiagnostics,
+      resumesSessionId: string,
     ) {
       if (input.delegationId !== principal.delegationId) {
         return yield* Effect.fail(new DelegationMismatchError());
@@ -458,6 +485,7 @@ export const SessionServiceLive = Layer.effect(
                     edgeCertHashes: prepared.edgeCertHashes,
                     clientNonce: prepared.clientNonce,
                     encapsulationKey: prepared.encapsulationKey,
+                    resumesSessionId,
                   },
                 }),
                 (elapsedMs) => {
@@ -504,16 +532,78 @@ export const SessionServiceLive = Layer.effect(
         edgeAttachTicket: response.edgeAttachTicket,
       };
     });
+    const request = (
+      principal: SessionPrincipal,
+      input: SessionRequestInput,
+      browserIp: string | null,
+      diagnostics: SessionRequestDiagnostics,
+    ) => issueSession(principal, input, browserIp, diagnostics, '');
     const cancel = Effect.fnUntraced(function* (userId: string, issuanceId: string) {
       const cancellation = yield* sessionIssuance.cancel(userId, issuanceId);
       if (cancellation._tag === 'Cancelled') {
         yield* retireCancelledSession(cancellation, userId, coordination, daemonControl);
       }
     });
+    const resume = Effect.fnUntraced(function* (
+      principal: SessionPrincipal,
+      input: SessionResumeInput,
+      browserIp: string | null,
+      diagnostics: SessionRequestDiagnostics,
+    ) {
+      if (input.delegationId !== principal.delegationId) {
+        return yield* Effect.fail(new DelegationMismatchError());
+      }
+      // The lineage is the predecessor's own record's, never the browser's
+      // word: only this delegation's issuance for this daemon and browser.
+      const predecessor = yield* sessionIssuance.committed(
+        principal.userId,
+        input.resumesIssuanceId,
+      );
+      const lineage =
+        predecessor !== null &&
+        predecessor.delegationId === principal.delegationId &&
+        predecessor.daemonId === input.daemonId &&
+        predecessor.browserNodeId === input.browserNodeId
+          ? predecessor.sessionId
+          : '';
+      const issued = yield* issueSession(principal, input, browserIp, diagnostics, lineage).pipe(
+        Effect.map((response) => ({ kind: 'issued' as const, ...response })),
+        Effect.catchTag('ControlCommandRejected', (rejected) =>
+          rejected.reason === 'lineage_held' ? Effect.succeed(null) : Effect.fail(rejected),
+        ),
+      );
+      if (issued === null) {
+        // The daemon holds the lineage and installed nothing: the prepared
+        // successor is retired, and the browser renews and rebinds.
+        yield* cancel(principal.userId, input.issuanceId);
+        const renewal = yield* renew(principal, {
+          daemonId: input.daemonId,
+          browserNodeId: input.browserNodeId,
+          delegationId: input.delegationId,
+          sessionId: lineage,
+          commitment: input.commitment,
+          edgeWtUrl: input.edgeWtUrl,
+        });
+        return { kind: 'held' as const, ...renewal };
+      }
+      if (lineage !== '') {
+        const retired = yield* sessionIssuance.cancel(principal.userId, input.resumesIssuanceId);
+        if (Predicate.isTagged(retired, 'Cancelled')) {
+          yield* retireSupersededSession(
+            retired,
+            principal.userId,
+            coordination,
+            daemonControl,
+            logger,
+          );
+        }
+      }
+      return issued;
+    });
     const revokeAll = Effect.fnUntraced(function* (userId: string) {
       const generation = yield* coordination.incrementRevocationGeneration(userId);
       yield* daemonControl.pushRevocationGeneration(userId, generation);
     });
-    return { request, renew, cancel, revokeAll, stun } satisfies SessionService;
+    return { request, resume, renew, cancel, revokeAll, stun } satisfies SessionService;
   }),
 );

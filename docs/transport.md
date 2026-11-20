@@ -268,7 +268,10 @@ then leaving the path. The whole exchange after issuance is three flights.
    [Lanes and counterpart replacement](#lanes-and-counterpart-replacement)), and the daemon keeps
    one standby connection per lane at every edge the lease lists, restated under each lease's
    ticket, which the session's tunnel preface claims (`edge_tunnel::keep_standby`; the edge side
-   is in [`apps/edge/README.md`](../apps/edge/README.md#routing-preface)).
+   is in [`apps/edge/README.md`](../apps/edge/README.md#routing-preface)). A claim counts once the
+   edge's first lifecycle record answers it; a standby whose edge restarted or changed identity
+   cannot answer, its claim fails and the lane dials afresh. A lease naming other certificate
+   hashes for an edge retires the standbys pinned to the old ones.
 6. **Flight 1.** The browser signs the complete capability/session/KEM request transcript with its
    delegate ML-DSA-87 key. `session_auth` carries the capability, session, nonce,
    one-use ML-KEM public key, root-signed delegation certificate, delegate signature, and Noise
@@ -436,15 +439,27 @@ forces fresh issuance or ends recovery. IPv4 and IPv6 browser-IP observations ar
 a change within one family releases direct-candidate admission only.
 
 A page coming back from the background (`visibilitychange` to visible, or Chromium's `resume`)
-is `Session::resumed`: the same probe and candidate as a hint, plus an authorization renewal
-routed through that candidate. The page cannot know how long it slept, so it renews whenever it
-returns; the server signs without reaching the daemon. A renewal signed while the candidate
-dials leaves on its proof stream ahead of the rebind request, and the daemon, which admits a
-renewal from the lineage's holder on a candidate, judges the rebind under the renewed epoch. A
-lapsed epoch therefore costs no `lineage_expired` refusal round trip. A renewal not yet signed
-when the candidate connects does not hold the rebind; the refusal remains the authoritative
-signal, and the renewal then rides the same candidate. If the incumbent answers first, the
-candidate is cancelled and the renewal continues on signaling.
+is `Session::resumed`: the same probe and candidate as a hint, plus one resume request
+(`POST /api/sessions/resume`). The page cannot know how long it slept, so it asks whenever it
+returns. The request carries both a fresh issuance's bootstrap and the renewal of the session it
+last held, and the daemon decides between them: the server delivers the bootstrap as a
+`session_start` naming that session (`resumesSessionId`, the session id from the server's own
+record of the issuance), and the dataplane refuses it as `lineage_held` while it still holds that
+browser's lineage of that session (`session::liveness::holds_lineage`). A refused start installs
+nothing and the server answers with the renewal capability, signed without reaching the daemon
+again; an accepted one is the answer, and the server then retires the old issuance.
+
+A held answer is a renewal routed through the candidate. Signed while the candidate dials, it
+leaves on the candidate's proof stream ahead of the rebind request, and the daemon, which admits a
+renewal from the lineage's holder on a candidate, judges the rebind under the renewed epoch, so a
+lapsed epoch costs no `lineage_expired` refusal round trip. A renewal not yet signed when the
+candidate connects does not hold the rebind; the refusal remains the authoritative signal, and
+the renewal then rides the same candidate. If the incumbent answers first, the candidate is
+cancelled and the renewal continues on signaling. An issued answer is a lineage the daemon no
+longer holds: the candidate ends and the session takes the issuance at once, where it would
+otherwise have learned that from the edge's `counterpart_present: false` and only then asked. That
+verdict arriving first waits for the answer; a held answer after it starts over with a fresh
+issuance.
 
 The main thread bridges credentials and HTTP, forwards DOM hints, projects status, and replaces a
 failed worker once per explicit failure. It has no session retry ladder or reachability breaker.

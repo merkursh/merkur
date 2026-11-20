@@ -480,6 +480,41 @@ pub(crate) fn classify_counterpart_detach(
     CounterpartDetachAction::Rebind
 }
 
+/// An authenticated, display-holding peer with a rebind lineage and no live
+/// path, as a browser that just went away leaves it.
+#[cfg(test)]
+pub(crate) fn lineage_peer(now_ms: f64) -> PeerDisplayState {
+    let mut peer = PeerDisplayState::new("direct-browser".into(), PeerTransport::WebTransport);
+    peer.authenticated = true;
+    peer.display_cache.resize(1, 1);
+    peer.display_cache.initialized = true;
+    peer.rebind = Some(crate::connection::RebindState {
+        secret: [0x5a; 64],
+        counter: 3,
+        lineage_digest: [0x5b; 64],
+        genesis_at_ms: now_ms - 1_000.0,
+        authorization: crate::session::authorization_epoch::AuthorizationEpoch::new(
+            u64::MAX,
+            [0; 64],
+            0,
+            now_ms,
+        ),
+        highest_attempt: 0,
+        in_flight: None,
+        pending_refusal: None,
+    });
+    peer.paths.webtransport.available = false;
+    peer.paths.edge.available = false;
+    peer
+}
+
+/// Whether `peer` is the authenticated lineage of `session_id` a returning
+/// browser can still rebind: it is live or held (a parked peer has left the
+/// peer map), and it keeps the chaining secret.
+pub(crate) fn holds_lineage(peer: &PeerDisplayState, session_id: &str) -> bool {
+    peer.authenticated && peer.rebind.is_some() && peer.signal_session_id == session_id
+}
+
 /// A peer with no live path: hold it for its returning browser, or say it is
 /// not worth holding. Every place that finds a peer's last path gone asks
 /// here, so whether the lineage survives never depends on which path died
@@ -1860,35 +1895,24 @@ mod tests {
         );
     }
 
-    fn lineage_peer(now_ms: f64) -> PeerDisplayState {
-        let mut peer = PeerDisplayState::new("direct-browser".into(), PeerTransport::WebTransport);
-        peer.authenticated = true;
-        peer.display_cache.resize(1, 1);
-        peer.display_cache.initialized = true;
-        peer.rebind = Some(crate::connection::RebindState {
-            secret: [0x5a; 64],
-            counter: 3,
-            lineage_digest: [0x5b; 64],
-            genesis_at_ms: now_ms - 1_000.0,
-            authorization: crate::session::authorization_epoch::AuthorizationEpoch::new(
-                u64::MAX,
-                [0; 64],
-                0,
-                now_ms,
-            ),
-            highest_attempt: 0,
-            in_flight: None,
-            pending_refusal: None,
-        });
-        peer.paths.webtransport.available = false;
-        peer.paths.edge.available = false;
-        peer
-    }
-
     /// The direct path closing last is the case the direct-close handler used
     /// to park: a session the browser held on its direct path lost its lineage
     /// whenever the edge path had gone quiet first. It now asks the same
     /// question the sweep does.
+    #[test]
+    fn only_the_live_lineage_of_the_named_session_is_held() {
+        let mut peer = lineage_peer(1_000.0);
+        peer.signal_session_id = "session-1".into();
+        assert!(holds_lineage(&peer, "session-1"));
+        assert!(!holds_lineage(&peer, "session-2"), "another session's");
+        peer.rebind = None;
+        assert!(!holds_lineage(&peer, "session-1"), "no chaining secret");
+        let mut peer = lineage_peer(1_000.0);
+        peer.signal_session_id = "session-1".into();
+        peer.authenticated = false;
+        assert!(!holds_lineage(&peer, "session-1"), "not authenticated");
+    }
+
     #[test]
     fn a_lineage_whose_last_path_closed_is_held_for_one_carrier_gap() {
         let now_ms = 90_000.0;

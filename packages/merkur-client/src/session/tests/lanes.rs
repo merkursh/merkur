@@ -568,6 +568,7 @@ fn report_data_delivery(name: &str, actions: &[Action], ready: bool, daemon: &mu
                 }
                 Action::RequestIssuance(_)
                 | Action::RequestRenewal(_)
+                | Action::RequestResume(_)
                 | Action::Dial { .. }
                 | Action::Preface { .. }
                 | Action::DialDirect { .. }

@@ -64,6 +64,8 @@ import {
   type RenewSessionRequest,
   type RenewSessionResult,
   type RequestSessionResult,
+  type ResumeSessionRequest,
+  type ResumeSessionResult,
   type SessionIssuanceErrorCode,
   type TransportHintParams,
   type TransportPathType,
@@ -217,6 +219,7 @@ export interface TerminalSession {
 /** The access-token-gated server call, resolved on main per RPC. */
 export interface TransportServerBridge {
   renewSession(request: RenewSessionRequest, signal: AbortSignal): Promise<RenewSessionResult>;
+  resumeSession(request: ResumeSessionRequest, signal: AbortSignal): Promise<ResumeSessionResult>;
   getBrowserAuthorization(): {
     readonly userId: string;
     readonly delegationId: string;
@@ -608,46 +611,93 @@ export function createTransportSession(
     }
   }
 
+  /** A renewal capability for the session's lineage, asked of the server for the worker. */
+  async function renewSessionFor(
+    message: Extract<TransportToMain, { kind: 'renew_session' }>,
+  ): Promise<void> {
+    if (closing || message.startId !== activeStartId) return;
+    const controller = new AbortController();
+    renewalControllers.set(message.requestId, controller);
+    try {
+      const result = await server.renewSession(
+        {
+          daemonId: message.daemonId,
+          browserNodeId: message.browserNodeId,
+          sessionId: message.sessionId,
+          commitment: message.commitment,
+          edgeWtUrl: message.edgeWtUrl,
+        },
+        AbortSignal.any([controller.signal, AbortSignal.timeout(sessionRequestTimeoutMs)]),
+      );
+      if (controller.signal.aborted || message.startId !== activeStartId) return;
+      rememberEdge(message.edgeWtUrl, result.edgeCertHashes);
+      post({
+        kind: 'renew_session_result',
+        startId: message.startId,
+        requestId: message.requestId,
+        result,
+      });
+    } catch (error) {
+      if (controller.signal.aborted || message.startId !== activeStartId) return;
+      post({
+        kind: 'renew_session_result',
+        startId: message.startId,
+        requestId: message.requestId,
+        error: error instanceof Error ? error.message : String(error),
+        ...sessionRpcErrorFields(error),
+      });
+    } finally {
+      if (renewalControllers.get(message.requestId) === controller)
+        renewalControllers.delete(message.requestId);
+    }
+  }
+
+  /** A returning page's resume, asked of the server for the worker: the daemon answers. */
+  async function resumeSessionFor(
+    message: Extract<TransportToMain, { kind: 'resume_session' }>,
+  ): Promise<void> {
+    if (closing || message.startId !== activeStartId) return;
+    const controller = new AbortController();
+    renewalControllers.set(message.requestId, controller);
+    const { kind: _kind, startId, requestId, ...request } = message;
+    try {
+      const result = await server.resumeSession(
+        request,
+        AbortSignal.any([controller.signal, AbortSignal.timeout(sessionRequestTimeoutMs)]),
+      );
+      if (controller.signal.aborted || startId !== activeStartId) return;
+      if (result.kind === 'issued') {
+        // The server retired the resumed issuance; this one is the session's.
+        rememberEdge(result.edgeWtUrl, result.edgeCertHashes);
+        knownSessionIssuanceIds.add(request.issuanceId);
+        issuanceSessions.set(request.issuanceId, result.sessionId);
+        knownSessionIssuanceIds.delete(request.resumesIssuanceId);
+        issuanceSessions.delete(request.resumesIssuanceId);
+        updateCancellationRecoveryListeners();
+      } else {
+        rememberEdge(request.edgeWtUrl, result.edgeCertHashes);
+      }
+      post({ kind: 'resume_session_result', startId, requestId, result });
+    } catch (error) {
+      if (controller.signal.aborted || startId !== activeStartId) return;
+      post({
+        kind: 'resume_session_result',
+        startId,
+        requestId,
+        error: error instanceof Error ? error.message : String(error),
+        ...sessionRpcErrorFields(error),
+      });
+    } finally {
+      if (renewalControllers.get(requestId) === controller) renewalControllers.delete(requestId);
+    }
+  }
+
   async function handleWorkerMessage(message: TransportToMain): Promise<void> {
     switch (message.kind) {
-      case 'renew_session': {
-        if (closing || message.startId !== activeStartId) return;
-        const controller = new AbortController();
-        renewalControllers.set(message.requestId, controller);
-        try {
-          const result = await server.renewSession(
-            {
-              daemonId: message.daemonId,
-              browserNodeId: message.browserNodeId,
-              sessionId: message.sessionId,
-              commitment: message.commitment,
-              edgeWtUrl: message.edgeWtUrl,
-            },
-            AbortSignal.any([controller.signal, AbortSignal.timeout(sessionRequestTimeoutMs)]),
-          );
-          if (controller.signal.aborted || message.startId !== activeStartId) return;
-          rememberEdge(message.edgeWtUrl, result.edgeCertHashes);
-          post({
-            kind: 'renew_session_result',
-            startId: message.startId,
-            requestId: message.requestId,
-            result,
-          });
-        } catch (error) {
-          if (controller.signal.aborted || message.startId !== activeStartId) return;
-          post({
-            kind: 'renew_session_result',
-            startId: message.startId,
-            requestId: message.requestId,
-            error: error instanceof Error ? error.message : String(error),
-            ...sessionRpcErrorFields(error),
-          });
-        } finally {
-          if (renewalControllers.get(message.requestId) === controller)
-            renewalControllers.delete(message.requestId);
-        }
-        return;
-      }
+      case 'renew_session':
+        return renewSessionFor(message);
+      case 'resume_session':
+        return resumeSessionFor(message);
       case 'direct_dial': {
         if (closing || message.startId !== activeStartId) return;
         const signal = directDialOwner.signal;

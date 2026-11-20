@@ -6,7 +6,7 @@ use merkur_authorization::{DelegationCertificate, PUBLIC_KEY_BYTES, parse_canoni
 use merkur_client::{
     Entropy,
     auth::Delegation,
-    issuance::{Issuance, RenewalCapability},
+    issuance::{Issuance, RenewalCapability, Resumed},
     liveness::PathKind,
     session::{
         Action, Config, ConnId, DisplayResume, EdgeHint, Event, Session, Status,
@@ -214,6 +214,17 @@ impl ClientSession {
             self.session.handle(
                 now,
                 Event::Renewed(RenewalCapability::parse(json.as_bytes())),
+                &mut BrowserEntropy,
+            );
+            self.answer_signatures(now);
+        }
+    }
+    /// The answer to a resume request (code 24), or empty when it failed.
+    pub fn resumed_answer(&mut self, now: f64, json: &str) {
+        if let Some(now) = time(now) {
+            self.session.handle(
+                now,
+                Event::Resumed(Resumed::parse(json.as_bytes())),
                 &mut BrowserEntropy,
             );
             self.answer_signatures(now);
@@ -497,6 +508,10 @@ impl ClientSession {
             Action::RequestRenewal(request) => {
                 *self.metadata = serde_json::to_string(&request).expect("renewal metadata");
                 2
+            }
+            Action::RequestResume(request) => {
+                *self.metadata = serde_json::to_string(&request).expect("resume metadata");
+                24
             }
             Action::Dial {
                 conn,

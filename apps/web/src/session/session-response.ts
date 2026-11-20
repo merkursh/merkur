@@ -106,6 +106,27 @@ export function parseSessionRenewResponse(value: unknown): RenewSessionResult | 
   };
 }
 
+/** The renewal of a held lineage, or the issuance that replaces it. */
+export type SessionResumeResponse =
+  | ({ readonly kind: 'held' } & RenewSessionResult)
+  | ({ readonly kind: 'issued' } & SessionRequestResponse);
+
+/** The resume answer, checked where it leaves the network; null when it is not one. */
+export function parseSessionResumeResponse(value: {
+  readonly kind: string;
+}): SessionResumeResponse | null {
+  const { kind, ...answer } = value;
+  if (kind === 'held') {
+    const renewal = parseSessionRenewResponse(answer);
+    return renewal === null ? null : { kind, ...renewal };
+  }
+  if (kind === 'issued') {
+    const issued = parseSessionRequestResponse(answer);
+    return issued === null ? null : { kind, ...issued };
+  }
+  return null;
+}
+
 function isCanonicalBase64UrlBytes(value: string, expectedBytes: number): boolean {
   if (!/^[A-Za-z0-9_-]+$/u.test(value)) return false;
   const paddingLength = (4 - (value.length % 4)) % 4;

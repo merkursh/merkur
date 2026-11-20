@@ -68,6 +68,9 @@ const BROWSER_AUTHORIZATION_BRIDGE = {
   renewSession: async () => {
     throw new Error('renewal not requested by this fixture');
   },
+  resumeSession: async () => {
+    throw new Error('resume not requested by this fixture');
+  },
   getBrowserAuthorization: () => ({
     userId: 'user-1',
     delegationId: 'delegation-1',
@@ -613,6 +616,9 @@ describe('transport worker client start ownership', () => {
           throw failure;
         },
         renewSession: async () => {
+          throw failure;
+        },
+        resumeSession: async () => {
           throw failure;
         },
         cancelSessionRequest: async () => {},
