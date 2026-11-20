@@ -205,6 +205,8 @@ const TerminalSettings: Component<Props> = (props) => {
           <div class="pref-row">
             <div class="min-w-0 flex-1">
               <span class="pref-name">Terminal bell</span>
+              {/* `pref-sub`'s type without its `block`: a display utility outranks the
+                  slot's grid, and its messages would stack instead of sharing one line. */}
               <MessageSlot
                 id={NOTIFICATION_DESCRIPTION_ID}
                 error={notificationError()}
@@ -213,7 +215,7 @@ const TerminalSettings: Component<Props> = (props) => {
                   NOTIFICATION_DESCRIPTION,
                   ...Object.values(NOTIFICATION_UNAVAILABLE),
                 ]}
-                class="pref-sub"
+                class="mt-px text-[12px] text-meta frame:text-[14px]"
               >
                 {NOTIFICATION_UNAVAILABLE[props.terminalNotificationState] ??
                   NOTIFICATION_DESCRIPTION}
