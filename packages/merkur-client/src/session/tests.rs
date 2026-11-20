@@ -102,14 +102,29 @@ fn preface(bytes: &[u8]) -> RoutingPreface {
     serde_json::from_slice(json).unwrap()
 }
 
+/// The direct dial among `actions`, which it removes.
+fn take_direct_dial(actions: &mut Vec<Action>) -> Option<ConnId> {
+    let index = actions
+        .iter()
+        .position(|action| matches!(action, Action::DialDirect { .. }))?;
+    let Action::DialDirect { conn, .. } = actions.remove(index) else {
+        return None;
+    };
+    Some(conn)
+}
+
 /// Issuance, the three dials, and flight 1 on the signaling attachment.
 fn authenticating() -> Harness {
-    authenticating_with(None).0
+    authenticating_with(None, false).0
 }
 
 /// [`authenticating`] for a page that kept `direct` for the daemon, and the
-/// dial to it that leaves beside the issuance request.
-fn authenticating_with(direct: Option<DirectHint>) -> (Harness, Option<ConnId>) {
+/// dial to it that leaves beside the issuance request; with `direct_first`,
+/// that dial connects first and carries flight 1.
+fn authenticating_with(
+    direct: Option<DirectHint>,
+    direct_first: bool,
+) -> (Harness, Option<ConnId>) {
     let (delegation, daemon, binding) = account();
     let delegate_public_key = delegate().public_key().to_vec();
     let mut entropy = Counter(0);
@@ -123,14 +138,7 @@ fn authenticating_with(direct: Option<DirectHint>) -> (Harness, Option<ConnId>) 
 
     session.connect(0, daemon.id, None, direct, &mut entropy);
     let mut actions = drain(&mut session);
-    let direct_dial = actions.iter().find_map(|action| {
-        if let Action::DialDirect { conn, .. } = action {
-            Some(*conn)
-        } else {
-            None
-        }
-    });
-    actions.retain(|action| !matches!(action, Action::DialDirect { .. }));
+    let direct_dial = take_direct_dial(&mut actions);
     assert_eq!(actions[0], Action::Status(Status::Connecting));
     let Action::RequestIssuance(request) = &actions[1] else {
         panic!("{actions:?}")
@@ -184,10 +192,23 @@ fn authenticating_with(direct: Option<DirectHint>) -> (Harness, Option<ConnId>) 
     answer_signatures(&mut session, NOW + 1, &mut entropy);
     assert_eq!(drain(&mut session), [], "flight 1 waits for its lane");
 
-    session.handle(NOW + 5, Event::Connected(signaling), &mut entropy);
+    let first = match direct_dial {
+        Some(dial) if direct_first => dial,
+        _ => signaling,
+    };
+    session.handle(NOW + 5, Event::Connected(first), &mut entropy);
     let actions = drain(&mut session);
     assert_eq!(actions.len(), 2, "{actions:?}");
-    let flight = signal(&actions[0]);
+    let Action::SendReliable {
+        conn: carrier,
+        payload,
+        ..
+    } = &actions[0]
+    else {
+        panic!("flight 1 first: {actions:?}");
+    };
+    assert_eq!(*carrier, first, "flight 1 rides the first carrier up");
+    let flight = ClientSignal::parse(payload).expect("flight 1");
     assert_eq!(actions[1], Action::Status(Status::Authenticating));
     let (ready, responder, lineage) = answer(&daemon, &flight, &delegate_public_key);
     let harness = Harness {

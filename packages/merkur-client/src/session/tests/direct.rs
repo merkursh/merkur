@@ -2011,7 +2011,7 @@ fn an_adopted_endpoint_is_remembered_and_a_cold_connect_upgrades_it_once_authent
 
     // A later page connects with it: the dial leaves beside the issuance, and
     // carries nothing before the session is authenticated.
-    let (mut cold, dial) = authenticating_with(Some(hint));
+    let (mut cold, dial) = authenticating_with(Some(hint), false);
     let dial = dial.expect("the remembered endpoint is dialled from the start");
     cold.session
         .handle(NOW + 6, Event::Connected(dial), &mut cold.entropy);
@@ -2027,7 +2027,7 @@ fn an_adopted_endpoint_is_remembered_and_a_cold_connect_upgrades_it_once_authent
 fn a_remembered_endpoint_that_connects_after_authentication_upgrades_then() {
     let (mut harness, _, _, local, actions) = raced();
     let record = remembered(&upgrade(&mut harness, NOW + 160, local, &actions));
-    let (mut cold, dial) = authenticating_with(DirectHint::remembered(&record));
+    let (mut cold, dial) = authenticating_with(DirectHint::remembered(&record), false);
     let dial = dial.expect("a dial");
     let (_, _, actions) = deliver_ready(&mut cold, NOW + 10);
     assert!(control_records(&actions, dial).is_empty());
@@ -2049,6 +2049,65 @@ fn a_manifest_under_another_certificate_forgets_the_remembered_endpoint() {
     let actions = deliver_signal(&mut harness, NOW + 2_000, &offer);
     assert!(
         actions.contains(&Action::RememberDirect(None)),
+        "{actions:?}"
+    );
+}
+
+#[test]
+fn a_cold_connect_whose_direct_dial_connects_first_authenticates_over_it() {
+    let (mut harness, _, _, local, actions) = raced();
+    let record = remembered(&upgrade(&mut harness, NOW + 160, local, &actions));
+    let (mut cold, dial) = authenticating_with(DirectHint::remembered(&record), true);
+    let dial = dial.expect("a dial");
+    // Flight 2 answers on the dial; flight 3 and the upgrade's init follow it
+    // there, and signaling, still dialling, carries nothing.
+    let ready = cold.ready.to_json();
+    let actions = direct_control(&mut cold, NOW + 10, dial, ready.as_bytes());
+    let records = control_records(&actions, dial);
+    let [
+        ClientSignal::NoiseFinal(_),
+        ClientSignal::WebtransportUpgradeInit(_),
+    ] = &records[..]
+    else {
+        panic!("flight 3, then the init, on the dial: {actions:?}");
+    };
+    assert!(
+        !actions.iter().any(|action| matches!(
+            action,
+            Action::SendReliable { conn, .. } if *conn == cold.signaling
+        )),
+        "{actions:?}"
+    );
+    let actions = direct_control(&mut cold, NOW + 12, dial, &challenge());
+    let [ClientSignal::WebtransportUpgradeProof(WebtransportUpgradeProof { proof_hex })] =
+        &control_records(&actions, dial)[..]
+    else {
+        panic!("the proof: {actions:?}");
+    };
+    assert_eq!(*proof_hex, expected_proof(&cold));
+    direct_control(&mut cold, NOW + 14, dial, &UPGRADE_ACK);
+    assert_eq!(cold.session.direct.path(), Some(dial));
+    assert!(cold.session.is_ready());
+
+    // The edge lanes come up after: a data attachment waits for signaling,
+    // whose arrival carries its claim.
+    cold.session.handle(
+        NOW + 20,
+        Event::Connected(cold.interactive),
+        &mut cold.entropy,
+    );
+    assert!(drain(&mut cold.session).is_empty());
+    cold.session.handle(
+        NOW + 30,
+        Event::Connected(cold.signaling),
+        &mut cold.entropy,
+    );
+    let actions = drain(&mut cold.session);
+    assert!(
+        actions.iter().any(|action| matches!(
+            action,
+            Action::SendReliable { conn, channel: CHANNEL_DATA_HELLO, .. } if *conn == cold.interactive
+        )),
         "{actions:?}"
     );
 }

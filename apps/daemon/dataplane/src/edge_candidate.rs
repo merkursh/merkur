@@ -80,6 +80,11 @@ impl CandidateReply {
     pub(crate) fn answered(&self) -> bool {
         self.answered.load(Ordering::Acquire)
     }
+    /// A proven flight whose answer is owed later (flight 2 waits for the
+    /// identity signature): the carrier counts as answered.
+    pub(crate) fn accept(&self) {
+        self.answered.store(true, Ordering::Release);
+    }
     /// The carrier ended: nothing more is answered on it.
     pub(crate) fn close(&self) {
         self.closed.store(true, Ordering::Release);

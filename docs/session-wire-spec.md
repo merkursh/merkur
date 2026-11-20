@@ -975,8 +975,13 @@ ride whichever of the two connects first. On a direct attachment they travel as 
 request's `client_nonce` is still the edge candidate's routing nonce, but no edge attests it there,
 so the daemon does not compare it. The attachment is bound by the challenge of §8, not by the
 nonce. The first record on a direct attachment MUST be a `session_rebind`,
-`session_rebind_reconcile` or `session_renew`; the daemon closes the attachment unless that record
-is answered, which happens only after its MAC verifies.
+`session_rebind_reconcile` or `session_renew`, answered only after its MAC verifies, or a genesis
+`session_auth`. That flight names no browser: it is the one the pending server offer of exactly its
+`session_id`, `client_nonce` and `encapsulation_key` was made for, matched before any signature
+work (§12.2), and a refusal on a direct attachment is silence. The daemon closes the attachment
+unless that first record was answered or, for `session_auth`, accepted for its signed answer.
+Flight 3 follows flight 1 on the same attachment, which then runs the ordinary upgrade of §8; the
+manifest stays on signaling.
 
 Once a direct carrier commits, the edge candidate becomes signaling by joining the committed
 generation `m` on its proof stream:
@@ -1217,10 +1222,11 @@ offered tuple are constant-time.
 ### 12.2 Daemon receiving `session_auth`
 
 Failure at any step: send `{"type":"auth_failed","reason":"session_rejected"}` and keep no state
-from the attempt.
+from the attempt. On a direct attachment (§9.10) a failure sends nothing and the attachment closes.
 
 1. The daemon holds a server offer for this peer, and `session_id`, `client_nonce` and
-   `encapsulation_key` equal the offer's tuple.
+   `encapsulation_key` equal the offer's tuple. On a direct attachment the peer is the one whose
+   offer holds that exact tuple, and none means no peer.
 2. Build `P` (§6.2) with the delivering peer id as `browser_node_id` and its own `daemon_id`;
    decode `noise_msg1`; build `R` (§1.2).
 3. Validate the capability: `len(token) ≤ 8192`; the token splits on `.` into exactly two

@@ -634,6 +634,15 @@ describe('signaling strictness (§3.3, §12.1)', () => {
 });
 
 describe('direct carrier and join (§9.10)', () => {
+  test('genesis flight 1 on a direct attachment is for the peer holding its exact offer', () => {
+    const world = makeWorld();
+    const flight = new GenesisClient(world.genesisRequest()).flight;
+    expect(world.daemon.offerPeer(flight)).toBe(world.ids.browserNodeId);
+    expect(world.daemon.offerPeer(flip(flight, 'client_nonce', 2))).toBeUndefined();
+    expect(world.daemon.offerPeer(flip(flight, 'encapsulation_key', 2))).toBeUndefined();
+    expect(world.daemon.offerPeer(put(flight, 'session_id', 'another-session'))).toBeUndefined();
+  });
+
   test('a rebind on a direct carrier binds it by the successor challenge; the edge joins', () => {
     const world = makeWorld();
     const session: ClientSession = genesis(world).session;

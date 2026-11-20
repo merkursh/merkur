@@ -832,8 +832,10 @@ edge has no key-cut authority. Input sequence numbers survive this cut unchanged
 
 A rebind's flights may instead ride a direct connection to the daemon's listener, which any
 source can open. Its first record must be a rebind, reconcile or renewal flight naming a lineage
-under its chaining-secret MAC; the daemon answers nothing before that MAC verifies and closes a
-connection whose first record went unanswered, so an unproven connection costs one HMAC. No edge
+under its chaining-secret MAC, or a genesis flight 1 matching a pending server offer exactly
+(session, nonce and ML-KEM key) before any signature work. The daemon answers nothing before
+that check passes, refuses genesis there in silence, and closes a connection whose first record
+was neither answered nor accepted, so an unproven connection costs one HMAC or one offer lookup. No edge
 attests a routing nonce there, so the connection is bound otherwise: the daemon sends an upgrade
 challenge for the successor generation behind its answer, and admits the connection as the
 successor's direct path only for a proof under the successor's upgrade secret, read after the

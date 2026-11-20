@@ -43,6 +43,7 @@ pub(crate) async fn handle_session_auth(
     parked: &mut ParkedPeers,
     daemon_static: &[u8],
     identity_completion_tx: &tokio::sync::mpsc::Sender<IdentitySignDone>,
+    candidate: Option<&Arc<crate::edge_candidate::CandidateReply>>,
 ) -> bool {
     // The peer map is keyed by this exact allocation, which the peer also
     // carries as `peer_id`; every other use below only reads the id.
@@ -87,8 +88,13 @@ pub(crate) async fn handle_session_auth(
     // force ML-DSA verification or ML-KEM work with a tuple the server did not
     // durably issue to this daemon.
     if !pending_request.matches(session_id, &client_nonce, &encapsulation_key) {
-        return reject_session_auth(network_state, effective_peer_id, "session offer mismatch")
-            .await;
+        return reject_session_auth(
+            network_state,
+            effective_peer_id,
+            candidate,
+            "session offer mismatch",
+        )
+        .await;
     }
 
     let request_transcript = match merkur_e2e::build_session_request_transcript(
@@ -102,8 +108,13 @@ pub(crate) async fn handle_session_auth(
         Ok(transcript) => transcript,
         Err(error) => {
             warn!(peer = effective_peer_id, %error, "session request transcript rejected");
-            return reject_session_auth(network_state, effective_peer_id, "invalid transcript")
-                .await;
+            return reject_session_auth(
+                network_state,
+                effective_peer_id,
+                candidate,
+                "invalid transcript",
+            )
+            .await;
         }
     };
 
@@ -113,15 +124,26 @@ pub(crate) async fn handle_session_auth(
     // necessarily distinct.
     let Ok(noise_msg1) = crate::auth::decode_canonical_bytes(&message.noise_msg1) else {
         warn!(peer = effective_peer_id, "session auth missing noise msg1");
-        return reject_session_auth(network_state, effective_peer_id, "invalid transcript").await;
+        return reject_session_auth(
+            network_state,
+            effective_peer_id,
+            candidate,
+            "invalid transcript",
+        )
+        .await;
     };
     let bound_request_transcript =
         match merkur_e2e::bind_session_request_msg1(&request_transcript, &noise_msg1) {
             Ok(bound) => bound,
             Err(error) => {
                 warn!(peer = effective_peer_id, %error, "session msg1 binding rejected");
-                return reject_session_auth(network_state, effective_peer_id, "invalid transcript")
-                    .await;
+                return reject_session_auth(
+                    network_state,
+                    effective_peer_id,
+                    candidate,
+                    "invalid transcript",
+                )
+                .await;
             }
         };
 
@@ -135,8 +157,13 @@ pub(crate) async fn handle_session_auth(
         Ok(validated) => validated,
         Err(error) => {
             warn!(peer = effective_peer_id, %error, "ML-DSA session token rejected");
-            return reject_session_auth(network_state, effective_peer_id, "invalid session token")
-                .await;
+            return reject_session_auth(
+                network_state,
+                effective_peer_id,
+                candidate,
+                "invalid session token",
+            )
+            .await;
         }
     };
 
@@ -153,6 +180,7 @@ pub(crate) async fn handle_session_auth(
             return reject_session_auth(
                 network_state,
                 effective_peer_id,
+                candidate,
                 "invalid delegation proof",
             )
             .await;
@@ -164,8 +192,13 @@ pub(crate) async fn handle_session_auth(
             Ok(commitment) => commitment,
             Err(error) => {
                 warn!(peer = effective_peer_id, %error, "request commitment rejected");
-                return reject_session_auth(network_state, effective_peer_id, "invalid session")
-                    .await;
+                return reject_session_auth(
+                    network_state,
+                    effective_peer_id,
+                    candidate,
+                    "invalid session",
+                )
+                .await;
             }
         };
     if !daemon_identity.key_hash_matches(&validated.daemon_identity_key_hash)
@@ -174,27 +207,37 @@ pub(crate) async fn handle_session_auth(
         return reject_session_auth(
             network_state,
             effective_peer_id,
+            candidate,
             "capability binding mismatch",
         )
         .await;
     }
     if !daemon_identity.claim_request_commitment(request_commitment) {
-        return reject_session_auth(network_state, effective_peer_id, "replayed session request")
-            .await;
+        return reject_session_auth(
+            network_state,
+            effective_peer_id,
+            candidate,
+            "replayed session request",
+        )
+        .await;
     }
 
     // The public key now matches both the durable control offer and the signed
     // q claim. Encapsulate exactly once with fresh entropy.
-    let encapsulation_randomness = match daemon_identity
-        .generate_random::<{ merkur_e2e::ML_KEM_ENCAPS_RANDOM_BYTES }>()
-    {
-        Ok(randomness) => randomness,
-        Err(error) => {
-            warn!(peer = effective_peer_id, %error, "ML-KEM randomness unavailable");
-            return reject_session_auth(network_state, effective_peer_id, "authentication failed")
+    let encapsulation_randomness =
+        match daemon_identity.generate_random::<{ merkur_e2e::ML_KEM_ENCAPS_RANDOM_BYTES }>() {
+            Ok(randomness) => randomness,
+            Err(error) => {
+                warn!(peer = effective_peer_id, %error, "ML-KEM randomness unavailable");
+                return reject_session_auth(
+                    network_state,
+                    effective_peer_id,
+                    candidate,
+                    "authentication failed",
+                )
                 .await;
-        }
-    };
+            }
+        };
     let server_encapsulation = match merkur_e2e::SessionServerEncapsulation::new(
         &encapsulation_key,
         encapsulation_randomness,
@@ -202,8 +245,13 @@ pub(crate) async fn handle_session_auth(
         Ok(encapsulation) => encapsulation,
         Err(error) => {
             warn!(peer = effective_peer_id, %error, "ML-KEM encapsulation rejected");
-            return reject_session_auth(network_state, effective_peer_id, "invalid session key")
-                .await;
+            return reject_session_auth(
+                network_state,
+                effective_peer_id,
+                candidate,
+                "invalid session key",
+            )
+            .await;
         }
     };
     let ciphertext = *server_encapsulation.ciphertext();
@@ -211,8 +259,13 @@ pub(crate) async fn handle_session_auth(
         Ok(nonce) => nonce,
         Err(error) => {
             warn!(peer = effective_peer_id, %error, "daemon nonce randomness unavailable");
-            return reject_session_auth(network_state, effective_peer_id, "authentication failed")
-                .await;
+            return reject_session_auth(
+                network_state,
+                effective_peer_id,
+                candidate,
+                "authentication failed",
+            )
+            .await;
         }
     };
 
@@ -240,8 +293,11 @@ pub(crate) async fn handle_session_auth(
     // session-token holder must not be able to choose it: the relay observes a
     // QUIC path the browser itself validated. When the edge has not reported it
     // yet, the manifest waits for that report rather than guessing.
-    peer.browser_address =
-        crate::network::signaling_browser_address(network_state, effective_peer_id).await;
+    // On a direct connection, its own source.
+    peer.browser_address = match candidate {
+        Some(candidate) => Some(candidate.browser_address),
+        None => crate::network::signaling_browser_address(network_state, effective_peer_id).await,
+    };
     if !had_preserved_state {
         peer.has_receiver_ack = false;
     }
@@ -253,8 +309,13 @@ pub(crate) async fn handle_session_auth(
         Ok(hash) => hash,
         Err(_) => {
             crate::session::resume::park_disconnected_peer(parked, peer, now_ms);
-            return reject_session_auth(network_state, effective_peer_id, "invalid transcript")
-                .await;
+            return reject_session_auth(
+                network_state,
+                effective_peer_id,
+                candidate,
+                "invalid transcript",
+            )
+            .await;
         }
     };
     let prologue =
@@ -264,8 +325,13 @@ pub(crate) async fn handle_session_auth(
             Ok(prepared) => prepared,
             Err(_) => {
                 crate::session::resume::park_disconnected_peer(parked, peer, now_ms);
-                return reject_session_auth(network_state, effective_peer_id, "invalid handshake")
-                    .await;
+                return reject_session_auth(
+                    network_state,
+                    effective_peer_id,
+                    candidate,
+                    "invalid handshake",
+                )
+                .await;
             }
         };
     let response_transcript = match merkur_e2e::build_session_response_transcript(
@@ -280,8 +346,13 @@ pub(crate) async fn handle_session_auth(
         Err(error) => {
             warn!(peer = effective_peer_id, %error, "session response transcript rejected");
             crate::session::resume::park_disconnected_peer(parked, peer, now_ms);
-            return reject_session_auth(network_state, effective_peer_id, "invalid transcript")
-                .await;
+            return reject_session_auth(
+                network_state,
+                effective_peer_id,
+                candidate,
+                "invalid transcript",
+            )
+            .await;
         }
     };
     let receiver = match daemon_identity.request_signature(
@@ -292,8 +363,13 @@ pub(crate) async fn handle_session_auth(
         Err(error) => {
             warn!(peer = effective_peer_id, %error, "daemon response signing admission failed");
             crate::session::resume::park_disconnected_peer(parked, peer, now_ms);
-            return reject_session_auth(network_state, effective_peer_id, "authentication failed")
-                .await;
+            return reject_session_auth(
+                network_state,
+                effective_peer_id,
+                candidate,
+                "authentication failed",
+            )
+            .await;
         }
     };
     let token = Arc::new(());
@@ -314,10 +390,15 @@ pub(crate) async fn handle_session_auth(
     });
     peer.authenticated = false;
     peer.auth_timeout_at_ms = Some(now_ms + SessionPolicy::session_auth_timeout_ms());
+    // The flight is proven and its answer owed: the connection it rode stays.
+    if let Some(candidate) = candidate {
+        candidate.accept();
+    }
     peer.pending_identity_signature = Some(Box::new(PendingIdentitySignature {
         token,
         task,
         ingress: None,
+        reply: candidate.cloned(),
         draft: Some(ResponseDraft {
             authorization: crate::session::authorization_epoch::AuthorizationEpoch::new(
                 validated.expires_at_ms.min(certificate.expires_at),
@@ -369,6 +450,8 @@ pub(crate) struct PendingIdentitySignature {
     token: Arc<()>,
     task: tokio::task::JoinHandle<()>,
     pub ingress: Option<crate::network::peer::EdgeIngressIdentity>,
+    /// The direct connection flight 1 rode, which flight 2 answers on.
+    pub reply: Option<Arc<crate::edge_candidate::CandidateReply>>,
     draft: Option<ResponseDraft>,
 }
 impl Drop for PendingIdentitySignature {
@@ -406,6 +489,8 @@ pub(crate) async fn finish_identity_signature(
         .pending_identity_signature
         .take()
         .expect("pending identity is present");
+    let reply = pending.reply.take();
+    let candidate = reply.as_ref();
     if peer
         .auth_timeout_at_ms
         .is_none_or(|deadline| now_ms >= deadline)
@@ -430,40 +515,58 @@ pub(crate) async fn finish_identity_signature(
         Err(error) => {
             warn!(peer = effective_peer_id, %error, "daemon response signing failed");
             crate::session::resume::park_disconnected_peer(parked, peer, now_ms);
-            return reject_session_auth(network_state, effective_peer_id, "authentication failed")
-                .await;
+            return reject_session_auth(
+                network_state,
+                effective_peer_id,
+                candidate,
+                "authentication failed",
+            )
+            .await;
         }
     };
     let daemon_signature = pair.mldsa;
-    let session_secrets = match server_encapsulation
-        .complete(&daemon_signature, &response_transcript)
-    {
-        Ok(secrets) => secrets,
-        Err(error) => {
-            warn!(peer = effective_peer_id, %error, "session secret combiner failed");
-            crate::session::resume::park_disconnected_peer(parked, peer, now_ms);
-            return reject_session_auth(network_state, effective_peer_id, "authentication failed")
+    let session_secrets =
+        match server_encapsulation.complete(&daemon_signature, &response_transcript) {
+            Ok(secrets) => secrets,
+            Err(error) => {
+                warn!(peer = effective_peer_id, %error, "session secret combiner failed");
+                crate::session::resume::park_disconnected_peer(parked, peer, now_ms);
+                return reject_session_auth(
+                    network_state,
+                    effective_peer_id,
+                    candidate,
+                    "authentication failed",
+                )
                 .await;
-        }
-    };
-    let session_secrets = match session_secrets
-        .bind_noise(noise_pending.checkpoint(), &response_transcript)
-    {
-        Ok(secrets) => secrets,
-        Err(error) => {
-            warn!(peer = effective_peer_id, %error, "hybrid session combiner failed");
-            crate::session::resume::park_disconnected_peer(parked, peer, now_ms);
-            return reject_session_auth(network_state, effective_peer_id, "authentication failed")
+            }
+        };
+    let session_secrets =
+        match session_secrets.bind_noise(noise_pending.checkpoint(), &response_transcript) {
+            Ok(secrets) => secrets,
+            Err(error) => {
+                warn!(peer = effective_peer_id, %error, "hybrid session combiner failed");
+                crate::session::resume::park_disconnected_peer(parked, peer, now_ms);
+                return reject_session_auth(
+                    network_state,
+                    effective_peer_id,
+                    candidate,
+                    "authentication failed",
+                )
                 .await;
-        }
-    };
+            }
+        };
     let handshake = match noise_pending.install_psk(session_secrets.noise_psk()) {
         Ok(handshake) => handshake,
         Err(error) => {
             warn!(peer = effective_peer_id, %error, "session PSK installation failed");
             crate::session::resume::park_disconnected_peer(parked, peer, now_ms);
-            return reject_session_auth(network_state, effective_peer_id, "authentication failed")
-                .await;
+            return reject_session_auth(
+                network_state,
+                effective_peer_id,
+                candidate,
+                "authentication failed",
+            )
+            .await;
         }
     };
 
@@ -486,8 +589,13 @@ pub(crate) async fn finish_identity_signature(
         Err(error) => {
             warn!(peer = effective_peer_id, %error, "rebind lineage unavailable");
             crate::session::resume::park_disconnected_peer(parked, peer, now_ms);
-            return reject_session_auth(network_state, effective_peer_id, "authentication failed")
-                .await;
+            return reject_session_auth(
+                network_state,
+                effective_peer_id,
+                candidate,
+                "authentication failed",
+            )
+            .await;
         }
     };
     peer.rebind = Some(crate::connection::RebindState {
@@ -509,10 +617,12 @@ pub(crate) async fn finish_identity_signature(
         p256_signature: URL_SAFE_NO_PAD.encode(pair.p256),
         noise_msg2: URL_SAFE_NO_PAD.encode(&noise_msg2),
     };
-    if !network::send_signaling_to_peer(
+    if !crate::edge_candidate::reply(
         network_state,
         effective_peer_id,
+        candidate,
         ready.to_json().into_bytes(),
+        false,
     )
     .await
     {
@@ -541,12 +651,16 @@ pub(crate) async fn finish_identity_signature(
     // One side of the manifest's join: authentication is complete. The edge's
     // report may have arrived while the signature was in flight; if it has not
     // arrived yet, the report's own arrival sends the manifest.
-    let browser_address =
-        crate::network::signaling_browser_address(network_state, effective_peer_id).await;
+    let browser_address = match candidate {
+        Some(candidate) => Some(candidate.browser_address),
+        None => crate::network::signaling_browser_address(network_state, effective_peer_id).await,
+    };
     if let Some(peer) = peers.get_mut(effective_peer_id) {
         if browser_address.is_some() {
             peer.browser_address = browser_address;
         }
+        // On signaling, also when flight 1 rode a direct connection: that
+        // connection's control stream carries its upgrade next.
         emit_webtransport_manifest(wt_state, network_state, peer, None).await;
     }
     true
@@ -687,9 +801,13 @@ pub(crate) fn is_authenticated_peer(peers: &PeerMap, peer_id: &str) -> bool {
     peers.get(peer_id).is_some_and(|peer| peer.authenticated)
 }
 
+/// Refuse flight 1. On a direct connection the refusal is silence: the owner
+/// loop closes a connection whose flight went unanswered, and the client
+/// takes the flight to the edge.
 async fn reject_session_auth(
     network_state: &Arc<RwLock<NetworkState>>,
     peer_id: &str,
+    candidate: Option<&Arc<crate::edge_candidate::CandidateReply>>,
     diagnostic: &str,
 ) -> bool {
     warn!(
@@ -697,6 +815,9 @@ async fn reject_session_auth(
         reason = diagnostic,
         "hybrid session authentication rejected"
     );
+    if candidate.is_some() {
+        return false;
+    }
     let reject = DaemonSignal::AuthFailed {
         reason: "session_rejected".into(),
     };
@@ -1335,6 +1456,7 @@ mod tests {
             &mut parked,
             &test_static(),
             &completion_tx,
+            None,
         )
         .await;
 
@@ -1453,6 +1575,7 @@ mod tests {
                 &mut parked,
                 &test_static(),
                 &completion_tx,
+                None,
             )
             .await
         );
@@ -1540,6 +1663,7 @@ mod tests {
                 &mut parked,
                 &test_static(),
                 &completion_tx,
+                None,
             )
             .await
         );
@@ -1563,6 +1687,108 @@ mod tests {
             peers[BROWSER_ID].browser_address,
             Some(observed),
             "the browser address must be the edge-validated path"
+        );
+        event_output
+            .shutdown()
+            .await
+            .expect("event output shutdown");
+    }
+
+    #[tokio::test]
+    async fn a_genesis_on_a_direct_connection_is_answered_there_or_not_at_all() {
+        let fixture = session_auth_fixture();
+        let authority = Some(fixture.authority);
+        let authorization = Some(fixture.authorization);
+        let identity = Some(fixture.identity);
+        let network_state = Arc::new(RwLock::new(NetworkState::new()));
+        let wt_state = direct_wt_state(BROWSER_ID);
+        let (event_tx, mut event_output, _captured_events) = test_capturing_event_sink();
+        let (terminal_event_tx, _terminal_event_rx) = crossbeam_channel::unbounded();
+        let terminal = TerminalState::new(80, 24, terminal_event_tx);
+        let mut peers = HashMap::new();
+        let mut parked = ParkedPeers::new();
+        let (completion_tx, mut completion_rx) = tokio::sync::mpsc::channel(1);
+        let lan: std::net::IpAddr = "192.168.1.30".parse().unwrap();
+        let (control, mut written) = tokio::sync::mpsc::channel(4);
+        let direct = crate::edge_candidate::CandidateReply::direct(lan, control);
+
+        // A flight for no offer is refused in silence: the owner loop closes the
+        // connection, and no signature work ran.
+        let mut forged = fixture.message.clone();
+        forged.session_id = "another-session".into();
+        assert!(
+            !handle_session_auth(
+                &Arc::from(BROWSER_ID),
+                &forged,
+                &authority,
+                &authorization,
+                &Some(Arc::clone(&wt_state)),
+                &network_state,
+                &event_tx,
+                &mut peers,
+                &terminal,
+                1.0,
+                &identity,
+                Some(&fixture.pending),
+                &mut parked,
+                &test_static(),
+                &completion_tx,
+                Some(&direct),
+            )
+            .await
+        );
+        assert!(!direct.answered());
+        assert!(written.try_recv().is_err());
+        assert!(peers.is_empty());
+
+        // The offered flight is owed its answer on the same connection.
+        assert!(
+            !handle_session_auth(
+                &Arc::from(BROWSER_ID),
+                &fixture.message,
+                &authority,
+                &authorization,
+                &Some(Arc::clone(&wt_state)),
+                &network_state,
+                &event_tx,
+                &mut peers,
+                &terminal,
+                1.0,
+                &identity,
+                Some(&fixture.pending),
+                &mut parked,
+                &test_static(),
+                &completion_tx,
+                Some(&direct),
+            )
+            .await
+        );
+        assert!(direct.answered(), "a proven flight keeps its connection");
+        assert_eq!(peers[BROWSER_ID].browser_address, Some(lan));
+        let completion = completion_rx.recv().await.expect("signature completion");
+        assert!(
+            finish_identity_signature(
+                completion,
+                &Some(Arc::clone(&wt_state)),
+                &network_state,
+                &event_tx,
+                &mut peers,
+                &mut parked,
+                2.0,
+                &test_static()
+            )
+            .await
+        );
+        let Ok(crate::network::peer::ReliablePayload::Heap(bytes)) = written.try_recv() else {
+            panic!("session_ready on the direct connection");
+        };
+        assert!(matches!(
+            DaemonSignal::parse(&bytes),
+            Some(DaemonSignal::SessionReady { .. })
+        ));
+        assert!(
+            written.try_recv().is_err(),
+            "the manifest stays on signaling"
         );
         event_output
             .shutdown()
@@ -1603,7 +1829,8 @@ mod tests {
                     Some(&fixture.pending),
                     &mut parked,
                     &test_static(),
-                    &completion_tx
+                    &completion_tx,
+                    None,
                 )
                 .await
             );

@@ -728,7 +728,12 @@ the same way: in memory across recoveries, and by the main thread as `merkur:las
 the daemon it belongs to, for a cold start (`Action::RememberDirect` writes and clears it). An
 issuance dials it beside its three lanes. The dial carries nothing until the session is
 authenticated; then it runs the ordinary upgrade, so the session reaches its direct path without
-waiting for a manifest and its race. A race that adopted a path first closes it.
+waiting for a manifest and its race. A race that adopted a path first closes it. When the dial
+completes its handshake before signaling, genesis flight 1 rides it instead: the daemon finds the
+browser by the server's pending offer of that exact session, nonce and key, answers flight 2 on
+the dial, and flight 3 and the upgrade follow there. Signaling attaches as usual and carries the
+data claims once up. A refusal on the dial is silence and closes it; the client then sends flight 1
+on signaling.
 
 After Noise, the browser sends each data connection's `data_attach` nonce claim on
 signaling and its HELLO on the data connection in the same flight. The nonce ACK establishes

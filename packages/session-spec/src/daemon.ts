@@ -181,6 +181,33 @@ export class Daemon {
     this.peer(peerId).offer = offer;
   }
 
+  /**
+   * §9.10, §12.2 step 1 on a direct attachment: genesis flight 1 names no browser, so it is for
+   * the peer holding an offer of exactly its session, nonce and key, or for none.
+   */
+  offerPeer(text: string): string | undefined {
+    let message: ClientMessage;
+    try {
+      message = parseClientMessage(text);
+    } catch (error) {
+      if (!(error instanceof SpecError)) throw error;
+      return undefined;
+    }
+    if (message.type !== 'session_auth') return undefined;
+    for (const [peerId, peer] of this.peers) {
+      const offer = peer.offer;
+      if (
+        offer !== undefined &&
+        offer.sessionId === message.session_id &&
+        ctEqual(offer.clientNonce, message.client_nonce) &&
+        ctEqual(offer.ek, message.encapsulation_key)
+      ) {
+        return peerId;
+      }
+    }
+    return undefined;
+  }
+
   private readonly openCandidates = new Set<string>();
 
   closeCandidate(id: string): void {

@@ -1648,6 +1648,7 @@ async fn run(host: Host) -> Result<(), Box<dyn std::error::Error>> {
                 let peer_id = Arc::clone(&completion.peer_id);
                 let Some(pending) = registry.peers.get(&*peer_id).and_then(|peer| peer.pending_identity_signature.as_ref()).filter(|pending| completion.matches(pending)) else { continue; };
                 let ingress = pending.ingress.clone();
+                let reply = pending.reply.clone();
                 if let Some(ingress) = &ingress
                     && !is_current_ingress_generation(&wt_state, &registry.edge_dials, &peer_id, PeerTransport::Edge, ingress.generation, Some(ingress)).await {
                     if let Some(peer) = registry.peers.get_mut(&*peer_id) { peer.pending_identity_signature = None; }
@@ -1658,6 +1659,9 @@ async fn run(host: Host) -> Result<(), Box<dyn std::error::Error>> {
                     &mut registry.parked, now_ms_since(start_instant), &daemon_static,
                 ).await;
                 release_edge_preauth_lease(&mut registry.edge_dials, &peer_id, ingress.as_ref(), authenticated);
+                if let Some(reply) = reply {
+                    settle_direct_genesis(&mut registry, &wt_state, &peer_id, &reply, authenticated).await;
+                }
             }
             _ = assets::COMPLETED.notified() => {
                 assets::reap(&mut registry.peers, &terminal, now_ms_since(start_instant));
@@ -3006,16 +3010,20 @@ async fn run(host: Host) -> Result<(), Box<dyn std::error::Error>> {
                         && !is_webtransport_upgrade_ctrl_message(&msg, &registry.wt_temp_to_real)
                     {
                         let record = direct_candidate_record(
-                            &msg.peer_node_id, &msg.payload, &mut registry.direct_candidates, &wt_state,
+                            &msg.peer_node_id, &msg.payload, &mut registry.direct_candidates,
+                            &registry.edge_dials, &wt_state,
                         ).await;
                         let refuse = match record {
                             Some((browser, reply, first)) => {
                                 let now_ms = now_ms_since(start_instant);
+                                let offer = registry.edge_dials
+                                    .get(&*browser)
+                                    .map(|state| state.pending_request.clone());
                                 let action = handle_signaling_message(
                                     &browser, &msg.peer_node_id, &msg.payload, &session_authority,
                                     &user_authorization, &wt_state, &network_state, &event_tx,
                                     &mut rebind_telemetry, &mut registry, &mut terminal, now_ms,
-                                    &daemon_identity, None, &daemon_static,
+                                    &daemon_identity, offer.as_ref(), &daemon_static,
                                     now_ms - last_control_lease_at_ms
                                         < session::policy::SessionPolicy::REBIND_CONTROL_FRESHNESS_MS as f64,
                                     &identity_completion_tx, Some(&reply),
@@ -5119,6 +5127,7 @@ async fn handle_signaling_message(
                 parked,
                 daemon_static,
                 identity_completion_tx,
+                candidate.filter(|candidate| candidate.is_direct()),
             )
             .await;
         }
@@ -5493,11 +5502,14 @@ async fn handle_noise_final(
         // left before Noise completed, when router admission, which binds an
         // E2E-ready session, could not be queued, so a browser on another
         // network would never be offered a helper candidate.
+        // A rebind's candidate holds the successor's manifest until it is
+        // published. A genesis final that rode a direct connection leaves it
+        // on signaling: that connection's control stream carries its upgrade.
         crate::session::wt_upgrade_flow::emit_webtransport_manifest(
             wt_state,
             network_state,
             peer,
-            candidate,
+            candidate.filter(|candidate| is_rebind || !candidate.is_direct()),
         )
         .await;
     }
@@ -7025,6 +7037,7 @@ async fn direct_candidate_record(
     temp_peer_id: &Arc<str>,
     payload: &[u8],
     direct_candidates: &mut HashMap<Arc<str>, DirectCandidate>,
+    edge_dials: &HashMap<String, EdgeDialState>,
     wt_state: &Option<Arc<RwLock<WebTransportState>>>,
 ) -> Option<(Arc<str>, Arc<edge_candidate::CandidateReply>, bool)> {
     let signal = ClientSignal::admit(payload).ok()?;
@@ -7033,17 +7046,23 @@ async fn direct_candidate_record(
             signal,
             ClientSignal::SessionRebind(_)
                 | ClientSignal::RebindFinal(_)
+                | ClientSignal::NoiseFinal(_)
                 | ClientSignal::SessionRebindReconcile(_)
                 | ClientSignal::SessionRenew(_)
         )
         .then(|| (Arc::clone(&known.browser), Arc::clone(&known.reply), false));
     }
     let browser = if let ClientSignal::SessionRebind(message) = &signal {
-        &message.browser_node_id
+        message.browser_node_id.clone()
     } else if let ClientSignal::SessionRebindReconcile(message) = &signal {
-        &message.browser_node_id
+        message.browser_node_id.clone()
     } else if let ClientSignal::SessionRenew(message) = &signal {
-        &message.browser_node_id
+        message.browser_node_id.clone()
+    } else if let ClientSignal::SessionAuth(message) = &signal {
+        // Flight 1 names no browser: it is the one the server's offer of this
+        // exact session, nonce and key was made for. No offer, no answer, and
+        // nothing costlier than this comparison ran.
+        session_offer_browser(edge_dials, message)?
     } else {
         return None;
     };
@@ -7059,7 +7078,7 @@ async fn direct_candidate_record(
             state.sessions.get(&**temp_peer_id)?.remote_address().ip(),
         )
     };
-    let browser: Arc<str> = Arc::from(browser.as_str());
+    let browser: Arc<str> = Arc::from(browser);
     let reply = edge_candidate::CandidateReply::direct(address, control);
     direct_candidates.insert(
         Arc::clone(temp_peer_id),
@@ -7069,6 +7088,70 @@ async fn direct_candidate_record(
         },
     );
     Some((browser, reply, true))
+}
+
+/// The browser the server offered genesis flight `message` to: the pending
+/// offer of exactly its session, nonce and key.
+fn session_offer_browser(
+    edge_dials: &HashMap<String, EdgeDialState>,
+    message: &merkur_wire::signaling::SessionAuth,
+) -> Option<String> {
+    let nonce =
+        decode_canonical_array::<{ merkur_e2e::SESSION_NONCE_BYTES }>(&message.client_nonce)
+            .ok()?;
+    let key = decode_canonical_array::<{ merkur_e2e::ML_KEM_ENCAPSULATION_KEY_BYTES }>(
+        &message.encapsulation_key,
+    )
+    .ok()?;
+    edge_dials
+        .iter()
+        .find(|(_, state)| {
+            state
+                .pending_request
+                .matches(&message.session_id, &nonce, &key)
+        })
+        .map(|(browser, _)| browser.clone())
+}
+
+/// Flight 2 of a genesis that rode a direct connection was answered, or
+/// failed. Answered, the edge dial's pre-auth lease goes; failed, the
+/// connection closes, so the client takes its flight to the edge.
+async fn settle_direct_genesis(
+    registry: &mut PeerRegistry,
+    wt_state: &Option<Arc<RwLock<WebTransportState>>>,
+    peer_id: &str,
+    reply: &Arc<edge_candidate::CandidateReply>,
+    authenticated: bool,
+) {
+    if authenticated {
+        if let Some(session_id) = registry
+            .peers
+            .get(peer_id)
+            .map(|peer| peer.signal_session_id.clone())
+        {
+            release_direct_preauth_lease(&mut registry.edge_dials, peer_id, &session_id);
+        }
+        return;
+    }
+    let Some(temp_peer_id) = registry
+        .direct_candidates
+        .iter()
+        .find(|(_, candidate)| Arc::ptr_eq(&candidate.reply, reply))
+        .map(|(temp_peer_id, _)| Arc::clone(temp_peer_id))
+    else {
+        return;
+    };
+    if let (Some(wt), Some(connection_id)) =
+        (wt_state, webtransport::connection_id_of(&temp_peer_id))
+    {
+        webtransport::close_peer_if_current(
+            wt,
+            &temp_peer_id,
+            connection_id,
+            b"direct-genesis-failed",
+        )
+        .await;
+    }
 }
 
 /// A candidate's carrier ended: an attempt it owned ends with it, so a
@@ -7501,6 +7584,29 @@ fn release_edge_preauth_lease(
     {
         return false;
     }
+    clear_preauth_lease(state);
+    true
+}
+
+/// A session authenticated on its direct connection is no longer
+/// unauthenticated at the edge either: its dial's pre-auth lease goes, as
+/// signaling's would.
+fn release_direct_preauth_lease(
+    edge_dials: &mut HashMap<String, EdgeDialState>,
+    peer_id: &str,
+    session_id: &str,
+) -> bool {
+    let Some(state) = edge_dials
+        .get_mut(peer_id)
+        .filter(|state| state.session_id == session_id && state.lifecycle.preauth_lease.is_some())
+    else {
+        return false;
+    };
+    clear_preauth_lease(state);
+    true
+}
+
+fn clear_preauth_lease(state: &mut EdgeDialState) {
     state.lifecycle.preauth_lease = None;
     state.lifecycle.signaling_redial_available = true;
     state.lifecycle.interactive_redial_available = true;
@@ -7509,7 +7615,6 @@ fn release_edge_preauth_lease(
     // rather than inheriting a ceiling grown during the gap it just closed.
     state.lifecycle.redial_backoff = edge_tunnel::EdgeConnectBackoff::new();
     state.lifecycle.redial_due_at_ms = None;
-    true
 }
 
 fn accept_edge_attach(

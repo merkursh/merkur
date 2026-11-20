@@ -449,12 +449,14 @@ enum Phase {
     Issuing {
         pending: Box<PendingAuth>,
     },
-    /// The lanes dial while the delegate signs; flight 1 leaves on the
-    /// signaling lane once both are done.
+    /// The lanes dial while the delegate signs; flight 1 leaves once both are
+    /// done, on signaling or the remembered direct connection, whichever is
+    /// up first (`carrier`), and flight 3 follows it there.
     Dialing {
         unsigned: Option<Unsigned>,
         bound: Option<Box<BoundAuth>>,
-        flight: Option<ClientSignal>,
+        flight: Option<Box<ClientSignal>>,
+        carrier: Option<ConnId>,
     },
     Established(Box<Established>),
     Closed,
@@ -591,6 +593,10 @@ struct Lanes {
     /// Signaling is an edge candidate whose generation another carrier
     /// committed: it carries nothing until its join is answered.
     joining: Option<Join>,
+    /// Signaling closed. A data attachment that connects after it is
+    /// retired; one that connects before signaling first came up waits for
+    /// it to carry its claim.
+    signaling_ended: bool,
 }
 
 struct Join {
@@ -939,27 +945,20 @@ impl Session {
             self.publish_recovery(bound_phase);
             let flight_phase = self.recovery.phase(
                 now_ms,
-                if self.lanes.as_ref().is_some_and(|lanes| lanes.signaling_up) {
+                if self.flight_carrier().is_some() {
                     RecoveryPhase::AuthWritten
                 } else {
                     RecoveryPhase::AuthQueued
                 },
             );
             self.publish_recovery(flight_phase);
-            if let Some(lanes) = self.lanes.as_ref().filter(|lanes| lanes.signaling_up) {
-                self.actions.push_back(Action::SendReliable {
-                    conn: lanes.signaling,
-                    channel: CHANNEL_SIGNALING,
-                    payload: flight.to_json().into_bytes(),
-                });
-                self.actions
-                    .push_back(Action::Status(Status::Authenticating));
-            }
             self.phase = Phase::Dialing {
                 unsigned: None,
                 bound: Some(Box::new(bound)),
-                flight: Some(flight),
+                flight: Some(Box::new(flight)),
+                carrier: None,
             };
+            self.send_flight_one();
             return;
         }
         let Some(state) = self.renewal.as_mut() else {
@@ -2284,6 +2283,7 @@ impl Session {
             data,
             relay_paused: false,
             joining: None,
+            signaling_ended: false,
         });
         self.phase = Phase::Dialing {
             unsigned: Some(Unsigned {
@@ -2293,6 +2293,7 @@ impl Session {
             }),
             bound: None,
             flight: None,
+            carrier: None,
         };
     }
 
@@ -2319,20 +2320,26 @@ impl Session {
             // The host writes a dial's preface as it opens it.
             let carrier = self.recovery.phase(now_ms, RecoveryPhase::PrefaceSent);
             self.publish_recovery(carrier);
-            if let Phase::Dialing {
-                flight: Some(flight),
-                ..
-            } = &self.phase
-            {
-                self.actions.push_back(Action::SendReliable {
-                    conn,
-                    channel: CHANNEL_SIGNALING,
-                    payload: flight.to_json().into_bytes(),
-                });
-                self.actions
-                    .push_back(Action::Status(Status::Authenticating));
+            if self.send_flight_one() {
                 let written = self.recovery.phase(now_ms, RecoveryPhase::AuthWritten);
                 self.publish_recovery(written);
+            }
+            // A genesis the direct connection carried authenticated before
+            // signaling came up: the data claims ride it now.
+            if let (Phase::Established(_), Some(lanes)) = (&self.phase, self.lanes.as_mut()) {
+                let conns = [lanes.interactive, lanes.bulk];
+                for (index, lane) in lanes.data.iter_mut().enumerate() {
+                    if lane.up && lane.counterpart.is_none() && lane.next_hello_ms.is_none() {
+                        Self::push_hello(
+                            &mut self.actions,
+                            lanes.signaling,
+                            conns[index],
+                            index,
+                            lane,
+                            now_ms,
+                        );
+                    }
+                }
             }
             return;
         }
@@ -2343,11 +2350,15 @@ impl Session {
         } else {
             return;
         };
-        if matches!(self.phase, Phase::Established(_)) && !lanes.signaling_up {
+        if matches!(self.phase, Phase::Established(_))
+            && !lanes.signaling_up
+            && lanes.signaling_ended
+        {
             return;
         }
         lanes.data[index].up = true;
-        if matches!(self.phase, Phase::Established(_)) {
+        // Its claim rides signaling; before signaling is up, it waits for it.
+        if matches!(self.phase, Phase::Established(_)) && lanes.signaling_up {
             let data_conn = conn;
             Self::push_hello(
                 &mut self.actions,
@@ -2666,9 +2677,10 @@ impl Session {
             }
             _ => {}
         }
-        if let (Phase::Dialing { bound, .. }, DaemonSignal::SessionReady { .. }) =
+        if let (Phase::Dialing { bound, carrier, .. }, DaemonSignal::SessionReady { .. }) =
             (&mut self.phase, &signal)
         {
+            let carrier = *carrier;
             // Verified before the attempt is consumed: an answer that is not
             // the daemon's for this request leaves it waiting for the real one.
             let Some(verified) = bound
@@ -2681,9 +2693,14 @@ impl Session {
             match bound.complete(verified) {
                 Ok(done) => {
                     let lanes = self.lanes.as_mut().expect("dialing owns lanes");
+                    // Flight 3 follows flight 1.
+                    let (conn, channel) = match carrier {
+                        Some(conn) if conn != lanes.signaling => (conn, CHANNEL_CTRL),
+                        _ => (lanes.signaling, CHANNEL_SIGNALING),
+                    };
                     self.actions.push_back(Action::SendReliable {
-                        conn: lanes.signaling,
-                        channel: CHANNEL_SIGNALING,
+                        conn,
+                        channel,
                         payload: done.noise_final.to_json().into_bytes(),
                     });
                     // Unacknowledged input is rebased onto the new
@@ -2826,6 +2843,10 @@ impl Session {
     fn on_direct_dial_connected(&mut self, now_ms: u64, conn: ConnId, entropy: &mut impl Entropy) {
         if let Some(dial) = self.issuance_dial.as_mut().filter(|dial| dial.conn == conn) {
             dial.connected = true;
+            if self.send_flight_one() {
+                let written = self.recovery.phase(now_ms, RecoveryPhase::AuthWritten);
+                self.publish_recovery(written);
+            }
             return self.upgrade_issuance_dial(now_ms);
         }
         if let Some(dial) = self
@@ -2948,6 +2969,9 @@ impl Session {
     /// connection's upgrade challenge, which the daemon sends behind its
     /// rebind answer there.
     fn on_proof(&mut self, now_ms: u64, conn: ConnId, payload: &[u8], entropy: &mut impl Entropy) {
+        if matches!(self.phase, Phase::Dialing { carrier: Some(carrier), .. } if carrier == conn) {
+            return self.on_signal(now_ms, payload, entropy);
+        }
         if self
             .lanes
             .as_ref()
@@ -3139,6 +3163,42 @@ impl Session {
         }
     }
 
+    /// The carrier flight 1 can leave on now: signaling, else the issuance's
+    /// connected direct dial.
+    fn flight_carrier(&self) -> Option<(ConnId, u8)> {
+        if let Some(lanes) = self.lanes.as_ref().filter(|lanes| lanes.signaling_up) {
+            return Some((lanes.signaling, CHANNEL_SIGNALING));
+        }
+        self.issuance_dial
+            .as_ref()
+            .filter(|dial| dial.connected)
+            .map(|dial| (dial.conn, CHANNEL_CTRL))
+    }
+
+    /// Flight 1 leaves once, on the first carrier up; whether it left now.
+    fn send_flight_one(&mut self) -> bool {
+        let Some((conn, channel)) = self.flight_carrier() else {
+            return false;
+        };
+        let Phase::Dialing {
+            flight: Some(flight),
+            carrier: carrier @ None,
+            ..
+        } = &mut self.phase
+        else {
+            return false;
+        };
+        *carrier = Some(conn);
+        self.actions.push_back(Action::SendReliable {
+            conn,
+            channel,
+            payload: flight.to_json().into_bytes(),
+        });
+        self.actions
+            .push_back(Action::Status(Status::Authenticating));
+        true
+    }
+
     /// A direct connection inside its upgrade, or a rebind's direct dial.
     fn unadopted_direct(&self, conn: ConnId) -> bool {
         self.direct.upgrading(conn) || self.is_direct_dial(conn)
@@ -3164,6 +3224,13 @@ impl Session {
             .take_if(|dial| dial.conn == conn)
             .is_some()
         {
+            // Flight 1 it carried goes to signaling instead.
+            if let Phase::Dialing { carrier, .. } = &mut self.phase
+                && *carrier == Some(conn)
+            {
+                *carrier = None;
+                self.send_flight_one();
+            }
             return;
         }
         let Some(candidate) = self.candidate.as_mut() else {
@@ -3269,6 +3336,7 @@ impl Session {
                 nonce: candidate.nonce,
                 request: None,
             }),
+            signaling_ended: false,
         });
         if via_direct && candidate.connected {
             self.send_join();
@@ -3789,6 +3857,7 @@ impl Session {
             let retire_unconfirmed =
                 matches!(self.phase, Phase::Established(_)) && lanes.signaling_up;
             lanes.signaling_up = false;
+            lanes.signaling_ended = true;
             // A new data attachment needs its claim on signaling. Once that
             // carrier is gone, only recovery can provide one; spending dials
             // on the incumbent delays the candidate in browser admission.
