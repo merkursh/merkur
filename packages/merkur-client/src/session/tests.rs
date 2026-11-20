@@ -115,7 +115,7 @@ fn authenticating() -> Harness {
         delegation,
     );
 
-    session.connect(0, daemon.id, &mut entropy);
+    session.connect(0, daemon.id, None, &mut entropy);
     let actions = drain(&mut session);
     assert_eq!(actions[0], Action::Status(Status::Connecting));
     let Action::RequestIssuance(request) = &actions[1] else {
@@ -142,7 +142,7 @@ fn authenticating() -> Harness {
                 lane,
                 url,
                 cert_hashes,
-                preface: bytes,
+                preface: Some(bytes),
                 candidate: false,
             } = action
             else {
@@ -190,6 +190,73 @@ fn authenticating() -> Harness {
 }
 
 #[test]
+fn a_cold_connect_holds_the_remembered_edge_open_while_the_server_answers() {
+    let (delegation, daemon, binding) = account();
+    let issued = issuance(&daemon, binding);
+    let mut entropy = Counter(0);
+    let mut session = Session::new(
+        Config {
+            browser_node_id: BROWSER_NODE_ID.into(),
+            relay_only: false,
+        },
+        delegation,
+    );
+    let edge = EdgeHint::remembered(&issued.edge_wt_url, &issued.edge_cert_hashes);
+    assert!(
+        edge.is_some(),
+        "the host's copy of an issuance's edge reads back"
+    );
+    session.connect(0, daemon.id, edge, &mut entropy);
+    let actions = drain(&mut session);
+    let [
+        Action::Status(Status::Connecting),
+        Action::RequestIssuance(_),
+        held @ ..,
+    ] = &actions[..]
+    else {
+        panic!("the request leaves first: {actions:?}");
+    };
+    let held: Vec<(ConnId, EdgeLane)> = held
+        .iter()
+        .map(|action| {
+            let Action::Dial {
+                conn,
+                lane,
+                preface: None,
+                ..
+            } = action
+            else {
+                panic!("a held dial, got {action:?}");
+            };
+            (*conn, *lane)
+        })
+        .collect();
+    assert_eq!(
+        held.iter().map(|(_, lane)| *lane).collect::<Vec<_>>(),
+        EdgeLane::ALL
+    );
+    session.handle(NOW, Event::Issued(Some(issued)), &mut entropy);
+    let attached: Vec<ConnId> = drain(&mut session)
+        .iter()
+        .map(|action| {
+            let Action::Preface {
+                conn,
+                preface: bytes,
+            } = action
+            else {
+                panic!("the issuance attaches its held lanes, got {action:?}");
+            };
+            assert_eq!(preface(bytes).attachment, RoutingAttachment::Primary);
+            *conn
+        })
+        .collect();
+    assert_eq!(
+        attached,
+        held.iter().map(|(conn, _)| *conn).collect::<Vec<_>>()
+    );
+}
+
+#[test]
 fn a_signature_the_delegate_did_not_make_fails_closed_before_flight_one() {
     let (delegation, daemon, binding) = account();
     let mut entropy = Counter(0);
@@ -200,7 +267,7 @@ fn a_signature_the_delegate_did_not_make_fails_closed_before_flight_one() {
         },
         delegation,
     );
-    session.connect(0, daemon.id, &mut entropy);
+    session.connect(0, daemon.id, None, &mut entropy);
     drain(&mut session);
     session.handle(
         NOW,
@@ -246,7 +313,7 @@ fn a_signer_that_never_answers_ends_the_attempt_and_its_late_answer_is_dropped()
         },
         delegation,
     );
-    session.connect(0, daemon.id, &mut entropy);
+    session.connect(0, daemon.id, None, &mut entropy);
     drain(&mut session);
     session.handle(
         NOW,
@@ -1150,7 +1217,7 @@ fn a_refused_or_mismatched_issuance_closes_the_session() {
         },
         delegation,
     );
-    session.connect(0, "daemon-2", &mut entropy);
+    session.connect(0, "daemon-2", None, &mut entropy);
     drain(&mut session);
     session.handle(
         NOW,
@@ -1162,7 +1229,7 @@ fn a_refused_or_mismatched_issuance_closes_the_session() {
         vec![Action::Status(Status::Closed(CloseReason::IssuanceFailed))]
     );
 
-    session.connect(0, "daemon-2", &mut entropy);
+    session.connect(0, "daemon-2", None, &mut entropy);
     drain(&mut session);
     session.handle(NOW, Event::Issued(None), &mut entropy);
     assert_eq!(
@@ -1488,7 +1555,9 @@ fn suspend_retires_carriers_and_work_but_keeps_unacknowledged_input() {
         vec![(&build::press('s')[..], false)]
     );
     assert!(harness.session.issued.is_none());
-    harness.session.connect(0, "daemon", &mut harness.entropy);
+    harness
+        .session
+        .connect(0, "daemon", None, &mut harness.entropy);
     let actions = drain(&mut harness.session);
     assert!(
         actions

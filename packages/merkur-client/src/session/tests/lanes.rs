@@ -6,7 +6,8 @@ use merkur_edge_protocol::SpliceControlEvent;
 
 use super::*;
 
-/// The data dials in `actions`.
+/// The data dials in `actions` that attach at once; a candidate's successor
+/// lanes are only held open beside it.
 fn data_dials(actions: &[Action]) -> Vec<(ConnId, EdgeLane)> {
     actions
         .iter()
@@ -14,6 +15,7 @@ fn data_dials(actions: &[Action]) -> Vec<(ConnId, EdgeLane)> {
             Action::Dial {
                 conn,
                 lane,
+                preface: Some(_),
                 candidate: false,
                 ..
             } => Some((*conn, *lane)),
@@ -567,6 +569,7 @@ fn report_data_delivery(name: &str, actions: &[Action], ready: bool, daemon: &mu
                 Action::RequestIssuance(_)
                 | Action::RequestRenewal(_)
                 | Action::Dial { .. }
+                | Action::Preface { .. }
                 | Action::DialDirect { .. }
                 | Action::SendProof { .. }
                 | Action::SendInputDatagram { .. }

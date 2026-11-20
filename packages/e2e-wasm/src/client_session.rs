@@ -9,7 +9,7 @@ use merkur_client::{
     issuance::{Issuance, RenewalCapability},
     liveness::PathKind,
     session::{
-        Action, Config, ConnId, DisplayResume, Event, Session, Status,
+        Action, Config, ConnId, DisplayResume, EdgeHint, Event, Session, Status,
         geometry::GeometryStatus,
         graphics::{FinitePart, GraphicsAsset, GraphicsDemand, GraphicsPhase, MAX_DEMANDS},
     },
@@ -102,9 +102,21 @@ impl ClientSession {
     pub fn suspend(&mut self, now: f64) {
         self.session.suspend(time(now).unwrap_or(0));
     }
-    pub fn connect(&mut self, now: f64, daemon_id: &str) {
-        self.session
-            .connect(time(now).unwrap_or(0), daemon_id, &mut BrowserEntropy);
+    /// `edge_url` and `edge_cert_hashes` are the last issuance's for this
+    /// daemon the page kept, or empty.
+    pub fn connect(
+        &mut self,
+        now: f64,
+        daemon_id: &str,
+        edge_url: &str,
+        edge_cert_hashes: Vec<String>,
+    ) {
+        self.session.connect(
+            time(now).unwrap_or(0),
+            daemon_id,
+            EdgeHint::remembered(edge_url, &edge_cert_hashes),
+            &mut BrowserEntropy,
+        );
     }
     /// How long the page's handshake admission held `conn` before its dial.
     pub fn dial_admitted(&mut self, conn: u64, waited_ms: f64) {
@@ -501,11 +513,20 @@ impl ClientSession {
                     merkur_wire::protocol::EdgeLane::Bulk => 2,
                 };
                 self.words[3] = u32::from(candidate);
-                self.bytes.extend_from_slice(&preface);
+                // A held dial: its preface follows as code 23.
+                self.words[4] = u32::from(preface.is_none());
+                if let Some(preface) = preface {
+                    self.bytes.extend_from_slice(&preface);
+                }
                 *self.metadata =
                     serde_json::json!({ "url": url, "certHashes": cert_hashes, "admission": 0 })
                         .to_string();
                 3
+            }
+            Action::Preface { conn, preface } => {
+                self.conn(conn);
+                self.bytes.extend_from_slice(&preface);
+                23
             }
             Action::DialDirect {
                 conn,

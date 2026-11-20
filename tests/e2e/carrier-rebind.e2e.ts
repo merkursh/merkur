@@ -86,10 +86,12 @@ async function observeBrowserCarriers(
           }
           // Keep either outcome uncertain until the next carrier: otherwise a
           // predecessor ACK can resolve a dropped final before the test cuts it.
-          const candidate = [...carriers];
-          if (candidate.length !== 1 || candidate[0] === undefined)
-            throw new Error('an uncertain final must hold one real candidate');
-          uncertainCarrier = candidate[0];
+          // The candidate is the first carrier dialed after the old ones closed;
+          // its successor's two data lanes are held open after it.
+          const [candidate, ...held] = carriers;
+          if (candidate === undefined || held.length !== 2)
+            throw new Error('an uncertain final must hold one real candidate and its two lanes');
+          uncertainCarrier = candidate;
           Reflect.set(globalThis, '__rebindDropInbound', true);
           if (mode === 'drop') return Promise.resolve();
         }

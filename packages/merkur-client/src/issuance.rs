@@ -85,12 +85,18 @@ impl Issuance {
 
     /// The SHA-256 certificate hashes the edge's TLS certificate must match.
     pub fn cert_hashes(&self) -> Vec<[u8; 32]> {
-        self.edge_cert_hashes
-            .iter()
-            .filter_map(|hash| standard_base64_decode(hash))
-            .filter_map(|bytes| bytes.try_into().ok())
-            .collect()
+        decode_cert_hashes(&self.edge_cert_hashes)
     }
+}
+
+/// Base64 SHA-256 certificate hashes as an issuance states them; any other
+/// entry is dropped.
+pub(crate) fn decode_cert_hashes(hashes: &[String]) -> Vec<[u8; 32]> {
+    hashes
+        .iter()
+        .filter_map(|hash| standard_base64_decode(hash))
+        .filter_map(|bytes| bytes.try_into().ok())
+        .collect()
 }
 
 /// `POST` with the account access token: a fresh capability for an existing

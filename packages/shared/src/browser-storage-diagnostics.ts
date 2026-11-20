@@ -24,6 +24,7 @@ export const BROWSER_STORAGE_TARGETS = [
   'typing_diagnostics',
   'notifications',
   'last_device',
+  'last_edge',
   'delegation_vault',
   'receiver_profiles',
   'unlisted',

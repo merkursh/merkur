@@ -132,14 +132,22 @@ pub struct Carrier {
     tasks: Vec<tokio::task::JoinHandle<()>>,
 }
 
+/// The routing preface an edge dial attaches with: known when it dials, or
+/// named by the session once the held connection is wanted.
+pub enum Preface {
+    Known(Vec<u8>),
+    Held(tokio::sync::oneshot::Receiver<Vec<u8>>),
+}
+
 impl Carrier {
-    /// Dials `url` and attaches with `preface`. A `candidate` also opens its
+    /// Dials `url` and attaches with `preface` once the session names it: a
+    /// held dial completes its handshake first. A `candidate` also opens its
     /// proof stream. The driver activates I/O after accepting the carrier.
     pub async fn dial(
         conn: ConnId,
         url: &str,
         cert_hashes: &[[u8; 32]],
-        preface: &[u8],
+        preface: Preface,
         candidate: bool,
         origin: &str,
         inbound: InboundSender,
@@ -159,13 +167,19 @@ impl Carrier {
             .connect(connect_options(url, origin))
             .await
             .map_err(|error| error.to_string())?;
+        let preface = match preface {
+            Preface::Known(preface) => preface,
+            Preface::Held(named) => named
+                .await
+                .map_err(|withdrawn| format!("the session withdrew the held dial: {withdrawn}"))?,
+        };
         let (mut send, recv) = connection
             .open_bi()
             .await
             .map_err(|error| error.to_string())?
             .await
             .map_err(|error| error.to_string())?;
-        send.write_all(preface)
+        send.write_all(&preface)
             .await
             .map_err(|error| error.to_string())?;
         let (proof, proof_stream) = if candidate {
@@ -772,7 +786,7 @@ mod tests {
                     ConnId(1),
                     &url,
                     &cert_hashes,
-                    b"!",
+                    Preface::Known(b"!".to_vec()),
                     false,
                     "https://account.example",
                     inbound

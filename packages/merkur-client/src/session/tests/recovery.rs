@@ -16,7 +16,7 @@ fn candidate_dial(actions: &[Action]) -> (ConnId, String) {
             Action::Dial {
                 conn,
                 lane: EdgeLane::Signaling,
-                preface: bytes,
+                preface: Some(bytes),
                 candidate: true,
                 ..
             } => {
@@ -77,7 +77,49 @@ pub(super) fn escalate(harness: &mut Harness) -> ConnId {
             .any(|action| matches!(action, Action::Close { .. } | Action::Status(_))),
         "a lapse evicts nothing: {actions:?}"
     );
-    candidate_dial(&actions).0
+    let candidate = candidate_dial(&actions).0;
+    assert_eq!(
+        held_dials(&actions),
+        [
+            (ConnId(candidate.0 + 1), EdgeLane::Interactive),
+            (ConnId(candidate.0 + 2), EdgeLane::Bulk)
+        ],
+        "the successor's data lanes open beside it, unprefaced"
+    );
+    candidate
+}
+
+/// The dials in `actions` held open without a preface, with their lanes.
+pub(super) fn held_dials(actions: &[Action]) -> Vec<(ConnId, EdgeLane)> {
+    actions
+        .iter()
+        .filter_map(|action| {
+            if let Action::Dial {
+                conn,
+                lane,
+                preface: None,
+                candidate: false,
+                ..
+            } = action
+            {
+                Some((*conn, *lane))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// The candidate's held data lanes, which close with it.
+fn held_closes(candidate: ConnId) -> [Action; 2] {
+    [
+        Action::Close {
+            conn: ConnId(candidate.0 + 1),
+        },
+        Action::Close {
+            conn: ConnId(candidate.0 + 2),
+        },
+    ]
 }
 
 /// Candidate attached, `session_rebind` sent: the daemon's answer and hold.
@@ -113,6 +155,7 @@ fn a_candidate_publishes_only_on_the_commit_acknowledgement() {
     );
 
     let candidate = escalate(&mut harness);
+    let held_lanes = [ConnId(candidate.0 + 1), ConnId(candidate.0 + 2)];
     let (rebound, in_flight) = rebind(&mut harness, candidate, NOW + 1_040);
     deliver_proof(&mut harness, NOW + 1_050, candidate, &rebound);
     let sent = proofs(&drain(&mut harness.session), candidate);
@@ -136,25 +179,33 @@ fn a_candidate_publishes_only_on_the_commit_acknowledgement() {
     // The successor is the session's next display lineage: the viewer claims
     // its grid to the daemon, which waits for that claim.
     assert!(actions.contains(&Action::DisplayFence(DisplayFence { lineage: 2 })));
-    let dials: Vec<(ConnId, EdgeLane)> = actions
+    // The data lanes held open beside the candidate attach now, and only now.
+    assert!(
+        !actions
+            .iter()
+            .any(|action| matches!(action, Action::Dial { .. })),
+        "the held lanes attach without a dial: {actions:?}"
+    );
+    let attached: Vec<(ConnId, String)> = actions
         .iter()
         .filter_map(|action| match action {
-            Action::Dial {
+            Action::Preface {
                 conn,
-                lane,
                 preface: bytes,
-                candidate: false,
-                ..
             } => {
-                assert_eq!(preface(bytes).attachment, RoutingAttachment::Primary);
-                Some((*conn, *lane))
+                let preface = preface(bytes);
+                assert_eq!(preface.attachment, RoutingAttachment::Primary);
+                Some((*conn, preface.session_id))
             }
             _ => None,
         })
         .collect();
-    let [(interactive, EdgeLane::Interactive), (bulk, EdgeLane::Bulk)] = dials[..] else {
-        panic!("fresh data attachments: {actions:?}");
+    let [(interactive, ref first), (bulk, ref second)] = attached[..] else {
+        panic!("the held data lanes attach: {actions:?}");
     };
+    assert_eq!(*first, EdgeLane::Interactive.routing_id("session-1"));
+    assert_eq!(*second, EdgeLane::Bulk.routing_id("session-1"));
+    assert_eq!(held_lanes, [interactive, bulk]);
     assert!(!harness.session.is_ready());
     harness.signaling = candidate;
     harness.interactive = interactive;
@@ -255,9 +306,14 @@ fn incumbent_progress_before_the_final_retires_the_candidate() {
         },
         &mut harness.entropy,
     );
+    let [held_interactive, held_bulk] = held_closes(candidate);
     assert_eq!(
         drain(&mut harness.session),
-        vec![Action::Close { conn: candidate }]
+        vec![
+            Action::Close { conn: candidate },
+            held_interactive,
+            held_bulk
+        ]
     );
     assert!(harness.session.is_ready());
 }
@@ -275,10 +331,13 @@ fn a_candidate_lost_after_its_final_is_reconciled_on_the_next() {
         .session
         .handle(NOW + 1_060, closed(first), &mut harness.entropy);
     // Losing the candidate is a failed attempt, and the host hears of it.
+    let [held_interactive, held_bulk] = held_closes(first);
     assert_eq!(
         drain(&mut harness.session),
         vec![
             Action::Close { conn: first },
+            held_interactive,
+            held_bulk,
             Action::RetryScheduled { failures: 1 }
         ]
     );
@@ -451,11 +510,106 @@ fn an_authenticated_refusal_falls_back_to_a_fresh_issuance() {
         assert!(actions.contains(&Action::Close { conn }), "{actions:?}");
     }
     assert!(actions.contains(&Action::Status(Status::Reconnecting)));
-    let Some(Action::RequestIssuance(request)) = actions.last() else {
+    let [.., Action::RequestIssuance(request), _, _, _] = &actions[..] else {
         panic!("{actions:?}");
     };
     let superseded = request.supersedes_issuance_id.as_ref().expect("supersedes");
     assert_ne!(*superseded, request.issuance_id);
+    // The issuance's lanes open to the session's edge while the server
+    // answers, after its request has left.
+    let held: Vec<EdgeLane> = held_dials(&actions[actions.len() - 3..])
+        .into_iter()
+        .map(|(_, lane)| lane)
+        .collect();
+    assert_eq!(held, EdgeLane::ALL);
+}
+
+/// A refused rebind reissues; the lanes it held to the session's edge.
+fn reissue_with_held_lanes() -> (Harness, [ConnId; 3]) {
+    let (mut harness, _) = ready();
+    let candidate = escalate(&mut harness);
+    let (_, in_flight) = rebind(&mut harness, candidate, NOW + 1_040);
+    let refusal = harness.lineage.refuse(&in_flight, "policy");
+    deliver_proof(&mut harness, NOW + 1_050, candidate, &refusal);
+    let held = held_dials(&drain(&mut harness.session));
+    let [(signaling, _), (interactive, _), (bulk, _)] = held[..] else {
+        panic!("{held:?}");
+    };
+    (harness, [signaling, interactive, bulk])
+}
+
+#[test]
+fn a_held_lane_that_failed_is_dialed_afresh_when_the_issuance_arrives() {
+    let (mut harness, [signaling, interactive, bulk]) = reissue_with_held_lanes();
+    harness.session.handle(
+        NOW + 1_060,
+        Event::DialFailed(signaling),
+        &mut harness.entropy,
+    );
+    assert_eq!(
+        drain(&mut harness.session),
+        [],
+        "a held lane fails silently"
+    );
+    let (_, daemon, binding) = account();
+    harness.session.handle(
+        NOW + 1_070,
+        Event::Issued(Some(issuance(&daemon, binding))),
+        &mut harness.entropy,
+    );
+    let actions = drain(&mut harness.session);
+    let [
+        Action::Dial {
+            lane: EdgeLane::Signaling,
+            preface: Some(_),
+            ..
+        },
+        Action::Preface { conn: first, .. },
+        Action::Preface { conn: second, .. },
+    ] = &actions[..]
+    else {
+        panic!("{actions:?}");
+    };
+    assert_eq!([*first, *second], [interactive, bulk]);
+}
+
+#[test]
+fn an_issuance_naming_another_edge_closes_the_held_lanes_and_dials_its_own() {
+    let (mut harness, held) = reissue_with_held_lanes();
+    let (_, daemon, binding) = account();
+    let mut moved = issuance(&daemon, binding);
+    moved.edge_wt_url = "https://edge-2.merkur.example:4433".into();
+    harness.session.handle(
+        NOW + 1_070,
+        Event::Issued(Some(moved)),
+        &mut harness.entropy,
+    );
+    let actions = drain(&mut harness.session);
+    assert!(
+        !actions
+            .iter()
+            .any(|action| matches!(action, Action::Preface { .. })),
+        "a held lane attached elsewhere: {actions:?}"
+    );
+    let dialed: Vec<&str> = actions
+        .iter()
+        .filter_map(|action| {
+            if let Action::Dial {
+                url,
+                preface: Some(_),
+                ..
+            } = action
+            {
+                Some(url.as_str())
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(dialed, ["https://edge-2.merkur.example:4433"; 3]);
+    for conn in held {
+        assert!(actions.contains(&Action::Close { conn }), "{actions:?}");
+    }
 }
 
 #[test]
@@ -507,7 +661,12 @@ fn a_candidate_the_edge_holds_no_daemon_for_reissues() {
     );
     let actions = drain(&mut harness.session);
     assert_eq!(actions[0], Action::Close { conn: candidate });
-    assert!(matches!(actions.last(), Some(Action::RequestIssuance(_))));
+    assert!(
+        actions
+            .iter()
+            .any(|action| matches!(action, Action::RequestIssuance(_))),
+        "{actions:?}"
+    );
 }
 
 #[test]
@@ -1116,15 +1275,17 @@ fn finish_initial_retry(harness: &mut Harness, now_ms: u64) {
         Event::Issued(Some(issuance(&daemon_identity, binding))),
         &mut harness.entropy,
     );
-    let dials = drain(&mut harness.session);
-    let conns: Vec<_> = dials
+    // A retry after an earlier issuance held its lanes open to that edge,
+    // and the issuance attaches them; before any, it dials them.
+    let attached = drain(&mut harness.session);
+    let conns: Vec<_> = attached
         .iter()
         .filter_map(|action| match action {
-            Action::Dial { conn, .. } => Some(*conn),
+            Action::Preface { conn, .. } | Action::Dial { conn, .. } => Some(*conn),
             _ => None,
         })
         .collect();
-    assert_eq!(conns.len(), 3);
+    assert_eq!(conns.len(), 3, "{attached:?}");
     (harness.signaling, harness.interactive, harness.bulk) = (conns[0], conns[1], conns[2]);
     harness.session.handle(
         now_ms + 1,
@@ -1163,7 +1324,9 @@ fn finish_initial_retry(harness: &mut Harness, now_ms: u64) {
 #[test]
 fn initial_account_request_failure_recovers_with_fresh_authority() {
     let mut harness = authenticating();
-    harness.session.connect(0, "daemon-1", &mut harness.entropy);
+    harness
+        .session
+        .connect(0, "daemon-1", None, &mut harness.entropy);
     let first = drain(&mut harness.session)
         .into_iter()
         .find_map(|action| match action {
@@ -1203,7 +1366,9 @@ fn initial_authority_or_invalid_response_failure_never_retries() {
         (Event::Issued(None), CloseReason::IssuanceFailed),
     ] {
         let mut harness = authenticating();
-        harness.session.connect(0, "daemon-1", &mut harness.entropy);
+        harness
+            .session
+            .connect(0, "daemon-1", None, &mut harness.entropy);
         drain(&mut harness.session);
         harness.session.handle(NOW + 1, event, &mut harness.entropy);
         assert!(harness.session.is_closed());
@@ -1219,7 +1384,9 @@ fn initial_authority_or_invalid_response_failure_never_retries() {
 #[test]
 fn initial_invalid_binding_is_terminal_even_after_transport_recovery() {
     let mut harness = authenticating();
-    harness.session.connect(0, "daemon-1", &mut harness.entropy);
+    harness
+        .session
+        .connect(0, "daemon-1", None, &mut harness.entropy);
     drain(&mut harness.session);
     harness
         .session

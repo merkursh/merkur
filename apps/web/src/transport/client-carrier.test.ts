@@ -83,7 +83,7 @@ async function incomingCarrier(direct = false) {
   const carrier = await dialClientCarrier(
     'https://edge.example',
     [],
-    Uint8Array.of(7),
+    Promise.resolve(Uint8Array.of(7)),
     false,
     direct,
     {
@@ -434,7 +434,7 @@ test('edge retirement detaches until native readiness and rejected admissions se
     dialClientCarrier(
       'https://edge.example',
       [],
-      new Uint8Array(),
+      Promise.resolve(new Uint8Array()),
       false,
       false,
       events,
@@ -499,7 +499,7 @@ test('native datagram capacity and age remain host policy', async () => {
       dialClientCarrier(
         'https://edge.example',
         [],
-        new Uint8Array(),
+        Promise.resolve(new Uint8Array()),
         false,
         false,
         {
@@ -561,7 +561,7 @@ test('an idle persistent writer rejection retires its carrier without reopening 
     const carrier = await dialClientCarrier(
       'https://direct.example',
       [],
-      new Uint8Array(),
+      Promise.resolve(new Uint8Array()),
       false,
       true,
       {
@@ -591,7 +591,7 @@ test('an idle persistent writer rejection retires its carrier without reopening 
   }
 });
 
-test('the edge stopping the routing preface stream keeps the carrier open', async () => {
+test('a held dial opens no stream until its preface is named, and the edge stopping that stream keeps the carrier open', async () => {
   const original = Object.getOwnPropertyDescriptor(globalThis, 'WebTransport');
   const prefaces: WritableStreamDefaultController[] = [];
   const prefaceClosed: Promise<void>[] = [];
@@ -630,11 +630,12 @@ test('the edge stopping the routing preface stream keeps the carrier open', asyn
     }
   }
   Object.defineProperty(globalThis, 'WebTransport', { configurable: true, value: EdgeTransport });
+  const held = Promise.withResolvers<Uint8Array>();
   try {
-    const carrier = await dialClientCarrier(
+    const dialing = dialClientCarrier(
       'https://edge.example',
       [],
-      Uint8Array.of(7, 7),
+      held.promise,
       false,
       false,
       {
@@ -651,6 +652,11 @@ test('the edge stopping the routing preface stream keeps the carrier open', asyn
       },
       new AbortController().signal,
     );
+    // The handshake completes; nothing reaches the edge before the preface.
+    for (let turn = 0; turn < 8; turn += 1) await Promise.resolve();
+    expect(prefaces).toHaveLength(0);
+    held.resolve(Uint8Array.of(7, 7));
+    const carrier = await dialing;
     expect(written).toEqual([Uint8Array.of(7, 7)]);
     // What the edge's STOP_SENDING does to the preface stream's writer.
     prefaces[0]?.error(new Error('Received STOP_SENDING.'));
@@ -705,7 +711,7 @@ test('a promoted candidate outlives its proof bridge', async () => {
     const carrier = await dialClientCarrier(
       'https://edge.example',
       [],
-      Uint8Array.of(7),
+      Promise.resolve(Uint8Array.of(7)),
       true,
       false,
       {
@@ -780,7 +786,7 @@ test('stream credit settling after retirement cannot send its persistent prefix'
     const pending = dialClientCarrier(
       'https://direct.example',
       [],
-      new Uint8Array(),
+      Promise.resolve(new Uint8Array()),
       false,
       true,
       {
@@ -824,7 +830,7 @@ test('native readiness owns the handshake result even when channel binding fails
       dialClientCarrier(
         'https://203.0.113.1:49152',
         [],
-        new Uint8Array(),
+        Promise.resolve(new Uint8Array()),
         false,
         true,
         {
@@ -886,7 +892,7 @@ test('a retired started direct constructor cannot be refunded as unused', async 
       dialClientCarrier(
         'https://203.0.113.1:49152',
         [],
-        new Uint8Array(),
+        Promise.resolve(new Uint8Array()),
         false,
         true,
         events,
@@ -900,7 +906,7 @@ test('a retired started direct constructor cannot be refunded as unused', async 
     const dial = dialClientCarrier(
       'https://203.0.113.1:49152',
       [],
-      new Uint8Array(),
+      Promise.resolve(new Uint8Array()),
       false,
       true,
       events,

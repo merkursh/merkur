@@ -247,8 +247,8 @@
         }
       ],
       "followed": {
-        "sha256": "4f14cb1a48d9e135cbde07aaa0d4bcfa8a27db640805c706d60ab7d780e443c7",
-        "basis": "Client sends its already-signed renewal flight ahead of the rebind request on the same candidate stream, and the daemon arms the existing rebind window on a direct close using the existing classification; no message, transcript or receiver check changes. The rest is recovery telemetry."
+        "sha256": "97ffa79882480f774ee1bf472add04f9e484fb1b4d2480273893e33bfed1e0e9",
+        "basis": "Held dials open a connection before its routing preface is known and write the same preface, built from the same issuance fields, at the same protocol point it was dialed before (issuance lanes on Issued, successor data lanes after the verified commit). No message, transcript, MAC, KDF or receiver check changes."
       }
     },
     "merkur_rebind.spthy": {
@@ -456,8 +456,8 @@
         }
       ],
       "followed": {
-        "sha256": "cc01f4ac89bd485501ce4174f1da857ff2bfaa79b1b9c9f8f2d9a6a37c9facfe",
-        "basis": "Client sends its already-signed renewal flight ahead of the rebind request on the same candidate stream, and the daemon arms the existing rebind window on a direct close using the existing classification; no message, transcript or receiver check changes. The rest is recovery telemetry."
+        "sha256": "562706cfa659f046bc22b8e6d4a4d1947d2e6c7c4d3a19f42a3d86fe15a4cade",
+        "basis": "Held dials open a connection before its routing preface is known and write the same preface, built from the same issuance fields, at the same protocol point it was dialed before (issuance lanes on Issued, successor data lanes after the verified commit). No message, transcript, MAC, KDF or receiver check changes."
       }
     }
   }

@@ -23,7 +23,7 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use crate::account::AccountError;
-use crate::carrier::{Carrier, Finite, Inbound};
+use crate::carrier::{Carrier, Finite, Inbound, Preface};
 use crate::issuer::Issuer;
 
 mod output;
@@ -306,13 +306,15 @@ async fn drive_session(
     // Dials the session still wants; one it closed while dialing is dropped
     // on arrival.
     let mut dialing: Vec<ConnId> = Vec::new();
+    // Held dials waiting for the preface the session attaches them with.
+    let mut prefaces: HashMap<ConnId, tokio::sync::oneshot::Sender<Vec<u8>>> = HashMap::new();
 
     let mut input_released = 0;
     let mut ready_lease = None;
     let mut ingress_leases: [Option<crate::credit::Lease>; 2] = [None, None];
     let mut issuance_refused = None;
     session.enable_native_traversal();
-    session.connect(now_ms(), daemon_id, &mut entropy);
+    session.connect(now_ms(), daemon_id, None, &mut entropy);
     'driver: loop {
         if output.is_closed() {
             break 'driver;
@@ -353,6 +355,7 @@ async fn drive_session(
         }
         while let Some(Action::Close { conn }) = session.poll_close_action(now_ms()) {
             dialing.retain(|pending| *pending != conn);
+            prefaces.remove(&conn);
             carriers.remove(&conn);
             writes.retire(conn);
             owned_tasks.abort(TaskOwner::Dial(conn));
@@ -377,6 +380,8 @@ async fn drive_session(
                 let _ = tasks.send(Task::Signed(id, signature)).await;
             });
         }
+        // A held dial that failed waits for no preface.
+        prefaces.retain(|conn, _| dialing.contains(conn));
         while let Some(action) = session.poll_available_io_action() {
             match action {
                 Action::RequestIssuance(request) => {
@@ -406,6 +411,14 @@ async fn drive_session(
                         Some(port) => with_port(&url, port),
                         None => Some(url),
                     };
+                    let preface = match preface {
+                        Some(preface) => Preface::Known(preface),
+                        None => {
+                            let (attach, named) = tokio::sync::oneshot::channel();
+                            prefaces.insert(conn, attach);
+                            Preface::Held(named)
+                        }
+                    };
                     let (tasks, carrier_events) = (tasks.clone(), carrier_events.clone());
                     let origin = issuer.origin().to_owned();
                     owned_tasks.spawn(TaskOwner::Dial(conn), async move {
@@ -415,7 +428,7 @@ async fn drive_session(
                                     conn,
                                     &url,
                                     &cert_hashes,
-                                    &preface,
+                                    preface,
                                     candidate,
                                     &origin,
                                     carrier_events,
@@ -504,8 +517,16 @@ async fn drive_session(
                         }
                     }
                 }
+                Action::Preface { conn, preface } => {
+                    if let Some(attach) = prefaces.remove(&conn) {
+                        // A dial that already ended reports that itself; its
+                        // preface then has nowhere to go.
+                        attach.send(preface).unwrap_or_default();
+                    }
+                }
                 Action::Close { conn } => {
                     dialing.retain(|pending| *pending != conn);
+                    prefaces.remove(&conn);
                     carriers.remove(&conn);
                     writes.retire(conn);
                     owned_tasks.abort(TaskOwner::Dial(conn));

@@ -624,8 +624,8 @@ attachment id under the registry lock before replacing the browser; a changed or
 attachment invalidates promotion. The edge strips the selection byte and relays the authenticated
 acknowledgement. Admission owns cancellation cleanup for the promoted browser until the response
 and proof ingress shutdown finish; a control-stream failure detaches that exact attachment.
-The browser verifies the acknowledgement before publishing successor Noise and activating its
-interactive and bulk prefaces.
+The browser verifies the acknowledgement before publishing successor Noise and writing the
+interactive and bulk prefaces on the data connections it held open beside the candidate.
 
 Proof records are limited to 64 KiB. The edge admits at most 64 concurrent proof tasks and two per
 daemon signaling attachment; the daemon admits two proof streams per signaling connection. Each
@@ -673,7 +673,21 @@ pacer.
 Signaling carries only channel `0x00`. Interactive carries datagrams, input, control, and
 reliable display until bulk is proven. Bulk isolates large reliable display commits from input.
 All three browser dials start in the same turn, signaling first; authentication never waits for
-data dials. After Noise, the browser sends each data connection's `data_attach` nonce claim on
+data dials.
+
+A connection can be opened before its preface is known and **held**: the client completes its
+QUIC and WebTransport handshake and writes nothing until the core names the preface
+(`Action::Dial` without a preface, then `Action::Preface`). The edge gives such a connection only a
+pending-pool place ([`apps/edge/README.md`](../apps/edge/README.md#before-the-ticket)). An issuance
+holds its three lanes to the edge the last issuance named (`EdgeHint`: in memory across recoveries,
+kept by the browser's main thread as `merkur:last-edge` for a cold start) while the server answers;
+a rebind candidate holds its successor's interactive and bulk lanes beside it. Only the attachment
+they were opened for takes them: the issuance's three lanes when the answer names that same edge
+and certificate hashes, the published successor's data lanes after its commit is verified. Writing
+a routing preface changes the edge's state, so no held connection writes one earlier; every other
+held connection closes.
+
+After Noise, the browser sends each data connection's `data_attach` nonce claim on
 signaling and its HELLO on the data connection in the same flight. The nonce ACK establishes
 interactive readiness directly; only bulk reports downstream delivery with `data_received` on
 signaling, so the daemon can admit reliable display to that lane.

@@ -26,6 +26,7 @@ export const STORAGE_NAMES = {
   typing_diagnostics: 'merkur-typing-diagnostics',
   notifications: 'merkur:terminal-notifications-enabled',
   last_device: 'merkur:last-device-id',
+  last_edge: 'merkur:last-edge',
   delegation_vault: 'merkur-auth',
   receiver_profiles: 'merkur-display-performance',
 } as const satisfies Record<

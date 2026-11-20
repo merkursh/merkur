@@ -1,4 +1,4 @@
-import { reportStorageFailure } from '@merkur/browser-storage';
+import { localValue, reportStorageFailure } from '@merkur/browser-storage';
 import type { TerminalUiEffect } from '@merkur/protocol';
 import type { RecoveryOutcome } from '@merkur/shared';
 // Thin main-side TerminalSession. The transport + session orchestration lives
@@ -22,9 +22,10 @@ import type { RecoveryOutcome } from '@merkur/shared';
 
 import { SESSION_ISSUANCE_REQUEST_TIMEOUT_MS } from '@merkur/config/reconnect-policy';
 import { createLogger } from '@merkur/logger';
-import type { BrowserUpgradeReport, SignalingStatus } from '@merkur/shared';
-import { Effect } from 'effect';
+import { type BrowserUpgradeReport, isRecord, type SignalingStatus } from '@merkur/shared';
+import { Effect, Predicate } from 'effect';
 import { isApiError } from './lib/api-error';
+import { STORAGE_NAMES } from './lib/storage-names';
 import type { LinkQualitySample } from './perf/link-quality-aggregator';
 import { mainPerfInterner, mainPerfWriter } from './perf/main-perf-writer';
 import {
@@ -59,6 +60,7 @@ import type { LinkActivitySnapshot } from './transport/link-activity';
 import {
   INPUT_AVAILABLE_EDGE,
   type MainToTransport,
+  type RememberedEdge,
   type RenewSessionRequest,
   type RenewSessionResult,
   type RequestSessionResult,
@@ -70,6 +72,25 @@ import {
 
 const logger = createLogger('transport-worker-client');
 const directDialAdmission = createDirectDialAdmission();
+/**
+ * The edge the last issuance named. The server anchors a daemon's sessions on
+ * one edge, so a session's lanes open there while it answers; the answer alone
+ * decides whether they attach. Every issuance overwrites it, from any tab.
+ */
+const lastEdge = localValue<RememberedEdge>(STORAGE_NAMES.last_edge, (value) => {
+  if (!isRecord(value)) return null;
+  const { url, certHashes } = value;
+  return Predicate.isString(url) &&
+    Array.isArray(certHashes) &&
+    certHashes.every(Predicate.isString)
+    ? { url, certHashes }
+    : null;
+});
+
+/** An answer's edge, unless it names no certificate hashes (a renewal with no live registration). */
+function rememberEdge(url: string, certHashes: readonly string[] | null): void {
+  if (certHashes !== null) lastEdge.write({ url, certHashes });
+}
 
 const MAX_INPUT_SEQ = 0xffff_ffff;
 
@@ -605,6 +626,7 @@ export function createTransportSession(
             AbortSignal.any([controller.signal, AbortSignal.timeout(sessionRequestTimeoutMs)]),
           );
           if (controller.signal.aborted || message.startId !== activeStartId) return;
+          rememberEdge(message.edgeWtUrl, result.edgeCertHashes);
           post({
             kind: 'renew_session_result',
             startId: message.startId,
@@ -727,6 +749,7 @@ export function createTransportSession(
             ),
           );
           if (controller.signal.aborted || message.startId !== activeStartId) return;
+          rememberEdge(result.edgeWtUrl, result.edgeCertHashes);
           issuanceSessions.set(message.issuanceId, result.sessionId);
           if (message.supersedesIssuanceId !== undefined) {
             knownSessionIssuanceIds.delete(message.supersedesIssuanceId);
@@ -1114,6 +1137,7 @@ export function createTransportSession(
           kind: 'start',
           startId,
           daemonId,
+          edge: lastEdge.read(),
           browserPeerId,
           userId: browserAuthorization.userId,
           delegationId: browserAuthorization.delegationId,

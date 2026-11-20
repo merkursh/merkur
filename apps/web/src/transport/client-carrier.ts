@@ -310,11 +310,16 @@ export interface ClientCarrier {
   close(): void;
 }
 
-/** Each write awaits native stream credit; no detached per-record write queue. */
+/**
+ * Each write awaits native stream credit; no detached per-record write queue.
+ * An edge carrier writes `preface` once both its handshake has completed and
+ * the preface is known: a held dial completes its handshake first, and ends
+ * without writing when its preface resolves to null.
+ */
 export async function dialClientCarrier(
   url: string,
   hashes: readonly (readonly number[])[],
-  preface: Uint8Array,
+  preface: Promise<Uint8Array | null>,
   candidate: boolean,
   direct: boolean,
   events: CarrierEvents,
@@ -461,13 +466,15 @@ export async function dialClientCarrier(
     await transport.ready;
     if (ended) throw new Error('terminal carrier dial retired');
     if (!direct) {
+      const routing = await preface;
+      if (routing === null || ended) throw new Error('terminal carrier dial retired');
       const stream = await transport.createBidirectionalStream();
       if (ended) throw new Error('terminal carrier ended');
       prefaceWriter = stream.writable.getWriter();
       // The edge stops reading once it has the preface (STOP_SENDING); only the
       // inbound half of this stream lives on, so its writer's end is not the carrier's.
       void prefaceWriter.closed.catch(() => undefined);
-      await prefaceWriter.write(preface);
+      await prefaceWriter.write(routing);
       run(
         (async () => {
           const reader = borrow(stream.readable);

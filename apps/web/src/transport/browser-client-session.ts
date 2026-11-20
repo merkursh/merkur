@@ -453,6 +453,11 @@ export function createBrowserClientSession(host: BrowserSessionHost) {
   }
 
   const pendingDials = new Map<bigint, AbortController>();
+  /**
+   * Held dials waiting for the preface the core attaches them with (code 23),
+   * or for null when the core closes one first.
+   */
+  const heldPrefaces = new Map<bigint, PromiseWithResolvers<Uint8Array | null>>();
 
   async function dial(
     owner: number,
@@ -461,10 +466,19 @@ export function createBrowserClientSession(host: BrowserSessionHost) {
     candidate: boolean,
     lane: number,
     metadata: { url: string; certHashes: readonly (readonly number[])[]; admission: number },
-    preface: Uint8Array,
+    preface: Promise<Uint8Array | null>,
   ): Promise<void> {
     const cancellation = new AbortController();
     pendingDials.set(conn, cancellation);
+    // A held dial the core closes before naming its preface ends there.
+    cancellation.signal.addEventListener(
+      'abort',
+      () => {
+        heldPrefaces.get(conn)?.resolve(null);
+        heldPrefaces.delete(conn);
+      },
+      { once: true },
+    );
     const admitted = Promise.withResolvers<void>();
     const receive = async (
       operation: (value: ClientSession) => void,
@@ -568,6 +582,7 @@ export function createBrowserClientSession(host: BrowserSessionHost) {
     } finally {
       admitted.resolve();
       if (pendingDials.get(conn) === cancellation) pendingDials.delete(conn);
+      heldPrefaces.delete(conn);
     }
   }
 
@@ -664,11 +679,23 @@ export function createBrowserClientSession(host: BrowserSessionHost) {
           certHashes: readonly (readonly number[])[];
           admission: number;
         };
-        const preface = actionBytes().slice();
+        let preface: Promise<Uint8Array | null>;
+        if (w[4] === 1) {
+          const held = Promise.withResolvers<Uint8Array | null>();
+          heldPrefaces.set(conn, held);
+          preface = held.promise;
+        } else {
+          preface = Promise.resolve(actionBytes().slice());
+        }
         carriers.set(conn, null);
         void dial(owner, conn, kind === 4, w[3] === 1, w[2] ?? 0, metadata, preface).catch(failed);
         break;
       }
+      case 23:
+        // A held dial's preface: it attaches once its handshake completes.
+        heldPrefaces.get(conn)?.resolve(actionBytes().slice());
+        heldPrefaces.delete(conn);
+        break;
       case 5:
       case 6: {
         const carrier = carriers.get(conn);
@@ -1181,7 +1208,12 @@ export function createBrowserClientSession(host: BrowserSessionHost) {
       released = session.released_input();
       if (viewport !== null) session.viewport(...viewport);
       session.focused(focused);
-      session.connect(performance.now(), message.daemonId);
+      session.connect(
+        performance.now(),
+        message.daemonId,
+        message.edge?.url ?? '',
+        message.edge?.certHashes.slice() ?? [],
+      );
       activity.start();
       publication.inputReady();
       await drive();

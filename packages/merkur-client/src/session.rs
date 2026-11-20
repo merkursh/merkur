@@ -111,14 +111,22 @@ pub enum Action {
     /// `preface` on its first bidirectional stream, and report splice events
     /// read from that stream's reverse direction. A `candidate` then opens a
     /// second bidirectional stream for proof records ([`Action::SendProof`],
-    /// [`Event::Proof`]).
+    /// [`Event::Proof`]). Without a `preface` the connection is held: the host
+    /// completes its handshake and writes nothing, reporting nothing but its
+    /// end, until [`Action::Preface`] names the preface it attaches with.
     Dial {
         conn: ConnId,
         lane: EdgeLane,
         url: String,
         cert_hashes: Vec<[u8; 32]>,
-        preface: Vec<u8>,
+        preface: Option<Vec<u8>>,
         candidate: bool,
+    },
+    /// The routing preface a held [`Action::Dial`] attaches with, written as
+    /// soon as its handshake completes; from here on it is any other dial.
+    Preface {
+        conn: ConnId,
+        preface: Vec<u8>,
     },
     /// Open a WebTransport connection straight to the daemon at `addr`,
     /// pinned to `cert_hash`, with a bidirectional stream per channel that
@@ -500,6 +508,58 @@ enum CandidateStage {
     },
 }
 
+/// The edge a session for this daemon attaches to: the newest issuance's, or
+/// what the host remembers of it before the first. It only decides where
+/// connections are opened ahead of their preface; the issuance that names the
+/// edge decides whether one is used.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EdgeHint {
+    pub url: String,
+    pub cert_hashes: Vec<[u8; 32]>,
+}
+
+impl EdgeHint {
+    /// The edge an earlier issuance named, as the host kept its `edgeWtUrl`
+    /// and `edgeCertHashes`; none without a URL or a hash to pin.
+    pub fn remembered(url: &str, cert_hashes: &[String]) -> Option<Self> {
+        let cert_hashes = crate::issuance::decode_cert_hashes(cert_hashes);
+        (!url.is_empty() && !cert_hashes.is_empty()).then(|| Self {
+            url: url.to_owned(),
+            cert_hashes,
+        })
+    }
+
+    fn of(issuance: &Issuance) -> Self {
+        Self {
+            url: issuance.edge_wt_url.clone(),
+            cert_hashes: issuance.cert_hashes(),
+        }
+    }
+}
+
+/// Connections opened to `edge` before the preface they attach with is
+/// known, one slot per lane (signaling, interactive, bulk), for the next
+/// issuance's lanes or a candidate's successor data lanes. Writing a routing
+/// preface changes the edge's state, so a held connection writes nothing
+/// until [`Session::attach`] takes it for the primary attachment it was
+/// opened for, to exactly that edge.
+struct HeldDials {
+    edge: EdgeHint,
+    conns: [Option<ConnId>; 3],
+}
+
+fn lane_slot(lane: EdgeLane) -> usize {
+    attempt_lane(lane) as usize
+}
+
+fn attempt_lane(lane: EdgeLane) -> AttemptLane {
+    match lane {
+        EdgeLane::Signaling => AttemptLane::Signaling,
+        EdgeLane::Interactive => AttemptLane::Interactive,
+        EdgeLane::Bulk => AttemptLane::Bulk,
+    }
+}
+
 struct Lanes {
     signaling: ConnId,
     interactive: ConnId,
@@ -555,6 +615,8 @@ pub struct Session {
     delegation: Arc<Delegation>,
     daemon_id: String,
     issued: Option<Box<Issuance>>,
+    edge_hint: Option<EdgeHint>,
+    held: Option<HeldDials>,
     phase: Phase,
     lanes: Option<Lanes>,
     next_conn: u64,
@@ -739,6 +801,8 @@ impl Session {
             delegation: delegation.into(),
             daemon_id: String::new(),
             issued: None,
+            edge_hint: None,
+            held: None,
             phase: Phase::Idle,
             lanes: None,
             next_conn: 1,
@@ -1048,7 +1112,9 @@ impl Session {
             self.pong_owed.retain(|(owner, _)| *owner != *conn);
             self.actions.retain(|action| {
                 !matches!(action,
-                Action::SendReliable { conn: owner, .. } | Action::SendProof { conn: owner, .. }
+                Action::SendReliable { conn: owner, .. }
+                | Action::SendProof { conn: owner, .. }
+                | Action::Preface { conn: owner, .. }
                 if owner == conn)
             });
             self.flush_reliable_owed(now_ms, CHANNEL_CTRL);
@@ -1240,6 +1306,8 @@ impl Session {
         self.heartbeat.stop();
         self.phase = Phase::Idle;
         self.issued = None;
+        // The host retires every carrier it holds, held ones too.
+        self.held = None;
         self.renewal = None;
         self.retry_at_ms = None;
         self.maintenance_ms = None;
@@ -1260,14 +1328,23 @@ impl Session {
         self.publish_recovery(ended);
     }
 
-    /// Start a fresh issuance for `daemon_id`.
-    pub fn connect(&mut self, now_ms: u64, daemon_id: &str, entropy: &mut impl Entropy) {
+    /// Start a fresh issuance for `daemon_id`. `edge` is the edge the host
+    /// last saw an issuance for that daemon name: its lanes open while the
+    /// server answers, and attach only if the answer names the same edge.
+    pub fn connect(
+        &mut self,
+        now_ms: u64,
+        daemon_id: &str,
+        edge: Option<EdgeHint>,
+        entropy: &mut impl Entropy,
+    ) {
         let ended = self.recovery.reset(now_ms, CancellationInitiator::Owner);
         self.publish_recovery(ended);
         self.perf_epoch = None;
         self.input_retry.cancel();
         self.quality = quality::Quality::default();
         self.daemon_id = daemon_id.to_string();
+        self.edge_hint = edge;
         self.recovering = false;
         self.failures = 0;
         self.backoff_delay_ms = 0;
@@ -1316,6 +1393,15 @@ impl Session {
                 client_nonce,
                 encapsulation_key,
             }));
+        // The server anchors a daemon's sessions on one edge: its three lanes
+        // complete their handshakes while it answers.
+        self.release_held();
+        if let Some(edge) = self.edge_hint.clone() {
+            for lane in [EdgeLane::Signaling, EdgeLane::Interactive, EdgeLane::Bulk] {
+                let conn = self.hold(&edge, lane);
+                self.recovery.dialed(conn, attempt_lane(lane));
+            }
+        }
         self.phase = Phase::Issuing {
             pending: Box::new(pending),
         };
@@ -1335,7 +1421,9 @@ impl Session {
             self.pong_owed.retain(|(owner, _)| *owner != *conn);
             self.actions.retain(|action| {
                 !matches!(action,
-                Action::SendReliable { conn: owner, .. } | Action::SendProof { conn: owner, .. }
+                Action::SendReliable { conn: owner, .. }
+                | Action::SendProof { conn: owner, .. }
+                | Action::Preface { conn: owner, .. }
                 if owner == conn)
             });
         }
@@ -1980,28 +2068,98 @@ impl Session {
         conn
     }
 
-    /// One edge attachment for the current issuance.
-    fn dial(&mut self, lane: EdgeLane, attachment: RoutingAttachment) -> ConnId {
-        let conn = self.next_conn_id();
+    /// The routing preface of `lane`'s `attachment` for the current issuance.
+    fn routing_preface(&self, lane: EdgeLane, attachment: RoutingAttachment) -> Vec<u8> {
         let issuance = self.issued.as_ref().expect("an issuance names the edge");
-        let candidate = matches!(attachment, RoutingAttachment::Candidate { .. });
-        let preface = RoutingPreface {
+        RoutingPreface {
             session_id: lane.routing_id(&issuance.session_id),
             role: Role::Browser,
             version: PREFACE_VERSION,
             attachment,
             daemon_id: issuance.daemon_id.clone(),
             ticket: issuance.edge_attach_ticket.clone(),
-        };
+        }
+        .encode()
+    }
+
+    /// One edge attachment for the current issuance.
+    fn dial(&mut self, lane: EdgeLane, attachment: RoutingAttachment) -> ConnId {
+        let candidate = matches!(attachment, RoutingAttachment::Candidate { .. });
+        let preface = self.routing_preface(lane, attachment);
+        let edge = EdgeHint::of(self.issued.as_ref().expect("an issuance names the edge"));
+        let conn = self.next_conn_id();
         self.actions.push_back(Action::Dial {
             conn,
             lane,
-            url: issuance.edge_wt_url.clone(),
-            cert_hashes: issuance.cert_hashes(),
-            preface: preface.encode(),
+            url: edge.url,
+            cert_hashes: edge.cert_hashes,
+            preface: Some(preface),
             candidate,
         });
         conn
+    }
+
+    /// The primary attachment of `lane` for a new issuance or a published
+    /// successor: the connection held open for it when that connection went
+    /// to the edge the issuance names, pinned to the same certificates, else a
+    /// fresh dial.
+    fn attach(&mut self, lane: EdgeLane) -> ConnId {
+        let edge = EdgeHint::of(self.issued.as_ref().expect("an issuance names the edge"));
+        let Some(conn) = self
+            .held
+            .as_mut()
+            .filter(|held| held.edge == edge)
+            .and_then(|held| held.conns[lane_slot(lane)].take())
+        else {
+            return self.dial(lane, RoutingAttachment::Primary);
+        };
+        let preface = self.routing_preface(lane, RoutingAttachment::Primary);
+        self.actions.push_back(Action::Preface { conn, preface });
+        conn
+    }
+
+    /// A connection to `edge` for `lane`, opened before its preface is known.
+    fn hold(&mut self, edge: &EdgeHint, lane: EdgeLane) -> ConnId {
+        let conn = self.next_conn_id();
+        let held = self.held.get_or_insert_with(|| HeldDials {
+            edge: edge.clone(),
+            conns: [None; 3],
+        });
+        debug_assert!(held.edge == *edge, "one edge holds connections at a time");
+        held.conns[lane_slot(lane)] = Some(conn);
+        self.actions.push_back(Action::Dial {
+            conn,
+            lane,
+            url: edge.url.clone(),
+            cert_hashes: edge.cert_hashes.clone(),
+            preface: None,
+            candidate: false,
+        });
+        conn
+    }
+
+    /// Closes every held connection no attachment took.
+    fn release_held(&mut self) {
+        let Some(held) = self.held.take() else {
+            return;
+        };
+        for conn in held.conns.into_iter().flatten() {
+            self.actions.push_back(Action::Close { conn });
+        }
+    }
+
+    /// A held connection ended before any attachment took it. Its lane dials
+    /// afresh when it is needed.
+    fn held_ended(&mut self, conn: ConnId) -> bool {
+        let Some(slot) = self
+            .held
+            .as_mut()
+            .and_then(|held| held.conns.iter_mut().find(|slot| **slot == Some(conn)))
+        else {
+            return false;
+        };
+        *slot = None;
+        true
     }
 
     fn on_issued(
@@ -2032,12 +2190,15 @@ impl Session {
         self.publish_recovery(issued);
         self.capability_expires_ms = Some(now_ms + issuance.session_token_expires_in_ms);
         let signature = self.request_signature(unsigned.proof().to_vec());
+        self.edge_hint = Some(EdgeHint::of(&issuance));
         self.issued = Some(issuance);
         // All three dials start in the same turn as the signature request,
         // signaling first; authentication never waits for the data dials.
-        let signaling = self.dial(EdgeLane::Signaling, RoutingAttachment::Primary);
-        let interactive = self.dial(EdgeLane::Interactive, RoutingAttachment::Primary);
-        let bulk = self.dial(EdgeLane::Bulk, RoutingAttachment::Primary);
+        // Connections held for this edge attach at once; any other edge's close.
+        let signaling = self.attach(EdgeLane::Signaling);
+        let interactive = self.attach(EdgeLane::Interactive);
+        let bulk = self.attach(EdgeLane::Bulk);
+        self.release_held();
         self.recovery.dialed(signaling, AttemptLane::Signaling);
         self.recovery.dialed(interactive, AttemptLane::Interactive);
         self.recovery.dialed(bulk, AttemptLane::Bulk);
@@ -2541,6 +2702,13 @@ impl Session {
             },
         );
         self.recovery.dialed(conn, AttemptLane::Signaling);
+        // The successor's data lanes complete their handshakes beside it, and
+        // attach only once its commit is verified (`publish`).
+        self.release_held();
+        if let Some(edge) = self.edge_hint.clone() {
+            self.hold(&edge, EdgeLane::Interactive);
+            self.hold(&edge, EdgeLane::Bulk);
+        }
         self.candidate = Some(Box::new(Candidate {
             conn,
             nonce,
@@ -2782,6 +2950,8 @@ impl Session {
         self.actions.push_back(Action::Close {
             conn: candidate.conn,
         });
+        // The successor's held data lanes go with it.
+        self.release_held();
         if let CandidateStage::Committing { successor, .. } = candidate.stage
             && let Phase::Established(established) = &mut self.phase
         {
@@ -2837,10 +3007,12 @@ impl Session {
             (self.next_conn_id(), self.next_conn_id())
         } else {
             (
-                self.dial(EdgeLane::Interactive, RoutingAttachment::Primary),
-                self.dial(EdgeLane::Bulk, RoutingAttachment::Primary),
+                self.attach(EdgeLane::Interactive),
+                self.attach(EdgeLane::Bulk),
             )
         };
+        // A paused relay leaves the held connections unused.
+        self.release_held();
         let mut data = [DataAttachment::default(), DataAttachment::default()];
         for lane in &mut data {
             lane.nonce = entropy.array();
@@ -2963,6 +3135,7 @@ impl Session {
             self.issued.as_mut(),
         ) {
             issued.edge_cert_hashes = hashes;
+            self.edge_hint = Some(EdgeHint::of(issued));
         }
         let Some(state) = self.renewal.as_mut() else {
             return;
@@ -3169,6 +3342,7 @@ impl Session {
             self.actions.push_back(Action::Status(Status::Reconnecting));
         }
         self.close_lanes();
+        self.release_held();
         self.phase = Phase::Idle;
         self.schedule_retry(now_ms, entropy);
     }
@@ -3183,6 +3357,9 @@ impl Session {
         egress_budget: bool,
         entropy: &mut impl Entropy,
     ) {
+        if self.held_ended(conn) {
+            return;
+        }
         self.recovery.lane(
             conn,
             if connected {
@@ -3232,7 +3409,9 @@ impl Session {
                     // An unpaired incumbent cannot finish its signaling claim.
                     // Remove unstarted dials before retirement is polled first.
                     self.actions.retain(|action| {
-                        !matches!(action, Action::Dial { conn: owner, .. } if *owner == data_conn)
+                        !matches!(action,
+                            Action::Dial { conn: owner, .. } | Action::Preface { conn: owner, .. }
+                            if *owner == data_conn)
                     });
                     lane.end_attachment();
                     self.actions.push_back(Action::Close { conn: data_conn });
@@ -3690,6 +3869,7 @@ impl Session {
         self.reset_direct(false);
         self.cancel_candidate();
         self.close_lanes();
+        self.release_held();
         self.phase = Phase::Closed;
         // Retirement is the only remaining I/O obligation. In particular, a
         // queued issuance must not mint authority after a terminal refusal.

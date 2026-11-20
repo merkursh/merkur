@@ -59,6 +59,12 @@ export interface RequestSessionResult {
   readonly edgeAttachTicket: string;
 }
 
+/** An issued session's edge, as the issuance named it. Not a secret. */
+export interface RememberedEdge {
+  readonly url: string;
+  readonly certHashes: readonly string[];
+}
+
 export interface RenewSessionRequest {
   readonly daemonId: string;
   readonly browserNodeId: string;
@@ -175,6 +181,12 @@ export type MainToTransport =
       kind: 'start';
       startId: number;
       daemonId: string;
+      /**
+       * The edge the last issuance this browser received named, or null: the
+       * session's lanes open there while the server answers, and attach only
+       * if the answer names the same edge.
+       */
+      edge: RememberedEdge | null;
       browserPeerId: string;
       userId: string;
       delegationId: string;
