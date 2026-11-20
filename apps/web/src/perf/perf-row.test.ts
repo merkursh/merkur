@@ -24,23 +24,25 @@ const AXIOM_FIELD_CEILING = 256;
 // attribution adds six: which edge connection closed, how, with what code and
 // after how long, and the session's network class.
 // Membership release diagnostics add one reason-bit field.
-// Attempt outcomes add fourteen fields.
+// Attempt outcomes add fifteen fields, the last which path the attempt took.
 // Presentation diagnostics add four: the gate bits, the frame age, one state
 // string for fence and grid shapes, and whether main took a first display.
 // A long animation frame adds five: its duration and where the time went;
-// 48 remain below the dataset ceiling.
-const FIELD_BUDGET = 208;
+// 47 remain below the dataset ceiling.
+const FIELD_BUDGET = 209;
 
 const SAMPLES: readonly TerminalPerfEvent[] = [
   {
     kind: 'recovery_outcome',
     atMs: 51.5,
+    ended: true,
     ownerId: '11111111-2222-3333-4444-555555555555',
     attemptId: 19,
     carrierId: 27,
     issuanceId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
     sessionId: '01234567-89ab-cdef-0123-456789abcdef',
     trigger: 'page-resumed',
+    path: 'rebind',
     phase: 'auth_written',
     endReason: 'auth_timeout',
     cancellationInitiator: 'attempt',

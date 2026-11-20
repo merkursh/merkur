@@ -3,6 +3,7 @@ import { promisify } from 'node:util';
 import { gunzip } from 'node:zlib';
 import {
   isRecoveryOutcomeRow,
+  RECOVERY_ROW_KINDS,
   spanAttributes,
   TRANSPORT_HEARTBEAT_INTERVAL_MS,
 } from '@merkur/shared';
@@ -228,7 +229,7 @@ async function readPerfBody(request: Request): Promise<Uint8Array<ArrayBuffer> |
         typeof row === 'object' &&
         row !== null &&
         'kind' in row &&
-        row.kind === 'recovery_outcome' &&
+        RECOVERY_ROW_KINDS.some((kind) => kind === row.kind) &&
         !isRecoveryOutcomeRow(row)
       )
         return null;

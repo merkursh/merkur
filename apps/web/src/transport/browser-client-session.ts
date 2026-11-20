@@ -6,11 +6,12 @@ import {
   encode,
   type TerminalUiEffect,
 } from '@merkur/protocol';
+import { isRecoveryOutcome } from '@merkur/shared/recovery-outcome';
 import { ClientSession } from '../../../../packages/e2e-wasm/pkg/e2e_wasm.js';
 import { loadBrowserSessionDelegation } from '../auth/delegation-vault';
 import { loadE2eWasmModule } from '../lib/e2e-wasm-module';
 import { createOwnedTimeout, yieldToFairTask } from '../lib/owned-scheduled-callback';
-import type { GraphicsAssetPhase } from '../perf/terminal-latency';
+import { type GraphicsAssetPhase, terminalPerfNowMs } from '../perf/terminal-latency';
 import { FRAME_KIND_CLIENT_INGRESS_BASE, type FrameRingWriter } from '../terminal/shared-ring';
 import {
   VIEWER_OUTPUT_SPACE_EDGE,
@@ -493,6 +494,11 @@ export function createBrowserClientSession(host: BrowserSessionHost) {
         direct,
         {
           handshake: (outcome) => claim?.settle(outcome),
+          // Known before the handshake starts, so told in that order.
+          admitted: (waitedMs) =>
+            void deliver(owner, conn, (value) => {
+              value.dial_admitted(conn, waitedMs);
+            }).catch(failed),
           splice: (json) =>
             receive((value) => {
               value.splice(performance.now(), conn, json);
@@ -871,6 +877,20 @@ export function createBrowserClientSession(host: BrowserSessionHost) {
     }
   }
 
+  /** One recovery attempt the core published, after a phase it reached or at its end. */
+  function reportRecovery(metadata: string, ended: boolean): void {
+    const outcome: unknown = JSON.parse(metadata);
+    if (isRecoveryOutcome(outcome)) events?.recoveryEvent(outcome, ended, terminalPerfNowMs());
+  }
+
+  /** A link the terminal asked to open, acknowledged so the core can admit the next. */
+  function openUrl(current: ClientSession, w: Uint32Array): void {
+    const epoch = w[0] ?? 0;
+    const seq = w[1] ?? 0;
+    events?.openUrl(epoch, seq, current.action_metadata());
+    current.acknowledge_open_url(epoch, seq);
+  }
+
   async function drain(owner: number, io: boolean): Promise<void> {
     while (active && owner === generation && session !== null) {
       releaseInput();
@@ -896,6 +916,9 @@ export function createBrowserClientSession(host: BrowserSessionHost) {
           // A recovery attempt failed; the next waits out its backoff.
           events?.retryScheduled(w[0] ?? 0);
           break;
+        case 22:
+          reportRecovery(session.action_metadata(), w[0] === 1);
+          break;
         case 12:
           metricsChanged = true;
           path = w[0] === 1 ? 'direct' : 'relay';
@@ -907,8 +930,7 @@ export function createBrowserClientSession(host: BrowserSessionHost) {
           await deliverGraphics(kind, w);
           break;
         case 16:
-          events?.openUrl(w[0] ?? 0, w[1] ?? 0, session.action_metadata());
-          session.acknowledge_open_url(w[0] ?? 0, w[1] ?? 0);
+          openUrl(session, w);
           break;
         case 19:
           host.observation(
@@ -1091,7 +1113,7 @@ export function createBrowserClientSession(host: BrowserSessionHost) {
     for (const cancellation of pendingDials.values()) cancellation.abort();
     pendingDials.clear();
     retireCarriers();
-    session?.suspend();
+    session?.suspend(performance.now());
     signalSpace();
     signalHostCredit();
     settleAsset('cancelled');
@@ -1159,7 +1181,7 @@ export function createBrowserClientSession(host: BrowserSessionHost) {
       released = session.released_input();
       if (viewport !== null) session.viewport(...viewport);
       session.focused(focused);
-      session.connect(message.daemonId);
+      session.connect(performance.now(), message.daemonId);
       activity.start();
       publication.inputReady();
       await drive();
@@ -1216,6 +1238,11 @@ export function createBrowserClientSession(host: BrowserSessionHost) {
     hint(): void {
       if (!active) return;
       session?.connectivity_hint(performance.now());
+      void drive().catch(failed);
+    },
+    resumed(): void {
+      if (!active) return;
+      session?.resumed(performance.now());
       void drive().catch(failed);
     },
     observation(frame: Uint8Array): boolean {

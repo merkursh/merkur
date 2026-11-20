@@ -3,6 +3,7 @@ import {
   RECOVERY_CANCEL_INITIATORS,
   RECOVERY_END_REASONS,
   RECOVERY_NATIVE_OUTCOMES,
+  RECOVERY_PATHS,
   RECOVERY_PHASES,
   RECOVERY_TRIGGERS,
   type RecoveryOutcome,
@@ -893,15 +894,14 @@ export function emitTransportState(
 }
 
 /**
- * One phase of a carrier recovery, with the evidence that produced it.
- *
- * Written from the transport worker, which owns the decision, so the trace
- * timestamps the decision rather than its downstream effects.
+ * One attempt to make the session ready, as the client core's ledger stated
+ * it: after a phase it reached, or at its end (`ended`).
  */
 export function emitRecoveryOutcome(
   writer: PerfRingWriter,
   atMs: number,
   outcome: RecoveryOutcome,
+  ended: boolean,
 ): void {
   writer.begin(PERF_KIND_RECOVERY_OUTCOME);
   writer.f64(0, atMs);
@@ -926,14 +926,16 @@ export function emitRecoveryOutcome(
     13,
     RECOVERY_PHASES.indexOf(outcome.phase) |
       (RECOVERY_END_REASONS.indexOf(outcome.endReason) << 8) |
-      (RECOVERY_CANCEL_INITIATORS.indexOf(outcome.cancellationInitiator) << 16),
+      (RECOVERY_CANCEL_INITIATORS.indexOf(outcome.cancellationInitiator) << 16) |
+      (RECOVERY_PATHS.indexOf(outcome.path) << 24),
   );
   writer.u32(14, outcome.retryIndex);
   writer.u32(
     15,
     RECOVERY_NATIVE_OUTCOMES.indexOf(outcome.signalingOutcome) |
       (RECOVERY_NATIVE_OUTCOMES.indexOf(outcome.interactiveOutcome) << 8) |
-      (RECOVERY_NATIVE_OUTCOMES.indexOf(outcome.bulkOutcome) << 16),
+      (RECOVERY_NATIVE_OUTCOMES.indexOf(outcome.bulkOutcome) << 16) |
+      (Number(ended) << 24),
   );
   writer.commit();
 }
@@ -1674,7 +1676,7 @@ export function encodePerfEvent(
       );
       return true;
     case 'recovery_outcome':
-      emitRecoveryOutcome(writer, event.atMs, event);
+      emitRecoveryOutcome(writer, event.atMs, event, event.ended);
       return true;
     case 'carrier_closed':
       emitCarrierClosed(
@@ -2165,6 +2167,65 @@ function readVisiblePredictions(record: PerfRecordView): number[] {
   return seqs;
 }
 
+/** The recovery record `emitRecoveryOutcome` wrote, or null when a member is out of range. */
+function decodeRecoveryOutcome(record: PerfRecordView, atMs: number): TerminalPerfEvent | null {
+  const trigger = memberAt(RECOVERY_TRIGGERS, record.f64(7));
+  const packed = record.u32(13);
+  const native = record.u32(15);
+  const phase = memberAt(RECOVERY_PHASES, packed & 255);
+  const endReason = memberAt(RECOVERY_END_REASONS, (packed >>> 8) & 255);
+  const cancellationInitiator = memberAt(RECOVERY_CANCEL_INITIATORS, (packed >>> 16) & 255);
+  const path = memberAt(RECOVERY_PATHS, packed >>> 24);
+  const signalingOutcome = memberAt(RECOVERY_NATIVE_OUTCOMES, native & 255);
+  const interactiveOutcome = memberAt(RECOVERY_NATIVE_OUTCOMES, (native >>> 8) & 255);
+  const bulkOutcome = memberAt(RECOVERY_NATIVE_OUTCOMES, (native >>> 16) & 255);
+  if (
+    trigger === null ||
+    path === null ||
+    phase === null ||
+    endReason === null ||
+    cancellationInitiator === null ||
+    signalingOutcome === null ||
+    interactiveOutcome === null ||
+    bulkOutcome === null
+  )
+    return null;
+  const uuid = (base: number): string => {
+    const hex = Array.from({ length: 4 }, (_, word) =>
+      record
+        .u32(base + word)
+        .toString(16)
+        .padStart(8, '0'),
+    ).join('');
+    return hex === '0'.repeat(32)
+      ? ''
+      : `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  };
+  return {
+    kind: 'recovery_outcome',
+    atMs,
+    ended: native >>> 24 === 1,
+    ownerId: uuid(1),
+    attemptId: record.f64(5),
+    carrierId: record.f64(6),
+    trigger,
+    path,
+    issuanceId: uuid(5),
+    sessionId: uuid(9),
+    phase,
+    endReason,
+    cancellationInitiator,
+    durationMs: record.f64(1),
+    capabilityRemainingMs: record.f64(2),
+    backoffDelayMs: record.f64(3),
+    handshakeAdmissionMs: record.f64(4),
+    retryIndex: record.u32(14),
+    signalingOutcome,
+    interactiveOutcome,
+    bulkOutcome,
+  };
+}
+
 /**
  * Decode one record.
  *
@@ -2203,59 +2264,8 @@ export function decodePerfEvent(
       if (merkurSessionId === null || networkType === null || effectiveType === null) return null;
       return { kind: 'session_bound', atMs, merkurSessionId, networkType, effectiveType };
     }
-    case PERF_KIND_RECOVERY_OUTCOME: {
-      const trigger = memberAt(RECOVERY_TRIGGERS, record.f64(7));
-      const packed = record.u32(13);
-      const native = record.u32(15);
-      const phase = memberAt(RECOVERY_PHASES, packed & 255);
-      const endReason = memberAt(RECOVERY_END_REASONS, (packed >>> 8) & 255);
-      const cancellationInitiator = memberAt(RECOVERY_CANCEL_INITIATORS, packed >>> 16);
-      const signalingOutcome = memberAt(RECOVERY_NATIVE_OUTCOMES, native & 255);
-      const interactiveOutcome = memberAt(RECOVERY_NATIVE_OUTCOMES, (native >>> 8) & 255);
-      const bulkOutcome = memberAt(RECOVERY_NATIVE_OUTCOMES, native >>> 16);
-      if (
-        trigger === null ||
-        phase === null ||
-        endReason === null ||
-        cancellationInitiator === null ||
-        signalingOutcome === null ||
-        interactiveOutcome === null ||
-        bulkOutcome === null
-      )
-        return null;
-      const uuid = (base: number): string => {
-        const hex = Array.from({ length: 4 }, (_, word) =>
-          record
-            .u32(base + word)
-            .toString(16)
-            .padStart(8, '0'),
-        ).join('');
-        return hex === '0'.repeat(32)
-          ? ''
-          : `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-      };
-      return {
-        kind: 'recovery_outcome',
-        atMs,
-        ownerId: uuid(1),
-        attemptId: record.f64(5),
-        carrierId: record.f64(6),
-        trigger,
-        issuanceId: uuid(5),
-        sessionId: uuid(9),
-        phase,
-        endReason,
-        cancellationInitiator,
-        durationMs: record.f64(1),
-        capabilityRemainingMs: record.f64(2),
-        backoffDelayMs: record.f64(3),
-        handshakeAdmissionMs: record.f64(4),
-        retryIndex: record.u32(14),
-        signalingOutcome,
-        interactiveOutcome,
-        bulkOutcome,
-      };
-    }
+    case PERF_KIND_RECOVERY_OUTCOME:
+      return decodeRecoveryOutcome(record, atMs);
     case PERF_KIND_CARRIER_CLOSED: {
       const lane = memberAt(CARRIER_LANES, record.u32(1));
       const source = memberAt(CARRIER_CLOSE_SOURCES, record.u32(2));

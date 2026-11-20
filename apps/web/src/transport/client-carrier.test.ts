@@ -88,6 +88,7 @@ async function incomingCarrier(direct = false) {
     direct,
     {
       handshake: () => {},
+      admitted: () => {},
       splice: async () => {},
       datagram: async (bytes) => {
         datagramReceived.resolve(bytes);
@@ -419,6 +420,7 @@ test('edge retirement detaches until native readiness and rejected admissions se
   });
   const events = {
     handshake: () => {},
+    admitted: () => {},
     splice: async () => {},
     reliable: async () => {},
     datagram: async () => {},
@@ -502,6 +504,7 @@ test('native datagram capacity and age remain host policy', async () => {
         false,
         {
           handshake: () => {},
+          admitted: () => {},
           splice: async () => {},
           reliable: async () => {},
           datagram: async () => {},
@@ -563,6 +566,7 @@ test('an idle persistent writer rejection retires its carrier without reopening 
       true,
       {
         handshake: () => {},
+        admitted: () => {},
         splice: async () => {},
         reliable: async () => {},
         datagram: async () => {},
@@ -635,6 +639,7 @@ test('the edge stopping the routing preface stream keeps the carrier open', asyn
       false,
       {
         handshake: () => {},
+        admitted: () => {},
         splice: async () => {},
         reliable: async () => {},
         datagram: async () => {},
@@ -705,6 +710,7 @@ test('a promoted candidate outlives its proof bridge', async () => {
       false,
       {
         handshake: () => {},
+        admitted: () => {},
         splice: async () => {},
         reliable: async () => {},
         datagram: async () => {},
@@ -779,6 +785,7 @@ test('stream credit settling after retirement cannot send its persistent prefix'
       true,
       {
         handshake: () => {},
+        admitted: () => {},
         splice: async () => {},
         reliable: async () => {},
         datagram: async () => {},
@@ -822,6 +829,7 @@ test('native readiness owns the handshake result even when channel binding fails
         true,
         {
           handshake: (outcome) => outcomes.push(outcome),
+          admitted: () => {},
           splice: async () => {},
           reliable: async () => {},
           datagram: async () => {},
@@ -863,6 +871,7 @@ test('a retired started direct constructor cannot be refunded as unused', async 
     handshake: (outcome: 'ready' | 'failed' | 'unused') => {
       outcomes.push(outcome);
     },
+    admitted: () => {},
     splice: async () => {},
     reliable: async () => {},
     datagram: async () => {},

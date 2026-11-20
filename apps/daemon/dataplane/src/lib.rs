@@ -4800,7 +4800,8 @@ async fn handle_direct_webtransport_disconnected_event(
         );
         return true;
     }
-    let still_alive = if let Some(peer) = peers.get_mut(&*real_id) {
+    let now_ms = now_ms_since(start_instant);
+    let (edge_alive, held) = if let Some(peer) = peers.get_mut(&*real_id) {
         // This event passed the exact connection-id fence above, so no ACK can
         // now arrive solely from that direct owner. Retire its display attempts
         // before the edge-alive fast return; edge and dual provenance remains
@@ -4813,11 +4814,23 @@ async fn handle_direct_webtransport_disconnected_event(
         info!(
             "direct WebTransport lane down: {peer_id} (real: {real_id}, reason: {reason}); edge_alive={edge_alive}"
         );
-        edge_alive
+        // The last path just went: the same decision the liveness sweep makes
+        // when every path falls quiet. A window already armed keeps the peer,
+        // and a lineage worth keeping arms one, so a session the browser held
+        // on its direct path survives the gap exactly as a relayed one does.
+        (
+            edge_alive,
+            edge_alive || session::liveness::hold_for_rebind(peer, now_ms),
+        )
     } else {
-        false
+        (false, false)
     };
-    if still_alive {
+    if held && !edge_alive {
+        // Nothing can carry a manifest now; the rebind that ends the gap sends
+        // its successor's.
+        return true;
+    }
+    if edge_alive {
         send_webtransport_manifest(
             wt_state,
             network_state,
@@ -4829,9 +4842,10 @@ async fn handle_direct_webtransport_disconnected_event(
         return true;
     }
 
-    // No path remains: park resume state and drop the edge registry entry.
+    // No path remains and nothing worth holding: park resume state and drop
+    // the edge registry entry.
     if let Some(state) = peers.remove(&*real_id) {
-        park_disconnected_peer(parked_peers, state, now_ms_since(start_instant));
+        park_disconnected_peer(parked_peers, state, now_ms);
     }
     edge_dials.remove(&*real_id);
     network::remove_edge_connections(network_state, &real_id).await;

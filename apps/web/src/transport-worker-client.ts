@@ -461,7 +461,13 @@ export function createTransportSession(
     completedRecoveryAttempts.set(outcome.ownerId, outcome.attemptId);
     if (!isTerminalPerfRecording()) return;
     const writer = mainPerfWriter();
-    if (writer !== null) emitRecoveryOutcome(writer, atMs, outcome);
+    if (writer !== null) emitRecoveryOutcome(writer, atMs, outcome, true);
+  }
+  /** One phase an open attempt reached: the step timings a recovery is read by. */
+  function recordRecoveryProgress(outcome: RecoveryOutcome, atMs: number): void {
+    if (!isTerminalPerfRecording()) return;
+    const writer = mainPerfWriter();
+    if (writer !== null) emitRecoveryOutcome(writer, atMs, outcome, false);
   }
 
   worker.addEventListener('message', forwardStorageFailure);
@@ -671,6 +677,7 @@ export function createTransportSession(
           outcome.attemptId > (completedRecoveryAttempts.get(outcome.ownerId) ?? 0)
         ) {
           observedRecovery = { outcome, atMs, startId };
+          recordRecoveryProgress(outcome, atMs);
         }
         return;
       }

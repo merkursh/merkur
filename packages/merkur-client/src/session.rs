@@ -50,6 +50,10 @@ use zeroize::{Zeroize, Zeroizing};
 
 use self::display_ack::ReliableAcks;
 use self::outbox::Outbox;
+use self::recovery::{
+    AttemptLane, AttemptStart, CancellationInitiator, LaneOutcome, Publication, RecoveryEndReason,
+    RecoveryLedger, RecoveryOutcome, RecoveryPath, RecoveryPhase, RecoveryTrigger,
+};
 use crate::auth::{AuthError, BoundAuth, Delegation, PendingAuth, UnsignedAuth};
 use crate::input_sequence::InputMapping;
 use crate::issuance::{Issuance, IssuanceRequest, RenewalCapability, RenewalRequest};
@@ -208,6 +212,12 @@ pub enum Action {
     RetryScheduled {
         failures: u32,
     },
+    /// One attempt to make the session ready, as it stands after each phase
+    /// it reaches (`ended` false) and once when it ends.
+    Recovery {
+        outcome: Box<RecoveryOutcome>,
+        ended: bool,
+    },
     /// Which path now carries the session's sealed frames.
     Path(PathKind),
     /// Proven source address of the committed signaling carrier. It is I/O,
@@ -235,6 +245,12 @@ impl Action {
                 Self::OpenUrl { url, .. } => url.capacity(),
                 Self::GraphicsAsset { key, bytes, .. } => key.capacity() + bytes.capacity(),
                 Self::Observation(value) => value.resident_bytes(),
+                Self::Recovery { outcome, .. } => {
+                    std::mem::size_of::<RecoveryOutcome>()
+                        + outcome.owner_id.capacity()
+                        + outcome.issuance_id.capacity()
+                        + outcome.session_id.capacity()
+                }
                 _ => 0,
             }
     }
@@ -252,6 +268,7 @@ impl Action {
                 | Self::GraphicsAsset { .. }
                 | Self::Status(_)
                 | Self::RetryScheduled { .. }
+                | Self::Recovery { .. }
                 | Self::Path(_)
         )
     }
@@ -447,6 +464,8 @@ struct Candidate {
     /// MAC covers it.
     nonce: [u8; 32],
     stage: CandidateStage,
+    /// Its proof stream is open: a renewal routed through it can leave.
+    connected: bool,
     /// Once `rebind_final` left, incumbent progress can no longer retire the
     /// candidate: the daemon may already have committed it.
     final_sent: bool,
@@ -555,6 +574,12 @@ pub struct Session {
     failures: u32,
     retry_at_ms: Option<u64>,
     issuance_id: Option<String>,
+    recovery: RecoveryLedger,
+    /// The wait the last failed attempt's backoff drew; 0 once ready.
+    backoff_delay_ms: u64,
+    /// When the authorization epoch's capability expires, from its stated
+    /// lifetime on the session's clock.
+    capability_expires_ms: Option<u64>,
     renewal: Option<Box<RenewalState>>,
     /// When the epoch is renewed ahead of its expiry, at half the lifetime
     /// the server stated. It schedules work; only the daemon's proof grants.
@@ -727,6 +752,9 @@ impl Session {
             failures: 0,
             retry_at_ms: None,
             issuance_id: None,
+            recovery: RecoveryLedger::default(),
+            backoff_delay_ms: 0,
+            capability_expires_ms: None,
             renewal: None,
             maintenance_ms: None,
             generation_base: 0,
@@ -796,8 +824,19 @@ impl Session {
                 .and_then(|signature| pending.sign(&self.delegation, signature));
             let (bound, flight) = match signed {
                 Ok(signed) => signed,
-                Err(error) => return self.fail(CloseReason::Auth(error)),
+                Err(error) => return self.fail(now_ms, CloseReason::Auth(error)),
             };
+            let bound_phase = self.recovery.phase(now_ms, RecoveryPhase::BindingDone);
+            self.publish_recovery(bound_phase);
+            let flight_phase = self.recovery.phase(
+                now_ms,
+                if self.lanes.as_ref().is_some_and(|lanes| lanes.signaling_up) {
+                    RecoveryPhase::AuthWritten
+                } else {
+                    RecoveryPhase::AuthQueued
+                },
+            );
+            self.publish_recovery(flight_phase);
             if let Some(lanes) = self.lanes.as_ref().filter(|lanes| lanes.signaling_up) {
                 self.actions.push_back(Action::SendReliable {
                     conn: lanes.signaling,
@@ -1193,7 +1232,7 @@ impl Session {
 
     /// The host stopped its driver. Unacknowledged input remains for a later
     /// connect, but no queued output, attempt, key or timer crosses the stop.
-    pub fn suspend(&mut self) {
+    pub fn suspend(&mut self, now_ms: u64) {
         self.input_retry.restart();
         self.close_lanes();
         self.cancel_candidate();
@@ -1215,22 +1254,30 @@ impl Session {
         self.graphics.restart();
         self.geometry.reset();
         self.actions.clear();
+        // The stop ends an attempt the host itself cancelled; the account of it
+        // is the one output that crosses.
+        let ended = self.recovery.reset(now_ms, CancellationInitiator::Owner);
+        self.publish_recovery(ended);
     }
 
     /// Start a fresh issuance for `daemon_id`.
-    pub fn connect(&mut self, daemon_id: &str, entropy: &mut impl Entropy) {
+    pub fn connect(&mut self, now_ms: u64, daemon_id: &str, entropy: &mut impl Entropy) {
+        let ended = self.recovery.reset(now_ms, CancellationInitiator::Owner);
+        self.publish_recovery(ended);
         self.perf_epoch = None;
         self.input_retry.cancel();
         self.quality = quality::Quality::default();
         self.daemon_id = daemon_id.to_string();
         self.recovering = false;
         self.failures = 0;
-        self.issue(entropy);
+        self.backoff_delay_ms = 0;
+        self.capability_expires_ms = None;
+        self.issue(now_ms, entropy);
     }
 
     /// A fresh issuance for the current daemon. It supersedes the last one, and
     /// unacknowledged input carries over.
-    fn issue(&mut self, entropy: &mut impl Entropy) {
+    fn issue(&mut self, now_ms: u64, entropy: &mut impl Entropy) {
         // A new session: its daemon may be another process, on another
         // network for all this one knows.
         self.reset_direct(false);
@@ -1253,6 +1300,7 @@ impl Session {
         let (client_nonce, encapsulation_key) = pending.request_fields();
         let issuance_id = uuid_v4(entropy);
         let supersedes_issuance_id = self.issuance_id.replace(issuance_id.clone());
+        self.begin_attempt(now_ms, RecoveryPath::Issuance);
         self.actions.push_back(Action::Status(if self.recovering {
             Status::Reconnecting
         } else {
@@ -1292,8 +1340,8 @@ impl Session {
             });
         }
         match event {
-            Event::AuthorizationDenied => self.fail(CloseReason::AuthRejected),
-            Event::DaemonUnlinked => self.fail(CloseReason::DaemonUnlinked),
+            Event::AuthorizationDenied => self.fail(now_ms, CloseReason::AuthRejected),
+            Event::DaemonUnlinked => self.fail(now_ms, CloseReason::DaemonUnlinked),
             Event::IssuanceFailed => {
                 if matches!(self.phase, Phase::Issuing { .. }) {
                     self.attempt_failed(now_ms, entropy);
@@ -1422,6 +1470,12 @@ impl Session {
             && waiting.deadline_ms <= now_ms
         {
             // The host's signer never answered; its late answer is dropped.
+            let ended = self.recovery.end(
+                now_ms,
+                Some(RecoveryEndReason::AuthTimeout),
+                CancellationInitiator::Attempt,
+            );
+            self.publish_recovery(ended);
             self.attempt_failed(now_ms, entropy);
         }
         if self.input_retry.fire(now_ms) {
@@ -1512,15 +1566,34 @@ impl Session {
         self.coalesce_io_retries();
     }
 
-    /// The operating system reports a network path change. It is a hint, not
-    /// proof: on an established session it adds one probe without restarting
-    /// the ladder and starts one candidate beside the incumbent, and during a
-    /// backoff it wakes the wait without resetting its exponent. It never
-    /// interrupts an attempt.
+    /// The operating system reports a network path change.
     pub fn connectivity_hint(&mut self, now_ms: u64, entropy: &mut impl Entropy) {
+        self.wake_recovery(now_ms, RecoveryTrigger::ConnectivityHint, entropy);
+    }
+
+    /// The page came back from the background. Its carriers may be zombies
+    /// and its authorization epoch may have lapsed while nothing ran, so one
+    /// probe, one candidate and one renewal start together: the renewal rides
+    /// the candidate ahead of its rebind request, and a lapsed epoch costs no
+    /// refusal round trip. The incumbent still wins if it answers first.
+    pub fn resumed(&mut self, now_ms: u64, entropy: &mut impl Entropy) {
+        self.wake_recovery(now_ms, RecoveryTrigger::PageResumed, entropy);
+        if self.candidate.is_some() {
+            self.start_renewal(now_ms, true, entropy);
+        }
+        self.coalesce_io_retries();
+    }
+
+    /// A hint, not proof: on an established session it adds one probe
+    /// without restarting the ladder and starts one candidate beside the
+    /// incumbent; during a backoff it wakes the wait without resetting its
+    /// exponent. It never interrupts an attempt.
+    fn wake_recovery(&mut self, now_ms: u64, trigger: RecoveryTrigger, entropy: &mut impl Entropy) {
         if self.retry_at_ms.is_some() {
+            self.recovery.trigger(trigger);
             self.retry_at_ms = Some(now_ms);
         } else if matches!(self.phase, Phase::Established(_)) {
+            self.recovery.trigger(trigger);
             let (heartbeat, mut link) = self.liveness();
             heartbeat.probe_without_resetting(now_ms, &mut link);
             self.start_candidate(now_ms, entropy);
@@ -1540,7 +1613,7 @@ impl Session {
         if self.outbox.admit(local_seq, record, modelled) {
             self.flush_input(now_ms, false);
         } else {
-            self.fail(CloseReason::InputOverflow);
+            self.fail(now_ms, CloseReason::InputOverflow);
         }
     }
 
@@ -1825,8 +1898,12 @@ impl Session {
         while let Some(verdict) = self.heartbeat.poll_verdict() {
             match verdict {
                 // Weak evidence: start paying for a candidate, evict nothing.
-                Verdict::Escalated => self.start_candidate(now_ms, entropy),
+                Verdict::Escalated => {
+                    self.recovery.trigger(RecoveryTrigger::PongDeadlineLapsed);
+                    self.start_candidate(now_ms, entropy)
+                }
                 Verdict::Failed => {
+                    self.recovery.trigger(RecoveryTrigger::PongDeadlineLapsed);
                     if !self.incumbent_lost {
                         self.incumbent_lost = true;
                         self.actions.push_back(Action::Status(Status::Reconnecting));
@@ -1847,6 +1924,12 @@ impl Session {
                             .as_ref()
                             .is_some_and(|candidate| !candidate.final_sent)
                     {
+                        let ended = self.recovery.end(
+                            now_ms,
+                            Some(RecoveryEndReason::IncumbentProgress),
+                            CancellationInitiator::Incumbent,
+                        );
+                        self.publish_recovery(ended);
                         self.cancel_candidate();
                     }
                     if signaling_up
@@ -1866,6 +1949,7 @@ impl Session {
         // heartbeat does. The rebind or issuance that follows agrees fresh
         // keys, whose counters start at zero.
         if self.keys_exhausted() {
+            self.recovery.trigger(RecoveryTrigger::KeysExhausted);
             if !self.incumbent_lost {
                 self.incumbent_lost = true;
                 self.actions.push_back(Action::Status(Status::Reconnecting));
@@ -1933,13 +2017,20 @@ impl Session {
             unreachable!()
         };
         let Some(issuance) = issuance.filter(|issued| issued.daemon_id == self.daemon_id) else {
-            return self.fail(CloseReason::IssuanceFailed);
+            return self.fail(now_ms, CloseReason::IssuanceFailed);
         };
         let unsigned = match pending.bind(&issuance, &self.delegation, &self.config.browser_node_id)
         {
             Ok(unsigned) => unsigned,
-            Err(error) => return self.fail(CloseReason::Auth(error)),
+            Err(error) => return self.fail(now_ms, CloseReason::Auth(error)),
         };
+        let issued = self.recovery.issued(
+            now_ms,
+            self.issuance_id.as_deref().unwrap_or_default(),
+            &issuance.session_id,
+        );
+        self.publish_recovery(issued);
+        self.capability_expires_ms = Some(now_ms + issuance.session_token_expires_in_ms);
         let signature = self.request_signature(unsigned.proof().to_vec());
         self.issued = Some(issuance);
         // All three dials start in the same turn as the signature request,
@@ -1947,6 +2038,9 @@ impl Session {
         let signaling = self.dial(EdgeLane::Signaling, RoutingAttachment::Primary);
         let interactive = self.dial(EdgeLane::Interactive, RoutingAttachment::Primary);
         let bulk = self.dial(EdgeLane::Bulk, RoutingAttachment::Primary);
+        self.recovery.dialed(signaling, AttemptLane::Signaling);
+        self.recovery.dialed(interactive, AttemptLane::Interactive);
+        self.recovery.dialed(bulk, AttemptLane::Bulk);
         let mut data = [DataAttachment::default(), DataAttachment::default()];
         for lane in &mut data {
             lane.nonce = entropy.array();
@@ -1982,8 +2076,12 @@ impl Session {
         let Some(lanes) = self.lanes.as_mut() else {
             return;
         };
+        self.recovery.lane(conn, LaneOutcome::Ready);
         if conn == lanes.signaling {
             lanes.signaling_up = true;
+            // The host writes a dial's preface as it opens it.
+            let carrier = self.recovery.phase(now_ms, RecoveryPhase::PrefaceSent);
+            self.publish_recovery(carrier);
             if let Phase::Dialing {
                 flight: Some(flight),
                 ..
@@ -1996,6 +2094,8 @@ impl Session {
                 });
                 self.actions
                     .push_back(Action::Status(Status::Authenticating));
+                let written = self.recovery.phase(now_ms, RecoveryPhase::AuthWritten);
+                self.publish_recovery(written);
             }
             return;
         }
@@ -2367,6 +2467,9 @@ impl Session {
                         .as_ref()
                         .map(|issued| now_ms + (issued.session_token_expires_in_ms / 2).max(1));
                     self.generation_base = 0;
+                    self.backoff_delay_ms = 0;
+                    let authenticated = self.recovery.authenticated(now_ms);
+                    Self::push_recovery(&mut self.actions, authenticated);
                     self.phase = Phase::Established(Box::new(Established {
                         transport: done.transport,
                         rebind: done.rebind,
@@ -2399,7 +2502,7 @@ impl Session {
                         }
                     }
                 }
-                Err(error) => self.fail(CloseReason::Auth(error)),
+                Err(error) => self.fail(now_ms, CloseReason::Auth(error)),
             }
         }
     }
@@ -2411,10 +2514,10 @@ impl Session {
             Phase::Established(_) if !self.rebind_refused => self.start_candidate(now_ms, entropy),
             Phase::Established(_) => {
                 self.recovering = true;
-                self.issue(entropy);
+                self.issue(now_ms, entropy);
             }
             Phase::Idle | Phase::Issuing { .. } | Phase::Dialing { .. } if self.recovering => {
-                self.issue(entropy)
+                self.issue(now_ms, entropy)
             }
             _ => {}
         }
@@ -2429,6 +2532,7 @@ impl Session {
         {
             return;
         }
+        self.begin_attempt(now_ms, RecoveryPath::Rebind);
         let nonce: [u8; 32] = entropy.array();
         let conn = self.dial(
             EdgeLane::Signaling,
@@ -2436,10 +2540,12 @@ impl Session {
                 nonce: encode(&nonce),
             },
         );
+        self.recovery.dialed(conn, AttemptLane::Signaling);
         self.candidate = Some(Box::new(Candidate {
             conn,
             nonce,
             stage: CandidateStage::Dialing,
+            connected: false,
             final_sent: false,
             deadline_ms: Some(now_ms + AUTH_PHASE_WATCHDOG_MS),
             retransmit_ms: None,
@@ -2453,6 +2559,28 @@ impl Session {
     /// The candidate is attached: settle an earlier uncertain commit first,
     /// then rebind.
     fn on_candidate_connected(&mut self, now_ms: u64, entropy: &mut impl Entropy) {
+        let Some(candidate) = self.candidate.as_mut() else {
+            return;
+        };
+        if candidate.connected || !matches!(candidate.stage, CandidateStage::Dialing) {
+            return;
+        }
+        candidate.connected = true;
+        self.recovery.lane(candidate.conn, LaneOutcome::Ready);
+        // The host writes a dial's preface as it opens it.
+        let carrier = self.recovery.phase(now_ms, RecoveryPhase::PrefaceSent);
+        self.publish_recovery(carrier);
+        // A renewal signed while the candidate dialed leaves first. The proof
+        // stream is one FIFO and the daemon admits a renewal from the lineage's
+        // holder on a candidate, so the rebind request behind it is judged
+        // under the renewed epoch: a lapsed epoch costs no refusal round trip.
+        if self
+            .renewal
+            .as_ref()
+            .is_some_and(|state| state.via_candidate && state.renewal.is_prepared())
+        {
+            self.send_renewal(now_ms, entropy);
+        }
         let rto_ms = self.heartbeat.rto_ms().ceil() as u64;
         let (Some(candidate), Phase::Established(established), Some(issued)) = (
             self.candidate.as_mut(),
@@ -2461,9 +2589,6 @@ impl Session {
         ) else {
             return;
         };
-        if !matches!(candidate.stage, CandidateStage::Dialing) {
-            return;
-        }
         let lineage = Lineage {
             session_id: &issued.session_id,
             browser_node_id: &self.config.browser_node_id,
@@ -2506,10 +2631,14 @@ impl Session {
             )
         };
         match request {
-            Ok((conn, request)) => self.actions.push_back(Action::SendProof {
-                conn,
-                payload: request.to_json().into_bytes(),
-            }),
+            Ok((conn, request)) => {
+                self.actions.push_back(Action::SendProof {
+                    conn,
+                    payload: request.to_json().into_bytes(),
+                });
+                let written = self.recovery.phase(now_ms, RecoveryPhase::AuthWritten);
+                self.publish_recovery(written);
+            }
             Err(_) => self.candidate_ended(now_ms, entropy),
         }
     }
@@ -2582,6 +2711,12 @@ impl Session {
                     }
                     // Any other authenticated refusal ends this lineage; a
                     // fresh issuance restores the session.
+                    let ended = self.recovery.end(
+                        now_ms,
+                        Some(RecoveryEndReason::RebindRefused),
+                        CancellationInitiator::Attempt,
+                    );
+                    self.publish_recovery(ended);
                     self.rebind_refused = true;
                     self.cancel_candidate();
                     return self.recover(now_ms, entropy);
@@ -2589,6 +2724,8 @@ impl Session {
                 match flight.complete(&mut established.rebind, &signal) {
                     Ok(None) => candidate.stage = CandidateStage::Rebinding(flight),
                     Ok(Some(successor)) => {
+                        let answered = self.recovery.phase(now_ms, RecoveryPhase::SessionReady);
+                        Self::push_recovery(&mut self.actions, answered);
                         self.actions.push_back(Action::SendProof {
                             conn,
                             payload: successor.final_flight.to_json().into_bytes(),
@@ -2638,6 +2775,10 @@ impl Session {
         let Some(candidate) = self.candidate.take() else {
             return;
         };
+        // A renewal that rode the candidate continues on signaling.
+        if let Some(renewal) = self.renewal.as_mut() {
+            renewal.via_candidate = false;
+        }
         self.actions.push_back(Action::Close {
             conn: candidate.conn,
         });
@@ -2650,6 +2791,14 @@ impl Session {
 
     /// The candidate closed, failed or ran out of time without a verdict.
     fn candidate_ended(&mut self, now_ms: u64, entropy: &mut impl Entropy) {
+        if self.recovery.is_open(RecoveryPath::Rebind) {
+            let ended = self.recovery.end(
+                now_ms,
+                Some(RecoveryEndReason::RebindFailed),
+                CancellationInitiator::Attempt,
+            );
+            self.publish_recovery(ended);
+        }
         self.cancel_candidate();
         // A final that left must be reconciled even when predecessor progress
         // settled the ladder. That progress cannot prove which keys the daemon
@@ -2674,6 +2823,9 @@ impl Session {
         established.direct_upgrade_secret = successor.direct_upgrade_secret;
         established.uncertain = None;
         self.carrier_announced = None;
+        self.backoff_delay_ms = 0;
+        let committed = self.recovery.authenticated(now_ms);
+        self.publish_recovery(committed);
         // The direct path was keyed to the lineage that just ended; the
         // network it was dialled from carries over.
         self.reset_direct(true);
@@ -2858,10 +3010,14 @@ impl Session {
             self.candidate.as_ref(),
             self.lanes.as_ref(),
         ) {
-            (true, Some(candidate), _) => self.actions.push_back(Action::SendProof {
-                conn: candidate.conn,
-                payload,
-            }),
+            // A candidate still dialing has no proof stream yet; its
+            // connection sends the flight.
+            (true, Some(candidate), _) if candidate.connected => {
+                self.actions.push_back(Action::SendProof {
+                    conn: candidate.conn,
+                    payload,
+                })
+            }
             // Without a live signaling attachment the flight waits for the
             // retransmit, or for the candidate that publishes one.
             (false, _, Some(lanes)) if lanes.signaling_up => {
@@ -2910,6 +3066,7 @@ impl Session {
                 .lifetime_ms
                 .saturating_sub(now_ms.saturating_sub(started_ms));
             self.maintenance_ms = Some(now_ms + (remaining / 2).max(1));
+            self.capability_expires_ms = Some(now_ms + remaining);
         }
         if self
             .candidate
@@ -2919,11 +3076,69 @@ impl Session {
             if accepted.is_some() {
                 self.send_rebind(now_ms, entropy);
             } else {
+                let ended = self.recovery.end(
+                    now_ms,
+                    Some(RecoveryEndReason::RebindRefused),
+                    CancellationInitiator::Attempt,
+                );
+                self.publish_recovery(ended);
                 self.rebind_refused = true;
                 self.cancel_candidate();
                 self.recover(now_ms, entropy);
             }
         }
+    }
+
+    /// Open the attempt `path` makes now, from what the session knows of
+    /// itself at this instant.
+    fn begin_attempt(&mut self, now_ms: u64, path: RecoveryPath) {
+        let session_id = match path {
+            RecoveryPath::Rebind => self
+                .issued
+                .as_ref()
+                .map_or("", |issued| issued.session_id.as_str()),
+            // The server names the new session in its answer.
+            RecoveryPath::Issuance => "",
+        };
+        let published = self.recovery.begin(
+            now_ms,
+            AttemptStart {
+                path,
+                owner_id: &self.config.browser_node_id,
+                issuance_id: self.issuance_id.as_deref().unwrap_or_default(),
+                session_id,
+                retry_index: self.failures,
+                backoff_delay_ms: self.backoff_delay_ms,
+                capability_remaining_ms: self
+                    .capability_expires_ms
+                    .map_or(0, |expires| expires.saturating_sub(now_ms)),
+            },
+        );
+        self.publish_recovery(published);
+    }
+
+    fn publish_recovery(&mut self, published: impl IntoIterator<Item = Publication>) {
+        Self::push_recovery(&mut self.actions, published);
+    }
+
+    /// `publish_recovery` for a caller that holds another field.
+    fn push_recovery(
+        actions: &mut VecDeque<Action>,
+        published: impl IntoIterator<Item = Publication>,
+    ) {
+        for (outcome, ended) in published {
+            actions.push_back(Action::Recovery {
+                outcome: Box::new(outcome),
+                ended,
+            });
+        }
+    }
+
+    /// How long the host held `conn`'s handshake in its admission queue
+    /// before the browser started it. Only the open attempt's signaling dial
+    /// is recorded.
+    pub fn dial_admitted(&mut self, conn: ConnId, waited_ms: u64) {
+        self.recovery.admitted(conn, waited_ms);
     }
 
     /// Exponential backoff with full jitter.
@@ -2935,6 +3150,7 @@ impl Session {
         self.failures = self.failures.saturating_add(1);
         let ceiling = (RECONNECT_BASE_MS << exponent).min(RECONNECT_CEIL_MS);
         let jitter = u64::from(u32::from_be_bytes(entropy.array())) % (ceiling + 1);
+        self.backoff_delay_ms = jitter;
         self.retry_at_ms = Some(now_ms + jitter);
         self.actions.push_back(Action::RetryScheduled {
             failures: self.failures,
@@ -2944,6 +3160,10 @@ impl Session {
     /// Initial and resumed connection attempts share one recovery owner.
     /// Validation and authority failures call `fail` directly.
     fn attempt_failed(&mut self, now_ms: u64, entropy: &mut impl Entropy) {
+        let ended = self
+            .recovery
+            .end(now_ms, None, CancellationInitiator::Attempt);
+        self.publish_recovery(ended);
         if !self.recovering {
             self.recovering = true;
             self.actions.push_back(Action::Status(Status::Reconnecting));
@@ -2963,6 +3183,14 @@ impl Session {
         egress_budget: bool,
         entropy: &mut impl Entropy,
     ) {
+        self.recovery.lane(
+            conn,
+            if connected {
+                LaneOutcome::Closed
+            } else {
+                LaneOutcome::Rejected
+            },
+        );
         if self
             .candidate
             .as_ref()
@@ -3010,13 +3238,26 @@ impl Session {
                     self.actions.push_back(Action::Close { conn: data_conn });
                 }
             }
-            self.incumbent_ended(now_ms, entropy);
+            // The edge closing signaling for its monthly relay budget is a
+            // different recovery from a carrier that died.
+            let trigger = if egress_budget {
+                RecoveryTrigger::EdgeEgressBudget
+            } else {
+                RecoveryTrigger::EdgeClosed
+            };
+            self.incumbent_ended(now_ms, trigger, entropy);
         }
     }
 
     /// The attachment the session stands on is gone.
-    fn incumbent_ended(&mut self, now_ms: u64, entropy: &mut impl Entropy) {
+    fn incumbent_ended(
+        &mut self,
+        now_ms: u64,
+        trigger: RecoveryTrigger,
+        entropy: &mut impl Entropy,
+    ) {
         if matches!(self.phase, Phase::Established(_)) {
+            self.recovery.trigger(trigger);
             // The carrier is gone, which no probe needs to establish; its
             // ladder has nothing left to measure.
             self.heartbeat.stop();
@@ -3073,7 +3314,7 @@ impl Session {
         };
         let lane = &mut lanes.data[index];
         if lane.redials >= DATA_REDIAL_ATTEMPTS {
-            return self.incumbent_ended(now_ms, entropy);
+            return self.incumbent_ended(now_ms, RecoveryTrigger::EdgeClosed, entropy);
         }
         if connected || lane.dials == 1 {
             self.redial_data_attachment(index, entropy);
@@ -3164,9 +3405,15 @@ impl Session {
                 // A candidate's presence is final: no later daemon attachment
                 // can reach it, so the daemon leg needs a new issuance.
                 SpliceControlEvent::CounterpartPresent { present: false, .. } => {
+                    let ended = self.recovery.end(
+                        now_ms,
+                        Some(RecoveryEndReason::CounterpartAbsent),
+                        CancellationInitiator::Attempt,
+                    );
+                    self.publish_recovery(ended);
                     self.cancel_candidate();
                     self.recovering = true;
-                    self.issue(entropy);
+                    self.issue(now_ms, entropy);
                 }
                 SpliceControlEvent::RelayDataPaused { paused } => candidate.relay_paused = paused,
                 SpliceControlEvent::ObservedPath { address } => {
@@ -3422,10 +3669,24 @@ impl Session {
         );
     }
 
-    fn fail(&mut self, reason: CloseReason) {
+    fn fail(&mut self, now_ms: u64, reason: CloseReason) {
         if self.is_closed() {
             return;
         }
+        let ended = self.recovery.end(
+            now_ms,
+            Some(match reason {
+                CloseReason::IssuanceFailed => RecoveryEndReason::IssuanceFailed,
+                CloseReason::DaemonUnlinked | CloseReason::AuthRejected => {
+                    RecoveryEndReason::AuthorizationRejected
+                }
+                CloseReason::Auth(_) => RecoveryEndReason::AuthRejected,
+                CloseReason::EdgeLost => RecoveryEndReason::CarrierFailed,
+                CloseReason::InputOverflow => RecoveryEndReason::OwnerCancelled,
+            }),
+            CancellationInitiator::Attempt,
+        );
+        self.publish_recovery(ended);
         self.reset_direct(false);
         self.cancel_candidate();
         self.close_lanes();
@@ -3541,5 +3802,6 @@ pub mod observation;
 mod outbox;
 mod path_selection;
 pub mod quality;
+pub mod recovery;
 #[cfg(test)]
 mod tests;

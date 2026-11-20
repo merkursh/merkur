@@ -459,6 +459,38 @@ fn an_authenticated_refusal_falls_back_to_a_fresh_issuance() {
 }
 
 #[test]
+fn an_absent_counterpart_ends_the_rebind_attempt_and_opens_the_issuance() {
+    let (mut harness, _) = ready();
+    let candidate = escalate(&mut harness);
+    harness.session.handle(
+        NOW + 1_040,
+        Event::Splice(
+            candidate,
+            SpliceControlEvent::CounterpartPresent {
+                present: false,
+                counterpart_attachment_id: None,
+            },
+        ),
+        &mut harness.entropy,
+    );
+    let ledger = drain_recovery(&mut harness.session);
+    // The rebind attempt ends on the edge's answer, and the issuance that
+    // follows opens as the next attempt of the same recovery.
+    let [(rebind, true), (issuance, false)] = &ledger[..] else {
+        panic!("{ledger:?}");
+    };
+    assert_eq!(rebind.path, RecoveryPath::Rebind);
+    assert_eq!(rebind.end_reason, RecoveryEndReason::CounterpartAbsent);
+    assert_eq!(rebind.trigger, RecoveryTrigger::PongDeadlineLapsed);
+    assert_eq!(rebind.carrier_id, candidate.0);
+    assert_eq!(rebind.duration_ms, 10);
+    assert_eq!(issuance.path, RecoveryPath::Issuance);
+    assert_eq!(issuance.trigger, RecoveryTrigger::PongDeadlineLapsed);
+    assert_eq!(issuance.attempt_id, rebind.attempt_id + 1);
+    assert_eq!(issuance.phase, RecoveryPhase::IssuanceRequested);
+}
+
+#[test]
 fn a_candidate_the_edge_holds_no_daemon_for_reissues() {
     let (mut harness, _) = ready();
     let candidate = escalate(&mut harness);
@@ -754,6 +786,67 @@ fn a_refusal_for_its_epoch_renews_on_the_candidate_then_rebinds() {
     };
     // The same routing nonce: the edge bound it to this candidate.
     assert_eq!(*client_nonce, routing_nonce);
+    harness.lineage.answer(request, 7);
+}
+
+/// A page back from the background starts its candidate and its renewal
+/// together. The renewal is signed while the candidate dials and leaves on
+/// it ahead of the rebind request, so a lapsed epoch costs no refusal round
+/// trip; the ledger names the attempt a rebind the page resume started.
+#[test]
+fn a_resumed_page_renews_ahead_of_its_rebind_on_one_candidate() {
+    let (mut harness, _) = ready();
+    harness.session.resumed(NOW + 5_000, &mut harness.entropy);
+    let actions: Vec<Action> = std::iter::from_fn(|| harness.session.poll_action()).collect();
+    let (candidate, _) = candidate_dial(&actions);
+    renewal_request(&actions);
+    let opened = actions
+        .iter()
+        .find_map(|action| {
+            if let Action::Recovery {
+                outcome,
+                ended: false,
+            } = action
+            {
+                Some(outcome)
+            } else {
+                None
+            }
+        })
+        .expect("the attempt is published as it opens");
+    assert_eq!(opened.trigger, RecoveryTrigger::PageResumed);
+    assert_eq!(opened.path, RecoveryPath::Rebind);
+
+    harness.session.handle(
+        NOW + 5_060,
+        Event::Renewed(Some(capability())),
+        &mut harness.entropy,
+    );
+    answer_signatures(&mut harness.session, NOW + 5_061, &mut harness.entropy);
+    let held = drain(&mut harness.session);
+    assert!(
+        !held
+            .iter()
+            .any(|action| matches!(action, Action::SendProof { .. })),
+        "a candidate still dialing has no proof stream: {held:?}"
+    );
+
+    harness.session.handle(
+        NOW + 5_140,
+        Event::Connected(candidate),
+        &mut harness.entropy,
+    );
+    let sent = proofs(&drain(&mut harness.session), candidate);
+    let [
+        renew @ ClientSignal::SessionRenew(_),
+        request @ ClientSignal::SessionRebind(_),
+    ] = &sent[..]
+    else {
+        panic!("the renewal leaves ahead of the rebind: {sent:?}");
+    };
+    harness
+        .lineage
+        .renew(renew, &harness.delegate_public_key, 1_900_000_000_000);
     harness.lineage.answer(request, 7);
 }
 
@@ -1070,7 +1163,7 @@ fn finish_initial_retry(harness: &mut Harness, now_ms: u64) {
 #[test]
 fn initial_account_request_failure_recovers_with_fresh_authority() {
     let mut harness = authenticating();
-    harness.session.connect("daemon-1", &mut harness.entropy);
+    harness.session.connect(0, "daemon-1", &mut harness.entropy);
     let first = drain(&mut harness.session)
         .into_iter()
         .find_map(|action| match action {
@@ -1110,7 +1203,7 @@ fn initial_authority_or_invalid_response_failure_never_retries() {
         (Event::Issued(None), CloseReason::IssuanceFailed),
     ] {
         let mut harness = authenticating();
-        harness.session.connect("daemon-1", &mut harness.entropy);
+        harness.session.connect(0, "daemon-1", &mut harness.entropy);
         drain(&mut harness.session);
         harness.session.handle(NOW + 1, event, &mut harness.entropy);
         assert!(harness.session.is_closed());
@@ -1126,7 +1219,7 @@ fn initial_authority_or_invalid_response_failure_never_retries() {
 #[test]
 fn initial_invalid_binding_is_terminal_even_after_transport_recovery() {
     let mut harness = authenticating();
-    harness.session.connect("daemon-1", &mut harness.entropy);
+    harness.session.connect(0, "daemon-1", &mut harness.entropy);
     drain(&mut harness.session);
     harness
         .session

@@ -38,8 +38,25 @@ struct Harness {
     delegate_public_key: Vec<u8>,
 }
 
+/// Every action but the recovery ledger's publications, which tests of the
+/// ledger read with `drain_recovery`.
 fn drain(session: &mut Session) -> Vec<Action> {
-    std::iter::from_fn(|| session.poll_action()).collect()
+    std::iter::from_fn(|| session.poll_action())
+        .filter(|action| !matches!(action, Action::Recovery { .. }))
+        .collect()
+}
+
+/// The recovery ledger's publications among every pending action.
+fn drain_recovery(session: &mut Session) -> Vec<(RecoveryOutcome, bool)> {
+    std::iter::from_fn(|| session.poll_action())
+        .filter_map(|action| {
+            if let Action::Recovery { outcome, ended } = action {
+                Some((*outcome, ended))
+            } else {
+                None
+            }
+        })
+        .collect()
 }
 
 /// A session at Ready (the first ping's deadline is `NOW + 1_030`) and the
@@ -98,7 +115,7 @@ fn authenticating() -> Harness {
         delegation,
     );
 
-    session.connect(daemon.id, &mut entropy);
+    session.connect(0, daemon.id, &mut entropy);
     let actions = drain(&mut session);
     assert_eq!(actions[0], Action::Status(Status::Connecting));
     let Action::RequestIssuance(request) = &actions[1] else {
@@ -183,7 +200,7 @@ fn a_signature_the_delegate_did_not_make_fails_closed_before_flight_one() {
         },
         delegation,
     );
-    session.connect(daemon.id, &mut entropy);
+    session.connect(0, daemon.id, &mut entropy);
     drain(&mut session);
     session.handle(
         NOW,
@@ -229,7 +246,7 @@ fn a_signer_that_never_answers_ends_the_attempt_and_its_late_answer_is_dropped()
         },
         delegation,
     );
-    session.connect(daemon.id, &mut entropy);
+    session.connect(0, daemon.id, &mut entropy);
     drain(&mut session);
     session.handle(
         NOW,
@@ -1133,7 +1150,7 @@ fn a_refused_or_mismatched_issuance_closes_the_session() {
         },
         delegation,
     );
-    session.connect("daemon-2", &mut entropy);
+    session.connect(0, "daemon-2", &mut entropy);
     drain(&mut session);
     session.handle(
         NOW,
@@ -1145,7 +1162,7 @@ fn a_refused_or_mismatched_issuance_closes_the_session() {
         vec![Action::Status(Status::Closed(CloseReason::IssuanceFailed))]
     );
 
-    session.connect("daemon-2", &mut entropy);
+    session.connect(0, "daemon-2", &mut entropy);
     drain(&mut session);
     session.handle(NOW, Event::Issued(None), &mut entropy);
     assert_eq!(
@@ -1410,7 +1427,7 @@ fn closed_sessions_discard_input_and_never_accumulate_failures_or_recovery_work(
         .session
         .send_input(NOW + 21, 1, build::press('x'), true);
     assert!(!harness.session.outbox.is_empty());
-    harness.session.fail(CloseReason::AuthRejected);
+    harness.session.fail(NOW + 22, CloseReason::AuthRejected);
     assert!(harness.session.is_closed());
     assert!(harness.session.outbox.is_empty());
     let host_before: Vec<_> = harness
@@ -1462,7 +1479,7 @@ fn suspend_retires_carriers_and_work_but_keeps_unacknowledged_input() {
         .send_input(NOW + 30, 1, build::press('s'), true);
     assert_eq!(harness.session.outbox.len(), 1);
     assert!(harness.session.next_deadline().is_some());
-    harness.session.suspend();
+    harness.session.suspend(0);
     assert!(!harness.session.is_ready());
     assert_eq!(harness.session.next_deadline(), None);
     assert!(drain(&mut harness.session).is_empty());
@@ -1471,7 +1488,7 @@ fn suspend_retires_carriers_and_work_but_keeps_unacknowledged_input() {
         vec![(&build::press('s')[..], false)]
     );
     assert!(harness.session.issued.is_none());
-    harness.session.connect("daemon", &mut harness.entropy);
+    harness.session.connect(0, "daemon", &mut harness.entropy);
     let actions = drain(&mut harness.session);
     assert!(
         actions
@@ -1948,7 +1965,7 @@ fn authoritative_account_denial_terminates_while_transient_issuance_failure_retr
     );
     let (mut h, _) = ready();
     h.session.recovering = true;
-    h.session.issue(&mut h.entropy);
+    h.session.issue(0, &mut h.entropy);
     drain(&mut h.session);
     h.session
         .handle(NOW + 31, Event::IssuanceFailed, &mut h.entropy);
@@ -1957,7 +1974,7 @@ fn authoritative_account_denial_terminates_while_transient_issuance_failure_retr
 
     let (mut h, _) = ready();
     h.session.recovering = true;
-    h.session.issue(&mut h.entropy);
+    h.session.issue(0, &mut h.entropy);
     drain(&mut h.session);
     h.session
         .handle(NOW + 31, Event::Issued(None), &mut h.entropy);
@@ -1976,7 +1993,7 @@ fn authoritative_account_denial_terminates_while_transient_issuance_failure_retr
 fn terminal_authorization_denial_discards_unstarted_account_and_wire_work() {
     let (mut h, _) = ready();
     drain(&mut h.session);
-    h.session.issue(&mut h.entropy);
+    h.session.issue(0, &mut h.entropy);
     assert!(
         h.session
             .actions

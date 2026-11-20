@@ -247,8 +247,8 @@
         }
       ],
       "followed": {
-        "sha256": "13bd7d805e29566b1d1ec05081a8ad17076117a812eb8bcc3472bba956eb8f66",
-        "basis": "proof"
+        "sha256": "4f14cb1a48d9e135cbde07aaa0d4bcfa8a27db640805c706d60ab7d780e443c7",
+        "basis": "Client sends its already-signed renewal flight ahead of the rebind request on the same candidate stream, and the daemon arms the existing rebind window on a direct close using the existing classification; no message, transcript or receiver check changes. The rest is recovery telemetry."
       }
     },
     "merkur_rebind.spthy": {
@@ -456,8 +456,8 @@
         }
       ],
       "followed": {
-        "sha256": "9946a89bd379bacb5b05d229694d04219106e3a393e3eec929716c61e4eb69eb",
-        "basis": "proof"
+        "sha256": "cc01f4ac89bd485501ce4174f1da857ff2bfaa79b1b9c9f8f2d9a6a37c9facfe",
+        "basis": "Client sends its already-signed renewal flight ahead of the rebind request on the same candidate stream, and the daemon arms the existing rebind window on a direct close using the existing classification; no message, transcript or receiver check changes. The rest is recovery telemetry."
       }
     }
   }

@@ -135,6 +135,8 @@ const Sarif = Schema.Struct({
         Schema.Struct({
           ruleId: Schema.String,
           message: Schema.Struct({ text: Schema.String }),
+          // Present when a `// codeql[<id>]` comment answers the result (js/alert-suppression).
+          suppressions: Schema.optional(Schema.Array(Schema.Unknown)),
           locations: Schema.Array(
             Schema.Struct({
               physicalLocation: Schema.Struct({
@@ -213,6 +215,7 @@ async function analyze(
     ]);
     return Schema.decodeUnknownSync(Sarif)(JSON.parse(await readFile(sarif, 'utf8')))
       .runs.flatMap(({ results }) => results)
+      .filter(({ suppressions }) => suppressions === undefined || suppressions.length === 0)
       .map(({ ruleId, message, locations }) => {
         const where = locations[0]?.physicalLocation;
         return `${where?.artifactLocation.uri}:${where?.region.startLine} ${ruleId}: ${message.text}`;

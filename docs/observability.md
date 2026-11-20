@@ -263,24 +263,33 @@ sees one. A few derived quantities are worth knowing how to read:
   `browser_network_type` and `browser_effective_type` from `navigator.connection` where the
   browser exposes them, else `unavailable`. These rows ship over HTTPS, so they survive the
   carrier they describe; the edge's detach record (below) is the other half.
-- **Recovery attempts.** `recovery_outcome` emits once per attempt, including startups that
-  never reach `session_bound`. It carries `owner_id`, `attempt_id`, `carrier_id`, `issuance_id`,
-  and `merkur_session_id` (empty before issuance returns), `recovery_trigger`, the last
+- **Recovery attempts.** The client core's recovery ledger (`merkur-client::session::recovery`)
+  accounts for every attempt to make a session ready, a rebind on a candidate or a fresh
+  issuance, including startups that never reach `session_bound`. `recovery_progress` emits after
+  each phase an attempt reaches and `recovery_outcome` once when it ends, so the progress rows of
+  one `attempt_id` are its step timings. Both carry `owner_id`, `attempt_id`, `carrier_id`,
+  `issuance_id`, and `merkur_session_id` (empty before issuance returns), `recovery_trigger`
+  (`initial`, `edge-closed`, `edge-egress-budget`, `connectivity-hint`, `page-resumed`,
+  `pong-deadline-lapsed`, `keys-exhausted`), `recovery_path` (`rebind` or `issuance`), the last
   `recovery_phase`, typed `recovery_end_reason`, and `cancellation_initiator`. Timing fields are
-  `duration_ms`, `capability_remaining_ms`, `retry_index`, `backoff_delay_ms`, and
-  `handshake_admission_ms`; `signaling_outcome`, `interactive_outcome`, and `bulk_outcome`
-  record each native lane's observed outcome. A signaling close with `0x4d03` and
+  `duration_ms` from the attempt's start, `capability_remaining_ms` at its start,
+  `retry_index`, `backoff_delay_ms`, and `handshake_admission_ms`, the time the page's edge
+  handshake admission held the attempt's signaling dial; `signaling_outcome`,
+  `interactive_outcome`, and `bulk_outcome` record each lane's observed outcome. An end reason
+  starts at what the attempt's phase implies and is replaced by the cause when one is known, so an
+  attempt that stops without one names the step it never left. A signaling close with `0x4d03` and
   `egress-budget` uses recovery trigger `edge-egress-budget`; paused data lanes do not start
   recovery attempts. The browser's `relay-paused` and `relay-stopped` link states use the
-  existing dormant availability bucket in link-quality aggregates. Phases are `issuance_requested`, `issued`,
-  `carrier_ready`, `preface_sent`, `binding_done`, `auth_queued`, `auth_written`, `session_ready`,
-  and `noise_established`. The vocabulary is shared with the server's ingest validator in
-  `packages/shared/src/recovery-outcome.ts`. Main records worker failure from the last delivered
-  progress snapshot and deduplicates any queued completion for that same attempt. Explicit owner
-  cancellation also settles any pending snapshot before worker teardown. These records use the
-  account's performance-reporting consent and are never backfilled with a later session's identity. UUIDs
-  are encoded directly in the fixed-size perf record, without consuming string-table slots.
-  The flat perf schema uses 199 of the dataset's 256 field slots.
+  existing dormant availability bucket in link-quality aggregates. Phases are
+  `issuance_requested`, `issued`, `preface_sent`, `binding_done`, `auth_queued`, `auth_written`,
+  `session_ready`, and `noise_established`; a rebind starts at `issued`, since it holds its
+  authorization already. The vocabulary is shared with the server's ingest validator in
+  `packages/shared/src/recovery-outcome.ts`; the page adds only `worker_failed` and the `worker`
+  initiator. Main records worker failure from the last delivered progress and deduplicates any
+  queued completion for that same attempt. Explicit owner cancellation also settles any pending
+  progress before worker teardown. These records use the account's performance-reporting
+  consent and are never backfilled with a later session's identity. UUIDs are encoded directly
+  in the fixed-size perf record, without consuming string-table slots.
 - **Presentation.** With tracing enabled, the shared Rust viewer emits `display_received` at
   successful chunk decode, `worker_display_queued` at chunk admission, and
   `worker_display_applied` once a complete frame is applied. The synchronous WASM observer

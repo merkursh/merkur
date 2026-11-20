@@ -1,8 +1,14 @@
-/** Closed vocabulary for one worker-owned recovery attempt, including failed startups. */
+/**
+ * Closed vocabulary for one attempt to make a session ready, a rebind or a
+ * fresh issuance, including failed startups. The client core's recovery ledger
+ * (`merkur-client::session::recovery`) produces every value but `worker_failed`
+ * and the `worker` initiator, which the page adds when the worker running the
+ * attempt dies.
+ */
+export const RECOVERY_PATHS = ['rebind', 'issuance'] as const;
 export const RECOVERY_PHASES = [
   'issuance_requested',
   'issued',
-  'carrier_ready',
   'preface_sent',
   'binding_done',
   'auth_queued',
@@ -18,12 +24,10 @@ export const RECOVERY_END_REASONS = [
   'issuance_failed',
   'carrier_failed',
   'authorization_rejected',
-  'capability_expired',
   'binding_failed',
   'auth_rejected',
   'auth_timeout',
   'session_ready_failed',
-  'noise_failed',
   'rebind_refused',
   'counterpart_absent',
   'rebind_failed',
@@ -41,7 +45,6 @@ export const RECOVERY_NATIVE_OUTCOMES = [
   'ready',
   'rejected',
   'closed',
-  'cancelled',
 ] as const;
 export type RecoveryPhase = (typeof RECOVERY_PHASES)[number];
 export type RecoveryEndReason = (typeof RECOVERY_END_REASONS)[number];
@@ -54,6 +57,7 @@ export interface RecoveryOutcome {
   readonly issuanceId: string;
   readonly sessionId: string;
   readonly trigger: (typeof RECOVERY_TRIGGERS)[number];
+  readonly path: (typeof RECOVERY_PATHS)[number];
   readonly phase: RecoveryPhase;
   readonly endReason: RecoveryEndReason;
   readonly cancellationInitiator: (typeof RECOVERY_CANCEL_INITIATORS)[number];
@@ -74,9 +78,14 @@ export const RECOVERY_TRIGGERS = [
   'connectivity-hint',
   'page-resumed',
   'pong-deadline-lapsed',
-  'standby-proved-path',
-  'edge-unreachable',
+  'keys-exhausted',
 ] as const;
+
+/**
+ * The row kinds that carry one attempt: its progress after each phase it
+ * reaches, and its end.
+ */
+export const RECOVERY_ROW_KINDS = ['recovery_progress', 'recovery_outcome'] as const;
 
 /** The perf ingest boundary accepts only the closed recovery row schema. */
 export function isRecoveryOutcomeRow(value: unknown): boolean {
@@ -95,6 +104,7 @@ export function isRecoveryOutcomeRow(value: unknown): boolean {
   const identifiers = ['owner_id', 'issuance_id', 'merkur_session_id'];
   const enums = {
     recovery_trigger: RECOVERY_TRIGGERS,
+    recovery_path: RECOVERY_PATHS,
     recovery_phase: RECOVERY_PHASES,
     recovery_end_reason: RECOVERY_END_REASONS,
     cancellation_initiator: RECOVERY_CANCEL_INITIATORS,
@@ -110,7 +120,7 @@ export function isRecoveryOutcomeRow(value: unknown): boolean {
     ...Object.keys(enums),
   ]);
   return (
-    row.kind === 'recovery_outcome' &&
+    RECOVERY_ROW_KINDS.some((kind) => kind === row.kind) &&
     Object.keys(row).every((key) => allowed.has(key)) &&
     numbers.every(
       (key) => typeof row[key] === 'number' && Number.isFinite(row[key]) && row[key] >= 0,
@@ -120,7 +130,7 @@ export function isRecoveryOutcomeRow(value: unknown): boolean {
   );
 }
 
-/** Worker progress uses the same closed vocabulary as its final perf row. */
+/** An attempt from the client core, in the same closed vocabulary as its perf rows. */
 export function isRecoveryOutcome(value: unknown): value is RecoveryOutcome {
   if (typeof value !== 'object' || value === null) return false;
   const outcome = value as Record<string, unknown>;
@@ -133,6 +143,7 @@ export function isRecoveryOutcome(value: unknown): value is RecoveryOutcome {
     issuance_id: outcome.issuanceId,
     merkur_session_id: outcome.sessionId,
     recovery_trigger: outcome.trigger,
+    recovery_path: outcome.path,
     recovery_phase: outcome.phase,
     recovery_end_reason: outcome.endReason,
     cancellation_initiator: outcome.cancellationInitiator,

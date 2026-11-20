@@ -583,7 +583,8 @@ fn report_data_delivery(name: &str, actions: &[Action], ready: bool, daemon: &mu
                 | Action::Status(_)
                 | Action::Path(_)
                 | Action::ObservedPath(_)
-                | Action::RetryScheduled { .. } => format!("{action:?}").hash(&mut other),
+                | Action::RetryScheduled { .. }
+                | Action::Recovery { .. } => format!("{action:?}").hash(&mut other),
             }
         }
     }

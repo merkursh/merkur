@@ -505,8 +505,10 @@ interface FrameCompletePerfEvent extends CompletedRenderPerfEvent<'frame_complet
 
 export type TerminalPerfEvent =
   | ({
+      /** One attempt after a phase it reached, or at its end (`ended`). */
       readonly kind: 'recovery_outcome';
       readonly atMs: number;
+      readonly ended: boolean;
     } & import('@merkur/shared').RecoveryOutcome)
   | {
       /** One click-correlated marker on the cold session startup path. */

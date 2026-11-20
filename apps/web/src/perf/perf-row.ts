@@ -40,6 +40,7 @@ export const PERF_ROW_FIELD_NAMES = [
   'cancellation_initiator',
   'recovery_end_reason',
   'recovery_phase',
+  'recovery_path',
   'recovery_trigger',
   'issuance_id',
   'carrier_id',
@@ -321,6 +322,32 @@ function uncasedEventToRow(event: MainThreadPerfEvent | SeqOnlyPerfEvent) {
   return { kind: event.kind, at_ms: event.atMs, input_seq: event.inputSeq };
 }
 
+/** One recovery attempt's row: its end, or a phase it reached while open. */
+function recoveryRow(event: Extract<TerminalPerfEvent, { kind: 'recovery_outcome' }>): PerfRow {
+  return {
+    kind: event.ended ? 'recovery_outcome' : 'recovery_progress',
+    at_ms: event.atMs,
+    owner_id: event.ownerId,
+    attempt_id: event.attemptId,
+    carrier_id: event.carrierId,
+    issuance_id: event.issuanceId,
+    merkur_session_id: event.sessionId,
+    recovery_trigger: event.trigger,
+    recovery_path: event.path,
+    recovery_phase: event.phase,
+    recovery_end_reason: event.endReason,
+    cancellation_initiator: event.cancellationInitiator,
+    duration_ms: event.durationMs,
+    capability_remaining_ms: event.capabilityRemainingMs,
+    retry_index: event.retryIndex,
+    backoff_delay_ms: event.backoffDelayMs,
+    handshake_admission_ms: event.handshakeAdmissionMs,
+    signaling_outcome: event.signalingOutcome,
+    interactive_outcome: event.interactiveOutcome,
+    bulk_outcome: event.bulkOutcome,
+  };
+}
+
 export function perfEventToRow(event: TerminalPerfEvent): PerfRow {
   switch (event.kind) {
     case 'startup_milestone':
@@ -346,27 +373,7 @@ export function perfEventToRow(event: TerminalPerfEvent): PerfRow {
         browser_effective_type: event.effectiveType,
       };
     case 'recovery_outcome':
-      return {
-        kind: event.kind,
-        at_ms: event.atMs,
-        owner_id: event.ownerId,
-        attempt_id: event.attemptId,
-        carrier_id: event.carrierId,
-        issuance_id: event.issuanceId,
-        merkur_session_id: event.sessionId,
-        recovery_trigger: event.trigger,
-        recovery_phase: event.phase,
-        recovery_end_reason: event.endReason,
-        cancellation_initiator: event.cancellationInitiator,
-        duration_ms: event.durationMs,
-        capability_remaining_ms: event.capabilityRemainingMs,
-        retry_index: event.retryIndex,
-        backoff_delay_ms: event.backoffDelayMs,
-        handshake_admission_ms: event.handshakeAdmissionMs,
-        signaling_outcome: event.signalingOutcome,
-        interactive_outcome: event.interactiveOutcome,
-        bulk_outcome: event.bulkOutcome,
-      };
+      return recoveryRow(event);
     case 'carrier_closed':
       return {
         kind: event.kind,

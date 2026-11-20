@@ -480,6 +480,36 @@ pub(crate) fn classify_counterpart_detach(
     CounterpartDetachAction::Rebind
 }
 
+/// A peer with no live path: hold it for its returning browser, or say it is
+/// not worth holding. Every place that finds a peer's last path gone asks
+/// here, so whether the lineage survives never depends on which path died
+/// last.
+///
+/// An armed window already owns the peer's liveness, so it holds. Otherwise
+/// only `Rebind` arms one: `Ignore` needs an available direct path, which a
+/// caller here has just lost, and `Park`/`Retire` keep nothing to rebind.
+pub(crate) fn hold_for_rebind(peer: &mut PeerDisplayState, now_ms: f64) -> bool {
+    if peer.edge_rebind.is_some() {
+        return true;
+    }
+    if classify_counterpart_detach(peer, now_ms) != CounterpartDetachAction::Rebind {
+        return false;
+    }
+    peer.edge_rebind = Some(crate::connection::EdgeRebindWindow {
+        deadline_ms: now_ms + SessionPolicy::carrier_gap_window_ms(),
+        rebinds_used: peer.rebind.as_ref().map_or(0, |state| state.counter),
+    });
+    // Closed, NOT taken: the tunnel's bridge task is awaiting exactly this,
+    // and the `EdgeLaneClosed` it publishes is what drives the redial and the
+    // rest of the lane-close accounting. Taking the Arc here would leave
+    // `handle_edge_lane_closed` with no owning peer, so it would request no
+    // dial at all.
+    if let Some(tunnel) = peer.edge_tunnel.as_ref() {
+        tunnel.close();
+    }
+    true
+}
+
 /// Converge each peer's rebind window against what the edge reports about its
 /// browser half.
 ///
@@ -726,32 +756,11 @@ pub(crate) async fn heartbeat_tick(
             // when the daemon's own leg is silently blackholed. So this sweep was
             // the one place the lineage died and the one place that never asked
             // whether it was worth keeping.
-            match classify_counterpart_detach(peer, now_ms) {
-                CounterpartDetachAction::Rebind => {
-                    warn!("peer all paths down, holding carrier gap for rebind: {peer_id}");
-                    peer.edge_rebind = Some(crate::connection::EdgeRebindWindow {
-                        deadline_ms: now_ms + SessionPolicy::carrier_gap_window_ms(),
-                        rebinds_used: peer.rebind.as_ref().map_or(0, |state| state.counter),
-                    });
-                    // Closed, NOT taken: the tunnel's bridge task is awaiting
-                    // exactly this, and the `EdgeLaneClosed` it publishes is what
-                    // drives the redial and the rest of the lane-close accounting.
-                    // Taking the Arc here would leave `handle_edge_lane_closed`
-                    // with no owning peer, so it would request no dial at all.
-                    if let Some(tunnel) = peer.edge_tunnel.as_ref() {
-                        tunnel.close();
-                    }
-                }
-                // `Ignore` is unreachable here — it requires an available direct
-                // path, and this branch is the negation of that — but it belongs
-                // with the outcomes that keep today's behaviour rather than with
-                // the one that changes it.
-                CounterpartDetachAction::Ignore
-                | CounterpartDetachAction::Park
-                | CounterpartDetachAction::Retire => {
-                    warn!("peer all paths down, parking for resume: {peer_id}");
-                    timed_out_peers.push(Arc::clone(peer_id));
-                }
+            if hold_for_rebind(peer, now_ms) {
+                warn!("peer all paths down, holding carrier gap for rebind: {peer_id}");
+            } else {
+                warn!("peer all paths down, parking for resume: {peer_id}");
+                timed_out_peers.push(Arc::clone(peer_id));
             }
         }
     }
@@ -1849,5 +1858,75 @@ mod tests {
             "the lineage was cleared, so the fast path is gone even though the \
              peer survived"
         );
+    }
+
+    fn lineage_peer(now_ms: f64) -> PeerDisplayState {
+        let mut peer = PeerDisplayState::new("direct-browser".into(), PeerTransport::WebTransport);
+        peer.authenticated = true;
+        peer.display_cache.resize(1, 1);
+        peer.display_cache.initialized = true;
+        peer.rebind = Some(crate::connection::RebindState {
+            secret: [0x5a; 64],
+            counter: 3,
+            lineage_digest: [0x5b; 64],
+            genesis_at_ms: now_ms - 1_000.0,
+            authorization: crate::session::authorization_epoch::AuthorizationEpoch::new(
+                u64::MAX,
+                [0; 64],
+                0,
+                now_ms,
+            ),
+            highest_attempt: 0,
+            in_flight: None,
+            pending_refusal: None,
+        });
+        peer.paths.webtransport.available = false;
+        peer.paths.edge.available = false;
+        peer
+    }
+
+    /// The direct path closing last is the case the direct-close handler used
+    /// to park: a session the browser held on its direct path lost its lineage
+    /// whenever the edge path had gone quiet first. It now asks the same
+    /// question the sweep does.
+    #[test]
+    fn a_lineage_whose_last_path_closed_is_held_for_one_carrier_gap() {
+        let now_ms = 90_000.0;
+        let mut peer = lineage_peer(now_ms);
+        assert!(hold_for_rebind(&mut peer, now_ms));
+        let window = peer.edge_rebind.expect("a carrier gap is armed");
+        assert_eq!(
+            window.deadline_ms,
+            now_ms + SessionPolicy::carrier_gap_window_ms()
+        );
+        assert_eq!(window.rebinds_used, 3);
+        assert!(peer.rebind.is_some(), "the chaining secret survives");
+    }
+
+    /// A window already armed owns the peer's liveness: holding again neither
+    /// parks it nor extends the gap the policy bounds.
+    #[test]
+    fn an_armed_window_holds_without_moving_its_deadline() {
+        let now_ms = 90_000.0;
+        let mut peer = lineage_peer(now_ms);
+        peer.edge_rebind = Some(crate::connection::EdgeRebindWindow {
+            deadline_ms: now_ms + 5_000.0,
+            rebinds_used: 3,
+        });
+        assert!(hold_for_rebind(&mut peer, now_ms + 1_000.0));
+        assert_eq!(
+            peer.edge_rebind.map(|window| window.deadline_ms),
+            Some(now_ms + 5_000.0)
+        );
+    }
+
+    /// Nothing to rebind is nothing to hold: the caller parks.
+    #[test]
+    fn a_peer_without_a_lineage_is_not_held() {
+        let now_ms = 90_000.0;
+        let mut peer = lineage_peer(now_ms);
+        peer.rebind = None;
+        assert!(!hold_for_rebind(&mut peer, now_ms));
+        assert!(peer.edge_rebind.is_none());
     }
 }

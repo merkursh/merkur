@@ -566,6 +566,9 @@ async fn run_headless(headless: Headless) -> ExitCode {
                 Some(Output::RetryScheduled { failures }) => {
                     emit(json!({ "event": "retry_scheduled", "failures": failures }));
                 }
+                Some(Output::Recovery { outcome, ended }) => {
+                    emit(json!({ "event": "recovery", "ended": ended, "outcome": outcome }));
+                }
                 None => {
                     code = ExitCode::SUCCESS;
                     break;

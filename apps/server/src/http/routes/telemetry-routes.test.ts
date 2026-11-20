@@ -451,6 +451,7 @@ test('perf ingest decompresses gzip exactly and refuses malformed or oversized e
       issuance_id: 'issuance',
       merkur_session_id: '',
       recovery_trigger: 'initial',
+      recovery_path: 'issuance',
       recovery_phase: 'issuance_requested',
       recovery_end_reason: 'issuance_failed',
       cancellation_initiator: 'attempt',

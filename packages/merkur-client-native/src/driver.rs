@@ -83,6 +83,12 @@ pub enum Output {
     Path(PathKind),
     /// Authenticated opt-in performance evidence.
     Observation(Box<merkur_client::session::observation::Observation>),
+    /// One attempt to make the session ready, after a phase it reached or at
+    /// its end (`ended`).
+    Recovery {
+        outcome: Box<merkur_client::session::recovery::RecoveryOutcome>,
+        ended: bool,
+    },
     /// Why the server refused the issuance the session asked for.
     IssuanceRefused(AccountError),
 }
@@ -306,7 +312,7 @@ async fn drive_session(
     let mut ingress_leases: [Option<crate::credit::Lease>; 2] = [None, None];
     let mut issuance_refused = None;
     session.enable_native_traversal();
-    session.connect(daemon_id, &mut entropy);
+    session.connect(now_ms(), daemon_id, &mut entropy);
     'driver: loop {
         if output.is_closed() {
             break 'driver;
@@ -687,6 +693,7 @@ fn host_output(action: Action) -> Option<Output> {
         Action::RetryScheduled { failures } => Output::RetryScheduled { failures },
         Action::Path(path) => Output::Path(path),
         Action::Observation(observation) => Output::Observation(observation),
+        Action::Recovery { outcome, ended } => Output::Recovery { outcome, ended },
         _ => return None,
     })
 }

@@ -10,6 +10,8 @@ import {
 export interface CarrierEvents {
   /** Native constructor outcome, even if its Rust owner retired meanwhile. */
   handshake(outcome: 'ready' | 'failed' | 'unused'): void;
+  /** How long the page's edge handshake admission held this dial before it started. */
+  admitted(waitedMs: number): void;
   splice(json: string): Promise<void>;
   reliable(source: bigint, channel: number, payload: Uint8Array): Promise<void>;
   datagram(payload: Uint8Array): Promise<void>;
@@ -139,14 +141,17 @@ async function nativeTransport(
   direct: boolean,
   signal: AbortSignal,
   settle: CarrierEvents['handshake'],
+  admittedAfter: CarrierEvents['admitted'],
 ): Promise<WebTransport> {
   if (signal.aborted) {
     settle('unused');
     throw new Error('terminal carrier dial retired');
   }
   if (!direct) {
+    const queuedAt = performance.now();
     const admitted = edgeHandshakes.admit(signal);
     if (admitted !== true && !(await admitted)) throw new Error('terminal carrier dial retired');
+    admittedAfter(performance.now() - queuedAt);
   }
   let transport: WebTransport;
   try {
@@ -317,7 +322,14 @@ export async function dialClientCarrier(
 ): Promise<ClientCarrier> {
   let transport: WebTransport;
   try {
-    transport = await nativeTransport(url, hashes, direct, signal, events.handshake);
+    transport = await nativeTransport(
+      url,
+      hashes,
+      direct,
+      signal,
+      events.handshake,
+      events.admitted,
+    );
   } catch (error) {
     events.closed(false);
     throw error;

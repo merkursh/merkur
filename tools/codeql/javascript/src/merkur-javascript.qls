@@ -2,3 +2,7 @@
 - import: codeql-suites/javascript-security-extended.qls
   from: codeql/javascript-queries
 - queries: .
+# Marks a result under a `// codeql[<query id>]` comment as suppressed in the SARIF, so a false
+# positive is answered beside the code it names, the same way in CI and in the pre-commit check.
+- query: AlertSuppression.ql
+  from: codeql/javascript-queries

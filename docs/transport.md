@@ -430,6 +430,17 @@ Suspension does not establish either remote peer's detach time, so elapsed page 
 forces fresh issuance or ends recovery. IPv4 and IPv6 browser-IP observations are kept separately;
 a change within one family releases direct-candidate admission only.
 
+A page coming back from the background (`visibilitychange` to visible, or Chromium's `resume`)
+is `Session::resumed`: the same probe and candidate as a hint, plus an authorization renewal
+routed through that candidate. The page cannot know how long it slept, so it renews whenever it
+returns; the server signs without reaching the daemon. A renewal signed while the candidate
+dials leaves on its proof stream ahead of the rebind request, and the daemon, which admits a
+renewal from the lineage's holder on a candidate, judges the rebind under the renewed epoch. A
+lapsed epoch therefore costs no `lineage_expired` refusal round trip. A renewal not yet signed
+when the candidate connects does not hold the rebind; the refusal remains the authoritative
+signal, and the renewal then rides the same candidate. If the incumbent answers first, the
+candidate is cancelled and the renewal continues on signaling.
+
 The main thread bridges credentials and HTTP, forwards DOM hints, projects status, and replaces a
 failed worker once per explicit failure. It has no session retry ladder or reachability breaker.
 The UI stays Reconnecting through transient failures and becomes Connected at authenticated
@@ -524,6 +535,12 @@ One owner loop owns all peer state. A counterpart detach is classified once
 | `Retire` | Unauthenticated, or no display cache | Peer dropped |
 | `Park` | No rebind lineage | Tunnel closed, lineage and Noise cleared, display cache kept for `PARKED_PEER_TTL_MS` (30 min) |
 | `Rebind` | Otherwise | Tunnel held; a carrier-gap window is armed for `REBIND_WINDOW_MS` (60 s) minus one heartbeat tick |
+
+A peer that loses its last path is held or parked by one decision
+(`session::liveness::hold_for_rebind`), whichever path went last: the liveness sweep finding
+every path quiet and a closing direct carrier with no live edge path both ask it. An armed
+window keeps the peer, a `Rebind` classification arms one, and anything else parks. A session
+the browser held on its direct path therefore survives a gap exactly as a relayed one does.
 
 Within the window a `session_rebind` is admitted only on an exact generation match and a valid
 chaining-secret proof (`apps/daemon/dataplane/src/session/rebind_flow.rs`). Invalid proofs leave

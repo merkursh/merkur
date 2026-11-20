@@ -28,8 +28,8 @@
     "cognitive": 48
   },
   "apps/web/src/perf/perf-event-codec.ts::decodePerfEvent": {
-    "cyclomatic": 111,
-    "cognitive": 108
+    "cyclomatic": 104,
+    "cognitive": 105
   },
   "apps/web/src/perf/perf-event-codec.ts::encodePerfEvent": {
     "cyclomatic": 38,

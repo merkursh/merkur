@@ -81,7 +81,7 @@ export function createPerfSessionStamper(): PerfSessionStamper {
           // startup is exactly the part worth being able to attribute.
           for (let back = windowStart; back < index; back += 1) {
             const earlier = rows[back];
-            if (earlier !== undefined && earlier.kind !== 'recovery_outcome')
+            if (earlier !== undefined && batch[back]?.kind !== 'recovery_outcome')
               earlier.merkur_session_id = currentSessionId;
           }
         }

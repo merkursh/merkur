@@ -42,6 +42,14 @@ test('the headless client rebinds onto a fresh carrier when its carriers go dark
     await next(() => statuses('Ready') === 2, 20_000);
     // A fresh issuance authenticates flight 1 again; a rebind never does.
     expect(statuses('Authenticating'), 'a rebind, not a fresh issuance').toBe(1);
+    // The recovery ledger accounts for it the same way: an authenticated rebind.
+    const ended = events
+      .filter((event) => event.event === 'recovery' && event.ended === true)
+      .map((event) => event.outcome);
+    expect(ended.at(-1), JSON.stringify(ended)).toMatchObject({
+      path: 'rebind',
+      endReason: 'authenticated',
+    });
     await typeAndObserve(child, 'after');
     await floodAndSee(client, `tui-rebound-${process.pid}`, 200);
 

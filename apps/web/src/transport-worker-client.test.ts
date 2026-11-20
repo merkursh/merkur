@@ -243,6 +243,7 @@ describe('transport worker client start ownership', () => {
         issuanceId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
         sessionId: '',
         trigger: 'initial',
+        path: 'issuance',
         phase: 'auth_queued',
         endReason: 'carrier_failed',
         cancellationInitiator: 'none',
@@ -276,7 +277,7 @@ describe('transport worker client start ownership', () => {
       const resolver = createPerfStringResolver(strings);
       createPerfRingReader(ring).drain((record) => {
         const event = decodePerfEvent(record, resolver);
-        if (event !== null && event.kind === 'recovery_outcome') events.push(event);
+        if (event?.kind === 'recovery_outcome' && event.ended) events.push(event);
       });
       expect(failures).toBe(1);
       expect(events).toHaveLength(1);

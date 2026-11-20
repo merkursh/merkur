@@ -308,14 +308,17 @@ function message(value: MainToTransport): void {
       core.snapshot();
       break;
     case 'hint':
-      if (value.hint !== 'offline' && value.hint !== 'persist_on_hide') core.hint();
+      // The page coming back is its own recovery trigger: it renews ahead of
+      // the rebind its candidate carries.
+      if (value.hint === 'visibility_resume') core.resumed();
+      else if (value.hint !== 'offline' && value.hint !== 'persist_on_hide') core.hint();
       break;
     case 'page_resumed':
       inputWake.wake();
       if (inputSab !== null) wakeInputRingReader(inputSab);
       viewerOutputWake.wake();
       if (viewerOutputSab !== null) wakeViewerOutputRingReader(viewerOutputSab);
-      core.hint();
+      core.resumed();
       break;
     case 'observe_link':
       core.observe(value.subscriptionId, value.enabled, value.columns);
@@ -339,6 +342,8 @@ function message(value: MainToTransport): void {
   }
 }
 
+// A dedicated worker: only the same-origin document that created it can post to it.
+// codeql[js/missing-origin-check]
 self.onmessage = (event: MessageEvent<typeof INPUT_AVAILABLE_EDGE | MainToTransport>): void => {
   const data = event.data;
   // The input ring's task wake is a bare number: nothing to clone.

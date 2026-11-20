@@ -99,11 +99,17 @@ impl ClientSession {
         self.ingress.as_mut_ptr() as usize
     }
 
-    pub fn suspend(&mut self) {
-        self.session.suspend();
+    pub fn suspend(&mut self, now: f64) {
+        self.session.suspend(time(now).unwrap_or(0));
     }
-    pub fn connect(&mut self, daemon_id: &str) {
-        self.session.connect(daemon_id, &mut BrowserEntropy);
+    pub fn connect(&mut self, now: f64, daemon_id: &str) {
+        self.session
+            .connect(time(now).unwrap_or(0), daemon_id, &mut BrowserEntropy);
+    }
+    /// How long the page's handshake admission held `conn` before its dial.
+    pub fn dial_admitted(&mut self, conn: u64, waited_ms: f64) {
+        self.session
+            .dial_admitted(ConnId(conn), time(waited_ms).unwrap_or(0));
     }
     pub fn is_ready(&self) -> bool {
         self.session.is_ready()
@@ -164,6 +170,12 @@ impl ClientSession {
     pub fn connectivity_hint(&mut self, now: f64) {
         if let Some(now) = time(now) {
             self.session.connectivity_hint(now, &mut BrowserEntropy);
+        }
+    }
+    /// The page came back from the background.
+    pub fn resumed(&mut self, now: f64) {
+        if let Some(now) = time(now) {
+            self.session.resumed(now, &mut BrowserEntropy);
         }
     }
     pub fn issued(&mut self, now: f64, json: &str) {
@@ -581,6 +593,11 @@ impl ClientSession {
             Action::RetryScheduled { failures } => {
                 self.words[0] = failures;
                 21
+            }
+            Action::Recovery { outcome, ended } => {
+                self.words[0] = u32::from(ended);
+                *self.metadata = serde_json::to_string(&outcome).expect("recovery outcome");
+                22
             }
             Action::ObservedPath(address) => {
                 *self.metadata = address.to_string();
