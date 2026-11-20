@@ -3009,6 +3009,9 @@ async fn run(host: Host) -> Result<(), Box<dyn std::error::Error>> {
                         && !registry.wt_temp_to_real.contains_key(&*msg.peer_node_id)
                         && !is_webtransport_upgrade_ctrl_message(&msg, &registry.wt_temp_to_real)
                     {
+                        if registry.direct_refused.contains(&*msg.peer_node_id) {
+                            continue;
+                        }
                         let record = direct_candidate_record(
                             &msg.peer_node_id, &msg.payload, &mut registry.direct_candidates,
                             &registry.edge_dials, &wt_state,
@@ -3038,6 +3041,7 @@ async fn run(host: Host) -> Result<(), Box<dyn std::error::Error>> {
                             if let Some(candidate) = registry.direct_candidates.remove(&*msg.peer_node_id) {
                                 candidate.reply.close();
                             }
+                            registry.direct_refused.insert(Arc::clone(&msg.peer_node_id));
                             if let Some(wt) = &wt_state {
                                 webtransport::close_peer_if_current(
                                     wt, &msg.peer_node_id, msg.connection_id, b"direct-candidate-unproven",
@@ -4814,12 +4818,14 @@ async fn handle_direct_webtransport_disconnected_event(
         parked: parked_peers,
         edge_dials,
         direct_candidates,
+        direct_refused,
         ..
     } = registry;
     if let Some(candidate) = direct_candidates.remove(peer_id.as_str()) {
         candidate.reply.close();
         retire_candidate_flight(peers, &candidate.browser, &candidate.reply);
     }
+    direct_refused.remove(peer_id.as_str());
     let real_id = wt_temp_to_real
         .remove(&peer_id)
         .unwrap_or_else(|| Arc::from(peer_id.as_str()));
@@ -4928,6 +4934,29 @@ fn is_signaling_message(message: &PeerMessage) -> bool {
             .is_none_or(|ingress| ingress.lane == EdgeLane::Signaling)
 }
 
+/// What each tentative carrier may carry: a rebind's flights on either; a
+/// join only on an edge candidate, whose routing nonce it proves; genesis
+/// only on a direct connection, whose browser its offer names. Signaling
+/// itself carries anything this gate is not about.
+fn candidate_admits(
+    candidate: Option<&Arc<edge_candidate::CandidateReply>>,
+    signal: &ClientSignal,
+) -> bool {
+    candidate.is_none_or(|candidate| {
+        matches!(
+            signal,
+            ClientSignal::SessionRebind(_)
+                | ClientSignal::SessionRebindReconcile(_)
+                | ClientSignal::SessionRenew(_)
+                | ClientSignal::RebindFinal(_)
+        ) || (matches!(signal, ClientSignal::SessionRebindJoin(_)) && !candidate.is_direct())
+            || (matches!(
+                signal,
+                ClientSignal::SessionAuth(_) | ClientSignal::NoiseFinal(_)
+            ) && candidate.is_direct())
+    })
+}
+
 async fn handle_signaling_message(
     effective_peer_id: &Arc<str>,
     raw_peer_id: &str,
@@ -4985,15 +5014,7 @@ async fn handle_signaling_message(
             return SignalingAction::default();
         }
     };
-    if candidate.is_some()
-        && !matches!(
-            signal,
-            ClientSignal::SessionRebind(_)
-                | ClientSignal::SessionRebindReconcile(_)
-                | ClientSignal::SessionRenew(_)
-                | ClientSignal::RebindFinal(_)
-        )
-    {
+    if !candidate_admits(candidate, &signal) {
         return SignalingAction::default();
     }
     // Rebind traffic belongs to an exact tentative attachment. Accepting it on
@@ -5492,8 +5513,11 @@ async fn handle_noise_final(
         // The committed carrier is this candidate, and the edge proved its
         // address before the rebind could begin. A carrier that moved
         // networks is offered against where it is now, not where the
-        // session started.
-        peer.browser_address = Some(candidate.browser_address);
+        // session started. A direct connection proves no address anyone
+        // relies on: any source can open one, so the edge-proven one stands.
+        if !candidate.is_direct() {
+            peer.browser_address = Some(candidate.browser_address);
+        }
     }
     if committed || !is_rebind {
         // A rebind: `commit_rebind` installed the successor direct-upgrade
@@ -5502,14 +5526,15 @@ async fn handle_noise_final(
         // left before Noise completed, when router admission, which binds an
         // E2E-ready session, could not be queued, so a browser on another
         // network would never be offered a helper candidate.
-        // A rebind's candidate holds the successor's manifest until it is
-        // published. A genesis final that rode a direct connection leaves it
-        // on signaling: that connection's control stream carries its upgrade.
+        // A rebind's edge candidate holds the successor's manifest until it
+        // is published. A final that rode a direct connection leaves it on
+        // signaling: that connection carries its upgrade next, and any source
+        // can open one.
         crate::session::wt_upgrade_flow::emit_webtransport_manifest(
             wt_state,
             network_state,
             peer,
-            candidate.filter(|candidate| is_rebind || !candidate.is_direct()),
+            candidate.filter(|candidate| !candidate.is_direct()),
         )
         .await;
     }
@@ -7004,6 +7029,9 @@ struct PeerRegistry {
     /// Direct connections carrying a rebind before their upgrade, keyed by
     /// the `wt-pending-` id their challenge names.
     direct_candidates: HashMap<Arc<str>, DirectCandidate>,
+    /// Direct connections refused at their first record. Records already
+    /// queued behind it are dropped unread until the close lands.
+    direct_refused: std::collections::HashSet<Arc<str>>,
 }
 
 /// A direct connection answering a rebind before its upgrade: the lineage its
@@ -7023,6 +7051,7 @@ impl PeerRegistry {
             wt_temp_to_real: HashMap::new(),
             wt_upgrade_pending: HashMap::new(),
             direct_candidates: HashMap::new(),
+            direct_refused: std::collections::HashSet::new(),
         }
     }
 }

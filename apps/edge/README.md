@@ -109,9 +109,12 @@ release hands over. Each later record on its control stream is either another st
 whose ticket the edge verifies for the same daemon, incarnation and tenant and then holds the
 standby by, or the `tunnel` preface of that daemon and incarnation, which makes the connection
 that session's tunnel with every check a fresh tunnel's preface gets, its ticket verified again.
-Anything else closes it with `bad-standby`. Once its newest ticket expires (60 s of skew
-included) the edge closes it with `0x4d05` (`standby-expired`); the daemon restates every
-standby under each lease's ticket, so only a daemon that stopped renewing its lease sees that.
+A renewal must move the expiry later. A ticket that fails verification closes the standby with
+`bad-ticket`; any other record, a renewal that moves nothing later included, closes it with
+`bad-standby`. Once its newest ticket expires (60 s of skew included) the edge closes it with
+`0x4d05` (`standby-expired`). The daemon restates every standby under each new lease ticket,
+and keeps one only while its lease lists that edge, so only a daemon that stopped renewing its
+lease sees that.
 
 The `ticket` is what admits the peer (`src/attach_ticket.rs`; the server issues it from
 `apps/server/src/services/edge-attach-ticket.ts`). It is an HMAC-SHA256 tag, truncated to 16

@@ -264,7 +264,9 @@ export class ClientSession {
   private attempt: Attempt | undefined;
   private tentative: Tentative | undefined;
   private query: ReconcileQuery | undefined;
-  private join: { readonly transcript: Uint8Array; readonly counter: bigint } | undefined;
+  private join:
+    | { readonly transcript: Uint8Array; readonly counter: bigint; readonly nonce: Uint8Array }
+    | undefined;
   private renewal: { readonly request: Uint8Array; readonly nonce: Uint8Array } | undefined;
 
   constructor(
@@ -568,7 +570,7 @@ export class ClientSession {
   /** Joins the edge candidate with routing nonce `nonce` to the committed generation. */
   joinQuery(nonce: Uint8Array): string {
     const transcript = joinRequestTranscript(this.ids, this.lineage, this.counterValue, nonce);
-    this.join = { transcript, counter: this.counterValue };
+    this.join = { transcript, counter: this.counterValue, nonce };
     return encodeMessage({
       type: 'session_rebind_join',
       session_id: this.ids.sessionId,
@@ -578,10 +580,14 @@ export class ClientSession {
     });
   }
 
-  /** §12.6 step 4: whether the daemon proved the outstanding join. */
-  onJoined(text: string): boolean {
+  /**
+   * §12.6 step 4: whether the daemon proved the outstanding join, on the candidate with routing
+   * nonce `nonce` that carried it.
+   */
+  onJoined(text: string, nonce: Uint8Array): boolean {
     const join = this.join;
     if (join === undefined || join.counter !== this.counterValue) return false;
+    if (!ctEqual(join.nonce, nonce)) return false;
     try {
       const message = parseDaemonMessage(text);
       if (message.type !== 'session_rebind_joined') return false;
@@ -611,6 +617,7 @@ export class ClientSession {
    * the tentative successor's upgrade secret.
    */
   onSuccessorChallenge(text: string): string | undefined {
+    // A successor is tentative only once its final left, as the Rust's committing stage.
     const tentative = this.tentative;
     if (tentative === undefined) return undefined;
     return this.prove(text, tentative.secrets.directUpgradeSecret);

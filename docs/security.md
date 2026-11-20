@@ -83,7 +83,12 @@ without the server; it admits nothing without a live daemon ticket for the same 
 candidate dial whose session has no daemon is answered and closed once the browser has the
 answer. A ticket
 is admission, not authority: it grants no session and replaces none of the checks above. A
-leaked deployment key would let its holder relay through the edge, and nothing more.
+leaked deployment key would let its holder relay through the edge, and nothing more. A daemon's
+standby connections, held before any session, follow the same ticket. At most six exist per
+daemon, each holding a session task and never a splice slot. Each lasts only until its newest
+ticket expires, and a renewal must move that expiry later. A standby claimed as a session's
+tunnel passes every check a fresh tunnel's preface does. A daemon ticket names no edge, so any
+edge the deployment runs admits it.
 
 Before its ticket verifies, a connection holds only a place in a separate pool of 1024 that is
 shared by source network (an IPv4 /24 or an IPv6 /48), never a session task or a splice slot,
@@ -835,14 +840,21 @@ source can open. Its first record must be a rebind, reconcile or renewal flight 
 under its chaining-secret MAC, or a genesis flight 1 matching a pending server offer exactly
 (session, nonce and ML-KEM key) before any signature work. The daemon answers nothing before
 that check passes, refuses genesis there in silence, and closes a connection whose first record
-was neither answered nor accepted, so an unproven connection costs one HMAC or one offer lookup. No edge
+was neither answered nor accepted, so an unproven connection costs one HMAC or one offer lookup.
+Records already queued behind that first one are dropped unread. The edge sees these flights in
+clear and can replay one over a direct connection of its own, so a direct connection never
+supplies the browser address the daemon offers its direct path against (the edge-proven one
+stands) and never carries a manifest before its upgrade. At most, such a replay delays or
+blocks the attempt, as the edge already can. The browser dials only an endpoint a MAC'd
+manifest named, pinned to that manifest's certificate hash. No edge
 attests a routing nonce there, so the connection is bound otherwise: the daemon sends an upgrade
 challenge for the successor generation behind its answer, and admits the connection as the
 successor's direct path only for a proof under the successor's upgrade secret, read after the
 commit. A captured proof names its own connection's challenge and binds no other. The edge
 candidate beside it becomes signaling only through `session_rebind_join`, a MAC under the
-committed chaining secret over the routing nonce the edge forwarded for that candidate, so a join
-captured on one candidate selects no other, and the browser attaches data only after the daemon's
+committed chaining secret over the routing nonce the edge forwarded for that candidate. A join
+captured on one candidate selects no other, except through the edge that forwards both nonces and
+carries both candidates anyway. The browser attaches data only after the daemon's
 MAC-authenticated answer.
 
 ### Renewing carrier authorization

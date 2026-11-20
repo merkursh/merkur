@@ -28,8 +28,7 @@ use merkur_edge_protocol::{
     COUNTERPART_DETACHED_CLOSE_CODE, COUNTERPART_DETACHED_CLOSE_REASON, EGRESS_BUDGET_CLOSE_CODE,
     EGRESS_BUDGET_CLOSE_REASON, INCARNATION_ANNOUNCED_CLOSE_CODE,
     INCARNATION_ANNOUNCED_CLOSE_REASON, MAX_PREFACE_LEN, PREFACE_VERSION,
-    RETIRED_SOURCE_STREAM_QUIC_CODE, Role, RoutingAttachment, RoutingPreface,
-    STANDBY_EXPIRED_CLOSE_CODE, STANDBY_EXPIRED_CLOSE_REASON, SpliceControlEvent,
+    RETIRED_SOURCE_STREAM_QUIC_CODE, Role, RoutingAttachment, RoutingPreface, SpliceControlEvent,
 };
 use ring::rand::{SecureRandom, SystemRandom};
 use tokio::io::{AsyncRead, AsyncReadExt};
@@ -567,6 +566,18 @@ impl EdgeAdmission {
         self.tickets.send_modify(|generation| *generation += 1);
         let configured = parts.daemon_id.is_some();
         parts.listed = edges.iter().map(|(url, _)| url.clone()).collect();
+        // A standby at an edge the lease no longer lists is restated under no
+        // further ticket: it closes, and its keeper ends.
+        for (url, slots) in self.standby_slots().iter_mut() {
+            if !parts.listed.contains(url) {
+                for parked in slots.iter_mut().filter_map(Option::take) {
+                    parked
+                        .standby
+                        .conn
+                        .close(wtransport::VarInt::from_u32(0), b"standby-delisted");
+                }
+            }
+        }
         let mut pending = Vec::new();
         for (url, hashes) in edges {
             let hashes: Arc<[[u8; 32]]> = hashes.into();
@@ -622,6 +633,9 @@ impl EdgeAdmission {
 
     /// The standby parked for `lane` at `url`, now this caller's to claim.
     fn take_standby(&self, url: &str, lane: EdgeLane) -> Option<EdgeStandby> {
+        if !self.lists(url) {
+            return None;
+        }
         let pins = self.pins(url)?;
         let mut slots = self.standby_slots();
         let slot = slots.get_mut(url)?.get_mut(standby_slot(lane))?;
@@ -912,6 +926,9 @@ pub(crate) struct EdgeStandby {
     /// The certificate hashes it was dialed under: a lease naming others
     /// retires it.
     pins: Arc<[[u8; 32]]>,
+    /// The ticket the edge holds it by. Tickets issued within one second are
+    /// the same bytes, and the edge takes only a later expiry as a renewal.
+    ticket: Arc<str>,
 }
 
 struct ParkedStandby {
@@ -951,16 +968,22 @@ impl EdgeStandby {
             control_recv,
             lane,
             pins,
+            ticket: Arc::clone(&credential.ticket),
         })
     }
 
     /// Restate the standby under `credential`'s ticket, which the edge then
-    /// holds it by.
+    /// holds it by; nothing for the ticket it already holds.
     async fn renew(&mut self, credential: &EdgeCredential) -> Result<(), String> {
+        if credential.ticket == self.ticket {
+            return Ok(());
+        }
         self.send
             .write_all(&build_standby_preface(credential))
             .await
-            .map_err(|e| format!("edge standby renewal write: {e}"))
+            .map_err(|e| format!("edge standby renewal write: {e}"))?;
+        self.ticket = Arc::clone(&credential.ticket);
+        Ok(())
     }
 
     /// This standby as the tunnel of `session_id`, once the edge answers it.
@@ -1004,9 +1027,10 @@ impl EdgeStandby {
 }
 
 /// Keep one standby parked at `url` for `lane` while leases list that edge:
-/// dial it, restate it under every lease's ticket, and dial the next once a
-/// session start claims it or the edge ends it. The edge expiring a standby
-/// is its ordinary end; any other is a failed dial, retried after backoff.
+/// dial it, restate it under every lease's ticket, and dial the next at once
+/// when a session start claims it. A standby that ends otherwise is dialled
+/// again only under a newer ticket than the one it held, so a daemon whose
+/// leases stopped dials nothing; a dial that fails is retried after backoff.
 pub async fn keep_standby(admission: EdgeAdmission, url: String, lane: EdgeLane) {
     let mut tickets = admission.tickets.subscribe();
     let mut backoff = EdgeConnectBackoff::new();
@@ -1027,12 +1051,12 @@ pub async fn keep_standby(admission: EdgeAdmission, url: String, lane: EdgeLane)
         let taken = Arc::new(tokio::sync::Notify::new());
         admission.park_standby(&url, standby, Arc::clone(&taken));
         tickets.mark_unchanged();
-        let ordinary = loop {
+        let claimed = loop {
             tokio::select! {
                 () = taken.notified() => break true,
-                closed = conn.closed() => {
+                _ = conn.closed() => {
                     admission.unpark_standby(&url, lane, &conn);
-                    break is_standby_expiry(&closed);
+                    break false;
                 }
                 changed = tickets.changed() => {
                     if changed.is_err() {
@@ -1044,11 +1068,16 @@ pub async fn keep_standby(admission: EdgeAdmission, url: String, lane: EdgeLane)
                     let Some(mut standby) = admission.unpark_standby(&url, lane, &conn) else {
                         continue;
                     };
-                    // A lease naming other certificates for this edge: the
-                    // standby is pinned to what it no longer serves.
+                    // A lease that no longer lists this edge, or names other
+                    // certificates for it: the standby is restated no more.
+                    if !admission.lists(&url) {
+                        conn.close(wtransport::VarInt::from_u32(0), b"standby-delisted");
+                        break false;
+                    }
                     if admission.pins(&url).as_deref() != Some(&*standby.pins) {
                         conn.close(wtransport::VarInt::from_u32(0), b"standby-pins-changed");
-                        break true;
+                        tickets.mark_changed();
+                        break false;
                     }
                     if standby.renew(&credential).await.is_err() {
                         conn.close(wtransport::VarInt::from_u32(0), b"standby-renewal-failed");
@@ -1058,19 +1087,15 @@ pub async fn keep_standby(admission: EdgeAdmission, url: String, lane: EdgeLane)
                 }
             }
         };
-        if ordinary {
-            backoff = EdgeConnectBackoff::new();
-        } else {
-            tokio::time::sleep(backoff.next_delay()).await;
+        backoff = EdgeConnectBackoff::new();
+        // Claimed: the next standby is dialled at once. Ended otherwise
+        // (expired, refused, renewal failed, the edge gone): only a newer
+        // ticket than the one it held can be admitted where it was not.
+        if !claimed && tickets.changed().await.is_err() {
+            break;
         }
     }
     admission.unkept(&url, lane);
-}
-
-fn is_standby_expiry(error: &ConnectionError) -> bool {
-    matches!(error, ConnectionError::ApplicationClosed(close)
-        if close.code() == wtransport::VarInt::from_u32(STANDBY_EXPIRED_CLOSE_CODE)
-            && close.reason() == STANDBY_EXPIRED_CLOSE_REASON)
 }
 
 /// The standby preface of this process, under `credential`'s ticket.
@@ -5575,6 +5600,10 @@ mod tests {
         let url = format!("https://127.0.0.1:{}", server.local_addr().unwrap().port());
         let admission = EdgeAdmission::for_test();
         let credential = admission.current().expect("test credential");
+        let renewed = EdgeCredential {
+            ticket: Arc::from("renewed-ticket"),
+            ..credential.clone()
+        };
         let probes = wtransport::quinn::ProbeGroup::new();
         let edge = async {
             let conn = server
@@ -5620,7 +5649,9 @@ mod tests {
             let mut standby = EdgeStandby::open(&url, pins, EdgeLane::Signaling, &credential)
                 .await
                 .expect("standby");
-            standby.renew(&credential).await.expect("renewal");
+            // The ticket it holds is not restated; a newer one is.
+            standby.renew(&credential).await.expect("no renewal");
+            standby.renew(&renewed).await.expect("renewal");
             admission.park_standby(&url, standby, Arc::new(tokio::sync::Notify::new()));
             let claimed = admission
                 .take_standby(&url, EdgeLane::Signaling)
@@ -5647,6 +5678,7 @@ mod tests {
             ]
         );
         assert_eq!(records[0].session_id, "");
+        assert_eq!(records[1].ticket, "renewed-ticket");
         assert_eq!(records[2].session_id, "standby#signaling");
     }
 

@@ -769,6 +769,10 @@ proof_hex = lowercase hex of proof                                // 128 charact
 ```
 
    sent as `{"type":"webtransport_upgrade_proof","proof_hex":…}`. There is no trailing newline.
+   The newline joining is not injective for ids that contain a newline, and none relies on it:
+   the key belongs to one lineage's generation, whose session, browser and daemon ids are fixed,
+   and the daemon fills the remaining fields with its own fresh fixed-format nonce and
+   connection id.
 4. Daemon: on success, the four bytes `0x14 0x00 0x00 0x00` (message type
    `WEBTRANSPORT_UPGRADE_ACK` with a zero 24-bit length), in the clear. On failure it may send
    `{"type":"webtransport_upgrade_rejected","reason":…}`; the client treats anything other than the
@@ -1000,9 +1004,13 @@ session_rebind_joined.mac = MAC(RS_m, "merkur-rebind-join/response-mac\0", W)
 `session_rebind_join` carries `rebind_counter = m` and no nonce. The daemon rebuilds `J` with the
 routing nonce the edge forwarded for the candidate the join arrived on, and answers only when that
 candidate is an edge candidate and open, the peer is established with no attempt in flight,
-`rebind_counter` equals its counter, and the MAC verifies; the answer selects the candidate. A
-join captured on one candidate therefore selects no other. The client attaches its data lanes
-only after it verifies `session_rebind_joined` under `RS_m` against its retained `J`.
+`rebind_counter` equals its counter, and the MAC verifies; the answer selects the candidate. An
+attempt past its lifetime is still in flight until the daemon's liveness sweep retires it. The
+client sends a join once, on its reliable proof stream; one refused leaves the session on the
+committed direct path, and the next recovery's candidate brings signaling back. A join captured
+on one candidate therefore selects no other, except through the edge, which forwards both
+nonces. The client attaches its data lanes only after it verifies `session_rebind_joined`, on
+the candidate that carried the join, under `RS_m` against its retained `J`.
 
 ### 9.11 State machine (normative)
 

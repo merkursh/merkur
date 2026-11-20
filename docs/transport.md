@@ -477,7 +477,8 @@ working session.
 
 A browser that adopted a direct path on the daemon's own listener remembers that endpoint
 (address and certificate pin; a router admission or a native pair is never remembered) until a
-manifest names another certificate. Every candidate also dials it, beside the edge attachment,
+manifest names another certificate or a dial to it fails its handshake, so an endpoint
+unreachable from the network the browser is on now is not dialled again. Every candidate also dials it, beside the edge attachment,
 and the attempt's flights ride whichever handshake completes first. On the direct connection they
 are records on its control stream before any upgrade; the daemon answers there, and closes the
 connection unless its first record proved the lineage. Behind its rebind answer the daemon sends

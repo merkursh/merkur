@@ -300,27 +300,54 @@ rule Browser_Rebind_Cancelled:
 // either end may act for any generation it ever held, never only the current
 // one, so what holds here holds for the code's narrower rule.
 
-// The daemon challenges a direct connection t with a fresh nonce cc, behind
-// its answer there. Any connection can be challenged.
+// The browser dials the daemon's listener: connection c, whose name is
+// public. The dial is pinned to the daemon's certificate, so what the daemon
+// sends on c reaches only the browser (ChalOn below). That pin, and the
+// integrity of the endpoint the host remembered, are assumptions here.
+#ifdef EXEC_MIN
+#else
+rule Browser_Direct_Dial:
+    [ !Lin(L, sid, BN, D, sr), Fr(~c) ]
+  --[ BrowserDial(L, ~c) ]->
+    [ !BConn(L, ~c), Out(~c) ]
+#endif
+
+// The daemon challenges a direct connection c with a fresh nonce cc, naming
+// the connection t, behind its answer there. Any connection can be
+// challenged, the adversary's own included; the challenge travels on c, and
+// the adversary learns it too.
 #ifdef EXEC_MIN
 #else
 rule Daemon_Direct_Challenge:
-    [ Fr(~cc), Fr(~t) ]
+    [ Fr(~cc), Fr(~t), In(c) ]
   -->
-    [ !DChallenge(~cc, ~t), Out(<~cc, ~t>) ]
+    [ !DChallenge(~cc, ~t, c), ChalOn(c, ~cc, ~t), Out(<~cc, ~t>) ]
 #endif
 
-// The browser answers a challenge behind its final, under the tentative
-// successor's upgrade secret. The model derives that secret from RS2, which
-// gives an adversary holding RS2 the upgrade secret too: more power than the
-// code's sibling expansion grants, so what holds here holds there.
+// The browser answers a challenge that arrived on its own dial, behind its
+// final, under the tentative successor's upgrade secret. The model derives
+// that secret from RS2, which gives an adversary holding RS2 the upgrade
+// secret too: more power than the code's sibling expansion grants, so what
+// holds here holds there.
 #ifdef EXEC_MIN
 #else
 rule Browser_Direct_Prove:
     let DU = h(<'hdu', RS2>)
     in
-    [ !BTentative(L, gen, A, RS2), !Lin(L, sid, BN, D, sr), In(<cc, t>) ]
-  --[ BrowserProve(L, t, DU) ]->
+    [ !BTentative(L, gen, A, RS2), !Lin(L, sid, BN, D, sr), !BConn(L, c), ChalOn(c, cc, t) ]
+  --[ BrowserProve(L, c, t, DU) ]->
+    [ Out(mac(<'upg', cc, sid, BN, D, t>, DU)) ]
+#endif
+
+// The ordinary upgrade: the same proof, with the same payload, under the
+// upgrade secret of a generation the browser holds (genesis included).
+#ifdef EXEC_MIN
+#else
+rule Browser_Ordinary_Prove:
+    let DU = h(<'hdu', RS>)
+    in
+    [ !BHeld(L, gen, RS), !Lin(L, sid, BN, D, sr), !BConn(L, c), ChalOn(c, cc, t) ]
+  --[ BrowserProve(L, c, t, DU) ]->
     [ Out(mac(<'upg', cc, sid, BN, D, t>, DU)) ]
 #endif
 
@@ -331,9 +358,9 @@ rule Browser_Direct_Prove:
 rule Daemon_Direct_Bind:
     let DU = h(<'hdu', RS>)
     in
-    [ !DHeld(L, %gen, RS), !Lin(L, sid, BN, D, sr), !DChallenge(cc, t),
+    [ !DHeld(L, %gen, RS), !Lin(L, sid, BN, D, sr), !DChallenge(cc, t, c),
       In(mac(<'upg', cc, sid, BN, D, t>, DU)) ]
-  --[ DaemonBind(L, %gen, t, DU) ]->
+  --[ DaemonBind(L, %gen, c, t, DU) ]->
     [ ]
 #endif
 
@@ -492,7 +519,7 @@ deprio:
 tactic: held
 presort: s
 prio:
-  regex "^!(BHeld|DHeld|BJoin|BTentative|DChallenge)[(]"
+  regex "^!(BHeld|DHeld|BJoin|BTentative|DChallenge|BConn)[(]"
 prio:
   regex "^!KU[(] mac[(]<'(joined|joinmac|upg)'"
 prio:
@@ -1894,9 +1921,9 @@ lemma exec_join:
 // binds that connection once the daemon commits.
 lemma exec_direct_bind:
   exists-trace
-  "Ex L t DU A kt #c #p #b.
-     DaemonRebindCommit(L, %1, A, kt) @ #c & BrowserProve(L, t, DU) @ #p &
-     DaemonBind(L, %1 %+ %1, t, DU) @ #b &
+  "Ex L c t DU A kt #c #p #b.
+     DaemonRebindCommit(L, %1, A, kt) @ #c & BrowserProve(L, c, t, DU) @ #p &
+     DaemonBind(L, %1 %+ %1, c, t, DU) @ #b &
      (All l1 l2 #a #b2. Setup(l1) @ #a & Setup(l2) @ #b2 ==> #a = #b2) &
      not (Ex l g #r. BrowserRebindAbandon(l, g) @ #r) &
      not (Ex l g a #r. BrowserRebindCancelled(l, g, a) @ #r) &
@@ -1906,14 +1933,41 @@ lemma exec_direct_bind:
      not (Ex l #r. LineageReveal(l) @ #r) &
      not (Ex #r. DhBreak() @ #r) & not (Ex #r. KemBreak() @ #r)"
 
-// The daemon binds a direct connection only to the browser's proof for that
-// exact connection, under the upgrade secret of the generation the daemon
-// committed: a proof made for another connection, or under another
-// generation, binds nothing.
+// The ordinary upgrade at genesis binds the browser's own dial.
+lemma exec_ordinary_bind:
+  exists-trace
+  "Ex L c t DU #d #p #b.
+     BrowserDial(L, c) @ #d & BrowserProve(L, c, t, DU) @ #p &
+     DaemonBind(L, %1, c, t, DU) @ #b &
+     not (Ex l #r. LineageReveal(l) @ #r) &
+     not (Ex #r. DhBreak() @ #r) & not (Ex #r. KemBreak() @ #r)"
+
+// After a rebind the browser committed, it joins an edge candidate at the
+// committed generation and hears the daemon select it.
+lemma exec_join_committed:
+  exists-trace
+  "Ex L A kt cn #c #j #s #a.
+     BrowserRebindCommit(L, %1, A, kt) @ #c &
+     BrowserJoin(L, %1 %+ %1, cn) @ #j & DaemonSelect(L, %1 %+ %1, cn) @ #s &
+     BrowserJoined(L, %1 %+ %1, cn) @ #a & #c < #j &
+     (All l1 l2 #a1 #b2. Setup(l1) @ #a1 & Setup(l2) @ #b2 ==> #a1 = #b2) &
+     not (Ex l g #r. BrowserRebindAbandon(l, g) @ #r) &
+     not (Ex l g a #r. BrowserRebindCancelled(l, g, a) @ #r) &
+     not (Ex l g a #r. DaemonRebindAbandon(l, g, a) @ #r) &
+     not (Ex l g a #r. DaemonReconcileCancel(l, g, a) @ #r) &
+     not (Ex l g a #r. DaemonReconcileIdle(l, g, a) @ #r) &
+     not (Ex l #r. LineageReveal(l) @ #r) &
+     not (Ex #r. DhBreak() @ #r) & not (Ex #r. KemBreak() @ #r)"
+
+// The daemon binds a direct connection only to the browser's own dial, for
+// the browser's proof on that exact connection, under the upgrade secret of
+// the generation the daemon committed: a connection the browser did not dial,
+// a proof made for another connection, or under another generation, binds
+// nothing.
 lemma direct_binding [heuristic={held}, hide_lemma=d_order, hide_lemma=b_order, hide_lemma=d_created_order, hide_lemma=b_created_order]:
-  "All L gen t DU #i.
-     DaemonBind(L, gen, t, DU) @ #i
-     ==> (Ex #j. BrowserProve(L, t, DU) @ #j & #j < #i)
+  "All L gen c t DU #i.
+     DaemonBind(L, gen, c, t, DU) @ #i
+     ==> (Ex #d #j. BrowserDial(L, c) @ #d & BrowserProve(L, c, t, DU) @ #j & #j < #i)
        | (Ex #r. LineageReveal(L) @ #r)
        | ((Ex #r. DhBreak() @ #r) & (Ex #s. KemBreak() @ #s))"
 

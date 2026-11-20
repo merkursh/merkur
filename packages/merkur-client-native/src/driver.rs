@@ -194,6 +194,8 @@ impl PendingWrites {
 enum TaskOwner {
     Issuance,
     Renewal,
+    /// A resume is its own request: a renewal sent meanwhile does not abort it.
+    Resume,
     Signature(u64),
     Dial(ConnId),
     PathWatcher,
@@ -233,7 +235,8 @@ impl OwnedTasks {
     fn finish(&mut self, task: &Task) {
         let owner = match task {
             Task::Issued(_) => TaskOwner::Issuance,
-            Task::Renewed(_) | Task::Resumed(_) => TaskOwner::Renewal,
+            Task::Renewed(_) => TaskOwner::Renewal,
+            Task::Resumed(_) => TaskOwner::Resume,
             Task::Signed(id, _) => TaskOwner::Signature(*id),
             Task::Dialed(conn, _) => TaskOwner::Dial(*conn),
             Task::Carrier(_) => return,
@@ -402,7 +405,7 @@ async fn drive_session(
                 // One renewal at a time: a resume carries the renewal.
                 Action::RequestResume(request) => {
                     let (issuer, tasks) = (Arc::clone(&issuer), tasks.clone());
-                    owned_tasks.spawn(TaskOwner::Renewal, async move {
+                    owned_tasks.spawn(TaskOwner::Resume, async move {
                         let resumed = issuer.resume(request).await;
                         drop(tasks.send(Task::Resumed(resumed)).await);
                     });

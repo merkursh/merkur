@@ -1143,6 +1143,92 @@ fn an_absent_counterpart_waits_for_the_resume_answer() {
     }
 }
 
+/// A resume whose renewal ran out of time without the server's answer ends
+/// with it: a candidate that met no daemon at the edge starts over then, and
+/// the late answer finds nothing.
+#[test]
+fn a_resume_whose_renewal_lapses_ends_with_it() {
+    let (mut harness, _) = ready();
+    harness.session.resumed(NOW + 5_000, &mut harness.entropy);
+    let (candidate, _) = candidate_dial(&drain(&mut harness.session));
+    harness.session.handle(
+        NOW + 5_040,
+        Event::Splice(
+            candidate,
+            SpliceControlEvent::CounterpartPresent {
+                present: false,
+                counterpart_attachment_id: None,
+            },
+        ),
+        &mut harness.entropy,
+    );
+    drain(&mut harness.session);
+    let mut issued_at = None;
+    while let Some(deadline) = harness
+        .session
+        .next_deadline()
+        .filter(|&deadline| issued_at.is_none() && deadline <= NOW + 5_000 + 10_000)
+    {
+        harness
+            .session
+            .handle_timeout(deadline, &mut harness.entropy);
+        if drain(&mut harness.session)
+            .iter()
+            .any(|action| matches!(action, Action::RequestIssuance(_)))
+        {
+            issued_at = Some(deadline);
+        }
+    }
+    assert_eq!(issued_at, Some(NOW + 5_000 + 10_000));
+    harness.session.handle(
+        NOW + 15_100,
+        Event::Resumed(Some(crate::issuance::Resumed::Held(capability()))),
+        &mut harness.entropy,
+    );
+    assert!(!drain(&mut harness.session).iter().any(|action| matches!(
+        action,
+        Action::RequestRenewal(_) | Action::RequestIssuance(_)
+    )));
+}
+
+/// A dial queued behind the close of its own connection never reaches the
+/// host.
+#[test]
+fn a_dial_closed_before_the_host_saw_it_is_never_opened() {
+    let (mut harness, _) = ready();
+    harness.session.resumed(NOW + 5_000, &mut harness.entropy);
+    let (_, daemon, binding) = account();
+    harness.session.handle(
+        NOW + 5_001,
+        Event::Resumed(Some(crate::issuance::Resumed::Issued(issuance(
+            &daemon, binding,
+        )))),
+        &mut harness.entropy,
+    );
+    // In the hosts' order: every close first, then the rest.
+    let mut actions: Vec<Action> =
+        std::iter::from_fn(|| harness.session.poll_close_action(NOW + 5_001)).collect();
+    actions.extend(drain(&mut harness.session));
+    let closed: Vec<ConnId> = actions
+        .iter()
+        .filter_map(|action| {
+            if let Action::Close { conn } = action {
+                Some(*conn)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert!(!closed.is_empty(), "{actions:?}");
+    assert!(
+        !actions.iter().any(|action| matches!(
+            action,
+            Action::Dial { conn, .. } | Action::DialDirect { conn, .. } if closed.contains(conn)
+        )),
+        "{actions:?}"
+    );
+}
+
 fn action_conn(action: &Action) -> Option<ConnId> {
     match action {
         Action::SendReliable { conn, .. } | Action::SendProof { conn, .. } => Some(*conn),

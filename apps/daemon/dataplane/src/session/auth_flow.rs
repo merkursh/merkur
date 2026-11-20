@@ -293,11 +293,10 @@ pub(crate) async fn handle_session_auth(
     // session-token holder must not be able to choose it: the relay observes a
     // QUIC path the browser itself validated. When the edge has not reported it
     // yet, the manifest waits for that report rather than guessing.
-    // On a direct connection, its own source.
-    peer.browser_address = match candidate {
-        Some(candidate) => Some(candidate.browser_address),
-        None => crate::network::signaling_browser_address(network_state, effective_peer_id).await,
-    };
+    // On a direct connection too: any source can open one, so its address
+    // proves nothing.
+    peer.browser_address =
+        crate::network::signaling_browser_address(network_state, effective_peer_id).await;
     if !had_preserved_state {
         peer.has_receiver_ack = false;
     }
@@ -651,10 +650,8 @@ pub(crate) async fn finish_identity_signature(
     // One side of the manifest's join: authentication is complete. The edge's
     // report may have arrived while the signature was in flight; if it has not
     // arrived yet, the report's own arrival sends the manifest.
-    let browser_address = match candidate {
-        Some(candidate) => Some(candidate.browser_address),
-        None => crate::network::signaling_browser_address(network_state, effective_peer_id).await,
-    };
+    let browser_address =
+        crate::network::signaling_browser_address(network_state, effective_peer_id).await;
     if let Some(peer) = peers.get_mut(effective_peer_id) {
         if browser_address.is_some() {
             peer.browser_address = browser_address;
@@ -1764,7 +1761,11 @@ mod tests {
             .await
         );
         assert!(direct.answered(), "a proven flight keeps its connection");
-        assert_eq!(peers[BROWSER_ID].browser_address, Some(lan));
+        assert_eq!(
+            peers[BROWSER_ID].browser_address, None,
+            "a direct source proves no address"
+        );
+        assert_ne!(Some(lan), peers[BROWSER_ID].browser_address);
         let completion = completion_rx.recv().await.expect("signature completion");
         assert!(
             finish_identity_signature(

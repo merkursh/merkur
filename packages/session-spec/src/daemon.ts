@@ -209,9 +209,11 @@ export class Daemon {
   }
 
   private readonly openCandidates = new Set<string>();
+  private readonly closedCandidates = new Set<string>();
 
   closeCandidate(id: string): void {
     this.openCandidates.delete(id);
+    this.closedCandidates.add(id);
   }
 
   /**
@@ -620,11 +622,12 @@ export class Daemon {
   ): string | undefined {
     const routingNonce = via?.routingNonce;
     if (via === undefined || routingNonce === undefined) return undefined;
+    if (this.closedCandidates.has(via.id)) return undefined;
     this.openCandidates.add(via.id);
     const established = this.established(peerId, message);
     if (established === undefined) return undefined;
     const { peer, lineage } = established;
-    this.expireAttempt(peer);
+    // An attempt still held refuses the join until the daemon's sweep retires it.
     if (peer.inFlight !== undefined) return undefined;
     const m = BigInt(message.rebind_counter);
     if (m !== lineage.counter) return undefined;

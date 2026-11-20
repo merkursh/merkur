@@ -127,7 +127,7 @@ async fn a_claimed_standby_joins_the_splice_as_a_fresh_tunnel_does() {
     let (daemon, mut send, mut control) = open_standby(&edge, now_secs() + 90).await;
     // Idle past the pending pool's release, then renew the ticket once.
     tokio::time::sleep(Duration::from_millis(50)).await;
-    send.write_all(&record(TEST_DAEMON_ID, "", standby(), now_secs() + 90))
+    send.write_all(&record(TEST_DAEMON_ID, "", standby(), now_secs() + 120))
         .await
         .expect("renew the standby's ticket");
     send.write_all(&record(
@@ -160,6 +160,24 @@ async fn a_claimed_standby_joins_the_splice_as_a_fresh_tunnel_does() {
         .expect("relayed datagram timeout")
         .expect("relayed datagram");
     assert_eq!(received.payload().as_ref(), b"through-a-standby");
+    edge.accept.abort();
+}
+
+#[tokio::test]
+async fn a_renewal_that_moves_no_expiry_later_ends_the_standby() {
+    let edge = edge();
+    let expiry = now_secs() + 90;
+    let (daemon, mut send, _control) = open_standby(&edge, expiry).await;
+    send.write_all(&record(TEST_DAEMON_ID, "", standby(), expiry))
+        .await
+        .expect("restate the same ticket");
+    let closed = tokio::time::timeout(Duration::from_secs(3), daemon.closed())
+        .await
+        .expect("the edge ends the standby");
+    let ConnectionError::ApplicationClosed(close) = closed else {
+        panic!("closed by the edge: {closed:?}");
+    };
+    assert_eq!(close.reason(), b"bad-standby");
     edge.accept.abort();
 }
 

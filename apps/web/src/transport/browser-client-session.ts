@@ -124,6 +124,8 @@ export function createBrowserClientSession(host: BrowserSessionHost) {
   let released = 0;
   let issuanceRequest = 0;
   let renewalRequest = 0;
+  // A resume is its own request: a renewal sent meanwhile does not supersede it.
+  let resumeRequest = 0;
   let interactiveQueueDatagrams = 0;
   let directQueueDatagrams = 0;
   const hints = createTransportHintPublisher(
@@ -594,9 +596,9 @@ export function createBrowserClientSession(host: BrowserSessionHost) {
    * holds the lineage (a renewal) or not (an issuance).
    */
   async function resume(owner: number, request: ResumeSessionRequest): Promise<void> {
-    const requestOwner = ++renewalRequest;
+    const requestOwner = ++resumeRequest;
     const current = (): boolean =>
-      active && owner === generation && requestOwner === renewalRequest && session !== null;
+      active && owner === generation && requestOwner === resumeRequest && session !== null;
     let answer = '';
     try {
       answer = JSON.stringify(await host.resume(request));

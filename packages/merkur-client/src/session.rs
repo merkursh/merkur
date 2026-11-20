@@ -237,7 +237,8 @@ pub enum Action {
     Path(PathKind),
     /// The direct endpoint a later page dials for this daemon
     /// ([`DirectHint::record`]), which it hands back to `connect`, or `None`
-    /// once that endpoint no longer answers under its pin.
+    /// once a dial to it fails its handshake or a manifest names another
+    /// certificate.
     RememberDirect(Option<String>),
     /// Proven source address of the committed signaling carrier. It is I/O,
     /// queued ahead of the dials the new network sets off, so a host that
@@ -1155,11 +1156,15 @@ impl Session {
             self.drain_graphics();
             self.reliable_blocked.retain(|writer| writer.0 != *conn);
             self.pong_owed.retain(|(owner, _)| *owner != *conn);
+            // A dial still queued behind its close is one the host never
+            // opened: it goes with the close, not after it.
             self.actions.retain(|action| {
                 !matches!(action,
                 Action::SendReliable { conn: owner, .. }
                 | Action::SendProof { conn: owner, .. }
                 | Action::Preface { conn: owner, .. }
+                | Action::Dial { conn: owner, .. }
+                | Action::DialDirect { conn: owner, .. }
                 if owner == conn)
             });
             self.flush_reliable_owed(now_ms, CHANNEL_CTRL);
@@ -3012,7 +3017,13 @@ impl Session {
                 return self.on_renewal_answer(now_ms, &signal, entropy);
             }
             DaemonSignal::WebtransportManifest { .. } | DaemonSignal::WebtransportPunch { .. } => {
+                // The newest of each kind replaces an earlier one, so what
+                // the proof stream can make the candidate hold is bounded.
                 if let Some(candidate) = self.candidate.as_mut() {
+                    let manifest = matches!(signal, DaemonSignal::WebtransportManifest { .. });
+                    candidate.direct.retain(|held| {
+                        matches!(held, DaemonSignal::WebtransportManifest { .. }) != manifest
+                    });
                     candidate.direct.push(signal);
                 }
                 return;
@@ -3219,11 +3230,10 @@ impl Session {
     /// edge attachment: a final it carried leaves the successor uncertain,
     /// which the edge reconciles first, and anything earlier starts over.
     fn direct_dial_ended(&mut self, now_ms: u64, conn: ConnId, entropy: &mut impl Entropy) {
-        if self
-            .issuance_dial
-            .take_if(|dial| dial.conn == conn)
-            .is_some()
-        {
+        if let Some(dial) = self.issuance_dial.take_if(|dial| dial.conn == conn) {
+            if !dial.connected {
+                self.forget_direct_hint();
+            }
             // Flight 1 it carried goes to signaling instead.
             if let Phase::Dialing { carrier, .. } = &mut self.phase
                 && *carrier == Some(conn)
@@ -3239,6 +3249,9 @@ impl Session {
         let Some(dial) = candidate.direct_dial.take() else {
             return;
         };
+        if !dial.connected {
+            return self.forget_direct_hint();
+        }
         if candidate.flight != Some(dial.conn) {
             return;
         }
@@ -3691,6 +3704,13 @@ impl Session {
             .renewal
             .take()
             .map_or(now_ms, |renewal| renewal.started_ms);
+        // A resume whose renewal settled without the server's answer ends
+        // with it; its late answer finds nothing. A candidate that met no
+        // daemon at the edge waited only for that answer: it starts over.
+        if self.resume.take().is_some_and(|resume| resume.absent) {
+            self.recovering = true;
+            return self.issue(now_ms, entropy);
+        }
         let accepted = verdict.filter(|verdict| verdict.accepted);
         if let Some(verdict) = accepted {
             self.generation_base = verdict.generation_base;

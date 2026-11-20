@@ -677,9 +677,14 @@ describe('direct carrier and join (§9.10)', () => {
     expect(world.daemon.handle(peerId, put(join, 'rebind_counter', 0), edge)).toBeUndefined();
     const joined = world.daemon.handle(peerId, join, edge) ?? '';
     expect(JSON.parse(joined).type).toBe('session_rebind_joined');
-    expect(session.onJoined(flip(joined, 'mac', 3))).toBe(false);
-    expect(session.onJoined(joined)).toBe(true);
-    expect(session.onJoined(joined)).toBe(false);
+    expect(session.onJoined(flip(joined, 'mac', 3), edgeNonce)).toBe(false);
+    // Answered on another candidate than the one that carried the join.
+    expect(session.onJoined(joined, randomBytes(32))).toBe(false);
+    expect(session.onJoined(joined, edgeNonce)).toBe(true);
+    expect(session.onJoined(joined, edgeNonce)).toBe(false);
+    // A closed candidate joins nothing.
+    world.daemon.closeCandidate('edge');
+    expect(world.daemon.handle(peerId, session.joinQuery(edgeNonce), edge)).toBeUndefined();
   });
 
   test('a successor challenge is refused before that successor commits', () => {

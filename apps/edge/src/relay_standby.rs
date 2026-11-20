@@ -136,6 +136,15 @@ pub(super) async fn hold(
         if !matches!(next.attachment, RoutingAttachment::Standby { .. }) {
             return Some(next);
         }
-        valid_until = daemon_ticket_valid_until(&next.ticket)?;
+        // A renewal moves the expiry later, or it is no renewal: a daemon
+        // restates its standby once per lease, never the same ticket again,
+        // so the edge's verification work follows the lease cadence.
+        let renewed = daemon_ticket_valid_until(&next.ticket)?;
+        if renewed <= valid_until {
+            metrics::record_handshake_failure("standby");
+            connection.close(VarInt::from_u32(CLOSE_CODE), b"bad-standby");
+            return None;
+        }
+        valid_until = renewed;
     }
 }

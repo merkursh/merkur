@@ -247,12 +247,12 @@
         }
       ],
       "followed": {
-        "sha256": "3395ce38ef65edaf38b414a4228c294c02803bbc30424bd81a499ddb73c47490",
-        "basis": "Genesis flight 1 and flight 3 may ride the direct connection instead of the edge signaling stream; carriers are the adversary's network in both theories. The daemon takes the peer id from the pending offer that exactly matches the flight (session, nonce, ML-KEM key), which the capability's b must equal, as the session theory's b-from-capability already models; refusals there are silent. No message, transcript, KDF input, MAC or receiver check changed."
+        "sha256": "9a13e6e6502fea38dc38648bd5b140e520c4efcbe54fdcff158b426bd263700a",
+        "basis": "The session theory's followed code changed only outside the modelled protocol: the daemon admits each tentative carrier's own flights before dispatch, takes no browser address or manifest route from a direct connection, and drops records behind a refused one; genesis messages, transcripts, MACs and receiver checks are unchanged"
       }
     },
     "merkur_rebind.spthy": {
-      "sha256": "167766c880bc57da019b55af497651f7b77bd67905f61a734935af2ddc20691b",
+      "sha256": "f34e87c3d0378a997d7e671833720656d44154c0cda72313c91a4aa6639e6ddf",
       "lemmas": [
         {
           "name": "key_kem",
@@ -340,7 +340,7 @@
           "execMin": false,
           "stored": false,
           "steps": 42,
-          "seconds": 14
+          "seconds": 15
         },
         {
           "name": "exec_rebind",
@@ -356,7 +356,7 @@
           "execMin": false,
           "stored": false,
           "steps": 93,
-          "seconds": 67
+          "seconds": 73
         },
         {
           "name": "secret_owner",
@@ -372,7 +372,7 @@
           "execMin": false,
           "stored": false,
           "steps": 703,
-          "seconds": 57
+          "seconds": 62
         },
         {
           "name": "chain_secret_daemon",
@@ -396,7 +396,7 @@
           "execMin": true,
           "stored": true,
           "steps": 407,
-          "seconds": 204
+          "seconds": 215
         },
         {
           "name": "commit_unique_daemon",
@@ -428,7 +428,7 @@
           "execMin": false,
           "stored": false,
           "steps": 45,
-          "seconds": 4
+          "seconds": 5
         },
         {
           "name": "agreement_cancel",
@@ -451,15 +451,31 @@
           "kind": "exists-trace",
           "execMin": false,
           "stored": false,
-          "steps": 54,
-          "seconds": 13
+          "steps": 56,
+          "seconds": 18
+        },
+        {
+          "name": "exec_ordinary_bind",
+          "kind": "exists-trace",
+          "execMin": false,
+          "stored": false,
+          "steps": 13,
+          "seconds": 4
+        },
+        {
+          "name": "exec_join_committed",
+          "kind": "exists-trace",
+          "execMin": false,
+          "stored": false,
+          "steps": 90,
+          "seconds": 68
         },
         {
           "name": "direct_binding",
           "kind": "all-traces",
           "execMin": false,
           "stored": false,
-          "steps": 28,
+          "steps": 30,
           "seconds": 4
         },
         {
@@ -492,12 +508,12 @@
           "execMin": false,
           "stored": false,
           "steps": 98,
-          "seconds": 29
+          "seconds": 30
         }
       ],
       "followed": {
-        "sha256": "53b56a9b9ade5b737f11b118fe0196935cdeabee422dedbc7c0e1e53848c09f8",
-        "basis": "Genesis flight 1 and flight 3 may ride the direct connection instead of the edge signaling stream; carriers are the adversary's network in both theories. The daemon takes the peer id from the pending offer that exactly matches the flight (session, nonce, ML-KEM key), which the capability's b must equal, as the session theory's b-from-capability already models; refusals there are silent. No message, transcript, KDF input, MAC or receiver check changed."
+        "sha256": "a43b04c190205ca7ec7e148b61fe3681aee5e96cbbb3431c6de64655f136178a",
+        "basis": "proof"
       }
     }
   }

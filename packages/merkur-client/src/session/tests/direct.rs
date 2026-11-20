@@ -2039,6 +2039,43 @@ fn a_remembered_endpoint_that_connects_after_authentication_upgrades_then() {
 }
 
 #[test]
+fn a_remembered_endpoint_whose_handshake_fails_is_forgotten() {
+    let (mut harness, _, _, local, actions) = raced();
+    let record = remembered(&upgrade(&mut harness, NOW + 160, local, &actions));
+    let (mut cold, dial) = authenticating_with(DirectHint::remembered(&record), false);
+    let dial = dial.expect("a dial");
+    cold.session
+        .handle(NOW + 8, closed(dial), &mut cold.entropy);
+    let actions = drain(&mut cold.session);
+    assert!(
+        actions.contains(&Action::RememberDirect(None)),
+        "{actions:?}"
+    );
+    // The page that follows dials nothing it remembered.
+    let (_, _, actions) = deliver_ready(&mut cold, NOW + 10);
+    assert!(dials(&actions).is_empty(), "{actions:?}");
+}
+
+#[test]
+fn a_remembered_endpoint_that_connected_is_kept_when_it_closes() {
+    let (mut harness, _, _, local, actions) = raced();
+    let record = remembered(&upgrade(&mut harness, NOW + 160, local, &actions));
+    let (mut cold, dial) = authenticating_with(DirectHint::remembered(&record), false);
+    let dial = dial.expect("a dial");
+    cold.session
+        .handle(NOW + 6, Event::Connected(dial), &mut cold.entropy);
+    cold.session
+        .handle(NOW + 8, closed(dial), &mut cold.entropy);
+    let actions = drain(&mut cold.session);
+    assert!(
+        !actions
+            .iter()
+            .any(|action| matches!(action, Action::RememberDirect(_))),
+        "{actions:?}"
+    );
+}
+
+#[test]
 fn a_manifest_under_another_certificate_forgets_the_remembered_endpoint() {
     let (mut harness, _, _) = adopted();
     let mut offer = manifest(9, vec![host4()], CLIENT, PunchState::None);

@@ -181,7 +181,7 @@ describe('SessionService resume', () => {
   };
 
   /** The service with a daemon that answers `held` or installs, and what each side saw. */
-  function resumeLayer(held: boolean, predecessorBrowser = request.browserNodeId) {
+  function resumeLayer(held: boolean | 'always', predecessorBrowser = request.browserNodeId) {
     const resumes: string[] = [];
     const cancelled: string[] = [];
     const seen = { resumes, cancelled };
@@ -203,7 +203,7 @@ describe('SessionService resume', () => {
             ...control,
             startSession: (input) => {
               seen.resumes.push(input.offer.resumesSessionId);
-              return held && input.offer.resumesSessionId !== ''
+              return held === 'always' || (held && input.offer.resumesSessionId !== '')
                 ? Effect.fail(
                     new ControlCommandRejected({
                       daemonId: input.presence.daemonId,
@@ -265,6 +265,13 @@ describe('SessionService resume', () => {
     const { layer, seen } = resumeLayer(true, 'another-browser');
     const answer = await resume(layer);
     expect(answer.kind).toBe('issued');
+    expect(seen.resumes).toEqual(['']);
+    expect(seen.cancelled).toEqual([]);
+  });
+
+  test('a start that named no lineage cannot be refused for holding one', async () => {
+    const { layer, seen } = resumeLayer('always', 'another-browser');
+    await expect(resume(layer)).rejects.toThrow();
     expect(seen.resumes).toEqual(['']);
     expect(seen.cancelled).toEqual([]);
   });

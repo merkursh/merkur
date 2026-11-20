@@ -955,9 +955,96 @@ async fn a_direct_rebind_is_challenged_for_its_successor_and_its_edge_candidate_
         .await
         .is_some()
     );
-    assert_eq!(peers[peer_id].browser_address, Some(lan));
+    assert_ne!(
+        peers[peer_id].browser_address,
+        Some(lan),
+        "a direct source proves no address"
+    );
+    assert!(
+        written.try_recv().is_err(),
+        "no manifest on a direct connection"
+    );
     assert_eq!(peers[peer_id].upgrade_secret, Some(successor_upgrade));
     only_its_own_join_selects_an_edge_candidate(&peers, &direct);
+    a_join_reaches_its_handler_only_on_an_edge_candidate(peers, &direct).await;
+}
+
+/// The dispatcher admits a join from an edge candidate, and none from a
+/// direct connection or signaling.
+async fn a_join_reaches_its_handler_only_on_an_edge_candidate(
+    peers: PeerMap,
+    direct: &Arc<edge_candidate::CandidateReply>,
+) {
+    let peer_id = "browser-direct-rebind";
+    let rebind = peers[peer_id].rebind.as_ref().unwrap();
+    let (secret, lineage) = (rebind.secret, rebind.lineage_digest);
+    let (_, request) = join_request(&lineage, [4; 32], &secret, 1);
+    let payload = merkur_wire::signaling::ClientSignal::SessionRebindJoin(request)
+        .to_json()
+        .into_bytes();
+    let mut registry = PeerRegistry::new();
+    registry.peers = peers;
+    let (event_tx, _event_output) = crate::ipc::events::test_event_sink();
+    let mut telemetry = session::rebind_flow::RebindTelemetry::new(event_tx.clone());
+    let (terminal_event_tx, _terminal_event_rx) = crossbeam_channel::unbounded();
+    let mut terminal = TerminalState::new(80, 24, terminal_event_tx);
+    let network = Arc::new(RwLock::new(NetworkState::new()));
+    let (identity_tx, _identity_rx) = mpsc::channel(1);
+    let identity = Some(
+        crate::auth::DaemonIdentity::new(
+            &base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .encode([0x33; merkur_e2e::DAEMON_IDENTITY_SEED_BYTES]),
+            "daemon-rebind",
+        )
+        .unwrap(),
+    );
+    let (edge, mut edge_rx) = edge_candidate::CandidateReply::test_pair([4; 32]);
+    for (carrier, answered) in [(Some(direct), false), (None, false), (Some(&edge), true)] {
+        handle_signaling_message(
+            &Arc::from(peer_id),
+            peer_id,
+            &payload,
+            &None,
+            &None,
+            &None,
+            &network,
+            &event_tx,
+            &mut telemetry,
+            &mut registry,
+            &mut terminal,
+            30.0,
+            &identity,
+            None,
+            &[],
+            true,
+            &identity_tx,
+            carrier,
+        )
+        .await;
+        assert_eq!(edge_rx.try_recv().is_ok(), answered);
+    }
+}
+
+#[test]
+fn each_tentative_carrier_admits_only_its_own_flights() {
+    use merkur_wire::signaling::{ClientSignal, NoiseFinal};
+    let (edge, _edge_rx) = edge_candidate::CandidateReply::test_pair([4; 32]);
+    let (control, _written) = mpsc::channel(1);
+    let direct = edge_candidate::CandidateReply::direct("192.168.1.9".parse().unwrap(), control);
+    let (_, join) = join_request(&[1; 64], [4; 32], &[2; 64], 1);
+    let join = ClientSignal::SessionRebindJoin(join);
+    let genesis_final = ClientSignal::NoiseFinal(NoiseFinal {
+        data: String::new(),
+        mac: String::new(),
+    });
+    let pong = ClientSignal::SignalingPong {};
+    assert!(candidate_admits(Some(&edge), &join));
+    assert!(!candidate_admits(Some(&direct), &join));
+    assert!(candidate_admits(Some(&direct), &genesis_final));
+    assert!(!candidate_admits(Some(&edge), &genesis_final));
+    assert!(!candidate_admits(Some(&edge), &pong));
+    assert!(!candidate_admits(Some(&direct), &pong));
+    assert!(candidate_admits(None, &pong));
 }
 
 /// The edge candidate joins the generation `browser-direct-rebind` committed:

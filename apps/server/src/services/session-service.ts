@@ -566,16 +566,37 @@ export const SessionServiceLive = Layer.effect(
         predecessor.browserNodeId === input.browserNodeId
           ? predecessor.sessionId
           : '';
+      // The daemon holds the lineage and installed nothing: the prepared
+      // successor is retired with the refusal, without the renewal waiting on
+      // the daemon's acknowledgement, and the browser renews and rebinds. Only a
+      // start that named a lineage can be refused for holding it.
+      const retireRefused = Effect.uninterruptible(
+        Effect.gen(function* () {
+          const refused = yield* sessionIssuance.cancel(principal.userId, input.issuanceId);
+          if (Predicate.isTagged(refused, 'Cancelled')) {
+            yield* retireSupersededSession(
+              refused,
+              principal.userId,
+              coordination,
+              daemonControl,
+              logger,
+            );
+          }
+          return null;
+        }),
+      );
       const issued = yield* issueSession(principal, input, browserIp, diagnostics, lineage).pipe(
         Effect.map((response) => ({ kind: 'issued' as const, ...response })),
         Effect.catchTag('ControlCommandRejected', (rejected) =>
-          rejected.reason === 'lineage_held' ? Effect.succeed(null) : Effect.fail(rejected),
+          Effect.gen(function* () {
+            if (rejected.reason !== 'lineage_held' || lineage === '') {
+              return yield* Effect.fail(rejected);
+            }
+            return yield* retireRefused;
+          }),
         ),
       );
       if (issued === null) {
-        // The daemon holds the lineage and installed nothing: the prepared
-        // successor is retired, and the browser renews and rebinds.
-        yield* cancel(principal.userId, input.issuanceId);
         const renewal = yield* renew(principal, {
           daemonId: input.daemonId,
           browserNodeId: input.browserNodeId,

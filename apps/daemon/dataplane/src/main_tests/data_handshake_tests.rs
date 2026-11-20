@@ -337,6 +337,7 @@ async fn final_peer_disconnect_releases_bulk_generation_ownership() {
         wt_temp_to_real: std::mem::take(&mut wt_temp_to_real),
         wt_upgrade_pending: HashMap::new(),
         direct_candidates: HashMap::new(),
+        direct_refused: std::collections::HashSet::new(),
     };
 
     let path_survived = handle_direct_webtransport_disconnected_event(
@@ -484,6 +485,7 @@ async fn current_direct_disconnect_requeues_only_its_attempts_before_edge_reoffe
         wt_temp_to_real: HashMap::new(),
         wt_upgrade_pending: HashMap::new(),
         direct_candidates: HashMap::new(),
+        direct_refused: std::collections::HashSet::new(),
     };
 
     assert!(

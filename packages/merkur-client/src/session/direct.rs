@@ -1338,6 +1338,15 @@ impl Session {
         Some(signal.to_json().into_bytes())
     }
 
+    /// A dial to the remembered endpoint failed its handshake: it is not
+    /// dialled again, from this network or any other, until a path is
+    /// adopted there again.
+    pub(super) fn forget_direct_hint(&mut self) {
+        if self.direct.hint.take().is_some() {
+            self.actions.push_back(Action::RememberDirect(None));
+        }
+    }
+
     /// Dial the remembered endpoint beside a rebind's edge attachment.
     pub(super) fn dial_direct_hint(&mut self) -> Option<DirectDial> {
         let hint = self.direct.hint.filter(|_| !self.config.relay_only)?;
