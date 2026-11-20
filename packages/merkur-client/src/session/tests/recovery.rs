@@ -1460,7 +1460,7 @@ fn initial_account_request_failure_recovers_with_fresh_authority() {
     let mut harness = authenticating();
     harness
         .session
-        .connect(0, "daemon-1", None, &mut harness.entropy);
+        .connect(0, "daemon-1", None, None, &mut harness.entropy);
     let first = drain(&mut harness.session)
         .into_iter()
         .find_map(|action| match action {
@@ -1502,7 +1502,7 @@ fn initial_authority_or_invalid_response_failure_never_retries() {
         let mut harness = authenticating();
         harness
             .session
-            .connect(0, "daemon-1", None, &mut harness.entropy);
+            .connect(0, "daemon-1", None, None, &mut harness.entropy);
         drain(&mut harness.session);
         harness.session.handle(NOW + 1, event, &mut harness.entropy);
         assert!(harness.session.is_closed());
@@ -1520,7 +1520,7 @@ fn initial_invalid_binding_is_terminal_even_after_transport_recovery() {
     let mut harness = authenticating();
     harness
         .session
-        .connect(0, "daemon-1", None, &mut harness.entropy);
+        .connect(0, "daemon-1", None, None, &mut harness.entropy);
     drain(&mut harness.session);
     harness
         .session

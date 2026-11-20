@@ -34,6 +34,12 @@ export interface TransportStartEvents {
   upgradeOutcome(report: BrowserUpgradeReport): void;
   /** The committed signaling carrier proved `address`: main's network visit follows it. */
   observedPath(address: string): void;
+  /**
+   * The daemon's direct endpoint to dial on the next connect, as the core's
+   * opaque record, or empty to forget it. Main keeps it, since workers have no
+   * `localStorage`.
+   */
+  rememberDirect(record: string): void;
   /** OSC 8 link definitions: main resolves link ids when the user points at one. */
   /** `merkur open`: main opens or offers the URL; `(epoch, seq)` names the request. */
   openUrl(epoch: number, seq: number, url: string): void;
@@ -83,6 +89,9 @@ export function createTransportStartEvents(
     },
     observedPath(address): void {
       post({ kind: 'observed_path', startId, address });
+    },
+    rememberDirect(record): void {
+      post({ kind: 'remember_direct', startId, record });
     },
     terminalUi(effect): void {
       post({ kind: 'terminal_ui', startId, effect });

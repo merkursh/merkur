@@ -48,6 +48,7 @@ use merkur_wire::signaling::{ClientSignal, DaemonSignal, DataClaim, DataLane, Se
 use merkur_wire::{protocol::MSG_TYPE_TERMINAL_UI, terminal_ui::TerminalUi};
 use zeroize::{Zeroize, Zeroizing};
 
+pub use self::direct::DirectHint;
 use self::display_ack::ReliableAcks;
 use self::outbox::Outbox;
 use self::recovery::{
@@ -234,6 +235,10 @@ pub enum Action {
     },
     /// Which path now carries the session's sealed frames.
     Path(PathKind),
+    /// The direct endpoint a later page dials for this daemon
+    /// ([`DirectHint::record`]), which it hands back to `connect`, or `None`
+    /// once that endpoint no longer answers under its pin.
+    RememberDirect(Option<String>),
     /// Proven source address of the committed signaling carrier. It is I/O,
     /// queued ahead of the dials the new network sets off, so a host that
     /// admits dials per network learns of the move before it judges them.
@@ -649,6 +654,9 @@ pub struct Session {
     input_frame: Zeroizing<Vec<u8>>,
     heartbeat: Heartbeat,
     candidate: Option<Box<Candidate>>,
+    /// A fresh issuance's dial to the remembered direct endpoint, which
+    /// upgrades once the session is authenticated.
+    issuance_dial: Option<direct::DirectDial>,
     /// The incumbent closed or failed to answer twice.
     incumbent_lost: bool,
     /// An authenticated refusal ended rebinding this lineage.
@@ -845,6 +853,7 @@ impl Session {
             input_frame: Zeroizing::new(Vec::new()),
             heartbeat: Heartbeat::new(HEARTBEAT_INTERVAL_MS),
             candidate: None,
+            issuance_dial: None,
             incumbent_lost: false,
             rebind_refused: false,
             recovering: false,
@@ -1374,6 +1383,7 @@ impl Session {
         now_ms: u64,
         daemon_id: &str,
         edge: Option<EdgeHint>,
+        direct: Option<DirectHint>,
         entropy: &mut impl Entropy,
     ) {
         let ended = self.recovery.reset(now_ms, CancellationInitiator::Owner);
@@ -1383,6 +1393,7 @@ impl Session {
         self.quality = quality::Quality::default();
         self.daemon_id = daemon_id.to_string();
         self.edge_hint = edge;
+        self.direct.remember(direct);
         self.recovering = false;
         self.failures = 0;
         self.backoff_delay_ms = 0;
@@ -1413,6 +1424,9 @@ impl Session {
         self.reset_direct(false);
         self.close_lanes();
         self.cancel_candidate();
+        // The remembered endpoint dials beside the edge from the start; it
+        // upgrades as soon as the session is authenticated.
+        self.issuance_dial = self.dial_direct_hint();
         self.heartbeat.stop();
         self.geometry.reset();
         // Every authentication rotates the viewer's model: what it painted
@@ -1503,7 +1517,7 @@ impl Session {
                 channel: CHANNEL_CTRL,
                 payload,
                 ..
-            } if self.unadopted_direct(conn) => self.on_direct_record(now_ms, conn, payload, entropy),
+            } if self.unadopted_direct(conn) => self.on_unadopted(now_ms, conn, payload, entropy),
             Event::Connected(conn) => self.on_connected(now_ms, conn, entropy),
             Event::DialFailed(conn) => self.on_closed(now_ms, conn, false, false, entropy),
             Event::Closed {
@@ -2291,7 +2305,7 @@ impl Session {
             return self.on_candidate_connected(now_ms, entropy);
         }
         if self.is_direct_dial(conn) {
-            return self.on_direct_dial_connected(now_ms, entropy);
+            return self.on_direct_dial_connected(now_ms, conn, entropy);
         }
         let Some(lanes) = self.lanes.as_mut() else {
             return;
@@ -2724,6 +2738,7 @@ impl Session {
                             );
                         }
                     }
+                    self.upgrade_issuance_dial(now_ms);
                 }
                 Err(error) => self.fail(now_ms, CloseReason::Auth(error)),
             }
@@ -2806,8 +2821,13 @@ impl Session {
         self.take_flights(now_ms, true, entropy);
     }
 
-    /// The rebind's direct connection completed its handshake.
-    fn on_direct_dial_connected(&mut self, now_ms: u64, entropy: &mut impl Entropy) {
+    /// A direct dial completed its handshake: an issuance's upgrades once
+    /// authenticated, a rebind's may take the attempt's flights.
+    fn on_direct_dial_connected(&mut self, now_ms: u64, conn: ConnId, entropy: &mut impl Entropy) {
+        if let Some(dial) = self.issuance_dial.as_mut().filter(|dial| dial.conn == conn) {
+            dial.connected = true;
+            return self.upgrade_issuance_dial(now_ms);
+        }
         if let Some(dial) = self
             .candidate
             .as_mut()
@@ -3105,7 +3125,7 @@ impl Session {
 
     /// A control record on a direct connection before its adoption: the
     /// upgrade's own, or a rebind's flight answer on the candidate's dial.
-    fn on_direct_record(
+    fn on_unadopted(
         &mut self,
         now_ms: u64,
         conn: ConnId,
@@ -3125,16 +3145,27 @@ impl Session {
     }
 
     fn is_direct_dial(&self, conn: ConnId) -> bool {
-        self.candidate
+        self.issuance_dial
             .as_ref()
-            .and_then(|candidate| candidate.direct_dial.as_ref())
             .is_some_and(|dial| dial.conn == conn)
+            || self
+                .candidate
+                .as_ref()
+                .and_then(|candidate| candidate.direct_dial.as_ref())
+                .is_some_and(|dial| dial.conn == conn)
     }
 
     /// The rebind's direct connection ended. Flights it carried move to the
     /// edge attachment: a final it carried leaves the successor uncertain,
     /// which the edge reconciles first, and anything earlier starts over.
-    fn direct_dial_ended(&mut self, now_ms: u64, entropy: &mut impl Entropy) {
+    fn direct_dial_ended(&mut self, now_ms: u64, conn: ConnId, entropy: &mut impl Entropy) {
+        if self
+            .issuance_dial
+            .take_if(|dial| dial.conn == conn)
+            .is_some()
+        {
+            return;
+        }
         let Some(candidate) = self.candidate.as_mut() else {
             return;
         };
@@ -3721,7 +3752,7 @@ impl Session {
             return;
         }
         if self.is_direct_dial(conn) {
-            return self.direct_dial_ended(now_ms, entropy);
+            return self.direct_dial_ended(now_ms, conn, entropy);
         }
         self.recovery.lane(
             conn,

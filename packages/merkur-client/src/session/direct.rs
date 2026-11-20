@@ -143,14 +143,58 @@ struct Upgrade {
     temp_peer_id: Option<String>,
 }
 
-/// The last endpoint on the daemon's own listener this client adopted: a
+/// The last endpoint on the daemon's own listener this client adopted. A
 /// rebind dials it beside the edge, and its flights ride whichever connects
-/// first.
-#[derive(Clone, Copy)]
-pub(super) struct DirectHint {
+/// first; a fresh issuance dials it beside its lanes and upgrades it once
+/// authenticated. A host keeps it across pages ([`Action::RememberDirect`])
+/// and hands it back to `connect`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DirectHint {
     endpoint: Endpoint,
     kind: CandidateKind,
     nat_type: NatType,
+}
+
+/// [`DirectHint`] as a host stores it.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredHint {
+    addr: SocketAddr,
+    cert_hash: String,
+    kind: CandidateKind,
+    nat_type: NatType,
+}
+
+impl DirectHint {
+    /// The record [`Action::RememberDirect`] hands the host.
+    pub fn record(&self) -> String {
+        serde_json::to_string(&StoredHint {
+            addr: self.endpoint.addr,
+            cert_hash: base64::engine::general_purpose::STANDARD.encode(self.endpoint.cert_hash),
+            kind: self.kind,
+            nat_type: self.nat_type,
+        })
+        .unwrap_or_default()
+    }
+
+    /// A record a host kept, or `None` for one this build does not read.
+    pub fn remembered(record: &str) -> Option<Self> {
+        let stored: StoredHint = serde_json::from_str(record).ok()?;
+        let cert_hash = base64::engine::general_purpose::STANDARD
+            .decode(stored.cert_hash)
+            .ok()
+            .and_then(|hash| <[u8; 32]>::try_from(hash).ok())?;
+        Some(Self {
+            endpoint: Endpoint {
+                addr: stored.addr,
+                cert_hash,
+                binding: 0,
+                admission: 0,
+            },
+            kind: stored.kind,
+            nat_type: stored.nat_type,
+        })
+    }
 }
 
 /// A rebind's direct connection to [`DirectHint`]'s endpoint, and the
@@ -235,6 +279,11 @@ pub(super) struct Direct {
 }
 
 impl Direct {
+    /// The endpoint the host kept for the daemon being connected, if any.
+    pub(super) fn remember(&mut self, hint: Option<DirectHint>) {
+        self.hint = hint;
+    }
+
     /// The adopted direct attachment, which carries every sealed frame.
     pub(super) fn path(&self) -> Option<ConnId> {
         self.path.as_ref().map(|path| path.conn)
@@ -723,6 +772,7 @@ impl Session {
             .is_some_and(|hint| hint.endpoint.cert_hash != cert_hash)
         {
             self.direct.hint = None;
+            self.actions.push_back(Action::RememberDirect(None));
         }
         self.direct.manifest = Some(Manifest {
             generation,
@@ -784,6 +834,9 @@ impl Session {
     /// dialled from it carry over a rebind; a new session forgets them too.
     pub(super) fn reset_direct(&mut self, keep_network: bool) {
         self.revoke_race();
+        if let Some(dial) = self.issuance_dial.take() {
+            self.actions.push_back(Action::Close { conn: dial.conn });
+        }
         if let Some(upgrade) = self.direct.upgrade.take() {
             self.actions.push_back(Action::Close { conn: upgrade.conn });
         }
@@ -1235,11 +1288,16 @@ impl Session {
                 // admission is prepared for one manifest, and a native pair
                 // only for the binding that checked it.
                 if !self.direct.native && endpoint.admission == 0 {
-                    self.direct.hint = Some(DirectHint {
+                    let hint = DirectHint {
                         endpoint,
                         kind,
                         nat_type,
-                    });
+                    };
+                    if self.direct.hint != Some(hint) {
+                        self.direct.hint = Some(hint);
+                        self.actions
+                            .push_back(Action::RememberDirect(Some(hint.record())));
+                    }
                 }
                 self.direct.path = Some(Adopted {
                     conn,
@@ -1393,6 +1451,28 @@ impl Session {
             report: Vec::new(),
             temp_peer_id,
         });
+    }
+
+    /// The issuance's direct dial upgrades once it is connected and the
+    /// session authenticated, unless a race already took the direct path; an
+    /// unconnected one waits for its handshake.
+    pub(super) fn upgrade_issuance_dial(&mut self, now_ms: u64) {
+        if !matches!(self.phase, Phase::Established(_))
+            || !self
+                .issuance_dial
+                .as_ref()
+                .is_some_and(|dial| dial.connected)
+        {
+            return;
+        }
+        let Some(dial) = self.issuance_dial.take() else {
+            return;
+        };
+        if self.direct.path.is_some() || self.direct.upgrade.is_some() {
+            self.actions.push_back(Action::Close { conn: dial.conn });
+            return;
+        }
+        self.adopt_direct_dial(now_ms, dial, false);
     }
 
     /// The winner's authenticated upgrade failed: it is spent here, and what

@@ -333,7 +333,7 @@ export async function createClientSessionFixture() {
     },
   };
   // A cold connect that remembers no edge: every lane dials once the server answers.
-  session.connect(now, init.issuance.daemonId, '', []);
+  session.connect(now, init.issuance.daemonId, '', [], '');
   await fixture.settle();
   assert(session.is_ready(), 'the real hybrid/Noise/data attachment reached Ready');
   return fixture;

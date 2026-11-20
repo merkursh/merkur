@@ -315,7 +315,7 @@ async fn drive_session(
     let mut ingress_leases: [Option<crate::credit::Lease>; 2] = [None, None];
     let mut issuance_refused = None;
     session.enable_native_traversal();
-    session.connect(now_ms(), daemon_id, None, &mut entropy);
+    session.connect(now_ms(), daemon_id, None, None, &mut entropy);
     'driver: loop {
         if output.is_closed() {
             break 'driver;
@@ -543,6 +543,9 @@ async fn drive_session(
                 // A native host dials each endpoint directly; no admission
                 // here is kept per network, so the address changes nothing.
                 Action::ObservedPath(_) => {}
+                // A native session never remembers a direct endpoint: its pairs
+                // hold only for the binding that checked them.
+                Action::RememberDirect(_) => {}
                 _ => unreachable!("poll_io_action returned a host output"),
             }
         }

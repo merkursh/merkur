@@ -789,6 +789,9 @@ export function createBrowserClientSession(host: BrowserSessionHost) {
       case 18:
         events?.observedPath(session.action_metadata());
         break;
+      case 25:
+        events?.rememberDirect(session.action_metadata());
+        break;
       // Its words are a phase and a job, not a connection.
       case 20:
         reportGraphicsJob(w);
@@ -1252,6 +1255,7 @@ export function createBrowserClientSession(host: BrowserSessionHost) {
         message.daemonId,
         message.edge?.url ?? '',
         message.edge?.certHashes.slice() ?? [],
+        message.direct ?? '',
       );
       activity.start();
       publication.inputReady();

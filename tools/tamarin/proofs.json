@@ -247,8 +247,8 @@
         }
       ],
       "followed": {
-        "sha256": "64bab1cd5b0544bdc2df7ad20daba5eeb520578bed18b19a3552a75ba43b9d5c",
-        "basis": "Genesis is unchanged: the daemon's lib.rs adds direct-carrier routing and the join dispatch, the client's session.rs the direct dial, flight carrier and join, and the wire spec the join and direct-carrier sections; all of these are rebind-theory protocol (proved there), and no genesis message, transcript, KDF input, MAC or receiver check changed"
+        "sha256": "2d4937caf3a64c98ff03cf309dca83cf2c2a1052c195fef637a77587897c84e3",
+        "basis": "The client remembers the adopted direct endpoint across pages and dials it beside an issuance, upgrading it with the existing upgrade once authenticated; hosts carry the record (RememberDirect, connect's new argument). No message, transcript, KDF input, MAC, state transition or receiver check changed."
       }
     },
     "merkur_rebind.spthy": {
@@ -496,8 +496,8 @@
         }
       ],
       "followed": {
-        "sha256": "2ba2350f85d5f52b48d6419f0c8ea927d3faf449fea31f2f019e6ed07918f285",
-        "basis": "proof"
+        "sha256": "f8e941338d3860d930885ddf76462d8ba91fb1b50efd7bd3d3be811c2329cc2c",
+        "basis": "The client remembers the adopted direct endpoint across pages and dials it beside an issuance, upgrading it with the existing upgrade once authenticated; hosts carry the record (RememberDirect, connect's new argument). No message, transcript, KDF input, MAC, state transition or receiver check changed."
       }
     }
   }

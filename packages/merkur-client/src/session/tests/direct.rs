@@ -1981,3 +1981,74 @@ fn a_direct_carrier_lost_after_its_final_hands_the_reconcile_to_the_edge() {
         "{sent:?}"
     );
 }
+
+/// The record an adoption on the daemon's own listener handed the host.
+fn remembered(actions: &[Action]) -> String {
+    let records: Vec<&Option<String>> = actions
+        .iter()
+        .filter_map(|action| {
+            if let Action::RememberDirect(record) = action {
+                Some(record)
+            } else {
+                None
+            }
+        })
+        .collect();
+    let [Some(record)] = records[..] else {
+        panic!("one remembered endpoint: {actions:?}");
+    };
+    record.clone()
+}
+
+#[test]
+fn an_adopted_endpoint_is_remembered_and_a_cold_connect_upgrades_it_once_authenticated() {
+    let (mut harness, _, _, local, actions) = raced();
+    let actions = upgrade(&mut harness, NOW + 160, local, &actions);
+    let record = remembered(&actions);
+    let hint = DirectHint::remembered(&record).expect("the record reads back");
+    assert_eq!(hint.record(), record);
+    assert_eq!(DirectHint::remembered("{}"), None);
+
+    // A later page connects with it: the dial leaves beside the issuance, and
+    // carries nothing before the session is authenticated.
+    let (mut cold, dial) = authenticating_with(Some(hint));
+    let dial = dial.expect("the remembered endpoint is dialled from the start");
+    cold.session
+        .handle(NOW + 6, Event::Connected(dial), &mut cold.entropy);
+    assert!(control_records(&drain(&mut cold.session), dial).is_empty());
+    // Authenticated: the ordinary upgrade runs on it at once, with no race.
+    let (_, _, actions) = deliver_ready(&mut cold, NOW + 10);
+    assert!(dials(&actions).is_empty());
+    upgrade(&mut cold, NOW + 12, dial, &actions);
+    assert_eq!(cold.session.direct.path(), Some(dial));
+}
+
+#[test]
+fn a_remembered_endpoint_that_connects_after_authentication_upgrades_then() {
+    let (mut harness, _, _, local, actions) = raced();
+    let record = remembered(&upgrade(&mut harness, NOW + 160, local, &actions));
+    let (mut cold, dial) = authenticating_with(DirectHint::remembered(&record));
+    let dial = dial.expect("a dial");
+    let (_, _, actions) = deliver_ready(&mut cold, NOW + 10);
+    assert!(control_records(&actions, dial).is_empty());
+    cold.session
+        .handle(NOW + 20, Event::Connected(dial), &mut cold.entropy);
+    let actions = drain(&mut cold.session);
+    upgrade(&mut cold, NOW + 22, dial, &actions);
+    assert_eq!(cold.session.direct.path(), Some(dial));
+}
+
+#[test]
+fn a_manifest_under_another_certificate_forgets_the_remembered_endpoint() {
+    let (mut harness, _, _) = adopted();
+    let mut offer = manifest(9, vec![host4()], CLIENT, PunchState::None);
+    if let DaemonSignal::WebtransportManifest { cert_hash, .. } = &mut offer {
+        *cert_hash = base64::engine::general_purpose::STANDARD.encode([0xcd; 32]);
+    }
+    let offer = sealed(&harness, offer);
+    let actions = deliver_signal(&mut harness, NOW + 2_000, &offer);
+    assert!(
+        actions.contains(&Action::RememberDirect(None)),
+        "{actions:?}"
+    );
+}

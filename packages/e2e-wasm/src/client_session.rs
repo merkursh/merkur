@@ -9,7 +9,7 @@ use merkur_client::{
     issuance::{Issuance, RenewalCapability, Resumed},
     liveness::PathKind,
     session::{
-        Action, Config, ConnId, DisplayResume, EdgeHint, Event, Session, Status,
+        Action, Config, ConnId, DirectHint, DisplayResume, EdgeHint, Event, Session, Status,
         geometry::GeometryStatus,
         graphics::{FinitePart, GraphicsAsset, GraphicsDemand, GraphicsPhase, MAX_DEMANDS},
     },
@@ -110,11 +110,13 @@ impl ClientSession {
         daemon_id: &str,
         edge_url: &str,
         edge_cert_hashes: Vec<String>,
+        direct: &str,
     ) {
         self.session.connect(
             time(now).unwrap_or(0),
             daemon_id,
             EdgeHint::remembered(edge_url, &edge_cert_hashes),
+            DirectHint::remembered(direct),
             &mut BrowserEntropy,
         );
     }
@@ -638,6 +640,11 @@ impl ClientSession {
             Action::ObservedPath(address) => {
                 *self.metadata = address.to_string();
                 18
+            }
+            // The record to hand back to `connect`; empty to forget it.
+            Action::RememberDirect(record) => {
+                *self.metadata = record.unwrap_or_default();
+                25
             }
             Action::Observation(value) => {
                 *self.metadata = serde_json::to_string(&value).expect("measurement projection");

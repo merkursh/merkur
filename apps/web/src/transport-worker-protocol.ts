@@ -79,6 +79,12 @@ export type ResumeSessionResult =
   | ({ readonly kind: 'held' } & RenewSessionResult)
   | ({ readonly kind: 'issued' } & RequestSessionResult);
 
+/** The direct endpoint a daemon was last reached at, as the core recorded it. Not a secret. */
+export interface RememberedDirect {
+  readonly daemonId: string;
+  readonly record: string;
+}
+
 /** An issued session's edge, as the issuance named it. Not a secret. */
 export interface RememberedEdge {
   readonly url: string;
@@ -223,6 +229,11 @@ export type MainToTransport =
        * if the answer names the same edge.
        */
       edge: RememberedEdge | null;
+      /**
+       * The core's record of the direct endpoint this browser last adopted for
+       * this daemon, or null: it dials there beside the edge from the start.
+       */
+      direct: string | null;
       browserPeerId: string;
       userId: string;
       delegationId: string;
@@ -315,6 +326,9 @@ export type TransportToMain =
   // The committed signaling carrier's proven address, as the edge validated
   // it. Main keys the page's network visit by it.
   | { kind: 'observed_path'; startId: number; address: string }
+  // The daemon's direct endpoint for the next connect, as the core's opaque
+  // record, or empty to forget it.
+  | { kind: 'remember_direct'; startId: number; record: string }
   | { kind: 'ready' }
   | {
       // RPC to the main-held access token: main calls

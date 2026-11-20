@@ -60,6 +60,7 @@ import type { LinkActivitySnapshot } from './transport/link-activity';
 import {
   INPUT_AVAILABLE_EDGE,
   type MainToTransport,
+  type RememberedDirect,
   type RememberedEdge,
   type RenewSessionRequest,
   type RenewSessionResult,
@@ -88,6 +89,23 @@ const lastEdge = localValue<RememberedEdge>(STORAGE_NAMES.last_edge, (value) => 
     ? { url, certHashes }
     : null;
 });
+
+/**
+ * The direct endpoint this browser last adopted on a daemon's own listener,
+ * which the next connect to that daemon dials beside the edge. Only the
+ * worker's session writes it, for the daemon it is connected to.
+ */
+const lastDirect = localValue<RememberedDirect>(STORAGE_NAMES.last_direct, (value) => {
+  if (!isRecord(value)) return null;
+  const { daemonId, record } = value;
+  return Predicate.isString(daemonId) && Predicate.isString(record) ? { daemonId, record } : null;
+});
+
+/** The record for `daemonId`, if the endpoint kept is that daemon's. */
+function rememberedDirect(daemonId: string): string | null {
+  const kept = lastDirect.read();
+  return kept !== null && kept.daemonId === daemonId ? kept.record : null;
+}
 
 /** An answer's edge, unless it names no certificate hashes (a renewal with no live registration). */
 function rememberEdge(url: string, certHashes: readonly string[] | null): void {
@@ -302,6 +320,8 @@ export function createTransportSession(
   const directDialClaims = new Map<number, { startId: number; claim: DirectDialClaim }>();
   let directDialOwner = new AbortController();
   let activeStartId: number | null = null;
+  // The daemon the active start connects to, whose direct endpoint it keeps.
+  let activeDaemonId: string | null = null;
   let pendingStart: {
     readonly startId: number;
     readonly resolve: () => void;
@@ -692,6 +712,24 @@ export function createTransportSession(
     }
   }
 
+  /**
+   * What only the active session's carriers state: the committed carrier's
+   * proven address, which names the page's network, and the direct endpoint
+   * to keep for its daemon.
+   */
+  function onActiveCarrier(
+    message: Extract<TransportToMain, { kind: 'observed_path' | 'remember_direct' }>,
+  ): void {
+    if (closing || message.startId !== activeStartId || activeDaemonId === null) return;
+    if (message.kind === 'observed_path') {
+      directDialAdmission.observePath(message.address);
+    } else if (message.record.length > 0) {
+      lastDirect.write({ daemonId: activeDaemonId, record: message.record });
+    } else if (rememberedDirect(activeDaemonId) !== null) {
+      lastDirect.remove();
+    }
+  }
+
   async function handleWorkerMessage(message: TransportToMain): Promise<void> {
     switch (message.kind) {
       case 'renew_session':
@@ -727,11 +765,8 @@ export function createTransportSession(
         return;
       }
       case 'observed_path':
-        // Only the active session's committed carrier names the page's network.
-        if (!closing && message.startId === activeStartId) {
-          directDialAdmission.observePath(message.address);
-        }
-        return;
+      case 'remember_direct':
+        return onActiveCarrier(message);
       case 'ready':
         return;
       case 'recovery_event': {
@@ -1127,6 +1162,7 @@ export function createTransportSession(
       const startId = nextStartId;
       nextStartId = nextStartId >= Number.MAX_SAFE_INTEGER ? 1 : nextStartId + 1;
       activeStartId = startId;
+      activeDaemonId = daemonId;
       const browserPeerId = crypto.randomUUID();
       const browserAuthorization = server.getBrowserAuthorization();
       if (
@@ -1188,6 +1224,7 @@ export function createTransportSession(
           startId,
           daemonId,
           edge: lastEdge.read(),
+          direct: rememberedDirect(daemonId),
           browserPeerId,
           userId: browserAuthorization.userId,
           delegationId: browserAuthorization.delegationId,

@@ -621,6 +621,7 @@ export const ApiModels = {
         t.Literal('notifications'),
         t.Literal('last_device'),
         t.Literal('last_edge'),
+        t.Literal('last_direct'),
         t.Literal('delegation_vault'),
         t.Literal('receiver_profiles'),
         t.Literal('unlisted'),

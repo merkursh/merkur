@@ -104,6 +104,12 @@ fn preface(bytes: &[u8]) -> RoutingPreface {
 
 /// Issuance, the three dials, and flight 1 on the signaling attachment.
 fn authenticating() -> Harness {
+    authenticating_with(None).0
+}
+
+/// [`authenticating`] for a page that kept `direct` for the daemon, and the
+/// dial to it that leaves beside the issuance request.
+fn authenticating_with(direct: Option<DirectHint>) -> (Harness, Option<ConnId>) {
     let (delegation, daemon, binding) = account();
     let delegate_public_key = delegate().public_key().to_vec();
     let mut entropy = Counter(0);
@@ -115,8 +121,16 @@ fn authenticating() -> Harness {
         delegation,
     );
 
-    session.connect(0, daemon.id, None, &mut entropy);
-    let actions = drain(&mut session);
+    session.connect(0, daemon.id, None, direct, &mut entropy);
+    let mut actions = drain(&mut session);
+    let direct_dial = actions.iter().find_map(|action| {
+        if let Action::DialDirect { conn, .. } = action {
+            Some(*conn)
+        } else {
+            None
+        }
+    });
+    actions.retain(|action| !matches!(action, Action::DialDirect { .. }));
     assert_eq!(actions[0], Action::Status(Status::Connecting));
     let Action::RequestIssuance(request) = &actions[1] else {
         panic!("{actions:?}")
@@ -176,7 +190,7 @@ fn authenticating() -> Harness {
     let flight = signal(&actions[0]);
     assert_eq!(actions[1], Action::Status(Status::Authenticating));
     let (ready, responder, lineage) = answer(&daemon, &flight, &delegate_public_key);
-    Harness {
+    let harness = Harness {
         session,
         entropy,
         signaling,
@@ -186,7 +200,8 @@ fn authenticating() -> Harness {
         responder: Some(responder),
         lineage,
         delegate_public_key,
-    }
+    };
+    (harness, direct_dial)
 }
 
 #[test]
@@ -206,7 +221,7 @@ fn a_cold_connect_holds_the_remembered_edge_open_while_the_server_answers() {
         edge.is_some(),
         "the host's copy of an issuance's edge reads back"
     );
-    session.connect(0, daemon.id, edge, &mut entropy);
+    session.connect(0, daemon.id, edge, None, &mut entropy);
     let actions = drain(&mut session);
     let [
         Action::Status(Status::Connecting),
@@ -267,7 +282,7 @@ fn a_signature_the_delegate_did_not_make_fails_closed_before_flight_one() {
         },
         delegation,
     );
-    session.connect(0, daemon.id, None, &mut entropy);
+    session.connect(0, daemon.id, None, None, &mut entropy);
     drain(&mut session);
     session.handle(
         NOW,
@@ -313,7 +328,7 @@ fn a_signer_that_never_answers_ends_the_attempt_and_its_late_answer_is_dropped()
         },
         delegation,
     );
-    session.connect(0, daemon.id, None, &mut entropy);
+    session.connect(0, daemon.id, None, None, &mut entropy);
     drain(&mut session);
     session.handle(
         NOW,
@@ -1217,7 +1232,7 @@ fn a_refused_or_mismatched_issuance_closes_the_session() {
         },
         delegation,
     );
-    session.connect(0, "daemon-2", None, &mut entropy);
+    session.connect(0, "daemon-2", None, None, &mut entropy);
     drain(&mut session);
     session.handle(
         NOW,
@@ -1229,7 +1244,7 @@ fn a_refused_or_mismatched_issuance_closes_the_session() {
         vec![Action::Status(Status::Closed(CloseReason::IssuanceFailed))]
     );
 
-    session.connect(0, "daemon-2", None, &mut entropy);
+    session.connect(0, "daemon-2", None, None, &mut entropy);
     drain(&mut session);
     session.handle(NOW, Event::Issued(None), &mut entropy);
     assert_eq!(
@@ -1557,7 +1572,7 @@ fn suspend_retires_carriers_and_work_but_keeps_unacknowledged_input() {
     assert!(harness.session.issued.is_none());
     harness
         .session
-        .connect(0, "daemon", None, &mut harness.entropy);
+        .connect(0, "daemon", None, None, &mut harness.entropy);
     let actions = drain(&mut harness.session);
     assert!(
         actions

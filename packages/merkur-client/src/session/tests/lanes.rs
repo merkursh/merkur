@@ -586,6 +586,7 @@ fn report_data_delivery(name: &str, actions: &[Action], ready: bool, daemon: &mu
                 | Action::GraphicsJob { .. }
                 | Action::Status(_)
                 | Action::Path(_)
+                | Action::RememberDirect(_)
                 | Action::ObservedPath(_)
                 | Action::RetryScheduled { .. }
                 | Action::Recovery { .. } => format!("{action:?}").hash(&mut other),

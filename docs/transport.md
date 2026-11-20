@@ -723,6 +723,13 @@ and certificate hashes, the published successor's data lanes after its commit is
 a routing preface changes the edge's state, so no held connection writes one earlier; every other
 held connection closes.
 
+The direct endpoint the browser last adopted on the daemon's own listener (`DirectHint`) is kept
+the same way: in memory across recoveries, and by the main thread as `merkur:last-direct`, with
+the daemon it belongs to, for a cold start (`Action::RememberDirect` writes and clears it). An
+issuance dials it beside its three lanes. The dial carries nothing until the session is
+authenticated; then it runs the ordinary upgrade, so the session reaches its direct path without
+waiting for a manifest and its race. A race that adopted a path first closes it.
+
 After Noise, the browser sends each data connection's `data_attach` nonce claim on
 signaling and its HELLO on the data connection in the same flight. The nonce ACK establishes
 interactive readiness directly; only bulk reports downstream delivery with `data_received` on
