@@ -64,7 +64,8 @@ invariant in its module documentation.
 ### Routing preface
 
 Immediately after its WebTransport session is accepted, each peer opens one bidirectional
-control stream and writes exactly one length-delimited JSON preface before anything else:
+control stream and writes one length-delimited JSON preface before anything else (a daemon
+standby writes more, below):
 
 ```
 +--------------------------+--------------------------------------+
@@ -79,7 +80,8 @@ control stream and writes exactly one length-delimited JSON preface before anyth
   "version": 8,
   "attachment": { "kind": "primary" } | { "kind": "candidate", "nonce": "<43 chars>" }
               | { "kind": "tunnel", "incarnation": "<22 chars>" }
-              | { "kind": "announce", "incarnation": "<22 chars>" },
+              | { "kind": "announce", "incarnation": "<22 chars>" }
+              | { "kind": "standby", "incarnation": "<22 chars>" },
   "daemon_id": "<the daemon this attachment serves>",
   "ticket": "<server-signed attach ticket, base64url>"
 }
@@ -98,6 +100,18 @@ final slot also removes the incarnation record; an announcement without slots re
 A tunnel or announcement naming another retires every slot the earlier process held, each
 counterpart told `CounterpartDetached`. A crashed dataplane cannot close its connections, so
 this is what spares its browsers the connections' 30 s idle timeout.
+
+A `standby` is a daemon connection admitted before it serves a session, so a session start costs
+the daemon no handshake (`src/relay_standby.rs`). Its `session_id` is empty and its ticket is
+verified as a tunnel's is. It holds a session task, never a splice slot, and at most six exist
+per daemon: one per lane for the serving process and as many again for its successor while a
+release hands over. Each later record on its control stream is either another standby preface,
+whose ticket the edge verifies for the same daemon, incarnation and tenant and then holds the
+standby by, or the `tunnel` preface of that daemon and incarnation, which makes the connection
+that session's tunnel with every check a fresh tunnel's preface gets, its ticket verified again.
+Anything else closes it with `bad-standby`. Once its newest ticket expires (60 s of skew
+included) the edge closes it with `0x4d05` (`standby-expired`); the daemon restates every
+standby under each lease's ticket, so only a daemon that stopped renewing its lease sees that.
 
 The `ticket` is what admits the peer (`src/attach_ticket.rs`; the server issues it from
 `apps/server/src/services/edge-attach-ticket.ts`). It is an HMAC-SHA256 tag, truncated to 16

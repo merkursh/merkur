@@ -62,6 +62,11 @@ pub const EGRESS_BUDGET_CLOSE_REASON: &[u8] = b"egress-budget";
 /// is retired: the announcer's acknowledgement.
 pub const INCARNATION_ANNOUNCED_CLOSE_CODE: u32 = 0x4d04;
 pub const INCARNATION_ANNOUNCED_CLOSE_REASON: &[u8] = b"incarnation-announced";
+/// The edge closes an unclaimed [`RoutingAttachment::Standby`] with this code
+/// and reason when the newest ticket it was shown expires: the daemon dials a
+/// replacement, where any other end of a standby is a dial failure.
+pub const STANDBY_EXPIRED_CLOSE_CODE: u32 = 0x4d05;
+pub const STANDBY_EXPIRED_CLOSE_REASON: &[u8] = b"standby-expired";
 
 /// WebTransport application stream code for a retired reliable source. Its
 /// HTTP/3 mapping is `0x52e4_a40f_a8dc`; FIN and other resets remain lane faults.
@@ -107,6 +112,14 @@ pub enum RoutingAttachment {
     /// A client signaling attachment that proves a successor beside the
     /// incumbent and never joins the splice itself. `nonce` is base64url.
     Candidate { nonce: String },
+    /// A daemon connection admitted before it serves a session, so a session
+    /// start costs no handshake. Its `session_id` is empty. Each later record
+    /// on the same stream is either another standby preface, whose ticket
+    /// replaces the one the standby holds, or the tunnel preface of the same
+    /// daemon and incarnation that makes it that session's tunnel, checked as
+    /// a fresh tunnel's preface is. The edge closes it with
+    /// [`STANDBY_EXPIRED_CLOSE_CODE`] once its newest ticket expires.
+    Standby { incarnation: String },
     /// A daemon carrier that joins the splice, dialed by the dataplane process
     /// `incarnation` names ([`INCARNATION_CHARS`]). A carrier or announcement
     /// of another incarnation of the same daemon retires every slot this one

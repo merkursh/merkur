@@ -64,6 +64,13 @@ mod finite;
 #[path = "relay_candidate.rs"]
 mod candidate;
 
+#[path = "relay_standby.rs"]
+mod standby;
+
+#[cfg(test)]
+#[path = "relay_standby_tests.rs"]
+mod standby_tests;
+
 #[cfg(test)]
 #[path = "relay_ownership_tests.rs"]
 mod ownership_tests;
@@ -298,6 +305,7 @@ async fn accept_loop_with(
 
     use crate::egress_budget::BudgetState;
     registry.apply_egress_state(*budget.borrow_and_update());
+    let standby_places = standby::StandbyPlaces::default();
     loop {
         let incoming = tokio::select! {
             biased;
@@ -349,6 +357,7 @@ async fn accept_loop_with(
         let registry = registry.clone();
         let tickets = Arc::clone(&tickets);
         let budget = budget.clone();
+        let standby_places = standby_places.clone();
 
         tokio::spawn(async move {
             // One deadline from the first packet to a verified ticket.
@@ -425,16 +434,8 @@ async fn accept_loop_with(
 
             let (preface, mut control, preface_inbound) = preface;
             // Held unread until the session ends; see `read_routing_preface`.
-            let preface_inbound = ContainedStream::new(preface_inbound);
-            let state = *budget.borrow();
-            if state == BudgetState::Stopped
-                || (state == BudgetState::SignalingOnly
-                    && matches!(
-                        preface.attachment,
-                        RoutingAttachment::Primary | RoutingAttachment::Tunnel { .. }
-                    )
-                    && !preface.session_id.ends_with("#signaling"))
-            {
+            let mut preface_inbound = ContainedStream::new(preface_inbound);
+            if budget_refuses(*budget.borrow(), &preface) {
                 metrics::record_handshake_failure("egress_budget");
                 connection.close(
                     VarInt::from_u32(EGRESS_BUDGET_CLOSE_CODE),
@@ -470,10 +471,41 @@ async fn accept_loop_with(
             drop(admitted);
 
             let session = async {
+                // A standby serves the session its daemon later names: from here on
+                // the claim is the preface, verified as a fresh tunnel's.
+                let preface = if matches!(preface.attachment, RoutingAttachment::Standby { .. }) {
+                    let Some(place) = standby_places.take(&preface.daemon_id) else {
+                        metrics::record_handshake_failure("standby_full");
+                        connection.close(VarInt::from_u32(CLOSE_CODE), b"standby-full");
+                        return;
+                    };
+                    let Some(recv) = preface_inbound.get_mut() else {
+                        return;
+                    };
+                    let Some(claimed) =
+                        standby::hold(&connection, &tickets, &preface, tenant, recv).await
+                    else {
+                        return;
+                    };
+                    drop(place);
+                    if budget_refuses(*budget.borrow(), &claimed) {
+                        metrics::record_handshake_failure("egress_budget");
+                        connection.close(
+                            VarInt::from_u32(EGRESS_BUDGET_CLOSE_CODE),
+                            EGRESS_BUDGET_CLOSE_REASON,
+                        );
+                        return;
+                    }
+                    claimed
+                } else {
+                    preface
+                };
                 let _preface_inbound = preface_inbound;
                 let mut candidate_budget = None;
                 let promoted = match &preface.attachment {
-                    RoutingAttachment::Primary | RoutingAttachment::Tunnel { .. } => None,
+                    RoutingAttachment::Primary
+                    | RoutingAttachment::Tunnel { .. }
+                    | RoutingAttachment::Standby { .. } => None,
                     RoutingAttachment::Announce { incarnation } => {
                         let retired =
                             registry.announce_incarnation(&preface.daemon_id, incarnation);
@@ -571,6 +603,19 @@ async fn accept_loop_with(
     }
 }
 
+/// Whether the relay's egress budget refuses `preface`: everything once it is
+/// spent, and all but signaling while only signaling may run.
+fn budget_refuses(state: crate::egress_budget::BudgetState, preface: &RoutingPreface) -> bool {
+    use crate::egress_budget::BudgetState;
+    state == BudgetState::Stopped
+        || (state == BudgetState::SignalingOnly
+            && matches!(
+                preface.attachment,
+                RoutingAttachment::Primary | RoutingAttachment::Tunnel { .. }
+            )
+            && !preface.session_id.ends_with("#signaling"))
+}
+
 /// Wall-clock seconds for ticket expiry, which the server stamps in its own
 /// wall clock. A clock before the epoch reads as zero and so refuses nothing
 /// that would otherwise pass.
@@ -602,7 +647,15 @@ async fn read_routing_preface(
         .accept_bi()
         .await
         .map_err(|e| format!("no preface stream: {e}"))?;
+    let preface = read_preface_record(&mut recv).await?;
+    // Lifecycle always outranks advisory path telemetry at QUIC scheduling.
+    send.set_priority(100);
+    Ok((preface, send, recv))
+}
 
+/// One validated `[u32 BE len][JSON]` routing preface from `recv`: a peer's
+/// first, or a standby's next.
+async fn read_preface_record(recv: &mut wtransport::RecvStream) -> Result<RoutingPreface, String> {
     let mut len_buf = [0u8; 4];
     recv.read_exact(&mut len_buf)
         .await
@@ -619,9 +672,7 @@ async fn read_routing_preface(
 
     let preface = serde_json::from_slice::<RoutingPreface>(&json_buf)
         .map_err(|e| format!("preface json: {e}"))?;
-    // Lifecycle always outranks advisory path telemetry at QUIC scheduling.
-    send.set_priority(100);
-    Ok((validate_routing_preface(preface)?, send, recv))
+    validate_routing_preface(preface)
 }
 
 async fn read_delivery_quote_stream(
@@ -758,11 +809,15 @@ pub(crate) fn validate_routing_preface(preface: RoutingPreface) -> Result<Routin
     if preface.version != PREFACE_VERSION {
         return Err(format!("unsupported preface version {}", preface.version));
     }
-    // An announcement names no session; every other attachment joins one.
-    let announce = matches!(preface.attachment, RoutingAttachment::Announce { .. });
-    if preface.session_id.is_empty() != announce {
-        return Err(if announce {
-            "announcement names a session".to_string()
+    // An announcement or a standby names no session; every other attachment
+    // joins one.
+    let sessionless = matches!(
+        preface.attachment,
+        RoutingAttachment::Announce { .. } | RoutingAttachment::Standby { .. }
+    );
+    if preface.session_id.is_empty() != sessionless {
+        return Err(if sessionless {
+            "a sessionless attachment names a session".to_string()
         } else {
             "empty preface session id".to_string()
         });
@@ -775,7 +830,9 @@ pub(crate) fn validate_routing_preface(preface: RoutingPreface) -> Result<Routin
             return Err("invalid candidate preface".to_string());
         }
         (
-            RoutingAttachment::Tunnel { incarnation } | RoutingAttachment::Announce { incarnation },
+            RoutingAttachment::Tunnel { incarnation }
+            | RoutingAttachment::Announce { incarnation }
+            | RoutingAttachment::Standby { incarnation },
             Role::Daemon,
         ) if is_base64url(incarnation, INCARNATION_CHARS) => {}
         _ => return Err("attachment does not match its role".to_string()),

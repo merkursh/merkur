@@ -109,7 +109,18 @@ fn fuzz_edge_protocol() {
             "encoder-preface-announce",
             preface(
                 Role::Daemon,
-                RoutingAttachment::Announce { incarnation },
+                RoutingAttachment::Announce {
+                    incarnation: incarnation.clone(),
+                },
+                "",
+            )
+            .encode(),
+        ),
+        (
+            "encoder-preface-standby",
+            preface(
+                Role::Daemon,
+                RoutingAttachment::Standby { incarnation },
                 "",
             )
             .encode(),

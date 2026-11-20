@@ -280,6 +280,29 @@ impl AttachTicketKey {
     }
 }
 
+/// The last wall-clock second at which a daemon ticket [`AttachTicketKey::verify`]
+/// accepted still verifies, skew tolerance included. Read only from a ticket
+/// that verified, so its expiry is the server's.
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::allow_attributes,
+        reason = "`#[path]` compiles this file into three binaries and only `merkur-edge` holds \
+                  standbys, so no expectation holds in all of them"
+    )
+)]
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "the probes dial tunnels, never standbys")
+)]
+pub fn daemon_ticket_valid_until(ticket: &str) -> Option<u64> {
+    let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(ticket.as_bytes())
+        .ok()?;
+    let expiry: [u8; 8] = decoded.get(2..HEADER_LEN)?.try_into().ok()?;
+    Some(u64::from_be_bytes(expiry).saturating_add(CLOCK_SKEW_TOLERANCE_SECS))
+}
+
 /// The session a routing label belongs to: the interactive lane's bare label.
 pub fn base_session_id(routing_session_id: &str) -> &str {
     routing_session_id

@@ -247,8 +247,8 @@
         }
       ],
       "followed": {
-        "sha256": "97ffa79882480f774ee1bf472add04f9e484fb1b4d2480273893e33bfed1e0e9",
-        "basis": "Held dials open a connection before its routing preface is known and write the same preface, built from the same issuance fields, at the same protocol point it was dialed before (issuance lanes on Issued, successor data lanes after the verified commit). No message, transcript, MAC, KDF or receiver check changes."
+        "sha256": "d3e8810d02dd9f8f3ff3ab37e2f116938a0c1d6262857e018e7ccb0b80fd5c61",
+        "basis": "Daemon standby edge connections: a new routing attachment the edge admits by the daemon ticket and later claims with an ordinary tunnel preface. Routing prefaces and the edge are outside the modelled protocol (the edge is adversarial); no message, transcript, MAC, KDF or receiver check changes."
       }
     },
     "merkur_rebind.spthy": {
@@ -456,8 +456,8 @@
         }
       ],
       "followed": {
-        "sha256": "562706cfa659f046bc22b8e6d4a4d1947d2e6c7c4d3a19f42a3d86fe15a4cade",
-        "basis": "Held dials open a connection before its routing preface is known and write the same preface, built from the same issuance fields, at the same protocol point it was dialed before (issuance lanes on Issued, successor data lanes after the verified commit). No message, transcript, MAC, KDF or receiver check changes."
+        "sha256": "6c64ed155753a9a10ac14feae61fb6839d87ca97f5f3a9fed2b9c7ad64f50ea1",
+        "basis": "Daemon standby edge connections: a new routing attachment the edge admits by the daemon ticket and later claims with an ordinary tunnel preface. Routing prefaces and the edge are outside the modelled protocol (the edge is adversarial); no message, transcript, MAC, KDF or receiver check changes."
       }
     }
   }

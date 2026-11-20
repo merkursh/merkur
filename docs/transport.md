@@ -263,7 +263,12 @@ then leaving the path. The whole exchange after issuance is three flights.
    fixes the exact browser nonce and ML-KEM public key. It names no browser address: the daemon
    learns that from the edge (see The browser's address).
 5. Browser and daemon each dial the edge and present the rendezvous id and their role. The edge
-   pairs the two sessions and reads only the routing preface.
+   pairs the two sessions and reads only the routing preface. Neither waits for a handshake
+   there: the browser's lanes are held open while the server answers (see
+   [Lanes and counterpart replacement](#lanes-and-counterpart-replacement)), and the daemon keeps
+   one standby connection per lane at every edge the lease lists, restated under each lease's
+   ticket, which the session's tunnel preface claims (`edge_tunnel::keep_standby`; the edge side
+   is in [`apps/edge/README.md`](../apps/edge/README.md#routing-preface)).
 6. **Flight 1.** The browser signs the complete capability/session/KEM request transcript with its
    delegate ML-DSA-87 key. `session_auth` carries the capability, session, nonce,
    one-use ML-KEM public key, root-signed delegation certificate, delegate signature, and Noise

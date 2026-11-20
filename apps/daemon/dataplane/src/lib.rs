@@ -8026,6 +8026,9 @@ fn apply_edge_admission(admission: &edge_tunnel::EdgeAdmission, cmd: UpdateEdgeA
         }
     }
     let pending = admission.update(&cmd.ticket, edges);
+    for (url, lane) in admission.standbys_to_keep() {
+        tokio::spawn(edge_tunnel::keep_standby(admission.clone(), url, lane));
+    }
     let Some(credential) = admission.current() else {
         return;
     };
