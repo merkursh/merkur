@@ -1,0 +1,88 @@
+Security-Review-Diff: sha256:adce23be7c203376b45621ed97c0378061cac3da231213b3f4181f9598f65ddb
+
+# Security review: genesis flights over the direct connection
+
+Scope: the staged diff of Phase 5 Step B2:
+- daemon: `session/auth_flow.rs` and `lib.rs` (direct-record admission, offer lookup, settlement,
+  manifest routing), and `edge_candidate.rs` (`accept`);
+- client: `session.rs` (flight carrier, flight 3 routing, data claims after signaling);
+- the session spec and its TS mirror, docs, and tests.
+
+## What changed
+
+When a fresh issuance's direct dial (B1) completes its handshake before signaling, genesis
+flight 1 rides the direct connection's control stream. The daemon answers flight 2 there, and
+flight 3 and the ordinary §8 upgrade follow on the same connection. Signaling attaches with its
+ordinary primary preface and carries the data claims once it is up.
+
+## Gate order on an unauthenticated connection
+
+1. Envelope parse (`ClientSignal::admit`). The first record must be a MAC-gated rebind,
+   reconcile or renewal flight, or a `session_auth`.
+2. For `session_auth`, the browser is taken from the pending server offer that matches exactly:
+   session id, nonce and ML-KEM key, with the cryptographic part compared in constant time
+   (`PendingSessionRequest::matches`). Without such an offer there is no reply and no peer
+   state; the connection closes. Only this comparison ran: no ML-DSA verification, no ML-KEM
+   work, no signing.
+3. `handle_session_auth` then runs its unchanged order (offer match, transcript, capability
+   ML-DSA, delegation, commitment, replay claim, ML-KEM, signing). The capability's `b` must
+   equal the peer id taken from the offer, so the binding is the server-signed one.
+4. Any refusal on a direct connection is silence (`reject_session_auth` with a candidate),
+   and the owner loop closes the connection because nothing was answered or accepted. A
+   flight accepted for signing marks the reply accepted.
+   - If the signature fails later, `settle_direct_genesis` closes the connection, so the
+     client takes its flight to signaling.
+   - If the signature succeeds, the edge dial's pre-auth lease is released for that exact
+     session, as an edge genesis releases it.
+
+## Replay and binding
+
+- The edge sees flight 1 in the clear and could replay it over a direct connection. That
+  passes the offer match and the signatures, and consumes the request commitment through the
+  replay cache. The attacker gets `session_ready` and cannot finish (Noise message 3 needs the
+  client's ephemeral), and the client's own flight is then refused as a replay. This is denial
+  of service, which the edge already has.
+- The browser address of a direct genesis is the connection's own source.
+- The connection becomes the session's direct path only through the ordinary upgrade:
+  - challenge after flight 3;
+  - proof under the session's `direct_upgrade_secret`;
+  - owner generation 0.
+- The genesis manifest stays on signaling, so nothing interleaves with the upgrade on the
+  control stream. A rebind's candidate still carries its successor's manifest.
+
+## Client
+
+- Flight 1 leaves exactly once, on the first carrier up (`Phase::Dialing.carrier`), and
+  flight 3 follows it.
+- A direct carrier that ends before flight 2 hands flight 1 to signaling.
+- Data attachments that connect before signaling first comes up wait for it. One that
+  connects after signaling closed stays retired, which is the old behaviour, now recorded by
+  `signaling_ended`.
+
+## Formal model
+
+The genesis theory takes `b` from the capability and treats every carrier as the adversary's
+network. Taking the peer from the offer the capability must match changes no message,
+transcript, KDF input, MAC or receiver check, so it is a confirm, not a re-prove.
+
+## Verification
+
+- Dataplane unit tests pass. The new genesis test covers silence and nothing kept for an
+  unmatched offer, acceptance, `session_ready` on the connection, and the manifest kept off it.
+- Client unit tests pass. The new direct-first genesis test covers flight 3 and the init on
+  the dial, nothing on signaling, the upgrade under the genesis key, and the data claims after
+  signaling.
+- `session-spec` passes, including the offer lookup. `rust:lint` and `test:sim` (11/11) pass.
+- e2e: `test:e2e:rebind` 12 passed and 1 skipped; `test:e2e:handover` 5/5.
+- `test:e2e:transport`: 123 functional specs pass. Seven fail:
+  - `ios-webkit-startup`, which has no WebGPU adapter on this host and is a known baseline
+    failure;
+  - the three `transport-latency` variants and three performance-matrix bursts. Their input
+    fence waits about 890 ms for a coherent END transaction. The same spec fails
+    identically (about 890 ms) on `63efa2cd`, before Phase 1, so this predates the change.
+
+## Findings
+
+None blocking. Refusal on a direct connection is deliberately silent, so a refused genesis there
+costs the client one fallback to signaling, with the replay cache possibly refusing it.
+Recovery then issues afresh.
