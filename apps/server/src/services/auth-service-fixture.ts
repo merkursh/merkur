@@ -74,41 +74,19 @@ export function useAuthServiceFixture(): void {
     await opaque.ready;
     keys = await startTestKeyService(credentials);
     db = await createMigratedKyselyDatabase<DatabaseSchema>(':memory:');
-    service = createAuthService(
-      db,
-      createFakeRedis(),
-      keys.service,
-      {
-        accessToken: {
-          hmacKey: new Uint8Array(64).fill(0x44),
-          issuer: 'merkur-test',
-          audience: 'merkur-test',
-        },
-        tokenHmacSecret: 'test-token-hmac-secret',
-        allowRegistration: true,
-        identity: { kind: 'username' },
-        publicOrigin: ORIGIN,
-      },
-      deliverPendingNotifications(db, createFakeRedis(), {
-        getDaemonPresence: () => Effect.succeed(null),
-      }).pipe(Effect.orDie),
-    );
+    service = fixtureService(keys.service);
   });
   afterEach(async () => {
     await keys.stop();
   });
 }
 
-export function setService(next: AuthService): void {
-  service = next;
-}
-
-/** Replaces the fixture's service with one whose keyd calls `override` names are replaced. */
-export function useKeyOverrides(override: Partial<KeyService>): void {
-  service = createAuthService(
+/** The suite's AuthService over the test's database, with `keyService` as its keyd. */
+function fixtureService(keyService: KeyService): AuthService {
+  return createAuthService(
     db,
     createFakeRedis(),
-    { ...keys.service, ...override },
+    keyService,
     {
       accessToken: {
         hmacKey: new Uint8Array(64).fill(0x44),
@@ -124,6 +102,15 @@ export function useKeyOverrides(override: Partial<KeyService>): void {
       getDaemonPresence: () => Effect.succeed(null),
     }).pipe(Effect.orDie),
   );
+}
+
+export function setService(next: AuthService): void {
+  service = next;
+}
+
+/** Replaces the fixture's service with one whose keyd calls `override` names are replaced. */
+export function useKeyOverrides(override: Partial<KeyService>): void {
+  service = fixtureService({ ...keys.service, ...override });
 }
 
 export interface SentMail {
