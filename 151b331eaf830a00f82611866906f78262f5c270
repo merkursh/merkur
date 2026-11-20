@@ -1,0 +1,53 @@
+Security-Review-Diff: sha256:a97ece867a4494ffb9a01f5f16a2665635fa862515ecf52bcc7974710b3316fb
+
+# Security review: fast returns, phase 3 (server-directed resume, daemon decides)
+
+Scope: the staged diff. `POST /api/sessions/resume` carries a fresh issuance bootstrap and the
+renewal of the session a predecessor issuance bound; the server delivers the bootstrap as a
+`session_start` naming that session (`resumesSessionId`), and the dataplane refuses it as
+`lineage_held` while it still holds that browser's lineage. Reviewer: the implementing session;
+the owner asked for the independent adversarial review once over all phases.
+
+## Findings
+
+None blocking.
+
+1. The lineage named to the daemon is the server's own record's, never the browser's:
+   `SessionIssuanceService.committed` reads the predecessor issuance under the authenticated
+   user's key and the server uses it only when its delegation, daemon and browser node equal the
+   request's; otherwise the start names no lineage and is an ordinary issuance. A browser cannot
+   make the daemon report on, or the server renew, another browser's or account's session.
+2. The daemon's answer reveals only what the requesting browser could already learn by
+   rebinding: whether its own lineage is live. The refusal installs nothing (no offer, no
+   pre-auth lease, no edge dial); the server cancels the prepared successor issuance, which also
+   tombstones it at the daemon.
+3. Held answer = the existing renewal: `renew()` with the predecessor's session id, the browser's
+   renewal commitment, and the same identity resolution and delegation check; the capability
+   grants nothing alone (the daemon checks the RS MAC and the delegate signature). No new
+   authority path.
+4. Issued answer = the existing issuance path (`issue` with prepare/deliver/commit and the same
+   offer fields); the predecessor is retired afterwards through the existing `cancel` +
+   `retireSupersededSession`. The daemon already reported it does not hold that lineage, and the
+   cancel is exact on (browser, session), so it cannot tear down the new session or a live one.
+5. Client: the resume answer is advisory like every server reply. A held answer still requires
+   the rebind on the candidate (RS-authorized); an issued answer runs genesis with the bootstrap
+   the client generated (fresh ML-KEM keypair and nonce). An edge `present:false` while the
+   resume is outstanding waits for the answer; held+absent starts over with a fresh issuance.
+6. IPC/protocol: `resumes_session_id` is a required key (`deny_unknown_fields`), `''` for none;
+   the TS offer parser accepts '' or a bounded identifier. Rejection reason passes the existing
+   `[a-z][a-z0-9_]*` normalizer.
+
+Tamarin: issuance and renewal replies are already adversarial in the model; no message,
+transcript, MAC, KDF or receiver check changes (`tamarin:confirm`).
+
+## Also in this commit: phase 4 standby claim liveness (found by the simulator)
+
+The simulator (`bounces`, `rotation`) showed a claimed standby whose edge had restarted or changed
+identity being used as a tunnel: the claim's writes succeed locally on a dead connection, so the
+daemon's leg came back late and the browser reissued. A claim now completes only once the edge's
+first lifecycle record answers it (the edge answers every tunnel it attaches at once); a
+connection close or the existing per-attempt connect bound ends it and the lane dials afresh. A
+lease naming other certificate hashes retires standbys pinned to the old ones, and a take only
+hands out a standby pinned to the current hashes. No authorization change: liveness and pinning.
+Also: the simulator's client handles `Output::Recovery` (unhandled since phase 1, which broke
+its build), and the client-session bench fixture speaks the held-dial contract.
