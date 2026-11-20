@@ -38,8 +38,9 @@ commit:
 - `bun run tamarin:prove [theory...]`, after bringing the theory in step. It proves every lemma
   of the changed theories with the pinned Tamarin 1.12.0 and Maude 3.5.1, on a private copy of
   the staged bytes. A lemma counts as proved only when Tamarin reports every wellformedness check
-  successful, lists exactly the theory's lemmas with their quantifiers, and verifies it. The
-  record and the verdict cells are written only if every lemma verified.
+  successful, lists exactly the theory's lemmas with their quantifiers, and verifies it. A lemma
+  whose proof the theory stores is checked as it stands, without a search. The record and the
+  verdict cells are written only if every lemma verified.
 - `bun run tamarin:confirm "<why>"`, when the change leaves the modelled protocol as it was (a
   refactor, a log line, a test). The record keeps the reason. The theories must still match
   their proofs. Proving an unchanged theory again does not stand in for this.
@@ -106,6 +107,13 @@ Tamarin's default search does not terminate on most of these lemmas. Four things
   state's loop; they settle the MAC a conclusion rests on before anything else. In the session
   theory, `genesis` splits the authentication cases first and then walks the traffic key's
   derivation down to the KEM secret and the Diffie-Hellman term.
+- **A stored proof.** `exec_two_rebinds` carries its proof after its formula, one step per line.
+  The search that finds this trace takes a different path from run to run, finding it in minutes
+  on one run and not within hours on another, so Tamarin checks the stored steps instead and
+  the verdict is the same every time. A theory change that renames a goal or case it walks
+  through breaks the replay and `tamarin:prove` fails. To regenerate it, delete the stored steps,
+  run `tamarin-prover merkur_rebind.spthy -D=EXEC_MIN --prove=exec_two_rebinds` until one run
+  finds the trace, and paste that run's proof back after the formula, one step per line.
 
 ## Lemmas and verdicts
 
@@ -121,36 +129,36 @@ replay and agreement, 7 forward secrecy, 8 key-compromise impersonation.
 
 | Lemma | Item | Statement | Kind | Verdict | Time |
 | --- | --- | --- | --- | --- | --- |
-| `key_root` | 0 | Helper: the root key is known only after `Root_Reveal`. | all-traces | verified (3 steps) | 12 s |
-| `key_delegate` | 0 | Helper: a delegate key is known only after its `Delegate_Reveal`. | all-traces | verified (4 steps) | 12 s |
-| `key_identity` | 0 | Helper: a daemon identity key is known only after its `Identity_Reveal`. | all-traces | verified (4 steps) | 12 s |
-| `key_server` | 0 | Helper: the capability key is known only after `Server_Compromise`. | all-traces | verified (3 steps) | 11 s |
-| `key_kem` | 0 | Helper: an ML-KEM decapsulation key is known only after `KEM_Break`. | all-traces | verified (4 steps) | 11 s |
-| `key_dh` | 0 | Helper: an X25519 secret is known only after `DH_Break`. | all-traces | verified (21 steps) | 13 s |
-| `exec_genesis` | 1 | An honest genesis completes on both ends (one root, daemon, delegation, browser), with nothing compromised. | exists-trace | verified (27 steps) | not recorded |
-| `exec_genesis_server_compromised` | 1 | The same after the server capability key leaked. | exists-trace | verified (28 steps) | not recorded |
-| `exec_kci` | 1, 8 | The same after the browser's own delegate key and the server key leaked. | exists-trace | verified (29 steps) | not recorded |
-| `secrecy_browser_key` | 2 | The browser's traffic key is secret unless the daemon identity or root key leaked or both primitive families broke. No server exception. | all-traces | verified (166 steps) | 99 s |
-| `secrecy_daemon_psk` | 2 | The daemon's Noise PSK is secret unless the delegate or root key leaked or ML-KEM broke. | all-traces | verified (456 steps) | 181 s |
-| `agreement_browser_injective` | 3 | A completing browser agrees with a daemon run on session, user, delegation, daemon, browser node, full response transcript, PSK and chaining secret, and no other browser run completes on that transcript. | all-traces | verified (52 steps) | 17 s |
-| `daemon_authentication` | 4 | A browser completing with D implies D's identity ran the responder for that exact transcript, even with the server and the browser's own delegate compromised. | all-traces | verified (5 steps) | 10 s |
-| `browser_authorization_root` | 5 | A daemon accepting a request implies the root certified that delegate key under that delegation id, and no tombstone for it reached the daemon first. | all-traces | verified (374 steps) | 84 s |
-| `browser_authorization_delegate` | 5 | ... and the holder of that delegation signed this exact request (session, browser node, nonce, KEM key, Noise message 1). | all-traces | verified (266 steps) | 87 s |
-| `daemon_prk_secret` | 2 | Helper: the daemon's genesis KDF key is secret unless its delegate or root leaked before it answered or ML-KEM broke. | all-traces | verified (39 steps) | 18 s |
-| `daemon_ck2_secret` | 2 | Helper: the daemon's Diffie-Hellman checkpoint is secret unless its delegate or root leaked before it answered or X25519 broke. | all-traces | verified (70 steps) | 28 s |
-| `revocation_authenticity` | 5 | A tombstone the daemon applies was signed by a delegate of the same root. | all-traces | verified (17 steps) | 12 s |
-| `handoff_secret_browser` | 2, 6 | The browser's genesis chaining secret is known only after a chaining secret of that lineage was revealed, or the daemon identity or root key leaked, or both families broke. | all-traces | verified (499 steps) | 546 s |
-| `handoff_secret_daemon` | 2, 6 | The daemon's genesis chaining secret, also when installed before the final, under the delegate or root key instead. | all-traces | verified (388 steps) | 128 s |
-| `daemon_noise_secret` | 2 | Helper: the daemon's Noise chaining key after message 3 is secret unless its delegate or root leaked before the commit or both families broke. | all-traces | verified (194 steps) | 43 s |
-| `agreement_daemon_injective` | 3 | A committing daemon agrees with a browser run on the same values and traffic key, and no other daemon commit has that key, even with the lineage's chaining secret revealed. | all-traces | verified (44 steps) | 18 s |
-| `forward_secrecy_genesis` | 7 | The browser's traffic key stays secret when the identity, root, delegate and server keys leak after completion. | all-traces | verified (575 steps) | 495 s |
-| `forward_secrecy_genesis_daemon` | 7 | The daemon's traffic key stays secret when the delegate, root, identity and server keys leak after completion. | all-traces | verified (164 steps) | 40 s |
-| `secrecy_daemon_key` | 2 | The daemon's traffic key is secret unless the delegate or root key leaked or both families broke. | all-traces | verified (12 steps) | 11 s |
-| `pq_secrecy_genesis` | 2 | With every X25519 secret leaked, ML-KEM alone keeps the browser's traffic key. | all-traces | verified (126 steps) | 54 s |
-| `pq_secrecy_browser_psk` | 2 | With every X25519 secret leaked, the browser's PSK stays secret unless the identity or root key leaked or ML-KEM broke. | all-traces | verified (37 steps) | 19 s |
-| `forward_secrecy_browser_psk` | 7 | The browser's PSK stays secret when the identity and root keys leak after completion (ML-KEM unbroken). | all-traces | verified (62 steps) | 28 s |
-| `classical_secrecy_genesis` | 2 | With every ML-KEM key leaked, X25519 alone keeps the browser's traffic key. | all-traces | verified (297 steps) | 224 s |
-| `kci_delegate_compromise` | 8 | With the browser's own delegate key and the server key leaked before the session, the adversary can neither impersonate D to that browser nor learn its key. | all-traces | verified (433 steps) | 174 s |
+| `key_root` | 0 | Helper: the root key is known only after `Root_Reveal`. | all-traces | verified (3 steps) | 7 s |
+| `key_delegate` | 0 | Helper: a delegate key is known only after its `Delegate_Reveal`. | all-traces | verified (4 steps) | 7 s |
+| `key_identity` | 0 | Helper: a daemon identity key is known only after its `Identity_Reveal`. | all-traces | verified (4 steps) | 7 s |
+| `key_server` | 0 | Helper: the capability key is known only after `Server_Compromise`. | all-traces | verified (3 steps) | 7 s |
+| `key_kem` | 0 | Helper: an ML-KEM decapsulation key is known only after `KEM_Break`. | all-traces | verified (4 steps) | 7 s |
+| `key_dh` | 0 | Helper: an X25519 secret is known only after `DH_Break`. | all-traces | verified (21 steps) | 9 s |
+| `exec_genesis` | 1 | An honest genesis completes on both ends (one root, daemon, delegation, browser), with nothing compromised. | exists-trace, `EXEC_MIN` | verified (27 steps) | 325 s |
+| `exec_genesis_server_compromised` | 1 | The same after the server capability key leaked. | exists-trace, `EXEC_MIN` | verified (28 steps) | 853 s |
+| `exec_kci` | 1, 8 | The same after the browser's own delegate key and the server key leaked. | exists-trace, `EXEC_MIN` | verified (29 steps) | 323 s |
+| `secrecy_browser_key` | 2 | The browser's traffic key is secret unless the daemon identity or root key leaked or both primitive families broke. No server exception. | all-traces | verified (166 steps) | 73 s |
+| `secrecy_daemon_psk` | 2 | The daemon's Noise PSK is secret unless the delegate or root key leaked or ML-KEM broke. | all-traces | verified (456 steps) | 127 s |
+| `agreement_browser_injective` | 3 | A completing browser agrees with a daemon run on session, user, delegation, daemon, browser node, full response transcript, PSK and chaining secret, and no other browser run completes on that transcript. | all-traces | verified (52 steps) | 11 s |
+| `daemon_authentication` | 4 | A browser completing with D implies D's identity ran the responder for that exact transcript, even with the server and the browser's own delegate compromised. | all-traces | verified (5 steps) | 7 s |
+| `browser_authorization_root` | 5 | A daemon accepting a request implies the root certified that delegate key under that delegation id, and no tombstone for it reached the daemon first. | all-traces | verified (374 steps) | 62 s |
+| `browser_authorization_delegate` | 5 | ... and the holder of that delegation signed this exact request (session, browser node, nonce, KEM key, Noise message 1). | all-traces | verified (266 steps) | 60 s |
+| `daemon_prk_secret` | 2 | Helper: the daemon's genesis KDF key is secret unless its delegate or root leaked before it answered or ML-KEM broke. | all-traces | verified (39 steps) | 12 s |
+| `daemon_ck2_secret` | 2 | Helper: the daemon's Diffie-Hellman checkpoint is secret unless its delegate or root leaked before it answered or X25519 broke. | all-traces | verified (70 steps) | 19 s |
+| `revocation_authenticity` | 5 | A tombstone the daemon applies was signed by a delegate of the same root. | all-traces | verified (17 steps) | 8 s |
+| `handoff_secret_browser` | 2, 6 | The browser's genesis chaining secret is known only after a chaining secret of that lineage was revealed, or the daemon identity or root key leaked, or both families broke. | all-traces | verified (499 steps) | 214 s |
+| `handoff_secret_daemon` | 2, 6 | The daemon's genesis chaining secret, also when installed before the final, under the delegate or root key instead. | all-traces | verified (388 steps) | 59 s |
+| `daemon_noise_secret` | 2 | Helper: the daemon's Noise chaining key after message 3 is secret unless its delegate or root leaked before the commit or both families broke. | all-traces | verified (194 steps) | 25 s |
+| `agreement_daemon_injective` | 3 | A committing daemon agrees with a browser run on the same values and traffic key, and no other daemon commit has that key, even with the lineage's chaining secret revealed. | all-traces | verified (44 steps) | 11 s |
+| `forward_secrecy_genesis` | 7 | The browser's traffic key stays secret when the identity, root, delegate and server keys leak after completion. | all-traces | verified (575 steps) | 235 s |
+| `forward_secrecy_genesis_daemon` | 7 | The daemon's traffic key stays secret when the delegate, root, identity and server keys leak after completion. | all-traces | verified (164 steps) | 21 s |
+| `secrecy_daemon_key` | 2 | The daemon's traffic key is secret unless the delegate or root key leaked or both families broke. | all-traces | verified (12 steps) | 6 s |
+| `pq_secrecy_genesis` | 2 | With every X25519 secret leaked, ML-KEM alone keeps the browser's traffic key. | all-traces | verified (126 steps) | 36 s |
+| `pq_secrecy_browser_psk` | 2 | With every X25519 secret leaked, the browser's PSK stays secret unless the identity or root key leaked or ML-KEM broke. | all-traces | verified (37 steps) | 13 s |
+| `forward_secrecy_browser_psk` | 7 | The browser's PSK stays secret when the identity and root keys leak after completion (ML-KEM unbroken). | all-traces | verified (62 steps) | 20 s |
+| `classical_secrecy_genesis` | 2 | With every ML-KEM key leaked, X25519 alone keeps the browser's traffic key. | all-traces | verified (297 steps) | 120 s |
+| `kci_delegate_compromise` | 8 | With the browser's own delegate key and the server key leaked before the session, the adversary can neither impersonate D to that browser nor learn its key. | all-traces | verified (433 steps) | 153 s |
 
 What the session theory establishes:
 
@@ -175,31 +183,31 @@ What the session theory establishes:
 
 | Lemma | Item | Statement | Kind | Verdict | Time |
 | --- | --- | --- | --- | --- | --- |
-| `key_kem` | - | Helper: an ML-KEM decapsulation key is known only after `KEM_Break`. | all-traces | verified (4 steps) | 1 s |
-| `key_dh` | - | Helper: an X25519 secret is known only after `DH_Break`. | all-traces | verified (13 steps) | 2 s |
-| `d_order` | - | Helper: the daemon's state uses are ordered and the generation never goes down. | all-traces | verified (61 steps) | 2 s |
+| `key_kem` | - | Helper: an ML-KEM decapsulation key is known only after `KEM_Break`. | all-traces | verified (4 steps) | 3 s |
+| `key_dh` | - | Helper: an X25519 secret is known only after `DH_Break`. | all-traces | verified (13 steps) | 3 s |
+| `d_order` | - | Helper: the daemon's state uses are ordered and the generation never goes down. | all-traces | verified (61 steps) | 3 s |
 | `b_order` | - | Helper: the same for the browser. | all-traces | verified (61 steps) | 3 s |
 | `d_created_order` | - | Helper: a daemon state created at generation n is never used below n. | all-traces | verified (143 steps) | 5 s |
 | `b_created_order` | - | Helper: the same for the browser. | all-traces | verified (110 steps) | 5 s |
-| `d_use_created` | - | Helper: every secret a daemon state holds was created (by `Setup` or a commit) before it is used. | all-traces | verified (31 steps) | 2 s |
-| `b_use_created` | - | Helper: the same for the browser (by `Setup` or a publication). | all-traces | verified (20 steps) | 2 s |
-| `exec_answer` | 1 | The daemon answers a MAC-valid request at generation one. | exists-trace | verified (16 steps) | 2 s |
-| `exec_accept` | 1 | The browser accepts that answer: MAC, decapsulation, successor derivation. | exists-trace | verified (28 steps) | 6 s |
-| `exec_commit` | 1 | The daemon commits that successor on the browser's final. | exists-trace | verified (42 steps) | 19 s |
-| `exec_rebind` | 1 | A full rebind: the daemon commits, acknowledges the reconciliation query, and the browser publishes generation two. | exists-trace | verified (62 steps) | 41 s |
-| `exec_second_answer` | 1 | After a full rebind, the daemon accepts a request MACed under the successor secret at generation two. | exists-trace | verified (93 steps) | 93 s |
-| `exec_two_rebinds` | 1 | Two consecutive full rebinds, each with its reconciliation query and answer. | exists-trace | verified (369 steps) | 573 s |
-| `secret_owner` | - | Helper: a chaining secret is recorded under one lineage only. | all-traces | verified (18 steps) | 2 s |
-| `chain_secret` | 2, 7 | Every chaining secret either end ever holds is derived by the adversary only after a chaining secret of that lineage was revealed, or both primitive families broke (induction over generations). | all-traces | verified (703 steps) | 91 s |
-| `chain_secret_daemon` | 2, 7 | Every chaining secret the daemon creates is known only after an earlier reveal of that lineage, or both families broke. | all-traces | verified (16 steps) | 2 s |
-| `chain_secret_browser` | 2, 7 | The same for every chaining secret the browser creates. | all-traces | verified (16 steps) | 2 s |
-| `commit_unique_daemon` | 6 | The daemon commits each generation of a lineage at most once: no request, final or reconciliation replay yields a second commit. | all-traces | verified (4 steps) | 1 s |
-| `commit_unique_browser` | 6 | The browser publishes each generation of a lineage at most once. | all-traces | verified (4 steps) | 2 s |
-| `agreement_daemon` | 6 | A daemon commit at generation n implies the browser ran exactly that attempt (lineage, generation, attempt digest) and derived that key. | all-traces | verified (21 steps) | 3 s |
+| `d_use_created` | - | Helper: every secret a daemon state holds was created (by `Setup` or a commit) before it is used. | all-traces | verified (31 steps) | 4 s |
+| `b_use_created` | - | Helper: the same for the browser (by `Setup` or a publication). | all-traces | verified (20 steps) | 3 s |
+| `exec_answer` | 1 | The daemon answers a MAC-valid request at generation one. | exists-trace | verified (16 steps) | 4 s |
+| `exec_accept` | 1 | The browser accepts that answer: MAC, decapsulation, successor derivation. | exists-trace | verified (28 steps) | 5 s |
+| `exec_commit` | 1 | The daemon commits that successor on the browser's final. | exists-trace | verified (42 steps) | 13 s |
+| `exec_rebind` | 1 | A full rebind: the daemon commits, acknowledges the reconciliation query, and the browser publishes generation two. | exists-trace | verified (62 steps) | 26 s |
+| `exec_second_answer` | 1 | After a full rebind, the daemon accepts a request MACed under the successor secret at generation two. | exists-trace | verified (93 steps) | 62 s |
+| `exec_two_rebinds` | 1 | Two consecutive full rebinds, each with its reconciliation query and answer. | exists-trace, `EXEC_MIN`, stored proof | verified (407 steps) | 178 s |
+| `secret_owner` | - | Helper: a chaining secret is recorded under one lineage only. | all-traces | verified (18 steps) | 3 s |
+| `chain_secret` | 2, 7 | Every chaining secret either end ever holds is derived by the adversary only after a chaining secret of that lineage was revealed, or both primitive families broke (induction over generations). | all-traces | verified (703 steps) | 50 s |
+| `chain_secret_daemon` | 2, 7 | Every chaining secret the daemon creates is known only after an earlier reveal of that lineage, or both families broke. | all-traces | verified (16 steps) | 3 s |
+| `chain_secret_browser` | 2, 7 | The same for every chaining secret the browser creates. | all-traces | verified (16 steps) | 3 s |
+| `commit_unique_daemon` | 6 | The daemon commits each generation of a lineage at most once: no request, final or reconciliation replay yields a second commit. | all-traces | verified (4 steps) | 3 s |
+| `commit_unique_browser` | 6 | The browser publishes each generation of a lineage at most once. | all-traces | verified (4 steps) | 3 s |
+| `agreement_daemon` | 6 | A daemon commit at generation n implies the browser ran exactly that attempt (lineage, generation, attempt digest) and derived that key. | all-traces | verified (21 steps) | 4 s |
 | `agreement_browser` | 6 | A browser publication of generation n+1 implies the daemon committed exactly that attempt and key at n and acknowledged that exact query. | all-traces | verified (45 steps) | 4 s |
-| `agreement_cancel` | 6 | A browser abandons a tentative successor only on the daemon's own incumbent answer for that exact attempt. | all-traces | verified (25 steps) | 3 s |
-| `rebind_key_secrecy` | 2 | A published rebind generation's traffic key is secret. | all-traces | verified (25 steps) | 3 s |
-| `forward_secrecy` | 7 | Any chaining secret of the lineage leaking after the browser derived a generation's key does not expose that key. | all-traces | verified (98 steps) | 38 s |
+| `agreement_cancel` | 6 | A browser abandons a tentative successor only on the daemon's own incumbent answer for that exact attempt. | all-traces | verified (25 steps) | 4 s |
+| `rebind_key_secrecy` | 2 | A published rebind generation's traffic key is secret. | all-traces | verified (25 steps) | 4 s |
+| `forward_secrecy` | 7 | Any chaining secret of the lineage leaking after the browser derived a generation's key does not expose that key. | all-traces | verified (98 steps) | 22 s |
 
 What the rebind theory establishes, for every generation:
 

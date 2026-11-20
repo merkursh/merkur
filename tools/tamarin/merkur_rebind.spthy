@@ -593,6 +593,10 @@ lemma chain_secret_browser [reuse]:
 // It follows the chain lemmas so the search closes every branch where the
 // adversary forges a MAC under a chaining secret in one step, instead of
 // unrolling that secret's derivation back to Setup. Proved under EXEC_MIN.
+// Its proof is stored after the formula, one step per line, and Tamarin checks
+// it step by step: the search that found this trace takes a different path from
+// run to run, finding it in minutes on one run and not within hours on another,
+// so a stored proof is what makes the check the same every time.
 // tamarin-prove: -D=EXEC_MIN
 lemma exec_two_rebinds [hide_lemma=d_order, hide_lemma=b_order, hide_lemma=d_created_order, hide_lemma=b_created_order]:
   exists-trace
@@ -624,6 +628,1100 @@ lemma exec_two_rebinds [hide_lemma=d_order, hide_lemma=b_order, hide_lemma=d_cre
      not (Ex l g a #r. DaemonReconcileIdle(l, g, a) @ #r) &
      not (Ex l #r. LineageReveal(l) @ #r) &
      not (Ex #r. DhBreak() @ #r) & not (Ex #r. KemBreak() @ #r)"
+simplify
+solve( BSt( L, %1, h(<'hrs', rsk>), 'idle' ) ▶₀ #q0 )
+case Setup
+solve( !Lin( ~L, sid.1, BN.1, D.1, sr.2 ) ▶₁ #q0 )
+case Setup
+solve( DSt( ~L, %1, h(<'hrs', rsk.9>), 'idle' ) ▶₀ #r0 )
+case Setup
+solve( !Lin( ~L, ~sid.1, $BN.1, $D.1, sr.4 ) ▶₁ #r0 )
+case Setup
+solve( BSt( ~L, %1, h(<'hrs', rsk.10>), <'pend', h(<<'rreq', ~sid.1, $BN.1, $D.1, %1, ~L, ~rn, kpk(~rksk)>, 'g'^~rei>), RS2.4, kt> ) ▶₀ #y0 )
+case Browser_Rebind_Answer
+solve( !Lin( ~L, sid.4, BN.4, D.4, sr.5 ) ▶₁ #y0 )
+case Setup
+solve( !Lin( ~L, sid, BN, D, sr ) ▶₁ #a0 )
+case Setup
+solve( BSt( ~L, %1, h(<'hrs', rsk.6>), <'query', h(<<'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk)>, 'g'^~rei>), RS2.2, h(<'split', h(<'ck3', h(<'ck2', z.1>), h(<'psk', h(<'rkdf', h(<'rresp', h(<<'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk)>, 'g'^~rei>), rdn, rct>), h(<'hrs', rsk.2>), z>) >) >) >), q> ) ▶₀ #p0 )
+case Browser_Rebind_Query
+solve( BSt( ~L, (%1%+%1), h(<'hrs', rsk.7>), 'idle' ) ▶₀ #q1 )
+case Browser_Rebind_Promote
+solve( !Lin( ~L, sid.2, BN.2, D.2, sr.2 ) ▶₁ #q1 )
+case Setup
+solve( DSt( ~L, (%1%+%1), h(<'hrs', rsk.7>), 'idle' ) ▶₀ #r1 )
+case Daemon_Reconcile_Successor
+solve( !Lin( ~L, ~sid, $BN, $D, sr.2 ) ▶₁ #r1 )
+case Setup
+solve( BSt( ~L, (%1%+%1), h(<'hrs', rsk.7>), <'pend', h(<<'rreq', ~sid, $BN, $D, (%1%+%1), ~L, ~rn.1, kpk(~rksk.1)>, 'g'^~rei.1 >), RS2.3, kt> ) ▶₀ #y1 )
+case Browser_Rebind_Answer
+solve( !Lin( ~L, sid.2, BN.2, D.2, sr.2 ) ▶₁ #y1 )
+case Setup
+solve( !Lin( ~L, sid.1, BN.1, D.1, sr.1 ) ▶₁ #a1 )
+case Setup
+solve( BSt( ~L, (%1%+%1), h(<'hrs', rsk.6>), <'query', h(<<'rreq', ~sid, $BN, $D, (%1%+%1), ~L, ~rn.1, kpk(~rksk.1)>, 'g'^~rei.1>), RS2.2, h(<'split', h(<'ck3', h(<'ck2', z.3>), h(<'psk', h(<'rkdf', h(<'rresp', h(< <'rreq', ~sid, $BN, $D, (%1%+%1), ~L, ~rn.1, kpk(~rksk.1)>, 'g'^~rei.1>), rdn.1, rct.1>), h(<'hrs', rsk.3>), z.2>) >) >) >), q> ) ▶₀ #p1 )
+case Browser_Rebind_Query
+solve( Lineage( ~L, %1, h(<'hrs', ~seed>) ) @ #j )
+case Setup
+solve( SecretOf( ~L, h(<'hrs', ~seed>) ) @ #j )
+case Setup
+solve( Lineage( ~L, %1, h(<'hrs', rsk.2>) ) @ #j.1 )
+case Setup
+solve( Lineage( ~L, %1, h(<'hrs', ~seed>) ) @ #j.1 )
+case Setup
+solve( Lineage( ~L, %1, h(<'hrs', ~seed>) ) @ #j.1 )
+case Setup
+solve( Lineage( ~L, (%1%+%1), h(<'hrs', h(<'hyb', h(<'h2', prol.2, 'g'^~rei.4, ER.2, SR.2>), h(<'rresp', h(< <'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk)>, 'g'^~rei>), rdn, rct>), h(<'du', h(<'rkdf', h(<'rresp', h(< <'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk)>, 'g'^~rei>), rdn, rct>), h(<'hrs', ~seed>), z>) >), h(<'rs', h(<'rkdf', h(<'rresp', h(< <'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk)>, 'g'^~rei>), rdn, rct>), h(<'hrs', ~seed>), z>) >), h(<'ck2', z.1>)>) >) ) @ #j.1 )
+case Browser_Rebind_Promote
+solve( BSt( ~L, %1, h(<'hrs', rsk.5>), <'query', A, h(<'hrs', h(<'hyb', h(<'h2', prol.2, 'g'^~rei.4, ER.2, SR.2>), h(<'rresp', h(< <'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk)>, 'g'^~rei>), rdn, rct>), h(<'du', h(<'rkdf', h(<'rresp', h(< <'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk)>, 'g'^~rei>), rdn, rct>), h(<'hrs', ~seed>), z>) >), h(<'rs', h(<'rkdf', h(<'rresp', h(< <'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk)>, 'g'^~rei>), rdn, rct>), h(<'hrs', ~seed>), z>) >), h(<'ck2', z.1>)>) >), kt, q> ) ▶₀ #j.1 )
+case Browser_Rebind_Query
+solve( SecretOf( ~L, h(<'hrs', h(<'hyb', h(<'h2', prol.2, 'g'^~rei.4, ER.2, SR.2 >), h(<'rresp', h(< <'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk)>, 'g'^~rei>), rdn, rct>), h(<'du', h(<'rkdf', h(<'rresp', h(< <'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk)>, 'g'^~rei>), rdn, rct>), h(<'hrs', ~seed>), z>) >), h(<'rs', h(<'rkdf', h(<'rresp', h(< <'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk)>, 'g'^~rei>), rdn, rct>), h(<'hrs', ~seed>), z>) >), h(<'ck2', z.1>)>) >) ) @ #p0 )
+case Browser_Rebind_Promote
+solve( Lineage( ~L, (%1%+%1), h(<'hrs', rsk.2>) ) @ #j.1 )
+case Browser_Rebind_Promote
+solve( BSt( ~L, %1, h(<'hrs', rsk.5>), <'query', A, h(<'hrs', rsk.2>), kt, q> ) ▶₀ #j.1 )
+case Browser_Rebind_Query
+solve( Lineage( ~L, (%1%+%1), h(<'hrs', h(<'hyb', h(<'h2', prol.1, 'g'^~rei.3, ER.1, SR.1>), h(<'rresp', h(< <'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk)>, 'g'^~rei>), rdn, rct>), h(<'du', h(<'rkdf', h(<'rresp', h(< <'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei>), rdn, rct>), h(<'hrs', ~seed>), z>) >), h(<'rs', h(<'rkdf', h(<'rresp', h(< <'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei>), rdn, rct>), h(<'hrs', ~seed>), z>) >), h(<'ck2', z.1>)>) >) ) @ #j.1 )
+case Browser_Rebind_Promote
+solve( BSt( ~L, %1, h(<'hrs', rsk.4>), <'query', A, h(<'hrs', h(<'hyb', h(<'h2', prol.1, 'g'^~rei.3, ER.1, SR.1>), h(<'rresp', h(< <'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk)>, 'g'^~rei>), rdn, rct>), h(<'du', h(<'rkdf', h(<'rresp', h(< <'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei>), rdn, rct>), h(<'hrs', ~seed>), z>) >), h(<'rs', h(<'rkdf', h(<'rresp', h(< <'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei>), rdn, rct>), h(<'hrs', ~seed>), z>) >), h(<'ck2', z.1>)>) >), kt, q> ) ▶₀ #j.1 )
+case Browser_Rebind_Query
+solve( Lineage( ~L, (%1%+%1), h(<'hrs', h(<'hyb', h(<'h2', prol.1, 'g'^~rei.3, ER.1, SR.1>), h(<'rresp', h(< <'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei>), rdn, rct>), h(<'du', h(<'rkdf', h(<'rresp', h(< <'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk)>, 'g'^~rei>), rdn, rct>), h(<'hrs', ~seed>), z>) >), h(<'rs', h(<'rkdf', h(<'rresp', h(< <'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk)>, 'g'^~rei>), rdn, rct>), h(<'hrs', ~seed>), z>) >), h(<'ck2', z.1>)>) >) ) @ #j.1 )
+case Browser_Rebind_Promote
+solve( BSt( ~L, %1, h(<'hrs', rsk.4>), <'query', A, h(<'hrs', h(<'hyb', h(<'h2', prol.1, 'g'^~rei.3, ER.1, SR.1>), h(<'rresp', h(< <'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk)>, 'g'^~rei>), rdn, rct>), h(<'du', h(<'rkdf', h(<'rresp', h(< <'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk)>, 'g'^~rei>), rdn, rct>), h(<'hrs', ~seed>), z>) >), h(<'rs', h(<'rkdf', h(<'rresp', h(< <'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk)>, 'g'^~rei>), rdn, rct>), h(<'hrs', ~seed>), z>) >), h(<'ck2', z.1>)>) >), kt, q> ) ▶₀ #j.1 )
+case Browser_Rebind_Query
+solve( DLineage( ~L, %1, h(<'hrs', ~seed>) ) @ #j.1 )
+case Setup
+solve( DLineage( ~L, %1, h(<'hrs', rsk.2>) ) @ #j.1 )
+case Setup
+solve( DLineage( ~L, (%1%+%1), h(<'hrs', rsk>) ) @ #j.1 )
+case Daemon_Rebind_Final
+solve( SecretOf( ~L, h(<'hrs', rsk>) ) @ #j.1 )
+case Daemon_Rebind_Final
+solve( DLineage( ~L, (%1%+%1), h(<'hrs', rsk>) ) @ #j.2 )
+case Daemon_Rebind_Final
+solve( SecretOf( ~L, h(<'hrs', rsk>) ) @ #j.2 )
+case Daemon_Rebind_Final
+solve( DLineage( ~L, (%1%+%1), h(<'hrs', rsk.2>) ) @ #j.3 )
+case Daemon_Rebind_Final
+solve( SecretOf( ~L, h(<'hrs', rsk.2>) ) @ #j.3 )
+case Daemon_Rebind_Final
+solve( DLineage( ~L, (%1%+%1%+%1), h(<'hrs', rsk.1>) ) @ #j.4 )
+case Daemon_Rebind_Final
+solve( SecretOf( ~L, h(<'hrs', rsk.1 >) ) @ #j.4 )
+case Daemon_Rebind_Final
+solve( Lineage( ~L, %1, h(<'hrs', ~seed>) ) @ #j.5 )
+case Setup
+solve( Lineage( ~L, %1, h(<'hrs', ~seed>) ) @ #j.5 )
+case Setup
+solve( Lineage( ~L, %1, h(<'hrs', ~seed>) ) @ #j.5 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.5 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.5 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.5 )
+case Setup
+solve( DLineage( ~L, ( %1%+ %1 ), h(< 'hrs', rsk >) ) @ #j.5 )
+case Daemon_Rebind_Final
+solve( SecretOf( ~L, h(< 'hrs', rsk >) ) @ #j.5 )
+case Daemon_Rebind_Final
+solve( Lineage( ~L, ( %1%+ %1 ), h(< 'hrs', h(< 'hyb', h(< 'h2', prol.1, 'g'^~rei.3, ER.1, SR.1 >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), rdn, rct >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), rdn, rct >), h(< 'hrs', ~seed >), z >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), rdn, rct >), h(< 'hrs', ~seed >), z >) >), h(< 'ck2', z.1 >) >) >) ) @ #j.6 )
+case Browser_Rebind_Promote
+solve( BSt( ~L, %1, h(< 'hrs', rsk.8 >), < 'query', A.5, h(< 'hrs', h(< 'hyb', h(< 'h2', prol.1, 'g'^~rei.3, ER.1, SR.1 >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), rdn, rct >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), rdn, rct >), h(< 'hrs', ~seed >), z >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), rdn, rct >), h(< 'hrs', ~seed >), z >) >), h(< 'ck2', z.1 >) >) >), kt, q > ) ▶₀ #j.6 )
+case Browser_Rebind_Query
+solve( Lineage( ~L, ( %1%+ %1 ), h(< 'hrs', h(< 'hyb', h(< 'h2', prol.1, 'g'^~rei.3, ER.1, SR.1 >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), rdn, rct >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), rdn, rct >), h(< 'hrs', ~seed >), z >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), rdn, rct >), h(< 'hrs', ~seed >), z >) >), h(< 'ck2', z.1 >) >) >) ) @ #j.6 )
+case Browser_Rebind_Promote
+solve( BSt( ~L, %1, h(< 'hrs', rsk.8 >), < 'query', A.5, h(< 'hrs', h(< 'hyb', h(< 'h2', prol.1, 'g'^~rei.3, ER.1, SR.1 >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), rdn, rct >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), rdn, rct >), h(< 'hrs', ~seed >), z >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), rdn, rct >), h(< 'hrs', ~seed >), z >) >), h(< 'ck2', z.1 >) >) >), kt, q > ) ▶₀ #j.6 )
+case Browser_Rebind_Query
+solve( Lineage( ~L, ( %1%+ %1 ), h(< 'hrs', h(< 'hyb', h(< 'h2', prol.1, 'g'^~rei.3, ER.1, SR.1 >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), rdn, rct >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), rdn, rct >), h(< 'hrs', ~seed >), z >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), rdn, rct >), h(< 'hrs', ~seed >), z >) >), h(< 'ck2', z.1 >) >) >) ) @ #j.6 )
+case Browser_Rebind_Promote
+solve( BSt( ~L, %1, h(< 'hrs', rsk.8 >), < 'query', A.5, h(< 'hrs', h(< 'hyb', h(< 'h2', prol.1, 'g'^~rei.3, ER.1, SR.1 >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), rdn, rct >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), rdn, rct >), h(< 'hrs', ~seed >), z >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), rdn, rct >), h(< 'hrs', ~seed >), z >) >), h(< 'ck2', z.1 >) >) >), kt, q > ) ▶₀ #j.6 )
+case Browser_Rebind_Query
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.6 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.6 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.6 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.6 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.6 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.6 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.6 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.6 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.6 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.6 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.6 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.6 )
+case Setup
+solve( DLineage( ~L, %1, h(< 'hrs', rsk.3 >) ) @ #j.6 )
+case Setup
+solve( DLineage( ~L, %1, h(< 'hrs', rsk.3 >) ) @ #j.6 )
+case Setup
+solve( DLineage( ~L, %1, h(< 'hrs', rsk.3 >) ) @ #j.6 )
+case Setup
+solve( DLineage( ~L, ( %1%+ %1 ), h(< 'hrs', rsk.3 >) ) @ #j.6 )
+case Daemon_Rebind_Final
+solve( SecretOf( ~L, h(< 'hrs', rsk.3 >) ) @ #j.6 )
+case Daemon_Rebind_Final
+solve( DLineage( ~L, %1, h(< 'hrs', rsk.4 >) ) @ #j.7 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.7 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.7 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.7 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.7 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.7 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.7 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.7 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.7 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.7 )
+case Setup
+solve( DLineage( ~L, %1, h(< 'hrs', rsk.4 >) ) @ #j.7 )
+case Setup
+solve( BSt( ~L, %1, h(< 'hrs', ~seed >), < 'wait', ~rksk.2, ~rei.2, ~rsi, prol, < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei > ) ▶₀ #b0 )
+case Browser_Rebind_Request
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.7 )
+case Setup
+solve( DSt( ~L, %1, h(< 'hrs', ~seed >), < 'pend', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rer, h(< 'ck2', z.1 >), h2, h(< 'psk', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), rdn, rct >), h(< 'hrs', ~seed >), z >) >), RS2 > ) ▶₀ #c0 )
+case Daemon_Rebind_Respond
+solve( DLineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.7 )
+case Setup
+solve( DSt( ~L, ( %1%+ %1 ), h(< 'hrs', rsk >), 'idle' ) ▶₀ #a0 )
+case Daemon_Rebind_Final
+solve( DLineage( ~L, %1, h(< 'hrs', rsk.4 >) ) @ #j.7 )
+case Setup
+solve( BSt( ~L, ( %1%+ %1 ), h(< 'hrs', h(< 'hyb', h(< 'h2', prol, 'g'^~rei.2, 'g'^x, SR.1 >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >), < 'wait', ~rksk.2, ~rei.3, ~rsi.1, prol.1, < 'rreq', ~sid, $BN, $D, ( %1%+ %1 ), ~L, ~rn.1, kpk(~rksk.1) >, 'g'^~rei.1 > ) ▶₀ #b1 )
+case Browser_Rebind_Request
+solve( Lineage( ~L, ( %1%+ %1 ), h(< 'hrs', h(< 'hyb', h(< 'h2', prol, 'g'^~rei.2, 'g'^x, SR.1 >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) ) @ #j.7 )
+case Browser_Rebind_Promote
+solve( BSt( ~L, %1, h(< 'hrs', rsk.4 >), < 'query', A.7, h(< 'hrs', h(< 'hyb', h(< 'h2', prol, 'g'^~rei.2, 'g'^x, SR.1 >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >), kt, q > ) ▶₀ #j.7 )
+case Browser_Rebind_Query
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.7 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.7 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.7 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.7 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.7 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.7 )
+case Setup
+solve( DSt( ~L, ( %1%+ %1 ), h(< 'hrs', rsk.2 >), < 'pend', h(< < 'rreq', ~sid, $BN, $D, ( %1%+ %1 ), ~L, ~rn.1, kpk(~rksk.1) >, 'g'^~rei.1 >), ~rer.1, h(< 'ck2', z.1 >), h2, h(< 'psk', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, ( %1%+ %1 ), ~L, ~rn.1, kpk(~rksk.1) >, 'g'^~rei.1 >), rdn.1, rct >), h(< 'hrs', h(< 'hyb', h(< 'h2', prol, 'g'^~rei.2, 'g'^x, SR.1 >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >), z >) >), RS2 > ) ▶₀ #c1 )
+case Daemon_Rebind_Respond
+solve( DLineage( ~L, ( %1%+ %1 ), h(< 'hrs', h(< 'hyb', h(< 'h2', prol, 'g'^~rei, 'g'^x, SR >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei.1 >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei.1 >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei.1 >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rer* ~rei.1 ) >) >) >) ) @ #j.7 )
+case Daemon_Rebind_Final
+solve( SecretOf( ~L, h(< 'hrs', h(< 'hyb', h(< 'h2', prol, 'g'^~rei, 'g'^x, SR >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei.1 >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei.1 >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei.1 >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rer* ~rei.1 ) >) >) >) ) @ #j.7 )
+case Daemon_Rebind_Final
+solve( DLineage( ~L, ( %1%+ %1 ), h(< 'hrs', h(< 'hyb', h(< 'h2', prol, 'g'^~rei, 'g'^x, SR >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei.1 >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei.1 >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei.1 >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rer* ~rei.1 ) >) >) >) ) @ #j.8 )
+case Daemon_Rebind_Final
+solve( SecretOf( ~L, h(< 'hrs', h(< 'hyb', h(< 'h2', prol, 'g'^~rei, 'g'^x, SR >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei.1 >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei.1 >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei.1 >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rer* ~rei.1 ) >) >) >) ) @ #j.8 )
+case Daemon_Rebind_Final
+solve( DLineage( ~L, %1, h(< 'hrs', rsk.2 >) ) @ #j.9 )
+case Setup
+solve( DLineage( ~L, %1, h(< 'hrs', rsk.2 >) ) @ #j.9 )
+case Setup
+solve( DSt( ~L, ( %1%+ %1%+ %1 ), h(< 'hrs', rsk >), 'idle' ) ▶₀ #a1 )
+case Daemon_Rebind_Final
+solve( DLineage( ~L, ( %1%+ %1 ), h(< 'hrs', rsk.2 >) ) @ #j.9 )
+case Daemon_Rebind_Final
+solve( SecretOf( ~L, h(< 'hrs', rsk.1 >) ) @ #j.9 )
+case Daemon_Rebind_Final
+solve( DLineage( ~L, %1, h(< 'hrs', rsk.3 >) ) @ #j.10 )
+case Setup
+solve( BSt( ~L, %1, h(< 'hrs', ~seed >), < 'wait', ~rksk, ~rei, ~rsi.2, prol, < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei.1 > ) ▶₀ #vr )
+case Browser_Rebind_Request
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.10 )
+case Setup
+solve( BSt( ~L, ( %1%+ %1 ), h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, SR >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >), < 'wait', ~rksk.1, ~rei.2, ~rsi.2, prol, < 'rreq', ~sid, $BN, $D, ( %1%+ %1 ), ~L, ~rn.1, kpk(~rksk.1) >, 'g'^~rei.1 > ) ▶₀ #vr )
+case Browser_Rebind_Request
+solve( Lineage( ~L, ( %1%+ %1 ), h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, SR >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) ) @ #j.10 )
+case Browser_Rebind_Promote
+solve( BSt( ~L, %1, h(< 'hrs', rsk.3 >), < 'query', A.11, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, SR >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >), kt, q > ) ▶₀ #j.10 )
+case Browser_Rebind_Query
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.10 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.10 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.10 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.10 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.10 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.10 )
+case Setup
+solve( DSt( ~L, %1, h(< 'hrs', ~seed >), < 'pend', A.1, ~rer.3, ck2.1, h2.1, psk.1, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, SR >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) > ) ▶₀ #j.1 )
+case Daemon_Rebind_Respond
+solve( DLineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.9 )
+case Setup
+solve( DSt( ~L, %1, h(< 'hrs', ~seed >), < 'pend', A.1, ~rer.3, ck2.1, h2.1, psk.1, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) > ) ▶₀ #j.1 )
+case Daemon_Rebind_Respond
+solve( DLineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.8 )
+case Setup
+solve( DSt( ~L, %1, h(< 'hrs', ~seed >), < 'pend', A.1, ~rer.3, ck2.1, h2.1, psk.1, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) > ) ▶₀ #j.1 )
+case Daemon_Rebind_Respond
+solve( DLineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.7 )
+case Setup
+solve( DSt( ~L, ( %1%+ %1 ), h(< 'hrs', rsk.1 >), < 'pend', A.1, ~rer.3, ck2.1, h2.1, psk.1, h(< 'hrs', rsk >) > ) ▶₀ #j.1 )
+case Daemon_Rebind_Respond
+solve( DLineage( ~L, ( %1%+ %1 ), h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) ) @ #j.6 )
+case Daemon_Rebind_Final
+solve( SecretOf( ~L, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) ) @ #j.6 )
+case Daemon_Rebind_Final
+solve( DLineage( ~L, ( %1%+ %1 ), h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) ) @ #j.7 )
+case Daemon_Rebind_Final
+solve( SecretOf( ~L, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) ) @ #j.7 )
+case Daemon_Rebind_Final
+solve( DLineage( ~L, %1, h(< 'hrs', rsk.1 >) ) @ #j.8 )
+case Setup
+solve( DLineage( ~L, %1, h(< 'hrs', rsk.1 >) ) @ #j.8 )
+case Setup
+solve( DSt( ~L, %1, h(< 'hrs', ~seed >), < 'pend', A.1, ~rer.3, ck2.1, h2.1, psk.1, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) > ) ▶₀ #j.1 )
+case Daemon_Rebind_Respond
+solve( DLineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.7 )
+case Setup
+solve( DSt( ~L, %1, h(< 'hrs', ~seed >), < 'pend', A.1, ~rer.3, ck2.1, h2.1, psk.1, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) > ) ▶₀ #j.1 )
+case Daemon_Rebind_Respond
+solve( DLineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.6 )
+case Setup
+solve( DSt( ~L, %1, h(< 'hrs', ~seed >), < 'pend', A, ~rer.2, ck2, h2, psk, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) > ) ▶₀ #vr )
+case Daemon_Rebind_Respond
+solve( DLineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.6 )
+case Setup
+solve( DSt( ~L, %1, h(< 'hrs', ~seed >), < 'pend', A.1, ~rer.3, ck2.1, h2.1, psk.1, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) > ) ▶₀ #j.1 )
+case Daemon_Rebind_Respond
+solve( DLineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.5 )
+case Setup
+solve( DSt( ~L, %1, h(< 'hrs', ~seed >), < 'pend', A.1, ~rer.3, ck2.1, h2.1, psk.1, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) > ) ▶₀ #j.1 )
+case Daemon_Rebind_Respond
+solve( DLineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.4 )
+case Setup
+solve( DSt( ~L, ( %1%+ %1 ), h(< 'hrs', rsk >), < 'pend', A, ~rer.2, ck2, h2, psk, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, ( %1%+ %1 ), ~L, ~rn.1, kpk(~rksk.1) >) >, 'g'^~rei.1, 'g'^~rer.1, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, ( %1%+ %1 ), ~L, ~rn.1, kpk(~rksk.1) >, 'g'^~rei.1 >), ~rdn.1, kenc(~rss.1, kpk(~rksk.1)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, ( %1%+ %1 ), ~L, ~rn.1, kpk(~rksk.1) >, 'g'^~rei.1 >), ~rdn.1, kenc(~rss.1, kpk(~rksk.1)) >), h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >), ~rss.1 >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, ( %1%+ %1 ), ~L, ~rn.1, kpk(~rksk.1) >, 'g'^~rei.1 >), ~rdn.1, kenc(~rss.1, kpk(~rksk.1)) >), h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >), ~rss.1 >) >), h(< 'ck2', 'g'^( ~rei.1* ~rer.1 ) >) >) >) > ) ▶₀ #vr )
+case Daemon_Rebind_Respond
+solve( DLineage( ~L, ( %1%+ %1 ), h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) ) @ #j.4 )
+case Daemon_Rebind_Final
+solve( SecretOf( ~L, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) ) @ #j.4 )
+case Daemon_Rebind_Final
+solve( DLineage( ~L, ( %1%+ %1 ), h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) ) @ #j.5 )
+case Daemon_Rebind_Final
+solve( SecretOf( ~L, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) ) @ #j.5 )
+case Daemon_Rebind_Final
+solve( DLineage( ~L, %1, h(< 'hrs', rsk >) ) @ #j.6 )
+case Setup
+solve( DLineage( ~L, %1, h(< 'hrs', rsk >) ) @ #j.6 )
+case Setup
+solve( DSt( ~L, %1, h(< 'hrs', ~seed >), < 'pend', A, ~rer.2, ck2, h2, psk, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) > ) ▶₀ #j.1 )
+case Daemon_Rebind_Respond
+solve( DLineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.5 )
+case Setup
+solve( DSt( ~L, %1, h(< 'hrs', ~seed >), < 'pend', A, ~rer.2, ck2, h2, psk, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) > ) ▶₀ #j.1 )
+case Daemon_Rebind_Respond
+solve( DLineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.4 )
+case Setup
+solve( DSt( ~L, %1, h(< 'hrs', ~seed >), < 'pend', A, ~rer.2, ck2, h2, psk, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) > ) ▶₀ #j.1 )
+case Daemon_Rebind_Respond
+solve( DLineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.3 )
+case Setup
+solve( DSt( ~L, %1, h(< 'hrs', ~seed >), < 'pend', A, ~rer.2, ck2, h2, psk, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) > ) ▶₀ #j.1 )
+case Daemon_Rebind_Respond
+solve( DLineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.2 )
+case Setup
+solve( DSt( ~L, %1, h(< 'hrs', ~seed >), < 'pend', A, ~rer.2, ck2, h2, psk, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) > ) ▶₀ #j.1 )
+case Daemon_Rebind_Respond
+solve( DLineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( !KU( h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >) ) @ #vk.22 )
+case c_h
+solve( !KU( h(< < 'rreq', ~sid, $BN, $D, ( %1%+ %1 ), ~L, ~rn.1, kpk(~rksk.1) >, 'g'^~rei.1 >) ) @ #vk.53 )
+case c_h
+solve( !KU( mac(h(< 'h3', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), Y >), h(< 'ck3', h(< 'ck2', 'g'^( ~rei* ~rer ) >), h(< 'psk', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >) >)) ) @ #vk.25 )
+case Browser_Rebind_Answer
+solve( Lineage( ~L, %gen, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( BSt( ~L, %1, h(< 'hrs', ~seed >), < 'wait', ~rksk, ~rei, ~rsi.2, < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei > ) ▶₀ #vr )
+case Browser_Rebind_Request
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( !KU( mac(< 'recqmac', 'recq', ~sid, $BN, $D, ~L, %1, h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), qn >, h(< 'mk', h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) >)) ) @ #vk.36 )
+case Browser_Rebind_Query
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( !KU( mac(< 'ranswer', < 'rresp', h(< < 'rreq', ~sid, $BN, $D, ( %1%+ %1 ), ~L, ~rn.1, kpk(~rksk.1) >, 'g'^~rei.1 >), ~rdn.1, kenc(~rss.1, kpk(~rksk.1)) >, 'g'^~rer.1, SR >, h(< 'mk', h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) >)) ) @ #vk.62 )
+case Daemon_Rebind_Respond
+solve( DLineage( ~L, ( %1%+ %1 ), h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) ) @ #j.1 )
+case Daemon_Rebind_Final
+solve( SecretOf( ~L, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) ) @ #j.1 )
+case Daemon_Rebind_Final
+solve( DLineage( ~L, ( %1%+ %1 ), h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) ) @ #j.2 )
+case Daemon_Rebind_Final
+solve( SecretOf( ~L, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) ) @ #j.2 )
+case Daemon_Rebind_Final
+solve( DLineage( ~L, %1, h(< 'hrs', rsk >) ) @ #j.3 )
+case Setup
+solve( DLineage( ~L, %1, h(< 'hrs', rsk >) ) @ #j.3 )
+case Setup
+solve( DSt( ~L, %1, h(< 'hrs', ~seed >), < 'pend', A, ~rer.2, ck2, h2, psk, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) > ) ▶₀ #j.1 )
+case Daemon_Rebind_Respond
+solve( DLineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.2 )
+case Setup
+solve( DSt( ~L, %1, h(< 'hrs', ~seed >), < 'pend', A, ~rer.2, ck2, h2, psk, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) > ) ▶₀ #j.1 )
+case Daemon_Rebind_Respond
+solve( DLineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( !KU( mac(h(< 'h3', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, ( %1%+ %1 ), ~L, ~rn.1, kpk(~rksk.1) >) >, 'g'^~rei.1, 'g'^~rer.1, 'g'^~sr >), Y >), h(< 'ck3', h(< 'ck2', 'g'^( ~rei.1* ~rer.1 ) >), h(< 'psk', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, ( %1%+ %1 ), ~L, ~rn.1, kpk(~rksk.1) >, 'g'^~rei.1 >), ~rdn.1, kenc(~rss.1, kpk(~rksk.1)) >), h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >), ~rss.1 >) >) >)) ) @ #vk.65 )
+case Browser_Rebind_Answer
+solve( Lineage( ~L, %gen, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) ) @ #j.1 )
+case Browser_Rebind_Promote
+simplify
+solve( BSt( ~L, %gen, h(< 'hrs', rsk >), < 'query', A, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >), kt, q > ) ▶₀ #j.1 )
+case Browser_Rebind_Query
+simplify
+solve( SecretOf( ~L, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) ) @ #j.1 )
+case Browser_Rebind_Promote
+solve( Lineage( ~L, %gen, h(< 'hrs', ~seed >) ) @ #j.2 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( BSt( ~L, ( %1%+ %1 ), h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >), < 'wait', ~rksk.1, ~rei.1, ~rsi.2, < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, ( %1%+ %1 ), ~L, ~rn.1, kpk(~rksk.1) >) >, < 'rreq', ~sid, $BN, $D, ( %1%+ %1 ), ~L, ~rn.1, kpk(~rksk.1) >, 'g'^~rei.1 > ) ▶₀ #vr.7 )
+case Browser_Rebind_Request
+solve( Lineage( ~L, ( %1%+ %1 ), h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) ) @ #j.1 )
+case Browser_Rebind_Promote
+solve( BSt( ~L, %1, h(< 'hrs', rsk >), < 'query', A, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >), kt, q > ) ▶₀ #j.1 )
+case Browser_Rebind_Query
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( !KU( mac(< 'recqmac', 'recq', ~sid, $BN, $D, ~L, ( %1%+ %1 ), h(< < 'rreq', ~sid, $BN, $D, ( %1%+ %1 ), ~L, ~rn.1, kpk(~rksk.1) >, 'g'^~rei.1 >), qn.1 >, h(< 'mk', h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, ( %1%+ %1 ), ~L, ~rn.1, kpk(~rksk.1) >) >, 'g'^~rei.1, 'g'^~rer.1, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, ( %1%+ %1 ), ~L, ~rn.1, kpk(~rksk.1) >, 'g'^~rei.1 >), ~rdn.1, kenc(~rss.1, kpk(~rksk.1)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, ( %1%+ %1 ), ~L, ~rn.1, kpk(~rksk.1) >, 'g'^~rei.1 >), ~rdn.1, kenc(~rss.1, kpk(~rksk.1)) >), h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >), ~rss.1 >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, ( %1%+ %1 ), ~L, ~rn.1, kpk(~rksk.1) >, 'g'^~rei.1 >), ~rdn.1, kenc(~rss.1, kpk(~rksk.1)) >), h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >), ~rss.1 >) >), h(< 'ck2', 'g'^( ~rei.1* ~rer.1 ) >) >) >) >)) ) @ #vk.71 )
+case Browser_Rebind_Query
+solve( Lineage( ~L, ( %1%+ %1 ), h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) ) @ #j.1 )
+case Browser_Rebind_Promote
+solve( BSt( ~L, %1, h(< 'hrs', rsk >), < 'query', A, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >), kt, q > ) ▶₀ #j.1 )
+case Browser_Rebind_Query
+solve( Lineage( ~L, ( %1%+ %1 ), h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) ) @ #j.1 )
+case Browser_Rebind_Promote
+solve( BSt( ~L, %1, h(< 'hrs', rsk >), < 'query', A, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >), kt, q > ) ▶₀ #j.1 )
+case Browser_Rebind_Query
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( !KU( ~rn ) @ #vk.21 )
+case Browser_Rebind_Request
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( !KU( ~rn.1 ) @ #vk.51 )
+case Browser_Rebind_Request
+solve( Lineage( ~L, ( %1%+ %1 ), h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) ) @ #j.1 )
+case Browser_Rebind_Promote
+solve( BSt( ~L, %1, h(< 'hrs', rsk >), < 'query', A, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >), kt, q > ) ▶₀ #j.1 )
+case Browser_Rebind_Query
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( !KU( ~rdn ) @ #vk.46 )
+case Daemon_Rebind_Respond
+solve( DLineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( !KU( ~rdn.1 ) @ #vk.65 )
+case Daemon_Rebind_Respond
+solve( DLineage( ~L, ( %1%+ %1 ), h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) ) @ #j.1 )
+case Daemon_Rebind_Final
+solve( SecretOf( ~L, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) ) @ #j.1 )
+case Daemon_Rebind_Final
+solve( DLineage( ~L, ( %1%+ %1 ), h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) ) @ #j.2 )
+case Daemon_Rebind_Final
+solve( SecretOf( ~L, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) ) @ #j.2 )
+case Daemon_Rebind_Final
+solve( DLineage( ~L, %1, h(< 'hrs', rsk >) ) @ #j.3 )
+case Setup
+solve( DLineage( ~L, %1, h(< 'hrs', rsk >) ) @ #j.3 )
+case Setup
+solve( DSt( ~L, %1, h(< 'hrs', ~seed >), < 'pend', A, ~rer.2, ck2, h2, psk, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) > ) ▶₀ #j.1 )
+case Daemon_Rebind_Respond
+solve( DLineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.2 )
+case Setup
+solve( DSt( ~L, %1, h(< 'hrs', ~seed >), < 'pend', A, ~rer.2, ck2, h2, psk, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) > ) ▶₀ #j.1 )
+case Daemon_Rebind_Respond
+solve( DLineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( !KU( ~sid ) @ #vk.74 )
+case Setup
+solve( !KU( ~L ) @ #vk.78 )
+case Setup
+solve( !KU( ~qn ) @ #vk.60 )
+case Browser_Rebind_Query
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( !KU( ~qn.1 ) @ #vk.72 )
+case Browser_Rebind_Query
+solve( Lineage( ~L, ( %1%+ %1 ), h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) ) @ #j.1 )
+case Browser_Rebind_Promote
+solve( BSt( ~L, %1, h(< 'hrs', rsk >), < 'query', A, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >), kt, q > ) ▶₀ #j.1 )
+case Browser_Rebind_Query
+solve( Lineage( ~L, ( %1%+ %1 ), h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) ) @ #j.1 )
+case Browser_Rebind_Promote
+solve( BSt( ~L, %1, h(< 'hrs', rsk >), < 'query', A, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >), kt, q > ) ▶₀ #j.1 )
+case Browser_Rebind_Query
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( !KU( mac(< 'rreqmac', < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >, h(< 'mk', h(< 'hrs', ~seed >) >)) ) @ #vk.51 )
+case Browser_Rebind_Request
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( !KU( mac(< 'ranswer', < 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >, 'g'^~rer, 'g'^~sr >, h(< 'mk', h(< 'hrs', ~seed >) >)) ) @ #vk.59 )
+case Daemon_Rebind_Respond
+solve( DLineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( !KU( mac(< 'final', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), 'g'^~rsi, mac(h(< 'h3', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), 'g'^~rsi >), h(< 'ck3', h(< 'ck2', 'g'^( ~rei* ~rer ) >), h(< 'psk', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >) >)) >, h(< 'mk', h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) >)) ) @ #vk.61 )
+case Browser_Rebind_Answer
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( !KU( mac(< 'recresp', h(< 'recq', ~sid, $BN, $D, ~L, %1, h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~qn >), ( %1%+ %1 ) >, h(< 'mk', h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) >)) ) @ #vk.63 )
+case Daemon_Reconcile_Successor
+solve( DLineage( ~L, ( %1%+ %1 ), h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) ) @ #j.1 )
+case Daemon_Rebind_Final
+solve( SecretOf( ~L, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) ) @ #j.1 )
+case Daemon_Rebind_Final
+solve( DLineage( ~L, %1, h(< 'hrs', rsk >) ) @ #j.2 )
+case Setup
+solve( DSt( ~L, %1, h(< 'hrs', ~seed >), < 'pend', A, ~rer.2, ck2, h2, psk, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) > ) ▶₀ #j.1 )
+case Daemon_Rebind_Respond
+solve( DLineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( !KU( mac(< 'rreqmac', < 'rreq', ~sid, $BN, $D, ( %1%+ %1 ), ~L, ~rn.1, kpk(~rksk.1) >, 'g'^~rei.1 >, h(< 'mk', h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) >)) ) @ #vk.68 )
+case Browser_Rebind_Request
+solve( Lineage( ~L, ( %1%+ %1 ), h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) ) @ #j.1 )
+case Browser_Rebind_Promote
+solve( BSt( ~L, %1, h(< 'hrs', rsk >), < 'query', A, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >), kt, q > ) ▶₀ #j.1 )
+case Browser_Rebind_Query
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( !KU( mac(< 'final', h(< < 'rreq', ~sid, $BN, $D, ( %1%+ %1 ), ~L, ~rn.1, kpk(~rksk.1) >, 'g'^~rei.1 >), 'g'^~rsi.1, mac(h(< 'h3', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, ( %1%+ %1 ), ~L, ~rn.1, kpk(~rksk.1) >) >, 'g'^~rei.1, 'g'^~rer.1, 'g'^~sr >), 'g'^~rsi.1 >), h(< 'ck3', h(< 'ck2', 'g'^( ~rei.1* ~rer.1 ) >), h(< 'psk', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, ( %1%+ %1 ), ~L, ~rn.1, kpk(~rksk.1) >, 'g'^~rei.1 >), ~rdn.1, kenc(~rss.1, kpk(~rksk.1)) >), h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >), ~rss.1 >) >) >)) >, h(< 'mk', h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, ( %1%+ %1 ), ~L, ~rn.1, kpk(~rksk.1) >) >, 'g'^~rei.1, 'g'^~rer.1, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, ( %1%+ %1 ), ~L, ~rn.1, kpk(~rksk.1) >, 'g'^~rei.1 >), ~rdn.1, kenc(~rss.1, kpk(~rksk.1)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, ( %1%+ %1 ), ~L, ~rn.1, kpk(~rksk.1) >, 'g'^~rei.1 >), ~rdn.1, kenc(~rss.1, kpk(~rksk.1)) >), h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >), ~rss.1 >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, ( %1%+ %1 ), ~L, ~rn.1, kpk(~rksk.1) >, 'g'^~rei.1 >), ~rdn.1, kenc(~rss.1, kpk(~rksk.1)) >), h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >), ~rss.1 >) >), h(< 'ck2', 'g'^( ~rei.1* ~rer.1 ) >) >) >) >)) ) @ #vk.72 )
+case Browser_Rebind_Answer
+solve( Lineage( ~L, ( %1%+ %1 ), h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) ) @ #j.1 )
+case Browser_Rebind_Promote
+solve( BSt( ~L, %1, h(< 'hrs', rsk >), < 'query', A, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >), kt, q > ) ▶₀ #j.1 )
+case Browser_Rebind_Query
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( !KU( mac(< 'recresp', h(< 'recq', ~sid, $BN, $D, ~L, ( %1%+ %1 ), h(< < 'rreq', ~sid, $BN, $D, ( %1%+ %1 ), ~L, ~rn.1, kpk(~rksk.1) >, 'g'^~rei.1 >), ~qn.1 >), ( %1%+ %1%+ %1 ) >, h(< 'mk', h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, ( %1%+ %1 ), ~L, ~rn.1, kpk(~rksk.1) >) >, 'g'^~rei.1, 'g'^~rer.1, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, ( %1%+ %1 ), ~L, ~rn.1, kpk(~rksk.1) >, 'g'^~rei.1 >), ~rdn.1, kenc(~rss.1, kpk(~rksk.1)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, ( %1%+ %1 ), ~L, ~rn.1, kpk(~rksk.1) >, 'g'^~rei.1 >), ~rdn.1, kenc(~rss.1, kpk(~rksk.1)) >), h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >), ~rss.1 >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, ( %1%+ %1 ), ~L, ~rn.1, kpk(~rksk.1) >, 'g'^~rei.1 >), ~rdn.1, kenc(~rss.1, kpk(~rksk.1)) >), h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >), ~rss.1 >) >), h(< 'ck2', 'g'^( ~rei.1* ~rer.1 ) >) >) >) >)) ) @ #vk.74 )
+case Daemon_Reconcile_Successor
+solve( DLineage( ~L, ( %1%+ %1%+ %1 ), h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, ( %1%+ %1 ), ~L, ~rn.1, kpk(~rksk.1) >) >, 'g'^~rei.1, 'g'^~rer.1, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, ( %1%+ %1 ), ~L, ~rn.1, kpk(~rksk.1) >, 'g'^~rei.1 >), ~rdn.1, kenc(~rss.1, kpk(~rksk.1)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, ( %1%+ %1 ), ~L, ~rn.1, kpk(~rksk.1) >, 'g'^~rei.1 >), ~rdn.1, kenc(~rss.1, kpk(~rksk.1)) >), h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >), ~rss.1 >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, ( %1%+ %1 ), ~L, ~rn.1, kpk(~rksk.1) >, 'g'^~rei.1 >), ~rdn.1, kenc(~rss.1, kpk(~rksk.1)) >), h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >), ~rss.1 >) >), h(< 'ck2', 'g'^( ~rei.1* ~rer.1 ) >) >) >) ) @ #j.1 )
+case Daemon_Rebind_Final
+solve( SecretOf( ~L, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, ( %1%+ %1 ), ~L, ~rn.1, kpk(~rksk.1) >) >, 'g'^~rei.1, 'g'^~rer.1, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, ( %1%+ %1 ), ~L, ~rn.1, kpk(~rksk.1) >, 'g'^~rei.1 >), ~rdn.1, kenc(~rss.1, kpk(~rksk.1)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, ( %1%+ %1 ), ~L, ~rn.1, kpk(~rksk.1) >, 'g'^~rei.1 >), ~rdn.1, kenc(~rss.1, kpk(~rksk.1)) >), h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >), ~rss.1 >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, ( %1%+ %1 ), ~L, ~rn.1, kpk(~rksk.1) >, 'g'^~rei.1 >), ~rdn.1, kenc(~rss.1, kpk(~rksk.1)) >), h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >), ~rss.1 >) >), h(< 'ck2', 'g'^( ~rei.1* ~rer.1 ) >) >) >) ) @ #j.1 )
+case Daemon_Rebind_Final
+solve( DLineage( ~L, ( %1%+ %1 ), h(< 'hrs', rsk >) ) @ #j.2 )
+case Daemon_Rebind_Final
+solve( SecretOf( ~L, h(< 'hrs', rsk >) ) @ #j.2 )
+case Daemon_Rebind_Final
+solve( DLineage( ~L, %1, h(< 'hrs', rsk.1 >) ) @ #j.3 )
+case Setup
+solve( DSt( ~L, ( %1%+ %1 ), h(< 'hrs', rsk >), < 'pend', A, ~rer.2, ck2, h2, psk, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, ( %1%+ %1 ), ~L, ~rn.1, kpk(~rksk.1) >) >, 'g'^~rei.1, 'g'^~rer.1, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, ( %1%+ %1 ), ~L, ~rn.1, kpk(~rksk.1) >, 'g'^~rei.1 >), ~rdn.1, kenc(~rss.1, kpk(~rksk.1)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, ( %1%+ %1 ), ~L, ~rn.1, kpk(~rksk.1) >, 'g'^~rei.1 >), ~rdn.1, kenc(~rss.1, kpk(~rksk.1)) >), h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >), ~rss.1 >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, ( %1%+ %1 ), ~L, ~rn.1, kpk(~rksk.1) >, 'g'^~rei.1 >), ~rdn.1, kenc(~rss.1, kpk(~rksk.1)) >), h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >), ~rss.1 >) >), h(< 'ck2', 'g'^( ~rei.1* ~rer.1 ) >) >) >) > ) ▶₀ #j.1 )
+case Daemon_Rebind_Respond
+solve( DLineage( ~L, ( %1%+ %1 ), h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) ) @ #j.2 )
+case Daemon_Rebind_Final
+solve( SecretOf( ~L, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) ) @ #j.2 )
+case Daemon_Rebind_Final
+solve( DLineage( ~L, ( %1%+ %1 ), h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) ) @ #j.3 )
+case Daemon_Rebind_Final
+solve( SecretOf( ~L, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) ) @ #j.3 )
+case Daemon_Rebind_Final
+solve( DLineage( ~L, %1, h(< 'hrs', rsk >) ) @ #j.4 )
+case Setup
+solve( DLineage( ~L, %1, h(< 'hrs', rsk >) ) @ #j.4 )
+case Setup
+solve( DSt( ~L, %1, h(< 'hrs', ~seed >), < 'pend', A, ~rer.2, ck2, h2, psk, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) > ) ▶₀ #j.1 )
+case Daemon_Rebind_Respond
+solve( DLineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.3 )
+case Setup
+solve( DSt( ~L, %1, h(< 'hrs', ~seed >), < 'pend', A, ~rer.2, ck2, h2, psk, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) > ) ▶₀ #j.1 )
+case Daemon_Rebind_Respond
+solve( DLineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.2 )
+case Setup
+solve( DSt( ~L, %1, h(< 'hrs', ~seed >), < 'pend', A, ~rer.2, ck2, h2, psk, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) > ) ▶₀ #j.1 )
+case Daemon_Rebind_Respond
+solve( DLineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( !KU( kpk(~rksk) ) @ #vk.60 )
+case Browser_Rebind_Request
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( !KU( 'g'^~rei ) @ #vk.61 )
+case Browser_Rebind_Request
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( !KU( kpk(~rksk.1) ) @ #vk.69 )
+case Browser_Rebind_Request
+solve( Lineage( ~L, ( %1%+ %1 ), h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) ) @ #j.1 )
+case Browser_Rebind_Promote
+solve( BSt( ~L, %1, h(< 'hrs', rsk >), < 'query', A, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >), kt, q > ) ▶₀ #j.1 )
+case Browser_Rebind_Query
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( !KU( 'g'^~rei.1 ) @ #vk.70 )
+case Browser_Rebind_Request
+solve( Lineage( ~L, ( %1%+ %1 ), h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) ) @ #j.1 )
+case Browser_Rebind_Promote
+solve( BSt( ~L, %1, h(< 'hrs', rsk >), < 'query', A, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >), kt, q > ) ▶₀ #j.1 )
+case Browser_Rebind_Query
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( !KU( kenc(~rss, kpk(~rksk)) ) @ #vk.64 )
+case Daemon_Rebind_Respond
+solve( DLineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( !KU( 'g'^~rer ) @ #vk.66 )
+case Daemon_Rebind_Respond
+solve( DLineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( !KU( kenc(~rss.1, kpk(~rksk.1)) ) @ #vk.71 )
+case Daemon_Rebind_Respond
+solve( DLineage( ~L, ( %1%+ %1 ), h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) ) @ #j.1 )
+case Daemon_Rebind_Final
+solve( SecretOf( ~L, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) ) @ #j.1 )
+case Daemon_Rebind_Final
+solve( DLineage( ~L, ( %1%+ %1 ), h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) ) @ #j.2 )
+case Daemon_Rebind_Final
+solve( SecretOf( ~L, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) ) @ #j.2 )
+case Daemon_Rebind_Final
+solve( DLineage( ~L, %1, h(< 'hrs', rsk >) ) @ #j.3 )
+case Setup
+solve( DLineage( ~L, %1, h(< 'hrs', rsk >) ) @ #j.3 )
+case Setup
+solve( DSt( ~L, %1, h(< 'hrs', ~seed >), < 'pend', A, ~rer.2, ck2, h2, psk, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) > ) ▶₀ #j.1 )
+case Daemon_Rebind_Respond
+solve( DLineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.2 )
+case Setup
+solve( DSt( ~L, %1, h(< 'hrs', ~seed >), < 'pend', A, ~rer.2, ck2, h2, psk, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) > ) ▶₀ #j.1 )
+case Daemon_Rebind_Respond
+solve( DLineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( !KU( 'g'^~rer.1 ) @ #vk.72 )
+case Daemon_Rebind_Respond
+solve( DLineage( ~L, ( %1%+ %1 ), h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) ) @ #j.1 )
+case Daemon_Rebind_Final
+solve( SecretOf( ~L, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) ) @ #j.1 )
+case Daemon_Rebind_Final
+solve( DLineage( ~L, ( %1%+ %1 ), h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) ) @ #j.2 )
+case Daemon_Rebind_Final
+solve( SecretOf( ~L, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) ) @ #j.2 )
+case Daemon_Rebind_Final
+solve( DLineage( ~L, %1, h(< 'hrs', rsk >) ) @ #j.3 )
+case Setup
+solve( DLineage( ~L, %1, h(< 'hrs', rsk >) ) @ #j.3 )
+case Setup
+solve( DSt( ~L, %1, h(< 'hrs', ~seed >), < 'pend', A, ~rer.2, ck2, h2, psk, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) > ) ▶₀ #j.1 )
+case Daemon_Rebind_Respond
+solve( DLineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.2 )
+case Setup
+solve( DSt( ~L, %1, h(< 'hrs', ~seed >), < 'pend', A, ~rer.2, ck2, h2, psk, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) > ) ▶₀ #j.1 )
+case Daemon_Rebind_Respond
+solve( DLineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( !KU( 'g'^~sr ) @ #vk.70 )
+case Daemon_Rebind_Respond_case_1
+solve( DLineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( !KU( 'g'^~rsi ) @ #vk.71 )
+case Browser_Rebind_Answer
+solve( Lineage( L.1, %gen, h(< 'hrs', rsk >) ) @ #j.1 )
+case Setup
+solve( BSt( ~L, %1, h(< 'hrs', ~seed >), < 'wait', ~rksk.2, ~rei.2, ~rsi, prol, req > ) ▶₀ #vr.42 )
+case Browser_Rebind_Request
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( !KU( 'g'^~rsi.1 ) @ #vk.73 )
+case Browser_Rebind_Answer
+solve( Lineage( L.1, %gen, h(< 'hrs', rsk >) ) @ #j.1 )
+case Browser_Rebind_Promote
+solve( BSt( L.1, %gen, h(< 'hrs', rsk >), < 'query', A, h(< 'hrs', rsk.1 >), kt, q > ) ▶₀ #j.1 )
+case Browser_Rebind_Query
+simplify
+simplify
+simplify
+solve( SecretOf( ~L, h(< 'hrs', h(< 'hyb', h(< 'h2', prol, 'g'^~rei.2, ER, SR >), h(< 'rresp', h(req), rdn.2, rct >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(req), rdn.2, rct >), h(< 'hrs', rsk >), z >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(req), rdn.2, rct >), h(< 'hrs', rsk >), z >) >), h(< 'ck2', z.1 >) >) >) ) @ #j.1 )
+case Browser_Rebind_Promote
+solve( Lineage( ~L, %gen, h(< 'hrs', rsk >) ) @ #j.2 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( BSt( ~L, ( %1%+ %1 ), h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >), < 'wait', ~rksk.2, ~rei.2, ~rsi.1, prol, req > ) ▶₀ #vr.43 )
+case Browser_Rebind_Request
+solve( Lineage( ~L, ( %1%+ %1 ), h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >) ) @ #j.1 )
+case Browser_Rebind_Promote
+solve( BSt( ~L, %1, h(< 'hrs', rsk >), < 'query', A, h(< 'hrs', h(< 'hyb', h(< 'h2', < 'prologue', ~sid, $D, h(< 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >) >, 'g'^~rei, 'g'^~rer, 'g'^~sr >), h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'du', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'rs', h(< 'rkdf', h(< 'rresp', h(< < 'rreq', ~sid, $BN, $D, %1, ~L, ~rn, kpk(~rksk) >, 'g'^~rei >), ~rdn, kenc(~rss, kpk(~rksk)) >), h(< 'hrs', ~seed >), ~rss >) >), h(< 'ck2', 'g'^( ~rei* ~rer ) >) >) >), kt, q > ) ▶₀ #j.1 )
+case Browser_Rebind_Query
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+solve( Lineage( ~L, %1, h(< 'hrs', ~seed >) ) @ #j.1 )
+case Setup
+SOLVED // trace found
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+qed
+
 
 // --- Replay: one commit per generation --------------------------------------
 

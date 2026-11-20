@@ -114,8 +114,8 @@ describe('parseTheory', () => {
   test('reads each lemma, its quantifier and proof model, skipping comments', () => {
     expect(parseTheory(SESSION)).toEqual({
       lemmas: [
-        { name: 'key_root', kind: 'all-traces', execMin: false },
-        { name: 'exec_genesis', kind: 'exists-trace', execMin: true },
+        { name: 'key_root', kind: 'all-traces', execMin: false, stored: false },
+        { name: 'exec_genesis', kind: 'exists-trace', execMin: true, stored: false },
       ],
       problems: [],
     });
@@ -124,8 +124,8 @@ describe('parseTheory', () => {
   test('finds an indented lemma and ignores a quantifier named in a comment', () => {
     expect(parseTheory(REBIND)).toEqual({
       lemmas: [
-        { name: 'key_root', kind: 'all-traces', execMin: false },
-        { name: 'chain_secret', kind: 'all-traces', execMin: false },
+        { name: 'key_root', kind: 'all-traces', execMin: false, stored: false },
+        { name: 'chain_secret', kind: 'all-traces', execMin: false, stored: false },
       ],
       problems: [],
     });
@@ -156,6 +156,24 @@ describe('parseTheory', () => {
     expect(parseTheory(REBIND.replace('#ifdef EXEC_MIN', '#ifdef OTHER')).problems).toHaveLength(3);
     expect(parseTheory(`#include "x.spthy"\n${SESSION}`).problems).toEqual([
       'line 1: only an unnested #ifdef EXEC_MIN / #else / #endif is allowed',
+    ]);
+  });
+});
+
+describe('stored proofs', () => {
+  test('a proof right after the formula is stored; the next lemma or rule is not one', () => {
+    const theory = `${SESSION.replace(
+      '     #i < #j"\n',
+      '     #i < #j"\nsimplify\nsolve( A( ) @ #i )\n  case R\n  SOLVED // trace found\nqed\n',
+    )}`;
+    expect(parseTheory(theory).lemmas.map((lemma) => [lemma.name, lemma.stored])).toEqual([
+      ['key_root', false],
+      ['exec_genesis', true],
+    ]);
+    const oneLine =
+      'theory T begin\nlemma a:\n  "All x. F"\ninduction\n  case empty\n  by sorry\nqed\nend\n';
+    expect(parseTheory(oneLine).lemmas).toEqual([
+      { name: 'a', kind: 'all-traces', execMin: false, stored: true },
     ]);
   });
 });

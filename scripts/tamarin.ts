@@ -111,6 +111,8 @@ export interface Lemma {
   readonly name: string;
   readonly kind: Kind;
   readonly execMin: boolean;
+  /** The theory carries its proof, which Tamarin checks step by step instead of searching. */
+  readonly stored: boolean;
 }
 
 export interface Proof extends Lemma {
@@ -176,12 +178,19 @@ function nextBranch(word: string, argument: string, branch: Branch): Branch | nu
   return null;
 }
 
-/** Collects lemma headers line by line: the name, the marker above it, and the quantifier. */
+/**
+ * Collects lemma headers line by line: the name, the marker above it, the quantifier, and
+ * whether a stored proof (`simplify` or `induction` right after the formula) follows.
+ */
 class LemmaReader {
   readonly lemmas: Lemma[] = [];
   readonly problems: string[] = [];
   private marked: number | null = null;
   private pending: { name: string; execMin: boolean; head: string } | null = null;
+  /** Inside a formula whose closing quote has not come yet. */
+  private formula = false;
+  /** The formula just closed: the next line says whether a proof is stored. */
+  private formulaClosed = false;
 
   mark(index: number, value: string): void {
     if (value.trim() !== '-D=EXEC_MIN')
@@ -191,6 +200,12 @@ class LemmaReader {
 
   /** A line of theory text, comments removed and not blank. */
   line(text: string, index: number): void {
+    if (this.formula) {
+      this.formula = !text.includes('"');
+      this.formulaClosed = !this.formula;
+      return;
+    }
+    if (this.formulaClosed) this.storedProof(text);
     const head = /^lemma\s+(\w+)(.*)$/.exec(text);
     if (head?.[1] === undefined) {
       this.detached();
@@ -218,12 +233,23 @@ class LemmaReader {
     this.marked = null;
   }
 
+  private storedProof(text: string): void {
+    this.formulaClosed = false;
+    const last = this.lemmas.at(-1);
+    if (last !== undefined && /^(simplify|induction)\b/.test(text)) {
+      this.lemmas[this.lemmas.length - 1] = { ...last, stored: true };
+    }
+  }
+
   /** Header text up to the formula's opening quote, which ends the header. */
   private extend(text: string): void {
     if (this.pending === null) return;
     const quote = text.indexOf('"');
     this.pending.head += quote === -1 ? text : text.slice(0, quote);
-    if (quote !== -1) this.close();
+    if (quote === -1) return;
+    this.close();
+    this.formula = !text.slice(quote + 1).includes('"');
+    this.formulaClosed = !this.formula;
   }
 
   private close(): void {
@@ -233,7 +259,7 @@ class LemmaReader {
     if (pending.execMin && kind !== 'exists-trace') {
       this.problems.push(`${pending.name}: -D=EXEC_MIN proves only an exists-trace witness`);
     }
-    this.lemmas.push({ name: pending.name, kind, execMin: pending.execMin });
+    this.lemmas.push({ name: pending.name, kind, execMin: pending.execMin, stored: false });
     this.pending = null;
   }
 }
@@ -324,7 +350,10 @@ function refused(reason: string) {
 }
 
 function cells(proof: Proof): string {
-  const kind = proof.execMin ? `${proof.kind}, \`EXEC_MIN\`` : proof.kind;
+  const model = [proof.execMin ? '`EXEC_MIN`' : '', proof.stored ? 'stored proof' : '']
+    .filter((part) => part !== '')
+    .join(', ');
+  const kind = model === '' ? proof.kind : `${proof.kind}, ${model}`;
   return `| ${kind} | verified (${proof.steps} steps) | ${proof.seconds} s |`;
 }
 
@@ -425,7 +454,7 @@ export function findings(snapshot: Snapshot, followed = true): string[] {
       out.push(`${DIR}/${name} differs from the theory proved: run ${PROVE}`);
       continue;
     }
-    const meta = (lemma: Lemma) => `${lemma.name}:${lemma.kind}:${lemma.execMin}`;
+    const meta = (lemma: Lemma) => `${lemma.name}:${lemma.kind}:${lemma.execMin}:${lemma.stored}`;
     if (parseTheory(theory).lemmas.map(meta).join(',') !== proved.lemmas.map(meta).join(',')) {
       out.push(`${RECORD} does not list ${name}'s lemmas as the theory states them: run ${PROVE}`);
     }
@@ -602,7 +631,8 @@ async function proveTasks(
         const args = [
           task.theory,
           ...(task.lemma.execMin ? ['-D=EXEC_MIN'] : []),
-          `--prove=${task.lemma.name}`,
+          // A stored proof is checked as it stands; --prove would search on top of it.
+          ...(task.lemma.stored ? [] : [`--prove=${task.lemma.name}`]),
           '--derivcheck-timeout=0',
           '+RTS',
           `-N${options.threads}`,

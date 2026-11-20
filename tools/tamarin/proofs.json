@@ -1,0 +1,464 @@
+{
+  "tamarin": "1.12.0",
+  "maude": "3.5.1",
+  "theories": {
+    "merkur_session.spthy": {
+      "sha256": "f40bb05cd6c9d92e4500abb2ed2a0d54db4c64eb5994bc7ab93da96252c60488",
+      "lemmas": [
+        {
+          "name": "key_root",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 3,
+          "seconds": 7
+        },
+        {
+          "name": "key_delegate",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 4,
+          "seconds": 7
+        },
+        {
+          "name": "key_identity",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 4,
+          "seconds": 7
+        },
+        {
+          "name": "key_server",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 3,
+          "seconds": 7
+        },
+        {
+          "name": "key_kem",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 4,
+          "seconds": 7
+        },
+        {
+          "name": "key_dh",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 21,
+          "seconds": 9
+        },
+        {
+          "name": "exec_genesis",
+          "kind": "exists-trace",
+          "execMin": true,
+          "stored": false,
+          "steps": 27,
+          "seconds": 325
+        },
+        {
+          "name": "exec_genesis_server_compromised",
+          "kind": "exists-trace",
+          "execMin": true,
+          "stored": false,
+          "steps": 28,
+          "seconds": 853
+        },
+        {
+          "name": "exec_kci",
+          "kind": "exists-trace",
+          "execMin": true,
+          "stored": false,
+          "steps": 29,
+          "seconds": 323
+        },
+        {
+          "name": "secrecy_browser_key",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 166,
+          "seconds": 73
+        },
+        {
+          "name": "secrecy_daemon_psk",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 456,
+          "seconds": 127
+        },
+        {
+          "name": "agreement_browser_injective",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 52,
+          "seconds": 11
+        },
+        {
+          "name": "daemon_authentication",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 5,
+          "seconds": 7
+        },
+        {
+          "name": "browser_authorization_root",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 374,
+          "seconds": 62
+        },
+        {
+          "name": "browser_authorization_delegate",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 266,
+          "seconds": 60
+        },
+        {
+          "name": "daemon_prk_secret",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 39,
+          "seconds": 12
+        },
+        {
+          "name": "daemon_ck2_secret",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 70,
+          "seconds": 19
+        },
+        {
+          "name": "revocation_authenticity",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 17,
+          "seconds": 8
+        },
+        {
+          "name": "handoff_secret_browser",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 499,
+          "seconds": 214
+        },
+        {
+          "name": "handoff_secret_daemon",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 388,
+          "seconds": 59
+        },
+        {
+          "name": "daemon_noise_secret",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 194,
+          "seconds": 25
+        },
+        {
+          "name": "agreement_daemon_injective",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 44,
+          "seconds": 11
+        },
+        {
+          "name": "forward_secrecy_genesis",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 575,
+          "seconds": 235
+        },
+        {
+          "name": "forward_secrecy_genesis_daemon",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 164,
+          "seconds": 21
+        },
+        {
+          "name": "secrecy_daemon_key",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 12,
+          "seconds": 6
+        },
+        {
+          "name": "pq_secrecy_genesis",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 126,
+          "seconds": 36
+        },
+        {
+          "name": "pq_secrecy_browser_psk",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 37,
+          "seconds": 13
+        },
+        {
+          "name": "forward_secrecy_browser_psk",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 62,
+          "seconds": 20
+        },
+        {
+          "name": "classical_secrecy_genesis",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 297,
+          "seconds": 120
+        },
+        {
+          "name": "kci_delegate_compromise",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 433,
+          "seconds": 153
+        }
+      ],
+      "followed": {
+        "sha256": "13bd7d805e29566b1d1ec05081a8ad17076117a812eb8bcc3472bba956eb8f66",
+        "basis": "proof"
+      }
+    },
+    "merkur_rebind.spthy": {
+      "sha256": "5224d58565cc60a64e4d9127786dc6c7762a3c31507897b0d906517036ac56b7",
+      "lemmas": [
+        {
+          "name": "key_kem",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 4,
+          "seconds": 3
+        },
+        {
+          "name": "key_dh",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 13,
+          "seconds": 3
+        },
+        {
+          "name": "d_order",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 61,
+          "seconds": 3
+        },
+        {
+          "name": "b_order",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 61,
+          "seconds": 3
+        },
+        {
+          "name": "d_created_order",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 143,
+          "seconds": 5
+        },
+        {
+          "name": "b_created_order",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 110,
+          "seconds": 5
+        },
+        {
+          "name": "d_use_created",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 31,
+          "seconds": 4
+        },
+        {
+          "name": "b_use_created",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 20,
+          "seconds": 3
+        },
+        {
+          "name": "exec_answer",
+          "kind": "exists-trace",
+          "execMin": false,
+          "stored": false,
+          "steps": 16,
+          "seconds": 4
+        },
+        {
+          "name": "exec_accept",
+          "kind": "exists-trace",
+          "execMin": false,
+          "stored": false,
+          "steps": 28,
+          "seconds": 5
+        },
+        {
+          "name": "exec_commit",
+          "kind": "exists-trace",
+          "execMin": false,
+          "stored": false,
+          "steps": 42,
+          "seconds": 13
+        },
+        {
+          "name": "exec_rebind",
+          "kind": "exists-trace",
+          "execMin": false,
+          "stored": false,
+          "steps": 62,
+          "seconds": 26
+        },
+        {
+          "name": "exec_second_answer",
+          "kind": "exists-trace",
+          "execMin": false,
+          "stored": false,
+          "steps": 93,
+          "seconds": 62
+        },
+        {
+          "name": "secret_owner",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 18,
+          "seconds": 3
+        },
+        {
+          "name": "chain_secret",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 703,
+          "seconds": 50
+        },
+        {
+          "name": "chain_secret_daemon",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 16,
+          "seconds": 3
+        },
+        {
+          "name": "chain_secret_browser",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 16,
+          "seconds": 3
+        },
+        {
+          "name": "exec_two_rebinds",
+          "kind": "exists-trace",
+          "execMin": true,
+          "stored": true,
+          "steps": 407,
+          "seconds": 178
+        },
+        {
+          "name": "commit_unique_daemon",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 4,
+          "seconds": 3
+        },
+        {
+          "name": "commit_unique_browser",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 4,
+          "seconds": 3
+        },
+        {
+          "name": "agreement_daemon",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 21,
+          "seconds": 4
+        },
+        {
+          "name": "agreement_browser",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 45,
+          "seconds": 4
+        },
+        {
+          "name": "agreement_cancel",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 25,
+          "seconds": 4
+        },
+        {
+          "name": "rebind_key_secrecy",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 25,
+          "seconds": 4
+        },
+        {
+          "name": "forward_secrecy",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 98,
+          "seconds": 22
+        }
+      ],
+      "followed": {
+        "sha256": "9946a89bd379bacb5b05d229694d04219106e3a393e3eec929716c61e4eb69eb",
+        "basis": "proof"
+      }
+    }
+  }
+}
