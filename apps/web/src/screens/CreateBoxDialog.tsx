@@ -1,4 +1,13 @@
-import { type Component, createSignal, Match, onSettled, Switch } from 'solid-js';
+import {
+  action,
+  type Component,
+  createEffect,
+  createOptimistic,
+  createSignal,
+  Match,
+  onSettled,
+  Switch,
+} from 'solid-js';
 
 import type { BoxAccess } from '../api';
 import BusyLabel from '../components/BusyLabel';
@@ -168,30 +177,28 @@ const JoinWaitlist: Component<{
   onJoin(): Promise<boolean>;
 }> = (props) => {
   let joinEl!: HTMLButtonElement;
-  const [pending, setPendingSignal] = createSignal(false);
-  const [error, setError] = createSignal('');
+  /** True from the press until the request settles; reverts by itself when it does. */
+  const [pending, setPending] = createOptimistic(false);
+  /** The last attempt's error, which the next attempt replaces as it settles. */
+  const [failure, setFailure] = createSignal('');
   const [attempt, setAttempt] = createSignal(0);
-  // Same reason as the form below: the guard must see the flag it just set.
-  let pendingNow = false;
+  const error = (): string => (pending() ? '' : failure());
+  // A dialog busy with its request holds off being dismissed.
+  createEffect(pending, (busy) => {
+    props.controls.setBusy(busy);
+  });
 
   onSettled(() => claimFocus(joinEl));
 
-  async function join(): Promise<void> {
-    if (pendingNow) return;
-    pendingNow = true;
+  // On success the account's standing changes and the dialog becomes the
+  // waitlist notice by itself, which takes focus as it mounts; only a failure
+  // needs saying here.
+  const join = action(function* () {
+    setPending(true);
+    const joined: boolean = yield props.onJoin();
+    setFailure(joined ? '' : WAITLIST_FAILED_ERROR);
     setAttempt((count) => count + 1);
-    setPendingSignal(true);
-    props.controls.setBusy(true);
-    setError('');
-    const joined = await props.onJoin();
-    pendingNow = false;
-    setPendingSignal(false);
-    props.controls.setBusy(false);
-    // On success the account's standing changes and the dialog becomes the
-    // waitlist notice by itself, which takes focus as it mounts; only a
-    // failure needs saying here.
-    if (!joined) setError(WAITLIST_FAILED_ERROR);
-  }
+  });
 
   return (
     <div class="dialog">
@@ -231,7 +238,9 @@ const JoinWaitlist: Component<{
           type="button"
           aria-busy={ariaBool(pending())}
           aria-disabled={ariaBool(pending())}
-          onClick={() => void join()}
+          onClick={() => {
+            if (!pending()) void join();
+          }}
           class="btn-primary"
           {...{ [OVERLAY_AUTOFOCUS_ATTRIBUTE]: '' }}
         >
@@ -256,12 +265,12 @@ const CreateBoxForm: Component<{
 }> = (props) => {
   let nameInputEl!: HTMLInputElement;
   let passwordInputEl!: HTMLInputElement;
-  const [pending, setPendingSignal] = createSignal(false);
-  const [error, setError] = createSignal('');
+  /** True from the press until the box is created or refused; reverts by itself when it settles. */
+  const [pending, setPending] = createOptimistic(false);
+  /** The last attempt's error, which the next attempt replaces as it settles. */
+  const [failure, setFailure] = createSignal('');
   const [attempt, setAttempt] = createSignal(0);
-  // The submit guard has to see the flag it just set; Solid 2 only makes that
-  // visible to `pending()` after the next flush.
-  let pendingNow = false;
+  const error = (): string => (pending() ? '' : failure());
   const locked = (): boolean => pending() || props.checking;
   const nameInvalid = (): boolean => error() === BOX_NAME_ERROR;
   const passwordInvalid = (): boolean => error() === PASSWORD_REQUIRED_ERROR;
@@ -272,49 +281,49 @@ const CreateBoxForm: Component<{
     claimFocus(passwordInputEl);
   });
 
-  function setPending(next: boolean): void {
-    pendingNow = next;
-    setPendingSignal(next);
-    props.controls.setBusy(next);
+  // A dialog busy with its request holds off being dismissed.
+  createEffect(pending, (busy) => {
+    props.controls.setBusy(busy);
+  });
+
+  const create = action(function* (boxId: string, password: string) {
+    setPending(true);
+    const created: boolean = yield props.onCreate(boxId, password);
+    setFailure(created ? '' : CREATE_FAILED_ERROR);
+    setAttempt((count) => count + 1);
+    return created;
+  });
+
+  function refuse(message: string, field: HTMLInputElement): void {
+    setFailure(message);
+    setAttempt((count) => count + 1);
+    field.focus();
   }
 
-  async function submit(event: SubmitEvent): Promise<void> {
+  function submit(event: SubmitEvent): void {
     event.preventDefault();
-    if (pendingNow || props.checking) return;
-    setAttempt((count) => count + 1);
+    if (locked()) return;
     const boxId = nameInputEl.value.trim();
     const password = passwordInputEl.value;
     if (!BOX_NAME_PATTERN.test(boxId)) {
-      setError(BOX_NAME_ERROR);
-      nameInputEl.focus();
+      refuse(BOX_NAME_ERROR, nameInputEl);
       return;
     }
     if (password.length === 0) {
-      setError(PASSWORD_REQUIRED_ERROR);
-      passwordInputEl.focus();
+      refuse(PASSWORD_REQUIRED_ERROR, passwordInputEl);
       return;
     }
-    // Clear the password from the DOM before the await; the approval workflow
+    // Clear the password from the DOM before the request; the approval workflow
     // wipes the derived root bytes on every exit.
     passwordInputEl.value = '';
-    setPending(true);
-    setError('');
-    const created = await props.onCreate(boxId, password);
-    setPending(false);
-    if (created) {
-      props.controls.dismiss();
-      return;
-    }
-    setError(CREATE_FAILED_ERROR);
-    passwordInputEl.focus();
+    void create(boxId, password).then((created) => {
+      if (created) props.controls.dismiss();
+      else passwordInputEl.focus();
+    });
   }
 
   return (
-    <form
-      class="dialog"
-      aria-busy={ariaBool(props.checking)}
-      onSubmit={(event) => void submit(event)}
-    >
+    <form class="dialog" aria-busy={ariaBool(props.checking)} onSubmit={submit}>
       <div class="flex flex-col gap-[5px]">
         <h2
           id="create-box-title"

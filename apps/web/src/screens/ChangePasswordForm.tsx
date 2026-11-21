@@ -1,4 +1,12 @@
-import { type Component, createSignal, onCleanup, onSettled, Show } from 'solid-js';
+import {
+  action,
+  type Component,
+  createOptimistic,
+  createSignal,
+  onCleanup,
+  onSettled,
+  Show,
+} from 'solid-js';
 
 import { warmAccountOpaque } from '../auth/account-opaque';
 import { accountPasswordPolicyError } from '../auth/password-policy';
@@ -23,6 +31,43 @@ const ERROR_ID = 'change-password-error';
 /** The field an error is about, by its `name`; null for a refusal about the request. */
 type ErrorField = 'current-password' | 'new-password' | 'confirm-password' | null;
 
+/** What a refused change says, and the field it is about. */
+interface Failure {
+  readonly message: string;
+  readonly field: ErrorField;
+}
+
+type Outcome =
+  | { readonly kind: 'changed' }
+  | { readonly kind: 'refused'; readonly failure: Failure }
+  /** Cancelled, or left, before the answer: nothing to say. */
+  | { readonly kind: 'abandoned' };
+
+/** The refusal for an API answer's status, for a wrong current password, or for no answer. */
+function failureOf(status: number | null, wrongPassword: boolean): Failure {
+  if (wrongPassword)
+    return { message: 'The current password is incorrect.', field: 'current-password' };
+  if (status === 429)
+    return { message: 'Too many attempts. Wait a moment, then try again.', field: null };
+  if (status === 503) {
+    return {
+      message: 'Authentication is temporarily unavailable. Try again shortly.',
+      field: null,
+    };
+  }
+  if (status !== null) {
+    return {
+      message: 'Unable to change the password. Check your current password and try again.',
+      field: 'current-password',
+    };
+  }
+  return {
+    message:
+      'Unable to confirm the change. Check your connection; if it completed, use your new password.',
+    field: null,
+  };
+}
+
 /**
  * One row that discloses one form. The row's button is the disclosure and
  * stays put in both states — it reads "Change" closed and "Cancel" open — so
@@ -31,11 +76,14 @@ type ErrorField = 'current-password' | 'new-password' | 'confirm-password' | nul
  */
 const ChangePasswordForm: Component<Props> = (props) => {
   const [open, setOpen] = createSignal(false);
-  const [pending, setPending] = createSignal(false);
-  const [error, setError] = createSignal('');
-  const [errorField, setErrorField] = createSignal<ErrorField>(null);
+  /** True from the press until the change settles; reverts by itself when it does. */
+  const [pending, setPending] = createOptimistic(false);
+  /** The last attempt's error, which the next attempt replaces as it settles. */
+  const [failure, setFailure] = createSignal<Failure | null>(null);
   const [attempt, setAttempt] = createSignal(0);
   const [success, setSuccess] = createSignal(false);
+  const shownFailure = (): Failure | null => (pending() ? null : failure());
+  /** The request in flight: closing the form, or leaving the screen, abandons it. */
   let request: AbortController | null = null;
   let toggleEl!: HTMLButtonElement;
   onCleanup(() => request?.abort());
@@ -43,28 +91,54 @@ const ChangePasswordForm: Component<Props> = (props) => {
   function toggle(): void {
     if (open()) {
       request?.abort();
-      request = null;
-      setPending(false);
       setOpen(false);
       return;
     }
     warmAccountOpaque();
-    fail('', null);
+    setFailure(null);
     setSuccess(false);
     setOpen(true);
   }
 
-  function fail(message: string, field: ErrorField): void {
-    setError(message);
-    setErrorField(field);
-  }
-
   /** Correcting the field an error is about clears it: the error no longer describes it. */
   function fieldInput(field: Exclude<ErrorField, null>): void {
-    if (errorField() === field) fail('', null);
+    if (failure()?.field === field) setFailure(null);
   }
 
-  async function submit(event: SubmitEvent & { currentTarget: HTMLFormElement }): Promise<void> {
+  const change = action(function* (current: string, next: string, signal: AbortSignal) {
+    setPending(true);
+    const outcome: Outcome = yield requestChange(current, next, signal);
+    if (outcome.kind === 'changed') {
+      setSuccess(true);
+      setOpen(false);
+    }
+    if (outcome.kind === 'refused') setFailure(outcome.failure);
+    setAttempt((count) => count + 1);
+    return outcome.kind === 'changed';
+  });
+
+  async function requestChange(
+    current: string,
+    next: string,
+    signal: AbortSignal,
+  ): Promise<Outcome> {
+    try {
+      await props.onChangePassword(current, next, signal);
+      return { kind: 'changed' };
+    } catch (cause) {
+      if (signal.aborted) return { kind: 'abandoned' };
+      const wrongPassword =
+        !isApiError(cause) &&
+        cause instanceof Error &&
+        cause.message === 'The current password is incorrect.';
+      return {
+        kind: 'refused',
+        failure: failureOf(isApiError(cause) ? cause.status : null, wrongPassword),
+      };
+    }
+  }
+
+  function submit(event: SubmitEvent & { currentTarget: HTMLFormElement }): void {
     event.preventDefault();
     if (request !== null) return;
     const form = event.currentTarget;
@@ -81,49 +155,22 @@ const ChangePasswordForm: Component<Props> = (props) => {
           : current === next
             ? ['Choose a different new password.', 'new-password']
             : null;
-    setAttempt((count) => count + 1);
     if (validation !== null) {
-      fail(validation[0], validation[1]);
+      setFailure({ message: validation[0], field: validation[1] });
+      setAttempt((count) => count + 1);
       // The caret goes to the field to correct, which reads the error as its description.
       const field = form.elements.namedItem(validation[1]);
       if (field instanceof HTMLInputElement) field.focus();
       return;
     }
-    fail('', null);
     const controller = new AbortController();
     request = controller;
-    setPending(true);
-    try {
-      await props.onChangePassword(current, next, controller.signal);
-      form.reset();
-      setSuccess(true);
-      setOpen(false);
-      toggleEl.focus();
-    } catch (cause) {
-      if (controller.signal.aborted) return;
-      if (isApiError(cause)) {
-        if (cause.status === 429) {
-          fail('Too many attempts. Wait a moment, then try again.', null);
-        } else if (cause.status === 503) {
-          fail('Authentication is temporarily unavailable. Try again shortly.', null);
-        } else {
-          fail(
-            'Unable to change the password. Check your current password and try again.',
-            'current-password',
-          );
-        }
-      } else if (cause instanceof Error && cause.message === 'The current password is incorrect.') {
-        fail(cause.message, 'current-password');
-      } else {
-        fail(
-          'Unable to confirm the change. Check your connection; if it completed, use your new password.',
-          null,
-        );
-      }
-    } finally {
+    void change(current, next, controller.signal).then((changed) => {
       request = null;
-      setPending(false);
-    }
+      if (!changed) return;
+      form.reset();
+      toggleEl.focus();
+    });
   }
 
   return (
@@ -152,8 +199,8 @@ const ChangePasswordForm: Component<Props> = (props) => {
         <PasswordFields
           username={props.username}
           pending={pending()}
-          error={error()}
-          errorField={errorField()}
+          error={shownFailure()?.message ?? ''}
+          errorField={shownFailure()?.field ?? null}
           attempt={attempt()}
           onFieldInput={fieldInput}
           onSubmit={submit}
@@ -172,7 +219,7 @@ interface FieldsProps {
   readonly errorField: ErrorField;
   readonly attempt: number;
   onFieldInput(field: Exclude<ErrorField, null>): void;
-  onSubmit(event: SubmitEvent & { currentTarget: HTMLFormElement }): Promise<void>;
+  onSubmit(event: SubmitEvent & { currentTarget: HTMLFormElement }): void;
 }
 
 /**
@@ -197,7 +244,7 @@ const PasswordFields: Component<FieldsProps> = (props) => {
       ref={formEl}
       id={FORM_ID}
       class="relative flex flex-col gap-3 px-[14px] pb-[14px] pt-3 before:(content-empty absolute left-[14px] right-0 top-0 h-px bg-line1)"
-      onSubmit={(event) => void props.onSubmit(event)}
+      onSubmit={(event) => props.onSubmit(event)}
       aria-busy={ariaBool(props.pending)}
     >
       <input type="hidden" name="username" autocomplete="username" value={props.username ?? ''} />

@@ -1,4 +1,12 @@
-import { type Component, createEffect, createSignal, Show } from 'solid-js';
+import {
+  action,
+  type Component,
+  createEffect,
+  createMemo,
+  createOptimistic,
+  createSignal,
+  Show,
+} from 'solid-js';
 
 import type { DaemonLinkApprovalOutcome } from '../auth/daemon-link-workflow';
 import BusyLabel from '../components/BusyLabel';
@@ -33,33 +41,50 @@ type Preview =
   | { readonly k: 'ready'; readonly name: string; readonly platform: string }
   | { readonly k: 'invalid' };
 
+const LOADING: Preview = { k: 'loading' };
+
+/** The fields an empty-field error is about, so each is marked and linked to it. */
+interface Missing {
+  readonly code: boolean;
+  readonly password: boolean;
+}
+
+const NONE_MISSING: Missing = { code: false, password: false };
+
+/** What each outcome leaves in the error slot. */
+const OUTCOME_ERROR: Record<DaemonLinkApprovalOutcome, string> = {
+  approved: '',
+  machine_limit_reached: MACHINE_LIMIT_ERROR,
+  failed: APPROVAL_FAILED_ERROR,
+};
+
 const DaemonLinkApprovalDialog: Component<Props> = (props) => {
   let codeInputEl: HTMLInputElement | undefined;
   let passwordInputEl: HTMLInputElement | undefined;
   let cancelEl!: HTMLButtonElement;
-  const [pending, setPendingSignal] = createSignal(false);
-  const [error, setError] = createSignal('');
+  /** True from the press until the approval settles; reverts by itself when it does. */
+  const [pending, setPending] = createOptimistic(false);
+  /** The last attempt's error, which the next attempt replaces as it settles. */
+  const [failure, setFailure] = createSignal('');
   const [attempt, setAttempt] = createSignal(0);
-  /** The fields an empty-field error is about, so each is marked and linked to it. */
-  const [missing, setMissing] = createSignal({ code: false, password: false });
-  const [preview, setPreview] = createSignal<Preview>({ k: 'loading' });
-  // The submit guard has to see the flag it just set; Solid 2 only makes that
-  // visible to `pending()` after the next flush.
-  let pendingNow = false;
-  // Held here rather than in the DOM: the address it came from is already gone.
-  let linkedCode = props.code;
-  // Plain mirror of `preview().k === 'ready'` for the submit guard, which can
-  // run in the same turn as the write.
-  let previewReady = false;
+  const [missingFields, setMissingFields] = createSignal<Missing>(NONE_MISSING);
+  const error = (): string => (pending() ? '' : failure());
+  const missing = (): Missing => (pending() ? NONE_MISSING : missingFields());
 
-  if (linkedCode !== null) {
-    // Name the machine before asking for anything. The preview is verified
-    // against the code's secret, so the name cannot be substituted.
-    void props.onPreview(linkedCode).then((machine) => {
-      previewReady = machine !== null;
-      setPreview(machine === null ? { k: 'invalid' } : { k: 'ready', ...machine });
-    });
-  }
+  /**
+   * The machine a linked code names, before anything is asked for. The preview
+   * is verified against the code's secret, so the name cannot be substituted.
+   * A typed code has no preview, and nothing reads this for one.
+   */
+  const preview = createMemo<Preview>(
+    async () => {
+      const code = props.code;
+      if (code === null) return LOADING;
+      const machine = await props.onPreview(code);
+      return machine === null ? { k: 'invalid' } : { k: 'ready', ...machine };
+    },
+    { loadingValue: LOADING },
+  );
 
   /** A linked code whose machine has not been named yet: nothing to approve. */
   const awaitingPreview = (): boolean => props.code !== null && preview().k !== 'ready';
@@ -80,22 +105,29 @@ const DaemonLinkApprovalDialog: Component<Props> = (props) => {
     }
   });
 
-  function setPending(next: boolean): void {
-    pendingNow = next;
-    setPendingSignal(next);
-    props.controls.setBusy(next);
-  }
+  // A dialog busy with its approval holds off being dismissed.
+  createEffect(pending, (busy) => {
+    props.controls.setBusy(busy);
+  });
 
-  async function submit(event: SubmitEvent): Promise<void> {
-    event.preventDefault();
-    if (pendingNow || passwordInputEl === undefined) return;
-    if (linkedCode !== null && !previewReady) return;
+  const approve = action(function* (code: string, password: string) {
+    setPending(true);
+    const outcome: DaemonLinkApprovalOutcome = yield props.onApprove(code, password);
+    setMissingFields(NONE_MISSING);
+    setFailure(OUTCOME_ERROR[outcome]);
     setAttempt((count) => count + 1);
-    const code = linkedCode ?? codeInputEl?.value.trim() ?? '';
+    return outcome === 'approved';
+  });
+
+  function submit(event: SubmitEvent): void {
+    event.preventDefault();
+    if (pending() || awaitingPreview() || passwordInputEl === undefined) return;
+    const code = props.code ?? codeInputEl?.value.trim() ?? '';
     const password = passwordInputEl.value;
     if (code.length === 0 || password.length === 0) {
-      setMissing({ code: code.length === 0, password: password.length === 0 });
-      setError(linkedCode === null ? CODE_AND_PASSWORD_REQUIRED_ERROR : PASSWORD_REQUIRED_ERROR);
+      setMissingFields({ code: code.length === 0, password: password.length === 0 });
+      setFailure(props.code === null ? CODE_AND_PASSWORD_REQUIRED_ERROR : PASSWORD_REQUIRED_ERROR);
+      setAttempt((count) => count + 1);
       (code.length === 0 ? codeInputEl : passwordInputEl)?.focus();
       return;
     }
@@ -103,18 +135,11 @@ const DaemonLinkApprovalDialog: Component<Props> = (props) => {
     // secret into owned bytes and wipes those bytes on every exit.
     if (codeInputEl !== undefined) codeInputEl.value = '';
     passwordInputEl.value = '';
-    setPending(true);
-    setMissing({ code: false, password: false });
-    setError('');
-    const outcome = await props.onApprove(code, password);
-    setPending(false);
-    if (outcome === 'approved') {
-      linkedCode = null;
-      props.controls.dismiss();
-      return;
-    }
-    setError(outcome === 'machine_limit_reached' ? MACHINE_LIMIT_ERROR : APPROVAL_FAILED_ERROR);
-    (codeInputEl ?? passwordInputEl).focus();
+    const field = codeInputEl ?? passwordInputEl;
+    void approve(code, password).then((approved) => {
+      if (approved) props.controls.dismiss();
+      else field.focus();
+    });
   }
 
   /** The line naming the machine: what is being checked, found, or refused. */
@@ -126,7 +151,7 @@ const DaemonLinkApprovalDialog: Component<Props> = (props) => {
   };
 
   return (
-    <form class="dialog" onSubmit={(event) => void submit(event)}>
+    <form class="dialog" onSubmit={submit}>
       <div class="flex flex-col gap-[5px]">
         <h2
           id="daemon-link-approval-title"

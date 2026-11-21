@@ -1,5 +1,5 @@
 import type { Device } from '@merkur/shared';
-import { type Component, createSignal } from 'solid-js';
+import { action, type Component, createEffect, createOptimistic, createSignal } from 'solid-js';
 
 import BusyLabel from '../components/BusyLabel';
 import MessageSlot from '../components/MessageSlot';
@@ -19,48 +19,45 @@ interface Props {
 const RenameDeviceDialog: Component<Props> = (props) => {
   let primaryEl!: HTMLButtonElement;
   let renameInputEl: HTMLInputElement | undefined;
-  const [name, setName] = createSignal(props.device.name);
-  const [submitting, setSubmitting] = createSignal(false);
-  const [error, setError] = createSignal('');
+  const [name, setName] = createSignal(() => props.device.name);
+  /** True from the press until the rename settles; reverts by itself when it does. */
+  const [submitting, setSubmitting] = createOptimistic(false);
+  /** The last attempt's error, which the next attempt replaces as it settles. */
+  const [failure, setFailure] = createSignal('');
   const [attempt, setAttempt] = createSignal(0);
-  // The submit guard has to see the flag it just set; Solid 2 only makes that
-  // visible to `submitting()` after the next flush.
-  let submittingNow = false;
+  const error = (): string => (submitting() ? '' : failure());
   const nameInvalid = (): boolean => error() === NAME_REQUIRED_ERROR;
+  // A dialog busy with its rename holds off being dismissed.
+  createEffect(submitting, (busy) => {
+    props.controls.setBusy(busy);
+  });
 
-  function setPending(pending: boolean): void {
-    submittingNow = pending;
-    setSubmitting(pending);
-    props.controls.setBusy(pending);
-  }
-
-  async function submit(event: SubmitEvent): Promise<void> {
-    event.preventDefault();
-    if (submittingNow) return;
+  const rename = action(function* (device: Device, nextName: string) {
+    setSubmitting(true);
+    const renamed: boolean = yield props.onRename(device, nextName);
+    setFailure(renamed ? '' : CHANGE_FAILED_ERROR);
     setAttempt((count) => count + 1);
+    return renamed;
+  });
 
+  function submit(event: SubmitEvent): void {
+    event.preventDefault();
+    if (submitting()) return;
     const nextName = name().trim();
     if (nextName.length === 0) {
-      setError(NAME_REQUIRED_ERROR);
+      setFailure(NAME_REQUIRED_ERROR);
+      setAttempt((count) => count + 1);
       renameInputEl?.focus();
       return;
     }
-
-    setPending(true);
-    setError('');
-    const succeeded = await props.onRename(props.device, nextName);
-    setPending(false);
-
-    if (!succeeded) {
-      setError(CHANGE_FAILED_ERROR);
-      primaryEl.focus();
-      return;
-    }
-    props.controls.dismiss();
+    void rename(props.device, nextName).then((renamed) => {
+      if (renamed) props.controls.dismiss();
+      else primaryEl.focus();
+    });
   }
 
   return (
-    <form class="dialog" onSubmit={(event) => void submit(event)}>
+    <form class="dialog" onSubmit={submit}>
       <div class="flex flex-col gap-[5px]">
         <h2
           id="rename-device-title"

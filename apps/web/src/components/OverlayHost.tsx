@@ -148,12 +148,10 @@ interface Entry {
    * Synchronously-visible mirrors of `busy` and `exiting`.
    *
    * A Solid 2 signal write is not visible to a read until the next flush, and
-   * the dismissal guard runs in the same turn as the write it must observe: a
-   * dialog finishes its work, clears busy, and immediately asks to close. Read
-   * through the accessor, that guard still sees the stale `true` and silently
-   * swallows the dismissal, leaving the dialog on screen forever.
-   * `DaemonLinkApprovalDialog` keeps its own `pendingNow` for exactly this
-   * reason; the guard needs the same thing.
+   * the dismissal guard can run in the same turn as the write it must observe:
+   * busy cleared, then a request to close. Read through the accessor, that
+   * guard would see the stale `true` and silently swallow the dismissal,
+   * leaving the dialog on screen forever.
    */
   busyNow: boolean;
   exitingNow: boolean;
