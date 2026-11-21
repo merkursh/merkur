@@ -1,7 +1,8 @@
-import { type Component, createEffect, createSignal, type Element, For, onSettled } from 'solid-js';
+import { type Component, createEffect, type Element, For, onSettled } from 'solid-js';
 
 import MessageSlot from '../components/MessageSlot';
 import ToggleSwitch from '../components/ToggleSwitch';
+import { createSubmission, DONE, refused } from '../lib/submission';
 import {
   MAX_TERMINAL_FONT_SIZE,
   MIN_TERMINAL_FONT_SIZE,
@@ -59,25 +60,15 @@ interface Props {
  * described beside it.
  */
 const TerminalSettings: Component<Props> = (props) => {
-  const [notificationError, setNotificationError] = createSignal('');
-  const [notificationBusy, setNotificationBusy] = createSignal(false);
-  let notificationChanging = false;
-
-  async function changeNotifications(enabled: boolean): Promise<void> {
-    if (notificationChanging) return;
-    notificationChanging = true;
-    setNotificationBusy(true);
-    setNotificationError('');
+  const notifications = createSubmission(async (enabled: boolean) => {
     try {
       if (enabled) await props.onTerminalNotificationsEnable();
       else await props.onTerminalNotificationsDisable();
+      return DONE;
     } catch {
-      setNotificationError(NOTIFICATION_CHANGE_ERROR);
-    } finally {
-      notificationChanging = false;
-      setNotificationBusy(false);
+      return refused(NOTIFICATION_CHANGE_ERROR);
     }
-  }
+  });
 
   createEffect(
     () => props.terminalAppearance.fontFamilyId,
@@ -209,7 +200,7 @@ const TerminalSettings: Component<Props> = (props) => {
                   slot's grid, and its messages would stack instead of sharing one line. */}
               <MessageSlot
                 id={NOTIFICATION_DESCRIPTION_ID}
-                error={notificationError()}
+                error={notifications.failure() ?? ''}
                 reserve={[
                   NOTIFICATION_CHANGE_ERROR,
                   NOTIFICATION_DESCRIPTION,
@@ -230,8 +221,10 @@ const TerminalSettings: Component<Props> = (props) => {
                   ? NOTIFICATION_DESCRIPTION_ID
                   : undefined
               }
-              busy={notificationBusy()}
-              onChange={(enabled) => void changeNotifications(enabled)}
+              busy={notifications.pending()}
+              onChange={(enabled) => {
+                if (!notifications.pending()) void notifications.submit(enabled);
+              }}
             />
           </div>
         </div>

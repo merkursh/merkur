@@ -1,17 +1,10 @@
 import { verifyBuildIdentity } from '@merkur/shared/build-identity';
-import { Effect, Fiber } from 'effect';
-import {
-  type Component,
-  createSignal,
-  For,
-  Match,
-  onCleanup,
-  onSettled,
-  Show,
-  Switch,
-} from 'solid-js';
+import { Effect } from 'effect';
+import { type Component, createMemo, createSignal, For, Match, Show, Switch } from 'solid-js';
 import { ariaBool } from '../lib/aria';
 import { loadE2eWasmModule } from '../lib/e2e-wasm-module';
+import { runForComputation } from '../lib/effect-solid';
+import { createSubmission, DONE, refused } from '../lib/submission';
 import { tooltip } from './tooltip';
 
 const PUBLIC_KEY = process.env.MERKUR_RELEASE_MLDSA87_PUBLIC_KEY ?? '';
@@ -29,6 +22,38 @@ type Verdict =
   | { readonly kind: 'stale' }
   | { readonly kind: 'unverified' };
 
+const DEVELOPMENT: Verdict = { kind: 'development' };
+const VERIFYING: Verdict = { kind: 'verifying' };
+
+/**
+ * Fetches the server's signed build identity and checks it, and this tab's build
+ * against it, with the release key.
+ */
+const checkSignatures: Effect.Effect<Verdict> = Effect.tryPromise({
+  try: async (signal) => {
+    const [response] = await Promise.all([
+      fetch('/api/build-identity', { cache: 'no-store', signal }),
+      loadE2eWasmModule(),
+    ]);
+    if (!response.ok) throw new Error('build identity unavailable');
+    const value: unknown = await response.json();
+    return verifyBuildIdentity(value, PUBLIC_KEY, BUILD_ID);
+  },
+  catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+}).pipe(
+  Effect.map(
+    (value): Verdict => ({ kind: 'verified', id: value.verificationId, commit: value.commit }),
+  ),
+  Effect.catch((error) =>
+    Effect.succeed<Verdict>({
+      kind:
+        error.message === 'signed build does not match the loaded application'
+          ? 'stale'
+          : 'unverified',
+    }),
+  ),
+);
+
 const SENTENCE: Record<Verdict['kind'], string> = {
   development: 'Local build. There is no release signature to check.',
   verifying: 'Checking the release signatures…',
@@ -44,51 +69,22 @@ const SENTENCE: Record<Verdict['kind'], string> = {
  * the loaded browser build.
  */
 const BuildVerification: Component = () => {
-  const [verdict, setVerdict] = createSignal<Verdict>(
-    PUBLIC_KEY === '' ? { kind: 'development' } : { kind: 'verifying' },
+  /** Checked once, when the card opens; a local build has no signature to check. */
+  const verdict = createMemo<Verdict>(
+    () => (PUBLIC_KEY === '' ? DEVELOPMENT : runForComputation(checkSignatures)),
+    { loadingValue: VERIFYING },
   );
   const [copied, setCopied] = createSignal(false);
-  const [copyFailed, setCopyFailed] = createSignal(false);
-  const [copying, setCopying] = createSignal(false);
-  let stopCopy = (): void => {};
-  onCleanup(() => stopCopy());
-
-  onSettled(() => {
-    if (PUBLIC_KEY === '') return;
-    const fiber = Effect.runFork(
-      Effect.tryPromise({
-        try: async (signal) => {
-          const [response] = await Promise.all([
-            fetch('/api/build-identity', { cache: 'no-store', signal }),
-            loadE2eWasmModule(),
-          ]);
-          if (!response.ok) throw new Error('build identity unavailable');
-          const value: unknown = await response.json();
-          return verifyBuildIdentity(value, PUBLIC_KEY, BUILD_ID);
-        },
-        catch: (error) => (error instanceof Error ? error : new Error(String(error))),
-      }).pipe(
-        Effect.tap((value) =>
-          Effect.sync(() =>
-            setVerdict({ kind: 'verified', id: value.verificationId, commit: value.commit }),
-          ),
-        ),
-        Effect.catch((error) =>
-          Effect.sync(() =>
-            setVerdict({
-              kind:
-                error.message === 'signed build does not match the loaded application'
-                  ? 'stale'
-                  : 'unverified',
-            }),
-          ),
-        ),
-      ),
-    );
-    return () => {
-      Effect.runFork(Fiber.interrupt(fiber));
-    };
+  const copyId = createSubmission(async (id: string) => {
+    try {
+      await navigator.clipboard.writeText(id);
+      return DONE;
+    } catch {
+      return refused('clipboard unavailable');
+    }
   });
+  const copying = copyId.pending;
+  const copyFailed = (): boolean => copyId.failure() !== null;
 
   const verified = (): Extract<Verdict, { kind: 'verified' }> | null => {
     const current = verdict();
@@ -98,21 +94,9 @@ const BuildVerification: Component = () => {
   function copy(): void {
     const current = verified();
     if (current === null || copying()) return;
-    setCopying(true);
-    setCopyFailed(false);
-    const fiber = Effect.runFork(
-      Effect.tryPromise({
-        try: () => navigator.clipboard.writeText(current.id),
-        catch: () => new Error('clipboard unavailable'),
-      }).pipe(
-        Effect.tap(() => Effect.sync(() => setCopied(true))),
-        Effect.catch(() => Effect.sync(() => setCopyFailed(true))),
-        Effect.ensuring(Effect.sync(() => setCopying(false))),
-      ),
-    );
-    stopCopy = () => {
-      Effect.runFork(Fiber.interrupt(fiber));
-    };
+    void copyId.submit(current.id).then((answer) => {
+      if (answer.kind === 'done') setCopied(true);
+    });
   }
 
   /**
@@ -122,7 +106,7 @@ const BuildVerification: Component = () => {
    */
   function settleCopy(): void {
     setCopied(false);
-    setCopyFailed(false);
+    copyId.clear();
   }
 
   return (

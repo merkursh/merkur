@@ -1,4 +1,6 @@
-import { createSignal, onCleanup } from 'solid-js';
+import { action, createOptimistic, createSignal, onCleanup } from 'solid-js';
+
+import { ABANDONED, type Answer, done, refused } from '../lib/submission';
 
 /**
  * 'unknown' until this signed-in lifetime's device-events stream states the
@@ -20,11 +22,13 @@ export function createTelemetryConsentController(options: {
   applyEnabled(enabled: boolean): void;
 }) {
   const [consent, setConsent] = createSignal<TelemetryConsentState>('unknown');
-  const [pending, setPending] = createSignal<boolean | null>(null);
-  const [failed, setFailed] = createSignal(false);
-  // Solid publishes on flush; reporting and duplicate-save guards must change
-  // synchronously with the server statement or the user's choice.
+  /** The answer being saved, from the press until the PUT settles; reverts by itself. */
+  const [pending, setPending] = createOptimistic<boolean | null>(null);
+  const [lastFailed, setFailed] = createSignal(false);
+  // Reporting follows the server's statement in the same turn it arrives, not at
+  // the next flush: it is a side effect, not state anything renders.
   let enabled = false;
+  /** The choice in flight; signing out abandons it. */
   let request: AbortController | null = null;
 
   function state(value: boolean | null): void {
@@ -42,7 +46,6 @@ export function createTelemetryConsentController(options: {
     const previous = request;
     request = null;
     previous?.abort();
-    setPending(null);
     setFailed(false);
     setConsent('unknown');
     apply(false);
@@ -53,27 +56,47 @@ export function createTelemetryConsentController(options: {
     else state(value);
   }
 
-  async function choose(next: boolean): Promise<void> {
-    if (request !== null) return;
-    const token = options.getAccessToken();
-    if (token === null) return;
-    const current = new AbortController();
-    request = current;
-    setPending(next);
-    setFailed(false);
+  /** What the server stored, a PUT that did not store it, or one signing out abandoned. */
+  async function send(
+    token: string,
+    next: boolean,
+    signal: AbortSignal,
+  ): Promise<Answer<'unsaved', boolean>> {
     try {
-      const saved = await options.save(token, next, current.signal);
-      if (request === current) state(saved.enabled);
+      return done((await options.save(token, next, signal)).enabled);
     } catch {
-      if (request === current) setFailed(true);
-    } finally {
-      if (request === current) {
-        request = null;
-        setPending(null);
-      }
+      return signal.aborted ? ABANDONED : refused('unsaved');
     }
   }
 
+  const save = action(function* (token: string, next: boolean, current: AbortController) {
+    setPending(next);
+    const answer: Answer<'unsaved', boolean> = yield send(token, next, current.signal);
+    // Signing out took the choice away while it was in flight: nothing to say.
+    if (request !== current || answer.kind === 'abandoned') return;
+    request = null;
+    setFailed(answer.kind === 'refused');
+    if (answer.kind === 'done') state(answer.value);
+  });
+
+  function choose(next: boolean): Promise<void> {
+    if (request !== null) return Promise.resolve();
+    const token = options.getAccessToken();
+    if (token === null) return Promise.resolve();
+    const current = new AbortController();
+    request = current;
+    return save(token, next, current);
+  }
+
   onCleanup(reset);
-  return { consent, pending, failed, isEnabled: () => enabled, receive, choose, reset };
+  return {
+    consent,
+    pending,
+    /** The last choice failed; not while the next one is in flight. */
+    failed: () => pending() === null && lastFailed(),
+    isEnabled: () => enabled,
+    receive,
+    choose,
+    reset,
+  };
 }

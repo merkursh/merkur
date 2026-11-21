@@ -2834,6 +2834,7 @@ MODULES = {
         "src/app/telemetry-consent-controller.ts": [
             "//apps/web:node_modules/solid-js",
             ":package.json.module",
+            ":src/lib/submission.ts.module",
             ":tsconfig.json.module",
         ],
         "src/app/terminal-session-epoch-handoff.test.ts": [
@@ -3051,6 +3052,8 @@ MODULES = {
             ":src/components/tooltip.ts.module",
             ":src/lib/aria.ts.module",
             ":src/lib/e2e-wasm-module.ts.module",
+            ":src/lib/effect-solid.ts.module",
+            ":src/lib/submission.ts.module",
             ":tsconfig.json.module",
         ],
         "src/components/BusyLabel.tsx": [
@@ -3496,6 +3499,12 @@ MODULES = {
             ":package.json.module",
             ":tsconfig.json.module",
         ],
+        "src/lib/effect-solid.ts": [
+            "//apps/web:node_modules/effect",
+            "//apps/web:node_modules/solid-js",
+            ":package.json.module",
+            ":tsconfig.json.module",
+        ],
         "src/lib/focus-trap.test.ts": [
             ":package.json.module",
             ":src/lib/focus-trap.ts.module",
@@ -3609,6 +3618,12 @@ MODULES = {
             "//packages/browser-storage:src/index.ts.module",
             "//packages/shared:src/index.ts.module",
             ":package.json.module",
+            ":tsconfig.json.module",
+        ],
+        "src/lib/submission.test.ts": [
+            "//apps/web:node_modules/solid-js",
+            ":package.json.module",
+            ":src/lib/submission.ts.module",
             ":tsconfig.json.module",
         ],
         "src/lib/submission.ts": [
@@ -4132,6 +4147,7 @@ MODULES = {
             ":package.json.module",
             ":src/components/MessageSlot.tsx.module",
             ":src/components/ToggleSwitch.tsx.module",
+            ":src/lib/submission.ts.module",
             ":src/terminal/appearance.ts.module",
             ":src/terminal/fonts.ts.module",
             ":src/terminal/themes.ts.module",
@@ -4769,6 +4785,7 @@ MODULES = {
         "src/terminal/notifications.test.ts": [
             ":package.json.module",
             ":src/app/createAppController.ts.module",
+            ":src/lib/submission.ts.module",
             ":src/screens/TerminalSettings.tsx.module",
             ":src/terminal/notifications.ts.module",
             ":tsconfig.json.module",
@@ -5461,6 +5478,7 @@ MODULES = {
             ":src/lib/display-serial.test.ts.module",
             ":src/lib/display-serial.ts.module",
             ":src/lib/e2e-wasm-module.ts.module",
+            ":src/lib/effect-solid.ts.module",
             ":src/lib/focus-trap.test.ts.module",
             ":src/lib/focus-trap.ts.module",
             ":src/lib/fuzzy.test.ts.module",
@@ -5485,6 +5503,7 @@ MODULES = {
             ":src/lib/spsc-ring-wake.ts.module",
             ":src/lib/storage-names.test.ts.module",
             ":src/lib/storage-names.ts.module",
+            ":src/lib/submission.test.ts.module",
             ":src/lib/submission.ts.module",
             ":src/lib/task-wake.test.ts.module",
             ":src/lib/task-wake.ts.module",
@@ -9991,6 +10010,7 @@ TYPE_INPUTS = {
             "src/lib/display-serial.test.ts",
             "src/lib/display-serial.ts",
             "src/lib/e2e-wasm-module.ts",
+            "src/lib/effect-solid.ts",
             "src/lib/focus-trap.test.ts",
             "src/lib/focus-trap.ts",
             "src/lib/fuzzy.test.ts",
@@ -10015,6 +10035,7 @@ TYPE_INPUTS = {
             "src/lib/spsc-ring-wake.ts",
             "src/lib/storage-names.test.ts",
             "src/lib/storage-names.ts",
+            "src/lib/submission.test.ts",
             "src/lib/submission.ts",
             "src/lib/task-wake.test.ts",
             "src/lib/task-wake.ts",

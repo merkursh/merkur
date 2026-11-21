@@ -2,6 +2,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'bun:te
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 
+import { type Answer, DONE, refused } from '../lib/submission';
+
 const storage = new Map<string, string>();
 const descriptors = new Map<string, PropertyDescriptor | undefined>();
 let deleteFailure = false,
@@ -125,30 +127,32 @@ for (const failure of ['server', 'browser'] as const) {
   });
 }
 
-test('failed disable reaches the Settings error slot and releases its busy state', async () => {
+test('a failed disable answers with the Settings error and leaves notifications on', async () => {
   deleteFailure = true;
   unsubscribeFailure = true;
+  // The switch's send, as TerminalSettings hands it to `createSubmission`, which
+  // owns the busy state and the error slot (lib/submission.test.ts).
   const source = readFileSync(new URL('../screens/TerminalSettings.tsx', import.meta.url), 'utf8');
-  const start = source.indexOf('  async function changeNotifications(');
-  const end = source.indexOf('\n  }\n', start);
-  if (start < 0 || end < start) throw new Error('missing notification action');
-  let error = '',
-    busy = false;
+  const start = source.indexOf('createSubmission(async (enabled: boolean) => {');
+  const end = source.indexOf('\n  });\n', start);
+  if (start < 0 || end < start) throw new Error('missing notification send');
+  const send = source.slice(start + 'createSubmission('.length, end + 4);
+  const program = new Bun.Transpiler({ loader: 'ts' }).transformSync(`expose(${send});`);
+  const sends: Array<(enabled: boolean) => Promise<Answer<string>>> = [];
   const context = {
-    notificationChanging: false,
     NOTIFICATION_CHANGE_ERROR: 'Could not change notifications. Try again.',
-    setNotificationBusy: (value: boolean) => {
-      busy = value;
-    },
-    setNotificationError: (value: string) => {
-      error = value;
-    },
+    DONE,
+    refused,
     props: { onTerminalNotificationsDisable: () => disableTerminalNotifications('token') },
+    expose: (send: (enabled: boolean) => Promise<Answer<string>>) => sends.push(send),
   };
-  const program = new Bun.Transpiler({ loader: 'ts' }).transformSync(source.slice(start, end + 4));
-  await runInNewContext(`${program}\nchangeNotifications(false);`, context);
-  expect(error).toBe(context.NOTIFICATION_CHANGE_ERROR);
-  expect(busy).toBe(false);
+  runInNewContext(program, context);
+  const [change] = sends;
+  if (change === undefined) throw new Error('the send did not evaluate');
+  expect(await change(false)).toEqual({
+    kind: 'refused',
+    failure: context.NOTIFICATION_CHANGE_ERROR,
+  });
   expect(loadTerminalNotificationState()).toBe('enabled');
 });
 
