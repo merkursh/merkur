@@ -37,8 +37,6 @@
   "apps/web/src/perf/perf-ring.ts": 2,
   "apps/web/src/perf/terminal-latency.ts": 1,
   "apps/web/src/screens/ChangePasswordForm.tsx": 2,
-  "apps/web/src/screens/CreateBoxDialog.tsx": 1,
-  "apps/web/src/screens/DaemonLinkApprovalDialog.tsx": 1,
   "apps/web/src/screens/DeleteAccountForm.tsx": 2,
   "apps/web/src/screens/KeyboardPreferencesEditor.tsx": 5,
   "apps/web/src/terminal-worker.ts": 2,
