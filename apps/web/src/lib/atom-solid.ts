@@ -2,19 +2,17 @@
  * The Effect Atom <-> Solid bridge.
  *
  * Upstream `@effect/atom-solid` is built on `createComputed`, `createResource`
- * and `Context.Provider`, all of which Solid 2 removed, so the hooks this app
- * uses live here instead. The contract is unchanged: one registry per owner
- * subtree, atoms read through Solid accessors, and every mount or subscription
- * released through Solid cleanup.
+ * and `Context.Provider`, all of which Solid 2 removed, and its peer range
+ * excludes Solid 2, so the hooks this app uses live here instead. The contract
+ * is unchanged: one registry per owner subtree, atoms read through Solid
+ * accessors, and every mount or subscription released through Solid cleanup.
  *
- * Two Solid 2 details shape the implementation:
- *
- * - Effects no longer run during creation, so `useAtomValue` seeds its signal
- *   synchronously from the registry. Without the seed, the first read of a
- *   freshly created accessor would return a placeholder until the first flush.
- * - Registry callbacks write the mirror signal from inside the effect's apply
- *   phase, which is an owned scope. That is exactly what `ownedWrite` marks: the
- *   signal is hook-internal state, not app state written from a computation.
+ * An atom is an external push source to Solid, and `from()` is Solid's own
+ * primitive for one: a memo over a registry subscription keeps the latest value
+ * the registry published, re-subscribes when the memo selects a different atom,
+ * and closes the subscription when it re-runs or its owner goes. The
+ * subscription delivers the current value as it is made, which `from()` serves
+ * without a loading frame, so a fresh accessor reads the atom at once.
  */
 import type * as Atom from 'effect/reactivity/Atom';
 import * as AtomRegistry from 'effect/reactivity/AtomRegistry';
@@ -23,10 +21,10 @@ import {
   createComponent,
   createContext,
   createEffect,
-  createSignal,
+  createMemo,
   type Element,
+  from,
   onCleanup,
-  untrack,
   useContext,
 } from 'solid-js';
 
@@ -59,39 +57,22 @@ export const RegistryProvider = (props: { readonly children?: Element }): Elemen
 };
 
 /**
- * Holds the atom value behind an object so the signal never sees a bare
- * function. Solid reserves function arguments for the derived `createSignal(fn)`
- * form and types the value overload as `Exclude<T, Function>`, which an opaque
- * atom value cannot satisfy; boxing keeps a function-valued atom from being run
- * as a compute without casting the generic away.
- */
-interface AtomBox<A> {
-  readonly value: A;
-}
-
-/** Compares boxes by the value they carry, so a republished identical value is not a change. */
-const sameAtomValue = <A>(a: AtomBox<A>, b: AtomBox<A>): boolean => a.value === b.value;
-
-/**
  * Subscribes to an atom in the current registry and exposes it as a Solid
  * accessor. Re-subscribes when the thunk selects a different atom.
  */
 export const useAtomValue = <A>(atom: () => Atom.Atom<A>): Accessor<A> => {
   const registry = useContext(RegistryContext);
-  const [box, setBox] = createSignal<AtomBox<A>>(
-    { value: untrack(() => registry.get(atom())) },
-    { ownedWrite: true, equals: sameAtomValue },
-  );
-  createEffect(atom, (current) =>
-    registry.subscribe(current, (next) => setBox({ value: next }), SUBSCRIBE_IMMEDIATE),
-  );
-  return () => box().value;
+  return createMemo(() => {
+    const current = atom();
+    return from<A>((next) => registry.subscribe(current, next, SUBSCRIBE_IMMEDIATE));
+  });
 };
 
 /**
  * Keeps an atom mounted for the lifetime of the current owner without reading
  * it. Used for atoms that are pure machinery — the device-event recovery loop
- * publishes into other atoms and has no value anything renders.
+ * publishes into other atoms and has no value anything renders. The mount's
+ * release is the effect's cleanup.
  */
 export const useAtomMount = <A>(atom: () => Atom.Atom<A>): void => {
   const registry = useContext(RegistryContext);
