@@ -1775,15 +1775,11 @@ export function createAppController(): AppController {
     }
     if (nextName === device.name) return true;
 
-    try {
-      await deviceList.renameDevice(token, device.id, nextName);
-      if (selectedDevice()?.id === device.id) {
-        setSelectedDevice({ ...device, name: nextName });
-      }
-      return true;
-    } catch {
-      return false;
+    if (!(await deviceList.renameDevice(token, device.id, nextName))) return false;
+    if (selectedDevice()?.id === device.id) {
+      setSelectedDevice({ ...device, name: nextName });
     }
+    return true;
   }
 
   async function onDeviceRemove(device: Device): Promise<void> {

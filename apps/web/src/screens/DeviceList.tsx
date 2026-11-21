@@ -14,6 +14,7 @@ import {
   onSettled,
   Show,
   Switch,
+  untrack,
 } from 'solid-js';
 
 import type {
@@ -467,7 +468,10 @@ const DeviceList: Component<Props> = (props) => {
   }
 
   function removeDevice(device: Device): void {
+    // Closed, and committed, before the removal starts: an action holds every
+    // write made in the frame it starts in until it settles.
     setOpenMenuDeviceId(null);
+    flush();
     // The control that confirmed unmounts with the menu, and the menu's trigger
     // is unavailable while the removal runs. The row's own button stays focusable
     // through it, so the cursor stays on this row until its departure passes
@@ -840,16 +844,21 @@ const DeviceList: Component<Props> = (props) => {
   const departing = new Map<string, { readonly device: Device; readonly index: number }>();
   /** Ids whose exit is under way, so each row leaves once. */
   const leaving = new Set<string>();
-  const departureMotions = new Set<ReturnType<typeof animate>>();
+  /** Each running exit, by id, so a row that comes back can be stopped mid-exit. */
+  const departureMotions = new Map<string, ReturnType<typeof animate>>();
+  /** The rows below a departure, sliding into its place. */
+  const slideMotions = new Set<ReturnType<typeof animate>>();
   const dialogWatches = new Set<MutationObserver>();
   let disposed = false;
   onCleanup(() => {
     disposed = true;
-    for (const motion of departureMotions) motion.stop();
+    for (const motion of departureMotions.values()) motion.stop();
+    for (const motion of slideMotions) motion.stop();
     for (const watch of dialogWatches) watch.disconnect();
   });
   const [departuresSettled, setDeparturesSettled] = createSignal(0);
-  let shownRows: readonly Device[] = props.devices;
+  // The list as first shown: the baseline the next departure is measured from.
+  let shownRows: readonly Device[] = untrack(() => props.devices);
 
   const rows = createMemo((): readonly Device[] => {
     departuresSettled();
@@ -878,6 +887,11 @@ const DeviceList: Component<Props> = (props) => {
   });
 
   createEffect(rows, () => {
+    // Back while still leaving: a removal this browser showed at once, which
+    // the server refused. The row returns to its place as it was.
+    for (const id of leaving) {
+      if (!departing.has(id)) restoreDeparting(id);
+    }
     for (const id of departing.keys()) {
       if (leaving.has(id)) continue;
       const row = sectionEl.querySelector(`[data-device-row="${CSS.escape(id)}"]`);
@@ -914,12 +928,30 @@ const DeviceList: Component<Props> = (props) => {
       { duration: motionDuration(0.14), ease: OUT_EASE },
     );
     hintMotion([row], exit);
-    departureMotions.add(exit);
+    departureMotions.set(id, exit);
     const finished = (): void => {
-      departureMotions.delete(exit);
+      departureMotions.delete(id);
       settleDeparture(id, row);
     };
     exit.finished.then(finished, finished);
+  }
+
+  /** Stops a row's exit and puts it back: it is in the list again. */
+  function restoreDeparting(id: string): void {
+    leaving.delete(id);
+    // A stopped animation leaves `finished` unsettled, so the exit never settles.
+    departureMotions.get(id)?.stop();
+    departureMotions.delete(id);
+    const row = sectionEl.querySelector(`[data-device-row="${CSS.escape(id)}"]`);
+    if (!(row instanceof HTMLElement)) return;
+    delete row.dataset.departing;
+    row.style.pointerEvents = '';
+    const back = animate(
+      row,
+      { opacity: 1, transform: 'translateX(0px)' },
+      { duration: motionDuration(0.14), ease: OUT_EASE },
+    );
+    hintMotion([row], back);
   }
 
   /** Calls `then` once no modal surface is left in the document. */
@@ -969,9 +1001,9 @@ const DeviceList: Component<Props> = (props) => {
       if (Math.abs(delta) < 0.5) return;
       const slide = animate(survivor, { y: [delta, 0] }, springTransition(NAV_SPRING));
       hintMotion([survivor], slide, 'transform');
-      departureMotions.add(slide);
+      slideMotions.add(slide);
       const settle = (): void => {
-        departureMotions.delete(slide);
+        slideMotions.delete(slide);
       };
       slide.finished.then(settle, settle);
     });
@@ -1385,7 +1417,7 @@ const AddMachineFooter: Component<{
   let panelEl!: HTMLDivElement;
   let reveal: ReturnType<typeof animate> | null = null;
   onCleanup(() => reveal?.stop());
-  const [open, setOpen] = createSignal(!props.hasDevices);
+  const [open, setOpen] = createSignal(() => !props.hasDevices);
 
   return (
     <details

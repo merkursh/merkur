@@ -1,7 +1,16 @@
 import { createLogger } from '@merkur/logger';
 import type { Device, MachineUsage } from '@merkur/shared';
 import { Effect } from 'effect';
-import { type Accessor, createSignal, onCleanup, useContext } from 'solid-js';
+import {
+  type Accessor,
+  action,
+  createMemo,
+  createOptimistic,
+  createSignal,
+  onCleanup,
+  until,
+  useContext,
+} from 'solid-js';
 
 import { createLinkTokenEffect, deleteDevice, fetchServerRelease, renameDevice } from '../api';
 import type { DeviceListStatus } from '../hooks/device-events-atoms';
@@ -80,7 +89,8 @@ export interface DeviceListController {
   refreshLink(token: string): Promise<void>;
   /** Whether the machine was removed; a failure is already on the list. */
   removeDevice(token: string, deviceId: string): Promise<boolean>;
-  renameDevice(token: string, deviceId: string, name: string): Promise<void>;
+  /** Whether the machine was renamed; a failure is already on the list. */
+  renameDevice(token: string, deviceId: string, name: string): Promise<boolean>;
 }
 
 export function createDeviceListController(
@@ -90,7 +100,13 @@ export function createDeviceListController(
   // the atom registry, written by the recovery loop and read here. Solid keeps
   // only the state the loop has no opinion about.
   const registry = useContext(RegistryContext);
-  const devices = useAtomValue(() => devicesAtom);
+  const listedDevices = useAtomValue(() => devicesAtom);
+  /**
+   * The list as shown: what the registry holds, with a rename or removal this
+   * browser has sent shown at once. The guess is held until the registry
+   * itself says the same, and rolled back in place if the server refuses.
+   */
+  const [devices, setDevices] = createOptimistic<Device[]>(() => listedDevices());
   const browserPresence = useAtomValue(() => browserPresenceAtom);
   const deviceError = useAtomValue(() => deviceEventsErrorAtom);
   const deviceListStatus = useAtomValue(() => deviceListStatusAtom);
@@ -124,30 +140,39 @@ export function createDeviceListController(
     registry.subscribe(accountTelemetryAtom, (next) => options.onAccountTelemetryChanged(next)),
   );
 
-  const [deviceOperation, setDeviceOperation] = createSignal<DeviceOperation | null>(null);
+  /** The rename or removal in flight; one at a time, and it clears itself as it settles. */
+  const [deviceOperation, setDeviceOperation] = createOptimistic<DeviceOperation | null>(null);
   const [linkCommand, setLinkCommand] = createSignal('');
   const [machineUsage, setMachineUsage] = createSignal<MachineUsage | null>(null);
   let currentMachineUsage: MachineUsage | null = null;
   let linkAccessToken: string | null = null;
   let machineIds = '';
   const [linkCommandStatus, setLinkCommandStatus] = createSignal<LinkCommandStatus>('loading');
-  const [serverRelease, setServerRelease] = createSignal<string | null>(null);
+  const signedInUser = useAtomValue(() => deviceUserIdAtom);
+  /**
+   * The release the server runs, for the update badge: asked once per signed-in
+   * account, best-effort, and null until it answers or when it cannot.
+   */
+  const serverRelease = createMemo<string | null>(
+    () => {
+      if (signedInUser() === null) return null;
+      return fetchServerRelease().catch((error: unknown) => {
+        logger.warn('server_release_fetch_failed', { error: String(error) });
+        return null;
+      });
+    },
+    { loadingValue: null },
+  );
   let startGeneration = 0;
   // Solid 2 defers a setter's visibility to the next flush, so a signal read is
   // not a safe guard for control flow that writes and re-reads within a tick.
   // These plain mirrors carry the synchronous truth; the signals stay the
   // render-facing state.
   let currentLinkCommand = '';
-  let currentOperation: DeviceOperation | null = null;
 
   function publishLinkCommand(command: string): void {
     currentLinkCommand = command;
     setLinkCommand(command);
-  }
-
-  function publishOperation(operation: DeviceOperation | null): void {
-    currentOperation = operation;
-    setDeviceOperation(operation);
   }
 
   const linkRefresh = createLinkCommandRefresh({
@@ -213,14 +238,6 @@ export function createDeviceListController(
       publishLinkCommand('');
       setLinkCommandStatus('loading');
       const ready = startDeviceEvents(registry, token, userId);
-      if (serverRelease() === null) {
-        // Best-effort: the update badge is suppressed without it.
-        fetchServerRelease()
-          .then((release) => setServerRelease(release))
-          .catch((error: unknown) => {
-            logger.warn('server_release_fetch_failed', { error: String(error) });
-          });
-      }
       if (opts.refreshLink !== false) {
         linkAccessToken = token;
         // Fire-and-forget: the link command must not gate the device-list paint.
@@ -281,7 +298,6 @@ export function createDeviceListController(
     registry.set(deviceUserIdAtom, null);
     // The account this belonged to is gone, and so is anything it was told.
     publishDeviceEventsError(registry, '');
-    publishOperation(null);
     clearCachedDeviceList();
   }
 
@@ -304,55 +320,86 @@ export function createDeviceListController(
     }
   }
 
-  async function removeDevice(token: string, deviceId: string): Promise<boolean> {
-    if (currentOperation !== null) return false;
-    publishOperation({ deviceId, kind: 'remove' });
+  /** The request's own outcome: the list says the failure, and the row is back to retry. */
+  async function sent(
+    request: Promise<void>,
+    failure: 'device_delete_failed' | 'device_rename_failed',
+    deviceId: string,
+  ): Promise<boolean> {
     try {
-      await deleteDevice(token, deviceId);
-      // Rebase on the registry rather than the Solid mirror: a device-events
-      // update may have landed during the await and not flushed yet.
-      applyLocalDeviceChange(
-        registry,
-        registry.get(devicesAtom).filter((device) => device.id !== deviceId),
-      );
-      registry.set(deviceEventsErrorAtom, '');
+      await request;
       return true;
     } catch (error) {
-      // Handled here, in full: the list shows the failure, and the row it
-      // names is still there to hold again.
-      logger.warn('device_delete_failed', { error: String(error), deviceId });
+      logger.warn(failure, { error: String(error), deviceId });
+      return false;
+    }
+  }
+
+  const removal = action(function* (token: string, deviceId: string) {
+    setDeviceOperation({ deviceId, kind: 'remove' });
+    setDevices((shown) => shown.filter((device) => device.id !== deviceId));
+    const removed: boolean = yield sent(
+      deleteDevice(token, deviceId),
+      'device_delete_failed',
+      deviceId,
+    );
+    if (!removed) {
       registry.set(
         deviceEventsErrorAtom,
         'Unable to remove that machine. Check your connection, then try again.',
       );
       return false;
-    } finally {
-      publishOperation(null);
     }
-  }
+    // Rebased on the registry, which device events may have moved meanwhile.
+    applyLocalDeviceChange(
+      registry,
+      registry.get(devicesAtom).filter((device) => device.id !== deviceId),
+    );
+    registry.set(deviceEventsErrorAtom, '');
+    // Held until the registry's list reaches the screen, so the guess is never
+    // dropped for a frame before the truth replaces it.
+    yield until(() => !listedDevices().some((device) => device.id === deviceId));
+    return true;
+  });
 
-  async function renameLinkedDevice(token: string, deviceId: string, name: string): Promise<void> {
-    if (currentOperation !== null) return;
-    publishOperation({ deviceId, kind: 'rename' });
-    try {
-      await renameDevice(token, deviceId, name);
-      applyLocalDeviceChange(
-        registry,
-        registry
-          .get(devicesAtom)
-          .map((device) => (device.id === deviceId ? { ...device, name } : device)),
-      );
-      registry.set(deviceEventsErrorAtom, '');
-    } catch (error) {
-      logger.warn('device_rename_failed', { error: String(error), deviceId });
+  const rename = action(function* (token: string, deviceId: string, name: string) {
+    setDeviceOperation({ deviceId, kind: 'rename' });
+    setDevices((shown) =>
+      shown.map((device) => (device.id === deviceId ? { ...device, name } : device)),
+    );
+    const renamed: boolean = yield sent(
+      renameDevice(token, deviceId, name),
+      'device_rename_failed',
+      deviceId,
+    );
+    if (!renamed) {
       registry.set(
         deviceEventsErrorAtom,
         'Unable to rename that machine. Check your connection, then try again.',
       );
-      throw error;
-    } finally {
-      publishOperation(null);
+      return false;
     }
+    applyLocalDeviceChange(
+      registry,
+      registry
+        .get(devicesAtom)
+        .map((device) => (device.id === deviceId ? { ...device, name } : device)),
+    );
+    registry.set(deviceEventsErrorAtom, '');
+    yield until(() =>
+      listedDevices().some((device) => device.id === deviceId && device.name === name),
+    );
+    return true;
+  });
+
+  function removeDevice(token: string, deviceId: string): Promise<boolean> {
+    if (deviceOperation() !== null) return Promise.resolve(false);
+    return removal(token, deviceId);
+  }
+
+  function renameLinkedDevice(token: string, deviceId: string, name: string): Promise<boolean> {
+    if (deviceOperation() !== null) return Promise.resolve(false);
+    return rename(token, deviceId, name);
   }
 
   return {

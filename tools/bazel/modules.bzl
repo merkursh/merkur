@@ -4076,11 +4076,8 @@ MODULES = {
         "src/screens/RenameDeviceDialog.tsx": [
             "//apps/web:node_modules/solid-js",
             ":package.json.module",
-            ":src/components/BusyLabel.tsx.module",
             ":src/components/MessageSlot.tsx.module",
             ":src/components/overlay-controls.ts.module",
-            ":src/lib/aria.ts.module",
-            ":src/lib/submission.ts.module",
             ":tsconfig.json.module",
         ],
         "src/screens/SessionSettings.test.ts": [
