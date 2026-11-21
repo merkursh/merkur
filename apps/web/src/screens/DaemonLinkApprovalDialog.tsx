@@ -1,12 +1,4 @@
-import {
-  action,
-  type Component,
-  createEffect,
-  createMemo,
-  createOptimistic,
-  createSignal,
-  Show,
-} from 'solid-js';
+import { type Component, createEffect, createMemo, Show } from 'solid-js';
 
 import type { DaemonLinkApprovalOutcome } from '../auth/daemon-link-workflow';
 import BusyLabel from '../components/BusyLabel';
@@ -14,6 +6,7 @@ import MessageSlot from '../components/MessageSlot';
 import { OVERLAY_AUTOFOCUS_ATTRIBUTE, type OverlayControls } from '../components/overlay-controls';
 import { truncatedTooltip } from '../components/truncated';
 import { ariaBool } from '../lib/aria';
+import { type Answer, createSubmission, DONE, refused } from '../lib/submission';
 
 const DESCRIPTION_ID = 'daemon-link-approval-description';
 const ERROR_ID = 'daemon-link-approval-error';
@@ -43,33 +36,30 @@ type Preview =
 
 const LOADING: Preview = { k: 'loading' };
 
-/** The fields an empty-field error is about, so each is marked and linked to it. */
-interface Missing {
+/** What a refusal says, and the fields an empty-field one is about, each marked and linked to it. */
+interface Refusal {
+  readonly message: string;
   readonly code: boolean;
   readonly password: boolean;
 }
 
-const NONE_MISSING: Missing = { code: false, password: false };
-
-/** What each outcome leaves in the error slot. */
-const OUTCOME_ERROR: Record<DaemonLinkApprovalOutcome, string> = {
-  approved: '',
-  machine_limit_reached: MACHINE_LIMIT_ERROR,
-  failed: APPROVAL_FAILED_ERROR,
+/** What each refused outcome says; an approval says nothing. */
+const OUTCOME_ANSWER: Record<DaemonLinkApprovalOutcome, Answer<Refusal>> = {
+  approved: DONE,
+  machine_limit_reached: refused({ message: MACHINE_LIMIT_ERROR, code: false, password: false }),
+  failed: refused({ message: APPROVAL_FAILED_ERROR, code: false, password: false }),
 };
 
 const DaemonLinkApprovalDialog: Component<Props> = (props) => {
   let codeInputEl: HTMLInputElement | undefined;
   let passwordInputEl: HTMLInputElement | undefined;
   let cancelEl!: HTMLButtonElement;
-  /** True from the press until the approval settles; reverts by itself when it does. */
-  const [pending, setPending] = createOptimistic(false);
-  /** The last attempt's error, which the next attempt replaces as it settles. */
-  const [failure, setFailure] = createSignal('');
-  const [attempt, setAttempt] = createSignal(0);
-  const [missingFields, setMissingFields] = createSignal<Missing>(NONE_MISSING);
-  const error = (): string => (pending() ? '' : failure());
-  const missing = (): Missing => (pending() ? NONE_MISSING : missingFields());
+  const approve = createSubmission(
+    async (code: string, password: string) => OUTCOME_ANSWER[await props.onApprove(code, password)],
+  );
+  const pending = approve.pending;
+  const error = (): string => approve.failure()?.message ?? '';
+  const missing = (field: 'code' | 'password'): boolean => approve.failure()?.[field] === true;
 
   /**
    * The machine a linked code names, before anything is asked for. The preview
@@ -110,24 +100,17 @@ const DaemonLinkApprovalDialog: Component<Props> = (props) => {
     props.controls.setBusy(busy);
   });
 
-  const approve = action(function* (code: string, password: string) {
-    setPending(true);
-    const outcome: DaemonLinkApprovalOutcome = yield props.onApprove(code, password);
-    setMissingFields(NONE_MISSING);
-    setFailure(OUTCOME_ERROR[outcome]);
-    setAttempt((count) => count + 1);
-    return outcome === 'approved';
-  });
-
   function submit(event: SubmitEvent): void {
     event.preventDefault();
     if (pending() || awaitingPreview() || passwordInputEl === undefined) return;
     const code = props.code ?? codeInputEl?.value.trim() ?? '';
     const password = passwordInputEl.value;
     if (code.length === 0 || password.length === 0) {
-      setMissingFields({ code: code.length === 0, password: password.length === 0 });
-      setFailure(props.code === null ? CODE_AND_PASSWORD_REQUIRED_ERROR : PASSWORD_REQUIRED_ERROR);
-      setAttempt((count) => count + 1);
+      approve.refuse({
+        message: props.code === null ? CODE_AND_PASSWORD_REQUIRED_ERROR : PASSWORD_REQUIRED_ERROR,
+        code: code.length === 0,
+        password: password.length === 0,
+      });
       (code.length === 0 ? codeInputEl : passwordInputEl)?.focus();
       return;
     }
@@ -136,8 +119,8 @@ const DaemonLinkApprovalDialog: Component<Props> = (props) => {
     if (codeInputEl !== undefined) codeInputEl.value = '';
     passwordInputEl.value = '';
     const field = codeInputEl ?? passwordInputEl;
-    void approve(code, password).then((approved) => {
-      if (approved) props.controls.dismiss();
+    void approve.submit(code, password).then((answer) => {
+      if (answer.kind === 'done') props.controls.dismiss();
       else field.focus();
     });
   }
@@ -162,7 +145,7 @@ const DaemonLinkApprovalDialog: Component<Props> = (props) => {
         <MessageSlot
           id={DESCRIPTION_ID}
           errorId={ERROR_ID}
-          attempt={attempt()}
+          attempt={approve.attempt()}
           error={error()}
           reserve={[
             props.code === null ? CODE_AND_PASSWORD_REQUIRED_ERROR : PASSWORD_REQUIRED_ERROR,
@@ -206,8 +189,8 @@ const DaemonLinkApprovalDialog: Component<Props> = (props) => {
             ref={codeInputEl}
             readonly={pending()}
             aria-disabled={ariaBool(pending())}
-            aria-invalid={missing().code ? 'true' : undefined}
-            aria-describedby={missing().code ? ERROR_ID : undefined}
+            aria-invalid={missing('code') ? 'true' : undefined}
+            aria-describedby={missing('code') ? ERROR_ID : undefined}
             autocomplete="off"
             autocapitalize="off"
             spellcheck={false}
@@ -225,8 +208,8 @@ const DaemonLinkApprovalDialog: Component<Props> = (props) => {
             type="password"
             readonly={pending()}
             aria-disabled={ariaBool(pending())}
-            aria-invalid={missing().password ? 'true' : undefined}
-            aria-describedby={missing().password ? ERROR_ID : undefined}
+            aria-invalid={missing('password') ? 'true' : undefined}
+            aria-describedby={missing('password') ? ERROR_ID : undefined}
             autocomplete="current-password"
             class="field"
             {...(props.code === null ? {} : { [OVERLAY_AUTOFOCUS_ATTRIBUTE]: '' })}

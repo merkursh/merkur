@@ -1,19 +1,11 @@
-import {
-  action,
-  type Component,
-  createEffect,
-  createOptimistic,
-  createSignal,
-  Match,
-  onSettled,
-  Switch,
-} from 'solid-js';
+import { type Component, createEffect, Match, onSettled, Switch } from 'solid-js';
 
 import type { BoxAccess } from '../api';
 import BusyLabel from '../components/BusyLabel';
 import MessageSlot from '../components/MessageSlot';
 import { OVERLAY_AUTOFOCUS_ATTRIBUTE, type OverlayControls } from '../components/overlay-controls';
 import { ariaBool } from '../lib/aria';
+import { createSubmission, DONE, refused } from '../lib/submission';
 
 /**
  * Creates a box, which becomes its own machine in the device list.
@@ -177,28 +169,20 @@ const JoinWaitlist: Component<{
   onJoin(): Promise<boolean>;
 }> = (props) => {
   let joinEl!: HTMLButtonElement;
-  /** True from the press until the request settles; reverts by itself when it does. */
-  const [pending, setPending] = createOptimistic(false);
-  /** The last attempt's error, which the next attempt replaces as it settles. */
-  const [failure, setFailure] = createSignal('');
-  const [attempt, setAttempt] = createSignal(0);
-  const error = (): string => (pending() ? '' : failure());
+  // On success the account's standing changes and the dialog becomes the
+  // waitlist notice by itself, which takes focus as it mounts; only a failure
+  // needs saying here.
+  const join = createSubmission(async () =>
+    (await props.onJoin()) ? DONE : refused(WAITLIST_FAILED_ERROR),
+  );
+  const pending = join.pending;
+  const error = (): string => join.failure() ?? '';
   // A dialog busy with its request holds off being dismissed.
   createEffect(pending, (busy) => {
     props.controls.setBusy(busy);
   });
 
   onSettled(() => claimFocus(joinEl));
-
-  // On success the account's standing changes and the dialog becomes the
-  // waitlist notice by itself, which takes focus as it mounts; only a failure
-  // needs saying here.
-  const join = action(function* () {
-    setPending(true);
-    const joined: boolean = yield props.onJoin();
-    setFailure(joined ? '' : WAITLIST_FAILED_ERROR);
-    setAttempt((count) => count + 1);
-  });
 
   return (
     <div class="dialog">
@@ -212,7 +196,7 @@ const JoinWaitlist: Component<{
         <MessageSlot
           id={DESCRIPTION_ID}
           errorId={ERROR_ID}
-          attempt={attempt()}
+          attempt={join.attempt()}
           error={error()}
           reserve={[WAITLIST_FAILED_ERROR]}
           class="text-[12.5px] leading-[1.55] text-meta"
@@ -239,7 +223,7 @@ const JoinWaitlist: Component<{
           aria-busy={ariaBool(pending())}
           aria-disabled={ariaBool(pending())}
           onClick={() => {
-            if (!pending()) void join();
+            if (!pending()) void join.submit();
           }}
           class="btn-primary"
           {...{ [OVERLAY_AUTOFOCUS_ATTRIBUTE]: '' }}
@@ -265,12 +249,11 @@ const CreateBoxForm: Component<{
 }> = (props) => {
   let nameInputEl!: HTMLInputElement;
   let passwordInputEl!: HTMLInputElement;
-  /** True from the press until the box is created or refused; reverts by itself when it settles. */
-  const [pending, setPending] = createOptimistic(false);
-  /** The last attempt's error, which the next attempt replaces as it settles. */
-  const [failure, setFailure] = createSignal('');
-  const [attempt, setAttempt] = createSignal(0);
-  const error = (): string => (pending() ? '' : failure());
+  const create = createSubmission(async (boxId: string, password: string) =>
+    (await props.onCreate(boxId, password)) ? DONE : refused(CREATE_FAILED_ERROR),
+  );
+  const pending = create.pending;
+  const error = (): string => create.failure() ?? '';
   const locked = (): boolean => pending() || props.checking;
   const nameInvalid = (): boolean => error() === BOX_NAME_ERROR;
   const passwordInvalid = (): boolean => error() === PASSWORD_REQUIRED_ERROR;
@@ -286,17 +269,8 @@ const CreateBoxForm: Component<{
     props.controls.setBusy(busy);
   });
 
-  const create = action(function* (boxId: string, password: string) {
-    setPending(true);
-    const created: boolean = yield props.onCreate(boxId, password);
-    setFailure(created ? '' : CREATE_FAILED_ERROR);
-    setAttempt((count) => count + 1);
-    return created;
-  });
-
   function refuse(message: string, field: HTMLInputElement): void {
-    setFailure(message);
-    setAttempt((count) => count + 1);
+    create.refuse(message);
     field.focus();
   }
 
@@ -316,8 +290,8 @@ const CreateBoxForm: Component<{
     // Clear the password from the DOM before the request; the approval workflow
     // wipes the derived root bytes on every exit.
     passwordInputEl.value = '';
-    void create(boxId, password).then((created) => {
-      if (created) props.controls.dismiss();
+    void create.submit(boxId, password).then((answer) => {
+      if (answer.kind === 'done') props.controls.dismiss();
       else passwordInputEl.focus();
     });
   }
@@ -334,7 +308,7 @@ const CreateBoxForm: Component<{
         <MessageSlot
           id={DESCRIPTION_ID}
           errorId={ERROR_ID}
-          attempt={attempt()}
+          attempt={create.attempt()}
           error={error()}
           reserve={[
             FORM_DESCRIPTION,

@@ -3611,6 +3611,11 @@ MODULES = {
             ":package.json.module",
             ":tsconfig.json.module",
         ],
+        "src/lib/submission.ts": [
+            "//apps/web:node_modules/solid-js",
+            ":package.json.module",
+            ":tsconfig.json.module",
+        ],
         "src/lib/task-wake.test.ts": [
             ":package.json.module",
             ":src/lib/task-wake.ts.module",
@@ -3931,6 +3936,7 @@ MODULES = {
             ":src/lib/api-error.ts.module",
             ":src/lib/aria.ts.module",
             ":src/lib/motion.ts.module",
+            ":src/lib/submission.ts.module",
             ":tsconfig.json.module",
         ],
         "src/screens/CreateBoxDialog.tsx": [
@@ -3940,6 +3946,7 @@ MODULES = {
             ":src/components/MessageSlot.tsx.module",
             ":src/components/overlay-controls.ts.module",
             ":src/lib/aria.ts.module",
+            ":src/lib/submission.ts.module",
             ":tsconfig.json.module",
         ],
         "src/screens/DaemonLinkApprovalDialog.tsx": [
@@ -3950,6 +3957,7 @@ MODULES = {
             ":src/components/overlay-controls.ts.module",
             ":src/components/truncated.ts.module",
             ":src/lib/aria.ts.module",
+            ":src/lib/submission.ts.module",
             ":tsconfig.json.module",
         ],
         "src/screens/DeleteAccountForm.tsx": [
@@ -3961,6 +3969,7 @@ MODULES = {
             ":src/lib/api-error.ts.module",
             ":src/lib/aria.ts.module",
             ":src/lib/motion.ts.module",
+            ":src/lib/submission.ts.module",
             ":tsconfig.json.module",
         ],
         "src/screens/DeviceList.tsx": [
@@ -4042,6 +4051,7 @@ MODULES = {
             ":src/components/MessageSlot.tsx.module",
             ":src/components/overlay-controls.ts.module",
             ":src/lib/aria.ts.module",
+            ":src/lib/submission.ts.module",
             ":tsconfig.json.module",
         ],
         "src/screens/SessionSettings.test.ts": [
@@ -5475,6 +5485,7 @@ MODULES = {
             ":src/lib/spsc-ring-wake.ts.module",
             ":src/lib/storage-names.test.ts.module",
             ":src/lib/storage-names.ts.module",
+            ":src/lib/submission.ts.module",
             ":src/lib/task-wake.test.ts.module",
             ":src/lib/task-wake.ts.module",
             ":src/lib/transport-autotuner.test.ts.module",
@@ -10004,6 +10015,7 @@ TYPE_INPUTS = {
             "src/lib/spsc-ring-wake.ts",
             "src/lib/storage-names.test.ts",
             "src/lib/storage-names.ts",
+            "src/lib/submission.ts",
             "src/lib/task-wake.test.ts",
             "src/lib/task-wake.ts",
             "src/lib/transport-autotuner.test.ts",

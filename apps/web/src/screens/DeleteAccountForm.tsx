@@ -1,12 +1,4 @@
-import {
-  action,
-  type Component,
-  createOptimistic,
-  createSignal,
-  onCleanup,
-  onSettled,
-  Show,
-} from 'solid-js';
+import { type Component, createSignal, onCleanup, onSettled, Show } from 'solid-js';
 
 import { warmAccountOpaque } from '../auth/account-opaque';
 import BusyLabel from '../components/BusyLabel';
@@ -14,6 +6,7 @@ import MessageSlot from '../components/MessageSlot';
 import { isApiError } from '../lib/api-error';
 import { ariaBool } from '../lib/aria';
 import { revealDisclosure } from '../lib/motion';
+import { ABANDONED, type Answer, createSubmission, done, refused } from '../lib/submission';
 
 interface Props {
   readonly username: string | null;
@@ -31,12 +24,6 @@ interface Refusal {
   readonly message: string;
   readonly passwordRefused: boolean;
 }
-
-type Outcome =
-  | { readonly kind: 'scheduled'; readonly due: number }
-  | { readonly kind: 'refused'; readonly refusal: Refusal }
-  /** Closed, or left, before the answer: nothing to say. */
-  | { readonly kind: 'abandoned' };
 
 /** The refusal for an API answer's status, or for no answer at all (`null`). */
 function refusalOf(status: number | null): Refusal {
@@ -74,14 +61,19 @@ const ERROR_ID = 'delete-account-error';
  * way back is simply to sign in again.
  */
 const DeleteAccountForm: Component<Props> = (props) => {
+  /** Resolves with the instant the erasure falls due. */
+  const schedule = createSubmission(
+    async (password: string, signal: AbortSignal): Promise<Answer<Refusal, number>> => {
+      try {
+        return done(await props.onDeleteAccount(password, signal));
+      } catch (cause) {
+        if (signal.aborted) return ABANDONED;
+        return refused(refusalOf(isApiError(cause) ? cause.status : null));
+      }
+    },
+  );
   const [open, setOpen] = createSignal(false);
-  /** True from the press until the request settles; reverts by itself when it does. */
-  const [pending, setPending] = createOptimistic(false);
-  /** The last attempt's refusal, which the next attempt replaces as it settles. */
-  const [failure, setFailure] = createSignal<Refusal | null>(null);
-  const [attempt, setAttempt] = createSignal(0);
   const [scheduledFor, setScheduledFor] = createSignal<number | null>(null);
-  const shownFailure = (): Refusal | null => (pending() ? null : failure());
   /** The request in flight: closing the form, or leaving the screen, abandons it. */
   let request: AbortController | null = null;
   let toggleEl!: HTMLButtonElement;
@@ -94,29 +86,8 @@ const DeleteAccountForm: Component<Props> = (props) => {
       return;
     }
     warmAccountOpaque();
-    setFailure(null);
+    schedule.clear();
     setOpen(true);
-  }
-
-  const schedule = action(function* (password: string, signal: AbortSignal) {
-    setPending(true);
-    const outcome: Outcome = yield requestDeletion(password, signal);
-    if (outcome.kind === 'scheduled') {
-      setScheduledFor(outcome.due);
-      setOpen(false);
-    }
-    if (outcome.kind === 'refused') setFailure(outcome.refusal);
-    setAttempt((count) => count + 1);
-    return outcome.kind === 'scheduled';
-  });
-
-  async function requestDeletion(password: string, signal: AbortSignal): Promise<Outcome> {
-    try {
-      return { kind: 'scheduled', due: await props.onDeleteAccount(password, signal) };
-    } catch (cause) {
-      if (signal.aborted) return { kind: 'abandoned' };
-      return { kind: 'refused', refusal: refusalOf(isApiError(cause) ? cause.status : null) };
-    }
   }
 
   function submit(event: SubmitEvent & { currentTarget: HTMLFormElement }): void {
@@ -127,9 +98,12 @@ const DeleteAccountForm: Component<Props> = (props) => {
     if (typeof password !== 'string') return;
     const controller = new AbortController();
     request = controller;
-    void schedule(password, controller.signal).then((scheduled) => {
+    void schedule.submit(password, controller.signal).then((answer) => {
       request = null;
-      if (scheduled) form.reset();
+      if (answer.kind !== 'done') return;
+      form.reset();
+      setScheduledFor(answer.value);
+      setOpen(false);
     });
   }
 
@@ -168,13 +142,13 @@ const DeleteAccountForm: Component<Props> = (props) => {
             <Show when={open()}>
               <DeleteFields
                 username={props.username}
-                pending={pending()}
-                error={shownFailure()?.message ?? ''}
-                passwordRefused={shownFailure()?.passwordRefused === true}
-                attempt={attempt()}
+                pending={schedule.pending()}
+                error={schedule.failure()?.message ?? ''}
+                passwordRefused={schedule.failure()?.passwordRefused === true}
+                attempt={schedule.attempt()}
                 onPasswordInput={() => {
                   // A corrected password is no longer the one refused.
-                  if (failure()?.passwordRefused === true) setFailure(null);
+                  if (schedule.failure()?.passwordRefused === true) schedule.clear();
                 }}
                 onSubmit={submit}
               />

@@ -1,10 +1,11 @@
 import type { Device } from '@merkur/shared';
-import { action, type Component, createEffect, createOptimistic, createSignal } from 'solid-js';
+import { type Component, createEffect, createSignal } from 'solid-js';
 
 import BusyLabel from '../components/BusyLabel';
 import MessageSlot from '../components/MessageSlot';
 import { OVERLAY_AUTOFOCUS_ATTRIBUTE, type OverlayControls } from '../components/overlay-controls';
 import { ariaBool } from '../lib/aria';
+import { createSubmission, DONE, refused } from '../lib/submission';
 
 const NAME_REQUIRED_ERROR = 'Enter a machine name.';
 const CHANGE_FAILED_ERROR =
@@ -20,24 +21,15 @@ const RenameDeviceDialog: Component<Props> = (props) => {
   let primaryEl!: HTMLButtonElement;
   let renameInputEl: HTMLInputElement | undefined;
   const [name, setName] = createSignal(() => props.device.name);
-  /** True from the press until the rename settles; reverts by itself when it does. */
-  const [submitting, setSubmitting] = createOptimistic(false);
-  /** The last attempt's error, which the next attempt replaces as it settles. */
-  const [failure, setFailure] = createSignal('');
-  const [attempt, setAttempt] = createSignal(0);
-  const error = (): string => (submitting() ? '' : failure());
+  const rename = createSubmission(async (device: Device, nextName: string) =>
+    (await props.onRename(device, nextName)) ? DONE : refused(CHANGE_FAILED_ERROR),
+  );
+  const submitting = rename.pending;
+  const error = (): string => rename.failure() ?? '';
   const nameInvalid = (): boolean => error() === NAME_REQUIRED_ERROR;
   // A dialog busy with its rename holds off being dismissed.
   createEffect(submitting, (busy) => {
     props.controls.setBusy(busy);
-  });
-
-  const rename = action(function* (device: Device, nextName: string) {
-    setSubmitting(true);
-    const renamed: boolean = yield props.onRename(device, nextName);
-    setFailure(renamed ? '' : CHANGE_FAILED_ERROR);
-    setAttempt((count) => count + 1);
-    return renamed;
   });
 
   function submit(event: SubmitEvent): void {
@@ -45,13 +37,12 @@ const RenameDeviceDialog: Component<Props> = (props) => {
     if (submitting()) return;
     const nextName = name().trim();
     if (nextName.length === 0) {
-      setFailure(NAME_REQUIRED_ERROR);
-      setAttempt((count) => count + 1);
+      rename.refuse(NAME_REQUIRED_ERROR);
       renameInputEl?.focus();
       return;
     }
-    void rename(props.device, nextName).then((renamed) => {
-      if (renamed) props.controls.dismiss();
+    void rename.submit(props.device, nextName).then((answer) => {
+      if (answer.kind === 'done') props.controls.dismiss();
       else primaryEl.focus();
     });
   }
@@ -68,7 +59,7 @@ const RenameDeviceDialog: Component<Props> = (props) => {
         <MessageSlot
           id="rename-device-description"
           errorId="rename-device-error"
-          attempt={attempt()}
+          attempt={rename.attempt()}
           error={error()}
           reserve={[NAME_REQUIRED_ERROR, CHANGE_FAILED_ERROR]}
           class="text-[12.5px] leading-[1.55] text-meta"

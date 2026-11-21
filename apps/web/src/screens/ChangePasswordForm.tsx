@@ -1,12 +1,4 @@
-import {
-  action,
-  type Component,
-  createOptimistic,
-  createSignal,
-  onCleanup,
-  onSettled,
-  Show,
-} from 'solid-js';
+import { type Component, createSignal, onCleanup, onSettled, Show } from 'solid-js';
 
 import { warmAccountOpaque } from '../auth/account-opaque';
 import { accountPasswordPolicyError } from '../auth/password-policy';
@@ -15,6 +7,7 @@ import MessageSlot from '../components/MessageSlot';
 import { isApiError } from '../lib/api-error';
 import { ariaBool } from '../lib/aria';
 import { revealDisclosure } from '../lib/motion';
+import { ABANDONED, type Answer, createSubmission, DONE, refused } from '../lib/submission';
 
 interface Props {
   readonly username: string | null;
@@ -36,12 +29,6 @@ interface Failure {
   readonly message: string;
   readonly field: ErrorField;
 }
-
-type Outcome =
-  | { readonly kind: 'changed' }
-  | { readonly kind: 'refused'; readonly failure: Failure }
-  /** Cancelled, or left, before the answer: nothing to say. */
-  | { readonly kind: 'abandoned' };
 
 /** The refusal for an API answer's status, for a wrong current password, or for no answer. */
 function failureOf(status: number | null, wrongPassword: boolean): Failure {
@@ -75,14 +62,23 @@ function failureOf(status: number | null, wrongPassword: boolean): Failure {
  * by any route (cancel, success) puts focus back on it.
  */
 const ChangePasswordForm: Component<Props> = (props) => {
+  const change = createSubmission(
+    async (current: string, next: string, signal: AbortSignal): Promise<Answer<Failure>> => {
+      try {
+        await props.onChangePassword(current, next, signal);
+        return DONE;
+      } catch (cause) {
+        if (signal.aborted) return ABANDONED;
+        const wrongPassword =
+          !isApiError(cause) &&
+          cause instanceof Error &&
+          cause.message === 'The current password is incorrect.';
+        return refused(failureOf(isApiError(cause) ? cause.status : null, wrongPassword));
+      }
+    },
+  );
   const [open, setOpen] = createSignal(false);
-  /** True from the press until the change settles; reverts by itself when it does. */
-  const [pending, setPending] = createOptimistic(false);
-  /** The last attempt's error, which the next attempt replaces as it settles. */
-  const [failure, setFailure] = createSignal<Failure | null>(null);
-  const [attempt, setAttempt] = createSignal(0);
   const [success, setSuccess] = createSignal(false);
-  const shownFailure = (): Failure | null => (pending() ? null : failure());
   /** The request in flight: closing the form, or leaving the screen, abandons it. */
   let request: AbortController | null = null;
   let toggleEl!: HTMLButtonElement;
@@ -95,47 +91,14 @@ const ChangePasswordForm: Component<Props> = (props) => {
       return;
     }
     warmAccountOpaque();
-    setFailure(null);
+    change.clear();
     setSuccess(false);
     setOpen(true);
   }
 
   /** Correcting the field an error is about clears it: the error no longer describes it. */
   function fieldInput(field: Exclude<ErrorField, null>): void {
-    if (failure()?.field === field) setFailure(null);
-  }
-
-  const change = action(function* (current: string, next: string, signal: AbortSignal) {
-    setPending(true);
-    const outcome: Outcome = yield requestChange(current, next, signal);
-    if (outcome.kind === 'changed') {
-      setSuccess(true);
-      setOpen(false);
-    }
-    if (outcome.kind === 'refused') setFailure(outcome.failure);
-    setAttempt((count) => count + 1);
-    return outcome.kind === 'changed';
-  });
-
-  async function requestChange(
-    current: string,
-    next: string,
-    signal: AbortSignal,
-  ): Promise<Outcome> {
-    try {
-      await props.onChangePassword(current, next, signal);
-      return { kind: 'changed' };
-    } catch (cause) {
-      if (signal.aborted) return { kind: 'abandoned' };
-      const wrongPassword =
-        !isApiError(cause) &&
-        cause instanceof Error &&
-        cause.message === 'The current password is incorrect.';
-      return {
-        kind: 'refused',
-        failure: failureOf(isApiError(cause) ? cause.status : null, wrongPassword),
-      };
-    }
+    if (change.failure()?.field === field) change.clear();
   }
 
   function submit(event: SubmitEvent & { currentTarget: HTMLFormElement }): void {
@@ -156,8 +119,7 @@ const ChangePasswordForm: Component<Props> = (props) => {
             ? ['Choose a different new password.', 'new-password']
             : null;
     if (validation !== null) {
-      setFailure({ message: validation[0], field: validation[1] });
-      setAttempt((count) => count + 1);
+      change.refuse({ message: validation[0], field: validation[1] });
       // The caret goes to the field to correct, which reads the error as its description.
       const field = form.elements.namedItem(validation[1]);
       if (field instanceof HTMLInputElement) field.focus();
@@ -165,10 +127,12 @@ const ChangePasswordForm: Component<Props> = (props) => {
     }
     const controller = new AbortController();
     request = controller;
-    void change(current, next, controller.signal).then((changed) => {
+    void change.submit(current, next, controller.signal).then((answer) => {
       request = null;
-      if (!changed) return;
+      if (answer.kind !== 'done') return;
       form.reset();
+      setSuccess(true);
+      setOpen(false);
       toggleEl.focus();
     });
   }
@@ -198,10 +162,10 @@ const ChangePasswordForm: Component<Props> = (props) => {
       <Show when={open()}>
         <PasswordFields
           username={props.username}
-          pending={pending()}
-          error={shownFailure()?.message ?? ''}
-          errorField={shownFailure()?.field ?? null}
-          attempt={attempt()}
+          pending={change.pending()}
+          error={change.failure()?.message ?? ''}
+          errorField={change.failure()?.field ?? null}
+          attempt={change.attempt()}
           onFieldInput={fieldInput}
           onSubmit={submit}
         />
