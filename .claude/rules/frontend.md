@@ -16,10 +16,18 @@ everything latency-sensitive. Browser hot-path modules (the list in
   reconnect loops, fiber cleanup, and the Atom-backed device-event lifetime.
 - Preserve the reactive boundary: the resilient device-event stream and its cached
   list/status/boot state live in Effect Atom, read through the in-repo bridge in
-  `apps/web/src/lib/atom-solid.ts`; other screen and terminal controller state uses Solid
-  signals. Upstream `@effect/atom-solid` is unusable here: it is built on
-  `createComputed`, `createResource`, and `Context.Provider`, all removed in Solid 2, and
-  its peer range excludes 2.x.
+  `apps/web/src/lib/atom-solid.ts` (a memo over `from()`); other screen and terminal
+  controller state uses Solid signals. Upstream `@effect/atom-solid` is unusable here: it
+  is built on `createComputed`, `createResource`, and `Context.Provider`, all removed in
+  Solid 2, and its peer range excludes 2.x.
+- Async UI state is Solid 2's async graph, not hand-kept flags. A read is an async memo or
+  signal created by the screen that shows it (`<Loading>`/`<Errored>`, or `loadingValue`
+  for a provisional value), an Effect-backed read goes through `lib/effect-solid.ts`, a
+  form's submission is `lib/submission.ts`, and a mutation with a predictable result is an
+  `action` over `createOptimistic`. No pending counters, request generations, or mirror
+  variables for UI state. A write in the same frame as an action's start is held until it
+  settles, and an effect callback's return value is its cleanup: brace one that calls
+  something.
 - Service worker, installed-PWA behavior, push, and notification permissions have
   security and UX implications; exercise them with browser flows when changed.
 - Preserve current UnoCSS/Vite/Solid conventions unless the task is explicitly a larger UI
