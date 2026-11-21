@@ -390,7 +390,7 @@ _BROWSER_CPUS = "cpu:4"
 # unsandboxed, so the browser runs with its own sandboxes as it ships.
 _SELF_SANDBOXED_ENGINES = ["firefox"]
 
-def bun_test_files(name = "test", tests = [], files = {}):
+def bun_test_files(name = "test", tests = [], files = {}, conditions = []):
     """One `bun test` per test file, over a checkout of what that file loads.
 
     A file's checkout is its module target (`tools/bazel/modules.bzl`): the file and everything it
@@ -400,6 +400,7 @@ def bun_test_files(name = "test", tests = [], files = {}):
     Args:
       name: a suite of every file's test.
       tests: the test files.
+      conditions: the export conditions every test resolves packages under, beyond Bun's own.
       files: what a test file needs beyond what it loads, by file: `data`, labels it reads;
         `tools`, executables it spawns, by the name it runs each under; `browsers`, the
         Playwright engines it launches (`chromium`, `firefox`, `webkit`); `checkout`, whether it
@@ -430,7 +431,7 @@ def bun_test_files(name = "test", tests = [], files = {}):
         tags = [_REPOSITORY_TAG] if checkout or "//:sources" in modules[test] else []
         bun_test(
             name = target,
-            args_ = ["test"],
+            args_ = ["test"] + ["--conditions=%s" % condition for condition in conditions],
             browsers = browsers,
             data = [":%s.module" % test] + _TEST_BASE +
                    (["//:test_node_modules"] if checkout else []) + needs.get("data", []),

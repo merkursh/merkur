@@ -73,18 +73,17 @@ function withController(
   run: (controller: BrowserSessionsController) => Promise<void>,
   token: () => string = () => 'live-token',
 ): Promise<void> {
-  return createRoot(async (dispose) => {
-    try {
-      await run(
-        createBrowserSessionsController({
-          getAccount: () => ACCOUNT,
-          authorize: (_signal, send) => send(token()),
-        }),
-      );
-    } finally {
-      dispose();
-    }
+  // Built under a root and driven from outside its body, as the app's handlers
+  // drive it: the body is an owned scope, where Solid refuses writes.
+  let dispose = (): void => undefined;
+  const controller = createRoot((disposeRoot) => {
+    dispose = disposeRoot;
+    return createBrowserSessionsController({
+      getAccount: () => ACCOUNT,
+      authorize: (_signal, send) => send(token()),
+    });
   });
+  return run(controller).finally(dispose);
 }
 
 describe('createBrowserSessionsController', () => {

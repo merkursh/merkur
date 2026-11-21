@@ -23,18 +23,26 @@ export function createClipboardRequests(
   write: (text: string) => Promise<void>,
   refused: (errorName: string) => void,
 ): ClipboardRequests {
+  // The request is spent the moment `copy` takes it, so it is held where a read
+  // sees the last write. A signal shows a write only once the queue drains, and
+  // a second activation in the same task would copy the request again.
+  let held: string | null = null;
   const [pending, setPending] = createSignal<string | null>(null);
+  function hold(text: string | null): void {
+    held = text;
+    setPending(text);
+  }
   return {
     pending,
-    offer: (text) => setPending(text),
+    offer: hold,
     copy() {
-      const text = pending();
-      setPending(null);
+      const text = held;
+      hold(null);
       if (text === null) return;
       // The Clipboard API rejects with a DOMException, which is an Error.
       write(text).then(undefined, (reason: Error | null) => refused(reason?.name ?? 'Error'));
     },
-    dismiss: () => setPending(null),
+    dismiss: () => hold(null),
   };
 }
 

@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { flush } from 'solid-js';
 
 import { clipboardPreview, clipboardSize, createClipboardRequests } from './clipboard-request';
 
@@ -21,12 +22,14 @@ test('a program asking writes nothing; the click copies the newest request once'
 
   requests.offer('first');
   requests.offer('second');
+  flush();
   expect(written).toEqual([]);
   expect(requests.pending()).toBe('second');
 
   requests.copy();
   requests.copy();
   await Promise.resolve();
+  flush();
   expect(written).toEqual(['second']);
   expect(requests.pending()).toBeNull();
 
@@ -51,6 +54,7 @@ test('a refused write is reported, spent, and never retried', async () => {
   requests.copy();
   await Promise.resolve();
   await Promise.resolve();
+  flush();
   expect(refusals).toEqual(['NotAllowedError']);
   expect(requests.pending()).toBeNull();
   requests.copy();

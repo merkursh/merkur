@@ -1,5 +1,5 @@
 import { type Device, hasExactKeys, readNonEmptyStringField } from '@merkur/shared';
-import { createSignal, onCleanup } from 'solid-js';
+import { createSignal, onSettled } from 'solid-js';
 import { notificationMachineId, notificationTarget } from '../notification-route';
 
 interface NotificationMessageQueue extends EventTarget {
@@ -59,15 +59,21 @@ export function createNotificationDestination(options: NotificationDestinationOp
     if (id !== null) requestMachine(id);
   }
 
-  takeAddress();
-  options.events.addEventListener('hashchange', takeAddress);
-  onCleanup(() => options.events.removeEventListener('hashchange', takeAddress));
-  if (options.messages !== null) {
+  // Taking the address requests a machine, which writes state, and the body
+  // that creates this is an owned scope where Solid refuses writes: the address
+  // is taken, and the listeners installed, once the owner has settled.
+  onSettled(() => {
+    takeAddress();
+    const { events, messages } = options;
+    events.addEventListener('hashchange', takeAddress);
     // The platform retains boot-time messages until this listener is installed.
-    options.messages.addEventListener('message', receiveMessage);
-    options.messages.startMessages();
-    onCleanup(() => options.messages?.removeEventListener('message', receiveMessage));
-  }
+    messages?.addEventListener('message', receiveMessage);
+    messages?.startMessages();
+    return () => {
+      events.removeEventListener('hashchange', takeAddress);
+      messages?.removeEventListener('message', receiveMessage);
+    };
+  });
 
   function refresh(): void {
     const devices = options.devices();

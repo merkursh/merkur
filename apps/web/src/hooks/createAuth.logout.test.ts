@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, test } from 'bun:test';
 import { encodeUserAuthorizationBytes } from '@merkur/shared/user-authorization';
+import { flush } from 'solid-js';
 
 import type { ActiveBrowserAccount } from '../auth/account-workflow';
 import { createBrowserDelegation, createBrowserRevocation } from '../auth/browser-delegation';
@@ -105,6 +106,7 @@ describe('createAuth local-first logout', () => {
 
     auth.onSessionRejected();
     auth.onSessionRejected();
+    flush();
     expect(enteredAuth).toHaveBeenCalledTimes(1);
     expect(account).not.toBeNull();
     expect(ended).not.toHaveBeenCalled();
@@ -276,6 +278,7 @@ describe('createAuth local-first logout', () => {
     });
 
     await auth.onLogout();
+    flush();
 
     expect(order).toEqual(['clear', 'ended', 'network']);
     expect(usableDelegatePresent).toBe(false);
@@ -386,6 +389,7 @@ describe('createAuth local-first logout', () => {
       },
     });
     await auth.onAuthSubmit(submitEvent({ reset() {} }));
+    flush();
 
     expect(requestPaths).toEqual(['/api/auth/logout', '/api/auth/logout']);
     expect(requestPaths).not.toContain('/api/auth/refresh');
@@ -526,6 +530,7 @@ describe('createAuth local-first logout', () => {
     // clears the error the failed read raised.
     policyAnswers = true;
     const pressed = auth.onAuthSubmit(submitEvent({}));
+    flush();
     expect(auth.authPending()).toBe(true);
     await pressed;
     expect(auth.authPending()).toBe(false);

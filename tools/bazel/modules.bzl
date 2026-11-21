@@ -2668,6 +2668,7 @@ MODULES = {
             ":tsconfig.json.module",
         ],
         "src/app/clipboard-request.test.ts": [
+            "//apps/web:node_modules/solid-js",
             ":package.json.module",
             ":src/app/clipboard-request.ts.module",
             ":tsconfig.json.module",
@@ -3316,6 +3317,7 @@ MODULES = {
             ":tsconfig.json.module",
         ],
         "src/hooks/createAuth.logout.test.ts": [
+            "//apps/web:node_modules/solid-js",
             "//packages/shared:src/user-authorization.ts.module",
             ":package.json.module",
             ":src/api.ts.module",
@@ -3326,6 +3328,7 @@ MODULES = {
             ":tsconfig.json.module",
         ],
         "src/hooks/createAuth.reset.test.ts": [
+            "//apps/web:node_modules/solid-js",
             ":package.json.module",
             ":src/hooks/createAuth.ts.module",
             ":tsconfig.json.module",
@@ -4214,6 +4217,11 @@ MODULES = {
         ],
         "src/session/wake-detector.ts": [
             "//packages/config:src/reconnect-policy.ts.module",
+            ":package.json.module",
+            ":tsconfig.json.module",
+        ],
+        "src/solid-build.test.ts": [
+            "//apps/web:node_modules/solid-js",
             ":package.json.module",
             ":tsconfig.json.module",
         ],
@@ -5546,6 +5554,7 @@ MODULES = {
             ":src/session/session-state.ts.module",
             ":src/session/wake-detector.test.ts.module",
             ":src/session/wake-detector.ts.module",
+            ":src/solid-build.test.ts.module",
             ":src/sw-notification.test.ts.module",
             ":src/sw.test.ts.module",
             ":src/sw.ts.module",
@@ -10073,6 +10082,7 @@ TYPE_INPUTS = {
             "src/session/session-state.ts",
             "src/session/wake-detector.test.ts",
             "src/session/wake-detector.ts",
+            "src/solid-build.test.ts",
             "src/sw-notification.test.ts",
             "src/sw.test.ts",
             "src/sw.ts",

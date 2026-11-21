@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { flush } from 'solid-js';
 
 const ORIGIN = 'https://merkur.test';
 const ADDRESS = 'someone@example.test';
@@ -103,7 +104,9 @@ describe('createAuth password reset', () => {
     const { auth: created } = await auth('username');
 
     created.onAuthResetOpen('someone');
+    flush();
     await created.onAuthResetStart('someone');
+    flush();
 
     expect(created.authReset()).toBeNull();
     expect(requests).toEqual([]);
@@ -126,15 +129,18 @@ describe('createAuth password reset', () => {
 
     // The page opens on the step that asks which account, and mails nothing.
     created.onAuthResetOpen(ADDRESS);
+    flush();
     expect(created.authReset()).toEqual({ step: 'address', address: ADDRESS });
     expect(requests).toEqual([]);
 
     await created.onAuthResetStart(ADDRESS);
+    flush();
     expect(created.authReset()).toMatchObject({ step: 'code', address: ADDRESS });
     expect(created.authFeedback().message).toBe('');
 
     // Not six digits: refused here, never sent, and the code field is the one at fault.
     await created.onAuthResetCodeSubmit(submit({ code: '12a456' }));
+    flush();
     expect(created.authFeedback()).toEqual({
       message: 'Enter the six-digit code from the email.',
       tone: 'error',
@@ -143,6 +149,7 @@ describe('createAuth password reset', () => {
     expect(requests).toHaveLength(1);
 
     await created.onAuthResetCodeSubmit(submit({ code: '000000' }));
+    flush();
     expect(created.authFeedback()).toEqual({
       message: 'That code is not right. Check the latest email, then try again.',
       tone: 'error',
@@ -152,6 +159,7 @@ describe('createAuth password reset', () => {
 
     // A limit no field can fix moves nothing.
     await created.onAuthResetCodeSubmit(submit({ code: '000001' }));
+    flush();
     expect(created.authFeedback()).toEqual({
       message: 'Too many attempts. Try again later.',
       tone: 'error',
@@ -162,9 +170,11 @@ describe('createAuth password reset', () => {
     // A resend opens a new flow; the next guess goes to it. It turns only
     // itself busy, and says it went without saying the address has an account.
     const resent = created.onAuthResetCodeResend();
+    flush();
     expect(created.authResending()).toBe(true);
     expect(created.authPending()).toBe(false);
     await resent;
+    flush();
     expect(created.authResending()).toBe(false);
     expect(created.authFeedback()).toEqual({
       message: 'If this address has an account, we sent it a new code.',
@@ -172,6 +182,7 @@ describe('createAuth password reset', () => {
       target: 'none',
     });
     await created.onAuthResetCodeSubmit(submit({ code: ' 123456 ' }));
+    flush();
 
     expect(created.authReset()).toMatchObject({ step: 'confirm', address: ADDRESS, devices });
     expect(created.authFeedback().message).toBe('');
@@ -185,6 +196,7 @@ describe('createAuth password reset', () => {
     expect(created.authPending()).toBe(false);
 
     created.onAuthResetCancel();
+    flush();
     expect(created.authReset()).toBeNull();
   });
 
@@ -195,9 +207,12 @@ describe('createAuth password reset', () => {
     });
     const { auth: created } = await auth('email');
     created.onAuthResetOpen('');
+    flush();
     await created.onAuthResetStart(ADDRESS);
+    flush();
 
     await created.onAuthResetCodeSubmit(submit({ code: '123456' }));
+    flush();
 
     expect(created.authReset()).toEqual({ step: 'address', address: ADDRESS });
     expect(created.authFeedback().message).toBe(
@@ -215,14 +230,17 @@ describe('createAuth password reset', () => {
     const { auth: created } = await auth('email');
 
     created.onAuthResetOpen('');
+    flush();
     // Nothing, and something that cannot be an address, are answered here.
     await created.onAuthResetStart('');
+    flush();
     expect(created.authFeedback()).toEqual({
       message: 'Enter your email address.',
       tone: 'error',
       target: 'username',
     });
     await created.onAuthResetStart('not-an-address');
+    flush();
     expect(created.authFeedback()).toEqual({
       message: 'Enter an email address, like name@example.com.',
       tone: 'error',
@@ -231,12 +249,14 @@ describe('createAuth password reset', () => {
     expect(requests).toEqual([]);
 
     await created.onAuthResetStart('refused@example.test');
+    flush();
     expect(created.authFeedback()).toEqual({
       message: 'Enter the email address of your account, then try again.',
       tone: 'error',
       target: 'username',
     });
     await created.onAuthResetStart(ADDRESS);
+    flush();
     expect(created.authFeedback().message).toBe('Too many attempts. Try again later.');
     // Neither answer leaves the page: the step that asks is still the one showing.
     expect(created.authReset()).toEqual({ step: 'address', address: '' });
@@ -249,10 +269,14 @@ describe('createAuth password reset', () => {
     });
     const { auth: created, installed } = await auth('email');
     created.onAuthResetOpen('');
+    flush();
     await created.onAuthResetStart(ADDRESS);
+    flush();
     await created.onAuthResetCodeSubmit(submit({ code: '123456' }));
+    flush();
 
     await created.onAuthResetConfirm(submit({ password: 'short' }));
+    flush();
 
     expect(created.authFeedback().message).not.toBe('');
     expect(created.authReset()?.step).toBe('confirm');
@@ -268,10 +292,14 @@ describe('createAuth password reset', () => {
     });
     const { auth: created, installed } = await auth('email');
     created.onAuthResetOpen('');
+    flush();
     await created.onAuthResetStart(ADDRESS);
+    flush();
     await created.onAuthResetCodeSubmit(submit({ code: '123456' }));
+    flush();
 
     await created.onAuthResetConfirm(submit({ password: 'a second correct horse battery' }));
+    flush();
 
     expect(requests.at(-1)?.path).toBe('/api/auth/reset/start');
     expect(created.authReset()).toEqual({ step: 'address', address: ADDRESS });
@@ -290,10 +318,14 @@ describe('createAuth password reset', () => {
     });
     const { auth: created, installed } = await auth('email');
     created.onAuthResetOpen('');
+    flush();
     await created.onAuthResetStart(ADDRESS);
+    flush();
     await created.onAuthResetCodeSubmit(submit({ code: '123456' }));
+    flush();
 
     await created.onAuthResetConfirm(submit({ password: 'a second correct horse battery' }));
+    flush();
 
     expect(created.authReset()?.step).toBe('confirm');
     expect(created.authFeedback().message).toBe(
@@ -324,12 +356,14 @@ describe('createAuth sign-in checks', () => {
     ] as const;
     for (const [fields, message, target] of cases) {
       await created.onAuthSubmit(submit(fields));
+      flush();
       expect(created.authFeedback()).toEqual({ message, tone: 'error', target });
     }
 
     // The same error twice is still a change, so its field takes focus again.
     const first = created.authFeedback();
     await created.onAuthSubmit(submit({ username: ADDRESS, password: 'short' }));
+    flush();
     expect(created.authFeedback()).not.toBe(first);
     expect(requests).toEqual([]);
     expect(created.authPending()).toBe(false);

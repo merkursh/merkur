@@ -43,7 +43,14 @@ wasm_package_files(
     package = "//tools/bazel/wasm/term-wasm:imported_pkg",
 )
 
+# Solid's client build, the one the browser runs, with its development diagnostics: Bun's own
+# conditions resolve `solid-js` to the server build, whose writes apply at once and whose owned
+# scopes accept them, so a test there passes code the browser runs differently.
 bun_test_files(
+    conditions = [
+        "browser",
+        "development",
+    ],
     files = {"src/terminal/fonts.test.ts": {"data": [":fonts"]}},
     tests = glob(
         ["**/*.test.ts"],

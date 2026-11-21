@@ -10,16 +10,21 @@ import { createNavigation, type Navigation } from './navigation';
  *
  * Solid 2 makes a write visible to readers only after the queue drains, so
  * every assertion here is preceded by `flush()` — the same "settle now" point
- * the browser reaches on its own microtask.
+ * the browser reaches on its own microtask. The test acts from outside the
+ * root's body, as an event handler does: the body is an owned scope, where
+ * Solid refuses writes.
  */
 function withNavigation(run: (nav: Navigation) => void): void {
-  createRoot((dispose) => {
-    try {
-      run(createNavigation());
-    } finally {
-      dispose();
-    }
+  let dispose = (): void => undefined;
+  const nav = createRoot((disposeRoot) => {
+    dispose = disposeRoot;
+    return createNavigation();
   });
+  try {
+    run(nav);
+  } finally {
+    dispose();
+  }
 }
 
 describe('createNavigation', () => {

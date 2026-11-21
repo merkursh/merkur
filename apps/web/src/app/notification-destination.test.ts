@@ -73,10 +73,28 @@ function harness(initialHash = '#machine=machine-b') {
   };
 }
 
+/**
+ * The harness is built under a root and driven from outside its body, as the
+ * app's event handlers drive the real one: the body is an owned scope, where
+ * Solid refuses writes. It is settled before it is driven, as the mounted app
+ * is: the address is taken and the listeners installed once the owner settles,
+ * and the platform holds a worker's messages until then, which the fake queue
+ * does not.
+ */
+function owned(initialHash?: string) {
+  let dispose = (): void => undefined;
+  const state = createRoot((disposeRoot) => {
+    dispose = disposeRoot;
+    return harness(initialHash);
+  });
+  flush();
+  return { state, dispose };
+}
+
 describe('notification destination ownership', () => {
   test('worker messages retain the newest destination through boot and authentication', () => {
-    createRoot((dispose) => {
-      const state = harness('#machine=machine-a');
+    {
+      const { state, dispose } = owned('#machine=machine-a');
       state.message('machine-b');
       expect(state.requested).toEqual(['machine-a', 'machine-b']);
       expect(state.destination.hasPending()).toBe(true);
@@ -84,12 +102,12 @@ describe('notification destination ownership', () => {
       state.setDevices([machine]);
       expect(state.opened).toEqual(['machine-b']);
       dispose();
-    });
+    }
   });
 
   test('only the controlling worker can publish a destination', () => {
-    createRoot((dispose) => {
-      const state = harness('');
+    {
+      const { state, dispose } = owned('');
       const other = new MessageChannel().port1;
       state.setDevices([machine]);
       state.message('machine-b', other);
@@ -100,12 +118,12 @@ describe('notification destination ownership', () => {
       dispose();
       state.message('machine-b');
       expect(state.opened).toEqual(['machine-b']);
-    });
+    }
   });
 
   test('retains a cold-launch destination across sign-in until the live account list exists', () => {
-    createRoot((dispose) => {
-      const state = harness();
+    {
+      const { state, dispose } = owned();
       flush();
       expect(state.location.hash).toBe('');
       expect(state.destination.hasPending()).toBe(true);
@@ -118,23 +136,23 @@ describe('notification destination ownership', () => {
       flush();
       expect(state.opened).toEqual(['machine-b']);
       dispose();
-    });
+    }
   });
 
   test('keeps the newest clicked destination while authentication or live updates are pending', () => {
-    createRoot((dispose) => {
-      const state = harness('#machine=machine-a');
+    {
+      const { state, dispose } = owned('#machine=machine-a');
       state.click('#machine=machine-b');
       state.setDevices([machine]);
       flush();
       expect(state.opened).toEqual(['machine-b']);
       dispose();
-    });
+    }
   });
 
   test('does not open another account machine or silently replace an unavailable destination', () => {
-    createRoot((dispose) => {
-      const state = harness();
+    {
+      const { state, dispose } = owned();
       state.setDevices([{ ...machine, id: 'machine-a', userId: 'user-a' }]);
       flush();
       expect(state.opened).toEqual([]);
@@ -147,12 +165,12 @@ describe('notification destination ownership', () => {
       flush();
       expect(state.opened).toEqual([]);
       dispose();
-    });
+    }
   });
 
   test('names an offline machine and permits a subsequent explicit notification after it returns', () => {
-    createRoot((dispose) => {
-      const state = harness();
+    {
+      const { state, dispose } = owned();
       state.setDevices([{ ...machine, status: 'offline' }]);
       flush();
       expect(state.unavailable).toEqual(['machine-b']);
@@ -162,12 +180,12 @@ describe('notification destination ownership', () => {
       expect(state.opened).toEqual(['machine-b']);
       expect(state.destination.error()).toBe('');
       dispose();
-    });
+    }
   });
 
   test('explicit navigation cancels the pending destination and disposal removes its listener', () => {
-    createRoot((dispose) => {
-      const state = harness();
+    {
+      const { state, dispose } = owned();
       state.destination.cancel();
       state.setDevices([machine]);
       flush();
@@ -175,6 +193,6 @@ describe('notification destination ownership', () => {
       dispose();
       state.click('#machine=machine-b');
       expect(state.destination.hasPending()).toBe(false);
-    });
+    }
   });
 });

@@ -64,7 +64,7 @@ squeezed into the pass.
   `premium-ui/QUICKSILVER.md`; a new mechanism for a solved problem is itself a finding.
 - Re-capture the same state, engine and width after each fix and compare it with the before
   shot. A fix without its after shot is not done.
-- Run the gate the frontend rule names for the files touched (`bun test apps/web`; worker,
+- Run the gate the frontend rule names for the files touched (`bun run test:web`; worker,
   display or render-path changes also `test:e2e:latency`), and the one e2e spec that drives a
   changed interaction.
 
