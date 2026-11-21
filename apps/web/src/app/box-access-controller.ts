@@ -1,7 +1,9 @@
 import { Effect } from 'effect';
-import { type Accessor, createSignal } from 'solid-js';
+import { type Accessor, createSignal, refresh, untrack } from 'solid-js';
 
 import { type BoxAccess, fetchBoxAccessEffect, joinBoxWaitlistEffect } from '../api';
+import type { ActiveBrowserAccount } from '../auth/account-workflow';
+import { runForComputation } from '../lib/effect-solid';
 
 /**
  * The account's own standing on the hosted-box waitlist, and — for an operator
@@ -17,56 +19,48 @@ import { type BoxAccess, fetchBoxAccessEffect, joinBoxWaitlistEffect } from '../
  */
 export interface BoxAccessController {
   readonly access: Accessor<BoxAccess | null>;
-  /**
-   * Takes the token explicitly: it runs at the sign-in edge, before the
-   * controller's token signal has been published.
-   */
-  load(accessToken: string): Promise<void>;
+  /** Asks again, keeping the last answer meanwhile: an operator may have approved since. */
+  refresh(): void;
   /** Joins the waitlist; false when the request failed. */
   join(): Promise<boolean>;
-  reset(): void;
 }
 
 export function createBoxAccessController(options: {
+  account(): ActiveBrowserAccount | null;
   getAccessToken(): string | null;
 }): BoxAccessController {
-  const [access, setAccess] = createSignal<BoxAccess | null>(null);
-  // Sign-out resets while a request may still be in flight; a late answer for
-  // the previous account must not land on the next one.
-  let generation = 0;
-
-  function requireAccessToken(): string {
-    const token = options.getAccessToken();
-    if (token === null) throw new Error('No active browser account');
-    return token;
-  }
-
-  async function load(accessToken: string): Promise<void> {
-    const started = generation;
-    const next = await Effect.runPromise(fetchBoxAccessEffect(accessToken));
-    if (started === generation) setAccess(next);
-  }
+  /**
+   * An async read of the signed-in account's standing: a new account asks
+   * again, and the answer for one never lands on the next, which signing out
+   * empties. A failed read keeps the last answer. Writable, so joining the
+   * waitlist puts the server's answer in place at once.
+   */
+  const [access, setAccess] = createSignal<BoxAccess | null>(
+    (previous) => {
+      const account = options.account();
+      if (account === null) return null;
+      // The token rotates under one account; asking again is not the rotation's
+      // to decide, so it is read once, as the request goes.
+      const token = untrack(options.getAccessToken) ?? account.session.accessToken;
+      return runForComputation(
+        fetchBoxAccessEffect(token).pipe(Effect.orElseSucceed(() => previous ?? null)),
+      );
+    },
+    { loadingValue: null },
+  );
 
   async function join(): Promise<boolean> {
-    const started = generation;
+    const account = options.account();
+    const token = options.getAccessToken();
+    if (account === null || token === null) return false;
     try {
-      const next = await Effect.runPromise(joinBoxWaitlistEffect(requireAccessToken()));
-      if (started === generation) setAccess(next);
+      const next = await Effect.runPromise(joinBoxWaitlistEffect(token));
+      if (options.account() === account) setAccess(next);
       return true;
     } catch {
       return false;
     }
   }
 
-  function reset(): void {
-    generation += 1;
-    setAccess(null);
-  }
-
-  return {
-    access,
-    load,
-    join,
-    reset,
-  };
+  return { access, refresh: () => refresh(access), join };
 }

@@ -819,7 +819,7 @@
   "apps/web/src/app/createAppController.ts": {
     "comment-provenance": 1,
     "no-runtime-typeof": 3,
-    "no-swallowed-error": 7,
+    "no-swallowed-error": 5,
     "no-unknown-parameters": 1
   },
   "apps/web/src/app/createDeviceListController.ts": {

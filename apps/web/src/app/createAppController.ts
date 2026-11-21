@@ -447,7 +447,10 @@ export function createAppController(): AppController {
       };
     },
   };
-  const boxAccess = createBoxAccessController({ getAccessToken: () => accessToken() });
+  const boxAccess = createBoxAccessController({
+    account,
+    getAccessToken: () => accessToken(),
+  });
 
   let workerClient: TerminalWorkerClient | null = null;
   const predictionRttForwarder = createPredictionRttForwarder();
@@ -651,9 +654,6 @@ export function createAppController(): AppController {
       // so this is where the device adopts it. It reads the token signal per
       // request rather than this one, so a rotation mid-lifetime is carried.
       startKeyboardSettingsSync(() => accessToken());
-      // Also an account fact: whether this account may create boxes, and
-      // whether it runs the waitlist, which decides if Settings has that tab.
-      void boxAccess.load(token).catch(() => undefined);
       setTerminalNotificationState('off');
       const notifications = restoreTerminalNotifications(token).then(
         (state) => {
@@ -993,8 +993,7 @@ export function createAppController(): AppController {
     onOpenCreateBox() {
       // An operator may have approved the account since sign-in, so the dialog
       // asks again rather than trusting the answer from then.
-      const token = accessToken();
-      if (token !== null) void boxAccess.load(token).catch(() => undefined);
+      boxAccess.refresh();
       nav.pushOverlay({ k: 'create-box' });
     },
     onOpenKeyboardHelp() {
@@ -1192,7 +1191,6 @@ export function createAppController(): AppController {
    */
   function clearSignedInState(): void {
     lastOpenedDevice.remove();
-    boxAccess.reset();
     setSelectedDevice(null);
     stopDeviceList();
     deviceList.clearDevices();
