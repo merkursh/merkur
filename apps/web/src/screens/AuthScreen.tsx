@@ -182,35 +182,45 @@ const AuthScreen: Component<Props> = (props) => {
               />
             </label>
 
-            <label class="field-label" for="field-password">
-              <span class="field-cap">Password</span>
-              <input
-                ref={passwordEl}
-                id="field-password"
-                name="password"
-                type="password"
-                autocomplete="current-password"
-                readonly={locked()}
-                aria-disabled={ariaBool(locked())}
-                aria-invalid={passwordInvalid() ? 'true' : undefined}
-                aria-describedby={passwordInvalid() ? AUTH_FEEDBACK_ID : undefined}
-                class="field"
-              />
-            </label>
-            <Show when={props.identity === 'email'}>
-              {/* The reset page asks for the address itself, so nothing
-              has to be typed here first; what is typed goes along. */}
-              <button
-                type="button"
-                class="btn-quiet btn-sm -mt-1.5 self-end"
-                aria-disabled={ariaBool(props.pending)}
-                onClick={() => {
-                  if (!props.pending) props.onResetOpen(usernameEl?.value.trim() ?? '');
-                }}
-              >
-                Forgot password?
-              </button>
-            </Show>
+            {/* The way to a reset sits at the end of the field's caption line,
+            where the row has room, rather than on a line of its own between the
+            field and the error cell. It follows the field in the document, so
+            Tab still runs from the password to it and on to Continue. */}
+            <div class="relative">
+              <label class="field-label" for="field-password">
+                <span class="field-cap">Password</span>
+                <input
+                  ref={passwordEl}
+                  id="field-password"
+                  name="password"
+                  type="password"
+                  autocomplete="current-password"
+                  readonly={locked()}
+                  aria-disabled={ariaBool(locked())}
+                  aria-invalid={passwordInvalid() ? 'true' : undefined}
+                  aria-describedby={passwordInvalid() ? AUTH_FEEDBACK_ID : undefined}
+                  class="field"
+                />
+              </label>
+              <Show when={props.identity === 'email'}>
+                {/* One caption line tall, at the caption's size, so the link's
+                label is centred on the caption at every breakpoint; out by the
+                button's own padding, so its text ends where the field does. The
+                reset page asks for the address itself; what is typed goes along. */}
+                <div class="absolute -right-[10px] top-0 flex h-[1lh] items-center text-[12px] frame:text-[14px]">
+                  <button
+                    type="button"
+                    class="btn-quiet btn-sm"
+                    aria-disabled={ariaBool(props.pending)}
+                    onClick={() => {
+                      if (!props.pending) props.onResetOpen(usernameEl?.value.trim() ?? '');
+                    }}
+                  >
+                    Forgot password?
+                  </button>
+                </div>
+              </Show>
+            </div>
 
             <AuthFeedbackSlot feedback={props.feedback} />
 
