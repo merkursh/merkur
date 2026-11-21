@@ -50,6 +50,7 @@ export const SECURITY_REVIEW_PATHS: readonly string[] = [
   'apps/daemon/dataplane/src/lib.rs',
   'apps/daemon/dataplane/src/identity_signer.rs',
   'packages/merkur-client/src/session.rs',
+  'packages/merkur-client/src/session/direct.rs',
   'packages/merkur-client/src/renewal.rs',
   'packages/shared/src/user-authorization.ts',
   'packages/merkur-client-native/src/driver.rs',

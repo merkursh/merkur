@@ -259,9 +259,18 @@ function message(value: MainToTransport): void {
     init(value);
     return;
   }
-  if (value.kind === 'request_session_result') return settleSessionRpc(requests, value);
-  if (value.kind === 'renew_session_result') return settleSessionRpc(renewals, value);
-  if (value.kind === 'resume_session_result') return settleSessionRpc(resumes, value);
+  if (value.kind === 'request_session_result') {
+    settleSessionRpc(requests, value);
+    return;
+  }
+  if (value.kind === 'renew_session_result') {
+    settleSessionRpc(renewals, value);
+    return;
+  }
+  if (value.kind === 'resume_session_result') {
+    settleSessionRpc(resumes, value);
+    return;
+  }
   if (value.kind === 'direct_dial_result') {
     if (!directDials.resolve(value.startId, value.requestId, value.allowed) && value.allowed)
       post({
