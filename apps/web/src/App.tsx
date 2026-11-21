@@ -174,9 +174,7 @@ const App: Component = () => {
             <ViewLayer active={controller.isSettings()} depth="raised">
               <SettingsScreen
                 browserPresence={controller.browserPresence()}
-                browserSessions={controller.browserSessions()}
-                browserSessionsError={controller.browserSessionsError()}
-                browserSessionsPending={controller.browserSessionsPending()}
+                browserSessions={controller.browserSessions}
                 keysActive={controller.isSettings()}
                 tab={controller.settingsTab()}
                 tabs={SETTINGS_TABS}
@@ -188,8 +186,6 @@ const App: Component = () => {
                 terminalNotificationState={controller.terminalNotificationState()}
                 username={controller.username()}
                 onBack={controller.onSettingsBack}
-                onBrowserSessionRevoke={controller.onBrowserSessionRevoke}
-                onBrowserSessionsRevokeOthers={controller.onBrowserSessionsRevokeOthers}
                 onChangePassword={controller.onChangePassword}
                 deletionCancelled={controller.deletionCancelled()}
                 onDeleteAccount={controller.onDeleteAccount}

@@ -2,8 +2,8 @@ import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 
-const source = readFileSync(new URL('./SettingsScreen.tsx', import.meta.url), 'utf8');
-const start = source.indexOf('  function revokeFocusedSession(');
+const source = readFileSync(new URL('./SessionSettings.tsx', import.meta.url), 'utf8');
+const start = source.indexOf('  function focusRevokeControl(');
 const end = source.indexOf('\n  }\n', start);
 if (start < 0 || end < start) throw new Error('missing session shortcut');
 const program = new Bun.Transpiler({ loader: 'ts' }).transformSync(source.slice(start, end + 4));
@@ -24,7 +24,7 @@ test('revoke shortcut aims the hold control without clicking it', () => {
       return { querySelector: () => button };
     }
   }
-  runInNewContext(`${program}\nrevokeFocusedSession();`, {
+  runInNewContext(`${program}\nfocusRevokeControl();`, {
     Element: SessionTarget,
     document: { activeElement: new SessionTarget() },
   });

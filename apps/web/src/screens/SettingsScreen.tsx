@@ -10,10 +10,9 @@ import {
   onSettled,
   Switch,
 } from 'solid-js';
-
+import type { BrowserSessionsSource } from '../app/browser-sessions';
 import type { TelemetryConsentState } from '../app/createAppController';
 import type { SettingsTab } from '../app/navigation';
-import type { BrowserSessionRecord } from '../auth/account-api';
 import { createKeybinds } from '../hooks/createKeybinds';
 import { ariaBool } from '../lib/aria';
 import { focusableWithin } from '../lib/focus-trap';
@@ -45,9 +44,7 @@ const TAB_LABEL: Record<SettingsTab, string> = {
 
 interface Props {
   readonly browserPresence: readonly string[] | null;
-  readonly browserSessions: readonly BrowserSessionRecord[];
-  readonly browserSessionsError: string;
-  readonly browserSessionsPending: boolean;
+  readonly browserSessions: BrowserSessionsSource;
   /** Whether this screen's route is the one on show, so its keys are live. */
   readonly keysActive: boolean;
   readonly tab: SettingsTab;
@@ -61,8 +58,6 @@ interface Props {
   readonly terminalNotificationState: TerminalNotificationState;
   readonly username: string | null;
   onBack(): void;
-  onBrowserSessionRevoke(delegationId: string): Promise<void>;
-  onBrowserSessionsRevokeOthers(): Promise<void>;
   onLogout(): Promise<void>;
   readonly deletionCancelled: boolean;
   onDeleteAccount(password: string, signal: AbortSignal): Promise<number>;
@@ -127,34 +122,6 @@ const SettingsScreen: Component<Props> = (props) => {
     const next = nextIndex === null ? undefined : props.tabs[nextIndex];
     if (next !== undefined) props.onTabChange(next);
   }
-
-  /**
-   * Revoking is the one thing a settings tab does that is worth a key of its
-   * own, and it only exists on one tab — bound in its own scope so `x` is not a
-   * dead key on the other three, and so the `?` sheet only offers it where it
-   * would work.
-   */
-  function revokeFocusedSession(): void {
-    const active = document.activeElement;
-    const row = active instanceof Element ? active.closest('[data-session-row]') : null;
-    // A control already revoking is aria-disabled, not disabled: skipped too.
-    row
-      ?.querySelector<HTMLButtonElement>('button:not(:disabled):not([aria-disabled="true"])')
-      ?.focus();
-  }
-
-  createKeybinds({
-    title: 'Sessions',
-    active: () => props.keysActive && props.tab === 'sessions',
-    bindings: [
-      { keys: 'x', label: 'Revoke this browser', keyOnly: true, run: revokeFocusedSession },
-      {
-        keys: 'X',
-        label: 'Revoke all other browsers',
-        run: () => void props.onBrowserSessionsRevokeOthers().catch(() => undefined),
-      },
-    ],
-  });
 
   createKeybinds({
     title: 'Settings',
@@ -337,11 +304,8 @@ const SettingsScreen: Component<Props> = (props) => {
           <Match when={props.tab === 'sessions'}>
             <SessionSettings
               activeDelegationIds={props.browserPresence}
-              error={props.browserSessionsError}
-              pending={props.browserSessionsPending}
-              sessions={props.browserSessions}
-              onRevoke={props.onBrowserSessionRevoke}
-              onRevokeOthers={props.onBrowserSessionsRevokeOthers}
+              keysActive={props.keysActive}
+              source={props.browserSessions}
             />
           </Match>
 

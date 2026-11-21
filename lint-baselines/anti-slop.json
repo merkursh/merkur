@@ -810,10 +810,6 @@
     "no-unknown-parameters": 4,
     "require-safety-comment-for-type-assertion": 2
   },
-  "apps/web/src/app/browser-sessions-controller.test.ts": {
-    "no-swallowed-error": 3,
-    "require-safety-comment-for-type-assertion": 2
-  },
   "apps/web/src/app/commands.ts": {
     "prefer-effect-match": 1
   },
@@ -823,7 +819,7 @@
   "apps/web/src/app/createAppController.ts": {
     "comment-provenance": 1,
     "no-runtime-typeof": 3,
-    "no-swallowed-error": 9,
+    "no-swallowed-error": 7,
     "no-unknown-parameters": 1
   },
   "apps/web/src/app/createDeviceListController.ts": {
@@ -1139,12 +1135,10 @@
     "no-swallowed-error": 3
   },
   "apps/web/src/screens/SessionSettings.tsx": {
-    "comment-provenance": 1,
-    "no-swallowed-error": 2
+    "comment-provenance": 1
   },
   "apps/web/src/screens/SettingsScreen.tsx": {
-    "comment-provenance": 1,
-    "no-swallowed-error": 1
+    "comment-provenance": 1
   },
   "apps/web/src/screens/TerminalPanel.tsx": {
     "no-swallowed-error": 1,

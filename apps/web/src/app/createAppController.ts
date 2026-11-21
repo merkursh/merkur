@@ -25,7 +25,6 @@ import {
   saveAccountTelemetry,
   startDeviceBox,
 } from '../api';
-import type { BrowserSessionRecord } from '../auth/account-api';
 import { requestAccountDeletion } from '../auth/account-deletion';
 import { type ActiveBrowserAccount, resumeBrowserAccount } from '../auth/account-workflow';
 import { requestBoxLink } from '../auth/box-link';
@@ -121,7 +120,7 @@ import type {
   RequestSessionResult,
 } from '../transport-worker-protocol';
 import { createBoxAccessController } from './box-access-controller';
-import { createBrowserSessionsController } from './browser-sessions-controller';
+import { type BrowserSessionsSource, signBrowserRevocation } from './browser-sessions';
 import { createClipboardRequests } from './clipboard-request';
 import { createConnectionAttemptOwner } from './connection-attempt';
 import {
@@ -173,9 +172,8 @@ export interface AppController {
   readonly authCodeAddress: Accessor<string | null>;
   /** The password reset page and its step, while it shows in place of sign-in. */
   readonly authReset: Accessor<PasswordResetPage | null>;
-  readonly browserSessions: Accessor<BrowserSessionRecord[]>;
-  readonly browserSessionsError: Accessor<string>;
-  readonly browserSessionsPending: Accessor<boolean>;
+  /** What the Sessions tab reads and revokes the account's browsers through. */
+  readonly browserSessions: BrowserSessionsSource;
   readonly deviceError: Accessor<string>;
   readonly deviceListStatus: Accessor<DeviceListStatus>;
   readonly deviceOperation: Accessor<DeviceOperation | null>;
@@ -279,9 +277,6 @@ export interface AppController {
    * daemon.
    */
   onStartDevice(deviceId: string): Promise<boolean>;
-  onBrowserSessionsRefresh(): Promise<void>;
-  onBrowserSessionRevoke(delegationId: string): Promise<void>;
-  onBrowserSessionsRevokeOthers(): Promise<void>;
   onGoToDevices(): void;
   onOpenCommandPalette(): void;
   onOpenCreateBox(): void;
@@ -440,10 +435,18 @@ export function createAppController(): AppController {
   const [selectedDevice, setSelectedDevice] = createSignal<Device | null>(null);
   /** Read by the terminal chrome and by the tab title, so it is named once. */
   const selectedDeviceName = (): string => selectedDevice()?.name ?? '';
-  const browserSessions = createBrowserSessionsController({
-    getAccount: () => account(),
+  const browserSessionsChanged = new Set<() => void>();
+  const browserSessions: BrowserSessionsSource = {
+    account,
     authorize: (signal, request) => withSessionAuthorization(signal, (token) => request(token)),
-  });
+    signRevocation: signBrowserRevocation,
+    onChanged(listener) {
+      browserSessionsChanged.add(listener);
+      return () => {
+        browserSessionsChanged.delete(listener);
+      };
+    },
+  };
   const boxAccess = createBoxAccessController({ getAccessToken: () => accessToken() });
 
   let workerClient: TerminalWorkerClient | null = null;
@@ -815,16 +818,6 @@ export function createAppController(): AppController {
     },
   );
 
-  /**
-   * Whatever a tab needs before it can draw. Only Sessions has anything to
-   * fetch, and it is fetched on arrival rather than at sign-in: a list of other
-   * browsers is worth a round trip when someone asks to see it and worth
-   * nothing before that.
-   */
-  function loadSettingsTab(tab: SettingsTab): void {
-    if (tab === 'sessions') void browserSessions.load().catch(() => undefined);
-  }
-
   return {
     browserPresence: deviceList.browserPresence,
     authFeedback,
@@ -833,9 +826,7 @@ export function createAppController(): AppController {
     authIdentity,
     authCodeAddress,
     authReset,
-    browserSessions: browserSessions.sessions,
-    browserSessionsError: browserSessions.error,
-    browserSessionsPending: browserSessions.pending,
+    browserSessions,
     deviceError: () => notificationDestination.error() || deviceList.deviceError(),
     deviceListStatus: deviceList.deviceListStatus,
     deviceOperation: deviceList.deviceOperation,
@@ -918,7 +909,6 @@ export function createAppController(): AppController {
       if (signal.aborted || account() !== current) return;
       setAccount(updated);
       setAccessToken(updated.session.accessToken);
-      browserSessions.reset();
     },
     async onDeleteAccount(password, signal) {
       const current = account();
@@ -994,9 +984,6 @@ export function createAppController(): AppController {
         return null;
       }
     },
-    onBrowserSessionsRefresh: browserSessions.load,
-    onBrowserSessionRevoke: browserSessions.revoke,
-    onBrowserSessionsRevokeOthers: browserSessions.revokeOthers,
     onGoToDevices() {
       nav.pop();
     },
@@ -1021,7 +1008,6 @@ export function createAppController(): AppController {
     },
     onOpenSettings(tab) {
       nav.push({ k: 'settings', tab });
-      loadSettingsTab(tab);
     },
     onSettingsBack() {
       nav.pop();
@@ -1030,7 +1016,6 @@ export function createAppController(): AppController {
       // Replace, not push: the four tabs are one screen, and a stack that grew
       // per tab would make the way out depend on how much of Settings was read.
       nav.replace({ k: 'settings', tab });
-      loadSettingsTab(tab);
     },
     onOverlayClose(overlay) {
       nav.closeOverlay(overlay);
@@ -1175,13 +1160,13 @@ export function createAppController(): AppController {
   }
 
   /**
-   * The list on the Sessions tab is fetched on arrival, so only a tab that is
-   * showing it has anything to refresh; the next arrival fetches for itself.
+   * The Sessions tab reads its list on every arrival, so only a tab that is
+   * showing it has anything to ask again; the next arrival asks for itself.
    */
   function onBrowserSessionsChanged(): void {
     const route = nav.route();
     if (route.k !== 'settings' || route.tab !== 'sessions') return;
-    void browserSessions.load().catch(() => undefined);
+    for (const listener of browserSessionsChanged) listener();
   }
 
   async function refreshCurrentAccount(): Promise<Awaited<ReturnType<typeof refreshAccessToken>>> {
@@ -1207,7 +1192,6 @@ export function createAppController(): AppController {
    */
   function clearSignedInState(): void {
     lastOpenedDevice.remove();
-    browserSessions.reset();
     boxAccess.reset();
     setSelectedDevice(null);
     stopDeviceList();
