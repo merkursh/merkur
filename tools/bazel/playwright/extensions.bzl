@@ -11,24 +11,24 @@ serves Ubuntu 26.04 the Ubuntu 24.04 Firefox build.
 
 load("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
 
-CHROMIUM_REVISION = "1254"
+CHROMIUM_REVISION = "1255"
 
-CHROMIUM_VERSION = "158.0.8127.18"
+CHROMIUM_VERSION = "159.0.8154.6"
 
 _CFT = "https://cdn.playwright.dev/builds/cft/%s/" % CHROMIUM_VERSION
 
 _CHROMIUM = {
-    "darwin_aarch64": (_CFT + "mac-arm64/chrome-mac-arm64.zip", "15d54783d40732983653ebc2171af38c6b5b5ab055a9afbf48d47c2b57836da9"),
-    "darwin_x64": (_CFT + "mac-x64/chrome-mac-x64.zip", "8208cc4d3c9a06fb893e028180fac019eac7092814aaac8b0fd9a8d82fb1d168"),
-    "linux_aarch64": (_CFT + "linux-arm64/chrome-linux-arm64.zip", "bca07f65a24f7cab8758c18f41b8561a40a2a1e98aa01f01e471399179bb6c61"),
-    "linux_x64": (_CFT + "linux64/chrome-linux64.zip", "c6cb06e1574ac2f6c5c38e31551157fbcaa67e6366c89974084553c5a5772592"),
+    "darwin_aarch64": (_CFT + "mac-arm64/chrome-mac-arm64.zip", "43609676a41e29d1c7667935eb914a422eca98b2e49dcbfd6f3e9794202de12a"),
+    "darwin_x64": (_CFT + "mac-x64/chrome-mac-x64.zip", "6864109aa423785d5d5d52fd06bc1138e02b002fcd400955a2011358c5a8321f"),
+    "linux_aarch64": (_CFT + "linux-arm64/chrome-linux-arm64.zip", "4a9ea5f9422e268fff9df19908365b6d1e92da154607d0f90c7138cf6c42ce38"),
+    "linux_x64": (_CFT + "linux64/chrome-linux64.zip", "370601106c1b5619aae5f06f7a3fdc60836486135934779461e2a208d777f596"),
 }
 
 _HEADLESS_SHELL = {
-    "darwin_aarch64": (_CFT + "mac-arm64/chrome-headless-shell-mac-arm64.zip", "f34261d2aad94fb71b336597acabf20166ee5a2f14926c731f33d04c5da6cd3f"),
-    "darwin_x64": (_CFT + "mac-x64/chrome-headless-shell-mac-x64.zip", "81d6496c4e9b7c6a9f8d9cb18beef47d7da8eb235d1d5089f7385d19c1e378be"),
-    "linux_aarch64": (_CFT + "linux-arm64/chrome-headless-shell-linux-arm64.zip", "b136462898353d94c7fab50f9cdaa6d8f0d4c190153916936aa0a03353a26bf2"),
-    "linux_x64": (_CFT + "linux64/chrome-headless-shell-linux64.zip", "18352d22cb0cdf520cbff2ad8c41391f0e02a72886cb53b0fde4bdfc4bd075d6"),
+    "darwin_aarch64": (_CFT + "mac-arm64/chrome-headless-shell-mac-arm64.zip", "b08e7beaf02a19e2ee5ed6955f9c3853ab9176cd5bb57ba87afbb82e9f81cc29"),
+    "darwin_x64": (_CFT + "mac-x64/chrome-headless-shell-mac-x64.zip", "89c56fb080ab4e9ba76656d5669af2b2dfc313c11434871e8f4e351c08a5ffca"),
+    "linux_aarch64": (_CFT + "linux-arm64/chrome-headless-shell-linux-arm64.zip", "e1262e9f4f244c441dcb54aa0e9abe4cf7b266ab02dc666fd975bd55aba9b3dc"),
+    "linux_x64": (_CFT + "linux64/chrome-headless-shell-linux64.zip", "77a6442fd3c8acd3bef9e1067fc26f5ef464277d22f0e8cb58dc3e4077a3e458"),
 }
 
 WEBKIT_REVISION = "2388"
