@@ -145,7 +145,7 @@ assurance and secret scanning run on it like on any other. Nothing merges on its
   (`bazel mod deps --lockfile_mode=update`), from what its other tasks wrote; a `MODULE.bazel`
   update resolves it through Renovate's own Bazel support.
 - Packages that have to agree move in one pull request: the Rust toolchain with its builder
-  images, Solid's release candidate, the RustCrypto crates, and the workflows' minor action
+  images, Solid's packages, the RustCrypto crates, and the workflows' minor action
   updates.
 - Renovate does not write `supply-chain/`. A Cargo pull request fails the dependency audit's
   cargo-vet step until each new crate version has been reviewed and its audit pushed to the

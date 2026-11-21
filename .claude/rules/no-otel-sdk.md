@@ -19,11 +19,11 @@ what `.cargo/audit.toml` lists, each entry with the reason it cannot run and the
 move that removes it. Run `bun add` from the repo
 root (`--cwd <dir>` for a package), never from inside a workspace package.
 
-Solid is one release candidate across its packages. `apps/web` and `apps/site` pin
-`solid-js`, `@solidjs/web` and the `@solidjs/vite-plugin` built for them exactly, and
-`apps/site` the `@solidjs/babel-plugin` its blog compiles with, which the Vite plugin takes
-as an optional peer beside `@babel/core`; `@solidjs/signals` and `@solidjs/compiler` arrive through caret
-ranges, so `pnpm-lock.yaml` is what holds them at the same candidate. A resolution that starts without that lock entry
-takes the newest candidate of each and mixes a runtime with another candidate's signals and
-compiler. Move all of them in one change and read the lock afterwards: one version of
-each, all the same candidate.
+Solid is one 2.x release across its packages. `apps/web` and `apps/site` pin `solid-js`,
+`@solidjs/web` and `@solidjs/vite-plugin` exactly, and `apps/site` the
+`@solidjs/babel-plugin` its blog compiles with, which the Vite plugin takes as an optional
+peer beside `@babel/core`. The packages version independently (`@solidjs/babel-plugin` and
+the Vite plugin trail the runtime's patch number), and `@solidjs/signals` and
+`@solidjs/compiler` arrive through caret ranges, so `pnpm-lock.yaml` is what holds them.
+Move all of them in one change and read the lock afterwards: one version of each, and
+`@solidjs/signals` equal to `solid-js`.

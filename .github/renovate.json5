@@ -281,7 +281,7 @@
       allowedVersions: '/^(\\d+\\.(3|8)\\.|26\\.10\\.)/',
     },
     {
-      description: 'Solid is one release candidate across its packages',
+      description: 'Solid is one 2.x release across its packages',
       matchPackageNames: ['solid-js', '@solidjs/**'],
       groupName: 'Solid',
     },

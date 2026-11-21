@@ -16,12 +16,6 @@ autoInstallPeers: true
 strictPeerDependencies: false
 onlyBuiltDependencies: []
 
-# `@solidjs/web`'s JSX types import `csstype` without declaring it.
-packageExtensions:
-  '@solidjs/web':
-    dependencies:
-      csstype: 3.2.3
-
 # pnpm audit (`bun run check:audit`).
 auditConfig:
   ignoreGhsas:

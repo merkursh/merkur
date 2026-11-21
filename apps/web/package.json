@@ -15,14 +15,14 @@
     "@merkur/server": "workspace:*",
     "@merkur/shared": "workspace:*",
     "@serenity-kit/opaque": "catalog:",
-    "@solidjs/web": "2.0.0-rc.21",
+    "@solidjs/web": "2.0.3",
     "effect": "catalog:",
     "linkify-it": "6.1.0",
     "motion": "^14.0.0",
-    "solid-js": "2.0.0-rc.21"
+    "solid-js": "2.0.3"
   },
   "devDependencies": {
-    "@solidjs/vite-plugin": "3.0.0-next.57",
+    "@solidjs/vite-plugin": "3.0.1",
     "@unocss/preset-uno": "^66.8.1",
     "fake-indexeddb": "6.2.8",
     "unocss": "^66.8.1",

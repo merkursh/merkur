@@ -7,16 +7,16 @@
   "dependencies": {
     "@merkur/logger": "workspace:*",
     "@merkur/quicksilver": "workspace:*",
-    "@solidjs/web": "2.0.0-rc.21",
+    "@solidjs/web": "2.0.3",
     "motion": "^14.0.0",
-    "solid-js": "2.0.0-rc.21"
+    "solid-js": "2.0.3"
   },
   "devDependencies": {
     "@babel/core": "^8.0.0",
     "@mdx-js/rollup": "^3.1.1",
     "@playwright/test": "^1.65.1",
-    "@solidjs/babel-plugin": "2.0.0-rc.21",
-    "@solidjs/vite-plugin": "3.0.0-next.57",
+    "@solidjs/babel-plugin": "2.0.2",
+    "@solidjs/vite-plugin": "3.0.1",
     "@unocss/preset-uno": "^66.8.1",
     "remark-frontmatter": "^5.0.0",
     "remark-gfm": "^4.0.1",
