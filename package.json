@@ -167,7 +167,7 @@
     "test:ownership": "bazel test //tools/ownership-proofs/...",
     "test:ownership:kani": "cargo kani --manifest-path tools/ownership-proofs/Cargo.toml --output-format terse",
     "setup:shear": "cargo install cargo-shear --locked --version 1.14.1",
-    "check:audit": "pnpm audit && cargo audit --deny yanked",
+    "check:audit": "pnpm audit && git ls-files -z '*Cargo.lock' | xargs -0 -n1 cargo audit --deny yanked --file",
     "check": "bazel test --config=remote-cache //:static_gates //:protocol",
     "gates": "bun run scripts/gates.ts",
     "format": "biome format --write .",

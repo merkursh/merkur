@@ -187,7 +187,15 @@ export const RULES: readonly Rule[] = [
   },
   {
     name: 'dependencies',
-    globs: ['package.json', '**/package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml'],
+    globs: [
+      'package.json',
+      '**/package.json',
+      'pnpm-lock.yaml',
+      'pnpm-workspace.yaml',
+      'Cargo.lock',
+      '**/Cargo.lock',
+      '.cargo/audit.toml',
+    ],
     effects: { audit: true },
   },
   {

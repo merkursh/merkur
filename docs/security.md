@@ -1231,9 +1231,9 @@ verifier is still delivered by the same origin, so the first-load boundary is un
 These controls keep a compromised dependency or workflow from reaching a release. GitHub automation
 is part of the release trust boundary, so its permissions are the point.
 
-`bun run setup:audit` installs the pinned cargo-audit release, and `bun run check:audit` checks both
-Bun and Cargo lockfiles against current advisory databases, rejecting known Rust vulnerabilities and
-yanked crates. The [dependency audit workflow](../.github/workflows/dependency-audit.yml) runs on
+`bun run setup:audit` installs the pinned cargo-audit release, and `bun run check:audit` checks
+`pnpm-lock.yaml` and every tracked `Cargo.lock` against current advisory databases, rejecting known
+vulnerabilities and yanked Rust crates. The [dependency audit workflow](../.github/workflows/dependency-audit.yml) runs on
 pushes to `main`, pull requests, daily, and on manual dispatch with read-only permissions and no
 deployment secrets. Neither audit installs application dependencies or runs lifecycle scripts.
 
@@ -1274,8 +1274,8 @@ Three of its checks report what these controls do not decide. It recognises Rust
 cargo-fuzz's `libfuzzer_sys`, not the Bolero campaigns Assurance runs. It counts changesets a
 second person approved, and one maintainer commits to `main`. Its vulnerability check reads every
 `Cargo.lock` in the tree and counts a notice that a crate is unmaintained as a vulnerability;
-`cargo audit` rejects a vulnerable or yanked crate in the workspace lock and reports such a notice
-as a warning.
+`check:audit` reads the same locks, rejects a vulnerable or yanked crate in any of them and reports
+such a notice as a warning.
 
 The [dependency update workflow](../.github/workflows/renovate.yml) is the one automation that
 writes to the repository outside a release. It runs Renovate from a digest-pinned image with an

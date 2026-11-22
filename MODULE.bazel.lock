@@ -665,7 +665,7 @@
           "FILE:@@//tools/bazel/sim/vendored/quinn-patch/Cargo.toml a1a16477cb78781f3b577323aff3be540f32619b229b9f48deecc1407bfa49e9",
           "FILE:@@//tools/bazel/sim/vendored/quinn-proto-patch/Cargo.toml 95aaf88c74814dd46a53d07ca82c0ec90bcb7275c57a739336d287a7478feb58",
           "FILE:@@//tools/bazel/sim/vendored/wtransport-patch/Cargo.toml 0941d685523f6901d579145e89af04ff94e56d06d9a42498da2c28d280f224a5",
-          "FILE:@@//tools/bazel/vendored/Cargo.lock 23b4230bdd2093dcceee1ca459b7d2e7541289d492a548fe2414734a3fac4879",
+          "FILE:@@//tools/bazel/vendored/Cargo.lock 8c5d43d38dc78a1a22d17deb6c7b80c31044b2f0d37ee3678595608680af5c37",
           "FILE:@@//tools/bazel/vendored/Cargo.toml e8e435e0d5fb4b4704ab660e308c0c6d84064362195448627553e3c0c51225e3",
           "FILE:@@//tools/bazel/vendored/crates/quinn/Cargo.toml 31e24833e83c6b9b3fd296b2af12771e1626e6c4ad6386d5c202dffc077141c1",
           "FILE:@@//tools/bazel/vendored/crates/quinn-proto/Cargo.toml 196c9e6bf0ce9ef6551e7f82a0bb46170371046824f46c4a0a1fe0b3b22d8898",
