@@ -50,6 +50,17 @@
   "includeEntryExports": true,
   "publicPackages": ["@merkur/keyboard"],
   "ignoreDependencies": ["bench-web-input-v8:keybinds"],
+  "ignoreBinaries": [
+    "bazel",
+    "codegraph",
+    "loginctl",
+    "systemd-analyze",
+    "tmux",
+    "tshark",
+    "valgrind",
+    "zstd"
+  ],
+  "ignoreUnresolvedImports": ["/proof.js"],
   "ignoreExports": [
     {
       "file": "scripts/perf/historical-webgl-module.d.ts",

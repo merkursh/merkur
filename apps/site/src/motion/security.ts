@@ -15,7 +15,7 @@ import { animate, animateMini } from 'motion';
 import { securityTabs, selectTab, TAB_PICKED } from '../security-tabs';
 import { type Agenda, createAgenda, EASE_GLIDE, EASE_OUT, onScreen, reducedMotion } from './clock';
 
-type Playing = ReturnType<typeof animate>;
+type Playing = ReturnType<typeof animateMini>;
 
 /** How long each pane holds before the next takes over, in ms. */
 const PANE_HOLD_MS = [5_500, 4_200, 6_000] as const;

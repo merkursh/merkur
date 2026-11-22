@@ -267,7 +267,7 @@ function describeFinding(item: Readonly<Record<string, unknown>>): string {
     ? item.files.filter((entry) => typeof entry === 'string')
     : [];
   const subject =
-    ['export_name', 'member_name', 'name', 'specifier', 'package_name']
+    ['export_name', 'member_name', 'name', 'specifier', 'package_name', 'binary_name']
       .map((key) => stringField(item, key))
       .find((value) => value !== null) ?? '';
   const where = file === null ? files.join(' → ') : line === null ? file : `${file}:${line}`;

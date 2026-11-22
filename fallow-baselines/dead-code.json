@@ -1,63 +1,78 @@
 {
+  "kind": "dead-code",
   "analysis_identity": {
     "mode": "syntactic",
     "semantic_schema_version": 1,
     "capabilities": [],
     "project_config_hash": "",
     "backend_family": "",
-    "completeness": "complete"
+    "completeness": "complete",
+    "node_modules": "present"
   },
-  "unused_files": [
-    "apps/web/src/legal/orb.ts"
+  "identity": "dc1",
+  "scope_reasons": [
+    "include-entry-exports"
   ],
+  "unused_files": [],
   "unused_exports": [],
   "unused_types": [],
   "private_type_leaks": [],
+  "deprecated_exports_in_use": [],
   "unused_dependencies": [],
   "unused_dev_dependencies": [],
   "circular_dependencies": [],
   "re_export_cycles": [],
+  "package_cycles": [],
   "unused_optional_dependencies": [],
   "unused_enum_members": [],
   "unused_class_members": [
-    "apps/server/src/db/libsql-dialect.ts:LibsqlDialect.createAdapter",
-    "apps/server/src/db/libsql-dialect.ts:LibsqlDialect.createDriver",
-    "apps/server/src/db/libsql-dialect.ts:LibsqlDialect.createQueryCompiler",
-    "apps/server/src/db/libsql-dialect.ts:LibsqlDialect.createIntrospector",
-    "apps/server/src/db/transaction.ts:DatabaseTransactionBeginError.transactionPhase",
-    "apps/server/src/db/transaction.ts:DatabaseTransactionCommitError.transactionPhase",
-    "apps/server/src/db/transaction.ts:DatabaseTransactionRollbackError.transactionPhase",
-    "apps/server/src/services/redis-service.ts:RedisTransportError.kind",
-    "apps/server/src/services/redis-service.ts:RedisTimeoutError.kind",
-    "apps/server/src/services/redis-service.ts:RedisTimeoutError.outcome",
-    "apps/server/src/services/redis-service.ts:RedisReplyError.kind"
+    "unused-class-member:apps/server/src/db/libsql-dialect.ts:LibsqlDialect:createAdapter",
+    "unused-class-member:apps/server/src/db/libsql-dialect.ts:LibsqlDialect:createDriver",
+    "unused-class-member:apps/server/src/db/libsql-dialect.ts:LibsqlDialect:createIntrospector",
+    "unused-class-member:apps/server/src/db/libsql-dialect.ts:LibsqlDialect:createQueryCompiler",
+    "unused-class-member:apps/server/src/db/transaction.ts:DatabaseTransactionBeginError:transactionPhase",
+    "unused-class-member:apps/server/src/db/transaction.ts:DatabaseTransactionCommitError:transactionPhase",
+    "unused-class-member:apps/server/src/db/transaction.ts:DatabaseTransactionRollbackError:transactionPhase",
+    "unused-class-member:apps/server/src/services/redis-service.ts:RedisReplyError:kind",
+    "unused-class-member:apps/server/src/services/redis-service.ts:RedisTimeoutError:kind",
+    "unused-class-member:apps/server/src/services/redis-service.ts:RedisTimeoutError:outcome",
+    "unused-class-member:apps/server/src/services/redis-service.ts:RedisTransportError:kind"
   ],
   "unused_store_members": [],
+  "unused_namespace_members": [],
   "unprovided_injects": [],
   "unrendered_components": [],
   "unused_component_props": [],
+  "absent_component_props": [],
+  "constant_parameters": [],
   "unused_component_emits": [],
   "unused_component_inputs": [],
   "unused_component_outputs": [],
   "unused_svelte_events": [],
+  "unused_effect_layers": [],
+  "unused_tagged_errors": [],
+  "unproduced_catch_tags": [],
   "unused_server_actions": [],
   "unused_load_data_keys": [],
   "unresolved_imports": [
-    "apps/web/public/legal/privacy.html:/legal/legal.css",
-    "apps/web/public/legal/privacy.html:/legal/orb.js",
-    "apps/web/public/legal/terms.html:/legal/legal.css",
-    "apps/web/public/legal/terms.html:/legal/orb.js"
+    "unresolved-import:apps/web/public/legal/privacy.html:/legal/legal.css",
+    "unresolved-import:apps/web/public/legal/privacy.html:/legal/orb.js",
+    "unresolved-import:apps/web/public/legal/terms.html:/legal/legal.css",
+    "unresolved-import:apps/web/public/legal/terms.html:/legal/orb.js"
   ],
   "unlisted_dependencies": [
-    "merkur-historical-task-poll",
-    "merkur-historical-webgl"
+    "unlisted-dependency:merkur-historical-task-poll",
+    "unlisted-dependency:merkur-historical-webgl",
+    "unlisted-dependency:solid-js"
   ],
+  "unlisted_binaries": [],
   "duplicate_exports": [],
+  "duplicate_export_aliases": [],
   "type_only_dependencies": [],
   "test_only_dependencies": [],
   "dev_dependencies_in_production": [
-    "package.json:@noble/post-quantum",
-    "package.json:oxc-parser"
+    "dev-dependency-in-production:package.json:@noble/post-quantum",
+    "dev-dependency-in-production:package.json:oxc-parser"
   ],
   "boundary_violations": [],
   "boundary_coverage_violations": [],
@@ -73,5 +88,8 @@
   "mixed_client_server_barrels": [],
   "misplaced_directives": [],
   "route_collisions": [],
-  "dynamic_segment_name_conflicts": []
+  "dynamic_segment_name_conflicts": [],
+  "prop_drilling_chains": [],
+  "thin_wrappers": [],
+  "duplicate_prop_shapes": []
 }
