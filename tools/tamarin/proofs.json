@@ -247,8 +247,8 @@
         }
       ],
       "followed": {
-        "sha256": "25666d94d681b1b1297cc43d95ac4da59b18461c1cbbd65afee682a2c5e70800",
-        "basis": "The session theory's followed client code changed outside the modelled protocol: the renewal request now names its issuance for a server-side ownership check, and the client recovers over its direct path while the edge is down; no capability, transcript, KDF input, MAC or receiver check changed"
+        "sha256": "8e2b0bba32308a69e59f73db316467a49d5bd8d83ab8aa43c5f69ef0cbec3991",
+        "basis": "Rust 1.100 Clippy fixes: a moved instead of cloned port-lease candidate in lib.rs and a test-only loop rewrite in session/resume.rs; no modelled message, key or check changes"
       }
     },
     "merkur_rebind.spthy": {
@@ -520,8 +520,8 @@
         }
       ],
       "followed": {
-        "sha256": "d75420d21d441b690fb98f9a4c0cefab95876b1f2acfdafb900b86f735d8e6e0",
-        "basis": "proof"
+        "sha256": "4513213ccb805521acce57eeeb361c27d480568f62df8fcd155bc742ba4409c5",
+        "basis": "Rust 1.100 Clippy fixes: a moved instead of cloned port-lease candidate in lib.rs and a test-only loop rewrite in session/resume.rs; no modelled message, key or check changes"
       }
     }
   }

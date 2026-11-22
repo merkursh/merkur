@@ -34,7 +34,7 @@ merkur-client = { path = "../merkur-client", default-features = false, features 
 # the root target rustflags and obtains entropy from crypto.getRandomValues.
 getrandom = { version = "0.3", features = ["wasm_js"] }
 # Exact: minicov carries a compiler-rt profile runtime for one raw profile
-# format. 0.3.9 is raw version 11, which rustc 1.99.1's LLVM 23 writes; 0.3.8
+# format. 0.3.9 is raw version 11, which rustc 1.100.0's LLVM 23 writes; 0.3.8
 # is version 10 and traps on that profile. Move it with the toolchain.
 minicov = { version = "=0.3.9", default-features = false, features = ["alloc"], optional = true }
 

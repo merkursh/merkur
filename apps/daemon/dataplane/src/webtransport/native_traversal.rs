@@ -806,7 +806,7 @@ mod tests {
                 "an edge without the key cannot send one"
             );
             assert!(
-                !client_notice_proven(&peer, &seal(notice.clone(), true)),
+                !client_notice_proven(&peer, &seal(notice, true)),
                 "the daemon's own direction is not the client's"
             );
         }

@@ -885,8 +885,8 @@ fn control_cells_preserve_declared_occupancy_and_style() {
             source.put(0, 1 + width, "R", pen(None, None, 0));
             let mut want = Screen::new(6, 1);
             want.rows.clone_from(&source.rows);
-            for col in 1..1 + width {
-                want.rows[0][col] = DisplayedCell {
+            for cell in &mut want.rows[0][1..1 + width] {
+                *cell = DisplayedCell {
                     c: ' ',
                     attrs: DISPLAYED_BOLD,
                     ..source.rows[0][1]

@@ -2057,9 +2057,9 @@ async fn accept_loop(
 
                 let (send_tx, send_rx) = mpsc::channel::<ReliablePayload>(64);
                 match channel_id {
-                    CHANNEL_CTRL => ctrl_sender = Some(send_tx.clone()),
-                    CHANNEL_PTY => pty_sender = Some(send_tx.clone()),
-                    CHANNEL_DISPLAY_COMMIT => display_commit_sender = Some(send_tx.clone()),
+                    CHANNEL_CTRL => ctrl_sender = Some(send_tx),
+                    CHANNEL_PTY => pty_sender = Some(send_tx),
+                    CHANNEL_DISPLAY_COMMIT => display_commit_sender = Some(send_tx),
                     _ => unreachable!(),
                 }
                 accepted.push((channel_id, send_stream, recv_stream, send_rx));
@@ -2715,19 +2715,19 @@ fn host4_rank(class: AddressClass) -> u8 {
 /// also be the primary LAN or hold globally reachable addresses, so its type
 /// alone never excludes it. Linux exposes bridge masters through sysfs.
 fn is_bridge_master(iface: &netdev::Interface) -> bool {
-    if iface.if_type == netdev::interface::types::InterfaceType::Bridge {
-        return true;
-    }
+    let bridge = iface.if_type == netdev::interface::types::InterfaceType::Bridge;
     #[cfg(target_os = "linux")]
     {
-        let mut path = String::with_capacity("/sys/class/net/".len() + iface.name.len() + 7);
-        path.push_str("/sys/class/net/");
-        path.push_str(&iface.name);
-        path.push_str("/bridge");
-        std::path::Path::new(&path).is_dir()
+        bridge || {
+            let mut path = String::with_capacity("/sys/class/net/".len() + iface.name.len() + 7);
+            path.push_str("/sys/class/net/");
+            path.push_str(&iface.name);
+            path.push_str("/bridge");
+            std::path::Path::new(&path).is_dir()
+        }
     }
     #[cfg(not(target_os = "linux"))]
-    false
+    bridge
 }
 
 /// Collect routable host candidates from network interfaces, best first and

@@ -595,8 +595,8 @@ mod tests {
         assert_eq!(index.selectors.len(), 4);
         index.dirty.fill(false);
         index.invalidate_selector((42, 7));
-        for line in 0..20 {
-            assert_eq!(index.dirty[line], line % 4 == 2);
+        for (line, &dirty) in index.dirty.iter().enumerate().take(20) {
+            assert_eq!(dirty, line % 4 == 2);
         }
         terminal.term.reset_damage();
         terminal

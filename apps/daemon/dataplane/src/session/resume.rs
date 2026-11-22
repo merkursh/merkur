@@ -742,13 +742,18 @@ mod tests {
         );
 
         let cache = &peers["browser-1"].display_cache;
-        for row in 0..usize::from(ROWS) {
+        for (row, &hash) in cache
+            .acked_row_hashes
+            .iter()
+            .enumerate()
+            .take(usize::from(ROWS))
+        {
             let expected = if row == 20 {
                 0
             } else {
                 u64::try_from(row + 1).unwrap()
             };
-            assert_eq!(cache.acked_row_hashes[row], expected, "row {row}");
+            assert_eq!(hash, expected, "row {row}");
         }
         assert!(!peers["browser-1"].needs_snapshot);
         assert!(peers["browser-1"].needs_full_diff);

@@ -12,6 +12,18 @@ afterwards, so nand/nor/xnor change detection is correct; split_off no longer pu
 a storage block beyond what the result's length needs. Tests are added for both.
 """
 
+[[audits.bytes]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "1.12.1 -> 1.12.2"
+notes = """
+BytesMut::extend<u8> on a Vec-backed buffer rebuilds the Vec in a ManuallyDrop and
+extends it with iter.take(spare capacity), so it never reallocates and nothing is freed
+twice if the iterator panics; put_u8 writes one byte after reserve(1). Also fixes
+try_get_int sign extension, releases the shared reference when truncating to zero and
+keeps Chain::chunks_vectored order. No new dependency, build script, process or network use.
+"""
+
 [[audits.cc]]
 who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
 criteria = "safe-to-deploy"
@@ -27,6 +39,16 @@ reactor wraps pipe/fcntl, kqueue/kevent, pidfd, OpenSemaphoreA and
 WaitForMultipleObjects, with buffers and handles owned by the caller for each call.
 """
 
+[[audits.cc]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "1.11.2 -> 1.11.3"
+notes = """
+Documentation only: notes on MSVC archiver argument style and on commands carrying
+the whole environment, plus a tombi formatter override. No code, unsafe, build script,
+process or network change.
+"""
+
 [[audits.clap]]
 who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
 criteria = "safe-to-run"
@@ -35,6 +57,15 @@ notes = """
 Documentation and manifest changes only: intra-doc link cleanups, master -> main
 branch URLs, the clap_derive pin moves to =4.6.8, and dev-dependency bumps. No code,
 unsafe, build script, process or network change.
+"""
+
+[[audits.clap]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-run"
+delta = "4.6.8 -> 4.6.9"
+notes = """
+Version bump: the clap_derive pin moves to =4.6.9 and the CHANGELOG link to the new
+tag. No code, unsafe, build script, process or network change.
 """
 
 [[audits.clap_lex]]
@@ -163,6 +194,27 @@ window bits and gzip mode, asserts inflateReset2's result, and uses miniz_oxide
 FullReset so the window is cleared. zlib-rs gains compress_uninit/decompress_uninit
 forwarding to its own uninit APIs; the existing write_to_spare_capacity_of_vec clamps
 the length it sets to the Vec's capacity.
+"""
+
+[[audits.form_urlencoded]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "1.2.2 -> 1.2.3"
+notes = """
+Serializer::for_suffix clamps a start_position past the target's end instead of
+panicking; percent-encoding requirement rises to 2.3.2. No unsafe, build script,
+process or network use.
+"""
+
+[[audits.hashbrown]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.17.1 -> 0.17.2"
+notes = """
+into_allocation moves the allocator out of a ManuallyDrop once and drops it when the
+table never allocated, fixing a leak; ProbeSeq::move_next uses wrapping arithmetic;
+std::hash::RandomState replaces the hash_map path; impls loosened from the default
+hasher and allocator. No new dependency, build script, process or network use.
 """
 
 [[audits.icu_collections]]
@@ -444,6 +496,16 @@ LazyLock. WordLock uses strict-provenance AtomicPtr. Edition 2024, MSRV 1.95. No
 or network use.
 """
 
+[[audits.pin-project-lite]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.2.17 -> 0.2.18"
+notes = """
+The generated MustNotImplDrop check gains a ?Sized bound so a Drop impl on an
+always-unsized type is still rejected; comment and expansion-test updates. No unsafe
+change in generated code, no build script, process or network use.
+"""
+
 [[audits.plist]]
 who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
 criteria = "safe-to-deploy"
@@ -491,6 +553,15 @@ Large seconds field becomes UniformInt<u64>. StdRng names ChaCha12Rng directly, 
 ThreadRng/StdRng docs add fork and VM snapshot caveats.
 """
 
+[[audits.rand_pcg]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.10.2 -> 0.10.3"
+notes = """
+Documentation only: warnings against splitting a stream by advancing a large power of
+two. No code, unsafe, build script, process or network change.
+"""
+
 [[audits.redox_syscall]]
 who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
 criteria = "safe-to-deploy"
@@ -503,6 +574,37 @@ unsafe is syscall6 on aarch64 and riscv64, a hand-written x86 int 0x80 syscall6,
 r9/xmm clobbers on x86_64, and MmioPtr volatile/asm accessors. StdFsCallMeta::deref builds
 a &[u64] over a repr(C, packed) struct that may be misaligned. Dependencies unchanged.
 No build script, process or network use.
+"""
+
+[[audits.regex]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "1.13.1 -> 1.13.2"
+notes = """
+The unstable Pattern impl becomes unsafe impl to follow std's trait; regex-automata
+and regex-syntax requirements rise; large new fowler test data. Bug fixes per the
+CHANGELOG (alternation offsets, PikeVM capture slots, ByteSet deserialization). No new
+unsafe code path, build script, process or network use.
+"""
+
+[[audits.regex-automata]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.4.18 -> 0.4.19"
+notes = """
+Matching fixes in the meta, DFA, one-pass and backtracking engines and the Thompson
+compiler (alternations sharing a leading repetition, WhichCaptures::None, excess capture
+slots, ByteSet high-half offset). No unsafe added, no new dependency, build script,
+process or network use.
+"""
+
+[[audits.regex-syntax]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.8.11 -> 0.8.12"
+notes = """
+Position's Ord made consistent with Eq, off-by-one fix in the parser, interval and
+literal tweaks. No unsafe, new dependency, build script, process or network use.
 """
 
 [[audits.rustix]]
@@ -590,6 +692,16 @@ Comment rewrapping in src/lib.rs and formatting of README.md and Cargo.toml.orig
 change. No build script, new dependency, process or network use; no unsafe code changes.
 """
 
+[[audits.smallvec]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "1.16.5 -> 1.16.6"
+notes = """
+The crate was reformatted; after normalizing both versions with rustfmt the library
+source is identical, and only tests change (alloc::vec! paths). No code, unsafe, build
+script, process or network change.
+"""
+
 [[audits.syn]]
 who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
 criteria = "safe-to-deploy"
@@ -648,6 +760,25 @@ access report `size_hint`, the inline-table serializer implements `serialize_ent
 directly, and to_string writes into a pre-sized String.
 """
 
+[[audits.toml_edit]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-run"
+delta = "0.25.19+spec-1.1.0 -> 0.25.20+spec-1.1.0"
+notes = """
+Version bump with toml_parser requirement 1.1.6. No code, unsafe, build script,
+process or network change.
+"""
+
+[[audits.toml_parser]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-run"
+delta = "1.1.5+spec-1.1.0 -> 1.1.6+spec-1.1.0"
+notes = """
+Error recovery: a rejected array or inline-table open now reports the matching close
+span to the receiver; ignore_to_value_close is #[must_use]. No unsafe, build script,
+process or network use.
+"""
+
 [[audits.tpm2-protocol]]
 who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
 criteria = "safe-to-deploy"
@@ -675,6 +806,16 @@ gen/tables.rs holds only static arrays; gen/tables_test.rs is compiled only unde
 cfg(test). Spot-read the lookup code and tables.
 """
 
+[[audits.url]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "2.5.8 -> 2.5.9"
+notes = """
+WHATWG alignment: blob: URLs get an opaque origin unless the inner URL is http, https
+or file; PATH percent-encode set derived from QUERY (adds ^ and backtick); file-host
+parsing simplified; form_urlencoded 1.2.3. No unsafe, build script, process or network use.
+"""
+
 [[audits.uuid]]
 who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
 criteria = "safe-to-deploy"
@@ -687,6 +828,16 @@ to target_family = "wasm". Timestamps are stored as u128 nanoseconds with
 saturating conversions; serde visitors are restructured. New NonNilUuid::new_vN
 constructors call `new_unchecked` in unsafe blocks on values whose version bits are
 set by the generator, so they are never nil.
+"""
+
+[[audits.walkdir]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "2.5.0 -> 2.5.1"
+notes = """
+Symlink loop detection seeds the ancestor stack with the directories above the root, so
+a link back to a directory containing the root is reported as a loop; Ancestor::new
+takes a path. No unsafe, new dependency, build script, process or network use.
 """
 
 [[audits.webpki-root-certs]]
@@ -734,6 +885,28 @@ CartablePointerLike::into_raw now uses NonNull::from(Box::leak(..)), which remov
 unsafe block; drop_raw still pairs it with Box::from_raw. The doc examples name their
 transmute types and the clippy lint keys use underscores. yoke-derive's minimum rises to
 0.8.4. No build script, new dependency, process or network use.
+"""
+
+[[audits.zerocopy]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.8.63 -> 0.8.64"
+notes = """
+Adds allocator-generic boxed construction (BoxAllocator, new_box with allocate or
+allocate_zeroed): layout from KnownLayout after is_valid_metadata, NonNull check on the
+allocation, dangling aligned pointer for zero size. New *_unchecked size helpers carry
+Kani contracts proving equality with the checked forms. Each unsafe block states its
+preconditions. Byteorder and Ref additions; no build script change, new dependency,
+process or network use.
+"""
+
+[[audits.zerocopy-derive]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.8.63 -> 0.8.64"
+notes = """
+Version bump and UI-test expectation updates only; generated code unchanged. No proc
+macro logic, build script, process or network change.
 """
 
 [[audits.zerovec]]

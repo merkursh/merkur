@@ -148,6 +148,7 @@ fn immutable_graphics_rows_charge_actual_storage_and_reuse_unchanged_captures() 
         let sent = row.clone();
         let repair = sent.clone();
         assert!(row.same(&repair));
+        assert!(sent.same(&repair));
         assert!(row.intersects_cells(0, 1));
         for (_, fragment) in projection.rows(80, 24).unwrap() {
             assert_eq!(fragment.slice.bottom, CELL_UNIT);

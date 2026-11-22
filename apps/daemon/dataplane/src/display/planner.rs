@@ -3965,15 +3965,15 @@ mod tests {
             let mut profiles = [seed; CONTENT_CLASSES];
             model.apply(regime, &mut profiles);
             for (class, profile) in profiles.iter().enumerate() {
-                for size in 0..SIZE_CLASSES {
-                    for position in [false, true] {
+                for position in [false, true] {
+                    let prices = &profile.row_price_per_byte[usize::from(position)];
+                    for (size, actual) in prices.iter().enumerate() {
                         let totals = population
                             .get(&(regime, position, class, size))
                             .or_else(|| population.get(&(regime, !position, class, size)));
                         let expected = totals.map_or(COLD_RATIO_UPPER, |&(bits, raw)| {
                             bits as f64 / (2048.0 * raw as f64)
                         });
-                        let actual = profile.row_price_per_byte[usize::from(position)][size];
                         assert_eq!(actual.to_bits(), expected.to_bits());
                     }
                 }

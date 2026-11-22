@@ -1469,10 +1469,7 @@ fn batch_attempts_compression(
     } else {
         batch_workload
     };
-    if workload == DisplayWorkload::Interactive && !interactive_compression_allowed {
-        return false;
-    }
-    true
+    workload != DisplayWorkload::Interactive || interactive_compression_allowed
 }
 
 fn compress_batch_candidate(

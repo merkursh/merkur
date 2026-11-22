@@ -3351,8 +3351,7 @@ impl Terminal {
         let mut next_confirmed_epoch = self.confirmed_epoch;
         let mut valid_projection = true;
         let mut required_header_revision = 0u32;
-        for index in 0..covered {
-            let op = line.ops[index];
+        for &op in &line.ops[..covered] {
             if let Some((start, end)) = shadow_op_touch_range(&self.shadow_replay_scratch, op) {
                 if end > self.shadow_touch_revision_scratch.len() {
                     self.shadow_touch_revision_scratch.resize(end, 0);

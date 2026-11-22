@@ -2149,7 +2149,7 @@ async fn run(host: Host) -> Result<(), Box<dyn std::error::Error>> {
                                 state
                                     .candidates
                                     .retain(|c| c.kind != webtransport::CandidateFlavor::NatMap);
-                                if let Some(candidate) = next.clone() {
+                                if let Some(candidate) = next {
                                     // Ahead of the host candidates: the browser
                                     // races in emission order, and a mapped
                                     // port needs no traversal at all.
