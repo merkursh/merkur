@@ -112,7 +112,8 @@ The app's interaction contract holds here too (`premium-ui` skill, `INTERACTION.
   `@view-transition` in the shared sheet: the page left dissolves over the one arriving, the
   header (`site-header`) stays, and a post's title travels between the blog's index and the
   post (`post-<slug>`, a `<style>` `blogDocument` writes). Chromium and WebKit run it;
-  Gecko has none yet, so there the old page is cut and the new one only arrives.
+  Gecko has no cross-document view transition, so there the old page is cut and the new one
+  only arrives.
   - A `view-transition-name` used twice in a page makes the browser skip the whole
     transition. `test:e2e:site` checks every page; name by slug, never by class alone.
   - The transition takes input while it plays: keep it under a third of a second.
@@ -239,7 +240,7 @@ repeated one.
 | An icon path or a liquid word | `bun run --cwd apps/site render-marks` (the blog's icon is `src/blog/noai-icon.ts`) |
 | A shader, or the boxes or planet layout | build, `bun run --cwd apps/site render-stills`, build |
 | The first screen | `bun run --cwd apps/site render-og` |
-| Anything | `bun run test:e2e:site` |
+| Anything | `bun run test:e2e:site`, in CI; locally only when the owner asks |
 
 The server compiles `MERKUR_SITE_API_ORIGIN` in, because its CSP must name the origin the
 pages post to; the pages and the server read it through the same `site-environment.ts`.

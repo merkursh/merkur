@@ -8,9 +8,9 @@ paths:
 
 # STUN tickets
 
-`apps/stun` is the authenticated STUN Binding responder that replaced public STUN with no
-fallback list. It is ticketed, and every rejection is silence, because an error response
-would be the amplification. The ticket format has two implementations
+`apps/stun` is the authenticated STUN Binding responder, the only one Merkur uses: there is
+no public-STUN fallback list. It is ticketed, and every rejection is silence, because an
+error response would be the amplification. The ticket format has two implementations
 (`stun-ticket-service.ts` issues, `apps/stun/src/ticket.rs` verifies) pinned to one vector
 by both suites, because nothing at runtime detects drift. Gate: `rust:lint`,
 `bazel test //apps/stun:unit`, and

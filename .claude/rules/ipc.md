@@ -15,4 +15,4 @@ while every TypeScript gate passes. Assert the exact key *set*, in
 `packages/shared/src/ipc-wire-conformance.test.ts` and
 `apps/daemon/src/services/dataplane-client.test.ts`. A change to the daemon's IPC surface
 or its config is a protocol change even when nothing under `packages/protocol` moved: run
-`check:protocol`, then `test:e2e:transport`.
+`check:protocol` locally; `test:e2e:transport` proves the live session in CI.

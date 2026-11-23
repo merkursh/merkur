@@ -35,10 +35,10 @@ names). Treat any recalled Effect API as unverified.
 ## Source of truth
 
 **`node_modules/effect/src` is authoritative**: it ships full TypeScript source, so it
-never goes stale against the lockfile. Search it before asserting an API exists. `LLMS.md`
-at the root of `Effect-TS/effect` is the official agent guide, with topic guides in
-`packages/effect/*.md` (`SCHEMA`, `CONFIG`, `HTTPAPI`); prefer an `AGENTS.md` in the
-installed package if one ever appears, since it is version-matched. That repo's
+never goes stale against the lockfile. Search it before asserting an API exists. The
+installed package's `AGENTS.md` is the official agent guide, version-matched; prefer it to
+`LLMS.md` at the root of `Effect-TS/effect` and its topic guides in `packages/effect/*.md`
+(`SCHEMA`, `CONFIG`, `HTTPAPI`). That repo's
 `.patterns/` documents development *of* Effect, not consumer guidance. Do **not** consult
 `~/.effect` or any other local clone; it tracks a different version and will confirm APIs
 this repo does not have.

@@ -55,12 +55,11 @@ WebTransport carrier and the loop.
   `Terminal` satisfies through `term-wasm::client_grid::ClientGrid`. Native clients
   re-export that adapter as `NativeGrid`; the adapter builds for native and wasm32.
   The terminal worker's rules are its spec: port a rule together with its TypeScript test.
-- The host numbers every input record from its own counter; `session::outbox` (the port of
-  `input-outbox.ts`) maps that onto the daemon's wire numbering and re-aligns it at
-  genesis only. Every terminal frame carries the mapping it arrived under
-  (`input_sequence::InputMapping`), so the viewer reads a display header's input
-  coverage in the host's numbering. A record's modelled bit is revoked at every
-  authentication.
+- The host numbers every input record from its own counter; `session::outbox` maps that
+  onto the daemon's wire numbering and re-aligns it at genesis only. Every terminal frame
+  carries the mapping it arrived under (`input_sequence::InputMapping`), so the viewer
+  reads a display header's input coverage in the host's numbering. A record's modelled bit
+  is revoked at every authentication.
 - Every authentication, the first or a rebind's successor, fences the viewer with a new
   lineage. The viewer answers with its resume claim (`Output::Resume`), which the session
   sends as `DISPLAY_RESUME`. A rebound daemon holds its display until that claim arrives,
@@ -82,13 +81,13 @@ WebTransport carrier and the loop.
   host output. A job is told whole or not at all, and ends in the session at `Published`;
   the browser's transport worker records `consumed` and `retired` once the terminal worker
   answers for the asset (`client_graphics_consumed`).
-- Animations (`viewer::playback`, the port of `playback.ts`) play the daemon's own
+- Animations (`viewer::playback`) play the daemon's own
   timeline from its manifest, sampled on the daemon's clock, which each datagram heartbeat
   answer maps onto the host's (`Action::GraphicsClock`). The host reports the tiles it
   holds (`Viewer::set_graphics_resident`); a frame advances only once its tiles are held,
   and the next is fetched ahead. Quads name bindings, which each animation maps to its
   current frame's tile. Only a visible, moving timeline owns a deadline.
-- `session::geometry` (the port of `outbound-channels.ts`' geometry authority) claims the
+- `session::geometry`, the geometry authority, claims the
   machine's terminal size for a focused host's viewport. Every claim carries the viewport,
   so a grant and its first resize commit in one owner turn. Once its carrier is ready, each
   authentication takes the geometry at generation zero for a focused host with a viewport

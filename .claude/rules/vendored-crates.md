@@ -31,8 +31,8 @@ transport patches are deliberately not workspace members; read it before moving 
   unchanged. Terminal-semantics fixes belong here, not in a fork of the call site. Move
   `vte-patch`, `alacritty-terminal-patch`, `term-wasm`, and the lockfile together or not
   at all.
-- `wtransport-patch` awaits the QUIC handshake before H3 SETTINGS (the 0.5-RTT
-  experiment was reverted), exposes exact batch datagram capacity, performs atomic
+- `wtransport-patch` awaits the QUIC handshake before H3 SETTINGS (never in
+  0.5-RTT), exposes exact batch datagram capacity, performs atomic
   non-dropping datagram admission, and receives by pulling datagrams from Quinn
   (`receive_datagrams` fills the `DatagramBatch`'s existing slots; `receive_datagram`
   supplies one slot), with no worker channel. Together with `quinn-patch` it carries shared

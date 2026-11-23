@@ -19,8 +19,8 @@ Prompt Boundary) before touching any gate.
 - An *authenticated* boundary, `OSC 133;B;merkur=<token>`, compared in constant time
   against the 128-bit value the daemon persists at `~/.merkur/shell-token` and exports as
   `MERKUR_SHELL_TOKEN`, relaxes exactly the third gate so prediction works under a
-  multiplexer. It is never a skeleton key for the other two, and the alternate screen is
-  deliberately no longer consulted anywhere in this decision.
+  multiplexer. It is never a skeleton key for the other two, and the alternate screen
+  plays no part in this decision.
 - Enter is excluded on purpose: predicting it would set the `shadow_modelled` bit that
   suppresses the daemon's pre-emptive `observe_user_input` revocation. The daemon enforces
   it (`record_is_modelled`), and judges whether input leaves the line editor from the

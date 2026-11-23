@@ -57,22 +57,24 @@ stale commit fails before CI; where the working tree holds other sessions' files
 `bun run check:secrets` is a separate, networked scan of staged file contents using the
 pinned TruffleHog binary installed by `bun run setup:hooks` (also part of `bun run setup`).
 The pre-commit hook runs it automatically; CI independently scans pushed/PR commit ranges.
-It is not one of the nine static gates, and an empty index is not a repository audit.
+It is not one of the static gates, and an empty index is not a repository audit.
 See `docs/security.md` for the failure policy and full-history audit command.
 
-Native tsc, Biome over the whole repo, five single-process source scans, the fallow
-ratchet, and the anti-slop baseline. Each is the `package.json` script of its name and a
-Bazel test of the same name with `-` for `:` (`//:check_lint`), which runs the script over a
-checkout of the whole repository that is a Git repository, so the gates see what Git ignores
-as a working tree does. `//:check_types` is instead a suite of one test per TypeScript
-project (`//:check_types/apps/web/tsconfig.json`), each over the files that project's `tsc`
-lists (`TYPE_PROJECTS` in `tools/bazel/modules.bzl`), so only the projects a change reaches
-check again, and `//:check_lint` and `//:check_slop` are one test per Bazel package
-(`//:check_slop/apps/web/BUILD.bazel`, `//:check_slop/BUILD.bazel` for the root's), each over
-that package's own files against the baseline entries it owns. `rust:lint`,
-`check:latency-boundaries`, `check:ui` and the two span checks run over only the parts of the repository
-they read. `//:static_gates` is all of them; `bun run check` is them plus
-`check:protocol`. CI runs them on every push inside `bazel test //...`:
+Native tsc, Biome over the whole repo, the source scans (`check:latency-boundaries`,
+`check:ui`, the two span checks), `check:dead`, the fallow ratchet, the anti-slop baseline,
+`check:docs`, `check:bazel-sources` and `check:axiom`. Each is the `package.json` script of
+its name and a Bazel test of the same name with `-` for `:` (`//:check_lint`), which runs the
+script over a checkout of the whole repository that is a Git repository, so the gates see
+what Git ignores as a working tree does. `//:check_types` is instead a suite of one test per
+TypeScript project (`//:check_types/apps/web/tsconfig.json`), each over the files that
+project's `tsc` lists (`TYPE_PROJECTS` in `tools/bazel/modules.bzl`), so only the projects a
+change reaches check again, and `//:check_lint` and `//:check_slop` are one test per Bazel
+package (`//:check_slop/apps/web/BUILD.bazel`, `//:check_slop/BUILD.bazel` for the root's),
+each over that package's own files against the baseline entries it owns. The source scans
+and `check:axiom` run over only the parts of the repository they read, as `rust:lint` does.
+`//:static_gates` (`BUILD.bazel`) is all of them; `rust:lint` is its own target,
+`//:rust_lint`. `bun run check` is the static gates plus `check:protocol`. CI runs them on
+every push inside `bazel test //...`:
 
 ```
 bazel test //:static_gates
@@ -143,8 +145,8 @@ what each test declares.
 Process spawns dominate small runs.
 
 - While editing, `bun run test:quick` (`bazel test --config=quick //...`) runs every test whose
-  inputs changed except the eighteen tagged `repository`, which read the whole repository and
-  rerun after any edit; `bazel test //...` before the push runs them too.
+  inputs changed except those tagged `repository`, which read the whole repository and rerun
+  after any edit; `bazel test //...` before the push runs them too.
 - One `bazel test` invocation takes every target: Bazel builds what they share once, runs the
   tests side by side, and prints a failing test's log when it finishes. libtest filters pass through `--test_arg`:
   `bazel test //apps/daemon/dataplane:unit --test_arg=session::rebind_flow::tests --test_arg=network::peer::tests`.
@@ -169,7 +171,7 @@ gone, which crashed the worker and aborted the run.
 
 ## Commands and their warm cost
 
-Warm on a 14-core machine, measured 2026-08-26 for the scripts run directly. As Bazel tests,
+Warm on a 14-core machine, for the scripts run directly. As Bazel tests,
 each also copies its checkout first (about twenty seconds); an unchanged one is a cache hit.
 Cold, or after a broad Rust change, the builds grow by an order of magnitude.
 
@@ -182,8 +184,8 @@ Cold, or after a broad Rust change, the builds grow by an order of magnitude.
 | `check:span-lifetimes` | `Effect.withSpan` composed with a non-returning effect | <1 s |
 | `check:span-attributes` | code bypassing the typed span attribute map, and edge field drift | <1 s |
 | `check:dead` | `check:files` reachability + `fallow` unused exports/types | <1 s |
-| `check:ratchet` | the tree's dead code, exact clones and hotspots against `fallow-baselines/`; its three fallow analyses run concurrently | ~1 s (2026-10-03) |
-| `check:slop` | anti-slop findings per file and rule against `lint-baselines/anti-slop.json`; Biome with the GritQL rule plugins, over the script files whose bytes are new, and the comment rules over script and Rust files | <1 s; ~16 s when every file is linted (2026-10-05) |
+| `check:ratchet` | the tree's dead code, exact clones and hotspots against `fallow-baselines/`; its three fallow analyses run concurrently | ~1 s |
+| `check:slop` | anti-slop findings per file and rule against `lint-baselines/anti-slop.json`; Biome with the GritQL rule plugins, over the script files whose bytes are new, and the comment rules over script and Rust files | <1 s; ~16 s when every file is linted |
 | `check:docs` | prose paths, links, pinned facts, config/e2e/workspace parity, harness shape | <1 s |
 | `check:bazel-sources` | `tools/bazel/sources.bzl` matches the packages, and each declares `package_files()` | <1 s |
 | `check:protocol` | `bazel test //:protocol`: every suite holding a side of a wire, IPC, crypto or config contract | seconds when nothing changed |
@@ -195,7 +197,7 @@ Cold, or after a broad Rust change, the builds grow by an order of magnitude.
 | `rust:deps` | `cargo shear`: unused or misplaced crate dependencies; install it with `setup:shear` | ~1 s |
 | `bazel test //apps/daemon/dataplane:unit --test_arg=<filter>` | one filtered dataplane run, the `real_helper` modules included when the filter selects them: the test target builds the sandboxed image helper and hands its path over | seconds warm |
 | `rust:test` | `bazel test` over every Rust target: each crate's unit, integration and doc tests, the dataplane's `real_helper` modules, and `term-wasm` again in the release profile | seconds when nothing changed |
-| `test:graphics:long` | 64-seed convergence, both drivers, seeds across cores | ~20 s (2026-09-29) |
+| `test:graphics:long` | 64-seed convergence, both drivers, seeds across cores | ~20 s |
 | `build:native` | `bazel run //tools/bazel/native:sync`, reading CI's remote cache, in the release profile whatever the command line's configuration: the dataplane, image worker and terminal client into apps/daemon/dist, the edge, delay proxy and bulk competitor into apps/edge/dist | seconds when nothing changed |
 | `build:web` `build:server` `build:daemon` `build:wasm` | artifacts | — |
 | `bench:reconnect` | carrier-recovery latency per failure scenario, in process | ~3.5 min |
@@ -233,32 +235,32 @@ crosses crates.
 
 Test builds use Bazel's default `fastbuild`, which `MODULE.bazel` and `.bazelrc` make Cargo's
 test profile: opt-level 1 with line tables for workspace crates, opt-level 3 for
-dependencies, debug assertions and overflow checks on. The
-suites are CPU-bound simulations, so this took the dataplane suite from 78 s to 7 s with a
-one-file incremental rebuild unchanged at ~3 s. The first build after a checkout or a
-worktree is cold for dependencies unless the remote cache holds them. Cargo's release profile is
-`--config=release`, or a `release_binary` target that takes it from any command line: the native
-sync, `//apps/daemon/dataplane:unit_release` for the benchmarks, and shipped binaries. Prefer the
-target: changing `--config` between commands discards Bazel's analysis cache.
+dependencies, debug assertions and overflow checks on. The suites are CPU-bound
+simulations, which this profile runs about ten times faster than an unoptimized build while
+a one-file incremental rebuild stays at about three seconds. The first build after a
+checkout or a worktree is cold for dependencies unless the remote cache holds them. Cargo's
+release profile is `--config=release`, or a `release_binary` target that takes it from any
+command line: the native sync, `//apps/daemon/dataplane:unit_release` for the benchmarks, and
+shipped binaries. Prefer the target: changing `--config` between commands discards Bazel's
+analysis cache.
 
 ## What the cheap gates cannot tell you
 
 - `check` and `test:unit` can both pass green while sessions are completely broken,
   because neither exercises real daemon-to-dataplane IPC or a real edge splice.
-  `test:e2e:transport` is the only gate that does; run it after any IPC, framing,
-  transport, or daemon-config change, not just before a release. `test:e2e:latency` is
-  the fast single-spec variant; `:impaired` runs the `typical` network profile with 3%
-  datagram loss and moderate reorder (the exact env is the script in `package.json`). No
-  single command runs every spec; each belongs to one Playwright config, listed in the
-  README's generated e2e table.
+  `test:e2e:transport` is the only gate that does, and every IPC, framing, transport, or
+  daemon-config change earns it: CI's shards run it, and a local run is the owner's call.
+  `test:e2e:latency` is the fast single-spec variant; `:impaired` runs the `typical` network
+  profile with 3% datagram loss and moderate reorder (the exact env is the script in
+  `package.json`). No single command runs every spec; each belongs to one Playwright config,
+  listed in the README's generated e2e table.
 - `test:e2e` owns disposable server/account state; the suites whose global setup links a
   daemon sync the native programs first, and the transport suites additionally start a live
   isolated daemon and edge.
 - `test:e2e:rebind` is the only end-to-end proof of carrier rebind: it partitions the
   path through the delay proxy, types across the outage, and asserts the session returns
-  with its terminal and its input applied once. It was materially flaky through 2026-08;
-  the carrier-rebind fixes landed 2026-09-03..09 made it deterministic, so a red run is
-  now a real signal.
+  with its terminal and its input applied once. It is deterministic: a red run is a real
+  signal.
 - `test:natlab` (Docker, privileged Linux container) is the only place the side-channel
   punch and a v6 pinhole are proven rather than argued, because the lab owns the firewall.
 - Generated artifacts must be rebuilt before they are run outside Bazel: Vite and the dev CLI
