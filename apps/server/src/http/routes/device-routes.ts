@@ -174,6 +174,7 @@ export function deviceRoutesPlugin({
           // than surfacing as an opaque failure from the box host.
           body: t.Object({
             boxId: t.String({ minLength: 1, maxLength: 63, pattern: '^[a-z][a-z0-9-]*$' }),
+            size: ApiModels.BoxSize,
             // The browser's ML-KEM-1024 ciphertext to the box host's pinned key.
             // The server relays it and the sealed code back, and opens neither.
             linkKeyCiphertext: t.String({
@@ -205,7 +206,12 @@ export function deviceRoutesPlugin({
               // code comes back sealed to the browser: nothing here can read
               // or approve it.
               const token = yield* deviceService.createLinkToken(userId, body.boxId);
-              return yield* boxHost.createLinked(body.boxId, token.token, body.linkKeyCiphertext);
+              return yield* boxHost.createLinked(
+                body.boxId,
+                body.size,
+                token.token,
+                body.linkKeyCiphertext,
+              );
             }),
             {
               logger,
@@ -221,9 +227,8 @@ export function deviceRoutesPlugin({
             },
           ),
       )
-      // Revives a box the TTL reaper stopped. Without this a reaped box is an
-      // offline device with no way back, since the device row is the only
-      // handle the user has on it.
+      // Starts a box its owner stopped. The device row is the only handle the
+      // user has on a stopped box, so this is the way back.
       .post('/devices/:id/start', async ({ params, request, userId }) =>
         runRouteEffect(
           runServerProgram,

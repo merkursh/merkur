@@ -1,4 +1,5 @@
 import type { BoxHostConfig } from '@merkur/config';
+import type { BoxSize } from '@merkur/shared/api-schema';
 import { Context, Data, Effect, Layer, Redacted } from 'effect';
 
 import { ServerConfigService } from '../config';
@@ -6,10 +7,9 @@ import { ServerConfigService } from '../config';
 /**
  * Client for the box host's lifecycle service.
  *
- * Deliberately thin: the box host owns every policy decision (image, TTL, quotas,
- * limits, capacity), so this forwards and normalizes and nothing else. Keeping
- * box policy off the wire is what stops a TTL change from becoming a server
- * deployment.
+ * Deliberately thin: the box host owns every policy decision (image, limits,
+ * capacity), so this forwards the size the account asked for and normalizes the
+ * answer, and nothing else.
  *
  * A box runs its own Merkur daemon and appears as its own device, so there is
  * no per-box command channel here — only lifecycle: create, start, delete.
@@ -42,15 +42,13 @@ const SEALED_LINK_CODE = /^[A-Za-z0-9_-]{23,363}$/u;
 export interface BoxHostService {
   createLinked(
     boxId: string,
+    size: BoxSize,
     linkToken: string,
     linkKeyCiphertext: string,
   ): Effect.Effect<CreatedBox, BoxHostError | BoxHostUnconfiguredError>;
   /**
-   * Starts a stopped box.
-   *
-   * The TTL reaper stops idle boxes, which takes their device offline. Without
-   * this the box is unreachable for good: nothing else can restart it, and the
-   * device row is the only handle the user has on it.
+   * Starts a stopped box. A stopped box keeps its share of the host, so the
+   * host never refuses this for capacity.
    */
   start(boxId: string): Effect.Effect<void, BoxHostError | BoxHostUnconfiguredError>;
   /**
@@ -145,10 +143,16 @@ export function createBoxHostService(options: BoxHostOptions): BoxHostService {
   };
 
   return {
-    createLinked(boxId, linkToken, linkKeyCiphertext) {
+    createLinked(boxId, size, linkToken, linkKeyCiphertext) {
       return request('createLinked', '/boxes/linked', {
         method: 'POST',
-        body: { name: boxId, serverOrigin: options.serverOrigin, linkToken, linkKeyCiphertext },
+        body: {
+          name: boxId,
+          size,
+          serverOrigin: options.serverOrigin,
+          linkToken,
+          linkKeyCiphertext,
+        },
       }).pipe(
         Effect.flatMap((body) => {
           const sealedLinkCode =

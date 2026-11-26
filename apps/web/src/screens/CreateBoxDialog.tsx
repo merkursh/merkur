@@ -1,7 +1,17 @@
-import { type Component, createEffect, Match, onSettled, Switch } from 'solid-js';
+import { BOX_SIZE_SPECS, type BoxSize } from '@merkur/shared/api-schema';
+import {
+  type Component,
+  createEffect,
+  createSignal,
+  For,
+  Match,
+  onSettled,
+  Switch,
+} from 'solid-js';
 
 import type { BoxAccess } from '../api';
 import BusyLabel from '../components/BusyLabel';
+import ChoiceTile from '../components/ChoiceTile';
 import MessageSlot from '../components/MessageSlot';
 import { OVERLAY_AUTOFOCUS_ATTRIBUTE, type OverlayControls } from '../components/overlay-controls';
 import { ariaBool } from '../lib/aria';
@@ -25,9 +35,16 @@ import { createSubmission, DONE, refused } from '../lib/submission';
 interface Props {
   access: BoxAccess | null;
   controls: OverlayControls;
-  onCreate(boxId: string, password: string): Promise<boolean>;
+  onCreate(boxId: string, size: BoxSize, password: string): Promise<boolean>;
   onJoinWaitlist(): Promise<boolean>;
 }
+
+const BOX_SIZE_ORDER: readonly BoxSize[] = ['small', 'standard', 'large'];
+const BOX_SIZE_LABEL: Readonly<Record<BoxSize, string>> = {
+  small: 'Small',
+  standard: 'Standard',
+  large: 'Large',
+};
 
 /** Matches the server route and Incus instance naming. */
 const BOX_NAME_PATTERN = /^[a-z][a-z0-9-]{0,62}$/;
@@ -245,12 +262,14 @@ const CreateBoxForm: Component<{
   /** The access answer is still on its way: read-only, and the description says so. */
   readonly checking: boolean;
   readonly controls: OverlayControls;
-  onCreate(boxId: string, password: string): Promise<boolean>;
+  onCreate(boxId: string, size: BoxSize, password: string): Promise<boolean>;
 }> = (props) => {
   let nameInputEl!: HTMLInputElement;
   let passwordInputEl!: HTMLInputElement;
-  const create = createSubmission(async (boxId: string, password: string) =>
-    (await props.onCreate(boxId, password)) ? DONE : refused(CREATE_FAILED_ERROR),
+  // Standard is one pool, the size most boxes are.
+  const [size, setSize] = createSignal<BoxSize>('standard');
+  const create = createSubmission(async (boxId: string, chosen: BoxSize, password: string) =>
+    (await props.onCreate(boxId, chosen, password)) ? DONE : refused(CREATE_FAILED_ERROR),
   );
   const pending = create.pending;
   const error = (): string => create.failure() ?? '';
@@ -290,7 +309,7 @@ const CreateBoxForm: Component<{
     // Clear the password from the DOM before the request; the approval workflow
     // wipes the derived root bytes on every exit.
     passwordInputEl.value = '';
-    void create.submit(boxId, password).then((answer) => {
+    void create.submit(boxId, size(), password).then((answer) => {
       if (answer.kind === 'done') props.controls.dismiss();
       else passwordInputEl.focus();
     });
@@ -338,6 +357,39 @@ const CreateBoxForm: Component<{
           placeholder="quiet-harbor"
         />
       </label>
+      <fieldset class="m-0 flex min-w-0 flex-col gap-[6px] border-0 p-0">
+        <legend id="create-box-size" class="field-cap p-0">
+          Size
+        </legend>
+        {/* ui-allow composite: native radios sharing a name rove by themselves. */}
+        <div role="radiogroup" aria-labelledby="create-box-size" class="grid grid-cols-3 gap-2">
+          <For each={BOX_SIZE_ORDER}>
+            {(choice) => (
+              <ChoiceTile
+                name="create-box-size"
+                selected={size() === choice}
+                onSelect={() => {
+                  if (!locked()) setSize(choice);
+                }}
+                padded
+              >
+                <span
+                  class={[
+                    'block text-[13px] font-medium leading-5',
+                    { 'text-ink': size() === choice, 'text-meta': size() !== choice },
+                  ]}
+                >
+                  {BOX_SIZE_LABEL[choice]}
+                </span>
+                <span class="block pt-[2px] font-mono text-[11px] tabular-nums text-meta">
+                  {BOX_SIZE_SPECS[choice].vcpus} vCPU · {BOX_SIZE_SPECS[choice].memoryGiB} GB
+                </span>
+              </ChoiceTile>
+            )}
+          </For>
+        </div>
+      </fieldset>
+
       <label class="field-label">
         <span class="field-cap">Merkur password</span>
         <input

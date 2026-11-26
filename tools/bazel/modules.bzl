@@ -3067,6 +3067,10 @@ MODULES = {
             ":package.json.module",
             ":tsconfig.json.module",
         ],
+        "src/components/ChoiceTile.tsx": [
+            ":package.json.module",
+            ":tsconfig.json.module",
+        ],
         "src/components/ClipboardToast.tsx": [
             ":package.json.module",
             ":src/app/clipboard-request.ts.module",
@@ -3970,8 +3974,10 @@ MODULES = {
         ],
         "src/screens/CreateBoxDialog.tsx": [
             "//apps/web:node_modules/solid-js",
+            "//packages/shared:src/api-schema.ts.module",
             ":package.json.module",
             ":src/components/BusyLabel.tsx.module",
+            ":src/components/ChoiceTile.tsx.module",
             ":src/components/MessageSlot.tsx.module",
             ":src/components/overlay-controls.ts.module",
             ":src/lib/aria.ts.module",
@@ -4156,6 +4162,7 @@ MODULES = {
         "src/screens/TerminalSettings.tsx": [
             "//apps/web:node_modules/solid-js",
             ":package.json.module",
+            ":src/components/ChoiceTile.tsx.module",
             ":src/components/MessageSlot.tsx.module",
             ":src/components/ToggleSwitch.tsx.module",
             ":src/lib/submission.ts.module",
@@ -5424,6 +5431,7 @@ MODULES = {
             ":src/auth/user-root.ts.module",
             ":src/components/BuildVerification.tsx.module",
             ":src/components/BusyLabel.tsx.module",
+            ":src/components/ChoiceTile.tsx.module",
             ":src/components/ClipboardToast.tsx.module",
             ":src/components/CommandPalette.test.ts.module",
             ":src/components/CommandPalette.tsx.module",
@@ -9958,6 +9966,7 @@ TYPE_INPUTS = {
             "src/auth/user-root.ts",
             "src/components/BuildVerification.tsx",
             "src/components/BusyLabel.tsx",
+            "src/components/ChoiceTile.tsx",
             "src/components/ClipboardToast.tsx",
             "src/components/CommandPalette.test.ts",
             "src/components/CommandPalette.tsx",

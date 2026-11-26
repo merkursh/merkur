@@ -329,6 +329,27 @@ export const BoxAccessResponse = Type.Object(
 
 export type BoxAccessResponse = Static<typeof BoxAccessResponse>;
 
+/**
+ * A box's size. A $30 pool is one Standard; a Small is half a pool and a Large
+ * is two. The box host sells nothing else and holds the same table.
+ */
+export const BoxSize = Type.Union([
+  Type.Literal('small'),
+  Type.Literal('standard'),
+  Type.Literal('large'),
+]);
+
+export type BoxSize = Static<typeof BoxSize>;
+
+/** What each size guarantees: vCPUs (bursting to twice that), memory and disk. */
+export const BOX_SIZE_SPECS: Readonly<
+  Record<BoxSize, { readonly vcpus: number; readonly memoryGiB: number; readonly diskGiB: number }>
+> = {
+  small: { vcpus: 2, memoryGiB: 4, diskGiB: 40 },
+  standard: { vcpus: 4, memoryGiB: 8, diskGiB: 80 },
+  large: { vcpus: 8, memoryGiB: 16, diskGiB: 160 },
+};
+
 export const BoxCreatedResponse = Type.Object(
   {
     // The name the box was asked for, as the box host knows it; not an encoding.

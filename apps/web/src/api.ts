@@ -16,6 +16,7 @@ import {
   AccountTelemetry,
   BoxAccessResponse,
   BoxCreatedResponse,
+  type BoxSize,
   PushVapidPublicKeyResponse,
   ReleaseResponse,
 } from '@merkur/shared/api-schema';
@@ -482,11 +483,12 @@ export type CreatedBox = BoxCreatedResponse;
 export function createBoxEffect(
   accessToken: string,
   boxId: string,
+  size: BoxSize,
   linkKeyCiphertext: string,
 ): Effect.Effect<CreatedBox, Error> {
   return edenEffect((signal) =>
     api.api.boxes.post(
-      { boxId, linkKeyCiphertext },
+      { boxId, size, linkKeyCiphertext },
       authenticatedRequestOptions(accessToken, signal),
     ),
   ).pipe(
@@ -497,9 +499,10 @@ export function createBoxEffect(
 export async function createBox(
   accessToken: string,
   boxId: string,
+  size: BoxSize,
   linkKeyCiphertext: string,
 ): Promise<CreatedBox> {
-  return Effect.runPromise(createBoxEffect(accessToken, boxId, linkKeyCiphertext));
+  return Effect.runPromise(createBoxEffect(accessToken, boxId, size, linkKeyCiphertext));
 }
 
 /** Whether this account may create boxes, and whether it runs the waitlist. */

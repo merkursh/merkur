@@ -121,7 +121,7 @@ describe('device routes', () => {
         new Request('https://merkur.test/api/boxes', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ boxId, linkKeyCiphertext: 'C'.repeat(2_091) }),
+          body: JSON.stringify({ boxId, size: 'standard', linkKeyCiphertext: 'C'.repeat(2_091) }),
         }),
       );
     await db

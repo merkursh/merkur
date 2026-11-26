@@ -22,6 +22,7 @@ import {
   AuthStartResponse,
   BoxAccessResponse,
   BoxCreatedResponse,
+  BoxSize,
   BrowserSessionListResponse,
   BrowserSessionsRevokedResponse,
   DaemonLinkClaimInspectResponse,
@@ -323,6 +324,7 @@ export const ApiModels = {
   AccountTelemetry,
   BoxAccessResponse,
   BoxCreatedResponse,
+  BoxSize,
   BrowserSessionListResponse,
   BrowserSessionParams: t.Object({
     delegationId: t.String({ minLength: 1, maxLength: 128 }),

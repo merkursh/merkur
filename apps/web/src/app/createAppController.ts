@@ -8,6 +8,7 @@ import {
   shouldPreserveInputOnDisconnect,
   type TraceContext,
 } from '@merkur/shared';
+import type { BoxSize } from '@merkur/shared/api-schema';
 import type { DaemonBinding } from '@merkur/shared/user-authorization';
 import { type Accessor, createEffect, createMemo, createSignal, onSettled } from 'solid-js';
 import {
@@ -268,7 +269,7 @@ export interface AppController {
    * user root key, which nothing caches — the same reason linking any device
    * asks for it.
    */
-  onCreateBox(boxId: string, password: string): Promise<boolean>;
+  onCreateBox(boxId: string, size: BoxSize, password: string): Promise<boolean>;
   /** Joins the box waitlist; false when the request failed. */
   onJoinBoxWaitlist(): Promise<boolean>;
   /**
@@ -919,7 +920,7 @@ export function createAppController(): AppController {
       return await requestAccountDeletion(current, password, signal);
     },
 
-    async onCreateBox(boxId, password) {
+    async onCreateBox(boxId, size, password) {
       const currentAccount = account();
       if (currentAccount === null) return false;
       try {
@@ -929,6 +930,7 @@ export function createAppController(): AppController {
         const created = await createBox(
           currentAccount.session.accessToken,
           boxId,
+          size,
           linkRequest.ciphertext,
         );
         const linkCode = linkRequest.open(created.sealedLinkCode);

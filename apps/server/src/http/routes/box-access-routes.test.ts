@@ -129,7 +129,11 @@ describe('box access routes', () => {
     expect(await access.json()).toEqual({ status: 'none' });
 
     const create = await app.handle(
-      post('/api/boxes', { boxId: 'quiet-harbor', linkKeyCiphertext: LINK_KEY_CIPHERTEXT }),
+      post('/api/boxes', {
+        boxId: 'quiet-harbor',
+        size: 'standard',
+        linkKeyCiphertext: LINK_KEY_CIPHERTEXT,
+      }),
     );
     expect(create.status).toBe(403);
     expect(await create.json()).toEqual({ error: 'box_access_required' });
@@ -145,7 +149,11 @@ describe('box access routes', () => {
     expect(
       (
         await alice.handle(
-          post('/api/boxes', { boxId: 'quiet-harbor', linkKeyCiphertext: LINK_KEY_CIPHERTEXT }),
+          post('/api/boxes', {
+            boxId: 'quiet-harbor',
+            size: 'standard',
+            linkKeyCiphertext: LINK_KEY_CIPHERTEXT,
+          }),
         )
       ).status,
     ).toBe(403);
@@ -160,7 +168,11 @@ describe('box access routes', () => {
       status: 'approved',
     });
     const create = await alice.handle(
-      post('/api/boxes', { boxId: 'quiet-harbor', linkKeyCiphertext: LINK_KEY_CIPHERTEXT }),
+      post('/api/boxes', {
+        boxId: 'quiet-harbor',
+        size: 'standard',
+        linkKeyCiphertext: LINK_KEY_CIPHERTEXT,
+      }),
     );
     expect(create.status).toBe(200);
     expect(createdBoxes).toEqual(['quiet-harbor']);

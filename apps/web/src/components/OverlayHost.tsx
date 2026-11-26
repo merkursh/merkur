@@ -1,4 +1,5 @@
 import type { Device } from '@merkur/shared';
+import type { BoxSize } from '@merkur/shared/api-schema';
 import { Portal } from '@solidjs/web';
 import { animate } from 'motion';
 import {
@@ -193,7 +194,7 @@ interface Props {
   onPreviewDaemonLink(
     code: string,
   ): Promise<{ readonly name: string; readonly platform: string } | null>;
-  onCreateBox(boxId: string, password: string): Promise<boolean>;
+  onCreateBox(boxId: string, size: BoxSize, password: string): Promise<boolean>;
   onJoinBoxWaitlist(): Promise<boolean>;
   onRename(device: Device, name: string): Promise<boolean>;
   /** The consent answer being saved, or null. */
