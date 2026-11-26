@@ -1,0 +1,61 @@
+Security-Review-Diff: sha256:5c513a1fc411353fe1a29d7e1c549e1ac3f838e739b6c58491856b4c11e32751
+
+# Security review: secret profiles
+
+Scope: secret profiles end to end. Browser key derivation and storage
+(`apps/web/src/auth/user-root.ts`, `delegation-vault.ts`, `account-workflow.ts`), profile and
+delivery sealing (`apps/web/src/app/secret-profiles.ts`), the new `merkur-e2e` module
+`secret_delivery.rs` and its WASM bindings, the dataplane's `identity-seal secret-key` /
+`open-secrets` commands, the daemon control protocol's `secrets`, `secret_key` and
+`secrets_applied` messages, the daemon's delivery store and shell integration, the server's
+profile service, routes, delivery store, control-link worker and `secrets-changed` event, and the
+password reset (gated path `apps/server/src/services/auth-service.ts`: the reset deletes the
+account's profiles, which the replaced root can no longer open). The box image's identity guard
+(merkur-box) deletes a cloned box's delivered secrets.
+
+Reviewed in two passes by a fresh read-only agent given the files and the stated goals; findings
+and their fixes:
+
+1. High: a delivery carried no proof of its author. The server holds every box's delivery key, so
+   it could seal an environment of its own (e.g. `PROMPT_COMMAND`) and get code execution in box
+   shells. Fixed: each delivery carries the sealing browser's delegation certificate and its
+   delegate's ML-DSA-87 signature over `len||daemon id || u64be(version) || SHA-512(sealed)`
+   under `merkur-secret-delivery-authorization`. The daemon verifies it against its own config
+   (root key, user id, origin, root epoch, revocation tombstones read fresh, real clock) before
+   opening anything. The delivery cap went from 16 KiB to 8 KiB so the frame still fits 32 KiB;
+   a test asserts the largest frame with a maximal certificate fits. Delivery versions are
+   capped at 2^32-1 on every side.
+2. Medium (second pass, introduced by fix 1): the server stored any certificate text, and the
+   daemon treated an unparsable `secrets` frame as a protocol violation, so a stolen access token
+   could drop a box's control link in a loop. Fixed: the server parses the certificate, requires
+   it to be the authenticated browser's own delegation, verifies the signature under the account
+   root and stores the canonical form; the protocol reports an unreadable `secrets` frame as
+   `secrets_unreadable`, which the daemon logs and ignores without dropping the link.
+3. Medium: boxes deleted from the browser stayed recipients if the server kept listing them.
+   Recipients are sealed inside each profile (the server cannot add one), and deleting a box first
+   removes it from every profile; a browser that cannot open the profiles refuses the delete.
+   Residual, documented: a box deleted from the terminal client stays a recipient until a browser
+   removes it, and a malicious server can keep listing it or serve an older profile version.
+4. Low-medium: snapshots hold a box's delivered secrets in plain. Documented in
+   `docs/security.md`.
+5. Low: staging files could survive into a snapshot. The guard deletes `~/.merkur/secrets*`;
+   staging names are random and created with `wx`.
+6. Low: the applied version was not tied to a daemon id. The record holds both; a mismatch reads
+   as none.
+7. Low: one announcement failure lasted until restart, and an unreadable record was a defect.
+   Only a successful announcement is cached; an unreadable record refuses the delivery.
+
+Checked and sound: sealing (HKDF info binds daemon id, version and the KEM ciphertext's digest;
+AEAD associated data repeats id and version; a fresh KEM key per delivery makes the zero nonce
+safe); the key statement (both ML-DSA-87 and P-256, prefix-free contexts, key validated); browser
+key verification (root key, user id and origin from local state, binding verified for the daemon
+id and identity keys); profile sealing (AES-GCM, random nonce, unambiguous associated data,
+recipients sealed); server scoping (every query by user id, deliveries only to the account's
+keyed boxes, compare-and-set by exactly one per version, one transaction per write); frame sizes;
+shell rendering for bash, zsh and fish (names restricted, quotes escaped, NUL refused, tested in
+real shells); daemon apply (serialized, version written last, files 0600 in the 0700
+`~/.merkur`); old vault records fail closed into one fresh sign-in.
+
+Not modelled in Tamarin: secret delivery is a new protocol beside session genesis and rebind; the
+followed files changed only by a module declaration, a test and new functions that no modelled
+message, derivation or check uses.
