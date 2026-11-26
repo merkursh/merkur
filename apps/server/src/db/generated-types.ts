@@ -17,6 +17,13 @@ export interface BoxAccess {
   user_id: string;
 }
 
+export interface BoxHosts {
+  added_at: Generated<number>;
+  closed_at: number | null;
+  id: string;
+  origin: string;
+}
+
 export interface BoxRemovals {
   box_id: string;
   requested_at: number;
@@ -222,6 +229,7 @@ export interface Users {
 
 export interface DB {
   box_access: BoxAccess;
+  box_hosts: BoxHosts;
   box_removals: BoxRemovals;
   box_snapshots: BoxSnapshots;
   box_waitlist: BoxWaitlist;

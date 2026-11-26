@@ -214,7 +214,8 @@ const config: ServerConfig = {
   edgeAttachTicketKey: new Uint8Array(64).fill(11),
   stunServers: [],
   boxHostStunObservers: [],
-  boxHosts: [],
+  boxHostTokenKey: undefined,
+  boxHostTimeoutMs: 120_000,
 
   telemetry,
   // `Debug` rather than the production `Info`: the health-route spans this

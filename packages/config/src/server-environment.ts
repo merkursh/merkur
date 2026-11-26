@@ -222,13 +222,13 @@ export const serverEnvironment = {
       'Session-capability lifetime from 2000 through 300000 milliseconds. Reconnects request fresh capabilities. Server and daemon clocks must be synchronized.',
     example: '',
   },
-  BOX_HOSTS_JSON: {
-    config: Config.option(Config.Redacted('BOX_HOSTS_JSON')),
+  BOX_HOST_TOKEN_KEY: {
+    config: Config.option(Config.Redacted('BOX_HOST_TOKEN_KEY')),
     required: false,
     secret: true,
     requirement: 'No',
     notes:
-      'JSON array of `{"id","url","token"}`, one per box host, in placement order: a new box goes to the first host that admits it. Ids are 1-32 lowercase letters, digits and `-`, recorded on every box and snapshot, so a host keeps its id for life. Origins are canonical HTTP(S) without credentials, path, query, fragment, or trailing slash; ids, origins and bearer tokens are each distinct. Absent disables hosted-box provisioning.',
+      "Canonical unpadded base64url for exactly 64 random bytes. Each box host's bearer token is derived from it and the host's id (`bun run --cwd apps/server box-host-token <id>` prints it for that host's `BOXD_API_TOKEN`); the hosts themselves are rows in the `box_hosts` table, so adding one needs no change here. Absent disables hosted-box provisioning.",
     example: '',
   },
   BOX_HOST_TIMEOUT_MS: {

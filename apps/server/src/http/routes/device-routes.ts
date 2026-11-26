@@ -204,6 +204,7 @@ export function deviceRoutesPlugin({
             403: ApiModels.ErrorResponse,
             404: ApiModels.ErrorResponse,
             409: ApiModels.ErrorResponse,
+            503: ApiModels.ErrorResponse,
           },
         },
         async ({ body, request, userId }) =>
@@ -259,7 +260,11 @@ export function deviceRoutesPlugin({
                         ? status(STATUS_NOT_FOUND, { error: 'snapshot_not_found' })
                         : error instanceof SnapshotTooSmallBoxError
                           ? status(STATUS_CONFLICT, { error: 'snapshot_size' })
-                          : mapBoxAccessError(error),
+                          : // No open host to ask, or the one asked failed.
+                            error instanceof BoxHostError ||
+                              error instanceof BoxHostUnconfiguredError
+                            ? status(503, { error: 'box_host_unavailable' })
+                            : mapBoxAccessError(error),
             },
           ),
       )

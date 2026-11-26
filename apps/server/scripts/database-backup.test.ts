@@ -109,6 +109,21 @@ describe('database backup', () => {
       expect(waitlist).toEqual([{ email: 'bob@example.com', created_at: 3 }]);
       const removals = await restored.selectFrom('box_removals').selectAll().execute();
       expect(removals).toEqual([{ box_id: 'box-1', requested_at: 4 }]);
+      expect(await restored.selectFrom('box_hosts').selectAll().execute()).toEqual([
+        { id: 'host-a', origin: 'https://box-host.test', added_at: 5, closed_at: null },
+      ]);
+      expect(await restored.selectFrom('boxes').selectAll().execute()).toEqual([
+        { id: 'box-1', host_id: 'host-a', created_at: 6 },
+      ]);
+      expect(
+        await restored.selectFrom('box_snapshots').select(['id', 'host_id']).execute(),
+      ).toEqual([{ id: 'snap-1', host_id: 'host-a' }]);
+      expect(await restored.selectFrom('snapshot_removals').selectAll().execute()).toEqual([
+        { snapshot_id: 'snap-0', host_id: 'host-a', requested_at: 9 },
+      ]);
+      expect(await restored.selectFrom('secret_profiles').select('id').execute()).toEqual([
+        { id: 'profile-1' },
+      ]);
       const outbox = await restored.selectFrom('notification_outbox').selectAll().execute();
       expect(outbox.filter((row) => row.kind !== 'daemon-control')).toEqual([
         { id: 'note-1', user_id: 'user-1', kind: 'welcome', payload: '{}' },
@@ -272,6 +287,45 @@ async function seed(url: string): Promise<void> {
       .values({ email: 'bob@example.com', created_at: 3 })
       .execute();
     await db.insertInto('box_removals').values({ box_id: 'box-1', requested_at: 4 }).execute();
+    // Children of `box_hosts`: a restore that loaded them first would break their keys.
+    await db
+      .insertInto('box_hosts')
+      .values({ id: 'host-a', origin: 'https://box-host.test', added_at: 5, closed_at: null })
+      .execute();
+    await db
+      .insertInto('boxes')
+      .values({ id: 'box-1', host_id: 'host-a', created_at: 6 })
+      .execute();
+    await db
+      .insertInto('box_snapshots')
+      .values({
+        id: 'snap-1',
+        user_id: 'user-1',
+        host_id: 'host-a',
+        name: 'Base',
+        box_size: 'small',
+        bytes: 7,
+        source_box_id: 'box-1',
+        created_at: 8,
+        stored_at: null,
+      })
+      .execute();
+    await db
+      .insertInto('snapshot_removals')
+      .values({ snapshot_id: 'snap-0', host_id: 'host-a', requested_at: 9 })
+      .execute();
+    await db
+      .insertInto('secret_profiles')
+      .values({
+        id: 'profile-1',
+        user_id: 'user-1',
+        version: 1,
+        nonce: 'n',
+        ciphertext: 'c',
+        created_at: 10,
+        updated_at: 10,
+      })
+      .execute();
     await db
       .insertInto('notification_outbox')
       .values({ id: 'note-1', user_id: 'user-1', kind: 'welcome', payload: '{}' })

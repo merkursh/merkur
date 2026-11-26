@@ -19,6 +19,14 @@ let db: Kysely<DatabaseSchema>;
 
 beforeEach(async () => {
   db = await createMigratedKyselyDatabase<DatabaseSchema>(':memory:');
+  await db
+    .insertInto('box_hosts')
+    .values([
+      { id: 'host-a', origin: 'https://a.test' },
+      { id: 'host-b', origin: 'https://b.test' },
+      { id: 'host-c', origin: 'https://c.test' },
+    ])
+    .execute();
 });
 
 /** Records each box on `host`, as placement does before asking a host. */
@@ -55,7 +63,7 @@ async function drain(refuse: ReadonlySet<string> = new Set()) {
   };
   const logger: Logger = { info: push, warn: push, error: push };
   const boxHost: BoxHostService = {
-    hostIds: ['host-a', 'host-b'],
+    openHostIds: () => Effect.succeed(['host-a', 'host-b']),
     createLinked: () => Effect.die(new Error('unexpected createLinked')),
     start: () => Effect.die(new Error('unexpected start')),
     saveSnapshot: () => Effect.die(new Error('unexpected saveSnapshot')),

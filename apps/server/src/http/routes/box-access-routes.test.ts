@@ -34,6 +34,14 @@ const rateLimits: RateLimitService = {
 
 beforeEach(async () => {
   db = await createMigratedKyselyDatabase<DatabaseSchema>(':memory:');
+  await db
+    .insertInto('box_hosts')
+    .values([
+      { id: 'host-a', origin: 'https://a.test' },
+      { id: 'host-b', origin: 'https://b.test' },
+      { id: 'host-c', origin: 'https://c.test' },
+    ])
+    .execute();
   await insertUser(db, USERS.alice, 'alice');
   createdBoxes = [];
   consumed = new Map();
@@ -56,7 +64,7 @@ function makeApp(signedInAs: string | null) {
       }),
   };
   const boxHost: BoxHostService = {
-    hostIds: ['host-a'],
+    openHostIds: () => Effect.succeed(['host-a']),
     createLinked: (_hostId, boxId) =>
       Effect.sync(() => {
         createdBoxes.push(boxId);

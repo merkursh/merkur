@@ -1,18 +1,35 @@
-import { describe, expect, spyOn, test } from 'bun:test';
-import { Deferred, Effect, Fiber, Redacted, Result } from 'effect';
+import { beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import { Deferred, Effect, Fiber, Result } from 'effect';
 import { TestClock } from 'effect/testing';
-import { BoxHostError, BoxHostUnconfiguredError, createBoxHostService } from './box-host-service';
+import type { Kysely } from 'kysely';
 
-const HOST = {
-  id: 'host-a',
-  url: 'https://box-host.test',
-  token: Redacted.make('host-token'),
-  timeoutMs: 1_000,
-};
-const options = {
-  boxHosts: [HOST, { ...HOST, id: 'host-b', url: 'https://other.test', token: Redacted.make('b') }],
-  serverOrigin: 'https://merkur.test',
-};
+import { createMigratedKyselyDatabase } from '../db/migrate';
+import type { DatabaseSchema } from '../db/types';
+import {
+  BoxHostError,
+  type BoxHostOptions,
+  BoxHostUnconfiguredError,
+  boxHostToken,
+  createBoxHostService,
+} from './box-host-service';
+
+const TIMEOUT_MS = 1_000;
+const KEY = new Uint8Array(64).fill(9);
+
+let db: Kysely<DatabaseSchema>;
+let options: BoxHostOptions;
+
+beforeEach(async () => {
+  db = await createMigratedKyselyDatabase<DatabaseSchema>(':memory:');
+  await db
+    .insertInto('box_hosts')
+    .values([
+      { id: 'host-a', origin: 'https://box-host.test', added_at: 1 },
+      { id: 'host-b', origin: 'https://other.test', added_at: 2 },
+    ])
+    .execute();
+  options = { db, tokenKey: KEY, timeoutMs: TIMEOUT_MS, serverOrigin: 'https://merkur.test' };
+});
 
 function pendingResponseBody() {
   const bodyStarted = Deferred.makeUnsafe<void>();
@@ -65,7 +82,7 @@ describe('BoxHostService cancellation', () => {
             .start('host-a', 'box-1')
             .pipe(Effect.result, Effect.forkChild);
           yield* Deferred.await(bodyStarted);
-          yield* TestClock.adjust(HOST.timeoutMs);
+          yield* TestClock.adjust(TIMEOUT_MS);
           return yield* Fiber.join(pending);
         }).pipe(Effect.provide(TestClock.layer())),
       );
@@ -118,14 +135,16 @@ describe('BoxHostService remove', () => {
   });
 });
 
-test('a host that is not configured is refused before issuing HTTP', async () => {
+test('without a token key, or for a host with no row, nothing is asked over HTTP', async () => {
   const fetchSpy = spyOn(globalThis, 'fetch');
   try {
-    for (const service of [
-      createBoxHostService({ boxHosts: [], serverOrigin: options.serverOrigin }),
-      createBoxHostService(options),
-    ]) {
-      const result = await Effect.runPromise(Effect.result(service.start('host-gone', 'box-1')));
+    const off = createBoxHostService({ ...options, tokenKey: undefined });
+    expect(await Effect.runPromise(off.openHostIds())).toEqual([]);
+    for (const [service, hostId] of [
+      [off, 'host-a'],
+      [createBoxHostService(options), 'host-gone'],
+    ] as const) {
+      const result = await Effect.runPromise(Effect.result(service.start(hostId, 'box-1')));
       expect(Result.isFailure(result)).toBe(true);
       if (Result.isFailure(result)) {
         expect(result.failure).toBeInstanceOf(BoxHostUnconfiguredError);
@@ -137,7 +156,39 @@ test('a host that is not configured is refused before issuing HTTP', async () =>
   }
 });
 
-test('each call reaches the host it names, with its own token', async () => {
+test('open hosts are listed in the order they were added; a closed one is left out', async () => {
+  const service = createBoxHostService(options);
+  expect(await Effect.runPromise(service.openHostIds())).toEqual(['host-a', 'host-b']);
+  await db.insertInto('box_hosts').values({ id: 'host-c', origin: 'https://c.test' }).execute();
+  await db.updateTable('box_hosts').set({ closed_at: 5 }).where('id', '=', 'host-a').execute();
+  expect(await Effect.runPromise(service.openHostIds())).toEqual(['host-b', 'host-c']);
+});
+
+test('the database refuses a host id or origin the server could not use', async () => {
+  for (const [id, origin] of [
+    ['Upper', 'https://u.test'],
+    ['-dash', 'https://d.test'],
+    ['x'.repeat(33), 'https://l.test'],
+    ['ok-1', 'https://u.test/'],
+    ['ok-2', 'https://user@u.test'],
+    ['ok-3', 'ftp://u.test'],
+    ['ok-4', 'https://U.test'],
+    ['ok-5', 'https://box-host.test'],
+  ] as const) {
+    await expect(db.insertInto('box_hosts').values({ id, origin }).execute()).rejects.toThrow();
+  }
+  await db.insertInto('box_hosts').values({ id: 'v6', origin: 'http://[::1]:8080' }).execute();
+});
+
+test('a host with a box on it cannot be deleted', async () => {
+  await db.insertInto('boxes').values({ id: 'box-1', host_id: 'host-a', created_at: 0 }).execute();
+  await expect(db.deleteFrom('box_hosts').where('id', '=', 'host-a').execute()).rejects.toThrow();
+  await expect(
+    db.insertInto('boxes').values({ id: 'box-2', host_id: 'host-gone', created_at: 0 }).execute(),
+  ).rejects.toThrow();
+});
+
+test('each call reaches the host it names, with its own derived token', async () => {
   const reached: string[] = [];
   const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(
     Object.assign(
@@ -150,12 +201,20 @@ test('each call reaches the host it names, with its own token', async () => {
   );
   try {
     const service = createBoxHostService(options);
-    expect(service.hostIds).toEqual(['host-a', 'host-b']);
     await Effect.runPromise(service.start('host-b', 'box-1'));
     await Effect.runPromise(service.start('host-a', 'box-2'));
+    // A host added while the server runs is reached from its insert on.
+    await db.insertInto('box_hosts').values({ id: 'host-c', origin: 'https://c.test' }).execute();
+    await Effect.runPromise(service.start('host-c', 'box-3'));
+    const tokenA = boxHostToken(KEY, 'host-a');
+    const tokenB = boxHostToken(KEY, 'host-b');
+    expect(tokenA).toMatch(/^[A-Za-z0-9_-]{86}$/);
+    expect(tokenA).not.toBe(tokenB);
+    expect(boxHostToken(new Uint8Array(64).fill(8), 'host-a')).not.toBe(tokenA);
     expect(reached).toEqual([
-      'https://other.test/boxes/box-1/start Bearer b',
-      'https://box-host.test/boxes/box-2/start Bearer host-token',
+      `https://other.test/boxes/box-1/start Bearer ${tokenB}`,
+      `https://box-host.test/boxes/box-2/start Bearer ${tokenA}`,
+      `https://c.test/boxes/box-3/start Bearer ${boxHostToken(KEY, 'host-c')}`,
     ]);
   } finally {
     fetchSpy.mockRestore();

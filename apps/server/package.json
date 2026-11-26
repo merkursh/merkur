@@ -29,6 +29,7 @@
     "bench:session-issuance": "bun run scripts/session-issuance-benchmark.ts",
     "bench:session-start": "bun run scripts/session-start-benchmark.ts",
     "build": "rm -rf dist && mkdir -p dist && bun build src/index.ts --target bun --compile --define process.env.NODE_ENV='\"production\"' --outfile dist/server",
+    "box-host-token": "bun run scripts/box-host-token.ts",
     "db:codegen": "bun run scripts/run-db-codegen.ts",
     "db:dump": "bun run scripts/database-backup.ts dump",
     "db:restore": "bun run scripts/database-backup.ts restore",

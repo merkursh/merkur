@@ -25,6 +25,14 @@ let db: Kysely<DatabaseSchema>;
 beforeEach(async () => {
   db = await createMigratedKyselyDatabase<DatabaseSchema>(':memory:');
   await db
+    .insertInto('box_hosts')
+    .values([
+      { id: 'host-a', origin: 'https://a.test' },
+      { id: 'host-b', origin: 'https://b.test' },
+      { id: 'host-c', origin: 'https://c.test' },
+    ])
+    .execute();
+  await db
     .insertInto('users')
     .values({
       id: 'user-1',
@@ -70,7 +78,7 @@ describe('device routes', () => {
               }),
           },
           {
-            hostIds: ['host-a'],
+            openHostIds: () => Effect.succeed(['host-a']),
             createLinked: () => Effect.die('unexpected create'),
             start: () => Effect.die('unexpected start'),
             saveSnapshot: () => Effect.die(new Error('unexpected saveSnapshot')),
@@ -116,7 +124,7 @@ describe('device routes', () => {
             Effect.succeed({ token: 'A'.repeat(52), command: 'link', expiresAt: Date.now() }),
         },
         {
-          hostIds: ['host-a'],
+          openHostIds: () => Effect.succeed(['host-a']),
           createLinked: (_hostId, boxId) =>
             Effect.sync(() => {
               created.push(boxId);
@@ -204,11 +212,12 @@ describe('device routes', () => {
     expect(created).toEqual(['bright-river', 'calm-harbor']);
   });
 
-  test('a new box goes to the first host that admits it, and records that host', async () => {
+  test('a new box goes to the first open host that admits it, and records that host', async () => {
     const asked: string[] = [];
     const answers = new Map<string, 'capacity' | 'down' | 'ok'>();
+    let open = ['host-a', 'host-b', 'host-c'];
     const app = boxApp({
-      hostIds: ['host-a', 'host-b', 'host-c'],
+      openHostIds: () => Effect.sync(() => open),
       createLinked: (hostId, boxId) =>
         Effect.suspend(() => {
           asked.push(`${hostId}:${boxId}`);
@@ -250,6 +259,15 @@ describe('device routes', () => {
     expect((await createBox(app, 'cedar-hill')).status).not.toBe(200);
     expect(await placed()).toContainEqual({ id: 'cedar-hill', host_id: 'host-b' });
     expect(await queued()).toEqual([{ box_id: 'cedar-hill' }]);
+
+    // Every host closed: nothing is asked and no box is recorded.
+    open = [];
+    asked.length = 0;
+    const closed = await createBox(app, 'dune-path');
+    expect(closed.status).toBe(503);
+    expect(await closed.json()).toEqual({ error: 'box_host_unavailable' });
+    expect(asked).toEqual([]);
+    expect((await placed()).map((row) => row.id)).not.toContain('dune-path');
   });
 
   test('creates a bearer link token from an exact empty request body', async () => {
@@ -416,7 +434,7 @@ function unexpectedDeviceService(): DeviceService {
 function makeRunServerProgram(
   deviceService: DeviceService,
   boxHost: BoxHostService = {
-    hostIds: [],
+    openHostIds: () => Effect.succeed([]),
     createLinked: () => Effect.die('unexpected create'),
     start: () => Effect.die('unexpected start'),
     saveSnapshot: () => Effect.die(new Error('unexpected saveSnapshot')),

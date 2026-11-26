@@ -346,7 +346,8 @@ const INGEST_CONFIG: ServerConfig = {
   edgeAttachTicketKey: new Uint8Array(64).fill(11),
   stunServers: [],
   boxHostStunObservers: [],
-  boxHosts: [],
+  boxHostTokenKey: undefined,
+  boxHostTimeoutMs: 120_000,
 
   telemetry: {
     axiomToken: Redacted.make('test-token'),

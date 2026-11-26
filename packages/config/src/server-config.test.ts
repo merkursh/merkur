@@ -101,53 +101,24 @@ describe('server config', () => {
     }
   });
 
-  test('box hosting is disabled or a list of distinct validated hosts', async () => {
-    expect((await loadConfig({})).boxHosts).toEqual([]);
-    const host = (id: string, url: string, token: string) => ({ id, url, token });
+  test('box hosting is disabled or keyed by 64 canonical random bytes', async () => {
+    const disabled = await loadConfig({});
+    expect(disabled.boxHostTokenKey).toBeUndefined();
+    expect(disabled.boxHostTimeoutMs).toBe(120_000);
+    const key = Buffer.alloc(64, 7).toString('base64url');
     for (const fields of [
-      { BOX_HOSTS_JSON: '[]' },
-      { BOX_HOSTS_JSON: '{}' },
-      { BOX_HOSTS_JSON: 'not json' },
-      { BOX_HOSTS_JSON: JSON.stringify([host('Upper', 'https://a.test', 't')]) },
-      { BOX_HOSTS_JSON: JSON.stringify([host('a', 'https://user@a.test', 't')]) },
-      { BOX_HOSTS_JSON: JSON.stringify([host('a', 'https://a.test', '')]) },
-      { BOX_HOSTS_JSON: JSON.stringify([{ ...host('a', 'https://a.test', 't'), extra: 1 }]) },
-      {
-        BOX_HOSTS_JSON: JSON.stringify([
-          host('a', 'https://a.test', 't1'),
-          host('a', 'https://b.test', 't2'),
-        ]),
-      },
-      {
-        BOX_HOSTS_JSON: JSON.stringify([
-          host('a', 'https://a.test', 't1'),
-          host('b', 'https://a.test', 't2'),
-        ]),
-      },
-      {
-        BOX_HOSTS_JSON: JSON.stringify([
-          host('a', 'https://a.test', 'same'),
-          host('b', 'https://b.test', 'same'),
-        ]),
-      },
+      { BOX_HOST_TOKEN_KEY: Buffer.alloc(32, 7).toString('base64url') },
+      { BOX_HOST_TOKEN_KEY: `${key}=` },
+      { BOX_HOST_TOKEN_KEY: 'not a key' },
       { BOX_HOST_TIMEOUT_MS: '-1' },
       { BOX_HOST_TIMEOUT_MS: '0' },
       { BOX_HOST_TIMEOUT_MS: '2147483648' },
     ]) {
       await expect(loadConfig(fields)).rejects.toThrow('BOX_HOST');
     }
-    const config = await loadConfig({
-      BOX_HOSTS_JSON: JSON.stringify([
-        host('fsn-1', 'https://a.test', 'ta'),
-        host('hel-1', 'https://b.test', 'tb'),
-      ]),
-      BOX_HOST_TIMEOUT_MS: '9000',
-    });
-    expect(config.boxHosts.map(({ id, url, timeoutMs }) => ({ id, url, timeoutMs }))).toEqual([
-      { id: 'fsn-1', url: 'https://a.test', timeoutMs: 9000 },
-      { id: 'hel-1', url: 'https://b.test', timeoutMs: 9000 },
-    ]);
-    expect(config.boxHosts.map((entry) => Redacted.value(entry.token))).toEqual(['ta', 'tb']);
+    const config = await loadConfig({ BOX_HOST_TOKEN_KEY: key, BOX_HOST_TIMEOUT_MS: '9000' });
+    expect(config.boxHostTokenKey).toEqual(new Uint8Array(64).fill(7));
+    expect(config.boxHostTimeoutMs).toBe(9000);
   });
 
   test('a web-push contact is absent, a mailto: address, or an HTTPS URL', async () => {

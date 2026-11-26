@@ -26,6 +26,7 @@ describe('schema migration', () => {
     try {
       expect(await tableNames(db)).toEqual([
         'box_access',
+        'box_hosts',
         'box_removals',
         'box_snapshots',
         'box_waitlist',
@@ -66,6 +67,12 @@ describe('schema migration', () => {
         'requested_at',
       ]);
       expect(await tableColumns(db, 'boxes')).toEqual(['id', 'host_id', 'created_at']);
+      expect(await tableColumns(db, 'box_hosts')).toEqual([
+        'id',
+        'origin',
+        'added_at',
+        'closed_at',
+      ]);
       expect(await tableColumns(db, 'users')).toEqual([
         'id',
         'username',

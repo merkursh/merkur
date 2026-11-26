@@ -48,7 +48,12 @@ const TABLES = [
   'keyboard_settings',
   'box_access',
   'box_waitlist',
+  'box_hosts',
+  'boxes',
   'box_removals',
+  'box_snapshots',
+  'snapshot_removals',
+  'secret_profiles',
   'notification_outbox',
 ] as const;
 

@@ -645,6 +645,7 @@ MODULES = {
             ":tsconfig.json.module",
         ],
         "migrations/016_box_hosts.ts": [
+            "//apps/server:node_modules/kysely",
             ":package.json.module",
             ":tsconfig.json.module",
         ],
@@ -1705,6 +1706,7 @@ MODULES = {
         "src/services/box-host-service.test.ts": [
             "//apps/server:node_modules/effect",
             ":package.json.module",
+            ":src/db/migrate.ts.module",
             ":src/services/box-host-service.ts.module",
             ":tsconfig.json.module",
         ],
@@ -1715,6 +1717,8 @@ MODULES = {
             "//packages/shared:src/schema-check.ts.module",
             ":package.json.module",
             ":src/config.ts.module",
+            ":src/db/client.ts.module",
+            ":src/services/errors.ts.module",
             ":tsconfig.json.module",
         ],
         "src/services/box-placement.ts": [

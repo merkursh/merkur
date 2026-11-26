@@ -1,6 +1,6 @@
 import { SESSION_AUTHORIZATION_MAX_LIFETIME_MS } from '@merkur/auth';
 import { MAX_STUN_SERVER_CHARS, MAX_STUN_SERVERS } from '@merkur/daemon-control-protocol';
-import { Context, Data, Effect, Layer, type LogLevel, Option, Predicate, Redacted } from 'effect';
+import { Context, Data, Effect, Layer, type LogLevel, Option, Redacted } from 'effect';
 
 import { serverEnvironment } from './server-environment';
 
@@ -116,17 +116,6 @@ export interface WebsiteConfig {
   readonly rybbit: RybbitConfig | undefined;
 }
 
-/** One box host: where it is reached and the bearer token it alone accepts. */
-export interface BoxHostConfig {
-  /** Stable name a box, snapshot and removal row records its host by. */
-  readonly id: string;
-  readonly url: string;
-  readonly token: Redacted.Redacted<string>;
-  readonly timeoutMs: number;
-}
-
-const BOX_HOST_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,31}$/;
-
 /** Immutable artifact pin, supplied only at the server composition boundary. */
 export const OpaqueWebBuildPin = Context.Reference<string | undefined>('OpaqueWebBuildPin', {
   defaultValue: () => undefined,
@@ -218,11 +207,14 @@ export interface ServerConfig {
   /** Root-span duration at or above which a trace is always kept. */
   readonly traceSlowThresholdMs: number;
   /**
-   * The box hosts, in placement order: a new box goes to the first one that
-   * admits it. Empty disables box creation entirely, so a deployment without
-   * one simply has no `+` rather than a broken one.
+   * The key every box host's bearer token is derived from (the hosts
+   * themselves are rows in `box_hosts`). `undefined` disables box creation
+   * entirely, so a deployment without one simply has no `+` rather than a
+   * broken one.
    */
-  readonly boxHosts: readonly BoxHostConfig[];
+  readonly boxHostTokenKey: Uint8Array | undefined;
+  /** How long one box host request may take. */
+  readonly boxHostTimeoutMs: number;
 }
 
 export class ServerConfigError extends Data.TaggedError('ServerConfigError')<{
@@ -297,14 +289,17 @@ export const ServerConfigLive = Layer.effect(
     const sessionTokenTtlMs = yield* validateSessionTokenTtl(sessionTokenTtlMsRaw);
     // Creating a box clones an image, boots it, and waits for its daemon to
     // emit a link code, so the ceiling is much higher than a normal API call.
-    const boxHostTimeoutMs = yield* serverEnvironment.BOX_HOST_TIMEOUT_MS.config;
-    const boxHosts = yield* parseBoxHosts(
-      (yield* revealOptionalSecret(
-        yield* serverEnvironment.BOX_HOSTS_JSON.config,
-        'BOX_HOSTS_JSON',
-      )) ?? '',
-      boxHostTimeoutMs,
+    const boxHostTimeoutMs = yield* validateBoxHostTimeout(
+      yield* serverEnvironment.BOX_HOST_TIMEOUT_MS.config,
     );
+    const boxHostTokenKeyRaw = yield* revealOptionalSecret(
+      yield* serverEnvironment.BOX_HOST_TOKEN_KEY.config,
+      'BOX_HOST_TOKEN_KEY',
+    );
+    const boxHostTokenKey =
+      boxHostTokenKeyRaw === undefined
+        ? undefined
+        : yield* parseDeploymentKey(boxHostTokenKeyRaw, 'BOX_HOST_TOKEN_KEY');
     const webPushContact = yield* validateWebPushContact(
       Option.getOrUndefined(yield* serverEnvironment.WEB_PUSH_CONTACT.config),
     );
@@ -385,7 +380,8 @@ export const ServerConfigLive = Layer.effect(
       edgeAttachTicketKey,
       stunServers,
       boxHostStunObservers,
-      boxHosts,
+      boxHostTokenKey,
+      boxHostTimeoutMs,
       sessionTokenTtlMs,
       webPushContact,
       edgeRegistrationKeys,
@@ -639,76 +635,15 @@ function validateRedisUrl(
   });
 }
 
-interface BoxHostEntry {
-  readonly id: string;
-  readonly url: string;
-  readonly token: string;
-}
-
-/** Exactly `id`, `url` and `token`, a valid id and a non-empty token. */
-function isBoxHostEntry(value: unknown): value is BoxHostEntry {
-  return (
-    Predicate.isObject(value) &&
-    Object.keys(value).sort().join() === 'id,token,url' &&
-    'id' in value &&
-    'url' in value &&
-    'token' in value &&
-    Predicate.isString(value.id) &&
-    Predicate.isString(value.url) &&
-    Predicate.isString(value.token) &&
-    BOX_HOST_ID_PATTERN.test(value.id) &&
-    value.token.length > 0
-  );
-}
-
-/**
- * `BOX_HOSTS_JSON`: an array of `{ id, url, token }`, in placement order. Ids,
- * origins and tokens are each distinct: a token two hosts shared would let
- * either one call the other with the server's authority.
- */
-function parseBoxHosts(
-  value: string,
-  timeoutMs: number,
-): Effect.Effect<readonly BoxHostConfig[], ServerConfigError> {
-  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2_147_483_647) {
-    return new ServerConfigError({
-      field: 'BOX_HOST_TIMEOUT_MS',
-      message: 'BOX_HOST_TIMEOUT_MS must be a positive integer no greater than 2147483647',
-    });
-  }
-  if (value === '') return Effect.succeed([]);
-  const refused = new ServerConfigError({
-    field: 'BOX_HOSTS_JSON',
-    message:
-      'BOX_HOSTS_JSON must be a JSON array of {"id","url","token"} with distinct lowercase ids of at most 32 characters, distinct canonical HTTP(S) origins and distinct non-empty tokens',
-  });
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(value);
-  } catch {
-    return Effect.fail(refused);
-  }
-  if (!Array.isArray(parsed) || parsed.length === 0 || !parsed.every(isBoxHostEntry)) {
-    return Effect.fail(refused);
-  }
-  return Effect.forEach(parsed, ({ id, url, token }) =>
-    parsePublicOrigin(url).pipe(
-      Effect.mapError(() => refused),
-      Effect.map(
-        (origin): BoxHostConfig => ({ id, url: origin, token: Redacted.make(token), timeoutMs }),
-      ),
-    ),
-  ).pipe(
-    Effect.flatMap((hosts) => {
-      const distinct = (pick: (host: BoxHostConfig) => string) =>
-        new Set(hosts.map(pick)).size === hosts.length;
-      return distinct((host) => host.id) &&
-        distinct((host) => host.url) &&
-        distinct((host) => Redacted.value(host.token))
-        ? Effect.succeed(hosts)
-        : Effect.fail(refused);
-    }),
-  );
+function validateBoxHostTimeout(timeoutMs: number): Effect.Effect<number, ServerConfigError> {
+  return Number.isSafeInteger(timeoutMs) && timeoutMs >= 1 && timeoutMs <= 2_147_483_647
+    ? Effect.succeed(timeoutMs)
+    : Effect.fail(
+        new ServerConfigError({
+          field: 'BOX_HOST_TIMEOUT_MS',
+          message: 'BOX_HOST_TIMEOUT_MS must be a positive integer no greater than 2147483647',
+        }),
+      );
 }
 
 /**
@@ -921,7 +856,7 @@ function parseAccessTokenHmacKey(value: string): Effect.Effect<Uint8Array, Serve
  */
 function parseDeploymentKey(
   value: string,
-  field: 'STUN_TICKET_KEY' | 'EDGE_ATTACH_TICKET_KEY',
+  field: 'STUN_TICKET_KEY' | 'EDGE_ATTACH_TICKET_KEY' | 'BOX_HOST_TOKEN_KEY',
 ): Effect.Effect<Uint8Array, ServerConfigError> {
   return Effect.try({
     try: () => {

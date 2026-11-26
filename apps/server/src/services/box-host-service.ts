@@ -1,10 +1,15 @@
-import type { BoxHostConfig } from '@merkur/config';
+import { createHmac } from 'node:crypto';
+
 import { type BoxSize, BoxSize as BoxSizeSchema } from '@merkur/shared/api-schema';
 import { compileCheck } from '@merkur/shared/schema-check';
-import { Context, Data, Effect, Layer, Redacted } from 'effect';
+import { Context, Data, Effect, Layer } from 'effect';
 import { t } from 'elysia';
+import type { Kysely } from 'kysely';
 
 import { ServerConfigService } from '../config';
+import { DatabaseService } from '../db/client';
+import type { DatabaseSchema } from '../db/types';
+import { type InfrastructureError, infrastructureError } from './errors';
 
 /**
  * Client for the box host's lifecycle service.
@@ -25,7 +30,7 @@ export class BoxHostError extends Data.TaggedError('BoxHostError')<{
   readonly tooLarge?: { readonly bytes: number; readonly allowedBytes: number };
 }> {}
 
-/** Set when the host asked for is not configured: none is, or a row names one since removed. */
+/** Set when no host can be asked: box hosting has no token key, or no host takes the box. */
 export class BoxHostUnconfiguredError extends Data.TaggedError('BoxHostUnconfiguredError')<{
   readonly operation: string;
   readonly hostId: string | null;
@@ -72,12 +77,14 @@ export interface CreatedBox {
 const SEALED_LINK_CODE = /^[A-Za-z0-9_-]{23,363}$/u;
 
 /**
- * The box hosts, each addressed by its configured id. A box and its snapshots
- * live on one host, recorded with them, and every call names it.
+ * The box hosts, each a row of `box_hosts` addressed by its id. A box and its
+ * snapshots live on one host, recorded with them, and every call names it;
+ * the host's origin is read from its row on each call, so a host an operator
+ * adds is used from its insert on.
  */
 export interface BoxHostService {
-  /** The configured hosts, in placement order. */
-  readonly hostIds: readonly string[];
+  /** The hosts a new box may go to, in placement order: every host not closed. */
+  openHostIds(): Effect.Effect<readonly string[], InfrastructureError>;
   createLinked(
     hostId: string,
     boxId: string,
@@ -86,7 +93,7 @@ export interface BoxHostService {
     linkKeyCiphertext: string,
     /** The snapshot the box starts from, or null for the clean base image. */
     snapshotId: string | null,
-  ): Effect.Effect<CreatedBox, BoxHostError | BoxHostUnconfiguredError>;
+  ): Effect.Effect<CreatedBox, BoxHostError | BoxHostUnconfiguredError | InfrastructureError>;
   /**
    * Saves a box as snapshot `snapshotId` if its stored stream fits in
    * `allowedBytes`, the room the account has left. A snapshot that does not
@@ -97,16 +104,19 @@ export interface BoxHostService {
     boxId: string,
     snapshotId: string,
     allowedBytes: number,
-  ): Effect.Effect<HostSnapshot, BoxHostError | BoxHostUnconfiguredError>;
+  ): Effect.Effect<HostSnapshot, BoxHostError | BoxHostUnconfiguredError | InfrastructureError>;
   /** Every snapshot the host keeps, with whether each is copied off it yet. */
   snapshots(
     hostId: string,
-  ): Effect.Effect<readonly HostSnapshot[], BoxHostError | BoxHostUnconfiguredError>;
+  ): Effect.Effect<
+    readonly HostSnapshot[],
+    BoxHostError | BoxHostUnconfiguredError | InfrastructureError
+  >;
   /** Deletes a snapshot on the host and off it; an exact 404 means it is already gone. */
   removeSnapshot(
     hostId: string,
     snapshotId: string,
-  ): Effect.Effect<void, BoxHostError | BoxHostUnconfiguredError>;
+  ): Effect.Effect<void, BoxHostError | BoxHostUnconfiguredError | InfrastructureError>;
   /**
    * Starts a stopped box. A stopped box keeps its share of the host, so the
    * host never refuses this for capacity.
@@ -114,7 +124,7 @@ export interface BoxHostService {
   start(
     hostId: string,
     boxId: string,
-  ): Effect.Effect<void, BoxHostError | BoxHostUnconfiguredError>;
+  ): Effect.Effect<void, BoxHostError | BoxHostUnconfiguredError | InfrastructureError>;
   /**
    * Destroys a box. A box the host does not have is already removed: its
    * exact 404 is the proof, and any other refusal is an error the caller must
@@ -123,7 +133,7 @@ export interface BoxHostService {
   remove(
     hostId: string,
     boxId: string,
-  ): Effect.Effect<void, BoxHostError | BoxHostUnconfiguredError>;
+  ): Effect.Effect<void, BoxHostError | BoxHostUnconfiguredError | InfrastructureError>;
 }
 
 export class BoxHostServiceTag extends Context.Service<BoxHostServiceTag, BoxHostService>()(
@@ -135,15 +145,30 @@ export const BoxHostServiceLive = Layer.effect(
   Effect.gen(function* () {
     const config = yield* ServerConfigService;
     return createBoxHostService({
-      boxHosts: config.boxHosts,
+      db: yield* DatabaseService,
+      tokenKey: config.boxHostTokenKey,
+      timeoutMs: config.boxHostTimeoutMs,
       serverOrigin: config.publicOrigin,
     });
   }),
 );
 
 export interface BoxHostOptions {
-  readonly boxHosts: readonly BoxHostConfig[];
+  readonly db: Kysely<DatabaseSchema>;
+  /** `BOX_HOST_TOKEN_KEY`; `undefined` turns box hosting off. */
+  readonly tokenKey: Uint8Array | undefined;
+  readonly timeoutMs: number;
   readonly serverOrigin: string;
+}
+
+/**
+ * The bearer token box host `hostId` accepts (its `BOXD_API_TOKEN`):
+ * HMAC-SHA-512 under the deployment's box host key, domain-separated, over the
+ * host's id, as unpadded base64url. Each host's token is its own, so a host
+ * that leaks it cannot call another, and the database holds no secret.
+ */
+export function boxHostToken(key: Uint8Array, hostId: string): string {
+  return createHmac('sha512', key).update(`merkur-box-host-token\0${hostId}`).digest('base64url');
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -151,21 +176,25 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 export function createBoxHostService(options: BoxHostOptions): BoxHostService {
-  const hosts = new Map(options.boxHosts.map((host) => [host.id, host]));
-  const request = (
+  const { db, tokenKey } = options;
+
+  const request = Effect.fnUntraced(function* (
     hostId: string,
     operation: string,
     path: string,
     init: { method: string; body?: unknown },
-  ): Effect.Effect<unknown, BoxHostError | BoxHostUnconfiguredError> => {
-    const boxHost = hosts.get(hostId);
-    if (boxHost === undefined) {
-      return new BoxHostUnconfiguredError({ operation, hostId });
-    }
-    const token = Redacted.value(boxHost.token);
-    return Effect.tryPromise({
+  ) {
+    if (tokenKey === undefined) return yield* new BoxHostUnconfiguredError({ operation, hostId });
+    const row = yield* Effect.tryPromise({
+      try: () =>
+        db.selectFrom('box_hosts').select('origin').where('id', '=', hostId).executeTakeFirst(),
+      catch: infrastructureError('box-host', 'read-origin'),
+    });
+    if (row === undefined) return yield* new BoxHostUnconfiguredError({ operation, hostId });
+    const token = boxHostToken(tokenKey, hostId);
+    return yield* Effect.tryPromise({
       try: async (signal) => {
-        const response = await fetch(new URL(path, boxHost.url), {
+        const response = await fetch(new URL(path, row.origin), {
           method: init.method,
           headers: {
             authorization: `Bearer ${token}`,
@@ -209,11 +238,11 @@ export function createBoxHostService(options: BoxHostOptions): BoxHostService {
             }),
     }).pipe(
       Effect.timeoutOrElse({
-        duration: boxHost.timeoutMs,
+        duration: options.timeoutMs,
         orElse: () => new BoxHostError({ operation, message: 'box host request timed out' }),
       }),
     );
-  };
+  });
 
   /** A delete the host may already have done: its exact 404 is the same answer as done. */
   const removeGone = (hostId: string, operation: string, path: string) =>
@@ -225,7 +254,20 @@ export function createBoxHostService(options: BoxHostOptions): BoxHostService {
     );
 
   return {
-    hostIds: options.boxHosts.map((host) => host.id),
+    openHostIds() {
+      if (tokenKey === undefined) return Effect.succeed([]);
+      return Effect.tryPromise({
+        try: () =>
+          db
+            .selectFrom('box_hosts')
+            .select('id')
+            .where('closed_at', 'is', null)
+            .orderBy('added_at')
+            .orderBy('id')
+            .execute(),
+        catch: infrastructureError('box-host', 'list-open'),
+      }).pipe(Effect.map((rows) => rows.map((row) => row.id)));
+    },
 
     createLinked(hostId, boxId, size, linkToken, linkKeyCiphertext, snapshotId) {
       return request(hostId, 'createLinked', '/boxes/linked', {

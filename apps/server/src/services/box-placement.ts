@@ -79,10 +79,11 @@ export interface PlacedBox {
 }
 
 /**
- * Creates a linked box on the first host, in placement order, that admits it:
- * a host's own admission is the signal, and its `box_capacity` refusal is
- * given before it creates anything, so the next host is asked. A box from a
- * snapshot can only be created on that snapshot's host.
+ * Creates a linked box on the first open host, in placement order, that
+ * admits it: a host's own admission is the signal, and its `box_capacity`
+ * refusal is given before it creates anything, so the next host is asked. A
+ * box from a snapshot can only be created on that snapshot's host, and not
+ * once that host is closed. With no host to ask, box hosting is unavailable.
  *
  * Any other failure may have left a box on the host it was asked of, so that
  * box is queued for removal and keeps its name until the host confirms it is
@@ -102,7 +103,10 @@ export function createPlacedBox(
   return Effect.gen(function* () {
     const db = yield* DatabaseService;
     const boxHosts = yield* BoxHostServiceTag;
-    const candidates = box.snapshot === null ? boxHosts.hostIds : [box.snapshot.hostId];
+    const open = yield* boxHosts.openHostIds();
+    const snapshotHost = box.snapshot?.hostId;
+    const candidates =
+      snapshotHost === undefined ? open : open.filter((hostId) => hostId === snapshotHost);
     const [first] = candidates;
     if (first === undefined) {
       return yield* new BoxHostUnconfiguredError({ operation: 'createLinked', hostId: null });

@@ -26,6 +26,14 @@ let db: Kysely<DatabaseSchema>;
 
 beforeEach(async () => {
   db = await createMigratedKyselyDatabase<DatabaseSchema>(':memory:');
+  await db
+    .insertInto('box_hosts')
+    .values([
+      { id: 'host-a', origin: 'https://a.test' },
+      { id: 'host-b', origin: 'https://b.test' },
+      { id: 'host-c', origin: 'https://c.test' },
+    ])
+    .execute();
   for (const id of ['alice', 'bob']) {
     await db
       .insertInto('users')
@@ -66,7 +74,7 @@ function fakeHost(): FakeHost {
   const host = { nextBytes: 1_000_000_000 };
   const unexpected = () => Effect.die(new Error('unexpected box host call'));
   const service: BoxHostService = {
-    hostIds: ['host-a'],
+    openHostIds: () => Effect.succeed(['host-a']),
     createLinked: unexpected,
     start: unexpected,
     remove: unexpected,

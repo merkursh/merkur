@@ -21,7 +21,7 @@ neither. Everything else in the design follows from keeping that boundary intact
 | Dataplane | `apps/daemon/dataplane` | The Rust process that owns the PTY, WebTransport, peer authentication, display encoding, acknowledgement and resync, forward error correction, input decoding, and NAT traversal. |
 | Edge | `apps/edge` | A blind Rust WebTransport relay. It forwards sealed frames between a client and a daemon and cannot read them. |
 | STUN responder | `apps/stun` | A ticketed reflexive-address responder used for the direct path. Every rejection is silence. |
-| Box host | `apps/server/src/services/box-host-service.ts` (client) | External services, one per entry of `BOX_HOSTS_JSON`, that own box VM lifecycle; `box-placement.ts` records which host has each box. A box is the same daemon inside a VM; it adds no transport, auth path, or data plane. |
+| Box host | `apps/server/src/services/box-host-service.ts` (client) | External services, one per row of `box_hosts`, that own box VM lifecycle; `box-placement.ts` records which host has each box. A box is the same daemon inside a VM; it adds no transport, auth path, or data plane. |
 
 `packages/merkur-client` is the sans-IO Rust session and viewer core: events go in,
 actions come out, and the host supplies time, randomness and I/O. The native adapter
