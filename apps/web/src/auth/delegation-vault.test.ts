@@ -98,7 +98,11 @@ describe('browser delegation vault presence', () => {
       new Map([
         [
           ACTIVE_VAULT,
-          { wrappingKey: extractable, delegation: persistedDelegation('user-1', 'delegation-1') },
+          {
+            wrappingKey: extractable,
+            secretKey: await testSecretKey(),
+            delegation: persistedDelegation('user-1', 'delegation-1'),
+          },
         ],
       ]),
     );
@@ -210,6 +214,7 @@ async function installValidDelegation() {
       rootPublicKey,
       created.certificate,
       created.delegateSeed,
+      await testSecretKey(),
     );
     return fake;
   } finally {
@@ -264,6 +269,7 @@ describe('browser delegation vault durability hint', () => {
       rootPublicKey,
       created.certificate,
       created.delegateSeed,
+      await testSecretKey(),
     );
 
     expect(requested).toBe(1);
@@ -286,7 +292,11 @@ async function persistedVault(userId: string, delegationId: string): Promise<obj
     'encrypt',
     'decrypt',
   ]);
-  return { wrappingKey, delegation: persistedDelegation(userId, delegationId) };
+  return {
+    wrappingKey,
+    secretKey: await testSecretKey(),
+    delegation: persistedDelegation(userId, delegationId),
+  };
 }
 
 function persistedDelegation(userId: string, delegationId: string): object {
@@ -422,4 +432,9 @@ function requestRecord(): {
   onerror: ((event: Event) => void) | null;
 } {
   return { error: null, onsuccess: null, onerror: null };
+}
+
+/** A secret-profile key of the kind sign-in stores: non-extractable AES-256-GCM. */
+function testSecretKey(): Promise<CryptoKey> {
+  return crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
 }

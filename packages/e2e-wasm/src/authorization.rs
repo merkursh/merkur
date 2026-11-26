@@ -124,6 +124,54 @@ pub fn ml_dsa87_verify(
     merkur_e2e::verify_ml_dsa87(public_key, context, message, signature).is_ok()
 }
 
+/// Whether the daemon identity announced `encapsulation_key` as its secret
+/// delivery key: both identity signatures over `len||daemon_id || key`, and a
+/// valid ML-KEM-1024 key. Any malformed input is `false`.
+#[wasm_bindgen(js_name = verifySecretDeliveryKey)]
+pub fn verify_secret_delivery_key(
+    identity_public_key: &[u8],
+    p256_public_key: &[u8],
+    daemon_id: &str,
+    encapsulation_key: &[u8],
+    signature: &[u8],
+    p256_signature: &[u8],
+) -> bool {
+    merkur_e2e::verify_secret_delivery_key(
+        identity_public_key,
+        p256_public_key,
+        daemon_id,
+        encapsulation_key,
+        signature,
+        p256_signature,
+    )
+    .is_ok()
+}
+
+/// Seals a box's environment to its daemon's verified delivery key, for that
+/// daemon and that delivery version. `randomness` is 32 fresh bytes, wiped.
+#[wasm_bindgen(js_name = sealSecretDelivery)]
+pub fn seal_secret_delivery(
+    encapsulation_key: &[u8],
+    daemon_id: &str,
+    version: u32,
+    plaintext: &[u8],
+    randomness: &mut [u8],
+) -> Result<Vec<u8>, JsError> {
+    let copied: Result<[u8; merkur_e2e::ML_KEM_ENCAPS_RANDOM_BYTES], _> = (*randomness).try_into();
+    randomness.zeroize();
+    let randomness = Zeroizing::new(
+        copied.map_err(|_| JsError::new("secret delivery randomness must be exactly 32 bytes"))?,
+    );
+    merkur_e2e::seal_secret_delivery(
+        encapsulation_key,
+        daemon_id,
+        u64::from(version),
+        plaintext,
+        *randomness,
+    )
+    .map_err(|error| JsError::new(&error.to_string()))
+}
+
 #[wasm_bindgen]
 pub fn sha256(message: &[u8]) -> Vec<u8> {
     merkur_e2e::sha256(message).to_vec()

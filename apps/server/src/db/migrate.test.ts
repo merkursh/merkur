@@ -42,6 +42,7 @@ describe('schema migration', () => {
         'notification_outbox',
         'push_subscriptions',
         'refresh_tokens',
+        'secret_profiles',
         'snapshot_removals',
         'users',
       ]);

@@ -142,6 +142,12 @@ import {
 } from './navigation';
 import { createNotificationDestination } from './notification-destination';
 import {
+  addBoxToProfile,
+  deliverToWaitingBoxes,
+  removeBoxFromProfiles,
+  type SecretProfilesSource,
+} from './secret-profiles';
+import {
   createTelemetryConsentController,
   type TelemetryConsentState,
 } from './telemetry-consent-controller';
@@ -177,6 +183,8 @@ export interface AppController {
   /** What the Sessions tab reads and revokes the account's browsers through. */
   readonly browserSessions: BrowserSessionsSource;
   readonly boxSnapshots: BoxSnapshotsSource;
+  /** What the Secrets tab and the box dialog read and change secret profiles through. */
+  readonly secretProfiles: SecretProfilesSource;
   readonly deviceError: Accessor<string>;
   readonly deviceListStatus: Accessor<DeviceListStatus>;
   readonly deviceOperation: Accessor<DeviceOperation | null>;
@@ -275,6 +283,7 @@ export interface AppController {
     boxId: string,
     size: BoxSize,
     snapshotId: string | null,
+    secretProfileId: string | null,
     password: string,
   ): Promise<boolean>;
   /** Joins the box waitlist; false when the request failed. */
@@ -469,6 +478,44 @@ export function createAppController(): AppController {
       for (const listener of boxSnapshotsChanged) listener();
     },
   };
+  const secretsChanged = new Set<() => void>();
+  const secretProfiles: SecretProfilesSource = {
+    account,
+    authorize: (signal, request) => withSessionAuthorization(signal, (token) => request(token)),
+    onChanged(listener) {
+      secretsChanged.add(listener);
+      return () => {
+        secretsChanged.delete(listener);
+      };
+    },
+  };
+  /**
+   * Seals waiting boxes (a box created with a profile whose key has since
+   * arrived) one pass at a time; a change during a pass runs one more.
+   */
+  let waitingDelivery: { rerun: boolean } | null = null;
+  function deliverWaitingSecrets(): void {
+    if (waitingDelivery !== null) {
+      waitingDelivery.rerun = true;
+      return;
+    }
+    const pass = { rerun: false };
+    waitingDelivery = pass;
+    // Not cancelled: a pass outlives no account, because every request it
+    // makes is authorized by the account it read at its start.
+    void deliverToWaitingBoxes(secretProfiles, new AbortController().signal)
+      .catch((error) => {
+        logger.warn('secret_waiting_delivery_failed', { error: String(error) });
+      })
+      .finally(() => {
+        waitingDelivery = null;
+        if (pass.rerun) deliverWaitingSecrets();
+      });
+  }
+  function onSecretsChanged(): void {
+    for (const listener of secretsChanged) listener();
+    deliverWaitingSecrets();
+  }
   const boxAccess = createBoxAccessController({
     account,
     getAccessToken: () => accessToken(),
@@ -616,6 +663,7 @@ export function createAppController(): AppController {
     setAccessToken: (next) => adoptRotatedAccessToken(next),
     onSessionRejected,
     onBrowserSessionsChanged,
+    onSecretsChanged,
     onAccountTelemetryChanged: telemetryConsentController.receive,
     // Read lazily: the reporter comes and goes with the performance-reporting
     // preference, and a device-events lifetime outlives both.
@@ -850,6 +898,7 @@ export function createAppController(): AppController {
     authReset,
     browserSessions,
     boxSnapshots,
+    secretProfiles,
     deviceError: () => notificationDestination.error() || deviceList.deviceError(),
     deviceListStatus: deviceList.deviceListStatus,
     deviceOperation: deviceList.deviceOperation,
@@ -942,7 +991,7 @@ export function createAppController(): AppController {
       return await requestAccountDeletion(current, password, signal);
     },
 
-    async onCreateBox(boxId, size, snapshotId, password) {
+    async onCreateBox(boxId, size, snapshotId, secretProfileId, password) {
       const currentAccount = account();
       if (currentAccount === null) return false;
       try {
@@ -959,7 +1008,20 @@ export function createAppController(): AppController {
         const linkCode = linkRequest.open(created.sealedLinkCode);
         // The box's daemon is already polling for this approval; until it
         // lands, the container exists but is not a device.
-        await approvePermanentDaemonLink(currentAccount, linkCode, password);
+        const daemonId = await approvePermanentDaemonLink(currentAccount, linkCode, password);
+        if (secretProfileId !== null) {
+          // Sealed into the profile as one of its recipients: the box receives
+          // it once its daemon announces its key, from whichever browser of the
+          // account hears that first.
+          await addBoxToProfile(
+            secretProfiles,
+            secretProfileId,
+            daemonId,
+            new AbortController().signal,
+          ).catch((error) => {
+            logger.warn('box_secret_profile_failed', { boxId, error: String(error) });
+          });
+        }
         // The new row arrives on the live stream as an `added` delta, in this
         // tab and every other one; nothing here needs to refetch.
         return true;
@@ -1229,6 +1291,9 @@ export function createAppController(): AppController {
   ): Promise<void> {
     const lifetime = ++deviceListLifetime;
     const started = deviceList.start(token, userId, opts);
+    // A box may have announced its key while no browser of the account was
+    // open to hear it: look once per sign-in, then on every change.
+    deliverWaitingSecrets();
     if (!connectionAttempts.hasActive()) {
       // Paint the shell immediately. Cached rows remain in place while they
       // refresh; a first-time account gets an honest skeleton until the live
@@ -1810,6 +1875,20 @@ export function createAppController(): AppController {
   async function onDeviceRemove(device: Device): Promise<void> {
     const token = accessToken();
     if (token === null) return;
+    // Out of every secret profile first: its binding outlives the unlink, and
+    // only the sealed recipients keep a later save from sealing to it.
+    const removedFromProfiles = await removeBoxFromProfiles(
+      secretProfiles,
+      device.id,
+      new AbortController().signal,
+    ).then(
+      () => true,
+      (error) => {
+        logger.warn('device_secret_profiles_failed', { deviceId: device.id, error: String(error) });
+        return false;
+      },
+    );
+    if (!removedFromProfiles) return;
     if (!(await deviceList.removeDevice(token, device.id))) return;
     if (lastOpenedDevice.read() === device.id) {
       lastOpenedDevice.remove();

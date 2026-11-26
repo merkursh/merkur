@@ -1,6 +1,8 @@
 import { describe, expect, spyOn, test } from 'bun:test';
 import {
   createDaemonControlCommandAckMessage,
+  createDaemonControlSecretKeyMessage,
+  createDaemonControlSecretsAppliedMessage,
   createDaemonControlSessionCancelMessage,
   type DaemonControlServerMessage,
   encodeDaemonControlMessage,
@@ -264,6 +266,105 @@ describe('DaemonControlService', () => {
         { type: 'telemetry', version: 1, enabled: false },
         { type: 'telemetry', version: 1, enabled: true },
       ]);
+    } finally {
+      await Effect.runPromise(service.shutdown);
+    }
+  });
+
+  test('a box gets its latest delivery on registration and each newer one when woken', async () => {
+    const state = createCoordinationState();
+    const bus = createBrokerBus();
+    const sealed = Buffer.alloc(1_568 + 16 + 10, 4).toString('base64url');
+    const authorization = {
+      certificate: '{"delegationId":"d-1"}',
+      signature: Buffer.alloc(4_627, 6).toString('base64url'),
+    };
+    let latest: { version: number; sealed: string; certificate: string; signature: string } | null =
+      { version: 2, sealed, ...authorization };
+    const keys: string[] = [];
+    const applied: number[] = [];
+    let sent = (): void => {};
+    let reported = (): void => {};
+    const socket = new TestSocket();
+    const service = createService(createFakeCoordination('instance-a', state), bus.redis, {
+      secrets: {
+        delivery: () => Effect.sync(() => latest),
+        recordKey: (_userId, _daemonId, key) =>
+          Effect.sync(() => {
+            keys.push(key.publicKey);
+            reported();
+            return true;
+          }),
+        recordApplied: (_userId, _daemonId, version) =>
+          Effect.sync(() => {
+            applied.push(version);
+            reported();
+          }),
+      },
+    });
+    const originalSend = socket.sendText.bind(socket);
+    socket.sendText = (payload) => {
+      const status = originalSend(payload);
+      if (parseDaemonControlServerMessage(payload)?.type === 'secrets') sent();
+      return status;
+    };
+    const push = async () => {
+      await Effect.runPromise(service.pushSecretsChanged(USER_ID));
+      const frame = required(bus.published.at(-1));
+      expect(JSON.parse(frame.message)).toEqual({
+        type: 'secrets_changed',
+        version: 1,
+        userId: USER_ID,
+      });
+      await Effect.runPromise(service.processBrokerFrame(frame.message));
+    };
+    try {
+      const first = new Promise<void>((resolve) => {
+        sent = resolve;
+      });
+      await register(service, socket);
+      await first;
+      expect(socket.messagesOfType('secrets')).toEqual([
+        { type: 'secrets', version: 1, deliveryVersion: 2, sealed, ...authorization },
+      ]);
+
+      // Nothing newer: a wake sends nothing; a newer delivery goes out once.
+      await push();
+      latest = { version: 3, sealed, ...authorization };
+      const second = new Promise<void>((resolve) => {
+        sent = resolve;
+      });
+      await push();
+      await second;
+      expect(socket.messagesOfType('secrets').map((message) => message.deliveryVersion)).toEqual([
+        2, 3,
+      ]);
+
+      const keyRecorded = new Promise<void>((resolve) => {
+        reported = resolve;
+      });
+      const publicKey = Buffer.alloc(1_568, 1).toString('base64url');
+      await Effect.runPromise(
+        service.receive(
+          'connection-1',
+          encodeDaemonControlMessage(
+            createDaemonControlSecretKeyMessage(
+              publicKey,
+              Buffer.alloc(4_627, 2).toString('base64url'),
+              Buffer.alloc(64, 3).toString('base64url'),
+            ),
+          ),
+        ),
+      );
+      await keyRecorded;
+      await Effect.runPromise(
+        service.receive(
+          'connection-1',
+          encodeDaemonControlMessage(createDaemonControlSecretsAppliedMessage(3)),
+        ),
+      );
+      expect(keys).toEqual([publicKey]);
+      expect(applied).toEqual([3]);
     } finally {
       await Effect.runPromise(service.shutdown);
     }
@@ -3602,6 +3703,7 @@ function createService(
       | 'deliverUnlinks'
       | 'edges'
       | 'telemetryEnabled'
+      | 'secrets'
       | 'logger'
     >
   > = {},

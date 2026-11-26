@@ -147,6 +147,20 @@ export function merkurInstallRootPath(): string {
   return path.dirname(daemonConfigPath());
 }
 
+/**
+ * Where a secret profile delivered to this machine lands: the environment for
+ * bash and zsh, the same for fish, and the delivery version they hold. All
+ * owner-only, in the owner-only `~/.merkur`.
+ */
+export function daemonSecretsPaths() {
+  const root = merkurInstallRootPath();
+  return {
+    posix: path.join(root, 'secrets.env'),
+    fish: path.join(root, 'secrets.fish'),
+    applied: path.join(root, 'secrets-applied.json'),
+  };
+}
+
 /** ~/.merkur/profiles — native trace captures, readable only by this user. */
 export function daemonProfilesPath(): string {
   return path.join(merkurInstallRootPath(), 'profiles');

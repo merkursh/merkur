@@ -168,6 +168,7 @@ export function daemonAuthFixture(
     receive: unused,
     disconnect: unused,
     pushRevocationGeneration: unused,
+    pushSecretsChanged: unused,
     pushTelemetryChanged: unused,
     startSession: unused,
     registerTraversal: unused,

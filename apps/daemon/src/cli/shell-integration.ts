@@ -1,4 +1,4 @@
-import { ensureShellTokenEffect, shellTokenPath } from '../config';
+import { daemonSecretsPaths, ensureShellTokenEffect, shellTokenPath } from '../config';
 import type { Logger } from '../logger';
 
 /**
@@ -77,7 +77,32 @@ export async function runShellIntegrationCommand(
     ),
   );
 
-  process.stdout.write(renderShellIntegrationSnippet(shell, shellTokenPath()));
+  process.stdout.write(
+    renderShellIntegrationSnippet(
+      shell,
+      shellTokenPath(),
+      daemonSecretsPaths()[shell === 'fish' ? 'fish' : 'posix'],
+    ),
+  );
+  return 0;
+}
+
+/**
+ * Print the secrets this machine was delivered, for a shell that is already
+ * open: `eval "$(merkur env)"`, or `merkur env fish | source`. New shells load
+ * them through the shell-integration snippet; this prints the same file.
+ */
+export async function runEnvCommand(args: readonly string[]): Promise<number> {
+  const shell = args[0] ?? detectShell();
+  if (!isSupportedShell(shell)) {
+    throw new Error(
+      `Unsupported shell: ${shell}. Supported: ${SUPPORTED_SHELLS.join(', ')}. ` +
+        'Pass one explicitly, for example: merkur env zsh',
+    );
+  }
+  const file = Bun.file(daemonSecretsPaths()[shell === 'fish' ? 'fish' : 'posix']);
+  // No file: this machine has no secret profile, which is an empty environment.
+  if (await file.exists()) process.stdout.write(await file.text());
   return 0;
 }
 
@@ -271,6 +296,17 @@ end
 
 `;
 
+/**
+ * The box's delivered secrets (Settings → Secrets), loaded before anything
+ * else so the rest of the rc file can use them. The daemon writes the file
+ * only when a secret profile reaches this machine; elsewhere it is absent.
+ */
+function loadSecrets(shell: SupportedShell, secretsPath: string): string {
+  return shell === 'fish'
+    ? `if test -r "${secretsPath}"\n    source "${secretsPath}"\nend\n`
+    : `if [ -r "${secretsPath}" ]; then\n  . "${secretsPath}"\nfi\n`;
+}
+
 const SNIPPETS: Record<SupportedShell, (tokenPath: string) => string> = {
   bash: (tokenPath) => `${sharedNote('bash')}
 if [ -n "\${MERKUR_SHELL_TOKEN:-}" ] || [ -r "${tokenPath}" ]; then
@@ -393,7 +429,11 @@ end
 `,
 };
 
-/** The snippet a shell would source, given where the token file lives. */
-export function renderShellIntegrationSnippet(shell: SupportedShell, tokenPath: string): string {
-  return SNIPPETS[shell](tokenPath);
+/** The snippet a shell would source, given where the token and secrets files live. */
+export function renderShellIntegrationSnippet(
+  shell: SupportedShell,
+  tokenPath: string,
+  secretsPath: string,
+): string {
+  return `${loadSecrets(shell, secretsPath)}${SNIPPETS[shell](tokenPath)}`;
 }

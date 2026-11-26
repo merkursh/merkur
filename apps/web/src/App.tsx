@@ -176,6 +176,7 @@ const App: Component = () => {
                 browserPresence={controller.browserPresence()}
                 browserSessions={controller.browserSessions}
                 boxSnapshots={controller.boxSnapshots}
+                secretProfiles={controller.secretProfiles}
                 keysActive={controller.isSettings()}
                 tab={controller.settingsTab()}
                 tabs={SETTINGS_TABS}
@@ -254,6 +255,7 @@ const App: Component = () => {
         onPreviewDaemonLink={controller.onPreviewDaemonLink}
         onCreateBox={controller.onCreateBox}
         boxSnapshots={controller.boxSnapshots}
+        secretProfiles={controller.secretProfiles}
         onJoinBoxWaitlist={controller.onJoinBoxWaitlist}
         onRename={controller.onDeviceRename}
         telemetryChoicePending={controller.telemetryChoicePending()}

@@ -35,6 +35,7 @@ import {
 import { requireValidAccountPassword } from './password-policy';
 import {
   decryptUserRootSeed,
+  deriveSecretVaultKey,
   deriveUserRootPublicKey,
   encryptUserRootSeed,
   generateUserRootSeed,
@@ -269,6 +270,8 @@ export interface SealedAccountRoot {
   readonly rootPublicKeyEncoded: string;
   readonly rootEnvelope: UserRootEnvelope;
   readonly delegation: ReturnType<typeof createBrowserDelegation>;
+  /** The new root's secret-profile key (`deriveSecretVaultKey`). */
+  readonly secretKey: CryptoKey;
   /** Idempotent. */
   wipe(): void;
 }
@@ -306,6 +309,11 @@ export async function sealNewAccountRoot(
       delegation.userId,
       rootPublicKey,
     );
+    const secretKey = await deriveSecretVaultKey(
+      rootSeed,
+      delegation.userId,
+      globalThis.location.origin,
+    );
     const publicKey = rootPublicKey;
     const delegateSeed = created.delegateSeed;
     return {
@@ -313,6 +321,7 @@ export async function sealNewAccountRoot(
       rootPublicKeyEncoded: encodeUserAuthorizationBytes(publicKey),
       rootEnvelope,
       delegation: created,
+      secretKey,
       wipe() {
         publicKey.fill(0);
         delegateSeed.fill(0);
@@ -340,7 +349,13 @@ export async function adoptNewAccountRoot(
   const { certificate, delegateSeed } = root.delegation;
   assertSessionMatchesCertificate(session, certificate);
   try {
-    await saveBrowserDelegation(username, root.rootPublicKey, certificate, delegateSeed);
+    await saveBrowserDelegation(
+      username,
+      root.rootPublicKey,
+      certificate,
+      delegateSeed,
+      root.secretKey,
+    );
   } catch (error) {
     await clearBrowserDelegation({
       userId: certificate.userId,
@@ -371,6 +386,7 @@ async function finishBrowserAccountLogin(
   let ownedDelegation: UnlockedBrowserDelegation | null = null;
   let delegateSeed: Uint8Array | null = null;
   let certificate: UserDelegationCertificate | null = null;
+  let secretKey: CryptoKey | null = null;
   let vaultWritten = false;
   try {
     rootPublicKey = decodeUserAuthorizationBytes(
@@ -414,10 +430,15 @@ async function finishBrowserAccountLogin(
         });
         certificate = createdDelegation.certificate;
         delegateSeed = createdDelegation.delegateSeed;
+        secretKey = await deriveSecretVaultKey(
+          rootSeed,
+          serverStart.userId,
+          globalThis.location.origin,
+        );
       } finally {
         rootSeed.fill(0);
       }
-      await saveBrowserDelegation(username, rootPublicKey, certificate, delegateSeed);
+      await saveBrowserDelegation(username, rootPublicKey, certificate, delegateSeed, secretKey);
       vaultWritten = true;
     } else {
       opaqueFinish.exportKey.fill(0);

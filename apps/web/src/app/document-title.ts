@@ -32,6 +32,7 @@ const SETTINGS_TAB_LABEL: Record<SettingsTab, string> = {
   keyboard: 'Keyboard',
   sessions: 'Sessions',
   boxes: 'Boxes',
+  secrets: 'Secrets',
   account: 'Account',
 };
 

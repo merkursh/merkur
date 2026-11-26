@@ -1,6 +1,7 @@
 import {
   BROWSER_EVENT_ACCOUNT_TELEMETRY,
   BROWSER_EVENT_PRESENCE,
+  BROWSER_EVENT_SECRETS_CHANGED,
   BROWSER_EVENT_SESSION_ENDED,
   BROWSER_EVENT_SESSIONS_CHANGED,
   type BrowserPresenceFrame,
@@ -47,6 +48,8 @@ export type DeviceStreamEvent =
   | { readonly _tag: 'session-ended' }
   /** The account's browser-session list changed; this session is still in it. */
   | { readonly _tag: 'sessions-changed' }
+  /** The account's secret profiles or a box's delivery changed. */
+  | { readonly _tag: 'secrets-changed' }
   | { readonly _tag: 'account-telemetry'; readonly enabled: boolean | null }
   /** Bytes arrived. Carries no content: it exists to prove the socket lives. */
   | { readonly _tag: 'activity' }
@@ -187,6 +190,8 @@ function parseDeviceStreamEvent(event: SseEvent): DeviceStreamEvent | null {
       return event.data.trim() === 'null' ? DeviceStreamEvent['session-ended']() : null;
     case BROWSER_EVENT_SESSIONS_CHANGED:
       return event.data.trim() === 'null' ? DeviceStreamEvent['sessions-changed']() : null;
+    case BROWSER_EVENT_SECRETS_CHANGED:
+      return event.data.trim() === 'null' ? DeviceStreamEvent['secrets-changed']() : null;
     case BROWSER_EVENT_PRESENCE:
       return isBrowserPresenceFrame(parsed)
         ? DeviceStreamEvent['browser-presence']({ frame: parsed })

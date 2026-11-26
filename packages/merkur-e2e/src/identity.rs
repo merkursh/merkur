@@ -16,8 +16,9 @@ pub const DAEMON_IDENTITY_P256_PUBLIC_KEY_BYTES: usize = 65;
 pub const DAEMON_IDENTITY_P256_SIGNATURE_BYTES: usize = 64;
 
 /// The contexts the daemon's management proofs sign under: HTTP requests and
-/// the control link. With [`crate::DAEMON_IDENTITY_SIGNATURE_CONTEXT`] they
-/// are every context a daemon P-256 key signs under.
+/// the control link. With [`crate::DAEMON_IDENTITY_SIGNATURE_CONTEXT`] and
+/// [`crate::SECRET_DELIVERY_KEY_CONTEXT`] they are every context a daemon
+/// P-256 key signs under.
 pub const DAEMON_HTTP_PROOF_CONTEXT: &[u8] = b"merkur-daemon-http";
 pub const DAEMON_CONTROL_PROOF_CONTEXT: &[u8] = b"merkur-daemon-control";
 
@@ -136,6 +137,7 @@ mod tests {
             crate::DAEMON_IDENTITY_SIGNATURE_CONTEXT,
             DAEMON_HTTP_PROOF_CONTEXT,
             DAEMON_CONTROL_PROOF_CONTEXT,
+            crate::SECRET_DELIVERY_KEY_CONTEXT,
         ];
         for (index, context) in contexts.iter().enumerate() {
             for (other_index, other) in contexts.iter().enumerate() {

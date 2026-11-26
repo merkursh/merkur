@@ -247,8 +247,8 @@
         }
       ],
       "followed": {
-        "sha256": "8e2b0bba32308a69e59f73db316467a49d5bd8d83ab8aa43c5f69ef0cbec3991",
-        "basis": "Rust 1.100 Clippy fixes: a moved instead of cloned port-lease candidate in lib.rs and a test-only loop rewrite in session/resume.rs; no modelled message, key or check changes"
+        "sha256": "15df8280e86d2f1ad9f34d97b90e8c3c3572c6c76e2b0d48f663cb267e8f1dc0",
+        "basis": "Secret delivery is a new protocol beside session genesis and rebind; the followed files gain a module declaration, a test context entry and new functions that no modelled message, derivation or check uses"
       }
     },
     "merkur_rebind.spthy": {
@@ -520,8 +520,8 @@
         }
       ],
       "followed": {
-        "sha256": "4513213ccb805521acce57eeeb361c27d480568f62df8fcd155bc742ba4409c5",
-        "basis": "Rust 1.100 Clippy fixes: a moved instead of cloned port-lease candidate in lib.rs and a test-only loop rewrite in session/resume.rs; no modelled message, key or check changes"
+        "sha256": "411cde51fb233fb3af86b1c4a4adc796c65390d910e1e17f777aa9e359657b9c",
+        "basis": "Secret delivery is a new protocol beside session genesis and rebind; the followed files gain a module declaration, a test context entry and new functions that no modelled message, derivation or check uses"
       }
     }
   }

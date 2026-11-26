@@ -126,6 +126,41 @@ export async function decryptUserRootSeed(
   }
 }
 
+/**
+ * The key this account's secret profiles are sealed under, derived from the
+ * user root seed: the same on every browser that unlocks the root, unknown to
+ * the server, and gone with the root a password reset replaces. Returned
+ * non-extractable, so a browser keeps it without its bytes ever reaching
+ * JavaScript.
+ */
+export async function deriveSecretVaultKey(
+  rootSeed: Uint8Array,
+  userId: string,
+  serverOrigin: string,
+): Promise<CryptoKey> {
+  const seed = Uint8Array.from(rootSeed);
+  let material: CryptoKey;
+  try {
+    material = await crypto.subtle.importKey('raw', seed, 'HKDF', false, ['deriveKey']);
+  } finally {
+    seed.fill(0);
+  }
+  const salt = new TextEncoder().encode(`merkur-secret-vault\0${serverOrigin}\0${userId}`);
+  try {
+    return await crypto.subtle.deriveKey(
+      { name: 'HKDF', hash: 'SHA-512', salt, info: SECRET_VAULT_INFO },
+      material,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt'],
+    );
+  } finally {
+    salt.fill(0);
+  }
+}
+
+const SECRET_VAULT_INFO = new TextEncoder().encode('merkur-secret-profiles');
+
 async function deriveEnvelopeKey(
   opaqueExportKey: Uint8Array,
   userId: string,

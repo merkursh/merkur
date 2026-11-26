@@ -1,3 +1,5 @@
+import { onCleanup, onSettled } from 'solid-js';
+
 /**
  * `.skeleton-late` in `uno.config.ts`: a skeleton's bones become visible this
  * long after it mounts, so work that answers sooner never shows them.
@@ -28,4 +30,38 @@ export function heldForSkeleton<T>(answer: Promise<T>): Promise<T> {
     return new Promise((resolve) => setTimeout(resolve, SKELETON_HOLD_MS - shownFor));
   };
   return answer.finally(holdRemaining);
+}
+
+/**
+ * One async read of the signed-in account's state, as a screen's
+ * `createOptimistic` makes it: `signedOut` without an account; otherwise
+ * `read`, aborted when the next read supersedes it or the screen goes, and
+ * held for the skeleton on the first read.
+ */
+export function readForAccount<T, A>(
+  previous: T | undefined,
+  account: A | null,
+  signedOut: T,
+  read: (account: A, signal: AbortSignal) => Promise<T>,
+): T | Promise<T> {
+  if (account === null) return signedOut;
+  const request = new AbortController();
+  onCleanup(() => request.abort());
+  const answer = read(account, request.signal);
+  return previous === undefined ? heldForSkeleton(answer) : answer;
+}
+
+/**
+ * What a screen's account state lives by: a signal its writes run under,
+ * aborted when the screen goes, and its read asked again whenever the state
+ * changes elsewhere (`subscribe` returns the unsubscribe).
+ */
+export function screenLifetime(
+  subscribe: (listener: () => void) => () => void,
+  readAgain: () => void,
+): AbortSignal {
+  const lifetime = new AbortController();
+  onSettled(() => () => lifetime.abort());
+  onSettled(() => subscribe(readAgain));
+  return lifetime.signal;
 }

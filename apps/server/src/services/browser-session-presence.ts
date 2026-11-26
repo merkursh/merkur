@@ -1,6 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { type BrowserPresenceFrame, isBrowserPresenceFrame } from '@merkur/shared';
-import { Context, Effect, Layer, Schedule } from 'effect';
+import {
+  type BrowserPresenceFrame,
+  isBrowserPresenceFrame,
+  SECRETS_CHANGED_SIGNAL,
+} from '@merkur/shared';
+import { Context, Data, Effect, Layer, Schedule } from 'effect';
 
 import type { AuthenticatedBrowser } from './auth-service';
 import { defineRedisScript } from './redis-script';
@@ -17,7 +21,11 @@ export type BrowserPresenceSignal =
   | { readonly _tag: 'resync' }
   | { readonly _tag: 'session-ended' }
   /** The account's set of browser sessions changed; this one is still in it. */
-  | { readonly _tag: 'sessions-changed' };
+  | { readonly _tag: 'sessions-changed' }
+  /** The account's secret profiles or a box's delivery changed. */
+  | { readonly _tag: 'secrets-changed' };
+
+export const BrowserPresenceSignal = Data.taggedEnum<BrowserPresenceSignal>();
 
 export interface BrowserPresenceService {
   open(
@@ -267,6 +275,10 @@ export const createBrowserPresenceService = Effect.fn('browserPresence.create')(
       if (!released) listener(signal);
     };
     const onMessage = (raw: string): void => {
+      if (raw === SECRETS_CHANGED_SIGNAL) {
+        notify(BrowserPresenceSignal['secrets-changed']());
+        return;
+      }
       try {
         const value: unknown = JSON.parse(raw);
         if (isBrowserSessionChange(value)) {
@@ -331,3 +343,14 @@ export const createBrowserPresenceService = Effect.fn('browserPresence.create')(
 
   return { open } satisfies BrowserPresenceService;
 });
+
+/**
+ * Tells every browser of `userId` that its secrets changed. The event carries
+ * no state: a browser that misses it reads the current state the next time it
+ * looks.
+ */
+export function publishSecretsChanged(redis: RedisService, userId: string): Effect.Effect<void> {
+  return redis
+    .publish(`browser:presence:events:${userId}`, SECRETS_CHANGED_SIGNAL)
+    .pipe(Effect.ignore({ log: 'Warn', message: 'secrets_changed_publish_failed' }));
+}

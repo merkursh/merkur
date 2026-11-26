@@ -1,6 +1,7 @@
 import {
   BROWSER_EVENT_ACCOUNT_TELEMETRY,
   BROWSER_EVENT_PRESENCE,
+  BROWSER_EVENT_SECRETS_CHANGED,
   BROWSER_EVENT_SESSION_ENDED,
   BROWSER_EVENT_SESSIONS_CHANGED,
   DEVICE_EVENT_DELTA,
@@ -12,7 +13,7 @@ import {
   type DeviceResumeFrame,
   type DeviceSnapshotFrame,
 } from '@merkur/shared';
-import { Cause, Clock, Deferred, Effect, Queue, Schedule } from 'effect';
+import { Cause, Clock, Deferred, Effect, Predicate, Queue, Schedule } from 'effect';
 import type { ServerRuntimeContext } from '../runtime';
 import type { BrowserPresenceSignal } from '../services/browser-session-presence';
 import type { DeviceEventSignal } from '../services/device-events-service';
@@ -304,10 +305,11 @@ export function createDeviceEventsSseResponse<E, R = ServerRuntimeContext>(
                 } else if (signal._tag === 'sessions-changed') {
                   write(`event: ${BROWSER_EVENT_SESSIONS_CHANGED}\ndata: null\n\n`);
                 } else if (signal._tag === 'resync') close('resync');
-                else
+                else if (Predicate.isTagged(signal, 'presence'))
                   write(
                     `event: ${BROWSER_EVENT_PRESENCE}\ndata: ${JSON.stringify(signal.frame)}\n\n`,
                   );
+                else write(`event: ${BROWSER_EVENT_SECRETS_CHANGED}\ndata: null\n\n`);
               }),
               (unsubscribe) => unsubscribe,
             ).pipe(

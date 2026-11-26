@@ -31,6 +31,7 @@ mod rebind;
 mod rebind_commit;
 mod rebind_keeper;
 mod renewal;
+mod secret_delivery;
 #[cfg(all(target_arch = "wasm32", not(feature = "std")))]
 mod wasm_chacha;
 
@@ -42,6 +43,7 @@ pub use rebind::*;
 pub use rebind_commit::*;
 pub use rebind_keeper::{RebindKeeper, RebindOutcome};
 pub use renewal::*;
+pub use secret_delivery::*;
 
 pub const NOISE_PROTOCOL_NAME: &str = "Noise_XXpsk3_25519_ChaChaPoly_SHA512";
 

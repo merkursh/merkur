@@ -37,12 +37,13 @@ import {
   publishDeviceEventsError,
   releaseDeviceEventsBoot,
   retireDeviceEventsAttempt,
+  secretsChangedAtom,
 } from './device-events-atoms';
 import {
   createDeviceEventsReconnectSchedule,
   shouldForceResumeReconnect,
 } from './device-events-reconnect';
-import { type DeviceStreamEvent, deviceEventStream } from './device-events-source';
+import { DeviceStreamEvent, deviceEventStream } from './device-events-source';
 
 // iOS freezes a backgrounded PWA's fetch stream instead of erroring it, so a
 // resumed app can sit on a silently dead SSE stream that never reaches the
@@ -266,6 +267,10 @@ export const runDeviceEventsRecovery = Effect.fnUntraced(function* (
     }
     if (event._tag === 'sessions-changed') {
       registry.set(browserSessionsChangedAtom, registry.get(browserSessionsChangedAtom) + 1);
+      return;
+    }
+    if (DeviceStreamEvent.$is('secrets-changed')(event)) {
+      registry.set(secretsChangedAtom, registry.get(secretsChangedAtom) + 1);
       return;
     }
     if (event._tag === 'open') {

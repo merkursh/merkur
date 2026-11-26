@@ -11,7 +11,7 @@ import { runLinkCommand } from './cli/link';
 import { runOpenCommand } from './cli/open';
 import { runProfileCommand } from './cli/profile';
 import { runSetupCommand } from './cli/setup';
-import { runShellIntegrationCommand } from './cli/shell-integration';
+import { runEnvCommand, runShellIntegrationCommand } from './cli/shell-integration';
 import { runStartCommand } from './cli/start';
 import { runStopCommand } from './cli/stop';
 import { runTuiCommand } from './cli/tui';
@@ -49,6 +49,7 @@ const CLI_COMMANDS: Readonly<Record<string, CliCommand>> = {
   open: (commandArgs) => runOpenCommand(commandArgs),
   profile: (commandArgs) => runProfileCommand(commandArgs),
   'shell-integration': (commandArgs) => runShellIntegrationCommand(commandArgs, cliLogger),
+  env: (commandArgs) => runEnvCommand(commandArgs),
 };
 
 if (

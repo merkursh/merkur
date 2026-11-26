@@ -982,12 +982,88 @@ attacker-controlled entry; understating it turns the limiter into a denial of se
 Edge registration uses a distinct 64-byte key per edge, canonical HMAC-SHA-512 request
 authentication, a timestamp, a nonce, and a Redis replay fence. The key is never transmitted.
 
+## Secret Profiles
+
+Settings → Secrets holds secret profiles: named sets of environment variables a box receives.
+The server stores and relays them and never reads one.
+
+- **The account's key.** `deriveSecretVaultKey` (`apps/web/src/auth/user-root.ts`) derives an
+  AES-256-GCM key from the user-root seed: HKDF-SHA-512, salt
+  `merkur-secret-vault\0<origin>\0<user id>`, info `merkur-secret-profiles`. It is the same on
+  every browser that unlocks the root and unknown to the server. Every sign-in that unlocks the
+  root stores it non-extractable in the delegation vault record beside the delegation, so a
+  browser asks for the password once and drops the key when it signs out. A password change
+  keeps the root and so the key; a password reset replaces the root, and the reset deletes the
+  account's profiles, which nothing could open again.
+- **Profiles.** A profile's name, entries and recipients (the daemon ids of the machines that
+  receive it) are sealed in the browser under that key, AES-GCM with associated data
+  `merkur-secret-profile\0<user id>\0<profile id>\0<version>`; the browser mints the id. The
+  server keeps the ciphertext and a version that moves by exactly one per write
+  (compare-and-set), so two browsers cannot overwrite each other unseen. Because the recipients
+  are sealed, the server cannot make a browser seal to a machine the user never chose, such as
+  one unlinked since; it can only withhold a box, or serve an older version of a profile, whose
+  recipients the user once chose.
+- **A box's delivery key.** A box's daemon expands a static ML-KEM-1024 key from 64 bytes its
+  identity custody derives (`KeyCustody::derive_storage_key`, salt `merkur-secret-delivery`); a
+  custody whose secret never leaves its chip has none. After every control registration it
+  announces the encapsulation key in a statement its permanent identity signs with both halves,
+  ML-DSA-87 and P-256, under `merkur-secret-delivery-key`, over `len||daemon id || key`
+  (`merkur_e2e::secret_delivery`). The server checks the signatures against the identity the
+  daemon linked with before keeping it. The browser checks them again, and checks that the
+  account root signed the daemon binding for that identity, account and origin
+  (`verifiedSecretDeliveryKey`), so a server cannot substitute a key of its own.
+- **Deliveries.** The browser seals a box's environment to its verified key for that box's next
+  delivery version: ML-KEM-1024 encapsulation, HKDF-SHA-512 over the shared secret, the daemon
+  id, the version and the ciphertext's digest, then ChaCha20-Poly1305 with the daemon id and
+  version as associated data. A write carries the next version of each profile it changes (two
+  when a box moves between them) and a delivery for each box whose environment changes, and
+  lands whole or not at all; deleting a profile delivers each of its boxes an empty environment
+  in the same step. The
+  server sends the latest delivery over the control link after each registration and whenever
+  it changes. The daemon opens a delivery only when its version is newer than the one its
+  shells hold, so a replayed older delivery changes nothing, and a delivery sealed for one
+  version or daemon does not open as another.
+- **Who may write a box's environment.** The server holds every box's delivery key, so a
+  sealed delivery alone proves nothing about its author. Each delivery therefore carries the
+  sealing browser's delegation certificate and its delegate's ML-DSA-87 signature, under
+  `merkur-secret-delivery-authorization`, over `len||daemon id || u64be(version) ||
+  SHA-512(sealed)`. The daemon opens a delivery only after checking, against its own config,
+  that the account root signed the delegation for this account, origin and root epoch, that it
+  is valid now and not among its revocation tombstones, and that the delegate signed exactly
+  this delivery (`verifySecretDeliveryAuthorization`). The server makes the same check, against
+  the sending browser's own delegation, before it stores a delivery, and keeps the certificate
+  only in canonical form, so a stolen access token cannot store one a box would refuse after
+  every registration; a daemon refuses a delivery it cannot read without dropping its control
+  link. A delivery sealed before a delegation expired and applied after it is refused; the next
+  save delivers it again.
+- **In the box.** The daemon writes the environment to `~/.merkur/secrets.env` and
+  `~/.merkur/secrets.fish` (mode `0600`) and the version, with the daemon id it was delivered
+  to, to `secrets-applied.json`; the shell integration loads it in every new shell, and
+  `merkur env` prints it for an open one. A box made from a snapshot deletes those files with
+  its inherited identity before its daemon starts, and is delivered its own once it links.
+  A snapshot is a copy of the box's disk, so it holds the box's environment as delivered,
+  readable to whoever holds the box host's pool key; deleting a profile, or a password reset,
+  does not reach into snapshots already taken.
+- **Unlinking a box.** The browser that deletes a box first removes it from every profile that
+  names it, since the box's root-signed binding outlives the unlink, and refuses to delete it
+  when it cannot open the account's profiles. A box deleted from elsewhere (the terminal
+  client) stays a recipient until a browser removes it: an honest server stops listing it, so
+  it is left out of deliveries, but a malicious server can keep listing it, or serve an older
+  profile version that names it, and later saves seal to it. Whoever holds that box's custody
+  material could then open them.
+- **A new box.** The browser that creates a box adds its daemon, by the id the box's link
+  approval bound, to the chosen profile's recipients. A recipient whose daemon has not announced
+  a key yet is left out of deliveries; once the key arrives (the server tells browsers with a
+  `secrets-changed` event), any browser of the account seals it the current profile.
+
 ## Sensitive Local State And Hard Cutover
 
 `~/.merkur/config.json` is written atomically as mode `0600` inside a mode-`0700` directory. It
 contains `daemon_identity_seal: {backend, material}`, the daemon id, server origin, server
 session-token verification key, user-root public key and epoch, root-signed daemon binding,
 delegation tombstones, shell, and WebTransport port. Protect backups with equivalent permissions.
+A machine that receives a secret profile also holds its environment in `secrets.env`,
+`secrets.fish` and `secrets-applied.json` beside it, with the same permissions.
 
 The schema is declared once, in a single migration, and changed by hard cut: a change that replaces
 an authority drops the superseded rows rather than converting them, with no dual reader, no mixed

@@ -20,6 +20,7 @@ import { healthRoutesPlugin } from './routes/health-routes';
 import { keyboardSettingsRoutesPlugin } from './routes/keyboard-settings-routes';
 import { notificationRoutesPlugin } from './routes/notification-routes';
 import { releaseRoutesPlugin } from './routes/release-routes';
+import { secretProfileRoutesPlugin } from './routes/secret-profile-routes';
 import { sessionRoutesPlugin } from './routes/session-routes';
 import { snapshotRoutesPlugin } from './routes/snapshot-routes';
 import { telemetryRoutesPlugin } from './routes/telemetry-routes';
@@ -142,6 +143,7 @@ export function createServerApp({
       }),
     )
     .use(snapshotRoutesPlugin({ runServerProgram, authorizeRequest, logger }))
+    .use(secretProfileRoutesPlugin({ runServerProgram, authorizeRequest, logger }))
     .use(
       notificationRoutesPlugin({
         runServerProgram,

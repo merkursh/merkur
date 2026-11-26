@@ -92,6 +92,7 @@ describe('browser login delegation recovery', () => {
       rootPublicKey,
       oldDelegation.certificate,
       oldDelegation.delegateSeed,
+      await testSecretKey(),
     );
 
     const rootModule = await import('./user-root');
@@ -257,6 +258,7 @@ describe('browser login delegation recovery', () => {
       rootPublicKey,
       oldDelegation.certificate,
       oldDelegation.delegateSeed,
+      await testSecretKey(),
     );
 
     let registrationFinishes = 0;
@@ -352,6 +354,7 @@ describe('password reset', () => {
       oldRootPublicKey,
       oldDelegation.certificate,
       oldDelegation.delegateSeed,
+      await testSecretKey(),
     );
 
     const rootModule = await import('./user-root');
@@ -686,4 +689,9 @@ function requestRecord<T = unknown>(): {
 function restoreGlobal(name: 'indexedDB' | 'location', descriptor: PropertyDescriptor | undefined) {
   if (descriptor === undefined) Reflect.deleteProperty(globalThis, name);
   else Object.defineProperty(globalThis, name, descriptor);
+}
+
+/** A secret-profile key of the kind sign-in stores: non-extractable AES-256-GCM. */
+function testSecretKey(): Promise<CryptoKey> {
+  return crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
 }

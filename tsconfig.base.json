@@ -34,6 +34,7 @@
       "@merkur/shared/recovery-outcome": ["./packages/shared/src/recovery-outcome.ts"],
       "@merkur/shared/release-signature": ["./packages/shared/src/release-signature.ts"],
       "@merkur/shared/schema-check": ["./packages/shared/src/schema-check.ts"],
+      "@merkur/shared/secret-entries": ["./packages/shared/src/secret-entries.ts"],
       "@merkur/shared/transport": ["./packages/shared/src/transport.ts"],
       "@merkur/shared/user-authorization": ["./packages/shared/src/user-authorization.ts"]
     },

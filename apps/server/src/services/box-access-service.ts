@@ -56,18 +56,26 @@ export const BoxAccessServiceLive = Layer.effect(
   }),
 );
 
+/**
+ * What an account's box standing is read from: whether it is an operator, and
+ * its waitlist row. Box access and the snapshot allowance both read it.
+ */
+export function readBoxStanding(db: Kysely<DatabaseSchema>, userId: string, operation: string) {
+  return Effect.tryPromise({
+    try: () =>
+      db
+        .selectFrom('users')
+        .leftJoin('box_access', 'box_access.user_id', 'users.id')
+        .select(['users.privileged_at', 'box_access.status'])
+        .where('users.id', '=', userId)
+        .executeTakeFirst(),
+    catch: infrastructureError('box-access', operation),
+  });
+}
+
 export function createBoxAccessService(db: Kysely<DatabaseSchema>): BoxAccessService {
   const readStatus = (userId: string) =>
-    Effect.tryPromise({
-      try: () =>
-        db
-          .selectFrom('users')
-          .leftJoin('box_access', 'box_access.user_id', 'users.id')
-          .select(['users.privileged_at', 'box_access.status'])
-          .where('users.id', '=', userId)
-          .executeTakeFirst(),
-      catch: infrastructureError('box-access', 'read-status'),
-    }).pipe(
+    readBoxStanding(db, userId, 'read-status').pipe(
       Effect.map((row): BoxAccessStatus => {
         if (row === undefined) return 'none';
         if (row.privileged_at !== null) return 'approved';

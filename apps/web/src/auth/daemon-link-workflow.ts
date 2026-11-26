@@ -32,7 +32,7 @@ export async function approvePermanentDaemonLink(
   code: string,
   password: string,
   signal?: AbortSignal,
-): Promise<void> {
+): Promise<string> {
   const parsedCode = parseDaemonLinkCode(code.trim());
   let rootSeed: Uint8Array | null = null;
   let rootPublicKey: Uint8Array | null = null;
@@ -107,6 +107,8 @@ export async function approvePermanentDaemonLink(
         approval,
         signal,
       );
+      // The machine this approval bound, by the id its root-signed binding names.
+      return current.claim.daemonId;
     } finally {
       rootKey.free();
       rootKeyPublicKey.fill(0);

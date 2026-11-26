@@ -17,6 +17,7 @@ import {
 import type { BoxAccess } from '../api';
 import type { BoxSnapshotsSource } from '../app/box-snapshots';
 import type { Overlay } from '../app/navigation';
+import type { SecretProfilesSource } from '../app/secret-profiles';
 import { focusableWithin, trapTabKey } from '../lib/focus-trap';
 import { isTopModal, type ModalHandle, openModal } from '../lib/modal-stack';
 import { fadeTransition, hintMotion, SURFACE_SPRING, springTransition } from '../lib/motion';
@@ -199,9 +200,11 @@ interface Props {
     boxId: string,
     size: BoxSize,
     snapshotId: string | null,
+    secretProfileId: string | null,
     password: string,
   ): Promise<boolean>;
   readonly boxSnapshots: BoxSnapshotsSource;
+  readonly secretProfiles: SecretProfilesSource;
   onJoinBoxWaitlist(): Promise<boolean>;
   onRename(device: Device, name: string): Promise<boolean>;
   /** The consent answer being saved, or null. */
@@ -339,6 +342,7 @@ const OverlayHost: Component<Props> = (props) => {
             controls={controls}
             onCreate={props.onCreateBox}
             snapshots={props.boxSnapshots}
+            secrets={props.secretProfiles}
             onJoinWaitlist={props.onJoinBoxWaitlist}
           />
         );

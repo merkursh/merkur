@@ -1,5 +1,5 @@
 import { createLogger } from '@merkur/logger';
-import { type Accessor, action, createOptimistic, onCleanup, onSettled, refresh } from 'solid-js';
+import { type Accessor, action, createOptimistic, refresh } from 'solid-js';
 import {
   deleteSnapshot,
   listSnapshots,
@@ -9,7 +9,7 @@ import {
   saveSnapshot,
 } from '../api';
 import type { ActiveBrowserAccount } from '../auth/account-workflow';
-import { heldForSkeleton } from '../lib/skeleton-hold';
+import { readForAccount, screenLifetime } from '../lib/skeleton-hold';
 
 const logger = createLogger('box-snapshots');
 
@@ -66,17 +66,18 @@ function withoutSnapshot(list: SnapshotListResponse, snapshotId: string): Snapsh
 export function createBoxSnapshots(source: () => BoxSnapshotsSource): BoxSnapshots {
   const [list, setList] = createOptimistic<SnapshotListResponse>((previous) => {
     const { account, authorize } = source();
-    if (account() === null) return SIGNED_OUT;
-    const request = new AbortController();
-    onCleanup(() => request.abort());
-    const answer = authorize(request.signal, (token) => listSnapshots(token, request.signal));
-    return previous === undefined ? heldForSkeleton(answer) : answer;
+    return readForAccount(previous, account(), SIGNED_OUT, (_current, signal) =>
+      authorize(signal, (token) => listSnapshots(token, signal)),
+    );
   });
 
   /** Ends every change in flight when the screen that asked for it goes. */
-  const lifetime = new AbortController();
-  onSettled(() => () => lifetime.abort());
-  onSettled(() => source().onChanged(() => refresh(list)));
+  const lifetime = {
+    signal: screenLifetime(
+      (listener) => source().onChanged(listener),
+      () => refresh(list),
+    ),
+  };
 
   const settle = (done: Promise<void>): Promise<boolean> =>
     done.then(

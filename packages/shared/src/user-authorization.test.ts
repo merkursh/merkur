@@ -24,15 +24,21 @@ import {
   parseDaemonLinkCode,
   parseDelegationRevocationStatement,
   parseUserDelegationCertificate,
+  sealSecretDelivery,
+  serializeUserDelegationCertificate,
+  signSecretDelivery,
   signSessionDelegationProof,
   USER_AUTHORIZATION_HASH_BYTES,
   USER_AUTHORIZATION_SIGNATURE_BYTES,
   USER_DELEGATION_LIFETIME_MS,
   type UserDelegationCertificate,
+  verifiedSecretDeliveryKey,
   verifyAccountDeletionStatement,
   verifyDaemonBinding,
   verifyDaemonLinkApproval,
   verifyDelegationRevocationStatement,
+  verifySecretDeliveryAuthorization,
+  verifySecretDeliveryKey,
   verifySessionDelegationProof,
   verifyUserDelegationCertificate,
 } from './user-authorization';
@@ -536,3 +542,165 @@ function sessionRequest(token: string): Uint8Array {
     new Uint8Array(1_568).fill(0x32),
   );
 }
+
+describe('secret delivery keys', () => {
+  const loadVector = async () =>
+    // SAFETY: the committed vector, written by merkur-e2e's own test, has these fields.
+    JSON.parse(
+      await readFile(new URL('../test-vectors/secret-delivery.json', import.meta.url), 'utf8'),
+    ) as {
+      daemonId: string;
+      identityPublicKey: string;
+      identityP256PublicKey: string;
+      publicKey: string;
+      signature: string;
+      p256Signature: string;
+    };
+
+  test('the Rust vector verifies, and any change to it does not', async () => {
+    const vector = await loadVector();
+    const key = {
+      publicKey: vector.publicKey,
+      signature: vector.signature,
+      p256Signature: vector.p256Signature,
+    };
+    const verify = (daemonId: string, deliveryKey: typeof key) =>
+      verifySecretDeliveryKey(
+        daemonId,
+        vector.identityPublicKey,
+        vector.identityP256PublicKey,
+        deliveryKey,
+      );
+    expect(verify(vector.daemonId, key)).toBe(true);
+    expect(verify('daemon-2', key)).toBe(false);
+    const flipped = (value: string) => `${value[0] === 'A' ? 'B' : 'A'}${value.slice(1)}`;
+    expect(verify(vector.daemonId, { ...key, signature: flipped(key.signature) })).toBe(false);
+    expect(verify(vector.daemonId, { ...key, p256Signature: flipped(key.p256Signature) })).toBe(
+      false,
+    );
+    expect(verify(vector.daemonId, { ...key, publicKey: flipped(key.publicKey) })).toBe(false);
+    expect(verify(vector.daemonId, { ...key, publicKey: 'short' })).toBe(false);
+  });
+
+  test('a key is usable only through a binding this root signed for that identity', async () => {
+    const vector = await loadVector();
+    const { root, rootKeyCommitment } = makeCertificate();
+    const payload = {
+      userId: 'user-1',
+      rootKeyCommitment,
+      daemonId: vector.daemonId,
+      daemonIdentityKeyCommitment: deriveDaemonIdentityKeyCommitment(
+        decodeUserAuthorizationBytes(vector.identityPublicKey, 2_592, 'identity'),
+        decodeUserAuthorizationBytes(vector.identityP256PublicKey, 65, 'P-256'),
+      ),
+      serverOrigin: ORIGIN,
+      linkClaimId: 'claim-1',
+      issuedAt: NOW,
+    } as const;
+    const binding = createDaemonBinding(payload, root, new Uint8Array(32).fill(0x55));
+    const target = {
+      daemonId: vector.daemonId,
+      identityPublicKey: vector.identityPublicKey,
+      identityP256PublicKey: vector.identityP256PublicKey,
+      daemonBinding: JSON.stringify(binding),
+      deliveryKey: {
+        publicKey: vector.publicKey,
+        signature: vector.signature,
+        p256Signature: vector.p256Signature,
+      },
+    };
+    const account = { userId: 'user-1', rootPublicKey: root.publicKey, serverOrigin: ORIGIN };
+    const key = verifiedSecretDeliveryKey(target, account);
+    expect(key === null ? null : encodeUserAuthorizationBytes(key)).toBe(vector.publicKey);
+
+    // Another account, origin or root: the same binding vouches for nothing.
+    expect(verifiedSecretDeliveryKey(target, { ...account, userId: 'user-2' })).toBeNull();
+    expect(
+      verifiedSecretDeliveryKey(target, { ...account, serverOrigin: 'https://evil.example' }),
+    ).toBeNull();
+    const otherRoot = deriveUserAuthorizationSigningKey(new Uint8Array(32).fill(0x12));
+    expect(
+      verifiedSecretDeliveryKey(target, { ...account, rootPublicKey: otherRoot.publicKey }),
+    ).toBeNull();
+    // A binding of another daemon id, or of another identity, does not carry over.
+    expect(verifiedSecretDeliveryKey({ ...target, daemonId: 'daemon-2' }, account)).toBeNull();
+    const foreign = createDaemonBinding(
+      {
+        ...payload,
+        daemonIdentityKeyCommitment: encodeUserAuthorizationBytes(
+          new Uint8Array(USER_AUTHORIZATION_HASH_BYTES).fill(9),
+        ),
+      },
+      root,
+      new Uint8Array(32).fill(0x56),
+    );
+    expect(
+      verifiedSecretDeliveryKey({ ...target, daemonBinding: JSON.stringify(foreign) }, account),
+    ).toBeNull();
+
+    if (key === null) throw new Error('the vector key verifies');
+    const plaintext = new TextEncoder().encode('[["A","b"]]');
+    const sealed = sealSecretDelivery(key, vector.daemonId, 4, plaintext);
+    expect(sealed.byteLength).toBe(1_568 + plaintext.byteLength + 16);
+    expect(() => sealSecretDelivery(key, vector.daemonId, 4, new Uint8Array(16_385))).toThrow();
+  });
+});
+
+describe('secret delivery authorization', () => {
+  test('a box accepts a delivery only as its account’s live delegate signed it', () => {
+    const { root, delegate, certificate } = makeCertificate();
+    const sealed = new Uint8Array(1_600).fill(7);
+    const authorization = {
+      certificate: serializeUserDelegationCertificate(certificate),
+      signature: signSecretDelivery(delegate, 'daemon-1', 4, sealed),
+    };
+    const authority = {
+      rootPublicKey: root.publicKey,
+      userId: 'user-1',
+      serverOrigin: ORIGIN,
+      rootEpoch: 1,
+      nowMs: NOW,
+      revokedDelegationIds: new Set<string>(),
+    };
+    const delivery = { daemonId: 'daemon-1', version: 4, sealed };
+    expect(verifySecretDeliveryAuthorization(authorization, delivery, authority)).toBe(true);
+
+    const other = new Uint8Array(1_600).fill(8);
+    for (const [changedDelivery, changedAuthority] of [
+      [{ ...delivery, daemonId: 'daemon-2' }, authority],
+      [{ ...delivery, version: 5 }, authority],
+      [{ ...delivery, sealed: other }, authority],
+      [delivery, { ...authority, userId: 'user-2' }],
+      [delivery, { ...authority, serverOrigin: 'https://evil.example' }],
+      [delivery, { ...authority, rootEpoch: 2 }],
+      [delivery, { ...authority, nowMs: certificate.expiresAt }],
+      [delivery, { ...authority, revokedDelegationIds: new Set(['delegation-1']) }],
+      [
+        delivery,
+        {
+          ...authority,
+          rootPublicKey: deriveUserAuthorizationSigningKey(new Uint8Array(32).fill(0x12)).publicKey,
+        },
+      ],
+    ] as const) {
+      expect(
+        verifySecretDeliveryAuthorization(authorization, changedDelivery, changedAuthority),
+      ).toBe(false);
+    }
+    // The root itself, or any key but the delegate's, signing is no authorization.
+    expect(
+      verifySecretDeliveryAuthorization(
+        { ...authorization, signature: signSecretDelivery(root, 'daemon-1', 4, sealed) },
+        delivery,
+        authority,
+      ),
+    ).toBe(false);
+    expect(
+      verifySecretDeliveryAuthorization(
+        { ...authorization, certificate: '{' },
+        delivery,
+        authority,
+      ),
+    ).toBe(false);
+  });
+});

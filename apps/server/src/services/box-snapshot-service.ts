@@ -15,6 +15,7 @@ import { DatabaseService } from '../db/client';
 import { tryDatabaseTransactionPromise, withDatabaseTransaction } from '../db/transaction';
 import type { DatabaseSchema } from '../db/types';
 import { type Logger, logWithLoggerEffect } from '../logger';
+import { readBoxStanding } from './box-access-service';
 import {
   type BoxHostError,
   type BoxHostService,
@@ -125,16 +126,7 @@ export function accountPools(
   db: Kysely<DatabaseSchema>,
   userId: string,
 ): Effect.Effect<number | null, InfrastructureError> {
-  return Effect.tryPromise({
-    try: () =>
-      db
-        .selectFrom('users')
-        .leftJoin('box_access', 'box_access.user_id', 'users.id')
-        .select(['users.privileged_at', 'box_access.status'])
-        .where('users.id', '=', userId)
-        .executeTakeFirst(),
-    catch: infrastructureError('box-snapshots', 'read-pools'),
-  }).pipe(
+  return readBoxStanding(db, userId, 'read-pools').pipe(
     Effect.map((row) =>
       row === undefined ? 0 : row.privileged_at !== null ? null : row.status === 'approved' ? 1 : 0,
     ),

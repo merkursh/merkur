@@ -17,6 +17,7 @@ import {
   resolveVersionedDaemonExecutables,
   stageReleaseEffect,
 } from './daemon-release';
+import type { DaemonSecrets } from './daemon-secrets';
 import { DATAPLANE_ADOPT_ENV, encodeDataplaneAdoption } from './dataplane-adoption';
 import type { DataplaneClient } from './dataplane-client';
 
@@ -68,6 +69,7 @@ export function runConvergingControlEffect(
   pathSignals: Queue.Dequeue<DaemonControlPathSignal>,
   shutdownIntent: Deferred.Deferred<void> | undefined,
   setTelemetryEnabled: (enabled: boolean) => Effect.Effect<void>,
+  secrets: DaemonSecrets,
 ): Effect.Effect<DaemonControlSuperseded> {
   return Effect.scoped(
     Effect.gen(function* () {
@@ -84,6 +86,7 @@ export function runConvergingControlEffect(
             shutdownIntent,
             stageRelease: stager.request,
             setTelemetryEnabled,
+            secrets,
           }),
         );
         if (Result.isSuccess(outcome)) return outcome.success;

@@ -20,6 +20,8 @@ import {
   BoxSnapshot,
   PushVapidPublicKeyResponse,
   ReleaseResponse,
+  type SecretDelivery,
+  SecretProfileListResponse,
   SnapshotListResponse,
   SnapshotTooLargeResponse,
 } from '@merkur/shared/api-schema';
@@ -68,6 +70,10 @@ const isRelease = compileCheck(ReleaseResponse);
 const asCreatedBox = compileRequire(BoxCreatedResponse, 'Invalid box creation response');
 const asSnapshotList = compileRequire(SnapshotListResponse, 'Invalid snapshot list response');
 const asSnapshot = compileRequire(BoxSnapshot, 'Invalid snapshot response');
+const asSecretProfileList = compileRequire(
+  SecretProfileListResponse,
+  'Invalid secret profile list response',
+);
 const isSnapshotTooLarge = compileCheck(SnapshotTooLargeResponse);
 
 const asAccountTelemetry = compileRequire(AccountTelemetry, 'Invalid account telemetry response');
@@ -606,6 +612,89 @@ export function deleteSnapshot(
       api.api
         .snapshots({ id: snapshotId })
         .delete(undefined, authenticatedRequestOptions(accessToken, requestSignal)),
+    ).pipe(Effect.asVoid),
+    { signal },
+  );
+}
+
+export type { SecretDelivery, SecretProfileListResponse };
+
+/** The account's secret profiles, as ciphertext, and the boxes they reach. */
+export function listSecretProfiles(
+  accessToken: string,
+  signal: AbortSignal,
+): Promise<SecretProfileListResponse> {
+  return Effect.runPromise(
+    edenEffect((requestSignal) =>
+      api.api['secret-profiles'].get(authenticatedRequestOptions(accessToken, requestSignal)),
+    ).pipe(
+      Effect.flatMap((response) =>
+        Effect.try({ try: () => asSecretProfileList(response), catch: toError }),
+      ),
+    ),
+    { signal },
+  );
+}
+
+/** What a sealed profile is stored as. */
+export interface SealedSecretProfile {
+  readonly nonce: string;
+  readonly ciphertext: string;
+}
+
+export function createSecretProfile(
+  accessToken: string,
+  id: string,
+  profile: SealedSecretProfile,
+  signal: AbortSignal,
+): Promise<void> {
+  return Effect.runPromise(
+    edenEffect((requestSignal) =>
+      api.api['secret-profiles'].post(
+        { id, ...profile },
+        authenticatedRequestOptions(accessToken, requestSignal),
+      ),
+    ).pipe(Effect.asVoid),
+    { signal },
+  );
+}
+
+/** One profile's next version, sealed. */
+export interface SealedSecretProfileVersion extends SealedSecretProfile {
+  readonly id: string;
+  readonly version: number;
+}
+
+/** Writes profiles and deliveries in one step: every one lands, or none. */
+export function writeSecretProfiles(
+  accessToken: string,
+  profiles: readonly SealedSecretProfileVersion[],
+  deliveries: readonly SecretDelivery[],
+  signal: AbortSignal,
+): Promise<void> {
+  return Effect.runPromise(
+    edenEffect((requestSignal) =>
+      api.api['secret-profiles'].put(
+        { profiles: [...profiles], deliveries: [...deliveries] },
+        authenticatedRequestOptions(accessToken, requestSignal),
+      ),
+    ).pipe(Effect.asVoid),
+    { signal },
+  );
+}
+
+export function deleteSecretProfile(
+  accessToken: string,
+  id: string,
+  deliveries: readonly SecretDelivery[],
+  signal: AbortSignal,
+): Promise<void> {
+  return Effect.runPromise(
+    edenEffect((requestSignal) =>
+      api.api['secret-profiles']({ id }).delete(
+        { deliveries: [...deliveries] },
+        authenticatedRequestOptions(accessToken, requestSignal),
+      ),
     ).pipe(Effect.asVoid),
     { signal },
   );

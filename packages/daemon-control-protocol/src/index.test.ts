@@ -7,6 +7,9 @@ import {
   createDaemonControlRegisteredMessage,
   createDaemonControlReleaseStagedMessage,
   createDaemonControlRevocationMessage,
+  createDaemonControlSecretKeyMessage,
+  createDaemonControlSecretsAppliedMessage,
+  createDaemonControlSecretsMessage,
   createDaemonControlSessionCancelMessage,
   createDaemonControlSessionStartMessage,
   createDaemonControlSupersededMessage,
@@ -16,6 +19,7 @@ import {
   MAX_DAEMON_CONTROL_FRAME_BYTES,
   parseDaemonControlDaemonMessage,
   parseDaemonControlServerMessage,
+  SECRET_DELIVERY_PLAINTEXT_MAX_BYTES,
 } from './index';
 
 const CERT_HASH = btoa(String.fromCharCode(...new Uint8Array(32).fill(7)));
@@ -524,5 +528,81 @@ describe('daemon control protocol v1', () => {
       expect(traceparent).toBe('');
       expect(parseDaemonControlServerMessage(encode(withoutTraceparent))).toBeNull();
     });
+  });
+  test('secret messages carry exact key, signature and delivery lengths', () => {
+    const key = createDaemonControlSecretKeyMessage(
+      ENCAPSULATION_KEY,
+      DELEGATION_SIGNATURE,
+      Buffer.alloc(64, 3).toString('base64url'),
+    );
+    expect(parseDaemonControlDaemonMessage(JSON.stringify(key))).toEqual(key);
+    expect(
+      parseDaemonControlDaemonMessage(JSON.stringify({ ...key, p256Signature: 'AAAA' })),
+    ).toBeNull();
+    expect(
+      parseDaemonControlDaemonMessage(JSON.stringify({ ...key, publicKey: DELEGATE_PUBLIC_KEY })),
+    ).toBeNull();
+
+    const applied = createDaemonControlSecretsAppliedMessage(4);
+    expect(parseDaemonControlDaemonMessage(JSON.stringify(applied))).toEqual(applied);
+    expect(
+      parseDaemonControlDaemonMessage(JSON.stringify({ ...applied, deliveryVersion: 0 })),
+    ).toBeNull();
+
+    const smallest = Buffer.alloc(1_568 + 16, 5).toString('base64url');
+    const largest = Buffer.alloc(1_568 + 16 + SECRET_DELIVERY_PLAINTEXT_MAX_BYTES, 5).toString(
+      'base64url',
+    );
+    // A certificate as large as its fields allow: a 2 KiB origin, 128-byte ids.
+    const certificate = JSON.stringify({
+      userId: 'u'.repeat(128),
+      rootKeyCommitment: AUTHORIZATION_HASH,
+      delegationId: 'd'.repeat(128),
+      delegatePublicKey: DELEGATE_PUBLIC_KEY,
+      scopes: ['terminal-session', 'session-revoke'],
+      serverOrigin: `https://${'o'.repeat(2_030)}.test`,
+      rootEpoch: Number.MAX_SAFE_INTEGER,
+      issuedAt: ISSUED_AT,
+      expiresAt: EXPIRES_AT,
+      signature: DELEGATION_SIGNATURE,
+    });
+    const secrets = (version: number, sealed: string) =>
+      createDaemonControlSecretsMessage(version, sealed, certificate, DELEGATION_SIGNATURE);
+    for (const sealed of [smallest, largest]) {
+      expect(parseDaemonControlServerMessage(JSON.stringify(secrets(2, sealed)))).toEqual(
+        secrets(2, sealed),
+      );
+    }
+    // Unreadable deliveries are told apart from a broken link, so the daemon
+    // can refuse them on their own.
+    const unreadable = { type: 'secrets_unreadable', version: 1 };
+    for (const sealed of [
+      Buffer.alloc(1_568 + 15, 5).toString('base64url'),
+      Buffer.alloc(1_568 + 17 + SECRET_DELIVERY_PLAINTEXT_MAX_BYTES, 5).toString('base64url'),
+      `${smallest}=`,
+    ]) {
+      expect(parseDaemonControlServerMessage(JSON.stringify(secrets(2, sealed)))).toEqual(
+        unreadable,
+      );
+    }
+    // Versions a browser cannot seal, a malformed certificate or signature.
+    for (const version of [0, 4_294_967_296]) {
+      expect(parseDaemonControlServerMessage(JSON.stringify(secrets(version, smallest)))).toEqual(
+        unreadable,
+      );
+    }
+    for (const changed of [{ signature: 'AAAA' }, { certificate: '\u0001' }, { extra: 1 }]) {
+      expect(
+        parseDaemonControlServerMessage(JSON.stringify({ ...secrets(2, smallest), ...changed })),
+      ).toEqual(unreadable);
+    }
+    // Another protocol version is still not a message at all.
+    expect(
+      parseDaemonControlServerMessage(JSON.stringify({ ...secrets(2, smallest), version: 2 })),
+    ).toBeNull();
+    // The largest delivery with the largest certificate still fits one frame.
+    expect(
+      new TextEncoder().encode(JSON.stringify(secrets(4_294_967_295, largest))).byteLength,
+    ).toBeLessThanOrEqual(MAX_DAEMON_CONTROL_FRAME_BYTES);
   });
 });

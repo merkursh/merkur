@@ -42,10 +42,13 @@ interface PersistedDelegation {
 /**
  * The wrapping key and the delegation it seals, as one record: a reader sees
  * both or neither, so no tab ever finds a key without its delegation or a
- * delegation without the key that opens it.
+ * delegation without the key that opens it. `secretKey` is the account's
+ * secret-profile key (`deriveSecretVaultKey`), derived from the same root
+ * unlock that signed the delegation and cleared with it.
  */
 interface PersistedVault {
   readonly wrappingKey: CryptoKey;
+  readonly secretKey: CryptoKey;
   readonly delegation: PersistedDelegation;
 }
 
@@ -89,6 +92,7 @@ export async function saveBrowserDelegation(
   rootPublicKey: Uint8Array,
   certificateValue: unknown,
   delegateSeed: Uint8Array,
+  secretKey: CryptoKey,
 ): Promise<void> {
   if (username.trim().length === 0) throw new Error('Browser delegation username is invalid');
   if (delegateSeed.byteLength !== USER_AUTHORIZATION_SEED_BYTES) {
@@ -132,7 +136,9 @@ export async function saveBrowserDelegation(
         await delegationVault.write(
           [VAULT_STORE],
           (transaction) => {
-            transaction.store(VAULT_STORE).put(ACTIVE_VAULT, { wrappingKey, delegation });
+            transaction
+              .store(VAULT_STORE)
+              .put(ACTIVE_VAULT, { wrappingKey, secretKey, delegation });
           },
           DURABLE,
         );
@@ -164,6 +170,16 @@ export async function saveBrowserDelegation(
  */
 export async function hasBrowserDelegation(): Promise<boolean> {
   return (await withDelegationDb(readVault)) !== null;
+}
+
+/**
+ * The account's secret-profile key, when this browser holds one for
+ * `expectedUserId`: every sign-in that unlocked the root stored it.
+ */
+export async function loadSecretVaultKey(expectedUserId: string): Promise<CryptoKey | null> {
+  if (expectedUserId.length === 0) return null;
+  const vault = await withDelegationDb(readVault);
+  return vault !== null && vault.delegation.userId === expectedUserId ? vault.secretKey : null;
 }
 
 export function loadBrowserDelegation(
@@ -366,11 +382,14 @@ async function createWrappingKey(): Promise<CryptoKey> {
 }
 
 function parseVault(value: Cloned): PersistedVault | null {
-  if (!isRecord(value) || !hasExactKeys(value, ['wrappingKey', 'delegation'])) return null;
-  if (!isWrappingKey(value.wrappingKey)) return null;
+  if (!isRecord(value) || !hasExactKeys(value, ['wrappingKey', 'secretKey', 'delegation'])) {
+    return null;
+  }
+  if (!isVaultKey(value.wrappingKey) || !isVaultKey(value.secretKey)) return null;
   try {
     return {
       wrappingKey: value.wrappingKey,
+      secretKey: value.secretKey,
       delegation: parsePersistedDelegation(value.delegation),
     };
   } catch (cause) {
@@ -380,7 +399,8 @@ function parseVault(value: Cloned): PersistedVault | null {
   }
 }
 
-function isWrappingKey(value: unknown): value is CryptoKey {
+/** A non-extractable AES-256-GCM key that encrypts and decrypts, and nothing else. */
+function isVaultKey(value: unknown): value is CryptoKey {
   return (
     typeof value === 'object' &&
     value !== null &&

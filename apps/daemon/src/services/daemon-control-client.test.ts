@@ -22,6 +22,9 @@ import {
   createDaemonControlRegisteredMessage,
   createDaemonControlReleaseStagedMessage,
   createDaemonControlRevocationMessage,
+  createDaemonControlSecretKeyMessage,
+  createDaemonControlSecretsAppliedMessage,
+  createDaemonControlSecretsMessage,
   createDaemonControlSessionCancelMessage,
   createDaemonControlSessionStartMessage,
   createDaemonControlSupersededMessage,
@@ -274,6 +277,93 @@ describe('daemon control connection', () => {
       );
     });
   }
+
+  test('announces its delivery key on registration and reports each delivery it holds', async () => {
+    const harness = createHarness();
+    const publicKey = Buffer.alloc(1_568, 1).toString('base64url');
+    const signature = Buffer.alloc(4_627, 2).toString('base64url');
+    const p256Signature = Buffer.alloc(64, 3).toString('base64url');
+    const sealed = Buffer.alloc(1_600, 4).toString('base64url');
+    const offered: number[] = [];
+    let held = 0;
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* runHarnessControlClient(harness, undefined, harness.dataplane, {
+            secrets: {
+              announcement: Effect.succeed({ publicKey, signature, p256Signature }),
+              apply: ({ deliveryVersion }) =>
+                Effect.sync(() => {
+                  offered.push(deliveryVersion);
+                  // An older delivery is refused: what is held stays held.
+                  held = Math.max(held, deliveryVersion);
+                  return held;
+                }),
+            },
+          }).pipe(Effect.forkScoped);
+          yield* Effect.promise(() => waitFor(() => harness.sockets.length === 1));
+          const socket = required(harness.sockets[0]);
+          socket.emitMessage(
+            createDaemonControlRegisteredMessage(
+              'connection-1',
+              'presence-1',
+              1,
+              0,
+              1_000,
+              3_000,
+              ['stun.test:3478'],
+              'ticket',
+              'secret',
+              4_000,
+              'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+              EDGES,
+              null,
+              false,
+            ),
+          );
+          yield* Effect.promise(() =>
+            waitFor(() =>
+              outboundMessages(socket).some(
+                (message) => isRecord(message) && message.type === 'secret_key',
+              ),
+            ),
+          );
+          const certificate = '{"delegationId":"d-1"}';
+          // A delivery the daemon cannot read is refused on its own; the link stays up.
+          socket.emitMessage(createDaemonControlSecretsMessage(9, sealed, '\u0001', signature));
+          socket.emitMessage(createDaemonControlSecretsMessage(3, sealed, certificate, signature));
+          socket.emitMessage(createDaemonControlSecretsMessage(1, sealed, certificate, signature));
+          yield* Effect.promise(() => waitFor(() => offered.length === 2));
+          yield* Effect.promise(() =>
+            waitFor(
+              () =>
+                outboundMessages(socket).filter(
+                  (message) => isRecord(message) && message.type === 'secrets_applied',
+                ).length === 2,
+            ),
+          );
+          expect(offered).toEqual([3, 1]);
+          expect(
+            harness.logs.filter((entry) => entry.message === 'secret_delivery_refused'),
+          ).toHaveLength(1);
+          expect(
+            harness.logs.some((entry) => entry.message === 'daemon_control_protocol_error'),
+          ).toBe(false);
+          expect(
+            outboundMessages(socket).filter(
+              (message) =>
+                isRecord(message) &&
+                (message.type === 'secret_key' || message.type === 'secrets_applied'),
+            ),
+          ).toEqual([
+            createDaemonControlSecretKeyMessage(publicKey, signature, p256Signature),
+            createDaemonControlSecretsAppliedMessage(3),
+            createDaemonControlSecretsAppliedMessage(3),
+          ]);
+        }),
+      ).pipe(Effect.provide(TestClock.layer())),
+    );
+  });
 
   test('reports a resume instead of a ping timeout after the process was suspended', async () => {
     const harness = createHarness();
@@ -2223,6 +2313,7 @@ function runHarnessControlClient(
     dependencies: harness.dependencies,
     health,
     setTelemetryEnabled: () => Effect.void,
+    secrets: { announcement: Effect.succeed(null), apply: () => Effect.succeed(0) },
     ...options,
   }).pipe(Effect.provide(EffectLogger.layer([captureLogger])));
 }

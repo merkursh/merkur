@@ -4,8 +4,10 @@ import { Clock, type Deferred, Effect, Fiber, Metric, Queue, Redacted, type Scop
 import { ensureOpenUrlCommandsEffect } from '../cli/open';
 import {
   type DaemonConfig,
+  daemonSecretsPaths,
   ensureShellTokenEffect,
   publicWebtransportEndpoint,
+  requireDaemonConfigEffect,
   shellTokenPath as shellTokenPathValue,
 } from '../config';
 import { type Logger, logEffect } from '../logger';
@@ -21,6 +23,7 @@ import {
 } from './daemon-metrics';
 import { createDaemonPerfSender, runEnabledDaemonPerfReporterEffect } from './daemon-perf-reporter';
 import type { createDaemonProofSigner, DaemonProofSigningClient } from './daemon-proof-signer';
+import { createDaemonSecrets } from './daemon-secrets';
 import { adoptingSpawnSidecar, type DataplaneAdoption } from './dataplane-adoption';
 import {
   createDataplaneClientLayer,
@@ -164,6 +167,12 @@ export function runDaemonRuntimeEffect(
                 pathSignals,
                 options.shutdownIntent,
                 options.telemetry.set,
+                yield* createDaemonSecrets({
+                  daemonId: config.daemon_id,
+                  seal: config.daemon_identity_seal,
+                  paths: daemonSecretsPaths(),
+                  config: requireDaemonConfigEffect(),
+                }),
               ),
               dataplaneClient.awaitCriticalFailure().pipe(
                 Effect.tapError((error) =>

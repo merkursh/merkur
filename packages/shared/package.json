@@ -61,6 +61,10 @@
       "types": "./dist/release-signature.d.ts",
       "import": "./dist/release-signature.js"
     },
+    "./secret-entries": {
+      "types": "./dist/secret-entries.d.ts",
+      "import": "./dist/secret-entries.js"
+    },
     "./schema-check": {
       "types": "./dist/schema-check.d.ts",
       "import": "./dist/schema-check.js"

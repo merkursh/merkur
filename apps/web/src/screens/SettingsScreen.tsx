@@ -14,6 +14,7 @@ import type { BoxSnapshotsSource } from '../app/box-snapshots';
 import type { BrowserSessionsSource } from '../app/browser-sessions';
 import type { TelemetryConsentState } from '../app/createAppController';
 import type { SettingsTab } from '../app/navigation';
+import type { SecretProfilesSource } from '../app/secret-profiles';
 import { createKeybinds } from '../hooks/createKeybinds';
 import { ariaBool } from '../lib/aria';
 import { focusableWithin } from '../lib/focus-trap';
@@ -34,6 +35,7 @@ import {
 import AccountSettings from './AccountSettings';
 import BoxSettings from './BoxSettings';
 import KeyboardPreferencesEditor from './KeyboardPreferencesEditor';
+import SecretSettings from './SecretSettings';
 import SessionSettings from './SessionSettings';
 import TerminalSettings from './TerminalSettings';
 
@@ -42,6 +44,7 @@ const TAB_LABEL: Record<SettingsTab, string> = {
   keyboard: 'Keyboard',
   sessions: 'Sessions',
   boxes: 'Boxes',
+  secrets: 'Secrets',
   account: 'Account',
 };
 
@@ -49,6 +52,7 @@ interface Props {
   readonly browserPresence: readonly string[] | null;
   readonly browserSessions: BrowserSessionsSource;
   readonly boxSnapshots: BoxSnapshotsSource;
+  readonly secretProfiles: SecretProfilesSource;
   /** Whether this screen's route is the one on show, so its keys are live. */
   readonly keysActive: boolean;
   readonly tab: SettingsTab;
@@ -315,6 +319,10 @@ const SettingsScreen: Component<Props> = (props) => {
 
           <Match when={props.tab === 'boxes'}>
             <BoxSettings source={props.boxSnapshots} />
+          </Match>
+
+          <Match when={props.tab === 'secrets'}>
+            <SecretSettings source={props.secretProfiles} />
           </Match>
 
           <Match when={props.tab === 'account'}>

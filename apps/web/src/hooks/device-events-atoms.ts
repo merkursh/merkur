@@ -206,6 +206,9 @@ export const deviceEventsRejectedTokenAtom: Atom.Writable<string | null> = Atom.
  */
 export const browserSessionsChangedAtom: Atom.Writable<number> = Atom.keepAlive(Atom.make(0));
 
+/** Bumped once per `secrets-changed` frame, for the same reason. */
+export const secretsChangedAtom: Atom.Writable<number> = Atom.keepAlive(Atom.make(0));
+
 /**
  * How many stream attempts this page's recovery loop has begun.
  *

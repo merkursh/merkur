@@ -5,11 +5,13 @@ import {
   createDaemonControlRegisteredMessage,
   createDaemonControlReleaseStagedMessage,
   createDaemonControlRevocationMessage,
+  createDaemonControlSecretsMessage,
   createDaemonControlSessionCancelMessage,
   createDaemonControlSessionStartMessage,
   createDaemonControlSupersededMessage,
   createDaemonControlTelemetryMessage,
   createDaemonControlTraversalRegisterMessage,
+  type DaemonControlCommandAckMessage,
   type DaemonControlCommandMessage,
   type DaemonControlDaemonMessage,
   type DaemonControlEdge,
@@ -58,6 +60,7 @@ import {
 } from '../observability/metrics';
 import { currentTraceparent } from '../observability/traceparent';
 import { readAccountTelemetryConsent } from './account-telemetry-service';
+import { publishSecretsChanged } from './browser-session-presence';
 import {
   BROKER_BROADCAST_CHANNEL,
   BROKER_PROTOCOL_VERSION,
@@ -67,6 +70,7 @@ import {
 } from './daemon-control-broadcast';
 import { deliverDaemonUnlinks, fenceDaemonRegistration } from './daemon-control-ownership';
 import { DaemonReleaseStoreTag } from './daemon-release-store';
+import { createDaemonSecretsStore, type DaemonSecretsStore } from './daemon-secrets-store';
 import { DeviceServiceTag } from './device-service';
 import { createEdgeAttachTicketIssuer, type EdgeAttachTicketIssuer } from './edge-attach-ticket';
 import { EdgeRegistryServiceTag } from './edge-registry-service';
@@ -258,6 +262,8 @@ export interface DaemonControlService {
   disconnect(connectionId: string, closeCode: number | null): Effect.Effect<void, RedisError>;
   /** Wakes every connection of this user on every instance to re-read account telemetry consent. */
   pushTelemetryChanged(userId: string): Effect.Effect<void, RedisError>;
+  /** Wakes every connection of this user on every instance to send its latest secret delivery. */
+  pushSecretsChanged(userId: string): Effect.Effect<void, RedisError>;
   /**
    * Fans a new revoke-all generation out to every connection of this user on
    * every instance. The periodic `lease` message is the bound; this is the
@@ -320,7 +326,7 @@ type JoinedRevocationDelivery = Data.TaggedEnum<{
 const { Joined: joinedRevocationDelivery } = Data.taggedEnum<JoinedRevocationDelivery>();
 
 interface InboundControlMessage<
-  Message extends DaemonControlDaemonMessage = DaemonControlDaemonMessage,
+  Message extends DaemonControlCommandAckMessage = DaemonControlCommandAckMessage,
 > {
   readonly message: Message;
   readonly completed: Deferred.Deferred<void, RedisError | DaemonControlDeliveryError>;
@@ -440,9 +446,7 @@ interface ControlConnection {
   presenceId: string;
   readonly socket: DaemonControlSocket;
   readonly scope: Scope.Closeable;
-  readonly commandAckInbox: Queue.Queue<
-    InboundControlMessage<Extract<DaemonControlDaemonMessage, { readonly type: 'command_ack' }>>
-  >;
+  readonly commandAckInbox: Queue.Queue<InboundControlMessage>;
   readonly inboundWake: Queue.Queue<void>;
   /** Wakes the convergence worker whenever `silent` may differ from Redis. */
   readonly presenceWake: Queue.Queue<void>;
@@ -450,6 +454,10 @@ interface ControlConnection {
   readonly telemetryWake: Queue.Queue<void>;
   /** The last boolean telemetry state sent to this daemon. */
   telemetryEnabled: boolean;
+  /** Coalesces secret profile changes for the serialized secrets worker. */
+  readonly secretsWake: Queue.Queue<void>;
+  /** The delivery version last sent to this daemon; 0 for none. */
+  secretsSentVersion: number;
   readonly presenceLeaseFinalized: Deferred.Deferred<void, RedisError>;
   presenceLeaseAcquired: boolean;
   /**
@@ -617,6 +625,12 @@ interface BrokerTelemetryChanged {
   readonly userId: string;
 }
 
+interface BrokerSecretsChanged {
+  readonly type: 'secrets_changed';
+  readonly version: typeof BROKER_PROTOCOL_VERSION;
+  readonly userId: string;
+}
+
 interface BrokerDaemonWorkResync {
   readonly type: 'daemon_work_resync';
   readonly version: number;
@@ -631,7 +645,8 @@ type BrokerEnvelope =
   | BrokerSuperseded
   | BrokerDelegationRevocationRetry
   | BrokerRevocationGeneration
-  | BrokerTelemetryChanged;
+  | BrokerTelemetryChanged
+  | BrokerSecretsChanged;
 
 interface DaemonControlRuntime extends DaemonControlService {
   readonly retireUnlinkedPresence: (
@@ -683,6 +698,8 @@ export interface DaemonControlServiceDependencies {
   ) => Effect.Effect<void, InfrastructureError>;
   /** States consent === true; not-chosen and off both state false. */
   readonly telemetryEnabled: (userId: string) => Effect.Effect<boolean, InfrastructureError>;
+  /** A box's secret deliveries and the key and version its daemon reports. */
+  readonly secrets?: DaemonSecretsStore;
   readonly registrationFence: (
     input: DaemonControlConnectionInput,
     acquire: Effect.Effect<ClaimDaemonOnlineResult, RedisError>,
@@ -768,6 +785,7 @@ export const DaemonControlServiceLive = Layer.effect(
       telemetryEnabled: (userId) =>
         readAccountTelemetryConsent(db, userId).pipe(Effect.map((consent) => consent === true)),
       revocationOutbox: createDelegationRevocationOutbox(db),
+      secrets: createDaemonSecretsStore(db, (userId) => publishSecretsChanged(redis, userId)),
       deliverUnlinks: (daemonId) =>
         deliverDaemonUnlinks(db, redis, service.retireUnlinkedPresence, coordination, daemonId),
       logger,
@@ -1046,6 +1064,10 @@ export function createDaemonControlService(
               Effect.acquireRelease(Queue.sliding<void>(1), Queue.shutdown),
               scope,
             );
+            const secretsWake = yield* Scope.provide(
+              Effect.acquireRelease(Queue.sliding<void>(1), Queue.shutdown),
+              scope,
+            );
             const presenceLeaseFinalized = yield* Deferred.make<void, RedisError>();
             const created: ControlConnection = {
               ...input,
@@ -1055,6 +1077,8 @@ export function createDaemonControlService(
               presenceWake,
               telemetryWake,
               telemetryEnabled: false,
+              secretsWake,
+              secretsSentVersion: 0,
               presenceLeaseFinalized,
               presenceLeaseAcquired: false,
               claimSeq: null,
@@ -1238,6 +1262,16 @@ export function createDaemonControlService(
         yield* superviseConnectionWorker(connection, runTelemetryWorker(connection)).pipe(
           Effect.forkIn(connection.scope),
         );
+        if (dependencies.secrets !== undefined) {
+          yield* superviseConnectionWorker(
+            connection,
+            runSecretsWorker(connection, dependencies.secrets),
+          ).pipe(Effect.forkIn(connection.scope));
+          // The latest delivery goes out after every registration: a daemon
+          // that was off when it was sealed receives it now, and one that
+          // already holds it refuses the repeat.
+          Queue.offerUnsafe(connection.secretsWake, undefined);
+        }
         const revocationsApplied = yield* flushDaemonDelegationRevocations({
           daemonId: input.daemonId,
           userId: input.userId,
@@ -1311,6 +1345,9 @@ export function createDaemonControlService(
           reason: 'invalid_frame',
         });
       }
+      if (message.type === 'secret_key' || message.type === 'secrets_applied') {
+        return recordSecretsReport(connection, message);
+      }
       return Effect.gen(function* () {
         const completed = yield* Deferred.make<void, RedisError | DaemonControlDeliveryError>();
         const accepted = Queue.offerUnsafe(connection.commandAckInbox, { message, completed });
@@ -1364,14 +1401,9 @@ export function createDaemonControlService(
       );
     },
 
-    pushTelemetryChanged(userId) {
-      const envelope: BrokerTelemetryChanged = {
-        type: 'telemetry_changed',
-        version: BROKER_PROTOCOL_VERSION,
-        userId,
-      };
-      return redis.publish(BROKER_BROADCAST_CHANNEL, JSON.stringify(envelope));
-    },
+    pushTelemetryChanged: (userId) => publishUserWake('telemetry_changed', userId),
+
+    pushSecretsChanged: (userId) => publishUserWake('secrets_changed', userId),
 
     pushRevocationGeneration(userId, generation) {
       const envelope: BrokerRevocationGeneration = {
@@ -1533,11 +1565,12 @@ export function createDaemonControlService(
       if (envelope === null) {
         return logWithLoggerEffect(logger, 'warn', 'daemon_control_invalid_broker_frame');
       }
-      if (envelope.type === 'telemetry_changed') {
+      if (envelope.type === 'telemetry_changed' || envelope.type === 'secrets_changed') {
+        const wake = envelope.type === 'telemetry_changed' ? 'telemetryWake' : 'secretsWake';
         return Effect.sync(() => {
           for (const connectionId of connectionIdsByUserId.get(envelope.userId) ?? []) {
             const connection = connections.get(connectionId);
-            if (connection !== undefined) Queue.offerUnsafe(connection.telemetryWake, undefined);
+            if (connection !== undefined) Queue.offerUnsafe(connection[wake], undefined);
           }
         });
       }
@@ -2101,6 +2134,104 @@ export function createDaemonControlService(
     });
   }
 
+  /**
+   * A daemon's report about its secrets: the key it announced, kept once its
+   * identity's signatures verify, or the version its shells hold. Neither is a
+   * command, and a failure to record one is logged, never fatal to the link.
+   */
+  function recordSecretsReport(
+    connection: ControlConnection,
+    message: Extract<
+      DaemonControlDaemonMessage,
+      { readonly type: 'secret_key' | 'secrets_applied' }
+    >,
+  ): Effect.Effect<void> {
+    const secrets = dependencies.secrets;
+    if (secrets === undefined) return Effect.void;
+    const record =
+      message.type === 'secret_key'
+        ? secrets
+            .recordKey(connection.userId, connection.daemonId, {
+              publicKey: message.publicKey,
+              signature: message.signature,
+              p256Signature: message.p256Signature,
+            })
+            .pipe(
+              Effect.flatMap((kept) =>
+                kept
+                  ? Effect.void
+                  : logWithLoggerEffect(logger, 'warn', 'daemon_control_secret_key_refused', {
+                      daemonId: connection.daemonId,
+                    }),
+              ),
+            )
+        : secrets.recordApplied(connection.userId, connection.daemonId, message.deliveryVersion);
+    return record.pipe(
+      Effect.catch((error) =>
+        logWithLoggerEffect(logger, 'warn', 'daemon_control_secrets_record_failed', {
+          daemonId: connection.daemonId,
+          ...errorLogContext(error),
+        }),
+      ),
+    );
+  }
+
+  /** Wakes every connection of `userId`, on every instance, to re-read one account state. */
+  function publishUserWake(
+    type: (BrokerTelemetryChanged | BrokerSecretsChanged)['type'],
+    userId: string,
+  ): Effect.Effect<void, RedisError> {
+    const envelope: BrokerTelemetryChanged | BrokerSecretsChanged = {
+      type,
+      version: BROKER_PROTOCOL_VERSION,
+      userId,
+    };
+    return redis.publish(BROKER_BROADCAST_CHANNEL, JSON.stringify(envelope));
+  }
+
+  function runSecretsWorker(
+    connection: ControlConnection,
+    secrets: DaemonSecretsStore,
+  ): Effect.Effect<never> {
+    return Effect.gen(function* () {
+      while (true) {
+        yield* Queue.take(connection.secretsWake);
+        const delivery = yield* secrets.delivery(connection.daemonId).pipe(
+          Effect.tapError((error) =>
+            logWithLoggerEffect(logger, 'warn', 'daemon_control_secrets_read_failed', {
+              daemonId: connection.daemonId,
+              ...errorLogContext(error),
+            }),
+          ),
+          Effect.retry(SignalingReconnectSchedule),
+          Effect.orDie,
+        );
+        if (delivery === null || delivery.version <= connection.secretsSentVersion) continue;
+        yield* sendFrame(
+          connection,
+          createDaemonControlSecretsMessage(
+            delivery.version,
+            delivery.sealed,
+            delivery.certificate,
+            delivery.signature,
+          ),
+        ).pipe(
+          Effect.tap(() =>
+            Effect.sync(() => {
+              connection.secretsSentVersion = delivery.version;
+            }),
+          ),
+          Effect.catch((error) =>
+            logWithLoggerEffect(logger, 'warn', 'daemon_control_secrets_send_failed', {
+              daemonId: connection.daemonId,
+              ...errorLogContext(error),
+            }),
+          ),
+        );
+      }
+    });
+  }
+
   function superviseConnectionWorker(
     connection: ControlConnection,
     worker: Effect.Effect<never>,
@@ -2154,9 +2285,7 @@ export function createDaemonControlService(
             'merkur.presence.id': connection.presenceId,
             'merkur.claim.seq': connection.claimSeq ?? 0,
             'merkur.message.type': inbound.message.type,
-            ...(inbound.message.type === 'command_ack'
-              ? { 'merkur.command.id': inbound.message.commandId }
-              : {}),
+            'merkur.command.id': inbound.message.commandId,
           }),
         );
         const exit = yield* Effect.exit(
@@ -2179,7 +2308,7 @@ export function createDaemonControlService(
 
   function processInboundMessage(
     connection: ControlConnection,
-    message: DaemonControlDaemonMessage,
+    message: DaemonControlCommandAckMessage,
   ): Effect.Effect<void, RedisError | DaemonControlDeliveryError> {
     const pending = pendingByPresence.get(connection.presenceId)?.get(message.commandId);
     if (pending === undefined) {
@@ -2845,7 +2974,7 @@ export function createDaemonControlService(
   }
 }
 
-function drainInboundQueue<Message extends DaemonControlDaemonMessage>(
+function drainInboundQueue<Message extends DaemonControlCommandAckMessage>(
   queue: Queue.Queue<InboundControlMessage<Message>>,
 ): InboundControlMessage<Message>[] {
   const drained: InboundControlMessage<Message>[] = [];
@@ -3011,12 +3140,10 @@ function parseBrokerEnvelope(frame: string): BrokerEnvelope | null {
   ) {
     return null;
   }
-  if (value.type === 'telemetry_changed') {
+  if (value.type === 'telemetry_changed' || value.type === 'secrets_changed') {
     if (!hasExactKeys(value, ['type', 'version', 'userId'])) return null;
     const userId = readIdentifier(value.userId);
-    return userId === null
-      ? null
-      : { type: 'telemetry_changed', version: BROKER_PROTOCOL_VERSION, userId };
+    return userId === null ? null : { type: value.type, version: BROKER_PROTOCOL_VERSION, userId };
   }
   if (value.type === 'daemon_work_resync') {
     if (!hasExactKeys(value, ['type', 'version', 'ownerInstanceId'])) return null;

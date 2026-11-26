@@ -443,6 +443,154 @@ export const SnapshotTooLargeResponse = Type.Object(
 
 export type SnapshotTooLargeResponse = Static<typeof SnapshotTooLargeResponse>;
 
+/** A secret profile id, minted by the browser: it is sealed into the profile's associated data. */
+export const SECRET_PROFILE_ID_PATTERN = '^[0-9a-f]{32}$';
+/** How many secret profiles one account keeps. */
+export const MAX_SECRET_PROFILES = 50;
+/**
+ * The highest delivery version a box can be sent: the version is sealed as a
+ * 32-bit count by the browser's WASM binding.
+ */
+export const MAX_SECRET_DELIVERY_VERSION = 4_294_967_295;
+/** The most one sealed profile may take: its name and entries, AES-GCM, with room to spare. */
+export const SECRET_PROFILE_CIPHERTEXT_MAX_BYTES = 24_576;
+/**
+ * A delivery is the ML-KEM ciphertext (1,568 bytes), at most 8 KiB of
+ * environment and a 16-byte tag (`merkur-e2e`'s `secret_delivery`).
+ */
+export const SECRET_DELIVERY_MIN_BYTES = 1_584;
+export const SECRET_DELIVERY_MAX_BYTES = 1_584 + 8_192;
+
+const SecretProfileId = Type.String({ pattern: SECRET_PROFILE_ID_PATTERN });
+const SecretVersion = Type.Integer({ minimum: 1, maximum: MAX_SECRET_DELIVERY_VERSION });
+
+/** Base64url whose decoded length the service checks exactly; the pattern bounds the text. */
+function Base64UrlUpTo(minBytes: number, maxBytes: number) {
+  return Type.String({
+    pattern: `^[A-Za-z0-9_-]{${Math.ceil((minBytes * 4) / 3)},${Math.ceil((maxBytes * 4) / 3)}}$`,
+  });
+}
+
+/** One secret profile as the server keeps it: ciphertext only. */
+export const SecretProfileRecord = Type.Object(
+  {
+    id: SecretProfileId,
+    version: SecretVersion,
+    nonce: Base64Url(12),
+    ciphertext: Base64UrlUpTo(16, SECRET_PROFILE_CIPHERTEXT_MAX_BYTES),
+    updatedAt: Timestamp,
+  },
+  { additionalProperties: false },
+);
+
+export type SecretProfileRecord = Static<typeof SecretProfileRecord>;
+
+/** A daemon's delivery key and its identity's two signatures over it. */
+export const SecretDeliveryKey = Type.Object(
+  {
+    publicKey: Base64Url(1_568),
+    signature: Base64Url(4_627),
+    p256Signature: Base64Url(64),
+  },
+  { additionalProperties: false },
+);
+
+export type SecretDeliveryKey = Static<typeof SecretDeliveryKey>;
+
+/**
+ * A box a profile can be delivered to, with what the browser verifies before
+ * sealing to it: the identity its user root bound, and the key that identity
+ * announced. `deliveryKey` is null until the box's daemon has announced one.
+ * Which profile a box receives is not here: it is sealed in the profiles.
+ */
+export const SecretBox = Type.Object(
+  {
+    deviceId: Id,
+    name: Text(1, 64),
+    identityPublicKey: MlDsaPublicKey,
+    identityP256PublicKey: Base64Url(65),
+    /** The root-signed daemon binding, as the daemon's link stored it (JSON). */
+    daemonBinding: Text(1, 16_384),
+    deliveryKey: Type.Union([SecretDeliveryKey, Type.Null()]),
+    /** The latest delivery sealed to it; 0 for none. */
+    deliveryVersion: Type.Integer({ minimum: 0, maximum: MAX_SECRET_DELIVERY_VERSION }),
+    /** The delivery its shells hold, as its daemon reported; 0 for none. */
+    appliedVersion: Type.Integer({ minimum: 0, maximum: MAX_SECRET_DELIVERY_VERSION }),
+  },
+  { additionalProperties: false },
+);
+
+export type SecretBox = Static<typeof SecretBox>;
+
+export const SecretProfileListResponse = Type.Object(
+  {
+    profiles: Type.Array(SecretProfileRecord),
+    boxes: Type.Array(SecretBox),
+  },
+  { additionalProperties: false },
+);
+
+export type SecretProfileListResponse = Static<typeof SecretProfileListResponse>;
+
+/**
+ * One box's environment, sealed in the browser to that box for `version`, with
+ * what the box checks before it opens it: the sealing browser's delegation
+ * certificate (serialized) and its delegate's signature over this delivery.
+ */
+export const SecretDelivery = Type.Object(
+  {
+    deviceId: Id,
+    version: SecretVersion,
+    sealed: Base64UrlUpTo(SECRET_DELIVERY_MIN_BYTES, SECRET_DELIVERY_MAX_BYTES),
+    certificate: Text(1, 16_384),
+    signature: Base64Url(4_627),
+  },
+  { additionalProperties: false },
+);
+
+export type SecretDelivery = Static<typeof SecretDelivery>;
+
+const SecretDeliveries = Type.Array(SecretDelivery, { maxItems: 200 });
+
+export const SecretProfileCreateBody = Type.Object(
+  {
+    id: SecretProfileId,
+    nonce: Base64Url(12),
+    ciphertext: Base64UrlUpTo(16, SECRET_PROFILE_CIPHERTEXT_MAX_BYTES),
+  },
+  { additionalProperties: false },
+);
+
+/** One profile's next version, sealed. */
+export const SecretProfileVersion = Type.Object(
+  {
+    id: SecretProfileId,
+    version: SecretVersion,
+    nonce: Base64Url(12),
+    ciphertext: Base64UrlUpTo(16, SECRET_PROFILE_CIPHERTEXT_MAX_BYTES),
+  },
+  { additionalProperties: false },
+);
+
+/**
+ * One write, all or nothing: the next version of each profile it changes (two
+ * when a box moves from one to another) and a delivery for each box whose
+ * environment changes.
+ */
+export const SecretProfileWriteBody = Type.Object(
+  {
+    profiles: Type.Array(SecretProfileVersion, { maxItems: 2 }),
+    deliveries: SecretDeliveries,
+  },
+  { additionalProperties: false },
+);
+
+/** Deleting a profile clears it from every box that receives it: an empty delivery each. */
+export const SecretProfileDeleteBody = Type.Object(
+  { deliveries: SecretDeliveries },
+  { additionalProperties: false },
+);
+
 // The release every daemon of this server runs: a `vX.Y.Z` tag, or `dev` from source. A frozen
 // cross-release contract (docs/releases.md, Convergence): its shape never changes.
 export const ReleaseResponse = Type.Object(

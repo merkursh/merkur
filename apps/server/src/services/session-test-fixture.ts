@@ -236,6 +236,7 @@ export function createFakeControl(
     disconnect: () => Effect.die(new Error('unexpected disconnect')),
     pushRevocationGeneration: () => Effect.die(new Error('unexpected pushRevocationGeneration')),
     pushTelemetryChanged: () => Effect.die(new Error('unexpected pushTelemetryChanged')),
+    pushSecretsChanged: () => Effect.die(new Error('unexpected pushSecretsChanged')),
     startSession(input) {
       if (deliveryFailure) return failDelivery(input.presence.daemonId);
       const payload = encodeDaemonControlMessage(

@@ -13,6 +13,7 @@ import {
 
 import type { BoxAccess } from '../api';
 import { type BoxSnapshotsSource, createBoxSnapshots } from '../app/box-snapshots';
+import { createSecretProfiles, type SecretProfilesSource } from '../app/secret-profiles';
 import BusyLabel from '../components/BusyLabel';
 import ChoiceTile from '../components/ChoiceTile';
 import MessageSlot from '../components/MessageSlot';
@@ -42,10 +43,12 @@ interface Props {
     boxId: string,
     size: BoxSize,
     snapshotId: string | null,
+    secretProfileId: string | null,
     password: string,
   ): Promise<boolean>;
   onJoinWaitlist(): Promise<boolean>;
   snapshots: BoxSnapshotsSource;
+  secrets: SecretProfilesSource;
 }
 
 const BOX_SIZE_LABEL: Readonly<Record<BoxSize, string>> = {
@@ -140,6 +143,7 @@ const CreateBoxDialog: Component<Props> = (props) => (
         controls={props.controls}
         onCreate={props.onCreate}
         snapshots={props.snapshots}
+        secrets={props.secrets}
       />
     </Match>
     <Match when={props.access?.status === 'waitlisted'}>
@@ -276,9 +280,11 @@ const CreateBoxForm: Component<{
     boxId: string,
     size: BoxSize,
     snapshotId: string | null,
+    secretProfileId: string | null,
     password: string,
   ): Promise<boolean>;
   readonly snapshots: BoxSnapshotsSource;
+  readonly secrets: SecretProfilesSource;
 }> = (props) => {
   let nameInputEl!: HTMLInputElement;
   let passwordInputEl!: HTMLInputElement;
@@ -287,6 +293,9 @@ const CreateBoxForm: Component<{
   const snapshots = createBoxSnapshots(() => props.snapshots);
   /** The snapshot to start from, or null for the clean image. */
   const [startFrom, setStartFrom] = createSignal<string | null>(null);
+  const secrets = createSecretProfiles(() => props.secrets);
+  /** The secret profile the box receives once it links, or null for none. */
+  const [secretProfile, setSecretProfile] = createSignal<string | null>(null);
   /** The smallest size the chosen start allows: a snapshot needs its own size or larger. */
   const smallest = (): BoxSize => {
     const chosen = startFrom();
@@ -296,8 +305,14 @@ const CreateBoxForm: Component<{
   const tooSmall = (choice: BoxSize): boolean =>
     BOX_SIZE_ORDER.indexOf(choice) < BOX_SIZE_ORDER.indexOf(smallest());
   const create = createSubmission(
-    async (boxId: string, chosen: BoxSize, snapshotId: string | null, password: string) =>
-      (await props.onCreate(boxId, chosen, snapshotId, password))
+    async (
+      boxId: string,
+      chosen: BoxSize,
+      snapshotId: string | null,
+      secretProfileId: string | null,
+      password: string,
+    ) =>
+      (await props.onCreate(boxId, chosen, snapshotId, secretProfileId, password))
         ? DONE
         : refused(CREATE_FAILED_ERROR),
   );
@@ -339,7 +354,7 @@ const CreateBoxForm: Component<{
     // Clear the password from the DOM before the request; the approval workflow
     // wipes the derived root bytes on every exit.
     passwordInputEl.value = '';
-    void create.submit(boxId, size(), startFrom(), password).then((answer) => {
+    void create.submit(boxId, size(), startFrom(), secretProfile(), password).then((answer) => {
       if (answer.kind === 'done') props.controls.dismiss();
       else passwordInputEl.focus();
     });
@@ -389,38 +404,46 @@ const CreateBoxForm: Component<{
       </label>
       <Loading fallback={null}>
         <Show when={snapshots.list().snapshots.length > 0}>
-          <label class="field-label">
-            <span class="field-cap">Start from</span>
-            <select
-              class="field"
-              aria-disabled={ariaBool(pending())}
-              onChange={(event) => {
-                if (locked()) return;
-                const value = event.currentTarget.value;
-                setStartFrom(value === '' ? null : value);
-                // A snapshot restores only into its own size or a larger one.
-                // Read from the pick itself: Solid 2 batches the write above.
-                const needed = snapshots
-                  .list()
-                  .snapshots.find((snapshot) => snapshot.id === value)?.size;
-                if (
-                  needed !== undefined &&
-                  BOX_SIZE_ORDER.indexOf(size()) < BOX_SIZE_ORDER.indexOf(needed)
-                ) {
-                  setSize(needed);
-                }
-              }}
-            >
-              <option value="">Clean image</option>
-              <For each={snapshots.list().snapshots}>
-                {(snapshot) => (
-                  <option value={snapshot.id}>
-                    {snapshot.name} ({BOX_SIZE_LABEL[snapshot.size]})
-                  </option>
-                )}
-              </For>
-            </select>
-          </label>
+          <OptionalChoice
+            label="Start from"
+            none="Clean image"
+            busy={pending()}
+            options={snapshots.list().snapshots.map((snapshot) => ({
+              value: snapshot.id,
+              label: `${snapshot.name} (${BOX_SIZE_LABEL[snapshot.size]})`,
+            }))}
+            onChoose={(value) => {
+              if (locked()) return;
+              setStartFrom(value);
+              // A snapshot restores only into its own size or a larger one.
+              // Read from the pick itself: Solid 2 batches the write above.
+              const needed = snapshots
+                .list()
+                .snapshots.find((snapshot) => snapshot.id === value)?.size;
+              if (
+                needed !== undefined &&
+                BOX_SIZE_ORDER.indexOf(size()) < BOX_SIZE_ORDER.indexOf(needed)
+              ) {
+                setSize(needed);
+              }
+            }}
+          />
+        </Show>
+      </Loading>
+      <Loading fallback={null}>
+        <Show when={secrets.view().profiles.length > 0}>
+          <OptionalChoice
+            label="Secrets"
+            none="None"
+            busy={pending()}
+            options={secrets.view().profiles.map((profile) => ({
+              value: profile.id,
+              label: profile.name,
+            }))}
+            onChoose={(value) => {
+              if (!locked()) setSecretProfile(value);
+            }}
+          />
         </Show>
       </Loading>
 
@@ -514,3 +537,30 @@ const CreateBoxForm: Component<{
 };
 
 export default CreateBoxDialog;
+
+/** A labelled select whose first option is no choice at all. */
+const OptionalChoice: Component<{
+  readonly label: string;
+  /** The first option, which chooses nothing. */
+  readonly none: string;
+  readonly busy: boolean;
+  readonly options: readonly { readonly value: string; readonly label: string }[];
+  onChoose(value: string | null): void;
+}> = (props) => (
+  <label class="field-label">
+    <span class="field-cap">{props.label}</span>
+    <select
+      class="field"
+      aria-disabled={ariaBool(props.busy)}
+      onChange={(event) => {
+        const value = event.currentTarget.value;
+        props.onChoose(value === '' ? null : value);
+      }}
+    >
+      <option value="">{props.none}</option>
+      <For each={props.options}>
+        {(option) => <option value={option.value}>{option.label}</option>}
+      </For>
+    </select>
+  </label>
+);

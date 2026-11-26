@@ -9,6 +9,14 @@ export const BROWSER_EVENT_SESSION_ENDED = 'browser-session-ended';
  * one a browser may be showing is no longer current.
  */
 export const BROWSER_EVENT_SESSIONS_CHANGED = 'browser-sessions-changed';
+/**
+ * The account's secret profiles or a box's secret delivery changed (a profile
+ * saved, a box's key announced, a delivery applied); payload is JSON null. As
+ * with sessions, the state is fetched, not carried.
+ */
+export const BROWSER_EVENT_SECRETS_CHANGED = 'secrets-changed';
+/** The message on a browser's presence channel that becomes `secrets-changed`. */
+export const SECRETS_CHANGED_SIGNAL = '{"secretsChanged":true}';
 /** Account telemetry consent; payload is JSON true, false or null (not yet chosen). */
 export const BROWSER_EVENT_ACCOUNT_TELEMETRY = 'account-telemetry';
 

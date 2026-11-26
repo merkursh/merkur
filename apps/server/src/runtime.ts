@@ -64,6 +64,10 @@ import {
 import { RedisServiceLive, RedisServiceTag } from './services/redis-service';
 import { RybbitEventsLive, type RybbitEventsTag } from './services/rybbit-events';
 import {
+  SecretProfileServiceLive,
+  type SecretProfileServiceTag,
+} from './services/secret-profile-service';
+import {
   SessionIssuanceServiceLive,
   type SessionIssuanceServiceTag,
 } from './services/session-issuance-service';
@@ -134,6 +138,7 @@ const ApplicationServicesLive = Layer.mergeAll(
   AccountTelemetryServiceResolvedLive,
   BoxAccessServiceLive,
   BoxSnapshotServiceLive.pipe(Layer.provideMerge(CoreServicesLive)),
+  SecretProfileServiceLive.pipe(Layer.provideMerge(DaemonControlServiceResolvedLive)),
   BoxWaitlistServiceLive,
   RybbitEventsLive,
   CoreServicesLive,
@@ -181,6 +186,7 @@ export type ServerRuntimeContext =
   | BrowserPresenceServiceTag
   | BoxHostServiceTag
   | BoxSnapshotServiceTag
+  | SecretProfileServiceTag
   | DaemonControlServiceTag
   | DaemonLinkClaimServiceTag
   | DeviceEventsServiceTag

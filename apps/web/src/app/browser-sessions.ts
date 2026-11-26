@@ -1,13 +1,4 @@
-import {
-  type Accessor,
-  action,
-  createOptimistic,
-  createSignal,
-  onCleanup,
-  onFlush,
-  onSettled,
-  refresh,
-} from 'solid-js';
+import { type Accessor, action, createOptimistic, createSignal, onFlush, refresh } from 'solid-js';
 
 import {
   type BrowserSessionRecord,
@@ -18,7 +9,7 @@ import {
 } from '../auth/account-api';
 import { type ActiveBrowserAccount, unlockActiveBrowserDelegation } from '../auth/account-workflow';
 import { createBrowserRevocation } from '../auth/browser-delegation';
-import { heldForSkeleton } from '../lib/skeleton-hold';
+import { readForAccount, screenLifetime } from '../lib/skeleton-hold';
 
 /** How old a server clock reading may be before a revocation signs against it. */
 const SERVER_CLOCK_MAX_AGE_MS = 20_000;
@@ -89,20 +80,19 @@ type Send = (
 export function createBrowserSessions(source: () => BrowserSessionsSource): BrowserSessions {
   const [list, setList] = createOptimistic<BrowserSessionsList>((previous) => {
     const { account, authorize } = source();
-    const current = account();
-    if (current === null) return SIGNED_OUT;
-    // Aborted when the next question supersedes this one, or the screen goes.
-    const request = new AbortController();
-    onCleanup(() => request.abort());
-    const answer = readList(authorize, request.signal);
-    return previous === undefined ? heldForSkeleton(answer) : answer;
+    return readForAccount(previous, account(), SIGNED_OUT, (_current, signal) =>
+      readList(authorize, signal),
+    );
   });
   const [error, setError] = createSignal('');
 
   /** Ends every revocation in flight when the screen that asked for it goes. */
-  const lifetime = new AbortController();
-  onSettled(() => () => lifetime.abort());
-  onSettled(() => source().onChanged(() => refresh(list)));
+  const lifetime = {
+    signal: screenLifetime(
+      (listener) => source().onChanged(listener),
+      () => refresh(list),
+    ),
+  };
 
   /**
    * Revocations run one after another, each signing against a clock no older

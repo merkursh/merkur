@@ -31,6 +31,7 @@ import {
   deviceUserIdAtom,
   hasDeviceSnapshotAtom,
   publishDeviceEventsError,
+  secretsChangedAtom,
   startDeviceEvents,
   stopDeviceEvents,
 } from '../hooks/device-events-atoms';
@@ -58,6 +59,8 @@ interface DeviceListControllerOptions {
   onSessionRejected(): void;
   /** Another browser of this account signed in or was revoked. */
   onBrowserSessionsChanged(): void;
+  /** The account's secret profiles or a box's delivery changed. */
+  onSecretsChanged(): void;
   onAccountTelemetryChanged(enabled: boolean | null | undefined): void;
   /**
    * A device-events attempt ended owing the screen a frame.
@@ -135,6 +138,7 @@ export function createDeviceListController(
   onCleanup(
     registry.subscribe(browserSessionsChangedAtom, () => options.onBrowserSessionsChanged()),
   );
+  onCleanup(registry.subscribe(secretsChangedAtom, () => options.onSecretsChanged()));
 
   onCleanup(
     registry.subscribe(accountTelemetryAtom, (next) => options.onAccountTelemetryChanged(next)),

@@ -193,6 +193,15 @@ export function createBoxHostService(options: BoxHostOptions): BoxHostService {
     );
   };
 
+  /** A delete the host may already have done: its exact 404 is the same answer as done. */
+  const removeGone = (operation: string, path: string) =>
+    request(operation, path, { method: 'DELETE' }).pipe(
+      Effect.asVoid,
+      Effect.catchTag('BoxHostError', (error) =>
+        error.status === 404 ? Effect.void : Effect.fail(error),
+      ),
+    );
+
   return {
     createLinked(boxId, size, linkToken, linkKeyCiphertext, snapshotId) {
       return request('createLinked', '/boxes/linked', {
@@ -247,14 +256,7 @@ export function createBoxHostService(options: BoxHostOptions): BoxHostService {
     },
 
     removeSnapshot(snapshotId) {
-      return request('removeSnapshot', `/snapshots/${encodeURIComponent(snapshotId)}`, {
-        method: 'DELETE',
-      }).pipe(
-        Effect.asVoid,
-        Effect.catchTag('BoxHostError', (error) =>
-          error.status === 404 ? Effect.void : Effect.fail(error),
-        ),
-      );
+      return removeGone('removeSnapshot', `/snapshots/${encodeURIComponent(snapshotId)}`);
     },
 
     start(boxId) {
@@ -264,14 +266,7 @@ export function createBoxHostService(options: BoxHostOptions): BoxHostService {
     },
 
     remove(boxId) {
-      return request('remove', `/boxes/${encodeURIComponent(boxId)}`, {
-        method: 'DELETE',
-      }).pipe(
-        Effect.asVoid,
-        Effect.catchTag('BoxHostError', (error) =>
-          error.status === 404 ? Effect.void : Effect.fail(error),
-        ),
-      );
+      return removeGone('remove', `/boxes/${encodeURIComponent(boxId)}`);
     },
   };
 }

@@ -1,6 +1,8 @@
 import { daemonControlTranscript, parseDaemonChallenge } from '@merkur/auth';
 import {
   createDaemonControlCommandAckMessage,
+  createDaemonControlSecretKeyMessage,
+  createDaemonControlSecretsAppliedMessage,
   type DaemonControlCommandMessage,
   type DaemonControlRegisteredMessage,
   type DaemonControlServerMessage,
@@ -35,6 +37,7 @@ import {
   recordSuspensionGapMs,
 } from './daemon-metrics';
 import { fetchServerReleaseEffect } from './daemon-release';
+import type { DaemonSecrets } from './daemon-secrets';
 import type { DataplaneClient, DataplaneCommandResult } from './dataplane-client';
 
 const DAEMON_CONTROL_PATH = '/api/daemon/control';
@@ -126,6 +129,11 @@ export interface DaemonControlClientOptions {
    * perf reporter never sends a window on a stale statement.
    */
   readonly setTelemetryEnabled: (enabled: boolean) => Effect.Effect<void>;
+  /**
+   * The machine's secret profile: its delivery key, announced after every
+   * `registered`, and the deliveries `secrets` carries.
+   */
+  readonly secrets: DaemonSecrets;
 }
 
 const NOOP_HEALTH_REPORTER: DaemonControlHealthReporter = {
@@ -377,6 +385,7 @@ export function runDaemonControlClientEffect(
   };
   const stageRelease = options.stageRelease ?? (() => Effect.void);
   const setTelemetryEnabled = options.setTelemetryEnabled;
+  const secrets = options.secrets;
 
   return Effect.gen(function* () {
     const currentConfig = yield* Ref.make(config);
@@ -497,6 +506,7 @@ export function runDaemonControlClientEffect(
         health,
         stageRelease,
         setTelemetryEnabled,
+        secrets,
       ).pipe(
         Effect.withSpan('daemon.control.connection', {
           attributes: spanAttributes({
@@ -616,6 +626,7 @@ function runControlConnection(
   health: DaemonControlHealthReporter,
   stageRelease: (release: string) => Effect.Effect<void>,
   setTelemetryEnabled: (enabled: boolean) => Effect.Effect<void>,
+  secrets: DaemonSecrets,
 ): Effect.Effect<ConnectionOutcome, DaemonControlConnectionError | DaemonReleaseRequired> {
   return Effect.scoped(
     Effect.gen(function* () {
@@ -694,6 +705,7 @@ function runControlConnection(
           headers,
           stageRelease,
           setTelemetryEnabled,
+          secrets,
         ),
         Deferred.await(childFailure),
       );
@@ -703,7 +715,15 @@ function runControlConnection(
 
 type DaemonControlStateMessage = Extract<
   DaemonControlServerMessage,
-  { readonly type: 'lease' | 'revocation' | 'release_staged' | 'telemetry' }
+  {
+    readonly type:
+      | 'lease'
+      | 'revocation'
+      | 'release_staged'
+      | 'telemetry'
+      | 'secrets'
+      | 'secrets_unreadable';
+  }
 >;
 
 /** State messages apply inline before the next command. */
@@ -712,8 +732,59 @@ function isStateMessage(message: DaemonControlServerMessage): message is DaemonC
     message.type === 'lease' ||
     message.type === 'revocation' ||
     message.type === 'release_staged' ||
-    message.type === 'telemetry'
+    message.type === 'telemetry' ||
+    message.type === 'secrets' ||
+    message.type === 'secrets_unreadable'
   );
+}
+
+/** How a connection sends a daemon message; `false` when the socket refused it. */
+type ControlSend = (
+  message: Parameters<typeof encodeDaemonControlMessage>[0],
+) => Effect.Effect<boolean>;
+
+/**
+ * Announces this daemon's secret delivery key, after every registration, so a
+ * server that lost the row, or a new one, learns it before a browser has to
+ * seal to it. A send that fails is the connection's own failure, which the
+ * loop sees next.
+ */
+function announceDeliveryKey(secrets: DaemonSecrets, send: ControlSend): Effect.Effect<void> {
+  return Effect.gen(function* () {
+    const deliveryKey = yield* secrets.announcement;
+    if (deliveryKey === null) return;
+    yield* send(
+      createDaemonControlSecretKeyMessage(
+        deliveryKey.publicKey,
+        deliveryKey.signature,
+        deliveryKey.p256Signature,
+      ),
+    );
+  });
+}
+
+/**
+ * Applies a delivery and answers with the version the shells hold. One the
+ * daemon cannot read is refused on its own: the link it arrives on stays up.
+ */
+function receiveSecretsEffect(
+  message: Extract<DaemonControlStateMessage, { readonly type: 'secrets' | 'secrets_unreadable' }>,
+  secrets: DaemonSecrets,
+  send: ControlSend,
+): Effect.Effect<void> {
+  return Effect.gen(function* () {
+    if (message.type === 'secrets_unreadable') {
+      yield* logEffect('warn', 'daemon', 'secret_delivery_refused', { code: 'malformed' });
+      return;
+    }
+    const held = yield* secrets.apply({
+      deliveryVersion: message.deliveryVersion,
+      sealed: message.sealed,
+      certificate: message.certificate,
+      signature: message.signature,
+    });
+    if (held > 0) yield* send(createDaemonControlSecretsAppliedMessage(held));
+  });
 }
 
 function applyStateMessageEffect(
@@ -723,9 +794,15 @@ function applyStateMessageEffect(
   pushRevocationGeneration: (generation: number) => Effect.Effect<void>,
   stageRelease: (release: string) => Effect.Effect<void>,
   setTelemetryEnabled: (enabled: boolean) => Effect.Effect<void>,
+  secrets: DaemonSecrets,
+  send: ControlSend,
 ): Effect.Effect<void> {
   return Effect.gen(function* () {
     switch (message.type) {
+      case 'secrets':
+      case 'secrets_unreadable':
+        yield* receiveSecretsEffect(message, secrets, send);
+        return;
       case 'lease':
         yield* pushRevocationGeneration(message.revocationGeneration);
         // The servers do not change between leases, so the registered list is
@@ -822,6 +899,7 @@ function runControlEventLoop(
   headers: Readonly<Record<string, string>>,
   stageRelease: (release: string) => Effect.Effect<void>,
   setTelemetryEnabled: (enabled: boolean) => Effect.Effect<void>,
+  secrets: DaemonSecrets,
 ): Effect.Effect<ConnectionOutcome, never, Scope.Scope> {
   return Effect.gen(function* () {
     let registration = Option.none<DaemonControlRegisteredMessage>();
@@ -1196,6 +1274,7 @@ function runControlEventLoop(
           (effect) => linkControlChild(effect, childFailure),
           Effect.forkScoped({ startImmediately: true }),
         );
+        yield* announceDeliveryKey(secrets, send);
         continue;
       }
       if (Option.isNone(registration)) {
@@ -1209,6 +1288,8 @@ function runControlEventLoop(
           pushRevocationGeneration,
           stageRelease,
           setTelemetryEnabled,
+          secrets,
+          send,
         );
         continue;
       }

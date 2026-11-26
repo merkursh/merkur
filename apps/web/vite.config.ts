@@ -190,6 +190,10 @@ export default defineConfig(({ command }) => {
           __dirname,
           '../../packages/shared/src/e2e-wasm-runtime.ts',
         ),
+        '@merkur/shared/secret-entries': resolve(
+          __dirname,
+          '../../packages/shared/src/secret-entries.ts',
+        ),
         '@merkur/shared/recovery-outcome': resolve(
           __dirname,
           '../../packages/shared/src/recovery-outcome.ts',

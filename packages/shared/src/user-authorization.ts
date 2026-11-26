@@ -21,6 +21,14 @@ export const USER_DELEGATION_LIFETIME_MS = 30 * 24 * 60 * 60 * 1_000;
 export const USER_ROOT_INITIAL_EPOCH = 1;
 
 export const USER_DELEGATION_CONTEXT = TEXT_ENCODER.encode('merkur-browser-delegation');
+/**
+ * What a browser delegate signs a secret delivery under. Without it a server,
+ * which holds every box's delivery key, could seal an environment of its own
+ * and have a box's shells run it.
+ */
+const SECRET_DELIVERY_AUTHORIZATION_CONTEXT = TEXT_ENCODER.encode(
+  'merkur-secret-delivery-authorization',
+);
 export const SESSION_DELEGATION_CONTEXT = TEXT_ENCODER.encode('merkur-session-delegation');
 export const DAEMON_BINDING_CONTEXT = TEXT_ENCODER.encode('merkur-daemon-binding');
 export const DELEGATION_REVOCATION_CONTEXT = TEXT_ENCODER.encode('merkur-delegation-revocation');
@@ -403,6 +411,211 @@ export function verifyDaemonBinding(
       : null;
   } catch {
     return null;
+  }
+}
+
+/**
+ * Whether the daemon identity `identityPublicKey`/`identityP256PublicKey`
+ * announced `deliveryKey` as daemon `daemonId`'s secret delivery key: both
+ * identity signatures, and a valid ML-KEM-1024 key (`merkur-e2e`'s
+ * `secret_delivery`). Inputs are base64url as the control link carries them.
+ */
+export function verifySecretDeliveryKey(
+  daemonId: string,
+  identityPublicKey: string,
+  identityP256PublicKey: string,
+  deliveryKey: {
+    readonly publicKey: string;
+    readonly signature: string;
+    readonly p256Signature: string;
+  },
+): boolean {
+  try {
+    return e2eWasm().verifySecretDeliveryKey(
+      requireBase64Url(identityPublicKey, USER_AUTHORIZATION_PUBLIC_KEY_BYTES, 'identity key'),
+      requireBase64Url(identityP256PublicKey, 65, 'identity P-256 key'),
+      daemonId,
+      requireBase64Url(deliveryKey.publicKey, 1_568, 'delivery key'),
+      requireBase64Url(deliveryKey.signature, USER_AUTHORIZATION_SIGNATURE_BYTES, 'signature'),
+      requireBase64Url(deliveryKey.p256Signature, 64, 'P-256 signature'),
+    );
+  } catch (error) {
+    // A field of the wrong length or encoding is a key that does not verify.
+    if (error instanceof Error) return false;
+    throw error;
+  }
+}
+
+/**
+ * The delivery key of a machine this account's root bound, once every link
+ * holds: the root signed a binding of `daemonId` to exactly this identity, for
+ * this account and origin, and that identity announced the key. `null` on any
+ * break, so a server cannot substitute a key of its own.
+ */
+export function verifiedSecretDeliveryKey(
+  target: {
+    readonly daemonId: string;
+    readonly identityPublicKey: string;
+    readonly identityP256PublicKey: string;
+    readonly daemonBinding: string;
+    readonly deliveryKey: {
+      readonly publicKey: string;
+      readonly signature: string;
+      readonly p256Signature: string;
+    };
+  },
+  account: {
+    readonly userId: string;
+    readonly rootPublicKey: Uint8Array;
+    readonly serverOrigin: string;
+  },
+): Uint8Array | null {
+  try {
+    const binding = parseDaemonBinding(JSON.parse(target.daemonBinding));
+    const verified = verifyDaemonBinding(binding, account.rootPublicKey, {
+      userId: account.userId,
+      rootKeyCommitment: deriveUserRootKeyCommitment(account.rootPublicKey),
+      daemonId: target.daemonId,
+      daemonIdentityKeyCommitment: deriveDaemonIdentityKeyCommitment(
+        requireBase64Url(
+          target.identityPublicKey,
+          USER_AUTHORIZATION_PUBLIC_KEY_BYTES,
+          'identity key',
+        ),
+        requireBase64Url(target.identityP256PublicKey, 65, 'identity P-256 key'),
+      ),
+      serverOrigin: account.serverOrigin,
+      linkClaimId: binding.linkClaimId,
+      issuedAt: binding.issuedAt,
+    });
+    if (
+      verified === null ||
+      !verifySecretDeliveryKey(
+        target.daemonId,
+        target.identityPublicKey,
+        target.identityP256PublicKey,
+        target.deliveryKey,
+      )
+    ) {
+      return null;
+    }
+    return requireBase64Url(target.deliveryKey.publicKey, 1_568, 'delivery key');
+  } catch (error) {
+    // A malformed binding or key is a chain that does not hold.
+    if (error instanceof Error) return null;
+    throw error;
+  }
+}
+
+/** Seals `plaintext` to a verified delivery key, for that daemon and delivery version. */
+export function sealSecretDelivery(
+  deliveryKey: Uint8Array,
+  daemonId: string,
+  version: number,
+  plaintext: Uint8Array,
+): Uint8Array {
+  const randomness = crypto.getRandomValues(new Uint8Array(32));
+  return e2eWasm().sealSecretDelivery(deliveryKey, daemonId, version, plaintext, randomness);
+}
+
+/**
+ * The delivery a delegate signs: `len||daemon id || u64be(version) ||
+ * SHA-512(sealed)`, so the signature covers exactly one delivery, to one box,
+ * at one version.
+ */
+function secretDeliveryAuthorizationMessage(
+  daemonId: string,
+  version: number,
+  sealed: Uint8Array,
+): Uint8Array {
+  requireId(daemonId, 'daemon id');
+  if (!Number.isSafeInteger(version) || version < 1) {
+    throw new Error('secret delivery version must be a positive integer');
+  }
+  const id = TEXT_ENCODER.encode(daemonId);
+  const header = new Uint8Array(16);
+  const view = new DataView(header.buffer);
+  view.setBigUint64(0, BigInt(id.byteLength));
+  view.setBigUint64(8, BigInt(version));
+  return concatBytes(header.subarray(0, 8), id, header.subarray(8), e2eWasm().sha512(sealed));
+}
+
+/** How a browser vouches for a delivery: its delegation, and its delegate's signature. */
+export interface SecretDeliveryAuthorization {
+  /** The delegation certificate, serialized (`serializeUserDelegationCertificate`). */
+  readonly certificate: string;
+  readonly signature: string;
+}
+
+/** The delegate's signature over one delivery, base64url. */
+export function signSecretDelivery(
+  delegateKey: MlDsa87SigningKey,
+  daemonId: string,
+  version: number,
+  sealed: Uint8Array,
+  signingEntropy?: Uint8Array,
+): string {
+  return encodeBase64Url(
+    signBytes(
+      secretDeliveryAuthorizationMessage(daemonId, version, sealed),
+      delegateKey,
+      SECRET_DELIVERY_AUTHORIZATION_CONTEXT,
+      signingEntropy,
+    ),
+  );
+}
+
+/**
+ * Whether a browser of this daemon's account sealed this delivery: a
+ * delegation the account root signed, for this account, origin and root
+ * epoch, valid now and not revoked, whose delegate signed exactly this
+ * delivery. Every value but the delivery itself comes from the daemon's own
+ * config, never from the server.
+ */
+export function verifySecretDeliveryAuthorization(
+  authorization: SecretDeliveryAuthorization,
+  delivery: { readonly daemonId: string; readonly version: number; readonly sealed: Uint8Array },
+  authority: {
+    readonly rootPublicKey: Uint8Array;
+    readonly userId: string;
+    readonly serverOrigin: string;
+    readonly rootEpoch: number;
+    readonly nowMs: number;
+    readonly revokedDelegationIds: ReadonlySet<string>;
+  },
+): boolean {
+  let value: unknown;
+  try {
+    value = JSON.parse(authorization.certificate);
+  } catch (error) {
+    if (error instanceof SyntaxError) return false;
+    throw error;
+  }
+  const certificate = verifyUserDelegationCertificate(value, authority.rootPublicKey, {
+    userId: authority.userId,
+    rootKeyCommitment: deriveUserRootKeyCommitment(authority.rootPublicKey),
+    serverOrigin: authority.serverOrigin,
+    rootEpoch: authority.rootEpoch,
+    nowMs: authority.nowMs,
+  });
+  if (certificate === null || authority.revokedDelegationIds.has(certificate.delegationId)) {
+    return false;
+  }
+  try {
+    return e2eWasm().mlDsa87Verify(
+      requireBase64Url(
+        certificate.delegatePublicKey,
+        USER_AUTHORIZATION_PUBLIC_KEY_BYTES,
+        'delegate public key',
+      ),
+      SECRET_DELIVERY_AUTHORIZATION_CONTEXT,
+      secretDeliveryAuthorizationMessage(delivery.daemonId, delivery.version, delivery.sealed),
+      requireBase64Url(authorization.signature, USER_AUTHORIZATION_SIGNATURE_BYTES, 'signature'),
+    );
+  } catch (error) {
+    // A malformed signature, key or delivery is a delivery no delegate signed.
+    if (error instanceof Error) return false;
+    throw error;
   }
 }
 

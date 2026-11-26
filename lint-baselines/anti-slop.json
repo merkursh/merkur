@@ -493,7 +493,6 @@
     "require-safety-comment-for-type-assertion": 3
   },
   "apps/server/src/services/daemon-control-service.ts": {
-    "no-conditional-empty-object-spread": 1,
     "no-literal-timer-delay": 1,
     "no-manual-tag-comparison": 7,
     "no-manual-tagged-construction": 6,

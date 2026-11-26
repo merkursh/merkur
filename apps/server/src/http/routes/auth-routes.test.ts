@@ -1146,6 +1146,7 @@ function createApp(
       disconnect: () => Effect.die('unexpected disconnect'),
       pushRevocationGeneration: () => Effect.die('unexpected push'),
       pushTelemetryChanged: () => Effect.die('unexpected push'),
+      pushSecretsChanged: () => Effect.die('unexpected push'),
       startSession: () => Effect.die('unexpected start'),
       registerTraversal: () => Effect.die('unexpected traversal registration'),
       cancelSession: () => Effect.die('unexpected cancel'),

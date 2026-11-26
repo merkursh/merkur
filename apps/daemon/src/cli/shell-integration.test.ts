@@ -12,6 +12,12 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 
+import {
+  renderFishSecrets,
+  renderPosixSecrets,
+  type SecretEntry,
+} from '@merkur/shared/secret-entries';
+
 import { linkTestExecutable } from '../../../../scripts/test-executables';
 import { renderShellIntegrationSnippet } from './shell-integration';
 
@@ -138,7 +144,14 @@ describe('fish merkur launcher', () => {
         }
         const snippet = join(dir, 'snippet.fish');
         // Launching the local client does not require a daemon prompt token.
-        writeFileSync(snippet, renderShellIntegrationSnippet('fish', join(dir, 'absent-token')));
+        writeFileSync(
+          snippet,
+          renderShellIntegrationSnippet(
+            'fish',
+            join(dir, 'absent-token'),
+            join(dir, 'absent-secrets'),
+          ),
+        );
         for (const command of [
           '',
           'login',
@@ -203,7 +216,14 @@ describe('fish merkur launcher', () => {
       const dir = mkdtempSync(join(tmpdir(), 'merkur-fish-popup-snippet-'));
       try {
         const snippet = join(dir, 'snippet.fish');
-        writeFileSync(snippet, renderShellIntegrationSnippet('fish', join(dir, 'absent-token')));
+        writeFileSync(
+          snippet,
+          renderShellIntegrationSnippet(
+            'fish',
+            join(dir, 'absent-token'),
+            join(dir, 'absent-secrets'),
+          ),
+        );
         const bin = join(dir, 'bin');
         mkdirSync(bin);
         const result = await run({
@@ -237,7 +257,11 @@ type Shell = (typeof SHELLS)[number];
 describe('renderShellIntegrationSnippet', () => {
   for (const shell of SHELLS) {
     test(`${shell} wraps prompt markers for tmux passthrough`, () => {
-      const snippet = renderShellIntegrationSnippet(shell, '/home/dev/.merkur/shell-token');
+      const snippet = renderShellIntegrationSnippet(
+        shell,
+        '/home/dev/.merkur/shell-token',
+        '/home/dev/.merkur/secrets.env',
+      );
       expect(snippet).toContain('\\033Ptmux;\\033\\033]133;%s\\a');
     });
   }
@@ -245,11 +269,50 @@ describe('renderShellIntegrationSnippet', () => {
   test('the token is read from the given path and never embedded', () => {
     // An rc file is long-lived and often version-controlled, so a snippet
     // carrying the value would keep serving a token the daemon had replaced.
-    const snippet = renderShellIntegrationSnippet('bash', '/home/dev/.merkur/shell-token');
+    const snippet = renderShellIntegrationSnippet(
+      'bash',
+      '/home/dev/.merkur/shell-token',
+      '/home/dev/.merkur/secrets.env',
+    );
 
     expect(snippet).toContain('/home/dev/.merkur/shell-token');
     expect(snippet).toContain('MERKUR_SHELL_TOKEN');
   });
+});
+
+describe('delivered secrets', () => {
+  for (const shell of SHELLS) {
+    test(`${shell} exports what the secrets file holds, and starts without one`, async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'merkur-shell-secrets-'));
+      const secrets = join(dir, 'secrets');
+      const entries: SecretEntry[] = [['MERKUR_SECRET_PROBE', "it's\\ there"]];
+      writeFileSync(
+        secrets,
+        shell === 'fish' ? renderFishSecrets(entries) : renderPosixSecrets(entries),
+      );
+      const read = async (secretsPath: string): Promise<string> => {
+        const snippet = join(dir, `snippet.${shell}`);
+        writeFileSync(
+          snippet,
+          renderShellIntegrationSnippet(shell, join(dir, 'absent-token'), secretsPath),
+        );
+        const child = Bun.spawn(
+          [
+            requiredShellTool(shell),
+            ...INTERPRETER_ARGS[shell],
+            '-c',
+            `source "${snippet}"; printf %s "$MERKUR_SECRET_PROBE"`,
+          ],
+          { stdout: 'pipe', stderr: 'pipe', env: shellEnvironment(join(dir, 'bin'), dir) },
+        );
+        const output = await new Response(child.stdout).text();
+        expect(await child.exited).toBe(0);
+        return output;
+      };
+      expect(await read(secrets)).toBe("it's\\ there");
+      expect(await read(join(dir, 'absent-secrets'))).toBe('');
+    });
+  }
 });
 
 /**
@@ -290,7 +353,10 @@ async function tmuxCalls(
   writeFileSync(tokenPath, 'f'.repeat(32));
 
   const snippet = join(dir, `snippet.${shell}`);
-  writeFileSync(snippet, renderShellIntegrationSnippet(shell, tokenPath));
+  writeFileSync(
+    snippet,
+    renderShellIntegrationSnippet(shell, tokenPath, join(dir, 'absent-secrets')),
+  );
 
   const log = join(dir, 'tmux.log');
   const bin = join(dir, 'bin');

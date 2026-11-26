@@ -9,6 +9,13 @@ const ML_KEM_1024_ENCAPSULATION_KEY_BYTES = 1_568;
 const ML_DSA_87_PUBLIC_KEY_BYTES = 2_592;
 const ML_DSA_87_SIGNATURE_BYTES = 4_627;
 const AUTHORIZATION_HASH_BYTES = 64;
+const ML_KEM_1024_CIPHERTEXT_BYTES = 1_568;
+const P256_SIGNATURE_BYTES = 64;
+/** `SECRET_DELIVERY_PLAINTEXT_MAX_BYTES` in `merkur-e2e`: one box's whole environment. */
+export const SECRET_DELIVERY_PLAINTEXT_MAX_BYTES = 8_192;
+const SECRET_DELIVERY_TAG_BYTES = 16;
+const SECRET_DELIVERY_MIN_BYTES = ML_KEM_1024_CIPHERTEXT_BYTES + SECRET_DELIVERY_TAG_BYTES;
+const SECRET_DELIVERY_MAX_BYTES = SECRET_DELIVERY_MIN_BYTES + SECRET_DELIVERY_PLAINTEXT_MAX_BYTES;
 const AUTHORIZATION_NONCE_BYTES = 32;
 const USER_DELEGATION_LIFETIME_MS = 30 * 24 * 60 * 60 * 1_000;
 const UTF8_ENCODER = new TextEncoder();
@@ -252,7 +259,42 @@ export interface DaemonControlTelemetryMessage {
   readonly enabled: boolean;
 }
 
+/**
+ * The box's environment, sealed in the browser to this daemon's delivery key
+ * for `deliveryVersion` (`merkur-e2e`'s `secret_delivery`). The server holds
+ * the latest one per daemon and sends it after `registered` and whenever it
+ * changes; the daemon opens it only when `deliveryVersion` is newer than the
+ * last it applied, so a replayed older delivery changes nothing.
+ */
+export interface DaemonControlSecretsMessage {
+  readonly type: 'secrets';
+  readonly version: typeof DAEMON_CONTROL_PROTOCOL_VERSION;
+  readonly deliveryVersion: number;
+  readonly sealed: string;
+  /**
+   * The sealing browser's delegation certificate (serialized) and its
+   * delegate's ML-DSA-87 signature over this delivery. The daemon verifies
+   * both against its own root before opening anything: the server holds every
+   * box's delivery key and must not be able to write a box's environment.
+   */
+  readonly certificate: string;
+  readonly signature: string;
+}
+
+/**
+ * A frame that names itself a `secrets` delivery but does not parse as one.
+ * The daemon refuses it on its own rather than dropping the control link: the
+ * server re-sends the latest delivery after every registration, so a link
+ * dropped over one would never stay up. The server never sends this shape.
+ */
+export interface DaemonControlUnreadableSecretsMessage {
+  readonly type: 'secrets_unreadable';
+  readonly version: typeof DAEMON_CONTROL_PROTOCOL_VERSION;
+}
+
 export type DaemonControlServerMessage =
+  | DaemonControlSecretsMessage
+  | DaemonControlUnreadableSecretsMessage
   | DaemonControlTraversalRegisterMessage
   | DaemonControlRegisteredMessage
   | DaemonControlTelemetryMessage
@@ -293,7 +335,31 @@ export type DaemonControlCommandAckMessage =
   | DaemonControlCommandAcceptedMessage
   | DaemonControlCommandRejectedMessage;
 
-export type DaemonControlDaemonMessage = DaemonControlCommandAckMessage;
+/**
+ * The daemon's secret delivery key, announced after every `registered`: the
+ * ML-KEM-1024 encapsulation key and its identity's ML-DSA-87 and P-256
+ * signatures over `len||daemon id || key` under `merkur-secret-delivery-key`.
+ * A custody whose secret never leaves its chip has no such key and sends none.
+ */
+export interface DaemonControlSecretKeyMessage {
+  readonly type: 'secret_key';
+  readonly version: typeof DAEMON_CONTROL_PROTOCOL_VERSION;
+  readonly publicKey: string;
+  readonly signature: string;
+  readonly p256Signature: string;
+}
+
+/** The delivery version the daemon has opened and written for its shells. */
+export interface DaemonControlSecretsAppliedMessage {
+  readonly type: 'secrets_applied';
+  readonly version: typeof DAEMON_CONTROL_PROTOCOL_VERSION;
+  readonly deliveryVersion: number;
+}
+
+export type DaemonControlDaemonMessage =
+  | DaemonControlCommandAckMessage
+  | DaemonControlSecretKeyMessage
+  | DaemonControlSecretsAppliedMessage;
 
 const REGISTERED_KEYS = [
   'type',
@@ -389,6 +455,20 @@ const DELEGATION_REVOKE_KEYS = [
   'traceparent',
 ] as const;
 const SUPERSEDED_KEYS = ['type', 'version'] as const;
+const SECRETS_KEYS = [
+  'type',
+  'version',
+  'deliveryVersion',
+  'sealed',
+  'certificate',
+  'signature',
+] as const;
+/** The highest delivery version: browsers seal it as a 32-bit count. */
+const MAX_SECRET_DELIVERY_VERSION = 4_294_967_295;
+/** A serialized delegation certificate: about 10 KB, bounded by its own fields' limits. */
+const MAX_DELEGATION_CERTIFICATE_CHARS = 16_384;
+const SECRET_KEY_KEYS = ['type', 'version', 'publicKey', 'signature', 'p256Signature'] as const;
+const SECRETS_APPLIED_KEYS = ['type', 'version', 'deliveryVersion'] as const;
 const COMMAND_ACCEPTED_KEYS = ['type', 'version', 'commandId', 'status'] as const;
 const COMMAND_REJECTED_KEYS = ['type', 'version', 'commandId', 'status', 'reason'] as const;
 const SESSION_OFFER_KEYS = [
@@ -433,6 +513,27 @@ export function parseDaemonControlServerMessage(raw: unknown): DaemonControlServ
         : null;
       return release === null ? null : createDaemonControlReleaseStagedMessage(release);
     }
+    case 'secrets': {
+      const deliveryVersion = readPositiveSafeInteger(decoded.deliveryVersion);
+      const certificate = readIdentifier(decoded.certificate, MAX_DELEGATION_CERTIFICATE_CHARS);
+      return hasExactKeys(decoded, SECRETS_KEYS) &&
+        deliveryVersion !== null &&
+        deliveryVersion <= MAX_SECRET_DELIVERY_VERSION &&
+        certificate !== null &&
+        isCanonicalBase64UrlBytes(decoded.signature, ML_DSA_87_SIGNATURE_BYTES) &&
+        isCanonicalBase64UrlBytesWithin(
+          decoded.sealed,
+          SECRET_DELIVERY_MIN_BYTES,
+          SECRET_DELIVERY_MAX_BYTES,
+        )
+        ? createDaemonControlSecretsMessage(
+            deliveryVersion,
+            decoded.sealed,
+            certificate,
+            decoded.signature,
+          )
+        : { type: 'secrets_unreadable', version: DAEMON_CONTROL_PROTOCOL_VERSION };
+    }
     case 'superseded':
       return hasExactKeys(decoded, SUPERSEDED_KEYS)
         ? {
@@ -451,6 +552,24 @@ export function parseDaemonControlDaemonMessage(raw: unknown): DaemonControlDaem
     return null;
   }
 
+  if (decoded.type === 'secret_key') {
+    return hasExactKeys(decoded, SECRET_KEY_KEYS) &&
+      isCanonicalBase64UrlBytes(decoded.publicKey, ML_KEM_1024_ENCAPSULATION_KEY_BYTES) &&
+      isCanonicalBase64UrlBytes(decoded.signature, ML_DSA_87_SIGNATURE_BYTES) &&
+      isCanonicalBase64UrlBytes(decoded.p256Signature, P256_SIGNATURE_BYTES)
+      ? createDaemonControlSecretKeyMessage(
+          decoded.publicKey,
+          decoded.signature,
+          decoded.p256Signature,
+        )
+      : null;
+  }
+  if (decoded.type === 'secrets_applied') {
+    const deliveryVersion = readPositiveSafeInteger(decoded.deliveryVersion);
+    return hasExactKeys(decoded, SECRETS_APPLIED_KEYS) && deliveryVersion !== null
+      ? createDaemonControlSecretsAppliedMessage(deliveryVersion)
+      : null;
+  }
   if (decoded.type !== 'command_ack') {
     return null;
   }
@@ -711,6 +830,42 @@ export function createDaemonControlCommandAckMessage(
         status: 'rejected',
         reason: result.reason,
       };
+}
+
+export function createDaemonControlSecretsMessage(
+  deliveryVersion: number,
+  sealed: string,
+  certificate: string,
+  signature: string,
+): DaemonControlSecretsMessage {
+  return {
+    type: 'secrets',
+    version: DAEMON_CONTROL_PROTOCOL_VERSION,
+    deliveryVersion,
+    sealed,
+    certificate,
+    signature,
+  };
+}
+
+export function createDaemonControlSecretKeyMessage(
+  publicKey: string,
+  signature: string,
+  p256Signature: string,
+): DaemonControlSecretKeyMessage {
+  return {
+    type: 'secret_key',
+    version: DAEMON_CONTROL_PROTOCOL_VERSION,
+    publicKey,
+    signature,
+    p256Signature,
+  };
+}
+
+export function createDaemonControlSecretsAppliedMessage(
+  deliveryVersion: number,
+): DaemonControlSecretsAppliedMessage {
+  return { type: 'secrets_applied', version: DAEMON_CONTROL_PROTOCOL_VERSION, deliveryVersion };
 }
 
 export function encodeDaemonControlMessage(
@@ -1110,7 +1265,19 @@ function parseSessionOffer(value: unknown): DaemonControlSessionOffer | null {
 }
 
 function isCanonicalBase64UrlBytes(value: unknown, expectedBytes: number): value is string {
+  return isCanonicalBase64UrlBytesWithin(value, expectedBytes, expectedBytes);
+}
+
+/** Canonical unpadded base64url of `minBytes` to `maxBytes` bytes. */
+function isCanonicalBase64UrlBytesWithin(
+  value: unknown,
+  minBytes: number,
+  maxBytes: number,
+): value is string {
   if (typeof value !== 'string' || !/^[A-Za-z0-9_-]+$/.test(value)) return false;
+  // Four characters carry three bytes, so the length bounds the decode before it runs.
+  const bytes = Math.floor((value.length * 3) / 4);
+  if (bytes < minBytes || bytes > maxBytes) return false;
   try {
     const remainder = value.length % 4;
     if (remainder === 1) return false;
@@ -1118,7 +1285,7 @@ function isCanonicalBase64UrlBytes(value: unknown, expectedBytes: number): value
       value.replaceAll('-', '+').replaceAll('_', '/') + '='.repeat((4 - remainder) % 4);
     const decoded = atob(padded);
     const canonical = btoa(decoded).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/u, '');
-    return decoded.length === expectedBytes && canonical === value;
+    return decoded.length === bytes && canonical === value;
   } catch {
     return false;
   }
@@ -1260,12 +1427,13 @@ function readTraceparent(value: unknown): string | null {
   return null;
 }
 
-function readIdentifier(value: unknown): string | null {
+/** Non-empty text of at most `maxBytes` UTF-8 bytes, with no control characters. */
+function readIdentifier(value: unknown, maxBytes = MAX_IDENTIFIER_BYTES): string | null {
   if (typeof value !== 'string' || value.length === 0) {
     return null;
   }
   const byteLength = UTF8_ENCODER.encode(value).byteLength;
-  if (byteLength > MAX_IDENTIFIER_BYTES || containsControlCharacter(value)) {
+  if (byteLength > maxBytes || containsControlCharacter(value)) {
     return null;
   }
   return value;

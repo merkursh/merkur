@@ -105,6 +105,16 @@ Run inside a Merkur terminal. The viewer asks you to approve opening the URL.`,
 
 Add the command for your shell to its startup file.`,
   },
+  env: {
+    description: 'Print the secrets delivered to this machine, for an open shell.',
+    usage: 'merkur env [bash|zsh|fish]',
+    body: `EXAMPLES
+  eval "$(merkur env)"
+  merkur env fish | source
+
+New terminals load the secrets on their own. A secret profile reaches a box
+from Settings → Secrets in the browser.`,
+  },
   profile: {
     description: 'Record what this machine does for one live session.',
     usage: 'merkur profile sessions | record [--session <id>|current] [--seconds <n>] [--cpu]',
@@ -171,6 +181,7 @@ TOOLS
   open <url>         Request a URL in the connected viewer
   profile            Record native traces of a live session
   shell-integration  Print integration for bash, zsh, or fish
+  env                Print delivered secrets for an open shell
   version            Print the build version
   release-key        Print the trusted release key fingerprint
   licenses           Print license and dependency notices

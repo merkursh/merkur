@@ -99,6 +99,14 @@ export interface Daemons {
   last_seen: number | null;
   name: string;
   platform: string;
+  secret_applied_version: Generated<number>;
+  secret_delivery: string | null;
+  secret_delivery_certificate: string | null;
+  secret_delivery_signature: string | null;
+  secret_delivery_version: Generated<number>;
+  secret_key: string | null;
+  secret_key_p256_signature: string | null;
+  secret_key_signature: string | null;
   user_id: string;
   version: string | null;
 }
@@ -171,6 +179,16 @@ export interface RefreshTokens {
   user_id: string;
 }
 
+export interface SecretProfiles {
+  ciphertext: string;
+  created_at: number;
+  id: string;
+  nonce: string;
+  updated_at: number;
+  user_id: string;
+  version: number;
+}
+
 export interface SnapshotRemovals {
   requested_at: number;
   snapshot_id: string;
@@ -212,6 +230,7 @@ export interface DB {
   notification_outbox: NotificationOutbox;
   push_subscriptions: PushSubscriptions;
   refresh_tokens: RefreshTokens;
+  secret_profiles: SecretProfiles;
   snapshot_removals: SnapshotRemovals;
   users: Users;
 }
