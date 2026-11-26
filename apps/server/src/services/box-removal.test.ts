@@ -58,6 +58,7 @@ async function drain(refuse: ReadonlySet<string> = new Set()) {
   const logger: Logger = { info: push, warn: push, error: push };
   const boxHost: BoxHostService = {
     openHostIds: () => Effect.succeed(['host-a', 'host-b']),
+    freeThreads: () => Effect.succeed(16),
     createLinked: () => Effect.die(new Error('unexpected createLinked')),
     start: () => Effect.die(new Error('unexpected start')),
     saveSnapshot: () => Effect.die(new Error('unexpected saveSnapshot')),

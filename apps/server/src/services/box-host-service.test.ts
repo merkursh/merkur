@@ -328,3 +328,21 @@ test('a linked box relays the browser ciphertext and takes back only a sealed co
     fetchSpy.mockRestore();
   }
 });
+
+test("a host's room is its unreserved threads, and an answer of any other shape is refused", async () => {
+  const answers: unknown[] = [
+    { threads: { total: 30, reserved: 12 }, memoryBytes: { total: 1, reserved: 0 } },
+    { threads: { total: 30 } },
+  ];
+  const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(
+    Object.assign(async () => Response.json(answers.shift()), { preconnect: fetch.preconnect }),
+  );
+  try {
+    const service = createBoxHostService(options);
+    expect(await Effect.runPromise(service.freeThreads('host-a'))).toBe(18);
+    const malformed = await Effect.runPromise(Effect.result(service.freeThreads('host-a')));
+    expect(Result.isFailure(malformed)).toBe(true);
+  } finally {
+    fetchSpy.mockRestore();
+  }
+});

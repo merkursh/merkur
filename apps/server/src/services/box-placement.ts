@@ -79,11 +79,37 @@ export interface PlacedBox {
 }
 
 /**
- * Creates a linked box on the first open host, in placement order, that
- * admits it: a host's own admission is the signal, and its `box_capacity`
- * refusal is given before it creates anything, so the next host is asked. A
- * box from a snapshot can only be created on that snapshot's host, and not
- * once that host is closed. With no host to ask, box hosting is unavailable.
+ * The open hosts, the one with the most unreserved threads first, as each
+ * reports them now: new boxes spread across hosts, so each keeps room to burst,
+ * and a full host is asked last. A host that cannot report is not asked at
+ * all, since it could not create a box either; if none can, the first failure
+ * is the answer.
+ */
+const hostsByRoom = Effect.fnUntraced(function* (open: readonly string[]) {
+  const boxHosts = yield* BoxHostServiceTag;
+  const reports = yield* Effect.forEach(
+    open,
+    (hostId) =>
+      boxHosts.freeThreads(hostId).pipe(
+        Effect.map((free) => ({ hostId, free })),
+        Effect.result,
+      ),
+    { concurrency: 'unbounded' },
+  );
+  const answered = reports.filter(Result.isSuccess).map((report) => report.success);
+  const [failed] = reports.filter(Result.isFailure);
+  if (answered.length === 0 && failed !== undefined) return yield* Effect.fail(failed.failure);
+  // Array sort is stable, so equal room keeps the order hosts were added in.
+  return answered.sort((left, right) => right.free - left.free).map((report) => report.hostId);
+});
+
+/**
+ * Creates a linked box on the open host with the most room that admits it: a
+ * host's own admission is the signal, and its `box_capacity` refusal is given
+ * before it creates anything, so the next host is asked. A box from a snapshot
+ * can only be created on that snapshot's host, which takes it even once
+ * closed, so closing a host strands no snapshot. With no host to ask, box
+ * hosting is unavailable.
  *
  * Any other failure may have left a box on the host it was asked of, so that
  * box is queued for removal and keeps its name until the host confirms it is
@@ -103,10 +129,10 @@ export function createPlacedBox(
   return Effect.gen(function* () {
     const db = yield* DatabaseService;
     const boxHosts = yield* BoxHostServiceTag;
-    const open = yield* boxHosts.openHostIds();
-    const snapshotHost = box.snapshot?.hostId;
     const candidates =
-      snapshotHost === undefined ? open : open.filter((hostId) => hostId === snapshotHost);
+      box.snapshot === null
+        ? yield* hostsByRoom(yield* boxHosts.openHostIds())
+        : [box.snapshot.hostId];
     const [first] = candidates;
     if (first === undefined) {
       return yield* new BoxHostUnconfiguredError({ operation: 'createLinked', hostId: null });

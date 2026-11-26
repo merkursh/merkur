@@ -73,6 +73,7 @@ describe('device routes', () => {
           },
           {
             openHostIds: () => Effect.succeed(['host-a']),
+            freeThreads: () => Effect.succeed(16),
             createLinked: () => Effect.die('unexpected create'),
             start: () => Effect.die('unexpected start'),
             saveSnapshot: () => Effect.die(new Error('unexpected saveSnapshot')),
@@ -119,6 +120,7 @@ describe('device routes', () => {
         },
         {
           openHostIds: () => Effect.succeed(['host-a']),
+          freeThreads: () => Effect.succeed(16),
           createLinked: (_hostId, boxId) =>
             Effect.sync(() => {
               created.push(boxId);
@@ -206,12 +208,25 @@ describe('device routes', () => {
     expect(created).toEqual(['bright-river', 'calm-harbor']);
   });
 
-  test('a new box goes to the first open host that admits it, and records that host', async () => {
+  test('a new box goes to the open host with the most room that admits it, and records it', async () => {
     const asked: string[] = [];
     const answers = new Map<string, 'capacity' | 'down' | 'ok'>();
     let open = ['host-a', 'host-b', 'host-c'];
+    // Unreserved threads each host reports; a missing one cannot report at all.
+    const free = new Map([
+      ['host-a', 4],
+      ['host-b', 20],
+      ['host-c', 12],
+    ]);
     const app = boxApp({
       openHostIds: () => Effect.sync(() => open),
+      freeThreads: (hostId) =>
+        Effect.suspend(() => {
+          const threads = free.get(hostId);
+          return threads === undefined
+            ? Effect.fail(new BoxHostError({ operation: 'capacity', message: 'unreachable' }))
+            : Effect.succeed(threads);
+        }),
       createLinked: (hostId, boxId) =>
         Effect.suspend(() => {
           asked.push(`${hostId}:${boxId}`);
@@ -235,23 +250,33 @@ describe('device routes', () => {
     const placed = () => db.selectFrom('boxes').select(['id', 'host_id']).orderBy('id').execute();
     const queued = () => db.selectFrom('box_removals').select('box_id').execute();
 
-    answers.set('host-a', 'capacity');
+    // Most room first; a refusal for capacity passes to the next.
+    answers.set('host-b', 'capacity');
     expect((await createBox(app, 'amber-field')).status).toBe(200);
-    expect(asked).toEqual(['host-a:amber-field', 'host-b:amber-field']);
-    expect(await placed()).toEqual([{ id: 'amber-field', host_id: 'host-b' }]);
+    expect(asked).toEqual(['host-b:amber-field', 'host-c:amber-field']);
+    expect(await placed()).toEqual([{ id: 'amber-field', host_id: 'host-c' }]);
+
+    // A host that cannot report its room is not asked.
+    asked.length = 0;
+    free.delete('host-b');
+    answers.delete('host-b');
+    expect((await createBox(app, 'aspen-row')).status).toBe(200);
+    expect(asked).toEqual(['host-c:aspen-row']);
+    free.set('host-b', 20);
+    answers.set('host-b', 'capacity');
 
     // Every host full: refused, and the name is free again.
-    answers.set('host-b', 'capacity');
+    answers.set('host-a', 'capacity');
     answers.set('host-c', 'capacity');
     const full = await createBox(app, 'birch-lane');
     expect(full.status).toBe(409);
     expect(await full.json()).toEqual({ error: 'box_capacity' });
-    expect((await placed()).map((row) => row.id)).toEqual(['amber-field']);
+    expect((await placed()).map((row) => row.id)).toEqual(['amber-field', 'aspen-row']);
 
     // A host that fails otherwise may have made the box: it is owed removal there.
-    answers.set('host-b', 'down');
+    answers.set('host-c', 'down');
     expect((await createBox(app, 'cedar-hill')).status).not.toBe(200);
-    expect(await placed()).toContainEqual({ id: 'cedar-hill', host_id: 'host-b' });
+    expect(await placed()).toContainEqual({ id: 'cedar-hill', host_id: 'host-c' });
     expect(await queued()).toEqual([{ box_id: 'cedar-hill' }]);
 
     // Every host closed: nothing is asked and no box is recorded.
@@ -429,6 +454,7 @@ function makeRunServerProgram(
   deviceService: DeviceService,
   boxHost: BoxHostService = {
     openHostIds: () => Effect.succeed([]),
+    freeThreads: () => Effect.succeed(16),
     createLinked: () => Effect.die('unexpected create'),
     start: () => Effect.die('unexpected start'),
     saveSnapshot: () => Effect.die(new Error('unexpected saveSnapshot')),

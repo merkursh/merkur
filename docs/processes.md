@@ -483,18 +483,22 @@ the repository variable `MERKUR_BOX_HOST_KEY`); a build without it creates no bo
 
 `boxes` records the host of every box, written before that host is asked to create it and
 deleted once the host confirms the box gone, so a box is started, saved and destroyed on the one
-host that has it, and a box with no row is on no host. A new box goes to the first open host,
-in `added_at` order, that admits it: a host refuses with `box_capacity` before creating
-anything, and the next one is asked; when every host refuses, so does the create. A host with
-`closed_at` set takes no new box and keeps serving the boxes and snapshots it has; with no open
-host, a create answers `box_host_unavailable`. A box from a snapshot is created only on the host
-that keeps the snapshot (`box_snapshots.host_id`), while that host is open. A
+host that has it, and a box with no row is on no host. A new box goes to the open host with the
+most unreserved threads, as each reports them at that moment (`GET /capacity`; ties keep the
+order hosts were added in), so boxes spread and each keeps room to burst. A host refuses with
+`box_capacity` before creating anything, and the next one is asked; when every host refuses, so
+does the create. A host that cannot report its room is not asked; when none can, or no host is
+open, a create answers `box_host_unavailable`. A host with `closed_at` set takes no new box from
+the clean image and keeps serving the boxes and snapshots it has. A box from a snapshot is
+created only on the host that keeps the snapshot (`box_snapshots.host_id`), closed or not, so
+closing a host strands no snapshot. A
 create that fails any other way may have left a box behind, so it is queued in `box_removals`
 and keeps its name until its host confirms it gone. The server makes these calls of a host:
 
 | Call | Meaning |
 | --- | --- |
 | `POST /boxes/linked` | Create a box from a name, its size (`small`, `standard` or `large`, the table `BOX_SIZE_SPECS` in `@merkur/shared/api-schema`), `snapshotId` (one of the account's snapshots to start from, or null for the clean image; a snapshot starts only a box of its own size or larger), the server origin, a link token and the browser's `linkKeyCiphertext` (ML-KEM-1024 to the box host's key, unpadded base64url). The answer's `sealedLinkCode` is the code the box's daemon printed, sealed to that ciphertext with `merkur_e2e::BoxHostKey`; only the browser opens it and approves it with the account password. |
+| `GET /capacity` | What the host can still guarantee: its threads, memory and disk, each as `total` and `reserved`. Placement reads the threads. |
 | `POST /boxes/:id/snapshots` | Save the box as snapshot `snapshotId` if its stored stream fits `allowedBytes`, the room the account has left (the server's to know). The answer is the snapshot's `size` and `bytes`; a larger one answers `snapshot_too_large` with both figures and nothing is kept. |
 | `GET /snapshots` | Every snapshot the host keeps, with whether each is copied off the host yet. |
 | `DELETE /snapshots/:id` | Delete a snapshot on the host and in its off-host store. An exact 404 means it is already gone. |

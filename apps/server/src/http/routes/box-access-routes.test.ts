@@ -59,6 +59,7 @@ function makeApp(signedInAs: string | null) {
   };
   const boxHost: BoxHostService = {
     openHostIds: () => Effect.succeed(['host-a']),
+    freeThreads: () => Effect.succeed(16),
     createLinked: (_hostId, boxId) =>
       Effect.sync(() => {
         createdBoxes.push(boxId);

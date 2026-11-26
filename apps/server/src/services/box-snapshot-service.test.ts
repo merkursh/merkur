@@ -69,6 +69,7 @@ function fakeHost(): FakeHost {
   const unexpected = () => Effect.die(new Error('unexpected box host call'));
   const service: BoxHostService = {
     openHostIds: () => Effect.succeed(['host-a']),
+    freeThreads: () => Effect.succeed(16),
     createLinked: unexpected,
     start: unexpected,
     remove: unexpected,

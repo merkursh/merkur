@@ -109,6 +109,7 @@ describe('account deletion sweep', () => {
         ),
         Effect.provideService(BoxHostServiceTag, {
           openHostIds: () => Effect.succeed(['host-a']),
+          freeThreads: () => Effect.succeed(16),
           createLinked: unexpected('createLinked'),
           start: unexpected('start'),
           saveSnapshot: () => Effect.die(new Error('unexpected saveSnapshot')),
@@ -155,6 +156,7 @@ describe('account deletion sweep', () => {
     let refuse = true;
     const host: BoxHostService = {
       openHostIds: () => Effect.succeed(['host-a']),
+      freeThreads: () => Effect.succeed(16),
       createLinked: unexpected('createLinked'),
       start: unexpected('start'),
       saveSnapshot: () => Effect.die(new Error('unexpected saveSnapshot')),

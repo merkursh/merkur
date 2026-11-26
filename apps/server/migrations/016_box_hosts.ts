@@ -8,8 +8,8 @@ import type { DatabaseSchema } from '../src/db/types';
  * `box_hosts` is the list a new box is placed from: an operator adds a host by
  * inserting its id, origin and TLS certificate, as with every other operator
  * decision, and closes it to new boxes by stamping `closed_at`; a closed host
- * keeps serving the boxes and snapshots it has. Placement asks open hosts in
- * `added_at` order. The certificate is the host's own self-signed one, and
+ * keeps serving the boxes and snapshots it has, and still takes boxes made
+ * from its own snapshots. The certificate is the host's own self-signed one, and
  * the only one the server accepts from it, so no CA or DNS name stands between
  * the server and a host. A host's bearer token is derived from the server's
  * `BOX_HOST_TOKEN_KEY` over the id, origin and certificate together: no secret

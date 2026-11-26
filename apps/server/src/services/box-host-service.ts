@@ -54,6 +54,16 @@ const isSnapshotTooLarge = compileCheck(
   }),
 );
 
+/** The part of a host's `/capacity` answer placement reads: guaranteed vCPUs. */
+const isHostCapacity = compileCheck(
+  t.Object({
+    threads: t.Object({
+      total: t.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
+      reserved: t.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
+    }),
+  }),
+);
+
 const isHostSnapshot = compileCheck(
   t.Object({
     id: t.String(),
@@ -83,8 +93,12 @@ const SEALED_LINK_CODE = /^[A-Za-z0-9_-]{23,363}$/u;
  * adds is used from its insert on.
  */
 export interface BoxHostService {
-  /** The hosts a new box may go to, in placement order: every host not closed. */
+  /** The hosts a new box may go to, in the order they were added: every host not closed. */
   openHostIds(): Effect.Effect<readonly string[], InfrastructureError>;
+  /** Threads the host can still guarantee a new box, as it reports them now. */
+  freeThreads(
+    hostId: string,
+  ): Effect.Effect<number, BoxHostError | BoxHostUnconfiguredError | InfrastructureError>;
   createLinked(
     hostId: string,
     boxId: string,
@@ -316,6 +330,16 @@ export function createBoxHostService(options: BoxHostOptions): BoxHostService {
           }
           return Effect.succeed({ boxId, sealedLinkCode });
         }),
+      );
+    },
+
+    freeThreads(hostId) {
+      return request(hostId, 'capacity', '/capacity', { method: 'GET' }).pipe(
+        Effect.flatMap((body) =>
+          isHostCapacity(body)
+            ? Effect.succeed(Math.max(0, body.threads.total - body.threads.reserved))
+            : new BoxHostError({ operation: 'capacity', message: 'box host returned no capacity' }),
+        ),
       );
     },
 
