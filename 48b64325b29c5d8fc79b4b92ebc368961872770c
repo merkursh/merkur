@@ -1,0 +1,36 @@
+Security-Review-Diff: sha256:b572591b6c63d2408e29521354ff2b20aae76242df0cc9a2b4997527c7008809
+
+# Security review: box snapshots
+
+Scope: box snapshots across the public repository (server routes, snapshot service, migration 014,
+box-host client, web) and boxd (merkur-box). The one gated path is
+`apps/server/src/services/auth-service.ts`: account purge reads the account's snapshot ids and
+queues them in `snapshot_removals` in the same transaction that deletes the user row. Correct:
+foreign keys are enforced, so a save that finishes after erasure fails its record and is queued.
+
+Reviewed in two passes by a fresh read-only agent given the diffs; findings and their fixes:
+
+1. High, orphan snapshot from an abandoned/timed-out/crashed save (bypassed the allowance,
+   survived erasure). Fixed: a reserved row is written before boxd is asked (acquireUseRelease,
+   so reserve and release cannot be split by interruption); any failure or interruption deletes
+   the row and queues the id; maintenance releases reservations no running save owns, deleting
+   with RETURNING and queuing only the rows actually released, so a save that finished in between
+   is never queued. Operator accounts reserve nothing (no overflow of usedBytes).
+2. Medium→high, a restored box ran (and could link permanently) with the source box's identity.
+   Fixed: every box gets a fresh `user.merkur.identity-epoch`; the image's root guard deletes the
+   inherited identity and rotating sign-ins when the epoch changed, as the daemon unit's
+   ExecStartPre and, synchronously, from boxd before `merkur link`; flock serializes the two;
+   fails closed; an image without the guard cannot link.
+3. Medium, unencrypted dataset would upload plaintext. Fixed: boxd refuses to start unless the
+   dataset reports encryption and keystatus=available.
+4. Medium, dry-run size is an estimate; exact-length check looped uploads. Fixed: the stored
+   length becomes the size, on boxd and on the server. Residual: an account can exceed its
+   allowance by the estimate's error, bounded.
+5. Low, empty home made the wipe a no-op. Fixed in the guard.
+
+Checked and fine: no cross-account read/rename/delete/save/restore (every query filters by
+user_id; resolveBox is account-scoped; ids are 160-bit random); snapshot ids validated
+`^[a-z0-9]{8,40}$` before any Incus name, ZFS dataset or S3 key; zfs via argument arrays, no
+shell; delete serialized with upload; allowance read under a per-account lock.
+
+Not verified here: real ZFS raw sends, uploads and restores (no box host yet).
