@@ -1,6 +1,8 @@
 import type { BoxHostConfig } from '@merkur/config';
-import type { BoxSize } from '@merkur/shared/api-schema';
+import { type BoxSize, BoxSize as BoxSizeSchema } from '@merkur/shared/api-schema';
+import { compileCheck } from '@merkur/shared/schema-check';
 import { Context, Data, Effect, Layer, Redacted } from 'effect';
+import { t } from 'elysia';
 
 import { ServerConfigService } from '../config';
 
@@ -19,12 +21,41 @@ export class BoxHostError extends Data.TaggedError('BoxHostError')<{
   readonly operation: string;
   readonly message: string;
   readonly status?: number;
+  /** The two figures of a `snapshot_too_large` refusal, when the host sent them. */
+  readonly tooLarge?: { readonly bytes: number; readonly allowedBytes: number };
 }> {}
 
 /** Set when the deployment has no box host configured at all. */
 export class BoxHostUnconfiguredError extends Data.TaggedError('BoxHostUnconfiguredError')<{
   readonly operation: string;
 }> {}
+
+/** A snapshot as the box host keeps it. */
+export interface HostSnapshot {
+  readonly id: string;
+  readonly size: BoxSize;
+  readonly bytes: number;
+  readonly stored: boolean;
+}
+
+/** The shape the box host answers a snapshot with, checked before it is believed. */
+/** The figures a host sends with `snapshot_too_large`. */
+const isSnapshotTooLarge = compileCheck(
+  t.Object({
+    error: t.Literal('snapshot_too_large'),
+    bytes: t.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
+    allowedBytes: t.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
+  }),
+);
+
+const isHostSnapshot = compileCheck(
+  t.Object({
+    id: t.String(),
+    size: BoxSizeSchema,
+    bytes: t.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
+    stored: t.Boolean(),
+  }),
+);
 
 export interface CreatedBox {
   readonly boxId: string;
@@ -45,7 +76,23 @@ export interface BoxHostService {
     size: BoxSize,
     linkToken: string,
     linkKeyCiphertext: string,
+    /** The snapshot the box starts from, or null for the clean base image. */
+    snapshotId: string | null,
   ): Effect.Effect<CreatedBox, BoxHostError | BoxHostUnconfiguredError>;
+  /**
+   * Saves a box as snapshot `snapshotId` if its stored stream fits in
+   * `allowedBytes`, the room the account has left. A snapshot that does not
+   * fit answers `snapshot_too_large` and leaves nothing behind.
+   */
+  saveSnapshot(
+    boxId: string,
+    snapshotId: string,
+    allowedBytes: number,
+  ): Effect.Effect<HostSnapshot, BoxHostError | BoxHostUnconfiguredError>;
+  /** Every snapshot the host keeps, with whether each is copied off it yet. */
+  snapshots(): Effect.Effect<readonly HostSnapshot[], BoxHostError | BoxHostUnconfiguredError>;
+  /** Deletes a snapshot on the host and off it; an exact 404 means it is already gone. */
+  removeSnapshot(snapshotId: string): Effect.Effect<void, BoxHostError | BoxHostUnconfiguredError>;
   /**
    * Starts a stopped box. A stopped box keeps its share of the host, so the
    * host never refuses this for capacity.
@@ -111,13 +158,17 @@ export function createBoxHostService(options: BoxHostOptions): BoxHostService {
           // The box host returns a stable machine code; surface it rather than the body,
           // so the route can map "at capacity" differently from "host is down".
           let reason = text.slice(0, 200);
+          let tooLarge: { readonly bytes: number; readonly allowedBytes: number } | undefined;
           try {
             const parsed: unknown = JSON.parse(text);
             if (isRecord(parsed) && typeof parsed.error === 'string') reason = parsed.error;
+            if (isSnapshotTooLarge(parsed)) {
+              tooLarge = { bytes: parsed.bytes, allowedBytes: parsed.allowedBytes };
+            }
           } catch {
             // Non-JSON body; the truncated text is the best available detail.
           }
-          throw new BoxHostError({ operation, message: reason, status: response.status });
+          throw new BoxHostError({ operation, message: reason, status: response.status, tooLarge });
         }
 
         try {
@@ -143,12 +194,13 @@ export function createBoxHostService(options: BoxHostOptions): BoxHostService {
   };
 
   return {
-    createLinked(boxId, size, linkToken, linkKeyCiphertext) {
+    createLinked(boxId, size, linkToken, linkKeyCiphertext, snapshotId) {
       return request('createLinked', '/boxes/linked', {
         method: 'POST',
         body: {
           name: boxId,
           size,
+          snapshotId,
           serverOrigin: options.serverOrigin,
           linkToken,
           linkKeyCiphertext,
@@ -165,6 +217,43 @@ export function createBoxHostService(options: BoxHostOptions): BoxHostService {
           }
           return Effect.succeed({ boxId, sealedLinkCode });
         }),
+      );
+    },
+
+    saveSnapshot(boxId, snapshotId, allowedBytes) {
+      return request('saveSnapshot', `/boxes/${encodeURIComponent(boxId)}/snapshots`, {
+        method: 'POST',
+        body: { snapshotId, allowedBytes },
+      }).pipe(
+        Effect.flatMap((body) => {
+          return isHostSnapshot(body) && body.id === snapshotId
+            ? Effect.succeed(body)
+            : new BoxHostError({
+                operation: 'saveSnapshot',
+                message: 'box host returned no snapshot',
+              });
+        }),
+      );
+    },
+
+    snapshots() {
+      return request('snapshots', '/snapshots', { method: 'GET' }).pipe(
+        Effect.flatMap((body) => {
+          return Array.isArray(body) && body.every(isHostSnapshot)
+            ? Effect.succeed(body)
+            : new BoxHostError({ operation: 'snapshots', message: 'box host returned no list' });
+        }),
+      );
+    },
+
+    removeSnapshot(snapshotId) {
+      return request('removeSnapshot', `/snapshots/${encodeURIComponent(snapshotId)}`, {
+        method: 'DELETE',
+      }).pipe(
+        Effect.asVoid,
+        Effect.catchTag('BoxHostError', (error) =>
+          error.status === 404 ? Effect.void : Effect.fail(error),
+        ),
       );
     },
 

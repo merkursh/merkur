@@ -137,13 +137,14 @@ test('a linked box relays the browser ciphertext and takes back only a sealed co
   try {
     const service = createBoxHostService(options);
     const created = await Effect.runPromise(
-      service.createLinked('box-1', 'standard', 'token', 'C'.repeat(2_091)),
+      service.createLinked('box-1', 'standard', 'token', 'C'.repeat(2_091), null),
     );
     expect(created).toEqual({ boxId: 'box-1', sealedLinkCode: 'S'.repeat(40) });
     expect(sent).toEqual([
       {
         name: 'box-1',
         size: 'standard',
+        snapshotId: null,
         serverOrigin: 'https://merkur.test',
         linkToken: 'token',
         linkKeyCiphertext: 'C'.repeat(2_091),
@@ -151,7 +152,9 @@ test('a linked box relays the browser ciphertext and takes back only a sealed co
     ]);
     // A host that answers with a readable code is out of contract.
     const plain = await Effect.runPromise(
-      service.createLinked('box-2', 'standard', 'token', 'C'.repeat(2_091)).pipe(Effect.result),
+      service
+        .createLinked('box-2', 'standard', 'token', 'C'.repeat(2_091), null)
+        .pipe(Effect.result),
     );
     expect(Result.isFailure(plain)).toBe(true);
   } finally {

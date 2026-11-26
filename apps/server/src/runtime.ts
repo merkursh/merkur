@@ -13,6 +13,10 @@ import { AuthServiceLive, type AuthServiceTag } from './services/auth-service';
 import { BoxAccessServiceLive, type BoxAccessServiceTag } from './services/box-access-service';
 import { BoxHostServiceLive, type BoxHostServiceTag } from './services/box-host-service';
 import {
+  BoxSnapshotServiceLive,
+  type BoxSnapshotServiceTag,
+} from './services/box-snapshot-service';
+import {
   BoxWaitlistServiceLive,
   type BoxWaitlistServiceTag,
 } from './services/box-waitlist-service';
@@ -129,6 +133,7 @@ const ApplicationServicesLive = Layer.mergeAll(
   KeyboardSettingsServiceLive,
   AccountTelemetryServiceResolvedLive,
   BoxAccessServiceLive,
+  BoxSnapshotServiceLive.pipe(Layer.provideMerge(CoreServicesLive)),
   BoxWaitlistServiceLive,
   RybbitEventsLive,
   CoreServicesLive,
@@ -175,6 +180,7 @@ export type ServerRuntimeContext =
   | BoxWaitlistServiceTag
   | BrowserPresenceServiceTag
   | BoxHostServiceTag
+  | BoxSnapshotServiceTag
   | DaemonControlServiceTag
   | DaemonLinkClaimServiceTag
   | DeviceEventsServiceTag

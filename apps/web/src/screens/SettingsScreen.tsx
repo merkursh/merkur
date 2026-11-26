@@ -10,6 +10,7 @@ import {
   onSettled,
   Switch,
 } from 'solid-js';
+import type { BoxSnapshotsSource } from '../app/box-snapshots';
 import type { BrowserSessionsSource } from '../app/browser-sessions';
 import type { TelemetryConsentState } from '../app/createAppController';
 import type { SettingsTab } from '../app/navigation';
@@ -31,6 +32,7 @@ import {
   type VirtualKeyboardPreferences,
 } from '../terminal/virtual-keyboard';
 import AccountSettings from './AccountSettings';
+import BoxSettings from './BoxSettings';
 import KeyboardPreferencesEditor from './KeyboardPreferencesEditor';
 import SessionSettings from './SessionSettings';
 import TerminalSettings from './TerminalSettings';
@@ -39,12 +41,14 @@ const TAB_LABEL: Record<SettingsTab, string> = {
   terminal: 'Terminal',
   keyboard: 'Keyboard',
   sessions: 'Sessions',
+  boxes: 'Boxes',
   account: 'Account',
 };
 
 interface Props {
   readonly browserPresence: readonly string[] | null;
   readonly browserSessions: BrowserSessionsSource;
+  readonly boxSnapshots: BoxSnapshotsSource;
   /** Whether this screen's route is the one on show, so its keys are live. */
   readonly keysActive: boolean;
   readonly tab: SettingsTab;
@@ -307,6 +311,10 @@ const SettingsScreen: Component<Props> = (props) => {
               keysActive={props.keysActive}
               source={props.browserSessions}
             />
+          </Match>
+
+          <Match when={props.tab === 'boxes'}>
+            <BoxSettings source={props.boxSnapshots} />
           </Match>
 
           <Match when={props.tab === 'account'}>

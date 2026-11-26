@@ -15,6 +15,7 @@ import {
 } from 'solid-js';
 
 import type { BoxAccess } from '../api';
+import type { BoxSnapshotsSource } from '../app/box-snapshots';
 import type { Overlay } from '../app/navigation';
 import { focusableWithin, trapTabKey } from '../lib/focus-trap';
 import { isTopModal, type ModalHandle, openModal } from '../lib/modal-stack';
@@ -194,7 +195,13 @@ interface Props {
   onPreviewDaemonLink(
     code: string,
   ): Promise<{ readonly name: string; readonly platform: string } | null>;
-  onCreateBox(boxId: string, size: BoxSize, password: string): Promise<boolean>;
+  onCreateBox(
+    boxId: string,
+    size: BoxSize,
+    snapshotId: string | null,
+    password: string,
+  ): Promise<boolean>;
+  readonly boxSnapshots: BoxSnapshotsSource;
   onJoinBoxWaitlist(): Promise<boolean>;
   onRename(device: Device, name: string): Promise<boolean>;
   /** The consent answer being saved, or null. */
@@ -331,6 +338,7 @@ const OverlayHost: Component<Props> = (props) => {
             access={props.boxAccess}
             controls={controls}
             onCreate={props.onCreateBox}
+            snapshots={props.boxSnapshots}
             onJoinWaitlist={props.onJoinBoxWaitlist}
           />
         );

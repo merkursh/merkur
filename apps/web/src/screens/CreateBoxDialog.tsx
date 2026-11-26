@@ -1,15 +1,18 @@
-import { BOX_SIZE_SPECS, type BoxSize } from '@merkur/shared/api-schema';
+import { BOX_SIZE_ORDER, BOX_SIZE_SPECS, type BoxSize } from '@merkur/shared/api-schema';
 import {
   type Component,
   createEffect,
   createSignal,
   For,
+  Loading,
   Match,
   onSettled,
+  Show,
   Switch,
 } from 'solid-js';
 
 import type { BoxAccess } from '../api';
+import { type BoxSnapshotsSource, createBoxSnapshots } from '../app/box-snapshots';
 import BusyLabel from '../components/BusyLabel';
 import ChoiceTile from '../components/ChoiceTile';
 import MessageSlot from '../components/MessageSlot';
@@ -35,11 +38,16 @@ import { createSubmission, DONE, refused } from '../lib/submission';
 interface Props {
   access: BoxAccess | null;
   controls: OverlayControls;
-  onCreate(boxId: string, size: BoxSize, password: string): Promise<boolean>;
+  onCreate(
+    boxId: string,
+    size: BoxSize,
+    snapshotId: string | null,
+    password: string,
+  ): Promise<boolean>;
   onJoinWaitlist(): Promise<boolean>;
+  snapshots: BoxSnapshotsSource;
 }
 
-const BOX_SIZE_ORDER: readonly BoxSize[] = ['small', 'standard', 'large'];
 const BOX_SIZE_LABEL: Readonly<Record<BoxSize, string>> = {
   small: 'Small',
   standard: 'Standard',
@@ -50,6 +58,7 @@ const BOX_SIZE_LABEL: Readonly<Record<BoxSize, string>> = {
 const BOX_NAME_PATTERN = /^[a-z][a-z0-9-]{0,62}$/;
 
 const DESCRIPTION_ID = 'create-box-description';
+const SIZE_REASON_ID = 'create-box-size-reason';
 const ERROR_ID = 'create-box-error';
 
 const FORM_DESCRIPTION =
@@ -130,6 +139,7 @@ const CreateBoxDialog: Component<Props> = (props) => (
         checking={props.access === null}
         controls={props.controls}
         onCreate={props.onCreate}
+        snapshots={props.snapshots}
       />
     </Match>
     <Match when={props.access?.status === 'waitlisted'}>
@@ -262,14 +272,34 @@ const CreateBoxForm: Component<{
   /** The access answer is still on its way: read-only, and the description says so. */
   readonly checking: boolean;
   readonly controls: OverlayControls;
-  onCreate(boxId: string, size: BoxSize, password: string): Promise<boolean>;
+  onCreate(
+    boxId: string,
+    size: BoxSize,
+    snapshotId: string | null,
+    password: string,
+  ): Promise<boolean>;
+  readonly snapshots: BoxSnapshotsSource;
 }> = (props) => {
   let nameInputEl!: HTMLInputElement;
   let passwordInputEl!: HTMLInputElement;
   // Standard is one pool, the size most boxes are.
   const [size, setSize] = createSignal<BoxSize>('standard');
-  const create = createSubmission(async (boxId: string, chosen: BoxSize, password: string) =>
-    (await props.onCreate(boxId, chosen, password)) ? DONE : refused(CREATE_FAILED_ERROR),
+  const snapshots = createBoxSnapshots(() => props.snapshots);
+  /** The snapshot to start from, or null for the clean image. */
+  const [startFrom, setStartFrom] = createSignal<string | null>(null);
+  /** The smallest size the chosen start allows: a snapshot needs its own size or larger. */
+  const smallest = (): BoxSize => {
+    const chosen = startFrom();
+    if (chosen === null) return 'small';
+    return snapshots.list().snapshots.find((snapshot) => snapshot.id === chosen)?.size ?? 'small';
+  };
+  const tooSmall = (choice: BoxSize): boolean =>
+    BOX_SIZE_ORDER.indexOf(choice) < BOX_SIZE_ORDER.indexOf(smallest());
+  const create = createSubmission(
+    async (boxId: string, chosen: BoxSize, snapshotId: string | null, password: string) =>
+      (await props.onCreate(boxId, chosen, snapshotId, password))
+        ? DONE
+        : refused(CREATE_FAILED_ERROR),
   );
   const pending = create.pending;
   const error = (): string => create.failure() ?? '';
@@ -309,7 +339,7 @@ const CreateBoxForm: Component<{
     // Clear the password from the DOM before the request; the approval workflow
     // wipes the derived root bytes on every exit.
     passwordInputEl.value = '';
-    void create.submit(boxId, size(), password).then((answer) => {
+    void create.submit(boxId, size(), startFrom(), password).then((answer) => {
       if (answer.kind === 'done') props.controls.dismiss();
       else passwordInputEl.focus();
     });
@@ -357,6 +387,43 @@ const CreateBoxForm: Component<{
           placeholder="quiet-harbor"
         />
       </label>
+      <Loading fallback={null}>
+        <Show when={snapshots.list().snapshots.length > 0}>
+          <label class="field-label">
+            <span class="field-cap">Start from</span>
+            <select
+              class="field"
+              aria-disabled={ariaBool(pending())}
+              onChange={(event) => {
+                if (locked()) return;
+                const value = event.currentTarget.value;
+                setStartFrom(value === '' ? null : value);
+                // A snapshot restores only into its own size or a larger one.
+                // Read from the pick itself: Solid 2 batches the write above.
+                const needed = snapshots
+                  .list()
+                  .snapshots.find((snapshot) => snapshot.id === value)?.size;
+                if (
+                  needed !== undefined &&
+                  BOX_SIZE_ORDER.indexOf(size()) < BOX_SIZE_ORDER.indexOf(needed)
+                ) {
+                  setSize(needed);
+                }
+              }}
+            >
+              <option value="">Clean image</option>
+              <For each={snapshots.list().snapshots}>
+                {(snapshot) => (
+                  <option value={snapshot.id}>
+                    {snapshot.name} ({BOX_SIZE_LABEL[snapshot.size]})
+                  </option>
+                )}
+              </For>
+            </select>
+          </label>
+        </Show>
+      </Loading>
+
       <fieldset class="m-0 flex min-w-0 flex-col gap-[6px] border-0 p-0">
         <legend id="create-box-size" class="field-cap p-0">
           Size
@@ -368,8 +435,10 @@ const CreateBoxForm: Component<{
               <ChoiceTile
                 name="create-box-size"
                 selected={size() === choice}
+                unavailable={tooSmall(choice)}
+                describedBy={tooSmall(choice) ? SIZE_REASON_ID : undefined}
                 onSelect={() => {
-                  if (!locked()) setSize(choice);
+                  if (!locked() && !tooSmall(choice)) setSize(choice);
                 }}
                 padded
               >
@@ -388,6 +457,12 @@ const CreateBoxForm: Component<{
             )}
           </For>
         </div>
+        <Show when={smallest() !== 'small'}>
+          <p id={SIZE_REASON_ID} class="text-[11.5px] leading-[1.5] text-meta">
+            This snapshot was taken from a {BOX_SIZE_LABEL[smallest()]} box, so it starts a{' '}
+            {BOX_SIZE_LABEL[smallest()]} box or larger.
+          </p>
+        </Show>
       </fieldset>
 
       <label class="field-label">

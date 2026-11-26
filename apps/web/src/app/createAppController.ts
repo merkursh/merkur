@@ -121,6 +121,7 @@ import type {
   RequestSessionResult,
 } from '../transport-worker-protocol';
 import { createBoxAccessController } from './box-access-controller';
+import type { BoxSnapshotsSource } from './box-snapshots';
 import { type BrowserSessionsSource, signBrowserRevocation } from './browser-sessions';
 import { createClipboardRequests } from './clipboard-request';
 import { createConnectionAttemptOwner } from './connection-attempt';
@@ -175,6 +176,7 @@ export interface AppController {
   readonly authReset: Accessor<PasswordResetPage | null>;
   /** What the Sessions tab reads and revokes the account's browsers through. */
   readonly browserSessions: BrowserSessionsSource;
+  readonly boxSnapshots: BoxSnapshotsSource;
   readonly deviceError: Accessor<string>;
   readonly deviceListStatus: Accessor<DeviceListStatus>;
   readonly deviceOperation: Accessor<DeviceOperation | null>;
@@ -269,7 +271,12 @@ export interface AppController {
    * user root key, which nothing caches — the same reason linking any device
    * asks for it.
    */
-  onCreateBox(boxId: string, size: BoxSize, password: string): Promise<boolean>;
+  onCreateBox(
+    boxId: string,
+    size: BoxSize,
+    snapshotId: string | null,
+    password: string,
+  ): Promise<boolean>;
   /** Joins the box waitlist; false when the request failed. */
   onJoinBoxWaitlist(): Promise<boolean>;
   /**
@@ -446,6 +453,20 @@ export function createAppController(): AppController {
       return () => {
         browserSessionsChanged.delete(listener);
       };
+    },
+  };
+  const boxSnapshotsChanged = new Set<() => void>();
+  const boxSnapshots: BoxSnapshotsSource = {
+    account,
+    authorize: (signal, request) => withSessionAuthorization(signal, (token) => request(token)),
+    onChanged(listener) {
+      boxSnapshotsChanged.add(listener);
+      return () => {
+        boxSnapshotsChanged.delete(listener);
+      };
+    },
+    changed() {
+      for (const listener of boxSnapshotsChanged) listener();
     },
   };
   const boxAccess = createBoxAccessController({
@@ -828,6 +849,7 @@ export function createAppController(): AppController {
     authCodeAddress,
     authReset,
     browserSessions,
+    boxSnapshots,
     deviceError: () => notificationDestination.error() || deviceList.deviceError(),
     deviceListStatus: deviceList.deviceListStatus,
     deviceOperation: deviceList.deviceOperation,
@@ -920,7 +942,7 @@ export function createAppController(): AppController {
       return await requestAccountDeletion(current, password, signal);
     },
 
-    async onCreateBox(boxId, size, password) {
+    async onCreateBox(boxId, size, snapshotId, password) {
       const currentAccount = account();
       if (currentAccount === null) return false;
       try {
@@ -931,6 +953,7 @@ export function createAppController(): AppController {
           currentAccount.session.accessToken,
           boxId,
           size,
+          snapshotId,
           linkRequest.ciphertext,
         );
         const linkCode = linkRequest.open(created.sealedLinkCode);

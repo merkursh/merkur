@@ -31,6 +31,7 @@ const SETTINGS_TAB_LABEL: Record<SettingsTab, string> = {
   terminal: 'Terminal',
   keyboard: 'Keyboard',
   sessions: 'Sessions',
+  boxes: 'Boxes',
   account: 'Account',
 };
 

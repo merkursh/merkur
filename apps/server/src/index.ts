@@ -23,6 +23,10 @@ import {
   sweepDeletedAccountsEffect,
 } from './services/account-deletion-sweep';
 import { BOX_REMOVAL_INTERVAL, drainBoxRemovalsEffect } from './services/box-removal';
+import {
+  maintainSnapshotsEffect,
+  SNAPSHOT_MAINTENANCE_INTERVAL,
+} from './services/box-snapshot-service';
 import { DaemonControlServiceTag } from './services/daemon-control-service';
 import { DAEMON_RELEASE_STORE_DIRECTORY } from './services/daemon-release-store';
 import { DATA_RETENTION_INTERVAL, enforceDataRetentionEffect } from './services/data-retention';
@@ -156,6 +160,23 @@ export async function startServer(webDistDirectory: string): Promise<void> {
         Effect.repeat(Schedule.spaced(BOX_REMOVAL_INTERVAL)),
         Effect.catch((error: unknown) =>
           logEffect('error', 'server', 'box_removal_loop_failed', {
+            ...errorLogContext(error),
+          }),
+        ),
+        Effect.forkScoped,
+      );
+
+      // Deleting a snapshot is queued rather than waiting on the box host, and a
+      // copy off the host finishes after its save; this carries out both.
+      yield* maintainSnapshotsEffect(logger).pipe(
+        Effect.catch((error) =>
+          logEffect('error', 'server', 'snapshot_maintenance_failed', {
+            ...errorLogContext(error),
+          }),
+        ),
+        Effect.repeat(Schedule.spaced(SNAPSHOT_MAINTENANCE_INTERVAL)),
+        Effect.catch((error) =>
+          logEffect('error', 'server', 'snapshot_maintenance_loop_failed', {
             ...errorLogContext(error),
           }),
         ),

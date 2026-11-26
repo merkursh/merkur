@@ -105,6 +105,9 @@ describe('account deletion sweep', () => {
         Effect.provideService(BoxHostServiceTag, {
           createLinked: unexpected('createLinked'),
           start: unexpected('start'),
+          saveSnapshot: () => Effect.die(new Error('unexpected saveSnapshot')),
+          snapshots: () => Effect.die(new Error('unexpected snapshots')),
+          removeSnapshot: () => Effect.die(new Error('unexpected removeSnapshot')),
           remove: (box) => Effect.sync(() => void removed.push(box)),
         }),
       ),
@@ -147,6 +150,9 @@ describe('account deletion sweep', () => {
     const host: BoxHostService = {
       createLinked: unexpected('createLinked'),
       start: unexpected('start'),
+      saveSnapshot: () => Effect.die(new Error('unexpected saveSnapshot')),
+      snapshots: () => Effect.die(new Error('unexpected snapshots')),
+      removeSnapshot: () => Effect.die(new Error('unexpected removeSnapshot')),
       remove: (box) =>
         refuse
           ? Effect.fail(new BoxHostError({ operation: 'remove', message: 'down', status: 502 }))

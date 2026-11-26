@@ -467,13 +467,32 @@ reaches it through `BoxHostService` at `BOX_HOST_URL`, authorized by the bearer 
 `BOX_HOST_TOKEN`; with neither set, box creation is disabled. The box host holds a static
 ML-KEM-1024 key, expanded from a 64-byte seed it keeps as a credential, and the web build pins
 its public half as `VITE_MERKUR_BOX_HOST_KEY` (the release builds pass the repository variable
-`MERKUR_BOX_HOST_KEY`); a build without it creates no boxes. The server makes three calls:
+`MERKUR_BOX_HOST_KEY`); a build without it creates no boxes. The server makes these calls:
 
 | Call | Meaning |
 | --- | --- |
-| `POST /boxes/linked` | Create a box from a name, its size (`small`, `standard` or `large`, the table `BOX_SIZE_SPECS` in `@merkur/shared/api-schema`), the server origin, a link token and the browser's `linkKeyCiphertext` (ML-KEM-1024 to the box host's key, unpadded base64url). The answer's `sealedLinkCode` is the code the box's daemon printed, sealed to that ciphertext with `merkur_e2e::BoxHostKey`; only the browser opens it and approves it with the account password. |
+| `POST /boxes/linked` | Create a box from a name, its size (`small`, `standard` or `large`, the table `BOX_SIZE_SPECS` in `@merkur/shared/api-schema`), `snapshotId` (one of the account's snapshots to start from, or null for the clean image; a snapshot starts only a box of its own size or larger), the server origin, a link token and the browser's `linkKeyCiphertext` (ML-KEM-1024 to the box host's key, unpadded base64url). The answer's `sealedLinkCode` is the code the box's daemon printed, sealed to that ciphertext with `merkur_e2e::BoxHostKey`; only the browser opens it and approves it with the account password. |
+| `POST /boxes/:id/snapshots` | Save the box as snapshot `snapshotId` if its stored stream fits `allowedBytes`, the room the account has left (the server's to know). The answer is the snapshot's `size` and `bytes`; a larger one answers `snapshot_too_large` with both figures and nothing is kept. |
+| `GET /snapshots` | Every snapshot the host keeps, with whether each is copied off the host yet. |
+| `DELETE /snapshots/:id` | Delete a snapshot on the host and in its off-host store. An exact 404 means it is already gone. |
 | `POST /boxes/:id/start` | Start a stopped box. A stopped box keeps its size reserved, so a start is never refused for capacity. |
 | `DELETE /boxes/:id` | Destroy a box. An exact 404 means the box is already gone; any other refusal is an error. |
+
+An account's snapshots are rows in `box_snapshots`: name (unique per account), the size of the
+box they came from, and `bytes`, the stored stream's length as the host measured it at save,
+which the allowance sums (`SNAPSHOTS_PER_POOL` and `SNAPSHOT_BYTES_PER_POOL` per pool; an
+account approved for boxes has one pool, an operator account no limit). Saves are serialized per
+account, so two at once cannot both fit the same room, and a save reserves its row before it
+asks the host, counted at the whole room offered: a save that fails, is abandoned or outlives the
+process turns its reservation into a queued deletion, so the host never keeps a snapshot no
+account holds. The stored length, reported once the host has copied a snapshot off itself,
+replaces the measured one. Deleting a snapshot drops its row and
+queues it in `snapshot_removals` in one transaction; account erasure and retention expiry queue
+every snapshot of the account the same way. A maintenance loop (`SNAPSHOT_MAINTENANCE_INTERVAL`,
+one minute) releases abandoned reservations, carries out the queue, leaving a snapshot queued
+until the host confirms it is gone, and records `stored_at` once the host reports a snapshot
+copied off itself. A password reset
+leaves snapshots alone: a box made from one forgets the identity it carried.
 
 The server destroys a box when its device is unlinked, its account is erased, a password is
 reset, or account retention expires. Unlinking calls the host first and drops the row only

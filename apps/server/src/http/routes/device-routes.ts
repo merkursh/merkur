@@ -4,6 +4,7 @@ import {
   parseDeviceEventsCursor,
   spanAttributes,
 } from '@merkur/shared';
+import { BOX_SIZE_ORDER, SNAPSHOT_ID_PATTERN } from '@merkur/shared/api-schema';
 import { Clock, Effect } from 'effect';
 import { Elysia, status, t } from 'elysia';
 import { DatabaseService } from '../../db/client';
@@ -25,6 +26,11 @@ import {
   BoxRemovalPendingError,
   requireBoxNameFree,
 } from '../../services/box-removal';
+import {
+  BoxSnapshotServiceTag,
+  SnapshotNotFoundError,
+  SnapshotTooSmallBoxError,
+} from '../../services/box-snapshot-service';
 import { BrowserPresenceServiceTag } from '../../services/browser-session-presence';
 import { DeviceEventsServiceTag } from '../../services/device-events-service';
 import { DeviceServiceTag } from '../../services/device-service';
@@ -43,6 +49,7 @@ import {
 import { mapBoxAccessError } from './box-access-routes';
 
 const STATUS_NO_CONTENT = 204;
+const STATUS_NOT_FOUND = 404;
 const STATUS_CONFLICT = 409;
 /** For callers that only need device names and must not pay for a presence lookup. */
 
@@ -175,6 +182,8 @@ export function deviceRoutesPlugin({
           body: t.Object({
             boxId: t.String({ minLength: 1, maxLength: 63, pattern: '^[a-z][a-z0-9-]*$' }),
             size: ApiModels.BoxSize,
+            // The account's snapshot to start from; null for the clean base image.
+            snapshotId: t.Union([t.String({ pattern: SNAPSHOT_ID_PATTERN }), t.Null()]),
             // The browser's ML-KEM-1024 ciphertext to the box host's pinned key.
             // The server relays it and the sealed code back, and opens neither.
             linkKeyCiphertext: t.String({
@@ -187,6 +196,7 @@ export function deviceRoutesPlugin({
             200: ApiModels.BoxCreatedResponse,
             401: ApiModels.ErrorResponse,
             403: ApiModels.ErrorResponse,
+            404: ApiModels.ErrorResponse,
             409: ApiModels.ErrorResponse,
           },
         },
@@ -199,6 +209,14 @@ export function deviceRoutesPlugin({
               const boxAccess = yield* BoxAccessServiceTag;
               yield* boxAccess.requireApproved(userId);
               yield* requireBoxNameFree(body.boxId);
+              // Only the account's own snapshot, into its size or a larger one.
+              if (body.snapshotId !== null) {
+                const snapshots = yield* BoxSnapshotServiceTag;
+                const snapshotSize = yield* snapshots.sizeOf(userId, body.snapshotId);
+                if (BOX_SIZE_ORDER.indexOf(body.size) < BOX_SIZE_ORDER.indexOf(snapshotSize)) {
+                  return yield* new SnapshotTooSmallBoxError({ snapshotSize, size: body.size });
+                }
+              }
               const deviceService = yield* DeviceServiceTag;
               const boxHost = yield* BoxHostServiceTag;
               // The box's daemon links itself with this token, then waits for
@@ -211,6 +229,7 @@ export function deviceRoutesPlugin({
                 body.size,
                 token.token,
                 body.linkKeyCiphertext,
+                body.snapshotId,
               );
             }),
             {
@@ -223,7 +242,11 @@ export function deviceRoutesPlugin({
                   ? status(STATUS_CONFLICT, { error: 'box_removal_pending' })
                   : error instanceof BoxNameHeldError
                     ? status(STATUS_CONFLICT, { error: 'box_name_taken' })
-                    : mapBoxAccessError(error),
+                    : error instanceof SnapshotNotFoundError
+                      ? status(STATUS_NOT_FOUND, { error: 'snapshot_not_found' })
+                      : error instanceof SnapshotTooSmallBoxError
+                        ? status(STATUS_CONFLICT, { error: 'snapshot_size' })
+                        : mapBoxAccessError(error),
             },
           ),
       )

@@ -67,6 +67,9 @@ describe('device routes', () => {
           {
             createLinked: () => Effect.die('unexpected create'),
             start: () => Effect.die('unexpected start'),
+            saveSnapshot: () => Effect.die(new Error('unexpected saveSnapshot')),
+            snapshots: () => Effect.die(new Error('unexpected snapshots')),
+            removeSnapshot: () => Effect.die(new Error('unexpected removeSnapshot')),
             remove: () => (failure === null ? Effect.void : Effect.fail(failure)),
           },
         ),
@@ -105,6 +108,9 @@ describe('device routes', () => {
               return { boxId, sealedLinkCode: 'S'.repeat(40) };
             }),
           start: () => Effect.die('unexpected start'),
+          saveSnapshot: () => Effect.die(new Error('unexpected saveSnapshot')),
+          snapshots: () => Effect.die(new Error('unexpected snapshots')),
+          removeSnapshot: () => Effect.die(new Error('unexpected removeSnapshot')),
           remove: () => Effect.die('unexpected remove'),
         },
       ),
@@ -121,7 +127,12 @@ describe('device routes', () => {
         new Request('https://merkur.test/api/boxes', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ boxId, size: 'standard', linkKeyCiphertext: 'C'.repeat(2_091) }),
+          body: JSON.stringify({
+            boxId,
+            size: 'standard',
+            snapshotId: null,
+            linkKeyCiphertext: 'C'.repeat(2_091),
+          }),
         }),
       );
     await db
@@ -344,6 +355,9 @@ function makeRunServerProgram(
   boxHost: BoxHostService = {
     createLinked: () => Effect.die('unexpected create'),
     start: () => Effect.die('unexpected start'),
+    saveSnapshot: () => Effect.die(new Error('unexpected saveSnapshot')),
+    snapshots: () => Effect.die(new Error('unexpected snapshots')),
+    removeSnapshot: () => Effect.die(new Error('unexpected removeSnapshot')),
     remove: () => Effect.die('unexpected remove'),
   },
 ): typeof runServerProgram {

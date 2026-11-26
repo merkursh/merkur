@@ -23,6 +23,7 @@ import {
   BoxAccessResponse,
   BoxCreatedResponse,
   BoxSize,
+  BoxSnapshot,
   BrowserSessionListResponse,
   BrowserSessionsRevokedResponse,
   DaemonLinkClaimInspectResponse,
@@ -31,6 +32,9 @@ import {
   OkResponse,
   PushVapidPublicKeyResponse,
   ReleaseResponse,
+  SnapshotListResponse,
+  SnapshotName,
+  SnapshotTooLargeResponse,
 } from '@merkur/shared/api-schema';
 import { t, validationDetail } from 'elysia';
 import { Type } from 'typebox';
@@ -325,6 +329,10 @@ export const ApiModels = {
   BoxAccessResponse,
   BoxCreatedResponse,
   BoxSize,
+  BoxSnapshot,
+  SnapshotListResponse,
+  SnapshotName,
+  SnapshotTooLargeResponse,
   BrowserSessionListResponse,
   BrowserSessionParams: t.Object({
     delegationId: t.String({ minLength: 1, maxLength: 128 }),

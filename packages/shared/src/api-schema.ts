@@ -341,6 +341,9 @@ export const BoxSize = Type.Union([
 
 export type BoxSize = Static<typeof BoxSize>;
 
+/** Sizes from smallest to largest: a snapshot restores into its own size or a larger one. */
+export const BOX_SIZE_ORDER: readonly BoxSize[] = ['small', 'standard', 'large'];
+
 /** What each size guarantees: vCPUs (bursting to twice that), memory and disk. */
 export const BOX_SIZE_SPECS: Readonly<
   Record<BoxSize, { readonly vcpus: number; readonly memoryGiB: number; readonly diskGiB: number }>
@@ -366,6 +369,79 @@ export const BoxCreatedResponse = Type.Object(
 );
 
 export type BoxCreatedResponse = Static<typeof BoxCreatedResponse>;
+
+/** Snapshots one pool includes: a count and the bytes their stored streams may sum to. */
+export const SNAPSHOTS_PER_POOL = 5;
+export const SNAPSHOT_BYTES_PER_POOL = 50_000_000_000;
+
+/** A snapshot id, minted by the server as the box host's instance name requires. */
+export const SNAPSHOT_ID_PATTERN = '^[a-z0-9]{8,40}$';
+
+/**
+ * A snapshot's name: 1 to 48 letters, digits, spaces, `.`, `_` or `-`, not
+ * starting or ending with a space. Unique per account.
+ */
+export const SnapshotName = Type.String({
+  pattern: '^[A-Za-z0-9._-](?:[A-Za-z0-9 ._-]{0,46}[A-Za-z0-9._-])?$',
+});
+
+export const BoxSnapshot = Type.Object(
+  {
+    id: Type.String({ pattern: SNAPSHOT_ID_PATTERN }),
+    name: SnapshotName,
+    /** The size of the box it was taken from: it restores into that size or larger. */
+    size: BoxSize,
+    /** Its stored stream's length, measured at save and counted against the allowance. */
+    bytes: Timestamp,
+    /** The name of the box it was taken from, as it was then. */
+    sourceBox: Text(1, 63),
+    createdAt: Timestamp,
+    /** Whether the box host has copied it off the host yet. */
+    stored: Type.Boolean(),
+  },
+  { additionalProperties: false },
+);
+
+export type BoxSnapshot = Static<typeof BoxSnapshot>;
+
+/** What the account may still save: `null` limits mean an operator account, unlimited. */
+export const SnapshotAllowance = Type.Object(
+  {
+    count: Type.Union([Timestamp, Type.Null()]),
+    bytes: Type.Union([Timestamp, Type.Null()]),
+    usedCount: Timestamp,
+    usedBytes: Timestamp,
+  },
+  { additionalProperties: false },
+);
+
+export type SnapshotAllowance = Static<typeof SnapshotAllowance>;
+
+/** One of the account's boxes, which a snapshot can be saved from. */
+export const SnapshotSourceBox = Type.Object(
+  { deviceId: Id, name: Text(1, 64) },
+  { additionalProperties: false },
+);
+
+export const SnapshotListResponse = Type.Object(
+  {
+    snapshots: Type.Array(BoxSnapshot),
+    allowance: SnapshotAllowance,
+    /** The account's boxes, by the device each one appears as. */
+    boxes: Type.Array(SnapshotSourceBox),
+  },
+  { additionalProperties: false },
+);
+
+export type SnapshotListResponse = Static<typeof SnapshotListResponse>;
+
+/** A save refused because the snapshot is larger than the room the account has left. */
+export const SnapshotTooLargeResponse = Type.Object(
+  { error: Type.Literal('snapshot_too_large'), bytes: Timestamp, allowedBytes: Timestamp },
+  { additionalProperties: false },
+);
+
+export type SnapshotTooLargeResponse = Static<typeof SnapshotTooLargeResponse>;
 
 // The release every daemon of this server runs: a `vX.Y.Z` tag, or `dev` from source. A frozen
 // cross-release contract (docs/releases.md, Convergence): its shape never changes.

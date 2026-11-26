@@ -27,6 +27,7 @@ describe('schema migration', () => {
       expect(await tableNames(db)).toEqual([
         'box_access',
         'box_removals',
+        'box_snapshots',
         'box_waitlist',
         'browser_delegations',
         'daemon_control_owners',
@@ -41,10 +42,22 @@ describe('schema migration', () => {
         'notification_outbox',
         'push_subscriptions',
         'refresh_tokens',
+        'snapshot_removals',
         'users',
       ]);
       expect(await tableColumns(db, 'box_waitlist')).toEqual(['email', 'created_at']);
       expect(await tableColumns(db, 'box_removals')).toEqual(['box_id', 'requested_at']);
+      expect(await tableColumns(db, 'box_snapshots')).toEqual([
+        'id',
+        'user_id',
+        'name',
+        'box_size',
+        'bytes',
+        'source_box_id',
+        'created_at',
+        'stored_at',
+      ]);
+      expect(await tableColumns(db, 'snapshot_removals')).toEqual(['snapshot_id', 'requested_at']);
       expect(await tableColumns(db, 'users')).toEqual([
         'id',
         'username',

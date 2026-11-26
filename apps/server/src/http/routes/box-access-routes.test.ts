@@ -62,6 +62,9 @@ function makeApp(signedInAs: string | null) {
         return { boxId, sealedLinkCode: 'S'.repeat(40) };
       }),
     start: () => Effect.die(new Error('unexpected box start')),
+    saveSnapshot: () => Effect.die(new Error('unexpected saveSnapshot')),
+    snapshots: () => Effect.die(new Error('unexpected snapshots')),
+    removeSnapshot: () => Effect.die(new Error('unexpected removeSnapshot')),
     remove: () => Effect.die(new Error('unexpected box remove')),
   };
   const layer = Layer.mergeAll(
@@ -132,6 +135,7 @@ describe('box access routes', () => {
       post('/api/boxes', {
         boxId: 'quiet-harbor',
         size: 'standard',
+        snapshotId: null,
         linkKeyCiphertext: LINK_KEY_CIPHERTEXT,
       }),
     );
@@ -152,6 +156,7 @@ describe('box access routes', () => {
           post('/api/boxes', {
             boxId: 'quiet-harbor',
             size: 'standard',
+            snapshotId: null,
             linkKeyCiphertext: LINK_KEY_CIPHERTEXT,
           }),
         )
@@ -171,6 +176,7 @@ describe('box access routes', () => {
       post('/api/boxes', {
         boxId: 'quiet-harbor',
         size: 'standard',
+        snapshotId: null,
         linkKeyCiphertext: LINK_KEY_CIPHERTEXT,
       }),
     );

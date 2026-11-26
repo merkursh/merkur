@@ -22,6 +22,17 @@ export interface BoxRemovals {
   requested_at: number;
 }
 
+export interface BoxSnapshots {
+  box_size: string | null;
+  bytes: number;
+  created_at: number;
+  id: string;
+  name: string;
+  source_box_id: string;
+  stored_at: number | null;
+  user_id: string;
+}
+
 export interface BoxWaitlist {
   created_at: number;
   email: string;
@@ -160,6 +171,11 @@ export interface RefreshTokens {
   user_id: string;
 }
 
+export interface SnapshotRemovals {
+  requested_at: number;
+  snapshot_id: string;
+}
+
 export interface Users {
   created_at: number;
   deletion_scheduled_at: number | null;
@@ -181,6 +197,7 @@ export interface Users {
 export interface DB {
   box_access: BoxAccess;
   box_removals: BoxRemovals;
+  box_snapshots: BoxSnapshots;
   box_waitlist: BoxWaitlist;
   browser_delegations: BrowserDelegations;
   daemon_control_owners: DaemonControlOwners;
@@ -195,5 +212,6 @@ export interface DB {
   notification_outbox: NotificationOutbox;
   push_subscriptions: PushSubscriptions;
   refresh_tokens: RefreshTokens;
+  snapshot_removals: SnapshotRemovals;
   users: Users;
 }

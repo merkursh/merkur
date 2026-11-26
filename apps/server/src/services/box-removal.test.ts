@@ -46,6 +46,9 @@ async function drain(refuse: ReadonlySet<string> = new Set()) {
   const boxHost: BoxHostService = {
     createLinked: () => Effect.die(new Error('unexpected createLinked')),
     start: () => Effect.die(new Error('unexpected start')),
+    saveSnapshot: () => Effect.die(new Error('unexpected saveSnapshot')),
+    snapshots: () => Effect.die(new Error('unexpected snapshots')),
+    removeSnapshot: () => Effect.die(new Error('unexpected removeSnapshot')),
     remove: (boxId) =>
       refuse.has(boxId)
         ? Effect.fail(new BoxHostError({ operation: 'remove', message: 'down', status: 502 }))

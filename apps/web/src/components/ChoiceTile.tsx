@@ -14,6 +14,12 @@ const ChoiceTile: Component<{
   readonly name: string;
   readonly selected: boolean;
   readonly padded?: boolean;
+  /**
+   * Not a choice here, for the reason `describedBy` names. A native disabled
+   * radio: the group's arrow keys pass over it, as a radio group's should.
+   */
+  readonly unavailable?: boolean;
+  readonly describedBy?: string;
   readonly children: Element;
   onSelect(): void;
 }> = (props) => (
@@ -25,6 +31,7 @@ const ChoiceTile: Component<{
         'border-line2 bg-transparent': !props.selected,
         'px-[14px] py-3': props.padded === true,
         'p-2': props.padded !== true,
+        'cursor-default opacity-50': props.unavailable === true,
       },
     ]}
   >
@@ -33,6 +40,8 @@ const ChoiceTile: Component<{
       name={props.name}
       class="sr-only"
       checked={props.selected}
+      disabled={props.unavailable === true}
+      aria-describedby={props.describedBy}
       onChange={() => props.onSelect()}
     />
     {props.children}

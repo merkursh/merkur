@@ -21,6 +21,7 @@ import { keyboardSettingsRoutesPlugin } from './routes/keyboard-settings-routes'
 import { notificationRoutesPlugin } from './routes/notification-routes';
 import { releaseRoutesPlugin } from './routes/release-routes';
 import { sessionRoutesPlugin } from './routes/session-routes';
+import { snapshotRoutesPlugin } from './routes/snapshot-routes';
 import { telemetryRoutesPlugin } from './routes/telemetry-routes';
 import { webRoutesPlugin } from './routes/web-routes';
 import type { DeviceEventsSseLifetime } from './sse';
@@ -140,6 +141,7 @@ export function createServerApp({
         trustedProxyHops: config.trustedProxyHops,
       }),
     )
+    .use(snapshotRoutesPlugin({ runServerProgram, authorizeRequest, logger }))
     .use(
       notificationRoutesPlugin({
         runServerProgram,

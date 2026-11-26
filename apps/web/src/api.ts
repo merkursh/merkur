@@ -17,8 +17,11 @@ import {
   BoxAccessResponse,
   BoxCreatedResponse,
   type BoxSize,
+  BoxSnapshot,
   PushVapidPublicKeyResponse,
   ReleaseResponse,
+  SnapshotListResponse,
+  SnapshotTooLargeResponse,
 } from '@merkur/shared/api-schema';
 import { compileCheck, compileRequire } from '@merkur/shared/schema-check';
 import { Effect } from 'effect';
@@ -63,6 +66,9 @@ export type { PushVapidPublicKeyResponse } from '@merkur/shared/api-schema';
 const isRelease = compileCheck(ReleaseResponse);
 
 const asCreatedBox = compileRequire(BoxCreatedResponse, 'Invalid box creation response');
+const asSnapshotList = compileRequire(SnapshotListResponse, 'Invalid snapshot list response');
+const asSnapshot = compileRequire(BoxSnapshot, 'Invalid snapshot response');
+const isSnapshotTooLarge = compileCheck(SnapshotTooLargeResponse);
 
 const asAccountTelemetry = compileRequire(AccountTelemetry, 'Invalid account telemetry response');
 
@@ -484,11 +490,12 @@ export function createBoxEffect(
   accessToken: string,
   boxId: string,
   size: BoxSize,
+  snapshotId: string | null,
   linkKeyCiphertext: string,
 ): Effect.Effect<CreatedBox, Error> {
   return edenEffect((signal) =>
     api.api.boxes.post(
-      { boxId, size, linkKeyCiphertext },
+      { boxId, size, snapshotId, linkKeyCiphertext },
       authenticatedRequestOptions(accessToken, signal),
     ),
   ).pipe(
@@ -500,9 +507,108 @@ export async function createBox(
   accessToken: string,
   boxId: string,
   size: BoxSize,
+  snapshotId: string | null,
   linkKeyCiphertext: string,
 ): Promise<CreatedBox> {
-  return Effect.runPromise(createBoxEffect(accessToken, boxId, size, linkKeyCiphertext));
+  return Effect.runPromise(
+    createBoxEffect(accessToken, boxId, size, snapshotId, linkKeyCiphertext),
+  );
+}
+
+export type { BoxSnapshot, SnapshotListResponse };
+
+/** The account's snapshots and the allowance they count against. */
+export function listSnapshots(
+  accessToken: string,
+  signal: AbortSignal,
+): Promise<SnapshotListResponse> {
+  return Effect.runPromise(
+    edenEffect((requestSignal) =>
+      api.api.snapshots.get(authenticatedRequestOptions(accessToken, requestSignal)),
+    ).pipe(
+      Effect.flatMap((response) =>
+        Effect.try({ try: () => asSnapshotList(response), catch: toError }),
+      ),
+    ),
+    { signal },
+  );
+}
+
+/** How a save ended: kept, or refused for a reason the dialog says in its own words. */
+export type SaveSnapshotOutcome =
+  | { readonly kind: 'saved'; readonly snapshot: BoxSnapshot }
+  | { readonly kind: 'too-large'; readonly bytes: number; readonly allowedBytes: number }
+  | { readonly kind: 'name-taken' }
+  | { readonly kind: 'limit' };
+
+export function saveSnapshot(
+  accessToken: string,
+  deviceId: string,
+  name: string,
+  signal: AbortSignal,
+): Promise<SaveSnapshotOutcome> {
+  return Effect.runPromise(
+    Effect.tryPromise({
+      try: (requestSignal) =>
+        api.api
+          .devices({ id: deviceId })
+          .snapshots.post({ name }, authenticatedRequestOptions(accessToken, requestSignal)),
+      catch: toError,
+    }).pipe(
+      Effect.flatMap((result): Effect.Effect<SaveSnapshotOutcome, Error> => {
+        if (result.error === null) {
+          return Effect.try({
+            try: () => ({ kind: 'saved' as const, snapshot: asSnapshot(result.data) }),
+            catch: toError,
+          });
+        }
+        const value: unknown = result.error.value;
+        if (isSnapshotTooLarge(value)) {
+          return Effect.succeed({
+            kind: 'too-large',
+            bytes: value.bytes,
+            allowedBytes: value.allowedBytes,
+          });
+        }
+        const code = readErrorCode(value);
+        if (code === 'snapshot_name_taken') return Effect.succeed({ kind: 'name-taken' });
+        if (code === 'snapshot_limit') return Effect.succeed({ kind: 'limit' });
+        return Effect.fail(toApiError(result.error));
+      }),
+    ),
+    { signal },
+  );
+}
+
+export function renameSnapshot(
+  accessToken: string,
+  snapshotId: string,
+  name: string,
+  signal: AbortSignal,
+): Promise<void> {
+  return Effect.runPromise(
+    edenEffect((requestSignal) =>
+      api.api
+        .snapshots({ id: snapshotId })
+        .patch({ name }, authenticatedRequestOptions(accessToken, requestSignal)),
+    ).pipe(Effect.asVoid),
+    { signal },
+  );
+}
+
+export function deleteSnapshot(
+  accessToken: string,
+  snapshotId: string,
+  signal: AbortSignal,
+): Promise<void> {
+  return Effect.runPromise(
+    edenEffect((requestSignal) =>
+      api.api
+        .snapshots({ id: snapshotId })
+        .delete(undefined, authenticatedRequestOptions(accessToken, requestSignal)),
+    ).pipe(Effect.asVoid),
+    { signal },
+  );
 }
 
 /** Whether this account may create boxes, and whether it runs the waitlist. */

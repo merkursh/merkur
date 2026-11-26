@@ -23,7 +23,7 @@ import { type Accessor, createSignal } from 'solid-js';
 export type AppPhase = 'bootstrapping' | 'auth' | 'shell';
 
 /**
- * Settings is one screen with four tabs rather than four screens.
+ * Settings is one screen with five tabs rather than five screens.
  *
  * Terminal and Keyboard used to be one long page and Sessions a second, so
  * moving between two settings meant leaving one screen and entering another.
@@ -31,12 +31,13 @@ export type AppPhase = 'bootstrapping' | 'auth' | 'shell';
  * switching tabs must replace the route rather than push one — Escape belongs
  * to Settings as a whole, not to the tab that happens to be showing.
  */
-export type SettingsTab = 'terminal' | 'keyboard' | 'sessions' | 'account';
+export type SettingsTab = 'terminal' | 'keyboard' | 'sessions' | 'boxes' | 'account';
 
 export const SETTINGS_TABS: readonly SettingsTab[] = [
   'terminal',
   'keyboard',
   'sessions',
+  'boxes',
   'account',
 ];
 
