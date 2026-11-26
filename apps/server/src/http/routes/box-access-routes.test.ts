@@ -9,6 +9,7 @@ import { createLogger } from '../../logger';
 import type { runServerProgram } from '../../runtime';
 import { BoxAccessServiceTag, createBoxAccessService } from '../../services/box-access-service';
 import { type BoxHostService, BoxHostServiceTag } from '../../services/box-host-service';
+import { insertTestBoxHosts } from '../../services/box-host-test-fixture';
 import { type DeviceService, DeviceServiceTag } from '../../services/device-service';
 import { type RateLimitService, RateLimitServiceTag } from '../../services/rate-limit-service';
 import { apiErrorPlugin } from '../api-errors';
@@ -34,14 +35,7 @@ const rateLimits: RateLimitService = {
 
 beforeEach(async () => {
   db = await createMigratedKyselyDatabase<DatabaseSchema>(':memory:');
-  await db
-    .insertInto('box_hosts')
-    .values([
-      { id: 'host-a', origin: 'https://a.test' },
-      { id: 'host-b', origin: 'https://b.test' },
-      { id: 'host-c', origin: 'https://c.test' },
-    ])
-    .execute();
+  await insertTestBoxHosts(db);
   await insertUser(db, USERS.alice, 'alice');
   createdBoxes = [];
   consumed = new Map();

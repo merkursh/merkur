@@ -19,6 +19,7 @@ export interface BoxAccess {
 
 export interface BoxHosts {
   added_at: Generated<number>;
+  certificate: string;
   closed_at: number | null;
   id: string;
   origin: string;

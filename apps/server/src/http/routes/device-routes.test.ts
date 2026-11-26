@@ -13,6 +13,7 @@ import {
   BoxHostServiceTag,
   BoxHostUnconfiguredError,
 } from '../../services/box-host-service';
+import { insertTestBoxHosts } from '../../services/box-host-test-fixture';
 import {
   type DeviceEventsService,
   DeviceEventsServiceTag,
@@ -24,14 +25,7 @@ import { deviceRoutesPlugin } from './device-routes';
 let db: Kysely<DatabaseSchema>;
 beforeEach(async () => {
   db = await createMigratedKyselyDatabase<DatabaseSchema>(':memory:');
-  await db
-    .insertInto('box_hosts')
-    .values([
-      { id: 'host-a', origin: 'https://a.test' },
-      { id: 'host-b', origin: 'https://b.test' },
-      { id: 'host-c', origin: 'https://c.test' },
-    ])
-    .execute();
+  await insertTestBoxHosts(db);
   await db
     .insertInto('users')
     .values({

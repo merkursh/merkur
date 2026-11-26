@@ -8,6 +8,7 @@ import { createMigratedKyselyDatabase } from '../db/migrate';
 import { withDatabaseTransaction } from '../db/transaction';
 import type { DatabaseSchema } from '../db/types';
 import { BoxHostError, type BoxHostService, BoxHostServiceTag } from './box-host-service';
+import { insertTestBoxHosts } from './box-host-test-fixture';
 import {
   BoxNameHeldError,
   drainBoxRemovalsEffect,
@@ -19,14 +20,7 @@ let db: Kysely<DatabaseSchema>;
 
 beforeEach(async () => {
   db = await createMigratedKyselyDatabase<DatabaseSchema>(':memory:');
-  await db
-    .insertInto('box_hosts')
-    .values([
-      { id: 'host-a', origin: 'https://a.test' },
-      { id: 'host-b', origin: 'https://b.test' },
-      { id: 'host-c', origin: 'https://c.test' },
-    ])
-    .execute();
+  await insertTestBoxHosts(db);
 });
 
 /** Records each box on `host`, as placement does before asking a host. */

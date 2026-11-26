@@ -13,6 +13,7 @@ import {
   BoxHostServiceTag,
   type HostSnapshot,
 } from './box-host-service';
+import { insertTestBoxHosts } from './box-host-test-fixture';
 import {
   accountPools,
   createBoxSnapshotService,
@@ -26,14 +27,7 @@ let db: Kysely<DatabaseSchema>;
 
 beforeEach(async () => {
   db = await createMigratedKyselyDatabase<DatabaseSchema>(':memory:');
-  await db
-    .insertInto('box_hosts')
-    .values([
-      { id: 'host-a', origin: 'https://a.test' },
-      { id: 'host-b', origin: 'https://b.test' },
-      { id: 'host-c', origin: 'https://c.test' },
-    ])
-    .execute();
+  await insertTestBoxHosts(db);
   for (const id of ['alice', 'bob']) {
     await db
       .insertInto('users')

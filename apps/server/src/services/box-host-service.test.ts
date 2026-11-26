@@ -12,6 +12,10 @@ import {
   boxHostToken,
   createBoxHostService,
 } from './box-host-service';
+import {
+  TEST_BOX_HOST_CERTIFICATE as CERTIFICATE,
+  OTHER_TEST_BOX_HOST_CERTIFICATE,
+} from './box-host-test-fixture';
 
 const TIMEOUT_MS = 1_000;
 const KEY = new Uint8Array(64).fill(9);
@@ -24,8 +28,8 @@ beforeEach(async () => {
   await db
     .insertInto('box_hosts')
     .values([
-      { id: 'host-a', origin: 'https://box-host.test', added_at: 1 },
-      { id: 'host-b', origin: 'https://other.test', added_at: 2 },
+      { id: 'host-a', origin: 'https://box-host.test', certificate: CERTIFICATE, added_at: 1 },
+      { id: 'host-b', origin: 'https://other.test', certificate: CERTIFICATE, added_at: 2 },
     ])
     .execute();
   options = { db, tokenKey: KEY, timeoutMs: TIMEOUT_MS, serverOrigin: 'https://merkur.test' };
@@ -159,25 +163,41 @@ test('without a token key, or for a host with no row, nothing is asked over HTTP
 test('open hosts are listed in the order they were added; a closed one is left out', async () => {
   const service = createBoxHostService(options);
   expect(await Effect.runPromise(service.openHostIds())).toEqual(['host-a', 'host-b']);
-  await db.insertInto('box_hosts').values({ id: 'host-c', origin: 'https://c.test' }).execute();
+  await db
+    .insertInto('box_hosts')
+    .values({ id: 'host-c', origin: 'https://c.test', certificate: CERTIFICATE })
+    .execute();
   await db.updateTable('box_hosts').set({ closed_at: 5 }).where('id', '=', 'host-a').execute();
   expect(await Effect.runPromise(service.openHostIds())).toEqual(['host-b', 'host-c']);
 });
 
-test('the database refuses a host id or origin the server could not use', async () => {
-  for (const [id, origin] of [
-    ['Upper', 'https://u.test'],
-    ['-dash', 'https://d.test'],
-    ['x'.repeat(33), 'https://l.test'],
-    ['ok-1', 'https://u.test/'],
-    ['ok-2', 'https://user@u.test'],
-    ['ok-3', 'ftp://u.test'],
-    ['ok-4', 'https://U.test'],
-    ['ok-5', 'https://box-host.test'],
+test('the database refuses a host the server could not use or must not trust', async () => {
+  const key = '-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n';
+  for (const [id, origin, certificate] of [
+    ['Upper', 'https://u.test', CERTIFICATE],
+    ['-dash', 'https://d.test', CERTIFICATE],
+    ['x'.repeat(33), 'https://l.test', CERTIFICATE],
+    ['ok-1', 'https://u.test/', CERTIFICATE],
+    ['ok-2', 'https://user@u.test', CERTIFICATE],
+    ['ok-3', 'ftp://u.test', CERTIFICATE],
+    ['ok-4', 'https://U.test', CERTIFICATE],
+    ['ok-5', 'https://box-host.test', CERTIFICATE],
+    // Plain HTTP would carry the token in the clear.
+    ['ok-6', 'http://u.test', CERTIFICATE],
+    // One certificate and nothing else: never a key, never a chain.
+    ['ok-7', 'https://u.test', key],
+    ['ok-8', 'https://u.test', `${CERTIFICATE}${key}`],
+    ['ok-9', 'https://u.test', `${CERTIFICATE}${OTHER_TEST_BOX_HOST_CERTIFICATE}`],
+    ['ok-10', 'https://u.test', ''],
   ] as const) {
-    await expect(db.insertInto('box_hosts').values({ id, origin }).execute()).rejects.toThrow();
+    await expect(
+      db.insertInto('box_hosts').values({ id, origin, certificate }).execute(),
+    ).rejects.toThrow();
   }
-  await db.insertInto('box_hosts').values({ id: 'v6', origin: 'http://[::1]:8080' }).execute();
+  await db
+    .insertInto('box_hosts')
+    .values({ id: 'v6', origin: 'https://[2001:db8::1]:8443', certificate: CERTIFICATE })
+    .execute();
 });
 
 test('a host with a box on it cannot be deleted', async () => {
@@ -188,12 +208,14 @@ test('a host with a box on it cannot be deleted', async () => {
   ).rejects.toThrow();
 });
 
-test('each call reaches the host it names, with its own derived token', async () => {
+test('each call reaches the host it names, trusting only its certificate, with its own token', async () => {
   const reached: string[] = [];
+  const pinned: unknown[] = [];
   const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(
     Object.assign(
-      async (url: RequestInfo | URL, init?: RequestInit) => {
+      async (url: RequestInfo | URL, init?: BunFetchRequestInit) => {
         reached.push(`${String(url)} ${new Headers(init?.headers).get('authorization')}`);
+        pinned.push(init?.tls);
         return Response.json({});
       },
       { preconnect: fetch.preconnect },
@@ -204,18 +226,64 @@ test('each call reaches the host it names, with its own derived token', async ()
     await Effect.runPromise(service.start('host-b', 'box-1'));
     await Effect.runPromise(service.start('host-a', 'box-2'));
     // A host added while the server runs is reached from its insert on.
-    await db.insertInto('box_hosts').values({ id: 'host-c', origin: 'https://c.test' }).execute();
+    const hostC = {
+      id: 'host-c',
+      origin: 'https://c.test',
+      certificate: OTHER_TEST_BOX_HOST_CERTIFICATE,
+    };
+    await db.insertInto('box_hosts').values(hostC).execute();
     await Effect.runPromise(service.start('host-c', 'box-3'));
-    const tokenA = boxHostToken(KEY, 'host-a');
-    const tokenB = boxHostToken(KEY, 'host-b');
-    expect(tokenA).toMatch(/^[A-Za-z0-9_-]{86}$/);
-    expect(tokenA).not.toBe(tokenB);
-    expect(boxHostToken(new Uint8Array(64).fill(8), 'host-a')).not.toBe(tokenA);
+    const hostA = { id: 'host-a', origin: 'https://box-host.test', certificate: CERTIFICATE };
+    const tokenA = boxHostToken(KEY, hostA);
+    const tokenB = boxHostToken(KEY, { ...hostA, id: 'host-b', origin: 'https://other.test' });
     expect(reached).toEqual([
       `https://other.test/boxes/box-1/start Bearer ${tokenB}`,
       `https://box-host.test/boxes/box-2/start Bearer ${tokenA}`,
-      `https://c.test/boxes/box-3/start Bearer ${boxHostToken(KEY, 'host-c')}`,
+      `https://c.test/boxes/box-3/start Bearer ${boxHostToken(KEY, hostC)}`,
     ]);
+    expect(pinned).toEqual([
+      { ca: CERTIFICATE },
+      { ca: CERTIFICATE },
+      { ca: OTHER_TEST_BOX_HOST_CERTIFICATE },
+    ]);
+  } finally {
+    fetchSpy.mockRestore();
+  }
+});
+
+test('a token commits to the key and to every field of the host', () => {
+  const host = { id: 'host-a', origin: 'https://box-host.test', certificate: CERTIFICATE };
+  const token = boxHostToken(KEY, host);
+  expect(token).toMatch(/^[A-Za-z0-9_-]{86}$/);
+  // Whitespace around the PEM does not change the certificate, so not the token.
+  expect(boxHostToken(KEY, { ...host, certificate: `\n${CERTIFICATE}\n\n` })).toBe(token);
+  for (const changed of [
+    { ...host, id: 'host-b' },
+    // A row redirected elsewhere derives a token the real host refuses.
+    { ...host, origin: 'https://attacker.test' },
+    { ...host, certificate: OTHER_TEST_BOX_HOST_CERTIFICATE },
+  ]) {
+    expect(boxHostToken(KEY, changed)).not.toBe(token);
+  }
+  expect(boxHostToken(new Uint8Array(64).fill(8), host)).not.toBe(token);
+});
+
+test('a certificate that does not parse fails the call before any HTTP', async () => {
+  const fetchSpy = spyOn(globalThis, 'fetch');
+  try {
+    await db
+      .updateTable('box_hosts')
+      .set({ certificate: '-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n' })
+      .where('id', '=', 'host-a')
+      .execute();
+    const result = await Effect.runPromise(
+      Effect.result(createBoxHostService(options).start('host-a', 'box-1')),
+    );
+    expect(Result.isFailure(result)).toBe(true);
+    if (Result.isFailure(result)) {
+      expect(result.failure).toBeInstanceOf(BoxHostError);
+    }
+    expect(fetchSpy).not.toHaveBeenCalled();
   } finally {
     fetchSpy.mockRestore();
   }

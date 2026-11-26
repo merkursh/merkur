@@ -70,6 +70,7 @@ describe('schema migration', () => {
       expect(await tableColumns(db, 'box_hosts')).toEqual([
         'id',
         'origin',
+        'certificate',
         'added_at',
         'closed_at',
       ]);

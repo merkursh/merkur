@@ -463,16 +463,20 @@ independent-address checks; the same binary supports a host with independently
 routed addresses. See [`transport.md`](./transport.md).
 
 A box host is an external service that owns the lifecycle of box VMs. The box hosts are rows of
-`box_hosts` (id, origin, `added_at`, `closed_at`), which an operator inserts in the database as
-with every other operator decision; the server reads a host's origin from its row on every call,
-so a host is used from its insert on, with no change to the server's environment and no release.
-The id is 1-32 lowercase letters, digits and `-`, recorded on every box and snapshot, and the
-origin is a lowercase HTTP(S) origin; the table's checks refuse anything else at the insert, and
-every row naming a host references it, so a host with anything left on it cannot be deleted.
-`BoxHostService` authorizes each call with that host's own bearer token, HMAC-SHA-512 under
-`BOX_HOST_TOKEN_KEY` over the host's id (`bun run --cwd apps/server box-host-token <id>` prints
-it for the host's `BOXD_API_TOKEN`), so the database holds no secret and one host's token opens
-no other. Without the key, box creation is disabled. Every box host
+`box_hosts` (id, origin, certificate, `added_at`, `closed_at`), which an operator inserts in the
+database as with every other operator decision; the server reads a host's row on every call, so a
+host is used from its insert on, with no change to the server's environment and no release. The
+id is 1-32 lowercase letters, digits and `-`, recorded on every box and snapshot; the origin is
+HTTPS with a lowercase host or IP literal; the certificate is the host's own self-signed TLS
+certificate, the only one the server accepts from it (Bun's `fetch` with `tls.ca` replaces the
+system roots), so no CA and no DNS name stands between the server and a host. The table's checks
+refuse anything else at the insert, and every row naming a host references it, so a host with
+anything left on it cannot be deleted. `BoxHostService` authorizes each call with that host's
+own bearer token, HMAC-SHA-512 under `BOX_HOST_TOKEN_KEY` over the id, origin and certificate
+(`box-host-token` prints it for the host's `BOXD_API_TOKEN`, reading the key from standard
+input). The database holds no secret; a row changed to send a host's calls to another address
+or certificate derives a token no host accepts; one host's token opens no other; and a host is
+re-keyed alone by giving it a new certificate. Without the key, box creation is disabled. Every box host
 holds the same static ML-KEM-1024 key, expanded from a 64-byte seed it keeps as a credential,
 and the web build pins its public half as `VITE_MERKUR_BOX_HOST_KEY` (the release builds pass
 the repository variable `MERKUR_BOX_HOST_KEY`); a build without it creates no boxes.

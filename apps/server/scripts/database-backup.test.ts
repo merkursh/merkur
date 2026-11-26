@@ -6,6 +6,7 @@ import { sql } from 'kysely';
 
 import { createMigratedKyselyDatabase } from '../src/db/migrate';
 import type { DatabaseSchema } from '../src/db/types';
+import { TEST_BOX_HOST_CERTIFICATE } from '../src/services/box-host-test-fixture';
 import { dump, restore } from './database-backup';
 
 const REPO_ROOT = path.resolve(import.meta.dir, '../../..');
@@ -110,7 +111,13 @@ describe('database backup', () => {
       const removals = await restored.selectFrom('box_removals').selectAll().execute();
       expect(removals).toEqual([{ box_id: 'box-1', requested_at: 4 }]);
       expect(await restored.selectFrom('box_hosts').selectAll().execute()).toEqual([
-        { id: 'host-a', origin: 'https://box-host.test', added_at: 5, closed_at: null },
+        {
+          id: 'host-a',
+          origin: 'https://box-host.test',
+          certificate: TEST_BOX_HOST_CERTIFICATE,
+          added_at: 5,
+          closed_at: null,
+        },
       ]);
       expect(await restored.selectFrom('boxes').selectAll().execute()).toEqual([
         { id: 'box-1', host_id: 'host-a', created_at: 6 },
@@ -290,7 +297,13 @@ async function seed(url: string): Promise<void> {
     // Children of `box_hosts`: a restore that loaded them first would break their keys.
     await db
       .insertInto('box_hosts')
-      .values({ id: 'host-a', origin: 'https://box-host.test', added_at: 5, closed_at: null })
+      .values({
+        id: 'host-a',
+        origin: 'https://box-host.test',
+        certificate: TEST_BOX_HOST_CERTIFICATE,
+        added_at: 5,
+        closed_at: null,
+      })
       .execute();
     await db
       .insertInto('boxes')

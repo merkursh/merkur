@@ -1,4 +1,4 @@
-import { createHmac } from 'node:crypto';
+import { createHmac, X509Certificate } from 'node:crypto';
 
 import { type BoxSize, BoxSize as BoxSizeSchema } from '@merkur/shared/api-schema';
 import { compileCheck } from '@merkur/shared/schema-check';
@@ -161,14 +161,28 @@ export interface BoxHostOptions {
   readonly serverOrigin: string;
 }
 
+/** What a `box_hosts` row says about a host: everything its calls are sent on. */
+export interface BoxHostIdentity {
+  readonly id: string;
+  readonly origin: string;
+  /** The host's self-signed TLS certificate, PEM: the only one accepted from it. */
+  readonly certificate: string;
+}
+
 /**
- * The bearer token box host `hostId` accepts (its `BOXD_API_TOKEN`):
- * HMAC-SHA-512 under the deployment's box host key, domain-separated, over the
- * host's id, as unpadded base64url. Each host's token is its own, so a host
- * that leaks it cannot call another, and the database holds no secret.
+ * The bearer token a box host accepts (its `BOXD_API_TOKEN`): HMAC-SHA-512
+ * under the deployment's box host key, domain-separated, over the host's id,
+ * origin and certificate (as DER), in unpadded base64url. It commits to every
+ * field the server sends a call on, so a row changed to point a host's calls
+ * at another address or certificate derives a token no host accepts, and one
+ * host's token opens no other. Throws on a certificate that does not parse.
  */
-export function boxHostToken(key: Uint8Array, hostId: string): string {
-  return createHmac('sha512', key).update(`merkur-box-host-token\0${hostId}`).digest('base64url');
+export function boxHostToken(key: Uint8Array, host: BoxHostIdentity): string {
+  const der = new X509Certificate(host.certificate).raw;
+  return createHmac('sha512', key)
+    .update(`merkur-box-host-token\0${host.id}\0${host.origin}\0`)
+    .update(der)
+    .digest('base64url');
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -187,14 +201,24 @@ export function createBoxHostService(options: BoxHostOptions): BoxHostService {
     if (tokenKey === undefined) return yield* new BoxHostUnconfiguredError({ operation, hostId });
     const row = yield* Effect.tryPromise({
       try: () =>
-        db.selectFrom('box_hosts').select('origin').where('id', '=', hostId).executeTakeFirst(),
-      catch: infrastructureError('box-host', 'read-origin'),
+        db
+          .selectFrom('box_hosts')
+          .select(['id', 'origin', 'certificate'])
+          .where('id', '=', hostId)
+          .executeTakeFirst(),
+      catch: infrastructureError('box-host', 'read-host'),
     });
     if (row === undefined) return yield* new BoxHostUnconfiguredError({ operation, hostId });
-    const token = boxHostToken(tokenKey, hostId);
+    const token = yield* Effect.try({
+      try: () => boxHostToken(tokenKey, row),
+      catch: () => new BoxHostError({ operation, message: 'box host certificate unreadable' }),
+    });
     return yield* Effect.tryPromise({
       try: async (signal) => {
         const response = await fetch(new URL(path, row.origin), {
+          // The host's own certificate is the only trust anchor: no public CA
+          // and no DNS name can stand in for it.
+          tls: { ca: row.certificate },
           method: init.method,
           headers: {
             authorization: `Bearer ${token}`,

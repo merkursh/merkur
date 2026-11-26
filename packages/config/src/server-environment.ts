@@ -228,7 +228,7 @@ export const serverEnvironment = {
     secret: true,
     requirement: 'No',
     notes:
-      "Canonical unpadded base64url for exactly 64 random bytes. Each box host's bearer token is derived from it and the host's id (`bun run --cwd apps/server box-host-token <id>` prints it for that host's `BOXD_API_TOKEN`); the hosts themselves are rows in the `box_hosts` table, so adding one needs no change here. Absent disables hosted-box provisioning.",
+      "Canonical unpadded base64url for exactly 64 random bytes. Each box host's bearer token is derived from it over the host's id, origin and TLS certificate (`bun run --cwd apps/server box-host-token <id> <origin> <certificate.pem>`, given this key on standard input, prints it for that host's `BOXD_API_TOKEN`); the hosts themselves are rows in the `box_hosts` table, so adding one needs no change here. Absent disables hosted-box provisioning.",
     example: '',
   },
   BOX_HOST_TIMEOUT_MS: {

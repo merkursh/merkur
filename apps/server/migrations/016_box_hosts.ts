@@ -6,21 +6,17 @@ import type { DatabaseSchema } from '../src/db/types';
  * The box hosts, and which one each box and snapshot lives on.
  *
  * `box_hosts` is the list a new box is placed from: an operator adds a host by
- * inserting its id and origin, as with every other operator decision, and
- * closes it to new boxes by stamping `closed_at`; a closed host keeps serving
- * the boxes and snapshots it has. Placement asks open hosts in `added_at`
- * order. A host's bearer token is derived from its id and the server's
- * `BOX_HOST_TOKEN_KEY`, so no secret is stored here. The checks refuse an id
- * or origin the server could not use, at the insert that would add it. Every
- * row naming a host references it, so a host with anything left on it cannot
- * be deleted.
- *
- * `boxes` has a row for every box a host was asked to create, written before
- * it is asked and deleted only once that host confirms the box is gone: the
- * host a box is started, saved or destroyed on is read from it, and a box with
- * no row exists on no host. Its key is also what keeps box names unique across
- * every host. It names no account, for the reason `box_removals` names none:
- * a destruction outlives the account that owned the box.
+ * inserting its id, origin and TLS certificate, as with every other operator
+ * decision, and closes it to new boxes by stamping `closed_at`; a closed host
+ * keeps serving the boxes and snapshots it has. Placement asks open hosts in
+ * `added_at` order. The certificate is the host's own self-signed one, and
+ * the only one the server accepts from it, so no CA or DNS name stands between
+ * the server and a host. A host's bearer token is derived from the server's
+ * `BOX_HOST_TOKEN_KEY` over the id, origin and certificate together: no secret
+ * is stored here, and a row changed to send a host's calls elsewhere derives a
+ * token no host accepts. The checks refuse an id, origin or certificate the
+ * server could not use, at the insert that would add it. Every row naming a
+ * host references it, so a host with anything left on it cannot be deleted.
  *
  * A snapshot lives on the host of the box it was taken from, and a box made
  * from it is created there, so `box_snapshots` and `snapshot_removals` record
@@ -32,6 +28,7 @@ export async function up(db: Kysely<DatabaseSchema>): Promise<void> {
     .createTable('box_hosts')
     .addColumn('id', 'text', (column) => column.primaryKey().notNull())
     .addColumn('origin', 'text', (column) => column.notNull().unique())
+    .addColumn('certificate', 'text', (column) => column.notNull())
     .addColumn('added_at', 'integer', (column) =>
       column.notNull().defaultTo(sql`(cast(unixepoch('subsec') * 1000 as integer))`),
     )
@@ -41,10 +38,15 @@ export async function up(db: Kysely<DatabaseSchema>): Promise<void> {
       'box_hosts_id',
       sql`length(id) between 1 and 32 and id glob '[a-z0-9]*' and id not glob '*[^a-z0-9-]*'`,
     )
-    // An HTTP(S) origin: a lowercase host, an optional port, and nothing after.
+    // An HTTPS origin: a lowercase host or IP literal, an optional port, and nothing after.
     .addCheckConstraint(
       'box_hosts_origin',
-      sql`(origin glob 'http://?*' or origin glob 'https://?*') and substr(origin, instr(origin, '://') + 3) not glob '*[^]a-z0-9.:[-]*'`,
+      sql`origin glob 'https://?*' and substr(origin, 9) not glob '*[^]a-z0-9.:[-]*'`,
+    )
+    // One PEM certificate and nothing else: no chain, no key.
+    .addCheckConstraint(
+      'box_hosts_certificate',
+      sql`certificate glob '-----BEGIN CERTIFICATE-----?*-----END CERTIFICATE-----*' and certificate not glob '*-----END CERTIFICATE-----*-----BEGIN*'`,
     )
     .execute();
 
