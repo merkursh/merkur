@@ -49,10 +49,15 @@ describe('device routes', () => {
     // test pins that an exact 404 is the only refusal read that way.
     for (const failure of [
       new BoxHostError({ operation: 'remove', message: 'unreachable', status: 503 }),
-      new BoxHostUnconfiguredError({ operation: 'remove' }),
+      new BoxHostUnconfiguredError({ operation: 'remove', hostId: 'host-a' }),
       null,
     ]) {
       let deleted = false;
+      await db
+        .insertInto('boxes')
+        .values({ id: 'exact-box', host_id: 'host-a', created_at: 0 })
+        .onConflict((conflict) => conflict.column('id').doNothing())
+        .execute();
       const app = deviceRoutesPlugin({
         deviceEventsLifetime: createDeviceEventsSseLifetime(),
         runServerProgram: makeRunServerProgram(
@@ -65,12 +70,18 @@ describe('device routes', () => {
               }),
           },
           {
+            hostIds: ['host-a'],
             createLinked: () => Effect.die('unexpected create'),
             start: () => Effect.die('unexpected start'),
             saveSnapshot: () => Effect.die(new Error('unexpected saveSnapshot')),
             snapshots: () => Effect.die(new Error('unexpected snapshots')),
             removeSnapshot: () => Effect.die(new Error('unexpected removeSnapshot')),
-            remove: () => (failure === null ? Effect.void : Effect.fail(failure)),
+            remove: (hostId) =>
+              hostId !== 'host-a'
+                ? Effect.die('removed on the wrong host')
+                : failure === null
+                  ? Effect.void
+                  : Effect.fail(failure),
           },
         ),
         authorizeRequest: async () => ({
@@ -88,6 +99,9 @@ describe('device routes', () => {
       expect(response.status).toBe(removed ? 204 : 503);
       expect(deleted).toBe(removed);
       if (!removed) expect(await response.json()).toEqual({ error: 'box_host_unavailable' });
+      // The box is forgotten only once its host confirmed it gone.
+      const placed = await db.selectFrom('boxes').select('id').execute();
+      expect(placed.length).toBe(removed ? 0 : 1);
     }
   });
 
@@ -102,7 +116,8 @@ describe('device routes', () => {
             Effect.succeed({ token: 'A'.repeat(52), command: 'link', expiresAt: Date.now() }),
         },
         {
-          createLinked: (boxId) =>
+          hostIds: ['host-a'],
+          createLinked: (_hostId, boxId) =>
             Effect.sync(() => {
               created.push(boxId);
               return { boxId, sealedLinkCode: 'S'.repeat(40) };
@@ -187,6 +202,54 @@ describe('device routes', () => {
     expect(held.status).toBe(409);
     expect(await held.json()).toEqual({ error: 'box_name_taken' });
     expect(created).toEqual(['bright-river', 'calm-harbor']);
+  });
+
+  test('a new box goes to the first host that admits it, and records that host', async () => {
+    const asked: string[] = [];
+    const answers = new Map<string, 'capacity' | 'down' | 'ok'>();
+    const app = boxApp({
+      hostIds: ['host-a', 'host-b', 'host-c'],
+      createLinked: (hostId, boxId) =>
+        Effect.suspend(() => {
+          asked.push(`${hostId}:${boxId}`);
+          const answer = answers.get(hostId) ?? 'ok';
+          return answer === 'ok'
+            ? Effect.succeed({ boxId, sealedLinkCode: 'S'.repeat(40) })
+            : Effect.fail(
+                new BoxHostError({
+                  operation: 'createLinked',
+                  message: answer === 'capacity' ? 'box_capacity' : 'unreachable',
+                  status: 503,
+                }),
+              );
+        }),
+      start: () => Effect.die('unexpected start'),
+      saveSnapshot: () => Effect.die(new Error('unexpected saveSnapshot')),
+      snapshots: () => Effect.die(new Error('unexpected snapshots')),
+      removeSnapshot: () => Effect.die(new Error('unexpected removeSnapshot')),
+      remove: () => Effect.die('unexpected remove'),
+    });
+    const placed = () => db.selectFrom('boxes').select(['id', 'host_id']).orderBy('id').execute();
+    const queued = () => db.selectFrom('box_removals').select('box_id').execute();
+
+    answers.set('host-a', 'capacity');
+    expect((await createBox(app, 'amber-field')).status).toBe(200);
+    expect(asked).toEqual(['host-a:amber-field', 'host-b:amber-field']);
+    expect(await placed()).toEqual([{ id: 'amber-field', host_id: 'host-b' }]);
+
+    // Every host full: refused, and the name is free again.
+    answers.set('host-b', 'capacity');
+    answers.set('host-c', 'capacity');
+    const full = await createBox(app, 'birch-lane');
+    expect(full.status).toBe(409);
+    expect(await full.json()).toEqual({ error: 'box_capacity' });
+    expect((await placed()).map((row) => row.id)).toEqual(['amber-field']);
+
+    // A host that fails otherwise may have made the box: it is owed removal there.
+    answers.set('host-b', 'down');
+    expect((await createBox(app, 'cedar-hill')).status).not.toBe(200);
+    expect(await placed()).toContainEqual({ id: 'cedar-hill', host_id: 'host-b' });
+    expect(await queued()).toEqual([{ box_id: 'cedar-hill' }]);
   });
 
   test('creates a bearer link token from an exact empty request body', async () => {
@@ -353,6 +416,7 @@ function unexpectedDeviceService(): DeviceService {
 function makeRunServerProgram(
   deviceService: DeviceService,
   boxHost: BoxHostService = {
+    hostIds: [],
     createLinked: () => Effect.die('unexpected create'),
     start: () => Effect.die('unexpected start'),
     saveSnapshot: () => Effect.die(new Error('unexpected saveSnapshot')),
@@ -381,4 +445,40 @@ function makeRunServerProgram(
     Effect.runPromise(
       Effect.provide(program as Effect.Effect<unknown, unknown, never>, layer),
     )) as typeof runServerProgram;
+}
+
+function boxApp(boxHost: BoxHostService) {
+  return deviceRoutesPlugin({
+    deviceEventsLifetime: createDeviceEventsSseLifetime(),
+    runServerProgram: makeRunServerProgram(
+      {
+        ...unexpectedDeviceService(),
+        createLinkToken: () =>
+          Effect.succeed({ token: 'A'.repeat(52), command: 'link', expiresAt: Date.now() }),
+      },
+      boxHost,
+    ),
+    authorizeRequest: async () => ({
+      userId: 'user-1',
+      delegationId: 'delegation-1',
+      delegationExpiresAt: Date.now() + 60_000,
+    }),
+    logger: createLogger('device-routes-test'),
+    trustedProxyHops: 0,
+  });
+}
+
+function createBox(app: ReturnType<typeof boxApp>, boxId: string) {
+  return app.handle(
+    new Request('https://merkur.test/api/boxes', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        boxId,
+        size: 'standard',
+        snapshotId: null,
+        linkKeyCiphertext: 'C'.repeat(2_091),
+      }),
+    }),
+  );
 }

@@ -13,8 +13,8 @@ terminal-display hot path. A persistent authenticated WSS connection between eac
 and the server carries registration, heartbeat, and session commands. Terminal traffic
 flows between browser and local daemon through the blind WebTransport edge, with optional
 direct WebTransport upgrade. The Rust dataplane owns the latency-sensitive path. A "box"
-is that same daemon inside a container on a box host, which the server reaches at
-`BOX_HOST_URL`; it adds no transport, no auth path, no data plane.
+is that same daemon inside a VM on one of the box hosts in `BOX_HOSTS_JSON`; it adds no
+transport, no auth path, no data plane.
 
 ## Map
 

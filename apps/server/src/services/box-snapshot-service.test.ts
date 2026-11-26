@@ -52,7 +52,7 @@ interface FakeHost {
   readonly service: BoxHostService;
   /** What the host keeps, by snapshot id. */
   readonly kept: Map<string, HostSnapshot>;
-  readonly saves: Array<{ boxId: string; allowedBytes: number }>;
+  readonly saves: Array<{ hostId: string; boxId: string; allowedBytes: number }>;
   /** The stream length the next save measures. */
   nextBytes: number;
   /** Snapshots whose deletion the host refuses. */
@@ -61,16 +61,17 @@ interface FakeHost {
 
 function fakeHost(): FakeHost {
   const kept = new Map<string, HostSnapshot>();
-  const saves: Array<{ boxId: string; allowedBytes: number }> = [];
+  const saves: Array<{ hostId: string; boxId: string; allowedBytes: number }> = [];
   const refuse = new Set<string>();
   const host = { nextBytes: 1_000_000_000 };
   const unexpected = () => Effect.die(new Error('unexpected box host call'));
   const service: BoxHostService = {
+    hostIds: ['host-a'],
     createLinked: unexpected,
     start: unexpected,
     remove: unexpected,
-    saveSnapshot: (boxId, snapshotId, allowedBytes) => {
-      saves.push({ boxId, allowedBytes });
+    saveSnapshot: (hostId, boxId, snapshotId, allowedBytes) => {
+      saves.push({ hostId, boxId, allowedBytes });
       if (host.nextBytes > allowedBytes) {
         return Effect.fail(
           new BoxHostError({
@@ -91,7 +92,7 @@ function fakeHost(): FakeHost {
       return Effect.succeed(snapshot);
     },
     snapshots: () => Effect.succeed([...kept.values()]),
-    removeSnapshot: (snapshotId) =>
+    removeSnapshot: (_hostId, snapshotId) =>
       refuse.has(snapshotId)
         ? Effect.fail(new BoxHostError({ operation: 'removeSnapshot', message: 'down' }))
         : Effect.sync(() => {
@@ -127,6 +128,8 @@ function service(host: FakeHost) {
     boxHost: host.service,
     devices,
     pools: (userId) => accountPools(db, userId),
+    // The box `quiet-harbor` lives on `host-a`.
+    hostOf: (boxId) => Effect.succeed(boxId === 'quiet-harbor' ? 'host-a' : null),
   });
 }
 
@@ -145,7 +148,14 @@ describe('box snapshots', () => {
       stored: false,
     });
     expect(saved.id).toMatch(/^[a-z2-7]{32}$/);
-    expect(host.saves).toEqual([{ boxId: 'quiet-harbor', allowedBytes: SNAPSHOT_BYTES_PER_POOL }]);
+    // On the box's own host, which the snapshot then records.
+    expect(host.saves).toEqual([
+      { hostId: 'host-a', boxId: 'quiet-harbor', allowedBytes: SNAPSHOT_BYTES_PER_POOL },
+    ]);
+    expect(await Effect.runPromise(snapshots.placeOf('alice', saved.id))).toEqual({
+      size: 'standard',
+      hostId: 'host-a',
+    });
 
     await Effect.runPromise(snapshots.save('alice', 'box-device', 'second'));
     expect(host.saves[1]?.allowedBytes).toBe(SNAPSHOT_BYTES_PER_POOL - 1_000_000_000);
@@ -229,7 +239,7 @@ describe('box snapshots', () => {
     const saved = await Effect.runPromise(snapshots.save('alice', 'box-device', 'mine'));
 
     for (const attempt of [
-      snapshots.sizeOf('bob', saved.id),
+      snapshots.placeOf('bob', saved.id),
       snapshots.rename('bob', saved.id, 'theirs'),
       snapshots.remove('bob', saved.id),
     ]) {
@@ -331,6 +341,7 @@ describe('box snapshots', () => {
       .values({
         id: 'orphanreservation',
         user_id: 'alice',
+        host_id: 'host-a',
         name: 'from before a restart',
         box_size: null,
         bytes: SNAPSHOT_BYTES_PER_POOL,
@@ -341,7 +352,8 @@ describe('box snapshots', () => {
       .execute();
     const host = fakeHost();
     const removed: string[] = [];
-    host.service.removeSnapshot = (snapshotId) => Effect.sync(() => void removed.push(snapshotId));
+    host.service.removeSnapshot = (_hostId, snapshotId) =>
+      Effect.sync(() => void removed.push(snapshotId));
     const logger: Logger = { info: () => {}, warn: () => {}, error: () => {} };
 
     const run = () =>

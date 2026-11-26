@@ -3,8 +3,14 @@ import { Deferred, Effect, Fiber, Redacted, Result } from 'effect';
 import { TestClock } from 'effect/testing';
 import { BoxHostError, BoxHostUnconfiguredError, createBoxHostService } from './box-host-service';
 
+const HOST = {
+  id: 'host-a',
+  url: 'https://box-host.test',
+  token: Redacted.make('host-token'),
+  timeoutMs: 1_000,
+};
 const options = {
-  boxHost: { url: 'https://box-host.test', token: Redacted.make('host-token'), timeoutMs: 1_000 },
+  boxHosts: [HOST, { ...HOST, id: 'host-b', url: 'https://other.test', token: Redacted.make('b') }],
   serverOrigin: 'https://merkur.test',
 };
 
@@ -36,7 +42,9 @@ describe('BoxHostService cancellation', () => {
     try {
       await Effect.runPromise(
         Effect.gen(function* () {
-          const fiber = yield* Effect.forkChild(createBoxHostService(options).start('box-1'));
+          const fiber = yield* Effect.forkChild(
+            createBoxHostService(options).start('host-a', 'box-1'),
+          );
           yield* Deferred.await(bodyStarted);
           yield* Fiber.interrupt(fiber);
         }),
@@ -54,10 +62,10 @@ describe('BoxHostService cancellation', () => {
       const result = await Effect.runPromise(
         Effect.gen(function* () {
           const pending = yield* createBoxHostService(options)
-            .start('box-1')
+            .start('host-a', 'box-1')
             .pipe(Effect.result, Effect.forkChild);
           yield* Deferred.await(bodyStarted);
-          yield* TestClock.adjust(options.boxHost.timeoutMs);
+          yield* TestClock.adjust(HOST.timeoutMs);
           return yield* Fiber.join(pending);
         }).pipe(Effect.provide(TestClock.layer())),
       );
@@ -86,7 +94,7 @@ describe('BoxHostService remove', () => {
   test("the host's exact 404 means the box is already removed", async () => {
     const fetchSpy = answering(404);
     try {
-      await Effect.runPromise(createBoxHostService(options).remove('box-1'));
+      await Effect.runPromise(createBoxHostService(options).remove('host-a', 'box-1'));
       expect(fetchSpy).toHaveBeenCalledTimes(1);
     } finally {
       fetchSpy.mockRestore();
@@ -97,7 +105,7 @@ describe('BoxHostService remove', () => {
     const fetchSpy = answering(502);
     try {
       const result = await Effect.runPromise(
-        Effect.result(createBoxHostService(options).remove('box-1')),
+        Effect.result(createBoxHostService(options).remove('host-a', 'box-1')),
       );
       expect(Result.isFailure(result)).toBe(true);
       if (Result.isFailure(result)) {
@@ -110,16 +118,48 @@ describe('BoxHostService remove', () => {
   });
 });
 
-test('an absent box host refuses provisioning before issuing HTTP', async () => {
-  const result = await Effect.runPromise(
-    Effect.result(
-      createBoxHostService({ boxHost: undefined, serverOrigin: options.serverOrigin }).start(
-        'box-1',
-      ),
+test('a host that is not configured is refused before issuing HTTP', async () => {
+  const fetchSpy = spyOn(globalThis, 'fetch');
+  try {
+    for (const service of [
+      createBoxHostService({ boxHosts: [], serverOrigin: options.serverOrigin }),
+      createBoxHostService(options),
+    ]) {
+      const result = await Effect.runPromise(Effect.result(service.start('host-gone', 'box-1')));
+      expect(Result.isFailure(result)).toBe(true);
+      if (Result.isFailure(result)) {
+        expect(result.failure).toBeInstanceOf(BoxHostUnconfiguredError);
+      }
+    }
+    expect(fetchSpy).not.toHaveBeenCalled();
+  } finally {
+    fetchSpy.mockRestore();
+  }
+});
+
+test('each call reaches the host it names, with its own token', async () => {
+  const reached: string[] = [];
+  const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(
+    Object.assign(
+      async (url: RequestInfo | URL, init?: RequestInit) => {
+        reached.push(`${String(url)} ${new Headers(init?.headers).get('authorization')}`);
+        return Response.json({});
+      },
+      { preconnect: fetch.preconnect },
     ),
   );
-  expect(Result.isFailure(result)).toBe(true);
-  if (Result.isFailure(result)) expect(result.failure).toBeInstanceOf(BoxHostUnconfiguredError);
+  try {
+    const service = createBoxHostService(options);
+    expect(service.hostIds).toEqual(['host-a', 'host-b']);
+    await Effect.runPromise(service.start('host-b', 'box-1'));
+    await Effect.runPromise(service.start('host-a', 'box-2'));
+    expect(reached).toEqual([
+      'https://other.test/boxes/box-1/start Bearer b',
+      'https://box-host.test/boxes/box-2/start Bearer host-token',
+    ]);
+  } finally {
+    fetchSpy.mockRestore();
+  }
 });
 
 test('a linked box relays the browser ciphertext and takes back only a sealed code', async () => {
@@ -137,7 +177,7 @@ test('a linked box relays the browser ciphertext and takes back only a sealed co
   try {
     const service = createBoxHostService(options);
     const created = await Effect.runPromise(
-      service.createLinked('box-1', 'standard', 'token', 'C'.repeat(2_091), null),
+      service.createLinked('host-a', 'box-1', 'standard', 'token', 'C'.repeat(2_091), null),
     );
     expect(created).toEqual({ boxId: 'box-1', sealedLinkCode: 'S'.repeat(40) });
     expect(sent).toEqual([
@@ -153,7 +193,7 @@ test('a linked box relays the browser ciphertext and takes back only a sealed co
     // A host that answers with a readable code is out of contract.
     const plain = await Effect.runPromise(
       service
-        .createLinked('box-2', 'standard', 'token', 'C'.repeat(2_091), null)
+        .createLinked('host-a', 'box-2', 'standard', 'token', 'C'.repeat(2_091), null)
         .pipe(Effect.result),
     );
     expect(Result.isFailure(plain)).toBe(true);

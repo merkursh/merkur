@@ -56,7 +56,8 @@ function makeApp(signedInAs: string | null) {
       }),
   };
   const boxHost: BoxHostService = {
-    createLinked: (boxId) =>
+    hostIds: ['host-a'],
+    createLinked: (_hostId, boxId) =>
       Effect.sync(() => {
         createdBoxes.push(boxId);
         return { boxId, sealedLinkCode: 'S'.repeat(40) };

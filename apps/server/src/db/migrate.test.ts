@@ -29,6 +29,7 @@ describe('schema migration', () => {
         'box_removals',
         'box_snapshots',
         'box_waitlist',
+        'boxes',
         'browser_delegations',
         'daemon_control_owners',
         'daemon_link_claims',
@@ -51,6 +52,7 @@ describe('schema migration', () => {
       expect(await tableColumns(db, 'box_snapshots')).toEqual([
         'id',
         'user_id',
+        'host_id',
         'name',
         'box_size',
         'bytes',
@@ -58,7 +60,12 @@ describe('schema migration', () => {
         'created_at',
         'stored_at',
       ]);
-      expect(await tableColumns(db, 'snapshot_removals')).toEqual(['snapshot_id', 'requested_at']);
+      expect(await tableColumns(db, 'snapshot_removals')).toEqual([
+        'snapshot_id',
+        'host_id',
+        'requested_at',
+      ]);
+      expect(await tableColumns(db, 'boxes')).toEqual(['id', 'host_id', 'created_at']);
       expect(await tableColumns(db, 'users')).toEqual([
         'id',
         'username',

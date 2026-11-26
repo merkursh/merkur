@@ -32,7 +32,7 @@ function makeApp(snapshots: Partial<BoxSnapshotService>, signedIn = true) {
     save: unexpected,
     rename: unexpected,
     remove: unexpected,
-    sizeOf: unexpected,
+    placeOf: unexpected,
     ...snapshots,
   };
   const layer = Layer.succeed(BoxSnapshotServiceTag, service);

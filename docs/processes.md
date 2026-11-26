@@ -463,11 +463,20 @@ independent-address checks; the same binary supports a host with independently
 routed addresses. See [`transport.md`](./transport.md).
 
 A box host is an external service that owns the lifecycle of box VMs. The application server
-reaches it through `BoxHostService` at `BOX_HOST_URL`, authorized by the bearer token
-`BOX_HOST_TOKEN`; with neither set, box creation is disabled. The box host holds a static
-ML-KEM-1024 key, expanded from a 64-byte seed it keeps as a credential, and the web build pins
-its public half as `VITE_MERKUR_BOX_HOST_KEY` (the release builds pass the repository variable
-`MERKUR_BOX_HOST_KEY`); a build without it creates no boxes. The server makes these calls:
+reaches each one through `BoxHostService` at the origin `BOX_HOSTS_JSON` gives it, authorized by
+that host's own bearer token; with none configured, box creation is disabled. Every box host
+holds the same static ML-KEM-1024 key, expanded from a 64-byte seed it keeps as a credential,
+and the web build pins its public half as `VITE_MERKUR_BOX_HOST_KEY` (the release builds pass
+the repository variable `MERKUR_BOX_HOST_KEY`); a build without it creates no boxes.
+
+`boxes` records the host of every box, written before that host is asked to create it and
+deleted once the host confirms the box gone, so a box is started, saved and destroyed on the one
+host that has it, and a box with no row is on no host. A new box goes to the first host in
+`BOX_HOSTS_JSON` order that admits it: a host refuses with `box_capacity` before creating
+anything, and the next one is asked; when every host refuses, so does the create. A box from a
+snapshot is created only on the host that keeps the snapshot (`box_snapshots.host_id`). A
+create that fails any other way may have left a box behind, so it is queued in `box_removals`
+and keeps its name until its host confirms it gone. The server makes these calls of a host:
 
 | Call | Meaning |
 | --- | --- |

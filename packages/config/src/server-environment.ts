@@ -222,21 +222,13 @@ export const serverEnvironment = {
       'Session-capability lifetime from 2000 through 300000 milliseconds. Reconnects request fresh capabilities. Server and daemon clocks must be synchronized.',
     example: '',
   },
-  BOX_HOST_URL: {
-    config: Config.String('BOX_HOST_URL').pipe(Config.withDefault('')),
-    required: false,
-    secret: false,
-    requirement: 'No',
-    notes:
-      'Canonical HTTP(S) origin of the box host. Configure together with `BOX_HOST_TOKEN`; both absent disables hosted-box provisioning. Credentials, paths, queries, fragments, and trailing slashes are refused.',
-    example: '',
-  },
-  BOX_HOST_TOKEN: {
-    config: Config.option(Config.Redacted('BOX_HOST_TOKEN')),
+  BOX_HOSTS_JSON: {
+    config: Config.option(Config.Redacted('BOX_HOSTS_JSON')),
     required: false,
     secret: true,
-    requirement: 'With `BOX_HOST_URL`',
-    notes: 'Bearer token the box host authorizes with.',
+    requirement: 'No',
+    notes:
+      'JSON array of `{"id","url","token"}`, one per box host, in placement order: a new box goes to the first host that admits it. Ids are 1-32 lowercase letters, digits and `-`, recorded on every box and snapshot, so a host keeps its id for life. Origins are canonical HTTP(S) without credentials, path, query, fragment, or trailing slash; ids, origins and bearer tokens are each distinct. Absent disables hosted-box provisioning.',
     example: '',
   },
   BOX_HOST_TIMEOUT_MS: {
@@ -289,7 +281,7 @@ export const serverEnvironment = {
     secret: false,
     requirement: 'No',
     notes:
-      "The `STUN_SERVERS` entries that run on the box host, spelled exactly as there. Left out of a box daemon's list, because a box reaches its own host without crossing its NAT and would classify it from a private address. Empty by default.",
+      "The `STUN_SERVERS` entries that run on a box host, spelled exactly as there. Left out of every box daemon's list, because a box reaches its own host without crossing its NAT and would classify it from a private address. Empty by default.",
     example: '',
   },
   WEB_PUSH_CONTACT: {

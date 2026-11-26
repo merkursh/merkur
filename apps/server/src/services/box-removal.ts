@@ -39,7 +39,7 @@ export class BoxRemovalPendingError extends Data.TaggedError('BoxRemovalPendingE
   readonly boxId: string;
 }> {}
 
-/** A device row, in any account, still names a box of this name. */
+/** A box of this name exists, or a device row in any account still names one. */
 export class BoxNameHeldError extends Data.TaggedError('BoxNameHeldError')<{
   readonly boxId: string;
 }> {}
@@ -61,7 +61,7 @@ export function requireBoxNameFree(
 > {
   return Effect.gen(function* () {
     const db = yield* DatabaseService;
-    const [pending, held] = yield* Effect.tryPromise({
+    const [pending, held, placed] = yield* Effect.tryPromise({
       try: () =>
         Promise.all([
           db
@@ -70,11 +70,12 @@ export function requireBoxNameFree(
             .where('box_id', '=', boxId)
             .executeTakeFirst(),
           db.selectFrom('daemons').select('id').where('box_id', '=', boxId).executeTakeFirst(),
+          db.selectFrom('boxes').select('id').where('id', '=', boxId).executeTakeFirst(),
         ]),
       catch: infrastructureError('box-removal', 'read-pending'),
     });
     if (pending !== undefined) return yield* new BoxRemovalPendingError({ boxId });
-    if (held !== undefined) return yield* new BoxNameHeldError({ boxId });
+    if (held !== undefined || placed !== undefined) return yield* new BoxNameHeldError({ boxId });
   });
 }
 
@@ -93,28 +94,42 @@ export function drainBoxRemovalsEffect(
     const db = yield* DatabaseService;
     const pending = yield* Effect.tryPromise({
       try: () =>
-        db.selectFrom('box_removals').select('box_id').orderBy('requested_at', 'asc').execute(),
+        db
+          .selectFrom('box_removals')
+          .leftJoin('boxes', 'boxes.id', 'box_removals.box_id')
+          .select(['box_removals.box_id as box', 'boxes.host_id as hostId'])
+          .orderBy('box_removals.requested_at', 'asc')
+          .execute(),
       catch: infrastructureError('box-removal', 'list-pending'),
     });
     if (pending.length === 0) return;
 
-    const boxHost = yield* BoxHostServiceTag;
-    for (const { box_id: box } of pending) {
-      const removed = yield* boxHost.remove(box).pipe(
-        Effect.as(true),
-        Effect.catch((error) =>
-          logWithLoggerEffect(logger, 'warn', 'box_removal_failed', {
-            box,
-            errorTag: error._tag,
-          }).pipe(Effect.as(false)),
-        ),
-      );
+    const boxHosts = yield* BoxHostServiceTag;
+    for (const { box, hostId } of pending) {
+      // A box no host was recorded for is on no host: nothing is owed.
+      const removed =
+        hostId === null
+          ? true
+          : yield* boxHosts.remove(hostId, box).pipe(
+              Effect.as(true),
+              Effect.catch((error) =>
+                logWithLoggerEffect(logger, 'warn', 'box_removal_failed', {
+                  box,
+                  hostId,
+                  errorTag: error._tag,
+                }).pipe(Effect.as(false)),
+              ),
+            );
       if (!removed) continue;
       yield* Effect.tryPromise({
-        try: () => db.deleteFrom('box_removals').where('box_id', '=', box).execute(),
+        try: () =>
+          db.transaction().execute(async (trx) => {
+            await trx.deleteFrom('boxes').where('id', '=', box).execute();
+            await trx.deleteFrom('box_removals').where('box_id', '=', box).execute();
+          }),
         catch: infrastructureError('box-removal', 'complete'),
       });
-      yield* logWithLoggerEffect(logger, 'info', 'box_removed', { box });
+      yield* logWithLoggerEffect(logger, 'info', 'box_removed', { box, hostId });
     }
   });
 }

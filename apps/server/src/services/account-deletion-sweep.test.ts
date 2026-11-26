@@ -43,6 +43,11 @@ async function insertBox(userId: string) {
       box_id: 'owned-box',
     })
     .execute();
+  await db
+    .insertInto('boxes')
+    .values({ id: 'owned-box', host_id: 'host-a', created_at: 0 })
+    .onConflict((conflict) => conflict.column('id').doNothing())
+    .execute();
 }
 describe('account deletion sweep', () => {
   test('sign-in cancels scanned erasure', async () => {
@@ -103,12 +108,13 @@ describe('account deletion sweep', () => {
           ),
         ),
         Effect.provideService(BoxHostServiceTag, {
+          hostIds: ['host-a'],
           createLinked: unexpected('createLinked'),
           start: unexpected('start'),
           saveSnapshot: () => Effect.die(new Error('unexpected saveSnapshot')),
           snapshots: () => Effect.die(new Error('unexpected snapshots')),
           removeSnapshot: () => Effect.die(new Error('unexpected removeSnapshot')),
-          remove: (box) => Effect.sync(() => void removed.push(box)),
+          remove: (_hostId, box) => Effect.sync(() => void removed.push(box)),
         }),
       ),
     );
@@ -148,12 +154,13 @@ describe('account deletion sweep', () => {
     const removed: string[] = [];
     let refuse = true;
     const host: BoxHostService = {
+      hostIds: ['host-a'],
       createLinked: unexpected('createLinked'),
       start: unexpected('start'),
       saveSnapshot: () => Effect.die(new Error('unexpected saveSnapshot')),
       snapshots: () => Effect.die(new Error('unexpected snapshots')),
       removeSnapshot: () => Effect.die(new Error('unexpected removeSnapshot')),
-      remove: (box) =>
+      remove: (_hostId, box) =>
         refuse
           ? Effect.fail(new BoxHostError({ operation: 'remove', message: 'down', status: 502 }))
           : Effect.sync(() => void removed.push(box)),

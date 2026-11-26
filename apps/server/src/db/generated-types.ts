@@ -26,6 +26,7 @@ export interface BoxSnapshots {
   box_size: string | null;
   bytes: number;
   created_at: number;
+  host_id: string;
   id: string;
   name: string;
   source_box_id: string;
@@ -36,6 +37,12 @@ export interface BoxSnapshots {
 export interface BoxWaitlist {
   created_at: number;
   email: string;
+}
+
+export interface Boxes {
+  created_at: number;
+  host_id: string;
+  id: string;
 }
 
 export interface BrowserDelegations {
@@ -190,6 +197,7 @@ export interface SecretProfiles {
 }
 
 export interface SnapshotRemovals {
+  host_id: string;
   requested_at: number;
   snapshot_id: string;
 }
@@ -217,6 +225,7 @@ export interface DB {
   box_removals: BoxRemovals;
   box_snapshots: BoxSnapshots;
   box_waitlist: BoxWaitlist;
+  boxes: Boxes;
   browser_delegations: BrowserDelegations;
   daemon_control_owners: DaemonControlOwners;
   daemon_link_claims: DaemonLinkClaims;

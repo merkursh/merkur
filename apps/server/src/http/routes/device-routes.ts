@@ -22,6 +22,12 @@ import {
   BoxHostUnconfiguredError,
 } from '../../services/box-host-service';
 import {
+  BoxCapacityError,
+  boxHostOf,
+  createPlacedBox,
+  destroyBox,
+} from '../../services/box-placement';
+import {
   BoxNameHeldError,
   BoxRemovalPendingError,
   requireBoxNameFree,
@@ -209,28 +215,33 @@ export function deviceRoutesPlugin({
               const boxAccess = yield* BoxAccessServiceTag;
               yield* boxAccess.requireApproved(userId);
               yield* requireBoxNameFree(body.boxId);
-              // Only the account's own snapshot, into its size or a larger one.
+              // Only the account's own snapshot, into its size or a larger one,
+              // on the host that keeps it.
+              let snapshot: { readonly id: string; readonly hostId: string } | null = null;
               if (body.snapshotId !== null) {
                 const snapshots = yield* BoxSnapshotServiceTag;
-                const snapshotSize = yield* snapshots.sizeOf(userId, body.snapshotId);
-                if (BOX_SIZE_ORDER.indexOf(body.size) < BOX_SIZE_ORDER.indexOf(snapshotSize)) {
-                  return yield* new SnapshotTooSmallBoxError({ snapshotSize, size: body.size });
+                const place = yield* snapshots.placeOf(userId, body.snapshotId);
+                if (BOX_SIZE_ORDER.indexOf(body.size) < BOX_SIZE_ORDER.indexOf(place.size)) {
+                  return yield* new SnapshotTooSmallBoxError({
+                    snapshotSize: place.size,
+                    size: body.size,
+                  });
                 }
+                snapshot = { id: body.snapshotId, hostId: place.hostId };
               }
               const deviceService = yield* DeviceServiceTag;
-              const boxHost = yield* BoxHostServiceTag;
               // The box's daemon links itself with this token, then waits for
               // the browser to approve its code with the account password. The
               // code comes back sealed to the browser: nothing here can read
               // or approve it.
               const token = yield* deviceService.createLinkToken(userId, body.boxId);
-              return yield* boxHost.createLinked(
-                body.boxId,
-                body.size,
-                token.token,
-                body.linkKeyCiphertext,
-                body.snapshotId,
-              );
+              return yield* createPlacedBox({
+                boxId: body.boxId,
+                size: body.size,
+                linkToken: token.token,
+                linkKeyCiphertext: body.linkKeyCiphertext,
+                snapshot,
+              });
             }),
             {
               logger,
@@ -242,11 +253,13 @@ export function deviceRoutesPlugin({
                   ? status(STATUS_CONFLICT, { error: 'box_removal_pending' })
                   : error instanceof BoxNameHeldError
                     ? status(STATUS_CONFLICT, { error: 'box_name_taken' })
-                    : error instanceof SnapshotNotFoundError
-                      ? status(STATUS_NOT_FOUND, { error: 'snapshot_not_found' })
-                      : error instanceof SnapshotTooSmallBoxError
-                        ? status(STATUS_CONFLICT, { error: 'snapshot_size' })
-                        : mapBoxAccessError(error),
+                    : error instanceof BoxCapacityError
+                      ? status(STATUS_CONFLICT, { error: 'box_capacity' })
+                      : error instanceof SnapshotNotFoundError
+                        ? status(STATUS_NOT_FOUND, { error: 'snapshot_not_found' })
+                        : error instanceof SnapshotTooSmallBoxError
+                          ? status(STATUS_CONFLICT, { error: 'snapshot_size' })
+                          : mapBoxAccessError(error),
             },
           ),
       )
@@ -273,8 +286,13 @@ export function deviceRoutesPlugin({
               // imply something is coming back that never will.
               return { started: false };
             }
+            const hostId = yield* boxHostOf(boxId);
+            if (hostId === null) {
+              yield* logWithLoggerEffect(logger, 'warn', 'box_start_unplaced', { boxId });
+              return { started: false };
+            }
             const boxHost = yield* BoxHostServiceTag;
-            yield* boxHost.start(boxId);
+            yield* boxHost.start(hostId, boxId);
             return { started: true };
           }),
           { logger, eventName: 'box_start_failed', request, signal: request.signal },
@@ -304,11 +322,8 @@ export function deviceRoutesPlugin({
                 });
               }
 
-              if (boxId !== null) {
-                // Preserve the SQL handle until deletion is confirmed.
-                const boxHost = yield* BoxHostServiceTag;
-                yield* boxHost.remove(boxId);
-              }
+              // Preserve the SQL handle until deletion is confirmed.
+              if (boxId !== null) yield* destroyBox(boxId);
 
               yield* deviceService.deleteDevice(userId, params.id);
             }),

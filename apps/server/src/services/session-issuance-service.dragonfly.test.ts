@@ -846,7 +846,7 @@ function testConfig(redisUrl: string): ServerConfig {
     traceLevel: 'Info',
     traceSampleRatio: 1,
     traceSlowThresholdMs: 1_000,
-    boxHost: undefined,
+    boxHosts: [],
     stunTicketKey: new Uint8Array(64),
     edgeAttachTicketKey: new Uint8Array(64).fill(11),
     stunServers: ['stun.test:3478', 'stun.test:3479'],

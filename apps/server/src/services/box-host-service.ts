@@ -25,9 +25,10 @@ export class BoxHostError extends Data.TaggedError('BoxHostError')<{
   readonly tooLarge?: { readonly bytes: number; readonly allowedBytes: number };
 }> {}
 
-/** Set when the deployment has no box host configured at all. */
+/** Set when the host asked for is not configured: none is, or a row names one since removed. */
 export class BoxHostUnconfiguredError extends Data.TaggedError('BoxHostUnconfiguredError')<{
   readonly operation: string;
+  readonly hostId: string | null;
 }> {}
 
 /** A snapshot as the box host keeps it. */
@@ -70,8 +71,15 @@ export interface CreatedBox {
 /** 1 to 256 bytes of code and a 16-byte tag, as unpadded base64url. */
 const SEALED_LINK_CODE = /^[A-Za-z0-9_-]{23,363}$/u;
 
+/**
+ * The box hosts, each addressed by its configured id. A box and its snapshots
+ * live on one host, recorded with them, and every call names it.
+ */
 export interface BoxHostService {
+  /** The configured hosts, in placement order. */
+  readonly hostIds: readonly string[];
   createLinked(
+    hostId: string,
     boxId: string,
     size: BoxSize,
     linkToken: string,
@@ -85,25 +93,37 @@ export interface BoxHostService {
    * fit answers `snapshot_too_large` and leaves nothing behind.
    */
   saveSnapshot(
+    hostId: string,
     boxId: string,
     snapshotId: string,
     allowedBytes: number,
   ): Effect.Effect<HostSnapshot, BoxHostError | BoxHostUnconfiguredError>;
   /** Every snapshot the host keeps, with whether each is copied off it yet. */
-  snapshots(): Effect.Effect<readonly HostSnapshot[], BoxHostError | BoxHostUnconfiguredError>;
+  snapshots(
+    hostId: string,
+  ): Effect.Effect<readonly HostSnapshot[], BoxHostError | BoxHostUnconfiguredError>;
   /** Deletes a snapshot on the host and off it; an exact 404 means it is already gone. */
-  removeSnapshot(snapshotId: string): Effect.Effect<void, BoxHostError | BoxHostUnconfiguredError>;
+  removeSnapshot(
+    hostId: string,
+    snapshotId: string,
+  ): Effect.Effect<void, BoxHostError | BoxHostUnconfiguredError>;
   /**
    * Starts a stopped box. A stopped box keeps its share of the host, so the
    * host never refuses this for capacity.
    */
-  start(boxId: string): Effect.Effect<void, BoxHostError | BoxHostUnconfiguredError>;
+  start(
+    hostId: string,
+    boxId: string,
+  ): Effect.Effect<void, BoxHostError | BoxHostUnconfiguredError>;
   /**
    * Destroys a box. A box the host does not have is already removed: its
    * exact 404 is the proof, and any other refusal is an error the caller must
    * not read as absence.
    */
-  remove(boxId: string): Effect.Effect<void, BoxHostError | BoxHostUnconfiguredError>;
+  remove(
+    hostId: string,
+    boxId: string,
+  ): Effect.Effect<void, BoxHostError | BoxHostUnconfiguredError>;
 }
 
 export class BoxHostServiceTag extends Context.Service<BoxHostServiceTag, BoxHostService>()(
@@ -115,14 +135,14 @@ export const BoxHostServiceLive = Layer.effect(
   Effect.gen(function* () {
     const config = yield* ServerConfigService;
     return createBoxHostService({
-      boxHost: config.boxHost,
+      boxHosts: config.boxHosts,
       serverOrigin: config.publicOrigin,
     });
   }),
 );
 
 export interface BoxHostOptions {
-  readonly boxHost: BoxHostConfig | undefined;
+  readonly boxHosts: readonly BoxHostConfig[];
   readonly serverOrigin: string;
 }
 
@@ -131,16 +151,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 export function createBoxHostService(options: BoxHostOptions): BoxHostService {
-  const boxHost = options.boxHost;
-  const token = boxHost === undefined ? undefined : Redacted.value(boxHost.token);
+  const hosts = new Map(options.boxHosts.map((host) => [host.id, host]));
   const request = (
+    hostId: string,
     operation: string,
     path: string,
     init: { method: string; body?: unknown },
   ): Effect.Effect<unknown, BoxHostError | BoxHostUnconfiguredError> => {
+    const boxHost = hosts.get(hostId);
     if (boxHost === undefined) {
-      return new BoxHostUnconfiguredError({ operation });
+      return new BoxHostUnconfiguredError({ operation, hostId });
     }
+    const token = Redacted.value(boxHost.token);
     return Effect.tryPromise({
       try: async (signal) => {
         const response = await fetch(new URL(path, boxHost.url), {
@@ -194,8 +216,8 @@ export function createBoxHostService(options: BoxHostOptions): BoxHostService {
   };
 
   /** A delete the host may already have done: its exact 404 is the same answer as done. */
-  const removeGone = (operation: string, path: string) =>
-    request(operation, path, { method: 'DELETE' }).pipe(
+  const removeGone = (hostId: string, operation: string, path: string) =>
+    request(hostId, operation, path, { method: 'DELETE' }).pipe(
       Effect.asVoid,
       Effect.catchTag('BoxHostError', (error) =>
         error.status === 404 ? Effect.void : Effect.fail(error),
@@ -203,8 +225,10 @@ export function createBoxHostService(options: BoxHostOptions): BoxHostService {
     );
 
   return {
-    createLinked(boxId, size, linkToken, linkKeyCiphertext, snapshotId) {
-      return request('createLinked', '/boxes/linked', {
+    hostIds: options.boxHosts.map((host) => host.id),
+
+    createLinked(hostId, boxId, size, linkToken, linkKeyCiphertext, snapshotId) {
+      return request(hostId, 'createLinked', '/boxes/linked', {
         method: 'POST',
         body: {
           name: boxId,
@@ -229,8 +253,8 @@ export function createBoxHostService(options: BoxHostOptions): BoxHostService {
       );
     },
 
-    saveSnapshot(boxId, snapshotId, allowedBytes) {
-      return request('saveSnapshot', `/boxes/${encodeURIComponent(boxId)}/snapshots`, {
+    saveSnapshot(hostId, boxId, snapshotId, allowedBytes) {
+      return request(hostId, 'saveSnapshot', `/boxes/${encodeURIComponent(boxId)}/snapshots`, {
         method: 'POST',
         body: { snapshotId, allowedBytes },
       }).pipe(
@@ -245,8 +269,8 @@ export function createBoxHostService(options: BoxHostOptions): BoxHostService {
       );
     },
 
-    snapshots() {
-      return request('snapshots', '/snapshots', { method: 'GET' }).pipe(
+    snapshots(hostId) {
+      return request(hostId, 'snapshots', '/snapshots', { method: 'GET' }).pipe(
         Effect.flatMap((body) => {
           return Array.isArray(body) && body.every(isHostSnapshot)
             ? Effect.succeed(body)
@@ -255,18 +279,18 @@ export function createBoxHostService(options: BoxHostOptions): BoxHostService {
       );
     },
 
-    removeSnapshot(snapshotId) {
-      return removeGone('removeSnapshot', `/snapshots/${encodeURIComponent(snapshotId)}`);
+    removeSnapshot(hostId, snapshotId) {
+      return removeGone(hostId, 'removeSnapshot', `/snapshots/${encodeURIComponent(snapshotId)}`);
     },
 
-    start(boxId) {
-      return request('start', `/boxes/${encodeURIComponent(boxId)}/start`, {
+    start(hostId, boxId) {
+      return request(hostId, 'start', `/boxes/${encodeURIComponent(boxId)}/start`, {
         method: 'POST',
       }).pipe(Effect.asVoid);
     },
 
-    remove(boxId) {
-      return removeGone('remove', `/boxes/${encodeURIComponent(boxId)}`);
+    remove(hostId, boxId) {
+      return removeGone(hostId, 'remove', `/boxes/${encodeURIComponent(boxId)}`);
     },
   };
 }

@@ -510,7 +510,10 @@ box host decapsulates and returns the code sealed under
 with ChaCha20-Poly1305, bound to the box and origin (`merkur_e2e::box_link`). The server relays a
 ciphertext each way and holds no key to either; a box host that is not the pinned one cannot
 produce a code the browser opens. The box host is trusted as the machine's operator, as a local
-machine's owner is. A build without the pin creates no boxes.
+machine's owner is. Every box host holds the same key, so any one of them can open a code
+sealed for another; each is already trusted with the boxes on it, and the server sends a
+ciphertext only to the host it asks to create that box. A build without the pin creates no
+boxes.
 No daemon API key exists. The first completion queues a device resync in the link transaction,
 so open lists load the device with its current presence. Completed-claim replay returns success
 without another device invalidation.

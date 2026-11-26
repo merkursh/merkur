@@ -21,8 +21,18 @@ beforeEach(async () => {
   db = await createMigratedKyselyDatabase<DatabaseSchema>(':memory:');
 });
 
-function queue(boxIds: readonly string[], now: number): Promise<void> {
-  return Effect.runPromise(
+/** Records each box on `host`, as placement does before asking a host. */
+async function place(boxIds: readonly string[], host = 'host-a'): Promise<void> {
+  await db
+    .insertInto('boxes')
+    .values(boxIds.map((id) => ({ id, host_id: host, created_at: 0 })))
+    .onConflict((conflict) => conflict.column('id').doNothing())
+    .execute();
+}
+
+async function queue(boxIds: readonly string[], now: number): Promise<void> {
+  await place(boxIds);
+  await Effect.runPromise(
     withDatabaseTransaction(db, (trx) => Effect.promise(() => queueBoxRemovals(trx, boxIds, now))),
   );
 }
@@ -38,21 +48,26 @@ function pending(): Promise<string[]> {
 
 async function drain(refuse: ReadonlySet<string> = new Set()) {
   const removed: string[] = [];
+  const hosts: string[] = [];
   const logs: string[] = [];
   const push = (message: string): void => {
     logs.push(message);
   };
   const logger: Logger = { info: push, warn: push, error: push };
   const boxHost: BoxHostService = {
+    hostIds: ['host-a', 'host-b'],
     createLinked: () => Effect.die(new Error('unexpected createLinked')),
     start: () => Effect.die(new Error('unexpected start')),
     saveSnapshot: () => Effect.die(new Error('unexpected saveSnapshot')),
     snapshots: () => Effect.die(new Error('unexpected snapshots')),
     removeSnapshot: () => Effect.die(new Error('unexpected removeSnapshot')),
-    remove: (boxId) =>
+    remove: (hostId, boxId) =>
       refuse.has(boxId)
         ? Effect.fail(new BoxHostError({ operation: 'remove', message: 'down', status: 502 }))
-        : Effect.sync(() => void removed.push(boxId)),
+        : Effect.sync(() => {
+            removed.push(boxId);
+            hosts.push(hostId);
+          }),
   };
   await Effect.runPromise(
     drainBoxRemovalsEffect(logger).pipe(
@@ -60,12 +75,29 @@ async function drain(refuse: ReadonlySet<string> = new Set()) {
       Effect.provideService(BoxHostServiceTag, boxHost),
     ),
   );
-  return { removed, logs };
+  return { removed, logs, hosts };
 }
 
 describe('box removal queue', () => {
   test('an empty queue never asks the host', async () => {
-    expect(await drain()).toEqual({ removed: [], logs: [] });
+    expect(await drain()).toEqual({ removed: [], logs: [], hosts: [] });
+  });
+
+  test('each box is destroyed on its own host and then forgotten', async () => {
+    await place(['box-b'], 'host-b');
+    await queue(['box-a', 'box-b'], 1);
+    expect((await drain()).hosts).toEqual(['host-a', 'host-b']);
+    expect(await db.selectFrom('boxes').select('id').execute()).toEqual([]);
+  });
+
+  test('a box no host was recorded for is owed nothing and never asks a host', async () => {
+    await Effect.runPromise(
+      withDatabaseTransaction(db, (trx) =>
+        Effect.promise(() => queueBoxRemovals(trx, ['box-nowhere'], 1)),
+      ),
+    );
+    expect((await drain()).removed).toEqual([]);
+    expect(await pending()).toEqual([]);
   });
 
   test('queued boxes are destroyed oldest first and leave the queue once the host confirms', async () => {
@@ -140,6 +172,11 @@ describe('box removal queue', () => {
     await expect(checkName('box-a')).rejects.toEqual(new BoxNameHeldError({ boxId: 'box-a' }));
     await db.deleteFrom('daemons').execute();
     await expect(checkName('box-a')).resolves.toBeUndefined();
+  });
+
+  test('a name a box on any host still has is refused to a new box', async () => {
+    await place(['box-a'], 'host-b');
+    await expect(checkName('box-a')).rejects.toEqual(new BoxNameHeldError({ boxId: 'box-a' }));
   });
 });
 

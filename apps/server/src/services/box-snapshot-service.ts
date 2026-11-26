@@ -22,6 +22,7 @@ import {
   BoxHostServiceTag,
   type BoxHostUnconfiguredError,
 } from './box-host-service';
+import { boxHostOf } from './box-placement';
 import { type DeviceService, DeviceServiceTag } from './device-service';
 import { InfrastructureError, infrastructureError } from './errors';
 
@@ -94,11 +95,19 @@ export interface BoxSnapshotService {
     userId: string,
     snapshotId: string,
   ): Effect.Effect<void, InfrastructureError | SnapshotNotFoundError>;
-  /** The size of one of the account's snapshots, for a box created from it. */
-  sizeOf(
+  /**
+   * The size of one of the account's snapshots and the host that keeps it, for
+   * a box created from it: on that host, at that size or larger.
+   */
+  placeOf(
     userId: string,
     snapshotId: string,
-  ): Effect.Effect<BoxSize, InfrastructureError | SnapshotNotFoundError>;
+  ): Effect.Effect<SnapshotPlace, InfrastructureError | SnapshotNotFoundError>;
+}
+
+export interface SnapshotPlace {
+  readonly size: BoxSize;
+  readonly hostId: string;
 }
 
 export class BoxSnapshotServiceTag extends Context.Service<
@@ -114,6 +123,7 @@ export const BoxSnapshotServiceLive = Layer.effect(
       boxHost: yield* BoxHostServiceTag,
       devices: yield* DeviceServiceTag,
       pools: (userId) => accountPools(db, userId),
+      hostOf: (boxId) => boxHostOf(boxId).pipe(Effect.provideService(DatabaseService, db)),
     });
   }),
 );
@@ -138,6 +148,8 @@ interface Dependencies {
   readonly devices: DeviceService;
   /** The account's pools; `null` is an operator account, which is unlimited. */
   readonly pools: (userId: string) => Effect.Effect<number | null, InfrastructureError>;
+  /** The host a box lives on; `null` when no host has it. */
+  readonly hostOf: (boxId: string) => Effect.Effect<string | null, InfrastructureError>;
 }
 
 /** 20 random bytes in lowercase base32: 32 characters the box host can name an instance after. */
@@ -292,6 +304,9 @@ export function createBoxSnapshotService(
     ) {
       const { boxId } = yield* dependencies.devices.resolveBox(userId, deviceId);
       if (boxId === null) return yield* new SnapshotSourceError({ deviceId });
+      // The snapshot is kept on the box's own host.
+      const hostId = yield* dependencies.hostOf(boxId);
+      if (hostId === null) return yield* new SnapshotSourceError({ deviceId });
       return yield* serialized(
         userId,
         Effect.gen(function* () {
@@ -327,6 +342,7 @@ export function createBoxSnapshotService(
                     .values({
                       id: snapshotId,
                       user_id: userId,
+                      host_id: hostId,
                       name,
                       box_size: null,
                       bytes: reservedBytes,
@@ -345,7 +361,7 @@ export function createBoxSnapshotService(
             () =>
               Effect.gen(function* () {
                 const saved = yield* dependencies.boxHost
-                  .saveSnapshot(boxId, snapshotId, allowedBytes)
+                  .saveSnapshot(hostId, boxId, snapshotId, allowedBytes)
                   .pipe(
                     Effect.catchTag(
                       'BoxHostError',
@@ -379,7 +395,7 @@ export function createBoxSnapshotService(
                   withDatabaseTransaction(db, (trx) =>
                     tryDatabaseTransactionPromise({
                       try: async () => {
-                        await queueSnapshotRemovals(trx, [snapshotId], createdAt);
+                        await queueSnapshotRemovals(trx, [{ id: snapshotId, hostId }], createdAt);
                         await trx
                           .deleteFrom('box_snapshots')
                           .where('id', '=', snapshotId)
@@ -428,12 +444,12 @@ export function createBoxSnapshotService(
     }),
 
     remove: Effect.fn('BoxSnapshotService.remove')(function* (userId: string, snapshotId: string) {
-      yield* owned(userId, snapshotId);
+      const { host_id: hostId } = yield* owned(userId, snapshotId);
       const now = yield* Clock.currentTimeMillis;
       yield* withDatabaseTransaction(db, (trx) =>
         tryDatabaseTransactionPromise({
           try: async () => {
-            await queueSnapshotRemovals(trx, [snapshotId], now);
+            await queueSnapshotRemovals(trx, [{ id: snapshotId, hostId }], now);
             await trx
               .deleteFrom('box_snapshots')
               .where('id', '=', snapshotId)
@@ -451,22 +467,38 @@ export function createBoxSnapshotService(
       );
     }),
 
-    sizeOf: Effect.fn('BoxSnapshotService.sizeOf')(function* (userId: string, snapshotId: string) {
-      return toSnapshot(yield* owned(userId, snapshotId)).size;
+    placeOf: Effect.fn('BoxSnapshotService.placeOf')(function* (
+      userId: string,
+      snapshotId: string,
+    ) {
+      const row = yield* owned(userId, snapshotId);
+      return { size: row.box_size, hostId: row.host_id };
     }),
   };
 }
 
-/** Owes the box host the deletion of these snapshots, inside the caller's transaction. */
+/** A snapshot and the box host that keeps it. */
+export interface HeldSnapshot {
+  readonly id: string;
+  readonly hostId: string;
+}
+
+/** Owes each snapshot's host its deletion, inside the caller's transaction. */
 export async function queueSnapshotRemovals(
   db: Transaction<DatabaseSchema> | Kysely<DatabaseSchema>,
-  snapshotIds: readonly string[],
+  snapshots: readonly HeldSnapshot[],
   now: number,
 ): Promise<void> {
-  if (snapshotIds.length === 0) return;
+  if (snapshots.length === 0) return;
   await db
     .insertInto('snapshot_removals')
-    .values(snapshotIds.map((snapshotId) => ({ snapshot_id: snapshotId, requested_at: now })))
+    .values(
+      snapshots.map((snapshot) => ({
+        snapshot_id: snapshot.id,
+        host_id: snapshot.hostId,
+        requested_at: now,
+      })),
+    )
     .onConflict((conflict) => conflict.column('snapshot_id').doNothing())
     .execute();
 }
@@ -475,23 +507,24 @@ export async function queueSnapshotRemovals(
 export async function readAccountSnapshots(
   db: Transaction<DatabaseSchema> | Kysely<DatabaseSchema>,
   userId: string,
-): Promise<string[]> {
+): Promise<HeldSnapshot[]> {
   const held = await db
     .selectFrom('box_snapshots')
-    .select('id')
+    .select(['id', 'host_id'])
     .where('user_id', '=', userId)
     .execute();
-  return held.map((row) => row.id);
+  return held.map((row) => ({ id: row.id, hostId: row.host_id }));
 }
 
 /** How often the snapshot loop deletes owed snapshots and records copies off the host. */
 export const SNAPSHOT_MAINTENANCE_INTERVAL = '1 minute';
 
 /**
- * Deletes every owed snapshot on the box host, oldest first, and records each
- * snapshot the host has copied off itself. A snapshot leaves the removal queue
- * only when the host confirms it is gone, and a host that is down is asked
- * again next pass. Reads the host's list only when a snapshot is still uncopied.
+ * Deletes every owed snapshot on its box host, oldest first, and records each
+ * snapshot a host has copied off itself. A snapshot leaves the removal queue
+ * only when its host confirms it is gone, and a host that is down is asked
+ * again next pass. Reads a host's list only when one of its snapshots is still
+ * uncopied.
  */
 export function maintainSnapshotsEffect(
   logger: Logger,
@@ -504,17 +537,18 @@ export function maintainSnapshotsEffect(
       try: () =>
         db
           .selectFrom('snapshot_removals')
-          .select('snapshot_id')
+          .select(['snapshot_id', 'host_id'])
           .orderBy('requested_at', 'asc')
           .execute(),
       catch: infrastructureError('box-snapshots', 'list-removals'),
     });
-    for (const { snapshot_id: snapshotId } of owed) {
-      const removed = yield* boxHost.removeSnapshot(snapshotId).pipe(
+    for (const { snapshot_id: snapshotId, host_id: hostId } of owed) {
+      const removed = yield* boxHost.removeSnapshot(hostId, snapshotId).pipe(
         Effect.as(true),
         Effect.catch((error) =>
           logWithLoggerEffect(logger, 'warn', 'snapshot_removal_failed', {
             snapshotId,
+            hostId,
             errorTag: error._tag,
           }).pipe(Effect.as(false)),
         ),
@@ -531,7 +565,11 @@ export function maintainSnapshotsEffect(
     // earlier one or was abandoned: the host may hold what they asked for.
     const reserved = yield* Effect.tryPromise({
       try: () =>
-        db.selectFrom('box_snapshots').select('id').where('box_size', 'is', null).execute(),
+        db
+          .selectFrom('box_snapshots')
+          .select(['id', 'host_id'])
+          .where('box_size', 'is', null)
+          .execute(),
       catch: infrastructureError('box-snapshots', 'list-reserved'),
     });
     const abandoned = reserved.map((row) => row.id).filter((id) => !savesInFlight.has(id));
@@ -546,11 +584,11 @@ export function maintainSnapshotsEffect(
               .deleteFrom('box_snapshots')
               .where('id', 'in', abandoned)
               .where('box_size', 'is', null)
-              .returning('id')
+              .returning(['id', 'host_id'])
               .execute();
             await queueSnapshotRemovals(
               trx,
-              released.map((row) => row.id),
+              released.map((row) => ({ id: row.id, hostId: row.host_id })),
               now,
             );
           },
@@ -569,25 +607,29 @@ export function maintainSnapshotsEffect(
       try: () =>
         db
           .selectFrom('box_snapshots')
-          .select('id')
+          .select(['id', 'host_id'])
           .where('stored_at', 'is', null)
           .where('box_size', 'is not', null)
           .execute(),
       catch: infrastructureError('box-snapshots', 'list-uncopied'),
     });
     if (uncopied.length === 0) return;
-    const kept = yield* boxHost.snapshots().pipe(
-      Effect.catch((error) =>
-        logWithLoggerEffect(logger, 'warn', 'snapshot_list_failed', {
-          errorTag: error._tag,
-        }).pipe(Effect.as([])),
-      ),
-    );
     // The stored length replaces the measured one: a dry run's size is an
     // estimate, and the bytes kept off the host are what the allowance holds.
-    const storedBytes = new Map(
-      kept.filter((snapshot) => snapshot.stored).map((snapshot) => [snapshot.id, snapshot.bytes]),
-    );
+    const storedBytes = new Map<string, number>();
+    for (const hostId of new Set(uncopied.map((row) => row.host_id))) {
+      const kept = yield* boxHost.snapshots(hostId).pipe(
+        Effect.catch((error) =>
+          logWithLoggerEffect(logger, 'warn', 'snapshot_list_failed', {
+            hostId,
+            errorTag: error._tag,
+          }).pipe(Effect.as([])),
+        ),
+      );
+      for (const snapshot of kept) {
+        if (snapshot.stored) storedBytes.set(snapshot.id, snapshot.bytes);
+      }
+    }
     const now = yield* Clock.currentTimeMillis;
     for (const { id } of uncopied) {
       const bytes = storedBytes.get(id);
