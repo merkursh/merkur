@@ -588,6 +588,14 @@ export async function dialClientCarrier(
         await writer.write(carrierRecord(payload));
       },
       async proof(payload): Promise<void> {
+        if (direct) {
+          // A direct connection has no proof stream: its handshake rides its
+          // control stream, in the clear until the connection is adopted.
+          const writer = await channelWriter(2);
+          await writer.ready;
+          await writer.write(carrierRecord(payload));
+          return;
+        }
         if (proofWriter === null) throw new Error('carrier has no proof stream');
         if (payload.byteLength > MAX_PROOF_BYTES) throw new Error('proof record too large');
         await proofWriter.ready;

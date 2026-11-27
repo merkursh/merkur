@@ -198,6 +198,7 @@ export function createBrowserClientSession(host: BrowserSessionHost) {
         datagrams.retire(conn);
         carrier.close();
         session.closed(performance.now(), conn, false);
+        signalControlCredit();
         void drive().catch(failed);
         return;
       }
@@ -267,22 +268,20 @@ export function createBrowserClientSession(host: BrowserSessionHost) {
   }
 
   /**
-   * A control record waits for the credit its answer may need. A direct
-   * connection's control stream also carries the handshake itself: a cold
-   * start's genesis is answered there, before the session is ready and so
-   * before any carrier can hold credit, and a record that waited for credit
-   * was never read. Until the session is ready, a direct connection's records
-   * pass, as the native driver's `!is_ready() || has_reliable_capacity(CTRL)`
-   * admits them.
+   * A control record waits for the writer its answer leaves by, which the
+   * session names for the connection it arrived on (`admits_control`): the
+   * primary's for a sealed record, the connection's own while a direct
+   * connection carries a handshake in the clear. A cold start's genesis and
+   * a rebind's flights are answered there, whatever the incumbent's writer
+   * is doing.
    */
-  async function waitControlCredit(owner: number, conn: bigint, direct: boolean): Promise<void> {
+  async function waitControlCredit(owner: number, conn: bigint): Promise<void> {
     while (
       active &&
       owner === generation &&
       carriers.has(conn) &&
       session !== null &&
-      !session.has_reliable_capacity(2) &&
-      (!direct || session.is_ready())
+      !session.admits_control(conn)
     ) {
       controlCreditPromise ??= new Promise<void>((resolve) => {
         controlCreditWake = resolve;
@@ -536,7 +535,7 @@ export function createBrowserClientSession(host: BrowserSessionHost) {
             }, true),
           reliable: async (source, channel, bytes) => {
             await admitted.promise;
-            if (channel === 2) await waitControlCredit(owner, conn, direct);
+            if (channel === 2) await waitControlCredit(owner, conn);
             return receive(
               (value) => {
                 rxBytes += bytes.byteLength + 4;
@@ -777,6 +776,7 @@ export function createBrowserClientSession(host: BrowserSessionHost) {
               datagrams.retire(conn);
               carrier.close();
               current.closed(performance.now(), conn, false);
+              signalControlCredit();
               void drive().catch(failed);
             },
           )
@@ -797,6 +797,8 @@ export function createBrowserClientSession(host: BrowserSessionHost) {
         carriers.get(conn)?.close();
         carriers.delete(conn);
         datagrams.retire(conn);
+        // A reader parked on this carrier's control record ends with it.
+        signalControlCredit();
         break;
       // I/O, ahead of the dials the new network sets off: the page's dial
       // admission must hear of the move before it judges them.
@@ -1080,11 +1082,6 @@ export function createBrowserClientSession(host: BrowserSessionHost) {
       if (session.has_reliable_capacity(2)) {
         signalControlCredit();
         flushHostIntents();
-      } else if (!session.is_ready()) {
-        // A direct connection's record parked while the session was ready is
-        // released when it stops being ready: the next handshake may be
-        // behind it on its stream.
-        signalControlCredit();
       }
     }
     if (

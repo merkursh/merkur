@@ -130,6 +130,14 @@ WebTransport carrier and the loop.
   after its authenticated upgrade; from then on every sealed frame rides the direct
   attachment. A lost path hands unacknowledged input back to the relay. A rebind retires
   the path and keeps what the network spent.
+- A direct connection not yet adopted carries a handshake in the clear on its control
+  stream: genesis, a rebind's flights, its own upgrade. The session sends those records as
+  `Action::SendProof`, whose writer is the connection's own; `Action::SendReliable` on a
+  sealed channel answers to its cipher lane's one writer across every carrier. A host
+  hands over an inbound control record only when `Session::admits_control(conn)` says so
+  and never works that out itself from readiness or the primary's credit: a rebind must
+  not wait for the incumbent it replaces. Both hosts drain I/O before they hand a record
+  over; that order keeps a handshake record ahead of the sealed ones on its stream.
 - The TUI requests every Kitty keyboard flag (31), SGR mouse, bracketed
   paste and focus reporting. `merkur_tui::host_input` turns the host's reports into the
   records the browser's `key-record.ts` makes from the same facts: the key, its shifted

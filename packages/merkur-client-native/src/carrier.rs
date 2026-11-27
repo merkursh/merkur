@@ -332,10 +332,16 @@ impl Carrier {
         }
     }
 
+    /// One handshake record in the clear: on a candidate's proof stream, or
+    /// on a direct connection's control stream, which has no other.
     pub(crate) fn send_proof(&self, payload: Vec<u8>) -> Result<Completion, Pending> {
-        self.proof
-            .as_ref()
-            .expect("proof writer belongs to relay signaling")
+        let writer = if self.direct {
+            self.writers.get(&CHANNEL_CTRL)
+        } else {
+            self.proof.as_ref()
+        };
+        writer
+            .expect("a candidate's proof stream or a direct connection's control stream")
             .send(payload)
     }
 

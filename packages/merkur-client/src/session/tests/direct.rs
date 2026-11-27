@@ -387,11 +387,9 @@ fn upgrade_record(actions: &[Action], conn: ConnId) -> ClientSignal {
     let mut records: Vec<ClientSignal> = actions
         .iter()
         .filter_map(|action| match action {
-            Action::SendReliable {
-                conn: to,
-                channel: CHANNEL_CTRL,
-                payload,
-            } if *to == conn => Some(ClientSignal::parse(payload).expect("an upgrade record")),
+            Action::SendProof { conn: to, payload } if *to == conn => {
+                Some(ClientSignal::parse(payload).expect("an upgrade record"))
+            }
             _ => None,
         })
         .collect();
@@ -1689,16 +1687,13 @@ fn returned() -> (Harness, ConnId, [u8; 32], ConnId) {
     (harness, candidate, nonce, direct)
 }
 
-/// The records `actions` sends on `conn`'s control stream.
+/// The handshake records `actions` sends in the clear on `conn`, a direct
+/// connection: they leave on its control stream.
 fn control_records(actions: &[Action], conn: ConnId) -> Vec<ClientSignal> {
     actions
         .iter()
         .filter_map(|action| {
-            if let Action::SendReliable {
-                conn: to,
-                channel: CHANNEL_CTRL,
-                payload,
-            } = action
+            if let Action::SendProof { conn: to, payload } = action
                 && *to == conn
             {
                 Some(ClientSignal::parse(payload).expect("a control record"))
@@ -1709,10 +1704,11 @@ fn control_records(actions: &[Action], conn: ConnId) -> Vec<ClientSignal> {
         .collect()
 }
 
-fn sends_proof(actions: &[Action]) -> bool {
+/// Whether `actions` sends a record on `conn`'s proof stream.
+fn sends_proof(actions: &[Action], conn: ConnId) -> bool {
     actions
         .iter()
-        .any(|action| matches!(action, Action::SendProof { .. }))
+        .any(|action| matches!(action, Action::SendProof { conn: to, .. } if *to == conn))
 }
 
 /// The upgrade proof for [`challenge`] under `secret`.
@@ -1735,7 +1731,7 @@ fn a_return_rebinds_on_the_adopted_endpoint_and_its_edge_candidate_joins_the_com
         .session
         .handle(NOW + 1_035, Event::Connected(direct), &mut harness.entropy);
     let actions = drain(&mut harness.session);
-    assert!(!sends_proof(&actions), "{actions:?}");
+    assert!(!sends_proof(&actions, candidate), "{actions:?}");
     let [request @ ClientSignal::SessionRebind(_)] = &control_records(&actions, direct)[..] else {
         panic!("session_rebind on the direct connection: {actions:?}");
     };
@@ -1747,7 +1743,11 @@ fn a_return_rebinds_on_the_adopted_endpoint_and_its_edge_candidate_joins_the_com
         Event::Connected(candidate),
         &mut harness.entropy,
     );
-    assert!(!sends_proof(&drain(&mut harness.session)));
+    let actions = drain(&mut harness.session);
+    assert!(
+        !sends_proof(&actions, candidate) && !sends_proof(&actions, direct),
+        "{actions:?}"
+    );
 
     let actions = direct_control(
         &mut harness,
@@ -1828,6 +1828,114 @@ fn a_return_rebinds_on_the_adopted_endpoint_and_its_edge_candidate_joins_the_com
         })
         .collect();
     assert_eq!(lanes, [EdgeLane::Interactive, EdgeLane::Bulk]);
+}
+
+/// A rebind is there to replace an incumbent that may be dead. A sealed
+/// control write that never completes on it holds neither the rebind's
+/// flights on the direct connection nor the daemon's answers to them.
+#[test]
+fn a_rebind_on_the_direct_connection_never_waits_for_the_incumbents_control_writer() {
+    let (mut harness, _, _, direct) = returned();
+    let incumbent = harness.session.direct.path().expect("an adopted path");
+    harness
+        .session
+        .set_reliable_blocked(NOW + 1_031, incumbent, CHANNEL_CTRL, true);
+    assert!(harness.session.is_ready());
+    assert!(!harness.session.has_reliable_capacity(CHANNEL_CTRL));
+    assert!(!harness.session.admits_control(incumbent));
+
+    harness
+        .session
+        .handle(NOW + 1_035, Event::Connected(direct), &mut harness.entropy);
+    // What the host can write now, as it writes it: a record's writer is
+    // held from the moment the host takes it.
+    let written = |harness: &mut Harness, now_ms: u64| -> Vec<ClientSignal> {
+        let mut records = Vec::new();
+        while let Some(action) = harness.session.poll_available_io_action() {
+            if let Action::SendProof { conn, payload } = &action {
+                assert_eq!(*conn, direct);
+                harness
+                    .session
+                    .set_reliable_blocked(now_ms, direct, CHANNEL_SIGNALING, true);
+                records.push(ClientSignal::parse(payload).expect("a handshake record"));
+            }
+        }
+        records
+    };
+    let sent = written(&mut harness, NOW + 1_036);
+    let [request @ ClientSignal::SessionRebind(_)] = &sent[..] else {
+        panic!("session_rebind leaves on the direct connection: {sent:?}");
+    };
+    let (rebound, in_flight) = harness.lineage.answer(request, 7);
+
+    // While its own record is being written the connection takes no answer;
+    // once written, it does.
+    assert!(!harness.session.admits_control(direct));
+    harness
+        .session
+        .set_reliable_blocked(NOW + 1_037, direct, CHANNEL_SIGNALING, false);
+    assert!(harness.session.admits_control(direct));
+
+    harness.session.handle(
+        NOW + 1_040,
+        Event::Reliable {
+            conn: direct,
+            source: 0,
+            channel: CHANNEL_CTRL,
+            payload: rebound.to_json().as_bytes(),
+        },
+        &mut harness.entropy,
+    );
+    // One record at a time: each waits for the one before it on its stream.
+    let first = written(&mut harness, NOW + 1_041);
+    let [final_flight @ ClientSignal::RebindFinal(_)] = &first[..] else {
+        panic!("the final leaves alone: {first:?}");
+    };
+    harness
+        .session
+        .set_reliable_blocked(NOW + 1_042, direct, CHANNEL_SIGNALING, false);
+    let second = written(&mut harness, NOW + 1_043);
+    let [reconcile] = &second[..] else {
+        panic!("the reconcile follows: {second:?}");
+    };
+    harness
+        .session
+        .set_reliable_blocked(NOW + 1_044, direct, CHANNEL_SIGNALING, false);
+    let deliver = |harness: &mut Harness, now_ms: u64, payload: &[u8]| {
+        assert!(harness.session.admits_control(direct));
+        harness.session.handle(
+            now_ms,
+            Event::Reliable {
+                conn: direct,
+                source: 0,
+                channel: CHANNEL_CTRL,
+                payload,
+            },
+            &mut harness.entropy,
+        );
+    };
+    deliver(&mut harness, NOW + 1_045, &challenge());
+    let proof = written(&mut harness, NOW + 1_046);
+    assert!(
+        matches!(&proof[..], [ClientSignal::WebtransportUpgradeProof(_)]),
+        "{proof:?}"
+    );
+    harness
+        .session
+        .set_reliable_blocked(NOW + 1_047, direct, CHANNEL_SIGNALING, false);
+    harness.lineage.commit(in_flight, final_flight);
+    let acknowledgement = harness.lineage.reconcile(reconcile);
+    deliver(
+        &mut harness,
+        NOW + 1_050,
+        acknowledgement.to_json().as_bytes(),
+    );
+    deliver(&mut harness, NOW + 1_055, &UPGRADE_ACK);
+    // The successor stands on the connection that carried its rebind, and
+    // the incumbent's stuck write went with the incumbent's connection.
+    assert_eq!(harness.session.direct.path(), Some(direct));
+    while harness.session.poll_close_action(NOW + 1_056).is_some() {}
+    assert!(harness.session.has_reliable_capacity(CHANNEL_CTRL));
 }
 
 /// A return while the edge is down: the edge candidate fails, the rebind

@@ -7,7 +7,7 @@
 //! on that path waits for a timer.
 
 use futures::future::BoxFuture;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use merkur_authorization::{MlDsa87Signer, SIGNATURE_BYTES};
@@ -23,7 +23,7 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use crate::account::AccountError;
-use crate::carrier::{Carrier, Finite, Inbound, Preface};
+use crate::carrier::{Carrier, Finite, Inbound, InboundDelivery, Preface};
 use crate::issuer::Issuer;
 
 mod output;
@@ -316,6 +316,9 @@ async fn drive_session(
     let mut input_released = 0;
     let mut ready_lease = None;
     let mut ingress_leases: [Option<crate::credit::Lease>; 2] = [None, None];
+    // Control deliveries the session does not take yet, oldest first. Each
+    // keeps its ingress lease, so the control lane's credit bounds them.
+    let mut held_control: VecDeque<InboundDelivery> = VecDeque::new();
     let mut issuance_refused = None;
     session.enable_native_traversal();
     session.connect(now_ms(), daemon_id, None, None, &mut entropy);
@@ -581,6 +584,15 @@ async fn drive_session(
         let deadline = session
             .next_deadline()
             .map(|at| epoch + std::time::Duration::from_millis(at));
+        // The oldest held delivery the session takes now. One it does not
+        // take holds back only its own connection's control records.
+        let next_control = if ingress_leases[0].is_none() {
+            held_control
+                .iter()
+                .position(|held| admits(&session, &carriers, held.inbound()))
+        } else {
+            None
+        };
         tokio::select! {
             (conn, channel, admitted) = writes.ready(), if !writes.is_empty() => {
                 if carriers.contains_key(&conn) {
@@ -611,11 +623,17 @@ async fn drive_session(
                 let (event, _lease) = event.into_parts();
                 deliver(&mut session, Task::Carrier(event), now_ms(), &mut carriers, &mut dialing, &mut issuance_refused, &mut entropy);
             }
-            Some(event) = inbound.control.recv(), if ingress_leases[0].is_none() && (!session.is_ready() || session.has_reliable_capacity(merkur_wire::protocol::CHANNEL_CTRL)) => {
-                let (event, lease) = event.into_parts();
-                let before = session.host_actions_len();
-                deliver(&mut session, Task::Carrier(event), now_ms(), &mut carriers, &mut dialing, &mut issuance_refused, &mut entropy);
-                if session.host_actions_len() > before { ingress_leases[0] = Some(lease); }
+            Some(delivery) = inbound.control.recv() => {
+                if held_control.is_empty() && ingress_leases[0].is_none() && admits(&session, &carriers, delivery.inbound()) {
+                    ingress_leases[0] = deliver_control(&mut session, delivery, now_ms(), &mut carriers, &mut dialing, &mut issuance_refused, &mut entropy);
+                } else {
+                    held_control.push_back(delivery);
+                }
+            }
+            () = std::future::ready(()), if next_control.is_some() => {
+                if let Some(delivery) = next_control.and_then(|index| held_control.remove(index)) {
+                    ingress_leases[0] = deliver_control(&mut session, delivery, now_ms(), &mut carriers, &mut dialing, &mut issuance_refused, &mut entropy);
+                }
             }
             Some(event) = inbound.display.recv(), if ingress_leases[1].is_none() => {
                 let (event, lease) = event.into_parts();
@@ -780,6 +798,46 @@ fn issuance_failure(error: &AccountError) -> Event<'static> {
         }
         _ => Event::Issued(None),
     }
+}
+
+/// Whether the session takes `inbound` now. A control record waits for the
+/// writer its answer leaves by, which the session names for its connection.
+/// One whose carrier is gone waits for nothing: `deliver` drops it as stale,
+/// and its lease returns to the lane every carrier's readers share.
+fn admits(session: &Session, carriers: &HashMap<ConnId, Carrier>, inbound: &Inbound) -> bool {
+    match inbound {
+        Inbound::Reliable {
+            conn,
+            channel: merkur_wire::protocol::CHANNEL_CTRL,
+            ..
+        } => !carriers.contains_key(conn) || session.admits_control(*conn),
+        _ => true,
+    }
+}
+
+/// Hands one control delivery to the session. Its ingress lease comes back
+/// while host output it produced waits to be taken.
+fn deliver_control(
+    session: &mut Session,
+    delivery: InboundDelivery,
+    now_ms: u64,
+    carriers: &mut HashMap<ConnId, Carrier>,
+    dialing: &mut Vec<ConnId>,
+    output: &mut Option<AccountError>,
+    entropy: &mut OsEntropy,
+) -> Option<crate::credit::Lease> {
+    let (event, lease) = delivery.into_parts();
+    let before = session.host_actions_len();
+    deliver(
+        session,
+        Task::Carrier(event),
+        now_ms,
+        carriers,
+        dialing,
+        output,
+        entropy,
+    );
+    (session.host_actions_len() > before).then_some(lease)
 }
 
 fn deliver(

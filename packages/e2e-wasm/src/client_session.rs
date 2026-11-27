@@ -478,6 +478,11 @@ impl ClientSession {
         self.session.has_reliable_capacity(channel)
     }
 
+    /// Whether a control record that arrived on `conn` is handed over now.
+    pub fn admits_control(&self, conn: u64) -> bool {
+        self.session.admits_control(ConnId(conn))
+    }
+
     pub fn reliable_blocked(&mut self, now_ms: f64, conn: u64, channel: u8, blocked: bool) {
         self.session
             .set_reliable_blocked(now_ms as u64, ConnId(conn), channel, blocked);

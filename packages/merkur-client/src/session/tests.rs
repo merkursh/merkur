@@ -199,13 +199,16 @@ fn authenticating_with(
     session.handle(NOW + 5, Event::Connected(first), &mut entropy);
     let actions = drain(&mut session);
     assert_eq!(actions.len(), 2, "{actions:?}");
-    let Action::SendReliable {
-        conn: carrier,
-        payload,
-        ..
-    } = &actions[0]
-    else {
-        panic!("flight 1 first: {actions:?}");
+    // On signaling it is a signaling record; on the direct dial, a handshake
+    // record in the clear on that connection's own writer.
+    let (carrier, payload) = match &actions[0] {
+        Action::SendReliable {
+            conn,
+            channel: CHANNEL_SIGNALING,
+            payload,
+        } if *conn == signaling => (conn, payload),
+        Action::SendProof { conn, payload } if Some(*conn) == direct_dial => (conn, payload),
+        _ => panic!("flight 1 first: {actions:?}"),
     };
     assert_eq!(*carrier, first, "flight 1 rides the first carrier up");
     let flight = ClientSignal::parse(payload).expect("flight 1");

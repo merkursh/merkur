@@ -30,7 +30,7 @@ use std::collections::VecDeque;
 use std::net::{IpAddr, SocketAddr};
 
 use base64::Engine;
-use merkur_wire::protocol::{CHANNEL_CTRL, MSG_TYPE_WEBTRANSPORT_UPGRADE_ACK};
+use merkur_wire::protocol::MSG_TYPE_WEBTRANSPORT_UPGRADE_ACK;
 use merkur_wire::signaling::{
     CandidateKind, CandidateOutcome, CandidateScope, ClientSignal, DaemonSignal, DirectCandidate,
     NatType, PunchOutcome, PunchState, WebtransportOutcome, WebtransportUpgradeInit,
@@ -1216,9 +1216,8 @@ impl Session {
         let init = ClientSignal::WebtransportUpgradeInit(WebtransportUpgradeInit {
             browser_node_id: self.config.browser_node_id.clone(),
         });
-        self.actions.push_back(Action::SendReliable {
+        self.actions.push_back(Action::SendProof {
             conn,
-            channel: CHANNEL_CTRL,
             payload: init.to_json().into_bytes(),
         });
         self.direct.upgrade = Some(Upgrade {
@@ -1263,9 +1262,8 @@ impl Session {
                 ) else {
                     return self.fail_upgrade(now_ms, Stage::Challenge, "crypto");
                 };
-                self.actions.push_back(Action::SendReliable {
+                self.actions.push_back(Action::SendProof {
                     conn,
-                    channel: CHANNEL_CTRL,
                     payload: proof,
                 });
                 if let Some(upgrade) = self.direct.upgrade.as_mut() {
@@ -1412,9 +1410,8 @@ impl Session {
             return;
         };
         let conn = dial.conn;
-        self.actions.push_back(Action::SendReliable {
+        self.actions.push_back(Action::SendProof {
             conn,
-            channel: CHANNEL_CTRL,
             payload: proof,
         });
         if let Some(dial) = self
@@ -1446,9 +1443,8 @@ impl Session {
             let init = ClientSignal::WebtransportUpgradeInit(WebtransportUpgradeInit {
                 browser_node_id: self.config.browser_node_id.clone(),
             });
-            self.actions.push_back(Action::SendReliable {
+            self.actions.push_back(Action::SendProof {
                 conn: dial.conn,
-                channel: CHANNEL_CTRL,
                 payload: init.to_json().into_bytes(),
             });
             (Stage::Challenge, now_ms + CHALLENGE_TIMEOUT_MS, None)

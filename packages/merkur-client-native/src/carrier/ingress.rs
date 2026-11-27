@@ -32,6 +32,10 @@ pub struct InboundDelivery {
 }
 
 impl InboundDelivery {
+    pub(crate) fn inbound(&self) -> &Inbound {
+        &self.inbound
+    }
+
     pub(crate) fn into_parts(self) -> (Inbound, Lease) {
         (self.inbound, self.lease)
     }

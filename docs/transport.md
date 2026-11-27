@@ -486,9 +486,12 @@ unreachable from the network the browser is on now is not dialled again. Every c
 dials it, beside the edge attachment, and the attempt's flights ride whichever handshake
 completes first. On the direct connection they
 are records on its control stream before any upgrade; the daemon answers there, and closes the
-connection unless its first record proved the lineage. Behind its rebind answer the daemon sends
-the upgrade challenge unprompted, bound to the successor generation; the client answers it behind
-its final, under the successor's upgrade secret, so the daemon admits the connection as the
+connection unless its first record proved the lineage. Those records are in the clear and hold no
+Noise counter, so each waits for that connection's own writer, not the incumbent's: a sealed
+control write that never completes on a dead incumbent holds back neither the flights nor the
+reading of the daemon's answers (`Session::admits_control`). Behind its rebind answer the daemon
+sends the upgrade challenge unprompted, bound to the successor generation; the client answers it
+behind its final, under the successor's upgrade secret, so the daemon admits the connection as the
 successor's direct path only once that successor committed. The edge candidate then joins the
 committed generation with `session_rebind_join`, proven under the committed chaining secret over
 the routing nonce the edge forwarded for it; the daemon's answer selects it as signaling, and the

@@ -591,6 +591,64 @@ test('an idle persistent writer rejection retires its carrier without reopening 
   }
 });
 
+// A direct connection has no proof stream. Its handshake records, which the
+// session hands over as proofs, leave on its control stream in write order
+// with the sealed records that follow its adoption.
+test("a direct carrier writes a handshake record on its control stream's own writer", async () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'WebTransport');
+  const written: number[][][] = [];
+  const receive = () => new ReadableStream<Uint8Array>();
+  class DirectTransport {
+    readonly ready = Promise.resolve();
+    readonly closed = new Promise<{ closeCode: number; reason: string }>(() => {});
+    readonly incomingUnidirectionalStreams = new ReadableStream<ReadableStream<Uint8Array>>();
+    readonly datagrams = { writable: new WritableStream<Uint8Array>(), readable: receive() };
+    createBidirectionalStream() {
+      const chunks: number[][] = [];
+      written.push(chunks);
+      return Promise.resolve({
+        readable: receive(),
+        writable: new WritableStream<Uint8Array>({
+          write(chunk) {
+            chunks.push([...chunk]);
+          },
+        }),
+      });
+    }
+    close(): void {}
+  }
+  Object.defineProperty(globalThis, 'WebTransport', { configurable: true, value: DirectTransport });
+  try {
+    const carrier = await dialClientCarrier(
+      'https://direct.example',
+      [],
+      Promise.resolve(new Uint8Array()),
+      false,
+      true,
+      {
+        handshake: () => {},
+        admitted: () => {},
+        splice: async () => {},
+        reliable: async () => {},
+        datagram: async () => {},
+        proof: async () => {},
+        finite: async () => {},
+        closed: () => {},
+      },
+      new AbortController().signal,
+    );
+    // Issued in one turn, as the host's drain issues them.
+    await Promise.all([carrier.proof(Uint8Array.of(7, 8)), carrier.reliable(2, Uint8Array.of(9))]);
+    // The control stream is the first of the three: its channel byte, then
+    // each record behind its length.
+    expect(written).toEqual([[[2], [0, 0, 0, 2, 7, 8], [0, 0, 0, 1, 9]], [[1]], [[4]]]);
+    carrier.close();
+  } finally {
+    if (original === undefined) Reflect.deleteProperty(globalThis, 'WebTransport');
+    else Object.defineProperty(globalThis, 'WebTransport', original);
+  }
+});
+
 test('a held dial opens no stream until its preface is named, and the edge stopping that stream keeps the carrier open', async () => {
   const original = Object.getOwnPropertyDescriptor(globalThis, 'WebTransport');
   const prefaces: WritableStreamDefaultController[] = [];

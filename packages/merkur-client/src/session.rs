@@ -153,7 +153,11 @@ pub enum Action {
         channel: u8,
         payload: Vec<u8>,
     },
-    /// One `[u32 BE len][record]` on a candidate's proof stream.
+    /// One handshake record in the clear: `[u32 BE len][record]` on a
+    /// candidate's proof stream, or on the control stream of a direct
+    /// connection, whose handshake runs there before it is adopted. It holds
+    /// no Noise counter, so its writer is its connection's own and no sealed
+    /// lane's.
     SendProof {
         conn: ConnId,
         payload: Vec<u8>,
@@ -1123,6 +1127,23 @@ impl Session {
     fn reliable_conn(&self, channel: u8) -> Option<ConnId> {
         self.primary_conn()
             .filter(|conn| !writer_lane_blocked(&self.reliable_blocked, *conn, channel))
+    }
+
+    /// Whether the host hands over a control record that arrived on `conn`
+    /// now. A record waits for the writer its answer leaves by. A sealed
+    /// record is answered under the session's keys on the primary. A direct
+    /// connection not yet adopted carries a handshake in the clear (genesis,
+    /// a rebind, its own upgrade), answered on that connection: the
+    /// incumbent's writer, which a rebind is there to replace, says nothing
+    /// about it. Waiting for that connection's own handshake write also
+    /// keeps the upgrade's acknowledgement, and the sealed records adoption
+    /// starts, behind the proof it acknowledges on the one stream.
+    pub fn admits_control(&self, conn: ConnId) -> bool {
+        if self.unadopted_direct(conn) {
+            !self.reliable_blocked.contains(&(conn, CHANNEL_SIGNALING))
+        } else {
+            self.has_reliable_capacity(CHANNEL_CTRL)
+        }
     }
 
     /// Repeating a still-queued idempotent proof/signaling request cannot grow
@@ -2714,14 +2735,16 @@ impl Session {
                 Ok(done) => {
                     let lanes = self.lanes.as_mut().expect("dialing owns lanes");
                     // Flight 3 follows flight 1.
-                    let (conn, channel) = match carrier {
-                        Some(conn) if conn != lanes.signaling => (conn, CHANNEL_CTRL),
-                        _ => (lanes.signaling, CHANNEL_SIGNALING),
-                    };
-                    self.actions.push_back(Action::SendReliable {
-                        conn,
-                        channel,
-                        payload: done.noise_final.to_json().into_bytes(),
+                    let payload = done.noise_final.to_json().into_bytes();
+                    self.actions.push_back(match carrier {
+                        Some(conn) if conn != lanes.signaling => {
+                            Action::SendProof { conn, payload }
+                        }
+                        _ => Action::SendReliable {
+                            conn: lanes.signaling,
+                            channel: CHANNEL_SIGNALING,
+                            payload,
+                        },
                     });
                     // Unacknowledged input is rebased onto the new
                     // session's wire sequence, never dropped.
@@ -2900,16 +2923,9 @@ impl Session {
     /// One record on the attempt's flight carrier: the edge attachment's
     /// proof stream, or the direct connection's control stream.
     fn flight_action(candidate: &Candidate, payload: Vec<u8>) -> Action {
-        match candidate.flight {
-            Some(conn) if conn != candidate.conn => Action::SendReliable {
-                conn,
-                channel: CHANNEL_CTRL,
-                payload,
-            },
-            _ => Action::SendProof {
-                conn: candidate.conn,
-                payload,
-            },
+        Action::SendProof {
+            conn: candidate.flight.unwrap_or(candidate.conn),
+            payload,
         }
     }
 
@@ -3190,21 +3206,21 @@ impl Session {
         }
     }
 
-    /// The carrier flight 1 can leave on now: signaling, else the issuance's
-    /// connected direct dial.
-    fn flight_carrier(&self) -> Option<(ConnId, u8)> {
+    /// The carrier flight 1 can leave on now, and whether it is signaling:
+    /// signaling, else the issuance's connected direct dial.
+    fn flight_carrier(&self) -> Option<(ConnId, bool)> {
         if let Some(lanes) = self.lanes.as_ref().filter(|lanes| lanes.signaling_up) {
-            return Some((lanes.signaling, CHANNEL_SIGNALING));
+            return Some((lanes.signaling, true));
         }
         self.issuance_dial
             .as_ref()
             .filter(|dial| dial.connected)
-            .map(|dial| (dial.conn, CHANNEL_CTRL))
+            .map(|dial| (dial.conn, false))
     }
 
     /// Flight 1 leaves once, on the first carrier up; whether it left now.
     fn send_flight_one(&mut self) -> bool {
-        let Some((conn, channel)) = self.flight_carrier() else {
+        let Some((conn, signaling)) = self.flight_carrier() else {
             return false;
         };
         let Phase::Dialing {
@@ -3216,10 +3232,15 @@ impl Session {
             return false;
         };
         *carrier = Some(conn);
-        self.actions.push_back(Action::SendReliable {
-            conn,
-            channel,
-            payload: flight.to_json().into_bytes(),
+        let payload = flight.to_json().into_bytes();
+        self.actions.push_back(if signaling {
+            Action::SendReliable {
+                conn,
+                channel: CHANNEL_SIGNALING,
+                payload,
+            }
+        } else {
+            Action::SendProof { conn, payload }
         });
         self.actions
             .push_back(Action::Status(Status::Authenticating));
