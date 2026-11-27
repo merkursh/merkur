@@ -100,8 +100,8 @@ export interface CreatedBox {
   readonly sealedLinkCode: string;
 }
 
-/** 1 to 256 bytes of code and a 16-byte tag, as unpadded base64url. */
-const SEALED_LINK_CODE = /^[A-Za-z0-9_-]{23,363}$/u;
+/** The host's 32-byte nonce, 1 to 256 bytes of code and a 16-byte tag, as unpadded base64url. */
+const SEALED_LINK_CODE = /^[A-Za-z0-9_-]{66,406}$/u;
 
 /**
  * The box hosts, each a row of `box_hosts` addressed by its id. A box and its

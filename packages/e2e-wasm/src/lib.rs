@@ -436,7 +436,9 @@ impl BoxHostKey {
         self.inner.encapsulation_key().to_vec()
     }
 
-    /// Seals `code` to the browser whose request carried `ciphertext`.
+    /// Seals `code` to the browser whose request carried `ciphertext`, as
+    /// `host nonce || sealed code`. `randomness` must be 32 fresh random bytes
+    /// for every seal; it is wiped.
     #[wasm_bindgen(js_name = sealLinkCode)]
     pub fn seal_link_code(
         &self,
@@ -444,9 +446,15 @@ impl BoxHostKey {
         box_id: &str,
         origin: &str,
         code: &str,
+        randomness: &mut [u8],
     ) -> Result<Vec<u8>, JsError> {
+        let nonce: Result<[u8; merkur_e2e::BOX_LINK_HOST_NONCE_BYTES], _> =
+            (*randomness).try_into();
+        randomness.fill(0);
+        let nonce =
+            nonce.map_err(|_length| JsError::new("box link randomness must be 32 bytes"))?;
         self.inner
-            .seal_link_code(ciphertext, box_id, origin, code.as_bytes())
+            .seal_link_code(ciphertext, box_id, origin, code.as_bytes(), nonce)
             .map_err(|error| JsError::new(&error.to_string()))
     }
 

@@ -137,7 +137,7 @@ describe('device routes', () => {
           createLinked: (hostId, boxId) =>
             Effect.sync(() => {
               created.push(boxId);
-              return { boxId, hostId, sealedLinkCode: 'S'.repeat(40) };
+              return { boxId, hostId, sealedLinkCode: 'S'.repeat(80) };
             }),
           start: () => Effect.die('unexpected start'),
           stop: () => Effect.die('unexpected stop'),
@@ -248,7 +248,7 @@ describe('device routes', () => {
           asked.push(`${hostId}:${boxId}`);
           const answer = answers.get(hostId) ?? 'ok';
           return answer === 'ok'
-            ? Effect.succeed({ boxId, hostId, sealedLinkCode: 'S'.repeat(40) })
+            ? Effect.succeed({ boxId, hostId, sealedLinkCode: 'S'.repeat(80) })
             : Effect.fail(
                 new BoxHostError({
                   operation: 'createLinked',
@@ -316,7 +316,7 @@ describe('device routes', () => {
       createLinked: (hostId, boxId, _size, _token, ciphertext) =>
         Effect.sync(() => {
           sent.push(`${hostId}:${ciphertext.charAt(0)}`);
-          return { boxId, hostId, sealedLinkCode: 'S'.repeat(40) };
+          return { boxId, hostId, sealedLinkCode: 'S'.repeat(80) };
         }),
       start: () => Effect.die('unexpected start'),
       stop: () => Effect.die('unexpected stop'),
@@ -331,7 +331,7 @@ describe('device routes', () => {
     expect(await created.json()).toEqual({
       boxId: 'elm-court',
       hostId: 'host-b',
-      sealedLinkCode: 'S'.repeat(40),
+      sealedLinkCode: 'S'.repeat(80),
     });
     expect(sent).toEqual(['host-b:E']);
 

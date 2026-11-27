@@ -10,9 +10,17 @@
 //! either.
 //!
 //! `key = HKDF-SHA-512(salt = "merkur-box-link\0", ikm = shared secret,
-//!        info = len||box_id || len||origin || SHA-512(kem ciphertext))`, used
-//! once with ChaCha20-Poly1305 under a zero nonce and associated data
-//! `"merkur-box-link-code\0" || len||box_id || len||origin`.
+//!        info = len||box_id || len||origin || SHA-512(kem ciphertext) ||
+//!        host_nonce)`, used once with ChaCha20-Poly1305 under a zero nonce and
+//! associated data `"merkur-box-link-code\0" || len||box_id || len||origin ||
+//! host_nonce`. The answer is `host_nonce || sealed code`.
+//!
+//! `host_nonce` is 32 fresh random bytes the host draws for every seal. The
+//! server chooses which request reaches a host and when: it can delete a box
+//! and ask for it again under the same request, and the host then seals a
+//! second, different code. Without the host's nonce both codes would share one
+//! key under one ChaCha20 nonce, giving away their XOR and the Poly1305 key
+//! that forges an answer; with it every seal has a key of its own.
 //!
 //! Every box host keeps a key of its own, which never leaves it. The browser
 //! pins no host key: it pins the box-host authority, an ML-DSA-87 key held
@@ -40,6 +48,8 @@ use crate::{
 pub const BOX_LINK_CODE_MAX_BYTES: usize = 256;
 /// The Poly1305 tag a sealed code carries.
 pub const BOX_LINK_TAG_BYTES: usize = 16;
+/// The fresh random bytes a host draws for each seal, sent ahead of it.
+pub const BOX_LINK_HOST_NONCE_BYTES: usize = 32;
 
 const KEY_SALT: &[u8] = b"merkur-box-link\0";
 const AD_DOMAIN: &[u8] = b"merkur-box-link-code\0";
@@ -101,19 +111,21 @@ fn derive_key(
     shared_secret: &[u8; 32],
     names: &[u8],
     ciphertext: &[u8; ML_KEM_CIPHERTEXT_BYTES],
+    host_nonce: &[u8; BOX_LINK_HOST_NONCE_BYTES],
 ) -> Result<Zeroizing<[u8; 32]>, BoxLinkError> {
     let mut key = Zeroizing::new([0; 32]);
     let ciphertext_digest: [u8; 64] = Sha512::digest(ciphertext).into();
     Hkdf::<Sha512>::new(Some(KEY_SALT), shared_secret)
-        .expand_multi_info(&[names, &ciphertext_digest], &mut *key)
+        .expand_multi_info(&[names, &ciphertext_digest, host_nonce], &mut *key)
         .map_err(|_invalid_length| SessionCryptoError::Kdf)?;
     Ok(key)
 }
 
-fn associated_data(names: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(AD_DOMAIN.len() + names.len());
+fn associated_data(names: &[u8], host_nonce: &[u8; BOX_LINK_HOST_NONCE_BYTES]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(AD_DOMAIN.len() + names.len() + host_nonce.len());
     out.extend_from_slice(AD_DOMAIN);
     out.extend_from_slice(names);
+    out.extend_from_slice(host_nonce);
     out
 }
 
@@ -215,11 +227,12 @@ pub fn verify_box_host_link_key(
 }
 
 /// The browser's half: the ciphertext the box host decapsulates, and the
-/// one-use key that opens what it answers.
+/// shared secret that, with the nonce the host sends back, opens its answer
+/// once.
 pub struct BoxLinkRequest {
     ciphertext: Box<[u8; ML_KEM_CIPHERTEXT_BYTES]>,
-    key: Zeroizing<[u8; 32]>,
-    associated_data: Vec<u8>,
+    shared_secret: Zeroizing<[u8; 32]>,
+    names: Vec<u8>,
 }
 
 impl BoxLinkRequest {
@@ -234,11 +247,10 @@ impl BoxLinkRequest {
         let names = names(box_id, origin)?;
         let encapsulation = SessionServerEncapsulation::new(box_host_key, randomness)?;
         let ciphertext = Box::new(*encapsulation.ciphertext());
-        let key = derive_key(encapsulation.shared_secret(), &names, &ciphertext)?;
         Ok(Self {
             ciphertext,
-            key,
-            associated_data: associated_data(&names),
+            shared_secret: Zeroizing::new(*encapsulation.shared_secret()),
+            names,
         })
     }
 
@@ -246,20 +258,39 @@ impl BoxLinkRequest {
         &self.ciphertext
     }
 
-    /// Opens the box host's answer. Consumes the request: its key opens once.
-    pub fn open(self, sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>, BoxLinkError> {
+    /// Opens the box host's answer, `host_nonce || sealed code`. Consumes the
+    /// request: its secret opens once.
+    pub fn open(self, answer: &[u8]) -> Result<Zeroizing<Vec<u8>>, BoxLinkError> {
+        let Some((host_nonce, sealed)) = answer.split_first_chunk::<BOX_LINK_HOST_NONCE_BYTES>()
+        else {
+            return Err(BoxLinkError::Unauthentic);
+        };
         let Some(length) = sealed.len().checked_sub(BOX_LINK_TAG_BYTES) else {
             return Err(BoxLinkError::Unauthentic);
         };
         if length == 0 || length > BOX_LINK_CODE_MAX_BYTES {
             return Err(BoxLinkError::CodeLength);
         }
-        let cipher = crate::transport_cipher(&self.key)
+        let key = derive_key(
+            &self.shared_secret,
+            &self.names,
+            &self.ciphertext,
+            host_nonce,
+        )?;
+        let cipher = crate::transport_cipher(&key)
             .map_err(|_unresolved| BoxLinkError::Crypto(SessionCryptoError::Kdf))?;
-        let mut code = Zeroizing::new(vec![0; length]);
+        // Decrypted in place in a buffer of the sealed length, so no unwiped
+        // copy of the code is left behind, then cut to the code.
+        let mut code = Zeroizing::new(vec![0; sealed.len()]);
         cipher
-            .decrypt(0, &self.associated_data, sealed, &mut code)
+            .decrypt(
+                0,
+                &associated_data(&self.names, host_nonce),
+                sealed,
+                &mut code,
+            )
             .map_err(|_decrypt| BoxLinkError::Unauthentic)?;
+        code.truncate(length);
         Ok(code)
     }
 }
@@ -324,25 +355,30 @@ impl BoxHostKey {
     }
 
     /// Seals `code` to the browser whose request carried `ciphertext`, for the
-    /// box and origin that request named.
+    /// box and origin that request named, under a key of its own: the answer
+    /// is `host_nonce || sealed code`, where `host_nonce` is
+    /// `host_randomness`, which must be fresh random bytes for every seal.
     pub fn seal_link_code(
         &self,
         ciphertext: &[u8],
         box_id: &str,
         origin: &str,
         code: &[u8],
+        host_randomness: [u8; BOX_LINK_HOST_NONCE_BYTES],
     ) -> Result<Vec<u8>, BoxLinkError> {
         if code.is_empty() || code.len() > BOX_LINK_CODE_MAX_BYTES {
             return Err(BoxLinkError::CodeLength);
         }
         let names = names(box_id, origin)?;
         let (ciphertext, shared_secret) = self.decapsulate(ciphertext, "box_link_ciphertext")?;
-        let key = derive_key(&shared_secret, &names, &ciphertext)?;
+        let key = derive_key(&shared_secret, &names, &ciphertext, &host_randomness)?;
         let cipher = crate::transport_cipher(&key)
             .map_err(|_unresolved| BoxLinkError::Crypto(SessionCryptoError::Kdf))?;
-        let mut sealed = vec![0; code.len() + BOX_LINK_TAG_BYTES];
-        cipher.encrypt(0, &associated_data(&names), code, &mut sealed);
-        Ok(sealed)
+        let mut answer = vec![0; BOX_LINK_HOST_NONCE_BYTES + code.len() + BOX_LINK_TAG_BYTES];
+        let (nonce_out, sealed) = answer.split_at_mut(BOX_LINK_HOST_NONCE_BYTES);
+        nonce_out.copy_from_slice(&host_randomness);
+        cipher.encrypt(0, &associated_data(&names, &host_randomness), code, sealed);
+        Ok(answer)
     }
 }
 
@@ -352,6 +388,7 @@ mod tests {
 
     const ORIGIN: &str = "https://app.merkur.test";
     const CODE: &[u8] = b"claim-1.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    const NONCE: [u8; BOX_LINK_HOST_NONCE_BYTES] = [9; BOX_LINK_HOST_NONCE_BYTES];
 
     fn host() -> BoxHostKey {
         BoxHostKey::from_seed(&mut [7; ML_KEM_KEYGEN_SEED_BYTES]).unwrap()
@@ -364,12 +401,12 @@ mod tests {
             || BoxLinkRequest::new(host.encapsulation_key(), "box-1", ORIGIN, [3; 32]).unwrap();
         let largest = vec![b'c'; BOX_LINK_CODE_MAX_BYTES];
         let sealed = host
-            .seal_link_code(request().ciphertext(), "box-1", ORIGIN, &largest)
+            .seal_link_code(request().ciphertext(), "box-1", ORIGIN, &largest, NONCE)
             .unwrap();
         assert_eq!(&**request().open(&sealed).unwrap(), &largest[..]);
         let longer = vec![b'c'; BOX_LINK_CODE_MAX_BYTES + 1];
         assert_eq!(
-            host.seal_link_code(request().ciphertext(), "box-1", ORIGIN, &longer)
+            host.seal_link_code(request().ciphertext(), "box-1", ORIGIN, &longer, NONCE)
                 .err(),
             Some(BoxLinkError::CodeLength)
         );
@@ -380,16 +417,23 @@ mod tests {
             Some(BoxLinkError::CodeLength)
         );
         assert_eq!(
-            request().open(&[0; BOX_LINK_TAG_BYTES]).err(),
+            request()
+                .open(&[0; BOX_LINK_HOST_NONCE_BYTES + BOX_LINK_TAG_BYTES])
+                .err(),
             Some(BoxLinkError::CodeLength)
+        );
+        assert_eq!(
+            request().open(&[0; BOX_LINK_HOST_NONCE_BYTES]).err(),
+            Some(BoxLinkError::Unauthentic)
         );
     }
 
     #[test]
-    fn the_associated_data_names_its_domain_then_the_box_and_origin() {
-        let data = associated_data(b"names");
+    fn the_associated_data_names_its_domain_then_the_box_origin_and_host_nonce() {
+        let data = associated_data(b"names", &NONCE);
         assert!(data.starts_with(AD_DOMAIN));
-        assert_eq!(&data[AD_DOMAIN.len()..], b"names");
+        assert_eq!(&data[AD_DOMAIN.len()..AD_DOMAIN.len() + 5], b"names");
+        assert_eq!(&data[AD_DOMAIN.len() + 5..], &NONCE);
     }
 
     #[test]
@@ -398,11 +442,66 @@ mod tests {
         let request =
             BoxLinkRequest::new(host.encapsulation_key(), "box-1", ORIGIN, [3; 32]).unwrap();
         let sealed = host
-            .seal_link_code(request.ciphertext(), "box-1", ORIGIN, CODE)
+            .seal_link_code(request.ciphertext(), "box-1", ORIGIN, CODE, NONCE)
             .unwrap();
-        assert_eq!(sealed.len(), CODE.len() + BOX_LINK_TAG_BYTES);
-        assert_ne!(&sealed[..CODE.len()], CODE, "the relay sees no code");
+        assert_eq!(
+            sealed.len(),
+            BOX_LINK_HOST_NONCE_BYTES + CODE.len() + BOX_LINK_TAG_BYTES
+        );
+        assert_eq!(&sealed[..BOX_LINK_HOST_NONCE_BYTES], &NONCE);
+        assert!(
+            !sealed.windows(CODE.len()).any(|window| window == CODE),
+            "the relay sees no code"
+        );
         assert_eq!(&**request.open(&sealed).unwrap(), CODE);
+    }
+
+    #[test]
+    fn a_request_replayed_to_its_host_gets_a_fresh_key_for_every_code() {
+        // The server deletes the box and asks again under the same request:
+        // the host seals a second code. With fresh host nonces the two share
+        // no keystream, so their XOR is not the codes' XOR.
+        let host = host();
+        let request =
+            || BoxLinkRequest::new(host.encapsulation_key(), "box-1", ORIGIN, [3; 32]).unwrap();
+        let ciphertext = *request().ciphertext();
+        let first_code = b"claim-1.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        let second_code = b"claim-2.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+        let first = host
+            .seal_link_code(&ciphertext, "box-1", ORIGIN, first_code, [1; 32])
+            .unwrap();
+        let second = host
+            .seal_link_code(&ciphertext, "box-1", ORIGIN, second_code, [2; 32])
+            .unwrap();
+        let body = |answer: &[u8]| answer[BOX_LINK_HOST_NONCE_BYTES..][..first_code.len()].to_vec();
+        let sealed_xor: Vec<u8> = body(&first)
+            .iter()
+            .zip(body(&second))
+            .map(|(a, b)| a ^ b)
+            .collect();
+        let codes_xor: Vec<u8> = first_code
+            .iter()
+            .zip(second_code)
+            .map(|(a, b)| a ^ b)
+            .collect();
+        assert_ne!(sealed_xor, codes_xor);
+        assert_eq!(&**request().open(&first).unwrap(), first_code);
+        assert_eq!(&**request().open(&second).unwrap(), second_code);
+    }
+
+    #[test]
+    fn an_answer_with_its_host_nonce_swapped_does_not_open() {
+        let host = host();
+        let request =
+            || BoxLinkRequest::new(host.encapsulation_key(), "box-1", ORIGIN, [3; 32]).unwrap();
+        let mut answer = host
+            .seal_link_code(request().ciphertext(), "box-1", ORIGIN, CODE, NONCE)
+            .unwrap();
+        answer[0] ^= 1;
+        assert_eq!(
+            request().open(&answer).err(),
+            Some(BoxLinkError::Unauthentic)
+        );
     }
 
     #[test]
@@ -413,12 +512,12 @@ mod tests {
             || BoxLinkRequest::new(host.encapsulation_key(), "box-1", ORIGIN, [3; 32]).unwrap();
         let ciphertext = *request().ciphertext();
         for sealed in [
-            host.seal_link_code(&ciphertext, "box-2", ORIGIN, CODE)
+            host.seal_link_code(&ciphertext, "box-2", ORIGIN, CODE, NONCE)
                 .unwrap(),
-            host.seal_link_code(&ciphertext, "box-1", "https://evil.test", CODE)
+            host.seal_link_code(&ciphertext, "box-1", "https://evil.test", CODE, NONCE)
                 .unwrap(),
             other
-                .seal_link_code(&ciphertext, "box-1", ORIGIN, CODE)
+                .seal_link_code(&ciphertext, "box-1", ORIGIN, CODE, NONCE)
                 .unwrap(),
         ] {
             assert_eq!(
@@ -430,7 +529,7 @@ mod tests {
         let foreign =
             BoxLinkRequest::new(host.encapsulation_key(), "box-1", ORIGIN, [4; 32]).unwrap();
         let sealed = host
-            .seal_link_code(foreign.ciphertext(), "box-1", ORIGIN, CODE)
+            .seal_link_code(foreign.ciphertext(), "box-1", ORIGIN, CODE, NONCE)
             .unwrap();
         assert_eq!(
             request().open(&sealed).err(),
@@ -438,9 +537,9 @@ mod tests {
         );
 
         let mut tampered = host
-            .seal_link_code(&ciphertext, "box-1", ORIGIN, CODE)
+            .seal_link_code(&ciphertext, "box-1", ORIGIN, CODE, NONCE)
             .unwrap();
-        tampered[0] ^= 1;
+        tampered[BOX_LINK_HOST_NONCE_BYTES] ^= 1;
         assert_eq!(
             request().open(&tampered).err(),
             Some(BoxLinkError::Unauthentic)
@@ -562,17 +661,19 @@ mod tests {
         let request =
             BoxLinkRequest::new(host.encapsulation_key(), "box-1", ORIGIN, [3; 32]).unwrap();
         assert_eq!(
-            host.seal_link_code(request.ciphertext(), "box-1", ORIGIN, &[]),
+            host.seal_link_code(request.ciphertext(), "box-1", ORIGIN, &[], NONCE),
             Err(BoxLinkError::CodeLength)
         );
         assert_eq!(
-            host.seal_link_code(request.ciphertext(), "box-1", ORIGIN, &[b'a'; 257]),
+            host.seal_link_code(request.ciphertext(), "box-1", ORIGIN, &[b'a'; 257], NONCE),
             Err(BoxLinkError::CodeLength)
         );
         assert!(BoxLinkRequest::new(&[0; 12], "box-1", ORIGIN, [3; 32]).is_err());
         assert!(BoxLinkRequest::new(host.encapsulation_key(), "", ORIGIN, [3; 32]).is_err());
         assert_eq!(
-            request.open(&[0; BOX_LINK_TAG_BYTES]).err(),
+            request
+                .open(&[0; BOX_LINK_HOST_NONCE_BYTES + BOX_LINK_TAG_BYTES])
+                .err(),
             Some(BoxLinkError::CodeLength)
         );
         let mut short = [0; 12];

@@ -515,11 +515,12 @@ export const BoxCreatedResponse = Type.Object(
     hostId: BoxHostId,
     /**
      * The code the new box's daemon emitted, sealed by the box host to the
-     * browser's link request: 1 to 256 bytes and a 16-byte tag, unpadded
-     * base64url, which only that browser opens. It must be approved with the
-     * account password before the box finishes linking and appears as a device.
+     * browser's link request: the host's 32-byte nonce, then 1 to 256 bytes
+     * and a 16-byte tag, unpadded base64url, which only that browser opens. It
+     * must be approved with the account password before the box finishes
+     * linking and appears as a device.
      */
-    sealedLinkCode: Type.String({ pattern: '^[A-Za-z0-9_-]{23,363}$' }),
+    sealedLinkCode: Type.String({ pattern: '^[A-Za-z0-9_-]{66,406}$' }),
   },
   { additionalProperties: false },
 );

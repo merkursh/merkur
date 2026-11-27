@@ -41,7 +41,15 @@ function served(id: string, signer = authority, certifiedAs = id) {
 function seal(hostId: string, ciphertext: string): string {
   const key = hosts.get(hostId);
   if (key === undefined) throw new Error(`no test host ${hostId}`);
-  return encodeBase64Url(key.sealLinkCode(decodeBase64Url(ciphertext), 'box-1', ORIGIN, CODE));
+  return encodeBase64Url(
+    key.sealLinkCode(
+      decodeBase64Url(ciphertext),
+      'box-1',
+      ORIGIN,
+      CODE,
+      crypto.getRandomValues(new Uint8Array(32)),
+    ),
+  );
 }
 
 test('a request goes to each certified host, and the answering host opens it', async () => {

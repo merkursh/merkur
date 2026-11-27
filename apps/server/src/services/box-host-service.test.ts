@@ -321,7 +321,7 @@ test('a certificate that does not parse fails the call before any HTTP', async (
 
 test('a linked box relays the browser ciphertext and takes back only a sealed code', async () => {
   const sent: unknown[] = [];
-  const answers = [{ sealedLinkCode: 'S'.repeat(40) }, { linkCode: 'claim.secret' }];
+  const answers = [{ sealedLinkCode: 'S'.repeat(80) }, { linkCode: 'claim.secret' }];
   const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(
     Object.assign(
       async (_url: RequestInfo | URL, init?: RequestInit) => {
@@ -336,7 +336,7 @@ test('a linked box relays the browser ciphertext and takes back only a sealed co
     const created = await Effect.runPromise(
       service.createLinked('host-a', 'box-1', 'standard', 'token', 'C'.repeat(2_091), null),
     );
-    expect(created).toEqual({ boxId: 'box-1', hostId: 'host-a', sealedLinkCode: 'S'.repeat(40) });
+    expect(created).toEqual({ boxId: 'box-1', hostId: 'host-a', sealedLinkCode: 'S'.repeat(80) });
     expect(sent).toEqual([
       {
         name: 'box-1',
@@ -450,7 +450,7 @@ describe('BoxHostService connector jobs', () => {
       Effect.runPromise(
         Effect.result(createBoxHostService(options).pollConnectorMessages('host-a', JOB, 0, 25)),
       );
-    const good = { messages: [{ index: 1, sealed: 'S'.repeat(40) }], done: true };
+    const good = { messages: [{ index: 1, sealed: 'S'.repeat(80) }], done: true };
     let fetchSpy = answering(200, good, seen);
     try {
       const result = await poll();
@@ -462,7 +462,7 @@ describe('BoxHostService connector jobs', () => {
       fetchSpy.mockRestore();
     }
     const answers: HostAnswer[] = [
-      { messages: [{ index: 0, sealed: 'S'.repeat(40) }], done: false },
+      { messages: [{ index: 0, sealed: 'S'.repeat(80) }], done: false },
       { messages: [{ index: 1, sealed: 'not base64url!' }], done: false },
       { messages: [] },
     ];

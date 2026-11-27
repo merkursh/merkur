@@ -511,10 +511,14 @@ FIPS 204 context `merkur-box-host-link-key` over the host's id, the application 
 the hosts it may go to (`GET /api/boxes/hosts`), verifies each certificate against the pinned
 authority and its own origin, leaves out any host whose certificate fails, and encapsulates to
 each remaining key. It sends one ciphertext per host with the create request and keeps the
-openers. The host that makes the box decapsulates its own and returns the code sealed under
-`HKDF-SHA-512(salt "merkur-box-link\0", shared secret, box id ‖ origin ‖ SHA-512(ciphertext))`
-with ChaCha20-Poly1305, bound to the box and origin (`merkur_e2e::box_link`); the answer names
-the host, and the browser opens it with that host's request only. The server serves the keys and
+openers. The host that makes the box decapsulates its own, draws 32 fresh random bytes as a host
+nonce, and returns the nonce and the code sealed under
+`HKDF-SHA-512(salt "merkur-box-link\0", shared secret, box id ‖ origin ‖ SHA-512(ciphertext) ‖ host nonce)`
+with ChaCha20-Poly1305, bound to the box, origin and nonce (`merkur_e2e::box_link`); the answer
+names the host, and the browser opens it with that host's request only. The nonce is there because
+the server decides which request reaches a host and when: it can delete a box and ask for it again
+under the same request, so one request can be answered twice with different codes, and without
+the host's nonce both would share one key and one ChaCha20 nonce. The server serves the keys and
 relays a ciphertext each way, and can neither forge a certificate nor open either; a host the
 authority did not certify cannot produce a code the browser opens. A box host is trusted as the
 machine's operator, as a local machine's owner is. The browser seals a request to every candidate

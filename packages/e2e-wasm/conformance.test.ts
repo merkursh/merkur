@@ -704,14 +704,39 @@ describe('hosted box link', () => {
     const randomness = fill(32);
     const request = new e2eWasm.BoxLinkRequest(host.encapsulationKey, 'box-1', ORIGIN, randomness);
     expect(randomness.every((byte) => byte === 0)).toBe(true);
-    const sealed = host.sealLinkCode(request.ciphertext, 'box-1', ORIGIN, CODE);
+    const hostRandomness = crypto.getRandomValues(new Uint8Array(32));
+    const nonce = hostRandomness.slice();
+    const sealed = host.sealLinkCode(request.ciphertext, 'box-1', ORIGIN, CODE, hostRandomness);
+    expect(hostRandomness.every((byte) => byte === 0)).toBe(true);
+    // The answer starts with the host's nonce, in the clear.
+    expect(sealed.slice(0, 32)).toEqual(nonce);
     expect(new TextDecoder().decode(sealed)).not.toContain('claim-1');
     expect(request.open(sealed)).toBe(CODE);
     expect(() => request.open(sealed)).toThrow('already opened');
 
     const other = new e2eWasm.BoxLinkRequest(host.encapsulationKey, 'box-1', ORIGIN, fill(32));
-    const misdirected = host.sealLinkCode(other.ciphertext, 'box-2', ORIGIN, CODE);
+    const misdirected = host.sealLinkCode(other.ciphertext, 'box-2', ORIGIN, CODE, fill(32));
     expect(() => other.open(misdirected)).toThrow('did not authenticate');
+    const fresh = new e2eWasm.BoxLinkRequest(host.encapsulationKey, 'box-1', ORIGIN, fill(32));
+    expect(() =>
+      host.sealLinkCode(fresh.ciphertext, 'box-1', ORIGIN, CODE, new Uint8Array(31)),
+    ).toThrow('32 bytes');
+    fresh.free();
+    host.free();
+  });
+
+  test('a request replayed to its host is sealed under a fresh key each time', () => {
+    const host = new e2eWasm.BoxHostKey(fill(64));
+    const request = () =>
+      new e2eWasm.BoxLinkRequest(host.encapsulationKey, 'box-1', ORIGIN, fill(32));
+    const ciphertext = request().ciphertext;
+    const nonce = () => crypto.getRandomValues(new Uint8Array(32));
+    const first = host.sealLinkCode(ciphertext, 'box-1', ORIGIN, CODE, nonce());
+    const second = host.sealLinkCode(ciphertext, 'box-1', ORIGIN, CODE, nonce());
+    // One code sealed twice: different nonces give different bodies.
+    expect(first.slice(32)).not.toEqual(second.slice(32));
+    expect(request().open(first)).toBe(CODE);
+    expect(request().open(second)).toBe(CODE);
     host.free();
   });
 

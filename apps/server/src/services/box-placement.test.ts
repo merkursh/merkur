@@ -40,7 +40,7 @@ function host(open: readonly string[], asked: string[]): BoxHostService {
     createLinked: (hostId, boxId) =>
       Effect.sync(() => {
         asked.push(hostId);
-        return { boxId, hostId, sealedLinkCode: 'S'.repeat(40) };
+        return { boxId, hostId, sealedLinkCode: 'S'.repeat(80) };
       }),
     start: () => Effect.die(new Error('unexpected start')),
     stop: () => Effect.die(new Error('unexpected stop')),
