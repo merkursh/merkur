@@ -44,6 +44,7 @@ function routes(publicKey: string | null) {
     deleteSubscription: () => Effect.die('unexpected unsubscription'),
     notifyTerminalBell: () => Effect.die('unexpected bell'),
     notifyFailedSignIn: () => Effect.die('unexpected sign-in notice'),
+    notifyConnectionRenewal: () => Effect.die('unexpected renewal notice'),
   };
 
   // SAFETY: the key route's program asks for the push service and nothing else,

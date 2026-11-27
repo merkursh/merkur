@@ -611,11 +611,12 @@ export const MAX_SECRET_DELIVERY_VERSION = 4_294_967_295;
 /** The most one sealed profile may take: its name and entries, AES-GCM, with room to spare. */
 export const SECRET_PROFILE_CIPHERTEXT_MAX_BYTES = 24_576;
 /**
- * A delivery is the ML-KEM ciphertext (1,568 bytes), at most 8 KiB of
- * environment and a 16-byte tag (`merkur-e2e`'s `secret_delivery`).
+ * A delivery is the ML-KEM ciphertext (1,568 bytes), at most 16 KiB of
+ * plaintext (the box's environment and its connections) and a 16-byte tag
+ * (`merkur-e2e`'s `secret_delivery`).
  */
-export const SECRET_DELIVERY_MIN_BYTES = 1_584;
-export const SECRET_DELIVERY_MAX_BYTES = 1_584 + 8_192;
+export const SECRET_DELIVERY_MIN_BYTES = 1_568 + 16;
+export const SECRET_DELIVERY_MAX_BYTES = 1_568 + 16_384 + 16;
 
 const SecretProfileId = Type.String({ pattern: SECRET_PROFILE_ID_PATTERN });
 const SecretVersion = Type.Integer({ minimum: 1, maximum: MAX_SECRET_DELIVERY_VERSION });
@@ -746,6 +747,179 @@ export const SecretProfileDeleteBody = Type.Object(
   { deliveries: SecretDeliveries },
   { additionalProperties: false },
 );
+
+/** An AI subscription a connection signs in to. */
+export const ConnectionProvider = Type.Union([Type.Literal('claude'), Type.Literal('codex')]);
+
+export type ConnectionProvider = Static<typeof ConnectionProvider>;
+
+/** What a connector job does: a first sign-in, or a renewal with the stored refresh token. */
+export const ConnectorJobKind = Type.Union([Type.Literal('sign-in'), Type.Literal('renew')]);
+
+export type ConnectorJobKind = Static<typeof ConnectorJobKind>;
+
+/** A connection id, minted by the browser: it is sealed into the record's associated data. */
+export const CONNECTION_ID_PATTERN = '^[0-9a-f]{32}$';
+/** A connector job id, minted by the server: the box host names the job's container after it. */
+export const CONNECTOR_JOB_ID_PATTERN = '^[0-9a-f]{32}$';
+/** How many connections one account keeps, active or not. */
+export const MAX_CONNECTIONS = 16;
+/** The most one sealed connection record may take: its renewable material, AES-GCM. */
+export const CONNECTION_CIPHERTEXT_MAX_BYTES = 16_384 + 16;
+/** One sealed connector channel message: 1 to 16 KiB of plaintext and a 16-byte tag. */
+export const CONNECTOR_MESSAGE_SEALED_MAX_BYTES = 16_384 + 16;
+/** Messages one poll can return; a job sends a handful. */
+export const MAX_CONNECTOR_MESSAGES = 64;
+/** The longest a poll for a connector job's messages waits on the box host, in seconds. */
+export const CONNECTOR_POLL_WAIT_MAX_SECONDS = 25;
+
+const ConnectionId = Type.String({ pattern: CONNECTION_ID_PATTERN });
+const ConnectorJobId = Type.String({ pattern: CONNECTOR_JOB_ID_PATTERN });
+const ConnectionLabel = Text(1, 64);
+const ConnectionCiphertext = Base64UrlUpTo(16, CONNECTION_CIPHERTEXT_MAX_BYTES);
+const ConnectorSealed = Base64UrlUpTo(17, CONNECTOR_MESSAGE_SEALED_MAX_BYTES);
+
+/**
+ * One connection as the server keeps it: ciphertext the browser sealed under
+ * the account's vault key, and the times the server may know (when to renew,
+ * when it expires, and whose renewal lease is running).
+ */
+export const ConnectionRecord = Type.Object(
+  {
+    id: ConnectionId,
+    provider: ConnectionProvider,
+    label: ConnectionLabel,
+    version: SecretVersion,
+    /** Whether this is the provider's connection the account's boxes are delivered. */
+    active: Type.Boolean(),
+    renewAt: Timestamp,
+    expiresAt: Timestamp,
+    /** Until when a browser holds the renewal lease; null when none does. */
+    renewingUntil: Type.Union([Timestamp, Type.Null()]),
+    createdAt: Timestamp,
+    nonce: Base64Url(12),
+    ciphertext: ConnectionCiphertext,
+  },
+  { additionalProperties: false },
+);
+
+export type ConnectionRecord = Static<typeof ConnectionRecord>;
+
+export const ConnectionsResponse = Type.Object(
+  { connections: Type.Array(ConnectionRecord, { maxItems: MAX_CONNECTIONS }) },
+  { additionalProperties: false },
+);
+
+export type ConnectionsResponse = Static<typeof ConnectionsResponse>;
+
+/**
+ * A new connection, which becomes its provider's active one, with the
+ * deliveries that bring it to the account's boxes, written in one step.
+ */
+export const ConnectionCreateBody = Type.Object(
+  {
+    id: ConnectionId,
+    provider: ConnectionProvider,
+    label: ConnectionLabel,
+    nonce: Base64Url(12),
+    ciphertext: ConnectionCiphertext,
+    renewAt: Timestamp,
+    expiresAt: Timestamp,
+    deliveries: SecretDeliveries,
+  },
+  { additionalProperties: false },
+);
+
+/**
+ * A connection's next version (the one it replaces plus one, as sealed into
+ * the record), with the deliveries that carry it to the boxes.
+ */
+export const ConnectionUpdateBody = Type.Object(
+  {
+    version: SecretVersion,
+    nonce: Base64Url(12),
+    ciphertext: ConnectionCiphertext,
+    renewAt: Timestamp,
+    expiresAt: Timestamp,
+    deliveries: SecretDeliveries,
+  },
+  { additionalProperties: false },
+);
+
+/** Taking the renewal lease on the connection's current version. */
+export const ConnectionLeaseBody = Type.Object(
+  { version: SecretVersion },
+  { additionalProperties: false },
+);
+
+export const ConnectionLeaseResponse = Type.Object(
+  { renewingUntil: Timestamp },
+  { additionalProperties: false },
+);
+
+export type ConnectionLeaseResponse = Static<typeof ConnectionLeaseResponse>;
+
+/** Deleting a connection clears it from every box that has it: a delivery each. */
+export const ConnectionDeleteBody = Type.Object(
+  { deliveries: SecretDeliveries },
+  { additionalProperties: false },
+);
+
+export const ConnectorJobReserveBody = Type.Object(
+  { provider: ConnectionProvider, kind: ConnectorJobKind },
+  { additionalProperties: false },
+);
+
+/** The job the server recorded, and the box host whose certified key the browser seals to. */
+export const ConnectorJobReservedResponse = Type.Object(
+  { jobId: ConnectorJobId, hostId: BoxHostId },
+  { additionalProperties: false },
+);
+
+export type ConnectorJobReservedResponse = Static<typeof ConnectorJobReservedResponse>;
+
+/** The browser's ML-KEM-1024 encapsulation to the host's certified link key. */
+export const ConnectorJobStartBody = Type.Object(
+  { ciphertext: Base64Url(1_568) },
+  { additionalProperties: false },
+);
+
+/**
+ * The box host's fresh contribution to the job's channel, sent in the clear:
+ * the browser binds its channel to it before it seals or opens anything.
+ */
+export const ConnectorJobStartedResponse = Type.Object(
+  { hostNonce: Base64Url(32) },
+  { additionalProperties: false },
+);
+
+export type ConnectorJobStartedResponse = Static<typeof ConnectorJobStartedResponse>;
+
+/** One browser-to-host message, sealed in the browser; the server relays it unread. */
+export const ConnectorJobMessageBody = Type.Object(
+  { sealed: ConnectorSealed },
+  { additionalProperties: false },
+);
+
+/** One host-to-browser message, sealed on the box host, by its place in the job. */
+export const ConnectorJobMessage = Type.Object(
+  { index: Timestamp, sealed: ConnectorSealed },
+  { additionalProperties: false },
+);
+
+/**
+ * The host's messages after the index the browser asked from; `done` once the
+ * job sent its credential or its failure and the host destroyed its container.
+ */
+export const ConnectorJobMessagesResponse = Type.Object(
+  {
+    messages: Type.Array(ConnectorJobMessage, { maxItems: MAX_CONNECTOR_MESSAGES }),
+    done: Type.Boolean(),
+  },
+  { additionalProperties: false },
+);
+
+export type ConnectorJobMessagesResponse = Static<typeof ConnectorJobMessagesResponse>;
 
 // The release every daemon of this server runs: a `vX.Y.Z` tag, or `dev` from source. A frozen
 // cross-release contract (docs/releases.md, Convergence): its shape never changes.

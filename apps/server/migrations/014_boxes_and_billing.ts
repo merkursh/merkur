@@ -89,6 +89,21 @@ import type { DatabaseSchema } from '../src/db/types';
  * over the card's brand, last four digits and expiry, as Paddle reports them;
  * null for a payment made without a card.
  *
+ * `connections` is each AI subscription an account signed in to (Claude Code,
+ * Codex), as ciphertext the browser sealed under the account's vault key: the
+ * renewable material only a browser of the account opens. One per provider is
+ * `active`, the one its boxes are delivered. `version` is compare-and-set, as
+ * on `secret_profiles`. `renew_at` and `expires_at` are not secret, so the
+ * server can nudge the account to renew; `renewing_until` is the lease one
+ * browser takes before renewing, so two browsers never spend one refresh token,
+ * and `nudged_at` the last push sent about it.
+ *
+ * `connector_jobs` is each sign-in or renewal the account started on a box
+ * host, kept a day for the one-at-a-time and daily limits; the job itself, and
+ * everything it carries, lives only on the host. A job is live until
+ * `ended_at`; failing that, a reservation never started until its start window
+ * closes, and a started one until the host's own limit on its life has passed.
+ *
  * Both waitlists go: a plan with pools decides box access, so neither the
  * operator-approved `box_access` nor the website's `box_waitlist` of addresses
  * has anything left to wait for.
@@ -273,6 +288,65 @@ export async function up(db: Kysely<DatabaseSchema>): Promise<void> {
     .addColumn('refunded_at', 'integer', (column) => column.notNull())
     .execute();
 
+  await db.schema
+    .createTable('connections')
+    .addColumn('id', 'text', (column) => column.primaryKey().notNull())
+    .addColumn('user_id', 'text', (column) =>
+      column.notNull().references('users.id').onDelete('cascade'),
+    )
+    .addColumn('provider', 'text', (column) =>
+      column.notNull().check(sql`provider in ('claude', 'codex')`),
+    )
+    .addColumn('label', 'text', (column) => column.notNull())
+    .addColumn('nonce', 'text', (column) => column.notNull())
+    .addColumn('ciphertext', 'text', (column) => column.notNull())
+    .addColumn('version', 'integer', (column) => column.notNull())
+    .addColumn('active', 'integer', (column) => column.notNull().check(sql`active in (0, 1)`))
+    .addColumn('renew_at', 'integer', (column) => column.notNull())
+    .addColumn('expires_at', 'integer', (column) => column.notNull())
+    .addColumn('renewing_until', 'integer')
+    .addColumn('nudged_at', 'integer')
+    .addColumn('created_at', 'integer', (column) => column.notNull())
+    .addColumn('updated_at', 'integer', (column) => column.notNull())
+    .execute();
+  await db.schema.createIndex('connections_user').on('connections').column('user_id').execute();
+  await db.schema
+    .createIndex('connections_active')
+    .on('connections')
+    .columns(['user_id', 'provider'])
+    .unique()
+    .where(sql.ref('active'), '=', 1)
+    .execute();
+
+  await db.schema
+    .createTable('connector_jobs')
+    .addColumn('id', 'text', (column) => column.primaryKey().notNull())
+    .addColumn('user_id', 'text', (column) =>
+      column.notNull().references('users.id').onDelete('cascade'),
+    )
+    // Accounting only: a host leaving takes its job rows with it.
+    .addColumn('host_id', 'text', (column) =>
+      column.notNull().references('box_hosts.id').onDelete('cascade'),
+    )
+    .addColumn('provider', 'text', (column) =>
+      column.notNull().check(sql`provider in ('claude', 'codex')`),
+    )
+    .addColumn('kind', 'text', (column) =>
+      column.notNull().check(sql`kind in ('sign-in', 'renew')`),
+    )
+    .addColumn('created_at', 'integer', (column) => column.notNull())
+    // When the browser asked its host to start it: the host's limit on the
+    // job's life runs from about then. Null for a reservation never started.
+    .addColumn('started_at', 'integer')
+    // When the job stopped being live: cancelled, refused by its host, or done.
+    .addColumn('ended_at', 'integer')
+    .execute();
+  await db.schema
+    .createIndex('connector_jobs_user')
+    .on('connector_jobs')
+    .columns(['user_id', 'created_at'])
+    .execute();
+
   await db.schema.dropTable('box_access').execute();
   await db.schema.dropTable('box_waitlist').execute();
 }
@@ -303,6 +377,8 @@ export async function down(db: Kysely<DatabaseSchema>): Promise<void> {
     .on('box_access')
     .column('requested_at')
     .execute();
+  await db.schema.dropTable('connector_jobs').execute();
+  await db.schema.dropTable('connections').execute();
   await db.schema.dropTable('billing_refunds').execute();
   await db.schema.dropTable('subscription_cancellations').execute();
   await db.schema.dropTable('subscriptions').execute();

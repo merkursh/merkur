@@ -32,6 +32,8 @@ describe('schema migration', () => {
         'box_snapshots',
         'boxes',
         'browser_delegations',
+        'connections',
+        'connector_jobs',
         'daemon_control_owners',
         'daemon_link_claims',
         'daemon_unlinks',
@@ -99,6 +101,32 @@ describe('schema migration', () => {
         'link_key_signature',
         'added_at',
         'closed_at',
+      ]);
+      expect(await tableColumns(db, 'connections')).toEqual([
+        'id',
+        'user_id',
+        'provider',
+        'label',
+        'nonce',
+        'ciphertext',
+        'version',
+        'active',
+        'renew_at',
+        'expires_at',
+        'renewing_until',
+        'nudged_at',
+        'created_at',
+        'updated_at',
+      ]);
+      expect(await tableColumns(db, 'connector_jobs')).toEqual([
+        'id',
+        'user_id',
+        'host_id',
+        'provider',
+        'kind',
+        'created_at',
+        'started_at',
+        'ended_at',
       ]);
       expect(await tableColumns(db, 'users')).toEqual([
         'id',
@@ -274,6 +302,7 @@ describe('schema migration', () => {
 const ACCOUNT_OWNED_TABLES = [
   'billing_checkouts',
   'browser_delegations',
+  'connections',
   'daemon_control_owners',
   'daemon_link_claims',
   'daemons',
@@ -422,6 +451,23 @@ async function seedFullAccount(db: Kysely<DatabaseSchema>): Promise<void> {
     .values({ transaction_id: 'txn_1', user_id: 'user-1', plan: 'ultra', created_at: 1 })
     .execute();
   await insertTestSubscription(db, 'user-1');
+  await db
+    .insertInto('connections')
+    .values({
+      id: 'connection-1',
+      user_id: 'user-1',
+      provider: 'codex',
+      label: 'Codex',
+      nonce: 'nonce',
+      ciphertext: 'ciphertext',
+      version: 1,
+      active: 1,
+      renew_at: 1,
+      expires_at: 2,
+      created_at: 1,
+      updated_at: 1,
+    })
+    .execute();
 }
 
 function createDatabase(databaseUrl = ':memory:'): Kysely<DatabaseSchema> {

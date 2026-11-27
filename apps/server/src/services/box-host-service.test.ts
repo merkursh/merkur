@@ -376,3 +376,104 @@ test("a host's room is its unreserved threads, and an answer of any other shape 
     fetchSpy.mockRestore();
   }
 });
+
+/** A JSON answer as a box host would send it. */
+type HostAnswerValue = string | number | boolean | null | readonly HostAnswerValue[] | HostAnswer;
+interface HostAnswer {
+  readonly [key: string]: HostAnswerValue;
+}
+
+describe('BoxHostService connector jobs', () => {
+  const JOB = 'e'.repeat(32);
+  const NONCE = Buffer.alloc(32, 3).toString('base64url');
+  const answering = (status: number, body: HostAnswer, seen: Request[] = []) =>
+    spyOn(globalThis, 'fetch').mockImplementation(
+      Object.assign(
+        async (url: RequestInfo | URL, init?: RequestInit) => {
+          seen.push(new Request(url, init));
+          return new Response(JSON.stringify(body), { status });
+        },
+        { preconnect: fetch.preconnect },
+      ),
+    );
+  const start = () =>
+    Effect.runPromise(
+      Effect.result(
+        createBoxHostService(options).startConnectorJob('host-a', {
+          jobId: JOB,
+          provider: 'codex',
+          kind: 'sign-in',
+          ciphertext: 'C'.repeat(2_091),
+        }),
+      ),
+    );
+
+  test("a started job answers the host's nonce, unchanged, and sends the app origin", async () => {
+    const seen: Request[] = [];
+    const fetchSpy = answering(201, { jobId: JOB, hostNonce: NONCE }, seen);
+    try {
+      const result = await start();
+      expect(Result.isSuccess(result) && result.success).toBe(NONCE);
+      expect(seen[0]?.url).toBe('https://box-host.test/connector-jobs');
+      expect(await seen[0]?.json()).toEqual({
+        jobId: JOB,
+        provider: 'codex',
+        kind: 'sign-in',
+        origin: 'https://merkur.test',
+        ciphertext: 'C'.repeat(2_091),
+      });
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  test('an answer without a well-formed nonce for this job is an error', async () => {
+    const answers: HostAnswer[] = [
+      { jobId: JOB },
+      { jobId: JOB, hostNonce: 'AAAA' },
+      { jobId: 'f'.repeat(32), hostNonce: NONCE },
+    ];
+    for (const body of answers) {
+      const fetchSpy = answering(201, body);
+      try {
+        const result = await start();
+        expect(Result.isFailure(result) && result.failure).toBeInstanceOf(BoxHostError);
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    }
+  });
+
+  test("a poll is held to the browser's schema and to indexes after the one asked", async () => {
+    const seen: Request[] = [];
+    const poll = () =>
+      Effect.runPromise(
+        Effect.result(createBoxHostService(options).pollConnectorMessages('host-a', JOB, 0, 25)),
+      );
+    const good = { messages: [{ index: 1, sealed: 'S'.repeat(40) }], done: true };
+    let fetchSpy = answering(200, good, seen);
+    try {
+      const result = await poll();
+      expect(Result.isSuccess(result) && result.success).toEqual(good);
+      expect(seen[0]?.url).toBe(
+        `https://box-host.test/connector-jobs/${JOB}/messages?after=0&wait=25`,
+      );
+    } finally {
+      fetchSpy.mockRestore();
+    }
+    const answers: HostAnswer[] = [
+      { messages: [{ index: 0, sealed: 'S'.repeat(40) }], done: false },
+      { messages: [{ index: 1, sealed: 'not base64url!' }], done: false },
+      { messages: [] },
+    ];
+    for (const body of answers) {
+      fetchSpy = answering(200, body);
+      try {
+        const result = await poll();
+        expect(Result.isFailure(result) && result.failure).toBeInstanceOf(BoxHostError);
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    }
+  });
+});

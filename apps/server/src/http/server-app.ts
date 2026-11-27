@@ -11,6 +11,7 @@ import { accountRoutesPlugin } from './routes/account-routes';
 import { authRoutesPlugin } from './routes/auth-routes';
 import { billingRoutesPlugin } from './routes/billing-routes';
 import { browserSessionRoutesPlugin } from './routes/browser-session-routes';
+import { connectionRoutesPlugin } from './routes/connection-routes';
 import { daemonControlRoutesPlugin } from './routes/daemon-control-routes';
 import { daemonLinkClaimRoutesPlugin } from './routes/daemon-link-claim-routes';
 import { deviceRoutesPlugin } from './routes/device-routes';
@@ -137,6 +138,7 @@ export function createServerApp({
     .use(billingRoutesPlugin({ runServerProgram, authorizeRequest, logger }))
     .use(snapshotRoutesPlugin({ runServerProgram, authorizeRequest, logger }))
     .use(secretProfileRoutesPlugin({ runServerProgram, authorizeRequest, logger }))
+    .use(connectionRoutesPlugin({ runServerProgram, authorizeRequest, logger }))
     .use(
       notificationRoutesPlugin({
         runServerProgram,

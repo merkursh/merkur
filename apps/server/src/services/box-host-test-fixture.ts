@@ -1,6 +1,19 @@
+import { Effect } from 'effect';
 import type { Kysely } from 'kysely';
 
 import type { DatabaseSchema } from '../db/types';
+import type { BoxHostService } from './box-host-service';
+
+/** The connector-job calls of a box host fake that expects none. */
+export const NO_CONNECTOR_JOBS: Pick<
+  BoxHostService,
+  'startConnectorJob' | 'sendConnectorMessage' | 'pollConnectorMessages' | 'cancelConnectorJob'
+> = {
+  startConnectorJob: () => Effect.die(new Error('unexpected startConnectorJob')),
+  sendConnectorMessage: () => Effect.die(new Error('unexpected sendConnectorMessage')),
+  pollConnectorMessages: () => Effect.die(new Error('unexpected pollConnectorMessages')),
+  cancelConnectorJob: () => Effect.die(new Error('unexpected cancelConnectorJob')),
+};
 
 /**
  * Two self-signed box host certificates for tests: public halves only, the keys

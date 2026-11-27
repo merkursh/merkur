@@ -64,6 +64,11 @@ export function privilegedSql(userId: Account) {
     WHERE own_user.id = ${userId} AND own_user.privileged_at IS NOT NULL)`;
 }
 
+/** Whether the account's plan holds any pools; an operator account's always does. */
+export function holdsPoolsSql(userId: Account) {
+  return sql<boolean>`(${privilegedSql(userId)} OR ${poolHalvesSql(userId)} > 0)`;
+}
+
 /** Whether the account's boxes all fit in its pools; an operator account's always do. */
 export function boxesFitSql(userId: Account) {
   return sql<boolean>`(${privilegedSql(userId)}
@@ -96,10 +101,7 @@ export function requireBoxRoom(
       try: () =>
         db
           .selectNoFrom([
-            (size === null
-              ? sql<boolean>`(${privilegedSql(userId)} OR ${poolHalvesSql(userId)} > 0)`
-              : boxFitsSql(userId, size)
-            ).as('fits'),
+            (size === null ? holdsPoolsSql(userId) : boxFitsSql(userId, size)).as('fits'),
           ])
           .executeTakeFirstOrThrow(),
       catch: infrastructureError('entitlement', 'read-room'),

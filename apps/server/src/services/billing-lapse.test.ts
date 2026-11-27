@@ -10,7 +10,7 @@ import type { Logger } from '../logger';
 import { sweepLapsedPlansEffect } from './billing-lapse';
 import { insertTestSubscription } from './billing-test-fixture';
 import { BoxHostError, type BoxHostService, BoxHostServiceTag } from './box-host-service';
-import { insertTestBoxHosts } from './box-host-test-fixture';
+import { insertTestBoxHosts, NO_CONNECTOR_JOBS } from './box-host-test-fixture';
 import { type DeviceService, DeviceServiceTag } from './device-service';
 import { createFakeDeviceService } from './session-test-fixture';
 
@@ -104,6 +104,7 @@ function sweep() {
     snapshots: unexpected,
     removeSnapshot: unexpected,
     remove: unexpected,
+    ...NO_CONNECTOR_JOBS,
   };
   const devices: DeviceService = {
     ...createFakeDeviceService(null),

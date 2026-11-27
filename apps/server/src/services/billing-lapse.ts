@@ -8,9 +8,11 @@ import { BillingServiceTag } from './billing-service';
 import { BoxHostServiceTag } from './box-host-service';
 import { queueBoxRemovals } from './box-removal';
 import { queueSnapshotRemovals, readAccountSnapshots } from './box-snapshot-service';
+import { maintainConnectionsEffect } from './connections-service';
 import { DeviceServiceTag } from './device-service';
 import { boxesFitSql } from './entitlement';
 import { type InfrastructureError, infrastructureError } from './errors';
+import type { PushNotificationServiceTag } from './push-notification-service';
 
 /**
  * How often billing's own maintenance runs. It paces only how long a lapsed
@@ -198,16 +200,25 @@ export function sweepLapsedPlansEffect(
   });
 }
 
-/** One pass of billing maintenance: erased accounts' cancellations, then lapsed plans. */
+/**
+ * One pass of billing maintenance: erased accounts' cancellations, lapsed
+ * plans, then the upkeep of the AI subscription connections a plan with pools
+ * holds (renewal nudges, old connector jobs).
+ */
 export function maintainBillingEffect(
   logger: Logger,
 ): Effect.Effect<
   void,
   InfrastructureError,
-  BillingServiceTag | DatabaseService | BoxHostServiceTag | DeviceServiceTag
+  | BillingServiceTag
+  | DatabaseService
+  | BoxHostServiceTag
+  | DeviceServiceTag
+  | PushNotificationServiceTag
 > {
   return Effect.gen(function* () {
     yield* (yield* BillingServiceTag).drainCancellations();
     yield* sweepLapsedPlansEffect(logger);
+    yield* maintainConnectionsEffect(logger);
   });
 }

@@ -12,7 +12,10 @@ import { createLogger } from '../../logger';
 import type { runServerProgram } from '../../runtime';
 import {
   SecretBoxNotFoundError,
+  SecretDeliveryConflictError,
   SecretDeliveryUnauthorizedError,
+} from '../../services/secret-deliveries';
+import {
   SecretProfileConflictError,
   type SecretProfileError,
   SecretProfileLimitError,
@@ -127,7 +130,11 @@ describe('secret profile routes', () => {
       );
       return [response.status, await response.json()];
     };
-    expect(await answer(new SecretProfileConflictError({ reason: 'deliveries' }))).toEqual([
+    expect(await answer(new SecretDeliveryConflictError())).toEqual([
+      409,
+      { error: 'secret_profile_stale' },
+    ]);
+    expect(await answer(new SecretProfileConflictError({ reason: 'profile_version' }))).toEqual([
       409,
       { error: 'secret_profile_stale' },
     ]);

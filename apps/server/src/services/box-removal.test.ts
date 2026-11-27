@@ -8,7 +8,7 @@ import { createMigratedKyselyDatabase } from '../db/migrate';
 import { withDatabaseTransaction } from '../db/transaction';
 import type { DatabaseSchema } from '../db/types';
 import { BoxHostError, type BoxHostService, BoxHostServiceTag } from './box-host-service';
-import { insertTestBoxHosts } from './box-host-test-fixture';
+import { insertTestBoxHosts, NO_CONNECTOR_JOBS } from './box-host-test-fixture';
 import {
   BoxNameHeldError,
   drainBoxRemovalsEffect,
@@ -65,6 +65,7 @@ async function drain(refuse: ReadonlySet<string> = new Set()) {
     saveSnapshot: () => Effect.die(new Error('unexpected saveSnapshot')),
     snapshots: () => Effect.die(new Error('unexpected snapshots')),
     removeSnapshot: () => Effect.die(new Error('unexpected removeSnapshot')),
+    ...NO_CONNECTOR_JOBS,
     remove: (hostId, boxId) =>
       refuse.has(boxId)
         ? Effect.fail(new BoxHostError({ operation: 'remove', message: 'down', status: 502 }))

@@ -7,7 +7,7 @@ import { createMigratedKyselyDatabase } from '../db/migrate';
 import type { DatabaseSchema } from '../db/types';
 import { insertTestSubscription } from './billing-test-fixture';
 import { BoxHostError, type BoxHostService, BoxHostServiceTag } from './box-host-service';
-import { insertTestBoxHosts, TEST_LINK } from './box-host-test-fixture';
+import { insertTestBoxHosts, NO_CONNECTOR_JOBS, TEST_LINK } from './box-host-test-fixture';
 import { boxHostLinks, createPlacedBox, type PlacedBox } from './box-placement';
 import { BoxPoolsError } from './entitlement';
 
@@ -47,6 +47,7 @@ function host(open: readonly string[], asked: string[]): BoxHostService {
     saveSnapshot: () => Effect.die(new Error('unexpected saveSnapshot')),
     snapshots: () => Effect.die(new Error('unexpected snapshots')),
     removeSnapshot: () => Effect.die(new Error('unexpected removeSnapshot')),
+    ...NO_CONNECTOR_JOBS,
     remove: () => Effect.die(new Error('unexpected remove')),
   };
 }

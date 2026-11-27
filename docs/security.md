@@ -1129,6 +1129,45 @@ The server stores and relays them and never reads one.
   a key yet is left out of deliveries; once the key arrives (the server tells browsers with a
   `secrets-changed` event), any browser of the account seals it the current profile.
 
+## Connections
+
+Settings → Connections signs an account's boxes in to its AI subscriptions, Claude Code and Codex:
+one active sign-in per provider, shared by every box. Only an account whose plan holds pools, or an
+operator account, connects (`connections_need_boxes`).
+
+- **The server stores ciphertext.** A connection record holds the renewable material (Claude's
+  year-long token; Codex's refresh token with its access and id tokens), sealed in the browser
+  under the account's vault key (the Secret Profiles key), AES-GCM with associated data
+  `merkur-connection\0<user id>\0<connection id>\0<version>`. The server keeps the ciphertext,
+  a version that moves by one per write (compare-and-set), and the times it may know: when
+  the connection is due for renewal and when it expires. Making a connection its provider's
+  active one, the deliveries that bring it to the boxes, and every later change land in one
+  transaction, under the same delivery rules as a profile write.
+- **Boxes get a box credential, never the renewable one.** Each box's single secret delivery
+  carries its profile's environment and the account's active connections, sealed to that box:
+  Claude's token as `CLAUDE_CODE_OAUTH_TOKEN`, and for Codex an `auth.json` with the access
+  token, id token and account id and an empty refresh token. A box cannot renew, so a box never
+  spends the refresh token, and one stolen box credential lapses with its access token.
+- **One renewer.** Codex rotates its refresh token on every use, and two holders of one refresh
+  token break each other. The only renewer is a browser of the account: before renewing it takes
+  the record's renewal lease (`renewing_until`, two minutes, set by compare-and-set on the
+  version, so one browser at a time), and the renewed record's write clears it. Boxes never
+  renew, for the same reason. A connection whose renewal came due and has not been renewed gets
+  one push to the account ("Open Merkur to keep Codex connected"); that is all the server learns
+  or does about it.
+- **Jobs are sealed between the browser and the box host.** Every provider exchange (a sign-in,
+  a Codex renewal) runs as a connector job in a throwaway container on a box host, with no route
+  out but the host's allowlisted proxy. The browser checks the host's certified link key
+  against the box-host authority it pins, encapsulates to it, and binds the channel to the job,
+  host, origin, provider and kind and to a nonce the host adds when it starts the job; each
+  direction has its own key and a strict counter. The server picks the host, keeps the limits
+  (one live job per account, twenty a day, as many per host as the host runs), and relays the
+  ciphertext and the host's nonce unread. It holds no key to a job.
+- **The box host sees the credential.** The provider's CLI runs in the host's container, so the
+  host operator can read a credential while a job runs, the same trust as any hosted box, and
+  the container is destroyed when the job ends or after ten minutes. The application server
+  never can.
+
 ## Sensitive Local State And Hard Cutover
 
 `~/.merkur/config.json` is written atomically as mode `0600` inside a mode-`0700` directory. It

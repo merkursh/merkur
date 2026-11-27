@@ -74,6 +74,34 @@ export interface BrowserDelegations {
   user_id: string;
 }
 
+export interface Connections {
+  active: number;
+  ciphertext: string;
+  created_at: number;
+  expires_at: number;
+  id: string;
+  label: string;
+  nonce: string;
+  nudged_at: number | null;
+  provider: string;
+  renew_at: number;
+  renewing_until: number | null;
+  updated_at: number;
+  user_id: string;
+  version: number;
+}
+
+export interface ConnectorJobs {
+  created_at: number;
+  ended_at: number | null;
+  host_id: string;
+  id: string;
+  kind: string;
+  provider: string;
+  started_at: number | null;
+  user_id: string;
+}
+
 export interface DaemonControlOwners {
   claim_seq: number;
   connection_id: string;
@@ -267,6 +295,8 @@ export interface DB {
   box_snapshots: BoxSnapshots;
   boxes: Boxes;
   browser_delegations: BrowserDelegations;
+  connections: Connections;
+  connector_jobs: ConnectorJobs;
   daemon_control_owners: DaemonControlOwners;
   daemon_link_claims: DaemonLinkClaims;
   daemon_unlinks: DaemonUnlinks;

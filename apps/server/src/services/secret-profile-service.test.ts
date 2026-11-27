@@ -17,9 +17,12 @@ import { createMigratedKyselyDatabase } from '../db/migrate';
 import type { DatabaseSchema } from '../db/types';
 import { createDaemonSecretsStore } from './daemon-secrets-store';
 import {
-  createSecretProfileService,
   SecretBoxNotFoundError,
+  SecretDeliveryConflictError,
   SecretDeliveryUnauthorizedError,
+} from './secret-deliveries';
+import {
+  createSecretProfileService,
   SecretProfileConflictError,
   SecretProfileLimitError,
   SecretProfileNotFoundError,
@@ -250,20 +253,26 @@ describe('secret profiles', () => {
     const profiles = service();
     await Effect.runPromise(profiles.create('alice', PROFILE, SEALED_PROFILE));
     await Effect.runPromise(profiles.create('alice', OTHER, SEALED_PROFILE));
-    for (const [written, deliveries] of [
+    for (const [written, deliveries, refusal] of [
       // Another browser saved the profile first.
-      [[version(PROFILE, 3)], []],
+      [[version(PROFILE, 3)], [], SecretProfileConflictError],
       // One of two profiles is stale: the other does not move either.
-      [[version(PROFILE, 2), version(OTHER, 5)], []],
+      [[version(PROFILE, 2), version(OTHER, 5)], [], SecretProfileConflictError],
       // A delivery skips a version, repeats one, or names a box twice.
-      [[version(PROFILE, 2)], [delivery('box-1', 2)]],
-      [[version(PROFILE, 2)], [delivery('box-1', 1), delivery('box-1', 1)]],
+      [[version(PROFILE, 2)], [delivery('box-1', 2)], SecretDeliveryConflictError],
+      [
+        [version(PROFILE, 2)],
+        [delivery('box-1', 1), delivery('box-1', 1)],
+        SecretDeliveryConflictError,
+      ],
       // A sealed delivery of no possible length.
-      [[version(PROFILE, 2)], [{ ...delivery('box-1', 1), sealed: 'AAAA' }]],
+      [
+        [version(PROFILE, 2)],
+        [{ ...delivery('box-1', 1), sealed: 'AAAA' }],
+        SecretDeliveryConflictError,
+      ],
     ] as const) {
-      expect(await failure(profiles.write(ALICE, written, deliveries))).toBeInstanceOf(
-        SecretProfileConflictError,
-      );
+      expect(await failure(profiles.write(ALICE, written, deliveries))).toBeInstanceOf(refusal);
     }
     const listed = await Effect.runPromise(profiles.list('alice'));
     expect(listed.profiles.map((profile) => profile.version)).toEqual([1, 1]);
@@ -307,7 +316,7 @@ describe('secret profiles', () => {
     await Effect.runPromise(profiles.create('alice', PROFILE, SEALED_PROFILE));
     await Effect.runPromise(profiles.write(ALICE, [version(PROFILE, 2)], [delivery('box-1', 1)]));
     expect(await failure(profiles.remove(ALICE, PROFILE, [delivery('box-1', 5)]))).toBeInstanceOf(
-      SecretProfileConflictError,
+      SecretDeliveryConflictError,
     );
     expect((await Effect.runPromise(profiles.list('alice'))).profiles).toHaveLength(1);
     await Effect.runPromise(profiles.remove(ALICE, PROFILE, [delivery('box-1', 2)]));

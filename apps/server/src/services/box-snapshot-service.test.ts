@@ -14,7 +14,7 @@ import {
   BoxHostServiceTag,
   type HostSnapshot,
 } from './box-host-service';
-import { insertTestBoxHosts } from './box-host-test-fixture';
+import { insertTestBoxHosts, NO_CONNECTOR_JOBS } from './box-host-test-fixture';
 import {
   createBoxSnapshotService,
   maintainSnapshotsEffect,
@@ -100,6 +100,7 @@ function fakeHost(): FakeHost {
         : Effect.sync(() => {
             kept.delete(snapshotId);
           }),
+    ...NO_CONNECTOR_JOBS,
   };
   return {
     service,

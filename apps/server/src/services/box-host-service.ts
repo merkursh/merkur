@@ -1,6 +1,13 @@
 import { createHmac, X509Certificate } from 'node:crypto';
 
-import { type BoxSize, BoxSize as BoxSizeSchema } from '@merkur/shared/api-schema';
+import {
+  type BoxSize,
+  BoxSize as BoxSizeSchema,
+  type ConnectionProvider,
+  type ConnectorJobKind,
+  ConnectorJobMessagesResponse,
+  ConnectorJobStartedResponse,
+} from '@merkur/shared/api-schema';
 import { compileCheck } from '@merkur/shared/schema-check';
 import { Context, Data, Effect, Layer } from 'effect';
 import { t } from 'elysia';
@@ -71,6 +78,14 @@ const isHostSnapshot = compileCheck(
     bytes: t.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
     stored: t.Boolean(),
   }),
+);
+
+/** A poll's answer, held to the schema the browser holds it to before it is relayed. */
+const isConnectorMessages = compileCheck(ConnectorJobMessagesResponse);
+
+/** A started job's answer: its id, and the host's nonce exactly as the browser will check it. */
+const isConnectorJobStarted = compileCheck(
+  t.Object({ jobId: t.String(), hostNonce: ConnectorJobStartedResponse.properties.hostNonce }),
 );
 
 export interface CreatedBox {
@@ -156,6 +171,46 @@ export interface BoxHostService {
     hostId: string,
     boxId: string,
   ): Effect.Effect<void, BoxHostError | BoxHostUnconfiguredError | InfrastructureError>;
+  /**
+   * Starts a connector job: the host launches its throwaway container and
+   * accepts the browser's channel to its certified link key, answering the
+   * fresh nonce it adds to the channel (base64url), which the browser binds to.
+   * The host refuses `connector_capacity` when it runs as many jobs as it takes.
+   */
+  startConnectorJob(
+    hostId: string,
+    job: ConnectorJobStart,
+  ): Effect.Effect<string, BoxHostError | BoxHostUnconfiguredError | InfrastructureError>;
+  /** Hands the job one message the browser sealed; the server cannot read it. */
+  sendConnectorMessage(
+    hostId: string,
+    jobId: string,
+    sealed: string,
+  ): Effect.Effect<void, BoxHostError | BoxHostUnconfiguredError | InfrastructureError>;
+  /** The job's sealed messages after index `after`, waiting up to `waitSeconds` for one. */
+  pollConnectorMessages(
+    hostId: string,
+    jobId: string,
+    after: number,
+    waitSeconds: number,
+  ): Effect.Effect<
+    ConnectorJobMessagesResponse,
+    BoxHostError | BoxHostUnconfiguredError | InfrastructureError
+  >;
+  /** Aborts the job and destroys its container; an exact 404 means it is already gone. */
+  cancelConnectorJob(
+    hostId: string,
+    jobId: string,
+  ): Effect.Effect<void, BoxHostError | BoxHostUnconfiguredError | InfrastructureError>;
+}
+
+/** What the box host is told to start a connector job with. */
+export interface ConnectorJobStart {
+  readonly jobId: string;
+  readonly provider: ConnectionProvider;
+  readonly kind: ConnectorJobKind;
+  /** The browser's ML-KEM-1024 encapsulation to the host's certified link key. */
+  readonly ciphertext: string;
 }
 
 export class BoxHostServiceTag extends Context.Service<BoxHostServiceTag, BoxHostService>()(
@@ -218,7 +273,7 @@ export function createBoxHostService(options: BoxHostOptions): BoxHostService {
     hostId: string,
     operation: string,
     path: string,
-    init: { method: string; body?: unknown },
+    init: { method: string; body?: unknown; timeoutMs?: number },
   ) {
     if (tokenKey === undefined) return yield* new BoxHostUnconfiguredError({ operation, hostId });
     const row = yield* Effect.tryPromise({
@@ -284,7 +339,7 @@ export function createBoxHostService(options: BoxHostOptions): BoxHostService {
             }),
     }).pipe(
       Effect.timeoutOrElse({
-        duration: options.timeoutMs,
+        duration: init.timeoutMs ?? options.timeoutMs,
         orElse: () => new BoxHostError({ operation, message: 'box host request timed out' }),
       }),
     );
@@ -395,6 +450,65 @@ export function createBoxHostService(options: BoxHostOptions): BoxHostService {
 
     remove(hostId, boxId) {
       return removeGone(hostId, 'remove', `/boxes/${encodeURIComponent(boxId)}`);
+    },
+
+    startConnectorJob(hostId, job) {
+      return request(hostId, 'startConnectorJob', '/connector-jobs', {
+        method: 'POST',
+        body: {
+          jobId: job.jobId,
+          provider: job.provider,
+          kind: job.kind,
+          origin: options.serverOrigin,
+          ciphertext: job.ciphertext,
+        },
+      }).pipe(
+        Effect.flatMap((body) =>
+          isConnectorJobStarted(body) && body.jobId === job.jobId
+            ? Effect.succeed(body.hostNonce)
+            : new BoxHostError({
+                operation: 'startConnectorJob',
+                message: 'box host returned no connector job',
+              }),
+        ),
+      );
+    },
+
+    sendConnectorMessage(hostId, jobId, sealed) {
+      return request(
+        hostId,
+        'sendConnectorMessage',
+        `/connector-jobs/${encodeURIComponent(jobId)}/messages`,
+        { method: 'POST', body: { sealed } },
+      ).pipe(Effect.asVoid);
+    },
+
+    pollConnectorMessages(hostId, jobId, after, waitSeconds) {
+      const query = new URLSearchParams({ after: String(after), wait: String(waitSeconds) });
+      return request(
+        hostId,
+        'pollConnectorMessages',
+        `/connector-jobs/${encodeURIComponent(jobId)}/messages?${query}`,
+        // The host holds the request open up to `waitSeconds` before it answers.
+        { method: 'GET', timeoutMs: waitSeconds * 1_000 + options.timeoutMs },
+      ).pipe(
+        Effect.flatMap((body) =>
+          isConnectorMessages(body) && body.messages.every((message) => message.index > after)
+            ? Effect.succeed(body)
+            : new BoxHostError({
+                operation: 'pollConnectorMessages',
+                message: 'box host returned no connector messages',
+              }),
+        ),
+      );
+    },
+
+    cancelConnectorJob(hostId, jobId) {
+      return removeGone(
+        hostId,
+        'cancelConnectorJob',
+        `/connector-jobs/${encodeURIComponent(jobId)}`,
+      );
     },
   };
 }

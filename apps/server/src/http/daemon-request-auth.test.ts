@@ -519,6 +519,7 @@ describe('daemon HTTP proof boundary', () => {
       upsertSubscription: unused,
       deleteSubscription: unused,
       notifyFailedSignIn: unused,
+      notifyConnectionRenewal: unused,
       notifyTerminalBell: (notification) =>
         Effect.sync(() => {
           notifications.push(notification);

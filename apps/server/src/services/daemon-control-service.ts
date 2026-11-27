@@ -114,7 +114,8 @@ export const DAEMON_CONTROL_LEASE_RENEWAL_MS = 20_000;
  */
 export const DAEMON_SHUTDOWN_CLOSE_CODE = 4_004;
 export const DAEMON_CONTROL_COMMAND_TIMEOUT_MS = 5_000;
-export const DAEMON_CONTROL_BACKPRESSURE_LIMIT_BYTES = 64 * 1024;
+/** Two of the largest frames: one secret delivery never trips it on an idle socket. */
+export const DAEMON_CONTROL_BACKPRESSURE_LIMIT_BYTES = 2 * MAX_DAEMON_CONTROL_FRAME_BYTES;
 export const DAEMON_CONTROL_MAX_PENDING_COMMANDS_PER_CONNECTION = 64;
 
 const MAX_CONNECTIONS = 10_000;

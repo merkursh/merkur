@@ -7,7 +7,10 @@ import type { runServerProgram } from '../../runtime';
 import type { AuthenticatedBrowser } from '../../services/auth-service';
 import {
   SecretBoxNotFoundError,
+  SecretDeliveryConflictError,
   SecretDeliveryUnauthorizedError,
+} from '../../services/secret-deliveries';
+import {
   SecretProfileConflictError,
   SecretProfileLimitError,
   SecretProfileNotFoundError,
@@ -140,7 +143,7 @@ function mapSecretProfileError(cause: unknown) {
   if (cause instanceof SecretProfileLimitError) {
     return status(STATUS_CONFLICT, { error: 'secret_profile_limit' });
   }
-  if (cause instanceof SecretProfileConflictError) {
+  if (cause instanceof SecretProfileConflictError || cause instanceof SecretDeliveryConflictError) {
     return status(STATUS_CONFLICT, { error: 'secret_profile_stale' });
   }
   return null;

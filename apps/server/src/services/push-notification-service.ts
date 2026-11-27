@@ -1,5 +1,6 @@
 import { encryptNotification } from '@block65/webcrypto-web-push';
 import { createEntityId } from '@merkur/auth';
+import type { ConnectionProvider } from '@merkur/shared/api-schema';
 import { Cause, Clock, Context, Data, Effect, Layer, Queue } from 'effect';
 import type { Kysely } from 'kysely';
 import { ServerConfigService } from '../config';
@@ -89,7 +90,22 @@ export interface PushNotificationService {
     readonly clientIp: string;
     readonly occurredAt: number;
   }): Effect.Effect<void, InfrastructureError>;
+  /**
+   * Asks the account owner to open Merkur, so one of their browsers renews an
+   * AI subscription connection whose renewal is due. The caller decides when;
+   * this sends to every live subscription of the account once.
+   */
+  notifyConnectionRenewal(input: {
+    readonly userId: string;
+    readonly provider: ConnectionProvider;
+  }): Effect.Effect<void, InfrastructureError>;
 }
+
+/** How a provider is named to the account owner. */
+const CONNECTION_PROVIDER_NAMES: Readonly<Record<ConnectionProvider, string>> = {
+  claude: 'Claude Code',
+  codex: 'Codex',
+};
 
 export class PushNotificationServiceTag extends Context.Service<
   PushNotificationServiceTag,
@@ -305,6 +321,38 @@ export const createPushNotificationService = Effect.fnUntraced(function* (
         );
       });
     },
+
+    notifyConnectionRenewal: Effect.fnUntraced(function* (input: {
+      readonly userId: string;
+      readonly provider: ConnectionProvider;
+    }) {
+      if (vapid === null) return;
+      const now = yield* Clock.currentTimeMillis;
+      const subscriptions = yield* Effect.tryPromise({
+        try: () => liveSubscriptions(input.userId, now),
+        catch: infrastructureError('push-notification', 'load-push-subscriptions'),
+      });
+      if (subscriptions.length === 0) return;
+      const payload = JSON.stringify({
+        kind: 'connection_renewal',
+        title: 'Renewal due',
+        body: `Open Merkur to keep ${CONNECTION_PROVIDER_NAMES[input.provider]} connected`,
+        url: '/',
+        // One per provider, so a later nudge replaces the earlier one.
+        tag: `connection-renewal:${input.provider}`,
+        occurredAt: now,
+      });
+      yield* Effect.forEach(
+        subscriptions,
+        (subscription) =>
+          sendPushNotificationEffect(vapid, subscription, payload).pipe(
+            Effect.catch((error: InfrastructureError) =>
+              handlePushSendErrorEffect(input.userId, subscription.endpoint, error),
+            ),
+          ),
+        { concurrency: PUSH_SEND_CONCURRENCY, discard: true },
+      );
+    }),
 
     notifyFailedSignIn: Effect.fnUntraced(function* (input: FailedSignInNotification) {
       if (vapid === null || pendingUsers.has(input.userId)) return;

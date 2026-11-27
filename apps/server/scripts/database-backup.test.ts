@@ -131,6 +131,21 @@ describe('database backup', () => {
       expect(await restored.selectFrom('secret_profiles').select('id').execute()).toEqual([
         { id: 'profile-1' },
       ]);
+      expect(
+        await restored.selectFrom('connections').select(['id', 'provider', 'active']).execute(),
+      ).toEqual([{ id: 'connection-1', provider: 'codex', active: 1 }]);
+      expect(await restored.selectFrom('connector_jobs').selectAll().execute()).toEqual([
+        {
+          id: 'job-1',
+          user_id: 'user-1',
+          host_id: 'host-a',
+          provider: 'codex',
+          kind: 'sign-in',
+          created_at: 11,
+          started_at: null,
+          ended_at: 12,
+        },
+      ]);
       const outbox = await restored.selectFrom('notification_outbox').selectAll().execute();
       expect(outbox.filter((row) => row.kind !== 'daemon-control')).toEqual([
         { id: 'note-1', user_id: 'user-1', kind: 'welcome', payload: '{}' },
@@ -331,6 +346,35 @@ async function seed(url: string): Promise<void> {
         ciphertext: 'c',
         created_at: 10,
         updated_at: 10,
+      })
+      .execute();
+    await db
+      .insertInto('connections')
+      .values({
+        id: 'connection-1',
+        user_id: 'user-1',
+        provider: 'codex',
+        label: 'Codex',
+        nonce: 'n',
+        ciphertext: 'c',
+        version: 1,
+        active: 1,
+        renew_at: 11,
+        expires_at: 12,
+        created_at: 10,
+        updated_at: 10,
+      })
+      .execute();
+    await db
+      .insertInto('connector_jobs')
+      .values({
+        id: 'job-1',
+        user_id: 'user-1',
+        host_id: 'host-a',
+        provider: 'codex',
+        kind: 'sign-in',
+        created_at: 11,
+        ended_at: 12,
       })
       .execute();
     await db

@@ -512,6 +512,10 @@ and keeps its name until its host confirms it gone. The server makes these calls
 | `DELETE /snapshots/:id` | Delete a snapshot on the host and in its off-host store. An exact 404 means it is already gone. |
 | `POST /boxes/:id/start` | Start a stopped box. A stopped box keeps its size reserved, so a start is never refused for capacity. |
 | `DELETE /boxes/:id` | Destroy a box. An exact 404 means the box is already gone; any other refusal is an error. |
+| `POST /connector-jobs` | Start a connector job from its `jobId`, `provider`, `kind`, the app origin and the browser's ML-KEM-1024 `ciphertext` to the host's certified link key. The answer's `hostNonce` (32 bytes) goes to the browser unchanged. A host running as many jobs as it takes answers `connector_capacity`. |
+| `POST /connector-jobs/:id/messages` | Hand the job one browser-to-host message, sealed in the browser. |
+| `GET /connector-jobs/:id/messages` | Long-poll (`after`, `wait` up to 25 s) the job's sealed host-to-browser messages; `done` once it sent its credential or failure and the host destroyed its container. |
+| `DELETE /connector-jobs/:id` | Abort a job and destroy its container. An exact 404 means it is already gone. |
 
 An account's snapshots are rows in `box_snapshots`: name (unique per account), the size of the
 box they came from, and `bytes`, the stored stream's length as the host measured it at save,
@@ -541,7 +545,22 @@ open-secrets` and answers `secrets_applied` with the version its shells hold. Wh
 receive a profile is sealed in the profile, so the server stores ciphertext and delivery
 versions and nothing that chooses a recipient. Each change publishes `secrets-changed` on the
 browser event stream, which is how a browser learns that a new box's key arrived and seals its
-first delivery.
+first delivery. A delivery holds up to 16 KiB of plaintext, so the control link's frames go up to
+64 KiB (`MAX_DAEMON_CONTROL_FRAME_BYTES`), with two frames of backpressure on each side.
+
+An account's AI subscription connections (`docs/security.md`, Connections) ride the same
+delivery: `GET /api/connections` lists the vault-sealed records; `POST /api/connections`,
+`PUT /api/connections/:id` (compare-and-set on the version) and `DELETE /api/connections/:id`
+write a record with the deliveries that carry it to the boxes, in one transaction; and
+`POST /api/connections/:id/lease` takes the two-minute renewal lease. Sign-in and renewal run as
+connector jobs on a box host: `POST /api/connections/jobs/reserve` records a job on the first open
+host with room (`connector_jobs`; one live job per account, twenty a day), `.../jobs/:jobId/start`
+starts it there and answers the host's nonce, `.../messages` relays sealed messages each way (a
+poll holds its request up to 25 s), and `DELETE .../jobs/:jobId` aborts it. A job is live until it
+ends (cancelled, refused by its host, or done) or ten minutes pass, when its host destroys it. The
+billing maintenance loop (`BILLING_MAINTENANCE_INTERVAL`, five minutes) also sends one push for
+each active connection whose renewal came due since the last, claimed in the row
+(`nudged_at`), and deletes connector job rows older than a day.
 
 The server destroys a box when its device is unlinked, its account is erased, a password is
 reset, or account retention expires. Unlinking calls the host first and drops the row only

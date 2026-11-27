@@ -20,6 +20,7 @@ import {
   BrowserPresenceServiceLive,
   type BrowserPresenceServiceTag,
 } from './services/browser-session-presence';
+import { ConnectionsServiceLive, type ConnectionsServiceTag } from './services/connections-service';
 import {
   DaemonControlServiceLive,
   DaemonControlServiceTag,
@@ -134,6 +135,7 @@ const ApplicationServicesLive = Layer.mergeAll(
   BillingServiceLive,
   BoxSnapshotServiceLive.pipe(Layer.provideMerge(CoreServicesLive)),
   SecretProfileServiceLive.pipe(Layer.provideMerge(DaemonControlServiceResolvedLive)),
+  ConnectionsServiceLive.pipe(Layer.provideMerge(DaemonControlServiceResolvedLive)),
   CoreServicesLive,
   RealtimeCoordinationResolvedLive,
   EdgeRegistryResolvedLive,
@@ -179,6 +181,7 @@ export type ServerRuntimeContext =
   | BoxHostServiceTag
   | BoxSnapshotServiceTag
   | SecretProfileServiceTag
+  | ConnectionsServiceTag
   | DaemonControlServiceTag
   | DaemonLinkClaimServiceTag
   | DeviceEventsServiceTag

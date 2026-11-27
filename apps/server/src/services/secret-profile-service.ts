@@ -1,20 +1,9 @@
 import {
-  MAX_SECRET_DELIVERY_VERSION,
   MAX_SECRET_PROFILES,
-  SECRET_DELIVERY_MAX_BYTES,
-  SECRET_DELIVERY_MIN_BYTES,
   type SecretBox,
   type SecretDelivery,
   type SecretProfileListResponse,
 } from '@merkur/shared/api-schema';
-import {
-  decodeUserAuthorizationBytes,
-  parseUserDelegationCertificate,
-  serializeUserDelegationCertificate,
-  USER_AUTHORIZATION_PUBLIC_KEY_BYTES,
-  type UserDelegationCertificate,
-  verifySecretDeliveryAuthorization,
-} from '@merkur/shared/user-authorization';
 import { Clock, Context, Data, Effect, Layer } from 'effect';
 import type { Kysely, Transaction } from 'kysely';
 
@@ -25,6 +14,12 @@ import { publishSecretsChanged } from './browser-session-presence';
 import { DaemonControlServiceTag } from './daemon-control-service';
 import { type InfrastructureError, infrastructureError } from './errors';
 import { RedisServiceTag } from './redis-service';
+import {
+  isSecretDeliveryError,
+  type SecretDeliveryError,
+  type WritingBrowser,
+  writeDeliveries,
+} from './secret-deliveries';
 
 /**
  * An account's secret profiles and their delivery to its boxes.
@@ -43,41 +38,17 @@ export class SecretProfileNotFoundError extends Data.TaggedError('SecretProfileN
   readonly profileId: string;
 }> {}
 
-/** A delivery names a machine that is not one of this account's boxes with a key. */
-export class SecretBoxNotFoundError extends Data.TaggedError('SecretBoxNotFoundError')<{
-  readonly deviceId: string;
-}> {}
-
 /**
- * The write was based on state that has moved on: a profile's version or a
- * box's delivery version. The browser reads again and seals again.
+ * The write was based on a profile version that has moved on, or names a
+ * profile id already taken. The browser reads again and seals again.
  */
 export class SecretProfileConflictError extends Data.TaggedError('SecretProfileConflictError')<{
-  readonly reason: 'profile_version' | 'profile_exists' | 'deliveries';
+  readonly reason: 'profile_version' | 'profile_exists';
 }> {}
 
 export class SecretProfileLimitError extends Data.TaggedError('SecretProfileLimitError')<{
   readonly limit: number;
 }> {}
-
-/**
- * A delivery not signed by the browser that sends it: its certificate is not
- * that browser's delegation, or its signature does not verify under the
- * account root. Boxes refuse such a delivery anyway; refusing it here keeps a
- * stolen access token from storing one a box would be sent after every
- * registration.
- */
-export class SecretDeliveryUnauthorizedError extends Data.TaggedError(
-  'SecretDeliveryUnauthorizedError',
-)<{
-  readonly deviceId: string;
-}> {}
-
-/** The authenticated browser a write comes from. */
-export interface WritingBrowser {
-  readonly userId: string;
-  readonly delegationId: string;
-}
 
 export interface SecretProfileWrite {
   readonly nonce: string;
@@ -95,8 +66,7 @@ export type SecretProfileError =
   | SecretProfileNotFoundError
   | SecretProfileConflictError
   | SecretProfileLimitError
-  | SecretBoxNotFoundError
-  | SecretDeliveryUnauthorizedError;
+  | SecretDeliveryError;
 
 type WriteError = InfrastructureError | SecretProfileError;
 
@@ -154,134 +124,8 @@ interface Dependencies {
   readonly profilesChanged: (userId: string) => Effect.Effect<void>;
 }
 
-/** Canonical base64url of a sealed delivery's possible lengths. */
-function isSealedDelivery(value: string): boolean {
-  const decoded = Buffer.from(value, 'base64url');
-  return (
-    decoded.byteLength >= SECRET_DELIVERY_MIN_BYTES &&
-    decoded.byteLength <= SECRET_DELIVERY_MAX_BYTES &&
-    decoded.toString('base64url') === value
-  );
-}
-
 function conflict(reason: SecretProfileConflictError['reason']): never {
   throw new SecretProfileConflictError({ reason });
-}
-
-/**
- * Writes each delivery over the version it follows. A box must be one of the
- * account's boxes whose daemon announced a key, and each box appears once.
- */
-async function writeDeliveries(
-  trx: Transaction<DatabaseSchema>,
-  browser: WritingBrowser,
-  deliveries: readonly SecretDelivery[],
-  nowMs: number,
-): Promise<void> {
-  const { userId } = browser;
-  if (new Set(deliveries.map((delivery) => delivery.deviceId)).size !== deliveries.length) {
-    conflict('deliveries');
-  }
-  if (deliveries.length === 0) return;
-  const account = await trx
-    .selectFrom('users')
-    .select(['root_public_key', 'root_epoch'])
-    .where('id', '=', userId)
-    .executeTakeFirstOrThrow();
-  const rootPublicKey = decodeUserAuthorizationBytes(
-    account.root_public_key,
-    USER_AUTHORIZATION_PUBLIC_KEY_BYTES,
-    'user-root public key',
-  );
-  for (const delivery of deliveries) {
-    if (delivery.version > MAX_SECRET_DELIVERY_VERSION || !isSealedDelivery(delivery.sealed)) {
-      conflict('deliveries');
-    }
-    const certificate = authorizedCertificate(browser, delivery, {
-      rootPublicKey,
-      rootEpoch: account.root_epoch,
-      nowMs,
-    });
-    const box = await trx
-      .selectFrom('daemons')
-      .select(['secret_key'])
-      .where('id', '=', delivery.deviceId)
-      .where('user_id', '=', userId)
-      .where('box_id', 'is not', null)
-      .executeTakeFirst();
-    if (box === undefined || box.secret_key === null) {
-      throw new SecretBoxNotFoundError({ deviceId: delivery.deviceId });
-    }
-    const written = await trx
-      .updateTable('daemons')
-      .set({
-        secret_delivery_version: delivery.version,
-        secret_delivery: delivery.sealed,
-        secret_delivery_certificate: certificate,
-        secret_delivery_signature: delivery.signature,
-      })
-      .where('id', '=', delivery.deviceId)
-      .where('user_id', '=', userId)
-      .where('secret_delivery_version', '=', delivery.version - 1)
-      .executeTakeFirst();
-    if (Number(written.numUpdatedRows) !== 1) conflict('deliveries');
-  }
-}
-
-/**
- * The delivery's certificate in canonical form, once it is the sending
- * browser's own delegation and its delegate signed this delivery under the
- * account root; anything else is refused.
- */
-function authorizedCertificate(
-  browser: WritingBrowser,
-  delivery: SecretDelivery,
-  account: {
-    readonly rootPublicKey: Uint8Array;
-    readonly rootEpoch: number;
-    readonly nowMs: number;
-  },
-): string {
-  const refuse = () => new SecretDeliveryUnauthorizedError({ deviceId: delivery.deviceId });
-  let value: unknown;
-  try {
-    value = JSON.parse(delivery.certificate);
-  } catch (error) {
-    if (error instanceof SyntaxError) throw refuse();
-    throw error;
-  }
-  let certificate: UserDelegationCertificate;
-  try {
-    certificate = parseUserDelegationCertificate(value);
-  } catch (error) {
-    if (error instanceof Error) throw refuse();
-    throw error;
-  }
-  const canonical = serializeUserDelegationCertificate(certificate);
-  if (
-    certificate.userId !== browser.userId ||
-    certificate.delegationId !== browser.delegationId ||
-    !verifySecretDeliveryAuthorization(
-      { certificate: canonical, signature: delivery.signature },
-      {
-        daemonId: delivery.deviceId,
-        version: delivery.version,
-        sealed: new Uint8Array(Buffer.from(delivery.sealed, 'base64url')),
-      },
-      {
-        rootPublicKey: account.rootPublicKey,
-        userId: browser.userId,
-        serverOrigin: certificate.serverOrigin,
-        rootEpoch: account.rootEpoch,
-        nowMs: account.nowMs,
-        // The sending browser is authenticated, so its delegation is live.
-        revokedDelegationIds: new Set(),
-      },
-    )
-  ) {
-    throw refuse();
-  }
-  return canonical;
 }
 
 /** Keeps the domain errors thrown inside a transaction as themselves. */
@@ -289,9 +133,8 @@ function domainOrInfrastructure(operation: string) {
   return (cause: unknown) =>
     cause instanceof SecretProfileNotFoundError ||
     cause instanceof SecretProfileConflictError ||
-    cause instanceof SecretBoxNotFoundError ||
     cause instanceof SecretProfileLimitError ||
-    cause instanceof SecretDeliveryUnauthorizedError
+    isSecretDeliveryError(cause)
       ? cause
       : infrastructureError('secret-profiles', operation)(cause);
 }

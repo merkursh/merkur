@@ -1,5 +1,6 @@
 export const DAEMON_CONTROL_PROTOCOL_VERSION = 1 as const;
-export const MAX_DAEMON_CONTROL_FRAME_BYTES = 32 * 1024;
+/** The largest frame either side sends or reads: room for the largest secret delivery. */
+export const MAX_DAEMON_CONTROL_FRAME_BYTES = 64 * 1024;
 
 const MAX_IDENTIFIER_BYTES = 512;
 const MAX_REJECTION_REASON_BYTES = 64;
@@ -11,8 +12,11 @@ const ML_DSA_87_SIGNATURE_BYTES = 4_627;
 const AUTHORIZATION_HASH_BYTES = 64;
 const ML_KEM_1024_CIPHERTEXT_BYTES = 1_568;
 const P256_SIGNATURE_BYTES = 64;
-/** `SECRET_DELIVERY_PLAINTEXT_MAX_BYTES` in `merkur-e2e`: one box's whole environment. */
-export const SECRET_DELIVERY_PLAINTEXT_MAX_BYTES = 8_192;
+/**
+ * `SECRET_DELIVERY_PLAINTEXT_MAX_BYTES` in `merkur-e2e`: everything one box is
+ * delivered, its environment and its connections.
+ */
+export const SECRET_DELIVERY_PLAINTEXT_MAX_BYTES = 16_384;
 const SECRET_DELIVERY_TAG_BYTES = 16;
 const SECRET_DELIVERY_MIN_BYTES = ML_KEM_1024_CIPHERTEXT_BYTES + SECRET_DELIVERY_TAG_BYTES;
 const SECRET_DELIVERY_MAX_BYTES = SECRET_DELIVERY_MIN_BYTES + SECRET_DELIVERY_PLAINTEXT_MAX_BYTES;
