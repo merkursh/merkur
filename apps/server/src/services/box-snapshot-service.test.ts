@@ -7,6 +7,7 @@ import type { Kysely } from 'kysely';
 import { DatabaseService } from '../db/client';
 import { createMigratedKyselyDatabase } from '../db/migrate';
 import type { DatabaseSchema } from '../db/types';
+import { insertTestSubscription } from './billing-test-fixture';
 import {
   BoxHostError,
   type BoxHostService,
@@ -15,12 +16,12 @@ import {
 } from './box-host-service';
 import { insertTestBoxHosts } from './box-host-test-fixture';
 import {
-  accountPools,
   createBoxSnapshotService,
   maintainSnapshotsEffect,
   SnapshotTooLargeError,
 } from './box-snapshot-service';
 import type { DeviceService } from './device-service';
+import { accountPools } from './entitlement';
 import { createFakeDeviceService } from './session-test-fixture';
 
 let db: Kysely<DatabaseSchema>;
@@ -44,10 +45,7 @@ beforeEach(async () => {
       })
       .execute();
   }
-  await db
-    .insertInto('box_access')
-    .values({ user_id: 'alice', status: 'approved', requested_at: 0 })
-    .execute();
+  await insertTestSubscription(db, 'alice');
 });
 
 interface FakeHost {
@@ -72,6 +70,7 @@ function fakeHost(): FakeHost {
     freeThreads: () => Effect.succeed(16),
     createLinked: unexpected,
     start: unexpected,
+    stop: unexpected,
     remove: unexpected,
     saveSnapshot: (hostId, boxId, snapshotId, allowedBytes) => {
       saves.push({ hostId, boxId, allowedBytes });

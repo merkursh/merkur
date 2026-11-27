@@ -124,6 +124,7 @@ export function daemonAuthFixture(
     traceSlowThresholdMs: 1000,
     boxHostTokenKey: undefined,
     boxHostTimeoutMs: 120_000,
+    billing: undefined,
     stunTicketKey: new Uint8Array(64),
     edgeAttachTicketKey: new Uint8Array(64).fill(11),
     stunServers: ['stun.test:3478', 'stun.test:3479'],

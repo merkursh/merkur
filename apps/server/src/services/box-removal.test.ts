@@ -27,7 +27,7 @@ beforeEach(async () => {
 async function place(boxIds: readonly string[], host = 'host-a'): Promise<void> {
   await db
     .insertInto('boxes')
-    .values(boxIds.map((id) => ({ id, host_id: host, created_at: 0 })))
+    .values(boxIds.map((id) => ({ id, host_id: host, size: 'small', created_at: 0 })))
     .onConflict((conflict) => conflict.column('id').doNothing())
     .execute();
 }
@@ -61,6 +61,7 @@ async function drain(refuse: ReadonlySet<string> = new Set()) {
     freeThreads: () => Effect.succeed(16),
     createLinked: () => Effect.die(new Error('unexpected createLinked')),
     start: () => Effect.die(new Error('unexpected start')),
+    stop: () => Effect.die(new Error('unexpected stop')),
     saveSnapshot: () => Effect.die(new Error('unexpected saveSnapshot')),
     snapshots: () => Effect.die(new Error('unexpected snapshots')),
     removeSnapshot: () => Effect.die(new Error('unexpected removeSnapshot')),

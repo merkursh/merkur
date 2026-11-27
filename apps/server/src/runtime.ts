@@ -10,7 +10,7 @@ import {
   createAccountTelemetryService,
 } from './services/account-telemetry-service';
 import { AuthServiceLive, type AuthServiceTag } from './services/auth-service';
-import { BoxAccessServiceLive, type BoxAccessServiceTag } from './services/box-access-service';
+import { BillingServiceLive, type BillingServiceTag } from './services/billing-service';
 import { BoxHostServiceLive, type BoxHostServiceTag } from './services/box-host-service';
 import {
   BoxSnapshotServiceLive,
@@ -136,7 +136,7 @@ const ApplicationServicesLive = Layer.mergeAll(
   HealthServiceLive,
   KeyboardSettingsServiceLive,
   AccountTelemetryServiceResolvedLive,
-  BoxAccessServiceLive,
+  BillingServiceLive,
   BoxSnapshotServiceLive.pipe(Layer.provideMerge(CoreServicesLive)),
   SecretProfileServiceLive.pipe(Layer.provideMerge(DaemonControlServiceResolvedLive)),
   BoxWaitlistServiceLive,
@@ -181,7 +181,7 @@ export type ServerRuntimeContext =
   | DatabaseService
   | AccountTelemetryServiceTag
   | AuthServiceTag
-  | BoxAccessServiceTag
+  | BillingServiceTag
   | BoxWaitlistServiceTag
   | BrowserPresenceServiceTag
   | BoxHostServiceTag

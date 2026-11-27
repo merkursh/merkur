@@ -19,7 +19,7 @@ import { type InfrastructureError, infrastructureError } from './errors';
  * answer, and nothing else.
  *
  * A box runs its own Merkur daemon and appears as its own device, so there is
- * no per-box command channel here — only lifecycle: create, start, delete.
+ * no per-box command channel here — only lifecycle: create, start, stop, delete.
  */
 
 export class BoxHostError extends Data.TaggedError('BoxHostError')<{
@@ -139,6 +139,11 @@ export interface BoxHostService {
    * host never refuses this for capacity.
    */
   start(
+    hostId: string,
+    boxId: string,
+  ): Effect.Effect<void, BoxHostError | BoxHostUnconfiguredError | InfrastructureError>;
+  /** Stops a running box, keeping its disk and its share of the host; stopped already is done. */
+  stop(
     hostId: string,
     boxId: string,
   ): Effect.Effect<void, BoxHostError | BoxHostUnconfiguredError | InfrastructureError>;
@@ -378,6 +383,12 @@ export function createBoxHostService(options: BoxHostOptions): BoxHostService {
 
     start(hostId, boxId) {
       return request(hostId, 'start', `/boxes/${encodeURIComponent(boxId)}/start`, {
+        method: 'POST',
+      }).pipe(Effect.asVoid);
+    },
+
+    stop(hostId, boxId) {
+      return request(hostId, 'stop', `/boxes/${encodeURIComponent(boxId)}/stop`, {
         method: 'POST',
       }).pipe(Effect.asVoid);
     },

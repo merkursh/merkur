@@ -315,19 +315,116 @@ export const PushVapidPublicKeyResponse = Type.Object(
 
 export type PushVapidPublicKeyResponse = Static<typeof PushVapidPublicKeyResponse>;
 
-/** Whether this account may create boxes, and whether it is on the waitlist. */
-export const BoxAccessResponse = Type.Object(
+/**
+ * What an account pays for. Free holds no subscription; Pro and Ultra are a
+ * Paddle subscription, one per account, and Ultra may add pools to it.
+ */
+export const PaidPlan = Type.Union([Type.Literal('pro'), Type.Literal('ultra')]);
+
+export type PaidPlan = Static<typeof PaidPlan>;
+
+export const BillingPlan = Type.Union([Type.Literal('free'), PaidPlan]);
+
+export type BillingPlan = Static<typeof BillingPlan>;
+
+/** The account's own machines each plan links; boxes never count. */
+export const PLAN_MACHINES: Readonly<Record<BillingPlan, number>> = {
+  free: 3,
+  pro: 10,
+  ultra: 25,
+};
+
+/** Each plan's price, and an extra pool's, in US dollars a month. */
+export const MONTHLY_USD = { pro: 10, ultra: 30, pool: 30 } as const;
+
+/** Pools Ultra adds beyond the one it includes, at most. */
+export const MAX_EXTRA_POOLS = 99;
+
+/** How long after the first payment it can be refunded, once per account, email and card. */
+export const REFUND_WINDOW_MS = 3 * 24 * 60 * 60 * 1000;
+
+/**
+ * After a plan with pools ends, the account's boxes are stopped at once and
+ * deleted after this many days, and its snapshots after the second figure,
+ * unless it subscribes again first.
+ */
+export const LAPSED_BOX_DAYS = 14;
+export const LAPSED_SNAPSHOT_DAYS = 30;
+
+/** A Paddle subscription's status, as Paddle names it. */
+export const SubscriptionStatus = Type.Union([
+  Type.Literal('active'),
+  Type.Literal('trialing'),
+  Type.Literal('past_due'),
+  Type.Literal('paused'),
+  Type.Literal('canceled'),
+]);
+
+export type SubscriptionStatus = Static<typeof SubscriptionStatus>;
+
+/** The account's plan, what it uses of it, and what it may do about it. */
+export const BillingResponse = Type.Object(
   {
-    status: Type.Union([
-      Type.Literal('none'),
-      Type.Literal('waitlisted'),
-      Type.Literal('approved'),
-    ]),
+    /** Whether this deployment sells plans at all. */
+    available: Type.Boolean(),
+    /** What the account is entitled to now: a lapsed subscription is `free`. */
+    plan: BillingPlan,
+    /** An operator account: no machine limit, no pool limit, nothing to buy. */
+    unlimited: Type.Boolean(),
+    /** The subscription's status, or `null` for an account that never had one. */
+    status: Type.Union([SubscriptionStatus, Type.Null()]),
+    extraPools: Type.Integer({ minimum: 0, maximum: MAX_EXTRA_POOLS }),
+    /** Pools held and used, in pools: a Small box uses half of one. */
+    pools: Type.Object(
+      {
+        total: Type.Union([Type.Integer({ minimum: 0 }), Type.Null()]),
+        used: Type.Number({ minimum: 0 }),
+      },
+      { additionalProperties: false },
+    ),
+    machines: Type.Object(
+      {
+        used: Type.Integer({ minimum: 0 }),
+        limit: Type.Union([Type.Integer({ minimum: 0 }), Type.Null()]),
+      },
+      { additionalProperties: false },
+    ),
+    /** When the paid period ends: the next charge, or the end of a cancelled one. */
+    periodEndsAt: Type.Union([Timestamp, Type.Null()]),
+    /** When a cancellation takes effect, or `null` when none is scheduled. */
+    cancelAt: Type.Union([Timestamp, Type.Null()]),
+    /** Until when the first payment can be refunded, or `null` when it cannot. */
+    refundUntil: Type.Union([Timestamp, Type.Null()]),
   },
   { additionalProperties: false },
 );
 
-export type BoxAccessResponse = Static<typeof BoxAccessResponse>;
+export type BillingResponse = Static<typeof BillingResponse>;
+
+export const BillingCheckoutBody = Type.Object({ plan: PaidPlan }, { additionalProperties: false });
+
+export const BillingPlanBody = Type.Object({ plan: PaidPlan }, { additionalProperties: false });
+
+export const BillingPoolsBody = Type.Object(
+  { extraPools: Type.Integer({ minimum: 0, maximum: MAX_EXTRA_POOLS }) },
+  { additionalProperties: false },
+);
+
+/** A Paddle page to open: a checkout, or the customer portal. */
+export const BillingUrlResponse = Type.Object(
+  { url: Type.String({ pattern: '^https://[^\\s]{1,2040}$' }) },
+  { additionalProperties: false },
+);
+
+export type BillingUrlResponse = Static<typeof BillingUrlResponse>;
+
+/** The client-side token Paddle.js on the website's checkout page initializes with. */
+export const PaddleClientResponse = Type.Object(
+  { clientToken: Type.String({ pattern: '^(test|live)_[A-Za-z0-9]{27}$' }) },
+  { additionalProperties: false },
+);
+
+export type PaddleClientResponse = Static<typeof PaddleClientResponse>;
 
 /**
  * A box's size. A $30 pool is one Standard; a Small is half a pool and a Large
@@ -343,6 +440,13 @@ export type BoxSize = Static<typeof BoxSize>;
 
 /** Sizes from smallest to largest: a snapshot restores into its own size or a larger one. */
 export const BOX_SIZE_ORDER: readonly BoxSize[] = ['small', 'standard', 'large'];
+
+/** Half pools each size takes, the unit pool capacity is counted in. */
+export const BOX_SIZE_HALF_POOLS: Readonly<Record<BoxSize, number>> = {
+  small: 1,
+  standard: 2,
+  large: 4,
+};
 
 /** What each size guarantees: vCPUs (bursting to twice that), memory and disk. */
 export const BOX_SIZE_SPECS: Readonly<

@@ -215,6 +215,25 @@ export interface ServerConfig {
   readonly boxHostTokenKey: Uint8Array | undefined;
   /** How long one box host request may take. */
   readonly boxHostTimeoutMs: number;
+  /** Paddle Billing, or `undefined` for a deployment that sells nothing. */
+  readonly billing: PaddleConfig | undefined;
+}
+
+export interface PaddleConfig {
+  /** Which Paddle account the key belongs to, read from the key itself. */
+  readonly environment: 'sandbox' | 'production';
+  readonly apiOrigin: string;
+  readonly apiKey: Redacted.Redacted<string>;
+  readonly webhookSecret: Redacted.Redacted<string>;
+  /** Public: Paddle.js on the website's checkout page initializes with it. */
+  readonly clientToken: string;
+  readonly prices: { readonly pro: string; readonly ultra: string; readonly pool: string };
+  /**
+   * The page Paddle sends a checkout to: the website's `/pay`, which loads
+   * Paddle.js. Never the app's origin, which holds account keys a third-party
+   * script must not share a page with.
+   */
+  readonly checkoutUrl: string;
 }
 
 export class ServerConfigError extends Data.TaggedError('ServerConfigError')<{
@@ -300,6 +319,23 @@ export const ServerConfigLive = Layer.effect(
       boxHostTokenKeyRaw === undefined
         ? undefined
         : yield* parseDeploymentKey(boxHostTokenKeyRaw, 'BOX_HOST_TOKEN_KEY');
+    const billing = yield* buildPaddleConfig(
+      {
+        apiKey: yield* revealOptionalSecret(
+          yield* serverEnvironment.PADDLE_API_KEY.config,
+          'PADDLE_API_KEY',
+        ),
+        webhookSecret: yield* revealOptionalSecret(
+          yield* serverEnvironment.PADDLE_WEBHOOK_SECRET.config,
+          'PADDLE_WEBHOOK_SECRET',
+        ),
+        clientToken: Option.getOrUndefined(yield* serverEnvironment.PADDLE_CLIENT_TOKEN.config),
+        pro: Option.getOrUndefined(yield* serverEnvironment.PADDLE_PRICE_PRO.config),
+        ultra: Option.getOrUndefined(yield* serverEnvironment.PADDLE_PRICE_ULTRA.config),
+        pool: Option.getOrUndefined(yield* serverEnvironment.PADDLE_PRICE_POOL.config),
+      },
+      website,
+    );
     const webPushContact = yield* validateWebPushContact(
       Option.getOrUndefined(yield* serverEnvironment.WEB_PUSH_CONTACT.config),
     );
@@ -382,6 +418,7 @@ export const ServerConfigLive = Layer.effect(
       boxHostStunObservers,
       boxHostTokenKey,
       boxHostTimeoutMs,
+      billing,
       sessionTokenTtlMs,
       webPushContact,
       edgeRegistrationKeys,
@@ -468,6 +505,111 @@ function buildTelemetryConfig(fields: {
     axiomPerfDataset: perfDataset,
     axiomEndpoint: endpoint,
     environment: fields.environment,
+  });
+}
+
+const PADDLE_API_KEY = /^pdl_(sdbx|live)_apikey_[A-Za-z0-9_]+$/;
+const PADDLE_CLIENT_TOKEN = /^(test|live)_[A-Za-z0-9]{27}$/;
+const PADDLE_PRICE_ID = /^pri_[a-z0-9]{26}$/;
+const PADDLE_API_ORIGIN = {
+  sandbox: 'https://sandbox-api.paddle.com',
+  production: 'https://api.paddle.com',
+} as const;
+
+/**
+ * Paddle Billing, configured as a group or not at all, like telemetry. The
+ * environment is the one the API key names, and the client token must name
+ * the same one: a sandbox key with a live token would open checkouts the
+ * server can never see paid.
+ */
+function buildPaddleConfig(
+  fields: {
+    readonly apiKey: string | undefined;
+    readonly webhookSecret: string | undefined;
+    readonly clientToken: string | undefined;
+    readonly pro: string | undefined;
+    readonly ultra: string | undefined;
+    readonly pool: string | undefined;
+  },
+  website: WebsiteConfig | undefined,
+): Effect.Effect<PaddleConfig | undefined, ServerConfigError> {
+  const group = [
+    ['PADDLE_API_KEY', fields.apiKey],
+    ['PADDLE_WEBHOOK_SECRET', fields.webhookSecret],
+    ['PADDLE_CLIENT_TOKEN', fields.clientToken],
+    ['PADDLE_PRICE_PRO', fields.pro],
+    ['PADDLE_PRICE_ULTRA', fields.ultra],
+    ['PADDLE_PRICE_POOL', fields.pool],
+  ] as const;
+  const missing = group.filter(([, value]) => value === undefined);
+  if (missing.length === group.length) return Effect.succeed(undefined);
+  const fail = (field: string, message: string) =>
+    Effect.fail(new ServerConfigError({ field, message }));
+  const { apiKey, webhookSecret, clientToken, pro, ultra, pool } = fields;
+  if (
+    apiKey === undefined ||
+    webhookSecret === undefined ||
+    clientToken === undefined ||
+    pro === undefined ||
+    ultra === undefined ||
+    pool === undefined
+  ) {
+    return fail(
+      missing[0]?.[0] ?? 'PADDLE_API_KEY',
+      'Billing requires PADDLE_API_KEY, PADDLE_WEBHOOK_SECRET, PADDLE_CLIENT_TOKEN, PADDLE_PRICE_PRO, PADDLE_PRICE_ULTRA and PADDLE_PRICE_POOL together',
+    );
+  }
+  const keyKind = PADDLE_API_KEY.exec(apiKey)?.[1];
+  if (keyKind === undefined) {
+    return fail(
+      'PADDLE_API_KEY',
+      'PADDLE_API_KEY must be a pdl_sdbx_apikey_ or pdl_live_apikey_ key',
+    );
+  }
+  const environment = keyKind === 'sdbx' ? 'sandbox' : 'production';
+  const tokenKind = PADDLE_CLIENT_TOKEN.exec(clientToken)?.[1];
+  if (tokenKind === undefined) {
+    return fail('PADDLE_CLIENT_TOKEN', 'PADDLE_CLIENT_TOKEN must be a test_ or live_ client token');
+  }
+  if ((tokenKind === 'test') !== (environment === 'sandbox')) {
+    return fail(
+      'PADDLE_CLIENT_TOKEN',
+      'PADDLE_CLIENT_TOKEN and PADDLE_API_KEY must belong to the same Paddle environment',
+    );
+  }
+  if (webhookSecret.trim() !== webhookSecret || webhookSecret.length < 16) {
+    return fail(
+      'PADDLE_WEBHOOK_SECRET',
+      'PADDLE_WEBHOOK_SECRET must be the destination secret key',
+    );
+  }
+  for (const [field, price] of [
+    ['PADDLE_PRICE_PRO', pro],
+    ['PADDLE_PRICE_ULTRA', ultra],
+    ['PADDLE_PRICE_POOL', pool],
+  ] as const) {
+    if (!PADDLE_PRICE_ID.test(price)) return fail(field, `${field} must be a Paddle price id`);
+  }
+  if (new Set([pro, ultra, pool]).size !== 3) {
+    return fail(
+      'PADDLE_PRICE_POOL',
+      'PADDLE_PRICE_PRO, PADDLE_PRICE_ULTRA and PADDLE_PRICE_POOL must differ',
+    );
+  }
+  if (website === undefined) {
+    return fail(
+      'SITE_ORIGIN',
+      "Billing requires SITE_ORIGIN: checkout opens on the website's /pay",
+    );
+  }
+  return Effect.succeed({
+    environment,
+    apiOrigin: PADDLE_API_ORIGIN[environment],
+    apiKey: Redacted.make(apiKey),
+    webhookSecret: Redacted.make(webhookSecret),
+    clientToken,
+    prices: { pro, ultra, pool },
+    checkoutUrl: `${website.origin}/pay`,
   });
 }
 

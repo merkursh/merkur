@@ -1,6 +1,7 @@
 import {
   type AuthIdentity,
   type EmailDeliveryConfig,
+  type PaddleConfig,
   type RybbitConfig,
   type ServerConfig,
   ServerConfigLive,
@@ -8,5 +9,12 @@ import {
   type TelemetryConfig,
 } from '@merkur/config';
 
-export type { AuthIdentity, EmailDeliveryConfig, RybbitConfig, ServerConfig, TelemetryConfig };
+export type {
+  AuthIdentity,
+  EmailDeliveryConfig,
+  PaddleConfig,
+  RybbitConfig,
+  ServerConfig,
+  TelemetryConfig,
+};
 export { ServerConfigLive, ServerConfigService };

@@ -6,6 +6,7 @@ import { sql } from 'kysely';
 
 import { createMigratedKyselyDatabase } from '../src/db/migrate';
 import type { DatabaseSchema } from '../src/db/types';
+import { insertTestSubscription } from '../src/services/billing-test-fixture';
 import { TEST_BOX_HOST_CERTIFICATE, TEST_LINK } from '../src/services/box-host-test-fixture';
 import { dump, restore } from './database-backup';
 
@@ -104,8 +105,8 @@ describe('database backup', () => {
           .where('nonce', '=', 'after-restore')
           .executeTakeFirstOrThrow(),
       ).toEqual({ sequence: 24 });
-      const access = await restored.selectFrom('box_access').select('status').execute();
-      expect(access).toEqual([{ status: 'approved' }]);
+      const subscriptions = await restored.selectFrom('subscriptions').select('plan').execute();
+      expect(subscriptions).toEqual([{ plan: 'ultra' }]);
       const waitlist = await restored.selectFrom('box_waitlist').selectAll().execute();
       expect(waitlist).toEqual([{ email: 'bob@example.com', created_at: 3 }]);
       const removals = await restored.selectFrom('box_removals').selectAll().execute();
@@ -121,7 +122,7 @@ describe('database backup', () => {
         },
       ]);
       expect(await restored.selectFrom('boxes').selectAll().execute()).toEqual([
-        { id: 'box-1', host_id: 'host-a', created_at: 6 },
+        { id: 'box-1', host_id: 'host-a', user_id: 'user-1', size: 'small', created_at: 6 },
       ]);
       expect(
         await restored.selectFrom('box_snapshots').select(['id', 'host_id']).execute(),
@@ -286,10 +287,7 @@ async function seed(url: string): Promise<void> {
       .set({ sequence: 23 })
       .where('nonce', '=', 'a-second')
       .execute();
-    await db
-      .insertInto('box_access')
-      .values({ user_id: 'user-1', status: 'approved', requested_at: 1, decided_at: 2 })
-      .execute();
+    await insertTestSubscription(db, 'user-1');
     await db
       .insertInto('box_waitlist')
       .values({ email: 'bob@example.com', created_at: 3 })
@@ -309,7 +307,7 @@ async function seed(url: string): Promise<void> {
       .execute();
     await db
       .insertInto('boxes')
-      .values({ id: 'box-1', host_id: 'host-a', created_at: 6 })
+      .values({ id: 'box-1', host_id: 'host-a', user_id: 'user-1', size: 'small', created_at: 6 })
       .execute();
     await db
       .insertInto('box_snapshots')

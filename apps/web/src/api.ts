@@ -14,12 +14,15 @@ import {
 } from '@merkur/shared';
 import {
   AccountTelemetry,
-  BoxAccessResponse,
+  type BillingResponse,
+  BillingResponse as BillingResponseSchema,
+  BillingUrlResponse,
   BoxCreatedResponse,
   type BoxHostLink,
   BoxHostsResponse,
   type BoxSize,
   BoxSnapshot,
+  type PaidPlan,
   PushVapidPublicKeyResponse,
   ReleaseResponse,
   type SecretDelivery,
@@ -81,7 +84,8 @@ const isSnapshotTooLarge = compileCheck(SnapshotTooLargeResponse);
 
 const asAccountTelemetry = compileRequire(AccountTelemetry, 'Invalid account telemetry response');
 
-const asBoxAccess = compileRequire(BoxAccessResponse, 'Invalid box access response');
+const asBilling = compileRequire(BillingResponseSchema, 'Invalid billing response');
+const asBillingUrl = compileRequire(BillingUrlResponse, 'Invalid billing link response');
 
 const isPushVapidPublicKey = compileCheck(PushVapidPublicKeyResponse);
 
@@ -726,25 +730,131 @@ export function deleteSecretProfile(
   );
 }
 
-/** Whether this account may create boxes, and whether it runs the waitlist. */
-export type BoxAccess = BoxAccessResponse;
+export type { BillingResponse, PaidPlan };
 
-export function fetchBoxAccessEffect(accessToken: string): Effect.Effect<BoxAccess, Error> {
-  return edenEffect((signal) =>
-    api.api.boxes.access.get(authenticatedRequestOptions(accessToken, signal)),
-  ).pipe(Effect.flatMap(parseBoxAccess));
+/**
+ * How a billing change ended: done (with the account's billing as it now is,
+ * or the Paddle page to open), or refused with the server's reason, which the
+ * screen says in its own words. A request that never got an answer rejects.
+ */
+export type BillingOutcome<T> =
+  | { readonly kind: 'done'; readonly value: T }
+  | { readonly kind: 'refused'; readonly code: string };
+
+/** Statuses a billing change is refused with, for a reason the account can act on. */
+const BILLING_REFUSALS: ReadonlySet<number> = new Set([403, 404, 409, 429]);
+
+function billingOutcome<A, T>(
+  request: (signal: AbortSignal) => Promise<EdenResult<A>>,
+  decode: (data: A | null) => T,
+  signal: AbortSignal,
+): Promise<BillingOutcome<T>> {
+  return Effect.runPromise(
+    Effect.tryPromise({ try: (requestSignal) => request(requestSignal), catch: toError }).pipe(
+      Effect.flatMap((result): Effect.Effect<BillingOutcome<T>, Error> => {
+        if (result.error === null) {
+          return Effect.try({
+            try: () => ({ kind: 'done' as const, value: decode(result.data) }),
+            catch: toError,
+          });
+        }
+        const failure = toApiError(result.error);
+        // A refusal the account can act on; anything else is a failure.
+        return BILLING_REFUSALS.has(failure.status) && failure.code !== 'request_failed'
+          ? Effect.succeed({ kind: 'refused', code: failure.code })
+          : Effect.fail(failure);
+      }),
+    ),
+    { signal },
+  );
 }
 
-/** Joins the box waitlist. Idempotent: the answer is the account's standing after it. */
-export function joinBoxWaitlistEffect(accessToken: string): Effect.Effect<BoxAccess, Error> {
-  return edenEffect((signal) =>
-    api.api.boxes.waitlist.post({}, authenticatedRequestOptions(accessToken, signal)),
-  ).pipe(Effect.flatMap(parseBoxAccess));
+export function fetchBilling(accessToken: string, signal: AbortSignal): Promise<BillingResponse> {
+  return Effect.runPromise(
+    edenEffect((requestSignal) =>
+      api.api.billing.get(authenticatedRequestOptions(accessToken, requestSignal)),
+    ).pipe(
+      Effect.flatMap((response) => Effect.try({ try: () => asBilling(response), catch: toError })),
+    ),
+    { signal },
+  );
 }
 
-/** The server's answer, typed by its route, held to that route's schema all the same. */
-function parseBoxAccess(response: BoxAccess): Effect.Effect<BoxAccess, Error> {
-  return Effect.try({ try: () => asBoxAccess(response), catch: toError });
+/** Opens a Paddle checkout for `plan`; done carries the page that takes payment. */
+export function startCheckout(
+  accessToken: string,
+  plan: PaidPlan,
+  signal: AbortSignal,
+): Promise<BillingOutcome<string>> {
+  return billingOutcome(
+    (requestSignal) =>
+      api.api.billing.checkout.post(
+        { plan },
+        authenticatedRequestOptions(accessToken, requestSignal),
+      ),
+    (value) => asBillingUrl(value).url,
+    signal,
+  );
+}
+
+export function changePlan(
+  accessToken: string,
+  plan: PaidPlan,
+  signal: AbortSignal,
+): Promise<BillingOutcome<BillingResponse>> {
+  return billingOutcome(
+    (requestSignal) =>
+      api.api.billing.plan.put({ plan }, authenticatedRequestOptions(accessToken, requestSignal)),
+    asBilling,
+    signal,
+  );
+}
+
+export function setExtraPools(
+  accessToken: string,
+  extraPools: number,
+  signal: AbortSignal,
+): Promise<BillingOutcome<BillingResponse>> {
+  return billingOutcome(
+    (requestSignal) =>
+      api.api.billing.pools.put(
+        { extraPools },
+        authenticatedRequestOptions(accessToken, requestSignal),
+      ),
+    asBilling,
+    signal,
+  );
+}
+
+/** A signed link into Paddle's customer portal: invoices, payment method, cancelling. */
+export function openBillingPortal(
+  accessToken: string,
+  signal: AbortSignal,
+): Promise<BillingOutcome<string>> {
+  return billingOutcome(
+    (requestSignal) =>
+      api.api.billing.portal.post(
+        undefined,
+        authenticatedRequestOptions(accessToken, requestSignal),
+      ),
+    (value) => asBillingUrl(value).url,
+    signal,
+  );
+}
+
+export function refundFirstPayment(
+  accessToken: string,
+  signal: AbortSignal,
+): Promise<BillingOutcome<BillingResponse>> {
+  return billingOutcome(
+    (requestSignal) =>
+      api.api.billing.refund.post(
+        undefined,
+        authenticatedRequestOptions(accessToken, requestSignal),
+      ),
+    asBilling,
+    signal,
+  );
 }
 
 /**

@@ -348,6 +348,7 @@ const INGEST_CONFIG: ServerConfig = {
   boxHostStunObservers: [],
   boxHostTokenKey: undefined,
   boxHostTimeoutMs: 120_000,
+  billing: undefined,
 
   telemetry: {
     axiomToken: Redacted.make('test-token'),

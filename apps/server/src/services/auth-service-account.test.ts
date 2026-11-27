@@ -27,6 +27,7 @@ import {
   useAuthServiceFixture,
   useKeyOverrides,
 } from './auth-service-fixture';
+import { insertTestSubscription } from './billing-test-fixture';
 import { KeyServiceError } from './key-service';
 
 useAuthServiceFixture();
@@ -356,10 +357,7 @@ describe('account deletion', () => {
         daemon_identity_key_commitment: 'commitment',
       })
       .execute();
-    await db
-      .insertInto('box_access')
-      .values({ user_id: actor.userId, status: 'approved', requested_at: 1, decided_at: 2 })
-      .execute();
+    await insertTestSubscription(db, actor.userId);
 
     await Effect.runPromise(
       service.scheduleAccountDeletion(
@@ -382,7 +380,7 @@ describe('account deletion', () => {
 
     // One delete, and SQLite takes the rest: nothing here lists the tables, so
     // a table added later cannot be forgotten by this sweep.
-    for (const table of ['users', 'daemons', 'box_access', 'browser_delegations'] as const) {
+    for (const table of ['users', 'daemons', 'subscriptions', 'browser_delegations'] as const) {
       const rows = await db
         .selectFrom(table)
         .selectAll()

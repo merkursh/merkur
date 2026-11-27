@@ -239,6 +239,58 @@ export const serverEnvironment = {
     notes: 'Positive integer request timeout in milliseconds, no greater than 2147483647.',
     example: '',
   },
+  PADDLE_API_KEY: {
+    config: Config.option(Config.Redacted('PADDLE_API_KEY')),
+    required: false,
+    secret: true,
+    requirement: 'No',
+    notes:
+      'Paddle Billing API key. Its prefix picks the environment: `pdl_sdbx_apikey_` is the sandbox, `pdl_live_apikey_` the live account. Billing is configured as a group: this, `PADDLE_WEBHOOK_SECRET`, `PADDLE_CLIENT_TOKEN` and the three `PADDLE_PRICE_*` together, with `SITE_ORIGIN`, or none of them. Absent, every account is on the free plan and only privileged accounts create boxes.',
+    example: '',
+  },
+  PADDLE_WEBHOOK_SECRET: {
+    config: Config.option(Config.Redacted('PADDLE_WEBHOOK_SECRET')),
+    required: false,
+    secret: true,
+    requirement: 'With billing',
+    notes:
+      'The secret key of the Paddle notification destination that posts to `/api/paddle/webhook`; every notification is checked against it.',
+    example: '',
+  },
+  PADDLE_CLIENT_TOKEN: {
+    config: Config.option(Config.NonEmptyString('PADDLE_CLIENT_TOKEN')),
+    required: false,
+    secret: false,
+    requirement: 'With billing',
+    notes:
+      "Paddle client-side token for Paddle.js on the website's `/pay` page: `test_` for the sandbox, `live_` for the live account, matching `PADDLE_API_KEY`. Public by design.",
+    example: '',
+  },
+  PADDLE_PRICE_PRO: {
+    config: Config.option(Config.NonEmptyString('PADDLE_PRICE_PRO')),
+    required: false,
+    secret: false,
+    requirement: 'With billing',
+    notes: 'Paddle price id (`pri_…`) of Pro, $10 a month.',
+    example: '',
+  },
+  PADDLE_PRICE_ULTRA: {
+    config: Config.option(Config.NonEmptyString('PADDLE_PRICE_ULTRA')),
+    required: false,
+    secret: false,
+    requirement: 'With billing',
+    notes: 'Paddle price id (`pri_…`) of Ultra, $30 a month with one box pool.',
+    example: '',
+  },
+  PADDLE_PRICE_POOL: {
+    config: Config.option(Config.NonEmptyString('PADDLE_PRICE_POOL')),
+    required: false,
+    secret: false,
+    requirement: 'With billing',
+    notes:
+      "Paddle price id (`pri_…`) of an extra box pool, $30 a month each on Ultra, billed by quantity. Raise the price's maximum quantity in Paddle to at least 99.",
+    example: '',
+  },
   EDGE_REGISTRATION_KEYS_JSON: {
     config: Config.Redacted('EDGE_REGISTRATION_KEYS_JSON'),
     required: true,

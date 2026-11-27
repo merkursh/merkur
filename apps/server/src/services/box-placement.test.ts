@@ -5,15 +5,32 @@ import type { Kysely } from 'kysely';
 import { DatabaseService } from '../db/client';
 import { createMigratedKyselyDatabase } from '../db/migrate';
 import type { DatabaseSchema } from '../db/types';
+import { insertTestSubscription } from './billing-test-fixture';
 import { BoxHostError, type BoxHostService, BoxHostServiceTag } from './box-host-service';
 import { insertTestBoxHosts, TEST_LINK } from './box-host-test-fixture';
 import { boxHostLinks, createPlacedBox, type PlacedBox } from './box-placement';
+import { BoxPoolsError } from './entitlement';
 
 let db: Kysely<DatabaseSchema>;
 
 beforeEach(async () => {
   db = await createMigratedKyselyDatabase<DatabaseSchema>(':memory:');
   await insertTestBoxHosts(db);
+  await db
+    .insertInto('users')
+    .values({
+      id: 'alice',
+      username: 'alice',
+      opaque_registration_record: 'record',
+      root_public_key: 'root-public-key',
+      root_key_commitment: 'root-key-commitment',
+      root_epoch: 1,
+      root_envelope_nonce: 'nonce',
+      root_envelope_ciphertext: 'ciphertext',
+      created_at: 1,
+    })
+    .execute();
+  await insertTestSubscription(db, 'alice');
 });
 
 function host(open: readonly string[], asked: string[]): BoxHostService {
@@ -26,6 +43,7 @@ function host(open: readonly string[], asked: string[]): BoxHostService {
         return { boxId, hostId, sealedLinkCode: 'S'.repeat(40) };
       }),
     start: () => Effect.die(new Error('unexpected start')),
+    stop: () => Effect.die(new Error('unexpected stop')),
     saveSnapshot: () => Effect.die(new Error('unexpected saveSnapshot')),
     snapshots: () => Effect.die(new Error('unexpected snapshots')),
     removeSnapshot: () => Effect.die(new Error('unexpected removeSnapshot')),
@@ -44,6 +62,7 @@ function place(box: PlacedBox, boxHost: BoxHostService) {
 
 const BOX = {
   boxId: 'fern-gate',
+  userId: 'alice',
   size: 'small',
   linkToken: 'token',
   links: new Map([
@@ -77,6 +96,40 @@ test('when no open host can report its room, the create fails with that host err
   if (Result.isFailure(result)) expect(result.failure).toBeInstanceOf(BoxHostError);
   expect(asked).toEqual([]);
   expect(await db.selectFrom('boxes').select('id').execute()).toEqual([]);
+});
+
+test("a box takes room in its account's pools, and one that does not fit is never placed", async () => {
+  const asked: string[] = [];
+  const boxHost = host(['host-a'], asked);
+  // Ultra's one pool: two Small boxes fill it, a third does not fit.
+  for (const boxId of ['small-1', 'small-2', 'small-3']) {
+    const result = await place({ ...BOX, boxId, snapshot: null }, boxHost);
+    if (boxId === 'small-3') {
+      expect(Result.isFailure(result) && result.failure instanceof BoxPoolsError).toBe(true);
+    } else {
+      expect(Result.isSuccess(result)).toBe(true);
+    }
+  }
+  expect(asked).toEqual(['host-a', 'host-a']);
+  expect(
+    (await db.selectFrom('boxes').select(['id', 'user_id', 'size']).orderBy('id').execute()).map(
+      (row) => row.id,
+    ),
+  ).toEqual(['small-1', 'small-2']);
+  // A Large needs two pools; with one extra it still does not fit beside the two Smalls.
+  await db.updateTable('subscriptions').set({ extra_pools: 1 }).execute();
+  const large = await place({ ...BOX, boxId: 'large-1', size: 'large', snapshot: null }, boxHost);
+  expect(Result.isFailure(large) && large.failure instanceof BoxPoolsError).toBe(true);
+  // A lapsed subscription holds no pools; an operator account needs none.
+  await db.updateTable('subscriptions').set({ status: 'canceled', extra_pools: 9 }).execute();
+  const lapsed = await place({ ...BOX, boxId: 'small-4', snapshot: null }, boxHost);
+  expect(Result.isFailure(lapsed) && lapsed.failure instanceof BoxPoolsError).toBe(true);
+  await db.updateTable('users').set({ privileged_at: 1 }).execute();
+  expect(
+    Result.isSuccess(
+      await place({ ...BOX, boxId: 'large-2', size: 'large', snapshot: null }, boxHost),
+    ),
+  ).toBe(true);
 });
 
 test("the hosts offered are the open ones, or a snapshot's own host even once closed", async () => {

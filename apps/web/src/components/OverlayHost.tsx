@@ -14,7 +14,7 @@ import {
   untrack,
 } from 'solid-js';
 
-import type { BoxAccess } from '../api';
+import type { BillingSource } from '../app/billing';
 import type { BoxSnapshotsSource } from '../app/box-snapshots';
 import type { Overlay } from '../app/navigation';
 import type { SecretProfilesSource } from '../app/secret-profiles';
@@ -183,7 +183,7 @@ function focusTarget(chain: readonly HTMLElement[]): HTMLElement | null {
 }
 
 interface Props {
-  readonly boxAccess: BoxAccess | null;
+  readonly billing: BillingSource;
   readonly overlays: readonly Overlay[];
   readonly devices: readonly Device[];
   readonly commands: readonly Command[];
@@ -205,7 +205,8 @@ interface Props {
   ): Promise<boolean>;
   readonly boxSnapshots: BoxSnapshotsSource;
   readonly secretProfiles: SecretProfilesSource;
-  onJoinBoxWaitlist(): Promise<boolean>;
+  /** Leaves for Settings → Billing. */
+  onOpenBilling(): void;
   onRename(device: Device, name: string): Promise<boolean>;
   /** The consent answer being saved, or null. */
   readonly telemetryChoicePending: boolean | null;
@@ -338,12 +339,15 @@ const OverlayHost: Component<Props> = (props) => {
       case 'create-box':
         return (
           <CreateBoxDialog
-            access={props.boxAccess}
+            billing={props.billing}
             controls={controls}
             onCreate={props.onCreateBox}
             snapshots={props.boxSnapshots}
             secrets={props.secretProfiles}
-            onJoinWaitlist={props.onJoinBoxWaitlist}
+            onOpenBilling={() => {
+              controls.dismiss();
+              props.onOpenBilling();
+            }}
           />
         );
       case 'link-approval':

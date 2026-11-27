@@ -4,7 +4,7 @@ import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { Kysely, sql } from 'kysely';
 import { FileMigrationProvider, Migrator } from 'kysely/migration';
-
+import { insertTestSubscription } from '../services/billing-test-fixture';
 import { createDatabaseClient } from './client';
 import { LibsqlDialect } from './libsql-dialect';
 import { createMigratedKyselyDatabase } from './migrate';
@@ -25,7 +25,8 @@ describe('schema migration', () => {
     const db = await createMigratedKyselyDatabase<DatabaseSchema>(':memory:');
     try {
       expect(await tableNames(db)).toEqual([
-        'box_access',
+        'billing_checkouts',
+        'billing_refunds',
         'box_hosts',
         'box_removals',
         'box_snapshots',
@@ -46,6 +47,8 @@ describe('schema migration', () => {
         'refresh_tokens',
         'secret_profiles',
         'snapshot_removals',
+        'subscription_cancellations',
+        'subscriptions',
         'users',
       ]);
       expect(await tableColumns(db, 'box_waitlist')).toEqual(['email', 'created_at']);
@@ -66,7 +69,28 @@ describe('schema migration', () => {
         'host_id',
         'requested_at',
       ]);
-      expect(await tableColumns(db, 'boxes')).toEqual(['id', 'host_id', 'created_at']);
+      expect(await tableColumns(db, 'boxes')).toEqual([
+        'id',
+        'host_id',
+        'user_id',
+        'size',
+        'created_at',
+      ]);
+      expect(await tableColumns(db, 'subscriptions')).toEqual([
+        'user_id',
+        'subscription_id',
+        'customer_id',
+        'status',
+        'plan',
+        'extra_pools',
+        'first_transaction_id',
+        'first_billed_at',
+        'period_ends_at',
+        'cancel_at',
+        'ended_at',
+        'boxes_stopped_at',
+        'paddle_updated_at',
+      ]);
       expect(await tableColumns(db, 'box_hosts')).toEqual([
         'id',
         'origin',
@@ -248,7 +272,7 @@ describe('schema migration', () => {
 
 /** Every table whose rows belong to one account, and so must go with it. */
 const ACCOUNT_OWNED_TABLES = [
-  'box_access',
+  'billing_checkouts',
   'browser_delegations',
   'daemon_control_owners',
   'daemon_link_claims',
@@ -260,6 +284,7 @@ const ACCOUNT_OWNED_TABLES = [
   'link_tokens',
   'push_subscriptions',
   'refresh_tokens',
+  'subscriptions',
 ] as const;
 
 async function seedFullAccount(db: Kysely<DatabaseSchema>): Promise<void> {
@@ -393,9 +418,10 @@ async function seedFullAccount(db: Kysely<DatabaseSchema>): Promise<void> {
     .values({ user_id: 'user-1', settings_json: '{}', updated_at: 1 })
     .execute();
   await db
-    .insertInto('box_access')
-    .values({ user_id: 'user-1', status: 'approved', requested_at: 1, decided_at: 2 })
+    .insertInto('billing_checkouts')
+    .values({ transaction_id: 'txn_1', user_id: 'user-1', plan: 'ultra', created_at: 1 })
     .execute();
+  await insertTestSubscription(db, 'user-1');
 }
 
 function createDatabase(databaseUrl = ':memory:'): Kysely<DatabaseSchema> {

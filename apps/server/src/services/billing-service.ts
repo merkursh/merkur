@@ -1,0 +1,801 @@
+import { createHash } from 'node:crypto';
+
+import {
+  type BillingResponse,
+  type PaidPlan,
+  REFUND_WINDOW_MS,
+  type SubscriptionStatus,
+} from '@merkur/shared/api-schema';
+import { Clock, Context, Data, Effect, Layer, Redacted, Result } from 'effect';
+import { type Kysely, sql } from 'kysely';
+
+import { type PaddleConfig, ServerConfigService } from '../config';
+import { DatabaseService } from '../db/client';
+import type { DatabaseSchema } from '../db/types';
+import { createLogger, type Logger, logWithLoggerEffect } from '../logger';
+import { poolHalvesSql, privilegedSql, usedHalvesSql } from './entitlement';
+import { type InfrastructureError, infrastructureError } from './errors';
+import { readMachineUsage } from './machine-usage';
+import {
+  createPaddleClient,
+  type PaddleClient,
+  type PaddleError,
+  type PaddleItem,
+  type PaddleSubscription,
+} from './paddle-client';
+import { type PaddleNotification, verifyPaddleSignature } from './paddle-webhook';
+
+/**
+ * Plans and their Paddle subscriptions.
+ *
+ * Paddle is the merchant of record: it collects payment, and the server keeps
+ * which subscription is whose and what it entitles. A subscription is bound to
+ * an account only through a checkout the server opened for that account
+ * (`billing_checkouts`), and what the server stores of it is always what
+ * Paddle's API answers, never what a notification carried: see
+ * `017_billing.ts`. Every limit a plan sets is enforced in SQL by
+ * `entitlement.ts`; this service only changes what the limits read.
+ *
+ * A change that lowers a limit (Ultra to Pro, fewer pools) is first written
+ * here, in the statement that checks the account's boxes still fit, and only
+ * then sent to Paddle: a box created meanwhile is checked against the lower
+ * limit. If Paddle refuses, the subscription is read back from Paddle, which
+ * restores what it really is. A change that raises one is sent first and
+ * stored from Paddle's answer, so nothing is granted before it is paid.
+ */
+
+export type BillingErrorCode =
+  /** This deployment sells nothing. */
+  | 'billing_unavailable'
+  /** The account already pays; it changes its plan instead. */
+  | 'subscription_exists'
+  /** A checkout the account opened has been paid and Paddle is still confirming it. */
+  | 'checkout_pending'
+  | 'no_subscription'
+  | 'plan_unchanged'
+  /** The change would leave the account's boxes without room. */
+  | 'boxes_need_pools'
+  /** Extra pools are on Ultra only. */
+  | 'pools_need_ultra'
+  /** Past the window, already refunded for this account, email or card, or nothing to refund. */
+  | 'refund_unavailable'
+  /** Another change to this account's billing is still going through. */
+  | 'change_pending';
+
+export class BillingError extends Data.TaggedError('BillingError')<{
+  readonly code: BillingErrorCode;
+}> {}
+
+type Failure = BillingError | PaddleError | InfrastructureError;
+
+export interface BillingService {
+  read(userId: string): Effect.Effect<BillingResponse, InfrastructureError>;
+  /** Opens a checkout for `plan`; the answer is the page that collects payment. */
+  checkout(userId: string, plan: PaidPlan): Effect.Effect<string, Failure>;
+  changePlan(userId: string, plan: PaidPlan): Effect.Effect<void, Failure>;
+  setExtraPools(userId: string, extraPools: number): Effect.Effect<void, Failure>;
+  /** A signed link into Paddle's customer portal for the account's subscription. */
+  portal(userId: string): Effect.Effect<string, Failure>;
+  /** Refunds the first payment and ends the subscription now. */
+  refund(userId: string): Effect.Effect<void, Failure>;
+  /** Whether a notification body is Paddle's; false whenever billing is off. */
+  verify(signature: string | null, body: string): boolean;
+  /** Brings the server's record in line with Paddle's after a notification. */
+  notify(notification: PaddleNotification): Effect.Effect<void, PaddleError | InfrastructureError>;
+  /**
+   * Cancels, at once, every subscription an erased account left behind
+   * (`subscription_cancellations`), forgetting each once Paddle has it
+   * cancelled. A failure stays queued for the next pass.
+   */
+  drainCancellations(): Effect.Effect<void, InfrastructureError>;
+  /** Paddle.js's public token for the website's checkout page, or null without billing. */
+  readonly clientToken: string | null;
+}
+
+/**
+ * Owes the account's live subscription an immediate cancellation, inside the
+ * transaction that erases the account: its row goes with the account, and the
+ * queue outlives both until Paddle has cancelled it.
+ */
+export async function queueSubscriptionCancellation(
+  db: Kysely<DatabaseSchema>,
+  userId: string,
+  now: number,
+): Promise<void> {
+  const held = await db
+    .selectFrom('subscriptions')
+    .select(['subscription_id', 'status'])
+    .where('user_id', '=', userId)
+    .executeTakeFirst();
+  if (held === undefined || held.status === 'canceled') return;
+  await db
+    .insertInto('subscription_cancellations')
+    .values({ subscription_id: held.subscription_id, requested_at: now })
+    .onConflict((conflict) => conflict.column('subscription_id').doNothing())
+    .execute();
+}
+
+export class BillingServiceTag extends Context.Service<BillingServiceTag, BillingService>()(
+  'BillingService',
+) {}
+
+export const BillingServiceLive = Layer.effect(
+  BillingServiceTag,
+  Effect.gen(function* () {
+    const config = yield* ServerConfigService;
+    return createBillingService({
+      db: yield* DatabaseService,
+      config: config.billing,
+      paddle: config.billing === undefined ? null : createPaddleClient(config.billing),
+      logger: createLogger('billing'),
+    });
+  }),
+);
+
+export interface BillingOptions {
+  readonly db: Kysely<DatabaseSchema>;
+  readonly config: PaddleConfig | undefined;
+  readonly paddle: PaddleClient | null;
+  readonly logger: Logger;
+}
+
+const ENTITLED: ReadonlySet<string> = new Set<SubscriptionStatus>(['active', 'past_due']);
+
+/** Half pools a plan holds with `extraPools` added. */
+function capacityHalves(plan: PaidPlan, extraPools: number): number {
+  return plan === 'ultra' ? 2 * (1 + extraPools) : 0;
+}
+
+/** The card a refund was for, as a fingerprint: Paddle's brand, last four and expiry. */
+function cardFingerprint(card: string): string {
+  return createHash('sha256').update(`merkur-refund-card\0${card}`, 'utf8').digest('hex');
+}
+
+export function createBillingService({
+  db,
+  config,
+  paddle,
+  logger,
+}: BillingOptions): BillingService {
+  /** Accounts with a billing change in flight (`exclusive`). */
+  const changing = new Set<string>();
+  const requirePaddle = (): Effect.Effect<
+    { readonly client: PaddleClient; readonly config: PaddleConfig },
+    BillingError
+  > =>
+    paddle === null || config === undefined
+      ? Effect.fail(new BillingError({ code: 'billing_unavailable' }))
+      : Effect.succeed({ client: paddle, config });
+
+  const query = <A>(operation: string, run: () => Promise<A>) =>
+    Effect.tryPromise({ try: run, catch: infrastructureError('billing', operation) });
+
+  const readSubscription = (userId: string) =>
+    query('read-subscription', () =>
+      db.selectFrom('subscriptions').selectAll().where('user_id', '=', userId).executeTakeFirst(),
+    );
+
+  const entitledSubscription = Effect.fnUntraced(function* (userId: string) {
+    const row = yield* readSubscription(userId);
+    if (row === undefined || !ENTITLED.has(row.status)) {
+      return yield* new BillingError({ code: 'no_subscription' });
+    }
+    return row;
+  });
+
+  /** What a subscription's items buy: its plan and extra pools, or null for items no plan has. */
+  const purchaseOf = (
+    prices: PaddleConfig['prices'],
+    items: readonly PaddleItem[],
+  ): { readonly plan: PaidPlan; readonly extraPools: number } | null => {
+    const has = (priceId: string) => items.some((item) => item.priceId === priceId);
+    const plan = has(prices.ultra) ? 'ultra' : has(prices.pro) ? 'pro' : null;
+    if (plan === null) return null;
+    const extraPools = items.find((item) => item.priceId === prices.pool)?.quantity ?? 0;
+    return { plan, extraPools };
+  };
+
+  const itemsFor = (
+    prices: PaddleConfig['prices'],
+    plan: PaidPlan,
+    extraPools: number,
+  ): PaddleItem[] => [
+    { priceId: prices[plan], quantity: 1 },
+    ...(plan === 'ultra' && extraPools > 0 ? [{ priceId: prices.pool, quantity: extraPools }] : []),
+  ];
+
+  /**
+   * What Paddle says of a subscription beyond its items, always stored: a
+   * subscription whose items the server cannot read still ends when Paddle
+   * ends it. `ended` is when it stopped entitling: Paddle's cancellation, or
+   * when Paddle reported it otherwise (paused).
+   */
+  const statusColumns = (subscription: PaddleSubscription) => {
+    const entitled = ENTITLED.has(subscription.status);
+    return {
+      entitled,
+      ended: entitled ? null : (subscription.canceledAt ?? subscription.updatedAt),
+      values: {
+        customer_id: subscription.customerId,
+        status: subscription.status,
+        first_billed_at: subscription.firstBilledAt,
+        period_ends_at: subscription.periodEndsAt,
+        cancel_at: subscription.cancelAt,
+        paddle_updated_at: subscription.updatedAt,
+      },
+    };
+  };
+
+  const purchaseOrLog = Effect.fnUntraced(function* (subscription: PaddleSubscription) {
+    if (config === undefined) return null;
+    const purchase = purchaseOf(config.prices, subscription.items);
+    if (purchase === null) {
+      yield* logWithLoggerEffect(logger, 'error', 'billing_unknown_items', {
+        subscriptionId: subscription.id,
+      });
+    }
+    return purchase;
+  });
+
+  /**
+   * Stores a subscription as Paddle reported it, if the server already holds
+   * it and Paddle's record has not gone backwards since. An answer as old as
+   * the stored one is written too: it restores a limit lowered ahead of a
+   * change Paddle then refused.
+   */
+  const store = Effect.fnUntraced(function* (subscription: PaddleSubscription) {
+    const purchase = yield* purchaseOrLog(subscription);
+    const { entitled, ended, values } = statusColumns(subscription);
+    let update = db
+      .updateTable('subscriptions')
+      .set({
+        ...values,
+        // The lapse clock starts once: a later change to a subscription that
+        // still does not entitle (a paused one updated) leaves it where it was.
+        ended_at: entitled ? null : sql<number>`coalesce(subscriptions.ended_at, ${ended})`,
+      })
+      .where('subscription_id', '=', subscription.id)
+      .where('paddle_updated_at', '<=', subscription.updatedAt);
+    // Items no plan has leave the plan as it was; the status above still applies.
+    if (purchase !== null) {
+      update = update.set({ plan: purchase.plan, extra_pools: purchase.extraPools });
+    }
+    yield* query('store', () => update.execute());
+  });
+
+  /**
+   * Binds a subscription to the account whose checkout created it, and forgets
+   * that account's checkouts. An account holds one subscription: a second one
+   * while the first is live is never bound, and is an operator's to refund.
+   */
+  const bind = Effect.fnUntraced(function* (
+    client: PaddleClient,
+    userId: string,
+    subscription: PaddleSubscription,
+    transactionId: string,
+  ) {
+    // The pairing is Paddle's, read back rather than taken from the notification.
+    const transaction = yield* client.getTransaction(transactionId);
+    if (transaction.subscriptionId !== subscription.id) {
+      yield* logWithLoggerEffect(logger, 'error', 'billing_binding_mismatch', {
+        subscriptionId: subscription.id,
+        transactionId,
+      });
+      return;
+    }
+    const purchase = yield* purchaseOrLog(subscription);
+    if (purchase === null) return;
+    const { ended, values: status } = statusColumns(subscription);
+    const values = {
+      ...status,
+      plan: purchase.plan,
+      extra_pools: purchase.extraPools,
+      ended_at: ended,
+      boxes_stopped_at: null,
+    };
+    const bound = yield* query('bind', () =>
+      db.transaction().execute(async (trx) => {
+        const result = await trx
+          .insertInto('subscriptions')
+          .values({
+            user_id: userId,
+            subscription_id: subscription.id,
+            first_transaction_id: transactionId,
+            ...values,
+          })
+          .onConflict((conflict) =>
+            conflict
+              .column('user_id')
+              .doUpdateSet({
+                ...values,
+                subscription_id: subscription.id,
+                first_transaction_id: sql`CASE WHEN subscriptions.subscription_id = ${subscription.id}
+                  THEN subscriptions.first_transaction_id ELSE ${transactionId} END`,
+                ended_at: sql`CASE WHEN subscriptions.subscription_id = ${subscription.id}
+                  AND ${ended} IS NOT NULL
+                  THEN coalesce(subscriptions.ended_at, ${ended}) ELSE ${ended} END`,
+              })
+              .where((eb) =>
+                eb.or([
+                  eb.and([
+                    eb('subscriptions.subscription_id', '=', subscription.id),
+                    eb('subscriptions.paddle_updated_at', '<=', subscription.updatedAt),
+                  ]),
+                  eb('subscriptions.status', '=', 'canceled'),
+                ]),
+              ),
+          )
+          .executeTakeFirst();
+        await trx.deleteFrom('billing_checkouts').where('user_id', '=', userId).execute();
+        const isBound = Number(result.numInsertedOrUpdatedRows ?? 0n) === 1;
+        // A notification handled beside this one may have found neither row
+        // and owed this subscription a refund: it is bound, so it is owed none.
+        if (isBound) {
+          await trx
+            .deleteFrom('subscription_cancellations')
+            .where('subscription_id', '=', subscription.id)
+            .where('refund_transaction_id', 'is not', null)
+            .execute();
+        }
+        return isBound;
+      }),
+    );
+    if (bound) return;
+    const held = yield* readSubscription(userId);
+    if (held !== undefined && held.subscription_id !== subscription.id) {
+      // A second live subscription for one account: refunded and cancelled.
+      yield* refundAndCancel(subscription.id, transactionId, 'billing_second_subscription');
+    }
+  });
+
+  /**
+   * Owes Paddle a refund of `transactionId` and the cancellation of the
+   * subscription it paid for: a payment no account holds. Logged at error, so
+   * an operator sees every one.
+   */
+  const refundAndCancel = Effect.fnUntraced(function* (
+    subscriptionId: string,
+    transactionId: string | null,
+    event: string,
+  ) {
+    const now = yield* Clock.currentTimeMillis;
+    yield* query('queue-unbound', () =>
+      db
+        .insertInto('subscription_cancellations')
+        .values({
+          subscription_id: subscriptionId,
+          refund_transaction_id: transactionId,
+          requested_at: now,
+        })
+        .onConflict((conflict) => conflict.column('subscription_id').doNothing())
+        .execute(),
+    );
+    yield* logWithLoggerEffect(logger, 'error', event, { subscriptionId, transactionId });
+  });
+
+  /** Reads a subscription the server holds from Paddle again and stores it. */
+  const resync = Effect.fnUntraced(function* (subscriptionId: string) {
+    if (paddle === null) return;
+    const held = yield* query('read-held', () =>
+      db
+        .selectFrom('subscriptions')
+        .select('user_id')
+        .where('subscription_id', '=', subscriptionId)
+        .executeTakeFirst(),
+    );
+    if (held === undefined) return;
+    yield* store(yield* paddle.getSubscription(subscriptionId));
+  });
+
+  /**
+   * Lowers what the account holds ahead of telling Paddle, in the statement
+   * that checks its boxes still fit (a privileged account's always do).
+   */
+  const lowerFirst = Effect.fnUntraced(function* (
+    userId: string,
+    plan: PaidPlan,
+    extraPools: number,
+  ) {
+    const lowered = yield* query('lower', () =>
+      db
+        .updateTable('subscriptions')
+        .set({ plan, extra_pools: extraPools })
+        .where('user_id', '=', userId)
+        .where(
+          sql<boolean>`(${privilegedSql(userId)}
+            OR ${usedHalvesSql(userId)} <= ${capacityHalves(plan, extraPools)})`,
+        )
+        .executeTakeFirst(),
+    );
+    if (Number(lowered.numUpdatedRows) !== 1) {
+      return yield* new BillingError({ code: 'boxes_need_pools' });
+    }
+  });
+
+  /** Sends new items to Paddle and stores its answer; a refusal restores Paddle's record. */
+  const replaceItems = Effect.fnUntraced(function* (
+    client: PaddleClient,
+    subscriptionId: string,
+    items: readonly PaddleItem[],
+  ) {
+    const updated = yield* client.replaceItems(subscriptionId, items).pipe(
+      Effect.tapError(() =>
+        resync(subscriptionId).pipe(
+          // The next notification reads it again; until then the record holds the lower limit.
+          Effect.catch((error) =>
+            logWithLoggerEffect(logger, 'warn', 'billing_resync_failed', {
+              subscriptionId,
+              errorTag: error._tag,
+            }),
+          ),
+        ),
+      ),
+    );
+    yield* store(updated);
+  });
+
+  const checkout = Effect.fn('BillingService.checkout')(function* (userId: string, plan: PaidPlan) {
+    const { client, config: paddleConfig } = yield* requirePaddle();
+    const held = yield* readSubscription(userId);
+    if (held !== undefined && held.status !== 'canceled') {
+      return yield* new BillingError({ code: 'subscription_exists' });
+    }
+    // One open checkout per account: an earlier one nobody paid is cancelled,
+    // so two tabs cannot both end in a subscription.
+    const open = yield* query('read-checkouts', () =>
+      db
+        .selectFrom('billing_checkouts')
+        .select('transaction_id')
+        .where('user_id', '=', userId)
+        .execute(),
+    );
+    for (const { transaction_id: transactionId } of open) {
+      const transaction = yield* client.getTransaction(transactionId);
+      if (transaction.status === 'draft' || transaction.status === 'ready') {
+        yield* client.cancelTransaction(transactionId);
+      } else if (transaction.status !== 'canceled') {
+        return yield* new BillingError({ code: 'checkout_pending' });
+      }
+      yield* query('forget-checkout', () =>
+        db.deleteFrom('billing_checkouts').where('transaction_id', '=', transactionId).execute(),
+      );
+    }
+    const created = yield* client.createCheckout(itemsFor(paddleConfig.prices, plan, 0), userId);
+    const now = yield* Clock.currentTimeMillis;
+    yield* query('record-checkout', () =>
+      db
+        .insertInto('billing_checkouts')
+        .values({ transaction_id: created.id, user_id: userId, plan, created_at: now })
+        .execute(),
+    );
+    return created.url;
+  });
+
+  const changePlan = Effect.fn('BillingService.changePlan')(function* (
+    userId: string,
+    plan: PaidPlan,
+  ) {
+    const { client, config: paddleConfig } = yield* requirePaddle();
+    const row = yield* entitledSubscription(userId);
+    if (row.plan === plan) return yield* new BillingError({ code: 'plan_unchanged' });
+    // Pro holds no pools, so moving to it drops Ultra's extra ones too.
+    if (plan === 'pro') yield* lowerFirst(userId, 'pro', 0);
+    yield* replaceItems(client, row.subscription_id, itemsFor(paddleConfig.prices, plan, 0));
+  });
+
+  const setExtraPools = Effect.fn('BillingService.setExtraPools')(function* (
+    userId: string,
+    extraPools: number,
+  ) {
+    const { client, config: paddleConfig } = yield* requirePaddle();
+    const row = yield* entitledSubscription(userId);
+    if (row.plan !== 'ultra') return yield* new BillingError({ code: 'pools_need_ultra' });
+    if (extraPools === row.extra_pools) return;
+    if (extraPools < row.extra_pools) yield* lowerFirst(userId, 'ultra', extraPools);
+    yield* replaceItems(
+      client,
+      row.subscription_id,
+      itemsFor(paddleConfig.prices, 'ultra', extraPools),
+    );
+  });
+
+  /**
+   * Refunds the first payment and ends the subscription at once. Only the
+   * first: pools bought later in the window were used, and refunding them
+   * would let an account run a hundred pools for three days and pay nothing.
+   */
+  const refund = Effect.fn('BillingService.refund')(function* (userId: string) {
+    const { client } = yield* requirePaddle();
+    const now = yield* Clock.currentTimeMillis;
+    const row = yield* readSubscription(userId);
+    if (
+      row === undefined ||
+      !ENTITLED.has(row.status) ||
+      row.first_billed_at === null ||
+      now >= row.first_billed_at + REFUND_WINDOW_MS
+    ) {
+      return yield* new BillingError({ code: 'refund_unavailable' });
+    }
+    const first = yield* client.getTransaction(row.first_transaction_id);
+    // The claim comes first: its unique keys are what make the refund once
+    // per account, Paddle customer and card, even for two requests at once.
+    const claimed = yield* Effect.tryPromise({
+      try: () =>
+        db
+          .insertInto('billing_refunds')
+          .values({
+            user_id: userId,
+            customer_id: row.customer_id,
+            card: first.card === null ? null : cardFingerprint(first.card),
+            subscription_id: row.subscription_id,
+            refunded_at: now,
+          })
+          .execute()
+          .then(() => true),
+      catch: (cause) => cause,
+    }).pipe(
+      Effect.catch((cause) =>
+        cause instanceof Error && /UNIQUE constraint failed/.test(cause.message)
+          ? Effect.succeed(false)
+          : Effect.fail(infrastructureError('billing', 'claim-refund')(cause)),
+      ),
+    );
+    if (!claimed) return yield* new BillingError({ code: 'refund_unavailable' });
+
+    const refunded = yield* Effect.result(client.refundTransaction(row.first_transaction_id));
+    if (Result.isFailure(refunded)) {
+      const { status } = refunded.failure;
+      if (status !== null && status >= 400 && status < 500) {
+        // Paddle refused the request: nothing was refunded, and the account may ask again.
+        yield* query('release-refund', () =>
+          db.deleteFrom('billing_refunds').where('user_id', '=', userId).execute(),
+        ).pipe(
+          // The claim stays: this account cannot ask again until an operator clears it.
+          Effect.catch((error) =>
+            logWithLoggerEffect(logger, 'error', 'billing_refund_release_failed', {
+              userId,
+              errorTag: error._tag,
+            }),
+          ),
+        );
+        return yield* Effect.fail(refunded.failure);
+      }
+      // No answer, or one that says nothing (a 5xx): Paddle may have refunded.
+      // The claim stands, the plan ends, and an operator checks the refund
+      // against Paddle's record.
+      yield* refundAndCancel(row.subscription_id, null, 'billing_refund_unanswered');
+      return;
+    }
+    // Refunded: the cancellation is owed from here, and a refusal leaves it
+    // queued for the maintenance loop rather than charging the next renewal.
+    const cancelled = yield* Effect.result(
+      client.cancelSubscription(row.subscription_id, 'immediately'),
+    );
+    if (Result.isSuccess(cancelled)) {
+      yield* store(cancelled.success);
+    } else {
+      yield* refundAndCancel(row.subscription_id, null, 'billing_refund_cancel_failed');
+    }
+    yield* logWithLoggerEffect(logger, 'info', 'billing_refunded', {
+      subscriptionId: row.subscription_id,
+    });
+  });
+
+  /**
+   * One billing change per account at a time. A change reads what the account
+   * holds, asks Paddle, then stores Paddle's answer; two of them interleaved
+   * could store an older answer last and leave pools nobody pays for, or open
+   * two checkouts that both get paid. A second change while one runs is
+   * refused, as snapshot saves are (one server process holds every account).
+   */
+  const exclusive = <A, E, R>(
+    userId: string,
+    change: Effect.Effect<A, E, R>,
+  ): Effect.Effect<A, E | BillingError, R> =>
+    // Taking and releasing the account are uninterruptible, so a request
+    // aborted at any point leaves no account held.
+    Effect.acquireUseRelease(
+      Effect.suspend(() => {
+        if (changing.has(userId)) return Effect.fail(new BillingError({ code: 'change_pending' }));
+        changing.add(userId);
+        return Effect.void;
+      }),
+      () => change,
+      () =>
+        Effect.sync(() => {
+          changing.delete(userId);
+        }),
+    );
+
+  return {
+    read: Effect.fn('BillingService.read')(function* (userId: string) {
+      const now = yield* Clock.currentTimeMillis;
+      const row = yield* query('read', () =>
+        db
+          .selectFrom('users')
+          .leftJoin('subscriptions', 'subscriptions.user_id', 'users.id')
+          .select([
+            'users.privileged_at',
+            'subscriptions.status',
+            'subscriptions.plan',
+            'subscriptions.extra_pools',
+            'subscriptions.first_billed_at',
+            'subscriptions.period_ends_at',
+            'subscriptions.cancel_at',
+            poolHalvesSql(userId).as('poolHalves'),
+            usedHalvesSql(userId).as('usedHalves'),
+            sql<number>`EXISTS (SELECT 1 FROM billing_refunds
+              WHERE billing_refunds.user_id = ${userId}
+                OR billing_refunds.customer_id = subscriptions.customer_id)`.as('refunded'),
+          ])
+          .where('users.id', '=', userId)
+          .executeTakeFirstOrThrow(),
+      );
+      const { machineUsage } = yield* query('read-machines', () =>
+        readMachineUsage(db, userId, now),
+      );
+      const entitled = row.status !== null && ENTITLED.has(row.status);
+      const plan = entitled && (row.plan === 'pro' || row.plan === 'ultra') ? row.plan : 'free';
+      const unlimited = row.privileged_at !== null;
+      const refundUntil =
+        entitled && row.first_billed_at !== null && !row.refunded
+          ? row.first_billed_at + REFUND_WINDOW_MS
+          : null;
+      return {
+        available: paddle !== null,
+        plan,
+        unlimited,
+        status: parseStatus(row.status),
+        extraPools: plan === 'ultra' ? (row.extra_pools ?? 0) : 0,
+        pools: {
+          total: unlimited ? null : Number(row.poolHalves) / 2,
+          used: Number(row.usedHalves) / 2,
+        },
+        machines: machineUsage,
+        periodEndsAt: row.period_ends_at ?? null,
+        cancelAt: row.cancel_at ?? null,
+        refundUntil: refundUntil !== null && refundUntil > now ? refundUntil : null,
+      } satisfies BillingResponse;
+    }),
+
+    checkout: (userId, plan) => exclusive(userId, checkout(userId, plan)),
+    changePlan: (userId, plan) => exclusive(userId, changePlan(userId, plan)),
+    setExtraPools: (userId, extraPools) => exclusive(userId, setExtraPools(userId, extraPools)),
+    refund: (userId) => exclusive(userId, refund(userId)),
+
+    portal: Effect.fn('BillingService.portal')(function* (userId: string) {
+      const { client } = yield* requirePaddle();
+      const row = yield* readSubscription(userId);
+      if (row === undefined) return yield* new BillingError({ code: 'no_subscription' });
+      return yield* client.portalUrl(row.customer_id, row.subscription_id);
+    }),
+
+    verify: (signature, body) =>
+      config !== undefined &&
+      verifyPaddleSignature(signature, body, Redacted.value(config.webhookSecret)),
+
+    notify: Effect.fn('BillingService.notify')(function* (notification: PaddleNotification) {
+      if (notification.kind === 'other' || paddle === null) return;
+      const { subscriptionId, transactionId } = notification;
+      const held = yield* query('read-held', () =>
+        db
+          .selectFrom('subscriptions')
+          .select('user_id')
+          .where('subscription_id', '=', subscriptionId)
+          .executeTakeFirst(),
+      );
+      if (held !== undefined) {
+        yield* store(yield* paddle.getSubscription(subscriptionId));
+        return;
+      }
+      // Only its creation, or the payment that created it, names the checkout.
+      if (transactionId === null) return;
+      const checkout = yield* query('read-checkout', () =>
+        db
+          .selectFrom('billing_checkouts')
+          .select('user_id')
+          .where('transaction_id', '=', transactionId)
+          .executeTakeFirst(),
+      );
+      if (checkout !== undefined) {
+        const subscription = yield* paddle.getSubscription(subscriptionId);
+        yield* bind(paddle, checkout.user_id, subscription, transactionId);
+        return;
+      }
+      // Paid on a checkout no account can claim: one opened with the public
+      // token elsewhere, an account's second at once, or an erased account's.
+      yield* refundAndCancel(subscriptionId, transactionId, 'billing_unbound_subscription');
+    }),
+
+    drainCancellations: Effect.fn('BillingService.drainCancellations')(function* () {
+      if (paddle === null) return;
+      const owed = yield* query('read-cancellations', () =>
+        db
+          .selectFrom('subscription_cancellations')
+          .select(['subscription_id', 'refund_transaction_id'])
+          .orderBy('requested_at')
+          .execute(),
+      );
+      for (const row of owed) {
+        const subscriptionId = row.subscription_id;
+        if (row.refund_transaction_id !== null) {
+          // Owed as unbound, then bound by a notification handled beside the
+          // one that queued it: an account holds it, so it stays.
+          const held = yield* query('read-held', () =>
+            db
+              .selectFrom('subscriptions')
+              .select('user_id')
+              .where('subscription_id', '=', subscriptionId)
+              .executeTakeFirst(),
+          );
+          if (held !== undefined) {
+            yield* query('forget-cancellation', () =>
+              db
+                .deleteFrom('subscription_cancellations')
+                .where('subscription_id', '=', subscriptionId)
+                .execute(),
+            );
+            continue;
+          }
+        }
+        // Cancelled first, so no refund Paddle refuses can let it renew.
+        // Cancelled already (by the account, or an earlier pass whose answer
+        // was lost) is done too: Paddle refuses to cancel it again.
+        const cancelled = yield* paddle.cancelSubscription(subscriptionId, 'immediately').pipe(
+          Effect.as(true),
+          Effect.catch(() =>
+            paddle.getSubscription(subscriptionId).pipe(
+              Effect.map((subscription) => subscription.status === 'canceled'),
+              Effect.catch(() => Effect.succeed(false)),
+            ),
+          ),
+        );
+        if (!cancelled) {
+          yield* logWithLoggerEffect(logger, 'warn', 'billing_cancellation_failed', {
+            subscriptionId,
+          });
+          continue;
+        }
+        if (row.refund_transaction_id !== null) {
+          const refunded = yield* Effect.result(
+            paddle.refundTransaction(row.refund_transaction_id),
+          );
+          if (Result.isFailure(refunded)) {
+            // Cancelled, so nothing more is charged; the refund is asked again
+            // each pass, and logged for an operator until Paddle takes it.
+            yield* logWithLoggerEffect(logger, 'error', 'billing_unbound_refund_failed', {
+              subscriptionId,
+            });
+            continue;
+          }
+        }
+        yield* query('forget-cancellation', () =>
+          db
+            .deleteFrom('subscription_cancellations')
+            .where('subscription_id', '=', subscriptionId)
+            .execute(),
+        );
+        yield* logWithLoggerEffect(logger, 'info', 'billing_subscription_cancelled', {
+          subscriptionId,
+          refunded: row.refund_transaction_id !== null,
+        });
+      }
+    }),
+
+    clientToken: config?.clientToken ?? null,
+  };
+}
+
+function parseStatus(value: string | null): SubscriptionStatus | null {
+  if (value === null) return null;
+  if (
+    value === 'active' ||
+    value === 'trialing' ||
+    value === 'past_due' ||
+    value === 'paused' ||
+    value === 'canceled'
+  ) {
+    return value;
+  }
+  throw new Error(`Unknown subscription status: ${value}`);
+}

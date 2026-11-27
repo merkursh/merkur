@@ -222,10 +222,16 @@ test('the database refuses a host the server could not use or must not trust', a
 });
 
 test('a host with a box on it cannot be deleted', async () => {
-  await db.insertInto('boxes').values({ id: 'box-1', host_id: 'host-a', created_at: 0 }).execute();
+  await db
+    .insertInto('boxes')
+    .values({ id: 'box-1', host_id: 'host-a', size: 'small', created_at: 0 })
+    .execute();
   await expect(db.deleteFrom('box_hosts').where('id', '=', 'host-a').execute()).rejects.toThrow();
   await expect(
-    db.insertInto('boxes').values({ id: 'box-2', host_id: 'host-gone', created_at: 0 }).execute(),
+    db
+      .insertInto('boxes')
+      .values({ id: 'box-2', host_id: 'host-gone', size: 'small', created_at: 0 })
+      .execute(),
   ).rejects.toThrow();
 });
 

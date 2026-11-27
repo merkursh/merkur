@@ -1,4 +1,11 @@
-import { BOX_SIZE_ORDER, BOX_SIZE_SPECS, type BoxSize } from '@merkur/shared/api-schema';
+import {
+  type BillingResponse,
+  BOX_SIZE_ORDER,
+  BOX_SIZE_SPECS,
+  type BoxSize,
+  MONTHLY_USD,
+  PLAN_MACHINES,
+} from '@merkur/shared/api-schema';
 import {
   type Component,
   createEffect,
@@ -11,7 +18,7 @@ import {
   Switch,
 } from 'solid-js';
 
-import type { BoxAccess } from '../api';
+import { type Billing, type BillingSource, createBilling, poolsToAdd } from '../app/billing';
 import { type BoxSnapshotsSource, createBoxSnapshots } from '../app/box-snapshots';
 import { createSecretProfiles, type SecretProfilesSource } from '../app/secret-profiles';
 import BusyLabel from '../components/BusyLabel';
@@ -24,11 +31,12 @@ import { createSubmission, DONE, refused } from '../lib/submission';
 /**
  * Creates a box, which becomes its own machine in the device list.
  *
- * Boxes are gated per account: until an operator approves it, the dialog is
- * the waitlist instead of the form. `access` is null while the answer is on
- * its way. Most accounts that open this can create boxes, so the form is up
- * from the first frame, read-only and saying it is checking, rather than a
- * smaller notice the form then replaced at a different size.
+ * A box takes room in the account's pools, which come with Ultra: on another
+ * plan the dialog says so and points at the plans instead of the form. The
+ * plan is null while its answer is on its way; the form is up from the first
+ * frame, read-only and saying it is checking, rather than a smaller notice the
+ * form then replaced at a different size. A box bigger than the room left is
+ * offered with the pools it needs, priced on the button that buys them.
  *
  * The password is required because a box runs its own Merkur daemon, and a
  * daemon can only be authorized by the user root key — which is derived from
@@ -37,7 +45,7 @@ import { createSubmission, DONE, refused } from '../lib/submission';
  */
 
 interface Props {
-  access: BoxAccess | null;
+  billing: BillingSource;
   controls: OverlayControls;
   onCreate(
     boxId: string,
@@ -46,7 +54,8 @@ interface Props {
     secretProfileId: string | null,
     password: string,
   ): Promise<boolean>;
-  onJoinWaitlist(): Promise<boolean>;
+  /** Leaves the dialog for Settings → Billing. */
+  onOpenBilling(): void;
   snapshots: BoxSnapshotsSource;
   secrets: SecretProfilesSource;
 }
@@ -62,6 +71,7 @@ const BOX_NAME_PATTERN = /^[a-z][a-z0-9-]{0,62}$/;
 
 const DESCRIPTION_ID = 'create-box-description';
 const SIZE_REASON_ID = 'create-box-size-reason';
+const POOL_ROOM_ID = 'create-box-pool-room';
 const ERROR_ID = 'create-box-error';
 
 const FORM_DESCRIPTION =
@@ -71,7 +81,8 @@ const BOX_NAME_ERROR = 'Use 1-63 characters of a-z, 0-9 or -, starting with a le
 const PASSWORD_REQUIRED_ERROR = 'Enter your Merkur password.';
 const CREATE_FAILED_ERROR =
   'Could not create the box. The name may be taken, the host at capacity, or the password wrong.';
-const WAITLIST_FAILED_ERROR = 'Could not join the waitlist. Try again.';
+const POOLS_REFUSED_ERROR = 'The payment for the pools did not go through, so no box was made.';
+const POOLS_FAILED_ERROR = 'Could not add the pools. Nothing was charged; try again.';
 
 const ADJECTIVES = [
   'amber',
@@ -122,7 +133,7 @@ function suggestBoxName(): string {
  * Focuses a branch's own control when it replaces the branch that held focus.
  *
  * The overlay host focuses the nominated control once, when the dialog opens.
- * The access answer arriving, or joining the waitlist, swaps the content
+ * The plan's answer arriving (an account without pools) swaps the content
  * later and unmounts the control focus was on, which leaves focus on the page
  * behind a modal. At open, focus is still on whatever opened the dialog, and
  * the host's own autofocus follows, so this leaves it alone.
@@ -133,87 +144,48 @@ function claimFocus(target: HTMLElement): void {
   if (active === null || active === document.body || active === dialog) target.focus();
 }
 
-const CreateBoxDialog: Component<Props> = (props) => (
-  <Switch>
-    {/* One branch for checking and approved, so the answer arriving keeps
-        the form, its fields and its focus exactly where they are. */}
-    <Match when={props.access === null || props.access.status === 'approved'}>
-      <CreateBoxForm
-        checking={props.access === null}
-        controls={props.controls}
-        onCreate={props.onCreate}
-        snapshots={props.snapshots}
-        secrets={props.secrets}
-      />
-    </Match>
-    <Match when={props.access?.status === 'waitlisted'}>
-      <BoxAccessNotice
-        title="You're on the waitlist"
-        body="Boxes open for this account once an operator approves it. The waitlist records nothing beyond the account itself, so check back here."
-        controls={props.controls}
-      />
-    </Match>
-    <Match when={props.access?.status === 'none'}>
-      <JoinWaitlist controls={props.controls} onJoin={props.onJoinWaitlist} />
-    </Match>
-  </Switch>
-);
+/** Whether a plan holds pools at all: Ultra, an operator, or not known yet. */
+function holdsPools(view: BillingResponse | null): boolean {
+  return view === null || view.unlimited || view.plan === 'ultra';
+}
 
-const BoxAccessNotice: Component<{
-  readonly title: string;
-  readonly body: string;
-  readonly controls: OverlayControls;
-}> = (props) => {
-  let closeEl!: HTMLButtonElement;
-  onSettled(() => claimFocus(closeEl));
-
+const CreateBoxDialog: Component<Props> = (props) => {
+  const billing = createBilling(() => props.billing);
   return (
-    <div class="dialog">
-      <div class="flex flex-col gap-[5px]">
-        <h2
-          id="create-box-title"
-          class="text-[16px] font-semibold leading-[1.35] tracking-[-0.018em] text-ink"
-        >
-          {props.title}
-        </h2>
-        <p id={DESCRIPTION_ID} class="text-[12.5px] leading-[1.55] text-meta">
-          {props.body}
-        </p>
-      </div>
-      <div class="flex justify-end gap-2">
-        <button
-          ref={closeEl}
-          type="button"
-          onClick={() => props.controls.dismiss()}
-          class="btn-quiet"
-          {...{ [OVERLAY_AUTOFOCUS_ATTRIBUTE]: '' }}
-        >
-          Close
-        </button>
-      </div>
-    </div>
+    <Switch>
+      {/* One branch for checking and Ultra, so the answer arriving keeps the
+          form, its fields and its focus exactly where they are. */}
+      <Match when={holdsPools(billing.view())}>
+        <CreateBoxForm
+          checking={billing.view() === null}
+          billing={billing}
+          controls={props.controls}
+          onCreate={props.onCreate}
+          snapshots={props.snapshots}
+          secrets={props.secrets}
+        />
+      </Match>
+      <Match when={billing.view()}>
+        {(view) => (
+          <UltraNotice
+            available={view().available}
+            controls={props.controls}
+            onOpenBilling={props.onOpenBilling}
+          />
+        )}
+      </Match>
+    </Switch>
   );
 };
 
-const JoinWaitlist: Component<{
+/** What an account without pools sees: what Ultra is, and the way to it. */
+const UltraNotice: Component<{
+  readonly available: boolean;
   readonly controls: OverlayControls;
-  onJoin(): Promise<boolean>;
+  onOpenBilling(): void;
 }> = (props) => {
-  let joinEl!: HTMLButtonElement;
-  // On success the account's standing changes and the dialog becomes the
-  // waitlist notice by itself, which takes focus as it mounts; only a failure
-  // needs saying here.
-  const join = createSubmission(async () =>
-    (await props.onJoin()) ? DONE : refused(WAITLIST_FAILED_ERROR),
-  );
-  const pending = join.pending;
-  const error = (): string => join.failure() ?? '';
-  // A dialog busy with its request holds off being dismissed.
-  createEffect(pending, (busy) => {
-    props.controls.setBusy(busy);
-  });
-
-  onSettled(() => claimFocus(joinEl));
+  let actionEl!: HTMLButtonElement;
+  onSettled(() => claimFocus(actionEl));
 
   return (
     <div class="dialog">
@@ -222,59 +194,52 @@ const JoinWaitlist: Component<{
           id="create-box-title"
           class="text-[16px] font-semibold leading-[1.35] tracking-[-0.018em] text-ink"
         >
-          New box
+          Boxes come with Ultra
         </h2>
-        <MessageSlot
-          id={DESCRIPTION_ID}
-          errorId={ERROR_ID}
-          attempt={join.attempt()}
-          error={error()}
-          reserve={[WAITLIST_FAILED_ERROR]}
-          class="text-[12.5px] leading-[1.55] text-meta"
-        >
-          Boxes are sandboxes hosted for you, and they open account by account. Join the waitlist
-          and an operator approves this account; nothing beyond the account is recorded.
-        </MessageSlot>
+        <p id={DESCRIPTION_ID} class="text-[12.5px] leading-[1.55] text-meta">
+          Ultra is ${MONTHLY_USD.ultra} a month: {PLAN_MACHINES.ultra} of your own machines and one
+          pool, room for a Standard box or two Small ones. More pools are ${MONTHLY_USD.pool} a
+          month each.
+          {props.available ? '' : ' Plans are not on sale on this server.'}
+        </p>
       </div>
-
       <div class="flex justify-end gap-2">
-        <button
-          type="button"
-          // Refused while the request runs (`dismiss` holds off a busy
-          // dialog); unavailable rather than disabled.
-          aria-disabled={ariaBool(pending())}
-          onClick={() => props.controls.dismiss()}
-          class="btn-quiet"
+        <Show
+          when={props.available}
+          fallback={
+            <button
+              ref={actionEl}
+              type="button"
+              onClick={() => props.controls.dismiss()}
+              class="btn-quiet"
+              {...{ [OVERLAY_AUTOFOCUS_ATTRIBUTE]: '' }}
+            >
+              Close
+            </button>
+          }
         >
-          Cancel
-        </button>
-        <button
-          ref={joinEl}
-          type="button"
-          aria-busy={ariaBool(pending())}
-          aria-disabled={ariaBool(pending())}
-          onClick={() => {
-            if (!pending()) void join.submit();
-          }}
-          class="btn-primary"
-          {...{ [OVERLAY_AUTOFOCUS_ATTRIBUTE]: '' }}
-        >
-          <BusyLabel
-            busy={pending()}
-            idle="Join the waitlist"
-            pending="Joining…"
-            spinnerClass="h-3 w-3"
-            onFill
-          />
-        </button>
+          <button type="button" onClick={() => props.controls.dismiss()} class="btn-quiet">
+            Cancel
+          </button>
+          <button
+            ref={actionEl}
+            type="button"
+            onClick={() => props.onOpenBilling()}
+            class="btn-primary"
+            {...{ [OVERLAY_AUTOFOCUS_ATTRIBUTE]: '' }}
+          >
+            See plans
+          </button>
+        </Show>
       </div>
     </div>
   );
 };
 
 const CreateBoxForm: Component<{
-  /** The access answer is still on its way: read-only, and the description says so. */
+  /** The plan's answer is still on its way: read-only, and the description says so. */
   readonly checking: boolean;
+  readonly billing: Billing;
   readonly controls: OverlayControls;
   onCreate(
     boxId: string,
@@ -304,6 +269,7 @@ const CreateBoxForm: Component<{
   };
   const tooSmall = (choice: BoxSize): boolean =>
     BOX_SIZE_ORDER.indexOf(choice) < BOX_SIZE_ORDER.indexOf(smallest());
+  const poolsNeeded = (): number => poolsToAdd(props.billing.view(), size());
   const create = createSubmission(
     async (
       boxId: string,
@@ -311,10 +277,20 @@ const CreateBoxForm: Component<{
       snapshotId: string | null,
       secretProfileId: string | null,
       password: string,
-    ) =>
-      (await props.onCreate(boxId, chosen, snapshotId, secretProfileId, password))
+      addPools: number,
+    ) => {
+      // The pools are bought first: the server places the box only where the
+      // account's pools have room for it.
+      const view = props.billing.view();
+      if (addPools > 0 && view !== null) {
+        const added = await props.billing.setExtraPools(view.extraPools + addPools);
+        if (added.kind === 'refused') return refused(POOLS_REFUSED_ERROR);
+        if (added.kind === 'failed') return refused(POOLS_FAILED_ERROR);
+      }
+      return (await props.onCreate(boxId, chosen, snapshotId, secretProfileId, password))
         ? DONE
-        : refused(CREATE_FAILED_ERROR),
+        : refused(CREATE_FAILED_ERROR);
+    },
   );
   const pending = create.pending;
   const error = (): string => create.failure() ?? '';
@@ -354,10 +330,12 @@ const CreateBoxForm: Component<{
     // Clear the password from the DOM before the request; the approval workflow
     // wipes the derived root bytes on every exit.
     passwordInputEl.value = '';
-    void create.submit(boxId, size(), startFrom(), secretProfile(), password).then((answer) => {
-      if (answer.kind === 'done') props.controls.dismiss();
-      else passwordInputEl.focus();
-    });
+    void create
+      .submit(boxId, size(), startFrom(), secretProfile(), password, poolsNeeded())
+      .then((answer) => {
+        if (answer.kind === 'done') props.controls.dismiss();
+        else passwordInputEl.focus();
+      });
   }
 
   return (
@@ -380,6 +358,8 @@ const CreateBoxForm: Component<{
             BOX_NAME_ERROR,
             PASSWORD_REQUIRED_ERROR,
             CREATE_FAILED_ERROR,
+            POOLS_REFUSED_ERROR,
+            POOLS_FAILED_ERROR,
           ]}
           class="text-[12.5px] leading-[1.55] text-meta"
         >
@@ -486,6 +466,7 @@ const CreateBoxForm: Component<{
             {BOX_SIZE_LABEL[smallest()]} box or larger.
           </p>
         </Show>
+        <PoolRoom view={props.billing.view()} size={size()} needed={poolsNeeded()} />
       </fieldset>
 
       <label class="field-label">
@@ -525,7 +506,7 @@ const CreateBoxForm: Component<{
         >
           <BusyLabel
             busy={pending()}
-            idle="Create box"
+            idle={poolsNeeded() > 0 ? `Add ${pools(poolsNeeded())} and create` : 'Create box'}
             pending="Creating…"
             spinnerClass="h-3 w-3"
             onFill
@@ -537,6 +518,42 @@ const CreateBoxForm: Component<{
 };
 
 export default CreateBoxDialog;
+
+function pools(count: number): string {
+  return count === 1 ? '1 pool' : `${count} pools`;
+}
+
+/**
+ * The room the account's pools have, under the sizes: how much is used, or
+ * what a size that does not fit adds to the bill. Nothing for an operator, or
+ * before the plan's answer lands.
+ */
+const PoolRoom: Component<{
+  readonly view: BillingResponse | null;
+  readonly size: BoxSize;
+  readonly needed: number;
+}> = (props) => (
+  <Show when={props.view !== null && props.view.pools.total !== null ? props.view : undefined}>
+    {(view) => (
+      <p id={POOL_ROOM_ID} class="text-[11.5px] leading-[1.5] text-meta">
+        <Show
+          when={props.needed > 0}
+          fallback={
+            <>
+              {view().pools.used} of {view().pools.total}{' '}
+              {view().pools.total === 1 ? 'pool' : 'pools'} in use.
+            </>
+          }
+        >
+          A {BOX_SIZE_LABEL[props.size]} box needs{' '}
+          {props.needed === 1 ? 'one more pool' : `${props.needed} more pools`}: $
+          {MONTHLY_USD.pool * props.needed} a month, charged now for what is left of this billing
+          period.
+        </Show>
+      </p>
+    )}
+  </Show>
+);
 
 /** A labelled select whose first option is no choice at all. */
 const OptionalChoice: Component<{

@@ -6,7 +6,7 @@ import { createMigratedKyselyDatabase } from '../../db/migrate';
 import type { DatabaseSchema } from '../../db/types';
 import { createLogger } from '../../logger';
 import type { runServerProgram } from '../../runtime';
-import { BoxAccessServiceTag } from '../../services/box-access-service';
+import { insertTestSubscription } from '../../services/billing-test-fixture';
 import {
   BoxHostError,
   type BoxHostService,
@@ -63,7 +63,7 @@ describe('device routes', () => {
       let deleted = false;
       await db
         .insertInto('boxes')
-        .values({ id: 'exact-box', host_id: 'host-a', created_at: 0 })
+        .values({ id: 'exact-box', host_id: 'host-a', size: 'small', created_at: 0 })
         .onConflict((conflict) => conflict.column('id').doNothing())
         .execute();
       const app = deviceRoutesPlugin({
@@ -82,6 +82,7 @@ describe('device routes', () => {
             freeThreads: () => Effect.succeed(16),
             createLinked: () => Effect.die('unexpected create'),
             start: () => Effect.die('unexpected start'),
+            stop: () => Effect.die('unexpected stop'),
             saveSnapshot: () => Effect.die(new Error('unexpected saveSnapshot')),
             snapshots: () => Effect.die(new Error('unexpected snapshots')),
             removeSnapshot: () => Effect.die(new Error('unexpected removeSnapshot')),
@@ -115,6 +116,7 @@ describe('device routes', () => {
   });
 
   test('refuses a box name whose previous box is still queued for destruction', async () => {
+    await insertTestSubscription(db, 'user-1', { extraPools: 9 });
     const created: string[] = [];
     const app = deviceRoutesPlugin({
       deviceEventsLifetime: createDeviceEventsSseLifetime(),
@@ -133,6 +135,7 @@ describe('device routes', () => {
               return { boxId, hostId, sealedLinkCode: 'S'.repeat(40) };
             }),
           start: () => Effect.die('unexpected start'),
+          stop: () => Effect.die('unexpected stop'),
           saveSnapshot: () => Effect.die(new Error('unexpected saveSnapshot')),
           snapshots: () => Effect.die(new Error('unexpected snapshots')),
           removeSnapshot: () => Effect.die(new Error('unexpected removeSnapshot')),
@@ -215,6 +218,7 @@ describe('device routes', () => {
   });
 
   test('a new box goes to the open host with the most room that admits it, and records it', async () => {
+    await insertTestSubscription(db, 'user-1', { extraPools: 9 });
     const asked: string[] = [];
     const answers = new Map<string, 'capacity' | 'down' | 'ok'>();
     let open = ['host-a', 'host-b', 'host-c'];
@@ -248,6 +252,7 @@ describe('device routes', () => {
               );
         }),
       start: () => Effect.die('unexpected start'),
+      stop: () => Effect.die('unexpected stop'),
       saveSnapshot: () => Effect.die(new Error('unexpected saveSnapshot')),
       snapshots: () => Effect.die(new Error('unexpected snapshots')),
       removeSnapshot: () => Effect.die(new Error('unexpected removeSnapshot')),
@@ -296,6 +301,7 @@ describe('device routes', () => {
   });
 
   test('each host is sent only the request sealed to its own key, and named in the answer', async () => {
+    await insertTestSubscription(db, 'user-1', { extraPools: 9 });
     const sent: string[] = [];
     const app = boxApp({
       openHostIds: () => Effect.succeed(['host-a', 'host-b', 'host-c']),
@@ -306,6 +312,7 @@ describe('device routes', () => {
           return { boxId, hostId, sealedLinkCode: 'S'.repeat(40) };
         }),
       start: () => Effect.die('unexpected start'),
+      stop: () => Effect.die('unexpected stop'),
       saveSnapshot: () => Effect.die(new Error('unexpected saveSnapshot')),
       snapshots: () => Effect.die(new Error('unexpected snapshots')),
       removeSnapshot: () => Effect.die(new Error('unexpected removeSnapshot')),
@@ -340,11 +347,13 @@ describe('device routes', () => {
   });
 
   test('the hosts list serves every open host with its certified link key', async () => {
+    await insertTestSubscription(db, 'user-1', { extraPools: 9 });
     const app = boxApp({
       openHostIds: () => Effect.succeed(['host-a', 'host-c']),
       freeThreads: () => Effect.die('unexpected freeThreads'),
       createLinked: () => Effect.die('unexpected create'),
       start: () => Effect.die('unexpected start'),
+      stop: () => Effect.die('unexpected stop'),
       saveSnapshot: () => Effect.die(new Error('unexpected saveSnapshot')),
       snapshots: () => Effect.die(new Error('unexpected snapshots')),
       removeSnapshot: () => Effect.die(new Error('unexpected removeSnapshot')),
@@ -529,6 +538,7 @@ function makeRunServerProgram(
     freeThreads: () => Effect.succeed(16),
     createLinked: () => Effect.die('unexpected create'),
     start: () => Effect.die('unexpected start'),
+    stop: () => Effect.die('unexpected stop'),
     saveSnapshot: () => Effect.die(new Error('unexpected saveSnapshot')),
     snapshots: () => Effect.die(new Error('unexpected snapshots')),
     removeSnapshot: () => Effect.die(new Error('unexpected removeSnapshot')),
@@ -542,11 +552,6 @@ function makeRunServerProgram(
   };
   const layer = Layer.mergeAll(
     Layer.succeed(DatabaseService, db),
-    Layer.succeed(BoxAccessServiceTag, {
-      access: () => Effect.die('unexpected access'),
-      join: () => Effect.die('unexpected join'),
-      requireApproved: () => Effect.void,
-    }),
     Layer.succeed(DeviceServiceTag, deviceService),
     Layer.succeed(BoxHostServiceTag, boxHost),
     Layer.succeed(DeviceEventsServiceTag, deviceEvents),

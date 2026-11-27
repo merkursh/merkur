@@ -45,7 +45,7 @@ async function insertBox(userId: string) {
     .execute();
   await db
     .insertInto('boxes')
-    .values({ id: 'owned-box', host_id: 'host-a', created_at: 0 })
+    .values({ id: 'owned-box', host_id: 'host-a', size: 'small', created_at: 0 })
     .onConflict((conflict) => conflict.column('id').doNothing())
     .execute();
 }
@@ -112,6 +112,7 @@ describe('account deletion sweep', () => {
           freeThreads: () => Effect.succeed(16),
           createLinked: unexpected('createLinked'),
           start: unexpected('start'),
+          stop: unexpected('stop'),
           saveSnapshot: () => Effect.die(new Error('unexpected saveSnapshot')),
           snapshots: () => Effect.die(new Error('unexpected snapshots')),
           removeSnapshot: () => Effect.die(new Error('unexpected removeSnapshot')),
@@ -159,6 +160,7 @@ describe('account deletion sweep', () => {
       freeThreads: () => Effect.succeed(16),
       createLinked: unexpected('createLinked'),
       start: unexpected('start'),
+      stop: unexpected('stop'),
       saveSnapshot: () => Effect.die(new Error('unexpected saveSnapshot')),
       snapshots: () => Effect.die(new Error('unexpected snapshots')),
       removeSnapshot: () => Effect.die(new Error('unexpected removeSnapshot')),

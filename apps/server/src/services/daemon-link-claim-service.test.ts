@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, test } from 'bun:test';
 import { createLinkToken, deriveSoftwareDaemonP256PublicKey, hashToken } from '@merkur/auth';
 import { type Device, reduceDeviceDelta } from '@merkur/shared';
-import { DaemonLinkClaimInspectResponse } from '@merkur/shared/api-schema';
+import { DaemonLinkClaimInspectResponse, PLAN_MACHINES } from '@merkur/shared/api-schema';
 import {
   createDaemonBinding,
   createDaemonLinkApproval,
@@ -22,6 +22,7 @@ import type { DatabaseSchema } from '../db/types';
 import { daemonLinkClaimRoutesPlugin } from '../http/routes/daemon-link-claim-routes';
 import { createLogger } from '../logger';
 import type { runServerProgram } from '../runtime';
+import { insertTestSubscription } from './billing-test-fixture';
 import {
   createDaemonLinkClaimService,
   DaemonLinkClaimError,
@@ -29,7 +30,7 @@ import {
 } from './daemon-link-claim-service';
 import { DeviceEventsServiceTag } from './device-events-service';
 import { createDeviceService, DeviceServiceTag } from './device-service';
-import { MAX_LINKED_MACHINES, readMachineUsage } from './machine-usage';
+import { readMachineUsage } from './machine-usage';
 
 const ORIGIN = 'https://merkur.test';
 const HMAC_SECRET = 'link-claim-test-secret';
@@ -495,10 +496,27 @@ describe('DaemonLinkClaimService', () => {
     }
 
     test('refuses a machine beyond the limit and leaves its claim pending', async () => {
-      expect(MAX_LINKED_MACHINES).toBe(3);
+      expect(PLAN_MACHINES.free).toBe(3);
       for (const id of ['machine-1', 'machine-2', 'machine-3']) await insertMachine(id);
       expect(await claimAndApprove('claim-4', 'machine-4')).toBe('machine_limit_reached');
       expect(await claimState('claim-4')).toBe('pending');
+    });
+
+    test("the limit is the plan's while its subscription entitles, and free's after", async () => {
+      for (let index = 1; index <= PLAN_MACHINES.pro - 1; index += 1) {
+        await insertMachine(`machine-${index}`);
+      }
+      await insertTestSubscription(db, 'user-1', { plan: 'pro', status: 'past_due' });
+      expect((await readMachineUsage(db, 'user-1', Date.now())).machineUsage).toEqual({
+        used: PLAN_MACHINES.pro - 1,
+        limit: PLAN_MACHINES.pro,
+      });
+      expect(await claimAndApprove('claim-10', 'machine-10')).toBeNull();
+      expect(await claimAndApprove('claim-11', 'machine-11')).toBe('machine_limit_reached');
+      await db.updateTable('subscriptions').set({ status: 'canceled' }).execute();
+      expect((await readMachineUsage(db, 'user-1', Date.now())).machineUsage.limit).toBe(
+        PLAN_MACHINES.free,
+      );
     });
 
     test('never counts boxes, whether linked or being linked', async () => {

@@ -1,0 +1,378 @@
+import { parseJson } from '@merkur/shared/parsing';
+import { compileCheck } from '@merkur/shared/schema-check';
+import { Data, Effect, Redacted } from 'effect';
+import { t } from 'elysia';
+import type { Static } from 'typebox';
+
+import type { PaddleConfig } from '../config';
+
+/**
+ * Paddle Billing's API, as much of it as billing uses.
+ *
+ * Every answer is checked against the fields read from it before anything is
+ * taken from it, and reduced to the shape below: the rest of the server never
+ * sees Paddle's own objects. A call that fails, times out or answers something
+ * unexpected is a `PaddleError` naming the operation and, when Paddle sent
+ * one, its error code.
+ */
+
+/** Paddle refuses work after this, and a webhook must be answered within five seconds. */
+const PADDLE_TIMEOUT = '8 seconds';
+
+export class PaddleError extends Data.TaggedError('PaddleError')<{
+  readonly operation: string;
+  readonly status: number | null;
+  /** Paddle's own error code (`transaction_status_must_be…`), when it sent one. */
+  readonly code: string | null;
+  readonly message: string;
+}> {}
+
+export interface PaddleItem {
+  readonly priceId: string;
+  readonly quantity: number;
+}
+
+export type PaddleSubscriptionStatus = 'active' | 'trialing' | 'past_due' | 'paused' | 'canceled';
+
+export interface PaddleSubscription {
+  readonly id: string;
+  readonly status: PaddleSubscriptionStatus;
+  readonly customerId: string;
+  /** Active items only: one a scheduled change removes is still billed until it applies. */
+  readonly items: readonly PaddleItem[];
+  readonly firstBilledAt: number | null;
+  readonly periodEndsAt: number | null;
+  /** When a scheduled cancellation takes effect. */
+  readonly cancelAt: number | null;
+  readonly canceledAt: number | null;
+  /** Paddle's own last change to it, which orders what the server stores. */
+  readonly updatedAt: number;
+}
+
+export interface PaddleTransaction {
+  readonly id: string;
+  readonly status: string;
+  readonly subscriptionId: string | null;
+  /** Brand, last four and expiry of the card it was paid with, or null without one. */
+  readonly card: string | null;
+}
+
+export interface PaddleClient {
+  /** Opens a checkout for these items; the answer is its id and the page that collects payment. */
+  createCheckout(
+    items: readonly PaddleItem[],
+    userId: string,
+  ): Effect.Effect<{ readonly id: string; readonly url: string }, PaddleError>;
+  getTransaction(transactionId: string): Effect.Effect<PaddleTransaction, PaddleError>;
+  /** Cancels a checkout nobody has paid. Paddle refuses once it is paid. */
+  cancelTransaction(transactionId: string): Effect.Effect<void, PaddleError>;
+  refundTransaction(transactionId: string): Effect.Effect<void, PaddleError>;
+  getSubscription(subscriptionId: string): Effect.Effect<PaddleSubscription, PaddleError>;
+  /**
+   * Replaces the subscription's items, charging or crediting the difference
+   * now. A charge that fails leaves the subscription as it was.
+   */
+  replaceItems(
+    subscriptionId: string,
+    items: readonly PaddleItem[],
+  ): Effect.Effect<PaddleSubscription, PaddleError>;
+  cancelSubscription(
+    subscriptionId: string,
+    effective: 'immediately' | 'next_billing_period',
+  ): Effect.Effect<PaddleSubscription, PaddleError>;
+  /** A signed link into Paddle's customer portal: invoices, payment method, cancelling. */
+  portalUrl(customerId: string, subscriptionId: string): Effect.Effect<string, PaddleError>;
+}
+
+// RFC 3339, as Paddle writes every time.
+const Timestamp = t.String({ pattern: '^\\d{4}-\\d{2}-\\d{2}T' });
+const NullableTimestamp = t.Union([Timestamp, t.Null()]);
+
+const SubscriptionEntity = t.Object({
+  id: t.String({ pattern: '^sub_[a-z0-9]+$' }),
+  status: t.Union([
+    t.Literal('active'),
+    t.Literal('trialing'),
+    t.Literal('past_due'),
+    t.Literal('paused'),
+    t.Literal('canceled'),
+  ]),
+  customer_id: t.String({ pattern: '^ctm_[a-z0-9]+$' }),
+  items: t.Array(
+    t.Object({
+      status: t.String(),
+      quantity: t.Integer({ minimum: 0 }),
+      price: t.Object({ id: t.String({ pattern: '^pri_[a-z0-9]+$' }) }),
+    }),
+  ),
+  first_billed_at: NullableTimestamp,
+  canceled_at: NullableTimestamp,
+  updated_at: Timestamp,
+  current_billing_period: t.Union([t.Object({ ends_at: Timestamp }), t.Null()]),
+  scheduled_change: t.Union([t.Object({ action: t.String(), effective_at: Timestamp }), t.Null()]),
+});
+
+const isSubscriptionAnswer = compileCheck(t.Object({ data: SubscriptionEntity }));
+
+const isTransactionAnswer = compileCheck(
+  t.Object({
+    data: t.Object({
+      id: t.String({ pattern: '^txn_[a-z0-9]+$' }),
+      status: t.String(),
+      subscription_id: t.Union([t.String({ pattern: '^sub_[a-z0-9]+$' }), t.Null()]),
+      checkout: t.Union([t.Object({ url: t.Union([t.String(), t.Null()]) }), t.Null()]),
+      payments: t.Array(
+        t.Object({
+          status: t.String(),
+          method_details: t.Union([
+            t.Object({
+              type: t.String(),
+              card: t.Union([
+                t.Object({
+                  type: t.String(),
+                  last4: t.String(),
+                  expiry_month: t.Integer(),
+                  expiry_year: t.Integer(),
+                }),
+                t.Null(),
+              ]),
+            }),
+            t.Null(),
+          ]),
+        }),
+      ),
+    }),
+  }),
+);
+
+const isPortalAnswer = compileCheck(
+  t.Object({
+    data: t.Object({
+      urls: t.Object({ general: t.Object({ overview: t.String({ pattern: '^https://' }) }) }),
+    }),
+  }),
+);
+
+const isErrorAnswer = compileCheck(
+  t.Object({ error: t.Object({ code: t.String(), detail: t.String() }) }),
+);
+
+/** A time Paddle wrote that does not parse: the answer is not one billing can store. */
+const UNREADABLE = Symbol('unreadable');
+
+/** Milliseconds since the epoch, null for no time, or UNREADABLE. */
+function toMillis(value: string | null): number | null | typeof UNREADABLE {
+  if (value === null) return null;
+  const millis = Date.parse(value);
+  return Number.isFinite(millis) ? millis : UNREADABLE;
+}
+
+/** The subscription as billing reads it, or null when a time in it does not parse. */
+function toSubscription(entity: Static<typeof SubscriptionEntity>): PaddleSubscription | null {
+  const updatedAt = toMillis(entity.updated_at);
+  const firstBilledAt = toMillis(entity.first_billed_at);
+  const periodEndsAt = toMillis(entity.current_billing_period?.ends_at ?? null);
+  const canceledAt = toMillis(entity.canceled_at);
+  const cancelAt = toMillis(
+    entity.scheduled_change?.action === 'cancel' ? entity.scheduled_change.effective_at : null,
+  );
+  if (
+    updatedAt === null ||
+    updatedAt === UNREADABLE ||
+    firstBilledAt === UNREADABLE ||
+    periodEndsAt === UNREADABLE ||
+    canceledAt === UNREADABLE ||
+    cancelAt === UNREADABLE
+  ) {
+    return null;
+  }
+  return {
+    id: entity.id,
+    status: entity.status,
+    customerId: entity.customer_id,
+    items: entity.items
+      .filter((item) => item.status === 'active')
+      .map((item) => ({ priceId: item.price.id, quantity: item.quantity })),
+    firstBilledAt,
+    periodEndsAt,
+    cancelAt,
+    canceledAt,
+    updatedAt,
+  };
+}
+
+/** Paddle's answer to one call: its status and body, parsed and not yet checked. */
+interface PaddleAnswer {
+  readonly operation: string;
+  readonly status: number;
+  readonly body: ReturnType<typeof parseJson>;
+}
+
+function unexpected(answer: PaddleAnswer): PaddleError {
+  return new PaddleError({
+    operation: answer.operation,
+    status: answer.status,
+    code: null,
+    message: 'unexpected answer',
+  });
+}
+
+function refusal(answer: PaddleAnswer): PaddleError {
+  const { body } = answer;
+  return new PaddleError({
+    operation: answer.operation,
+    status: answer.status,
+    code: isErrorAnswer(body) ? body.error.code : null,
+    message: isErrorAnswer(body) ? body.error.detail : `HTTP ${answer.status}`,
+  });
+}
+
+function decodeSubscription(answer: PaddleAnswer): Effect.Effect<PaddleSubscription, PaddleError> {
+  const { body } = answer;
+  const subscription = isSubscriptionAnswer(body) ? toSubscription(body.data) : null;
+  return subscription === null ? Effect.fail(unexpected(answer)) : Effect.succeed(subscription);
+}
+
+function decodeTransaction(answer: PaddleAnswer): Effect.Effect<PaddleTransaction, PaddleError> {
+  const { body } = answer;
+  if (!isTransactionAnswer(body)) return Effect.fail(unexpected(answer));
+  const paid = body.data.payments.find((payment) => payment.status === 'captured');
+  const card = paid?.method_details?.card ?? null;
+  return Effect.succeed({
+    id: body.data.id,
+    status: body.data.status,
+    subscriptionId: body.data.subscription_id,
+    card:
+      card === null ? null : `${card.type}:${card.last4}:${card.expiry_month}/${card.expiry_year}`,
+  });
+}
+
+export function createPaddleClient(config: PaddleConfig): PaddleClient {
+  const send = (
+    operation: string,
+    path: string,
+    init: { readonly method: string; readonly body?: object },
+  ): Effect.Effect<PaddleAnswer, PaddleError> =>
+    Effect.tryPromise({
+      try: async (signal) => {
+        const headers = new Headers({
+          authorization: `Bearer ${Redacted.value(config.apiKey)}`,
+          'paddle-version': '1',
+        });
+        if (init.body !== undefined) headers.set('content-type', 'application/json');
+        const response = await fetch(new URL(path, config.apiOrigin), {
+          method: init.method,
+          headers,
+          body: init.body === undefined ? undefined : JSON.stringify(init.body),
+          signal,
+        });
+        const answer: PaddleAnswer = {
+          operation,
+          status: response.status,
+          body: parseJson(await response.text()),
+        };
+        if (!response.ok) throw refusal(answer);
+        return answer;
+      },
+      catch: (cause) =>
+        cause instanceof PaddleError
+          ? cause
+          : new PaddleError({
+              operation,
+              status: null,
+              code: null,
+              message: cause instanceof Error ? cause.message : String(cause),
+            }),
+    }).pipe(
+      Effect.timeoutOrElse({
+        duration: PADDLE_TIMEOUT,
+        orElse: () =>
+          Effect.fail(
+            new PaddleError({ operation, status: null, code: null, message: 'timed out' }),
+          ),
+      }),
+    );
+
+  const items = (list: readonly PaddleItem[]) =>
+    list.map((item) => ({ price_id: item.priceId, quantity: item.quantity }));
+
+  return {
+    createCheckout: (list, userId) =>
+      send('create-checkout', '/transactions', {
+        method: 'POST',
+        // The account id is for people reading the dashboard. The server
+        // never reads it back: it binds by the transaction id it keeps.
+        body: {
+          items: items(list),
+          custom_data: { account: userId },
+          checkout: { url: config.checkoutUrl },
+        },
+      }).pipe(
+        Effect.flatMap((answer) => {
+          const { body } = answer;
+          if (!isTransactionAnswer(body)) return Effect.fail(unexpected(answer));
+          const url = body.data.checkout?.url ?? null;
+          // Only a checkout on the website's own page: the browser opens this URL.
+          return url !== null && url.startsWith(`${config.checkoutUrl}?_ptxn=${body.data.id}`)
+            ? Effect.succeed({ id: body.data.id, url })
+            : Effect.fail(unexpected(answer));
+        }),
+      ),
+
+    getTransaction: (transactionId) =>
+      send('get-transaction', `/transactions/${encodeURIComponent(transactionId)}`, {
+        method: 'GET',
+      }).pipe(Effect.flatMap(decodeTransaction)),
+
+    cancelTransaction: (transactionId) =>
+      send('cancel-transaction', `/transactions/${encodeURIComponent(transactionId)}`, {
+        method: 'PATCH',
+        body: { status: 'canceled' },
+      }).pipe(Effect.flatMap(decodeTransaction), Effect.asVoid),
+
+    refundTransaction: (transactionId) =>
+      send('refund', '/adjustments', {
+        method: 'POST',
+        body: {
+          action: 'refund',
+          type: 'full',
+          transaction_id: transactionId,
+          reason: 'Refund asked for within the refund window, or a payment no account holds',
+        },
+      }).pipe(Effect.asVoid),
+
+    getSubscription: (subscriptionId) =>
+      send('get-subscription', `/subscriptions/${encodeURIComponent(subscriptionId)}`, {
+        method: 'GET',
+      }).pipe(Effect.flatMap(decodeSubscription)),
+
+    replaceItems: (subscriptionId, list) =>
+      send('replace-items', `/subscriptions/${encodeURIComponent(subscriptionId)}`, {
+        method: 'PATCH',
+        body: {
+          items: items(list),
+          proration_billing_mode: 'prorated_immediately',
+          on_payment_failure: 'prevent_change',
+        },
+      }).pipe(Effect.flatMap(decodeSubscription)),
+
+    cancelSubscription: (subscriptionId, effective) =>
+      send('cancel-subscription', `/subscriptions/${encodeURIComponent(subscriptionId)}/cancel`, {
+        method: 'POST',
+        body: { effective_from: effective },
+      }).pipe(Effect.flatMap(decodeSubscription)),
+
+    portalUrl: (customerId, subscriptionId) =>
+      send('portal', `/customers/${encodeURIComponent(customerId)}/portal-sessions`, {
+        method: 'POST',
+        body: { subscription_ids: [subscriptionId] },
+      }).pipe(
+        Effect.flatMap((answer) => {
+          const { body } = answer;
+          return isPortalAnswer(body)
+            ? Effect.succeed(body.data.urls.general.overview)
+            : Effect.fail(unexpected(answer));
+        }),
+      ),
+  };
+}

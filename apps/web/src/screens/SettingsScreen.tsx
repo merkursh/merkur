@@ -10,6 +10,7 @@ import {
   onSettled,
   Switch,
 } from 'solid-js';
+import type { BillingSource } from '../app/billing';
 import type { BoxSnapshotsSource } from '../app/box-snapshots';
 import type { BrowserSessionsSource } from '../app/browser-sessions';
 import type { TelemetryConsentState } from '../app/createAppController';
@@ -33,6 +34,7 @@ import {
   type VirtualKeyboardPreferences,
 } from '../terminal/virtual-keyboard';
 import AccountSettings from './AccountSettings';
+import BillingSettings from './BillingSettings';
 import BoxSettings from './BoxSettings';
 import KeyboardPreferencesEditor from './KeyboardPreferencesEditor';
 import SecretSettings from './SecretSettings';
@@ -45,6 +47,7 @@ const TAB_LABEL: Record<SettingsTab, string> = {
   sessions: 'Sessions',
   boxes: 'Boxes',
   secrets: 'Secrets',
+  billing: 'Billing',
   account: 'Account',
 };
 
@@ -53,6 +56,7 @@ interface Props {
   readonly browserSessions: BrowserSessionsSource;
   readonly boxSnapshots: BoxSnapshotsSource;
   readonly secretProfiles: SecretProfilesSource;
+  readonly billing: BillingSource;
   /** Whether this screen's route is the one on show, so its keys are live. */
   readonly keysActive: boolean;
   readonly tab: SettingsTab;
@@ -323,6 +327,10 @@ const SettingsScreen: Component<Props> = (props) => {
 
           <Match when={props.tab === 'secrets'}>
             <SecretSettings source={props.secretProfiles} />
+          </Match>
+
+          <Match when={props.tab === 'billing'}>
+            <BillingSettings source={props.billing} />
           </Match>
 
           <Match when={props.tab === 'account'}>

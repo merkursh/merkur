@@ -10,10 +10,18 @@ export type Generated<T> =
     ? ColumnType<S, I | undefined, U>
     : ColumnType<T, T | undefined, T>;
 
-export interface BoxAccess {
-  decided_at: number | null;
-  requested_at: number;
-  status: string;
+export interface BillingCheckouts {
+  created_at: number;
+  plan: string;
+  transaction_id: string;
+  user_id: string;
+}
+
+export interface BillingRefunds {
+  card: string | null;
+  customer_id: string;
+  refunded_at: number;
+  subscription_id: string;
   user_id: string;
 }
 
@@ -53,6 +61,8 @@ export interface Boxes {
   created_at: number;
   host_id: string;
   id: string;
+  size: string;
+  user_id: string | null;
 }
 
 export interface BrowserDelegations {
@@ -212,6 +222,28 @@ export interface SnapshotRemovals {
   snapshot_id: string;
 }
 
+export interface SubscriptionCancellations {
+  refund_transaction_id: string | null;
+  requested_at: number;
+  subscription_id: string;
+}
+
+export interface Subscriptions {
+  boxes_stopped_at: number | null;
+  cancel_at: number | null;
+  customer_id: string;
+  ended_at: number | null;
+  extra_pools: number;
+  first_billed_at: number | null;
+  first_transaction_id: string;
+  paddle_updated_at: number;
+  period_ends_at: number | null;
+  plan: string;
+  status: string;
+  subscription_id: string;
+  user_id: string;
+}
+
 export interface Users {
   created_at: number;
   deletion_scheduled_at: number | null;
@@ -231,7 +263,8 @@ export interface Users {
 }
 
 export interface DB {
-  box_access: BoxAccess;
+  billing_checkouts: BillingCheckouts;
+  billing_refunds: BillingRefunds;
   box_hosts: BoxHosts;
   box_removals: BoxRemovals;
   box_snapshots: BoxSnapshots;
@@ -252,5 +285,7 @@ export interface DB {
   refresh_tokens: RefreshTokens;
   secret_profiles: SecretProfiles;
   snapshot_removals: SnapshotRemovals;
+  subscription_cancellations: SubscriptionCancellations;
+  subscriptions: Subscriptions;
   users: Users;
 }

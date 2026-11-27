@@ -177,6 +177,7 @@ const App: Component = () => {
                 browserSessions={controller.browserSessions}
                 boxSnapshots={controller.boxSnapshots}
                 secretProfiles={controller.secretProfiles}
+                billing={controller.billing}
                 keysActive={controller.isSettings()}
                 tab={controller.settingsTab()}
                 tabs={SETTINGS_TABS}
@@ -246,7 +247,7 @@ const App: Component = () => {
           app, not to the screen that happened to open it, and its lifetime must
           not be tied to that screen staying mounted. */}
       <OverlayHost
-        boxAccess={controller.boxAccess()}
+        billing={controller.billing}
         overlays={controller.overlays()}
         devices={controller.devices()}
         commands={shellCommands(controller)}
@@ -256,7 +257,7 @@ const App: Component = () => {
         onCreateBox={controller.onCreateBox}
         boxSnapshots={controller.boxSnapshots}
         secretProfiles={controller.secretProfiles}
-        onJoinBoxWaitlist={controller.onJoinBoxWaitlist}
+        onOpenBilling={() => controller.onOpenSettings('billing')}
         onRename={controller.onDeviceRename}
         telemetryChoicePending={controller.telemetryChoicePending()}
         telemetryChoiceFailed={controller.telemetryChoiceFailed()}

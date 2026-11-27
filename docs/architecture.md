@@ -16,7 +16,7 @@ neither. Everything else in the design follows from keeping that boundary intact
 | --- | --- | --- |
 | Browser app | `apps/web` | The SolidJS interface. The main thread owns UI and input; dedicated workers own transport, the terminal, and telemetry. |
 | Terminal client | `apps/tui` | `merkur-tui`, opened by bare `merkur`. The UI reactor owns input, presentation and ANSI composition; each tab has a transport reactor for the shared Rust session, with a lazy graphics worker for host rasters. |
-| Application server | `apps/server` | OPAQUE authentication, device links, presence, session issuance, push, installer delivery, box hosts, STUN tickets, and telemetry relay. Bun, Elysia, Effect, libSQL, Redis. |
+| Application server | `apps/server` | OPAQUE authentication, device links, presence, session issuance, push, installer delivery, box hosts, Paddle billing, STUN tickets, and telemetry relay. Bun, Elysia, Effect, libSQL, Redis. |
 | Daemon CLI | `apps/daemon` | Dispatches terminal-client commands and daemon management. `merkur daemon` supervises the dataplane and keeps the control link to the server. |
 | Dataplane | `apps/daemon/dataplane` | The Rust process that owns the PTY, WebTransport, peer authentication, display encoding, acknowledgement and resync, forward error correction, input decoding, and NAT traversal. |
 | Edge | `apps/edge` | A blind Rust WebTransport relay. It forwards sealed frames between a client and a daemon and cannot read them. |

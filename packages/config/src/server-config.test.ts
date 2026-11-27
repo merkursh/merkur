@@ -121,6 +121,46 @@ describe('server config', () => {
     expect(config.boxHostTimeoutMs).toBe(9000);
   });
 
+  test('billing is a whole Paddle group in one environment, or off', async () => {
+    expect((await loadConfig({})).billing).toBeUndefined();
+    const sandbox = {
+      SITE_ORIGIN: 'https://merkur.test',
+      // Built from parts: no literal in the tree has the shape of a real key.
+      PADDLE_API_KEY: ['pdl', 'sdbx', 'apikey', 'test', 'only'].join('_'),
+      PADDLE_WEBHOOK_SECRET: ['pdl', 'ntfset', 'test', 'only', 'secret'].join('_'),
+      PADDLE_CLIENT_TOKEN: `test_${'a'.repeat(27)}`,
+      PADDLE_PRICE_PRO: `pri_${'1'.repeat(26)}`,
+      PADDLE_PRICE_ULTRA: `pri_${'2'.repeat(26)}`,
+      PADDLE_PRICE_POOL: `pri_${'3'.repeat(26)}`,
+    };
+    const billing = (await loadConfig(sandbox)).billing;
+    expect(billing?.environment).toBe('sandbox');
+    expect(billing?.apiOrigin).toBe('https://sandbox-api.paddle.com');
+    expect(billing?.checkoutUrl).toBe('https://merkur.test/pay');
+    expect(billing?.prices).toEqual({
+      pro: sandbox.PADDLE_PRICE_PRO,
+      ultra: sandbox.PADDLE_PRICE_ULTRA,
+      pool: sandbox.PADDLE_PRICE_POOL,
+    });
+    const live = await loadConfig({
+      ...sandbox,
+      PADDLE_API_KEY: sandbox.PADDLE_API_KEY.replace('sdbx', 'live'),
+      PADDLE_CLIENT_TOKEN: `live_${'a'.repeat(27)}`,
+    });
+    expect(live.billing?.apiOrigin).toBe('https://api.paddle.com');
+    for (const [field, change] of [
+      ['PADDLE_WEBHOOK_SECRET', { PADDLE_WEBHOOK_SECRET: undefined }],
+      ['PADDLE_API_KEY', { PADDLE_API_KEY: 'sk_test_not_paddle' }],
+      ['PADDLE_CLIENT_TOKEN', { PADDLE_CLIENT_TOKEN: `live_${'a'.repeat(27)}` }],
+      ['PADDLE_CLIENT_TOKEN', { PADDLE_CLIENT_TOKEN: 'test_short' }],
+      ['PADDLE_PRICE_PRO', { PADDLE_PRICE_PRO: 'price_pro' }],
+      ['PADDLE_PRICE_POOL', { PADDLE_PRICE_POOL: sandbox.PADDLE_PRICE_PRO }],
+      ['SITE_ORIGIN', { SITE_ORIGIN: undefined }],
+    ] as const) {
+      await expect(loadConfig({ ...sandbox, ...change })).rejects.toThrow(field);
+    }
+  });
+
   test('a web-push contact is absent, a mailto: address, or an HTTPS URL', async () => {
     expect((await loadConfig({})).webPushContact).toBeUndefined();
     for (const contact of ['mailto:admin@merkur.test', 'https://merkur.test/contact']) {

@@ -499,12 +499,15 @@ function sample(schema: JsonRecord): unknown {
     case 'string': {
       // The shortest run of `A`, then of `a`, TypeBox accepts: a pattern's bounds are in its
       // own text, and ids minted as lowercase (snapshots, secret profiles) take only the
-      // second. A release tag is the one pattern of the contract no such run meets.
+      // second. A release tag, a Paddle page and Paddle's client token are the patterns of
+      // the contract no such run meets.
       const lengths = [1, 0, ...counts(schema).flatMap((count) => [count, count + 1])];
       const text = [
         ...lengths.map((length) => 'A'.repeat(length)),
         ...lengths.map((length) => 'a'.repeat(length)),
         'v1.2.3',
+        'https://merkur.test/pay?_ptxn=txn_1',
+        `test_${'a'.repeat(27)}`,
       ].find((run) => Value.Check(schema, run));
 
       if (text === undefined) throw new Error(`schema-check.test: no sample for ${shown(schema)}`);

@@ -486,9 +486,12 @@ no boxes. Before a create, the browser reads `GET /api/boxes/hosts` (every open 
 snapshot's host), verifies each certificate, and sends one link request per certified host;
 placement asks only hosts it has a request for, and the answer names the host that made the box.
 
-`boxes` records the host of every box, written before that host is asked to create it and
-deleted once the host confirms the box gone, so a box is started, saved and destroyed on the one
-host that has it, and a box with no row is on no host. A new box goes to the open host with the
+`boxes` records the host of every box, its account and its size, written before that host is
+asked to create it and deleted once the host confirms the box gone, so a box is started, saved
+and destroyed on the one host that has it, and a box with no row is on no host. The write is
+also the pool check: it inserts nothing unless the box fits in what the account's plan holds
+(Ultra's one pool plus extra pools; a Small box takes half a pool, a Large two; an operator
+account no limit), and the create answers `box_pools_required`. A new box goes to the open host with the
 most unreserved threads, as each reports them at that moment (`GET /capacity`; ties keep the
 order hosts were added in), so boxes spread and each keeps room to burst. A host refuses with
 `box_capacity` before creating anything, and the next one is asked; when every host refuses, so
@@ -512,8 +515,8 @@ and keeps its name until its host confirms it gone. The server makes these calls
 
 An account's snapshots are rows in `box_snapshots`: name (unique per account), the size of the
 box they came from, and `bytes`, the stored stream's length as the host measured it at save,
-which the allowance sums (`SNAPSHOTS_PER_POOL` and `SNAPSHOT_BYTES_PER_POOL` per pool; an
-account approved for boxes has one pool, an operator account no limit). Saves are serialized per
+which the allowance sums (`SNAPSHOTS_PER_POOL` and `SNAPSHOT_BYTES_PER_POOL` per pool of the
+account's plan; an operator account no limit). Saves are serialized per
 account, so two at once cannot both fit the same room, and a save reserves its row before it
 asks the host, counted at the whole room offered: a save that fails, is abandoned or outlives the
 process turns its reservation into a queued deletion, so the host never keeps a snapshot no
@@ -550,6 +553,14 @@ queued for the next pass. `POST /api/boxes` answers `box_removal_pending` for a 
 the queue, so a new box cannot take a name whose removal is owed, and `box_name_taken` for a
 name any device row in any account still carries, so a row left behind when its box went (an
 unlink the host finished and the server did not) never shares its ID with a later box.
+
+Plans are sold through Paddle (`docs/security.md`, Billing). The server calls Paddle's API with
+`PADDLE_API_KEY` (sandbox or live, by the key's prefix) to open checkouts, change a subscription's
+items and refund, and Paddle posts its notifications to `POST /api/paddle/webhook`; each one makes
+the server read the subscription back from the API, so a notification lost for a while only delays
+what the Billing tab shows. A checkout opens on the website's `/pay` page, which reads Paddle.js's
+public token from `GET /api/billing/paddle`. Without the Paddle variables every account is on the
+free plan and only an operator account creates boxes.
 
 Starting or unlinking a box requires its box ID to identify exactly one linked daemon globally;
 sharing that ID within or across accounts makes it unsafe for either account to act on.

@@ -1,6 +1,6 @@
 import type { BoxSize } from '@merkur/shared/api-schema';
 import { Clock, Data, Effect, Result } from 'effect';
-import type { Kysely } from 'kysely';
+import { type Kysely, sql } from 'kysely';
 
 import { DatabaseService } from '../db/client';
 import type { DatabaseSchema } from '../db/types';
@@ -11,6 +11,7 @@ import {
   type CreatedBox,
 } from './box-host-service';
 import { BoxNameHeldError, queueBoxRemovals } from './box-removal';
+import { BoxPoolsError, boxFitsSql } from './entitlement';
 import { type InfrastructureError, infrastructureError } from './errors';
 
 /**
@@ -103,6 +104,8 @@ export function destroyBox(
 
 export interface PlacedBox {
   readonly boxId: string;
+  /** The account whose pools the box takes room in. */
+  readonly userId: string;
   readonly size: BoxSize;
   readonly linkToken: string;
   /**
@@ -160,7 +163,8 @@ export function createPlacedBox(
   | BoxHostError
   | BoxHostUnconfiguredError
   | BoxCapacityError
-  | BoxNameHeldError,
+  | BoxNameHeldError
+  | BoxPoolsError,
   DatabaseService | BoxHostServiceTag
 > {
   return Effect.gen(function* () {
@@ -180,17 +184,22 @@ export function createPlacedBox(
       return yield* new BoxHostUnconfiguredError({ operation: 'createLinked', hostId: null });
     }
     const now = yield* Clock.currentTimeMillis;
-    yield* Effect.tryPromise({
+    // The row takes the box's room in the account's pools from here on, so the
+    // check that it fits is this insert's own: two creates racing for the last
+    // room cannot both pass a count taken before either wrote.
+    const placed = yield* Effect.tryPromise({
       try: () =>
-        db
-          .insertInto('boxes')
-          .values({ id: box.boxId, host_id: first.hostId, created_at: now })
-          .execute(),
+        sql`INSERT INTO boxes (id, host_id, user_id, size, created_at)
+          SELECT ${box.boxId}, ${first.hostId}, ${box.userId}, ${box.size}, ${now}
+          WHERE ${boxFitsSql(box.userId, box.size)}`.execute(db),
       catch: (cause) =>
         cause instanceof Error && /UNIQUE constraint failed/.test(cause.message)
           ? new BoxNameHeldError({ boxId: box.boxId })
           : infrastructureError('box-placement', 'place')(cause),
     });
+    if (Number(placed.numAffectedRows ?? 0n) !== 1) {
+      return yield* new BoxPoolsError({ size: box.size });
+    }
 
     for (const { hostId, ciphertext } of candidates) {
       yield* Effect.tryPromise({

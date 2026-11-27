@@ -1,0 +1,141 @@
+import { BOX_SIZE_HALF_POOLS, type BoxSize, PLAN_MACHINES } from '@merkur/shared/api-schema';
+import { Data, Effect } from 'effect';
+import { type Expression, type Kysely, sql } from 'kysely';
+
+import type { DatabaseSchema } from '../db/types';
+import { type InfrastructureError, infrastructureError } from './errors';
+
+/**
+ * What an account's plan entitles it to, as SQL each limit is checked in.
+ *
+ * Every limit is evaluated inside the statement that would exceed it (the
+ * claim approval for machines, the box insert for pools), so two requests
+ * racing at a limit cannot both pass a count taken before either wrote. A
+ * subscription entitles while Paddle reports it `active` or `past_due`: a
+ * failed renewal keeps the plan through Paddle's retries, and anything else
+ * (cancelled, paused) is the free plan. Pools are counted in half pools, the
+ * size of a Small box. A privileged account (`users.privileged_at`) has no
+ * limit of either kind and is decided by the caller.
+ */
+
+/** Subscription statuses that entitle, as an SQL list. */
+const ENTITLED = sql`('active', 'past_due')`;
+
+/**
+ * The account a limit is read for: an id, or a column of the row a statement
+ * is on (`sql.ref('subscriptions.user_id')`). Each subquery names its own
+ * table under an alias, so an outer row's column is never shadowed by it.
+ */
+type Account = string | Expression<string>;
+
+/** The account's entitled paid plan, or null on the free plan. */
+export function entitledPlanSql(userId: Account) {
+  return sql<'pro' | 'ultra' | null>`(SELECT own_plan.plan FROM subscriptions AS own_plan
+    WHERE own_plan.user_id = ${userId} AND own_plan.status IN ${ENTITLED})`;
+}
+
+/** How many of its own machines the account may link. */
+export function machineLimitSql(userId: Account) {
+  return sql<number>`(CASE ${entitledPlanSql(userId)}
+    WHEN 'ultra' THEN ${PLAN_MACHINES.ultra}
+    WHEN 'pro' THEN ${PLAN_MACHINES.pro}
+    ELSE ${PLAN_MACHINES.free} END)`;
+}
+
+/** Half pools the account holds: Ultra's one, plus its extra pools. */
+export function poolHalvesSql(userId: Account) {
+  return sql<number>`coalesce((SELECT 2 * (1 + own_pools.extra_pools)
+    FROM subscriptions AS own_pools
+    WHERE own_pools.user_id = ${userId} AND own_pools.plan = 'ultra'
+      AND own_pools.status IN ${ENTITLED}), 0)`;
+}
+
+/** Half pools the account's boxes take, those being created included. */
+export function usedHalvesSql(userId: Account) {
+  return sql<number>`coalesce((SELECT sum(CASE own_box.size
+      WHEN 'small' THEN ${BOX_SIZE_HALF_POOLS.small}
+      WHEN 'standard' THEN ${BOX_SIZE_HALF_POOLS.standard}
+      ELSE ${BOX_SIZE_HALF_POOLS.large} END)
+    FROM boxes AS own_box WHERE own_box.user_id = ${userId}), 0)`;
+}
+
+export function privilegedSql(userId: Account) {
+  return sql<boolean>`EXISTS (SELECT 1 FROM users AS own_user
+    WHERE own_user.id = ${userId} AND own_user.privileged_at IS NOT NULL)`;
+}
+
+/** Whether the account's boxes all fit in its pools; an operator account's always do. */
+export function boxesFitSql(userId: Account) {
+  return sql<boolean>`(${privilegedSql(userId)}
+    OR ${usedHalvesSql(userId)} <= ${poolHalvesSql(userId)})`;
+}
+
+/** Whether a box of `size` fits in what the account's pools have left. */
+export function boxFitsSql(userId: string, size: BoxSize) {
+  return sql<boolean>`(${privilegedSql(userId)}
+    OR ${usedHalvesSql(userId)} + ${BOX_SIZE_HALF_POOLS[size]} <= ${poolHalvesSql(userId)})`;
+}
+
+/** The account's pools have no room for the box asked for, or it has no pools at all. */
+export class BoxPoolsError extends Data.TaggedError('BoxPoolsError')<{
+  readonly size: BoxSize | null;
+}> {}
+
+/**
+ * Refuses an account whose pools could not take a box of `size`, or with no
+ * pools at all when `size` is null, before any work is spent on the box. Only
+ * a first answer: the box insert checks again in its own statement.
+ */
+export function requireBoxRoom(
+  db: Kysely<DatabaseSchema>,
+  userId: string,
+  size: BoxSize | null,
+): Effect.Effect<void, BoxPoolsError | InfrastructureError> {
+  return Effect.gen(function* () {
+    const row = yield* Effect.tryPromise({
+      try: () =>
+        db
+          .selectNoFrom([
+            (size === null
+              ? sql<boolean>`(${privilegedSql(userId)} OR ${poolHalvesSql(userId)} > 0)`
+              : boxFitsSql(userId, size)
+            ).as('fits'),
+          ])
+          .executeTakeFirstOrThrow(),
+      catch: infrastructureError('entitlement', 'read-room'),
+    });
+    if (!row.fits) return yield* new BoxPoolsError({ size });
+  });
+}
+
+/**
+ * Refuses an account whose boxes no longer all fit its pools: a plan that
+ * lapsed, or one moved below what its boxes take. Starting a stopped box is
+ * refused then, so a lapsed account's boxes stay stopped.
+ */
+export function requireBoxesFit(
+  db: Kysely<DatabaseSchema>,
+  userId: string,
+): Effect.Effect<void, BoxPoolsError | InfrastructureError> {
+  return Effect.gen(function* () {
+    const row = yield* Effect.tryPromise({
+      try: () => db.selectNoFrom([boxesFitSql(userId).as('fits')]).executeTakeFirstOrThrow(),
+      catch: infrastructureError('entitlement', 'read-fit'),
+    });
+    if (!row.fits) return yield* new BoxPoolsError({ size: null });
+  });
+}
+
+/** The account's pools for its snapshot allowance; `null` is an operator account, unlimited. */
+export function accountPools(
+  db: Kysely<DatabaseSchema>,
+  userId: string,
+): Effect.Effect<number | null, InfrastructureError> {
+  return Effect.tryPromise({
+    try: () =>
+      db
+        .selectNoFrom([privilegedSql(userId).as('privileged'), poolHalvesSql(userId).as('halves')])
+        .executeTakeFirstOrThrow(),
+    catch: infrastructureError('entitlement', 'read-pools'),
+  }).pipe(Effect.map((row) => (row.privileged ? null : Number(row.halves) / 2)));
+}

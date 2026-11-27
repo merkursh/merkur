@@ -295,13 +295,6 @@
     "no-unknown-parameters": 1,
     "no-unsafe-dictionary-type": 2
   },
-  "apps/server/src/http/routes/box-access-routes.test.ts": {
-    "no-unknown-parameters": 1,
-    "require-safety-comment-for-type-assertion": 2
-  },
-  "apps/server/src/http/routes/box-access-routes.ts": {
-    "no-unknown-parameters": 1
-  },
   "apps/server/src/http/routes/box-waitlist-routes.test.ts": {
     "no-known-value-widening": 1,
     "no-unsafe-dictionary-type": 2,

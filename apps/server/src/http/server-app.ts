@@ -9,8 +9,8 @@ import { apiErrorPlugin } from './api-errors';
 import { readSignedBuildIdentity } from './build-identity';
 import { accountRoutesPlugin } from './routes/account-routes';
 import { authRoutesPlugin } from './routes/auth-routes';
-import { boxAccessRoutesPlugin } from './routes/box-access-routes';
-import { boxWaitlistCorsPlugin, boxWaitlistRoutesPlugin } from './routes/box-waitlist-routes';
+import { billingRoutesPlugin } from './routes/billing-routes';
+import { boxWaitlistRoutesPlugin, websiteCorsPlugin } from './routes/box-waitlist-routes';
 import { browserSessionRoutesPlugin } from './routes/browser-session-routes';
 import { daemonControlRoutesPlugin } from './routes/daemon-control-routes';
 import { daemonLinkClaimRoutesPlugin } from './routes/daemon-link-claim-routes';
@@ -75,8 +75,8 @@ export function createServerApp({
   // `observability/telemetry.ts`.
   const { website } = config;
   // Ahead of the error contract, so the website's CORS headers are on every
-  // answer the waitlist path gives, failures included.
-  if (website !== undefined) app.use(boxWaitlistCorsPlugin(website.origin));
+  // answer its paths give, failures included.
+  if (website !== undefined) app.use(websiteCorsPlugin(website.origin));
   const api = app
     // Register the shared error contract before the routes that inherit it.
     .use(apiErrorPlugin)
@@ -134,14 +134,7 @@ export function createServerApp({
         trustedProxyHops: config.trustedProxyHops,
       }),
     )
-    .use(
-      boxAccessRoutesPlugin({
-        runServerProgram,
-        authorizeRequest,
-        logger,
-        trustedProxyHops: config.trustedProxyHops,
-      }),
-    )
+    .use(billingRoutesPlugin({ runServerProgram, authorizeRequest, logger }))
     .use(snapshotRoutesPlugin({ runServerProgram, authorizeRequest, logger }))
     .use(secretProfileRoutesPlugin({ runServerProgram, authorizeRequest, logger }))
     .use(

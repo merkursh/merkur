@@ -1,0 +1,562 @@
+import { beforeEach, describe, expect, test } from 'bun:test';
+import { REFUND_WINDOW_MS } from '@merkur/shared/api-schema';
+import { Effect, Redacted, Result } from 'effect';
+import type { Kysely } from 'kysely';
+
+import type { PaddleConfig } from '../config';
+import { createMigratedKyselyDatabase } from '../db/migrate';
+import type { DatabaseSchema } from '../db/types';
+import { createLogger } from '../logger';
+import {
+  BillingError,
+  type BillingService,
+  createBillingService,
+  queueSubscriptionCancellation,
+} from './billing-service';
+import { insertTestBoxHosts } from './box-host-test-fixture';
+import {
+  type PaddleClient,
+  PaddleError,
+  type PaddleItem,
+  type PaddleSubscription,
+} from './paddle-client';
+
+const PRICES = {
+  pro: 'pri_pro00000000000000000000000',
+  ultra: 'pri_ultra000000000000000000000',
+  pool: 'pri_pool0000000000000000000000',
+} as const;
+
+const CONFIG: PaddleConfig = {
+  environment: 'sandbox',
+  apiOrigin: 'https://sandbox-api.paddle.com',
+  apiKey: Redacted.make('pdl_sdbx_apikey_test'),
+  webhookSecret: Redacted.make('pdl_ntfset_secret_for_tests'),
+  clientToken: `test_${'a'.repeat(27)}`,
+  prices: PRICES,
+  checkoutUrl: 'https://merkur.test/pay',
+};
+
+/** Paddle as far as billing reaches it: transactions, subscriptions, refunds. */
+interface FakePaddle {
+  readonly client: PaddleClient;
+  readonly transactions: Map<string, { status: string; subscriptionId: string | null }>;
+  readonly subscriptions: Map<string, PaddleSubscription>;
+  readonly refunded: string[];
+  /** Makes the next item change fail as a refused payment would. */
+  refuseNextChange: boolean;
+  /** Pays a checkout: Paddle completes it and creates its subscription. */
+  pay(transactionId: string, items: readonly PaddleItem[]): PaddleSubscription;
+}
+
+function fakePaddle(): FakePaddle {
+  const transactions = new Map<string, { status: string; subscriptionId: string | null }>();
+  const subscriptions = new Map<string, PaddleSubscription>();
+  const refunded: string[] = [];
+  let clock = 1_000;
+  /** Paddle's own clock: every change it makes is later than the last. */
+  const tick = () => {
+    clock += 1;
+    return clock;
+  };
+  let serial = 0;
+  const refused = (operation: string) =>
+    Effect.fail(new PaddleError({ operation, status: 400, code: 'refused', message: 'refused' }));
+  const fake: FakePaddle = {
+    transactions,
+    subscriptions,
+    refunded,
+    refuseNextChange: false,
+    pay(transactionId, items) {
+      serial += 1;
+      const subscription: PaddleSubscription = {
+        id: `sub_${serial}`,
+        status: 'active',
+        customerId: `ctm_${serial}`,
+        items,
+        firstBilledAt: Date.now(),
+        periodEndsAt: Date.now() + 30 * 86_400_000,
+        cancelAt: null,
+        canceledAt: null,
+        updatedAt: tick(),
+      };
+      subscriptions.set(subscription.id, subscription);
+      transactions.set(transactionId, { status: 'completed', subscriptionId: subscription.id });
+      return subscription;
+    },
+    client: {
+      createCheckout: () =>
+        Effect.sync(() => {
+          serial += 1;
+          const id = `txn_${serial}`;
+          transactions.set(id, { status: 'ready', subscriptionId: null });
+          return { id, url: `https://merkur.test/pay?_ptxn=${id}` };
+        }),
+      getTransaction: (id) => {
+        const transaction = transactions.get(id);
+        return transaction === undefined
+          ? refused('get-transaction')
+          : Effect.succeed({ id, ...transaction, card: 'visa:4242:12/2030' });
+      },
+      cancelTransaction: (id) =>
+        Effect.sync(() => {
+          const transaction = transactions.get(id);
+          if (transaction !== undefined) transaction.status = 'canceled';
+        }),
+      refundTransaction: (id) => Effect.sync(() => void refunded.push(id)),
+      getSubscription: (id) => {
+        const subscription = subscriptions.get(id);
+        return subscription === undefined
+          ? refused('get-subscription')
+          : Effect.succeed(subscription);
+      },
+      replaceItems: (id, items) => {
+        if (fake.refuseNextChange) {
+          fake.refuseNextChange = false;
+          return refused('replace-items');
+        }
+        const current = subscriptions.get(id);
+        if (current === undefined) return refused('replace-items');
+        const next = { ...current, items, updatedAt: tick() };
+        subscriptions.set(id, next);
+        return Effect.succeed(next);
+      },
+      cancelSubscription: (id) => {
+        const current = subscriptions.get(id);
+        if (current === undefined) return refused('cancel-subscription');
+        const next: PaddleSubscription = {
+          ...current,
+          status: 'canceled',
+          canceledAt: Date.now(),
+          updatedAt: tick(),
+        };
+        subscriptions.set(id, next);
+        return Effect.succeed(next);
+      },
+      portalUrl: (customerId) => Effect.succeed(`https://portal.test/${customerId}`),
+    },
+  };
+  return fake;
+}
+
+let db: Kysely<DatabaseSchema>;
+let paddle: FakePaddle;
+let billing: BillingService;
+
+async function addUser(id: string): Promise<void> {
+  await db
+    .insertInto('users')
+    .values({
+      id,
+      username: id,
+      opaque_registration_record: 'record',
+      root_public_key: 'root-public-key',
+      root_key_commitment: `${id}-commitment`,
+      root_epoch: 1,
+      root_envelope_nonce: 'nonce',
+      root_envelope_ciphertext: 'ciphertext',
+      created_at: 1,
+    })
+    .execute();
+}
+
+beforeEach(async () => {
+  db = await createMigratedKyselyDatabase<DatabaseSchema>(':memory:');
+  await insertTestBoxHosts(db);
+  await addUser('alice');
+  await addUser('bob');
+  paddle = fakePaddle();
+  billing = createBillingService({
+    db,
+    config: CONFIG,
+    paddle: paddle.client,
+    logger: createLogger('billing-test'),
+  });
+});
+
+const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromise(effect);
+const code = async (effect: Effect.Effect<unknown, unknown>) => {
+  const result = await Effect.runPromise(Effect.result(effect));
+  if (Result.isSuccess(result)) return 'ok';
+  return result.failure instanceof BillingError
+    ? result.failure.code
+    : result.failure instanceof PaddleError
+      ? 'paddle'
+      : 'other';
+};
+
+/** Alice opens a checkout for `plan`, pays it, and Paddle says so. */
+async function subscribe(plan: 'pro' | 'ultra', items?: readonly PaddleItem[]) {
+  const url = await run(billing.checkout('alice', plan));
+  const transactionId = new URL(url).searchParams.get('_ptxn') ?? '';
+  const subscription = paddle.pay(transactionId, items ?? [{ priceId: PRICES[plan], quantity: 1 }]);
+  await run(
+    billing.notify({ kind: 'subscription', subscriptionId: subscription.id, transactionId }),
+  );
+  return { transactionId, subscription };
+}
+
+async function addBox(id: string, size: 'small' | 'standard' | 'large', userId = 'alice') {
+  await db
+    .insertInto('boxes')
+    .values({ id, host_id: 'host-a', user_id: userId, size, created_at: 0 })
+    .execute();
+}
+
+describe('billing', () => {
+  test('a paid checkout binds its subscription to the account that opened it', async () => {
+    expect((await run(billing.read('alice'))).plan).toBe('free');
+    const { transactionId } = await subscribe('ultra');
+    const read = await run(billing.read('alice'));
+    expect(read.plan).toBe('ultra');
+    expect(read.pools).toEqual({ total: 1, used: 0 });
+    expect(read.machines.limit).toBe(25);
+    expect(read.refundUntil).not.toBeNull();
+    expect(
+      await db.selectFrom('subscriptions').select('first_transaction_id').executeTakeFirst(),
+    ).toEqual({ first_transaction_id: transactionId });
+    expect(await db.selectFrom('billing_checkouts').selectAll().execute()).toEqual([]);
+  });
+
+  test("a subscription no checkout of the server's created is bound to nobody", async () => {
+    // A checkout opened with the public token and someone else's id in its custom data.
+    paddle.transactions.set('txn_rogue', { status: 'ready', subscriptionId: null });
+    const subscription = paddle.pay('txn_rogue', [{ priceId: PRICES.ultra, quantity: 1 }]);
+    await run(
+      billing.notify({
+        kind: 'subscription',
+        subscriptionId: subscription.id,
+        transactionId: 'txn_rogue',
+      }),
+    );
+    expect(await db.selectFrom('subscriptions').selectAll().execute()).toEqual([]);
+    // Nobody holds it, so whoever paid is refunded and it ends, rather than renewing for nothing.
+    await run(billing.drainCancellations());
+    expect(paddle.refunded).toEqual(['txn_rogue']);
+    expect(paddle.subscriptions.get(subscription.id)?.status).toBe('canceled');
+    expect(await db.selectFrom('subscription_cancellations').selectAll().execute()).toEqual([]);
+  });
+
+  test('a subscription owed a refund as unbound, then bound beside it, is neither refunded nor cancelled', async () => {
+    const url = await run(billing.checkout('alice', 'ultra'));
+    const transactionId = new URL(url).searchParams.get('_ptxn') ?? '';
+    const subscription = paddle.pay(transactionId, [{ priceId: PRICES.ultra, quantity: 1 }]);
+    // The notification that lost the race found neither row and queued it.
+    await db
+      .insertInto('subscription_cancellations')
+      .values({
+        subscription_id: subscription.id,
+        refund_transaction_id: transactionId,
+        requested_at: 1,
+      })
+      .execute();
+    await run(
+      billing.notify({ kind: 'subscription', subscriptionId: subscription.id, transactionId }),
+    );
+    await run(billing.drainCancellations());
+    expect(paddle.refunded).toEqual([]);
+    expect(paddle.subscriptions.get(subscription.id)?.status).toBe('active');
+    expect(await db.selectFrom('subscription_cancellations').selectAll().execute()).toEqual([]);
+    // Queued after the bind, the drain itself sees it held and leaves it.
+    await db
+      .insertInto('subscription_cancellations')
+      .values({
+        subscription_id: subscription.id,
+        refund_transaction_id: transactionId,
+        requested_at: 2,
+      })
+      .execute();
+    await run(billing.drainCancellations());
+    expect(paddle.subscriptions.get(subscription.id)?.status).toBe('active');
+    expect(await db.selectFrom('subscription_cancellations').selectAll().execute()).toEqual([]);
+  });
+
+  test('a refund Paddle refuses never holds back the cancellation', async () => {
+    paddle.transactions.set('txn_rogue', { status: 'ready', subscriptionId: null });
+    const subscription = paddle.pay('txn_rogue', [{ priceId: PRICES.pro, quantity: 1 }]);
+    await run(
+      billing.notify({
+        kind: 'transaction',
+        subscriptionId: subscription.id,
+        transactionId: 'txn_rogue',
+      }),
+    );
+    const refundTransaction = paddle.client.refundTransaction;
+    paddle.client.refundTransaction = () =>
+      Effect.fail(
+        new PaddleError({ operation: 'refund', status: 400, code: 'refused', message: '' }),
+      );
+    await run(billing.drainCancellations());
+    expect(paddle.subscriptions.get(subscription.id)?.status).toBe('canceled');
+    expect(await db.selectFrom('subscription_cancellations').selectAll().execute()).toHaveLength(1);
+    paddle.client.refundTransaction = refundTransaction;
+    await run(billing.drainCancellations());
+    expect(paddle.refunded).toEqual(['txn_rogue']);
+    expect(await db.selectFrom('subscription_cancellations').selectAll().execute()).toEqual([]);
+  });
+
+  test('a refund Paddle does not answer keeps the claim and still ends the plan', async () => {
+    const { subscription } = await subscribe('pro');
+    paddle.client.refundTransaction = () =>
+      Effect.fail(
+        new PaddleError({ operation: 'refund', status: null, code: null, message: 'timed out' }),
+      );
+    await run(billing.refund('alice'));
+    expect(await db.selectFrom('billing_refunds').select('user_id').execute()).toEqual([
+      { user_id: 'alice' },
+    ]);
+    await run(billing.drainCancellations());
+    expect(paddle.subscriptions.get(subscription.id)?.status).toBe('canceled');
+    expect(await code(billing.refund('alice'))).toBe('refund_unavailable');
+  });
+
+  test('a refund Paddle refuses releases the claim, so the account may ask again', async () => {
+    await subscribe('pro');
+    const refundTransaction = paddle.client.refundTransaction;
+    paddle.client.refundTransaction = () =>
+      Effect.fail(
+        new PaddleError({ operation: 'refund', status: 400, code: 'refused', message: '' }),
+      );
+    expect(await code(billing.refund('alice'))).toBe('paddle');
+    expect(await db.selectFrom('billing_refunds').selectAll().execute()).toEqual([]);
+    paddle.client.refundTransaction = refundTransaction;
+    expect(await code(billing.refund('alice'))).toBe('ok');
+  });
+
+  test('a notification pairing a checkout with another subscription binds nothing', async () => {
+    const url = await run(billing.checkout('alice', 'ultra'));
+    const transactionId = new URL(url).searchParams.get('_ptxn') ?? '';
+    paddle.pay(transactionId, [{ priceId: PRICES.ultra, quantity: 1 }]);
+    // Someone else's subscription, presented as the one alice's checkout created.
+    paddle.transactions.set('txn_other', { status: 'ready', subscriptionId: null });
+    const other = paddle.pay('txn_other', [{ priceId: PRICES.ultra, quantity: 1 }]);
+    await run(billing.notify({ kind: 'subscription', subscriptionId: other.id, transactionId }));
+    expect(await db.selectFrom('subscriptions').selectAll().execute()).toEqual([]);
+  });
+
+  test('one billing change per account at a time', async () => {
+    await subscribe('ultra');
+    const [first, second] = await Promise.all([
+      code(billing.setExtraPools('alice', 3)),
+      code(billing.setExtraPools('alice', 0)),
+    ]);
+    expect([first, second]).toEqual(['ok', 'change_pending']);
+    expect((await run(billing.read('alice'))).extraPools).toBe(3);
+    // Another account is not held up.
+    expect(await code(billing.checkout('bob', 'pro'))).toBe('ok');
+  });
+
+  test('a subscription whose items the server cannot read still ends when Paddle ends it', async () => {
+    const { subscription } = await subscribe('ultra');
+    const ended: PaddleSubscription = {
+      ...subscription,
+      items: [{ priceId: 'pri_retired0000000000000000000', quantity: 1 }],
+      status: 'canceled',
+      canceledAt: Date.now(),
+      updatedAt: subscription.updatedAt + 10,
+    };
+    paddle.subscriptions.set(subscription.id, ended);
+    await run(
+      billing.notify({
+        kind: 'subscription',
+        subscriptionId: subscription.id,
+        transactionId: null,
+      }),
+    );
+    const read = await run(billing.read('alice'));
+    expect([read.plan, read.status]).toEqual(['free', 'canceled']);
+    expect(
+      (await db.selectFrom('subscriptions').select('ended_at').executeTakeFirst())?.ended_at,
+    ).toBe(ended.canceledAt);
+  });
+
+  test('a paused subscription keeps the end it first had', async () => {
+    const { subscription } = await subscribe('ultra');
+    const paused = {
+      ...subscription,
+      status: 'paused' as const,
+      updatedAt: subscription.updatedAt + 10,
+    };
+    paddle.subscriptions.set(subscription.id, paused);
+    await run(
+      billing.notify({
+        kind: 'subscription',
+        subscriptionId: subscription.id,
+        transactionId: null,
+      }),
+    );
+    paddle.subscriptions.set(subscription.id, { ...paused, updatedAt: paused.updatedAt + 10 });
+    await run(
+      billing.notify({
+        kind: 'subscription',
+        subscriptionId: subscription.id,
+        transactionId: null,
+      }),
+    );
+    expect(
+      (await db.selectFrom('subscriptions').select('ended_at').executeTakeFirst())?.ended_at,
+    ).toBe(paused.updatedAt);
+  });
+
+  test('a paid account changes plan rather than checking out again; one open checkout at a time', async () => {
+    const first = await run(billing.checkout('alice', 'pro'));
+    const second = await run(billing.checkout('alice', 'ultra'));
+    const firstId = new URL(first).searchParams.get('_ptxn') ?? '';
+    // The first was never paid, so opening the second cancelled it.
+    expect(paddle.transactions.get(firstId)?.status).toBe('canceled');
+    const secondId = new URL(second).searchParams.get('_ptxn') ?? '';
+    paddle.pay(secondId, [{ priceId: PRICES.ultra, quantity: 1 }]);
+    // Paid, and Paddle has not said so yet: no third checkout.
+    expect(await code(billing.checkout('alice', 'pro'))).toBe('checkout_pending');
+    const subscriptionId = paddle.transactions.get(secondId)?.subscriptionId ?? '';
+    await run(billing.notify({ kind: 'transaction', transactionId: secondId, subscriptionId }));
+    expect((await run(billing.read('alice'))).plan).toBe('ultra');
+    expect(await code(billing.checkout('alice', 'pro'))).toBe('subscription_exists');
+  });
+
+  test('notifications late or twice never take the record backwards', async () => {
+    const { subscription } = await subscribe('ultra');
+    const changed = await run(
+      paddle.client.replaceItems(subscription.id, [
+        { priceId: PRICES.ultra, quantity: 1 },
+        { priceId: PRICES.pool, quantity: 2 },
+      ]),
+    );
+    await run(
+      billing.notify({ kind: 'subscription', subscriptionId: changed.id, transactionId: null }),
+    );
+    expect((await run(billing.read('alice'))).extraPools).toBe(2);
+    // Paddle answering an older record (a slow read racing a newer one) changes nothing.
+    paddle.subscriptions.set(subscription.id, subscription);
+    await run(
+      billing.notify({
+        kind: 'subscription',
+        subscriptionId: subscription.id,
+        transactionId: null,
+      }),
+    );
+    expect((await run(billing.read('alice'))).extraPools).toBe(2);
+  });
+
+  test('moving to Pro or dropping pools is refused while the boxes need them', async () => {
+    const { subscription } = await subscribe('ultra', [
+      { priceId: PRICES.ultra, quantity: 1 },
+      { priceId: PRICES.pool, quantity: 1 },
+    ]);
+    await addBox('box-1', 'standard');
+    await addBox('box-2', 'small');
+    expect(await code(billing.changePlan('alice', 'pro'))).toBe('boxes_need_pools');
+    expect(await code(billing.setExtraPools('alice', 0))).toBe('boxes_need_pools');
+    expect(paddle.subscriptions.get(subscription.id)?.items).toHaveLength(2);
+    await run(billing.setExtraPools('alice', 3));
+    expect((await run(billing.read('alice'))).pools).toEqual({ total: 4, used: 1.5 });
+    await run(billing.setExtraPools('alice', 1));
+    expect((await run(billing.read('alice'))).pools.total).toBe(2);
+    await db.deleteFrom('boxes').execute();
+    await run(billing.changePlan('alice', 'pro'));
+    const read = await run(billing.read('alice'));
+    expect([read.plan, read.pools.total, read.machines.limit]).toEqual(['pro', 0, 10]);
+    expect(paddle.subscriptions.get(subscription.id)?.items).toEqual([
+      { priceId: PRICES.pro, quantity: 1 },
+    ]);
+    expect(await code(billing.setExtraPools('alice', 1))).toBe('pools_need_ultra');
+  });
+
+  test('a change Paddle refuses leaves the account as Paddle has it', async () => {
+    await subscribe('ultra', [
+      { priceId: PRICES.ultra, quantity: 1 },
+      { priceId: PRICES.pool, quantity: 2 },
+    ]);
+    paddle.refuseNextChange = true;
+    expect(await code(billing.setExtraPools('alice', 0))).toBe('paddle');
+    expect((await run(billing.read('alice'))).extraPools).toBe(2);
+  });
+
+  test('the first payment is refunded once, within the window, and ends the subscription', async () => {
+    const { transactionId, subscription } = await subscribe('ultra');
+    // A pool bought in the window was used: only the first payment comes back.
+    paddle.transactions.set('txn_pool', { status: 'completed', subscriptionId: subscription.id });
+    await run(billing.refund('alice'));
+    expect(paddle.refunded).toEqual([transactionId]);
+    const read = await run(billing.read('alice'));
+    expect([read.plan, read.status, read.refundUntil]).toEqual(['free', 'canceled', null]);
+    // Subscribing again from the same account, or the same Paddle customer, refunds nothing.
+    const again = await subscribe('ultra');
+    expect(await code(billing.refund('alice'))).toBe('refund_unavailable');
+    expect(paddle.refunded).toEqual([transactionId]);
+    expect(again.subscription.id).not.toBe(subscription.id);
+  });
+
+  test('the same card refunds once across accounts, and nothing past the window', async () => {
+    await subscribe('pro');
+    await run(billing.refund('alice'));
+    // Bob pays with the same card as a different Paddle customer.
+    const url = await run(billing.checkout('bob', 'pro'));
+    const transactionId = new URL(url).searchParams.get('_ptxn') ?? '';
+    const subscription = paddle.pay(transactionId, [{ priceId: PRICES.pro, quantity: 1 }]);
+    await run(
+      billing.notify({ kind: 'subscription', subscriptionId: subscription.id, transactionId }),
+    );
+    expect(await code(billing.refund('bob'))).toBe('refund_unavailable');
+    expect(await db.selectFrom('billing_refunds').select('user_id').execute()).toEqual([
+      { user_id: 'alice' },
+    ]);
+    await db
+      .updateTable('subscriptions')
+      .set({ first_billed_at: Date.now() - REFUND_WINDOW_MS - 1 })
+      .where('user_id', '=', 'bob')
+      .execute();
+    expect((await run(billing.read('bob'))).refundUntil).toBeNull();
+  });
+
+  test('a refund whose cancellation Paddle refuses leaves the cancellation owed', async () => {
+    const { subscription } = await subscribe('pro');
+    const cancel = paddle.client.cancelSubscription;
+    paddle.client.cancelSubscription = () =>
+      Effect.fail(new PaddleError({ operation: 'cancel', status: null, code: null, message: '' }));
+    await run(billing.refund('alice'));
+    expect(
+      await db.selectFrom('subscription_cancellations').select('subscription_id').execute(),
+    ).toEqual([{ subscription_id: subscription.id }]);
+    paddle.client.cancelSubscription = cancel;
+    await run(billing.drainCancellations());
+    expect(paddle.subscriptions.get(subscription.id)?.status).toBe('canceled');
+    // Refunded once, not again by the drain.
+    expect(paddle.refunded).toHaveLength(1);
+  });
+
+  test("an erased account's subscription is cancelled at once, and kept owed until it is", async () => {
+    const { subscription } = await subscribe('ultra');
+    await queueSubscriptionCancellation(db, 'alice', Date.now());
+    // The erasure deletes the account; the owed cancellation outlives it.
+    await db.deleteFrom('users').where('id', '=', 'alice').execute();
+    const cancel = paddle.client.cancelSubscription;
+    let refuse = true;
+    paddle.client.cancelSubscription = (id, effective) =>
+      refuse
+        ? Effect.fail(
+            new PaddleError({ operation: 'cancel', status: null, code: null, message: '' }),
+          )
+        : cancel(id, effective);
+    await run(billing.drainCancellations());
+    expect(await db.selectFrom('subscription_cancellations').selectAll().execute()).toHaveLength(1);
+    refuse = false;
+    await run(billing.drainCancellations());
+    expect(paddle.subscriptions.get(subscription.id)?.status).toBe('canceled');
+    expect(await db.selectFrom('subscription_cancellations').selectAll().execute()).toEqual([]);
+  });
+
+  test('without Paddle the account is free and nothing is for sale', async () => {
+    const off = createBillingService({
+      db,
+      config: undefined,
+      paddle: null,
+      logger: createLogger('billing-test'),
+    });
+    const read = await run(off.read('alice'));
+    expect([read.available, read.plan, read.machines.limit]).toEqual([false, 'free', 3]);
+    expect(await code(off.checkout('alice', 'pro'))).toBe('billing_unavailable');
+    expect(off.verify('ts=1;h1=00', '{}')).toBe(false);
+    expect(off.clientToken).toBeNull();
+  });
+});

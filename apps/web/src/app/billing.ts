@@ -1,0 +1,189 @@
+import { createLogger } from '@merkur/logger';
+import { BOX_SIZE_HALF_POOLS, type BoxSize } from '@merkur/shared/api-schema';
+import { Effect } from 'effect';
+import { type Accessor, createSignal, onCleanup, refresh } from 'solid-js';
+
+import {
+  type BillingOutcome,
+  type BillingResponse,
+  changePlan,
+  fetchBilling,
+  openBillingPortal,
+  type PaidPlan,
+  refundFirstPayment,
+  setExtraPools,
+  startCheckout,
+} from '../api';
+import type { ActiveBrowserAccount } from '../auth/account-workflow';
+import { runForComputation } from '../lib/effect-solid';
+import { screenLifetime } from '../lib/skeleton-hold';
+
+const logger = createLogger('billing');
+
+/**
+ * Pools a box of `size` needs beyond the room the account's pools have left:
+ * none for an operator account, or before the plan is known. A pool holds two
+ * Small boxes, one Standard, or half a Large.
+ */
+export function poolsToAdd(view: BillingResponse | null, size: BoxSize): number {
+  if (view === null || view.pools.total === null) return 0;
+  const freeHalves = 2 * (view.pools.total - view.pools.used);
+  return Math.max(0, Math.ceil((BOX_SIZE_HALF_POOLS[size] - freeHalves) / 2));
+}
+
+/** What the account's plan is read and changed through. */
+export interface BillingSource {
+  account(): ActiveBrowserAccount | null;
+  /** Run one request with the account's live access token, refreshing it once on a 401. */
+  authorize<T>(signal: AbortSignal, request: (accessToken: string) => Promise<T>): Promise<T>;
+  /** Hears that the account's plan changed elsewhere in this tab; returns the unsubscribe. */
+  onChanged(listener: () => void): () => void;
+  /** Tells every other reader in this tab that the plan changed. */
+  changed(): void;
+}
+
+/**
+ * How a change ended, for the screen to say: done, refused with the server's
+ * reason, or failed without an answer.
+ */
+export type BillingResult =
+  | { readonly kind: 'done' }
+  | { readonly kind: 'refused'; readonly code: string }
+  | { readonly kind: 'failed' };
+
+/**
+ * A Paddle page (checkout or the customer portal) in a tab of its own.
+ *
+ * Opened by the press itself, before the server has named the page, because a
+ * browser lets only a user gesture open a window; it is pointed at the page
+ * once the answer lands, or closed if none comes. Paddle's script runs on the
+ * website and Paddle's own domains, never on this origin, and the page gets no
+ * handle back to this one: its opener is cut before it navigates.
+ */
+export interface PaddleTab {
+  go(url: string): void;
+  close(): void;
+}
+
+export function openPaddleTab(): PaddleTab {
+  const opened = window.open('about:blank', '_blank');
+  if (opened !== null) opened.opener = null;
+  return {
+    go(url) {
+      if (opened === null || opened.closed) window.location.assign(url);
+      else opened.location.replace(url);
+    },
+    close() {
+      opened?.close();
+    },
+  };
+}
+
+export interface Billing {
+  /**
+   * The account's plan; null until the first answer, so a screen can be up
+   * at once and say it is checking. A failed read keeps the last answer.
+   */
+  readonly view: Accessor<BillingResponse | null>;
+  /** Ask again, keeping what is on screen until the answer lands. */
+  refresh(): void;
+  /** Opens a checkout for `plan` in `tab`; the plan arrives once Paddle confirms the payment. */
+  checkout(plan: PaidPlan, tab: PaddleTab): Promise<BillingResult>;
+  changePlan(plan: PaidPlan): Promise<BillingResult>;
+  setExtraPools(extraPools: number): Promise<BillingResult>;
+  portal(tab: PaddleTab): Promise<BillingResult>;
+  refund(): Promise<BillingResult>;
+}
+
+/**
+ * The account's plan, for the screen that shows it: created by it, read while
+ * it is mounted, released with it. Every change waits for the server, which
+ * waits for Paddle: nothing is shown as bought before it is paid.
+ *
+ * A checkout or the portal opens in its own tab. Returning to this one reads
+ * the plan again, which is when a payment made there shows here: by then
+ * Paddle has told the server, or tells it within moments.
+ */
+export function createBilling(source: () => BillingSource): Billing {
+  const [view] = createSignal<BillingResponse | null>(
+    (previous) => {
+      const { account, authorize } = source();
+      if (account() === null) return null;
+      const request = new AbortController();
+      onCleanup(() => request.abort());
+      return runForComputation(
+        Effect.tryPromise({
+          try: () => authorize(request.signal, (token) => fetchBilling(token, request.signal)),
+          catch: (cause) => cause,
+        }).pipe(
+          Effect.tapError((cause) =>
+            Effect.sync(() => logger.warn('billing_read_failed', { error: String(cause) })),
+          ),
+          Effect.orElseSucceed(() => previous ?? null),
+        ),
+      );
+    },
+    { loadingValue: null },
+  );
+
+  const lifetime = {
+    signal: screenLifetime(
+      (listener) => source().onChanged(listener),
+      () => refresh(view),
+    ),
+  };
+
+  /** Reads the plan again once this tab is back in front, after a Paddle page. */
+  const readOnReturn = () => {
+    window.addEventListener('focus', () => source().changed(), {
+      once: true,
+      signal: lifetime.signal,
+    });
+  };
+
+  async function run<T>(
+    operation: string,
+    request: (token: string) => Promise<BillingOutcome<T>>,
+    done?: (value: T) => void,
+  ): Promise<BillingResult> {
+    try {
+      const outcome = await source().authorize(lifetime.signal, request);
+      if (outcome.kind === 'refused') return outcome;
+      done?.(outcome.value);
+      return { kind: 'done' };
+    } catch (error) {
+      logger.warn('billing_change_failed', { operation, error: String(error) });
+      return { kind: 'failed' };
+    }
+  }
+
+  const changed = () => {
+    source().changed();
+    refresh(view);
+  };
+
+  const inTab = async (
+    operation: string,
+    tab: PaddleTab,
+    request: (token: string) => Promise<BillingOutcome<string>>,
+  ): Promise<BillingResult> => {
+    const result = await run(operation, request, (url) => {
+      tab.go(url);
+      readOnReturn();
+    });
+    if (result.kind !== 'done') tab.close();
+    return result;
+  };
+
+  return {
+    view,
+    refresh: () => refresh(view),
+    checkout: (plan, tab) =>
+      inTab('checkout', tab, (token) => startCheckout(token, plan, lifetime.signal)),
+    portal: (tab) => inTab('portal', tab, (token) => openBillingPortal(token, lifetime.signal)),
+    changePlan: (plan) => run('plan', (token) => changePlan(token, plan, lifetime.signal), changed),
+    setExtraPools: (extraPools) =>
+      run('pools', (token) => setExtraPools(token, extraPools, lifetime.signal), changed),
+    refund: () => run('refund', (token) => refundFirstPayment(token, lifetime.signal), changed),
+  };
+}

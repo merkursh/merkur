@@ -65,17 +65,17 @@ const NUMBER_WORDS = [
   'nine',
 ];
 
-/** The machine limit, read from the line the server enforces it with. */
-export function readMachineLimit(serviceSource: string): {
+/** The free plan's machine limit, read from the table the server enforces plans with. */
+export function readMachineLimit(schemaSource: string): {
   line: string;
   value: number;
   word: string;
 } {
-  const match = /^export const MAX_LINKED_MACHINES = (\d+);$/m.exec(serviceSource);
+  const match = /^export const PLAN_MACHINES\b[^{]*\{\n {2}free: (\d+),$/m.exec(schemaSource);
   const value = match === null ? undefined : Number(match[1]);
   const word = value === undefined ? undefined : NUMBER_WORDS[value];
   if (match === null || value === undefined || word === undefined) {
-    throw new Error('page facts: no single-digit MAX_LINKED_MACHINES in machine-usage.ts');
+    throw new Error('page facts: no single-digit free plan in PLAN_MACHINES in api-schema.ts');
   }
   return { line: match[0], value, word };
 }
@@ -145,7 +145,7 @@ export function collectPageFacts(
     readFileSync(join(paths.repoRoot, 'SECURITY.md'), 'utf8'),
   );
   const limit = readMachineLimit(
-    readFileSync(join(paths.repoRoot, 'apps/server/src/services/machine-usage.ts'), 'utf8'),
+    readFileSync(join(paths.repoRoot, 'packages/shared/src/api-schema.ts'), 'utf8'),
   );
   const legal = (page: string): Fact => ({
     html: readLegalBody(

@@ -15,7 +15,6 @@ import { DatabaseService } from '../db/client';
 import { tryDatabaseTransactionPromise, withDatabaseTransaction } from '../db/transaction';
 import type { DatabaseSchema } from '../db/types';
 import { type Logger, logWithLoggerEffect } from '../logger';
-import { readBoxStanding } from './box-access-service';
 import {
   type BoxHostError,
   type BoxHostService,
@@ -24,15 +23,16 @@ import {
 } from './box-host-service';
 import { boxHostOf } from './box-placement';
 import { type DeviceService, DeviceServiceTag } from './device-service';
+import { accountPools } from './entitlement';
 import { InfrastructureError, infrastructureError } from './errors';
 
 /**
  * An account's box snapshots: its record of them, the allowance they count
  * against, and the box host calls that keep and delete them.
  *
- * The allowance is per pool (`SNAPSHOTS_PER_POOL`, `SNAPSHOT_BYTES_PER_POOL`).
- * Until the account's pools come from its subscription, an account approved
- * for boxes has one and an operator account is unlimited.
+ * The allowance is per pool (`SNAPSHOTS_PER_POOL`, `SNAPSHOT_BYTES_PER_POOL`),
+ * the pools the account's plan holds (`entitlement.ts`); an operator account is
+ * unlimited.
  */
 
 export class SnapshotNotFoundError extends Data.TaggedError('SnapshotNotFoundError')<{
@@ -128,21 +128,6 @@ export const BoxSnapshotServiceLive = Layer.effect(
   }),
 );
 
-/**
- * An account's pools: one for an account approved for boxes, unlimited for an
- * operator, none otherwise. Read from the same columns box access reads.
- */
-export function accountPools(
-  db: Kysely<DatabaseSchema>,
-  userId: string,
-): Effect.Effect<number | null, InfrastructureError> {
-  return readBoxStanding(db, userId, 'read-pools').pipe(
-    Effect.map((row) =>
-      row === undefined ? 0 : row.privileged_at !== null ? null : row.status === 'approved' ? 1 : 0,
-    ),
-  );
-}
-
 interface Dependencies {
   readonly boxHost: BoxHostService;
   readonly devices: DeviceService;
@@ -178,11 +163,6 @@ type SnapshotRow = DatabaseSchema['box_snapshots'];
  * maintenance turns it into a queued deletion. One process owns the database.
  */
 const savesInFlight = new Set<string>();
-
-/** A reserved row: the box host has not answered its save yet. */
-function isSaving(row: Pick<SnapshotRow, 'box_size'>): boolean {
-  return row.box_size === null;
-}
 
 /** A stored size is one of the three, written only from the box host's checked answer. */
 const isBoxSize = compileCheck(BoxSizeSchema);

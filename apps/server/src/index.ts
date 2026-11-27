@@ -22,6 +22,7 @@ import {
   ACCOUNT_DELETION_SWEEP_INTERVAL,
   sweepDeletedAccountsEffect,
 } from './services/account-deletion-sweep';
+import { BILLING_MAINTENANCE_INTERVAL, maintainBillingEffect } from './services/billing-lapse';
 import { BOX_REMOVAL_INTERVAL, drainBoxRemovalsEffect } from './services/box-removal';
 import {
   maintainSnapshotsEffect,
@@ -160,6 +161,23 @@ export async function startServer(webDistDirectory: string): Promise<void> {
         Effect.repeat(Schedule.spaced(BOX_REMOVAL_INTERVAL)),
         Effect.catch((error: unknown) =>
           logEffect('error', 'server', 'box_removal_loop_failed', {
+            ...errorLogContext(error),
+          }),
+        ),
+        Effect.forkScoped,
+      );
+
+      // Billing's own upkeep: an erased account's subscription is cancelled in
+      // Paddle, and a lapsed plan's boxes are stopped, then removed.
+      yield* maintainBillingEffect(logger).pipe(
+        Effect.catch((error) =>
+          logEffect('error', 'server', 'billing_maintenance_failed', {
+            ...errorLogContext(error),
+          }),
+        ),
+        Effect.repeat(Schedule.spaced(BILLING_MAINTENANCE_INTERVAL)),
+        Effect.catch((error) =>
+          logEffect('error', 'server', 'billing_maintenance_loop_failed', {
             ...errorLogContext(error),
           }),
         ),

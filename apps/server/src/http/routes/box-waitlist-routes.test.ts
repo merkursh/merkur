@@ -23,7 +23,7 @@ import {
   type RybbitServerEvent,
 } from '../../services/rybbit-events';
 import { apiErrorPlugin } from '../api-errors';
-import { boxWaitlistCorsPlugin, boxWaitlistRoutesPlugin } from './box-waitlist-routes';
+import { boxWaitlistRoutesPlugin, websiteCorsPlugin } from './box-waitlist-routes';
 
 const SITE_ORIGIN = 'https://www.merkur.test';
 const CLIENT_IP = '203.0.113.7';
@@ -81,7 +81,7 @@ function makeApp(resolver: MailResolver = TAKES_MAIL) {
   };
   const logger: Logger = { info: record, warn: record, error: record };
   return new Elysia({ normalize: false })
-    .use(boxWaitlistCorsPlugin(SITE_ORIGIN))
+    .use(websiteCorsPlugin(SITE_ORIGIN))
     .use(apiErrorPlugin)
     .use(
       boxWaitlistRoutesPlugin({

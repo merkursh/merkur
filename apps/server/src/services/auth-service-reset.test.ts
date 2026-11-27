@@ -35,6 +35,7 @@ import {
   useEmailIdentity,
   verifiedLogin,
 } from './auth-service-fixture';
+import { insertTestSubscription } from './billing-test-fixture';
 import { createDeviceService, DeviceServiceTag } from './device-service';
 
 useAuthServiceFixture();
@@ -258,10 +259,7 @@ describe('password reset', () => {
       .insertInto('keyboard_settings')
       .values({ user_id: userId, settings_json: '{"kept":true}', updated_at: 1 })
       .execute();
-    await db
-      .insertInto('box_access')
-      .values({ user_id: userId, status: 'approved', requested_at: 1, decided_at: 2 })
-      .execute();
+    await insertTestSubscription(db, userId);
   }
 
   async function count(
@@ -271,7 +269,7 @@ describe('password reset', () => {
       | 'daemon_link_claims'
       | 'push_subscriptions'
       | 'keyboard_settings'
-      | 'box_access'
+      | 'subscriptions'
       | 'refresh_tokens'
       | 'browser_delegations',
     userId: string,
@@ -329,7 +327,7 @@ describe('password reset', () => {
     ] as const) {
       expect([table, await count(table, before.userId)]).toEqual([table, 0]);
     }
-    for (const table of ['keyboard_settings', 'box_access'] as const) {
+    for (const table of ['keyboard_settings', 'subscriptions'] as const) {
       expect([table, await count(table, before.userId)]).toEqual([table, 1]);
     }
     expect(

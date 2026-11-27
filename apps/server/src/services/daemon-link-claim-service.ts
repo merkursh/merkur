@@ -22,9 +22,10 @@ import { ServerConfigService } from '../config';
 import { DatabaseService } from '../db/client';
 import { tryDatabaseTransactionPromise, withDatabaseTransaction } from '../db/transaction';
 import type { DatabaseSchema } from '../db/types';
+import { machineLimitSql } from './entitlement';
 import { type InfrastructureError, infrastructureError } from './errors';
 import { KeyServiceTag } from './key-service';
-import { MAX_LINKED_MACHINES, machineCountSql, readMachineUsage } from './machine-usage';
+import { machineCountSql, readMachineUsage } from './machine-usage';
 import { enqueueDeviceResync, NotificationOutboxServiceTag } from './notification-outbox-service';
 
 const CLAIM_TTL_MS = 10 * 60 * 1_000;
@@ -299,7 +300,7 @@ export function createDaemonLinkClaimService(
                       SELECT 1 FROM daemons
                       WHERE daemons.id = ${claim.daemonId} AND daemons.user_id = ${userId}
                     )
-                    OR ${machineCountSql(userId, now)} < ${MAX_LINKED_MACHINES}
+                    OR ${machineCountSql(userId, now)} < ${machineLimitSql(userId)}
                   )`,
                 )
                 .executeTakeFirst();

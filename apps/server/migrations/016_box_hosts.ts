@@ -66,8 +66,16 @@ export async function up(db: Kysely<DatabaseSchema>): Promise<void> {
     .createTable('boxes')
     .addColumn('id', 'text', (column) => column.primaryKey().notNull())
     .addColumn('host_id', 'text', (column) => column.notNull().references('box_hosts.id'))
+    // The account whose pools the box takes room in. An erased account leaves
+    // the row ownerless rather than gone: the box is queued for removal, and
+    // the queue needs its host until the host confirms it destroyed it.
+    .addColumn('user_id', 'text', (column) => column.references('users.id').onDelete('set null'))
+    .addColumn('size', 'text', (column) =>
+      column.notNull().check(sql`size in ('small', 'standard', 'large')`),
+    )
     .addColumn('created_at', 'integer', (column) => column.notNull())
     .execute();
+  await db.schema.createIndex('boxes_user').on('boxes').column('user_id').execute();
 
   await db.schema.dropTable('snapshot_removals').execute();
   await db.schema.dropTable('box_snapshots').execute();

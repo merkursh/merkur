@@ -575,6 +575,28 @@ description and questions, then every other page under its `og:title` with its d
 7. Verify `merkur.sh` in Google Search Console and Bing Webmaster Tools by DNS TXT record and
    submit `https://merkur.sh/sitemap.xml` to each.
 
+### Billing
+
+Plans are sold through Paddle (`docs/security.md`, Billing). The same steps set up the sandbox
+and the live account; only the keys differ, and the server picks the environment from the API
+key's prefix.
+
+1. In Paddle, create one product with three monthly USD prices: Pro ($10), Ultra ($30) and
+   Extra pool ($30, quantity; raise its maximum quantity to 99).
+2. Under Checkout settings, set the default payment link to `https://merkur.sh/pay` (the live
+   account approves the domain first; the sandbox approves it at once).
+3. Under Notifications, add a destination at `https://app.merkur.sh/api/paddle/webhook` for
+   the `subscription.*`, `transaction.paid` and `transaction.completed` events. Leave the
+   customer portal's plan changes off: the Billing tab changes plans and pools, because only it
+   checks the account's boxes still fit.
+4. In `/etc/merkur/server.env`, set `PADDLE_API_KEY` (an API key with transaction, subscription,
+   customer-portal and adjustment write access), `PADDLE_WEBHOOK_SECRET` (the destination's
+   secret key), `PADDLE_CLIENT_TOKEN` and the three `PADDLE_PRICE_*` ids. `SITE_ORIGIN` must be
+   set too. The API key and the webhook secret also go in the Keychain, as every server secret
+   does.
+5. Restart the server. Settings → Billing shows the plans; a sandbox checkout takes Paddle's
+   test cards.
+
 ### Analytics
 
 Rybbit is self-hosted beside the app (`deploy/analytics/compose.yaml`), from upstream images

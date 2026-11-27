@@ -6,6 +6,7 @@ import { DatabaseService } from '../db/client';
 import { tryDatabaseTransactionPromise, withDatabaseTransaction } from '../db/transaction';
 import type { DatabaseSchema } from '../db/types';
 import { type Logger, logWithLoggerEffect } from '../logger';
+import { queueSubscriptionCancellation } from './billing-service';
 import { queueBoxRemovals } from './box-removal';
 import { queueSnapshotRemovals, readAccountSnapshots } from './box-snapshot-service';
 import { readAccountBoxes } from './device-service';
@@ -126,6 +127,7 @@ export const enforceDataRetention = Effect.fn('DataRetention.enforce')(function*
           const owned = await readAccountBoxes(trx, user.id);
           await queueBoxRemovals(trx, owned.owned, now);
           await queueSnapshotRemovals(trx, await readAccountSnapshots(trx, user.id), now);
+          await queueSubscriptionCancellation(trx, user.id, now);
           await trx.deleteFrom('users').where('id', '=', user.id).execute();
           accounts += 1;
           boxes += owned.owned.length;

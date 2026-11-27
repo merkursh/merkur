@@ -15,6 +15,8 @@ import { resolveRateLimitSource } from '../client-ip';
 import { runRouteEffect } from '../effect-route';
 
 const BOX_WAITLIST_PATH = '/api/box-waitlist';
+/** The routes the public website calls: the waitlist, and checkout's Paddle.js token. */
+const WEBSITE_PATHS = [BOX_WAITLIST_PATH, '/api/billing/paddle'] as const;
 const SLASH = 0x2f;
 const QUESTION_MARK = 0x3f;
 const STATUS_NO_CONTENT = 204;
@@ -39,12 +41,13 @@ interface BoxWaitlistRoutesOptions {
 }
 
 /**
- * Cross-origin access for the one route the public website calls.
+ * Cross-origin access for the routes the public website calls.
  *
- * The website posts a CORS simple request: url-encoded, no custom header, no
- * credentials. The browser sends no preflight for it, so this server answers no
+ * The website sends CORS simple requests: the waitlist's post is url-encoded,
+ * checkout's token read a plain GET, neither with a custom header or
+ * credentials. The browser sends no preflight for them, so this server answers no
  * `OPTIONS`; what the browser does check is that the answer names the website
- * in `Access-Control-Allow-Origin`. Every answer on this path carries it, errors
+ * in `Access-Control-Allow-Origin`. Every answer on these paths carries it, errors
  * included, because the page reads a 400 or a 429 to say why, and an answer
  * without the header reaches it as an opaque network failure.
  *
@@ -58,26 +61,26 @@ interface BoxWaitlistRoutesOptions {
  * Registered ahead of `apiErrorPlugin`, like the security headers, so it sits
  * in front of every route and every error the app answers on this path.
  */
-export function boxWaitlistCorsPlugin(siteOrigin: string) {
-  return new Elysia({ name: 'box-waitlist-cors' }).onRequest(({ request, set }) => {
-    if (!isWaitlistUrl(request.url)) return;
+export function websiteCorsPlugin(siteOrigin: string) {
+  return new Elysia({ name: 'website-cors' }).onRequest(({ request, set }) => {
+    if (!WEBSITE_PATHS.some((path) => isPathUrl(request.url, path))) return;
     set.headers['access-control-allow-origin'] = siteOrigin;
     set.headers.vary = 'Origin';
   });
 }
 
 /**
- * Whether a request URL names the waitlist route the way the router matches
- * it: the raw path, undecoded, exactly or with the one trailing slash the
- * app's non-strict routing also sends to the route, and with any query.
+ * Whether a request URL names a route the way the router matches it: the raw
+ * path, undecoded, exactly or with the one trailing slash the app's non-strict
+ * routing also sends to the route, and with any query.
  *
  * Compared in place rather than through `new URL`, because the hook runs for
  * every request the server answers.
  */
-function isWaitlistUrl(url: string): boolean {
+function isPathUrl(url: string, path: string): boolean {
   const start = url.indexOf('/', url.indexOf('//') + 2);
-  if (start === -1 || !url.startsWith(BOX_WAITLIST_PATH, start)) return false;
-  let end = start + BOX_WAITLIST_PATH.length;
+  if (start === -1 || !url.startsWith(path, start)) return false;
+  let end = start + path.length;
   if (url.charCodeAt(end) === SLASH) end += 1;
   return end === url.length || url.charCodeAt(end) === QUESTION_MARK;
 }

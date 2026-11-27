@@ -15,7 +15,6 @@ import {
   subscribeAccountTelemetryChanges,
 } from '../../services/account-telemetry-service';
 import { type AuthenticatedBrowser, AuthServiceTag } from '../../services/auth-service';
-import { type BoxAccessError, BoxAccessServiceTag } from '../../services/box-access-service';
 import {
   BoxHostError,
   BoxHostServiceTag,
@@ -41,6 +40,7 @@ import {
 import { BrowserPresenceServiceTag } from '../../services/browser-session-presence';
 import { DeviceEventsServiceTag } from '../../services/device-events-service';
 import { DeviceServiceTag } from '../../services/device-service';
+import { BoxPoolsError, requireBoxesFit, requireBoxRoom } from '../../services/entitlement';
 import { type InfrastructureError, infrastructureError } from '../../services/errors';
 import { readMachineUsage } from '../../services/machine-usage';
 import { RealtimeCoordinationServiceTag } from '../../services/realtime-coordination-service';
@@ -53,10 +53,10 @@ import {
   type DeviceEventsSseLifetime,
   openDeviceEventsStreams,
 } from '../sse';
-import { mapBoxAccessError } from './box-access-routes';
 
 const STATUS_NO_CONTENT = 204;
 const STATUS_BAD_REQUEST = 400;
+const STATUS_FORBIDDEN = 403;
 const STATUS_NOT_FOUND = 404;
 const STATUS_CONFLICT = 409;
 /** For callers that only need device names and must not pay for a presence lookup. */
@@ -202,7 +202,8 @@ export function deviceRoutesPlugin({
           runRouteEffect(
             runServerProgram,
             Effect.gen(function* () {
-              yield* (yield* BoxAccessServiceTag).requireApproved(userId);
+              // Only an account whose plan holds pools places boxes at all.
+              yield* requireBoxRoom(yield* DatabaseService, userId, null);
               // A box from a snapshot can only go to the account's own snapshot's host.
               const snapshotHost =
                 query.snapshotId === undefined
@@ -216,10 +217,12 @@ export function deviceRoutesPlugin({
               eventName: 'box_hosts_failed',
               request,
               signal: request.signal,
-              mapError: (error: BoxAccessError | SnapshotNotFoundError | InfrastructureError) =>
+              mapError: (error: BoxPoolsError | SnapshotNotFoundError | InfrastructureError) =>
                 error instanceof SnapshotNotFoundError
                   ? status(STATUS_NOT_FOUND, { error: 'snapshot_not_found' })
-                  : mapBoxAccessError(error),
+                  : error instanceof BoxPoolsError
+                    ? status(STATUS_FORBIDDEN, { error: 'box_pools_required' as const })
+                    : null,
             },
           ),
       )
@@ -260,9 +263,8 @@ export function deviceRoutesPlugin({
             runServerProgram,
             Effect.gen(function* () {
               // Checked before a link token exists, so a refused account costs
-              // the box host nothing.
-              const boxAccess = yield* BoxAccessServiceTag;
-              yield* boxAccess.requireApproved(userId);
+              // the box host nothing; the box's insert checks again.
+              yield* requireBoxRoom(yield* DatabaseService, userId, body.size);
               yield* requireBoxNameFree(body.boxId);
               // Only the account's own snapshot, into its size or a larger one,
               // on the host that keeps it.
@@ -286,6 +288,7 @@ export function deviceRoutesPlugin({
               const token = yield* deviceService.createLinkToken(userId, body.boxId);
               return yield* createPlacedBox({
                 boxId: body.boxId,
+                userId,
                 size: body.size,
                 linkToken: token.token,
                 links,
@@ -312,7 +315,9 @@ export function deviceRoutesPlugin({
                             error instanceof BoxHostError ||
                               error instanceof BoxHostUnconfiguredError
                             ? status(503, { error: 'box_host_unavailable' })
-                            : mapBoxAccessError(error),
+                            : error instanceof BoxPoolsError
+                              ? status(STATUS_FORBIDDEN, { error: 'box_pools_required' as const })
+                              : null,
             },
           );
         },
@@ -345,11 +350,24 @@ export function deviceRoutesPlugin({
               yield* logWithLoggerEffect(logger, 'warn', 'box_start_unplaced', { boxId });
               return { started: false };
             }
+            // A lapsed plan's boxes stay stopped until its pools hold them again.
+            yield* requireBoxesFit(yield* DatabaseService, userId);
             const boxHost = yield* BoxHostServiceTag;
             yield* boxHost.start(hostId, boxId);
             return { started: true };
           }),
-          { logger, eventName: 'box_start_failed', request, signal: request.signal },
+          {
+            logger,
+            eventName: 'box_start_failed',
+            request,
+            signal: request.signal,
+            mapError: (
+              error: BoxPoolsError | BoxHostError | BoxHostUnconfiguredError | InfrastructureError,
+            ) =>
+              error instanceof BoxPoolsError
+                ? status(STATUS_FORBIDDEN, { error: 'box_pools_required' as const })
+                : null,
+          },
         ),
       )
       .delete(

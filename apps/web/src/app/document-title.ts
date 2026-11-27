@@ -33,6 +33,7 @@ const SETTINGS_TAB_LABEL: Record<SettingsTab, string> = {
   sessions: 'Sessions',
   boxes: 'Boxes',
   secrets: 'Secrets',
+  billing: 'Billing',
   account: 'Account',
 };
 

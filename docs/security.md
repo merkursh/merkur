@@ -267,7 +267,7 @@ destroys them. The same transaction queues live-session revocation in `notificat
 The scoped worker atomically advances the Redis revocation generation once per reset root epoch
 and broadcasts it to connected daemons; an interrupted request or lost Redis reply retains the
 intent and cannot increment that epoch twice. A box another account's device also names is left alone. The account row,
-`box_access`, `keyboard_settings` and `users.privileged_at` are kept. The session issued for the new
+the subscription (`subscriptions`), `keyboard_settings` and `users.privileged_at` are kept. The session issued for the new
 delegation refuses a suspended account, which rolls the whole reset back, and calls off a scheduled
 erasure.
 
@@ -528,14 +528,15 @@ No daemon API key exists. The first completion queues a device resync in the lin
 so open lists load the device with its current presence. Completed-claim replay returns success
 without another device invalidation.
 
-An account links at most three machines of its own (`MAX_LINKED_MACHINES`). The server refuses the
-approval of a fourth with `machine_limit_reached`, in the same statement that moves the claim to
-`approved`, so two approvals racing at the limit cannot both pass. A machine counts once linked, or
-while its approved claim can still complete; relinking a machine already on the account adds
-nothing; a hosted box never counts. Machines linked before the limit existed stay linked. An account
-with `users.privileged_at` set has no machine limit and is approved for hosted boxes without the
-waitlist; an operator sets that column directly in the database, as with `suspended_at`, and no route
-grants it.
+An account links as many machines of its own as its plan allows (`PLAN_MACHINES`: 3 on Free, 10 on
+Pro, 25 on Ultra; see [Billing](#billing)). The server refuses the approval of one more with
+`machine_limit_reached`, in the same statement that moves the claim to `approved` and reads the
+plan, so two approvals racing at the limit cannot both pass. A machine counts once linked, or while
+its approved claim can still complete; relinking a machine already on the account adds nothing; a
+hosted box never counts. Machines linked under a larger plan stay linked when it ends; new links
+are refused until the account is back under its limit. An account with `users.privileged_at` set
+has no machine limit and no pool limit; an operator sets that column directly in the database, as
+with `suspended_at`, and no route grants it.
 
 The machine list shows the account's used slots and limit (or unlimited access), using
 the same count as approval enforcement. At capacity the server returns no install/link
@@ -946,8 +947,9 @@ A source address is an IPv4 address or an IPv6 /64 (`resolveRateLimitSource`). A
 low 64 bits of its own IPv6 address, so a key on the whole address would give one subscriber an
 unbounded number of budgets. An IPv4-mapped IPv6 address counts as its IPv4 address. A subscriber
 routed a shorter prefix holds one budget per /64 in it, as the holder of an IPv4 block holds one
-per address. Both Boxes waitlist routes, the website form and the signed-in join, admit five
-requests per source per ten minutes; these two limits are fail-open.
+per address. The website's Boxes waitlist form admits five requests per source per ten minutes, and
+the billing changes (checkout, plan, pools, refund) twenty per account per ten minutes; these limits
+are fail-open.
 
 A password-reset code is six digits, and a new flow costs only a mailed code, so its guesses are
 budgeted per account as well as per flow: five wrong codes per account per 24 hours across every
@@ -961,14 +963,15 @@ A sign-up code is budgeted the same way, per normalized address: five wrong code
 back on a match, so no one creates an account on a mailbox they cannot read. Someone who spends the
 budget holds that address's sign-up for a day.
 
-Hosted-box creation is gated per account: `POST /api/boxes` refuses with `box_access_required`
-unless the account's `box_access` row is `approved`. No account can approve one: the server has no
-operator route or operator role, so approval, like suspending an account through
-`users.suspended_at`, is an update an operator makes in the database. Nothing else has to follow the
-write: sign-in refuses a suspended account, and the active-delegation lookup behind every bearer
-check, refresh, and session issuance matches no delegation of it, so the account's next request
-fails. Clearing `suspended_at` lets unexpired delegations work again, except that a browser which
-tried to refresh while suspended has lost its refresh token and signs in again.
+Hosted-box creation is gated by the account's pools: `POST /api/boxes` refuses with
+`box_pools_required` unless the box fits in what the account's plan holds (see [Billing](#billing)),
+checked in the statement that records the box. Suspending an account is an update an operator makes
+in the database through `users.suspended_at`; the server has no operator route or operator role.
+Nothing else has to follow the write: sign-in refuses a suspended account, and the
+active-delegation lookup behind every bearer check, refresh, and session issuance matches no
+delegation of it, so the account's next request fails. Clearing `suspended_at` lets unexpired
+delegations work again, except that a browser which tried to refresh while suspended has lost its
+refresh token and signs in again.
 
 The server runs database retention immediately after migrations and every 24 hours thereafter.
 `box_waitlist.created_at` expires after 12 UTC calendar months. Suspended accounts are erased,
@@ -994,6 +997,60 @@ attacker-controlled entry; understating it turns the limiter into a denial of se
 
 Edge registration uses a distinct 64-byte key per edge, canonical HMAC-SHA-512 request
 authentication, a timestamp, a nonce, and a Redis replay fence. The key is never transmitted.
+
+## Billing
+
+Paddle sells the plans as merchant of record: it takes the payment, the card details and the tax,
+and none of them reach the server. The server keeps which Paddle subscription is whose and what it
+entitles (`apps/server/migrations/017_billing.ts`), and every limit a plan sets is enforced in SQL
+where it would be exceeded (`entitlement.ts`): machines in the claim approval, pools in the box
+insert. A subscription entitles while Paddle reports it `active` or `past_due`.
+
+- **Binding.** A subscription belongs to the account whose checkout created it, and to no other.
+  The server opens every checkout itself (`POST /api/billing/checkout`) and records the
+  transaction's id against the account; `subscription.created` and `transaction.completed` name that
+  transaction, the server asks Paddle which subscription the transaction paid for, and only a
+  transaction in `billing_checkouts` paired that way binds. Paddle copies a transaction's custom
+  data to the subscription, but Paddle.js opens checkouts with a public client token and custom data
+  of the page's choosing, so the server never reads it. A subscription paid on a checkout no account
+  can claim (opened elsewhere with the public token, a second one for an account that already pays,
+  or one an erased account left open) is cancelled, then refunded, and logged at error; one bound
+  meanwhile by a notification handled beside it keeps both.
+- **One change at a time.** An account's billing changes (checkout, plan, pools, refund) run one at
+  a time; a second while one runs is refused with `change_pending`. Each reads what the account
+  holds, asks Paddle and stores Paddle's answer, and two interleaved could store an older answer last.
+- **Notifications.** `POST /api/paddle/webhook` verifies `Paddle-Signature` (HMAC-SHA256 under the
+  destination's secret over `<ts>:<raw body>`, any of the `h1` values while Paddle rotates secrets)
+  over the exact bytes received, then takes nothing from the body but which subscription or
+  transaction changed. It reads that subscription from Paddle's API and stores Paddle's answer,
+  written only when Paddle's own `updated_at` has not gone backwards. A notification replayed,
+  repeated or out of order therefore changes nothing, which is why no timestamp window is applied:
+  a replay only makes the server read again. The status is stored even when the items are ones the
+  server cannot read, so a subscription Paddle ends always ends here. A failure answers 503 and
+  Paddle sends it again.
+- **Lowering a limit first.** Ultra to Pro, or fewer pools, is written to the account's record in
+  the statement that checks its boxes still fit, before Paddle is asked; a box created meanwhile is
+  checked against the lower limit. If Paddle refuses, the server reads the subscription back from
+  Paddle. A raise is asked of Paddle first, charged with `prorated_immediately` and
+  `on_payment_failure: prevent_change`, and stored from Paddle's answer, so nothing is granted
+  before it is paid. Boxes that take more than the account's pools, however that came about, are
+  stopped by the maintenance loop and not started again while it lasts. An account with boxes and
+  no subscription at all (an operator account whose `privileged_at` was cleared) is the operator's
+  to settle; the loop does not sweep it.
+- **Refund.** Within three days of the first payment an account can refund that payment and end
+  the subscription at once, once per account, Paddle customer (which Paddle keys by email) and
+  card. Pools bought later in the window are not refunded: they were used. The claim in
+  `billing_refunds` is written first, so its unique keys hold the limit against two requests at
+  once; it outlives the account. The card is kept as a SHA-256 over Paddle's brand, last four
+  digits and expiry, not those values. A cancellation Paddle refuses after the refund is queued and
+  retried; a refund Paddle never answered ends the plan too, logged for an operator to check
+  against Paddle's record.
+- **Checkout page.** Paddle.js never loads on the app's origin, which holds the account's keys in
+  memory: a checkout opens on the website's `/pay` (Paddle's `checkout.url`), which holds no
+  secret, in a tab of its own whose opener is cut. The customer portal is Paddle's own signed link.
+  The client token the page initializes with is public; the API key and the webhook secret stay in
+  `server.env`. Which Paddle environment the server talks to follows from the API key's own prefix,
+  and the client token must name the same one.
 
 ## Secret Profiles
 

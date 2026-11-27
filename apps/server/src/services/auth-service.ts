@@ -51,6 +51,7 @@ import {
 import { createLogger, errorLogContext, logWithLoggerEffect } from '../logger';
 import { normalizeAccountIdentifier } from './account-identifier';
 import { createAuthFlowStore, type PasswordResetFlow } from './auth-flow-store';
+import { queueSubscriptionCancellation } from './billing-service';
 import { queueBoxRemovals } from './box-removal';
 import { queueSnapshotRemovals, readAccountSnapshots } from './box-snapshot-service';
 import { readAccountBoxes } from './device-service';
@@ -1397,6 +1398,7 @@ export function createAuthService(
             const boxes = await readAccountBoxes(trx, userId);
             await queueBoxRemovals(trx, boxes.owned, now);
             await queueSnapshotRemovals(trx, await readAccountSnapshots(trx, userId), now);
+            await queueSubscriptionCancellation(trx, userId, now);
             await trx.deleteFrom('users').where('id', '=', userId).execute();
             return true;
           },

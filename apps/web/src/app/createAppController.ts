@@ -12,7 +12,6 @@ import type { BoxSize } from '@merkur/shared/api-schema';
 import type { DaemonBinding } from '@merkur/shared/user-authorization';
 import { type Accessor, createEffect, createMemo, createSignal, onSettled } from 'solid-js';
 import {
-  type BoxAccess,
   cancelSessionRequest,
   createBox,
   listBoxHosts,
@@ -121,7 +120,7 @@ import type {
   RenewSessionResult,
   RequestSessionResult,
 } from '../transport-worker-protocol';
-import { createBoxAccessController } from './box-access-controller';
+import type { BillingSource } from './billing';
 import type { BoxSnapshotsSource } from './box-snapshots';
 import { type BrowserSessionsSource, signBrowserRevocation } from './browser-sessions';
 import { createClipboardRequests } from './clipboard-request';
@@ -201,8 +200,8 @@ export interface AppController {
   readonly username: Accessor<string | null>;
   /** True when the sign-in that opened this session called off a scheduled erasure. */
   readonly deletionCancelled: Accessor<boolean>;
-  /** The account's box waitlist standing; null until the first answer. */
-  readonly boxAccess: Accessor<BoxAccess | null>;
+  /** What the Billing tab and the box dialog read and change the account's plan through. */
+  readonly billing: BillingSource;
   readonly linkCommand: Accessor<string>;
   readonly machineUsage: Accessor<MachineUsage | null>;
   readonly linkCommandStatus: Accessor<LinkCommandStatus>;
@@ -287,8 +286,6 @@ export interface AppController {
     secretProfileId: string | null,
     password: string,
   ): Promise<boolean>;
-  /** Joins the box waitlist; false when the request failed. */
-  onJoinBoxWaitlist(): Promise<boolean>;
   /**
    * Restarts a box whose device is offline because the reaper stopped it. No
    * password: this starts an already-linked box rather than authorizing a new
@@ -517,10 +514,20 @@ export function createAppController(): AppController {
     for (const listener of secretsChanged) listener();
     deliverWaitingSecrets();
   }
-  const boxAccess = createBoxAccessController({
+  const billingChanged = new Set<() => void>();
+  const billing: BillingSource = {
     account,
-    getAccessToken: () => accessToken(),
-  });
+    authorize: (signal, request) => withSessionAuthorization(signal, (token) => request(token)),
+    onChanged(listener) {
+      billingChanged.add(listener);
+      return () => {
+        billingChanged.delete(listener);
+      };
+    },
+    changed() {
+      for (const listener of billingChanged) listener();
+    },
+  };
 
   let workerClient: TerminalWorkerClient | null = null;
   const predictionRttForwarder = createPredictionRttForwarder();
@@ -912,7 +919,7 @@ export function createAppController(): AppController {
     settingsTab,
     username: () => account()?.username ?? null,
     deletionCancelled: () => account()?.session.deletionCancelled ?? false,
-    boxAccess: boxAccess.access,
+    billing,
     linkCommand: deviceList.linkCommand,
     machineUsage: deviceList.machineUsage,
     linkCommandStatus: deviceList.linkCommandStatus,
@@ -1041,7 +1048,6 @@ export function createAppController(): AppController {
         return false;
       }
     },
-    onJoinBoxWaitlist: boxAccess.join,
     async onStartDevice(deviceId) {
       const currentAccount = account();
       if (currentAccount === null) return false;
@@ -1089,9 +1095,6 @@ export function createAppController(): AppController {
       nav.pushOverlay({ k: 'command-palette' });
     },
     onOpenCreateBox() {
-      // An operator may have approved the account since sign-in, so the dialog
-      // asks again rather than trusting the answer from then.
-      boxAccess.refresh();
       nav.pushOverlay({ k: 'create-box' });
     },
     onOpenKeyboardHelp() {

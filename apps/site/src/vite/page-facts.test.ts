@@ -57,16 +57,20 @@ describe('facts read from their sources', () => {
     );
   });
 
-  test('the machine limit is the constant the link-claim service enforces', () => {
-    const service = readFileSync(repo('apps/server/src/services/machine-usage.ts'), 'utf8');
-    const limit = readMachineLimit(service);
-    expect(service).toContain(limit.line);
-    expect(readMachineLimit('export const MAX_LINKED_MACHINES = 3;')).toEqual({
-      line: 'export const MAX_LINKED_MACHINES = 3;',
+  test("the machine limit is the free plan's, as the server enforces it", () => {
+    const schema = readFileSync(repo('packages/shared/src/api-schema.ts'), 'utf8');
+    const limit = readMachineLimit(schema);
+    expect(schema).toContain(limit.line);
+    const table =
+      'export const PLAN_MACHINES: Readonly<Record<BillingPlan, number>> = {\n  free: 3,\n  pro: 10,';
+    expect(readMachineLimit(table)).toEqual({
+      line: 'export const PLAN_MACHINES: Readonly<Record<BillingPlan, number>> = {\n  free: 3,',
       value: 3,
       word: 'three',
     });
-    expect(() => readMachineLimit('const MAX_LINKED_MACHINES = 3;')).toThrow('no single-digit');
+    expect(() => readMachineLimit('const PLAN_MACHINES = {\n  free: 3,')).toThrow(
+      'no single-digit',
+    );
   });
 
   test('the codec squares take their sides from the sizes the mz figure prints', () => {
