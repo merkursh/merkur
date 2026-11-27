@@ -33,7 +33,7 @@ import { type PaddleNotification, verifyPaddleSignature } from './paddle-webhook
  * an account only through a checkout the server opened for that account
  * (`billing_checkouts`), and what the server stores of it is always what
  * Paddle's API answers, never what a notification carried: see
- * `017_billing.ts`. Every limit a plan sets is enforced in SQL by
+ * `014_boxes_and_billing.ts`. Every limit a plan sets is enforced in SQL by
  * `entitlement.ts`; this service only changes what the limits read.
  *
  * A change that lowers a limit (Ultra to Pro, fewer pools) is first written

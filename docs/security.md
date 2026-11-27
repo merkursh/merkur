@@ -1001,7 +1001,7 @@ authentication, a timestamp, a nonce, and a Redis replay fence. The key is never
 
 Paddle sells the plans as merchant of record: it takes the payment, the card details and the tax,
 and none of them reach the server. The server keeps which Paddle subscription is whose and what it
-entitles (`apps/server/migrations/017_billing.ts`), and every limit a plan sets is enforced in SQL
+entitles (`apps/server/migrations/014_boxes_and_billing.ts`), and every limit a plan sets is enforced in SQL
 where it would be exceeded (`entitlement.ts`): machines in the claim approval, pools in the box
 insert. A subscription entitles while Paddle reports it `active` or `past_due`.
 
