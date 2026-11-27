@@ -27,6 +27,7 @@ export async function insertTestSubscription(
       plan: options.plan ?? 'ultra',
       extra_pools: options.extraPools ?? 0,
       first_transaction_id: `txn_${userId.replace(/[^a-z0-9]/g, '')}`,
+      first_plan: options.plan ?? 'ultra',
       first_billed_at: options.firstBilledAt ?? 0,
       period_ends_at: null,
       cancel_at: null,

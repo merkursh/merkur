@@ -82,11 +82,13 @@ describe('schema migration', () => {
         'plan',
         'extra_pools',
         'first_transaction_id',
+        'first_plan',
         'first_billed_at',
         'period_ends_at',
         'cancel_at',
         'ended_at',
         'boxes_stopped_at',
+        'boxes_since',
         'paddle_updated_at',
       ]);
       expect(await tableColumns(db, 'box_hosts')).toEqual([

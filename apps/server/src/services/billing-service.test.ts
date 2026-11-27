@@ -18,6 +18,7 @@ import {
   type PaddleClient,
   PaddleError,
   type PaddleItem,
+  type PaddleRefundPart,
   type PaddleSubscription,
 } from './paddle-client';
 
@@ -43,6 +44,8 @@ interface FakePaddle {
   readonly transactions: Map<string, { status: string; subscriptionId: string | null }>;
   readonly subscriptions: Map<string, PaddleSubscription>;
   readonly refunded: string[];
+  /** What each refund asked for: null for the whole payment. */
+  readonly refundParts: (PaddleRefundPart | null)[];
   /** Makes the next item change fail as a refused payment would. */
   refuseNextChange: boolean;
   /** Pays a checkout: Paddle completes it and creates its subscription. */
@@ -53,6 +56,7 @@ function fakePaddle(): FakePaddle {
   const transactions = new Map<string, { status: string; subscriptionId: string | null }>();
   const subscriptions = new Map<string, PaddleSubscription>();
   const refunded: string[] = [];
+  const refundParts: (PaddleRefundPart | null)[] = [];
   let clock = 1_000;
   /** Paddle's own clock: every change it makes is later than the last. */
   const tick = () => {
@@ -66,6 +70,7 @@ function fakePaddle(): FakePaddle {
     transactions,
     subscriptions,
     refunded,
+    refundParts,
     refuseNextChange: false,
     pay(transactionId, items) {
       serial += 1;
@@ -103,7 +108,15 @@ function fakePaddle(): FakePaddle {
           const transaction = transactions.get(id);
           if (transaction !== undefined) transaction.status = 'canceled';
         }),
-      refundTransaction: (id) => Effect.sync(() => void refunded.push(id)),
+      getPayment: (id) =>
+        transactions.has(id)
+          ? Effect.succeed({ card: 'visa:4242:12/2030', itemId: `txnitm_${id}`, refundable: 3000 })
+          : refused('get-payment'),
+      refundTransaction: (id, part) =>
+        Effect.sync(() => {
+          refunded.push(id);
+          refundParts.push(part);
+        }),
       getSubscription: (id) => {
         const subscription = subscriptions.get(id);
         return subscription === undefined
@@ -211,7 +224,11 @@ describe('billing', () => {
     expect(read.plan).toBe('ultra');
     expect(read.pools).toEqual({ total: 1, used: 0 });
     expect(read.machines.limit).toBe(25);
-    expect(read.refundUntil).not.toBeNull();
+    expect(read.refund).toEqual({
+      until: expect.any(Number),
+      boxDays: 0,
+      periodDays: 30,
+    });
     expect(
       await db.selectFrom('subscriptions').select('first_transaction_id').executeTakeFirst(),
     ).toEqual({ first_transaction_id: transactionId });
@@ -479,12 +496,70 @@ describe('billing', () => {
     await run(billing.refund('alice'));
     expect(paddle.refunded).toEqual([transactionId]);
     const read = await run(billing.read('alice'));
-    expect([read.plan, read.status, read.refundUntil]).toEqual(['free', 'canceled', null]);
+    expect([read.plan, read.status, read.refund]).toEqual(['free', 'canceled', null]);
+    // No box was held, so all of it came back.
+    expect(paddle.refundParts).toEqual([null]);
     // Subscribing again from the same account, or the same Paddle customer, refunds nothing.
     const again = await subscribe('ultra');
     expect(await code(billing.refund('alice'))).toBe('refund_unavailable');
     expect(paddle.refunded).toEqual([transactionId]);
     expect(again.subscription.id).not.toBe(subscription.id);
+  });
+
+  test('an Ultra refund keeps a daily share from the first box on', async () => {
+    const { transactionId } = await subscribe('ultra');
+    await addBox('box-1', 'small');
+    // Removing the box does not give the days back: the room was the account's.
+    await db.deleteFrom('boxes').where('id', '=', 'box-1').execute();
+    expect((await run(billing.read('alice'))).refund).toEqual({
+      until: expect.any(Number),
+      boxDays: 1,
+      periodDays: 30,
+    });
+    // Paid two days ago, first box a day and a bit ago: two started days are kept.
+    const day = 86_400_000;
+    await db
+      .updateTable('subscriptions')
+      .set((eb) => ({
+        first_billed_at: eb('first_billed_at', '-', 2 * day),
+        period_ends_at: eb('period_ends_at', '-', 2 * day),
+        boxes_since: Date.now() - day - 1,
+      }))
+      .where('user_id', '=', 'alice')
+      .execute();
+    await run(billing.refund('alice'));
+    expect(paddle.refunded).toEqual([transactionId]);
+    expect(paddle.refundParts).toEqual([
+      { itemId: `txnitm_${transactionId}`, amount: Math.floor((3000 * 28) / 30) },
+    ]);
+  });
+
+  test('a Pro first payment refunds in full, even after an upgrade that brought a box', async () => {
+    await subscribe('pro');
+    await run(billing.changePlan('alice', 'ultra'));
+    await addBox('box-1', 'small');
+    expect((await run(billing.read('alice'))).refund?.boxDays).toBe(0);
+    await run(billing.refund('alice'));
+    expect(paddle.refundParts).toEqual([null]);
+  });
+
+  test('a new subscription for an account still holding boxes counts them from the start', async () => {
+    const first = await subscribe('ultra');
+    await addBox('box-1', 'small');
+    // The plan ended, and the boxes are not deleted yet when Ultra is taken again.
+    await db
+      .updateTable('subscriptions')
+      .set({ status: 'canceled', boxes_since: null })
+      .where('user_id', '=', 'alice')
+      .execute();
+    const again = await subscribe('ultra');
+    expect(again.subscription.id).not.toBe(first.subscription.id);
+    const row = await db
+      .selectFrom('subscriptions')
+      .select(['subscription_id', 'boxes_since'])
+      .executeTakeFirstOrThrow();
+    expect(row.subscription_id).toBe(again.subscription.id);
+    expect(row.boxes_since).not.toBeNull();
   });
 
   test('the same card refunds once across accounts, and nothing past the window', async () => {
@@ -506,7 +581,7 @@ describe('billing', () => {
       .set({ first_billed_at: Date.now() - REFUND_WINDOW_MS - 1 })
       .where('user_id', '=', 'bob')
       .execute();
-    expect((await run(billing.read('bob'))).refundUntil).toBeNull();
+    expect((await run(billing.read('bob'))).refund).toBeNull();
   });
 
   test('a refund whose cancellation Paddle refuses leaves the cancellation owed', async () => {

@@ -197,9 +197,9 @@ const UltraNotice: Component<{
           Boxes come with Ultra
         </h2>
         <p id={DESCRIPTION_ID} class="text-[12.5px] leading-[1.55] text-meta">
-          Ultra is ${MONTHLY_USD.ultra} a month: {PLAN_MACHINES.ultra} of your own machines and one
-          pool, room for a Standard box or two Small ones. More pools are ${MONTHLY_USD.pool} a
-          month each.
+          Ultra is ${MONTHLY_USD.ultra} a month incl. VAT: {PLAN_MACHINES.ultra} of your own
+          machines and one pool, room for a Standard box or two Small ones. More pools are $
+          {MONTHLY_USD.pool} a month each.
           {props.available ? '' : ' Plans are not on sale on this server.'}
         </p>
       </div>
@@ -547,8 +547,8 @@ const PoolRoom: Component<{
         >
           A {BOX_SIZE_LABEL[props.size]} box needs{' '}
           {props.needed === 1 ? 'one more pool' : `${props.needed} more pools`}: $
-          {MONTHLY_USD.pool * props.needed} a month, charged now for what is left of this billing
-          period.
+          {MONTHLY_USD.pool * props.needed} a month incl. VAT, charged now for what is left of this
+          billing period.
         </Show>
       </p>
     )}

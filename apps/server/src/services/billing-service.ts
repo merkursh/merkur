@@ -151,6 +151,36 @@ function cardFingerprint(card: string): string {
   return createHash('sha256').update(`merkur-refund-card\0${card}`, 'utf8').digest('hex');
 }
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * What a refund of the first payment keeps: the server resources it paid for
+ * and the account used. A Pro payment bought none, and an Ultra one keeps a
+ * daily share for each started day of its first period since the account's
+ * first box; with no box yet it keeps nothing. `periodDays` is that period's
+ * length, so the refund is the payment's `(periodDays - boxDays) / periodDays`.
+ */
+export function refundShare(
+  subscription: {
+    readonly first_plan: string;
+    readonly first_billed_at: number;
+    readonly period_ends_at: number;
+    readonly boxes_since: number | null;
+  },
+  now: number,
+) {
+  const periodDays = Math.max(
+    1,
+    Math.round((subscription.period_ends_at - subscription.first_billed_at) / DAY_MS),
+  );
+  if (subscription.first_plan !== 'ultra' || subscription.boxes_since === null) {
+    return { boxDays: 0, periodDays };
+  }
+  const from = Math.max(subscription.boxes_since, subscription.first_billed_at);
+  const boxDays = Math.min(periodDays, Math.max(1, Math.ceil((now - from) / DAY_MS)));
+  return { boxDays, periodDays };
+}
+
 export function createBillingService({
   db,
   config,
@@ -270,10 +300,12 @@ export function createBillingService({
    */
   const bind = Effect.fnUntraced(function* (
     client: PaddleClient,
-    userId: string,
+    checkout: { readonly user_id: string; readonly plan: string },
     subscription: PaddleSubscription,
     transactionId: string,
   ) {
+    const userId = checkout.user_id;
+    const now = yield* Clock.currentTimeMillis;
     // The pairing is Paddle's, read back rather than taken from the notification.
     const transaction = yield* client.getTransaction(transactionId);
     if (transaction.subscriptionId !== subscription.id) {
@@ -293,6 +325,10 @@ export function createBillingService({
       ended_at: ended,
       boxes_stopped_at: null,
     };
+    // A new subscription's box use starts now if the account still holds boxes
+    // (an Ultra plan taken again before they were deleted), or at its first box.
+    const boxesSince = sql<number | null>`CASE WHEN EXISTS
+      (SELECT 1 FROM boxes WHERE boxes.user_id = ${userId}) THEN ${now} END`;
     const bound = yield* query('bind', () =>
       db.transaction().execute(async (trx) => {
         const result = await trx
@@ -301,6 +337,8 @@ export function createBillingService({
             user_id: userId,
             subscription_id: subscription.id,
             first_transaction_id: transactionId,
+            first_plan: checkout.plan,
+            boxes_since: boxesSince,
             ...values,
           })
           .onConflict((conflict) =>
@@ -311,6 +349,10 @@ export function createBillingService({
                 subscription_id: subscription.id,
                 first_transaction_id: sql`CASE WHEN subscriptions.subscription_id = ${subscription.id}
                   THEN subscriptions.first_transaction_id ELSE ${transactionId} END`,
+                first_plan: sql`CASE WHEN subscriptions.subscription_id = ${subscription.id}
+                  THEN subscriptions.first_plan ELSE ${checkout.plan} END`,
+                boxes_since: sql`CASE WHEN subscriptions.subscription_id = ${subscription.id}
+                  THEN subscriptions.boxes_since ELSE ${boxesSince} END`,
                 ended_at: sql`CASE WHEN subscriptions.subscription_id = ${subscription.id}
                   AND ${ended} IS NOT NULL
                   THEN coalesce(subscriptions.ended_at, ${ended}) ELSE ${ended} END`,
@@ -500,9 +542,10 @@ export function createBillingService({
   });
 
   /**
-   * Refunds the first payment and ends the subscription at once. Only the
-   * first: pools bought later in the window were used, and refunding them
-   * would let an account run a hundred pools for three days and pay nothing.
+   * Refunds the first payment, less the box use it paid for (`refundShare`),
+   * and ends the subscription at once. Only the first: pools bought later in
+   * the window are server resources, and refunding them would let an account
+   * run a hundred pools for two weeks and pay nothing.
    */
   const refund = Effect.fn('BillingService.refund')(function* (userId: string) {
     const { client } = yield* requirePaddle();
@@ -512,11 +555,26 @@ export function createBillingService({
       row === undefined ||
       !ENTITLED.has(row.status) ||
       row.first_billed_at === null ||
+      row.period_ends_at === null ||
       now >= row.first_billed_at + REFUND_WINDOW_MS
     ) {
       return yield* new BillingError({ code: 'refund_unavailable' });
     }
-    const first = yield* client.getTransaction(row.first_transaction_id);
+    const { boxDays, periodDays } = refundShare(
+      { ...row, first_billed_at: row.first_billed_at, period_ends_at: row.period_ends_at },
+      now,
+    );
+    const first = yield* client.getPayment(row.first_transaction_id);
+    const part =
+      boxDays === 0
+        ? null
+        : {
+            itemId: first.itemId,
+            amount: Math.floor((first.refundable * (periodDays - boxDays)) / periodDays),
+          };
+    if (part !== null && part.amount <= 0) {
+      return yield* new BillingError({ code: 'refund_unavailable' });
+    }
     // The claim comes first: its unique keys are what make the refund once
     // per account, Paddle customer and card, even for two requests at once.
     const claimed = yield* Effect.tryPromise({
@@ -542,7 +600,7 @@ export function createBillingService({
     );
     if (!claimed) return yield* new BillingError({ code: 'refund_unavailable' });
 
-    const refunded = yield* Effect.result(client.refundTransaction(row.first_transaction_id));
+    const refunded = yield* Effect.result(client.refundTransaction(row.first_transaction_id, part));
     if (Result.isFailure(refunded)) {
       const { status } = refunded.failure;
       if (status !== null && status >= 400 && status < 500) {
@@ -578,6 +636,8 @@ export function createBillingService({
     }
     yield* logWithLoggerEffect(logger, 'info', 'billing_refunded', {
       subscriptionId: row.subscription_id,
+      boxDays,
+      periodDays,
     });
   });
 
@@ -622,6 +682,8 @@ export function createBillingService({
             'subscriptions.first_billed_at',
             'subscriptions.period_ends_at',
             'subscriptions.cancel_at',
+            'subscriptions.first_plan',
+            'subscriptions.boxes_since',
             poolHalvesSql(userId).as('poolHalves'),
             usedHalvesSql(userId).as('usedHalves'),
             sql<number>`EXISTS (SELECT 1 FROM billing_refunds
@@ -637,9 +699,28 @@ export function createBillingService({
       const entitled = row.status !== null && ENTITLED.has(row.status);
       const plan = entitled && (row.plan === 'pro' || row.plan === 'ultra') ? row.plan : 'free';
       const unlimited = row.privileged_at !== null;
-      const refundUntil =
-        entitled && row.first_billed_at !== null && !row.refunded
-          ? row.first_billed_at + REFUND_WINDOW_MS
+      const firstBilledAt = row.first_billed_at;
+      const periodEndsAt = row.period_ends_at;
+      const firstPlan = row.first_plan;
+      const refund =
+        entitled &&
+        firstBilledAt !== null &&
+        periodEndsAt !== null &&
+        firstPlan !== null &&
+        !row.refunded &&
+        now < firstBilledAt + REFUND_WINDOW_MS
+          ? {
+              until: firstBilledAt + REFUND_WINDOW_MS,
+              ...refundShare(
+                {
+                  first_plan: firstPlan,
+                  first_billed_at: firstBilledAt,
+                  period_ends_at: periodEndsAt,
+                  boxes_since: row.boxes_since,
+                },
+                now,
+              ),
+            }
           : null;
       return {
         available: paddle !== null,
@@ -654,7 +735,7 @@ export function createBillingService({
         machines: machineUsage,
         periodEndsAt: row.period_ends_at ?? null,
         cancelAt: row.cancel_at ?? null,
-        refundUntil: refundUntil !== null && refundUntil > now ? refundUntil : null,
+        refund,
       } satisfies BillingResponse;
     }),
 
@@ -693,13 +774,13 @@ export function createBillingService({
       const checkout = yield* query('read-checkout', () =>
         db
           .selectFrom('billing_checkouts')
-          .select('user_id')
+          .select(['user_id', 'plan'])
           .where('transaction_id', '=', transactionId)
           .executeTakeFirst(),
       );
       if (checkout !== undefined) {
         const subscription = yield* paddle.getSubscription(subscriptionId);
-        yield* bind(paddle, checkout.user_id, subscription, transactionId);
+        yield* bind(paddle, checkout, subscription, transactionId);
         return;
       }
       // Paid on a checkout no account can claim: one opened with the public
@@ -758,7 +839,7 @@ export function createBillingService({
         }
         if (row.refund_transaction_id !== null) {
           const refunded = yield* Effect.result(
-            paddle.refundTransaction(row.refund_transaction_id),
+            paddle.refundTransaction(row.refund_transaction_id, null),
           );
           if (Result.isFailure(refunded)) {
             // Cancelled, so nothing more is charged; the refund is asked again

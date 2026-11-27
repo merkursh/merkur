@@ -84,8 +84,25 @@ beforeAll(() => {
                 },
               },
             ],
+            currency_code: 'USD',
+            details: {
+              totals: { subtotal: '2479', tax: '521', total: '3000', currency_code: 'USD' },
+              // A business added its VAT number afterwards: Paddle refunded the tax.
+              adjusted_totals: { subtotal: '2479', tax: '0', total: '2479', currency_code: 'USD' },
+              line_items: [
+                {
+                  id: 'txnitm_01hv8x',
+                  price_id: 'pri_ultra',
+                  quantity: 1,
+                  totals: { subtotal: '2479', tax: '521', total: '3000' },
+                },
+              ],
+            },
           },
         });
+      }
+      if (url.pathname === '/adjustments' && request.method === 'POST') {
+        return Response.json({ data: { id: 'adj_01hv8x', status: 'pending_approval' } });
       }
       return Response.json(
         { error: { type: 'request_error', code: 'not_found', detail: 'Entity not found' } },
@@ -150,6 +167,33 @@ describe('Paddle client', () => {
       status: 'completed',
       subscriptionId: 'sub_01hv8x',
       card: 'visa:4242:5/2031',
+    });
+  });
+
+  test('a payment is read as its one line item and what of it is left to refund', async () => {
+    expect(await Effect.runPromise(client().getPayment('txn_paid'))).toEqual({
+      card: 'visa:4242:5/2031',
+      itemId: 'txnitm_01hv8x',
+      refundable: 2479,
+    });
+  });
+
+  test('a refund asks for the whole payment, or part of its line item with tax included', async () => {
+    await Effect.runPromise(client().refundTransaction('txn_paid', null));
+    expect(requests.at(-1)?.body).toMatchObject({
+      action: 'refund',
+      type: 'full',
+      transaction_id: 'txn_paid',
+    });
+    await Effect.runPromise(
+      client().refundTransaction('txn_paid', { itemId: 'txnitm_01hv8x', amount: 2313 }),
+    );
+    expect(requests.at(-1)?.body).toMatchObject({
+      action: 'refund',
+      type: 'partial',
+      transaction_id: 'txn_paid',
+      tax_mode: 'internal',
+      items: [{ item_id: 'txnitm_01hv8x', type: 'partial', amount: '2313' }],
     });
   });
 

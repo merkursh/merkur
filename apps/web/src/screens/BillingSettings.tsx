@@ -32,8 +32,8 @@ const PLAN_LABEL: Readonly<Record<BillingPlan, string>> = {
 
 const PLAN_PRICE: Readonly<Record<BillingPlan, string>> = {
   free: '$0',
-  pro: `$${MONTHLY_USD.pro} a month`,
-  ultra: `$${MONTHLY_USD.ultra} a month`,
+  pro: `$${MONTHLY_USD.pro} a month incl. VAT`,
+  ultra: `$${MONTHLY_USD.ultra} a month incl. VAT`,
 };
 
 const PLAN_DETAIL: Readonly<Record<BillingPlan, string>> = {
@@ -183,8 +183,8 @@ const BillingSettings: Component<Props> = (props) => {
                     </p>
                     <p class="text-[11.5px] leading-[1.5] text-meta">
                       Each is 4 vCPU, 8 GB and 80 GB, reserved for your boxes. One comes with Ultra;
-                      more are ${MONTHLY_USD.pool} a month each, charged or credited now for what is
-                      left of this period.
+                      more are ${MONTHLY_USD.pool} a month each incl. VAT, charged or credited now
+                      for what is left of this period.
                     </p>
                   </div>
                   <div class="flex shrink-0 items-center gap-2">
@@ -240,16 +240,19 @@ const BillingSettings: Component<Props> = (props) => {
                     Open
                   </button>
                 </div>
-                <Show when={view().refundUntil}>
-                  {(until) => (
+                <Show when={view().refund}>
+                  {(refund) => (
                     <div class="pref-row items-center">
                       <div class="min-w-0 flex-1">
                         <p class="text-[14px] font-medium leading-5 text-ink">
                           Refund the first payment
                         </p>
                         <p id="billing-refund-reason" class="text-[11.5px] leading-[1.5] text-meta">
-                          Refunds the first payment and ends the plan now; boxes stop. Once per
-                          account, email and card, until {day(until())}.
+                          {refund().boxDays === 0
+                            ? 'Refunds the first payment in full'
+                            : `Refunds the first payment less ${refund().boxDays} of ${refund().periodDays} days of box use`}{' '}
+                          and ends the plan now; boxes stop. Once per account, email and card, until{' '}
+                          {day(refund().until)}.
                         </p>
                       </div>
                       <HoldButton

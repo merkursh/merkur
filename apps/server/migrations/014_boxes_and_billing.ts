@@ -64,7 +64,10 @@ import type { DatabaseSchema } from '../src/db/types';
  * gone backwards, so notifications arriving out of order or twice change
  * nothing. `extra_pools` is the quantity of the extra pool price; `plan` the
  * plan price on it. `first_transaction_id` is the checkout that created it,
- * which a refund refunds.
+ * which a refund refunds, and `first_plan` the plan that checkout bought.
+ * `boxes_since` is when the account first held a box under this subscription
+ * (null until it does): a refund of an Ultra first payment keeps a daily share
+ * from then, because the box's server resources were used.
  *
  * A subscription that stops entitling has `ended_at`: Paddle's cancellation
  * time, or when Paddle first reported it paused. From then its account's boxes
@@ -227,11 +230,15 @@ export async function up(db: Kysely<DatabaseSchema>): Promise<void> {
       column.notNull().check(sql`extra_pools between 0 and 99`),
     )
     .addColumn('first_transaction_id', 'text', (column) => column.notNull())
+    .addColumn('first_plan', 'text', (column) =>
+      column.notNull().check(sql`first_plan in ('pro', 'ultra')`),
+    )
     .addColumn('first_billed_at', 'integer')
     .addColumn('period_ends_at', 'integer')
     .addColumn('cancel_at', 'integer')
     .addColumn('ended_at', 'integer')
     .addColumn('boxes_stopped_at', 'integer')
+    .addColumn('boxes_since', 'integer')
     .addColumn('paddle_updated_at', 'integer', (column) => column.notNull())
     .execute();
   await db.schema
@@ -240,6 +247,13 @@ export async function up(db: Kysely<DatabaseSchema>): Promise<void> {
     .column('ended_at')
     .where(sql.ref('ended_at'), 'is not', null)
     .execute();
+  // The first box an account places under its subscription starts the box
+  // use a refund keeps; kept in the insert's own statement, whoever inserts.
+  await sql`CREATE TRIGGER subscriptions_boxes_since AFTER INSERT ON boxes
+    BEGIN
+      UPDATE subscriptions SET boxes_since = coalesce(boxes_since, NEW.created_at)
+        WHERE user_id = NEW.user_id;
+    END`.execute(db);
 
   await db.schema
     .createTable('subscription_cancellations')

@@ -224,12 +224,14 @@ export interface SubscriptionCancellations {
 }
 
 export interface Subscriptions {
+  boxes_since: number | null;
   boxes_stopped_at: number | null;
   cancel_at: number | null;
   customer_id: string;
   ended_at: number | null;
   extra_pools: number;
   first_billed_at: number | null;
+  first_plan: string;
   first_transaction_id: string;
   paddle_updated_at: number;
   period_ends_at: number | null;

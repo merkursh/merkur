@@ -21,7 +21,7 @@ function ultra(total: number | null, used: number): BillingResponse {
     machines: { used: 0, limit: 25 },
     periodEndsAt: null,
     cancelAt: null,
-    refundUntil: null,
+    refund: null,
   };
 }
 

@@ -57,6 +57,22 @@ export interface PaddleTransaction {
   readonly card: string | null;
 }
 
+/** A paid checkout as a refund reads it. */
+export interface PaddlePayment {
+  /** Brand, last four and expiry of the card it was paid with, or null without one. */
+  readonly card: string | null;
+  /** Its one line item: a checkout sells one plan. */
+  readonly itemId: string;
+  /** What of it is left to refund, after Paddle's own adjustments, in the currency's smallest unit. */
+  readonly refundable: number;
+}
+
+/** A refund of part of a payment's one line item, in the currency's smallest unit. */
+export interface PaddleRefundPart {
+  readonly itemId: string;
+  readonly amount: number;
+}
+
 export interface PaddleClient {
   /** Opens a checkout for these items; the answer is its id and the page that collects payment. */
   createCheckout(
@@ -64,9 +80,14 @@ export interface PaddleClient {
     userId: string,
   ): Effect.Effect<{ readonly id: string; readonly url: string }, PaddleError>;
   getTransaction(transactionId: string): Effect.Effect<PaddleTransaction, PaddleError>;
+  getPayment(transactionId: string): Effect.Effect<PaddlePayment, PaddleError>;
   /** Cancels a checkout nobody has paid. Paddle refuses once it is paid. */
   cancelTransaction(transactionId: string): Effect.Effect<void, PaddleError>;
-  refundTransaction(transactionId: string): Effect.Effect<void, PaddleError>;
+  /** Refunds the whole payment, or `part` of it. */
+  refundTransaction(
+    transactionId: string,
+    part: PaddleRefundPart | null,
+  ): Effect.Effect<void, PaddleError>;
   getSubscription(subscriptionId: string): Effect.Effect<PaddleSubscription, PaddleError>;
   /**
    * Replaces the subscription's items, charging or crediting the difference
@@ -114,6 +135,27 @@ const SubscriptionEntity = t.Object({
 
 const isSubscriptionAnswer = compileCheck(t.Object({ data: SubscriptionEntity }));
 
+const Payments = t.Array(
+  t.Object({
+    status: t.String(),
+    method_details: t.Union([
+      t.Object({
+        type: t.String(),
+        card: t.Union([
+          t.Object({
+            type: t.String(),
+            last4: t.String(),
+            expiry_month: t.Integer(),
+            expiry_year: t.Integer(),
+          }),
+          t.Null(),
+        ]),
+      }),
+      t.Null(),
+    ]),
+  }),
+);
+
 const isTransactionAnswer = compileCheck(
   t.Object({
     data: t.Object({
@@ -121,26 +163,21 @@ const isTransactionAnswer = compileCheck(
       status: t.String(),
       subscription_id: t.Union([t.String({ pattern: '^sub_[a-z0-9]+$' }), t.Null()]),
       checkout: t.Union([t.Object({ url: t.Union([t.String(), t.Null()]) }), t.Null()]),
-      payments: t.Array(
-        t.Object({
-          status: t.String(),
-          method_details: t.Union([
-            t.Object({
-              type: t.String(),
-              card: t.Union([
-                t.Object({
-                  type: t.String(),
-                  last4: t.String(),
-                  expiry_month: t.Integer(),
-                  expiry_year: t.Integer(),
-                }),
-                t.Null(),
-              ]),
-            }),
-            t.Null(),
-          ]),
-        }),
-      ),
+      payments: Payments,
+    }),
+  }),
+);
+
+// Paddle's amounts: a string of the currency's smallest unit.
+const Amount = t.String({ pattern: '^\\d{1,15}$' });
+
+const isPaymentAnswer = compileCheck(
+  t.Object({
+    data: t.Object({
+      details: t.Object({
+        line_items: t.Array(t.Object({ id: t.String({ pattern: '^txnitm_[a-z0-9]+$' }) })),
+        adjusted_totals: t.Object({ total: Amount }),
+      }),
     }),
   }),
 );
@@ -236,14 +273,34 @@ function decodeSubscription(answer: PaddleAnswer): Effect.Effect<PaddleSubscript
 function decodeTransaction(answer: PaddleAnswer): Effect.Effect<PaddleTransaction, PaddleError> {
   const { body } = answer;
   if (!isTransactionAnswer(body)) return Effect.fail(unexpected(answer));
-  const paid = body.data.payments.find((payment) => payment.status === 'captured');
-  const card = paid?.method_details?.card ?? null;
   return Effect.succeed({
     id: body.data.id,
     status: body.data.status,
     subscriptionId: body.data.subscription_id,
-    card:
-      card === null ? null : `${card.type}:${card.last4}:${card.expiry_month}/${card.expiry_year}`,
+    card: capturedCard(body.data.payments),
+  });
+}
+
+function capturedCard(payments: Static<typeof Payments>): string | null {
+  const card =
+    payments.find((payment) => payment.status === 'captured')?.method_details?.card ?? null;
+  return card === null
+    ? null
+    : `${card.type}:${card.last4}:${card.expiry_month}/${card.expiry_year}`;
+}
+
+/** The payment, or a failure for one that is not a single paid line item. */
+function decodePayment(answer: PaddleAnswer): Effect.Effect<PaddlePayment, PaddleError> {
+  const { body } = answer;
+  if (!isTransactionAnswer(body) || !isPaymentAnswer(body)) {
+    return Effect.fail(unexpected(answer));
+  }
+  const [item, ...rest] = body.data.details.line_items;
+  if (item === undefined || rest.length > 0) return Effect.fail(unexpected(answer));
+  return Effect.succeed({
+    card: capturedCard(body.data.payments),
+    itemId: item.id,
+    refundable: Number(body.data.details.adjusted_totals.total),
   });
 }
 
@@ -330,15 +387,31 @@ export function createPaddleClient(config: PaddleConfig): PaddleClient {
         body: { status: 'canceled' },
       }).pipe(Effect.flatMap(decodeTransaction), Effect.asVoid),
 
-    refundTransaction: (transactionId) =>
+    getPayment: (transactionId) =>
+      send('get-payment', `/transactions/${encodeURIComponent(transactionId)}`, {
+        method: 'GET',
+      }).pipe(Effect.flatMap(decodePayment)),
+
+    refundTransaction: (transactionId, part) =>
       send('refund', '/adjustments', {
         method: 'POST',
-        body: {
-          action: 'refund',
-          type: 'full',
-          transaction_id: transactionId,
-          reason: 'Refund asked for within the refund window, or a payment no account holds',
-        },
+        body:
+          part === null
+            ? {
+                action: 'refund',
+                type: 'full',
+                transaction_id: transactionId,
+                reason: 'Refund asked for within the refund window, or a payment no account holds',
+              }
+            : {
+                action: 'refund',
+                type: 'partial',
+                transaction_id: transactionId,
+                reason: 'Refund asked for within the refund window, less the box use it paid for',
+                // The amount includes tax, as the price did.
+                tax_mode: 'internal',
+                items: [{ item_id: part.itemId, type: 'partial', amount: String(part.amount) }],
+              },
       }).pipe(Effect.asVoid),
 
     getSubscription: (subscriptionId) =>

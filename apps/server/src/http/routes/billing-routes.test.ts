@@ -28,7 +28,7 @@ const FREE = {
   machines: { used: 1, limit: 3 },
   periodEndsAt: null,
   cancelAt: null,
-  refundUntil: null,
+  refund: null,
 } as const;
 
 function makeApp(billing: Partial<BillingService>, allowed = true) {
