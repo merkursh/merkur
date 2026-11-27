@@ -27,7 +27,9 @@ if (globalThis.location === undefined) {
     configurable: true,
   });
 }
-const { renewalDue, runConnectorJob, trustedProviderUrl } = await import('./connections');
+const { renewable, renewalDue, runConnectorJob, trustedProviderUrl } = await import(
+  './connections'
+);
 
 const ORIGIN = 'https://app.merkur.test';
 const HOST_ID = 'fsn-1';
@@ -346,6 +348,13 @@ describe('renewal', () => {
     expect(renewalDue({ ...codex, active: false }, NOW)).toBe(false);
     // Claude is signed in again by the user, never renewed.
     expect(renewalDue({ ...codex, provider: 'claude' }, NOW)).toBe(false);
+  });
+
+  test('Renew pressed renews Codex before it is due, but never under another browser’s lease', () => {
+    expect(renewable(codex, NOW - 1)).toBe(true);
+    expect(renewable({ ...codex, renewingUntil: NOW + 60_000 }, NOW)).toBe(false);
+    expect(renewable({ ...codex, active: false }, NOW)).toBe(false);
+    expect(renewable({ ...codex, provider: 'claude' }, NOW)).toBe(false);
   });
 });
 

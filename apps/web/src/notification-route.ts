@@ -15,7 +15,19 @@ export function notificationMachineId(hash: string): string | null {
   }
 }
 
-/** A notification can address only this app's root and a machine fragment. */
+/**
+ * The one Settings place a notification opens: Connections, for an AI
+ * subscription whose renewal came due or that expired. The server writes the
+ * same fragment (`CONNECTIONS_NOTIFICATION_PATH`).
+ */
+const CONNECTIONS_FRAGMENT = '#settings=connections';
+
+/** Whether `hash` is the Connections destination, exactly. */
+export function isConnectionsNotification(hash: string): boolean {
+  return hash === CONNECTIONS_FRAGMENT;
+}
+
+/** A notification can address only this app's root, a machine, or Connections. */
 export function notificationTarget(path: string, origin: string): URL | null {
   try {
     const url = new URL(path, origin);
@@ -25,7 +37,9 @@ export function notificationTarget(path: string, origin: string): URL | null {
       url.password.length > 0 ||
       url.pathname !== '/' ||
       url.search.length > 0 ||
-      (url.hash.length > 0 && notificationMachineId(url.hash) === null)
+      (url.hash.length > 0 &&
+        notificationMachineId(url.hash) === null &&
+        !isConnectionsNotification(url.hash))
     ) {
       return null;
     }

@@ -431,10 +431,17 @@ export function renewalDue(
   connection: Pick<ConnectionRecord, 'provider' | 'active' | 'renewAt' | 'renewingUntil'>,
   now: number,
 ): boolean {
+  return renewable(connection, now) && connection.renewAt <= now;
+}
+
+/** Whether `connection` is the active Codex connection and no browser is renewing it. */
+export function renewable(
+  connection: Pick<ConnectionRecord, 'provider' | 'active' | 'renewingUntil'>,
+  now: number,
+): boolean {
   return (
     connection.provider === 'codex' &&
     connection.active &&
-    connection.renewAt <= now &&
     (connection.renewingUntil === null || connection.renewingUntil <= now)
   );
 }
@@ -677,23 +684,26 @@ const FINAL_RENEWAL_FAILURES: ReadonlySet<RenewalOutcome> = new Set([
 ]);
 
 /**
- * Renews the account's Codex connection if its renewal came due: takes the
- * lease on its current version, runs a renewal job with its refresh token,
- * and writes the next version with the deliveries that carry it to every box.
- * A version in `refused` is left alone; one whose job the host refused is
- * added to it.
+ * Renews the account's Codex connection if its renewal came due, or at once
+ * when `force` is set (the owner pressed Renew): takes the lease on its
+ * current version, runs a renewal job with its refresh token, and writes the
+ * next version with the deliveries that carry it to every box. A version in
+ * `refused` is left alone; one whose job the host refused is added to it.
  */
 export async function renewDueConnection(
   source: Pick<ConnectionsSource, 'account' | 'authorize'>,
   signal: AbortSignal,
   refused: Set<string> = new Set(),
   now: number = Date.now(),
+  force = false,
 ): Promise<RenewalOutcome> {
   const settled = await settle(signal, 'renew', async (): Promise<RenewalOutcome> => {
     const state = await readDeliveryState(source, signal);
     if (state === null || state.vaultKey === null) return 'locked';
     const due = state.connections.find(
-      ({ record }) => renewalDue(record, now) && !refused.has(`${record.id}:${record.version}`),
+      ({ record }) =>
+        (force ? renewable(record, now) : renewalDue(record, now)) &&
+        !refused.has(`${record.id}:${record.version}`),
     );
     if (due === undefined) return 'not_due';
     if (due.secret?.provider !== 'codex') return 'locked';
@@ -858,6 +868,12 @@ export interface Connections {
     signal: AbortSignal,
   ): Promise<ConnectionOutcome>;
   disconnect(provider: ConnectionProvider): Promise<ConnectionOutcome>;
+  /**
+   * Renews Codex now, with the refresh token it holds: what Renew does for a
+   * Codex connection that is due or has expired. `not_due` means there was
+   * nothing to renew: none connected, or another browser is renewing it.
+   */
+  renewCodex(): Promise<RenewalOutcome>;
 }
 
 /**
@@ -891,6 +907,10 @@ export function createConnections(source: () => ConnectionsSource): Connections 
       ).finally(() => refresh(view)),
     disconnect: (provider) =>
       disconnectProvider(source(), provider, lifetime.signal).finally(() => refresh(view)),
+    renewCodex: () =>
+      renewDueConnection(source(), lifetime.signal, new Set(), Date.now(), true).finally(() =>
+        refresh(view),
+      ),
   };
 }
 

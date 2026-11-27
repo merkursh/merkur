@@ -1163,8 +1163,9 @@ operator account, connects (`connections_need_boxes`).
   token break each other. The only renewer is a browser of the account: before renewing it takes
   the record's renewal lease (`renewing_until`, two minutes, set by compare-and-set on the
   version, so one browser at a time), and the renewed record's write clears it. Boxes never
-  renew, for the same reason. A connection whose renewal came due and has not been renewed gets
-  one push to the account ("Open Merkur to keep Codex connected"); that is all the server learns
+  renew, for the same reason. A connection whose renewal came due gets one push to the account,
+  and one more if it then expires unrenewed; both carry only the provider and the expiry date,
+  and open Settings, Connections. That is all the server learns
   or does about it.
 - **Jobs are sealed between the browser and the box host.** Every provider exchange (a sign-in,
   a Codex renewal) runs as a connector job in a throwaway container on a box host, with no route

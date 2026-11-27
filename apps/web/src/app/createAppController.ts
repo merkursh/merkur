@@ -695,6 +695,13 @@ export function createAppController(): AppController {
         ? deviceList.devices()
         : null,
     open: openNotifiedDevice,
+    openConnections() {
+      // Within Settings the tab is swapped, as the tab bar does; from anywhere
+      // else Settings opens over what was showing.
+      const route: Route = { k: 'settings', tab: 'connections' };
+      if (nav.route().k === 'settings') nav.replace(route);
+      else nav.push(route);
+    },
     unavailable(device) {
       lastOpenedDevice.remove();
       teardown();

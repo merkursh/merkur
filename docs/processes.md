@@ -559,9 +559,11 @@ host with room (`connector_jobs`; one live job per account, twenty a day), `.../
 starts it there and answers the host's nonce, `.../messages` relays sealed messages each way (a
 poll holds its request up to 25 s), and `DELETE .../jobs/:jobId` aborts it. A job is live until it
 ends (cancelled, refused by its host, or done) or ten minutes pass, when its host destroys it. The
-billing maintenance loop (`BILLING_MAINTENANCE_INTERVAL`, five minutes) also sends one push for
-each active connection whose renewal came due since the last, claimed in the row
-(`nudged_at`), and deletes connector job rows older than a day.
+billing maintenance loop (`BILLING_MAINTENANCE_INTERVAL`, five minutes) also sends at most two
+pushes per renewal cycle for each active connection: one when its renewal comes due, and one when
+it expires unrenewed (only the second, if both are owed at once). Each is claimed in the row
+(`nudged_at`) and opens Settings, Connections (`/#settings=connections`). The loop also deletes
+connector job rows older than a day.
 
 The server destroys a box when its device is unlinked, its account is erased, a password is
 reset, or account retention expires. Unlinking calls the host first and drops the row only

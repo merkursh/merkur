@@ -42,6 +42,7 @@ function harness(initialHash = '#machine=machine-b') {
     },
     open: (device) => opened.push(device.id),
     unavailable: (device) => unavailable.push(device?.id ?? null),
+    openConnections: () => opened.push('connections'),
   });
   return {
     destination,
@@ -92,6 +93,29 @@ function owned(initialHash?: string) {
 }
 
 describe('notification destination ownership', () => {
+  test('a connection notice opens Connections once the signed-in shell is ready', () => {
+    {
+      const { state, dispose } = owned('#settings=connections');
+      expect(state.location.hash).toBe('');
+      expect(state.destination.hasPending()).toBe(true);
+      expect(state.opened).toEqual([]);
+      state.setDevices([machine]);
+      expect(state.opened).toEqual(['connections']);
+      expect(state.destination.hasPending()).toBe(false);
+      dispose();
+    }
+  });
+
+  test('the newest destination wins between a machine and Connections', () => {
+    {
+      const { state, dispose } = owned('#settings=connections');
+      state.click('#machine=machine-b');
+      state.setDevices([machine]);
+      expect(state.opened).toEqual(['machine-b']);
+      dispose();
+    }
+  });
+
   test('worker messages retain the newest destination through boot and authentication', () => {
     {
       const { state, dispose } = owned('#machine=machine-a');

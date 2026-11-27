@@ -38,6 +38,8 @@ import {
   maintainConnectionsEffect,
 } from './connections-service';
 import {
+  CONNECTIONS_NOTIFICATION_PATH,
+  connectionRenewalCopy,
   type PushNotificationService,
   PushNotificationServiceTag,
 } from './push-notification-service';
@@ -573,7 +575,7 @@ describe('connection maintenance', () => {
       notifyTerminalBell: unused,
       notifyFailedSignIn: unused,
       notifyConnectionRenewal: (input) =>
-        Effect.sync(() => void nudged.push(`${input.userId} ${input.provider}`)),
+        Effect.sync(() => void nudged.push(`${input.userId} ${input.provider} ${input.state}`)),
     };
     const maintain = () =>
       Effect.runPromise(
@@ -584,10 +586,29 @@ describe('connection maintenance', () => {
       );
     const connections = service();
     const now = Date.now();
-    await run(connections.create(ALICE, { ...record(CONNECTION), renewAt: now - 1_000 }, []));
+    const later = now + 86_400_000;
+    await run(
+      connections.create(
+        ALICE,
+        { ...record(CONNECTION), renewAt: now - 1_000, expiresAt: later },
+        [],
+      ),
+    );
     // Due, but replaced by a connection that is not: an inactive one is never nudged.
-    await run(connections.create(ALICE, { ...record(OTHER, 'claude'), renewAt: now - 1_000 }, []));
-    await run(connections.create(ALICE, { ...record(THIRD, 'claude'), renewAt: now + 60_000 }, []));
+    await run(
+      connections.create(
+        ALICE,
+        { ...record(OTHER, 'claude'), renewAt: now - 1_000, expiresAt: later },
+        [],
+      ),
+    );
+    await run(
+      connections.create(
+        ALICE,
+        { ...record(THIRD, 'claude'), renewAt: now + 60_000, expiresAt: later },
+        [],
+      ),
+    );
     await db
       .insertInto('connector_jobs')
       .values([
@@ -612,7 +633,7 @@ describe('connection maintenance', () => {
       .execute();
     await maintain();
     await maintain();
-    expect(nudged).toEqual(['alice codex']);
+    expect(nudged).toEqual(['alice codex due']);
     const jobs = await db.selectFrom('connector_jobs').select('id').execute();
     expect(jobs).toEqual([{ id: 'recent' }]);
     // A renewal that has come due again since the last nudge is nudged again:
@@ -626,6 +647,75 @@ describe('connection maintenance', () => {
       .where('id', '=', CONNECTION)
       .execute();
     await maintain();
-    expect(nudged).toEqual(['alice codex', 'alice codex']);
+    expect(nudged).toEqual(['alice codex due', 'alice codex due']);
+  });
+
+  test('each notice says what the owner does about it, and opens Connections', () => {
+    const notice = { userId: 'alice', expiresAt: Date.UTC(2027, 10, 7, 12) } as const;
+    expect(connectionRenewalCopy({ ...notice, provider: 'codex', state: 'due' })).toEqual({
+      title: 'Codex renewal due',
+      body: 'Open Merkur so it can renew Codex for your boxes.',
+    });
+    expect(connectionRenewalCopy({ ...notice, provider: 'claude', state: 'due' })).toEqual({
+      title: 'Claude Code expires soon',
+      body: 'Its sign-in stops working on 7 November 2027. Renew it in Settings, Connections.',
+    });
+    expect(connectionRenewalCopy({ ...notice, provider: 'claude', state: 'expired' })).toEqual({
+      title: 'Claude Code sign-in expired',
+      body: 'Your boxes can no longer use Claude Code. Renew it in Settings, Connections.',
+    });
+    expect(CONNECTIONS_NOTIFICATION_PATH).toBe('/#settings=connections');
+  });
+
+  test('an unrenewed connection gets one expiry notice, and the reminder it overtook is not sent', async () => {
+    const nudged: string[] = [];
+    const unused = () => Effect.die(new Error('unexpected push call'));
+    const push: PushNotificationService = {
+      getVapidPublicKey: () => null,
+      upsertSubscription: unused,
+      deleteSubscription: unused,
+      notifyTerminalBell: unused,
+      notifyFailedSignIn: unused,
+      notifyConnectionRenewal: (input) =>
+        Effect.sync(() => void nudged.push(`${input.provider} ${input.state}`)),
+    };
+    const maintain = () =>
+      Effect.runPromise(
+        maintainConnectionsEffect(createLogger('connections-test')).pipe(
+          Effect.provideService(DatabaseService, db),
+          Effect.provideService(PushNotificationServiceTag, push),
+        ),
+      );
+    const connections = service();
+    const now = Date.now();
+    // Reminded while it still worked, then left to expire.
+    await run(
+      connections.create(
+        ALICE,
+        { ...record(CONNECTION), renewAt: now - 1_000, expiresAt: now + 86_400_000 },
+        [],
+      ),
+    );
+    await maintain();
+    // Then it expires: both moved into the past, the expiry after the reminder.
+    await db
+      .updateTable('connections')
+      .set({ nudged_at: sql<number>`nudged_at - 10000`, expires_at: sql<number>`nudged_at - 5000` })
+      .where('id', '=', CONNECTION)
+      .execute();
+    await maintain();
+    await maintain();
+    expect(nudged).toEqual(['codex due', 'codex expired']);
+
+    // Never reminded before it expired (the server was down): one expiry notice only.
+    await run(
+      connections.create(
+        ALICE,
+        { ...record(OTHER, 'claude'), renewAt: now - 2_000, expiresAt: now - 1_000 },
+        [],
+      ),
+    );
+    await maintain();
+    expect(nudged).toEqual(['codex due', 'codex expired', 'claude expired']);
   });
 });

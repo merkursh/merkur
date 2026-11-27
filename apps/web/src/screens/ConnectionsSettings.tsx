@@ -62,7 +62,32 @@ const PROBLEM_COPY: Readonly<Record<ConnectionProblem, string>> = {
 };
 const CODE_ERROR = 'Paste the whole code, with no spaces in it.';
 const COPY_ERROR = 'Copying is blocked here. Select the code and copy it.';
-const ERRORS = [...Object.values(PROBLEM_COPY), CODE_ERROR, COPY_ERROR];
+/** OpenAI no longer takes the refresh token: only a fresh sign-in brings Codex back. */
+const RENEW_REFUSED = 'OpenAI refused the renewal. Sign in again with Reconnect.';
+const RENEW_TAKEN = 'Another browser is renewing Codex. The latest is shown.';
+const ERRORS = [...Object.values(PROBLEM_COPY), CODE_ERROR, COPY_ERROR, RENEW_REFUSED, RENEW_TAKEN];
+
+/**
+ * Where a connection stands: working; renewal due (it still works, but needs
+ * renewing soon); expired (the boxes can no longer use it); or held under a
+ * key this browser does not have.
+ */
+type Standing = 'connected' | 'due' | 'expired' | 'unreadable';
+
+function standingOf(connection: ConnectionSummary, now: number): Standing {
+  if (!connection.readable) return 'unreadable';
+  if (now >= connection.expiresAt) return 'expired';
+  if (now >= connection.renewAt) return 'due';
+  return 'connected';
+}
+
+/** The card's status, in words: never colour alone. */
+const STANDING_LABEL: Readonly<Record<Standing, string>> = {
+  connected: 'Connected',
+  due: 'Renewal due',
+  expired: 'Expired',
+  unreadable: 'Needs reconnecting',
+};
 
 const PROVIDER_DETAIL: Readonly<Record<ConnectionProvider, string>> = {
   claude: 'Your Claude subscription, for Claude Code in every box.',
@@ -249,9 +274,19 @@ const ProviderCard: Component<{
     props.onAnnounce(`${name} disconnected`);
     return DONE;
   });
-  const error = (): string => flowError() || disconnect.failure() || '';
-  const attempt = (): number => flowAttempt() + disconnect.attempt();
-  const busy = (): boolean => step() !== null || disconnect.pending();
+  /** Codex's Renew: a renewal with the refresh token it holds, now. */
+  const renewCodex = createSubmission(async () => {
+    const outcome = await props.connections.renewCodex();
+    if (outcome === 'cancelled') return ABANDONED;
+    if (outcome === 'not_due') return refused(RENEW_TAKEN);
+    if (outcome === 'refused' || outcome === 'unauthorized') return refused(RENEW_REFUSED);
+    if (outcome !== 'done') return refused(PROBLEM_COPY[outcome]);
+    props.onAnnounce(`${name} renewed`);
+    return DONE;
+  });
+  const error = (): string => flowError() || disconnect.failure() || renewCodex.failure() || '';
+  const attempt = (): number => flowAttempt() + disconnect.attempt() + renewCodex.attempt();
+  const busy = (): boolean => step() !== null || disconnect.pending() || renewCodex.pending();
 
   const start = async () => {
     if (busy()) return;
@@ -286,7 +321,12 @@ const ProviderCard: Component<{
       <div class="flex items-baseline justify-between gap-2">
         <h2 class="eyebrow">{name}</h2>
         <span class="text-[12px] text-meta">
-          {summary() === null ? 'Not connected' : 'Connected'}
+          {(() => {
+            const connection = summary();
+            return connection === null
+              ? 'Not connected'
+              : STANDING_LABEL[standingOf(connection, Date.now())];
+          })()}
         </span>
       </div>
       <MessageSlot
@@ -332,7 +372,14 @@ const ProviderCard: Component<{
                 boxes={props.connections.view().boxes}
                 busy={busy()}
                 disconnecting={disconnect.pending()}
+                renewing={renewCodex.pending()}
                 onReconnect={() => void start()}
+                onRenew={() => {
+                  if (busy()) return;
+                  // Claude renews by signing in again; Codex with its refresh token.
+                  if (props.provider === 'claude') void start();
+                  else void renewCodex.submit();
+                }}
                 onDisconnect={() => {
                   if (!busy()) void disconnect.submit();
                 }}
@@ -578,20 +625,23 @@ const DeviceStep: Component<{
   );
 };
 
-/** How the connection stands in time: renewing, due, or expiring, in words. */
-function standing(connection: ConnectionSummary, now: number): string {
-  if (!connection.readable) {
-    return 'This browser cannot open it. Reconnect here to keep it working.';
+/** How the connection stands in time, and what to do about it, in words. */
+function standingText(connection: ConnectionSummary, standing: Standing): string {
+  const name = PROVIDER_NAME[connection.provider];
+  switch (standing) {
+    case 'unreadable':
+      return 'This browser cannot open it. Reconnect here to keep it working.';
+    case 'expired':
+      return `Expired on ${day(connection.expiresAt)}. Your boxes can no longer use ${name}; renew it.`;
+    case 'due':
+      return connection.provider === 'claude'
+        ? `Stops working on ${day(connection.expiresAt)}. Renew it before then.`
+        : 'Renewal due. Merkur renews it while you have Merkur open, or renew it now.';
+    case 'connected':
+      return connection.provider === 'claude'
+        ? `Expires on ${day(connection.expiresAt)}`
+        : `Renews on ${day(connection.renewAt)}`;
   }
-  if (now >= connection.expiresAt) return `Expired on ${day(connection.expiresAt)}. Reconnect.`;
-  if (connection.provider === 'claude') {
-    return now >= connection.renewAt
-      ? `Expires on ${day(connection.expiresAt)}. Reconnect before then to keep it.`
-      : `Expires on ${day(connection.expiresAt)}`;
-  }
-  return now >= connection.renewAt
-    ? 'Renewal due. Merkur renews it while you have Merkur open.'
-    : `Renews on ${day(connection.renewAt)}`;
 }
 
 const ConnectedRows: Component<{
@@ -599,20 +649,23 @@ const ConnectedRows: Component<{
   readonly boxes: number;
   readonly busy: boolean;
   readonly disconnecting: boolean;
+  readonly renewing: boolean;
   onReconnect(): void;
+  onRenew(): void;
   onDisconnect(): void;
 }> = (props) => {
   const name = PROVIDER_NAME[props.connection.provider];
   const reasonId = `connection-${props.connection.provider}-disconnect-reason`;
   const claim = createFocusClaim();
-  const due = (): boolean => {
-    const now = Date.now();
-    return (
-      !props.connection.readable ||
-      now >= props.connection.renewAt ||
-      now >= props.connection.expiresAt
-    );
-  };
+  const standing = (): Standing => standingOf(props.connection, Date.now());
+  /** Due or expired, and this browser can open it: Renew is the next step. */
+  const renewable = (): boolean => standing() === 'due' || standing() === 'expired';
+  /**
+   * Claude's Renew is a fresh sign-in, the same as Reconnect, so it replaces
+   * it; Codex's renews with the token it holds, and Reconnect stays beside it
+   * for when OpenAI refuses that.
+   */
+  const reconnectShown = (): boolean => !renewable() || props.connection.provider === 'codex';
   return (
     <>
       <div class="pref-row items-center">
@@ -623,26 +676,49 @@ const ConnectedRows: Component<{
           <p
             class={[
               'text-[11.5px] leading-[1.5] tabular-nums',
-              { 'text-meta': !due(), 'text-ink': due() },
+              { 'text-meta': standing() === 'connected', 'text-ink': standing() !== 'connected' },
             ]}
           >
-            {standing(props.connection, Date.now())}
+            {standingText(props.connection, standing())}
           </p>
           <p class="text-[11.5px] leading-[1.5] tabular-nums text-meta">
             Used by every box ({props.boxes})
           </p>
         </div>
-        <button
-          type="button"
-          class="btn-ghost btn-sm shrink-0"
-          aria-busy={ariaBool(props.busy && !props.disconnecting)}
-          aria-disabled={ariaBool(props.busy)}
-          aria-label={`Reconnect ${name}`}
-          ref={claim}
-          onClick={() => props.onReconnect()}
-        >
-          Reconnect
-        </button>
+        <div class="flex shrink-0 items-center gap-2">
+          {reconnectShown() && (
+            <button
+              type="button"
+              class="btn-ghost btn-sm"
+              aria-busy={ariaBool(props.busy && !props.disconnecting && !props.renewing)}
+              aria-disabled={ariaBool(props.busy)}
+              aria-label={`Reconnect ${name}`}
+              ref={renewable() ? undefined : claim}
+              onClick={() => props.onReconnect()}
+            >
+              Reconnect
+            </button>
+          )}
+          {renewable() && (
+            <button
+              type="button"
+              class="btn-primary btn-sm"
+              aria-busy={ariaBool(props.renewing)}
+              aria-disabled={ariaBool(props.busy)}
+              aria-label={`Renew ${name}`}
+              ref={claim}
+              onClick={() => props.onRenew()}
+            >
+              <BusyLabel
+                busy={props.renewing}
+                idle="Renew"
+                pending="Renewing"
+                spinnerClass="h-3 w-3"
+                onFill={true}
+              />
+            </button>
+          )}
+        </div>
       </div>
       <div class="pref-row items-center">
         <div class="min-w-0 flex-1">

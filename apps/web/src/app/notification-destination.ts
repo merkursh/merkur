@@ -1,6 +1,10 @@
 import { type Device, hasExactKeys, readNonEmptyStringField } from '@merkur/shared';
 import { createSignal, onSettled } from 'solid-js';
-import { notificationMachineId, notificationTarget } from '../notification-route';
+import {
+  isConnectionsNotification,
+  notificationMachineId,
+  notificationTarget,
+} from '../notification-route';
 
 interface NotificationMessageQueue extends EventTarget {
   readonly controller: MessageEventSource | null;
@@ -13,6 +17,8 @@ interface NotificationDestinationOptions {
   readonly requested: (deviceId: string) => void;
   readonly open: (device: Device) => void;
   readonly unavailable: (device: Device | null) => void;
+  /** Opens Settings, Connections: a connection's renewal came due or it expired. */
+  readonly openConnections: () => void;
   readonly location: Pick<Location, 'origin' | 'pathname' | 'search' | 'hash'>;
   readonly history: Pick<History, 'replaceState' | 'state'>;
   readonly events: EventTarget;
@@ -23,10 +29,17 @@ interface NotificationDestinationOptions {
 export function createNotificationDestination(options: NotificationDestinationOptions) {
   const [error, setError] = createSignal('');
   let pendingId: string | null = null;
+  /** Connections was asked for and the signed-in shell has not shown it yet. */
+  let pendingConnections = false;
 
   function takeAddress(): void {
     const { pathname, search, hash } = options.location;
     if (pathname !== '/' && pathname !== '/index.html') return;
+    if (isConnectionsNotification(hash)) {
+      options.history.replaceState(options.history.state, '', `${pathname}${search}`);
+      requestConnections();
+      return;
+    }
     if (!hash.startsWith('#machine=')) return;
     const id = notificationMachineId(hash);
     options.history.replaceState(options.history.state, '', `${pathname}${search}`);
@@ -36,8 +49,16 @@ export function createNotificationDestination(options: NotificationDestinationOp
 
   function requestMachine(id: string): void {
     pendingId = id;
+    pendingConnections = false;
     setError('');
     options.requested(id);
+    refresh();
+  }
+
+  function requestConnections(): void {
+    pendingConnections = true;
+    pendingId = null;
+    setError('');
     refresh();
   }
 
@@ -55,7 +76,12 @@ export function createNotificationDestination(options: NotificationDestinationOp
     const url = readNonEmptyStringField(message, 'url');
     if (url === null) return;
     const target = notificationTarget(url, options.location.origin);
-    const id = target === null ? null : notificationMachineId(target.hash);
+    if (target === null) return;
+    if (isConnectionsNotification(target.hash)) {
+      requestConnections();
+      return;
+    }
+    const id = notificationMachineId(target.hash);
     if (id !== null) requestMachine(id);
   }
 
@@ -77,7 +103,14 @@ export function createNotificationDestination(options: NotificationDestinationOp
 
   function refresh(): void {
     const devices = options.devices();
-    if (pendingId === null || devices === null) return;
+    // Both wait for the signed-in shell, which the device snapshot stands for.
+    if (devices === null) return;
+    if (pendingConnections) {
+      pendingConnections = false;
+      options.openConnections();
+      return;
+    }
+    if (pendingId === null) return;
     const id = pendingId;
     pendingId = null;
     const device = devices.find((entry) => entry.id === id);
@@ -95,10 +128,11 @@ export function createNotificationDestination(options: NotificationDestinationOp
 
   return {
     error,
-    hasPending: () => pendingId !== null,
+    hasPending: () => pendingId !== null || pendingConnections,
     refresh,
     cancel() {
       pendingId = null;
+      pendingConnections = false;
       setError('');
     },
   };

@@ -11,7 +11,7 @@ import {
   type SecretDelivery,
 } from '@merkur/shared/api-schema';
 import { Clock, Context, Data, Effect, Layer, Result } from 'effect';
-import { type Kysely, sql, type Transaction } from 'kysely';
+import { type ExpressionBuilder, type Kysely, sql, type Transaction } from 'kysely';
 
 import { DatabaseService } from '../db/client';
 import { tryDatabaseTransactionPromise, withDatabaseTransaction } from '../db/transaction';
@@ -752,15 +752,28 @@ export function maintainConnectionsEffect(
         .execute(),
     );
 
+    // Two notices per renewal cycle at most: one when renewal comes due, and
+    // one when the connection expires unrenewed. `nudged_at` says which have
+    // gone: earlier than `renew_at` (or none) means the reminder is owed, and
+    // earlier than `expires_at` once that has passed means the expiry notice
+    // is. A renewal moves both times on, which starts the next cycle.
+    const owed = (eb: ExpressionBuilder<DatabaseSchema, 'connections'>) =>
+      eb.or([
+        eb.and([
+          eb('renew_at', '<', now),
+          eb.or([eb('nudged_at', 'is', null), eb('nudged_at', '<', eb.ref('renew_at'))]),
+        ]),
+        eb.and([
+          eb('expires_at', '<', now),
+          eb.or([eb('nudged_at', 'is', null), eb('nudged_at', '<', eb.ref('expires_at'))]),
+        ]),
+      ]);
     const due = yield* query('read-due', () =>
       db
         .selectFrom('connections')
-        .select(['id', 'user_id', 'provider'])
+        .select(['id', 'user_id', 'provider', 'expires_at'])
         .where('active', '=', 1)
-        .where('renew_at', '<', now)
-        .where((eb) =>
-          eb.or([eb('nudged_at', 'is', null), eb('nudged_at', '<', eb.ref('renew_at'))]),
-        )
+        .where(owed)
         .execute(),
     );
     for (const connection of due) {
@@ -770,20 +783,23 @@ export function maintainConnectionsEffect(
           .updateTable('connections')
           .set({ nudged_at: now })
           .where('id', '=', connection.id)
-          .where('renew_at', '<', now)
-          .where((eb) =>
-            eb.or([eb('nudged_at', 'is', null), eb('nudged_at', '<', eb.ref('renew_at'))]),
-          )
+          .where('active', '=', 1)
+          .where(owed)
           .executeTakeFirst(),
       );
       if (Number(claimed.numUpdatedRows) !== 1) continue;
+      // Past expiry the reminder is moot: only the expiry notice is sent.
+      const state = connection.expires_at < now ? 'expired' : 'due';
       yield* push.notifyConnectionRenewal({
         userId: connection.user_id,
         provider: connection.provider,
+        state,
+        expiresAt: connection.expires_at,
       });
       yield* logWithLoggerEffect(logger, 'info', 'connection_renewal_nudged', {
         userId: connection.user_id,
         provider: connection.provider,
+        state,
       });
     }
   });

@@ -91,14 +91,19 @@ export interface PushNotificationService {
     readonly occurredAt: number;
   }): Effect.Effect<void, InfrastructureError>;
   /**
-   * Asks the account owner to open Merkur, so one of their browsers renews an
-   * AI subscription connection whose renewal is due. The caller decides when;
-   * this sends to every live subscription of the account once.
+   * Tells the account owner an AI subscription connection needs them: its
+   * renewal came due, or it expired. The caller decides when; this sends to
+   * every live subscription of the account once.
    */
-  notifyConnectionRenewal(input: {
-    readonly userId: string;
-    readonly provider: ConnectionProvider;
-  }): Effect.Effect<void, InfrastructureError>;
+  notifyConnectionRenewal(input: ConnectionRenewalNotice): Effect.Effect<void, InfrastructureError>;
+}
+
+export interface ConnectionRenewalNotice {
+  readonly userId: string;
+  readonly provider: ConnectionProvider;
+  /** `due`: renewal came due and it still works; `expired`: boxes can no longer use it. */
+  readonly state: 'due' | 'expired';
+  readonly expiresAt: number;
 }
 
 /** How a provider is named to the account owner. */
@@ -106,6 +111,49 @@ const CONNECTION_PROVIDER_NAMES: Readonly<Record<ConnectionProvider, string>> = 
   claude: 'Claude Code',
   codex: 'Codex',
 };
+
+/** A connection notice's words: its title, and the line under it. */
+export interface ConnectionNoticeCopy {
+  readonly title: string;
+  readonly body: string;
+}
+
+/**
+ * Where a connection notice opens: Settings, Connections. The web app's
+ * notification route admits exactly this fragment (`notification-route.ts`).
+ */
+export const CONNECTIONS_NOTIFICATION_PATH = '/#settings=connections';
+
+/**
+ * What a connection notice says. Codex renews itself in any open Merkur tab,
+ * so its reminder asks only for Merkur to be opened; Claude Code renews by
+ * signing in again, so its reminder names the day it stops working.
+ */
+export function connectionRenewalCopy(notice: ConnectionRenewalNotice): ConnectionNoticeCopy {
+  const name = CONNECTION_PROVIDER_NAMES[notice.provider];
+  if (notice.state === 'expired') {
+    return {
+      title: `${name} sign-in expired`,
+      body: `Your boxes can no longer use ${name}. Renew it in Settings, Connections.`,
+    };
+  }
+  if (notice.provider === 'codex') {
+    return {
+      title: 'Codex renewal due',
+      body: 'Open Merkur so it can renew Codex for your boxes.',
+    };
+  }
+  const day = new Date(notice.expiresAt).toLocaleDateString('en-GB', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
+  return {
+    title: `${name} expires soon`,
+    body: `Its sign-in stops working on ${day}. Renew it in Settings, Connections.`,
+  };
+}
 
 export class PushNotificationServiceTag extends Context.Service<
   PushNotificationServiceTag,
@@ -322,10 +370,7 @@ export const createPushNotificationService = Effect.fnUntraced(function* (
       });
     },
 
-    notifyConnectionRenewal: Effect.fnUntraced(function* (input: {
-      readonly userId: string;
-      readonly provider: ConnectionProvider;
-    }) {
+    notifyConnectionRenewal: Effect.fnUntraced(function* (input: ConnectionRenewalNotice) {
       if (vapid === null) return;
       const now = yield* Clock.currentTimeMillis;
       const subscriptions = yield* Effect.tryPromise({
@@ -335,10 +380,9 @@ export const createPushNotificationService = Effect.fnUntraced(function* (
       if (subscriptions.length === 0) return;
       const payload = JSON.stringify({
         kind: 'connection_renewal',
-        title: 'Renewal due',
-        body: `Open Merkur to keep ${CONNECTION_PROVIDER_NAMES[input.provider]} connected`,
-        url: '/',
-        // One per provider, so a later nudge replaces the earlier one.
+        ...connectionRenewalCopy(input),
+        url: CONNECTIONS_NOTIFICATION_PATH,
+        // One per provider, so the expiry notice replaces the earlier reminder.
         tag: `connection-renewal:${input.provider}`,
         occurredAt: now,
       });
