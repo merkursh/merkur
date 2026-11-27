@@ -1,0 +1,144 @@
+Security-Review-Diff: sha256:8df5dfb8fcc8e9bdc5b23211794aad461c35f6065be6c31c003c769e2c884c98
+
+# Unit A security review: connector channel
+
+## Scope
+
+Staged diff `unit-a-staged.diff`:
+
+- `packages/merkur-e2e/src/connector_channel.rs` (new)
+- `packages/merkur-e2e/src/box_link.rs` (`decapsulate` extracted, `length_prefixed` made `pub(crate)`)
+- `packages/merkur-e2e/src/lib.rs` (module export)
+- `packages/merkur-e2e/src/secret_delivery.rs` (`SECRET_DELIVERY_PLAINTEXT_MAX_BYTES` 8 KiB -> 16 KiB)
+- `packages/e2e-wasm/src/lib.rs` (WASM bindings), `packages/e2e-wasm/conformance.test.ts`
+
+I also read `transport_cipher` and `SessionServerEncapsulation` (`lib.rs`, `hybrid.rs`), `wasm_chacha.rs` (`SimdChaChaPoly`), snow 0.10.0's ring `CipherChaChaPoly`, `secret_delivery.rs`, `apps/daemon/dataplane/src/identity_cli.rs`, `apps/daemon/src/cli/identity-seal.ts`, `packages/daemon-control-protocol/src/index.ts` and `packages/shared/src/secret-entries.ts`.
+
+I ran `cargo test -p merkur-e2e connector_channel`: 9/9 pass. I also built a scratch proof of concept outside the repo (`scratchpad/replay-poc`) against the staged crate. It confirms finding 1.
+
+## Findings
+
+### 1. High: the host side is deterministic, so a replayed channel reuses (key, nonce). The server can decrypt the credential and forge host messages.
+
+Location: `connector_channel.rs`, `BoxHostKey::accept_connector_channel` and `Channel::new`.
+
+The host's keys depend only on `(host secret, kem ciphertext, names)`. The host adds no freshness and keeps no record of ciphertexts it has already accepted. It cannot reject a repeated job either, because the server chooses `job_id`. If the server submits the same `ciphertext + names` a second time (as a new job, or a restarted container), it gets a second `ConnectorChannelHost` with the same keys and both counters back at 0. Every host message in the second run is then sealed under a (key, nonce) pair that the first run already used.
+
+A concrete attack on `codex`/`renew`:
+1. The browser sends `C` and `seal(refresh_token)` (b2h counter 0). The host renews and returns `seal(credential)` (h2b counter 0). The server keeps every ciphertext.
+2. The server replays `C` and the same sealed refresh token to the host. The b2h key is unchanged, so the host accepts the token again. The renewal fails because the token was rotated, or it succeeds a second time. Either way the host seals an error or credential message at h2b counter 0.
+3. `c1 XOR c2 XOR known_error_plaintext` gives the user's credential, up to the length of the known message.
+
+The PoC does exactly this and prints the recovered credential. Two ChaCha20-Poly1305 tags under one nonce also give the server the Poly1305 one-time key. On `sign-in`, where the host sends the authorization URL first, replaying `C` alone yields two URLs at counter 0. With the template-known URL keystream plus the recovered Poly1305 key, the server can forge a host->browser "link" message of the same length, such as a phishing URL that the browser trusts as coming from the host. The replay also lets the server trigger renewals with the user's refresh token whenever it likes, which rotates or burns that token.
+
+The module comment says a relay that replays "learns nothing". That holds within one channel but not across channel instances.
+
+Fix: the host must contribute fresh randomness to the key schedule. On accept, the host draws 32 random bytes (`host_nonce`, passed in and wiped like the other randomness). It returns them in the clear with, or as, its first frame. Both ends add `host_nonce` to the HKDF info for both directions, and to the AD. The browser derives its keys, or at least finishes deriving them, once it has received `host_nonce`. A renew job then costs one relay hop before the refresh token goes out. A replayed `C` then gets new keys, so the server's recorded browser messages no longer open at the new channel and no host nonce repeats. Tampering with `host_nonce` only makes the keys disagree, so the channel fails closed. The alternative is a durable replay cache of ciphertext digests on every host. That is stateful, has to survive restarts, and is weaker. Add a test where two `accept_connector_channel` calls on the same `C` must not open each other's messages.
+
+Related, pre-existing and outside this diff: `seal_link_code` has the same property. If the server can get the host to seal two different link codes for the same `(linkKeyCiphertext, box_id, origin)`, for example by replaying `POST /boxes/linked`, nonce 0 is reused. Check whether `box_id` is fresh per call on the host.
+
+### 2. Low: the native `open` leaves a plaintext copy in freed memory (ring path)
+
+Location: `Channel::open`. This also affects `SecretDeliveryKey::open`, whose bound this diff doubles.
+
+On `std` builds, `transport_cipher` resolves snow's ring `CipherChaChaPoly`. Its `decrypt` takes the `else` branch when `out.len() < ciphertext.len()`, which always happens here because `out` is `sealed.len() - 16`. That branch decrypts into `ciphertext.to_vec()` and drops the copy without zeroizing it. On a native box host, every refresh token or pasted code it opens leaves a copy behind, and so does every delivery the daemon's `identity-seal open-secrets` opens. That process is short-lived, which limits the impact. The WASM `SimdChaChaPoly` is not affected.
+
+Fix: decrypt into a `Zeroizing` buffer of `sealed.len()` bytes, which makes ring take the in-place branch, then `truncate(length)`.
+
+### 3. Low: the 16 KiB bound is out of step with its comment and its TypeScript mirrors
+
+Location: `secret_delivery.rs` doc comment and constant.
+
+The comment says the sealed delivery fits "one daemon control frame (64 KiB)". The code has `MAX_DAEMON_CONTROL_FRAME_BYTES = 32 * 1024` (`packages/daemon-control-protocol/src/index.ts:2`, enforced as the server's `maxPayloadLength`). The TS mirrors are still 8 KiB: `SECRET_DELIVERY_PLAINTEXT_MAX_BYTES = 8_192` in the same file, and `SECRET_ENVIRONMENT_MAX_BYTES` in `packages/shared/src/secret-entries.ts`. A full 16 KiB delivery comes to about 23.4 KiB as base64url, plus about 16 KiB of delegation certificate and signature. That does not fit in 32 KiB.
+
+The mismatch is not unsafe: every side fails closed. The Rust callers are also fine. `identity_cli` `open-secrets` caps stdin at 64 KiB, which is enough, and its JSON output (about 21.9 KiB) fits the 32 KiB `IDENTITY_SEAL_OUTPUT_MAX_BYTES`. No Rust code sizes a fixed buffer from this constant. Per the single-version rule, the frame cap and both TS mirrors must move in the same commit, or the comment must be corrected.
+
+### 4. Info: per-message cipher re-resolution and HKDF residue
+
+Location: `Channel::seal` / `Channel::open`, `Channel::new`.
+
+`transport_cipher` runs for every message. Natively that builds a ring `LessSafeKey` each time, and ring does not zeroize it, so each message leaves another copy of the direction key on the heap. Building the two ciphers once in `Channel::new` and storing them would cut this to one copy per direction and avoid the per-message work. `Hkdf::new` also keeps its PRK in a non-zeroizing HMAC core, as `hybrid.rs` documents. `expand_session_secrets` avoids this with an explicit extract into `Zeroizing`. The same pattern could be used here. `box_link` and `secret_delivery` already accept the same residue.
+
+### 5. Info: the WASM boundary copies plaintext without wiping it
+
+Location: `e2e-wasm` `ConnectorChannelRequest/Host::{seal, open}`.
+
+wasm-bindgen copies the `&[u8]` plaintext argument into linear memory and frees it without zeroizing. On return, `plaintext.to_vec()` also leaves a non-zeroized copy in freed linear memory. The JS caller holds the plaintext anyway, and `BoxLinkRequest.open` uses the same `to_vec` pattern, so this changes little.
+
+The rest of the boundary is sound:
+- `randomness` is wiped on every path, and the `&mut [u8]` write-back zeroes the caller's array, which the conformance test checks.
+- Error strings name only the field, the length and the failure. They contain no names or bytes.
+- The keys live in `Zeroizing` and are wiped on `free()`. Callers should `free()` both ends in `finally`.
+
+### 6. Info: the host does not authenticate the browser
+
+Location: the design of `accept_connector_channel`.
+
+Anyone holding the public link key can open a channel, including the server. The server cannot read or inject into a browser's channel, and on its own it gains nothing it could not get by running the provider CLI itself. The unit B host has to meet three conditions:
+- The host treats the peer as anonymous.
+- The host sends only what derives from that same channel's inputs.
+- The host takes `host_id`, and ideally `origin`, from its own configuration rather than from the server's job request. Otherwise binding `host_id` adds nothing, because the server supplies both copies.
+
+Message lengths are not padded, so the server learns the lengths of the URL, the code and the credential.
+
+### Checked and correct
+
+- **Key separation:** the salt is distinct from box link (`merkur-connector-channel\0` against `merkur-box-link\0`), so one host KEM key serves both protocols safely. The info is `names || SHA-512(C) || label`, where names are five length-prefixed fields, the digest is a fixed 64 bytes and each label is a fixed 16 bytes. It parses unambiguously. Direction labels are distinct and correctly paired: the browser sends B2H and receives H2B, and the host does the reverse. The tests prove that job, host, origin, provider, kind and wrong-key changes do not open.
+- **Nonces and counters:** `checked_add` runs before use, and the counter advances only after a successful seal or an authenticated open. A failed open, or a refused length, does not advance it. `u64::MAX` is never used. There is no wire counter, so reordering, dropping or replaying within a channel only stalls it.
+- **AD:** `domain || names || label || u64be(counter)` is unambiguous and duplicates the key binding.
+- **Lengths:** plaintext is checked to be 1..=16384 before a counter is spent. `open` refuses sealed messages shorter than 17 bytes or longer than 16400 before any crypto. A name must be 1 to 128 bytes, and provider and kind must be on the allowlist. A bad ciphertext length is refused before the decapsulation key is touched.
+- **Zeroization (Rust side):** the encapsulation randomness is wrapped in `Zeroizing` on every path. The shared secret on both sides, the derived keys and the returned plaintext are all wiped.
+- **Implicit rejection:** a ciphertext made for another key gives a pseudo-random secret keyed by the host's `z`. The channel exists, but nothing authenticates, as the test shows. Repeating a garbage `C` leaks only the server's own jobs.
+- **`box_link.rs` refactor:** behaviour is unchanged. The checks still run in the same order (code length, names, ciphertext length), and the field name `box_link_ciphertext`, the error mapping (via `From<SessionCryptoError>`) and the key derivation are all the same. The only difference is that the `Zeroizing` shared secret now moves through a tuple return, which may leave one unwiped stack copy. Rust cannot avoid this, and it is negligible.
+
+## Verdict
+
+**Block until finding 1 is fixed.** The host must contribute per-accept randomness to both directions' keys, and a test must show that a replayed ciphertext gets fresh keys. Fix finding 3 (frame cap, TS mirrors, comment) in the same cutover. Findings 2 and 4 are cheap hardening worth doing in the same change. Findings 5 and 6 are notes for the integration (unit B).
+
+## Re-review (updated staged diff)
+
+What I ran:
+
+- `cargo test -p merkur-e2e`, filtered to `connector_channel` (12/12 pass), `secret_delivery` (6/6) and `box_link` (8/8).
+- The replay PoC (`scratchpad/replay-poc`), adapted to the new API.
+
+### Finding 1: fixed
+
+`accept_connector_channel` now takes 32 caller-supplied random bytes and uses them as `host_nonce`. That nonce goes into the HKDF info (`names || SHA-512(C) || host_nonce || label`) and into the AD prefix. Every input to the info still has a fixed length or a length prefix, so it parses unambiguously.
+
+The browser's `ConnectorChannelRequest` holds only the shared secret until `bind(host_nonce)`. `bind` consumes the secret through `take()` on every path, so a second bind returns `Binding`. Seal and open before binding also return `Binding`. A server that hands the browser a substituted nonce only makes the keys disagree. The browser's KEM secret is fresh and single-use, so one browser secret never yields two channels.
+
+Adapted PoC results. Run 2 replays the same ciphertext and names, and the host draws a fresh nonce:
+
+- The replayed sealed refresh token is refused at the new channel (`Unauthentic`), so the server can no longer trigger extra renewals with it.
+- `c1 XOR c2 XOR known` gives noise. The host-to-browser keystream differs, so the credential no longer leaks.
+- A second `bind` is refused.
+- The browser does not open run 2's message.
+
+The new unit tests (`a_replayed_ciphertext_gets_a_fresh_host_nonce_and_fresh_keys`, `a_browser_bound_to_the_wrong_host_nonce_opens_nothing`, `the_browser_binds_once_and_cannot_seal_or_open_before`) and the WASM conformance tests cover the same ground.
+
+### Finding 2: fixed
+
+`Channel::open` and `SecretDeliveryKey::open` now decrypt into a `Zeroizing` buffer of the whole sealed length and then `truncate`. On native builds, ring's `decrypt` therefore takes the in-place branch (`out.len() >= ciphertext.len()`) and makes no private copy. On WASM, `SimdChaChaPoly` only needs `out.len() >= length`. `length` is still checked before the buffer is allocated.
+
+### Finding 4: fixed
+
+Each direction's cipher is resolved once in `Channel::new`. Each derived key is `Zeroizing` and is dropped once its cipher holds it. The PRK comes from an explicit HMAC extract into a `Zeroizing` buffer and is then passed to `Hkdf::from_prk`, the same approach `expand_session_secrets` uses. On an early `?` the drop still wipes it. Two residues remain, both already accepted elsewhere in the crate:
+
+- `Hkdf::from_prk` keeps its copy of the PRK in an HMAC core that does not zeroize.
+- Natively, ring's `LessSafeKey` keeps one unwiped copy of each direction's key per channel.
+
+### The `box_link.rs` refactor and the 16 KiB bound
+
+Both are unchanged since the first review and behave as before. `SecretDeliveryKey::open` still enforces `length <= SECRET_DELIVERY_PLAINTEXT_MAX_BYTES` before it allocates.
+
+### Still open
+
+- **Finding 3 (Low, deferred to the server unit):** the Rust comment says the daemon control frame is 64 KiB, but `MAX_DAEMON_CONTROL_FRAME_BYTES` is 32 KiB, and the TS mirrors are still 8 KiB. Until the server unit lands, a delivery over 8 KiB is refused on the TS side, so everything fails closed. Both units should land together or back to back, with nothing released in between.
+- **New Info, for the boxd unit:** a replay is now prevented only if the host nonce is unpredictable and never repeats. The boxd caller must draw it from a CSPRNG (`crypto.getRandomValues`) on every accept. It must never use a constant, a counter, or a value derived from the job or the ciphertext. A boxd test should assert that two accepts of one ciphertext produce different `hostNonce` values.
+- **Finding 5 (Info):** unchanged. Plaintext copies that wasm-bindgen makes at the boundary are left unwiped in linear memory; the JS side holds the plaintext anyway.
+- **Finding 6 (Info, deferred to the boxd unit):** unchanged.
+
+## Final verdict
+
+**Approve.** Finding 1 (High) is fixed and the PoC confirms the attack now fails. Findings 2 and 4 are fixed. The only items left are finding 3 (Low, fails closed, fixed by the server unit that lands next) and Info notes for the boxd unit: draw a fresh host nonce from a CSPRNG on every accept, and take `host_id`/`origin` from the host's own configuration.
