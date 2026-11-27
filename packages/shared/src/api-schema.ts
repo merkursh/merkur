@@ -341,7 +341,7 @@ export const MONTHLY_USD = { pro: 10, ultra: 30, pool: 30 } as const;
 export const MAX_EXTRA_POOLS = 99;
 
 /** How long after the first payment it can be refunded, once per account, email and card. */
-export const REFUND_WINDOW_MS = 3 * 24 * 60 * 60 * 1000;
+export const REFUND_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
 
 /**
  * After a plan with pools ends, the account's boxes are stopped at once and

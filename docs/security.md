@@ -1036,7 +1036,7 @@ insert. A subscription entitles while Paddle reports it `active` or `past_due`.
   stopped by the maintenance loop and not started again while it lasts. An account with boxes and
   no subscription at all (an operator account whose `privileged_at` was cleared) is the operator's
   to settle; the loop does not sweep it.
-- **Refund.** Within three days of the first payment an account can refund that payment and end
+- **Refund.** Within 14 days of the first payment an account can refund that payment and end
   the subscription at once, once per account, Paddle customer (which Paddle keys by email) and
   card. Pools bought later in the window are not refunded: they were used. The claim in
   `billing_refunds` is written first, so its unique keys hold the limit against two requests at

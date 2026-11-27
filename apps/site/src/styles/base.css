@@ -549,8 +549,11 @@ html:has(#site-menu:popover-open) {
     gap: 9px;
   }
 
+  /* Columns rather than wrapping, so a second row lines up under the first
+     instead of leaving one link on its own. */
   .foot-links {
-    flex-wrap: wrap;
+    display: grid;
+    grid-template-columns: repeat(4, max-content);
     gap: 0 16px;
     width: 100%;
     margin-left: 0;
