@@ -2766,6 +2766,15 @@ MODULES = {
             ":package.json.module",
             ":tsconfig.json.module",
         ],
+        "src/pay.test.ts": [
+            ":package.json.module",
+            ":src/pay.ts.module",
+            ":tsconfig.json.module",
+        ],
+        "src/pay.ts": [
+            ":package.json.module",
+            ":tsconfig.json.module",
+        ],
         "src/sim-script.ts": [
             ":package.json.module",
             ":src/vite/html.ts.module",
@@ -10327,6 +10336,8 @@ TYPE_INPUTS = {
             "src/motion/sim.ts",
             "src/motion/squares.ts",
             "src/motion/unfold.ts",
+            "src/pay.test.ts",
+            "src/pay.ts",
             "src/security-tabs.ts",
             "src/sim-script.ts",
             "src/vite/after-build.ts",

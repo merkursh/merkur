@@ -3126,6 +3126,34 @@
 }
 
 /*
+ * The checkout page: one sentence for where the checkout stands, and the way
+ * back to the app. Every sentence is in the markup; `data-s` picks one, and
+ * without script only the one that says checkout needs it shows.
+ */
+.pay-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+@media (scripting: enabled) {
+  [data-pay] [data-pay-state="noscript"],
+  [data-pay]:not([data-s="opening"]) [data-pay-state="opening"],
+  [data-pay]:not([data-s="missing"]) [data-pay-state="missing"],
+  [data-pay]:not([data-s="unreached"]) [data-pay-state="unreached"],
+  [data-pay]:not([data-s="closed"]) [data-pay-state="closed"],
+  [data-pay]:not([data-s="done"]) [data-pay-state="done"] {
+    display: none;
+  }
+}
+
+@media (scripting: none) {
+  [data-pay] [data-pay-state]:not([data-pay-state="noscript"]) {
+    display: none;
+  }
+}
+
+/*
  * The contact page: one address to write to, set as a card, and beside it
  * where a bug goes and who answers for the site (the Impressum).
  */

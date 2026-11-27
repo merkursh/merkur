@@ -27,6 +27,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { dirname, extname, join, relative, sep } from 'node:path';
 import type { Plugin } from 'vite';
 import {
+  CHECKOUT_ROUTE,
   parseSiteManifest,
   SITE_MANIFEST_FILE,
   type SiteManifest,
@@ -42,7 +43,15 @@ export const ROUTES: Readonly<Record<string, string>> = {
   '/privacy': 'privacy.html',
   '/terms': 'terms.html',
   '/contact': 'contact.html',
+  [CHECKOUT_ROUTE]: 'pay.html',
 };
+
+/** The routes a reader or a crawler is pointed at: all but the checkout page. */
+export function listedRoutes(
+  routes: Readonly<Record<string, string>>,
+): Readonly<Record<string, string>> {
+  return Object.fromEntries(Object.entries(routes).filter(([route]) => route !== CHECKOUT_ROUTE));
+}
 export const NOT_FOUND = '404.html';
 
 const CONTENT_TYPES: Readonly<Record<string, string>> = {
@@ -159,14 +168,14 @@ export function siteManifest(
 ): Plugin {
   const { siteOrigin } = environment;
   return afterBuild('merkur-site-manifest', (outDir) => {
-    writeFileSync(join(outDir, 'sitemap.xml'), sitemap(siteOrigin, routes));
+    writeFileSync(join(outDir, 'sitemap.xml'), sitemap(siteOrigin, listedRoutes(routes)));
     writeFileSync(join(outDir, 'robots.txt'), robots(siteOrigin));
     writeFileSync(
       join(outDir, LLMS_FILE),
       llmsText(
         environment,
         Object.fromEntries(
-          Object.entries(routes).map(([route, page]) => [
+          Object.entries(listedRoutes(routes)).map(([route, page]) => [
             route,
             readFileSync(join(outDir, page), 'utf8'),
           ]),

@@ -25,7 +25,11 @@ Blog). `docs/releases.md` ("Website") covers the image, the deploy workflow and 
   must read whole with script off: `site.e2e.ts` loads it that way.
 - The CSP is `script-src 'self'` and `style-src` by hash: no inline `<script>` (the JSON-LD
   data block is the one exemption, in `pageStyleHashes`) and no `style=""` attribute.
-  Script may set `element.style` and run WAAPI.
+  Script may set `element.style` and run WAAPI. The one page with another policy is `/pay`,
+  the checkout page Paddle sends a checkout to (`CHECKOUT_ROUTE`): its policy
+  (`checkoutContentSecurityPolicy`) admits Paddle.js, its inline styles and its checkout frame,
+  and it is in no sitemap, `llms.txt` or speculation rule. No other page loads a third party's
+  code.
 - Numbers and sourced facts are never typed into a page: `[[name.key]]` is filled by
   `pageFacts` (`src/vite/page-facts.ts`) and `[[fig:…]]` by `figures`, and the build stops
   on a name with nothing behind it. The legal pages embed the app's own

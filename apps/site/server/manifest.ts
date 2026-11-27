@@ -41,6 +41,13 @@ const FILE_KEYS = ['brotli', 'contentType', 'file', 'immutable', 'path'];
 const STYLE_HASH_PATTERN = /^sha256-[A-Za-z0-9+/]{43}=$/;
 const CONTENT_TYPE_PATTERN =
   /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+(?:; ?[a-z0-9_-]+=[a-z0-9_-]+)*$/i;
+/**
+ * The checkout page, which Paddle sends a checkout to. It alone loads a third
+ * party's script, so it alone has the CSP that admits it (`site-server.ts`),
+ * and nothing lists it: no sitemap, no `llms.txt`, no page rendered ahead.
+ */
+export const CHECKOUT_ROUTE = '/pay';
+
 /** Where the server answers the speculation rules it writes from the routes. */
 export const SPECULATION_RULES_PATH = '/speculation-rules.json';
 /** Paths the server answers itself; no manifest entry may shadow them. */

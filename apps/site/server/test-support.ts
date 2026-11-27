@@ -49,6 +49,7 @@ export async function writeFixtureSite(): Promise<FixtureSite> {
   const bytes: Record<string, Uint8Array<ArrayBuffer>> = {
     'index.html': document('Merkur', HOME_STYLE),
     'security.html': document('Security', SECURITY_STYLE),
+    'pay.html': document('Checkout', HOME_STYLE),
     '404.html': document('Not found', HOME_STYLE),
     'assets/main-Ab12Cd34.js': encoder.encode(
       `export const frames = ${JSON.stringify(Array.from({ length: 200 }, (_, index) => index))};\n`,
@@ -64,7 +65,7 @@ export async function writeFixtureSite(): Promise<FixtureSite> {
     (style) => `sha256-${createHash('sha256').update(style, 'utf8').digest('base64')}`,
   );
   const manifest: SiteManifest = {
-    routes: { '/': 'index.html', '/security': 'security.html' },
+    routes: { '/': 'index.html', '/security': 'security.html', '/pay': 'pay.html' },
     notFound: '404.html',
     files: [
       {

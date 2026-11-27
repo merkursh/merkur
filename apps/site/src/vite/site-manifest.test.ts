@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 
 import {
   buildSiteManifest,
+  listedRoutes,
   NOT_FOUND,
   pageStyleHashes,
   ROUTES,
@@ -80,10 +81,11 @@ describe('site-manifest.json', () => {
     ]);
   });
 
-  test('the sitemap lists every route on the site’s origin, and robots.txt names it', () => {
-    const xml = sitemap('https://merkur.sh', ROUTES);
+  test('the sitemap lists every route on the site’s origin but checkout, and robots.txt names it', () => {
+    const xml = sitemap('https://merkur.sh', listedRoutes(ROUTES));
     for (const path of Object.keys(ROUTES)) {
-      expect(xml).toContain(`<loc>https://merkur.sh${path}</loc>`);
+      if (path === '/pay') expect(xml).not.toContain(`<loc>https://merkur.sh${path}</loc>`);
+      else expect(xml).toContain(`<loc>https://merkur.sh${path}</loc>`);
     }
     expect(xml).not.toContain(NOT_FOUND);
     expect(robots('https://merkur.sh')).toBe(

@@ -1,6 +1,7 @@
 /**
  * The one module every page loads. It wires what the markup declares and does
  * nothing a page does not carry: the narrow header's menu, the Boxes waitlist,
+ * the checkout page's Paddle checkout (`pay.ts`),
  * the security section's tabs, the copy buttons, questions that open when a
  * link points at them, and, once the page has loaded and painted, Rybbit's
  * script and everything that moves (`motion.ts`). A control works from here,
@@ -140,6 +141,15 @@ void firstPaint.then(() => {
   void visited.then(loadAnalytics);
   void import('./motion').then(({ startMotion }) => startMotion());
 });
+
+// The checkout page's Paddle.js is fetched only there, once the page has painted.
+const pay = document.querySelector<HTMLElement>('main[data-pay]');
+if (pay !== null) {
+  void firstPaint.then(async () => {
+    const { openCheckout } = await import('./pay');
+    await openCheckout(pay);
+  });
+}
 
 for (const form of document.querySelectorAll<HTMLFormElement>('form[data-waitlist]')) {
   initWaitlist(form);

@@ -510,6 +510,14 @@ So the site ships the bytes CI built and checked, unsigned, and its CSP
 (`default-src 'none'`, `connect-src 'self' https://app.merkur.sh`,
 `form-action https://app.merkur.sh 'self'`) bounds what injected code could reach.
 
+The one page that reaches further is `/pay`, where Paddle sends a checkout the app opened. It
+loads Paddle.js from Paddle's CDN, and the card is typed into Paddle's checkout frame on
+Paddle's domain, never into this page; its CSP admits that script, its styles and that frame and
+nothing else (`checkoutContentSecurityPolicy` in `apps/site/server/site-server.ts`). A tampered
+deploy could put a fake form there instead, which is the same reach a tampered page has to show
+anything false; the app server's records come only from Paddle's API, so a fake page could
+take a card number but never grant a plan.
+
 ### What ships
 
 Bazel builds the site on Linux x64 (`//tools/bazel/release:site`,

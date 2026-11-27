@@ -4,6 +4,7 @@ import path from 'node:path';
 import { errorLogContext, type Logger } from '@merkur/logger';
 
 import {
+  CHECKOUT_ROUTE,
   readSiteManifest,
   SiteManifestError,
   type SiteManifestFile,
@@ -155,6 +156,50 @@ export function contentSecurityPolicy(apiOrigin: string, styleHashes: readonly s
   ].join('; ');
 }
 
+/** Paddle's script and stylesheet, and the frame its checkout runs in, live and sandbox. */
+const PADDLE_CDN = 'https://cdn.paddle.com https://sandbox-cdn.paddle.com';
+const PADDLE_CHECKOUT = 'https://buy.paddle.com https://sandbox-buy.paddle.com';
+
+/**
+ * The checkout page's policy: the document policy with Paddle.js admitted. It
+ * loads from Paddle's CDN, sets its overlay with inline styles and its own
+ * stylesheet, and runs the checkout in a frame on Paddle's domain, which may
+ * ask for the Payment Request API (Apple Pay, Google Pay). Inline styles need
+ * `'unsafe-inline'`, which a hash beside it would switch off, so this page's
+ * `style-src` lists no hash. Nothing else on the site loads a third party's
+ * code, so no other page gets any of it.
+ */
+export function checkoutContentSecurityPolicy(apiOrigin: string): string {
+  return [
+    "default-src 'none'",
+    `script-src 'self' ${PADDLE_CDN}`,
+    `connect-src 'self' ${apiOrigin}`,
+    `frame-src ${PADDLE_CHECKOUT}`,
+    "img-src 'self'",
+    "font-src 'self'",
+    `style-src 'self' 'unsafe-inline' ${PADDLE_CDN}`,
+    "form-action 'none'",
+    "base-uri 'none'",
+    "frame-ancestors 'none'",
+    'upgrade-insecure-requests',
+  ].join('; ');
+}
+
+function checkoutHeaders(base: Readonly<Record<string, string>>, apiOrigin: string) {
+  return {
+    ...base,
+    'content-security-policy': checkoutContentSecurityPolicy(apiOrigin),
+    // Paddle's checkout may open a payment provider's window (PayPal).
+    'cross-origin-opener-policy': 'same-origin-allow-popups',
+    'permissions-policy': PERMISSIONS_POLICY.replace(
+      'payment=()',
+      `payment=(${PADDLE_CHECKOUT.split(' ')
+        .map((origin) => `"${origin}"`)
+        .join(' ')})`,
+    ),
+  };
+}
+
 /**
  * HSTS without `preload`: the application's origin does not send it either
  * (`apps/server/src/middleware/security-headers.ts`), and preload is a
@@ -176,11 +221,21 @@ function baseHeaders(apiOrigin: string, styleHashes: readonly string[]): Record<
 export async function loadSite(distDirectory: string, apiOrigin: string): Promise<LoadedSite> {
   const manifest = await readSiteManifest(distDirectory);
   const base = baseHeaders(apiOrigin, manifest.styleHashes);
+  const checkoutFile = manifest.routes[CHECKOUT_ROUTE];
+  const checkout = checkoutHeaders(base, apiOrigin);
   const documents = new Map(
     await Promise.all(
       [...new Set(Object.values(manifest.routes))].map(
         async (file) =>
-          [file, await loadDocument(distDirectory, file, base, REVALIDATED_CACHE_CONTROL)] as const,
+          [
+            file,
+            await loadDocument(
+              distDirectory,
+              file,
+              file === checkoutFile ? checkout : base,
+              REVALIDATED_CACHE_CONTROL,
+            ),
+          ] as const,
       ),
     ),
   );
@@ -198,7 +253,10 @@ export async function loadSite(distDirectory: string, apiOrigin: string): Promis
   }
   resources.set(SPECULATION_RULES_PATH, {
     identity: representation(
-      new TextEncoder().encode(speculationRules(Object.keys(manifest.routes))),
+      new TextEncoder().encode(
+        // The checkout page is never rendered ahead: it starts a checkout.
+        speculationRules(Object.keys(manifest.routes).filter((route) => route !== CHECKOUT_ROUTE)),
+      ),
       {
         ...base,
         ...BUILD_CACHE_TAG,

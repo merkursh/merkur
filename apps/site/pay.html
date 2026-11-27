@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en" data-rybbit-site="[[rybbit.siteId]]">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Checkout · Merkur</title>
+<meta name="robots" content="noindex">
+<meta name="description" content="Paying for a Merkur plan, through Paddle.">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="[[color.ground]]">
+<link rel="icon" href="/src/brand/favicon.png" type="image/png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="preload" href="/src/fonts/Geist-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/src/fonts/InstrumentSerif-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/src/fonts/InstrumentSerif-Italic-latin.woff2" as="font" type="font/woff2" crossorigin>
+<script type="module" src="/src/main.ts"></script>
+</head>
+<body>
+<link rel="stylesheet" href="/src/styles/site.css">
+[[part.header]]
+
+<main id="main" class="contact pay wrap" data-pay data-api="[[app.origin]]" data-s="opening">
+  <div class="contact-head">
+    <p class="contact-label">Checkout</p>
+    <h1 class="contact-title">Paying through <span class="serif-i">Paddle.</span></h1>
+    <div role="status">
+      <p class="contact-deck" data-pay-state="noscript">Checkout runs on Paddle, which sells Merkur as merchant of record, and it needs JavaScript. Turn it on for this page, or choose the plan again in Merkur's settings.</p>
+      <p class="contact-deck" data-pay-state="opening">Opening Paddle's checkout. Paddle takes the payment as merchant of record; what you type into it never reaches Merkur.</p>
+      <p class="contact-deck" data-pay-state="missing">This page opens a checkout Merkur started, and this address names none. Choose a plan in Merkur, under Settings, Billing.</p>
+      <p class="contact-deck" data-pay-state="unreached">Paddle's checkout did not load, and nothing was charged. Reload this page, or choose the plan again in Merkur.</p>
+      <p class="contact-deck" data-pay-state="closed">The checkout is closed, and nothing was charged.</p>
+      <p class="contact-deck" data-pay-state="done">Paid. Your plan shows in Merkur, under Settings, Billing, within moments. You can close this tab.</p>
+    </div>
+    <p class="pay-actions">
+      <button type="button" class="btn-site btn-site-primary" data-pay-state="closed" data-pay-reopen>Open the checkout again</button>
+      <a class="btn-site btn-site-quiet" href="[[app.origin]]/">Back to Merkur</a>
+    </p>
+  </div>
+</main>
+
+[[part.footer]]
+</body>
+</html>

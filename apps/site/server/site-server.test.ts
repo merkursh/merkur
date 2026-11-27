@@ -4,6 +4,7 @@ import { brotliCompressSync, brotliDecompressSync } from 'node:zlib';
 
 import { TRACKING_CONFIG } from './rybbit-proxy';
 import {
+  checkoutContentSecurityPolicy,
   contentSecurityPolicy,
   type LoadedSite,
   loadSite,
@@ -208,6 +209,34 @@ describe('documents and files', () => {
     }
   });
 
+  test('the checkout page alone admits Paddle: its script, styles, checkout frame and payment', async () => {
+    const response = await fetch(url('/pay?_ptxn=txn_01abc'));
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-security-policy')).toBe(
+      checkoutContentSecurityPolicy(API_ORIGIN),
+    );
+    const policy = checkoutContentSecurityPolicy(API_ORIGIN);
+    expect(policy).toContain(
+      "script-src 'self' https://cdn.paddle.com https://sandbox-cdn.paddle.com;",
+    );
+    expect(policy).toContain('frame-src https://buy.paddle.com https://sandbox-buy.paddle.com;');
+    expect(policy).toContain("frame-ancestors 'none'");
+    expect(response.headers.get('cross-origin-opener-policy')).toBe('same-origin-allow-popups');
+    expect(response.headers.get('permissions-policy')).toContain(
+      'payment=("https://buy.paddle.com" "https://sandbox-buy.paddle.com")',
+    );
+    await response.arrayBuffer();
+    // Every other page keeps the policy that admits no third party.
+    for (const target of ['/', '/security', '/no-such-page']) {
+      const other = await fetch(url(target));
+      expect(other.headers.get('content-security-policy')).toBe(
+        contentSecurityPolicy(API_ORIGIN, fixture.styleHashes),
+      );
+      expect(other.headers.get('permissions-policy')).toContain('payment=()');
+      await other.arrayBuffer();
+    }
+  });
+
   test('caches hashed assets, fonts and recordings for a year and mutable files like documents', async () => {
     const expected = {
       [FIXTURE_PATHS.script]: [
@@ -379,6 +408,7 @@ describe('speculation rules', () => {
     expect(response.headers.get('cache-tag')).toBe('merkur-site-build');
     expectSecurityHeaders(response);
     expect(await response.json()).toEqual({
+      // The checkout page is a route, and never rendered ahead.
       prerender: [{ where: { href_matches: ['/', '/security'] }, eagerness: 'moderate' }],
     });
   });
