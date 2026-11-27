@@ -206,6 +206,7 @@ export default defineConfig(({ command }) => {
           __dirname,
           '../../packages/shared/src/schema-check.ts',
         ),
+        '@merkur/shared/parsing': resolve(__dirname, '../../packages/shared/src/parsing.ts'),
         '@merkur/shared/transport': resolve(__dirname, '../../packages/shared/src/transport.ts'),
         '@merkur/shared/user-authorization': resolve(
           __dirname,
