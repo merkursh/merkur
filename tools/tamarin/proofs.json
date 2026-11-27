@@ -247,8 +247,8 @@
         }
       ],
       "followed": {
-        "sha256": "0c2efaf63d9545234dc4c33a6b6e7cfcbaed63d8644f149874cf179a1d2c47e5",
-        "basis": "Handshake records on a direct connection are queued as proofs with their connection's own writer custody, and a host asks the session whether a control record is handed over. No message, transcript, KDF input, MAC, state transition or receiver check changes; the bytes and their order on each stream are as they were."
+        "sha256": "22d7daaba300dc3d1fac66fe5f32d3032add73b914696b7ac2760749fe8980a3",
+        "basis": "lib.rs only exports the new connector_channel module; box_link and secret_delivery are not modelled, and no modelled session, rebind or identity code changed"
       }
     },
     "merkur_rebind.spthy": {
@@ -520,8 +520,8 @@
         }
       ],
       "followed": {
-        "sha256": "c00ed6e63fae9753dfaa0be32414fc92f586d7e656404537c092585ccbd2db42",
-        "basis": "Handshake records on a direct connection are queued as proofs with their connection's own writer custody, and a host asks the session whether a control record is handed over. No message, transcript, KDF input, MAC, state transition or receiver check changes; the bytes and their order on each stream are as they were."
+        "sha256": "ac13cc8b3e3974ce73e6b6490c104f43f2fd8a3e2c4c57b108b118f16e936a74",
+        "basis": "lib.rs only exports the new connector_channel module; box_link and secret_delivery are not modelled, and no modelled session, rebind or identity code changed"
       }
     }
   }

@@ -79,7 +79,7 @@ impl From<SessionCryptoError> for BoxLinkError {
     }
 }
 
-fn length_prefixed(out: &mut Vec<u8>, value: &str) {
+pub(crate) fn length_prefixed(out: &mut Vec<u8>, value: &str) {
     out.extend_from_slice(&(value.len() as u64).to_be_bytes());
     out.extend_from_slice(value.as_bytes());
 }
@@ -299,6 +299,30 @@ impl BoxHostKey {
         &self.encapsulation_key
     }
 
+    /// Decapsulates a browser's ML-KEM ciphertext, refusing any other length
+    /// before the key is touched. The copy of the expanded key the decapsulation
+    /// needs is wiped before this returns, and the shared secret on drop.
+    pub(crate) fn decapsulate(
+        &self,
+        ciphertext: &[u8],
+        field: &'static str,
+    ) -> Result<([u8; ML_KEM_CIPHERTEXT_BYTES], Zeroizing<[u8; 32]>), SessionCryptoError> {
+        let ciphertext: [u8; ML_KEM_CIPHERTEXT_BYTES] =
+            ciphertext
+                .try_into()
+                .map_err(|_length| SessionCryptoError::InvalidLength {
+                    field,
+                    expected: ML_KEM_CIPHERTEXT_BYTES,
+                    actual: ciphertext.len(),
+                })?;
+        let private_key = MlKem1024PrivateKey::from(&*self.decapsulation_key);
+        let kem_ciphertext = MlKem1024Ciphertext::from(ciphertext);
+        let shared_secret = Zeroizing::new(mlkem1024::decapsulate(&private_key, &kem_ciphertext));
+        let mut private_bytes: [u8; ML_KEM_DECAPSULATION_KEY_BYTES] = private_key.into();
+        private_bytes.zeroize();
+        Ok((ciphertext, shared_secret))
+    }
+
     /// Seals `code` to the browser whose request carried `ciphertext`, for the
     /// box and origin that request named.
     pub fn seal_link_code(
@@ -312,19 +336,7 @@ impl BoxHostKey {
             return Err(BoxLinkError::CodeLength);
         }
         let names = names(box_id, origin)?;
-        let ciphertext: [u8; ML_KEM_CIPHERTEXT_BYTES] =
-            ciphertext
-                .try_into()
-                .map_err(|_length| SessionCryptoError::InvalidLength {
-                    field: "box_link_ciphertext",
-                    expected: ML_KEM_CIPHERTEXT_BYTES,
-                    actual: ciphertext.len(),
-                })?;
-        let private_key = MlKem1024PrivateKey::from(&*self.decapsulation_key);
-        let kem_ciphertext = MlKem1024Ciphertext::from(ciphertext);
-        let shared_secret = Zeroizing::new(mlkem1024::decapsulate(&private_key, &kem_ciphertext));
-        let mut private_bytes: [u8; ML_KEM_DECAPSULATION_KEY_BYTES] = private_key.into();
-        private_bytes.zeroize();
+        let (ciphertext, shared_secret) = self.decapsulate(ciphertext, "box_link_ciphertext")?;
         let key = derive_key(&shared_secret, &names, &ciphertext)?;
         let cipher = crate::transport_cipher(&key)
             .map_err(|_unresolved| BoxLinkError::Crypto(SessionCryptoError::Kdf))?;

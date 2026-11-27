@@ -33,11 +33,12 @@ use crate::{
 /// The context the daemon identity signs its delivery key under. It joins the
 /// prefix-free set of daemon signing contexts (`identity.rs`).
 pub const SECRET_DELIVERY_KEY_CONTEXT: &[u8] = b"merkur-secret-delivery-key";
-/// The most plaintext one delivery carries: the box's whole environment, as the
-/// browser encodes it. A resource bound: the sealed form, base64url, has to fit
-/// one daemon control frame (32 KiB) beside the browser's delegation
-/// certificate and signature that authorize it (about 16 KiB together).
-pub const SECRET_DELIVERY_PLAINTEXT_MAX_BYTES: usize = 8_192;
+/// The most plaintext one delivery carries: the box's whole environment and its
+/// AI subscription connections, as the browser encodes them. A resource bound:
+/// the sealed form, base64url (about 24 KiB), has to fit one daemon control
+/// frame (64 KiB) beside the browser's delegation certificate and signature
+/// that authorize it (about 16 KiB together).
+pub const SECRET_DELIVERY_PLAINTEXT_MAX_BYTES: usize = 16_384;
 /// The Poly1305 tag a delivery carries.
 pub const SECRET_DELIVERY_TAG_BYTES: usize = 16;
 
@@ -253,15 +254,14 @@ impl SecretDeliveryKey {
         let key = derive_key(&shared_secret, &names, &ciphertext)?;
         let cipher = crate::transport_cipher(&key)
             .map_err(|_unresolved| SecretDeliveryError::Crypto(SessionCryptoError::Kdf))?;
-        let mut plaintext = Zeroizing::new(vec![0; length]);
+        // The whole sealed length, so the native cipher decrypts in place rather
+        // than through a copy of its own that it frees unwiped.
+        let body = &sealed[ML_KEM_CIPHERTEXT_BYTES..];
+        let mut plaintext = Zeroizing::new(vec![0; body.len()]);
         cipher
-            .decrypt(
-                0,
-                &associated_data(&names),
-                &sealed[ML_KEM_CIPHERTEXT_BYTES..],
-                &mut plaintext,
-            )
+            .decrypt(0, &associated_data(&names), body, &mut plaintext)
             .map_err(|_decrypt| SecretDeliveryError::Unauthentic)?;
+        plaintext.truncate(length);
         Ok(plaintext)
     }
 }

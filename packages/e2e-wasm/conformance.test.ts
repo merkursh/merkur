@@ -764,6 +764,154 @@ describe('hosted box link', () => {
   });
 });
 
+describe('connector channel', () => {
+  const ORIGIN = 'https://app.merkur.test';
+  const MESSAGE_MAX_BYTES = 16_384;
+  const encode = (value: string) => new TextEncoder().encode(value);
+  const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
+
+  function open(provider = 'claude', kind = 'sign-in') {
+    const host = new e2eWasm.BoxHostKey(fill(64));
+    const randomness = fill(32);
+    const browser = new e2eWasm.ConnectorChannelRequest(
+      host.encapsulationKey,
+      'job-1',
+      'fsn-1',
+      ORIGIN,
+      provider,
+      kind,
+      randomness,
+    );
+    expect(randomness.every((byte) => byte === 0)).toBe(true);
+    expect(browser.ciphertext.byteLength).toBe(1568);
+    const hostRandomness = new Uint8Array(32).fill(5);
+    const accepted = host.acceptConnectorChannel(
+      browser.ciphertext,
+      'job-1',
+      'fsn-1',
+      ORIGIN,
+      provider,
+      kind,
+      hostRandomness,
+    );
+    expect(hostRandomness.every((byte) => byte === 0)).toBe(true);
+    expect(hex(accepted.hostNonce)).toBe('05'.repeat(32));
+    return { host, browser, accepted };
+  }
+
+  test('nothing seals or opens before the host nonce is bound, and it binds once', () => {
+    const { host, browser, accepted } = open();
+    const link = accepted.seal(encode('link'));
+    expect(() => browser.seal(encode('code'))).toThrow('bound to the host nonce');
+    expect(() => browser.open(link)).toThrow('bound to the host nonce');
+    expect(() => browser.bind(new Uint8Array(31))).toThrow('32 bytes');
+    browser.bind(accepted.hostNonce);
+    expect(() => browser.bind(accepted.hostNonce)).toThrow('bound to the host nonce');
+    expect(decode(browser.open(link))).toBe('link');
+    for (const value of [browser, accepted, host]) value.free();
+  });
+
+  test('a replayed ciphertext gets a fresh host nonce, and nothing crosses channels', () => {
+    const { host, browser, accepted } = open('codex', 'renew');
+    browser.bind(accepted.hostNonce);
+    const replayed = host.acceptConnectorChannel(
+      browser.ciphertext,
+      'job-1',
+      'fsn-1',
+      ORIGIN,
+      'codex',
+      'renew',
+      new Uint8Array(32).fill(6),
+    );
+    expect(hex(replayed.hostNonce)).not.toBe(hex(accepted.hostNonce));
+    const refresh = browser.seal(encode('{"t":"refresh","refreshToken":"rt"}'));
+    expect(() => replayed.open(refresh)).toThrow('did not authenticate');
+    expect(hex(replayed.seal(encode('failed')))).not.toBe(hex(accepted.seal(encode('failed'))));
+    expect(decode(accepted.open(refresh))).toContain('refreshToken');
+
+    // A browser bound to a tampered nonce opens nothing the host sealed.
+    const misbound = open('codex', 'renew');
+    const tampered = misbound.accepted.hostNonce;
+    tampered[0] = (tampered[0] ?? 0) ^ 1;
+    misbound.browser.bind(tampered);
+    expect(() => misbound.browser.open(misbound.accepted.seal(encode('link')))).toThrow(
+      'did not authenticate',
+    );
+    for (const value of [browser, accepted, replayed, host, ...Object.values(misbound)]) {
+      value.free();
+    }
+  });
+
+  test('a browser and a box host exchange messages both ways, in order', () => {
+    const { host, browser, accepted } = open();
+    browser.bind(accepted.hostNonce);
+    const link = encode('{"t":"link","url":"https://claude.ai/oauth/authorize"}');
+    const sealedLink = accepted.seal(link);
+    expect(decode(sealedLink)).not.toContain('claude.ai');
+    expect(decode(browser.open(sealedLink))).toBe(decode(link));
+    const code = encode('{"t":"code","code":"abc#def"}');
+    expect(decode(accepted.open(browser.seal(code)))).toBe(decode(code));
+    const credential = encode('{"t":"credential","token":"sk-ant-oat01-x"}');
+    expect(decode(browser.open(accepted.seal(credential)))).toBe(decode(credential));
+    for (const value of [browser, accepted, host]) value.free();
+  });
+
+  test('a tampered, replayed or misdirected message is refused and the channel goes on', () => {
+    const { host, browser, accepted } = open('codex', 'renew');
+    browser.bind(accepted.hostNonce);
+    const first = accepted.seal(encode('first'));
+    const tampered = first.slice();
+    tampered[0] = (tampered[0] ?? 0) ^ 1;
+    expect(() => browser.open(tampered)).toThrow('did not authenticate');
+    expect(decode(browser.open(first))).toBe('first');
+    expect(() => browser.open(first)).toThrow('did not authenticate');
+    // A message the browser sealed never opens as one from the host.
+    expect(() => browser.open(browser.seal(encode('reflected')))).toThrow('did not authenticate');
+
+    const elsewhere = host.acceptConnectorChannel(
+      browser.ciphertext,
+      'job-1',
+      'fsn-2',
+      ORIGIN,
+      'codex',
+      'renew',
+      fill(32),
+    );
+    const stranger = open('codex', 'renew');
+    stranger.browser.bind(elsewhere.hostNonce);
+    expect(() => stranger.browser.open(elsewhere.seal(encode('link')))).toThrow(
+      'did not authenticate',
+    );
+    expect(() =>
+      host.acceptConnectorChannel(
+        browser.ciphertext,
+        'job-1',
+        'fsn-1',
+        ORIGIN,
+        'gemini',
+        'renew',
+        fill(32),
+      ),
+    ).toThrow('provider');
+    for (const value of [browser, accepted, elsewhere, host, ...Object.values(stranger)]) {
+      value.free();
+    }
+  });
+
+  test('a message of the delivery limit opens and one byte more, or none, is refused', () => {
+    const { host, browser, accepted } = open('codex', 'sign-in');
+    browser.bind(accepted.hostNonce);
+    const largest = new Uint8Array(MESSAGE_MAX_BYTES).fill(0x78);
+    const sealed = accepted.seal(largest);
+    expect(sealed.byteLength).toBe(MESSAGE_MAX_BYTES + 16);
+    expect(browser.open(sealed).byteLength).toBe(MESSAGE_MAX_BYTES);
+    expect(() => accepted.seal(new Uint8Array(MESSAGE_MAX_BYTES + 1))).toThrow('invalid length');
+    expect(() => browser.seal(new Uint8Array(0))).toThrow('invalid length');
+    expect(() => browser.open(new Uint8Array(MESSAGE_MAX_BYTES + 17))).toThrow('invalid length');
+    for (const value of [browser, accepted, host]) value.free();
+  });
+});
+
 function laneOf(channel: (typeof LOGICAL_CHANNELS)[number]): number {
   return LOGICAL_CHANNELS.indexOf(channel);
 }

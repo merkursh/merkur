@@ -449,6 +449,142 @@ impl BoxHostKey {
             .seal_link_code(ciphertext, box_id, origin, code.as_bytes())
             .map_err(|error| JsError::new(&error.to_string()))
     }
+
+    /// Accepts the channel a browser opened to this host for one connector job,
+    /// under 32 caller-provided random bytes that become the host nonce; the
+    /// caller's buffer is wiped.
+    #[wasm_bindgen(js_name = acceptConnectorChannel)]
+    pub fn accept_connector_channel(
+        &self,
+        ciphertext: &[u8],
+        job_id: &str,
+        host_id: &str,
+        origin: &str,
+        provider: &str,
+        kind: &str,
+        randomness: &mut [u8],
+    ) -> Result<ConnectorChannelHost, JsError> {
+        let host_randomness: Result<[u8; merkur_e2e::CONNECTOR_HOST_NONCE_BYTES], _> =
+            (*randomness).try_into();
+        randomness.fill(0);
+        let host_randomness = host_randomness
+            .map_err(|_length| JsError::new("connector host randomness must be 32 bytes"))?;
+        let names = merkur_e2e::ConnectorNames {
+            job_id,
+            host_id,
+            origin,
+            provider,
+            kind,
+        };
+        let inner = self
+            .inner
+            .accept_connector_channel(ciphertext, &names, host_randomness)
+            .map_err(|error| JsError::new(&error.to_string()))?;
+        Ok(ConnectorChannelHost { inner })
+    }
+}
+
+/// A browser's end of a connector job's channel, encapsulated to the box
+/// host's certified link key so the server relaying it reads nothing. Its keys
+/// stay in Wasm.
+#[wasm_bindgen]
+pub struct ConnectorChannelRequest {
+    inner: merkur_e2e::ConnectorChannelRequest,
+}
+
+#[wasm_bindgen]
+impl ConnectorChannelRequest {
+    /// Encapsulates to `host_key`, whose certificate the caller has verified,
+    /// with 32 caller-provided random bytes, which are wiped.
+    #[wasm_bindgen(constructor)]
+    pub fn new(
+        host_key: &[u8],
+        job_id: &str,
+        host_id: &str,
+        origin: &str,
+        provider: &str,
+        kind: &str,
+        randomness: &mut [u8],
+    ) -> Result<ConnectorChannelRequest, JsError> {
+        let seed: Result<[u8; merkur_e2e::ML_KEM_ENCAPS_RANDOM_BYTES], _> =
+            (*randomness).try_into();
+        randomness.fill(0);
+        let seed =
+            seed.map_err(|_length| JsError::new("connector channel randomness must be 32 bytes"))?;
+        let names = merkur_e2e::ConnectorNames {
+            job_id,
+            host_id,
+            origin,
+            provider,
+            kind,
+        };
+        let inner = merkur_e2e::ConnectorChannelRequest::new(host_key, &names, seed)
+            .map_err(|error| JsError::new(&error.to_string()))?;
+        Ok(Self { inner })
+    }
+
+    /// The ML-KEM ciphertext the box host decapsulates.
+    #[wasm_bindgen(getter)]
+    pub fn ciphertext(&self) -> Vec<u8> {
+        self.inner.ciphertext().to_vec()
+    }
+
+    /// Derives the channel's keys from the 32-byte nonce the host answered
+    /// with. Binds once; nothing seals or opens before it.
+    pub fn bind(&mut self, host_nonce: &[u8]) -> Result<(), JsError> {
+        let host_nonce: &[u8; merkur_e2e::CONNECTOR_HOST_NONCE_BYTES] = host_nonce
+            .try_into()
+            .map_err(|_length| JsError::new("connector host nonce must be 32 bytes"))?;
+        self.inner
+            .bind(host_nonce)
+            .map_err(|error| JsError::new(&error.to_string()))
+    }
+
+    /// Seals the browser's next message to the host.
+    pub fn seal(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, JsError> {
+        self.inner
+            .seal(plaintext)
+            .map_err(|error| JsError::new(&error.to_string()))
+    }
+
+    /// Opens the host's next message.
+    pub fn open(&mut self, sealed: &[u8]) -> Result<Vec<u8>, JsError> {
+        self.inner
+            .open(sealed)
+            .map(|plaintext| plaintext.to_vec())
+            .map_err(|error| JsError::new(&error.to_string()))
+    }
+}
+
+/// The box host's end of one connector job's channel.
+#[wasm_bindgen]
+pub struct ConnectorChannelHost {
+    inner: merkur_e2e::ConnectorChannelHost,
+}
+
+#[wasm_bindgen]
+impl ConnectorChannelHost {
+    /// The 32-byte nonce this host contributed, sent to the browser in the
+    /// clear for it to bind.
+    #[wasm_bindgen(getter, js_name = hostNonce)]
+    pub fn host_nonce(&self) -> Vec<u8> {
+        self.inner.host_nonce().to_vec()
+    }
+
+    /// Seals the host's next message to the browser.
+    pub fn seal(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, JsError> {
+        self.inner
+            .seal(plaintext)
+            .map_err(|error| JsError::new(&error.to_string()))
+    }
+
+    /// Opens the browser's next message.
+    pub fn open(&mut self, sealed: &[u8]) -> Result<Vec<u8>, JsError> {
+        self.inner
+            .open(sealed)
+            .map(|plaintext| plaintext.to_vec())
+            .map_err(|error| JsError::new(&error.to_string()))
+    }
 }
 
 /// The box-host authority's key, which certifies each box host's link key.

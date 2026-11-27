@@ -23,6 +23,7 @@ use snow::{HandshakeState, types::Cipher};
 use zeroize::Zeroizing;
 
 mod box_link;
+mod connector_channel;
 mod content;
 mod hybrid;
 pub mod traversal;
@@ -36,6 +37,7 @@ mod secret_delivery;
 mod wasm_chacha;
 
 pub use box_link::*;
+pub use connector_channel::*;
 pub use content::*;
 pub use hybrid::*;
 pub use identity::*;
