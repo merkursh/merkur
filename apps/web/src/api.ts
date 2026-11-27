@@ -16,6 +16,8 @@ import {
   AccountTelemetry,
   BoxAccessResponse,
   BoxCreatedResponse,
+  type BoxHostLink,
+  BoxHostsResponse,
   type BoxSize,
   BoxSnapshot,
   PushVapidPublicKeyResponse,
@@ -68,6 +70,7 @@ export type { PushVapidPublicKeyResponse } from '@merkur/shared/api-schema';
 const isRelease = compileCheck(ReleaseResponse);
 
 const asCreatedBox = compileRequire(BoxCreatedResponse, 'Invalid box creation response');
+const asBoxHosts = compileRequire(BoxHostsResponse, 'Invalid box host list response');
 const asSnapshotList = compileRequire(SnapshotListResponse, 'Invalid snapshot list response');
 const asSnapshot = compileRequire(BoxSnapshot, 'Invalid snapshot response');
 const asSecretProfileList = compileRequire(
@@ -486,22 +489,47 @@ export function deleteDeviceEffect(
 export type CreatedBox = BoxCreatedResponse;
 
 /**
+ * The hosts a new box may go to, each with its link key and the box-host
+ * authority's certificate of it: every open host, or for a box from
+ * `snapshotId` only the host that keeps it. Nothing here is trusted until the
+ * certificate verifies against the authority this build pins.
+ */
+export function listBoxHosts(
+  accessToken: string,
+  snapshotId: string | null,
+): Promise<readonly BoxHostLink[]> {
+  return Effect.runPromise(
+    edenEffect((signal) =>
+      api.api.boxes.hosts.get({
+        ...authenticatedRequestOptions(accessToken, signal),
+        query: snapshotId === null ? {} : { snapshotId },
+      }),
+    ).pipe(
+      Effect.flatMap((response) =>
+        Effect.try({ try: () => asBoxHosts(response).hosts, catch: toError }),
+      ),
+    ),
+  );
+}
+
+/**
  * Creates a box that runs its own Merkur daemon.
  *
- * Returns once the daemon has emitted its link code, sealed to
- * `linkKeyCiphertext`'s request, not once it is linked: approval requires the
- * user root key, so the caller opens the code and completes the flow.
+ * Returns once the daemon has emitted its link code, sealed to the request in
+ * `links` for the host that made the box (named in the answer), not once it is
+ * linked: approval requires the user root key, so the caller opens the code
+ * and completes the flow.
  */
 export function createBoxEffect(
   accessToken: string,
   boxId: string,
   size: BoxSize,
   snapshotId: string | null,
-  linkKeyCiphertext: string,
+  links: readonly { readonly hostId: string; readonly ciphertext: string }[],
 ): Effect.Effect<CreatedBox, Error> {
   return edenEffect((signal) =>
     api.api.boxes.post(
-      { boxId, size, snapshotId, linkKeyCiphertext },
+      { boxId, size, snapshotId, links: [...links] },
       authenticatedRequestOptions(accessToken, signal),
     ),
   ).pipe(
@@ -514,11 +542,9 @@ export async function createBox(
   boxId: string,
   size: BoxSize,
   snapshotId: string | null,
-  linkKeyCiphertext: string,
+  links: readonly { readonly hostId: string; readonly ciphertext: string }[],
 ): Promise<CreatedBox> {
-  return Effect.runPromise(
-    createBoxEffect(accessToken, boxId, size, snapshotId, linkKeyCiphertext),
-  );
+  return Effect.runPromise(createBoxEffect(accessToken, boxId, size, snapshotId, links));
 }
 
 export type { BoxSnapshot, SnapshotListResponse };

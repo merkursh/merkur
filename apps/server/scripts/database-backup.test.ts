@@ -6,7 +6,7 @@ import { sql } from 'kysely';
 
 import { createMigratedKyselyDatabase } from '../src/db/migrate';
 import type { DatabaseSchema } from '../src/db/types';
-import { TEST_BOX_HOST_CERTIFICATE } from '../src/services/box-host-test-fixture';
+import { TEST_BOX_HOST_CERTIFICATE, TEST_LINK } from '../src/services/box-host-test-fixture';
 import { dump, restore } from './database-backup';
 
 const REPO_ROOT = path.resolve(import.meta.dir, '../../..');
@@ -115,6 +115,7 @@ describe('database backup', () => {
           id: 'host-a',
           origin: 'https://box-host.test',
           certificate: TEST_BOX_HOST_CERTIFICATE,
+          ...TEST_LINK,
           added_at: 5,
           closed_at: null,
         },
@@ -301,6 +302,7 @@ async function seed(url: string): Promise<void> {
         id: 'host-a',
         origin: 'https://box-host.test',
         certificate: TEST_BOX_HOST_CERTIFICATE,
+        ...TEST_LINK,
         added_at: 5,
         closed_at: null,
       })

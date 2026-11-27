@@ -4,7 +4,7 @@ import {
   parseDeviceEventsCursor,
   spanAttributes,
 } from '@merkur/shared';
-import { BOX_SIZE_ORDER, SNAPSHOT_ID_PATTERN } from '@merkur/shared/api-schema';
+import { BOX_SIZE_ORDER, MAX_BOX_HOSTS, SNAPSHOT_ID_PATTERN } from '@merkur/shared/api-schema';
 import { Clock, Effect } from 'effect';
 import { Elysia, status, t } from 'elysia';
 import { DatabaseService } from '../../db/client';
@@ -15,7 +15,7 @@ import {
   subscribeAccountTelemetryChanges,
 } from '../../services/account-telemetry-service';
 import { type AuthenticatedBrowser, AuthServiceTag } from '../../services/auth-service';
-import { BoxAccessServiceTag } from '../../services/box-access-service';
+import { type BoxAccessError, BoxAccessServiceTag } from '../../services/box-access-service';
 import {
   BoxHostError,
   BoxHostServiceTag,
@@ -23,6 +23,7 @@ import {
 } from '../../services/box-host-service';
 import {
   BoxCapacityError,
+  boxHostLinks,
   boxHostOf,
   createPlacedBox,
   destroyBox,
@@ -40,7 +41,7 @@ import {
 import { BrowserPresenceServiceTag } from '../../services/browser-session-presence';
 import { DeviceEventsServiceTag } from '../../services/device-events-service';
 import { DeviceServiceTag } from '../../services/device-service';
-import { infrastructureError } from '../../services/errors';
+import { type InfrastructureError, infrastructureError } from '../../services/errors';
 import { readMachineUsage } from '../../services/machine-usage';
 import { RealtimeCoordinationServiceTag } from '../../services/realtime-coordination-service';
 import { RedisServiceTag } from '../../services/redis-service';
@@ -55,6 +56,7 @@ import {
 import { mapBoxAccessError } from './box-access-routes';
 
 const STATUS_NO_CONTENT = 204;
+const STATUS_BAD_REQUEST = 400;
 const STATUS_NOT_FOUND = 404;
 const STATUS_CONFLICT = 409;
 /** For callers that only need device names and must not pay for a presence lookup. */
@@ -180,6 +182,47 @@ export function deviceRoutesPlugin({
           },
         });
       })
+      // The hosts a new box may go to, each with its certified link key, for the
+      // browser to verify against the authority it pins and seal a link request
+      // to. Served, not vouched for: the certificates are what the browser trusts.
+      .get(
+        '/boxes/hosts',
+        {
+          query: t.Object({
+            snapshotId: t.Optional(t.String({ pattern: SNAPSHOT_ID_PATTERN })),
+          }),
+          response: {
+            200: ApiModels.BoxHostsResponse,
+            401: ApiModels.ErrorResponse,
+            403: ApiModels.ErrorResponse,
+            404: ApiModels.ErrorResponse,
+          },
+        },
+        async ({ query, request, userId }) =>
+          runRouteEffect(
+            runServerProgram,
+            Effect.gen(function* () {
+              yield* (yield* BoxAccessServiceTag).requireApproved(userId);
+              // A box from a snapshot can only go to the account's own snapshot's host.
+              const snapshotHost =
+                query.snapshotId === undefined
+                  ? null
+                  : (yield* (yield* BoxSnapshotServiceTag).placeOf(userId, query.snapshotId))
+                      .hostId;
+              return { hosts: yield* boxHostLinks(snapshotHost) };
+            }),
+            {
+              logger,
+              eventName: 'box_hosts_failed',
+              request,
+              signal: request.signal,
+              mapError: (error: BoxAccessError | SnapshotNotFoundError | InfrastructureError) =>
+                error instanceof SnapshotNotFoundError
+                  ? status(STATUS_NOT_FOUND, { error: 'snapshot_not_found' })
+                  : mapBoxAccessError(error),
+            },
+          ),
+      )
       .post(
         '/boxes',
         {
@@ -190,16 +233,17 @@ export function deviceRoutesPlugin({
             size: ApiModels.BoxSize,
             // The account's snapshot to start from; null for the clean base image.
             snapshotId: t.Union([t.String({ pattern: SNAPSHOT_ID_PATTERN }), t.Null()]),
-            // The browser's ML-KEM-1024 ciphertext to the box host's pinned key.
-            // The server relays it and the sealed code back, and opens neither.
-            linkKeyCiphertext: t.String({
-              minLength: 2_091,
-              maxLength: 2_091,
-              pattern: '^[A-Za-z0-9_-]+$',
+            // The browser's ML-KEM-1024 request to each host whose certified key
+            // it verified, one host each. The server relays the one it places
+            // the box with and the sealed code back, and opens neither.
+            links: t.Array(ApiModels.BoxLinkRequestBody, {
+              minItems: 1,
+              maxItems: MAX_BOX_HOSTS,
             }),
           }),
           response: {
             200: ApiModels.BoxCreatedResponse,
+            400: ApiModels.ErrorResponse,
             401: ApiModels.ErrorResponse,
             403: ApiModels.ErrorResponse,
             404: ApiModels.ErrorResponse,
@@ -207,8 +251,12 @@ export function deviceRoutesPlugin({
             503: ApiModels.ErrorResponse,
           },
         },
-        async ({ body, request, userId }) =>
-          runRouteEffect(
+        async ({ body, request, userId }) => {
+          const links = new Map(body.links.map((link) => [link.hostId, link.ciphertext]));
+          if (links.size !== body.links.length) {
+            return status(STATUS_BAD_REQUEST, { error: 'box_links_invalid' });
+          }
+          return runRouteEffect(
             runServerProgram,
             Effect.gen(function* () {
               // Checked before a link token exists, so a refused account costs
@@ -240,7 +288,7 @@ export function deviceRoutesPlugin({
                 boxId: body.boxId,
                 size: body.size,
                 linkToken: token.token,
-                linkKeyCiphertext: body.linkKeyCiphertext,
+                links,
                 snapshot,
               });
             }),
@@ -266,7 +314,8 @@ export function deviceRoutesPlugin({
                             ? status(503, { error: 'box_host_unavailable' })
                             : mapBoxAccessError(error),
             },
-          ),
+          );
+        },
       )
       // Starts a box its owner stopped. The device row is the only handle the
       // user has on a stopped box, so this is the way back.

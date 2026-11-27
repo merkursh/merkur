@@ -15,6 +15,7 @@ import {
   type BoxAccess,
   cancelSessionRequest,
   createBox,
+  listBoxHosts,
   refreshAccessToken,
   renewSession,
   reportBrowserError,
@@ -28,7 +29,7 @@ import {
 } from '../api';
 import { requestAccountDeletion } from '../auth/account-deletion';
 import { type ActiveBrowserAccount, resumeBrowserAccount } from '../auth/account-workflow';
-import { requestBoxLink } from '../auth/box-link';
+import { requestBoxLinks } from '../auth/box-link';
 import {
   approvePermanentDaemonLink,
   type DaemonLinkApprovalOutcome,
@@ -995,17 +996,27 @@ export function createAppController(): AppController {
       const currentAccount = account();
       if (currentAccount === null) return false;
       try {
-        // The box host seals the code to this request, so the server that
-        // relays it never holds a code it could answer with a key of its own.
-        const linkRequest = await requestBoxLink(boxId, globalThis.location.origin);
-        const created = await createBox(
-          currentAccount.session.accessToken,
+        // The box host seals the code to this browser's request, made only to
+        // a host key the pinned authority certified, so the server that relays
+        // it never holds a code it could answer with a key of its own.
+        const accessToken = currentAccount.session.accessToken;
+        const hosts = await listBoxHosts(accessToken, snapshotId);
+        const linkRequests = await requestBoxLinks(
+          hosts,
           boxId,
-          size,
-          snapshotId,
-          linkRequest.ciphertext,
+          globalThis.location.origin,
+          (hostId) => {
+            logger.warn('box_host_uncertified', { hostId });
+          },
         );
-        const linkCode = linkRequest.open(created.sealedLinkCode);
+        let linkCode: string;
+        try {
+          const created = await createBox(accessToken, boxId, size, snapshotId, linkRequests.links);
+          linkCode = linkRequests.open(created.hostId, created.sealedLinkCode);
+        } finally {
+          // A failed create leaves every request unopened: wipe them now.
+          linkRequests.dispose();
+        }
         // The box's daemon is already polling for this approval; until it
         // lands, the container exists but is not a device.
         const daemonId = await approvePermanentDaemonLink(currentAccount, linkCode, password);

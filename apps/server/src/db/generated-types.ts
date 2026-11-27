@@ -22,6 +22,8 @@ export interface BoxHosts {
   certificate: string;
   closed_at: number | null;
   id: string;
+  link_key: string;
+  link_key_signature: string;
   origin: string;
 }
 

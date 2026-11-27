@@ -14,8 +14,12 @@ import type { DatabaseSchema } from '../src/db/types';
  * the server and a host. A host's bearer token is derived from the server's
  * `BOX_HOST_TOKEN_KEY` over the id, origin and certificate together: no secret
  * is stored here, and a row changed to send a host's calls elsewhere derives a
- * token no host accepts. The checks refuse an id, origin or certificate the
- * server could not use, at the insert that would add it. Every row naming a
+ * token no host accepts. `link_key` is the host's own ML-KEM-1024 box-link key
+ * and `link_key_signature` the box-host authority's certificate of it, which
+ * the browser checks against the authority it pins before sealing a link
+ * request to that host; the server only serves the two, being the party the
+ * certificate guards against. The checks refuse an id, origin, certificate or
+ * link key the server could not use, at the insert that would add it. Every row naming a
  * host references it, so a host with anything left on it cannot be deleted.
  *
  * A snapshot lives on the host of the box it was taken from, and a box made
@@ -29,6 +33,8 @@ export async function up(db: Kysely<DatabaseSchema>): Promise<void> {
     .addColumn('id', 'text', (column) => column.primaryKey().notNull())
     .addColumn('origin', 'text', (column) => column.notNull().unique())
     .addColumn('certificate', 'text', (column) => column.notNull())
+    .addColumn('link_key', 'text', (column) => column.notNull())
+    .addColumn('link_key_signature', 'text', (column) => column.notNull())
     .addColumn('added_at', 'integer', (column) =>
       column.notNull().defaultTo(sql`(cast(unixepoch('subsec') * 1000 as integer))`),
     )
@@ -47,6 +53,12 @@ export async function up(db: Kysely<DatabaseSchema>): Promise<void> {
     .addCheckConstraint(
       'box_hosts_certificate',
       sql`certificate glob '-----BEGIN CERTIFICATE-----?*-----END CERTIFICATE-----*' and certificate not glob '*-----END CERTIFICATE-----*-----BEGIN*'`,
+    )
+    // Canonical unpadded base64url of a 1,568-byte ML-KEM-1024 key and a 4,627-byte
+    // ML-DSA-87 signature: the length, the alphabet, and a last character with no spare bits.
+    .addCheckConstraint(
+      'box_hosts_link_key',
+      sql`length(link_key) = 2091 and link_key not glob '*[^A-Za-z0-9_-]*' and substr(link_key, 2091) glob '[AEIMQUYcgkosw048]' and length(link_key_signature) = 6170 and link_key_signature not glob '*[^A-Za-z0-9_-]*' and substr(link_key_signature, 6170) glob '[AQgw]'`,
     )
     .execute();
 

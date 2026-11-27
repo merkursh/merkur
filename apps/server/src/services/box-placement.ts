@@ -41,6 +41,38 @@ export function boxHostOf(
   });
 }
 
+/**
+ * The box hosts a new box may go to, with each one's certified link key: every
+ * open host, or for a box from a snapshot only the host that keeps it, closed
+ * or not. The browser checks each certificate and seals a link request to the
+ * keys that pass; placement asks only those.
+ */
+export function boxHostLinks(
+  snapshotHostId: string | null,
+): Effect.Effect<
+  { id: string; linkKey: string; linkKeySignature: string }[],
+  InfrastructureError,
+  DatabaseService | BoxHostServiceTag
+> {
+  return Effect.gen(function* () {
+    const db = yield* DatabaseService;
+    const hostIds =
+      snapshotHostId === null ? yield* (yield* BoxHostServiceTag).openHostIds() : [snapshotHostId];
+    if (hostIds.length === 0) return [];
+    return yield* Effect.tryPromise({
+      try: () =>
+        db
+          .selectFrom('box_hosts')
+          .select(['id', 'link_key as linkKey', 'link_key_signature as linkKeySignature'])
+          .where('id', 'in', hostIds)
+          .orderBy('added_at')
+          .orderBy('id')
+          .execute(),
+      catch: infrastructureError('box-placement', 'read-links'),
+    });
+  });
+}
+
 /** Forgets a box its host confirmed is gone. */
 export function forgetBox(db: Kysely<DatabaseSchema>, boxId: string) {
   return Effect.tryPromise({
@@ -73,7 +105,12 @@ export interface PlacedBox {
   readonly boxId: string;
   readonly size: BoxSize;
   readonly linkToken: string;
-  readonly linkKeyCiphertext: string;
+  /**
+   * The browser's link request to each host it verified, by host id. A host
+   * the browser sent none for is not asked: it would have no request to seal
+   * the box's code to.
+   */
+  readonly links: ReadonlyMap<string, string>;
   /** The snapshot it starts from and that snapshot's host, or null for the base image. */
   readonly snapshot: { readonly id: string; readonly hostId: string } | null;
 }
@@ -129,10 +166,15 @@ export function createPlacedBox(
   return Effect.gen(function* () {
     const db = yield* DatabaseService;
     const boxHosts = yield* BoxHostServiceTag;
-    const candidates =
+    const ordered =
       box.snapshot === null
-        ? yield* hostsByRoom(yield* boxHosts.openHostIds())
+        ? yield* hostsByRoom((yield* boxHosts.openHostIds()).filter((id) => box.links.has(id)))
         : [box.snapshot.hostId];
+    // Each candidate with the request the browser sealed to its key.
+    const candidates = ordered.flatMap((hostId) => {
+      const ciphertext = box.links.get(hostId);
+      return ciphertext === undefined ? [] : [{ hostId, ciphertext }];
+    });
     const [first] = candidates;
     if (first === undefined) {
       return yield* new BoxHostUnconfiguredError({ operation: 'createLinked', hostId: null });
@@ -140,14 +182,17 @@ export function createPlacedBox(
     const now = yield* Clock.currentTimeMillis;
     yield* Effect.tryPromise({
       try: () =>
-        db.insertInto('boxes').values({ id: box.boxId, host_id: first, created_at: now }).execute(),
+        db
+          .insertInto('boxes')
+          .values({ id: box.boxId, host_id: first.hostId, created_at: now })
+          .execute(),
       catch: (cause) =>
         cause instanceof Error && /UNIQUE constraint failed/.test(cause.message)
           ? new BoxNameHeldError({ boxId: box.boxId })
           : infrastructureError('box-placement', 'place')(cause),
     });
 
-    for (const hostId of candidates) {
+    for (const { hostId, ciphertext } of candidates) {
       yield* Effect.tryPromise({
         try: () =>
           db.updateTable('boxes').set({ host_id: hostId }).where('id', '=', box.boxId).execute(),
@@ -159,7 +204,7 @@ export function createPlacedBox(
           box.boxId,
           box.size,
           box.linkToken,
-          box.linkKeyCiphertext,
+          ciphertext,
           box.snapshot?.id ?? null,
         ),
       );

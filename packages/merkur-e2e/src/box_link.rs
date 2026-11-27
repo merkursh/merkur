@@ -13,6 +13,15 @@
 //!        info = len||box_id || len||origin || SHA-512(kem ciphertext))`, used
 //! once with ChaCha20-Poly1305 under a zero nonce and associated data
 //! `"merkur-box-link-code\0" || len||box_id || len||origin`.
+//!
+//! Every box host keeps a key of its own, which never leaves it. The browser
+//! pins no host key: it pins the box-host authority, an ML-DSA-87 key held
+//! offline, and encapsulates only to a host key the authority certified for
+//! that host and this application origin. The certificate is the authority's
+//! signature under FIPS 204 context `merkur-box-host-link-key` over
+//! `"merkur-box-host-link-key\0" || len||host_id || len||origin ||
+//! encapsulation key`. Adding a host needs no new pin; revoking one rotates the
+//! authority and re-certifies the hosts that remain.
 
 use hkdf::Hkdf;
 use libcrux_ml_kem::mlkem1024::{self, MlKem1024Ciphertext, MlKem1024PrivateKey};
@@ -20,9 +29,10 @@ use sha2::{Digest, Sha512};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
-    ML_KEM_CIPHERTEXT_BYTES, ML_KEM_DECAPSULATION_KEY_BYTES, ML_KEM_ENCAPS_RANDOM_BYTES,
-    ML_KEM_ENCAPSULATION_KEY_BYTES, ML_KEM_KEYGEN_SEED_BYTES, SessionCryptoError,
-    SessionServerEncapsulation,
+    DAEMON_IDENTITY_PUBLIC_KEY_BYTES, DAEMON_IDENTITY_SIGNATURE_BYTES,
+    DAEMON_IDENTITY_SIGNING_RANDOM_BYTES, DaemonIdentitySigningKey, ML_KEM_CIPHERTEXT_BYTES,
+    ML_KEM_DECAPSULATION_KEY_BYTES, ML_KEM_ENCAPS_RANDOM_BYTES, ML_KEM_ENCAPSULATION_KEY_BYTES,
+    ML_KEM_KEYGEN_SEED_BYTES, SessionCryptoError, SessionServerEncapsulation,
 };
 
 /// A link code is a claim id of at most 128 characters, a dot and a 43-character
@@ -33,6 +43,9 @@ pub const BOX_LINK_TAG_BYTES: usize = 16;
 
 const KEY_SALT: &[u8] = b"merkur-box-link\0";
 const AD_DOMAIN: &[u8] = b"merkur-box-link-code\0";
+/// The FIPS 204 context of a host key certificate, and its transcript's domain.
+const CERTIFICATE_CONTEXT: &[u8] = b"merkur-box-host-link-key";
+const CERTIFICATE_DOMAIN: &[u8] = b"merkur-box-host-link-key\0";
 
 /// Why a box link could not be sealed or opened. Every case fails closed.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -42,6 +55,9 @@ pub enum BoxLinkError {
     CodeLength,
     /// The sealed code did not authenticate under this request's key.
     Unauthentic,
+    /// The host key carries no valid certificate from the pinned authority for
+    /// this host and origin.
+    Uncertified,
 }
 
 impl std::fmt::Display for BoxLinkError {
@@ -50,6 +66,7 @@ impl std::fmt::Display for BoxLinkError {
             Self::Crypto(error) => write!(f, "box link: {error}"),
             Self::CodeLength => write!(f, "box link code has an invalid length"),
             Self::Unauthentic => write!(f, "box link code did not authenticate"),
+            Self::Uncertified => write!(f, "box host key is not certified for this host"),
         }
     }
 }
@@ -98,6 +115,103 @@ fn associated_data(names: &[u8]) -> Vec<u8> {
     out.extend_from_slice(AD_DOMAIN);
     out.extend_from_slice(names);
     out
+}
+
+/// What a host key certificate signs: the host, the application origin and
+/// the host's encapsulation key, each checked before anything is signed or
+/// verified.
+fn certificate_transcript(
+    host_id: &str,
+    app_origin: &str,
+    encapsulation_key: &[u8],
+) -> Result<Vec<u8>, BoxLinkError> {
+    if host_id.is_empty() {
+        return Err(SessionCryptoError::EmptyField("host_id").into());
+    }
+    if app_origin.is_empty() {
+        return Err(SessionCryptoError::EmptyField("origin").into());
+    }
+    if encapsulation_key.len() != ML_KEM_ENCAPSULATION_KEY_BYTES {
+        return Err(SessionCryptoError::InvalidLength {
+            field: "box_host_link_key",
+            expected: ML_KEM_ENCAPSULATION_KEY_BYTES,
+            actual: encapsulation_key.len(),
+        }
+        .into());
+    }
+    let mut out = Vec::with_capacity(
+        CERTIFICATE_DOMAIN.len() + 16 + host_id.len() + app_origin.len() + encapsulation_key.len(),
+    );
+    out.extend_from_slice(CERTIFICATE_DOMAIN);
+    length_prefixed(&mut out, host_id);
+    length_prefixed(&mut out, app_origin);
+    out.extend_from_slice(encapsulation_key);
+    Ok(out)
+}
+
+/// The box-host authority: the offline ML-DSA-87 key whose public half the
+/// browser pins, and which certifies each host's link key. Its expanded
+/// signing key is wiped on drop.
+pub struct BoxHostAuthority {
+    signing_key: DaemonIdentitySigningKey,
+}
+
+impl BoxHostAuthority {
+    /// Expands the 32-byte seed, which is wiped even when its length is wrong.
+    pub fn from_seed(seed: &mut [u8]) -> Result<Self, BoxLinkError> {
+        Ok(Self {
+            signing_key: DaemonIdentitySigningKey::from_seed(seed)?,
+        })
+    }
+
+    /// The key browsers pin.
+    pub fn public_key(&self) -> &[u8; DAEMON_IDENTITY_PUBLIC_KEY_BYTES] {
+        self.signing_key.public_key()
+    }
+
+    /// Certifies `encapsulation_key` as host `host_id`'s link key for
+    /// `app_origin`. The hedging randomness is wiped on every path.
+    pub fn certify(
+        &self,
+        host_id: &str,
+        app_origin: &str,
+        encapsulation_key: &[u8],
+        mut randomness: [u8; DAEMON_IDENTITY_SIGNING_RANDOM_BYTES],
+    ) -> Result<[u8; DAEMON_IDENTITY_SIGNATURE_BYTES], BoxLinkError> {
+        let transcript = match certificate_transcript(host_id, app_origin, encapsulation_key) {
+            Ok(transcript) => transcript,
+            Err(error) => {
+                randomness.zeroize();
+                return Err(error);
+            }
+        };
+        Ok(self
+            .signing_key
+            .sign_with_context(CERTIFICATE_CONTEXT, &transcript, randomness)?)
+    }
+}
+
+/// Accepts `encapsulation_key` as host `host_id`'s link key for `app_origin`
+/// only under a certificate from the pinned authority. A malformed input of any
+/// length is refused like a bad signature, never read further.
+pub fn verify_box_host_link_key(
+    authority_public_key: &[u8],
+    host_id: &str,
+    app_origin: &str,
+    encapsulation_key: &[u8],
+    signature: &[u8],
+) -> Result<(), BoxLinkError> {
+    let transcript = certificate_transcript(host_id, app_origin, encapsulation_key)?;
+    crate::verify_ml_dsa87(
+        authority_public_key,
+        CERTIFICATE_CONTEXT,
+        &transcript,
+        signature,
+    )
+    .map_err(|error| match error {
+        SessionCryptoError::InvalidMlDsaSignature => BoxLinkError::Uncertified,
+        other => BoxLinkError::Crypto(other),
+    })
 }
 
 /// The browser's half: the ciphertext the box host decapsulates, and the
@@ -319,6 +433,115 @@ mod tests {
             request().open(&tampered).err(),
             Some(BoxLinkError::Unauthentic)
         );
+    }
+
+    fn authority_from(seed: u8) -> BoxHostAuthority {
+        BoxHostAuthority::from_seed(&mut [seed; 32]).unwrap()
+    }
+
+    #[test]
+    fn a_certified_host_key_verifies_for_its_host_and_origin_only() {
+        let authority = authority_from(1);
+        let key = host();
+        let signature = authority
+            .certify("fsn-1", ORIGIN, key.encapsulation_key(), [5; 32])
+            .unwrap();
+        let verify =
+            |authority_key: &[u8], host_id: &str, origin: &str, link: &[u8], sig: &[u8]| {
+                verify_box_host_link_key(authority_key, host_id, origin, link, sig)
+            };
+        let pin = authority.public_key();
+        assert_eq!(
+            verify(pin, "fsn-1", ORIGIN, key.encapsulation_key(), &signature),
+            Ok(())
+        );
+        let other_key = BoxHostKey::from_seed(&mut [8; ML_KEM_KEYGEN_SEED_BYTES]).unwrap();
+        let mut tampered = signature;
+        tampered[0] ^= 1;
+        for refused in [
+            verify(pin, "fsn-2", ORIGIN, key.encapsulation_key(), &signature),
+            verify(
+                pin,
+                "fsn-1",
+                "https://evil.test",
+                key.encapsulation_key(),
+                &signature,
+            ),
+            verify(
+                pin,
+                "fsn-1",
+                ORIGIN,
+                other_key.encapsulation_key(),
+                &signature,
+            ),
+            verify(pin, "fsn-1", ORIGIN, key.encapsulation_key(), &tampered),
+            verify(
+                authority_from(2).public_key(),
+                "fsn-1",
+                ORIGIN,
+                key.encapsulation_key(),
+                &signature,
+            ),
+        ] {
+            assert_eq!(refused, Err(BoxLinkError::Uncertified));
+        }
+        // A key, signature or pin of the wrong length is refused, never read further.
+        assert!(verify(pin, "fsn-1", ORIGIN, &[0; 12], &signature).is_err());
+        assert!(
+            verify(
+                pin,
+                "fsn-1",
+                ORIGIN,
+                key.encapsulation_key(),
+                &signature[..10]
+            )
+            .is_err()
+        );
+        assert!(
+            verify(
+                &pin[..10],
+                "fsn-1",
+                ORIGIN,
+                key.encapsulation_key(),
+                &signature
+            )
+            .is_err()
+        );
+        assert!(verify(pin, "", ORIGIN, key.encapsulation_key(), &signature).is_err());
+    }
+
+    #[test]
+    fn the_authority_refuses_to_certify_a_malformed_key_and_wipes_its_seed() {
+        let authority = authority_from(1);
+        assert!(
+            authority
+                .certify("fsn-1", ORIGIN, &[0; 12], [5; 32])
+                .is_err()
+        );
+        assert!(
+            authority
+                .certify("", ORIGIN, host().encapsulation_key(), [5; 32])
+                .is_err()
+        );
+        let mut seed = [9; 32];
+        let _authority = BoxHostAuthority::from_seed(&mut seed).unwrap();
+        assert_eq!(seed, [0; 32]);
+        let mut short = [9; 12];
+        assert!(BoxHostAuthority::from_seed(&mut short).is_err());
+        assert_eq!(short, [0; 12]);
+    }
+
+    #[test]
+    fn the_certificate_transcript_names_its_domain_then_host_origin_and_key() {
+        let key = [3; ML_KEM_ENCAPSULATION_KEY_BYTES];
+        let transcript = certificate_transcript("h", "o", &key).unwrap();
+        let mut expected = CERTIFICATE_DOMAIN.to_vec();
+        expected.extend_from_slice(&1u64.to_be_bytes());
+        expected.push(b'h');
+        expected.extend_from_slice(&1u64.to_be_bytes());
+        expected.push(b'o');
+        expected.extend_from_slice(&key);
+        assert_eq!(transcript, expected);
     }
 
     #[test]

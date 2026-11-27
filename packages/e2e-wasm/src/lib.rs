@@ -451,6 +451,70 @@ impl BoxHostKey {
     }
 }
 
+/// The box-host authority's key, which certifies each box host's link key.
+/// Only the owner's offline tool holds one; browsers pin its public half.
+#[wasm_bindgen]
+pub struct BoxHostAuthority {
+    inner: merkur_e2e::BoxHostAuthority,
+}
+
+#[wasm_bindgen]
+impl BoxHostAuthority {
+    /// Expands the 32-byte seed, which is wiped.
+    #[wasm_bindgen(constructor)]
+    pub fn new(seed: &mut [u8]) -> Result<BoxHostAuthority, JsError> {
+        let inner = merkur_e2e::BoxHostAuthority::from_seed(seed)
+            .map_err(|error| JsError::new(&error.to_string()))?;
+        Ok(Self { inner })
+    }
+
+    /// The 2,592-byte key browsers pin.
+    #[wasm_bindgen(getter, js_name = publicKey)]
+    pub fn public_key(&self) -> Vec<u8> {
+        self.inner.public_key().to_vec()
+    }
+
+    /// Certifies `encapsulation_key` as host `host_id`'s link key for
+    /// `app_origin`, with 32 caller-provided random bytes, which are wiped.
+    pub fn certify(
+        &self,
+        host_id: &str,
+        app_origin: &str,
+        encapsulation_key: &[u8],
+        randomness: &mut [u8],
+    ) -> Result<Vec<u8>, JsError> {
+        let hedge: Result<[u8; merkur_e2e::DAEMON_IDENTITY_SIGNING_RANDOM_BYTES], _> =
+            (*randomness).try_into();
+        randomness.fill(0);
+        let hedge =
+            hedge.map_err(|_length| JsError::new("certificate randomness must be 32 bytes"))?;
+        self.inner
+            .certify(host_id, app_origin, encapsulation_key, hedge)
+            .map(|signature| signature.to_vec())
+            .map_err(|error| JsError::new(&error.to_string()))
+    }
+}
+
+/// Accepts a box host's link key only under a certificate from the pinned
+/// authority for that host and this application origin; throws otherwise.
+#[wasm_bindgen(js_name = verifyBoxHostLinkKey)]
+pub fn verify_box_host_link_key(
+    authority_public_key: &[u8],
+    host_id: &str,
+    app_origin: &str,
+    encapsulation_key: &[u8],
+    signature: &[u8],
+) -> Result<(), JsError> {
+    merkur_e2e::verify_box_host_link_key(
+        authority_public_key,
+        host_id,
+        app_origin,
+        encapsulation_key,
+        signature,
+    )
+    .map_err(|error| JsError::new(&error.to_string()))
+}
+
 /// One-shot browser ML-KEM-1024 bootstrap. The 3,168-byte decapsulation key is
 /// held only inside Wasm and zeroized when this object is completed or dropped.
 #[wasm_bindgen]

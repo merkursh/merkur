@@ -71,6 +71,8 @@ describe('schema migration', () => {
         'id',
         'origin',
         'certificate',
+        'link_key',
+        'link_key_signature',
         'added_at',
         'closed_at',
       ]);

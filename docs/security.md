@@ -500,20 +500,30 @@ whose token it was never given.
 The server never receives the raw link secret. It can refuse or delay a link but cannot replace the
 identity the browser authenticated. Relinking the same lineage keeps the identity and tombstones.
 
-A hosted box's daemon prints its code inside a container the server asked the box host to
-create, so the code must not travel back through the server in the clear: whoever reads it can
-answer the claim with a daemon key of its own, and the browser's root would bind that key. The
-browser encapsulates to the box host's ML-KEM-1024 key, which its build pins as
-`VITE_MERKUR_BOX_HOST_KEY`, sends the ciphertext with the create request and keeps the opener. The
-box host decapsulates and returns the code sealed under
+A hosted box's daemon prints its code inside a VM the server asked a box host to create, so the
+code must not travel back through the server in the clear: whoever reads it can answer the claim
+with a daemon key of its own, and the browser's root would bind that key. Every box host keeps an
+ML-KEM-1024 link key of its own, which never leaves it. The browser pins no host key: its build
+pins the box-host authority, an ML-DSA-87 key the owner keeps offline
+(`VITE_MERKUR_BOX_HOST_AUTHORITY_KEY`), which certifies each host's link key with a signature under
+FIPS 204 context `merkur-box-host-link-key` over the host's id, the application origin and the key
+(`merkur_e2e::verify_box_host_link_key`). Before creating a box, the browser asks the server for
+the hosts it may go to (`GET /api/boxes/hosts`), verifies each certificate against the pinned
+authority and its own origin, leaves out any host whose certificate fails, and encapsulates to
+each remaining key. It sends one ciphertext per host with the create request and keeps the
+openers. The host that makes the box decapsulates its own and returns the code sealed under
 `HKDF-SHA-512(salt "merkur-box-link\0", shared secret, box id ‖ origin ‖ SHA-512(ciphertext))`
-with ChaCha20-Poly1305, bound to the box and origin (`merkur_e2e::box_link`). The server relays a
-ciphertext each way and holds no key to either; a box host that is not the pinned one cannot
-produce a code the browser opens. The box host is trusted as the machine's operator, as a local
-machine's owner is. Every box host holds the same key, so any one of them can open a code
-sealed for another; each is already trusted with the boxes on it, and the server sends a
-ciphertext only to the host it asks to create that box. A build without the pin creates no
-boxes.
+with ChaCha20-Poly1305, bound to the box and origin (`merkur_e2e::box_link`); the answer names
+the host, and the browser opens it with that host's request only. The server serves the keys and
+relays a ciphertext each way, and can neither forge a certificate nor open either; a host the
+authority did not certify cannot produce a code the browser opens. A box host is trusted as the
+machine's operator, as a local machine's owner is. The browser seals a request to every candidate
+host and the server chooses placement, so a compromised host working with the server can bind a
+daemon of its choosing for any new box. A certificate carries no epoch or expiry: one made for a
+host's earlier link key stays valid until the authority rotates, so revoking a host, or replacing a
+host's link key because it leaked, rotates the authority: a new pin in a web release, and new
+certificates for the hosts that remain, whose keys do not change. A build without the pin creates
+no boxes.
 No daemon API key exists. The first completion queues a device resync in the link transaction,
 so open lists load the device with its current presence. Completed-claim replay returns success
 without another device invalidation.

@@ -8,9 +8,9 @@
  *
  * It reads `MERKUR_BUILD_COMMIT`, which is the deployment's version, the release public key
  * (`MERKUR_RELEASE_MLDSA87_PUBLIC_KEY`), the OPAQUE server key the web build pins
- * (`VITE_MERKUR_OPAQUE_SERVER_PUBLIC_KEY`) and, for a deployment with a box host, the
- * box host's ML-KEM-1024 key it pins (`VITE_MERKUR_BOX_HOST_KEY`); a build without that
- * one creates no boxes.
+ * (`VITE_MERKUR_OPAQUE_SERVER_PUBLIC_KEY`) and, for a deployment with box hosts, the
+ * box-host authority's ML-DSA-87 key it pins (`VITE_MERKUR_BOX_HOST_AUTHORITY_KEY`), which
+ * certifies each host's link key; a build without that one creates no boxes.
  */
 
 import '../packages/shared/src/e2e-wasm-bun';
@@ -29,11 +29,11 @@ interface DeploymentInputs {
   readonly releasePublicKey: string;
   readonly opaquePin: string;
   /** Empty for a deployment with no box host. */
-  readonly boxHostPin: string;
+  readonly boxHostAuthorityPin: string;
 }
 
-/** FIPS 203 ML-KEM-1024 encapsulation-key size. */
-const BOX_HOST_KEY_BYTES = 1_568;
+/** FIPS 204 ML-DSA-87 public key size. */
+const BOX_HOST_AUTHORITY_KEY_BYTES = 2_592;
 
 export function deploymentInputs(
   env: Readonly<Record<string, string | undefined>>,
@@ -52,17 +52,17 @@ export function deploymentInputs(
     throw new Error(
       'VITE_MERKUR_OPAQUE_SERVER_PUBLIC_KEY must be canonical base64url for 32 bytes',
     );
-  const boxHostPin = env.VITE_MERKUR_BOX_HOST_KEY ?? '';
-  const boxHostKey = Buffer.from(boxHostPin, 'base64url');
+  const boxHostAuthorityPin = env.VITE_MERKUR_BOX_HOST_AUTHORITY_KEY ?? '';
+  const boxHostAuthority = Buffer.from(boxHostAuthorityPin, 'base64url');
   if (
-    boxHostPin !== '' &&
-    (boxHostKey.byteLength !== BOX_HOST_KEY_BYTES ||
-      boxHostKey.toString('base64url') !== boxHostPin)
+    boxHostAuthorityPin !== '' &&
+    (boxHostAuthority.byteLength !== BOX_HOST_AUTHORITY_KEY_BYTES ||
+      boxHostAuthority.toString('base64url') !== boxHostAuthorityPin)
   )
     throw new Error(
-      `VITE_MERKUR_BOX_HOST_KEY must be canonical base64url for ${BOX_HOST_KEY_BYTES} bytes`,
+      `VITE_MERKUR_BOX_HOST_AUTHORITY_KEY must be canonical base64url for ${BOX_HOST_AUTHORITY_KEY_BYTES} bytes`,
     );
-  return { commit, release, releasePublicKey, opaquePin, boxHostPin };
+  return { commit, release, releasePublicKey, opaquePin, boxHostAuthorityPin };
 }
 
 async function run(command: readonly string[], env: Record<string, string>): Promise<void> {
@@ -117,7 +117,7 @@ async function build(output: string, inputs: DeploymentInputs): Promise<void> {
     {
       MERKUR_VERSION: inputs.commit,
       VITE_MERKUR_OPAQUE_SERVER_PUBLIC_KEY: inputs.opaquePin,
-      VITE_MERKUR_BOX_HOST_KEY: inputs.boxHostPin,
+      VITE_MERKUR_BOX_HOST_AUTHORITY_KEY: inputs.boxHostAuthorityPin,
     },
   );
   const { buildId } = Schema.decodeUnknownSync(BuildManifest)(

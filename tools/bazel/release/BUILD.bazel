@@ -23,7 +23,7 @@ package_files()
     ("release_public_key", ""),
     ("public_origin", ""),
     ("opaque_pin", ""),
-    ("box_host_pin", ""),
+    ("box_host_authority_pin", ""),
 ]]
 
 _IDENTITY = {
@@ -147,7 +147,7 @@ bun_compile(
     directory = True,
     out = "deployment",
     settings = {
-        ":box_host_pin": "VITE_MERKUR_BOX_HOST_KEY",
+        ":box_host_authority_pin": "VITE_MERKUR_BOX_HOST_AUTHORITY_KEY",
         ":commit": "MERKUR_BUILD_COMMIT",
         ":opaque_pin": "VITE_MERKUR_OPAQUE_SERVER_PUBLIC_KEY",
         ":release_public_key": "MERKUR_RELEASE_MLDSA87_PUBLIC_KEY",

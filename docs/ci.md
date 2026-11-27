@@ -274,7 +274,7 @@ tag; the workflow fails closed on missing state or credentials.
 | --- | --- | --- |
 | Repository variable | `MERKUR_RELEASE_MLDSA87_PUBLIC_KEY` | The canonical public release pin |
 | Repository variable | `MERKUR_OPAQUE_SERVER_PUBLIC_KEY` | The production OPAQUE pin |
-| Repository variable | `MERKUR_BOX_HOST_KEY` | The ML-KEM-1024 public key every box host holds (`boxd host-key`), which the web build pins as `VITE_MERKUR_BOX_HOST_KEY`; unset, the build creates no boxes |
+| Repository variable | `MERKUR_BOX_HOST_AUTHORITY_KEY` | The box-host authority's ML-DSA-87 public key (`box-host-authority public-key`), which certifies each box host's link key and which the web build pins as `VITE_MERKUR_BOX_HOST_AUTHORITY_KEY`; unset, the build creates no boxes |
 | Repository variable | `MERKUR_SERVER_ORIGIN` | The application's production HTTPS origin |
 | Repository variables | `MERKUR_SITE_ORIGIN`, `MERKUR_SITE_RYBBIT_SITE_ID` | The website's origin and its Rybbit site |
 | Repository variable | `CLOUDFLARE_ZONE_ID` | The `merkur.sh` zone, whose cache the site deploy purges |

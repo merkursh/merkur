@@ -15,6 +15,7 @@ import {
 import {
   TEST_BOX_HOST_CERTIFICATE as CERTIFICATE,
   OTHER_TEST_BOX_HOST_CERTIFICATE,
+  TEST_LINK,
 } from './box-host-test-fixture';
 
 const TIMEOUT_MS = 1_000;
@@ -28,8 +29,20 @@ beforeEach(async () => {
   await db
     .insertInto('box_hosts')
     .values([
-      { id: 'host-a', origin: 'https://box-host.test', certificate: CERTIFICATE, added_at: 1 },
-      { id: 'host-b', origin: 'https://other.test', certificate: CERTIFICATE, added_at: 2 },
+      {
+        id: 'host-a',
+        origin: 'https://box-host.test',
+        certificate: CERTIFICATE,
+        ...TEST_LINK,
+        added_at: 1,
+      },
+      {
+        id: 'host-b',
+        origin: 'https://other.test',
+        certificate: CERTIFICATE,
+        ...TEST_LINK,
+        added_at: 2,
+      },
     ])
     .execute();
   options = { db, tokenKey: KEY, timeoutMs: TIMEOUT_MS, serverOrigin: 'https://merkur.test' };
@@ -165,7 +178,7 @@ test('open hosts are listed in the order they were added; a closed one is left o
   expect(await Effect.runPromise(service.openHostIds())).toEqual(['host-a', 'host-b']);
   await db
     .insertInto('box_hosts')
-    .values({ id: 'host-c', origin: 'https://c.test', certificate: CERTIFICATE })
+    .values({ id: 'host-c', origin: 'https://c.test', certificate: CERTIFICATE, ...TEST_LINK })
     .execute();
   await db.updateTable('box_hosts').set({ closed_at: 5 }).where('id', '=', 'host-a').execute();
   expect(await Effect.runPromise(service.openHostIds())).toEqual(['host-b', 'host-c']);
@@ -191,12 +204,20 @@ test('the database refuses a host the server could not use or must not trust', a
     ['ok-10', 'https://u.test', ''],
   ] as const) {
     await expect(
-      db.insertInto('box_hosts').values({ id, origin, certificate }).execute(),
+      db
+        .insertInto('box_hosts')
+        .values({ id, origin, certificate, ...TEST_LINK })
+        .execute(),
     ).rejects.toThrow();
   }
   await db
     .insertInto('box_hosts')
-    .values({ id: 'v6', origin: 'https://[2001:db8::1]:8443', certificate: CERTIFICATE })
+    .values({
+      id: 'v6',
+      origin: 'https://[2001:db8::1]:8443',
+      certificate: CERTIFICATE,
+      ...TEST_LINK,
+    })
     .execute();
 });
 
@@ -231,7 +252,10 @@ test('each call reaches the host it names, trusting only its certificate, with i
       origin: 'https://c.test',
       certificate: OTHER_TEST_BOX_HOST_CERTIFICATE,
     };
-    await db.insertInto('box_hosts').values(hostC).execute();
+    await db
+      .insertInto('box_hosts')
+      .values({ ...hostC, ...TEST_LINK })
+      .execute();
     await Effect.runPromise(service.start('host-c', 'box-3'));
     const hostA = { id: 'host-a', origin: 'https://box-host.test', certificate: CERTIFICATE };
     const tokenA = boxHostToken(KEY, hostA);
@@ -306,7 +330,7 @@ test('a linked box relays the browser ciphertext and takes back only a sealed co
     const created = await Effect.runPromise(
       service.createLinked('host-a', 'box-1', 'standard', 'token', 'C'.repeat(2_091), null),
     );
-    expect(created).toEqual({ boxId: 'box-1', sealedLinkCode: 'S'.repeat(40) });
+    expect(created).toEqual({ boxId: 'box-1', hostId: 'host-a', sealedLinkCode: 'S'.repeat(40) });
     expect(sent).toEqual([
       {
         name: 'box-1',

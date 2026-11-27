@@ -477,9 +477,14 @@ own bearer token, HMAC-SHA-512 under `BOX_HOST_TOKEN_KEY` over the id, origin an
 input). The database holds no secret; a row changed to send a host's calls to another address
 or certificate derives a token no host accepts; one host's token opens no other; and a host is
 re-keyed alone by giving it a new certificate. Without the key, box creation is disabled. Every box host
-holds the same static ML-KEM-1024 key, expanded from a 64-byte seed it keeps as a credential,
-and the web build pins its public half as `VITE_MERKUR_BOX_HOST_KEY` (the release builds pass
-the repository variable `MERKUR_BOX_HOST_KEY`); a build without it creates no boxes.
+keeps its own static ML-KEM-1024 link key, expanded from a 64-byte seed it generates and keeps as
+a credential; its row holds the key and the box-host authority's certificate of it
+(`link_key`, `link_key_signature`, made with `bun run --cwd apps/server box-host-authority
+certify`). The web build pins the authority as `VITE_MERKUR_BOX_HOST_AUTHORITY_KEY` (the release
+builds pass the repository variable `MERKUR_BOX_HOST_AUTHORITY_KEY`); a build without it creates
+no boxes. Before a create, the browser reads `GET /api/boxes/hosts` (every open host, or the
+snapshot's host), verifies each certificate, and sends one link request per certified host;
+placement asks only hosts it has a request for, and the answer names the host that made the box.
 
 `boxes` records the host of every box, written before that host is asked to create it and
 deleted once the host confirms the box gone, so a box is started, saved and destroyed on the one
@@ -497,7 +502,7 @@ and keeps its name until its host confirms it gone. The server makes these calls
 
 | Call | Meaning |
 | --- | --- |
-| `POST /boxes/linked` | Create a box from a name, its size (`small`, `standard` or `large`, the table `BOX_SIZE_SPECS` in `@merkur/shared/api-schema`), `snapshotId` (one of the account's snapshots to start from, or null for the clean image; a snapshot starts only a box of its own size or larger), the server origin, a link token and the browser's `linkKeyCiphertext` (ML-KEM-1024 to the box host's key, unpadded base64url). The answer's `sealedLinkCode` is the code the box's daemon printed, sealed to that ciphertext with `merkur_e2e::BoxHostKey`; only the browser opens it and approves it with the account password. |
+| `POST /boxes/linked` | Create a box from a name, its size (`small`, `standard` or `large`, the table `BOX_SIZE_SPECS` in `@merkur/shared/api-schema`), `snapshotId` (one of the account's snapshots to start from, or null for the clean image; a snapshot starts only a box of its own size or larger), the server origin, a link token and `linkKeyCiphertext`, the browser's request to this host's certified link key (ML-KEM-1024, unpadded base64url). The answer's `sealedLinkCode` is the code the box's daemon printed, sealed to that ciphertext with `merkur_e2e::BoxHostKey`; only the browser opens it and approves it with the account password. |
 | `GET /capacity` | What the host can still guarantee: its threads, memory and disk, each as `total` and `reserved`. Placement reads the threads. |
 | `POST /boxes/:id/snapshots` | Save the box as snapshot `snapshotId` if its stored stream fits `allowedBytes`, the room the account has left (the server's to know). The answer is the snapshot's `size` and `bytes`; a larger one answers `snapshot_too_large` with both figures and nothing is kept. |
 | `GET /snapshots` | Every snapshot the host keeps, with whether each is copied off the host yet. |

@@ -75,6 +75,8 @@ const isHostSnapshot = compileCheck(
 
 export interface CreatedBox {
   readonly boxId: string;
+  /** The host that made it, whose link request the sealed code answers. */
+  readonly hostId: string;
   /**
    * The code the box's daemon emitted, sealed by the box host to the browser's
    * link request. Only that browser opens it and approves it with the account
@@ -104,6 +106,7 @@ export interface BoxHostService {
     boxId: string,
     size: BoxSize,
     linkToken: string,
+    /** The browser's link request to this host's certified key. */
     linkKeyCiphertext: string,
     /** The snapshot the box starts from, or null for the clean base image. */
     snapshotId: string | null,
@@ -328,7 +331,7 @@ export function createBoxHostService(options: BoxHostOptions): BoxHostService {
               message: 'box host returned no sealed link code',
             });
           }
-          return Effect.succeed({ boxId, sealedLinkCode });
+          return Effect.succeed({ boxId, hostId, sealedLinkCode });
         }),
       );
     },

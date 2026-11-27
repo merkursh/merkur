@@ -34,6 +34,12 @@ fLfP
 -----END CERTIFICATE-----
 `;
 
+/** A link key and certificate shaped as `box_hosts` requires; tests here never verify them. */
+export const TEST_LINK = {
+  link_key: 'A'.repeat(2_091),
+  link_key_signature: 'A'.repeat(6_170),
+} as const;
+
 /** Adds hosts `ids`, each at `https://<id>.test`, in that placement order. */
 export async function insertTestBoxHosts(
   db: Kysely<DatabaseSchema>,
@@ -46,6 +52,7 @@ export async function insertTestBoxHosts(
         id,
         origin: `https://${id}.test`,
         certificate: TEST_BOX_HOST_CERTIFICATE,
+        ...TEST_LINK,
         added_at: index,
       })),
     )

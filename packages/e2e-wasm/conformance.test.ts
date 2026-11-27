@@ -714,6 +714,54 @@ describe('hosted box link', () => {
     expect(() => other.open(misdirected)).toThrow('did not authenticate');
     host.free();
   });
+
+  test('a host key certificate is FIPS 204 ML-DSA-87 over the stated transcript', () => {
+    const CONTEXT = new TextEncoder().encode('merkur-box-host-link-key');
+    const lengthPrefixed = (value: string) => {
+      const bytes = new TextEncoder().encode(value);
+      const out = new Uint8Array(8 + bytes.byteLength);
+      new DataView(out.buffer).setBigUint64(0, BigInt(bytes.byteLength));
+      out.set(bytes, 8);
+      return out;
+    };
+    const transcript = (hostId: string, linkKey: Uint8Array) =>
+      Buffer.concat([
+        new TextEncoder().encode('merkur-box-host-link-key\0'),
+        lengthPrefixed(hostId),
+        lengthPrefixed(ORIGIN),
+        linkKey,
+      ]);
+    const seed = fill(32);
+    const oracle = ml_dsa87.keygen(seed.slice());
+    const authority = new e2eWasm.BoxHostAuthority(seed);
+    expect(seed.every((byte) => byte === 0)).toBe(true);
+    expect(hex(authority.publicKey)).toBe(hex(oracle.publicKey));
+    const host = new e2eWasm.BoxHostKey(fill(64));
+    const linkKey = host.encapsulationKey;
+
+    // Ours verifies under the independent implementation, and its signature under ours.
+    const certified = authority.certify('fsn-1', ORIGIN, linkKey, fill(32));
+    expect(
+      ml_dsa87.verify(certified, transcript('fsn-1', linkKey), oracle.publicKey, {
+        context: CONTEXT,
+      }),
+    ).toBe(true);
+    const independent = ml_dsa87.sign(transcript('fsn-1', linkKey), oracle.secretKey, {
+      context: CONTEXT,
+    });
+    e2eWasm.verifyBoxHostLinkKey(oracle.publicKey, 'fsn-1', ORIGIN, linkKey, independent);
+
+    for (const [hostId, origin] of [
+      ['fsn-2', ORIGIN],
+      ['fsn-1', 'https://evil.test'],
+    ]) {
+      expect(() =>
+        e2eWasm.verifyBoxHostLinkKey(authority.publicKey, hostId, origin, linkKey, certified),
+      ).toThrow('not certified');
+    }
+    authority.free();
+    host.free();
+  });
 });
 
 function laneOf(channel: (typeof LOGICAL_CHANNELS)[number]): number {

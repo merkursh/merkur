@@ -29,7 +29,7 @@ env:
   MERKUR_RELEASE_MLDSA87_PUBLIC_KEY: ${{ vars.MERKUR_RELEASE_MLDSA87_PUBLIC_KEY }}
   SERVER_ORIGIN: ${{ vars.MERKUR_SERVER_ORIGIN }}
   OPAQUE_PIN: ${{ vars.MERKUR_OPAQUE_SERVER_PUBLIC_KEY }}
-  BOX_HOST_PIN: ${{ vars.MERKUR_BOX_HOST_KEY }}
+  BOX_HOST_AUTHORITY_PIN: ${{ vars.MERKUR_BOX_HOST_AUTHORITY_KEY }}
 
 jobs:
   daemon:
@@ -124,7 +124,7 @@ jobs:
             "--//tools/bazel/release:version=$VERSION"
             "--//tools/bazel/release:release_public_key=$MERKUR_RELEASE_MLDSA87_PUBLIC_KEY"
             "--//tools/bazel/release:opaque_pin=$OPAQUE_PIN"
-            "--//tools/bazel/release:box_host_pin=$BOX_HOST_PIN"
+            "--//tools/bazel/release:box_host_authority_pin=$BOX_HOST_AUTHORITY_PIN"
           )
           bazel build --config=release "${identity[@]}" //tools/bazel/release:deployment
           cp "$(bazel info --config=release "${identity[@]}" execution_root)/$(bazel cquery --config=release "${identity[@]}" --output=files //tools/bazel/release:deployment)" dist/ci-release/deployment.tar.gz

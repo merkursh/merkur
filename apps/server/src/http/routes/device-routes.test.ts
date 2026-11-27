@@ -13,7 +13,7 @@ import {
   BoxHostServiceTag,
   BoxHostUnconfiguredError,
 } from '../../services/box-host-service';
-import { insertTestBoxHosts } from '../../services/box-host-test-fixture';
+import { insertTestBoxHosts, TEST_LINK } from '../../services/box-host-test-fixture';
 import {
   type DeviceEventsService,
   DeviceEventsServiceTag,
@@ -21,6 +21,12 @@ import {
 import { type DeviceService, DeviceServiceTag } from '../../services/device-service';
 import { createDeviceEventsSseLifetime } from '../sse';
 import { deviceRoutesPlugin } from './device-routes';
+
+/** A link request to each test host, the ciphertexts told apart by their filler. */
+const LINKS = ['host-a', 'host-b', 'host-c'].map((hostId, index) => ({
+  hostId,
+  ciphertext: 'AEI'.charAt(index).repeat(2_091),
+}));
 
 let db: Kysely<DatabaseSchema>;
 beforeEach(async () => {
@@ -121,10 +127,10 @@ describe('device routes', () => {
         {
           openHostIds: () => Effect.succeed(['host-a']),
           freeThreads: () => Effect.succeed(16),
-          createLinked: (_hostId, boxId) =>
+          createLinked: (hostId, boxId) =>
             Effect.sync(() => {
               created.push(boxId);
-              return { boxId, sealedLinkCode: 'S'.repeat(40) };
+              return { boxId, hostId, sealedLinkCode: 'S'.repeat(40) };
             }),
           start: () => Effect.die('unexpected start'),
           saveSnapshot: () => Effect.die(new Error('unexpected saveSnapshot')),
@@ -150,7 +156,7 @@ describe('device routes', () => {
             boxId,
             size: 'standard',
             snapshotId: null,
-            linkKeyCiphertext: 'C'.repeat(2_091),
+            links: LINKS,
           }),
         }),
       );
@@ -232,7 +238,7 @@ describe('device routes', () => {
           asked.push(`${hostId}:${boxId}`);
           const answer = answers.get(hostId) ?? 'ok';
           return answer === 'ok'
-            ? Effect.succeed({ boxId, sealedLinkCode: 'S'.repeat(40) })
+            ? Effect.succeed({ boxId, hostId, sealedLinkCode: 'S'.repeat(40) })
             : Effect.fail(
                 new BoxHostError({
                   operation: 'createLinked',
@@ -287,6 +293,72 @@ describe('device routes', () => {
     expect(await closed.json()).toEqual({ error: 'box_host_unavailable' });
     expect(asked).toEqual([]);
     expect((await placed()).map((row) => row.id)).not.toContain('dune-path');
+  });
+
+  test('each host is sent only the request sealed to its own key, and named in the answer', async () => {
+    const sent: string[] = [];
+    const app = boxApp({
+      openHostIds: () => Effect.succeed(['host-a', 'host-b', 'host-c']),
+      freeThreads: (hostId) => Effect.succeed(hostId === 'host-b' ? 30 : 10),
+      createLinked: (hostId, boxId, _size, _token, ciphertext) =>
+        Effect.sync(() => {
+          sent.push(`${hostId}:${ciphertext.charAt(0)}`);
+          return { boxId, hostId, sealedLinkCode: 'S'.repeat(40) };
+        }),
+      start: () => Effect.die('unexpected start'),
+      saveSnapshot: () => Effect.die(new Error('unexpected saveSnapshot')),
+      snapshots: () => Effect.die(new Error('unexpected snapshots')),
+      removeSnapshot: () => Effect.die(new Error('unexpected removeSnapshot')),
+      remove: () => Effect.die('unexpected remove'),
+    });
+    const created = await createBox(app, 'elm-court');
+    expect(created.status).toBe(200);
+    expect(await created.json()).toEqual({
+      boxId: 'elm-court',
+      hostId: 'host-b',
+      sealedLinkCode: 'S'.repeat(40),
+    });
+    expect(sent).toEqual(['host-b:E']);
+
+    // The host with the most room has no request from the browser: it is not asked.
+    sent.length = 0;
+    const only = await createBox(app, 'fir-lane', [
+      { hostId: 'host-c', ciphertext: 'I'.repeat(2_091) },
+    ]);
+    expect(only.status).toBe(200);
+    expect(sent).toEqual(['host-c:I']);
+
+    // Two requests for one host are refused before anything is asked.
+    sent.length = 0;
+    const twice = await createBox(app, 'gum-row', [
+      { hostId: 'host-a', ciphertext: 'A'.repeat(2_091) },
+      { hostId: 'host-a', ciphertext: 'E'.repeat(2_091) },
+    ]);
+    expect(twice.status).toBe(400);
+    expect(await twice.json()).toEqual({ error: 'box_links_invalid' });
+    expect(sent).toEqual([]);
+  });
+
+  test('the hosts list serves every open host with its certified link key', async () => {
+    const app = boxApp({
+      openHostIds: () => Effect.succeed(['host-a', 'host-c']),
+      freeThreads: () => Effect.die('unexpected freeThreads'),
+      createLinked: () => Effect.die('unexpected create'),
+      start: () => Effect.die('unexpected start'),
+      saveSnapshot: () => Effect.die(new Error('unexpected saveSnapshot')),
+      snapshots: () => Effect.die(new Error('unexpected snapshots')),
+      removeSnapshot: () => Effect.die(new Error('unexpected removeSnapshot')),
+      remove: () => Effect.die('unexpected remove'),
+    });
+    const response = await app.handle(new Request('https://merkur.test/api/boxes/hosts'));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      hosts: ['host-a', 'host-c'].map((id) => ({
+        id,
+        linkKey: TEST_LINK.link_key,
+        linkKeySignature: TEST_LINK.link_key_signature,
+      })),
+    });
   });
 
   test('creates a bearer link token from an exact empty request body', async () => {
@@ -506,7 +578,11 @@ function boxApp(boxHost: BoxHostService) {
   });
 }
 
-function createBox(app: ReturnType<typeof boxApp>, boxId: string) {
+function createBox(
+  app: ReturnType<typeof boxApp>,
+  boxId: string,
+  links: readonly { readonly hostId: string; readonly ciphertext: string }[] = LINKS,
+) {
   return app.handle(
     new Request('https://merkur.test/api/boxes', {
       method: 'POST',
@@ -515,7 +591,7 @@ function createBox(app: ReturnType<typeof boxApp>, boxId: string) {
         boxId,
         size: 'standard',
         snapshotId: null,
-        linkKeyCiphertext: 'C'.repeat(2_091),
+        links,
       }),
     }),
   );

@@ -353,10 +353,48 @@ export const BOX_SIZE_SPECS: Readonly<
   large: { vcpus: 8, memoryGiB: 16, diskGiB: 160 },
 };
 
+/** A box host's id, as `box_hosts` holds it: 1-32 lowercase letters, digits and `-`. */
+export const BoxHostId = Type.String({ pattern: '^[a-z0-9][a-z0-9-]{0,31}$' });
+
+/** Most box hosts one box can be placed among, and so link requests one create carries. */
+export const MAX_BOX_HOSTS = 64;
+
+/**
+ * A box host a new box may be placed on: its own ML-KEM-1024 box-link key and
+ * the box-host authority's ML-DSA-87 certificate of it. The browser seals a
+ * link request to the key only once the certificate verifies against the
+ * authority its build pins; the server that serves the two cannot forge it.
+ */
+export const BoxHostLink = Type.Object(
+  {
+    id: BoxHostId,
+    linkKey: Base64Url(1_568),
+    linkKeySignature: Base64Url(4_627),
+  },
+  { additionalProperties: false },
+);
+
+export type BoxHostLink = Static<typeof BoxHostLink>;
+
+export const BoxHostsResponse = Type.Object(
+  { hosts: Type.Array(BoxHostLink, { maxItems: MAX_BOX_HOSTS }) },
+  { additionalProperties: false },
+);
+
+export type BoxHostsResponse = Static<typeof BoxHostsResponse>;
+
+/** The browser's link request to one host: ML-KEM-1024 to that host's certified key. */
+export const BoxLinkRequestBody = Type.Object(
+  { hostId: BoxHostId, ciphertext: Base64Url(1_568) },
+  { additionalProperties: false },
+);
+
 export const BoxCreatedResponse = Type.Object(
   {
     // The name the box was asked for, as the box host knows it; not an encoding.
     boxId: Text(1),
+    /** The host that made the box, whose link request the sealed code answers. */
+    hostId: BoxHostId,
     /**
      * The code the new box's daemon emitted, sealed by the box host to the
      * browser's link request: 1 to 256 bytes and a 16-byte tag, unpadded

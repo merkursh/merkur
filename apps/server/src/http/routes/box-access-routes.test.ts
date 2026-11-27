@@ -60,10 +60,10 @@ function makeApp(signedInAs: string | null) {
   const boxHost: BoxHostService = {
     openHostIds: () => Effect.succeed(['host-a']),
     freeThreads: () => Effect.succeed(16),
-    createLinked: (_hostId, boxId) =>
+    createLinked: (hostId, boxId) =>
       Effect.sync(() => {
         createdBoxes.push(boxId);
-        return { boxId, sealedLinkCode: 'S'.repeat(40) };
+        return { boxId, hostId, sealedLinkCode: 'S'.repeat(40) };
       }),
     start: () => Effect.die(new Error('unexpected box start')),
     saveSnapshot: () => Effect.die(new Error('unexpected saveSnapshot')),
@@ -113,7 +113,7 @@ function makeApp(signedInAs: string | null) {
 }
 
 /** The browser's ML-KEM-1024 ciphertext to the box host, as the route admits it. */
-const LINK_KEY_CIPHERTEXT = 'C'.repeat(2_091);
+const LINK_KEY_CIPHERTEXT = 'A'.repeat(2_091);
 
 function post(path: string, body: unknown = {}): Request {
   return new Request(`https://merkur.test${path}`, {
@@ -140,7 +140,7 @@ describe('box access routes', () => {
         boxId: 'quiet-harbor',
         size: 'standard',
         snapshotId: null,
-        linkKeyCiphertext: LINK_KEY_CIPHERTEXT,
+        links: [{ hostId: 'host-a', ciphertext: LINK_KEY_CIPHERTEXT }],
       }),
     );
     expect(create.status).toBe(403);
@@ -161,7 +161,7 @@ describe('box access routes', () => {
             boxId: 'quiet-harbor',
             size: 'standard',
             snapshotId: null,
-            linkKeyCiphertext: LINK_KEY_CIPHERTEXT,
+            links: [{ hostId: 'host-a', ciphertext: LINK_KEY_CIPHERTEXT }],
           }),
         )
       ).status,
@@ -181,7 +181,7 @@ describe('box access routes', () => {
         boxId: 'quiet-harbor',
         size: 'standard',
         snapshotId: null,
-        linkKeyCiphertext: LINK_KEY_CIPHERTEXT,
+        links: [{ hostId: 'host-a', ciphertext: LINK_KEY_CIPHERTEXT }],
       }),
     );
     expect(create.status).toBe(200);

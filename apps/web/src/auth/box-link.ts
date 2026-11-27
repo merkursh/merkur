@@ -1,45 +1,101 @@
+import type { BoxHostLink } from '@merkur/shared/api-schema';
 import { decodeBase64Url, decodeBase64UrlExact, encodeBase64Url } from './encoding';
 
+/** FIPS 204 ML-DSA-87 public key size: the box-host authority this build pins. */
+const AUTHORITY_KEY_BYTES = 2_592;
+const AUTHORITY_KEY_ENV = 'VITE_MERKUR_BOX_HOST_AUTHORITY_KEY';
 /** FIPS 203 ML-KEM-1024 encapsulation-key size. */
-const BOX_HOST_KEY_BYTES = 1_568;
-const BOX_HOST_KEY_ENV = 'VITE_MERKUR_BOX_HOST_KEY';
+const LINK_KEY_BYTES = 1_568;
+/** FIPS 204 ML-DSA-87 signature size. */
+const SIGNATURE_BYTES = 4_627;
 
 /**
- * A request for a hosted box's link code that only this browser can read.
- * `ciphertext` goes to the server with the create request; `open` reads the
- * box host's sealed answer, once.
+ * Link requests for a hosted box's code that only this browser can read, one
+ * per host the box may be placed on. `links` go to the server with the create
+ * request; `open` reads the sealed answer of the host that made the box, once.
  */
-export interface BoxLinkRequest {
-  readonly ciphertext: string;
-  open(sealedLinkCode: string): string;
+export interface BoxLinkRequests {
+  readonly links: readonly { readonly hostId: string; readonly ciphertext: string }[];
+  /** Opens the answering host's sealed code; every request is wiped either way. */
+  open(hostId: string, sealedLinkCode: string): string;
+  /** Wipes every request unopened, for a create that failed. Idempotent. */
+  dispose(): void;
 }
 
 /**
- * Seals a link request to the box host's key this build pins. The server
- * relays the request and the answer and learns neither the code nor any key
- * that opens it, so it cannot answer the box's link claim with a daemon key of
- * its own. A build without the pin cannot create boxes.
+ * Seals a link request to each host whose link key the box-host authority this
+ * build pins certified for that host and `origin`. The server serves the keys
+ * and relays the requests and the answer, and can neither forge a certificate
+ * nor read the code, so it cannot answer the box's link claim with a daemon
+ * key of its own. A host whose certificate does not verify is left out; with
+ * none left, or a build without the pin, no box can be created.
  */
-export async function requestBoxLink(boxId: string, origin: string): Promise<BoxLinkRequest> {
+export async function requestBoxLinks(
+  hosts: readonly BoxHostLink[],
+  boxId: string,
+  origin: string,
+  onUncertified: (hostId: string) => void,
+): Promise<BoxLinkRequests> {
   // Vite replaces it with the build's string, or leaves it undefined.
-  const configured: string | undefined = import.meta.env.VITE_MERKUR_BOX_HOST_KEY;
+  const configured: string | undefined = import.meta.env.VITE_MERKUR_BOX_HOST_AUTHORITY_KEY;
   if (configured === undefined || configured === '') {
-    throw new Error(`${BOX_HOST_KEY_ENV} is required to create boxes`);
+    throw new Error(`${AUTHORITY_KEY_ENV} is required to create boxes`);
   }
-  const boxHostKey = decodeBase64UrlExact(configured, BOX_HOST_KEY_BYTES, 'pinned box host key');
-  const { BoxLinkRequest } = await import('../../../../packages/e2e-wasm/pkg/e2e_wasm.js');
+  const authority = decodeBase64UrlExact(
+    configured,
+    AUTHORITY_KEY_BYTES,
+    'pinned box host authority',
+  );
+  const { BoxLinkRequest, verifyBoxHostLinkKey } = await import(
+    '../../../../packages/e2e-wasm/pkg/e2e_wasm.js'
+  );
   const { loadE2eWasmModule } = await import('../lib/e2e-wasm-module');
   await loadE2eWasmModule();
-  const randomness = crypto.getRandomValues(new Uint8Array(32));
-  const request = new BoxLinkRequest(boxHostKey, boxId, origin, randomness);
-  return {
-    ciphertext: encodeBase64Url(request.ciphertext),
-    open(sealedLinkCode) {
+  const requests = new Map<string, InstanceType<typeof BoxLinkRequest>>();
+  const free = () => {
+    for (const request of requests.values()) request.free();
+    requests.clear();
+  };
+  // A host listed twice is a server out of contract: nothing is sealed for it.
+  if (new Set(hosts.map((host) => host.id)).size !== hosts.length) {
+    throw new Error('the box host list names a host twice');
+  }
+  try {
+    for (const host of hosts) {
+      const linkKey = decodeBase64UrlExact(host.linkKey, LINK_KEY_BYTES, 'box host link key');
+      const signature = decodeBase64UrlExact(
+        host.linkKeySignature,
+        SIGNATURE_BYTES,
+        'box host link key certificate',
+      );
       try {
+        verifyBoxHostLinkKey(authority, host.id, origin, linkKey, signature);
+      } catch {
+        onUncertified(host.id);
+        continue;
+      }
+      const randomness = crypto.getRandomValues(new Uint8Array(32));
+      requests.set(host.id, new BoxLinkRequest(linkKey, boxId, origin, randomness));
+    }
+  } catch (error) {
+    free();
+    throw error;
+  }
+  if (requests.size === 0) throw new Error('no box host has a certified link key');
+  return {
+    links: Array.from(requests, ([hostId, request]) => ({
+      hostId,
+      ciphertext: encodeBase64Url(request.ciphertext),
+    })),
+    open(hostId, sealedLinkCode) {
+      try {
+        const request = requests.get(hostId);
+        if (request === undefined) throw new Error('the box came from a host it was not asked of');
         return request.open(decodeBase64Url(sealedLinkCode));
       } finally {
-        request.free();
+        free();
       }
     },
+    dispose: free,
   };
 }
