@@ -266,13 +266,23 @@ export function createBrowserClientSession(host: BrowserSessionHost) {
     wake?.();
   }
 
-  async function waitControlCredit(owner: number, conn: bigint): Promise<void> {
+  /**
+   * A control record waits for the credit its answer may need. A direct
+   * connection's control stream also carries the handshake itself: a cold
+   * start's genesis is answered there, before the session is ready and so
+   * before any carrier can hold credit, and a record that waited for credit
+   * was never read. Until the session is ready, a direct connection's records
+   * pass, as the native driver's `!is_ready() || has_reliable_capacity(CTRL)`
+   * admits them.
+   */
+  async function waitControlCredit(owner: number, conn: bigint, direct: boolean): Promise<void> {
     while (
       active &&
       owner === generation &&
       carriers.has(conn) &&
       session !== null &&
-      !session.has_reliable_capacity(2)
+      !session.has_reliable_capacity(2) &&
+      (!direct || session.is_ready())
     ) {
       controlCreditPromise ??= new Promise<void>((resolve) => {
         controlCreditWake = resolve;
@@ -328,6 +338,7 @@ export function createBrowserClientSession(host: BrowserSessionHost) {
       inputAckSeq: number;
       resyncCount: number;
       degraded: boolean;
+      steadySeq: number;
     };
     events.metrics({
       rttMs: quality.rttMs,
@@ -338,6 +349,7 @@ export function createBrowserClientSession(host: BrowserSessionHost) {
       inputAckMs: quality.inputAckMs,
       inputAckSeq: quality.inputAckSeq,
       resyncCount: quality.resyncCount,
+      steadySeq: quality.steadySeq,
       txBytes,
       rxBytes,
       degraded: quality.degraded || status === 'reconnecting',
@@ -524,7 +536,7 @@ export function createBrowserClientSession(host: BrowserSessionHost) {
             }, true),
           reliable: async (source, channel, bytes) => {
             await admitted.promise;
-            if (channel === 2) await waitControlCredit(owner, conn);
+            if (channel === 2) await waitControlCredit(owner, conn, direct);
             return receive(
               (value) => {
                 rxBytes += bytes.byteLength + 4;
@@ -1068,6 +1080,11 @@ export function createBrowserClientSession(host: BrowserSessionHost) {
       if (session.has_reliable_capacity(2)) {
         signalControlCredit();
         flushHostIntents();
+      } else if (!session.is_ready()) {
+        // A direct connection's record parked while the session was ready is
+        // released when it stops being ready: the next handshake may be
+        // behind it on its stream.
+        signalControlCredit();
       }
     }
     if (

@@ -101,3 +101,34 @@ async fn a_stalled_proven_place_of_the_dialers_own_network_yields_after_its_tenu
         .expect("the displaced stalled peer was not closed");
     accept.abort();
 }
+
+/// A client opens a lane's connection before it knows that lane's preface and
+/// closes the ones nothing took. That close is told apart from a peer whose
+/// first stream holds no preface: only the second failed at anything.
+#[tokio::test]
+async fn a_connection_its_peer_closes_before_a_preface_stream_is_released_not_invalid() {
+    let (server, client, url) = endpoints();
+    let accepted = tokio::spawn(async move {
+        let mut outcomes = Vec::new();
+        for _ in 0..2 {
+            let edge = server.accept().await.await.unwrap().accept().await.unwrap();
+            outcomes.push(read_routing_preface(&edge).await.map(|_| ()));
+        }
+        outcomes
+    });
+
+    let held = client.connect(&url).await.unwrap();
+    held.close(VarInt::from_u32(0), b"");
+    held.closed().await;
+
+    let garbled = client.connect(&url).await.unwrap();
+    let (mut send, _recv) = garbled.open_bi().await.unwrap().await.unwrap();
+    send.write_all(&0u32.to_be_bytes()).await.unwrap();
+
+    let outcomes = tokio::time::timeout(Duration::from_secs(5), accepted)
+        .await
+        .expect("the edge read both connections")
+        .unwrap();
+    assert!(matches!(outcomes[0], Err(PrefaceError::Released)));
+    assert!(matches!(outcomes[1], Err(PrefaceError::Invalid(_))));
+}

@@ -2,17 +2,17 @@
  * Allocation-free accumulator for browser link-quality samples.
  *
  * The transport worker already projects `rttMs`, `networkRttMs`, `pathType`,
- * `degraded`, `linkState` and cumulative wire bytes to the main thread once per
- * ~2s heartbeat, on the channel its own protocol file documents as explicitly
- * non-hot-path. This folds that existing stream into whatever interval the
- * reporter drains at, so it can be reported without adding a single observation
- * to any frame or keystroke path.
+ * `degraded`, `linkState` and cumulative wire bytes to the main thread at every
+ * heartbeat round trip: one per ~2s steady tick, and more while the user types,
+ * since an emit arms a ping of its own. This folds that existing stream into
+ * whatever interval the reporter drains at, so it can be reported without
+ * adding a single observation to any frame or keystroke path.
  *
- * Reporting streams: the reporter drains on each projection, so the common case
- * is one sample per report and the percentiles below degenerate to that sample.
- * The accumulator still earns its place, because it is also the backpressure —
- * while a send is outstanding, further projections fold in here and the next
- * report covers all of them.
+ * Reporting streams: the reporter drains on each steady projection, so an idle
+ * session's report holds one sample and the percentiles below degenerate to
+ * it. The accumulator is what carries the projections between steady ones, and
+ * it is also the backpressure: while a send is outstanding, further
+ * projections fold in here and the next report covers all of them.
  *
  * # Cost
  *
@@ -78,6 +78,12 @@ export interface LinkQualitySample {
   /** Cumulative wire bytes for the session, not a delta. */
   readonly txBytes: number;
   readonly rxBytes: number;
+  /**
+   * The first sample after the transport's steady heartbeat tick. Samples also
+   * arrive from pings that typing arms, at the pace of the keystrokes; the
+   * reporter posts on this one only, so nothing it sends is clocked by them.
+   */
+  readonly steady: boolean;
 }
 
 export interface LinkQualityReport {

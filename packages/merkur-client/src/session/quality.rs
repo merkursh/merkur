@@ -9,6 +9,9 @@ pub(super) struct Quality {
     samples: VecDeque<(u64, f64)>,
     latest_rtt: Option<f64>,
     rtt_revision: u32,
+    /// The heartbeat's steady tick fired and no round trip has arrived since.
+    ticked: bool,
+    steady_seq: u32,
     ack_local: u32,
     ack_at: u64,
     sent_local: u32,
@@ -28,6 +31,11 @@ pub struct Snapshot {
     pub input_ack_seq: u32,
     pub resync_count: u32,
     pub degraded: bool,
+    /// Counts the first round trip after each steady heartbeat tick. An emit
+    /// arms a ping of its own, so round trips arrive at the pace of typing;
+    /// this advances at the heartbeat's, and what a host sends elsewhere per
+    /// sample (the link report) follows it instead.
+    pub steady_seq: u32,
 }
 impl Quality {
     pub(super) fn path(&mut self, path: PathKind) {
@@ -40,6 +48,9 @@ impl Quality {
         self.path(path);
         self.latest_rtt = Some(sample);
         self.rtt_revision = self.rtt_revision.wrapping_add(1);
+        if std::mem::take(&mut self.ticked) {
+            self.steady_seq = self.steady_seq.wrapping_add(1);
+        }
         while self
             .samples
             .front()
@@ -53,6 +64,10 @@ impl Quality {
         (self.path == Some(path))
             .then(|| self.samples.iter().map(|(_, rtt)| *rtt).reduce(f64::min))
             .flatten()
+    }
+    /// The heartbeat's steady tick: the next round trip is the steady one.
+    pub(super) fn tick(&mut self) {
+        self.ticked = true;
     }
     pub(super) fn rtt_revision(&self) -> u32 {
         self.rtt_revision
@@ -94,6 +109,7 @@ impl Quality {
             degraded: self
                 .resync_at
                 .is_some_and(|at| now.saturating_sub(at) < 5_000),
+            steady_seq: self.steady_seq,
         }
     }
 }
@@ -112,6 +128,30 @@ mod tests {
         assert_eq!(quality.snapshot(9_000, None).network_rtt_ms, Some(50.0));
         quality.path(PathKind::Direct);
         assert_eq!(quality.snapshot(9_000, None).network_rtt_ms, None);
+    }
+    #[test]
+    fn every_round_trip_is_a_revision_and_only_the_first_after_a_tick_is_steady() {
+        let mut quality = Quality::default();
+        let steady = |quality: &Quality| quality.snapshot(0, None).steady_seq;
+        // Before any tick, and between ticks, pings armed by typing answer:
+        // each is told, none is steady.
+        for at in [0, 40, 90, 300] {
+            quality.rtt(at, PathKind::Relay, 30.0);
+        }
+        assert_eq!(quality.rtt_revision(), 4);
+        assert_eq!(steady(&quality), 0);
+        // The tick alone marks nothing: the round trip after it does, once.
+        quality.tick();
+        assert_eq!(steady(&quality), 0);
+        quality.rtt(2_030, PathKind::Relay, 30.0);
+        quality.rtt(2_080, PathKind::Relay, 30.0);
+        assert_eq!(quality.rtt_revision(), 6);
+        assert_eq!(steady(&quality), 1);
+        // Two ticks with nothing measured between them are one steady sample.
+        quality.tick();
+        quality.tick();
+        quality.rtt(6_020, PathKind::Relay, 20.0);
+        assert_eq!(steady(&quality), 2);
     }
     #[test]
     fn input_samples_and_display_recovery_have_exact_observation_counters() {

@@ -60,6 +60,8 @@ const SPAN_ATTRIBUTE_SPEC = {
   // exactly why these must never become metric labels.
   'merkur.claim.seq': 'number',
   'merkur.command.id': 'string',
+  // The daemon's reason for refusing a delivered command; absent when it accepted.
+  'merkur.command.rejection': 'string',
   'merkur.command.type': 'string',
   'merkur.connection.id': 'string',
   'merkur.daemon.id': 'string',

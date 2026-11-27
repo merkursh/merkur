@@ -1,4 +1,8 @@
 name: "Merkur — daemon control delivery failures"
+description: >-
+  A delivery that ended in error, except one the daemon refused as lineage_held. That refusal is
+  the designed answer to a resume whose lineage the daemon still holds (docs/transport.md): the
+  server answers the browser with a renewal, and nothing failed. Every other refusal counts.
 interval_minutes: 5
 range_minutes: 15
 operator: Above
@@ -7,4 +11,5 @@ apl: |-
   ['mercury-production-server']
   | where ['name'] == 'daemon-control.delivery'
   | where ['error'] == true
+  | where tostring(['attributes.custom']['merkur.command.rejection']) != 'lineage_held'
   | summarize count()

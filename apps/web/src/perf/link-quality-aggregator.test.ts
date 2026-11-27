@@ -15,6 +15,7 @@ function sample(overrides: Partial<LinkQualitySample> = {}): LinkQualitySample {
     degraded: false,
     txBytes: 0,
     rxBytes: 0,
+    steady: true,
     ...overrides,
   };
 }

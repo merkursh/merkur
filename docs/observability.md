@@ -141,7 +141,12 @@ likely a change of consent as a regression.
 
 The link report says how a working session feels. One report is posted per transport
 heartbeat projection (`TRANSPORT_HEARTBEAT_INTERVAL_MS`, 2 s), plus a flush when the page is
-hidden and on teardown. One request is in flight at a time; projections that arrive while a
+hidden and on teardown. A projection reaches the main thread at every heartbeat round trip, and
+typing arms pings of its own, so a report per projection would send the server one request per
+keystroke round trip, timed by the keystroke. The session core therefore counts the first round
+trip after each steady tick (`steadySeq`, `session::quality`); every projection folds into the
+report and only that one posts it. A session without a steady heartbeat (its relay lane paused
+or gone) posts at the flushes alone. One request is in flight at a time; projections that arrive while a
 send is outstanding fold into the next report, which then carries `sampleCount > 1`. A
 failed send is dropped, never retried, because a retry double-counts. The sample is built on
 the main thread from fields that already cross the worker boundary
@@ -535,8 +540,9 @@ carries one and declares `{ root: true }`. `bun run check:span-lifetimes` enforc
 | `session_request` | `Info` | Per request | adds `merkur.session.id`, `merkur.daemon.id` |
 | `daemon_perf_report`, `browser_link_report`, `browser_perf_ingest`, `browser_upgrade_report`, `browser_error_report`, `browser_storage_report`, `browser_trace_relay`, `daemon_trace_relay` | `Info` | Per report | the per-report values behind the aggregate metrics |
 | `daemon-control.inbound` | `Info` | Per inbound control message | `merkur.daemon.id`, `merkur.connection.id`, `merkur.presence.id`, `merkur.claim.seq`, `merkur.message.type`, `merkur.command.id` |
-| `daemon-control.delivery` | `Info` | Per command delivery | `merkur.daemon.id`, `merkur.command.id`, `merkur.command.type`, `merkur.presence.id`, `merkur.claim.seq` |
+| `daemon-control.delivery` | `Info` | Per command delivery | `merkur.daemon.id`, `merkur.command.id`, `merkur.command.type`, `merkur.presence.id`, `merkur.claim.seq`; `merkur.command.rejection` when the daemon acknowledged the command by refusing it. The span then ends in error, and `lineage_held` is the one refusal that is no failure: the designed answer to a resume whose lineage the daemon still holds |
 | `daemon-control.broker-delivery` | `Info` | Per brokered command | adds `merkur.requester.instance_id`, `merkur.owner.instance_id`; parented by an explicit `Tracer.externalSpan` carried across the Redis broker |
+| `session.retirement` | `Info` | Per superseded or refused session's retirement, `{ root: true }`: it outlives the request that started it | `merkur.session.id`, `merkur.daemon.id` |
 | `server.health.refresh` | `Info` | Per loop iteration, `{ root: true }` | none |
 | `redis.operation` | `Debug` | Per Redis command | `db.system`, `db.operation.name` |
 | `health.ready`, `health.metrics` | `Debug` | Per poll, `{ root: true }` | none |
@@ -782,6 +788,14 @@ confirms writes nothing. The signaling leg's `address` moves are what the browse
 as the browser's address. Together with the browser's `carrier_closed` rows they separate a browser access
 network that went silent from one connection that died, a NAT rebinding, and the daemon's
 leg.
+
+A connection that ends before it attaches writes one line saying why. `edge: session handshake
+failed`, `edge: session handshake timed out`, `edge: invalid routing preface` and `edge: routing
+preface timed out` are failures, and the handshake-and-preface monitor counts all but the
+handshake timeout. `edge: peer released its connection before a routing preface` is not one: a client opens each lane's
+connection before it knows the preface that lane will carry, and closes those no attachment took
+(a rebind candidate the incumbent outlived releases three), so the peer's own application close
+before its first stream asked nothing of the edge.
 
 Spans follow peer attachments, never individual frames: `apps/edge/src/splice.rs`, the
 per-datagram path, has none. Metric label values come from closed sets; session ids and

@@ -1685,6 +1685,7 @@ describe('transport worker client start ownership', () => {
       inputAckMs: 41,
       inputAckSeq: 3,
       resyncCount: 0,
+      steadySeq: 1,
       txBytes: 30,
       rxBytes: 40,
       degraded: false,

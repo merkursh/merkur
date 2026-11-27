@@ -216,6 +216,8 @@ export const SessionServiceLive = Layer.effect(
     const sessionIssuance = yield* SessionIssuanceServiceTag;
     const keys = yield* KeyServiceTag;
     const logger = createLogger('session-service');
+    // Owns the retirements a request starts and does not wait for.
+    const retirementScope = yield* Effect.scope;
     // keyd signs the capability; a refusal or an unreachable keyd is this
     // server failing, not the browser's request.
     const signCapability = (claims: SessionAuthorizationClaims) => {
@@ -394,6 +396,7 @@ export const SessionServiceLive = Layer.effect(
             coordination,
             daemonControl,
             logger,
+            retirementScope,
           );
         }
       }
@@ -614,6 +617,7 @@ export const SessionServiceLive = Layer.effect(
               coordination,
               daemonControl,
               logger,
+              retirementScope,
             );
           }
           return null;
@@ -648,6 +652,7 @@ export const SessionServiceLive = Layer.effect(
             coordination,
             daemonControl,
             logger,
+            retirementScope,
           );
         }
       });

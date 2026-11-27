@@ -8,7 +8,7 @@ import {
 /**
  * Streams the browser's link-quality samples for as long as reporting is on.
  *
- * Everything it consumes is already produced: the transport worker's ~2s
+ * Everything it consumes is already produced: the transport worker's
  * heartbeat projection and the terminal worker's paint summary. It adds no
  * observation to any hot path — the aggregator runs on the main thread inside a
  * callback that already recomputes the autotuner and touches Solid signals at
@@ -16,10 +16,14 @@ import {
  *
  * # Reporting contract
  *
- * - **There is no reporting window and no timer.** Every heartbeat projection
- *   is posted as it arrives, so the server sees the session continuously rather
- *   than as a minute-resolution summary. The cadence is therefore exactly the
- *   transport heartbeat's, and a session that produces no samples posts nothing.
+ * - **There is no reporting window and no timer.** Every projection folds in,
+ *   and the steady one (`LinkQualitySample.steady`, the first after the
+ *   transport's ~2s heartbeat tick) posts what has accumulated, so the server
+ *   sees the session continuously rather than as a minute-resolution summary.
+ *   The cadence is therefore exactly the transport heartbeat's, and a session
+ *   that produces no samples posts nothing. Projections also arrive from pings
+ *   that typing arms; posting on those would send the server one request per
+ *   keystroke round trip, each timed by the keystroke.
  * - Never more than one request in flight. A sample observed while a send is
  *   outstanding accumulates into the aggregator instead of queueing a second
  *   request, so a slow network coarsens the resolution rather than piling up
@@ -42,10 +46,10 @@ import {
  */
 export interface TelemetryReporter {
   /**
-   * Fold one heartbeat projection in and post it.
+   * Fold one heartbeat projection in, and post when it is the steady one.
    *
    * This is the only thing that drives a send: the reporter has no clock of its
-   * own, so its output cadence is the input's.
+   * own, so its output cadence is the transport heartbeat's.
    */
   observeLink(sample: LinkQualitySample): void;
   /** Flush whatever is accumulated and release the listener. */
@@ -110,9 +114,9 @@ export function createTelemetryReporter({
     observeLink(sample: LinkQualitySample): void {
       if (stopped) return;
       aggregator.observe(sample);
-      // Post it now. `flush` is a no-op while a send is outstanding, which is
-      // what keeps one request in flight without dropping the sample.
-      flush();
+      // `flush` is a no-op while a send is outstanding, which is what keeps
+      // one request in flight without dropping the sample.
+      if (sample.steady) flush();
     },
 
     stop(): void {

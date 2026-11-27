@@ -379,6 +379,11 @@ export type TransportToMain =
       inputAckMs: number | null;
       inputAckSeq: number;
       resyncCount: number;
+      /**
+       * Advances at the first round trip after each steady heartbeat tick, and
+       * at no round trip of a ping that typing armed: the link report's clock.
+       */
+      steadySeq: number;
       txBytes: number;
       rxBytes: number;
       degraded: boolean;

@@ -142,6 +142,75 @@ test('a full ring parks the display lane, never the carrier reader', async () =>
   expect(fenced).toBe(true);
 });
 
+// A cold start whose remembered direct connection is up before signaling
+// sends its first flight there, and the daemon answers on that connection's
+// control stream. No carrier holds control credit before the session is
+// authenticated, so a reader that waited for credit never read the answer.
+test("a direct connection's control record reaches a session that is not ready", async () => {
+  const credit = new Bun.Transpiler({ loader: 'ts' }).transformSync(
+    [extract('function signalControlCredit('), extract('async function waitControlCredit(')].join(
+      '\n',
+    ),
+  );
+  const state = { ready: false, capacity: false };
+  const context = {
+    active: true,
+    generation: 1,
+    carriers: new Map([[7n, {}]]),
+    controlCreditWake: null,
+    controlCreditPromise: null,
+    session: {
+      is_ready: () => state.ready,
+      has_reliable_capacity: () => state.capacity,
+    },
+  };
+  runInNewContext(credit, context);
+  const wait = (direct: boolean) => {
+    const record = { released: false };
+    // SAFETY: the extracted production function, which returns a promise.
+    void (runInNewContext(`waitControlCredit(1, 7n, ${direct})`, context) as Promise<void>).then(
+      () => {
+        record.released = true;
+      },
+    );
+    return record;
+  };
+  const turn = async (): Promise<void> => {
+    await Promise.resolve();
+    await Promise.resolve();
+  };
+
+  // Authenticating: the direct record is the handshake's own answer. A relay
+  // lane's handshake rides other channels, so its control record keeps its
+  // place behind credit.
+  const genesis = wait(true);
+  const relay = wait(false);
+  await turn();
+  expect(genesis.released).toBe(true);
+  expect(relay.released).toBe(false);
+
+  // Ready without credit: a direct record waits too, and credit releases both.
+  state.ready = true;
+  const sealed = wait(true);
+  await turn();
+  expect(sealed.released).toBe(false);
+  state.capacity = true;
+  runInNewContext('signalControlCredit()', context);
+  await turn();
+  expect(sealed.released).toBe(true);
+  expect(relay.released).toBe(true);
+
+  // Ready, then not: a parked direct record is released at the next signal.
+  state.capacity = false;
+  const parked = wait(true);
+  await turn();
+  expect(parked.released).toBe(false);
+  state.ready = false;
+  runInNewContext('signalControlCredit()', context);
+  await turn();
+  expect(parked.released).toBe(true);
+});
+
 function linkFrame(first: number, count: number): Uint8Array {
   const urlBytes = 8192;
   const frame = new Uint8Array(5 + count * (8 + urlBytes));

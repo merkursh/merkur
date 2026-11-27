@@ -268,7 +268,9 @@ impl Heartbeat {
         }
     }
 
-    pub fn handle_timeout(&mut self, now_ms: u64, link: &mut impl LivenessLink) {
+    /// Whether the steady tick fired: the heartbeat interval's own clock,
+    /// which no emit moves.
+    pub fn handle_timeout(&mut self, now_ms: u64, link: &mut impl LivenessLink) -> bool {
         if self
             .ladder
             .as_ref()
@@ -276,10 +278,12 @@ impl Heartbeat {
         {
             self.ladder_step(now_ms, link);
         }
-        if self.next_tick_ms.is_some_and(|at| at <= now_ms) {
+        let ticked = self.next_tick_ms.is_some_and(|at| at <= now_ms);
+        if ticked {
             self.send_ping(now_ms, link);
             self.next_tick_ms = Some(now_ms + self.interval_ms);
         }
+        ticked
     }
 
     fn send_ping(&mut self, now_ms: u64, link: &mut impl LivenessLink) {

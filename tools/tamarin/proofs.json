@@ -247,8 +247,8 @@
         }
       ],
       "followed": {
-        "sha256": "15df8280e86d2f1ad9f34d97b90e8c3c3572c6c76e2b0d48f663cb267e8f1dc0",
-        "basis": "Secret delivery is a new protocol beside session genesis and rebind; the followed files gain a module declaration, a test context entry and new functions that no modelled message, derivation or check uses"
+        "sha256": "ebc7cc7d3e915cfc2b7fd0b6f912e96742ad92f2139fe2f36c043b5381f52204",
+        "basis": "Session::handle_timeout now tells session::quality when the heartbeat's steady tick fired; a diagnostic counter only, with no message, derivation, MAC, state transition or receiver check changed"
       }
     },
     "merkur_rebind.spthy": {
@@ -520,8 +520,8 @@
         }
       ],
       "followed": {
-        "sha256": "411cde51fb233fb3af86b1c4a4adc796c65390d910e1e17f777aa9e359657b9c",
-        "basis": "Secret delivery is a new protocol beside session genesis and rebind; the followed files gain a module declaration, a test context entry and new functions that no modelled message, derivation or check uses"
+        "sha256": "47d5f671d9917791c0a8836a8538a107461d81ab1e537afcaddbb18b1970ad43",
+        "basis": "Session::handle_timeout now tells session::quality when the heartbeat's steady tick fired; a diagnostic counter only, with no message, derivation, MAC, state transition or receiver check changed"
       }
     }
   }

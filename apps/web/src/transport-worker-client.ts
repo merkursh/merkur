@@ -415,6 +415,8 @@ export function createTransportSession(
   };
   let txBytes = 0;
   let rxBytes = 0;
+  // The worker's steady-heartbeat count at the last projection of this start.
+  let steadySeq = 0;
   const qualityListeners = new Set<() => void>();
   // The visible waveform owns the fast feed. No observer means no worker timer
   // or activity publications; keystrokes never invoke these listeners.
@@ -988,6 +990,8 @@ export function createTransportSession(
           seq: message.rttMs === null ? quality.seq : quality.seq + 1,
         };
         emitQualityChanged();
+        const steady = message.steadySeq !== steadySeq;
+        steadySeq = message.steadySeq;
         callbacks.onMetrics(
           message.rttMs,
           message.pathType,
@@ -1001,6 +1005,7 @@ export function createTransportSession(
             degraded: message.degraded,
             txBytes: message.txBytes,
             rxBytes: message.rxBytes,
+            steady,
           },
         );
         return;
@@ -1163,6 +1168,7 @@ export function createTransportSession(
       const startId = nextStartId;
       nextStartId = nextStartId >= Number.MAX_SAFE_INTEGER ? 1 : nextStartId + 1;
       activeStartId = startId;
+      steadySeq = 0;
       activeDaemonId = daemonId;
       const browserPeerId = crypto.randomUUID();
       const browserAuthorization = server.getBrowserAuthorization();

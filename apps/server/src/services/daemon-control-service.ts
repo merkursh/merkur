@@ -2498,6 +2498,14 @@ export function createDaemonControlService(
       );
       const startedAt = yield* Clock.currentTimeMillis;
       const exit = yield* Effect.exit(delivery);
+      const rejection = commandRejection(exit);
+      if (rejection !== undefined) {
+        // A refusal is the daemon's answer, and some are the protocol's own
+        // (`lineage_held`): the reason is what tells them from a failure.
+        yield* Effect.annotateCurrentSpan(
+          spanAttributes({ 'merkur.command.rejection': rejection }),
+        );
+      }
       const completedAt = yield* Clock.currentTimeMillis;
       yield* Metric.update(daemonControlDeliveryLatencyMs, Math.max(0, completedAt - startedAt));
       yield* Metric.update(
@@ -2983,6 +2991,13 @@ function drainInboundQueue<Message extends DaemonControlCommandAckMessage>(
     if (next === undefined || Exit.isFailure(next)) return drained;
     drained.push(next.value);
   }
+}
+
+/** The reason the daemon gave when it acknowledged a command by refusing it. */
+function commandRejection(exit: Exit.Exit<unknown, unknown>): string | undefined {
+  if (Exit.isSuccess(exit)) return undefined;
+  const error = exit.cause.reasons.find(Cause.isFailReason)?.error;
+  return error instanceof ControlCommandRejected ? error.reason : undefined;
 }
 
 function daemonControlDeliveryOutcome(exit: Exit.Exit<unknown, unknown>): string {

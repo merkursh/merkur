@@ -13,7 +13,7 @@ beforeAll(() => {
   });
 });
 
-function sampleWithRtt(rttMs: number): LinkQualitySample {
+function sampleWithRtt(rttMs: number, steady = true): LinkQualitySample {
   return {
     rttMs,
     inputAckRttMs: 12,
@@ -22,6 +22,7 @@ function sampleWithRtt(rttMs: number): LinkQualitySample {
     degraded: false,
     txBytes: 1_024,
     rxBytes: 2_048,
+    steady,
   };
 }
 
@@ -57,7 +58,21 @@ function createHarness(): {
 }
 
 describe('telemetry reporter streaming cadence', () => {
-  test('posts each observed sample rather than waiting for a window', async () => {
+  test('samples between steady heartbeats wait for the steady one', async () => {
+    const { sent, reporter } = createHarness();
+
+    // Round trips of pings that typing armed: folded in, never posted on.
+    reporter.observeLink(sampleWithRtt(30, false));
+    reporter.observeLink(sampleWithRtt(40, false));
+    expect(sent).toHaveLength(0);
+
+    reporter.observeLink(sampleWithRtt(50));
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.sampleCount).toBe(3);
+    expect(sent[0]?.rttMaxMs).toBe(50);
+  });
+
+  test('posts each steady sample rather than waiting for a window', async () => {
     const { sent, settle, reporter } = createHarness();
 
     reporter.observeLink(sampleWithRtt(30));

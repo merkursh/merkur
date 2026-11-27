@@ -418,7 +418,11 @@ async fn accept_loop_with(
             };
             let preface = match preface {
                 Ok(Ok(p)) => p,
-                Ok(Err(e)) => {
+                Ok(Err(PrefaceError::Released)) => {
+                    info!("edge: peer released its connection before a routing preface");
+                    return;
+                }
+                Ok(Err(PrefaceError::Invalid(e))) => {
                     metrics::record_handshake_failure("preface");
                     warn!("edge: invalid routing preface: {e}");
                     connection.close(VarInt::from_u32(CLOSE_CODE), b"bad-preface");
@@ -626,6 +630,17 @@ fn unix_now_secs() -> u64 {
         .unwrap_or(0)
 }
 
+/// Why a connection yielded no routing preface.
+#[derive(Debug)]
+enum PrefaceError {
+    /// The peer closed its connection before opening the preface stream. A
+    /// client opens a lane's connection before it knows the preface that lane
+    /// will carry, and closes the ones no attachment took: nothing was asked
+    /// of the edge, and nothing failed.
+    Released,
+    Invalid(String),
+}
+
 /// Read the length-delimited JSON [`RoutingPreface`] from the peer's first
 /// bidirectional stream. Wire layout: `u32` big-endian length, then that many
 /// JSON bytes. Reads nothing else; the rest of the session is opaque.
@@ -641,13 +656,15 @@ async fn read_routing_preface(
         wtransport::SendStream,
         wtransport::RecvStream,
     ),
-    String,
+    PrefaceError,
 > {
-    let (send, mut recv) = connection
-        .accept_bi()
+    let (send, mut recv) = connection.accept_bi().await.map_err(|e| match e {
+        wtransport::error::ConnectionError::ApplicationClosed(_) => PrefaceError::Released,
+        e => PrefaceError::Invalid(format!("no preface stream: {e}")),
+    })?;
+    let preface = read_preface_record(&mut recv)
         .await
-        .map_err(|e| format!("no preface stream: {e}"))?;
-    let preface = read_preface_record(&mut recv).await?;
+        .map_err(PrefaceError::Invalid)?;
     // Lifecycle always outranks advisory path telemetry at QUIC scheduling.
     send.set_priority(100);
     Ok((preface, send, recv))

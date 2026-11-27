@@ -1731,7 +1731,9 @@ impl Session {
             }
         }
         let (heartbeat, mut link) = self.liveness();
-        heartbeat.handle_timeout(now_ms, &mut link);
+        if heartbeat.handle_timeout(now_ms, &mut link) {
+            self.quality.tick();
+        }
         self.drain_verdicts(now_ms, entropy);
         self.coalesce_io_retries();
     }
