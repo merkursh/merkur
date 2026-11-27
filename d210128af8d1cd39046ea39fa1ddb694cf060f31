@@ -1,0 +1,74 @@
+Security-Review-Diff: sha256:8a2b1bad87edfd8d1b79b259fce328e2a3a69abb4d9e20e6bf06606cd02618ab
+
+# Security review: handshake records on a direct connection answer to their own writer
+
+## Scope
+
+The staged change under the security review paths:
+
+- `packages/merkur-client/src/session.rs`, `packages/merkur-client/src/session/direct.rs`: every
+  handshake record the session sends in the clear on a direct connection (genesis flights 1 and 3
+  on the issuance's dial, a rebind's flights through `flight_action`, the upgrade's init and both
+  upgrade proofs) is queued as `Action::SendProof { conn, .. }` instead of
+  `Action::SendReliable { conn, channel: CHANNEL_CTRL, .. }`. New `Session::admits_control(conn)`.
+- `packages/e2e-wasm/src/client_session.rs`: exports `admits_control`.
+- `packages/merkur-client-native/src/driver.rs`: the control lane's deliveries are admitted per
+  connection through `Session::admits_control`; one the session does not take is held with its
+  lease while later deliveries of other connections go on.
+- `tools/tamarin/proofs.json`: the confirmation that both theories still describe the followed
+  code.
+
+Outside those paths, reviewed with them: the browser carrier's and the native carrier's `proof`
+write on a direct connection's control stream, the browser host's `waitControlCredit`, tests, and
+prose.
+
+## Method
+
+An independent read-only reviewer was given the diff and asked to find defects, not to confirm it:
+counter safety, the order of records on one direct control stream, the retry coalescing and close
+paths, the browser host's wake-ups, the native loop, other consumers of the old action shape, the
+tests and the prose. It read the session core, both hosts and the daemon's handling of a pending
+direct connection (`wt_upgrade_flow`, `rebind_flow`), and ran the core's session tests. Its
+findings were resolved in the diff this record binds and the changed parts re-read by the author.
+
+## Findings on the reviewed paths
+
+- Counter safety holds. Every converted site sends cleartext JSON; every remaining
+  `SendReliable { .., CHANNEL_CTRL }` is produced by `seal_reliable`. No sealed record left the
+  cipher lane's single-writer custody, and none was converted. A sealed pong can still be queued
+  on a direct connection before the client has processed its upgrade acknowledgement; it stays a
+  `SendReliable` under lane custody.
+- Order on one direct control stream. Cleartext records share one custody key
+  (`(conn, CHANNEL_SIGNALING)`) and stay first-in first-out; `admits_control` withholds the
+  daemon's next record, the upgrade acknowledgement included, while that connection's handshake
+  write is in flight, so the sealed records adoption starts follow the proof. No sequence was
+  found that the daemon rejects. The order between a queued cleartext record and a sealed one on
+  the same connection is kept by the hosts, which drain I/O before handing a record over; the
+  rule file now says so.
+- `coalesce_io_retries`, `poll_close_action`, `Event::Closed` and `set_reliable_blocked` already
+  covered `SendProof` and direct connections; `flush_reliable_owed(CHANNEL_SIGNALING)` is a no-op
+  and nothing depended on the flush a control-channel completion used to trigger.
+- `admits_control` reads the session's state and decides nothing about keys, transcripts or
+  receiver checks. A record it withholds is neither dropped nor reordered on its stream.
+- Native driver, found by the reviewer and resolved: a held control record whose carrier had
+  gone was never offered to the session, so its lease stayed out of the credit every carrier's
+  control readers share, and 64 of them would have stopped the lane for good. A record whose
+  carrier is gone is now admitted, and the driver drops it as stale.
+- Browser host, found by the reviewer and resolved: three paths that remove a carrier did not
+  wake a reader parked on its control record. They do now.
+
+## Accepted, and stated
+
+- Native driver: a held record keeps its ingress lease, as it must to bound memory. Sixty-four
+  sealed control records arriving from an incumbent whose writer is stuck exhaust the control
+  lane's count credit until that incumbent's carrier closes; the previous gate stopped the lane
+  at the first such record.
+- The native loop and both hosts' paths are proven by unit tests and compilation only. The
+  simulator and the end-to-end suites that run a real session (`test:sim`, `test:e2e:transport`,
+  `test:e2e:handover`) need Bazel, which cannot build on this machine while its toolchain
+  archive is unreachable.
+
+## Verdict
+
+No defect remains on the reviewed paths. The wire bytes, the messages, their order on each stream
+and every receiver check are as they were, which the Tamarin confirmation in this commit records.
