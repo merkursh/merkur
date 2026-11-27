@@ -1,0 +1,13 @@
+Security-Review-Diff: sha256:6b13cde7d1ed557a998e676fa5264cb80106ce8301181e14618b157ae9b737e9
+
+# Security review: retire the Boxes waitlist
+
+The only staged change under a review path is a doc comment in
+`apps/server/src/http/routes/auth-routes.ts` (`REGISTER_IP_LIMIT`), which no longer names
+the box waitlist among what an account holds. Read in full: comment text only, no code,
+limit or control flow changes. Nothing else under the review paths is touched.
+
+The rest of the commit removes code that accepted unauthenticated input (the website's
+`POST /api/box-waitlist`, its rate limit and the server's Rybbit event), drops
+`box_waitlist`, narrows the website CORS hook to the checkout page's token read, sets the
+site's `form-action 'none'`, and expires `billing_refunds` after 24 months. No finding.
