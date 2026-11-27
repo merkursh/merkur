@@ -7,6 +7,7 @@ import {
   codecSquaresStyle,
   fillPageFacts,
   readMachineLimit,
+  readPlanFacts,
   readReleaseFingerprint,
 } from './page-facts';
 import { readSiteApiOrigin, readSiteEnvironment } from './site-environment';
@@ -71,6 +72,19 @@ describe('facts read from their sources', () => {
     expect(() => readMachineLimit('const PLAN_MACHINES = {\n  free: 3,')).toThrow(
       'no single-digit',
     );
+  });
+
+  test("the pricing section's figures are the server's own plan table", () => {
+    const facts = readPlanFacts(readFileSync(repo('packages/shared/src/api-schema.ts'), 'utf8'));
+    expect(facts.machines.free).toBe(3);
+    expect(facts.machines.pro).toBeGreaterThan(facts.machines.free);
+    expect(facts.machines.ultra).toBeGreaterThan(facts.machines.pro);
+    for (const usd of [facts.usd.pro, facts.usd.ultra, facts.usd.pool])
+      expect(usd).toBeGreaterThan(0);
+    expect(facts.large.vcpus).toBe(2 * facts.standard.vcpus);
+    expect(facts.refundDays).toBeGreaterThan(0);
+    expect(facts.snapshots.gigabytes).toBeGreaterThan(0);
+    expect(() => readPlanFacts('export const PLAN_MACHINES = {}')).toThrow('PLAN_MACHINES');
   });
 
   test('the codec squares take their sides from the sizes the mz figure prints', () => {

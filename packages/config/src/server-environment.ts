@@ -155,35 +155,9 @@ export const serverEnvironment = {
     config: Config.option(Config.NonEmptyString('SITE_ORIGIN')),
     required: false,
     secret: false,
-    requirement: 'No',
+    requirement: 'With billing',
     notes:
-      'Origin of the public website. Set it to take Boxes waitlist addresses from that site: the waitlist route exists only when it is set, accepts a post from this origin alone, and names only it in `Access-Control-Allow-Origin`.',
-    example: '',
-  },
-  RYBBIT_HOST: {
-    config: Config.option(Config.NonEmptyString('RYBBIT_HOST')),
-    required: false,
-    secret: false,
-    requirement: 'With `RYBBIT_SITE_ID` and `RYBBIT_API_KEY`',
-    notes:
-      'Rybbit origin the server reports a new waitlist address to; `/api/track` is appended. The three Rybbit variables are set together or not at all, and need `SITE_ORIGIN`.',
-    example: '',
-  },
-  RYBBIT_SITE_ID: {
-    config: Config.option(Config.NonEmptyString('RYBBIT_SITE_ID')),
-    required: false,
-    secret: false,
-    requirement: 'With `RYBBIT_HOST` and `RYBBIT_API_KEY`',
-    notes: 'Rybbit site the website reports to, so both kinds of event land on one site.',
-    example: '',
-  },
-  RYBBIT_API_KEY: {
-    config: Config.option(Config.Redacted('RYBBIT_API_KEY')),
-    required: false,
-    secret: true,
-    requirement: 'With `RYBBIT_HOST` and `RYBBIT_SITE_ID`',
-    notes:
-      'Rybbit API key, sent as `Authorization: Bearer`. It marks the event as ingestion from this server and never reaches the website.',
+      "Origin of the public website, whose `/pay` page opens Paddle's checkout. Paddle checkouts are sent there, and it is the one origin named in `Access-Control-Allow-Origin` for the checkout page's token read.",
     example: '',
   },
   KEYD_SOCKET: {

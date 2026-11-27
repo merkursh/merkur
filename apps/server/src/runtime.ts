@@ -17,10 +17,6 @@ import {
   type BoxSnapshotServiceTag,
 } from './services/box-snapshot-service';
 import {
-  BoxWaitlistServiceLive,
-  type BoxWaitlistServiceTag,
-} from './services/box-waitlist-service';
-import {
   BrowserPresenceServiceLive,
   type BrowserPresenceServiceTag,
 } from './services/browser-session-presence';
@@ -62,7 +58,6 @@ import {
   type RealtimeCoordinationServiceTag,
 } from './services/realtime-coordination-service';
 import { RedisServiceLive, RedisServiceTag } from './services/redis-service';
-import { RybbitEventsLive, type RybbitEventsTag } from './services/rybbit-events';
 import {
   SecretProfileServiceLive,
   type SecretProfileServiceTag,
@@ -139,8 +134,6 @@ const ApplicationServicesLive = Layer.mergeAll(
   BillingServiceLive,
   BoxSnapshotServiceLive.pipe(Layer.provideMerge(CoreServicesLive)),
   SecretProfileServiceLive.pipe(Layer.provideMerge(DaemonControlServiceResolvedLive)),
-  BoxWaitlistServiceLive,
-  RybbitEventsLive,
   CoreServicesLive,
   RealtimeCoordinationResolvedLive,
   EdgeRegistryResolvedLive,
@@ -182,7 +175,6 @@ export type ServerRuntimeContext =
   | AccountTelemetryServiceTag
   | AuthServiceTag
   | BillingServiceTag
-  | BoxWaitlistServiceTag
   | BrowserPresenceServiceTag
   | BoxHostServiceTag
   | BoxSnapshotServiceTag
@@ -200,7 +192,6 @@ export type ServerRuntimeContext =
   | RateLimitServiceTag
   | RealtimeCoordinationServiceTag
   | RedisServiceTag
-  | RybbitEventsTag
   | SessionIssuanceServiceTag
   | SessionServiceTag;
 

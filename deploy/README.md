@@ -15,8 +15,8 @@ key each deploy pins, and the roles it runs.
 One host, nbg-1, runs every role. To move a role to a host of its own, add the host to
 `infra/hetzner.tf` and `service-hosts.json`, give it the role, install the role's files below
 on it, and point the role's DNS records in `infra/cloudflare.tf` at it. Rybbit on its own host
-publishes its backend on its private address (10.10.0.0/24), which becomes the site's and the
-server's `RYBBIT_HOST`.
+publishes its backend on its private address (10.10.0.0/24), which becomes the site's
+`RYBBIT_HOST`.
 
 ## Once per host
 
@@ -39,7 +39,7 @@ only other copy of the ones a rebuilt host cannot make anew is in the owner's Ke
 - The app host holds four things of its own.
   - `/etc/merkur/server.env` holds the server's configuration (README's Configuration table),
     with `DB_URL=http://127.0.0.1:8880`, `REDIS_URL` on `127.0.0.1:6379`,
-    `RYBBIT_HOST=http://127.0.0.1:3001`, `TRUSTED_PROXY_HOPS=1`, and `AXIOM_TOKEN` from
+    `TRUSTED_PROXY_HOPS=1`, and `AXIOM_TOKEN` from
     `bash scripts/tofu.sh output -raw axiom_server_token`. `/etc/merkur/data.env`
     holds `SQLD_AUTH_JWT_KEY` and `DRAGONFLY_PASSWORD`. Both are mode 0600.
   - `/etc/merkur/keyd/`, root-owned and mode 0700, holds `merkur-keyd`'s keys, each a root

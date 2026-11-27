@@ -10,7 +10,6 @@ import { readSignedBuildIdentity } from './build-identity';
 import { accountRoutesPlugin } from './routes/account-routes';
 import { authRoutesPlugin } from './routes/auth-routes';
 import { billingRoutesPlugin } from './routes/billing-routes';
-import { boxWaitlistRoutesPlugin, websiteCorsPlugin } from './routes/box-waitlist-routes';
 import { browserSessionRoutesPlugin } from './routes/browser-session-routes';
 import { daemonControlRoutesPlugin } from './routes/daemon-control-routes';
 import { daemonLinkClaimRoutesPlugin } from './routes/daemon-link-claim-routes';
@@ -25,6 +24,7 @@ import { sessionRoutesPlugin } from './routes/session-routes';
 import { snapshotRoutesPlugin } from './routes/snapshot-routes';
 import { telemetryRoutesPlugin } from './routes/telemetry-routes';
 import { webRoutesPlugin } from './routes/web-routes';
+import { websiteCorsPlugin } from './routes/website-cors';
 import type { DeviceEventsSseLifetime } from './sse';
 
 export interface ServerAppOptions {
@@ -173,18 +173,6 @@ export function createServerApp({
         trustedProxyHops: config.trustedProxyHops,
       }),
     );
-  // Mounted only for a deployment that names its website; without one the path
-  // is the application shell's, like any other the API does not answer.
-  if (website !== undefined) {
-    api.use(
-      boxWaitlistRoutesPlugin({
-        runServerProgram,
-        logger,
-        trustedProxyHops: config.trustedProxyHops,
-        siteOrigin: website.origin,
-      }),
-    );
-  }
   return api.use(
     webRoutesPlugin({
       logger,

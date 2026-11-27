@@ -6,7 +6,7 @@ import { type Kysely, sql } from 'kysely';
 import { createMigratedKyselyDatabase } from '../db/migrate';
 import type { DatabaseSchema } from '../db/types';
 import { recordingMail, type SentMail } from './auth-service-fixture';
-import { enforceDataRetention } from './data-retention';
+import { enforceDataRetention, monthsAgo } from './data-retention';
 import { infrastructureError } from './errors';
 
 const NOW = DateTime.toEpochMillis(DateTime.makeUnsafe('2026-10-09T12:00:00Z'));
@@ -59,32 +59,38 @@ const users = () => db.selectFrom('users').selectAll().orderBy('id').execute();
 const sweep = () => Effect.runPromise(enforceDataRetention(db, recordingMail(sent), logger));
 
 describe('database retention', () => {
-  test('waitlist expires at 12 calendar months, including the millisecond boundary', async () => {
+  test('a year is 12 calendar months, so a leap day is retained rather than 365 days', () => {
+    const joined = DateTime.toEpochMillis(DateTime.makeUnsafe('2024-02-28T12:00:00Z'));
+    expect(monthsAgo(joined + 365 * DAY, 12)).toBeLessThan(joined);
+    const nextYear = DateTime.toEpochMillis(DateTime.makeUnsafe('2025-02-28T12:00:00Z'));
+    expect(monthsAgo(nextYear, 12)).toBe(joined);
+  });
+
+  test('a refund record expires at 24 calendar months', async () => {
+    const twoYearsAgo = monthsAgo(Date.now(), 24);
     await db
-      .insertInto('box_waitlist')
+      .insertInto('billing_refunds')
       .values([
-        { email: 'due@example.com', created_at: YEAR_AGO },
-        { email: 'fresh@example.com', created_at: YEAR_AGO + 1 },
+        {
+          user_id: 'old',
+          customer_id: 'ctm_old',
+          card: null,
+          subscription_id: 'sub_old',
+          refunded_at: twoYearsAgo,
+        },
+        {
+          user_id: 'new',
+          customer_id: 'ctm_new',
+          card: null,
+          subscription_id: 'sub_new',
+          refunded_at: twoYearsAgo + DAY,
+        },
       ])
       .execute();
     await sweep();
-    expect(await db.selectFrom('box_waitlist').select('email').execute()).toEqual([
-      { email: 'fresh@example.com' },
+    expect(await db.selectFrom('billing_refunds').select('user_id').execute()).toEqual([
+      { user_id: 'new' },
     ]);
-  });
-
-  test('a leap year is retained for 12 calendar months rather than 365 days', async () => {
-    const joined = DateTime.toEpochMillis(DateTime.makeUnsafe('2024-02-28T12:00:00Z'));
-    jest.setSystemTime(joined + 365 * DAY);
-    await db
-      .insertInto('box_waitlist')
-      .values({ email: 'leap@example.com', created_at: joined })
-      .execute();
-    await sweep();
-    expect(await db.selectFrom('box_waitlist').select('email').execute()).toHaveLength(1);
-    jest.setSystemTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2025-02-28T12:00:00Z')));
-    await sweep();
-    expect(await db.selectFrom('box_waitlist').select('email').execute()).toHaveLength(0);
   });
 
   test('a confirmed notice buys 30 complete days; recent sign-ins receive no notice', async () => {

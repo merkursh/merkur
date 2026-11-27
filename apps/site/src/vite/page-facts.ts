@@ -80,6 +80,71 @@ export function readMachineLimit(schemaSource: string): {
   return { line: match[0], value, word };
 }
 
+/** The plans, prices and box sizes the pricing section states, read from the server's own table. */
+export interface PlanFacts {
+  readonly machines: { readonly free: number; readonly pro: number; readonly ultra: number };
+  readonly usd: { readonly pro: number; readonly ultra: number; readonly pool: number };
+  readonly standard: {
+    readonly vcpus: number;
+    readonly memoryGiB: number;
+    readonly diskGiB: number;
+  };
+  readonly large: { readonly vcpus: number; readonly memoryGiB: number; readonly diskGiB: number };
+  readonly refundDays: number;
+  readonly snapshots: { readonly count: number; readonly gigabytes: number };
+}
+
+/** The first match of `pattern` in `source` as numbers, or the build stops naming what it missed. */
+function numbers(source: string, pattern: RegExp, what: string): number[] {
+  const match = pattern.exec(source);
+  if (match === null) throw new Error(`page facts: no ${what} in api-schema.ts`);
+  return match.slice(1).map((value) => Number(value.replaceAll('_', '')));
+}
+
+export function readPlanFacts(schemaSource: string): PlanFacts {
+  const [free = 0, pro = 0, ultra = 0] = numbers(
+    schemaSource,
+    /^export const PLAN_MACHINES\b[^{]*\{\n {2}free: (\d+),\n {2}pro: (\d+),\n {2}ultra: (\d+),$/m,
+    'PLAN_MACHINES',
+  );
+  const [usdPro = 0, usdUltra = 0, usdPool = 0] = numbers(
+    schemaSource,
+    /^export const MONTHLY_USD = \{ pro: (\d+), ultra: (\d+), pool: (\d+) \} as const;$/m,
+    'MONTHLY_USD',
+  );
+  const size = (name: string) => {
+    const [vcpus = 0, memoryGiB = 0, diskGiB = 0] = numbers(
+      schemaSource,
+      new RegExp(`^ {2}${name}: \\{ vcpus: (\\d+), memoryGiB: (\\d+), diskGiB: (\\d+) \\},$`, 'm'),
+      `${name} in BOX_SIZE_SPECS`,
+    );
+    return { vcpus, memoryGiB, diskGiB };
+  };
+  const [refundDays = 0] = numbers(
+    schemaSource,
+    /^export const REFUND_WINDOW_MS = (\d+) \* 24 \* 60 \* 60 \* 1000;$/m,
+    'REFUND_WINDOW_MS',
+  );
+  const [count = 0] = numbers(
+    schemaSource,
+    /^export const SNAPSHOTS_PER_POOL = (\d+);$/m,
+    'SNAPSHOTS_PER_POOL',
+  );
+  const [bytes = 0] = numbers(
+    schemaSource,
+    /^export const SNAPSHOT_BYTES_PER_POOL = ([\d_]+);$/m,
+    'SNAPSHOT_BYTES_PER_POOL',
+  );
+  return {
+    machines: { free, pro, ultra },
+    usd: { pro: usdPro, ultra: usdUltra, pool: usdPool },
+    standard: size('standard'),
+    large: size('large'),
+    refundDays,
+    snapshots: { count, gigabytes: bytes / 1e9 },
+  };
+}
+
 /**
  * The text of one of the app's legal pages: its `<main>`, less that page's own
  * footer. The app serves these pages to its users; the site sets the same text
@@ -144,9 +209,9 @@ export function collectPageFacts(
   const fingerprint = readReleaseFingerprint(
     readFileSync(join(paths.repoRoot, 'SECURITY.md'), 'utf8'),
   );
-  const limit = readMachineLimit(
-    readFileSync(join(paths.repoRoot, 'packages/shared/src/api-schema.ts'), 'utf8'),
-  );
+  const schema = readFileSync(join(paths.repoRoot, 'packages/shared/src/api-schema.ts'), 'utf8');
+  const limit = readMachineLimit(schema);
+  const plans = readPlanFacts(schema);
   const legal = (page: string): Fact => ({
     html: readLegalBody(
       readFileSync(join(paths.repoRoot, 'apps/web/public/legal', `${page}.html`), 'utf8'),
@@ -174,6 +239,28 @@ export function collectPageFacts(
     ['limit.line', { text: limit.line }],
     ['limit.value', { text: String(limit.value) }],
     ['limit.word', { text: limit.word }],
+    ['plan.pro.machines', { text: String(plans.machines.pro) }],
+    ['plan.ultra.machines', { text: String(plans.machines.ultra) }],
+    ['plan.pro.usd', { text: String(plans.usd.pro) }],
+    ['plan.ultra.usd', { text: String(plans.usd.ultra) }],
+    ['plan.pool.usd', { text: String(plans.usd.pool) }],
+    [
+      'plan.pool.spec',
+      {
+        text: `${plans.standard.vcpus} vCPU · ${plans.standard.memoryGiB} GB · ${plans.standard.diskGiB} GB`,
+      },
+    ],
+    [
+      'plan.large.spec',
+      {
+        text: `${plans.large.vcpus} vCPU · ${plans.large.memoryGiB} GB · ${plans.large.diskGiB} GB`,
+      },
+    ],
+    ['plan.refund.days', { text: String(plans.refundDays) }],
+    [
+      'plan.snapshots',
+      { text: `${plans.snapshots.count} snapshots, up to ${plans.snapshots.gigabytes} GB` },
+    ],
     ['blog.link', { html: paths.blog ? BLOG_LINK : '' }],
     ['blog.footLink', { html: paths.blog ? BLOG_FOOT_LINK : '' }],
     ['codec.squares', { html: codecSquaresStyle(FIGURES) }],

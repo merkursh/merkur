@@ -122,7 +122,7 @@ export const RULES: readonly Rule[] = [
     name: 'site',
     globs: ['apps/site/**'],
     effects: { deferred: ['test:e2e:site'] },
-    note: 'The pages are proven only as served: `test:e2e:site` builds them and the static server, then reads the headers, the markup without script, the waitlist and the analytics proxy in a browser.',
+    note: 'The pages are proven only as served: `test:e2e:site` builds them and the static server, then reads the headers, the markup without script, the pricing section and the analytics proxy in a browser.',
   },
   {
     name: 'tui',

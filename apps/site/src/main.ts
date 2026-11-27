@@ -1,7 +1,7 @@
 /**
  * The one module every page loads. It wires what the markup declares and does
- * nothing a page does not carry: the narrow header's menu, the Boxes waitlist,
- * the checkout page's Paddle checkout (`pay.ts`),
+ * nothing a page does not carry: the narrow header's menu, the checkout page's
+ * Paddle checkout (`pay.ts`),
  * the security section's tabs, the copy buttons, questions that open when a
  * link points at them, and, once the page has loaded and painted, Rybbit's
  * script and everything that moves (`motion.ts`). A control works from here,
@@ -14,7 +14,6 @@ import 'virtual:uno.css';
 import './styles/base.css';
 
 import { wireSecurityTabs } from './security-tabs';
-import { initWaitlist } from './waitlist';
 
 /** The Rybbit event a question's summary names while the question is closed. */
 const FAQ_OPEN_EVENT = 'faq_open';
@@ -149,10 +148,6 @@ if (pay !== null) {
     const { openCheckout } = await import('./pay');
     await openCheckout(pay);
   });
-}
-
-for (const form of document.querySelectorAll<HTMLFormElement>('form[data-waitlist]')) {
-  initWaitlist(form);
 }
 
 for (const root of document.querySelectorAll<HTMLElement>('[data-sec]')) wireSecurityTabs(root);

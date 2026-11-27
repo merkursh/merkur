@@ -95,25 +95,10 @@ export interface EmailDeliveryConfig {
   readonly resendApiUrl: string;
 }
 
-/**
- * Rybbit, the website's analytics, for the one event only the server sees: a
- * new Boxes waitlist entry. The API key marks the request as ingestion from our
- * own backend, so it lives here and never reaches the website's pages.
- */
-export interface RybbitConfig {
-  /** Rybbit origin; `/api/track` is appended. */
-  readonly host: string;
-  readonly siteId: string;
-  /** Rybbit API key, sent as `Authorization: Bearer`. */
-  readonly apiKey: Redacted.Redacted<string>;
-}
-
-/** The public website this server takes Boxes waitlist addresses from. */
+/** The public website, whose `/pay` page opens Paddle's checkout. */
 export interface WebsiteConfig {
-  /** The one origin the waitlist route accepts a post from and names in its CORS answer. */
+  /** The website's origin: where checkouts open, and the one origin its CORS answer names. */
   readonly origin: string;
-  /** Where a new address is counted, or `undefined` to count nothing. */
-  readonly rybbit: RybbitConfig | undefined;
 }
 
 /** Immutable artifact pin, supplied only at the server composition boundary. */
@@ -135,8 +120,8 @@ export interface ServerConfig {
   readonly redisUrl: Redacted.Redacted<string>;
   readonly publicOrigin: string;
   /**
-   * The public website, or `undefined` for a deployment without one: the Boxes
-   * waitlist route then does not exist, rather than accepting posts from nowhere.
+   * The public website, or `undefined` for a deployment without one, which
+   * then sells nothing: checkouts open on the website's `/pay`.
    */
   readonly website: WebsiteConfig | undefined;
   /** Fixed 64-byte HMAC-SHA-512 access-token authority. */
@@ -261,15 +246,9 @@ export const ServerConfigLive = Layer.effect(
     );
     const publicOriginRaw = yield* serverEnvironment.PUBLIC_ORIGIN.config;
     const publicOrigin = yield* parsePublicOrigin(publicOriginRaw);
-    const website = yield* buildWebsiteConfig({
-      siteOrigin: Option.getOrUndefined(yield* serverEnvironment.SITE_ORIGIN.config),
-      rybbitHost: Option.getOrUndefined(yield* serverEnvironment.RYBBIT_HOST.config),
-      rybbitSiteId: Option.getOrUndefined(yield* serverEnvironment.RYBBIT_SITE_ID.config),
-      rybbitApiKey: yield* revealOptionalSecret(
-        yield* serverEnvironment.RYBBIT_API_KEY.config,
-        'RYBBIT_API_KEY',
-      ),
-    });
+    const website = yield* buildWebsiteConfig(
+      Option.getOrUndefined(yield* serverEnvironment.SITE_ORIGIN.config),
+    );
     const accessTokenHmacKeyRaw = yield* revealRequiredSecret(
       yield* serverEnvironment.ACCESS_TOKEN_HMAC_KEY.config,
       'ACCESS_TOKEN_HMAC_KEY',
@@ -788,62 +767,22 @@ function validateBoxHostTimeout(timeoutMs: number): Effect.Effect<number, Server
       );
 }
 
-/**
- * The website is configured or it is not, and so is its analytics: Rybbit's
- * three variables come together, and only for a website to count joins of.
- */
-function buildWebsiteConfig(fields: {
-  readonly siteOrigin: string | undefined;
-  readonly rybbitHost: string | undefined;
-  readonly rybbitSiteId: string | undefined;
-  readonly rybbitApiKey: string | undefined;
-}): Effect.Effect<WebsiteConfig | undefined, ServerConfigError> {
-  const origin = (value: string, field: 'SITE_ORIGIN' | 'RYBBIT_HOST') =>
-    parsePublicOrigin(value).pipe(
-      Effect.mapError(
-        () =>
-          new ServerConfigError({
-            field,
-            message: `${field} must be a canonical HTTP(S) origin without credentials, path, query, fragment, or trailing slash`,
-          }),
-      ),
-    );
-  const rybbit = [
-    ['RYBBIT_HOST', fields.rybbitHost],
-    ['RYBBIT_SITE_ID', fields.rybbitSiteId],
-    ['RYBBIT_API_KEY', fields.rybbitApiKey],
-  ] as const;
-  const set = rybbit.filter(([, value]) => value !== undefined);
-  const missing = rybbit.find(([, value]) => value === undefined);
-  if (set.length > 0 && missing !== undefined) {
-    return new ServerConfigError({
-      field: missing[0],
-      message: 'RYBBIT_HOST, RYBBIT_SITE_ID and RYBBIT_API_KEY must be configured together',
-    });
-  }
-  if (fields.siteOrigin === undefined) {
-    return set.length === 0
-      ? Effect.succeed(undefined)
-      : new ServerConfigError({
+/** The website is configured or it is not; when it is, its origin is canonical. */
+function buildWebsiteConfig(
+  siteOrigin: string | undefined,
+): Effect.Effect<WebsiteConfig | undefined, ServerConfigError> {
+  if (siteOrigin === undefined) return Effect.succeed(undefined);
+  return parsePublicOrigin(siteOrigin).pipe(
+    Effect.map((origin) => ({ origin })),
+    Effect.mapError(
+      () =>
+        new ServerConfigError({
           field: 'SITE_ORIGIN',
-          message: 'Rybbit counts joins of the website; SITE_ORIGIN must be configured with it',
-        });
-  }
-  const { rybbitHost, rybbitSiteId, rybbitApiKey } = fields;
-  return Effect.gen(function* () {
-    const site = yield* origin(fields.siteOrigin ?? '', 'SITE_ORIGIN');
-    if (rybbitHost === undefined || rybbitSiteId === undefined || rybbitApiKey === undefined) {
-      return { origin: site, rybbit: undefined };
-    }
-    return {
-      origin: site,
-      rybbit: {
-        host: yield* origin(rybbitHost, 'RYBBIT_HOST'),
-        siteId: rybbitSiteId,
-        apiKey: Redacted.make(rybbitApiKey),
-      },
-    };
-  });
+          message:
+            'SITE_ORIGIN must be a canonical HTTP(S) origin without credentials, path, query, fragment, or trailing slash',
+        }),
+    ),
+  );
 }
 
 /** A `mailto:` address or an HTTPS URL; whether keyd holds the key it goes with is checked at startup. */

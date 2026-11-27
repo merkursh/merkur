@@ -63,8 +63,8 @@ export function isDisposableAddress(address: string): boolean {
  * Whether a suspended account's address reaches the same mailbox.
  *
  * Suspension is the ban: an operator sets `users.suspended_at`, and sign-up
- * and the Boxes waitlist refuse every address `canonicalMailbox` folds onto one
- * a suspended account names. Suspended accounts are few and both refusals rare,
+ * refuses every address `canonicalMailbox` folds onto one a suspended account
+ * names. Suspended accounts are few and the refusal rare,
  * so they are folded here rather than stored folded in a column that would go
  * stale whenever the folding rules change.
  *

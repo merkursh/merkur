@@ -181,7 +181,7 @@ describe('content security policy', () => {
     expect(contentSecurityPolicy(API_ORIGIN, fixture.styleHashes)).toBe(
       "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; " +
         "connect-src 'self' https://merkur.sh; img-src 'self'; font-src 'self'; " +
-        `style-src '${homeHash}' '${securityHash}'; form-action https://merkur.sh 'self'; ` +
+        `style-src '${homeHash}' '${securityHash}'; form-action 'none'; ` +
         "base-uri 'none'; frame-ancestors 'none'; upgrade-insecure-requests",
     );
   });

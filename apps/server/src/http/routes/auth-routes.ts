@@ -41,8 +41,8 @@ const AUTH_USERNAME_LIMIT = 10;
 const REFRESH_IP_LIMIT = 120;
 /**
  * Accounts one address may create per hour. Sign-up is open, and an account is
- * what a box waitlist entry, a device list and a stored password record hang
- * off, so creating them in bulk is the abuse this bounds. Only a finish that
+ * what a device list, a plan and a stored password record hang off, so
+ * creating them in bulk is the abuse this bounds. Only a finish that
  * actually creates an account spends a slot; see the registration route.
  */
 const REGISTER_IP_LIMIT = 5;

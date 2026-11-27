@@ -59,45 +59,19 @@ describe('server config', () => {
     }
   });
 
-  test('the website is absent or a validated origin, with Rybbit complete or absent', async () => {
-    const rybbit = {
-      RYBBIT_HOST: 'https://rybbit.test',
-      RYBBIT_SITE_ID: 'site-1',
-      RYBBIT_API_KEY: 'rb_test_key',
-    };
+  test('the website is absent or a validated origin', async () => {
     expect((await loadConfig({})).website).toBeUndefined();
     expect((await loadConfig({ SITE_ORIGIN: 'https://merkur.test' })).website).toEqual({
       origin: 'https://merkur.test',
-      rybbit: undefined,
     });
-
-    const counted = (await loadConfig({ SITE_ORIGIN: 'https://merkur.test', ...rybbit })).website;
-    expect(counted?.origin).toBe('https://merkur.test');
-    expect(counted?.rybbit?.host).toBe('https://rybbit.test');
-    expect(counted?.rybbit?.siteId).toBe('site-1');
-    expect(counted?.rybbit === undefined ? null : Redacted.value(counted.rybbit.apiKey)).toBe(
-      'rb_test_key',
-    );
-
-    // Rybbit counts joins of a website, so it is refused without one.
-    await expect(loadConfig(rybbit)).rejects.toThrow('SITE_ORIGIN');
-    for (const name of ['RYBBIT_HOST', 'RYBBIT_SITE_ID', 'RYBBIT_API_KEY'] as const) {
-      await expect(
-        loadConfig({ SITE_ORIGIN: 'https://merkur.test', ...rybbit, [name]: undefined }),
-      ).rejects.toThrow(name);
-    }
-    for (const name of ['SITE_ORIGIN', 'RYBBIT_HOST']) {
-      for (const origin of [
-        'ftp://example.com',
-        'https://user@example.com',
-        'https://example.com/',
-        'https://example.com/api',
-        'https://example.com?query=1',
-      ]) {
-        await expect(
-          loadConfig({ SITE_ORIGIN: 'https://merkur.test', ...rybbit, [name]: origin }),
-        ).rejects.toThrow(name);
-      }
+    for (const origin of [
+      'ftp://example.com',
+      'https://user@example.com',
+      'https://example.com/',
+      'https://example.com/api',
+      'https://example.com?query=1',
+    ]) {
+      await expect(loadConfig({ SITE_ORIGIN: origin })).rejects.toThrow('SITE_ORIGIN');
     }
   });
 

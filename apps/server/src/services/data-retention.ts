@@ -17,7 +17,8 @@ export const DATA_RETENTION_INTERVAL = '1 day';
 const NOTICE_PERIOD_MS = 30 * 24 * 60 * 60 * 1_000;
 
 /** UTC calendar months, rather than treating every year as 365 days. */
-function monthsAgo(now: number, months: number): number {
+/** `months` calendar months before `now`: a leap day counts, so a year is not 365 days. */
+export function monthsAgo(now: number, months: number): number {
   return DateTime.toEpochMillis(DateTime.subtract(DateTime.makeUnsafe(now), { months }));
 }
 
@@ -41,12 +42,15 @@ export const enforceDataRetention = Effect.fn('DataRetention.enforce')(function*
   const now = yield* Clock.currentTimeMillis;
   const inactiveBefore = monthsAgo(now, 12);
   const suspendedBefore = monthsAgo(now, 24);
-  const waitlist = yield* Effect.tryPromise({
+  // A refund record holds the one-time refund for 24 months, then goes.
+  const refunds = yield* Effect.tryPromise({
     try: () =>
-      db.deleteFrom('box_waitlist').where('created_at', '<=', inactiveBefore).executeTakeFirst(),
-    catch: infrastructureError('data-retention', 'expire-waitlist'),
+      db
+        .deleteFrom('billing_refunds')
+        .where('refunded_at', '<=', monthsAgo(now, 24))
+        .executeTakeFirst(),
+    catch: infrastructureError('data-retention', 'expire-refunds'),
   });
-
   // Never infer a mailbox from a username. Only email sign-in verifies addresses.
   if (mail !== null) {
     const pending = yield* Effect.tryPromise({
@@ -138,7 +142,7 @@ export const enforceDataRetention = Effect.fn('DataRetention.enforce')(function*
     }),
   );
   yield* logWithLoggerEffect(logger, 'info', 'data_retention_enforced', {
-    waitlist: Number(waitlist.numDeletedRows),
+    refunds: Number(refunds.numDeletedRows),
     ...expired,
   });
 });

@@ -211,12 +211,11 @@ event. Nothing else is recorded, and no script of the site's calls Rybbit.
 - A control names its event in the markup: `data-rybbit-event="<name>"`, and
   `data-rybbit-prop-<key>="<value>"` for where it is or which one it is. Rybbit counts every
   click on it, so a control whose click sometimes does nothing names the event only while the
-  click will do it: the waitlist's button while its field holds an address
-  (`waitlist.ts`), a question's summary while the question is closed (`main.ts`).
+  click will do it: a question's summary while the question is closed (`main.ts`).
 - A property says which control was pressed, never anything about the visitor or what
   they typed.
-- `PAGE_EVENTS` in `tests/e2e/site.e2e.ts` lists every event of every page; a control
-  that gains, loses or renames one changes that list in the same commit.
+- A control that gains, loses or renames an event changes the table below, and the specs in
+  `tests/e2e/site.e2e.ts` that read it, in the same commit.
 
 | Event | Properties | The click |
 | --- | --- | --- |
@@ -224,17 +223,14 @@ event. Nothing else is recorded, and no script of the site's calls Rybbit.
 | `cta_sign_in` | | The header's "Sign in", to the app |
 | `cta_open_app` | | "Back to orbit" on the 404 page |
 | `cta_install_copy` | | "Copy" beside the install command |
-| `cta_waitlist_submit` | | "Join the waitlist", with an address the form will send |
+| `cta_plan` | `plan`: `free`, `pro`, `ultra` | A plan's button in the pricing section, to the app |
+| `cta_boxes_pricing` | | "See pricing" in the Boxes section |
 | `cta_github` | `section`: `source`, `footer`, `blog-footer`, `post`, `contact` | A link to the repository |
 | `cta_how_it_works` | | The hero's second button |
 | `cta_security_model` | | The security section's link to `/security` |
-| `nav_click` | `to`: `product`, `security`, `source`, `blog`, `boxes`, `faq` | A link in the header |
+| `nav_click` | `to`: `product`, `security`, `source`, `blog`, `boxes`, `pricing`, `faq` | A link in the header |
 | `security_tab` | `tab`: `encrypted`, `hardware`, `server` | A tab of the security section |
 | `faq_open` | `question`: the question's id | A question opened by its summary |
-
-The app server sends one more, `waitlist_joined`, when an address new to the list is added
-(`apps/server/src/services/rybbit-events.ts`): the form cannot tell a new address from a
-repeated one.
 
 ## After a change
 
@@ -247,7 +243,7 @@ repeated one.
 | Anything | `bun run test:e2e:site`, in CI; locally only when the owner asks |
 
 The server compiles `MERKUR_SITE_API_ORIGIN` in, because its CSP must name the origin the
-pages post to; the pages and the server read it through the same `site-environment.ts`.
+checkout page reads Paddle.js's token from; the pages and the server read it through the same `site-environment.ts`.
 The site answers a `www.` host with a 308 to the bare host. It serves no installer: the page
 prints the app's (`[[app.origin]]/install`), so the unsigned site is never in a daemon's install path. It also answers `/speculation-rules.json`, which every document names in
 its `Speculation-Rules` header: the manifest's routes, each to be rendered ahead once a
@@ -256,8 +252,9 @@ visitor rests the pointer on a link to it or presses it (`speculationRules` in
 rendered ahead: `/analytics/` records a visit. A page
 rendered ahead loads Rybbit's script only once it is visited (`visited` in `src/main.ts`),
 so a page nobody opened records no pageview. A browser under automation refuses to render
-ahead, so `test:e2e:site` holds the rules, the attempt and the visit gate, not the render. The Boxes waitlist posts to the app server's `/api/box-waitlist`, which
-exists only while that server has `SITE_ORIGIN` set.
+ahead, so `test:e2e:site` holds the rules, the attempt and the visit gate, not the render.
+The pricing section's figures are page facts read from `packages/shared/src/api-schema.ts`
+(`readPlanFacts`), the table the server enforces plans with.
 
 It deploys from `main` by itself, once the CI run of a push ends green, unsigned and
 separately from a release tag: a pushed site change goes live without another step.

@@ -10,16 +10,15 @@ import { createLogger } from '../logger';
 import { createAuthorizeRequest } from '../middleware/authenticated-user';
 import type { runServerProgram } from '../runtime';
 import { type AuthService, AuthServiceTag } from '../services/auth-service';
-import { BoxWaitlistServiceTag } from '../services/box-waitlist-service';
+import { type BillingService, BillingServiceTag } from '../services/billing-service';
 import { type DeviceService, DeviceServiceTag } from '../services/device-service';
 import { type RateLimitService, RateLimitServiceTag } from '../services/rate-limit-service';
-import { RybbitEventsTag } from '../services/rybbit-events';
 import { createServerApp } from './server-app';
 import { createDeviceEventsSseLifetime } from './sse';
 
 const SUBMITTED_OPAQUE_REQUEST = 'sensitive-opaque-registration-request';
 const PAIRING_ID = Buffer.alloc(32, 0xaa).toString('base64url');
-const WEBSITE = { origin: 'https://www.merkur.test', rybbit: undefined } as const;
+const WEBSITE = { origin: 'https://www.merkur.test' } as const;
 
 /**
  * These probes exercise the composed app rather than an individual route
@@ -232,55 +231,28 @@ describe('server app error contract', () => {
   });
 });
 
-describe('server app website waitlist', () => {
-  test("accepts the website's url-encoded post with its CORS headers", async () => {
-    const response = await handle(
-      waitlistPost(WEBSITE.origin, 'email=person%40example.com'),
-      {},
-      WEBSITE,
-    );
+describe('server app website', () => {
+  test("answers the checkout page's token read with the website's CORS headers", async () => {
+    const response = await handle(tokenRead(), {}, WEBSITE);
 
-    expect(response.status).toBe(204);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ clientToken: CLIENT_TOKEN });
     expectWebsiteCors(response);
     expectSecurityHeaders(response);
   });
 
-  test('keeps the CORS headers on the error contract, so the page can read why', async () => {
-    const response = await handle(waitlistPost(WEBSITE.origin, 'email=a'), {}, WEBSITE);
+  test('names no website on a deployment without one', async () => {
+    const response = await handle(tokenRead());
 
-    expect(response.status).toBe(400);
-    expect(await response.json()).toHaveProperty('error', 'invalid_request');
-    expectWebsiteCors(response);
-    expectSecurityHeaders(response);
-  });
-
-  test('refuses a post from any origin but the website', async () => {
-    const response = await handle(
-      waitlistPost('https://merkur.test', 'email=a%40b.io'),
-      {},
-      WEBSITE,
-    );
-
-    expect(response.status).toBe(403);
-    expect(await response.json()).toEqual({ error: 'origin_forbidden' });
-    expectWebsiteCors(response);
-    expectSecurityHeaders(response);
-  });
-
-  test('has no waitlist route on a deployment without a website', async () => {
-    const response = await handle(waitlistPost(WEBSITE.origin, 'email=person%40example.com'));
-
-    expect(response.status).toBe(404);
-    expect(await response.json()).toEqual({ error: 'not_found' });
     expect(response.headers.get('access-control-allow-origin')).toBeNull();
   });
 });
 
-function waitlistPost(origin: string, body: string): Request {
-  return new Request('https://merkur.test/api/box-waitlist', {
-    method: 'POST',
-    headers: { 'content-type': 'application/x-www-form-urlencoded', origin },
-    body,
+const CLIENT_TOKEN = `test_${'a'.repeat(27)}`;
+
+function tokenRead(): Request {
+  return new Request('https://merkur.test/api/billing/paddle', {
+    headers: { origin: WEBSITE.origin },
   });
 }
 
@@ -295,6 +267,20 @@ function expectSecurityHeaders(response: Response): void {
   expect(response.headers.get('Referrer-Policy')).toBe('no-referrer');
   expect(response.headers.get('Cross-Origin-Opener-Policy')).toBe('same-origin');
 }
+
+/** Billing as far as these tests reach it: the public token, and nothing else. */
+const unusedBilling: BillingService = {
+  read: () => Effect.die(new Error('unexpected billing read')),
+  checkout: () => Effect.die(new Error('unexpected checkout')),
+  changePlan: () => Effect.die(new Error('unexpected plan change')),
+  setExtraPools: () => Effect.die(new Error('unexpected pool change')),
+  portal: () => Effect.die(new Error('unexpected portal')),
+  refund: () => Effect.die(new Error('unexpected refund')),
+  verify: () => false,
+  notify: () => Effect.die(new Error('unexpected notification')),
+  drainCancellations: () => Effect.void,
+  clientToken: `test_${'a'.repeat(27)}`,
+};
 
 const RELEASE_STORE = (() => {
   const store = mkdtempSync(path.join(tmpdir(), 'merkur-release-store-'));
@@ -426,10 +412,7 @@ function makeRunServerProgram(
     Layer.succeed(DeviceServiceTag, createDeviceService(deviceOverrides)),
     Layer.succeed(AuthServiceTag, createAuthService()),
     Layer.succeed(RateLimitServiceTag, rateLimit),
-    Layer.succeed(BoxWaitlistServiceTag, {
-      record: () => Effect.succeed({ inserted: false }),
-    }),
-    Layer.succeed(RybbitEventsTag, { send: () => Effect.void }),
+    Layer.succeed(BillingServiceTag, unusedBilling),
   );
   return ((program) =>
     Effect.runPromise(

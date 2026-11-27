@@ -947,9 +947,8 @@ A source address is an IPv4 address or an IPv6 /64 (`resolveRateLimitSource`). A
 low 64 bits of its own IPv6 address, so a key on the whole address would give one subscriber an
 unbounded number of budgets. An IPv4-mapped IPv6 address counts as its IPv4 address. A subscriber
 routed a shorter prefix holds one budget per /64 in it, as the holder of an IPv4 block holds one
-per address. The website's Boxes waitlist form admits five requests per source per ten minutes, and
-the billing changes (checkout, plan, pools, refund) twenty per account per ten minutes; these limits
-are fail-open.
+per address. The billing changes (checkout, plan, pools, refund) admit twenty per account per ten
+minutes; this limit is fail-open.
 
 A password-reset code is six digits, and a new flow costs only a mailed code, so its guesses are
 budgeted per account as well as per flow: five wrong codes per account per 24 hours across every
@@ -974,7 +973,7 @@ delegations work again, except that a browser which tried to refresh while suspe
 refresh token and signs in again.
 
 The server runs database retention immediately after migrations and every 24 hours thereafter.
-`box_waitlist.created_at` expires after 12 UTC calendar months. Suspended accounts are erased,
+A refund record (`billing_refunds`) expires 24 UTC calendar months after the refund. Suspended accounts are erased,
 including their identifiers and account-owned rows, after 24 months from `suspended_at`.
 Every successful authentication that issues a browser session records `users.last_sign_in_at`
 and clears `inactivity_notice_sent_at`; refreshes do neither. Under email identity, 12 months
@@ -1041,7 +1040,7 @@ insert. A subscription entitles while Paddle reports it `active` or `past_due`.
   the subscription at once, once per account, Paddle customer (which Paddle keys by email) and
   card. Pools bought later in the window are not refunded: they were used. The claim in
   `billing_refunds` is written first, so its unique keys hold the limit against two requests at
-  once; it outlives the account. The card is kept as a SHA-256 over Paddle's brand, last four
+  once; it outlives the account by up to 24 months. The card is kept as a SHA-256 over Paddle's brand, last four
   digits and expiry, not those values. A cancellation Paddle refuses after the refund is queued and
   retried; a refund Paddle never answered ends the plan too, logged for an operator to check
   against Paddle's record.

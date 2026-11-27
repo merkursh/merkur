@@ -352,24 +352,65 @@
   <section id="boxes" class="sec wrap boxes-sec" aria-labelledby="boxes-h">
     <div class="boxes">
       <div class="boxes-copy" data-reveal>
-        <p class="boxes-eyebrow">Merkur Boxes · coming soon</p>
+        <p class="boxes-eyebrow">Merkur Boxes</p>
         <h2 id="boxes-h" class="boxes-h serif">A machine for your agents, with a seat for you.</h2>
-        <p class="boxes-deck">Hosted Linux boxes <span class="wide-only">that open </span>in the same tab as your own machines.<span class="wide-only"> I'll email you when they're ready.</span></p>
-        <form id="waitlist" class="waitlist" action="[[app.origin]]/api/box-waitlist" method="post" data-waitlist>
-          <div class="waitlist-row">
-            <input class="waitlist-input" type="email" name="email" required autocomplete="email" placeholder="you@example.com" aria-label="Email address">
-            <button class="waitlist-button" type="submit">Join the waitlist</button>
-          </div>
-          <p id="waitlist-done" class="waitlist-status waitlist-done">You're on the list. I'll write when boxes open.</p>
-          <p id="waitlist-msg" class="waitlist-status" role="status">We'll email you once when Boxes are available. Nothing else.</p>
-          <p class="waitlist-privacy"><a class="inline-link" href="/privacy">Privacy Policy</a></p>
-        </form>
+        <p class="boxes-deck">Hosted Linux boxes <span class="wide-only">that open </span>in the same tab as your own machines. Their room is reserved for you, running or stopped<span class="wide-only">, and a snapshot keeps one for the next</span>.</p>
+        <div class="boxes-actions">
+          <a class="btn-site btn-site-primary" href="#pricing" data-rybbit-event="cta_boxes_pricing">See pricing</a>
+        </div>
       </div>
       <div class="boxes-art">
         <div class="boxes-glow" aria-hidden="true"></div>
         <picture class="still"><source media="(max-width: 719px)" srcset="/src/gfx/stills/boxes-narrow.webp"><img class="still-boxes" src="/src/gfx/stills/boxes-wide.webp" alt="" loading="lazy" decoding="async"></picture>
         <canvas class="boxes-canvas" data-boxes role="img" aria-label="Liquid-metal boxes."></canvas>
       </div>
+    </div>
+  </section>
+
+  <section id="pricing" class="sec wrap pricing-sec" aria-labelledby="pricing-h">
+    <div class="pricing-head" data-reveal>
+      <h2 id="pricing-h" class="h-sec">Free on your machines. <span class="serif-i">Paid on ours.</span></h2>
+      <p class="sec-deck">Link your own Mac and Linux machines without paying. A plan links more of them, and Ultra adds a box of ours for your agents.</p>
+    </div>
+    <div class="plans" data-stagger>
+      <article class="tile plan" aria-labelledby="plan-free-h">
+        <h3 id="plan-free-h" class="plan-name">Free</h3>
+        <p class="plan-price"><span class="plan-n">$0</span></p>
+        <p class="plan-lead">The machines on your desk, from any browser.</p>
+        <ul class="plan-list">
+          <li><strong>[[limit.value]]</strong> of your own machines</li>
+          <li>End-to-end encrypted sessions</li>
+          <li>The direct path, the relay and the phone keys</li>
+        </ul>
+        <a class="btn-site btn-site-quiet plan-cta" href="[[app.origin]]/" data-rybbit-event="cta_plan" data-rybbit-prop-plan="free">Start free</a>
+      </article>
+      <article class="tile plan" aria-labelledby="plan-pro-h">
+        <h3 id="plan-pro-h" class="plan-name">Pro</h3>
+        <p class="plan-price"><span class="plan-n">$[[plan.pro.usd]]</span><span class="plan-per">a month</span></p>
+        <p class="plan-lead">For everything you run, not only your laptop.</p>
+        <ul class="plan-list">
+          <li><strong>[[plan.pro.machines]]</strong> of your own machines</li>
+          <li>Everything in Free</li>
+        </ul>
+        <a class="btn-site btn-site-quiet plan-cta" href="[[app.origin]]/" data-rybbit-event="cta_plan" data-rybbit-prop-plan="pro">Choose Pro</a>
+      </article>
+      <article class="tile plan plan-ultra" aria-labelledby="plan-ultra-h">
+        <p class="plan-tag">Boxes included</p>
+        <h3 id="plan-ultra-h" class="plan-name">Ultra</h3>
+        <p class="plan-price"><span class="plan-n">$[[plan.ultra.usd]]</span><span class="plan-per">a month</span></p>
+        <p class="plan-lead">Your machines, and a box of ours.</p>
+        <ul class="plan-list">
+          <li><strong>[[plan.ultra.machines]]</strong> of your own machines</li>
+          <li>One box pool: <span class="nw">[[plan.pool.spec]]</span>, reserved for you</li>
+          <li>A Standard box in it, or two Small ones</li>
+          <li>[[plan.snapshots]]</li>
+        </ul>
+        <a class="btn-site btn-site-primary plan-cta" href="[[app.origin]]/" data-rybbit-event="cta_plan" data-rybbit-prop-plan="ultra">Choose Ultra</a>
+      </article>
+    </div>
+    <div class="plans-foot" data-reveal>
+      <p>More pools are $[[plan.pool.usd]] a month each on Ultra, and they add up: two make room for a Large box, <span class="nw">[[plan.large.spec]]</span>.</p>
+      <p>Paddle sells Merkur as merchant of record and handles tax. Your first payment can be refunded within [[plan.refund.days]] days, and a plan cancels at the end of the month you paid for.</p>
     </div>
   </section>
 
@@ -482,7 +523,7 @@
       </details>
       <details id="what-does-it-cost" class="q" data-question>
         <summary><span class="q-text">What does it cost?</span><i class="q-mark" aria-hidden="true">+</i></summary>
-        <p>It is free during the beta for up to [[limit.value]] linked machines. The free beta is temporary; we will tell you at least 14 days before it ends. See the <a class="inline-link" href="/terms">Terms</a>.</p>
+        <p>Nothing for up to [[limit.value]] of your own machines. Pro is $[[plan.pro.usd]] a month for [[plan.pro.machines]], and Ultra $[[plan.ultra.usd]] a month for [[plan.ultra.machines]] and a hosted box. See <a class="inline-link" href="#pricing">Pricing</a> and the <a class="inline-link" href="/terms">Terms</a>.</p>
       </details>
     </div>
   </section>

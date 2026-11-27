@@ -427,21 +427,6 @@ export const ApiModels = {
     endpoint: t.String({ minLength: 1 }),
   }),
   PushVapidPublicKeyResponse,
-  /**
-   * What the website's waitlist form posts, url-encoded, exactly as a plain
-   * HTML `<form method="post">` would send it. Bounded like a sign-up address;
-   * the service decides whether it is one.
-   */
-  BoxWaitlistBody: t.Object(
-    {
-      email: t.String({
-        minLength: 3,
-        maxLength: 254,
-        error: validationDetail('email must be 3 to 254 characters'),
-      }),
-    },
-    { additionalProperties: false },
-  ),
   KeyboardSettingsBody: KeyboardSettings,
   /**
    * `null` when the account has never saved an arrangement. The browser answers

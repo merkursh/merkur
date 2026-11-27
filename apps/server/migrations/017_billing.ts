@@ -34,13 +34,15 @@ import type { DatabaseSchema } from '../src/db/types';
  * (refunded first), and one a refund could not cancel at once. Carried out
  * after, so nobody keeps paying for what no account holds.
  *
- * `billing_refunds` is each first payment refunded. It outlives the account,
- * because the refund is once per account, Paddle customer (which Paddle keys
+ * `billing_refunds` is each first payment refunded, kept 24 months (retention
+ * expires it). It outlives the account, because the refund is once per account, Paddle customer (which Paddle keys
  * by email) and card, and an account erased and opened again is not a new
  * person. `card` is a SHA-256 over the card's brand, last four digits and
  * expiry, as Paddle reports them; null for a payment made without a card.
  *
- * The waitlist that decided box access goes: a plan with pools does now.
+ * The waitlists go: a plan with pools decides box access now, and the
+ * website's list of addresses waiting for boxes to open has nothing left to
+ * wait for.
  */
 export async function up(db: Kysely<DatabaseSchema>): Promise<void> {
   await db.schema
@@ -108,9 +110,20 @@ export async function up(db: Kysely<DatabaseSchema>): Promise<void> {
     .execute();
 
   await db.schema.dropTable('box_access').execute();
+  await db.schema.dropTable('box_waitlist').execute();
 }
 
 export async function down(db: Kysely<DatabaseSchema>): Promise<void> {
+  await db.schema
+    .createTable('box_waitlist')
+    .addColumn('email', 'text', (column) => column.primaryKey().notNull())
+    .addColumn('created_at', 'integer', (column) => column.notNull())
+    .execute();
+  await db.schema
+    .createIndex('box_waitlist_created_at')
+    .on('box_waitlist')
+    .column('created_at')
+    .execute();
   await db.schema
     .createTable('box_access')
     .addColumn('user_id', 'text', (column) =>

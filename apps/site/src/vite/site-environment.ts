@@ -1,13 +1,13 @@
 /**
  * The site build's environment, read the same way by the page build
  * (`vite.config.ts`) and the static server's compile (`server/build.ts`), so
- * the origin a page posts to and the origin its server's CSP admits cannot
+ * the origin a page reads from and the origin its server's CSP admits cannot
  * disagree.
  *
  * - `MERKUR_SITE_ORIGIN`: where the site is served (canonical and Open Graph
  *   URLs); production unless set.
  * - `MERKUR_SITE_API_ORIGIN`: where the app is served (sign-up, sign-in, the
- *   waitlist endpoint, the installer); production unless set.
+ *   checkout page's token, the installer); production unless set.
  * - `MERKUR_SITE_RYBBIT_SITE_ID`: the Rybbit site id, required: a wrong one
  *   sends every visit to someone else's site.
  */

@@ -77,9 +77,7 @@ describe('compiled executable', () => {
       expect(home.headers.get('content-security-policy')).toContain(
         "connect-src 'self' https://api.merkur.test;",
       );
-      expect(home.headers.get('content-security-policy')).toContain(
-        "form-action https://api.merkur.test 'self';",
-      );
+      expect(home.headers.get('content-security-policy')).toContain("form-action 'none';");
       await home.arrayBuffer();
 
       // SIGTERM stops the server through its own handler; the process then

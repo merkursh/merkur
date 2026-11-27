@@ -107,8 +107,6 @@ describe('database backup', () => {
       ).toEqual({ sequence: 24 });
       const subscriptions = await restored.selectFrom('subscriptions').select('plan').execute();
       expect(subscriptions).toEqual([{ plan: 'ultra' }]);
-      const waitlist = await restored.selectFrom('box_waitlist').selectAll().execute();
-      expect(waitlist).toEqual([{ email: 'bob@example.com', created_at: 3 }]);
       const removals = await restored.selectFrom('box_removals').selectAll().execute();
       expect(removals).toEqual([{ box_id: 'box-1', requested_at: 4 }]);
       expect(await restored.selectFrom('box_hosts').selectAll().execute()).toEqual([
@@ -288,10 +286,6 @@ async function seed(url: string): Promise<void> {
       .where('nonce', '=', 'a-second')
       .execute();
     await insertTestSubscription(db, 'user-1');
-    await db
-      .insertInto('box_waitlist')
-      .values({ email: 'bob@example.com', created_at: 3 })
-      .execute();
     await db.insertInto('box_removals').values({ box_id: 'box-1', requested_at: 4 }).execute();
     // Children of `box_hosts`: a restore that loaded them first would break their keys.
     await db

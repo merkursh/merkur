@@ -50,7 +50,6 @@ const TABLES = [
   'subscriptions',
   'subscription_cancellations',
   'billing_refunds',
-  'box_waitlist',
   'box_hosts',
   'boxes',
   'box_removals',

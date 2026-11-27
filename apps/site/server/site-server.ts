@@ -147,9 +147,8 @@ export function contentSecurityPolicy(apiOrigin: string, styleHashes: readonly s
     "img-src 'self'",
     "font-src 'self'",
     `style-src ${styleSources}`,
-    // The waitlist form posts to the app, which sends a form posted without
-    // script back here, and a redirect answers to form-action too.
-    `form-action ${apiOrigin} 'self'`,
+    // The site posts no form.
+    "form-action 'none'",
     "base-uri 'none'",
     "frame-ancestors 'none'",
     'upgrade-insecure-requests',

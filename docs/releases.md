@@ -503,8 +503,8 @@ site's `TRUSTED_PROXY_HOPS=2` reads the visitor's address.
 The app's web bundle and server are signed offline because the browser checks them: the
 Settings Verification ID above is only as good as the signature behind it. Nothing checks the
 site's bytes at the point of use, and the site holds nothing a signature would protect. It
-sets no cookie, holds no credential, key or session, and its one cross-origin write is the
-Boxes waitlist post, which the app server validates on its own. A tampered site deploy can
+sets no cookie, holds no credential, key or session, and its one cross-origin call is the
+checkout page's read of Paddle.js's public token. A tampered site deploy can
 change what the page says; it cannot act for an account or weaken the app's first-load trust.
 So the site ships the bytes CI built and checked, unsigned, and its CSP
 (`default-src 'none'`, `connect-src 'self' https://app.merkur.sh`,
@@ -572,11 +572,8 @@ description and questions, then every other page under its `og:title` with its d
    makes it trust the visitor address the proxy sends in `X-Forwarded-For`; the second
    salts visitor IDs with a value that changes daily, so one visitor's visits on different
    days cannot be joined.
-5. In the server's `/etc/merkur/server.env`, set `SITE_ORIGIN=https://merkur.sh`, and to count new waitlist
-   addresses `RYBBIT_HOST`, `RYBBIT_SITE_ID` and `RYBBIT_API_KEY` (the README configuration
-   table). The key is an organization API key scoped to `ingest:write`; without that scope
-   Rybbit treats the event as a visit from the server's own address. The waitlist route
-   exists only while `SITE_ORIGIN` is set.
+5. In the server's `/etc/merkur/server.env`, set `SITE_ORIGIN=https://merkur.sh`: checkouts open
+   on its `/pay`, and its CORS answer names it (Billing below).
 6. After the first deploy, open the site from a known network and confirm Rybbit's realtime
    view places the visit there. A wrong `TRUSTED_PROXY_HOPS` attributes every visitor to one
    proxy's address.
@@ -663,7 +660,7 @@ tar -xzf "$(bazel info --config=release execution_root)/$(bazel cquery --config=
 ```
 
 `bun run test:e2e:site` builds the same pages and server locally and drives them in Chromium:
-headers, what a crawler reads without script, the waitlist, the analytics proxy, and that the
+headers, what a crawler reads without script, the pricing section, the analytics proxy, and that the
 page itself asks for no animation frames at rest.
 
 ### Deploy order

@@ -52,11 +52,6 @@ export interface BoxSnapshots {
   user_id: string;
 }
 
-export interface BoxWaitlist {
-  created_at: number;
-  email: string;
-}
-
 export interface Boxes {
   created_at: number;
   host_id: string;
@@ -268,7 +263,6 @@ export interface DB {
   box_hosts: BoxHosts;
   box_removals: BoxRemovals;
   box_snapshots: BoxSnapshots;
-  box_waitlist: BoxWaitlist;
   boxes: Boxes;
   browser_delegations: BrowserDelegations;
   daemon_control_owners: DaemonControlOwners;

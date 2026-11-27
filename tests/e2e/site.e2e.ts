@@ -3,7 +3,6 @@ import path from 'node:path';
 import { type APIResponse, expect, type Page, test } from '@playwright/test';
 
 import { parseSiteManifest, type SiteManifest } from '../../apps/site/server/manifest';
-import { WAITLIST_MESSAGES } from '../../apps/site/src/waitlist';
 import { RECORDED_PATH, type RecordedRequest, UPSTREAM_ONLY_HEADERS } from './fake-rybbit';
 
 /**
@@ -13,8 +12,8 @@ import { RECORDED_PATH, type RecordedRequest, UPSTREAM_ONLY_HEADERS } from './fa
  * against the production origins and the site id `e2e-site`.
  *
  * The app's origin is production's, `https://app.merkur.sh`, and nothing here
- * reaches it: the waitlist posts are answered by `page.route`, and the one test
- * that follows a Start-free link lands on a page `page.route` answers.
+ * reaches it: the one test that follows a Start-free link lands on a page
+ * `page.route` answers.
  */
 
 // Playwright runs from the repository root.
@@ -635,94 +634,30 @@ test.describe('analytics', () => {
   });
 });
 
-test.describe('waitlist', () => {
+test.describe('pricing', () => {
   test.use({ viewport: DESK });
 
-  const cases = [
-    { name: '204', outcome: 'done', answer: { status: 204 } },
-    {
-      name: 'a refused address',
-      outcome: 'refused',
-      answer: { status: 400, body: '{"error":"email_refused"}' },
-    },
-    { name: 'the rate limit', outcome: 'limited', answer: { status: 429 } },
-    { name: 'a network failure', outcome: 'unreached', answer: null },
-  ] as const;
-
-  for (const { name, outcome, answer } of cases) {
-    test(`says what happened on ${name}`, async ({ page, baseURL }) => {
-      const posted: string[] = [];
-      await page.route(`${APP_ORIGIN}/api/box-waitlist`, async (route) => {
-        posted.push(`${route.request().method()} ${route.request().postData()}`);
-        expect(route.request().headers().cookie).toBeUndefined();
-        if (answer === null) {
-          await route.abort('failed');
-          return;
-        }
-        await route.fulfill({
-          status: answer.status,
-          headers: {
-            'access-control-allow-origin': baseURL ?? '',
-            'content-type': 'application/json',
-          },
-          body: 'body' in answer ? answer.body : '',
-        });
-      });
-      await page.goto('/#waitlist');
-      const form = page.locator('form[data-waitlist]');
-      const field = form.locator('input[name="email"]');
-      const status = form.locator('[role="status"]');
-      const submit = form.locator('[type="submit"]');
-      await expect(status).toHaveText(WAITLIST_MESSAGES.idle);
-
-      await field.fill('not-an-address');
-      // Rybbit counts the click, so only a click that will send names the event.
-      await expect(submit).not.toHaveAttribute('data-rybbit-event', /./);
-      await submit.click();
-      await expect(status).toHaveText(WAITLIST_MESSAGES.invalid);
-      expect(posted).toEqual([]);
-
-      await field.fill('  visitor@example.com ');
-      await expect(submit).toHaveAttribute('data-rybbit-event', 'cta_waitlist_submit');
-      await submit.click();
-      await expect(status).toHaveText(WAITLIST_MESSAGES[outcome]);
-      expect(posted).toEqual(['POST email=visitor%40example.com']);
-      // The button kept its focus through the send.
-      await expect(submit).toBeFocused();
-      await expect(field).toHaveAttribute('aria-invalid', outcome === 'done' ? 'false' : 'true');
-      if (outcome === 'done') {
-        // On the list: the form has nothing left to send.
-        await expect(submit).toHaveText('On the list');
-        await expect(submit).toHaveAttribute('aria-disabled', 'true');
-        await expect(submit).not.toHaveAttribute('data-rybbit-event', /./);
-        // Forced: the button says it is off, which is what a click would wait out.
-        await submit.click({ force: true });
-        expect(posted).toHaveLength(1);
-      } else {
-        await expect(submit).toHaveAttribute('aria-disabled', 'false');
-      }
-    });
-  }
-});
-
-test.describe('waitlist without script', () => {
-  test.use({ viewport: DESK, javaScriptEnabled: false });
-
-  test('the app sends the posted form back to the line that says the address was taken', async ({
-    page,
-    baseURL,
-  }) => {
-    await page.route(`${APP_ORIGIN}/api/box-waitlist`, (route) =>
-      route.fulfill({ status: 303, headers: { location: `${baseURL}/#waitlist-done` } }),
-    );
-    await page.goto('/#waitlist');
-    const form = page.locator('form[data-waitlist]');
-    await expect(page.locator('#waitlist-done')).toBeHidden();
-    await form.locator('input[name="email"]').fill('visitor@example.com');
-    await form.locator('[type="submit"]').click();
-    await page.waitForURL(/#waitlist-done$/);
-    await expect(page.locator('#waitlist-done')).toBeVisible();
-    await expect(form.locator('[role="status"]')).toBeHidden();
+  test("states the server's plans, each with the click it names", async ({ page }) => {
+    await page.goto('/#pricing');
+    const plans = page.locator('#pricing .plan');
+    await expect(plans).toHaveCount(3);
+    await expect(plans.locator('.plan-name')).toHaveText(['Free', 'Pro', 'Ultra']);
+    await expect(plans.locator('.plan-n')).toHaveText(['$0', '$10', '$30']);
+    expect(
+      await plans
+        .locator('.plan-cta')
+        .evaluateAll((links) =>
+          links.map((link) => [
+            link.getAttribute('data-rybbit-event'),
+            link.getAttribute('data-rybbit-prop-plan'),
+          ]),
+        ),
+    ).toEqual([
+      ['cta_plan', 'free'],
+      ['cta_plan', 'pro'],
+      ['cta_plan', 'ultra'],
+    ]);
+    await expect(page.locator('header nav.top-links a[href="/#pricing"]')).toHaveText('Pricing');
   });
 });
 
