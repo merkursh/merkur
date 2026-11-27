@@ -1,0 +1,66 @@
+Security-Review-Diff: sha256:6961fd438742a3b24c0ff990b2c635b96083f3336f780273956214243973503d
+
+# Security review: steady heartbeat tick told to session quality
+
+## Scope
+
+The staged change under the security review paths:
+
+- `packages/merkur-client/src/session.rs`: `Session::handle_timeout` calls
+  `self.quality.tick()` when `Heartbeat::handle_timeout` reports that the steady interval tick
+  fired.
+- `tools/tamarin/proofs.json`: the confirmation that both theories still describe the followed
+  code.
+
+The same commit changes files outside these paths (the browser host's control-credit wait, the
+edge's preface classification, the server's session retirement, a delivery span attribute and a
+monitor). They were reviewed with it and are summarized below because two of them touch the
+handshake's delivery.
+
+## Method
+
+An independent read-only reviewer was given the staged diff and asked to find defects, not to
+confirm it. It traced each change through source (`session.rs`, `liveness.rs`,
+`session/quality.rs`, `session/direct.rs`, `e2e-wasm/src/client_session.rs`, the native driver,
+the edge relay and admission pool, `wtransport-patch`, the server's daemon control and session
+services, the tail-sampling tracer, and Effect 4.1.4's `Layer`, `Scope` and fork internals). Its
+findings were then resolved in the diff this record binds, and the revised parts were re-read by
+the author.
+
+## Findings on the reviewed paths
+
+- `Heartbeat::handle_timeout`'s boolean is correct in every branch: `ladder_step` never touches
+  `next_tick_ms`, and a tick whose ping is suppressed by an armed ladder still returns true.
+- `Quality::tick` sets one flag read by `Quality::rtt`. It reaches no key, transcript, message,
+  state transition or receiver check. `Snapshot::steady_seq` is a counter of round trips; it
+  carries no timestamp and no input sequence.
+- The first version of this change moved `rtt_revision` itself onto the tick. The reviewer showed
+  that the tick exists only after `Heartbeat::start`, whose one call is the relay interactive
+  lane's genesis, so a direct-only or relay-paused session would have told its host one round
+  trip and no more. Resolved: every round trip is a revision again, and the tick only marks which
+  one is steady.
+
+## Findings outside the reviewed paths, and their resolution
+
+- Browser control-credit wait. The first version released every control record of a session that
+  is not ready. The reviewer noted that a sealed control record on a fresh relay lane could then
+  reach the core ahead of the HELLO acknowledgement that makes the lane ready. Resolved: only a
+  direct connection's control stream is exempt before readiness; a relay lane's records wait for
+  credit as before. Open, and unchanged by this commit: a rebind's flight answer on a candidate's
+  direct dial still waits for the incumbent's control credit while the session is ready, as it
+  does in the native driver.
+- Session retirement. Forking into the service scope is sound (the layer's scope, removed from
+  the scope when the fiber ends, interruptible). The reviewer showed that its spans would begin
+  under a request root that had already ended and never be flushed. Resolved: the retirement
+  roots its own span.
+- Edge. A peer's application close before the preface stream writes an info line and is no
+  longer a counted failure. The pending place is released by `Place::drop` as on the other early
+  returns, and admission accounting is unchanged. Accepted consequence: a peer that completes the
+  handshake and closes is not counted by the handshake-and-preface monitor.
+- Delivery span attribute and monitor: correct for local and brokered deliveries; an absent
+  attribute still counts.
+
+## Verdict
+
+No defect remains on the reviewed paths. The modelled protocol is unchanged, which the Tamarin
+confirmation in this commit records.
