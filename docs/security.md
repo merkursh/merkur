@@ -1085,8 +1085,10 @@ The server stores and relays them and never reads one.
   daemon linked with before keeping it. The browser checks them again, and checks that the
   account root signed the daemon binding for that identity, account and origin
   (`verifiedSecretDeliveryKey`), so a server cannot substitute a key of its own.
-- **Deliveries.** The browser seals a box's environment to its verified key for that box's next
-  delivery version: ML-KEM-1024 encapsulation, HKDF-SHA-512 over the shared secret, the daemon
+- **Deliveries.** A box has one delivery: its profile's environment (at most 8 KiB encoded) and
+  the account's active connections (Connections below), as JSON of at most 16 KiB
+  (`parseBoxDelivery`, `packages/shared/src/secret-entries.ts`). The browser seals it to the
+  box's verified key for that box's next delivery version: ML-KEM-1024 encapsulation, HKDF-SHA-512 over the shared secret, the daemon
   id, the version and the ciphertext's digest, then ChaCha20-Poly1305 with the daemon id and
   version as associated data. A write carries the next version of each profile it changes (two
   when a box moves between them) and a delivery for each box whose environment changes, and
@@ -1110,10 +1112,15 @@ The server stores and relays them and never reads one.
   link. A delivery sealed before a delegation expired and applied after it is refused; the next
   save delivers it again.
 - **In the box.** The daemon writes the environment to `~/.merkur/secrets.env` and
-  `~/.merkur/secrets.fish` (mode `0600`) and the version, with the daemon id it was delivered
-  to, to `secrets-applied.json`; the shell integration loads it in every new shell, and
-  `merkur env` prints it for an open one. A box made from a snapshot deletes those files with
-  its inherited identity before its daemon starts, and is delivered its own once it links.
+  `~/.merkur/secrets.fish` (mode `0600`), with a Claude Code connection's token as
+  `CLAUDE_CODE_OAUTH_TOKEN` (a name no profile may use), then a Codex connection's
+  `~/.codex/auth.json` (mode `0600`, directory `0700`) and `cli_auth_credentials_store = "file"`
+  in `~/.codex/config.toml`, and last the version, with the daemon id it was delivered to, to
+  `secrets-applied.json`. That record also holds the SHA-256 of each `auth.json` the daemon
+  wrote, so a delivery without Codex removes only a login the daemon wrote, never one the user
+  made. The shell integration loads the environment in every new shell, and `merkur env` prints
+  it for an open one. A box made from a snapshot deletes the `~/.merkur` files with its
+  inherited identity before its daemon starts, and is delivered its own once it links.
   A snapshot is a copy of the box's disk, so it holds the box's environment as delivered,
   readable to whoever holds the box host's pool key; deleting a profile, or a password reset,
   does not reach into snapshots already taken.

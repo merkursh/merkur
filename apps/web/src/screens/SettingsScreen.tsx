@@ -13,6 +13,7 @@ import {
 import type { BillingSource } from '../app/billing';
 import type { BoxSnapshotsSource } from '../app/box-snapshots';
 import type { BrowserSessionsSource } from '../app/browser-sessions';
+import type { ConnectionsSource } from '../app/connections';
 import type { TelemetryConsentState } from '../app/createAppController';
 import type { SettingsTab } from '../app/navigation';
 import type { SecretProfilesSource } from '../app/secret-profiles';
@@ -36,6 +37,7 @@ import {
 import AccountSettings from './AccountSettings';
 import BillingSettings from './BillingSettings';
 import BoxSettings from './BoxSettings';
+import ConnectionsSettings from './ConnectionsSettings';
 import KeyboardPreferencesEditor from './KeyboardPreferencesEditor';
 import SecretSettings from './SecretSettings';
 import SessionSettings from './SessionSettings';
@@ -46,6 +48,7 @@ const TAB_LABEL: Record<SettingsTab, string> = {
   keyboard: 'Keyboard',
   sessions: 'Sessions',
   boxes: 'Boxes',
+  connections: 'Connections',
   secrets: 'Secrets',
   billing: 'Billing',
   account: 'Account',
@@ -55,6 +58,7 @@ interface Props {
   readonly browserPresence: readonly string[] | null;
   readonly browserSessions: BrowserSessionsSource;
   readonly boxSnapshots: BoxSnapshotsSource;
+  readonly connections: ConnectionsSource;
   readonly secretProfiles: SecretProfilesSource;
   readonly billing: BillingSource;
   /** Whether this screen's route is the one on show, so its keys are live. */
@@ -323,6 +327,13 @@ const SettingsScreen: Component<Props> = (props) => {
 
           <Match when={props.tab === 'boxes'}>
             <BoxSettings source={props.boxSnapshots} />
+          </Match>
+
+          <Match when={props.tab === 'connections'}>
+            <ConnectionsSettings
+              source={props.connections}
+              onOpenBilling={() => props.onTabChange('billing')}
+            />
           </Match>
 
           <Match when={props.tab === 'secrets'}>

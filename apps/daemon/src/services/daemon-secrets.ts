@@ -1,12 +1,17 @@
-import { randomUUID } from 'node:crypto';
-import { chmod, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { constants } from 'node:fs';
+import { chmod, mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import type { DaemonConfig, DaemonIdentitySeal } from '@merkur/config';
 import {
+  type BoxConnections,
+  CLAUDE_CODE_TOKEN_KEY,
   isSecretsAppliedRecord,
+  parseBoxDelivery,
   parseJsonBytes,
-  parseSecretEntries,
   renderFishSecrets,
   renderPosixSecrets,
+  type SecretEntry,
 } from '@merkur/shared/secret-entries';
 import {
   decodeUserAuthorizationBytes,
@@ -24,8 +29,9 @@ import {
 import { logEffect } from '../logger';
 
 /**
- * A box's secret profile, as this daemon receives it: the delivery key it
- * announces, and the deliveries it opens and writes for its shells.
+ * A box's secret profile and AI subscription connections, as this daemon
+ * receives them: the delivery key it announces, and the deliveries it opens
+ * and writes for its shells and for Codex.
  *
  * The server stores and relays deliveries and holds this daemon's key, so a
  * delivery is opened only when a browser of the account signed it (its
@@ -55,6 +61,8 @@ export interface DaemonSecretsPaths {
   readonly posix: string;
   readonly fish: string;
   readonly applied: string;
+  /** Codex's home, `~/.codex`, where its `auth.json` and `config.toml` live. */
+  readonly codexHome: string;
 }
 
 export function createDaemonSecrets(options: {
@@ -109,13 +117,13 @@ export function createDaemonSecrets(options: {
         lock.withPermits(1)(
           Effect.gen(function* () {
             const { deliveryVersion } = delivery;
-            const read = yield* Effect.result(readAppliedVersion(paths.applied, daemonId));
+            const read = yield* Effect.result(readApplied(paths.applied, daemonId));
             if (Result.isFailure(read)) {
               // Unreadable for a reason other than absence: without knowing
               // what is held, nothing is applied, so nothing can roll back.
               return yield* refuse(deliveryVersion, 'applied_unreadable', 0);
             }
-            const held = read.success;
+            const { version: held, codexAuth } = read.success;
             if (deliveryVersion <= held) return held;
 
             const config = yield* Effect.result(options.config);
@@ -149,17 +157,37 @@ export function createDaemonSecrets(options: {
               return yield* refuse(deliveryVersion, opened.failure.code, held);
             }
             const plaintext = opened.success;
-            const entries = parseSecretEntries(plaintext);
+            const opens = parseBoxDelivery(plaintext);
             plaintext.fill(0);
-            if (entries === null) return yield* refuse(deliveryVersion, 'invalid_entries', held);
+            if (opens === null) return yield* refuse(deliveryVersion, 'invalid_delivery', held);
+            const { entries, connections } = opens;
+            const shellEntries: readonly SecretEntry[] =
+              connections.claude === undefined
+                ? entries
+                : [...entries, [CLAUDE_CODE_TOKEN_KEY, connections.claude.token]];
 
             const written = yield* Effect.tryPromise(async () => {
-              // The environments first and the version last: a crash between
-              // them leaves the version behind, so the same delivery is
-              // applied again rather than skipped.
-              await writeOwnerOnly(paths.posix, renderPosixSecrets(entries));
-              await writeOwnerOnly(paths.fish, renderFishSecrets(entries));
-              await writeOwnerOnly(paths.applied, JSON.stringify({ daemonId, deliveryVersion }));
+              // The environments and Codex's login first and the version last:
+              // a crash between them leaves the version behind, so the same
+              // delivery is applied again rather than skipped.
+              await writeOwnerOnly(paths.posix, renderPosixSecrets(shellEntries));
+              await writeOwnerOnly(paths.fish, renderFishSecrets(shellEntries));
+              const codexWritten = await applyCodex(
+                paths,
+                connections.codex,
+                codexAuth,
+                (pending) =>
+                  writeOwnerOnly(
+                    paths.applied,
+                    JSON.stringify({ daemonId, deliveryVersion: held, codexAuth: pending }),
+                  ),
+              );
+              // JSON leaves out an absent digest.
+              const codexAuthWritten = codexWritten === null ? undefined : [codexWritten];
+              await writeOwnerOnly(
+                paths.applied,
+                JSON.stringify({ daemonId, deliveryVersion, codexAuth: codexAuthWritten }),
+              );
             }).pipe(
               Effect.as(true),
               Effect.catch((error) =>
@@ -173,6 +201,8 @@ export function createDaemonSecrets(options: {
             yield* logEffect('info', 'daemon', 'secret_delivery_applied', {
               deliveryVersion,
               entries: entries.length,
+              claude: connections.claude !== undefined,
+              codex: connections.codex !== undefined,
             });
             return deliveryVersion;
           }),
@@ -181,31 +211,157 @@ export function createDaemonSecrets(options: {
   });
 }
 
+interface Applied {
+  /** The version the shells hold, `0` for none. */
+  readonly version: number;
+  /** The digest of each Codex `auth.json` this machine wrote that may still be on disk. */
+  readonly codexAuth: readonly string[];
+}
+
 /**
- * The version the shells hold; `0` when nothing was ever delivered here, or
- * what is recorded was delivered to another daemon id (the machine was linked
- * again). Fails when the record exists but cannot be read.
+ * What `secrets-applied.json` records. The version is `0` when nothing was
+ * ever delivered here, or what is recorded was delivered to another daemon id
+ * (the machine was linked again); the Codex digests count either way, since
+ * they name files this machine wrote. Fails when the record exists but cannot
+ * be read.
  */
-function readAppliedVersion(path: string, daemonId: string): Effect.Effect<number, Error> {
+function readApplied(path: string, daemonId: string): Effect.Effect<Applied, Error> {
   return Effect.tryPromise({
     try: async () => {
-      let bytes: Uint8Array;
-      try {
-        bytes = await readFile(path);
-      } catch (error) {
-        if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return 0;
-        throw error;
+      const bytes = await unlessAbsent(readFile(path));
+      const parsed = bytes === null ? null : parseJsonBytes(bytes);
+      // An absent or torn record holds nothing: the next delivery rewrites it.
+      if (parsed === null || !isSecretsAppliedRecord(parsed.value)) {
+        return { version: 0, codexAuth: [] };
       }
-      const parsed = parseJsonBytes(bytes);
-      // A torn or foreign record holds no version: the next delivery rewrites it.
-      return parsed !== null &&
-        isSecretsAppliedRecord(parsed.value) &&
-        parsed.value.daemonId === daemonId
-        ? parsed.value.deliveryVersion
-        : 0;
+      return {
+        version: parsed.value.daemonId === daemonId ? parsed.value.deliveryVersion : 0,
+        codexAuth: parsed.value.codexAuth ?? [],
+      };
     },
     catch: (cause) => new Error(`secrets record unreadable: ${String(cause)}`),
   });
+}
+
+/** The line that keeps Codex's login in `auth.json` rather than a keyring. */
+const CODEX_STORE_LINE = 'cli_auth_credentials_store = "file"';
+/** A top-level `cli_auth_credentials_store` key, bare or quoted. */
+const CODEX_STORE_KEY =
+  /^[ \t]*(?:cli_auth_credentials_store|"cli_auth_credentials_store"|'cli_auth_credentials_store')[ \t]*=/;
+/** A TOML table header: every key after it belongs to that table. */
+const TOML_TABLE = /^[ \t]*\[/;
+/** More than any `auth.json` this daemon writes: a larger file is not one of them. */
+const CODEX_AUTH_MAX_BYTES = 64 * 1024;
+
+/**
+ * Writes Codex's login for a delivered credential, or removes the one this
+ * machine wrote when the delivery has none; a login the user made is never
+ * removed. Answers the digest of the `auth.json` written, `null` for none.
+ *
+ * `recordPending` stores the digests that may be on disk before the file
+ * changes, so a crash between the write and the final record still leaves
+ * the file recognisable as this machine's.
+ */
+async function applyCodex(
+  paths: DaemonSecretsPaths,
+  codex: BoxConnections['codex'],
+  written: readonly string[],
+  recordPending: (pending: readonly string[]) => Promise<void>,
+): Promise<string | null> {
+  const authPath = join(paths.codexHome, 'auth.json');
+  const current = await digestOf(authPath);
+  const ours = current !== null && written.includes(current);
+  if (codex === undefined) {
+    if (ours) await rm(authPath, { force: true });
+    return null;
+  }
+  const contents = `${JSON.stringify(
+    {
+      auth_mode: 'chatgpt',
+      OPENAI_API_KEY: null,
+      tokens: {
+        id_token: codex.idToken,
+        access_token: codex.accessToken,
+        // A box never renews: the browser is the one renewer.
+        refresh_token: '',
+        account_id: codex.accountId,
+      },
+      last_refresh: new Date(codex.refreshedAt).toISOString(),
+    },
+    null,
+    2,
+  )}\n`;
+  const digest = sha256(contents);
+  const pending = ours && current !== digest ? [digest, current] : [digest];
+  if (pending.some((held) => !written.includes(held))) await recordPending(pending);
+  await mkdir(paths.codexHome, { recursive: true, mode: 0o700 });
+  await chmod(paths.codexHome, 0o700);
+  await ensureCodexFileStore(join(paths.codexHome, 'config.toml'));
+  await writeOwnerOnly(authPath, contents);
+  return digest;
+}
+
+/**
+ * Makes `config.toml` hold `cli_auth_credentials_store = "file"` at its top
+ * level, replacing a top-level line that sets the key otherwise and leaving
+ * every other line as it is.
+ */
+async function ensureCodexFileStore(path: string): Promise<void> {
+  const text = (await unlessAbsent(readFile(path, 'utf8'))) ?? '';
+  const lines = text.split('\n');
+  const tableAt = lines.findIndex((line) => TOML_TABLE.test(line));
+  const topLevel = tableAt === -1 ? lines.length : tableAt;
+  const keyAt = lines.slice(0, topLevel).findIndex((line) => CODEX_STORE_KEY.test(line));
+  if (keyAt !== -1 && lines[keyAt]?.trimEnd() === CODEX_STORE_LINE) return;
+  if (keyAt === -1) {
+    // Top-level keys come before the first table; the file's start always is.
+    await writeOwnerOnly(
+      path,
+      text === '' ? `${CODEX_STORE_LINE}\n` : `${CODEX_STORE_LINE}\n${text}`,
+    );
+    return;
+  }
+  lines[keyAt] = CODEX_STORE_LINE;
+  await writeOwnerOnly(path, lines.join('\n'));
+}
+
+/**
+ * The SHA-256 of a regular file small enough to be one this daemon wrote;
+ * `null` for anything else, absence included.
+ */
+async function digestOf(path: string): Promise<string | null> {
+  // One descriptor for the check and the read, opened without following a
+  // link, so what is measured is what is hashed.
+  let handle: Awaited<ReturnType<typeof open>> | null;
+  try {
+    handle = await unlessAbsent(open(path, constants.O_RDONLY | constants.O_NOFOLLOW));
+  } catch (error) {
+    // A link where the file should be: not one this daemon wrote.
+    if (error instanceof Error && 'code' in error && error.code === 'ELOOP') return null;
+    throw error;
+  }
+  if (handle === null) return null;
+  try {
+    const info = await handle.stat();
+    if (!info.isFile() || info.size > CODEX_AUTH_MAX_BYTES) return null;
+    return sha256(await handle.readFile());
+  } finally {
+    await handle.close();
+  }
+}
+
+function sha256(contents: string | Uint8Array): string {
+  return createHash('sha256').update(contents).digest('hex');
+}
+
+/** What `operation` answers, or `null` when the path it reads does not exist. */
+async function unlessAbsent<T>(operation: Promise<T>): Promise<T | null> {
+  try {
+    return await operation;
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return null;
+    throw error;
+  }
 }
 
 /**

@@ -22,6 +22,18 @@ import {
   BoxHostsResponse,
   type BoxSize,
   BoxSnapshot,
+  type ConnectionLeaseResponse,
+  ConnectionLeaseResponse as ConnectionLeaseResponseSchema,
+  type ConnectionProvider,
+  type ConnectionsResponse,
+  ConnectionsResponse as ConnectionsResponseSchema,
+  type ConnectorJobKind,
+  type ConnectorJobMessagesResponse,
+  ConnectorJobMessagesResponse as ConnectorJobMessagesResponseSchema,
+  type ConnectorJobReservedResponse,
+  ConnectorJobReservedResponse as ConnectorJobReservedResponseSchema,
+  type ConnectorJobStartedResponse,
+  ConnectorJobStartedResponse as ConnectorJobStartedResponseSchema,
   type PaidPlan,
   PushVapidPublicKeyResponse,
   ReleaseResponse,
@@ -79,6 +91,23 @@ const asSnapshot = compileRequire(BoxSnapshot, 'Invalid snapshot response');
 const asSecretProfileList = compileRequire(
   SecretProfileListResponse,
   'Invalid secret profile list response',
+);
+const asConnections = compileRequire(ConnectionsResponseSchema, 'Invalid connection list response');
+const asConnectionLease = compileRequire(
+  ConnectionLeaseResponseSchema,
+  'Invalid connection lease response',
+);
+const asConnectorJobReserved = compileRequire(
+  ConnectorJobReservedResponseSchema,
+  'Invalid connector job reservation response',
+);
+const asConnectorJobStarted = compileRequire(
+  ConnectorJobStartedResponseSchema,
+  'Invalid connector job start response',
+);
+const asConnectorJobMessages = compileRequire(
+  ConnectorJobMessagesResponseSchema,
+  'Invalid connector job messages response',
 );
 const isSnapshotTooLarge = compileCheck(SnapshotTooLargeResponse);
 
@@ -725,6 +754,227 @@ export function deleteSecretProfile(
         { deliveries: [...deliveries] },
         authenticatedRequestOptions(accessToken, requestSignal),
       ),
+    ).pipe(Effect.asVoid),
+    { signal },
+  );
+}
+
+export type {
+  ConnectionLeaseResponse,
+  ConnectionProvider,
+  ConnectionsResponse,
+  ConnectorJobKind,
+  ConnectorJobMessagesResponse,
+  ConnectorJobReservedResponse,
+  ConnectorJobStartedResponse,
+};
+
+/** The account's AI subscription connections, as ciphertext. */
+export function listConnections(
+  accessToken: string,
+  signal: AbortSignal,
+): Promise<ConnectionsResponse> {
+  return Effect.runPromise(
+    edenEffect((requestSignal) =>
+      api.api.connections.get(authenticatedRequestOptions(accessToken, requestSignal)),
+    ).pipe(
+      Effect.flatMap((response) =>
+        Effect.try({ try: () => asConnections(response), catch: toError }),
+      ),
+    ),
+    { signal },
+  );
+}
+
+/** A connection as sealed in this browser, before the server has stored it. */
+export interface SealedConnection {
+  readonly nonce: string;
+  readonly ciphertext: string;
+  readonly renewAt: number;
+  readonly expiresAt: number;
+}
+
+/** Adds a connection as its provider's active one, with the deliveries that carry it. */
+export function createConnection(
+  accessToken: string,
+  connection: SealedConnection & {
+    readonly id: string;
+    readonly provider: ConnectionProvider;
+    readonly label: string;
+  },
+  deliveries: readonly SecretDelivery[],
+  signal: AbortSignal,
+): Promise<void> {
+  return Effect.runPromise(
+    edenEffect((requestSignal) =>
+      api.api.connections.post(
+        { ...connection, deliveries: [...deliveries] },
+        authenticatedRequestOptions(accessToken, requestSignal),
+      ),
+    ).pipe(Effect.asVoid),
+    { signal },
+  );
+}
+
+/** Writes a connection's next `version` over the one before it, with its deliveries. */
+export function updateConnection(
+  accessToken: string,
+  id: string,
+  connection: SealedConnection & { readonly version: number },
+  deliveries: readonly SecretDelivery[],
+  signal: AbortSignal,
+): Promise<void> {
+  return Effect.runPromise(
+    edenEffect((requestSignal) =>
+      api.api
+        .connections({ id })
+        .put(
+          { ...connection, deliveries: [...deliveries] },
+          authenticatedRequestOptions(accessToken, requestSignal),
+        ),
+    ).pipe(Effect.asVoid),
+    { signal },
+  );
+}
+
+/** Takes the renewal lease on the connection's current `version`. */
+export function leaseConnection(
+  accessToken: string,
+  id: string,
+  version: number,
+  signal: AbortSignal,
+): Promise<ConnectionLeaseResponse> {
+  return Effect.runPromise(
+    edenEffect((requestSignal) =>
+      api.api
+        .connections({ id })
+        .lease.post({ version }, authenticatedRequestOptions(accessToken, requestSignal)),
+    ).pipe(
+      Effect.flatMap((response) =>
+        Effect.try({ try: () => asConnectionLease(response), catch: toError }),
+      ),
+    ),
+    { signal },
+  );
+}
+
+/** Removes a connection, with the deliveries that clear it from the boxes that hold it. */
+export function deleteConnection(
+  accessToken: string,
+  id: string,
+  deliveries: readonly SecretDelivery[],
+  signal: AbortSignal,
+): Promise<void> {
+  return Effect.runPromise(
+    edenEffect((requestSignal) =>
+      api.api
+        .connections({ id })
+        .delete(
+          { deliveries: [...deliveries] },
+          authenticatedRequestOptions(accessToken, requestSignal),
+        ),
+    ).pipe(Effect.asVoid),
+    { signal },
+  );
+}
+
+/** Records a connector job; the server names it and the box host it runs on. */
+export function reserveConnectorJob(
+  accessToken: string,
+  provider: ConnectionProvider,
+  kind: ConnectorJobKind,
+  signal: AbortSignal,
+): Promise<ConnectorJobReservedResponse> {
+  return Effect.runPromise(
+    edenEffect((requestSignal) =>
+      api.api.connections.jobs.reserve.post(
+        { provider, kind },
+        authenticatedRequestOptions(accessToken, requestSignal),
+      ),
+    ).pipe(
+      Effect.flatMap((response) =>
+        Effect.try({ try: () => asConnectorJobReserved(response), catch: toError }),
+      ),
+    ),
+    { signal },
+  );
+}
+
+/** Starts a reserved job on its host with the browser's encapsulation to the host's key. */
+export function startConnectorJob(
+  accessToken: string,
+  jobId: string,
+  ciphertext: string,
+  signal: AbortSignal,
+): Promise<ConnectorJobStartedResponse> {
+  return Effect.runPromise(
+    edenEffect((requestSignal) =>
+      api.api.connections
+        .jobs({ jobId })
+        .start.post({ ciphertext }, authenticatedRequestOptions(accessToken, requestSignal)),
+    ).pipe(
+      Effect.flatMap((response) =>
+        Effect.try({ try: () => asConnectorJobStarted(response), catch: toError }),
+      ),
+    ),
+    { signal },
+  );
+}
+
+/** Sends one sealed browser-to-host message; the server relays it unread. */
+export function sendConnectorJobMessage(
+  accessToken: string,
+  jobId: string,
+  sealed: string,
+  signal: AbortSignal,
+): Promise<void> {
+  return Effect.runPromise(
+    edenEffect((requestSignal) =>
+      api.api.connections
+        .jobs({ jobId })
+        .messages.post({ sealed }, authenticatedRequestOptions(accessToken, requestSignal)),
+    ).pipe(Effect.asVoid),
+    { signal },
+  );
+}
+
+/**
+ * The host's sealed messages after index `after` (0 for the first poll), held
+ * open by the host for up to `wait` seconds until one arrives.
+ */
+export function pollConnectorJobMessages(
+  accessToken: string,
+  jobId: string,
+  after: number,
+  wait: number,
+  signal: AbortSignal,
+): Promise<ConnectorJobMessagesResponse> {
+  return Effect.runPromise(
+    edenEffect((requestSignal) =>
+      api.api.connections.jobs({ jobId }).messages.get({
+        ...authenticatedRequestOptions(accessToken, requestSignal),
+        query: { after: String(after), wait: String(wait) },
+      }),
+    ).pipe(
+      Effect.flatMap((response) =>
+        Effect.try({ try: () => asConnectorJobMessages(response), catch: toError }),
+      ),
+    ),
+    { signal },
+  );
+}
+
+/** Ends a job: the host destroys its container and forgets it. */
+export function cancelConnectorJob(
+  accessToken: string,
+  jobId: string,
+  signal: AbortSignal,
+): Promise<void> {
+  return Effect.runPromise(
+    edenEffect((requestSignal) =>
+      api.api.connections
+        .jobs({ jobId })
+        .delete(undefined, authenticatedRequestOptions(accessToken, requestSignal)),
     ).pipe(Effect.asVoid),
     { signal },
   );

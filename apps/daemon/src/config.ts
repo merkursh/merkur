@@ -148,9 +148,9 @@ export function merkurInstallRootPath(): string {
 }
 
 /**
- * Where a secret profile delivered to this machine lands: the environment for
- * bash and zsh, the same for fish, and the delivery version they hold. All
- * owner-only, in the owner-only `~/.merkur`.
+ * Where a delivery to this machine lands: the environment for bash and zsh,
+ * the same for fish, and the delivery version they hold, all owner-only in the
+ * owner-only `~/.merkur`; and Codex's home, `~/.codex`, for a Codex connection.
  */
 export function daemonSecretsPaths() {
   const root = merkurInstallRootPath();
@@ -158,6 +158,7 @@ export function daemonSecretsPaths() {
     posix: path.join(root, 'secrets.env'),
     fish: path.join(root, 'secrets.fish'),
     applied: path.join(root, 'secrets-applied.json'),
+    codexHome: path.join(daemonEnv.HOME, '.codex'),
   };
 }
 

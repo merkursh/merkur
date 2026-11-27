@@ -37,6 +37,7 @@ for (const outcome of ['success', 'failure', 'returned to devices'] as const) {
         reconnected = true;
       },
       deliverWaitingSecrets() {},
+      connectionRenewals: { start() {} },
     };
     runInNewContext(program, context);
     // SAFETY: loadDevices is the extracted async production function installed above.

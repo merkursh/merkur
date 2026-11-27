@@ -22,6 +22,54 @@ export interface BoxLinkRequests {
   dispose(): void;
 }
 
+/** A host's link key once its certificate verifies, else null. */
+export type CertifiedLinkKey = (host: BoxHostLink, origin: string) => Uint8Array | null;
+
+/**
+ * Loads the Wasm module and answers which hosts' link keys the box-host
+ * authority this build pins certified, for that host and the app origin. The
+ * server serves the keys and cannot forge a certificate, so a key that
+ * verifies is the host's own. Throws on a build without the pin.
+ */
+export async function certifiedLinkKeys(): Promise<CertifiedLinkKey> {
+  // Vite replaces it with the build's string, or leaves it undefined.
+  const configured: string | undefined = import.meta.env.VITE_MERKUR_BOX_HOST_AUTHORITY_KEY;
+  if (configured === undefined || configured === '') {
+    throw new Error(`${AUTHORITY_KEY_ENV} is required to reach box hosts`);
+  }
+  const authority = decodeBase64UrlExact(
+    configured,
+    AUTHORITY_KEY_BYTES,
+    'pinned box host authority',
+  );
+  const { verifyBoxHostLinkKey } = await import('../../../../packages/e2e-wasm/pkg/e2e_wasm.js');
+  const { loadE2eWasmModule } = await import('../lib/e2e-wasm-module');
+  await loadE2eWasmModule();
+  /** Whether the authority certified `linkKey` for this host and origin; Wasm throws when not. */
+  const certifies = (
+    hostId: string,
+    origin: string,
+    linkKey: Uint8Array,
+    signature: Uint8Array,
+  ): boolean => {
+    try {
+      verifyBoxHostLinkKey(authority, hostId, origin, linkKey, signature);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  return (host, origin) => {
+    const linkKey = decodeBase64UrlExact(host.linkKey, LINK_KEY_BYTES, 'box host link key');
+    const signature = decodeBase64UrlExact(
+      host.linkKeySignature,
+      SIGNATURE_BYTES,
+      'box host link key certificate',
+    );
+    return certifies(host.id, origin, linkKey, signature) ? linkKey : null;
+  };
+}
+
 /**
  * Seals a link request to each host whose link key the box-host authority this
  * build pins certified for that host and `origin`. The server serves the keys
@@ -36,21 +84,8 @@ export async function requestBoxLinks(
   origin: string,
   onUncertified: (hostId: string) => void,
 ): Promise<BoxLinkRequests> {
-  // Vite replaces it with the build's string, or leaves it undefined.
-  const configured: string | undefined = import.meta.env.VITE_MERKUR_BOX_HOST_AUTHORITY_KEY;
-  if (configured === undefined || configured === '') {
-    throw new Error(`${AUTHORITY_KEY_ENV} is required to create boxes`);
-  }
-  const authority = decodeBase64UrlExact(
-    configured,
-    AUTHORITY_KEY_BYTES,
-    'pinned box host authority',
-  );
-  const { BoxLinkRequest, verifyBoxHostLinkKey } = await import(
-    '../../../../packages/e2e-wasm/pkg/e2e_wasm.js'
-  );
-  const { loadE2eWasmModule } = await import('../lib/e2e-wasm-module');
-  await loadE2eWasmModule();
+  const certified = await certifiedLinkKeys();
+  const { BoxLinkRequest } = await import('../../../../packages/e2e-wasm/pkg/e2e_wasm.js');
   const requests = new Map<string, InstanceType<typeof BoxLinkRequest>>();
   const free = () => {
     for (const request of requests.values()) request.free();
@@ -62,15 +97,8 @@ export async function requestBoxLinks(
   }
   try {
     for (const host of hosts) {
-      const linkKey = decodeBase64UrlExact(host.linkKey, LINK_KEY_BYTES, 'box host link key');
-      const signature = decodeBase64UrlExact(
-        host.linkKeySignature,
-        SIGNATURE_BYTES,
-        'box host link key certificate',
-      );
-      try {
-        verifyBoxHostLinkKey(authority, host.id, origin, linkKey, signature);
-      } catch {
+      const linkKey = certified(host, origin);
+      if (linkKey === null) {
         onUncertified(host.id);
         continue;
       }

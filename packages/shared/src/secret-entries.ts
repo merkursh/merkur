@@ -1,10 +1,12 @@
 /**
- * A secret profile's entries: what the browser seals and a box's daemon opens
- * and writes for its shells. One definition, so the two never disagree on
- * what a valid environment is.
+ * What a box is delivered: its secret profile's entries and the account's AI
+ * subscription connections, which the browser seals and the box's daemon opens
+ * and writes for its shells and for Codex. One definition, so the two never
+ * disagree on what a valid delivery is.
  *
- * On the wire the entries are UTF-8 JSON, an array of `[key, value]` pairs in
- * the order the profile lists them.
+ * On the wire a delivery is UTF-8 JSON, `{ entries, connections }`: the
+ * entries an array of `[key, value]` pairs in the order the profile lists
+ * them, the connections each provider's box credential.
  */
 
 import { Type } from 'typebox';
@@ -18,20 +20,43 @@ export const MAX_SECRET_ENTRIES = 100;
  * enough to read in a list.
  */
 export const SECRET_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+/** The most a profile's encoded entries may take, leaving the rest of a delivery to connections. */
+export const SECRET_ENVIRONMENT_MAX_BYTES = 8_192;
 /**
- * The most an encoded environment may take: `SECRET_DELIVERY_PLAINTEXT_MAX_BYTES`
+ * The most an encoded delivery may take: `SECRET_DELIVERY_PLAINTEXT_MAX_BYTES`
  * in `merkur-e2e`, which a sealed delivery has to fit in one control frame.
  */
-export const SECRET_ENVIRONMENT_MAX_BYTES = 8_192;
+export const BOX_DELIVERY_MAX_BYTES = 16_384;
+/** The variable a Claude Code connection sets in a box's shells; no entry may name it. */
+export const CLAUDE_CODE_TOKEN_KEY = 'CLAUDE_CODE_OAUTH_TOKEN';
 
 export type SecretEntry = readonly [key: string, value: string];
 
 export type SecretEntriesProblem =
   | 'too_many'
   | 'invalid_key'
+  | 'reserved_key'
   | 'duplicate_key'
   | 'invalid_value'
   | 'too_large';
+
+/** The box credential of each connected AI subscription, as a box receives it. */
+export interface BoxConnections {
+  readonly claude?: { readonly token: string };
+  readonly codex?: {
+    readonly accessToken: string;
+    readonly idToken: string;
+    readonly accountId: string;
+    /** When the access token was issued, in milliseconds since the epoch. */
+    readonly refreshedAt: number;
+  };
+}
+
+/** Everything one box is delivered. */
+export interface BoxDelivery {
+  readonly entries: readonly SecretEntry[];
+  readonly connections: BoxConnections;
+}
 
 const ENCODER = new TextEncoder();
 const DECODER = new TextDecoder('utf-8', { fatal: true });
@@ -42,6 +67,7 @@ export function secretEntriesProblem(entries: readonly SecretEntry[]): SecretEnt
   const seen = new Set<string>();
   for (const [key, value] of entries) {
     if (!SECRET_KEY_PATTERN.test(key)) return 'invalid_key';
+    if (key === CLAUDE_CODE_TOKEN_KEY) return 'reserved_key';
     if (seen.has(key)) return 'duplicate_key';
     seen.add(key);
     // An environment variable cannot hold NUL: the kernel ends the string there.
@@ -52,17 +78,88 @@ export function secretEntriesProblem(entries: readonly SecretEntry[]): SecretEnt
     : null;
 }
 
-/** The entries as delivered. Throws on entries `secretEntriesProblem` refuses. */
-export function encodeSecretEntries(entries: readonly SecretEntry[]): Uint8Array {
-  const problem = secretEntriesProblem(entries);
-  if (problem !== null) throw new Error(`Secret entries are not deliverable: ${problem}`);
-  return ENCODER.encode(JSON.stringify(entries));
-}
-
 const EntryList = Type.Array(Type.Tuple([Type.String(), Type.String()]), {
   maxItems: MAX_SECRET_ENTRIES,
 });
-const isEntryList = compileCheck(EntryList);
+
+/** A signed JWT, three base64url parts, at most 8 KiB. */
+const Jwt = Type.String({
+  pattern: '^(?=[\\s\\S]{1,8192}$)[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$',
+});
+
+const isBoxDeliveryContent = compileCheck(
+  Type.Object(
+    {
+      entries: EntryList,
+      connections: Type.Object(
+        {
+          claude: Type.Optional(
+            Type.Object(
+              // Printable ASCII: it is written into a shell file as one word.
+              { token: Type.String({ pattern: '^[!-~]{1,4096}$' }) },
+              { additionalProperties: false },
+            ),
+          ),
+          codex: Type.Optional(
+            Type.Object(
+              {
+                accessToken: Jwt,
+                idToken: Jwt,
+                accountId: Type.String({ pattern: '^[!-~]{1,128}$' }),
+                // Up to the last instant a `Date` holds, so it always has an ISO form.
+                refreshedAt: Type.Integer({ minimum: 0, maximum: 8_640_000_000_000_000 }),
+              },
+              { additionalProperties: false },
+            ),
+          ),
+        },
+        { additionalProperties: false },
+      ),
+    },
+    { additionalProperties: false },
+  ),
+);
+
+/**
+ * A box's delivery as sealed. Throws on entries `secretEntriesProblem`
+ * refuses, a connection of the wrong shape, or a delivery over
+ * `BOX_DELIVERY_MAX_BYTES`: it encodes only what `parseBoxDelivery` accepts.
+ */
+export function encodeBoxDelivery(delivery: BoxDelivery): Uint8Array {
+  const problem = secretEntriesProblem(delivery.entries);
+  if (problem !== null) throw new Error(`Secret entries are not deliverable: ${problem}`);
+  const { claude, codex } = delivery.connections;
+  // Each credential's fields by name, so nothing else a caller holds, such as
+  // a renewable token, can ride along. JSON leaves out an absent provider.
+  const connections = {
+    claude: claude === undefined ? undefined : { token: claude.token },
+    codex:
+      codex === undefined
+        ? undefined
+        : {
+            accessToken: codex.accessToken,
+            idToken: codex.idToken,
+            accountId: codex.accountId,
+            refreshedAt: codex.refreshedAt,
+          },
+  } satisfies BoxConnections;
+  const bytes = ENCODER.encode(JSON.stringify({ entries: delivery.entries, connections }));
+  if (bytes.byteLength > BOX_DELIVERY_MAX_BYTES) {
+    throw new Error('Box delivery is not deliverable: too_large');
+  }
+  if (parseBoxDelivery(bytes) === null) {
+    throw new Error('Box delivery is not deliverable: invalid_connection');
+  }
+  return bytes;
+}
+
+/** The delivery these bytes hold, or `null` when they are not a valid one. */
+export function parseBoxDelivery(bytes: Uint8Array): BoxDelivery | null {
+  if (bytes.byteLength > BOX_DELIVERY_MAX_BYTES) return null;
+  const parsed = parseJsonBytes(bytes);
+  if (parsed === null || !isBoxDeliveryContent(parsed.value)) return null;
+  return secretEntriesProblem(parsed.value.entries) === null ? parsed.value : null;
+}
 
 /** How many machines one profile reaches. */
 export const MAX_SECRET_RECIPIENTS = 200;
@@ -88,13 +185,18 @@ export const isSecretProfileContent = compileCheck(
 /**
  * The delivery version a daemon's shells hold, and the daemon it was delivered
  * to, as `secrets-applied.json` records it: a machine linked again under
- * another id starts from none.
+ * another id starts from none. `codexAuth` holds the SHA-256 (hex) of each
+ * Codex `auth.json` the daemon wrote that may still be on disk, so it removes
+ * only a file of its own, never the user's own Codex login.
  */
 export const isSecretsAppliedRecord = compileCheck(
   Type.Object(
     {
       daemonId: Type.String({ pattern: '^[\\s\\S]{1,128}$' }),
-      deliveryVersion: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
+      deliveryVersion: Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
+      codexAuth: Type.Optional(
+        Type.Array(Type.String({ pattern: '^[0-9a-f]{64}$' }), { minItems: 1, maxItems: 2 }),
+      ),
     },
     { additionalProperties: false },
   ),
@@ -102,13 +204,13 @@ export const isSecretsAppliedRecord = compileCheck(
 
 /**
  * What `merkur-dataplane identity-seal open-secrets` answers: the opened
- * environment, base64url, at most `SECRET_ENVIRONMENT_MAX_BYTES` decoded.
+ * delivery, base64url, at most `BOX_DELIVERY_MAX_BYTES` decoded.
  */
 export const isOpenedSecretDelivery = compileCheck(
   Type.Object(
     {
       plaintext: Type.String({
-        pattern: `^[A-Za-z0-9_-]{0,${Math.ceil((SECRET_ENVIRONMENT_MAX_BYTES * 4) / 3)}}$`,
+        pattern: `^[A-Za-z0-9_-]{0,${Math.ceil((BOX_DELIVERY_MAX_BYTES * 4) / 3)}}$`,
       }),
     },
     { additionalProperties: false },
@@ -131,14 +233,6 @@ export function parseJsonBytes(bytes: Uint8Array): { readonly value: unknown } |
     if (error instanceof SyntaxError) return null;
     throw error;
   }
-}
-
-/** The entries a delivery carries, or `null` when it is not a valid environment. */
-export function parseSecretEntries(bytes: Uint8Array): readonly SecretEntry[] | null {
-  if (bytes.byteLength > SECRET_ENVIRONMENT_MAX_BYTES) return null;
-  const parsed = parseJsonBytes(bytes);
-  if (parsed === null || !isEntryList(parsed.value)) return null;
-  return secretEntriesProblem(parsed.value) === null ? parsed.value : null;
 }
 
 /**

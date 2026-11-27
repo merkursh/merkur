@@ -176,6 +176,7 @@ const App: Component = () => {
                 browserPresence={controller.browserPresence()}
                 browserSessions={controller.browserSessions}
                 boxSnapshots={controller.boxSnapshots}
+                connections={controller.connections}
                 secretProfiles={controller.secretProfiles}
                 billing={controller.billing}
                 keysActive={controller.isSettings()}
@@ -257,7 +258,9 @@ const App: Component = () => {
         onCreateBox={controller.onCreateBox}
         boxSnapshots={controller.boxSnapshots}
         secretProfiles={controller.secretProfiles}
+        connections={controller.connections}
         onOpenBilling={() => controller.onOpenSettings('billing')}
+        onOpenConnections={() => controller.onOpenSettings('connections')}
         onRename={controller.onDeviceRename}
         telemetryChoicePending={controller.telemetryChoicePending()}
         telemetryChoiceFailed={controller.telemetryChoiceFailed()}

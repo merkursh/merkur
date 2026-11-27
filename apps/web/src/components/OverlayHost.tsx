@@ -16,6 +16,7 @@ import {
 
 import type { BillingSource } from '../app/billing';
 import type { BoxSnapshotsSource } from '../app/box-snapshots';
+import type { ConnectionsSource } from '../app/connections';
 import type { Overlay } from '../app/navigation';
 import type { SecretProfilesSource } from '../app/secret-profiles';
 import { focusableWithin, trapTabKey } from '../lib/focus-trap';
@@ -205,8 +206,11 @@ interface Props {
   ): Promise<boolean>;
   readonly boxSnapshots: BoxSnapshotsSource;
   readonly secretProfiles: SecretProfilesSource;
+  readonly connections: ConnectionsSource;
   /** Leaves for Settings → Billing. */
   onOpenBilling(): void;
+  /** Leaves for Settings → Connections. */
+  onOpenConnections(): void;
   onRename(device: Device, name: string): Promise<boolean>;
   /** The consent answer being saved, or null. */
   readonly telemetryChoicePending: boolean | null;
@@ -344,9 +348,14 @@ const OverlayHost: Component<Props> = (props) => {
             onCreate={props.onCreateBox}
             snapshots={props.boxSnapshots}
             secrets={props.secretProfiles}
+            connections={props.connections}
             onOpenBilling={() => {
               controls.dismiss();
               props.onOpenBilling();
+            }}
+            onOpenConnections={() => {
+              controls.dismiss();
+              props.onOpenConnections();
             }}
           />
         );

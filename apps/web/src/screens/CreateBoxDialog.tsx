@@ -20,6 +20,11 @@ import {
 
 import { type Billing, type BillingSource, createBilling, poolsToAdd } from '../app/billing';
 import { type BoxSnapshotsSource, createBoxSnapshots } from '../app/box-snapshots';
+import {
+  type ConnectionsSource,
+  createConnectedProviders,
+  PROVIDER_NAME,
+} from '../app/connections';
 import { createSecretProfiles, type SecretProfilesSource } from '../app/secret-profiles';
 import BusyLabel from '../components/BusyLabel';
 import ChoiceTile from '../components/ChoiceTile';
@@ -56,8 +61,11 @@ interface Props {
   ): Promise<boolean>;
   /** Leaves the dialog for Settings → Billing. */
   onOpenBilling(): void;
+  /** Leaves the dialog for Settings → Connections. */
+  onOpenConnections(): void;
   snapshots: BoxSnapshotsSource;
   secrets: SecretProfilesSource;
+  connections: ConnectionsSource;
 }
 
 const BOX_SIZE_LABEL: Readonly<Record<BoxSize, string>> = {
@@ -163,6 +171,8 @@ const CreateBoxDialog: Component<Props> = (props) => {
           onCreate={props.onCreate}
           snapshots={props.snapshots}
           secrets={props.secrets}
+          connections={props.connections}
+          onOpenConnections={props.onOpenConnections}
         />
       </Match>
       <Match when={billing.view()}>
@@ -250,6 +260,8 @@ const CreateBoxForm: Component<{
   ): Promise<boolean>;
   readonly snapshots: BoxSnapshotsSource;
   readonly secrets: SecretProfilesSource;
+  readonly connections: ConnectionsSource;
+  onOpenConnections(): void;
 }> = (props) => {
   let nameInputEl!: HTMLInputElement;
   let passwordInputEl!: HTMLInputElement;
@@ -426,6 +438,15 @@ const CreateBoxForm: Component<{
           />
         </Show>
       </Loading>
+      <Loading fallback={null}>
+        <ConnectedLine
+          source={props.connections}
+          busy={pending()}
+          onManage={() => {
+            if (!pending()) props.onOpenConnections();
+          }}
+        />
+      </Loading>
 
       <fieldset class="m-0 flex min-w-0 flex-col gap-[6px] border-0 p-0">
         <legend id="create-box-size" class="field-cap p-0">
@@ -554,6 +575,39 @@ const PoolRoom: Component<{
     )}
   </Show>
 );
+
+/**
+ * The AI subscriptions the new box runs on, once it links: one quiet line
+ * naming the connected ones, or nothing.
+ */
+const ConnectedLine: Component<{
+  readonly source: ConnectionsSource;
+  readonly busy: boolean;
+  onManage(): void;
+}> = (props) => {
+  const providers = createConnectedProviders(() => props.source);
+  return (
+    <Show when={providers().length > 0}>
+      <div class="flex items-center justify-between gap-2">
+        <p class="min-w-0 text-[11.5px] leading-[1.5] text-meta">
+          {providers()
+            .map((provider) => PROVIDER_NAME[provider])
+            .join(' and ')}{' '}
+          connected
+        </p>
+        <button
+          type="button"
+          class="btn-quiet btn-sm shrink-0"
+          aria-disabled={ariaBool(props.busy)}
+          aria-label="Manage connections"
+          onClick={() => props.onManage()}
+        >
+          Manage
+        </button>
+      </div>
+    </Show>
+  );
+};
 
 /** A labelled select whose first option is no choice at all. */
 const OptionalChoice: Component<{

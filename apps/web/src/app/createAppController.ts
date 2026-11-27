@@ -125,6 +125,7 @@ import type { BoxSnapshotsSource } from './box-snapshots';
 import { type BrowserSessionsSource, signBrowserRevocation } from './browser-sessions';
 import { createClipboardRequests } from './clipboard-request';
 import { createConnectionAttemptOwner } from './connection-attempt';
+import { type ConnectionsSource, createConnectionRenewals } from './connections';
 import {
   createDeviceListController,
   type DeviceListStatus,
@@ -185,6 +186,8 @@ export interface AppController {
   readonly boxSnapshots: BoxSnapshotsSource;
   /** What the Secrets tab and the box dialog read and change secret profiles through. */
   readonly secretProfiles: SecretProfilesSource;
+  /** What the Connections tab and the box dialog read and change AI subscriptions through. */
+  readonly connections: ConnectionsSource;
   readonly deviceError: Accessor<string>;
   readonly deviceListStatus: Accessor<DeviceListStatus>;
   readonly deviceOperation: Accessor<DeviceOperation | null>;
@@ -514,6 +517,10 @@ export function createAppController(): AppController {
     for (const listener of secretsChanged) listener();
     deliverWaitingSecrets();
   }
+  /** Connections change with the account's secrets: the server announces both as one. */
+  const connections: ConnectionsSource = secretProfiles;
+  /** Renews Codex while the account is signed in here; started with the device list. */
+  const connectionRenewals = createConnectionRenewals(connections);
   const billingChanged = new Set<() => void>();
   const billing: BillingSource = {
     account,
@@ -907,6 +914,7 @@ export function createAppController(): AppController {
     browserSessions,
     boxSnapshots,
     secretProfiles,
+    connections,
     deviceError: () => notificationDestination.error() || deviceList.deviceError(),
     deviceListStatus: deviceList.deviceListStatus,
     deviceOperation: deviceList.deviceOperation,
@@ -1294,6 +1302,7 @@ export function createAppController(): AppController {
     lastOpenedDevice.remove();
     setSelectedDevice(null);
     stopDeviceList();
+    connectionRenewals.stop();
     deviceList.clearDevices();
     teardown();
   }
@@ -1308,6 +1317,7 @@ export function createAppController(): AppController {
     // A box may have announced its key while no browser of the account was
     // open to hear it: look once per sign-in, then on every change.
     deliverWaitingSecrets();
+    connectionRenewals.start();
     if (!connectionAttempts.hasActive()) {
       // Paint the shell immediately. Cached rows remain in place while they
       // refresh; a first-time account gets an honest skeleton until the live

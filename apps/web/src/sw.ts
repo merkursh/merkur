@@ -33,6 +33,8 @@ swGlobal.addEventListener('install', (event) => {
 });
 
 swGlobal.addEventListener('message', (event) => {
+  // Only a page of this origin may ask the waiting worker to take over.
+  if (!('origin' in event) || event.origin !== swGlobal.location.origin) return;
   if (!hasWaitUntil(event) || !('data' in event) || event.data !== 'activate_update') return;
   event.waitUntil(swGlobal.skipWaiting());
 });
@@ -269,7 +271,7 @@ type SwNotificationClickEvent = Event & {
 
 // Kinds an older installed worker will not recognise are dropped rather than
 // shown, so a newly added kind only reaches clients whose worker has updated.
-const PUSH_PAYLOAD_KINDS = ['terminal_bell', 'failed_sign_in'] as const;
+const PUSH_PAYLOAD_KINDS = ['terminal_bell', 'failed_sign_in', 'connection_renewal'] as const;
 
 type PushPayloadKind = (typeof PUSH_PAYLOAD_KINDS)[number];
 

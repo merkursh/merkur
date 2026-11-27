@@ -36,6 +36,7 @@ export type SettingsTab =
   | 'keyboard'
   | 'sessions'
   | 'boxes'
+  | 'connections'
   | 'secrets'
   | 'billing'
   | 'account';
@@ -45,6 +46,7 @@ export const SETTINGS_TABS: readonly SettingsTab[] = [
   'keyboard',
   'sessions',
   'boxes',
+  'connections',
   'secrets',
   'billing',
   'account',

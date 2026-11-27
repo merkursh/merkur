@@ -1,41 +1,43 @@
 import { createLogger } from '@merkur/logger';
 import type { SecretBox, SecretProfileRecord } from '@merkur/shared/api-schema';
 import {
-  encodeSecretEntries,
   isSecretProfileContent,
   parseJsonBytes,
   type SecretEntriesProblem,
   type SecretEntry,
   secretEntriesProblem,
 } from '@merkur/shared/secret-entries';
-import {
-  decodeUserAuthorizationBytes,
-  deriveUserAuthorizationSigningKey,
-  type MlDsa87SigningKey,
-  type SecretDeliveryAuthorization,
-  sealSecretDelivery,
-  serializeUserDelegationCertificate,
-  signSecretDelivery,
-  USER_AUTHORIZATION_PUBLIC_KEY_BYTES,
-  verifiedSecretDeliveryKey,
-} from '@merkur/shared/user-authorization';
 import { type Accessor, createOptimistic, refresh } from 'solid-js';
 
 import {
+  type ConnectionsResponse,
   createSecretProfile,
   deleteSecretProfile,
+  listConnections,
   listSecretProfiles,
   type SealedSecretProfileVersion,
   type SecretDelivery,
   type SecretProfileListResponse,
   writeSecretProfiles,
 } from '../api';
-import { type ActiveBrowserAccount, unlockActiveBrowserDelegation } from '../auth/account-workflow';
+import type { ActiveBrowserAccount } from '../auth/account-workflow';
 import { loadSecretVaultKey } from '../auth/delegation-vault';
 import { decodeBase64Url, decodeBase64UrlExact, encodeBase64Url } from '../auth/encoding';
 import { isApiError } from '../lib/api-error';
 import { loadE2eWasmModule } from '../lib/e2e-wasm-module';
 import { readForAccount, screenLifetime } from '../lib/skeleton-hold';
+import {
+  type DeliveryContents,
+  type DeliveryProfile,
+  type DeliverySigner,
+  type DeliveryTargets,
+  profileOf,
+  sealDeliveries,
+  verifiedDeliveryKeys,
+  waitingBoxes,
+  withDeliverySigner,
+} from './box-deliveries';
+import { boxConnectionsOf, type OpenedConnection, openConnection } from './connection-records';
 
 const logger = createLogger('secret-profiles');
 
@@ -109,18 +111,23 @@ const EMPTY: SecretProfilesView = { locked: false, profiles: [], unreadable: 0, 
 
 /**
  * Everything one read knows, with what the screen must not hold: the vault
- * key and each box's verified delivery key.
+ * key and each box's verified delivery key (`keys`, by device).
  */
-interface SecretState {
+interface SecretState extends DeliveryTargets {
   readonly account: ActiveBrowserAccount;
   /** How many profiles the account stores, opened here or not. */
   readonly storedProfiles: number;
   readonly view: SecretProfilesView;
   readonly vaultKey: CryptoKey | null;
   readonly userId: string;
-  readonly boxes: readonly SecretBox[];
-  /** Delivery keys that verified against the root-signed binding, by device. */
-  readonly keys: ReadonlyMap<string, Uint8Array>;
+}
+
+/** The account's state every delivery is composed from: its profiles and its connections. */
+export interface DeliveryState extends SecretState {
+  /** The account's connections, opened where this browser's key opens them. */
+  readonly connections: readonly OpenedConnection[];
+  /** Whether the account may keep connections: it has box pools. */
+  readonly connectionsAvailable: boolean;
 }
 
 function profileAad(userId: string, profileId: string, version: number): Uint8Array<ArrayBuffer> {
@@ -202,14 +209,6 @@ async function openProfile(
   }
 }
 
-/** The profile a box receives: the first, in creation order, that names it. */
-function profileOf(
-  profiles: readonly SecretProfile[],
-  deviceId: string,
-): SecretProfile | undefined {
-  return profiles.find((profile) => profile.recipients.includes(deviceId));
-}
-
 /** Where a box stands, from what it receives and holds and whether its key verified here. */
 export function secretBoxStatus(
   box: Pick<SecretBox, 'deliveryVersion' | 'appliedVersion'>,
@@ -230,30 +229,7 @@ async function readSecretState(
   const userId = account.session.userId;
   const vaultKey = await loadSecretVaultKey(userId);
   await loadE2eWasmModule();
-  const rootPublicKey = decodeUserAuthorizationBytes(
-    account.rootPublicKey,
-    USER_AUTHORIZATION_PUBLIC_KEY_BYTES,
-    'user-root public key',
-  );
-  const keys = new Map<string, Uint8Array>();
-  for (const box of list.boxes) {
-    if (box.deliveryKey === null) continue;
-    const key = verifiedSecretDeliveryKey(
-      {
-        daemonId: box.deviceId,
-        identityPublicKey: box.identityPublicKey,
-        identityP256PublicKey: box.identityP256PublicKey,
-        daemonBinding: box.daemonBinding,
-        deliveryKey: box.deliveryKey,
-      },
-      { userId, rootPublicKey, serverOrigin: globalThis.location.origin },
-    );
-    if (key === null) {
-      logger.warn('secret_delivery_key_unverified', { deviceId: box.deviceId });
-    } else {
-      keys.set(box.deviceId, key);
-    }
-  }
+  const keys = verifiedDeliveryKeys(account, list.boxes);
   const opened =
     vaultKey === null
       ? []
@@ -284,88 +260,24 @@ async function readSecretState(
 }
 
 /**
- * The environment `entries` sealed to box `deviceId` for its next delivery, or
- * `null` when its key has not verified in this browser.
+ * What the account's boxes are sent once `profiles` are its profiles, with its
+ * active connections as they are; null when an active connection does not open
+ * here, since sealing without it would take it from the boxes.
  */
-function deliveryFor(
-  state: SecretState,
-  sign: DeliverySigner,
-  deviceId: string,
-  entries: readonly SecretEntry[],
-): SecretDelivery | null {
-  const box = state.boxes.find((candidate) => candidate.deviceId === deviceId);
-  const key = state.keys.get(deviceId);
-  if (box === undefined || key === undefined) return null;
-  const version = box.deliveryVersion + 1;
-  const plaintext = encodeSecretEntries(entries);
-  try {
-    const sealed = sealSecretDelivery(key, deviceId, version, plaintext);
-    return {
-      deviceId,
-      version,
-      sealed: encodeBase64Url(sealed),
-      ...sign(deviceId, version, sealed),
-    };
-  } finally {
-    plaintext.fill(0);
-  }
+function contentsOf(
+  state: DeliveryState,
+  profiles: readonly DeliveryProfile[],
+): DeliveryContents | null {
+  const connections = boxConnectionsOf(state.connections);
+  return connections === null ? null : { profiles, connections };
 }
 
-/** Signs one sealed delivery as this browser's delegate. */
-type DeliverySigner = (
-  deviceId: string,
-  version: number,
-  sealed: Uint8Array,
-) => SecretDeliveryAuthorization;
-
-/**
- * Runs `use` with this browser's delegate as the signer of every delivery it
- * seals: a box opens only a delivery a browser of its account signed, so the
- * server, which holds every box's key, cannot write one. The delegate seed is
- * wiped and the key freed however `use` ends.
- */
-async function withDeliverySigner<T>(
-  account: ActiveBrowserAccount,
-  use: (sign: DeliverySigner) => Promise<T>,
-): Promise<T> {
-  const unlocked = await unlockActiveBrowserDelegation(account);
-  let key: MlDsa87SigningKey | null = null;
-  try {
-    key = deriveUserAuthorizationSigningKey(unlocked.delegateSeed);
-    const signingKey = key;
-    const certificate = serializeUserDelegationCertificate(unlocked.certificate);
-    return await use((deviceId, version, sealed) => ({
-      certificate,
-      signature: signSecretDelivery(signingKey, deviceId, version, sealed),
-    }));
-  } finally {
-    key?.free();
-    unlocked.delegateSeed.fill(0);
-    unlocked.rootPublicKey.fill(0);
-  }
-}
-
-/**
- * Deliveries of `entries` to every recipient that can receive one now; `null`
- * when a recipient announced a key that does not verify. A recipient whose
- * daemon has announced none yet is left out: it is sealed the current profile
- * once its key arrives (`deliverToWaitingBoxes`).
- */
-function deliveriesFor(
-  state: SecretState,
-  sign: DeliverySigner,
-  recipients: readonly string[],
-  entries: readonly SecretEntry[],
-): SecretDelivery[] | null {
-  const deliveries: SecretDelivery[] = [];
-  for (const deviceId of recipients) {
-    const box = state.boxes.find((candidate) => candidate.deviceId === deviceId);
-    if (box === undefined || box.deliveryKey === null) continue;
-    const delivery = deliveryFor(state, sign, deviceId, entries);
-    if (delivery === null) return null;
-    deliveries.push(delivery);
-  }
-  return deliveries;
+/** The profiles with `profile` in place of the one with its id. */
+function replacing(
+  profiles: readonly SecretProfile[],
+  profile: SecretProfile,
+): readonly SecretProfile[] {
+  return profiles.map((candidate) => (candidate.id === profile.id ? profile : candidate));
 }
 
 /** The recipients that are still this account's boxes: a deleted box drops out. */
@@ -379,6 +291,7 @@ function newProfileId(): string {
   ).join('');
 }
 
+/** The profiles alone, for a write that seals no delivery. */
 async function readState(
   source: Pick<SecretProfilesSource, 'account' | 'authorize'>,
   signal: AbortSignal,
@@ -389,30 +302,73 @@ async function readState(
   return readSecretState(account, list);
 }
 
+/** The account's connections, or null for an account without box pools, which keeps none. */
+export async function readConnections(
+  source: Pick<SecretProfilesSource, 'authorize'>,
+  signal: AbortSignal,
+): Promise<ConnectionsResponse | null> {
+  try {
+    return await source.authorize(signal, (token) => listConnections(token, signal));
+  } catch (error) {
+    if (isApiError(error) && error.code === 'connections_need_boxes') return null;
+    throw error;
+  }
+}
+
 /**
- * Seals the current profile to every box that receives one and has never been
- * delivered it, once its key verifies: a box added to a profile before its
- * daemon announced a key. Any browser of the account may do it; the delivery
- * version makes a second browser's attempt a refused duplicate.
+ * Reads everything a delivery is composed from, afresh: the profiles, the
+ * boxes and their keys, and the connections, opened where this browser can.
+ */
+export async function readDeliveryState(
+  source: Pick<SecretProfilesSource, 'account' | 'authorize'>,
+  signal: AbortSignal,
+): Promise<DeliveryState | null> {
+  const account = source.account();
+  if (account === null) return null;
+  const [list, connections] = await Promise.all([
+    source.authorize(signal, (token) => listSecretProfiles(token, signal)),
+    readConnections(source, signal),
+  ]);
+  const state = await readSecretState(account, list);
+  const records = connections?.connections ?? [];
+  const { vaultKey, userId } = state;
+  return {
+    ...state,
+    connectionsAvailable: connections !== null,
+    connections: await Promise.all(
+      records.map(async (record) => ({
+        record,
+        secret: vaultKey === null ? null : await openConnection(vaultKey, userId, record),
+      })),
+    ),
+  };
+}
+
+/**
+ * Seals what each box is sent to every box that has never been sealed
+ * anything, once its key verifies and the account gives it something: a box
+ * added to a profile before its daemon announced a key, or one created while
+ * the account had a connection. Any browser of the account may do it; the
+ * delivery version makes a second browser's attempt a refused duplicate.
  */
 export async function deliverToWaitingBoxes(
   source: Pick<SecretProfilesSource, 'account' | 'authorize'>,
   signal: AbortSignal,
 ): Promise<void> {
-  const state = await readState(source, signal);
+  const state = await readDeliveryState(source, signal);
   if (state === null || state.vaultKey === null) return;
-  const waiting = state.boxes.flatMap((box) => {
-    const profile =
-      box.deliveryVersion === 0 ? profileOf(state.view.profiles, box.deviceId) : undefined;
-    return profile !== undefined && state.keys.has(box.deviceId) ? [{ box, profile }] : [];
-  });
+  const contents = contentsOf(state, state.view.profiles);
+  if (contents === null) {
+    logger.warn('secret_waiting_delivery_locked', {});
+    return;
+  }
+  const waiting = waitingBoxes(state, contents);
   if (waiting.length === 0) return;
   const deliveries = await withDeliverySigner(state.account, async (sign) =>
-    waiting.flatMap(({ box, profile }) => {
-      const delivery = deliveryFor(state, sign, box.deviceId, profile.entries);
-      return delivery === null ? [] : [delivery];
-    }),
+    // Every waiting box's key verified, so none is refused here.
+    sealDeliveries(state, sign, waiting, contents),
   );
+  if (deliveries === null || deliveries.length === 0) return;
   await source.authorize(signal, (token) => writeSecretProfiles(token, [], deliveries, signal));
 }
 
@@ -506,12 +462,16 @@ export function createSecretProfiles(source: () => SecretProfilesSource): Secret
 
   const write = async (
     entries: readonly SecretEntry[],
-    run: (state: SecretState, key: CryptoKey, sign: DeliverySigner) => Promise<SecretWriteOutcome>,
+    run: (
+      state: DeliveryState,
+      key: CryptoKey,
+      sign: DeliverySigner,
+    ) => Promise<SecretWriteOutcome>,
   ): Promise<SecretWriteOutcome> => {
     const problem = secretEntriesProblem(entries);
     if (problem !== null) return problem;
     try {
-      const state = await readState(source(), lifetime.signal);
+      const state = await readDeliveryState(source(), lifetime.signal);
       if (state === null || state.vaultKey === null) return 'locked';
       const vaultKey = state.vaultKey;
       return await withDeliverySigner(state.account, (sign) => run(state, vaultKey, sign));
@@ -566,24 +526,31 @@ export function createSecretProfiles(source: () => SecretProfilesSource): Secret
       write(entries, async (state, key, sign) => {
         const profile = state.view.profiles.find((candidate) => candidate.id === profileId);
         if (profile === undefined) return 'stale';
-        const recipients = liveRecipients(state, profile.recipients);
-        const deliveries = deliveriesFor(state, sign, recipients, entries);
-        if (deliveries === null) return 'unverified';
-        const sealed = await sealProfile(key, state.userId, {
-          id: profileId,
+        const next: SecretProfile = {
+          ...profile,
           version: profile.version + 1,
           name,
           entries,
-          recipients,
-        });
-        return send([sealed], deliveries);
+          recipients: liveRecipients(state, profile.recipients),
+        };
+        const contents = contentsOf(state, replacing(state.view.profiles, next));
+        if (contents === null) return 'locked';
+        const deliveries = sealDeliveries(state, sign, next.recipients, contents);
+        if (deliveries === null) return 'unverified';
+        return send([await sealProfile(key, state.userId, next)], deliveries);
       }),
     remove: (profileId) =>
       write([], async (state, _key, sign) => {
         const profile = state.view.profiles.find((candidate) => candidate.id === profileId);
         if (profile === undefined) return 'stale';
-        // Every box it reached is delivered an empty environment in the same step.
-        const deliveries = deliveriesFor(state, sign, profile.recipients, []);
+        // Every box it reached loses its environment in the same step, and
+        // keeps its connections.
+        const contents = contentsOf(
+          state,
+          state.view.profiles.filter((candidate) => candidate.id !== profileId),
+        );
+        if (contents === null) return 'locked';
+        const deliveries = sealDeliveries(state, sign, profile.recipients, contents);
         if (deliveries === null) return 'unverified';
         await source().authorize(lifetime.signal, (token) =>
           deleteSecretProfile(token, profileId, deliveries, lifetime.signal),
@@ -599,31 +566,35 @@ export function createSecretProfiles(source: () => SecretProfilesSource): Secret
             ? null
             : state.view.profiles.find((candidate) => candidate.id === profileId);
         if (after === undefined) return 'stale';
-        const profiles: SealedSecretProfileVersion[] = [];
+        const changed: SecretProfile[] = [];
         if (before !== undefined) {
-          profiles.push(
-            await sealProfile(key, state.userId, {
-              ...before,
-              version: before.version + 1,
-              recipients: liveRecipients(state, before.recipients).filter(
-                (recipient) => recipient !== deviceId,
-              ),
-            }),
-          );
+          changed.push({
+            ...before,
+            version: before.version + 1,
+            recipients: liveRecipients(state, before.recipients).filter(
+              (recipient) => recipient !== deviceId,
+            ),
+          });
         }
         if (after !== null) {
-          profiles.push(
-            await sealProfile(key, state.userId, {
-              ...after,
-              version: after.version + 1,
-              recipients: [...liveRecipients(state, after.recipients), deviceId],
-            }),
-          );
+          changed.push({
+            ...after,
+            version: after.version + 1,
+            recipients: [...liveRecipients(state, after.recipients), deviceId],
+          });
         }
-        // The box's own environment changes now if it can be sealed to; a box
-        // with no key yet is sealed the profile once its key arrives.
-        const deliveries = deliveriesFor(state, sign, [deviceId], after?.entries ?? []);
+        const contents = contentsOf(
+          state,
+          changed.reduce<readonly SecretProfile[]>(replacing, state.view.profiles),
+        );
+        if (contents === null) return 'locked';
+        // The box's own delivery changes now if it can be sealed to; a box
+        // with no key yet is sealed it once its key arrives.
+        const deliveries = sealDeliveries(state, sign, [deviceId], contents);
         if (deliveries === null) return 'unverified';
+        const profiles: SealedSecretProfileVersion[] = await Promise.all(
+          changed.map((profile) => sealProfile(key, state.userId, profile)),
+        );
         return send(profiles, deliveries);
       }),
   };

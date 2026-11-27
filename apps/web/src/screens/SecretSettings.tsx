@@ -39,6 +39,7 @@ const OUTCOME_ERROR: Readonly<Record<Exclude<SecretWriteOutcome, 'saved'>, strin
   invalid_key: 'Names start with a letter or _, then letters, digits or _.',
   duplicate_key: 'Each name appears once.',
   invalid_value: 'A value cannot contain a NUL character.',
+  reserved_key: 'CLAUDE_CODE_OAUTH_TOKEN is set by the Claude Code connection.',
   too_large: 'This profile is larger than 8 KB. Remove or shorten some values.',
   failed: 'Unable to save. Check your connection and try again.',
 };

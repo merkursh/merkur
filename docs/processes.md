@@ -533,15 +533,16 @@ until the host confirms it is gone, and records `stored_at` once the host report
 copied off itself. A password reset
 leaves snapshots alone: a box made from one forgets the identity it carried.
 
-A box's secret profile reaches it over the daemon control link (`docs/security.md`, Secret
-Profiles). After `registered` the daemon sends `secret_key`, its delivery key and the identity
+A box's secret profile and the account's connections reach it as one delivery over the daemon
+control link (`docs/security.md`, Secret Profiles). After `registered` the daemon sends `secret_key`, its delivery key and the identity
 signatures over it, which the server keeps on the `daemons` row once they verify. The server
 sends `secrets`, the latest delivery, its version, and the sealing browser's delegation and
 signature, which the daemon verifies against its own root before opening it, after each
 registration and whenever a
 browser writes a new one (`pushSecretsChanged`, fanned out over the broker as
 `secrets_changed`); the daemon applies a newer one through `merkur-dataplane identity-seal
-open-secrets` and answers `secrets_applied` with the version its shells hold. Which boxes
+open-secrets`, writes the shells' environment and Codex's `~/.codex/auth.json`, and answers
+`secrets_applied` with the version its shells hold. Which boxes
 receive a profile is sealed in the profile, so the server stores ciphertext and delivery
 versions and nothing that chooses a recipient. Each change publishes `secrets-changed` on the
 browser event stream, which is how a browser learns that a new box's key arrived and seals its
