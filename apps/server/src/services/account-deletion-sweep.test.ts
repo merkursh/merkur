@@ -17,7 +17,7 @@ import {
   verifiedLogin,
 } from './auth-service-fixture';
 import { BoxHostError, type BoxHostService, BoxHostServiceTag } from './box-host-service';
-import { NO_CONNECTOR_JOBS } from './box-host-test-fixture';
+import { insertTestBoxHosts, NO_CONNECTOR_JOBS } from './box-host-test-fixture';
 import { drainBoxRemovalsEffect } from './box-removal';
 import { createDeviceService, DeviceServiceTag } from './device-service';
 
@@ -44,6 +44,8 @@ async function insertBox(userId: string) {
       box_id: 'owned-box',
     })
     .execute();
+  // A box names the host it lives on, which `box_hosts` must hold.
+  await insertTestBoxHosts(db, ['host-a']);
   await db
     .insertInto('boxes')
     .values({ id: 'owned-box', host_id: 'host-a', size: 'small', created_at: 0 })

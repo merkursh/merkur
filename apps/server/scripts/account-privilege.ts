@@ -1,3 +1,4 @@
+import '@merkur/shared/e2e-wasm-bun';
 /**
  * Makes one account unlimited, or ordinary again: `users.privileged_at`, which lifts the plan's
  * limits (machines, box pools, snapshots, connector jobs a day) and refuses every purchase.

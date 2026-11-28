@@ -464,17 +464,18 @@ test('a file Biome cannot parse, or does not lint, leaves the run unverified', a
   try {
     writeFileSync(path.join(root, 'broken.ts'), 'export const x = (;\n');
     writeFileSync(path.join(root, 'fine.ts'), 'export const x = 1;\n');
-    writeFileSync(path.join(root, 'notes.md'), 'prose\n');
+    // A file type Biome reads no language from: since Biome 2.6 that excludes Markdown.
+    writeFileSync(path.join(root, 'notes.txt'), 'prose\n');
 
     expect(await lintFiles(biomeBinary(), root, ['fine.ts'])).toEqual([]);
     await expect(lintFiles(biomeBinary(), root, ['fine.ts', 'broken.ts'])).rejects.toThrow(
       'biome could not lint broken.ts: parse:',
     );
-    await expect(lintFiles(biomeBinary(), root, ['fine.ts', 'notes.md'])).rejects.toThrow(
+    await expect(lintFiles(biomeBinary(), root, ['fine.ts', 'notes.txt'])).rejects.toThrow(
       'biome linted 1 of the 2 files it was given',
     );
     await expect(lintFiles(biomeBinary(), root, ['fine.ts', 'gone.ts'])).rejects.toThrow(
-      'gone.ts: internalError/io: No such file or directory',
+      'biome could not lint gone.ts: fs/cantRead',
     );
   } finally {
     rmSync(root, { recursive: true, force: true });

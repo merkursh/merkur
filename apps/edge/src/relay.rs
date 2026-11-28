@@ -658,9 +658,12 @@ async fn read_routing_preface(
     ),
     PrefaceError,
 > {
-    let (send, mut recv) = connection.accept_bi().await.map_err(|e| match e {
-        wtransport::error::ConnectionError::ApplicationClosed(_) => PrefaceError::Released,
-        e => PrefaceError::Invalid(format!("no preface stream: {e}")),
+    let (send, mut recv) = connection.accept_bi().await.map_err(|e| {
+        if matches!(e, wtransport::error::ConnectionError::ApplicationClosed(_)) {
+            PrefaceError::Released
+        } else {
+            PrefaceError::Invalid(format!("no preface stream: {e}"))
+        }
     })?;
     let preface = read_preface_record(&mut recv)
         .await

@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 
 import { isPlanApproval, recordPlanApproval } from './guards/plan-gate';
@@ -88,6 +88,66 @@ export function lintableFiles(
     .filter((file, index, all) => all.indexOf(file) === index && exists(file));
 }
 
+/**
+ * The repository a checkout belongs to: its `.git` directory, or for a worktree the common
+ * directory its `.git` file's `gitdir` names in `commondir`. `null` for no checkout.
+ */
+export function commonGitDir(
+  root: string,
+  read: (file: string) => string = (file) => readFileSync(file, 'utf8'),
+  isDirectory: (candidate: string) => boolean = (candidate) =>
+    statSync(candidate, { throwIfNoEntry: false })?.isDirectory() === true,
+  exists: (candidate: string) => boolean = existsSync,
+): string | null {
+  const dotGit = path.join(root, '.git');
+  if (isDirectory(dotGit)) return dotGit;
+  if (!exists(dotGit)) return null;
+  const gitdir = /^gitdir: (.+)$/m.exec(read(dotGit))?.[1]?.trim();
+  if (gitdir === undefined) return null;
+  const worktree = path.resolve(root, gitdir);
+  const commondir = path.join(worktree, 'commondir');
+  if (!exists(commondir)) return null;
+  return path.resolve(worktree, read(commondir).trim());
+}
+
+/**
+ * Where `directory`'s edits are linted from: its own checkout's root when that checkout is of
+ * the session's repository, which a sibling worktree is; another repository's files, or a
+ * directory under no checkout, are not this hook's to rewrite.
+ */
+export function sameRepositoryRoot(
+  sessionRoot: string,
+  find: (directory: string) => string | null = findRepoRoot,
+  common: (root: string) => string | null = commonGitDir,
+): (directory: string) => string | null {
+  const repository = common(sessionRoot);
+  return (directory) => {
+    const root = find(directory);
+    if (root === null || repository === null) return null;
+    return root === sessionRoot || common(root) === repository ? root : null;
+  };
+}
+
+/**
+ * The edited files grouped under the checkout each belongs to. A session in one checkout edits
+ * files of a sibling worktree, and Biome refuses a path outside the root it runs from, so every
+ * group runs that checkout's own Biome from its own root. A file under no checkout is not linted.
+ */
+export function filesByRoot(
+  files: readonly string[],
+  rootOf: (directory: string) => string | null = findRepoRoot,
+): Map<string, string[]> {
+  const groups = new Map<string, string[]>();
+  for (const file of files) {
+    const root = rootOf(path.dirname(file));
+    if (root === null) continue;
+    const group = groups.get(root);
+    if (group === undefined) groups.set(root, [file]);
+    else group.push(file);
+  }
+  return groups;
+}
+
 export interface FindingsEmission {
   readonly stdout: string | null;
   readonly stderr: string | null;
@@ -169,8 +229,15 @@ if (import.meta.main) {
     recordEdits(input.sessionId, edited);
     const files = lintableFiles(edited, input.cwd);
     if (files.length === 0) return 0;
-    const findings = runBiome(root, files);
-    if (findings === null) return 0;
+    const groups = filesByRoot(files, sameRepositoryRoot(root));
+    const reports = [...groups].flatMap(([checkout, group]) => {
+      const report = runBiome(checkout, group);
+      if (report === null) return [];
+      // Paths are relative to their own checkout, so two worktrees' reports name theirs.
+      return [groups.size > 1 ? `In ${checkout}:\n${report}` : report];
+    });
+    if (reports.length === 0) return 0;
+    const findings = reports.join('\n\n');
     const emission = emissionFor(detectHarness(), findings);
     if (emission.stdout !== null) writeStdout(emission.stdout);
     if (emission.stderr !== null) process.stderr.write(`${emission.stderr}\n`);

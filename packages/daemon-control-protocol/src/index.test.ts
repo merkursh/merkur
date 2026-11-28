@@ -576,7 +576,7 @@ describe('daemon control protocol v1', () => {
     }
     // Unreadable deliveries are told apart from a broken link, so the daemon
     // can refuse them on their own.
-    const unreadable = { type: 'secrets_unreadable', version: 1 };
+    const unreadable = { type: 'secrets_unreadable', version: 1 } as const;
     for (const sealed of [
       Buffer.alloc(1_568 + 15, 5).toString('base64url'),
       Buffer.alloc(1_568 + 17 + SECRET_DELIVERY_PLAINTEXT_MAX_BYTES, 5).toString('base64url'),

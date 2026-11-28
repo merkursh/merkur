@@ -182,13 +182,11 @@ pub fn seal_secret_delivery(
     let cipher = crate::transport_cipher(&key)
         .map_err(|_unresolved| SecretDeliveryError::Crypto(SessionCryptoError::Kdf))?;
     let mut sealed = vec![0; ML_KEM_CIPHERTEXT_BYTES + plaintext.len() + SECRET_DELIVERY_TAG_BYTES];
-    sealed[..ML_KEM_CIPHERTEXT_BYTES].copy_from_slice(&ciphertext);
-    cipher.encrypt(
-        0,
-        &associated_data(&names),
-        plaintext,
-        &mut sealed[ML_KEM_CIPHERTEXT_BYTES..],
-    );
+    let (head, body) = sealed
+        .split_first_chunk_mut::<ML_KEM_CIPHERTEXT_BYTES>()
+        .ok_or(SecretDeliveryError::Length)?;
+    *head = ciphertext;
+    cipher.encrypt(0, &associated_data(&names), plaintext, body);
     Ok(sealed)
 }
 
@@ -244,8 +242,10 @@ impl SecretDeliveryKey {
             return Err(SecretDeliveryError::Length);
         }
         let names = names(daemon_id, version)?;
-        let mut ciphertext = [0; ML_KEM_CIPHERTEXT_BYTES];
-        ciphertext.copy_from_slice(&sealed[..ML_KEM_CIPHERTEXT_BYTES]);
+        let (ciphertext, body) = sealed
+            .split_first_chunk::<ML_KEM_CIPHERTEXT_BYTES>()
+            .ok_or(SecretDeliveryError::Length)?;
+        let ciphertext = *ciphertext;
         let private_key = MlKem1024PrivateKey::from(&*self.decapsulation_key);
         let kem_ciphertext = MlKem1024Ciphertext::from(ciphertext);
         let shared_secret = Zeroizing::new(mlkem1024::decapsulate(&private_key, &kem_ciphertext));
@@ -256,7 +256,6 @@ impl SecretDeliveryKey {
             .map_err(|_unresolved| SecretDeliveryError::Crypto(SessionCryptoError::Kdf))?;
         // The whole sealed length, so the native cipher decrypts in place rather
         // than through a copy of its own that it frees unwiped.
-        let body = &sealed[ML_KEM_CIPHERTEXT_BYTES..];
         let mut plaintext = Zeroizing::new(vec![0; body.len()]);
         cipher
             .decrypt(0, &associated_data(&names), body, &mut plaintext)

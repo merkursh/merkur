@@ -1,3 +1,4 @@
+import '@merkur/shared/e2e-wasm-bun';
 /**
  * Prints the bearer token a box host accepts, for its `BOXD_API_TOKEN`.
  *

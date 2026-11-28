@@ -76,7 +76,12 @@ async function prepareVault() {
   );
   root.free();
   delegate.free();
-  await saveBrowserDelegation('user', publicKey, certificate, delegateSeed);
+  // A secret-profile key of the kind sign-in stores beside the delegation.
+  const secretKey = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, [
+    'encrypt',
+    'decrypt',
+  ]);
+  await saveBrowserDelegation('user', publicKey, certificate, delegateSeed, secretKey);
   delegateSeed.fill(0);
   const db = await new Promise<IDBDatabase>((resolve, reject) => {
     // At the version saveBrowserDelegation created it with.
@@ -90,6 +95,7 @@ async function prepareVault() {
   // readonly snapshot.
   const stored = (await request(read.get('active'))) as {
     wrappingKey: CryptoKey;
+    secretKey: CryptoKey;
     delegation: {
       rootPublicKey: string;
       certificate: UserDelegationCertificate;
@@ -123,7 +129,7 @@ async function prepareVault() {
   aad.fill(0);
   nonce.fill(0);
 
-  return { initialized, publicKey, db, key, record, wrongRecord };
+  return { initialized, publicKey, db, key, secretKey: stored.secretKey, record, wrongRecord };
 }
 
 export async function run() {
@@ -167,7 +173,9 @@ async function resetVault(kind: Kind, fixture: Fixture): Promise<void> {
   const delegation = kind === 'wrong-seed' ? fixture.wrongRecord : fixture.record;
   // An orphan is a delegation stored without the key that opens it.
   if (kind === 'orphan') store.put({ delegation }, 'active');
-  else if (kind !== 'empty') store.put({ wrappingKey: fixture.key, delegation }, 'active');
+  else if (kind !== 'empty') {
+    store.put({ wrappingKey: fixture.key, secretKey: fixture.secretKey, delegation }, 'active');
+  }
   await complete(tx);
 }
 

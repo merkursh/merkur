@@ -805,14 +805,15 @@ fn issuance_failure(error: &AccountError) -> Event<'static> {
 /// One whose carrier is gone waits for nothing: `deliver` drops it as stale,
 /// and its lease returns to the lane every carrier's readers share.
 fn admits(session: &Session, carriers: &HashMap<ConnId, Carrier>, inbound: &Inbound) -> bool {
-    match inbound {
-        Inbound::Reliable {
-            conn,
-            channel: merkur_wire::protocol::CHANNEL_CTRL,
-            ..
-        } => !carriers.contains_key(conn) || session.admits_control(*conn),
-        _ => true,
-    }
+    let Inbound::Reliable {
+        conn,
+        channel: merkur_wire::protocol::CHANNEL_CTRL,
+        ..
+    } = inbound
+    else {
+        return true;
+    };
+    !carriers.contains_key(conn) || session.admits_control(*conn)
 }
 
 /// Hands one control delivery to the session. Its ingress lease comes back

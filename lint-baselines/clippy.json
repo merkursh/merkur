@@ -122,9 +122,6 @@
     "apps/daemon/dataplane/src/geometry.rs": {
       "clippy::let_underscore_must_use": 1
     },
-    "apps/daemon/dataplane/src/identity_cli.rs": {
-      "clippy::map_err_ignore": 3
-    },
     "apps/daemon/dataplane/src/identity_signer.rs": {
       "clippy::let_underscore_must_use": 2,
       "clippy::map_err_ignore": 2,
@@ -846,7 +843,7 @@
     "packages/merkur-e2e/src/hybrid.rs": {
       "clippy::expect_used": 4,
       "clippy::indexing_slicing": 7,
-      "clippy::map_err_ignore": 13,
+      "clippy::map_err_ignore": 11,
       "clippy::wildcard_enum_match_arm": 1
     },
     "packages/merkur-e2e/src/identity.rs": {

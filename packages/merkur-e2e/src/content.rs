@@ -257,7 +257,7 @@ fn direction_seed(
 ) -> Result<Zeroizing<[u8; 64]>, NoiseError> {
     let mut seed = Zeroizing::new([0; 64]);
     hkdf_sha512(epoch, key)
-        .map_err(|_| NoiseError::Params)?
+        .map_err(|_kdf| NoiseError::Params)?
         .expand_multi_info(&[SEED_INFO, &[direction]], &mut *seed)
         .map_err(|_| NoiseError::Params)?;
     Ok(seed)

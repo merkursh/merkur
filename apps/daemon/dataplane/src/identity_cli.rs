@@ -61,7 +61,7 @@ fn execute(
                     "p256_public_key": URL_SAFE_NO_PAD.encode(custody.p256_public_key()),
                 }),
             )
-            .map_err(|_| SealError::InvalidMaterial)?;
+            .map_err(std::io::Error::from)?;
         }
         ["inspect"] => {
             let custody = identity_seal::open(&read_seal(input)?)?;
@@ -72,25 +72,25 @@ fn execute(
                     "p256_public_key": URL_SAFE_NO_PAD.encode(custody.p256_public_key()),
                 }),
             )
-            .map_err(|_| SealError::InvalidMaterial)?;
+            .map_err(std::io::Error::from)?;
         }
         ["secret-key", daemon_id] => {
             let custody = identity_seal::open(&read_seal(input)?)?;
             let key = delivery_key(&*custody)?;
             let statement =
                 merkur_e2e::secret_delivery_key_statement(daemon_id, key.encapsulation_key())
-                    .map_err(|_| SealError::InvalidMaterial)?;
+                    .map_err(|_unnameable| SealError::InvalidMaterial)?;
             let mut randomness = [0u8; merkur_e2e::DAEMON_IDENTITY_SIGNING_RANDOM_BYTES];
             SystemRandom::new()
                 .fill(&mut randomness)
-                .map_err(|_| SealError::Crypto)?;
+                .map_err(|_unspecified| SealError::Crypto)?;
             let signature = custody
                 .sign_with_context(
                     merkur_e2e::SECRET_DELIVERY_KEY_CONTEXT,
                     &statement,
                     randomness,
                 )
-                .map_err(|_| SealError::Crypto)?;
+                .map_err(|_unsigned| SealError::Crypto)?;
             let p256_signature = custody.sign_p256(&merkur_e2e::daemon_p256_digest(
                 merkur_e2e::SECRET_DELIVERY_KEY_CONTEXT,
                 &statement,
@@ -103,10 +103,12 @@ fn execute(
                     "p256Signature": URL_SAFE_NO_PAD.encode(p256_signature),
                 }),
             )
-            .map_err(|_| SealError::InvalidMaterial)?;
+            .map_err(std::io::Error::from)?;
         }
         ["open-secrets", daemon_id, version] => {
-            let version: u64 = version.parse().map_err(|_| SealError::InvalidMaterial)?;
+            let version: u64 = version
+                .parse()
+                .map_err(|_not_a_version| SealError::InvalidMaterial)?;
             let mut bytes = Zeroizing::new(Vec::new());
             input
                 .take(OPEN_SECRETS_INPUT_MAX_BYTES as u64 + 1)
@@ -115,18 +117,21 @@ fn execute(
                 return Err(SealError::InvalidMaterial);
             }
             let request: OpenSecretsRequest =
-                serde_json::from_slice(&bytes).map_err(|_| SealError::InvalidMaterial)?;
+                serde_json::from_slice(&bytes).map_err(|_malformed| SealError::InvalidMaterial)?;
             let sealed = URL_SAFE_NO_PAD
                 .decode(&request.sealed)
-                .map_err(|_| SealError::InvalidMaterial)?;
+                .map_err(|_not_base64url| SealError::InvalidMaterial)?;
             let custody = identity_seal::open(&request.seal)?;
             let key = delivery_key(&*custody)?;
             let plaintext = key
                 .open(&sealed, daemon_id, version)
-                .map_err(|_| SealError::Crypto)?;
+                .map_err(|_unopened| SealError::Crypto)?;
+            // Written from the wiped buffer itself: a `json!` value would hold an unwiped copy.
+            // base64url needs no JSON escaping.
             let encoded = Zeroizing::new(URL_SAFE_NO_PAD.encode(&*plaintext));
-            serde_json::to_writer(&mut *output, &serde_json::json!({ "plaintext": &*encoded }))
-                .map_err(|_| SealError::InvalidMaterial)?;
+            output.write_all(b"{\"plaintext\":\"")?;
+            output.write_all(encoded.as_bytes())?;
+            output.write_all(b"\"}")?;
         }
         _ => return Err(SealError::InvalidMaterial),
     }
@@ -148,7 +153,7 @@ fn read_seal(input: &mut impl Read) -> Result<IdentitySealWire, SealError> {
     if bytes.len() > 12_288 {
         return Err(SealError::InvalidMaterial);
     }
-    serde_json::from_slice(&bytes).map_err(|_| SealError::InvalidMaterial)
+    serde_json::from_slice(&bytes).map_err(|_malformed| SealError::InvalidMaterial)
 }
 
 /// The daemon's secret delivery key, expanded from 64 bytes its custody
@@ -158,7 +163,7 @@ fn delivery_key(custody: &dyn KeyCustody) -> Result<merkur_e2e::SecretDeliveryKe
     let mut seed = Zeroizing::new([0u8; 64]);
     seed[..32].copy_from_slice(&*custody.derive_storage_key(SECRET_DELIVERY_SALT, &[b"d"])?);
     seed[32..].copy_from_slice(&*custody.derive_storage_key(SECRET_DELIVERY_SALT, &[b"z"])?);
-    merkur_e2e::SecretDeliveryKey::from_seed(&mut *seed).map_err(|_| SealError::Crypto)
+    merkur_e2e::SecretDeliveryKey::from_seed(&mut *seed).map_err(|_unexpanded| SealError::Crypto)
 }
 
 #[cfg(test)]

@@ -3,11 +3,79 @@ import { expect, test } from 'bun:test';
 import type { HookInput } from './hook-io';
 import {
   biomeFindings,
+  commonGitDir,
   editedFilesOf,
   emissionFor,
+  filesByRoot,
   lintableFiles,
   parseApplyPatchPaths,
+  sameRepositoryRoot,
 } from './post-tool-use';
+
+test("a worktree's repository is the common directory its .git file names", () => {
+  const files = new Map([
+    ['/work/repo-branch/.git', 'gitdir: /work/repo/.git/worktrees/repo-branch\n'],
+    ['/work/repo/.git/worktrees/repo-branch/commondir', '../..\n'],
+  ]);
+  const read = (file: string) => {
+    const contents = files.get(file);
+    if (contents === undefined) throw new Error(`no ${file}`);
+    return contents;
+  };
+  const isDirectory = (candidate: string) => candidate === '/work/repo/.git';
+  const exists = (candidate: string) => files.has(candidate);
+  expect(commonGitDir('/work/repo', read, isDirectory, exists)).toBe('/work/repo/.git');
+  expect(commonGitDir('/work/repo-branch', read, isDirectory, exists)).toBe('/work/repo/.git');
+  expect(commonGitDir('/home', read, isDirectory, exists)).toBeNull();
+});
+
+test("only checkouts of the session's repository are linted", () => {
+  const roots = new Map([
+    ['/work/repo/src', '/work/repo'],
+    ['/work/repo-branch/apps', '/work/repo-branch'],
+    ['/work/other/src', '/work/other'],
+    ['/home/notes', '/home'],
+  ]);
+  const common = new Map([
+    ['/work/repo', '/work/repo/.git'],
+    ['/work/repo-branch', '/work/repo/.git'],
+    ['/work/other', '/work/other/.git'],
+  ]);
+  const rootOf = sameRepositoryRoot(
+    '/work/repo',
+    (directory) => roots.get(directory) ?? null,
+    (root) => common.get(root) ?? null,
+  );
+  expect(rootOf('/work/repo/src')).toBe('/work/repo');
+  expect(rootOf('/work/repo-branch/apps')).toBe('/work/repo-branch');
+  expect(rootOf('/work/other/src')).toBeNull();
+  expect(rootOf('/home/notes')).toBeNull();
+});
+
+test('edits in a sibling worktree are linted from that worktree, not the session checkout', () => {
+  const roots = new Map([
+    ['/work/repo/src', '/work/repo'],
+    ['/work/repo/scripts', '/work/repo'],
+    ['/work/repo-branch/apps', '/work/repo-branch'],
+  ]);
+  const rootOf = (directory: string) => roots.get(directory) ?? null;
+  expect(
+    filesByRoot(
+      [
+        '/work/repo/src/a.ts',
+        '/work/repo-branch/apps/b.ts',
+        '/work/repo/scripts/c.ts',
+        '/elsewhere/d.ts',
+      ],
+      rootOf,
+    ),
+  ).toEqual(
+    new Map([
+      ['/work/repo', ['/work/repo/src/a.ts', '/work/repo/scripts/c.ts']],
+      ['/work/repo-branch', ['/work/repo-branch/apps/b.ts']],
+    ]),
+  );
+});
 
 function input(toolName: string, toolInput: Record<string, unknown>): HookInput {
   return {

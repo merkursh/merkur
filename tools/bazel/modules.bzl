@@ -650,6 +650,7 @@ MODULES = {
             ":src/services/billing-test-fixture.ts.module",
         ],
         "scripts/account-privilege.ts": [
+            "//packages/shared:src/e2e-wasm-bun.ts.module",
             ":package.json.module",
             ":scripts/tsconfig.json.module",
             ":src/db/client.ts.module",

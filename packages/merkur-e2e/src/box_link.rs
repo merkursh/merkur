@@ -220,9 +220,12 @@ pub fn verify_box_host_link_key(
         &transcript,
         signature,
     )
-    .map_err(|error| match error {
-        SessionCryptoError::InvalidMlDsaSignature => BoxLinkError::Uncertified,
-        other => BoxLinkError::Crypto(other),
+    .map_err(|error| {
+        if error == SessionCryptoError::InvalidMlDsaSignature {
+            BoxLinkError::Uncertified
+        } else {
+            BoxLinkError::Crypto(error)
+        }
     })
 }
 

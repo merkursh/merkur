@@ -223,6 +223,7 @@ test_suite(
         "//apps/edge:relay_profile_unit",
         "//apps/edge:unit",
         "//apps/server:test",
+        "//apps/web:build_test",
         "//apps/web:test",
         "//packages/auth:test",
         "//packages/config:test",

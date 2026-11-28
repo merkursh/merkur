@@ -8,6 +8,9 @@ package(default_visibility = ["//visibility:public"])
 
 package_files()
 
+# Tests of the build configuration, which run under Bun's own conditions (`build_test` below).
+BUILD_TESTS = ["uno.config.test.ts"]
+
 # The terminal fonts, which the terminal crate embeds in its tests and atlas profile, and the
 # subset manifest beside them, which the font tests and the display benchmarks read.
 filegroup(
@@ -54,6 +57,13 @@ bun_test_files(
     files = {"src/terminal/fonts.test.ts": {"data": [":fonts"]}},
     tests = glob(
         ["**/*.test.ts"],
-        exclude = IGNORED,
+        exclude = IGNORED + BUILD_TESTS,
     ),
+)
+
+# The build's own configuration, which Vite loads in Bun, never in a browser: under `browser`
+# UnoCSS's JSX transformer resolves `oxc-parser` to a WebAssembly build no install carries.
+bun_test_files(
+    name = "build_test",
+    tests = BUILD_TESTS,
 )

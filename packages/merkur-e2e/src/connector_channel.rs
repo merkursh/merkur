@@ -660,10 +660,9 @@ mod tests {
     }
 
     #[test]
-    fn names_and_keys_are_checked_before_a_channel_exists() {
+    fn names_are_checked_before_a_channel_exists() {
         let host = host();
         let long = "x".repeat(CONNECTOR_NAME_MAX_BYTES + 1);
-        let longest = "x".repeat(CONNECTOR_NAME_MAX_BYTES);
         let refused = [
             (
                 ConnectorNames {
@@ -749,6 +748,12 @@ mod tests {
                 Some(ConnectorChannelError::Name(field))
             );
         }
+    }
+
+    #[test]
+    fn the_longest_names_still_open_a_channel() {
+        let host = host();
+        let longest = "x".repeat(CONNECTOR_NAME_MAX_BYTES);
         let largest = ConnectorNames {
             job_id: &longest,
             host_id: &longest,
@@ -766,7 +771,12 @@ mod tests {
             &**accepted.open(&browser.seal(b"refresh").unwrap()).unwrap(),
             b"refresh"
         );
+    }
 
+    #[test]
+    fn keys_and_ciphertexts_are_checked_before_a_channel_exists() {
+        let host = host();
+        let ciphertext = *request(&host).ciphertext();
         assert!(matches!(
             ConnectorChannelRequest::new(&[0; 12], &NAMES, [3; 32]),
             Err(ConnectorChannelError::Crypto(_))

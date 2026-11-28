@@ -159,9 +159,9 @@ pub fn seal_secret_delivery(
 ) -> Result<Vec<u8>, JsError> {
     let copied: Result<[u8; merkur_e2e::ML_KEM_ENCAPS_RANDOM_BYTES], _> = (*randomness).try_into();
     randomness.zeroize();
-    let randomness = Zeroizing::new(
-        copied.map_err(|_| JsError::new("secret delivery randomness must be exactly 32 bytes"))?,
-    );
+    let randomness = Zeroizing::new(copied.map_err(|_wrong_length| {
+        JsError::new("secret delivery randomness must be exactly 32 bytes")
+    })?);
     merkur_e2e::seal_secret_delivery(
         encapsulation_key,
         daemon_id,

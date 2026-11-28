@@ -118,6 +118,30 @@ fn authenticating() -> Harness {
     authenticating_with(None, false).0
 }
 
+/// Flight 1 and the carrier it rode: on signaling a signaling record, on the direct dial a
+/// handshake record in the clear on that connection's own writer.
+fn flight_one(
+    action: &Action,
+    signaling: ConnId,
+    direct_dial: Option<ConnId>,
+) -> Option<(&ConnId, &Vec<u8>)> {
+    if let Action::SendReliable {
+        conn,
+        channel: CHANNEL_SIGNALING,
+        payload,
+    } = action
+        && *conn == signaling
+    {
+        return Some((conn, payload));
+    }
+    if let Action::SendProof { conn, payload } = action
+        && Some(*conn) == direct_dial
+    {
+        return Some((conn, payload));
+    }
+    None
+}
+
 /// [`authenticating`] for a page that kept `direct` for the daemon, and the
 /// dial to it that leaves beside the issuance request; with `direct_first`,
 /// that dial connects first and carries flight 1.
@@ -200,17 +224,8 @@ fn authenticating_with(
     session.handle(NOW + 5, Event::Connected(first), &mut entropy);
     let actions = drain(&mut session);
     assert_eq!(actions.len(), 2, "{actions:?}");
-    // On signaling it is a signaling record; on the direct dial, a handshake
-    // record in the clear on that connection's own writer.
-    let (carrier, payload) = match &actions[0] {
-        Action::SendReliable {
-            conn,
-            channel: CHANNEL_SIGNALING,
-            payload,
-        } if *conn == signaling => (conn, payload),
-        Action::SendProof { conn, payload } if Some(*conn) == direct_dial => (conn, payload),
-        _ => panic!("flight 1 first: {actions:?}"),
-    };
+    let (carrier, payload) = flight_one(&actions[0], signaling, direct_dial)
+        .unwrap_or_else(|| panic!("flight 1 first: {actions:?}"));
     assert_eq!(*carrier, first, "flight 1 rides the first carrier up");
     let flight = ClientSignal::parse(payload).expect("flight 1");
     assert_eq!(actions[1], Action::Status(Status::Authenticating));

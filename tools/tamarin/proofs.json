@@ -247,8 +247,8 @@
         }
       ],
       "followed": {
-        "sha256": "393c70717d3c504b5c02ed8680ec5b39557491be140ede8d37b5876b2d942a89",
-        "basis": "The session purpose rides the server's session_start offer and the pending request tuple, never the capability, the request transcript, the KDF inputs or any signed or MACed message; the dataplane only gates which terminal channels an authenticated peer reaches and refuses an authentication whose node holds a peer of the other purpose. Genesis, rebind and their receiver checks are unchanged."
+        "sha256": "0f5ae2249bc8ade5d618e71b3bf30dceb88514c8406790f1502530c6177ff892",
+        "basis": "Lint and test fixes only: named error discards, wildcard arms rewritten as equality or if-let with every branch kept, secret delivery buffers split with checked splits producing the same bytes, a test split in three, and the native driver's control admission unchanged. No transcript, derivation, MAC, message or receiver check changes."
       }
     },
     "merkur_rebind.spthy": {
