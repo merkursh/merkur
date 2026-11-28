@@ -1,0 +1,67 @@
+Security-Review-Diff: sha256:8d594b1693a56bd244bc5ec92fdce078d4cd01efea7872cc246d3898ca99d70e
+
+# Re-review: client session tunnel messages (step4d2b)
+
+Read-only.
+
+## Verdict
+
+**Ready to commit.** SF1, SF2, N1 and N3 are fixed, and the four original checks still hold. The
+only gap left is N2, a test of the flag's reset across `publish` or a new genesis. I recommend
+adding it for a security-review path, but it does not block.
+
+## SF1: fixed
+
+`Action::TunnelReady { ready, flows }` takes `self.flows()` in the same step that opens the frame.
+The arm requires the keys, so the "first of this Noise session" flag is never spent without them.
+`Output::TunnelReady` carries the pair through the native driver, and `Flows::ready` refuses a
+handle that went stale in transit (`!is_live()`).
+
+`FlowHandle` gains `PartialEq`/`Eq` by session identity, which `Action`'s derives need, and an
+opaque `Debug` that shows liveness only and no key material. That is right for a type that now
+appears in host outputs and in test assertions.
+
+## SF2: fixed
+
+A valid `TUNNEL_SUPERSEDED` (stream, CTRL, tunnel purpose, empty body) calls
+`fail(now_ms, CloseReason::Superseded)`. That is the existing terminal path:
+- recovery ends as `OwnerCancelled`;
+- the candidate is cancelled, the lanes close, and held dials are released;
+- `Phase::Closed` is set, and queued I/O other than host outputs and closes is dropped.
+
+So no issuance, resume or dial can follow. The test checks this after a carrier loss. `handle()`
+returns at once on a closed session, and `fail` is idempotent.
+
+The host sees `Status::Closed(Superseded)`, and the native driver ends its loop on any
+`Status::Closed`. The relay cannot trigger it: the message is sealed on CTRL. A hostile daemon can
+only close its own session.
+
+## N1 and N3: fixed
+
+- `flows()` returns `None` unless the purpose is tunnel, and `release_flows` returns `false`
+  unless it is. A test covers the terminal refusal.
+- The TUI prints `highest` and `held` as strings.
+
+## The original four checks: unchanged and still true
+
+- **The flag resets only at a takeover.** It is cleared at the three places that replace
+  `established.transport` (genesis, a promoting reconciliation, `publish`) and nowhere else.
+  The daemon sends its copies on interactive lanes that the client claims after the switch.
+- **A terminal session emits nothing.** Both arms are gated on stream, CTRL and tunnel purpose,
+  and the frames are consumed.
+- **`flows()` gives only the current, tunnel transport's keys.**
+- **`release_flows` can frame only `FLOW_RELEASE`** over a canonical `FlowSet`.
+
+## Notes
+
+- **N2 (still open).** Add a test that a session, after `publish` or a second genesis, takes the
+  next `TUNNEL_READY` again. The reset sites are correct today, and only a test keeps them so.
+- **N4.** The agent commit must treat `Closed(Superseded)` as final: no host-level reconnect loop,
+  because §13.6 says the client does not authenticate again on its own. Owner `connect()` after
+  it is still allowed, and correct for an explicit user action.
+
+---
+
+## Resolution (author)
+
+Ready. N2 added: `a_tunnel_session_takes_the_first_tunnel_ready_of_each_noise_session` (recovery tests) drives a rebind to publish and asserts the successor's TUNNEL_READY is taken with the successor's keys while the first handle has retired. N4 carried to the agent commit: `Closed(Superseded)` is final, no host-level reconnect loop.
