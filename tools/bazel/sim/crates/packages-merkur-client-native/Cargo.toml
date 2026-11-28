@@ -18,6 +18,8 @@ socket2 = { version = "0.6" }
 libc = { version = "0.2" }
 merkur-authorization = { path = "../packages-merkur-authorization", "default-features" = false, features = ["std"] }
 merkur-client = { path = "../packages-merkur-client", "default-features" = false, features = ["std"] }
+merkur-e2e = { path = "../packages-merkur-e2e", "default-features" = false, features = ["std"] }
+merkur-tunnel = { path = "../packages-merkur-tunnel", "default-features" = false, features = [] }
 merkur-edge-protocol = { path = "../packages-merkur-edge-protocol", "default-features" = false, features = [] }
 merkur-wire = { path = "../packages-merkur-wire", "default-features" = false, features = ["std"] }
 term-wasm = { path = "../packages-term-wasm", "default-features" = false, features = [] }

@@ -17,6 +17,7 @@ const DEVICE_KEYS = [
   'lastSeen',
   'version',
   'identitySealBackend',
+  'box',
 ] as const;
 
 /** Account capacity, including approved links that have not completed yet. */
@@ -88,7 +89,8 @@ export function isDevice(value: unknown): value is Device {
       status === DEVICE_STATUS_OFFLINE) &&
     hasValidLastSeen &&
     hasValidVersion &&
-    isDaemonIdentitySealBackend(value.identitySealBackend)
+    isDaemonIdentitySealBackend(value.identitySealBackend) &&
+    (value.box === true || value.box === false)
   );
 }
 

@@ -653,6 +653,8 @@ impl ClientSession {
                 *self.metadata = record.unwrap_or_default();
                 25
             }
+            // A browser's session is a terminal session, which is told no box listeners.
+            Action::Ports(_) => 0,
             Action::Observation(value) => {
                 *self.metadata = serde_json::to_string(&value).expect("measurement projection");
                 19

@@ -94,6 +94,12 @@ export interface DaemonEnvironment {
    * a keepalive and a punch landing in time".
    */
   readonly publicWebtransportEndpoint: string | null;
+  /**
+   * The socket a box's `merkur-port-watch` serves its user's TCP listeners on, or `null` off a
+   * box. Environment for the same reason as the endpoint above: it describes the host the
+   * daemon runs on, which a box host's unit states.
+   */
+  readonly portsSocket: string | null;
 }
 
 export class DaemonConfigError extends Data.TaggedError('DaemonConfigError')<{
@@ -126,11 +132,15 @@ export const DaemonEnvironmentLive = Layer.effect(
       // optional candidate is strictly worse than one that relays.
       Config.orElse(() => Config.succeed(null)),
     );
+    const portsSocket = yield* Config.NonEmptyString('MERKUR_PORTS_SOCKET').pipe(
+      Config.orElse(() => Config.succeed(null)),
+    );
     return {
       home,
       configPath: daemonConfigPathForHome(home),
       launchAgentPath: launchAgentPathForHome(home),
       publicWebtransportEndpoint,
+      portsSocket,
     } satisfies DaemonEnvironment;
   }),
 );

@@ -34,7 +34,7 @@ test('functional CI selects every correctness spec while the default retains lat
   const functional = all[1];
   if (functional === undefined) throw new Error('Missing functional phase');
   expect(edgeHarnessPhases(['--functional'])).toEqual([functional]);
-  expect(functional.filter((arg) => arg.endsWith('.e2e.ts'))).toHaveLength(16);
+  expect(functional.filter((arg) => arg.endsWith('.e2e.ts'))).toHaveLength(17);
   expect(edgeHarnessPhases(['--functional', '--workers=1'])[0]?.at(-1)).toBe('--workers=1');
   expect(edgeHarnessPhases(['terminal.e2e.ts', '--workers=1'])).toEqual([
     ['terminal.e2e.ts', '--workers=1'],

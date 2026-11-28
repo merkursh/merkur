@@ -130,6 +130,11 @@ export function publicWebtransportEndpoint(): string | null {
   return daemonEnvironment.publicWebtransportEndpoint;
 }
 
+/** The box's port-watch socket, which `MERKUR_PORTS_SOCKET` names; `null` off a box. */
+export function portsSocket(): string | null {
+  return daemonEnvironment.portsSocket;
+}
+
 export function shellTokenPath(): string {
   return shellTokenPathForHome(daemonEnv.HOME);
 }

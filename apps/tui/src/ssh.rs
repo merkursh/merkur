@@ -214,7 +214,7 @@ pub async fn proxy(options: crate::agent::Options, host: String) -> std::io::Res
             eprintln!("merkur: {error}");
             return Ok(255);
         }
-        Reply::Stopped | Reply::Listening(_) => {
+        Reply::Stopped | Reply::Listening(_) | Reply::Ports(_) => {
             return Err(std::io::Error::other("the agent answered something else"));
         }
     }

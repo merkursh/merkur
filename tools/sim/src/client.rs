@@ -218,6 +218,7 @@ async fn present(
                     Output::InputAcknowledged(_)
                     | Output::TerminalUi(_)
                     | Output::Observation(_)
+                    | Output::Ports(_)
                     | Output::Path(_)
                     | Output::RetryScheduled { .. }
                     | Output::Recovery { .. }

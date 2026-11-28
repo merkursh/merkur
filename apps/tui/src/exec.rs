@@ -56,7 +56,7 @@ pub async fn exec(
             eprintln!("merkur: {error}");
             return Ok(LOST);
         }
-        Reply::Stopped | Reply::Listening(_) => {
+        Reply::Stopped | Reply::Listening(_) | Reply::Ports(_) => {
             return Err(io::Error::other("the agent answered something else"));
         }
     }

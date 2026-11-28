@@ -11,6 +11,7 @@ const VALID_DEVICE = {
   lastSeen: 1_700_000_000_000,
   version: 'v1.2.3',
   identitySealBackend: 'hardware',
+  box: false,
 };
 
 describe('isDevice', () => {

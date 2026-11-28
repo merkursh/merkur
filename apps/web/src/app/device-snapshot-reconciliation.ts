@@ -30,6 +30,7 @@ function sameDevice(a: Device, b: Device): boolean {
     a.lastSeen === b.lastSeen &&
     a.status === b.status &&
     a.version === b.version &&
-    a.identitySealBackend === b.identitySealBackend
+    a.identitySealBackend === b.identitySealBackend &&
+    a.box === b.box
   );
 }

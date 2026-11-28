@@ -117,3 +117,21 @@ fn telemetry_windows_are_positive_and_measure_actual_elapsed_time() {
         37
     );
 }
+
+/// Off a box nothing names a port watcher, and the owner reads none.
+#[test]
+fn the_ports_socket_is_a_box_hosts_to_name() {
+    assert_eq!(parse(&["--shell", "/bin/sh"]).unwrap().ports_socket, None);
+    let named = parse(&[
+        "--shell",
+        "/bin/sh",
+        "--ports-socket",
+        "/run/merkur/ports.sock",
+    ])
+    .unwrap();
+    assert_eq!(
+        named.ports_socket.as_deref(),
+        Some("/run/merkur/ports.sock")
+    );
+    assert!(parse(&["--shell", "/bin/sh", "--ports-socket"]).is_err());
+}

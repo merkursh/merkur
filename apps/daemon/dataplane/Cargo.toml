@@ -75,9 +75,8 @@ futures = "0.3"
 # portable-pty's traits, whose methods return `anyhow::Error`.
 anyhow = "1"
 
-
-# The box port watcher (`port-watch`), which only Linux kernels can run.
-[target.'cfg(target_os = "linux")'.dependencies]
+# The box port watcher (`port-watch`), whose kernel half builds only on Linux, and the lines it
+# serves, which the owner reads on a box (`ports`).
 merkur-port-watch = { path = "../../../packages/merkur-port-watch" }
 
 [dev-dependencies]

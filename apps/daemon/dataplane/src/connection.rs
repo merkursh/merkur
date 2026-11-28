@@ -2986,6 +2986,9 @@ pub struct PeerDisplayState {
     /// A tunnel session's `TUNNEL_READY`, taken when its Noise transport installed and sent as
     /// its first CTRL message on every interactive carrier that authentication links.
     pub(crate) tunnel_ready: Option<merkur_wire::tunnel::TunnelReady>,
+    /// On a box, the `PORTS` frame a tunnel session is told after its `TUNNEL_READY` on each
+    /// interactive carrier, replaced and sent again as the box's listeners change.
+    pub(crate) tunnel_ports: Option<Arc<[u8]>>,
     pub(crate) pending_identity_signature:
         Option<Box<crate::session::auth_flow::PendingIdentitySignature>>,
     /// Anchor generation last delivered to this peer, so an unchanged prompt
@@ -3624,6 +3627,7 @@ impl PeerDisplayState {
             // Unread until an authentication sets it with `authenticated`.
             purpose: merkur_wire::tunnel::SessionPurpose::Terminal,
             tunnel_ready: None,
+            tunnel_ports: None,
             pending_identity_signature: None,
             last_editor_anchor_generation: 0,
             input_routing_sent: None,

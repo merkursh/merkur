@@ -1159,7 +1159,7 @@ async fn machines(state: Arc<AccountState>, messages: mpsc::UnboundedSender<Mess
         reconnect(failures).await;
     }
 }
-async fn reconnect(failures: u32) {
+pub(crate) async fn reconnect(failures: u32) {
     // Browser device-events schedule: first recovery immediate, then full
     // jitter with a 250 ms base and a 5 s ceiling. This schedules requests;
     // only a snapshot/resume marks the list current.

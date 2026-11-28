@@ -40,8 +40,8 @@ use merkur_wire::protocol::{
     MSG_TYPE_DISPLAY_RESYNC_ROWS, MSG_TYPE_DISPLAY_SNAPSHOT_REQUEST, MSG_TYPE_FLOW_RELEASE,
     MSG_TYPE_GEOMETRY_STATE, MSG_TYPE_GRAPHICS_UNAVAILABLE, MSG_TYPE_HEARTBEAT_PING,
     MSG_TYPE_HEARTBEAT_PONG, MSG_TYPE_INPUT_ACK, MSG_TYPE_OPEN_URL, MSG_TYPE_OPEN_URL_ACK,
-    MSG_TYPE_RESIZE, MSG_TYPE_TUNNEL_READY, MSG_TYPE_TUNNEL_SUPERSEDED, OpenUrlId, RunGeometry,
-    decode_data_handshake_frame, decode_proto_frame, encode_data_handshake_frame,
+    MSG_TYPE_PORTS, MSG_TYPE_RESIZE, MSG_TYPE_TUNNEL_READY, MSG_TYPE_TUNNEL_SUPERSEDED, OpenUrlId,
+    RunGeometry, decode_data_handshake_frame, decode_proto_frame, encode_data_handshake_frame,
     encode_probed_input_run_into, encode_proto_frame, parse_open_url,
 };
 use merkur_wire::signaling::{ClientSignal, DaemonSignal, DataClaim, DataLane, SessionRebindJoin};
@@ -189,6 +189,8 @@ pub enum Action {
     TerminalUi(TerminalUi),
     /// Read-only, authenticated performance evidence for the host recorder.
     Observation(Box<observation::Observation>),
+    /// A tunnel session's box listeners, the whole set, each replacing the last (`PORTS`).
+    Ports(merkur_wire::tunnel::Ports),
     OpenUrl {
         id: OpenUrlId,
         url: String,
@@ -722,6 +724,9 @@ pub struct Session {
     /// Whether this Noise session's `TUNNEL_READY` was taken: the daemon sends it on every
     /// interactive link, and only the first counts.
     tunnel_ready_taken: bool,
+    /// The generation of the newest `PORTS` this Noise session took: copies on different carriers
+    /// arrive in any order, and an older one is dropped.
+    ports_generation: u64,
     /// That `TUNNEL_READY`, with the keys it was opened under, until its driver takes it: a
     /// tunnel session's flows reconcile with it whatever the host's output is doing.
     tunnel_ready: Option<(merkur_wire::tunnel::TunnelReady, merkur_e2e::FlowHandle)>,
@@ -907,6 +912,7 @@ impl Session {
             primary_revision: 0,
             carrier_announced: None,
             tunnel_ready_taken: false,
+            ports_generation: 0,
             tunnel_ready: None,
             reliable_blocked: Vec::new(),
             display_ack_owed: None,
@@ -2626,6 +2632,18 @@ impl Session {
                     }
                     return true;
                 }
+                MSG_TYPE_PORTS => {
+                    if !datagram
+                        && channel == CHANNEL_CTRL
+                        && self.config.purpose == merkur_wire::tunnel::SessionPurpose::Tunnel
+                        && let Some(ports) = merkur_wire::tunnel::Ports::parse(body)
+                        && ports.generation() > self.ports_generation
+                    {
+                        self.ports_generation = ports.generation();
+                        self.actions.push_back(Action::Ports(ports));
+                    }
+                    return true;
+                }
                 MSG_TYPE_TUNNEL_SUPERSEDED => {
                     if !datagram
                         && channel == CHANNEL_CTRL
@@ -2869,6 +2887,7 @@ impl Session {
                     self.pong_owed.clear();
                     self.carrier_announced = None;
                     self.tunnel_ready_taken = false;
+                    self.ports_generation = 0;
                     self.host_observation_owed = std::array::from_fn(|_| None);
                     self.resume_watchdog_ms = None;
                     self.display_lineage = self.display_lineage.wrapping_add(1).max(1);
@@ -3178,6 +3197,7 @@ impl Session {
                             established.direct_upgrade_secret = successor.direct_upgrade_secret;
                             self.carrier_announced = None;
                             self.tunnel_ready_taken = false;
+                            self.ports_generation = 0;
                         }
                         self.send_rebind(now_ms, entropy);
                     }
@@ -3439,6 +3459,7 @@ impl Session {
         established.uncertain = None;
         self.carrier_announced = None;
         self.tunnel_ready_taken = false;
+        self.ports_generation = 0;
         self.backoff_delay_ms = 0;
         let committed = self.recovery.authenticated(now_ms);
         self.publish_recovery(committed);

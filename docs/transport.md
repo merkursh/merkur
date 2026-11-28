@@ -1271,6 +1271,14 @@ the local session agent (`merkur-tui agent`, [processes](processes.md)) holds on
 per machine; `merkur forward`, `merkur exec`, `merkur ssh` and the `ssh-proxy` behind `ssh
 <machine>.merkur` reach the machine through it.
 
+On a box, the dataplane reads the box user's TCP listeners from the socket `--ports-socket` names
+(`MERKUR_PORTS_SOCKET` in the box's daemon unit), which `merkur-dataplane port-watch` serves, and
+tells every tunnel session the set as `PORTS` (§13.6) after its `TUNNEL_READY` and at each change:
+a wildcard listener at its family's loopback, a loopback one at its own address, one bound to
+another address not at all, the lowest 256 of them. The agent keeps a tunnel session open to each
+online box of the account and serves each listener at `localhost:<port>` and at
+`<port>.<box>.localhost` ([processes](processes.md)).
+
 ## Logical Channels
 
 Every frame between browser and dataplane belongs to one logical channel. Ids live in

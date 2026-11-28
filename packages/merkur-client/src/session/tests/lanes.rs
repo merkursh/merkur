@@ -578,6 +578,7 @@ fn report_data_delivery(name: &str, actions: &[Action], ready: bool, daemon: &mu
                 | Action::Terminal { .. }
                 | Action::TerminalUi(_)
                 | Action::Observation(_)
+                | Action::Ports(_)
                 | Action::OpenUrl { .. }
                 | Action::DisplayFence(_)
                 | Action::GeometryState(_)

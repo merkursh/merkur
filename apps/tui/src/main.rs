@@ -143,7 +143,9 @@ fn main() -> ExitCode {
             }
             _ => usage(),
         },
-        "agent" | "forward" | "exec" | "ssh" | "ssh-proxy" => agent_command(command, rest),
+        "agent" | "forward" | "exec" | "ssh" | "ssh-proxy" | "ports" => {
+            agent_command(command, rest)
+        }
         "machines" => match parse_state(rest) {
             Some(directory) => io_exit(
                 tokio::runtime::Builder::new_current_thread()
@@ -163,6 +165,7 @@ fn print_usage() {
         "usage: merkur-tui [login|logout|machines|connect <machine>] [--state-dir <path>]\n\
         forward: merkur-tui forward <machine> <local-port>[:<remote-port>] [--remote-host <loopback>]\n\
         exec: merkur-tui exec [-t] <machine> <command>...\n\
+        the account's boxes' ports, as they open: merkur-tui ports\n\
         as ssh, for git and rsync: merkur-tui ssh [ssh options] <machine> <command>...\n\
         ssh <machine>.merkur, for every ssh client: merkur-tui ssh --setup\n\
         agent (started on demand): merkur-tui agent [stop] [--state-dir <path>]\n\
@@ -248,6 +251,12 @@ fn agent_command(command: &str, rest: &[String]) -> ExitCode {
         }
         return match parse_agent(rest) {
             Some(options) => io_exit(runtime().block_on(merkur_tui::agent::serve(options))),
+            None => usage(),
+        };
+    }
+    if command == "ports" {
+        return match parse_agent(rest) {
+            Some(options) => io_exit(runtime().block_on(merkur_tui::agent::ports(options))),
             None => usage(),
         };
     }
@@ -347,12 +356,16 @@ const SSH_CONFIGURATION: &str = "-G";
 
 /// `ssh [agent options] <ssh options> <host> <command>…`, as git and rsync run `ssh`: Merkur's
 /// own options lead, and the rest is read as `ssh` reads it (`merkur_tui::ssh`).
-fn parse_ssh(args: &[String]) -> Result<(merkur_tui::agent::Options, String, String, bool), String> {
+fn parse_ssh(
+    args: &[String],
+) -> Result<(merkur_tui::agent::Options, String, String, bool), String> {
     let (agent, rest) = leading_agent_options(args);
     let options = parse_agent(&agent).ok_or_else(String::new)?;
     match merkur_tui::ssh::parse(rest, |name| std::env::var(name).ok())? {
         merkur_tui::ssh::Asked::Configuration => Err(SSH_CONFIGURATION.to_owned()),
-        merkur_tui::ssh::Asked::Run(line) => Ok((options, line.machine, line.command, line.terminal)),
+        merkur_tui::ssh::Asked::Run(line) => {
+            Ok((options, line.machine, line.command, line.terminal))
+        }
     }
 }
 
@@ -591,7 +604,12 @@ async fn run_headless(headless: Headless) -> ExitCode {
             }
         };
     let signed_in = match account
-        .sign_in(&headless.username, password, delegate.public_key(), &mut entropy)
+        .sign_in(
+            &headless.username,
+            password,
+            delegate.public_key(),
+            &mut entropy,
+        )
         .await
     {
         Ok(signed_in) => signed_in,
@@ -715,6 +733,8 @@ async fn run_headless(headless: Headless) -> ExitCode {
                     }
                 }
                 Some(Output::Observation(observation)) => emit(json!({ "event": "observation", "measurement": observation })),
+                // The headless host runs a terminal session, which is told no box listeners.
+                Some(Output::Ports(_)) => {}
                 Some(Output::Path(path)) => {
                     emit(json!({ "event": "path", "path": format!("{path:?}") }));
                 }

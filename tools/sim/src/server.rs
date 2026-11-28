@@ -512,6 +512,8 @@ impl Server {
             supersedes_issuance_id: None,
             client_nonce: request.client_nonce.clone(),
             encapsulation_key: request.encapsulation_key.clone(),
+            // The simulator's clients are terminal sessions, which a resume keeps.
+            purpose: merkur_wire::tunnel::SessionPurpose::Terminal,
         };
         match (
             self.start_session(&issuance, lineage.as_deref().unwrap_or_default())

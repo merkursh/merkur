@@ -1228,7 +1228,17 @@ machine has.
 On the client, the local session agent's socket is 0600 in the account's 0700 directory, and the
 agent stops once the store no longer names its delegation, so a logout or a new login never leaves
 it serving the old one. A forward listens on the machine's loopback, where, as with `ssh -L`, every
-local user can reach it.
+local user can reach it. A box's ports the agent serves need no command: every listener the box
+user opens is reachable from the owner's machine's loopback while it listens, by every local user
+there and by the owner's browser, as a server the owner ran on that machine would be. At
+`localhost:<port>`, a page whose name resolves to 127.0.0.1 (DNS rebinding) reaches it unless the
+server checks `Host`, as such a local server is reached. The router on port 80 sends on only a
+request whose `Host` names a box port, which a rebound name never does, and refuses one a page of
+another site sent, unless it is a navigation of the whole page that only reads, so no other site
+frames a box's page. `PORTS` names loopback addresses only, so a connect flow
+it leads to reaches nothing a box's own loopback does not. On the box, the port watcher holds four
+capabilities under a user of its own, and its socket is the box user's alone, which is the one user
+whose listeners it reports.
 
 ## Sensitive Local State And Hard Cutover
 

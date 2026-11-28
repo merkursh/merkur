@@ -6,6 +6,7 @@ import {
   type DaemonConfig,
   daemonSecretsPaths,
   ensureShellTokenEffect,
+  portsSocket,
   publicWebtransportEndpoint,
   requireDaemonConfigEffect,
   shellTokenPath as shellTokenPathValue,
@@ -213,6 +214,7 @@ export function runDaemonRuntimeEffect(
                   shellTokenPath,
                   openUrlBinDir,
                   publicWebtransportEndpoint(),
+                  portsSocket(),
                 ),
                 logger,
                 dataplaneHandlers(logger, terminalBellReporter.reportBell, pathSignals),
@@ -376,6 +378,7 @@ function dataplaneConfig(
   shellTokenPath: string | null,
   openUrlBinDir: string | null,
   publicWebtransportEndpoint: string | null,
+  portsSocketPath: string | null,
 ): DataplaneConfig {
   return {
     session_token_verify_key: config.session_token_verify_key,
@@ -394,5 +397,6 @@ function dataplaneConfig(
     shell_token_path: shellTokenPath,
     open_url_bin_dir: openUrlBinDir,
     public_wt_endpoint: publicWebtransportEndpoint,
+    ports_socket: portsSocketPath,
   };
 }

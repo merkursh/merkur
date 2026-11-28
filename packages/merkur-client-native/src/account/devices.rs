@@ -32,6 +32,9 @@ pub struct Device {
     #[serde(deserialize_with = "nullable")]
     pub version: Option<String>,
     pub identity_seal_backend: IdentityBackend,
+    /// A hosted box: its daemon reports the TCP listeners its user opens.
+    #[serde(rename = "box")]
+    pub is_box: bool,
 }
 pub(super) fn nullable<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     d: D,

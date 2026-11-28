@@ -441,6 +441,10 @@ pub const MSG_TYPE_FLOW_RELEASE: u8 = 0x42;
 /// the same delegation authenticated, so this one's flows are no longer its own. A client so told
 /// does not authenticate this tunnel session again on its own.
 pub const MSG_TYPE_TUNNEL_SUPERSEDED: u8 = 0x43;
+/// Daemon -> client (CTRL lane, reliable), tunnel sessions only, body =
+/// [`crate::tunnel::Ports`]: every listener of the box's user its loopback reaches, after each
+/// authentication's `TUNNEL_READY` and whenever the set changes. Each replaces the last.
+pub const MSG_TYPE_PORTS: u8 = 0x44;
 
 /// Largest body a length-prefixed protocol frame can carry (24-bit length).
 pub const PROTO_MAX_BODY_BYTES: usize = 0x00ff_ffff;

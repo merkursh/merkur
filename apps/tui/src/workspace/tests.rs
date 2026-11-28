@@ -33,6 +33,7 @@ fn machine(id: &str) -> Device {
         status: devices::Status::Online,
         version: None,
         identity_seal_backend: devices::IdentityBackend::Software,
+        is_box: false,
     }
 }
 #[test]

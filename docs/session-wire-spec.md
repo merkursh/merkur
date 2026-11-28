@@ -1572,10 +1572,21 @@ it. The daemon sends the same `TUNNEL_READY` again on every interactive carrier 
 links, in case one was lost with its carrier; a client takes only the first of each authentication.
 The client releases flows only with `FLOW_RELEASE` (`0x42`).
 
+On a box, the daemon follows `TUNNEL_READY` with `PORTS` (`0x44`) on each of those carriers, and
+sends it again to every tunnel session whenever the box user's TCP listeners change: every listener
+a connect flow reaches, by the loopback address to connect to. Each `PORTS` is the whole set,
+under a generation that rises with each set the daemon tells. Copies sent on different carriers
+arrive in any order, so a client takes one only when its generation is above the last it took in
+the same Noise session, and it then replaces the last. A daemon that is not a box's sends none; a
+terminal session is sent none and drops one.
+
 ```text
 tunnel_ready = u64be(highest) || flow_set        // no held flow above highest
 flow_release = flow_set
 flow_set     = u16be(count) || u64be(flow)…      // strictly ascending, count ≤ 1024
+ports        = u64be(generation) || u16be(count) || listener…  // ascending, count ≤ 256
+listener     = u8(4) || [u8; 4] || u16be(port)   // 127.0.0.0/8
+             | u8(6) || [u8; 16] || u16be(port)  // ::1
 ```
 
 On `TUNNEL_READY` the client resets on its own end every flow it holds that the set does not name

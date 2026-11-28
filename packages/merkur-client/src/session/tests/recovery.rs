@@ -1642,21 +1642,20 @@ fn a_tunnel_session_takes_the_first_tunnel_ready_of_each_noise_session() {
     let ready = TunnelReady::default();
     let frame = encode_proto_frame(MSG_TYPE_TUNNEL_READY, &ready.encode());
     let lane = merkur_e2e::lane_for_channel(CHANNEL_CTRL).unwrap();
-    let deliver =
-        |harness: &mut Harness, daemon: &mut NoiseTransport, conn: ConnId, at: u64| {
-            let sealed = daemon.seal_stream(lane, &frame).unwrap();
-            harness.session.handle(
-                at,
-                Event::Reliable {
-                    conn,
-                    source: DAEMON_ATTACHMENT,
-                    channel: CHANNEL_CTRL,
-                    payload: &sealed,
-                },
-                &mut harness.entropy,
-            );
-            drain(&mut harness.session)
-        };
+    let deliver = |harness: &mut Harness, daemon: &mut NoiseTransport, conn: ConnId, at: u64| {
+        let sealed = daemon.seal_stream(lane, &frame).unwrap();
+        harness.session.handle(
+            at,
+            Event::Reliable {
+                conn,
+                source: DAEMON_ATTACHMENT,
+                channel: CHANNEL_CTRL,
+                payload: &sealed,
+            },
+            &mut harness.entropy,
+        );
+        drain(&mut harness.session)
+    };
     let first = harness.session.flows().unwrap();
     let interactive = harness.interactive;
     deliver(&mut harness, &mut incumbent, interactive, NOW + 30);
@@ -1690,4 +1689,49 @@ fn a_tunnel_session_takes_the_first_tunnel_ready_of_each_noise_session() {
         Some((ready, second)),
         "the successor's READY is the first of its Noise session"
     );
+}
+
+/// A tunnel session hands its host each `PORTS` it is told, newer than any it took: a copy sent on
+/// another carrier may arrive after a newer one. A terminal session is told none, and one sent to
+/// it anyway is dropped.
+#[test]
+fn only_a_tunnel_session_hands_its_host_the_box_listeners() {
+    use std::net::{IpAddr, Ipv4Addr};
+
+    use merkur_wire::protocol::MSG_TYPE_PORTS;
+    use merkur_wire::tunnel::{Ports, SessionPurpose};
+    let older = Ports::new(1, vec![(IpAddr::V4(Ipv4Addr::LOCALHOST), 5173)]).unwrap();
+    let newer = Ports::new(2, Vec::new()).unwrap();
+    let lane = merkur_e2e::lane_for_channel(CHANNEL_CTRL).unwrap();
+    for purpose in [SessionPurpose::Terminal, SessionPurpose::Tunnel] {
+        let (mut harness, mut daemon) = ready();
+        harness.session.config.purpose = purpose;
+        let interactive = harness.interactive;
+        let mut told: Vec<Ports> = Vec::new();
+        for ports in [&newer, &older, &newer] {
+            let frame = encode_proto_frame(MSG_TYPE_PORTS, &ports.encode());
+            let sealed = daemon.seal_stream(lane, &frame).unwrap();
+            harness.session.handle(
+                NOW + 30,
+                Event::Reliable {
+                    conn: interactive,
+                    source: DAEMON_ATTACHMENT,
+                    channel: CHANNEL_CTRL,
+                    payload: &sealed,
+                },
+                &mut harness.entropy,
+            );
+            told.extend(drain(&mut harness.session).into_iter().filter_map(|action| {
+                let Action::Ports(told) = action else {
+                    return None;
+                };
+                Some(told)
+            }));
+        }
+        let expected = match purpose {
+            SessionPurpose::Tunnel => vec![newer.clone()],
+            SessionPurpose::Terminal => vec![],
+        };
+        assert_eq!(told, expected, "{purpose:?}");
+    }
 }

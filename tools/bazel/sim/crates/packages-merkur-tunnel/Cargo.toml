@@ -1,0 +1,19 @@
+# Generated from packages/merkur-tunnel/Cargo.toml by scripts/sim-workspace.ts: edit that manifest
+# and rerun the script.
+[package]
+name = "merkur-tunnel"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "../../../../../packages/merkur-tunnel/src/lib.rs"
+
+[dependencies]
+merkur-e2e = { path = "../packages-merkur-e2e", "default-features" = false, features = ["std"] }
+merkur-wire = { path = "../packages-merkur-wire", "default-features" = false, features = ["std"] }
+wtransport = { version = "0.7", features = ["quinn"] }
+tokio = { version = "1", features = ["io-util","macros","net","rt","sync","time"] }
+
+[lints]
+workspace = true

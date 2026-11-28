@@ -1,7 +1,7 @@
 use super::*;
 
 fn device() -> Device {
-    serde_json::from_str(r#"{"id":"machine","userId":"user","name":"café","platform":"macOS","lastSeen":null,"status":"online","version":null,"identitySealBackend":"hardware"}"#).unwrap()
+    serde_json::from_str(r#"{"id":"machine","userId":"user","name":"café","platform":"macOS","lastSeen":null,"status":"online","version":null,"identitySealBackend":"hardware","box":false}"#).unwrap()
 }
 fn snapshot(seq: u64) -> Event {
     Event::Snapshot(Snapshot {

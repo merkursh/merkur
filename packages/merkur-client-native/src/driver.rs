@@ -83,6 +83,8 @@ pub enum Output {
     Path(PathKind),
     /// Authenticated opt-in performance evidence.
     Observation(Box<merkur_client::session::observation::Observation>),
+    /// A tunnel session's box listeners, the whole set, each replacing the last.
+    Ports(merkur_wire::tunnel::Ports),
     /// One attempt to make the session ready, after a phase it reached or at
     /// its end (`ended`).
     Recovery {
@@ -916,6 +918,7 @@ fn host_output(action: Action) -> Option<Output> {
         Action::RetryScheduled { failures } => Output::RetryScheduled { failures },
         Action::Path(path) => Output::Path(path),
         Action::Observation(observation) => Output::Observation(observation),
+        Action::Ports(ports) => Output::Ports(ports),
         Action::Recovery { outcome, ended } => Output::Recovery { outcome, ended },
         _ => return None,
     })

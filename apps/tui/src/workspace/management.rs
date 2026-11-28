@@ -661,6 +661,7 @@ mod tests {
             status: Status::Online,
             version: None,
             identity_seal_backend: IdentityBackend::Software,
+            is_box: false,
         };
         let mut dialog = Dialog::unlink(device, Some(1));
         assert!(matches!(dialog.input(&enter()), Intent::None));

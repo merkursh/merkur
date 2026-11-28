@@ -284,15 +284,20 @@ export interface DataplaneConfig {
    * arriving afterwards would be gathered too late to be offered.
    */
   readonly public_wt_endpoint: string | null;
+  /**
+   * The box's port-watch socket, whose listeners the dataplane tells tunnel sessions, or `null`
+   * off a box. A process-start argument like the rest.
+   */
+  readonly ports_socket: string | null;
 }
 
 /**
  * The subset of `DataplaneConfig` that crosses the IPC `configure` command.
  *
- * `shell`, `webtransport_port`, `shell_token_path`, `open_url_bin_dir`, and
- * `public_wt_endpoint` are excluded because all five are process-start arguments
- * (`--shell`, `--wt-port`, `--shell-token-path`, `--open-url-bin-dir`,
- * `--public-wt-endpoint`), not runtime
+ * `shell`, `webtransport_port`, `shell_token_path`, `open_url_bin_dir`,
+ * `public_wt_endpoint` and `ports_socket` are excluded because all six are process-start
+ * arguments (`--shell`, `--wt-port`, `--shell-token-path`, `--open-url-bin-dir`,
+ * `--public-wt-endpoint`, `--ports-socket`), not runtime
  * state: the PTY executable is chosen before
  * the sidecar reads its first command, the WebTransport server binds its port
  * during startup, and the token is read before the PTY exists. Sending any of
@@ -304,7 +309,12 @@ export interface DataplaneConfig {
  */
 type DataplaneWireConfig = Omit<
   DataplaneConfig,
-  'shell' | 'webtransport_port' | 'shell_token_path' | 'open_url_bin_dir' | 'public_wt_endpoint'
+  | 'shell'
+  | 'webtransport_port'
+  | 'shell_token_path'
+  | 'open_url_bin_dir'
+  | 'public_wt_endpoint'
+  | 'ports_socket'
 >;
 
 export type DataplaneCommandResult =
@@ -1437,6 +1447,7 @@ function makeDataplaneClient(
             ...(config.public_wt_endpoint === null
               ? []
               : ['--public-wt-endpoint', config.public_wt_endpoint]),
+            ...(config.ports_socket === null ? [] : ['--ports-socket', config.ports_socket]),
           ],
           defaultRustLog: DEFAULT_DATAPLANE_RUST_LOG,
           stderrEvent: 'dataplane_stderr',
@@ -2995,6 +3006,7 @@ function toDataplaneWireConfig(config: DataplaneConfig): DataplaneWireConfig {
     shell_token_path: _shellTokenPath,
     open_url_bin_dir: _openUrlBinDir,
     public_wt_endpoint: _publicWtEndpoint,
+    ports_socket: _portsSocket,
     ...wireConfig
   } = config;
   return wireConfig;

@@ -1,6 +1,7 @@
 //! The local session agent: one process per account directory. It holds a tunnel session to each
-//! machine a command asked for and keeps it open, and serves those commands over a socket only
-//! the account's user can open. A command starts the agent when none answers.
+//! machine a command asked for, and to each online box of the account, and keeps it open, and
+//! serves those commands over a socket only the account's user can open. A box's listeners are
+//! served here as they open (`ports`). A command starts the agent when none answers.
 
 use std::collections::HashMap;
 use std::fs::Permissions;
@@ -25,7 +26,7 @@ use merkur_identity_seal::KeyCustody;
 use merkur_tunnel::client::Local;
 use merkur_tunnel::{Budgets, TcpLocal};
 use merkur_wire::tunnel::flow::{Exec, Target, Terminal};
-use merkur_wire::tunnel::{MAX_FLOWS_PER_DELEGATION, SessionPurpose};
+use merkur_wire::tunnel::{MAX_FLOWS_PER_DELEGATION, Ports, SessionPurpose};
 use serde::{Deserialize, Serialize};
 use tokio::io::unix::AsyncFd;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -34,6 +35,9 @@ use tokio::net::{TcpListener, TcpStream, UnixListener, UnixStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 
 use crate::account_store::{self, Store};
+
+mod ports;
+pub use ports::Served;
 
 /// The agent's socket, locks and log, in the account directory.
 const SOCKET: &str = "agent.sock";
@@ -50,6 +54,8 @@ const RETAINED_BYTES: u64 = 256 << 20;
 const RECEIVED_BYTES: u64 = 256 << 20;
 /// Resource bound: the ephemeral ports a forward tries before both loopbacks share one free port.
 const PORT_ATTEMPTS: usize = 16;
+/// Resource bound: the box listeners one `merkur ports` reply names.
+const SERVED_MAX: usize = 4096;
 
 /// Where the agent keeps its state, and how its sessions reach the edge.
 pub struct Options {
@@ -86,6 +92,9 @@ pub(crate) enum Ask {
     Ssh {
         host: String,
     },
+    /// The account's boxes' listeners the agent serves, now and at each change, until the
+    /// connection closes.
+    Ports,
     /// The agent exits, ending every tunnel session.
     Stop,
 }
@@ -131,6 +140,8 @@ pub(crate) enum Reply {
     Ended(String),
     /// The agent stopped, because it was asked to or because its account changed.
     Stopped,
+    /// Every box listener the agent serves.
+    Ports(Vec<Served>),
     Error(String),
 }
 
@@ -180,9 +191,11 @@ pub async fn serve(options: Options) -> io::Result<u8> {
         delegate: resumed.delegate,
         link: options.link,
         machines: Mutex::default(),
+        ports: Arc::new(ports::Shared::new()),
     });
     announce_ready()?;
     drop(start);
+    tokio::spawn(ports::follow(Arc::clone(&agent)));
     loop {
         let (stream, _peer) = listener.accept().await?;
         let agent = Arc::clone(&agent);
@@ -214,7 +227,7 @@ pub async fn forward(options: Options, forward: Forward) -> io::Result<u8> {
             return Ok(1);
         }
         Reply::Stopped => return Err(io::Error::other("the agent stopped")),
-        Reply::Running => return Err(invalid("a reply to an exec")),
+        Reply::Running | Reply::Ports(_) => return Err(invalid("a reply to another request")),
     }
     tokio::select! {
         stopped = tokio::signal::ctrl_c() => stopped.map(|()| 0),
@@ -222,7 +235,7 @@ pub async fn forward(options: Options, forward: Forward) -> io::Result<u8> {
             let reason = match ended? {
                 Reply::Ended(reason) | Reply::Error(reason) => reason,
                 Reply::Stopped => "the agent stopped".to_owned(),
-                Reply::Listening(_) | Reply::Running => {
+                Reply::Listening(_) | Reply::Running | Reply::Ports(_) => {
                     return Err(invalid("a second listening reply"));
                 }
             };
@@ -230,6 +243,54 @@ pub async fn forward(options: Options, forward: Forward) -> io::Result<u8> {
             Ok(1)
         }
     }
+}
+
+/// Shows the box listeners the agent serves, and again at each change, until Ctrl-C.
+pub async fn ports(options: Options) -> io::Result<u8> {
+    let directory = account_store::prepare(&options.state_directory)?;
+    let request = Request {
+        link: options.link,
+        ask: Ask::Ports,
+    };
+    let (first, mut replies, _open) = ask(&directory, &options, &request).await?;
+    let mut next = first;
+    loop {
+        match next {
+            Reply::Ports(served) => print!("{}", ports_shown(&served)),
+            Reply::Error(error) | Reply::Ended(error) => {
+                eprintln!("merkur: {error}");
+                return Ok(1);
+            }
+            Reply::Stopped => return Err(io::Error::other("the agent stopped")),
+            Reply::Listening(_) | Reply::Running => {
+                return Err(invalid("a reply to another request"));
+            }
+        }
+        next = tokio::select! {
+            stopped = tokio::signal::ctrl_c() => return stopped.map(|()| 0),
+            next = reply(&mut replies) => next?,
+        };
+    }
+}
+
+/// The box listeners `merkur ports` shows, one a line.
+pub fn ports_shown(served: &[Served]) -> String {
+    if served.is_empty() {
+        return "No box listens on a port yet; Ctrl-C stops\n".to_owned();
+    }
+    let mut shown = String::from("Box ports; Ctrl-C stops\n");
+    for listener in served {
+        let here = if listener.localhost {
+            format!("localhost:{}", listener.port)
+        } else {
+            format!("localhost:{} is taken here", listener.port)
+        };
+        shown.push_str(&format!(
+            "  http://{}.{}.localhost  {here}\n",
+            listener.port, listener.label
+        ));
+    }
+    shown
 }
 
 /// Stops the directory's agent, if one answers: every tunnel session ends with it.
@@ -358,6 +419,8 @@ struct Agent {
     link: Link,
     /// The tunnel session to each machine, by id.
     machines: Mutex<HashMap<String, Machine>>,
+    /// The boxes whose listeners it serves.
+    ports: Arc<ports::Shared>,
 }
 
 /// A command's connection to the agent as an exec flow's local end: it reads the command's
@@ -417,15 +480,19 @@ struct Machine {
     /// One per local connection its forwards hold open: as many as the daemon holds flows for
     /// one delegation.
     connections: Arc<Semaphore>,
+    /// A box's listeners, as its session was last told them.
+    ports: watch::Receiver<Option<Ports>>,
     /// Held for the session's life: the driver stops when its commands close.
     _commands: driver::Commands,
 }
 
 /// What a forward holds of its machine's tunnel session.
+#[derive(Clone)]
 struct Held {
     flows: TunnelFlows,
     ended: watch::Receiver<Option<String>>,
     connections: Arc<Semaphore>,
+    ports: watch::Receiver<Option<Ports>>,
 }
 
 impl Agent {
@@ -454,7 +521,37 @@ impl Agent {
             Ask::Forward(forward) => self.forward(forward, read, &mut write).await,
             Ask::Exec(run) => self.exec(run, read, write).await,
             Ask::Ssh { host } => self.ssh(&host, read, write).await,
+            Ask::Ports => self.ports(read, &mut write).await,
             Ask::Stop => self.exit(&mut write).await,
+        }
+    }
+
+    /// Tells the requesting connection every box listener served, then each change, until it
+    /// closes.
+    async fn ports(
+        &self,
+        mut client: BufReader<OwnedReadHalf>,
+        reply: &mut OwnedWriteHalf,
+    ) -> io::Result<()> {
+        let mut served = self.ports.subscribe();
+        let mut rest = [0; 1];
+        loop {
+            let now: Vec<Served> = served
+                .borrow_and_update()
+                .iter()
+                .take(SERVED_MAX)
+                .cloned()
+                .collect();
+            send(reply, &Reply::Ports(now)).await?;
+            tokio::select! {
+                changed = served.changed() => changed.map_err(io::Error::other)?,
+                read = client.read(&mut rest) => {
+                    return match read? {
+                        0 => Ok(()),
+                        _more => Err(invalid("bytes after the request")),
+                    };
+                }
+            }
         }
     }
 
@@ -584,7 +681,7 @@ impl Agent {
             }
             let machines = machines(&self.account, &self.credentials).await?;
             let machine = resolve_machine(&machines, &forward.machine)?;
-            let listeners = listen(forward.local).await?;
+            let listeners = listen(forward.local)?;
             Ok((machine, listeners))
         }
         .await;
@@ -601,35 +698,20 @@ impl Agent {
             flows,
             mut ended,
             connections,
+            ..
         } = self.tunnel(&machine);
-        let mut permit: Option<OwnedSemaphorePermit> = None;
         let mut rest = [0; 1];
-        loop {
-            tokio::select! {
-                // At the bound, no connection is accepted until one closes.
-                acquired = Arc::clone(&connections).acquire_owned(), if permit.is_none() => {
-                    permit = acquired.ok();
-                }
-                accepted = accept(&v4, v6.as_ref()), if permit.is_some() => {
-                    let held = permit.take();
-                    let outcome = flows.open(target.clone(), Box::new(TcpLocal::new(accepted?)?));
-                    tokio::spawn(async move {
-                        // The application learns the flow's end on its own socket.
-                        let _ended = outcome.await;
-                        drop(held);
-                    });
-                }
-                // The command closed its end: the forward stops.
-                read = client.read(&mut rest) => {
-                    return match read? {
-                        0 => Ok(()),
-                        _more => Err(invalid("bytes after the request")),
-                    };
-                }
-                reason = ended_with(&mut ended) => {
-                    return send(reply, &Reply::Ended(reason)).await;
+        let target = || Some(target.clone());
+        tokio::select! {
+            error = serve_connections(&v4, v6.as_ref(), &flows, &target, &connections) => Err(error),
+            // The command closed its end: the forward stops.
+            read = client.read(&mut rest) => {
+                match read? {
+                    0 => Ok(()),
+                    _more => Err(invalid("bytes after the request")),
                 }
             }
+            reason = ended_with(&mut ended) => send(reply, &Reply::Ended(reason)).await,
         }
     }
 
@@ -662,6 +744,7 @@ impl Agent {
         let tunnel = Tunnel::new(Budgets::new(RETAINED_BYTES, RECEIVED_BYTES));
         let flows = tunnel.flows.clone();
         let (ending, ended) = watch::channel(None);
+        let (telling, told) = watch::channel(None);
         let issuer = Arc::new(AccountIssuer {
             account: Arc::clone(&self.account),
             credentials: Arc::clone(&self.credentials),
@@ -671,8 +754,10 @@ impl Agent {
         tokio::spawn(async move {
             let closing = tokio::spawn(async move {
                 while let Some(delivery) = output.recv().await {
-                    if let (Output::Status(Status::Closed(reason)), _lease) = delivery.into_parts()
-                    {
+                    let (output, _lease) = delivery.into_parts();
+                    if let Output::Ports(ports) = output {
+                        telling.send_replace(Some(ports));
+                    } else if let Output::Status(Status::Closed(reason)) = output {
                         return format!("{reason:?}");
                     }
                 }
@@ -690,6 +775,7 @@ impl Agent {
             flows,
             ended,
             connections: Arc::new(Semaphore::new(MAX_FLOWS_PER_DELEGATION)),
+            ports: told,
             _commands: commands,
         }
     }
@@ -701,6 +787,7 @@ impl Machine {
             flows: self.flows.clone(),
             ended: self.ended.clone(),
             connections: Arc::clone(&self.connections),
+            ports: self.ports.clone(),
         }
     }
 }
@@ -708,20 +795,13 @@ impl Machine {
 /// A forward's listeners: 127.0.0.1 and ::1 on one port, so a name that resolves to either
 /// reaches the forward, and no other user's listener can take the other. A host with no IPv6
 /// loopback has no ::1 to take.
-async fn listen(port: u16) -> io::Result<(TcpListener, Option<TcpListener>)> {
+fn listen(port: u16) -> io::Result<(TcpListener, Option<TcpListener>)> {
     for _attempt in 0..PORT_ATTEMPTS {
-        let v4 = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
+        let v4 = ports::listener((Ipv4Addr::LOCALHOST, port).into(), false)?;
         let chosen = v4.local_addr()?.port();
-        match TcpListener::bind((Ipv6Addr::LOCALHOST, chosen)).await {
+        match ports::listener((Ipv6Addr::LOCALHOST, chosen).into(), false) {
             Ok(v6) => return Ok((v4, Some(v6))),
-            Err(error)
-                if matches!(
-                    error.raw_os_error(),
-                    Some(libc::EADDRNOTAVAIL | libc::EAFNOSUPPORT)
-                ) =>
-            {
-                return Ok((v4, None));
-            }
+            Err(error) if ports::no_ipv6_loopback(&error) => return Ok((v4, None)),
             // An ephemeral port free on 127.0.0.1 and taken on ::1: take another.
             Err(error) if error.kind() == io::ErrorKind::AddrInUse && port == 0 => {}
             Err(error) => return Err(error),
@@ -731,6 +811,38 @@ async fn listen(port: u16) -> io::Result<(TcpListener, Option<TcpListener>)> {
         io::ErrorKind::AddrInUse,
         "no port is free on both loopbacks",
     ))
+}
+
+/// Opens a flow to where `target` says for each connection the listeners accept, at most as many
+/// at once as `connections` allows, and resets one `target` says nothing for. Returns only on an
+/// accept error.
+async fn serve_connections(
+    v4: &TcpListener,
+    v6: Option<&TcpListener>,
+    flows: &TunnelFlows,
+    target: &(dyn Fn() -> Option<Target> + Sync),
+    connections: &Arc<Semaphore>,
+) -> io::Error {
+    loop {
+        // At the bound, no connection is accepted until one closes.
+        let Ok(permit) = Arc::clone(connections).acquire_owned().await else {
+            return io::Error::other("the session's connections closed");
+        };
+        let local = match accept(v4, v6).await.and_then(TcpLocal::new) {
+            Ok(local) => local,
+            Err(error) => return error,
+        };
+        let Some(target) = target() else {
+            Box::new(local).close(false);
+            continue;
+        };
+        let outcome = flows.open(target, Box::new(local));
+        tokio::spawn(async move {
+            // The application learns the flow's end on its own socket.
+            let _ended = outcome.await;
+            drop::<OwnedSemaphorePermit>(permit);
+        });
+    }
 }
 
 async fn accept(v4: &TcpListener, v6: Option<&TcpListener>) -> io::Result<TcpStream> {

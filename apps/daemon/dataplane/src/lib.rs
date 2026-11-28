@@ -42,6 +42,7 @@ mod perf_timing;
 mod perf_trace;
 #[cfg(not(merkur_sim))]
 mod process_stop;
+mod ports;
 mod pty;
 mod session;
 #[cfg(merkur_sim)]
@@ -1047,6 +1048,8 @@ struct Args {
     /// covers exactly this: admitted by configuration rather than by a
     /// keepalive and a punch landing in time.
     public_wt_endpoint: Option<std::net::SocketAddr>,
+    /// A box's port-watch socket, whose listeners tunnel sessions are told (`ports`).
+    ports_socket: Option<String>,
 }
 
 /// The `merkur-dataplane` process: the identity CLI, or the owner loop. The
@@ -1368,6 +1371,7 @@ async fn run(host: Host) -> Result<(), Box<dyn std::error::Error>> {
     ) = start_display_prepare_worker();
     // One owner for every browser-identity-keyed registry; see `PeerRegistry`.
     let mut registry = PeerRegistry::new(Arc::from(args.shell.as_str()));
+    let mut ports = args.ports_socket.clone().map(ports::watch);
     // Owner-loop-owned destination for inbound terminal opens. Kept here rather
     // than on the peer so the opened plaintext borrows something disjoint from
     // the peer map, leaving dispatch free to take that map mutably. It grows to
@@ -1655,6 +1659,14 @@ async fn run(host: Host) -> Result<(), Box<dyn std::error::Error>> {
         let graphics_release = terminal.graphics_release();
 
         tokio::select! {
+            frame = ports::next(&mut ports) => {
+                let now_ms = now_ms_since(start_instant);
+                for peer in registry.peers.values_mut().filter(|peer| peer.tunnel_ready.is_some()) {
+                    peer.tunnel_ports = Some(Arc::clone(&frame));
+                    send_ctrl_frame(peer, &frame, now_ms);
+                }
+                registry.ports = Some(frame);
+            }
             Some(completion) = identity_completion_rx.recv() => {
                 let peer_id = Arc::clone(&completion.peer_id);
                 let Some(pending) = registry.peers.get(&*peer_id).and_then(|peer| peer.pending_identity_signature.as_ref()).filter(|pending| completion.matches(pending)) else { continue; };
@@ -5003,6 +5015,7 @@ async fn handle_signaling_message(
         wt_upgrade_pending,
         parked,
         tunnels,
+        ports,
         ..
     } = registry;
     // The one parse and the one envelope check: `merkur-wire` holds the exact
@@ -5218,7 +5231,7 @@ async fn handle_signaling_message(
             )
             .await;
             if completed.is_some() {
-                authenticate_tunnel(peer_key, peers, tunnels, now_ms);
+                authenticate_tunnel(peer_key, peers, tunnels, ports.as_ref(), now_ms);
             }
             action.wake_display_flush = completed.is_some();
             action.noise_ready_frames = completed.unwrap_or_default();
@@ -7018,6 +7031,7 @@ fn authenticate_tunnel(
     node: &Arc<str>,
     peers: &mut PeerMap,
     tunnels: &tunnel::TunnelHub,
+    ports: Option<&Arc<[u8]>>,
     now_ms: f64,
 ) {
     let Some(peer) = peers.get_mut(&**node) else {
@@ -7032,9 +7046,11 @@ fn authenticate_tunnel(
     let delegation: Arc<str> = Arc::from(peer.delegation_id.as_str());
     let authenticated = tunnels.authenticate(Arc::clone(node), delegation, keys);
     peer.tunnel_ready = Some(authenticated.ready);
+    peer.tunnel_ports = ports.cloned();
     for earlier in authenticated.superseded {
         if let Some(old) = peers.get_mut(&*earlier) {
             old.tunnel_ready = None;
+            old.tunnel_ports = None;
             // No lineage, so it cannot rebind back in: its next carrier loss retires it.
             old.rebind = None;
             send_ctrl_frame(old, &tunnel::superseded_frame(), now_ms);
@@ -7153,6 +7169,8 @@ struct PeerRegistry {
     direct_refused: std::collections::HashSet<Arc<str>>,
     /// Tunnel sessions' flows, which the carriers feed directly.
     tunnels: tunnel::TunnelHub,
+    /// On a box, the `PORTS` frame for its listeners now, which every tunnel session is told.
+    ports: Option<Arc<[u8]>>,
 }
 
 /// A direct connection answering a rebind before its upgrade: the lineage its
@@ -7175,6 +7193,7 @@ impl PeerRegistry {
             direct_candidates: HashMap::new(),
             direct_refused: std::collections::HashSet::new(),
             tunnels: tunnel::hub(shell),
+            ports: None,
         }
     }
 }
@@ -8805,8 +8824,12 @@ async fn link_data_tunnel(
         assets::edge_ready(peer);
         // A tunnel session's first CTRL message goes once it has a carrier to go on, and again
         // on every carrier this authentication links, in case the last one lost it: the client
-        // takes the first of an authentication.
+        // takes the first of an authentication. A box's listeners follow it, each `PORTS` the
+        // whole set.
         if let Some(frame) = peer.tunnel_ready.as_ref().map(tunnel::ready_frame) {
+            send_ctrl_frame(peer, &frame, now_ms);
+        }
+        if let Some(frame) = peer.tunnel_ports.clone() {
             send_ctrl_frame(peer, &frame, now_ms);
         }
     }
@@ -9121,6 +9144,7 @@ where
     let mut shell_token_path = None;
     let mut open_url_bin_dir = None;
     let mut public_wt_endpoint = None;
+    let mut ports_socket = None;
     let mut tokens = args;
 
     while let Some(key) = tokens.next() {
@@ -9176,9 +9200,12 @@ where
                         .map_err(|_| "invalid --public-wt-endpoint (want host:port)")?,
                 );
             }
+            "--ports-socket" => {
+                ports_socket = Some(tokens.next().ok_or("missing value for --ports-socket")?);
+            }
             "--help" | "-h" => {
                 eprintln!(
-                    "usage: merkur-dataplane --shell <path> [--cols <u16>] [--rows <u16>] [--wt-port <u16>] [--shell-token-path <path>] [--open-url-bin-dir <path>] [--public-wt-endpoint <host:port>]"
+                    "usage: merkur-dataplane --shell <path> [--cols <u16>] [--rows <u16>] [--wt-port <u16>] [--shell-token-path <path>] [--open-url-bin-dir <path>] [--public-wt-endpoint <host:port>] [--ports-socket <path>]"
                 );
                 std::process::exit(0);
             }
@@ -9201,6 +9228,7 @@ where
         rows,
         pinned_wt_port: wt_port,
         public_wt_endpoint,
+        ports_socket,
     })
 }
 

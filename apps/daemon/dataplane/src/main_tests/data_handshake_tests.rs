@@ -339,6 +339,7 @@ async fn final_peer_disconnect_releases_bulk_generation_ownership() {
         direct_candidates: HashMap::new(),
         direct_refused: std::collections::HashSet::new(),
         tunnels: crate::tunnel::hub("/bin/sh".into()),
+        ports: None,
     };
 
     let path_survived = handle_direct_webtransport_disconnected_event(
@@ -488,6 +489,7 @@ async fn current_direct_disconnect_requeues_only_its_attempts_before_edge_reoffe
         direct_candidates: HashMap::new(),
         direct_refused: std::collections::HashSet::new(),
         tunnels: crate::tunnel::hub("/bin/sh".into()),
+        ports: None,
     };
 
     assert!(

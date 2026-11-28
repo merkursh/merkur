@@ -342,6 +342,7 @@ export function createDeviceService(
               'last_seen',
               'version',
               'identity_seal_backend',
+              'box_id',
             ])
             .where('user_id', '=', userId)
             .execute();
@@ -358,6 +359,7 @@ export function createDeviceService(
                 version: row.version,
                 status: presenceStateToDeviceStatus(daemonPresenceStates.get(row.id)),
                 identitySealBackend: requireIdentitySealBackend(row.identity_seal_backend),
+                box: row.box_id !== null,
               }),
             );
         },
@@ -378,6 +380,7 @@ export function createDeviceService(
               'last_seen',
               'version',
               'identity_seal_backend',
+              'box_id',
             ])
             .where('user_id', '=', userId)
             .where('id', '=', daemonId)
@@ -394,6 +397,7 @@ export function createDeviceService(
             // publishes the online edge once it does.
             status: presenceStateToDeviceStatus(undefined),
             identitySealBackend: requireIdentitySealBackend(row.identity_seal_backend),
+            box: row.box_id !== null,
           };
         },
         catch: infrastructureError('device', 'get-device'),

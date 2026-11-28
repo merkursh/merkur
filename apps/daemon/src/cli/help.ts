@@ -71,6 +71,24 @@ OPTIONS
   --edge-port <port>       Override the relay port
   --relay-only            Use the relay without a direct connection`,
   },
+  ports: {
+    description: "Show your boxes' ports as they open, reachable from here.",
+    usage: 'merkur ports [options]',
+    body: `EXAMPLE
+  merkur ports
+    http://5173.web-box.localhost  localhost:5173
+
+A port a box's user opens is reachable here at once, with no command:
+at localhost:<port> when that port is free here as it opens, and always
+at http://<port>.<box>.localhost, <box> being its name in lower case with
+dashes. The agent that keeps sessions to your boxes serves both; this
+shows what it serves, and again at each change, until Ctrl-C.
+
+OPTIONS
+  --state-dir <path>       Directory for this terminal's saved account
+  --edge-port <port>       Override the relay port
+  --relay-only            Use the relay without a direct connection`,
+  },
   exec: {
     description: 'Run a command on a machine, as ssh runs one.',
     usage: 'merkur exec [-t] [options] <machine> <command>...',
@@ -228,6 +246,7 @@ YOUR ACCOUNT
                      Run a command on a machine
   ssh <machine> <command>
                      Run it as git and rsync run ssh
+  ports              Your boxes' ports, reachable from here
 
 THIS MACHINE
   link <origin>      Link using the command from your browser

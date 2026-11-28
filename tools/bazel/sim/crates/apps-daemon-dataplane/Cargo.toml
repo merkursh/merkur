@@ -15,6 +15,8 @@ merkur-traversal = { path = "../packages-merkur-traversal", "default-features" =
 merkur-stun-protocol = { path = "../packages-merkur-stun-protocol", "default-features" = false, features = [] }
 portable-pty = { version = "0.9.0" }
 libc = { version = "0.2" }
+rustix = { version = "1.1.6", features = ["fs","process","pty","termios"] }
+russh = { version = "0.65", "default-features" = false, features = ["ring"] }
 alacritty_terminal = { version = "0.26.0", "default-features" = false, path = "../packages-alacritty-terminal-patch", features = [] }
 merkur-identity-seal = { path = "../packages-merkur-identity-seal", "default-features" = false, features = [] }
 merkur-authorization = { path = "../packages-merkur-authorization", "default-features" = false, features = ["std"] }
@@ -26,6 +28,7 @@ merkur-graphics = { path = "../packages-merkur-graphics", "default-features" = f
 merkur-image-worker = { path = "../packages-merkur-image-worker", "default-features" = false, features = [] }
 merkur-trace = { path = "../packages-merkur-trace", "default-features" = false, features = [] }
 merkur-wire = { path = "../packages-merkur-wire", "default-features" = false, features = ["std"] }
+merkur-tunnel = { path = "../packages-merkur-tunnel", "default-features" = false, features = [] }
 bytes = { version = "1" }
 memchr = { version = "2" }
 tokio = { version = "1", features = ["full"] }
@@ -49,6 +52,7 @@ sha2 = { version = "=0.10.9", "default-features" = false }
 tokio-stream = { version = "0.1" }
 futures = { version = "0.3" }
 anyhow = { version = "1" }
+merkur-port-watch = { path = "../packages-merkur-port-watch", "default-features" = false, features = [] }
 
 [features]
 default = []

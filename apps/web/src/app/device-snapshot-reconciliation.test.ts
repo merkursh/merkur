@@ -12,6 +12,7 @@ const alpha: Device = {
   status: 'online',
   version: '1.0.0',
   identitySealBackend: 'software',
+  box: false,
 };
 
 const beta: Device = {

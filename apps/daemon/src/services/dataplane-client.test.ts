@@ -1570,6 +1570,7 @@ function createDataplaneConfig(overrides: Partial<DataplaneConfig> = {}): Datapl
     shell_token_path: null,
     open_url_bin_dir: null,
     public_wt_endpoint: null,
+    ports_socket: null,
     ...overrides,
   };
 }
@@ -1578,7 +1579,12 @@ function createDataplaneWireConfig(
   config: DataplaneConfig,
 ): Omit<
   DataplaneConfig,
-  'shell' | 'webtransport_port' | 'shell_token_path' | 'open_url_bin_dir' | 'public_wt_endpoint'
+  | 'shell'
+  | 'webtransport_port'
+  | 'shell_token_path'
+  | 'open_url_bin_dir'
+  | 'public_wt_endpoint'
+  | 'ports_socket'
 > {
   const {
     shell: _shell,
@@ -1586,6 +1592,7 @@ function createDataplaneWireConfig(
     shell_token_path: _shellTokenPath,
     open_url_bin_dir: _openUrlBinDir,
     public_wt_endpoint: _publicWtEndpoint,
+    ports_socket: _portsSocket,
     ...wireConfig
   } = config;
   return wireConfig;

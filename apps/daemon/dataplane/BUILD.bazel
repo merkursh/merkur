@@ -47,16 +47,11 @@ _DEPS = [
     "//packages/merkur-image-worker:merkur_image_worker",
     "//packages/merkur-stun-protocol:merkur_stun_protocol",
     "//packages/merkur-trace:merkur_trace",
+    "//packages/merkur-port-watch:merkur_port_watch",
     "//packages/merkur-traversal:merkur_traversal",
     "//packages/merkur-tunnel:merkur_tunnel",
     "//packages/merkur-wire:merkur_wire",
 ]
-
-# The box port watcher (`port-watch`), which only Linux kernels can run.
-_DEPS += select({
-    "@platforms//os:linux": ["//packages/merkur-port-watch:merkur_port_watch"],
-    "//conditions:default": [],
-})
 
 _DEV_DEPS = [
     "//packages/merkur-client:merkur_client",

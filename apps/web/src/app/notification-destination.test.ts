@@ -12,6 +12,7 @@ const machine: Device = {
   lastSeen: 1,
   version: null,
   identitySealBackend: 'software',
+  box: false,
 };
 
 function harness(initialHash = '#machine=machine-b') {

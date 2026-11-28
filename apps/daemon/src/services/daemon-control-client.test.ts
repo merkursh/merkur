@@ -1115,6 +1115,7 @@ describe('daemon control connection', () => {
       shell_token_path: null,
       open_url_bin_dir: null,
       public_wt_endpoint: null,
+      ports_socket: null,
     });
     client.start();
     const persisted: DaemonConfig[] = [];

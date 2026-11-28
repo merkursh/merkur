@@ -32,4 +32,6 @@ export interface Device {
   /** Daemon build version; null for daemons that have not reported one. */
   readonly version: string | null;
   readonly identitySealBackend: DaemonIdentitySealBackend;
+  /** A hosted box: its daemon reports the TCP listeners its user opens, and the local session agent forwards them. */
+  readonly box: boolean;
 }

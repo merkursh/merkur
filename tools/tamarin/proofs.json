@@ -247,8 +247,8 @@
         }
       ],
       "followed": {
-        "sha256": "f20f76dac731aabb3b79e47241e0ddc9cb9fc710a020a131b08017389700767b",
-        "basis": "The dataplane gains a Linux-only port-watch entry point that calls a new crate before any session code runs; the modelled handshake, session authorization and rebind are untouched"
+        "sha256": "ced3cc3acdda4dc6b52eff67bf95a79e6fbe67f0a9e563c60961009cafa354db",
+        "basis": "PORTS is a new daemon-to-client CTRL message on tunnel sessions after authentication, carrying no key material; the modelled handshake, session authorization and rebind are unchanged"
       }
     },
     "merkur_rebind.spthy": {
@@ -520,8 +520,8 @@
         }
       ],
       "followed": {
-        "sha256": "32b4764c9006ae8a122e4cd61f0dfeb770dba46434e3f6709c0d8eb7c0e1580d",
-        "basis": "The dataplane gains a Linux-only port-watch entry point that calls a new crate before any session code runs; the modelled handshake, session authorization and rebind are untouched"
+        "sha256": "54e1e4252f5bd0e330c12ff19f8a9b2a2934b3f1a8046ebdfc83a6cf36192e1a",
+        "basis": "PORTS is a new daemon-to-client CTRL message on tunnel sessions after authentication, carrying no key material; the modelled handshake, session authorization and rebind are unchanged"
       }
     }
   }

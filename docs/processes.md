@@ -302,7 +302,7 @@ started by the first command that needs it and left running. It takes `agent.sta
 directory's 0700 private tree), prints `ready` and only then releases `agent.start`; a command
 that finds no agent spawns one under `agent.start` in a session of its own, logging to
 `agent.log`, which each start truncates. It holds one tunnel session per machine a command named,
-open until the agent exits, and serves one JSON-line request per connection: a `forward` lasts as
+and per online box (below), open until the agent exits, and serves one JSON-line request per connection: a `forward` lasts as
 long as its command's connection, listening on 127.0.0.1 and ::1 on one port, with at most one
 delegation's flow bound of open connections per machine; an `exec` hands its command's connection
 to an exec flow once the command runs, so that connection carries the exec stream, which
@@ -321,6 +321,25 @@ the store stops naming its delegation, removing its socket and releasing its ins
 it replies, so the command's next connection starts a replacement; `login` stops a leftover agent
 too. Its sessions and forwarded connections end with it. The agent keeps the environment of the
 command that started it.
+
+The agent also follows the account's machines on the device stream, reconnecting on its schedule,
+and keeps a tunnel session open to each online box, whose daemon tells it the box user's
+listeners (`PORTS`, [transport](transport.md)). It serves each at `localhost:<port>` while the box
+listens on it, when 127.0.0.1 and ::1 both have the port free as it appears. It binds without
+`SO_REUSEADDR`, so a local server listening on the wildcard address keeps its port; a port the
+kernel still refuses for connections in TIME_WAIT, as a box server restarting leaves, it binds with
+it, which Linux refuses for a live listener, and on macOS only once a connection to the port is
+refused on both loopbacks. Once a box is served it also listens on port 80 of both loopbacks and
+routes a request by its `Host`,
+`<port>.<box>.localhost`, the box being its name in lower case with dashes, with the first six
+characters of its id added when that is no other box's alone: it reads the request's head, at most
+16 KiB, of at most 64 connections at once, the one sending its head longest giving way to a new
+one, opens a connect flow to that port and sends the head and the rest of the connection on it,
+WebSocket upgrades included, and answers a request for no box port itself, and one a page of
+another site sent (`Sec-Fetch-Site`, or `Origin`), unless it is a navigation of the whole page that
+only reads; a connection past the box session's flows is answered 503. A system that keeps
+port 80 for root is told the `sysctl` that frees it, and `localhost:<port>` serves on. `merkur
+ports` (`Ask::Ports`) shows what is served, and again at each change.
 
 ## Local Daemon
 
@@ -367,7 +386,10 @@ listener open when it connects, then a `+` or `-` line for each change; one that
 changes behind is dropped, and its next connection starts from a fresh snapshot. A change is the
 uid of the task making it, while the tables name a socket's creator, and a listener in another
 network namespace of the same user, a rootless container's, is reported though the box's loopback
-does not reach it.
+does not reach it. The box's daemon is its reader: its dataplane, given the socket's path as
+`--ports-socket`, takes each burst of lines as one change of the set, connects again at once when
+the watcher ends the connection, as systemd holds the socket while it starts the watcher again, and
+stops reading when nothing serves the socket at all.
 
 Inline graphics query, transmit and transmit-and-place commands launch the sibling `merkur-image-worker` with a
 clean environment and bounded pipes. The canonical terminal parser holds command order;

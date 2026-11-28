@@ -43,6 +43,7 @@ const CLI_COMMANDS: Readonly<Record<string, CliCommand>> = {
   forward: (commandArgs) => runTuiCommand(['forward', ...commandArgs]),
   exec: (commandArgs) => runTuiCommand(['exec', ...commandArgs]),
   ssh: (commandArgs) => runTuiCommand(['ssh', ...commandArgs]),
+  ports: (commandArgs) => runTuiCommand(['ports', ...commandArgs]),
   setup: (commandArgs) => runSetupCommand(commandArgs, cliLogger),
   link: (commandArgs) => runLinkCommand(commandArgs, cliLogger),
   install: () => runInstallCommand(cliLogger),

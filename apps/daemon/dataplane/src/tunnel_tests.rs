@@ -131,14 +131,16 @@ async fn an_exec_in_a_terminal_takes_its_size_and_follows_a_window() {
 
 #[tokio::test]
 async fn an_aborted_exec_ends_its_group_and_is_reaped_after() {
-    let (read, write) = exec("sleep 30 & sleep 30", None).await;
+    // Neither sleep ends of itself within the wait below, so only the kill ends the group.
+    let (read, write) = exec("sleep 600 & sleep 600", None).await;
     let group = match &write {
         TargetWrite::Exec(_, reaper) => reaper.group(),
         TargetWrite::Tcp(_) | TargetWrite::Ssh(..) => panic!("an exec's write half"),
     };
     targets().close((read, write), false);
-    // Killed, then reaped: the group's id names no process once both are done.
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    // Killed, then reaped: the group's id names no process once both are done. The orphaned
+    // sleep is init's to reap, which a loaded machine takes seconds to do.
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
         while rustix::process::test_kill_process_group(group).is_ok() {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }

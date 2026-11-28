@@ -1,0 +1,17 @@
+# Generated from packages/merkur-port-watch/Cargo.toml by scripts/sim-workspace.ts: edit that manifest
+# and rerun the script.
+[package]
+name = "merkur-port-watch"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "../../../../../packages/merkur-port-watch/src/lib.rs"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = { version = "0.2" }
+tokio = { version = "1", features = ["io-util","macros","net","rt","sync"] }
+
+[lints]
+workspace = true
