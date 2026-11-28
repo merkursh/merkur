@@ -10,7 +10,7 @@ name: analytics
 
 services:
   clickhouse:
-    image: clickhouse/clickhouse-server:26.10.5.57@sha256:4c60eed5d046f5cc4cf4633c400093e9f3d09f842e34e1625b6e4c25ecc0ab2f
+    image: clickhouse/clickhouse-server:26.10.9.12@sha256:60bb5a5d7c0df82933d15dacf5a71e1384f8109cb158e6d0e4023b09cbaf72a3
     restart: unless-stopped
     env_file: /etc/merkur-analytics/secrets.env
     environment:
@@ -46,7 +46,7 @@ services:
       - /var/lib/merkur-analytics/redis:/data
 
   backend:
-    image: ghcr.io/rybbit-io/rybbit-backend:v2.9.2@sha256:e5fc900b59251f4e43f8caef600b0cfd26a63c7b1732e725900bf4ea2ab8a3d7
+    image: ghcr.io/rybbit-io/rybbit-backend:v2.9.3@sha256:2e87bf8be399da2cb5dede1c6edc746abd59472f89e88dc36cc28656875f24a9
     restart: unless-stopped
     depends_on: [clickhouse, postgres, redis]
     env_file: /etc/merkur-analytics/secrets.env
@@ -69,7 +69,7 @@ services:
       - 127.0.0.1:3001:3001
 
   client:
-    image: ghcr.io/rybbit-io/rybbit-client:v2.9.2@sha256:9beb1cfe74bbb3bf7d7a74cf5d3b07639610637909f0dfafaa87d3a76b91ce2a
+    image: ghcr.io/rybbit-io/rybbit-client:v2.9.3@sha256:39947e9e4da4248de27f78e2fa691eb86654945dff7b74c1d732b78f13273fb3
     restart: unless-stopped
     depends_on: [backend]
     environment:

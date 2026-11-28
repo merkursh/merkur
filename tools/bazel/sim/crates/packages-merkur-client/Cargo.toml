@@ -21,7 +21,7 @@ base64 = { version = "0.23", "default-features" = false, features = ["alloc"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1" }
 unicode-width = { version = "0.2" }
-zeroize = { version = "=1.9.1", "default-features" = false, features = ["alloc"] }
+zeroize = { version = "=1.9.2", "default-features" = false, features = ["alloc"] }
 
 [features]
 default = []

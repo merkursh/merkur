@@ -13,7 +13,7 @@ path = "../../../../packages/graphics-codec-probe/src/lib.rs"
 blake3 = { version = "1.8", features = ["wasm32_simd"] }
 ruzstd = { version = "0.9", default-features = false, features = ["hash", "std"] }
 wasm-bindgen = { version = "=0.2.127" }
-zeroize = { version = "=1.9.1", default-features = false, features = ["alloc"] }
+zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }
 
 [lints]
 workspace = true

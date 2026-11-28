@@ -18,7 +18,7 @@ merkur-edge-protocol = { path = "crates/merkur-edge-protocol", default-features 
 serde_json = { version = "1" }
 getrandom = { version = "0.3" }
 wasm-bindgen = { version = "=0.2.127" }
-zeroize = { version = "=1.9.1", default-features = false, features = ["alloc"] }
+zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 getrandom = { version = "0.3", features = ["wasm_js"] }

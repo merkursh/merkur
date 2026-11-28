@@ -12,7 +12,7 @@ crate-type = ["cdylib", "rlib"]
 blake3 = { version = "1.8", features = ["wasm32_simd"] }
 ruzstd = { version = "0.9", default-features = false, features = ["hash", "std"] }
 wasm-bindgen = "=0.2.127"
-zeroize = { version = "=1.9.1", default-features = false, features = ["alloc"] }
+zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
 zstd = "0.14"
