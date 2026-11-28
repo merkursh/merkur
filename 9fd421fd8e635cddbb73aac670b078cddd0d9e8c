@@ -1,0 +1,85 @@
+Security-Review-Diff: sha256:1930a392050f87d05de74a2a0b6510fa1e25368845b9be51a8135827c8439a5d
+
+**Verdict: ready to commit; no blocker. E1, E2 and E3 and the earlier notes are fixed. One should-fix: the edge's new 64 KiB initial stream window applies to every session's durable lanes, not just tunnel flows, so it can add up to one source-hop RTT to a terminal carrier's first large reliable burst. Measure that, or keep the old initial window. Everything else is a note.**
+
+Reviewed: the whole staged diff in `/Users/tentacles/Projects/mercury-tunnels` (byte-identical to `step23b.diff`), with the closer pass on the step 2/3 → 23b deltas: `StreamClass` and `bounded_open`, the per-stream receive window in quinn-proto-patch and quinn-patch, flow window sizing, the edge tests, §13.2-§13.4, `transport.md`, the README and the vendored-crates rule. Nothing was compiled or run.
+
+---
+
+## Closed
+
+- **E1 (a waiting segment closed the destination connection) is closed.** `StreamClass { Durable, Finite, Flow }` replaces the `finite` bool. `bounded_open` gives `Flow` no timeout on either `open_uni()` or its completion. The only exits are the open completing, the connection closing (an error), or `reply.closed()`, which fires when the requester drops its receiver on a source reset, source close or destination change. Only a `Durable` failure closes the connection, and `Finite` keeps both its timeout and `coordinate_egress`. The test `a_segment_waiting_for_a_destination_stream_never_closes_the_connection` covers this: the destination is capped at 16 uni streams, the clock is paused past 30 s, a durable lane keeps moving, and the waiting segment opens once a stream frees.
+- **E2 (the buffering bound was wrong) is closed.**
+  - `RecvStream::set_receive_window` stores a per-stream override that `Recv::window(default)` returns. Both MAX_STREAM_DATA sites use it: the read path in `Chunks` and the retransmit and write path in `StreamsState`. `Recv::reset` clears it, so a recycled stream slot does not inherit it.
+  - `max_stream_data` is now `max(bytes_read + window, sent_max_stream_data)`. Upstream relied on that sum never dropping below the sent value, and with a lowered window the subtraction `max_stream_data − sent_max_stream_data` would otherwise underflow. The clamp also keeps sent credit from ever being withdrawn.
+  - Unread data per segment is therefore at most the largest window it was ever granted, and that is at most `WINDOW_CEILING` = 1 MiB (or the 64 KiB initial grant). With 64 slots that gives 64 MiB per attachment, which matches `splice.rs`, `transport.md` and the README.
+  - A segment that is waiting for destination credit, and so parked with credit returned on arrival, stays at the 64 KiB initial window.
+  - The quinn-proto test covers both the raised and the lowered case.
+- **E3 (the refusal code) is closed.** §13.4 and §12.10 now say a refusal is a STOP_SENDING whose code carries nothing, and that the sender re-segments on any stop or reset. That matches what the edge does.
+- **Notes closed.**
+  - `seal_into` refuses index 0, so only `seal_start` can seal record 0; TS `seal()` is the same.
+  - §13.2 now covers framing on the direct path, which has no prefix, as well as the edge's `u64be(source_attachment)` prefix.
+  - `transport.md` says the edge reads only the two class bits.
+  - Flow priority and the `#bulk` lane are deliberate choices that step 4 owns, and I accept the reasoning: a tunnel connection carries only flows plus control, and it dials no bulk lane.
+- **Still holds from the earlier rounds:**
+  - B1: admission after record 0, the 24-byte offset record, and check-then-advance under one `&mut` borrow;
+  - key and nonce uniqueness;
+  - empty-AD soundness;
+  - retirement;
+  - in-place decrypt with zeroization;
+  - every refusal kills the segment;
+  - the offset and resume rules in §13.3 and §13.4;
+  - the vector (segments 1 and 2 at offsets 0 and 41, records 24/57/16 bytes);
+  - RESET-not-FIN on every incomplete exit of the forwarder;
+  - pinning without rotation;
+  - the per-attachment slot bound.
+
+---
+
+## Remaining
+
+### R1. Should-fix: the 64 KiB initial stream window can delay a terminal carrier's first large reliable burst by up to one RTT
+
+`apps/edge/src/relay.rs` (`INITIAL_STREAM_WINDOW`, `server_quic_transport_config`, `classified_stream_window`).
+
+**Scenario.** Before this diff, every peer stream at the edge started with quinn's 1.25 MB window. The transport parameters now advertise 64 KiB for every stream on every edge connection, terminal sessions included, and a durable lane gets its 1.25 MB only after the edge reads its prefix byte and its MAX_STREAM_DATA reaches the source. On the interactive connection, whose connection window is `VarInt::MAX` once the preface names a role, the lanes affected are the PTY, control, and reliable display until bulk is proven. On those, a source that writes more than 64 KiB in the stream's first round trip stalls until that credit arrives. That is close to one source-hop RTT.
+
+This is plausible right after a reconnect. The first reliable display commit can exceed 64 KiB, and the repo's Careful Resume gives the successor connection a congestion window large enough to send it in that first RTT. The daemon `#bulk` connection is not affected, because its connection window is already the 64 KiB floor until finite credit opens it. This is a latency cost on the terminal product path, taken to tighten a tunnel-only bound. AGENTS and the owner's no-regression preference say to measure it first.
+
+**Fix.** One of two:
+- Measure reconnect time-to-first-frame on a link with a realistic RTT, with and without the change.
+- Keep the advertised initial stream window at 1.25 MB, and account for flow segments as at most `max(1.25 MB initial grant, window)` each. That is 64 × 1.25 MB = 80 MiB per attachment, or keep the 64 MiB total by setting `MAX_FLOW_STREAMS_PER_PEER = 51`. Lowering a window after the fact is already supported (it grants nothing more until reads catch up), so the flow bound still holds. A per-purpose initial window is not possible, because transport parameters go out before the preface.
+
+---
+
+## Notes
+
+- **N1. Step 4's endpoint stream credit must cover every class.** A `Durable` open still waits 30 s and then closes the connection, and it competes for the same destination uni-stream credit that open flow segments occupy. Each class runs in its own session purpose (flows only in tunnel sessions, finite only in terminal sessions), so a tunnel connection needs at most 5 + 64 = 69 streams, under quinn's default of 100. Even so, step 4 should advertise at least 5 + 32 + 64 = 101 uni streams toward the edge, plus the HTTP/3 control streams, so that no purpose mix can make a durable re-open wait behind flows.
+- **N2. Per-batch window update cost.** `size()` runs after every completed write, at most every 16 KiB. It takes the destination's egress-group stats, the source's delivery state and the source connection lock for `set_stream_receive_window`, and quinn sends MAX_STREAM_DATA only once the change is at least window/8. That is acceptable. If a flow profile shows it, apply only when the window changes by an eighth or more.
+- **N3. The new buffering test bound is loose.** `a_segment_its_destination_stopped_reading_buffers_only_its_window` allows up to 1.25 MB + 1 MiB + 32 KiB. It separates the old behaviour (about 2.5 MB) by only about 190 KB and would pass with any edge window up to about 1.07 MB. That fits a loopback pacing × srtt that can approach the destination's congestion window. A follow-up assertion with a fixed small destination window would pin the floor exactly.
+- **N4. Carried over.**
+  - Retirement is checked only before the cipher work.
+  - Retirement follows `Drop`, not the key-cut event.
+  - merkur-e2e does not deny the indexing or `expect` lints, and flow.rs does not need them.
+  - Ring's key schedule is not zeroized, which predates this diff.
+
+---
+
+## Resolution (author, after the final pass)
+
+- **R1 fixed by the reviewer's second option.** The edge's server transport keeps quinn's
+  1.25 MB initial stream window, so terminal sessions' durable lanes are unchanged from `main`
+  (`INITIAL_STREAM_WINDOW`, `server_quic_transport_config` and `classified_stream_window` are
+  gone). Flow segments are still sized per stream by `relay_flow::window`
+  (clamp(destination pacing × source srtt, 64 KiB, 1.25 MB)), which takes effect as reads
+  catch up. `MAX_FLOW_STREAMS_PER_PEER` is 51, so an attachment's flows hold at most
+  51 × 1.25 MB ≈ 64 MiB unread at the edge; advertised uni credit is 91. splice.rs, transport.md,
+  the edge README and the vendored-crates rule state this bound.
+- **N3:** the stalled-segment test now asserts the honest bound (both hops' 1.25 MB plus a relay
+  batch), and a new deterministic test,
+  `a_segment_window_is_its_destination_drain_over_one_source_round_trip`, pins the sizing
+  (product, floor, ceiling at any rate).
+- **N1** goes into step 4: the endpoints advertise uni-stream credit for every class.
+  **N2** stands as acceptable.
+
+- The TS model names its admitted segment (`OpenedSegment`) for the slop gate; no behaviour changed.
