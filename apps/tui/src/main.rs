@@ -143,7 +143,7 @@ fn main() -> ExitCode {
             }
             _ => usage(),
         },
-        "agent" | "forward" | "exec" => agent_command(command, rest),
+        "agent" | "forward" | "exec" | "ssh" => agent_command(command, rest),
         "machines" => match parse_state(rest) {
             Some(directory) => io_exit(
                 tokio::runtime::Builder::new_current_thread()
@@ -163,6 +163,7 @@ fn print_usage() {
         "usage: merkur-tui [login|logout|machines|connect <machine>] [--state-dir <path>]\n\
         forward: merkur-tui forward <machine> <local-port>[:<remote-port>] [--remote-host <loopback>]\n\
         exec: merkur-tui exec [-t] <machine> <command>...\n\
+        as ssh, for git and rsync: merkur-tui ssh [ssh options] <machine> <command>...\n\
         agent (started on demand): merkur-tui agent [stop] [--state-dir <path>]\n\
         first sign-in: [--origin <url>] [--opaque-server-key <base64url>] [--username <name>]\n\
         identity custody: [--identity-seal <hardware|software>]\n\
@@ -249,9 +250,21 @@ fn agent_command(command: &str, rest: &[String]) -> ExitCode {
             None => usage(),
         };
     }
-    if command == "exec" {
-        let Some((options, machine, words, terminal)) = parse_exec(rest) else {
-            return usage();
+    if command == "exec" || command == "ssh" {
+        let parsed = if command == "exec" {
+            parse_exec(rest).ok_or_else(String::new)
+        } else {
+            parse_ssh(rest)
+        };
+        let (options, machine, words, terminal) = match parsed {
+            Ok(parsed) => parsed,
+            Err(reason) if reason.is_empty() => return usage(),
+            // `ssh -G`: nothing to print.
+            Err(reason) if reason == SSH_CONFIGURATION => return ExitCode::SUCCESS,
+            Err(reason) => {
+                eprintln!("merkur ssh: {reason}");
+                return ExitCode::from(255);
+            }
         };
         let code = match runtime().block_on(merkur_tui::exec::exec(
             options, machine, words, terminal,
@@ -271,6 +284,34 @@ fn agent_command(command: &str, rest: &[String]) -> ExitCode {
             io_exit(runtime().block_on(merkur_tui::agent::forward(options, forward)))
         }
         None => usage(),
+    }
+}
+
+/// What `parse_ssh` says for `ssh -G`.
+const SSH_CONFIGURATION: &str = "-G";
+
+/// `ssh [agent options] <ssh options> <host> <command>…`, as git and rsync run `ssh`: Merkur's
+/// own options lead, and the rest is read as `ssh` reads it (`merkur_tui::ssh`).
+fn parse_ssh(args: &[String]) -> Result<(merkur_tui::agent::Options, String, String, bool), String> {
+    let mut agent = Vec::new();
+    let mut rest = args;
+    loop {
+        match rest {
+            [flag, value, more @ ..] if flag == "--state-dir" || flag == "--edge-port" => {
+                agent.extend([flag.clone(), value.clone()]);
+                rest = more;
+            }
+            [flag, more @ ..] if flag == "--relay-only" => {
+                agent.push(flag.clone());
+                rest = more;
+            }
+            _ => break,
+        }
+    }
+    let options = parse_agent(&agent).ok_or_else(String::new)?;
+    match merkur_tui::ssh::parse(rest, |name| std::env::var(name).ok())? {
+        merkur_tui::ssh::Asked::Configuration => Err(SSH_CONFIGURATION.to_owned()),
+        merkur_tui::ssh::Asked::Run(line) => Ok((options, line.machine, line.command, line.terminal)),
     }
 }
 

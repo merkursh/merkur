@@ -40,6 +40,7 @@ describe('command help', () => {
     expect(asksForHelp('exec', ['Work laptop', 'ls', '-h'])).toBe(false);
     expect(asksForHelp('exec', ['-h'])).toBe(true);
     expect(asksForHelp('connect', ['Work laptop', '-h'])).toBe(true);
+    expect(asksForHelp('ssh', ['-h', 'box', 'ls'])).toBe(false);
   });
 
   test('invalid service arguments fail before touching the service', async () => {

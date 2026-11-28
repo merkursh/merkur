@@ -90,6 +90,18 @@ OPTIONS
   --edge-port <port>       Override the relay port
   --relay-only            Use the relay without a direct connection`,
   },
+  ssh: {
+    description: 'Run a command on a machine the way git and rsync run ssh.',
+    usage: 'merkur ssh [ssh options] <machine> <command>...',
+    body: `EXAMPLES
+  GIT_SSH_COMMAND="merkur ssh" git clone ssh://work-laptop/~/src/app.git
+  rsync -a -e "merkur ssh" ./site/ work-laptop:site/
+
+It takes the options git and rsync pass to ssh, sends the variables named by
+SendEnv, and refuses any other option by name. The port and user change
+nothing: a command runs as the machine's own user. -s sftp runs the
+machine's sftp-server.`,
+  },
   link: {
     description: 'Make this machine available in your Merkur account.',
     usage: 'merkur link <origin> [--identity-backend software] [--replace-identity]',
@@ -210,6 +222,8 @@ YOUR ACCOUNT
                      Reach a port on a machine from localhost
   exec <machine> <command>
                      Run a command on a machine
+  ssh <machine> <command>
+                     Run it as git and rsync run ssh
 
 THIS MACHINE
   link <origin>      Link using the command from your browser
@@ -237,10 +251,17 @@ https://github.com/merkur-sh/merkur
 `;
 
 /** All public help entry points share the same command guide. */
-/** Whether a command line asks for help. What follows `exec`'s machine is the remote command's,
- * flags included, so only its first argument can. */
+/** The leading arguments that are the CLI's own for commands whose later ones are a remote
+ * command's: what follows `exec`'s machine, flags included, and every `ssh` argument, which are
+ * `ssh`'s own (its help is `merkur help ssh`). */
+const OWN_ARGUMENTS = new Map([
+  ['exec', 1],
+  ['ssh', 0],
+]);
+
+/** Whether a command line asks for help. */
 export function asksForHelp(command: string | undefined, args: readonly string[]): boolean {
-  const own = command === 'exec' ? args.slice(0, 1) : args;
+  const own = args.slice(0, OWN_ARGUMENTS.get(command ?? '') ?? args.length);
   return (
     command === 'help' ||
     command === '--help' ||

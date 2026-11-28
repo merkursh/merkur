@@ -644,6 +644,78 @@ fn exec_reports_streams_and_status(binary: &str, directory: &str, machine: &str)
     let (output, _) = exec(&["kill -9 $$"], b"");
     assert_eq!(output.status.code(), Some(137), "{output:?}");
     command_ends_with_its_client(binary, directory, machine);
+    git_through_the_ssh_front_end(binary, directory, machine);
+}
+
+/// git clones and pushes over `merkur-tui ssh` as it would over `ssh`: its upload-pack and
+/// receive-pack run on the machine (this one, in the harness) as exec flows.
+fn git_through_the_ssh_front_end(binary: &str, directory: &str, machine: &str) {
+    let root = std::path::PathBuf::from(directory).join("git");
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .args([
+                "-c",
+                "user.name=Merkur",
+                "-c",
+                "user.email=merkur@example.invalid",
+            ])
+            .args(args)
+            .env(
+                "GIT_SSH_COMMAND",
+                format!(
+                    "{binary} ssh --state-dir {directory} {}",
+                    edge_flags().join(" ")
+                ),
+            )
+            .output()
+            .expect("git runs");
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    let path = |name: &str| root.join(name).to_str().expect("test path").to_owned();
+    std::fs::create_dir_all(&root).expect("git root");
+    git(&["init", "-q", "--bare", "-b", "main", &path("origin.git")]);
+    git(&["init", "-q", "-b", "main", &path("seed")]);
+    std::fs::write(root.join("seed/hello"), "from the seed\n").expect("seed file");
+    git(&["-C", &path("seed"), "add", "hello"]);
+    git(&["-C", &path("seed"), "commit", "-q", "-m", "seed"]);
+    git(&[
+        "-C",
+        &path("seed"),
+        "push",
+        "-q",
+        &path("origin.git"),
+        "main",
+    ]);
+
+    let url = format!("ssh://{machine}{}", path("origin.git"));
+    let started = Instant::now();
+    git(&["ls-remote", &url]);
+    println!(
+        "{}",
+        json!({ "benchmark": "tunnel-git-ls-remote", "ms": started.elapsed().as_millis() })
+    );
+    let started = Instant::now();
+    git(&["clone", "-q", &url, &path("clone")]);
+    let cloned = Instant::now().duration_since(started);
+    assert_eq!(
+        std::fs::read_to_string(root.join("clone/hello")).expect("cloned file"),
+        "from the seed\n"
+    );
+    std::fs::write(root.join("clone/reply"), "from the clone\n").expect("reply file");
+    git(&["-C", &path("clone"), "add", "reply"]);
+    git(&["-C", &path("clone"), "commit", "-q", "-m", "reply"]);
+    git(&["-C", &path("clone"), "push", "-q", "origin", "main"]);
+    let log = git(&["-C", &path("origin.git"), "log", "--format=%s", "main"]);
+    assert_eq!(log, "reply\nseed\n");
+    println!(
+        "{}",
+        json!({ "benchmark": "tunnel-git-clone", "ms": cloned.as_millis() })
+    );
 }
 
 /// A killed `merkur-tui exec` takes its command with it: the machine (this one, in the harness)

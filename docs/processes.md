@@ -306,7 +306,11 @@ open until the agent exits, and serves one JSON-line request per connection: a `
 long as its command's connection, listening on 127.0.0.1 and ::1 on one port, with at most one
 delegation's flow bound of open connections per machine; an `exec` hands its command's connection
 to an exec flow once the command runs, so that connection carries the exec stream, which
-`merkur-tui exec` relays to and from its own standard streams. The connection closing altogether,
+`merkur-tui exec` relays to and from its own standard streams. `merkur-tui ssh` is the same
+command for git and rsync: it reads the command line they give `ssh`, taking only the options they
+pass and refusing any other by name, sends the variables `SendEnv` names as assignments ahead of
+the command, runs `-s sftp` as the machine's `sftp-server`, and answers git's `-G` probe as
+OpenSSH does. The connection closing altogether,
 the command gone, aborts the flow, which kills the machine's command; the command closing only its
 end is its input's end. A request names the edge options its
 command was given, and an agent started with others refuses it. The agent exits on

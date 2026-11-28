@@ -12,6 +12,7 @@ pub mod session_view;
 pub mod account_store;
 pub mod agent;
 pub mod exec;
+pub mod ssh;
 
 pub mod workspace;
 
