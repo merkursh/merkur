@@ -234,9 +234,22 @@ record closes the source generation; a clean source FIN ends only that lane.
 
 A stream whose prefix byte has the high bit set (`FINITE_STREAM_FLAG`, `0x80`) is a finite
 transfer: one sealed object with a known end, such as an image or a file. The remaining seven
-bits are as opaque as a channel id. Finite streams draw on their own byte budget so a blocked
+bits are opaque. Finite streams draw on their own byte budget so a blocked
 bulk transfer cannot starve the durable lanes, and each peer's QUIC receive window starts at
 the bulk credit floor until its preface names a role.
+
+### Flow segments
+
+With the high bit clear, bit 6 (`FLOW_STREAM_FLAG`, `0x40`) marks a tunnel flow segment: one
+direction of a forwarded connection, exec or SSH session for as long as one carrier carries it.
+It has no length the edge could check, so it ends only on its FIN, a reset, the destination's
+STOP_SENDING or a change of either attachment, and like a finite transfer it pins its
+destination and never rotates. A segment waits for its destination's stream credit with no
+clock and never closes that connection; one past the per-peer bound is refused alone. A
+segment's stream window is what its destination drains in one round trip of its source
+(`relay_flow::window`), 64 KiB to quinn's 1.25 MB, which every stream is granted before the edge
+reads its class, so a peer's 51 segments hold at most 64 MiB unread at the edge. A durable lane's prefix is a six-bit channel
+id with both flags clear.
 
 ### Limits
 
@@ -251,7 +264,9 @@ budgets are logical record credits, not a process RSS cap.
 | Persistent lanes per peer | 5 |
 | Finite streams per peer | 32 |
 | Finite stream size | 16 MiB |
-| Advertised unidirectional stream credit per peer | 40 (5 lanes + 32 finite + 3 HTTP/3 control) |
+| Flow segments per peer | 51 |
+| Advertised unidirectional stream credit per peer | 91 (5 lanes + 32 finite + 51 flow + 3 HTTP/3 control) |
+| Flow segment stream window | 64 KiB to 1.25 MB |
 | Reliable bytes in flight, per session per direction | 16 MiB |
 | Reliable bytes in flight, process-wide | 256 MiB, shared by tenant |
 | Finite bytes in flight, per session per direction | 64 MiB |

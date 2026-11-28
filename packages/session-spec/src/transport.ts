@@ -13,6 +13,7 @@ export const CHANNEL = {
   displayAck: 0x05,
   dataHello: 0x06,
   graphicsContent: 0x07,
+  tunnelFlow: 0x08,
 } as const;
 
 /** Channel id to Noise lane, or `undefined` outside `0x01..0x05`. */
@@ -41,8 +42,8 @@ export type OpenResult =
   | { readonly ok: true; readonly plaintext: Uint8Array; readonly counter: bigint }
   | { readonly ok: false; readonly reason: 'Auth' | 'Replay' };
 
-/** §7.4 per-sub-lane replay window, `W = 1024`. */
-class ReplayWindow {
+/** §7.4 per-sub-lane replay window, `W = 1024`; §13.1 admits segment numbers through it. */
+export class ReplayWindow {
   private any = false;
   private highest = 0n;
   /** Bit `i` is counter `highest - i`. */

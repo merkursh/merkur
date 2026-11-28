@@ -189,6 +189,29 @@ impl RecvStream<'_> {
         Ok(())
     }
 
+    /// Grant this stream `window` bytes beyond what has been read, in place of the configured
+    /// stream receive window
+    ///
+    /// A window larger than what the peer was granted takes effect at once; a smaller one
+    /// grants nothing more until reads catch up, because credit already sent cannot be taken
+    /// back. An application that sizes streams after reading something of them advertises a
+    /// small configured window and raises the streams it keeps.
+    pub fn set_receive_window(&mut self, window: VarInt) -> Result<(), ClosedStream> {
+        let default = self.state.stream_receive_window;
+        let Some(slot) = self.state.recv.get_mut(&self.id) else {
+            return Err(ClosedStream { _private: () });
+        };
+        let stream = get_or_insert_recv(default)(slot);
+        if stream.stopped {
+            return Err(ClosedStream { _private: () });
+        }
+        stream.window = Some(window.into());
+        if stream.max_stream_data(window.into()).1.should_transmit() {
+            self.pending.max_stream_data.insert(self.id);
+        }
+        Ok(())
+    }
+
     /// Check whether this stream has been reset by the peer, returning the reset error code if so
     ///
     /// After returning `Ok(Some(_))` once, stream state will be discarded and all future calls will

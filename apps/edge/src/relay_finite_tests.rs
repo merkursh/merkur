@@ -124,6 +124,11 @@ impl Fixture {
 
     /// The relay and its peers with no keep-alive or idle timers.
     async fn quiet() -> Self {
+        Self::quiet_with(quiet(peer_transport_config())).await
+    }
+
+    /// [`Self::quiet`] with its peers on `peer_transport`.
+    async fn quiet_with(peer_transport: wtransport::config::QuicTransportConfig) -> Self {
         let cert = EdgeCert::generate(&["localhost"]).unwrap();
         let runtime = Arc::new(TestRuntime);
         let server = build_server_with_transport(
@@ -131,7 +136,7 @@ impl Fixture {
             quiet(tuned_quic_transport_config()),
             runtime.clone(),
         );
-        Self::serve(cert, server, quiet(peer_transport_config()), runtime).await
+        Self::serve(cert, server, peer_transport, runtime).await
     }
 
     async fn serve(
@@ -604,7 +609,7 @@ async fn a_stream_its_browser_stopped_reading_parks_only_its_own_credit() {
             };
             let ((), received) = tokio::join!(write, read);
             assert!(received == other, "the other transfer must arrive intact");
-            let _durable = fixture.durable(0x42).await;
+            let _durable = fixture.durable(0x02).await;
             fixture.interactive[0]
                 .0
                 .send_datagram(b"input-ack")
@@ -632,7 +637,7 @@ async fn a_durable_lane_its_browser_stopped_reading_parks_only_its_own_credit() 
         transport.send_window(16 * 1024);
         transport.stream_receive_window(wtransport::quinn::VarInt::from_u32(16 * 1024));
         let fixture = Fixture::with(transport).await;
-        let (mut lane, mut lane_recv) = fixture.durable(0x43).await;
+        let (mut lane, mut lane_recv) = fixture.durable(0x03).await;
         let body = 4 * 1024 * 1024;
         let mut record = (body as u32).to_be_bytes().to_vec();
         record.extend((0..body).map(|i| (i % 239) as u8));
@@ -679,7 +684,7 @@ async fn a_durable_lane_its_browser_stopped_reading_parks_only_its_own_credit() 
 async fn a_durable_record_waiting_for_budget_parks_only_its_own_credit() {
     tokio::time::timeout(Duration::from_secs(20), async {
         let fixture = Fixture::new().await;
-        let (mut lane, mut lane_recv) = fixture.durable(0x44).await;
+        let (mut lane, mut lane_recv) = fixture.durable(0x04).await;
         // Other sessions' records hold the whole durable budget.
         let budget = fixture.registry.global_reliable_budget();
         let held = budget
@@ -1143,4 +1148,226 @@ async fn an_account_reserving_the_finite_budget_gives_it_back_to_another_account
         "exactly one heavy connection gave its bytes back"
     );
     drop(declared);
+}
+
+// Flow segments share this fixture: the relay's stream classes are one accept loop.
+const FLOW_PREFIX: u8 = FLOW_STREAM_FLAG | 0x08;
+
+impl Fixture {
+    /// A flow segment from the source; the destination reads its attachment header first.
+    async fn flow(&self) -> (SendStream, RecvStream) {
+        let mut send = self.source.0.open_uni().await.unwrap().await.unwrap();
+        send.write_all(&[FLOW_PREFIX]).await.unwrap();
+        let mut recv = self.destination.0.accept_uni().await.unwrap();
+        let mut header = [0; 9];
+        recv.read_exact(&mut header).await.unwrap();
+        assert_eq!(header[..8], self.source_id.to_be_bytes());
+        assert_eq!(header[8], FLOW_PREFIX);
+        (send, recv)
+    }
+}
+
+#[tokio::test]
+async fn a_flow_segment_carries_any_length_until_its_fin() {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let fixture = Fixture::new().await;
+        for length in [0, 1, 16_384, 16_385, 3 * MAX_FINITE_STREAM_BYTES / 2] {
+            let (mut send, mut recv) = fixture.flow().await;
+            let payload: Vec<u8> = (0..=250).cycle().take(length).collect();
+            let write = async {
+                send.write_all(&payload).await.unwrap();
+                send.finish().await.unwrap();
+            };
+            let read = async {
+                let received = recv
+                    .quic_stream_mut()
+                    .read_to_end(length + 1)
+                    .await
+                    .unwrap();
+                assert_eq!(received.len(), payload.len());
+                assert!(received == payload, "the segment arrives byte for byte");
+            };
+            tokio::join!(write, read);
+        }
+    })
+    .await
+    .expect("flow segments must finish");
+}
+
+#[tokio::test]
+async fn a_flow_segment_reset_or_stopped_ends_only_that_segment() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let fixture = Fixture::new().await;
+        let (mut durable, mut durable_recv) = fixture.durable(0x31).await;
+        let (mut send, mut recv) = fixture.flow().await;
+        send.write_all(&[1, 2, 3]).await.unwrap();
+        recv.read_exact(&mut [0; 3]).await.unwrap();
+        send.reset(VarInt::from_u32(4)).unwrap();
+        assert!(
+            recv.quic_stream_mut().read_to_end(16).await.is_err(),
+            "a source reset is never forwarded as a whole segment"
+        );
+        let (send, recv) = fixture.flow().await;
+        recv.stop(VarInt::from_u32(5));
+        assert!(send.quic_stream().stopped().await.unwrap().is_some());
+        durable.write_all(&[0, 0, 0, 1, 8]).await.unwrap();
+        let mut record = [0; 5];
+        durable_recv.read_exact(&mut record).await.unwrap();
+        assert_eq!(record, [0, 0, 0, 1, 8], "the durable lane keeps moving");
+        let (mut send, mut recv) = fixture.flow().await;
+        send.write_all(&[9]).await.unwrap();
+        send.finish().await.unwrap();
+        assert_eq!(recv.quic_stream_mut().read_to_end(1).await.unwrap(), [9]);
+    })
+    .await
+    .expect("cancellation must propagate");
+}
+
+#[tokio::test]
+async fn flow_slots_are_bounded_apart_from_finite_and_durable_ones() {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let fixture = Fixture::new().await;
+        let mut flows = Vec::new();
+        for _ in 0..MAX_FLOW_STREAMS_PER_PEER {
+            flows.push(fixture.flow().await);
+        }
+        let mut excess = fixture.source.0.open_uni().await.unwrap().await.unwrap();
+        excess.write_all(&[FLOW_PREFIX]).await.unwrap();
+        assert!(excess.quic_stream().stopped().await.unwrap().is_some());
+        drop(excess);
+        let (mut finite, mut finite_recv) = fixture.start(1).await;
+        finite.write_all(&[5]).await.unwrap();
+        finite.finish().await.unwrap();
+        assert_eq!(
+            finite_recv.quic_stream_mut().read_to_end(1).await.unwrap(),
+            [5]
+        );
+        let _durable = fixture.durable(0x22).await;
+        let (send, recv) = flows.pop().unwrap();
+        recv.stop(VarInt::from_u32(1));
+        assert!(send.quic_stream().stopped().await.unwrap().is_some());
+        drop(send);
+        let _replacement = fixture.flow().await;
+    })
+    .await
+    .expect("flow capacity must leave the other classes live");
+}
+
+#[tokio::test]
+async fn a_flow_segment_never_moves_to_a_replacement_destination() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let mut fixture = Fixture::new().await;
+        let (mut send, mut recv) = fixture.flow().await;
+        send.write_all(&[33]).await.unwrap();
+        recv.read_exact(&mut [0; 1]).await.unwrap();
+        let mut replacement =
+            attach_test_peer(&fixture.client, &fixture.url, "finite#bulk", Role::Browser).await;
+        read_test_lifecycle(&mut replacement.2).await;
+        read_test_lifecycle(&mut fixture.source.2).await;
+        assert!(send.quic_stream().stopped().await.unwrap().is_some());
+        let old = std::mem::replace(&mut fixture.destination, replacement);
+        old.0.close(VarInt::from_u32(7), b"old");
+        let (mut fresh, mut received) = fixture.flow().await;
+        fresh.write_all(&[42]).await.unwrap();
+        fresh.finish().await.unwrap();
+        assert_eq!(
+            received.quic_stream_mut().read_to_end(1).await.unwrap(),
+            [42]
+        );
+    })
+    .await
+    .expect("replacement must end only the old segment");
+}
+
+/// A segment its destination has no stream credit for waits for a stream with no clock: past
+/// the thirty seconds a durable lane's open is given, the destination connection and its other
+/// streams stay up, and the segment opens as soon as a stream frees.
+#[tokio::test]
+async fn a_segment_waiting_for_a_destination_stream_never_closes_the_connection() {
+    let mut transport = quiet(peer_transport_config());
+    transport.max_concurrent_uni_streams(16u32.into());
+    let fixture = Fixture::quiet_with(transport).await;
+    let (mut durable, mut durable_recv) = fixture.durable(0x21).await;
+    let mut open = Vec::new();
+    let _waiting = loop {
+        let mut send = fixture.source.0.open_uni().await.unwrap().await.unwrap();
+        send.write_all(&[FLOW_PREFIX]).await.unwrap();
+        match tokio::time::timeout(
+            Duration::from_millis(200),
+            fixture.destination.0.accept_uni(),
+        )
+        .await
+        {
+            Ok(recv) => open.push((send, recv.unwrap())),
+            // The destination granted every stream it allows: this segment waits for one.
+            Err(_) => break send,
+        }
+    };
+    freeze_reader().await;
+    durable.write_all(&[0, 0, 0, 1, 8]).await.unwrap();
+    let mut record = [0; 5];
+    durable_recv.read_exact(&mut record).await.unwrap();
+    assert_eq!(
+        record,
+        [0, 0, 0, 1, 8],
+        "the destination connection stayed up"
+    );
+    let (_, first) = open.remove(0);
+    first.stop(VarInt::from_u32(3));
+    let mut waiting = fixture.destination.0.accept_uni().await.unwrap();
+    let mut header = [0; 9];
+    waiting.read_exact(&mut header).await.unwrap();
+    assert_eq!(
+        header[8], FLOW_PREFIX,
+        "the waiting segment opened once a stream freed"
+    );
+}
+
+/// A segment whose destination stops reading buffers at most its stream window at the edge:
+/// its source can send that much and one relay batch, then waits.
+#[tokio::test]
+async fn a_segment_its_destination_stopped_reading_buffers_only_its_window() {
+    let fixture = Fixture::quiet().await;
+    let (mut send, _unread) = fixture.flow().await;
+    let mut sent = 0usize;
+    let chunk = vec![7; 16 * 1024];
+    while tokio::time::timeout(Duration::from_millis(200), send.write_all(&chunk))
+        .await
+        .is_ok()
+    {
+        sent += chunk.len();
+        assert!(
+            sent <= 8 * 1024 * 1024,
+            "a stalled segment kept taking data"
+        );
+    }
+    // The edge-to-destination stream holds what the destination's own window grants it, the
+    // source-to-edge stream at most the segment's window (quinn's 1.25 MB at most), and the
+    // relay one read batch between them.
+    let quinn_window = 1_250_000;
+    assert!(
+        sent <= 2 * quinn_window + 2 * 16 * 1024,
+        "sent {sent} bytes into a stalled segment"
+    );
+}
+
+/// A segment's window is its destination's drain over one source round trip, never below a
+/// relay batch's pipeline and never above the 1.25 MB every stream is granted before its class
+/// is known.
+#[test]
+fn a_segment_window_is_its_destination_drain_over_one_source_round_trip() {
+    use super::flow::window;
+    let rtt = Duration::from_millis(40);
+    assert_eq!(window(10_000_000, rtt), 400_000);
+    assert_eq!(
+        window(0, rtt),
+        64 * 1024,
+        "an idle destination keeps the floor"
+    );
+    assert_eq!(window(1_000_000, Duration::ZERO), 64 * 1024);
+    assert_eq!(
+        window(u64::MAX, Duration::MAX),
+        1_250_000,
+        "the ceiling holds at any rate"
+    );
 }

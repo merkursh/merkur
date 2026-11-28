@@ -21,6 +21,7 @@ use wtransport::{RecvStream, SendStream, VarInt};
 use super::{RELIABLE_READ_MAX_BYTES, RELIABLE_READ_MAX_CHUNKS};
 use crate::splice::{
     MAX_FINITE_STREAM_BYTES, RecordBudgets, ReliableOpenRequest, Role, RoutedReliableLane,
+    StreamClass,
 };
 
 /// Four relay read batches cover the relay's copy and credit-return pipeline.
@@ -218,7 +219,7 @@ pub(super) async fn forward(lane: RoutedReliableLane, prefix: [u8; 1], daemon_bu
         upstream(
             &mut recv,
             requests.send(ReliableOpenRequest {
-                finite: true,
+                class: StreamClass::Finite,
                 reply,
                 waiting: Some(waiting),
             }),

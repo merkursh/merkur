@@ -3,6 +3,7 @@ export * from './client';
 export * from './constructions';
 export * from './content';
 export * from './daemon';
+export * from './flow';
 export * from './identity';
 export * from './json';
 export * from './noise';

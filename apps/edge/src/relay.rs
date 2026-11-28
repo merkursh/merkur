@@ -46,8 +46,9 @@ use crate::endpoint_secret::EndpointSecret;
 use crate::metrics;
 use crate::splice::{
     AcceptedReliableLane, AttachError, AttachmentLifecycle, BrowserPath, ContentionRequests,
-    FINITE_STREAM_FLAG, ForwardResidence, Frame, Lane, MAX_FINITE_STREAMS_PER_PEER,
-    MAX_PREFACE_LEN, MAX_RELIABLE_LANES_PER_PEER, PREFACE_VERSION, RELIABLE_CHANNEL_PREFIX_BYTES,
+    FINITE_STREAM_FLAG, FLOW_STREAM_FLAG, ForwardResidence, Frame, Lane,
+    MAX_FINITE_STREAMS_PER_PEER, MAX_FLOW_STREAMS_PER_PEER, MAX_PREFACE_LEN,
+    MAX_RELIABLE_LANES_PER_PEER, PREFACE_VERSION, RELIABLE_CHANNEL_PREFIX_BYTES,
     RELIABLE_RECORD_HEADER_BYTES, RecordBudgets, ReliableOpenedStream, RetireReason, Role,
     RoutedReliableLane, RoutingAttachment, RoutingPreface, SpliceContention, SpliceControlEvent,
     SpliceDeliveryQuote, SpliceDeliveryQuoteEvent, SpliceRegistry, canonical_peer_address,
@@ -60,6 +61,9 @@ use record::RecordHead;
 
 #[path = "relay_finite.rs"]
 mod finite;
+
+#[path = "relay_flow.rs"]
+mod flow;
 
 #[path = "relay_candidate.rs"]
 mod candidate;
@@ -95,8 +99,10 @@ const DATAGRAM_RECEIVE_BUFFER_BYTES: usize = 64 * 1024;
 /// to all application slots. The native peer currently uses only control;
 /// browser peers may use all three essential streams.
 const HTTP3_CONTROL_UNI_STREAMS: usize = 3;
-const MAX_PEER_UNI_STREAMS: usize =
-    MAX_RELIABLE_LANES_PER_PEER + MAX_FINITE_STREAMS_PER_PEER + HTTP3_CONTROL_UNI_STREAMS;
+const MAX_PEER_UNI_STREAMS: usize = MAX_RELIABLE_LANES_PER_PEER
+    + MAX_FINITE_STREAMS_PER_PEER
+    + MAX_FLOW_STREAMS_PER_PEER
+    + HTTP3_CONTROL_UNI_STREAMS;
 /// The WebTransport CONNECT request, the routing preface, and the one stream a
 /// role opens beside it: a daemon's delivery quote or a browser candidate's
 /// proof. Lanes are unidirectional, so no peer has a use for a fourth.
@@ -164,6 +170,23 @@ const RELIABLE_COPY_BUFFER_BYTES: usize = 16 * 1024;
 /// Normal detach closes every pump immediately. This is only a safety valve for
 /// a transport implementation that fails to wake a closed accept/read future.
 const SESSION_PUMP_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// A destination stream open for `class`. A durable lane or a finite transfer waits at most
+/// `RELIABLE_OPERATION_TIMEOUT`; a flow segment waits for stream credit with no clock, until it
+/// opens or its source goes (the caller drops the open when the request's reply closes).
+async fn bounded_open<T>(
+    class: crate::splice::StreamClass,
+    open: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    match class {
+        crate::splice::StreamClass::Flow => Some(open.await),
+        crate::splice::StreamClass::Durable | crate::splice::StreamClass::Finite => {
+            tokio::time::timeout(RELIABLE_OPERATION_TIMEOUT, open)
+                .await
+                .ok()
+        }
+    }
+}
 /// QUIC application close code used when the edge tears a session down.
 const CLOSE_CODE: u32 = 0;
 
@@ -1476,17 +1499,16 @@ async fn run_spliced_session(
                         requests_open = false;
                         continue;
                     };
-                    if request.finite && !outbound_registry.coordinate_egress(&outbound_session, role, attachment_id, true) {
+                    if request.class == crate::splice::StreamClass::Finite && !outbound_registry.coordinate_egress(&outbound_session, role, attachment_id, true) {
                         let _ = request.reply.send(None);
                         continue;
                     }
                     let conn = outbound_conn.clone();
                     opening_tasks.spawn(async move {
-                        let crate::splice::ReliableOpenRequest { finite, mut reply, waiting } =
+                        let crate::splice::ReliableOpenRequest { class, mut reply, waiting } =
                             request;
                         let opening = async {
-                            let open =
-                                tokio::time::timeout(RELIABLE_OPERATION_TIMEOUT, conn.open_uni());
+                            let open = bounded_open(class, conn.open_uni());
                             tokio::pin!(open);
                             // An open that cannot complete at once waits for
                             // stream credit: say so before waiting.
@@ -1504,17 +1526,13 @@ async fn run_spliced_session(
                                 }
                             };
                             match opened {
-                                Ok(Ok(opening)) => {
-                                    match tokio::time::timeout(RELIABLE_OPERATION_TIMEOUT, opening)
-                                        .await
-                                    {
-                                        Ok(Ok(send)) => Some(ReliableOpenedStream {
-                                            send,
-                                            connection: conn.clone(),
-                                        }),
-                                        _ => None,
-                                    }
-                                }
+                                Some(Ok(opening)) => match bounded_open(class, opening).await {
+                                    Some(Ok(send)) => Some(ReliableOpenedStream {
+                                        send,
+                                        connection: conn.clone(),
+                                    }),
+                                    _ => None,
+                                },
                                 _ => None,
                             }
                         };
@@ -1523,7 +1541,7 @@ async fn run_spliced_session(
                             _ = reply.closed() => return,
                             stream = opening => stream,
                         };
-                        if stream.is_none() && !finite {
+                        if stream.is_none() && class == crate::splice::StreamClass::Durable {
                             metrics::record_reliable_write_timeout();
                             conn.close(
                                 VarInt::from_u32(CLOSE_CODE),
@@ -1574,10 +1592,11 @@ async fn run_spliced_session(
     let uni_session = Arc::clone(&session_id);
     let mut uni_streams = tokio::spawn(async move {
         let lane_slots = Arc::new(tokio::sync::Semaphore::new(
-            MAX_RELIABLE_LANES_PER_PEER + MAX_FINITE_STREAMS_PER_PEER,
+            MAX_RELIABLE_LANES_PER_PEER + MAX_FINITE_STREAMS_PER_PEER + MAX_FLOW_STREAMS_PER_PEER,
         ));
         let durable_slots = Arc::new(tokio::sync::Semaphore::new(MAX_RELIABLE_LANES_PER_PEER));
         let finite_slots = Arc::new(tokio::sync::Semaphore::new(MAX_FINITE_STREAMS_PER_PEER));
+        let flow_slots = Arc::new(tokio::sync::Semaphore::new(MAX_FLOW_STREAMS_PER_PEER));
         let mut lane_tasks = tokio::task::JoinSet::new();
         let closed = uni_conn.closed();
         tokio::pin!(closed);
@@ -1612,6 +1631,7 @@ async fn run_spliced_session(
                     };
                     let durable_slots = Arc::clone(&durable_slots);
                     let finite_slots = Arc::clone(&finite_slots);
+                    let flow_slots = Arc::clone(&flow_slots);
                     lane_tasks.spawn(async move {
                         let mut lane = lane;
                         let source = lane.source_connection.clone();
@@ -1631,6 +1651,15 @@ async fn run_spliced_session(
                                 return;
                             };
                             finite::forward(lane, prefix, daemon_bulk).await;
+                            return;
+                        }
+                        if prefix[0] & FLOW_STREAM_FLAG != 0 {
+                            // A flow segment past the bound is refused alone, like a finite
+                            // transfer: the source's other segments and lanes keep moving.
+                            let Ok(_class_permit) = flow_slots.try_acquire_owned() else {
+                                return;
+                            };
+                            flow::forward(lane, prefix).await;
                             return;
                         }
                         let Ok(_class_permit) = durable_slots.try_acquire_owned() else {
@@ -2369,7 +2398,7 @@ async fn wait_for_reliable_destination(
                     false
                 },
                 result = sender.send(crate::splice::ReliableOpenRequest {
-                    finite: false, reply: reply_tx, waiting: None,
+                    class: crate::splice::StreamClass::Durable, reply: reply_tx, waiting: None,
                 }) => result.is_ok(),
             };
             if !requested {
@@ -2917,7 +2946,7 @@ mod tests {
                 .expect("open")
                 .await
                 .expect("establish");
-            send.write_all(&[0x71]).await.expect("announce stream");
+            send.write_all(&[0x31]).await.expect("announce stream");
             let mut recv = peer.accept_uni().await.expect("accept stream");
             let mut byte = [0u8; 1];
             recv.read_exact(&mut byte).await.expect("read announcement");
@@ -3232,7 +3261,7 @@ mod tests {
             .await
             .expect("establish daemon source lane");
         daemon_lane
-            .write_all(&[0x7a])
+            .write_all(&[0x3a])
             .await
             .expect("write logical channel prefix");
         let first = b"before-close";
@@ -3254,7 +3283,7 @@ mod tests {
             .read_exact(&mut channel)
             .await
             .expect("browser reads channel");
-        assert_eq!(channel[8], 0x7a);
+        assert_eq!(channel[8], 0x3a);
         assert_eq!(
             u64::from_be_bytes(channel[..8].try_into().unwrap()),
             daemon_attachment_id
@@ -3353,7 +3382,7 @@ mod tests {
             .read_exact(&mut channel)
             .await
             .expect("replacement reads channel");
-        assert_eq!(channel[8], 0x7a);
+        assert_eq!(channel[8], 0x3a);
         assert_eq!(
             u64::from_be_bytes(channel[..8].try_into().unwrap()),
             daemon_attachment_id

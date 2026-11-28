@@ -159,7 +159,7 @@ async fn stream(
     count: usize,
 ) -> Result<(Vec<u64>, u64), Error> {
     let mut send = source.open_uni().await?.await?;
-    send.write_all(&[0x7f]).await?;
+    send.write_all(&[0x3f]).await?;
     // A warm record opens the forwarded lane; only an empty FIN is a counterpart probe.
     let body = payload(0, 64 * 1024);
     send.write_all(&(body.len() as u32).to_be_bytes()).await?;
@@ -171,7 +171,7 @@ async fn stream(
             continue;
         }
         recv.read_exact(&mut prefix[1..]).await?;
-        if prefix[8] != 0x7f {
+        if prefix[8] != 0x3f {
             return Err("wrong reliable lane".into());
         }
         break recv;

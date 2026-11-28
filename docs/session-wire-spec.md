@@ -3,7 +3,7 @@
 This document specifies, byte for byte, the cryptographic protocol between a Merkur client and a
 daemon's dataplane: the server capability, the hybrid ML-KEM/ML-DSA bootstrap fused with
 `Noise_XXpsk3`, sealed transport records, the direct upgrade proof, carrier rebind, content
-transfer and renewal. An implementation built from this text alone interoperates with the daemon
+transfer, renewal and flow segments. An implementation built from this text alone interoperates with the daemon
 and reproduces the vectors in `packages/shared/test-vectors/`. MUST, MUST NOT, SHOULD and MAY are
 normative. `Source:` lines let a reviewer check the text against the code.
 
@@ -255,6 +255,8 @@ Every HKDF info string, hash domain and MAC domain, as exact bytes:
 | `merkur.content.transfer\0` | Content transfer key info prefix |
 | `merkur.content.descriptor\0` | Content header AAD prefix |
 | `merkur.content.chunk\0` | Content chunk AAD prefix |
+| `merkur.flow.direction\0` | Flow direction seed info prefix |
+| `merkur.flow.segment\0` | Flow segment key info prefix |
 | `merkur-webtransport-upgrade-proof` | Direct upgrade proof payload tag |
 | `merkur-daemon-identity-p256\0` | Software P-256 scalar derivation |
 
@@ -274,6 +276,7 @@ Source: `packages/merkur-wire/src/protocol.rs` (`CHANNEL_*`), `packages/merkur-e
 | `0x05` | displayAck | Sealed records | 4 |
 | `0x06` | data hello | Plaintext `[version:u8][kind:u8][nonce:16]` | none |
 | `0x07` | graphics content | Content-domain records (§10) | none |
+| `0x08` | tunnel flow | Flow-domain segment records (§13) | none |
 
 A channel id outside `0x01..0x05` has no Noise lane; sealing or opening on it MUST fail.
 
@@ -459,7 +462,7 @@ is taken.
 
 After message 3, `(k1, k2) = Split()`. The client seals with `k1` and opens with `k2`; the daemon
 seals with `k2` and opens with `k1`. The final `h` is the **handshake hash**, 64 bytes, used as the
-content-domain epoch (§10).
+content-domain epoch (§10) and the flow-domain epoch (§13).
 
 Vector `noise-xxpsk3.json`: static and ephemeral private keys are given; the PSK is fixed and known
 from the start; `prologue_hex` is `derive_prologue("vector-session", "vector-daemon", 0x42 × 64)`
@@ -1376,3 +1379,87 @@ unprompted behind a direct carrier's `session_rebound` records `counter + 1` (§
 4. Join (only on an edge candidate, §9.10): no attempt is in flight; `rebind_counter = counter`;
    build `J` with the candidate's forwarded routing nonce and verify `mac` under the current `RS`.
    Failure: silent. Then answer `session_rebind_joined`, which selects the candidate.
+
+### 12.10 Flow segments
+
+Admit a segment number only after its record 0 opens (§13.1); open records strictly in order and
+kill the segment at the first refusal; never treat a FIN or reset as the end of a flow (§13.2);
+refuse a segment by stopping it, and re-segment on any stop or reset (§13.4).
+
+## 13. Flow Segments
+
+Source: `packages/merkur-e2e/src/flow.rs`
+
+A tunnel session (`transport.md`, Tunnel Sessions) carries flows: forwarded connections, exec
+and SSH. Each direction of a flow rides one carrier stream at a time, a segment, keyed apart from
+the transport lanes and from content transfers. A flow that loses its carrier continues on a new
+segment over the successor.
+
+### 13.1 Keys and segment numbers
+
+With `epoch` the 64-byte handshake hash (§5.4), `(k1, k2)` the Split keys and the direction bytes
+of §10.1:
+
+```text
+seed(key, dir)     = HKDF-SHA-512(salt = epoch, ikm = key, info = "merkur.flow.direction\0" || u8(dir), L = 64)
+K_s(seed, flow, s) = Expand(prk = seed, info = "merkur.flow.segment\0" || u64be(flow) || u64be(s), L = 32)
+```
+
+A sender numbers the segments it sends `s = 1, 2, …` across all its flows and allocates `s` just
+before it writes the segment's header, so a number names exactly one key, no key seals twice, and
+the numbers a receiver sees stay close together. `s ≤ 2^64 − 2`: a sender that has used it has
+no further segment, and the session must be replaced by a rebind or a new genesis, whose new
+`epoch` gives every segment new keys. A segment's sealer and opener end with the Noise session
+that keyed them.
+
+A receiver admits a segment number once, through the §7.4 window over `s`, and only after the
+segment's record 0 has opened under `K_s` (§13.3): a header nobody sealed moves nothing. A
+refused admission consumes nothing. A segment the window refuses, or whose record 0 does not
+open, is refused as §13.4 says.
+
+### 13.2 Segment stream
+
+```text
+segment = (0x40 | 0x08):u8 || u64be(flow) || u64be(s) || (u16be(len(record_i)) || record_i)…
+```
+
+The prefix byte is the edge's flow stream class (`transport.md`, Stream framing); through the
+edge, the receiver reads the edge's `u64be(source_attachment)` before it. On a direct connection
+the stream carries `segment` exactly, with no prefix ahead of it. `16 ≤ len(record_i) ≤ 16 464`. A record whose length is
+outside that range, or whose bytes do not open, kills the segment: no later record of it is
+opened. A FIN or a reset is never the end of a flow: a flow's direction ends only with an
+authenticated record of the flow layer, and a segment cut short leaves the flow waiting for its
+successor.
+
+### 13.3 Records
+
+Record `i` of a segment, `i = 0, 1, …`, is
+
+```text
+record_i = ChaChaPoly(K_s, nonce(i), aad = empty, plaintext_i)        // len(plaintext_i) + 16
+```
+
+with `nonce(·)` the Noise encoding of §2. The key already binds the epoch, the direction, the
+flow and the segment, and the nonce the index, so the AAD is empty, as in §7.2. A segment's
+records open strictly in order; `i ≤ 2^64 − 2`. `len(plaintext_i) ≤ 16 448`; an empty plaintext
+is valid. Record 0's plaintext is exactly `u64be(offset)` (record 0 is 24 bytes): the byte position
+in the flow's direction at which this segment's data begins, so a resume point is authenticated
+with the segment that carries it, and a segment is admitted only with it. Records 1 and later
+carry the flow layer's records, which this section does not interpret.
+
+A receiver delivers each byte of a flow's direction once. Bytes a segment carries below the
+receiver's delivered offset (a resume that overlaps what arrived, or a relay replaying a copy
+of a genuine segment) are discarded; a segment whose offset is above the delivered offset leaves
+a gap and is refused.
+
+### 13.4 Refusals
+
+A segment stream is one-way, so a receiver refuses a segment, at admission or later, by
+stopping it (STOP_SENDING); the code carries nothing, because the edge does not pass it on. A
+sender treats any stop or reset of its segment the same way: its flow is unchanged, it keeps
+every byte from the delivered offset the receiver last acknowledged, and it sends them again on
+a new segment that starts there.
+
+Vector `flow-segment.json`: `i2r_split_hex` and `r2i_split_hex` stand for `k1` and `k2`;
+`epoch_hex` is the epoch; each direction sends segments 1 and 2 of flow 3, at offsets 0 and 41,
+each with its offset as record 0 and the two plaintexts as records 1 and 2.

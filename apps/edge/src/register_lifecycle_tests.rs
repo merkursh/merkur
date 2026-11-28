@@ -277,11 +277,11 @@ async fn live_splice(certs: &EdgeCerts) -> LiveSplice {
     let (daemon, _daemon_send, _daemon_control, _quote) = attach(&client, &url, Role::Daemon).await;
     let (browser, _browser_send, _browser_control, _) = attach(&client, &url, Role::Browser).await;
     let mut send = daemon.open_uni().await.unwrap().await.unwrap();
-    send.write_all(&[0x7a, 0, 0, 0, 1, 0x41]).await.unwrap();
+    send.write_all(&[0x3a, 0, 0, 0, 1, 0x41]).await.unwrap();
     let mut recv = browser.accept_uni().await.unwrap();
     let mut prefix = [0; 9];
     recv.read_exact(&mut prefix).await.unwrap();
-    assert_eq!(prefix[8], 0x7a);
+    assert_eq!(prefix[8], 0x3a);
     let mut record = [0; 5];
     recv.read_exact(&mut record).await.unwrap();
     assert_eq!(record, [0, 0, 0, 1, 0x41]);

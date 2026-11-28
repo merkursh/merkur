@@ -85,11 +85,19 @@ pub const MAX_RELIABLE_BODY: usize =
 pub const MAX_RELIABLE_LANES_PER_PEER: usize = 5;
 
 /// High bit of the stream prefix selects finite ownership. The remaining seven
-/// bits are opaque to the edge, just like durable channel identities.
+/// bits are opaque to the edge.
 pub const FINITE_STREAM_FLAG: u8 = 0x80;
 pub const MAX_FINITE_STREAMS_PER_PEER: usize = 32;
 /// Whole sealed transfer ceiling, including its endpoint-owned framing.
 pub const MAX_FINITE_STREAM_BYTES: usize = 16 * 1024 * 1024;
+/// With the high bit clear, bit 6 of the stream prefix selects an open-ended, attachment-bound
+/// flow segment (`relay_flow.rs`); the remaining bits stay opaque. A durable lane's prefix is
+/// its six-bit channel identity, both flags clear.
+pub const FLOW_STREAM_FLAG: u8 = 0x40;
+/// Resource bound on one attachment's concurrent flow segments. Each holds at most quinn's
+/// 1.25 MB stream window of unread data at the edge (`relay_flow::window`), so 51 of them
+/// buffer at most 64 MiB an attachment.
+pub const MAX_FLOW_STREAMS_PER_PEER: usize = 51;
 /// Separate from durable record credit, so blocked content cannot reserve it.
 pub const SPLICE_FINITE_BYTES_PER_DIRECTION: usize = 64 * 1024 * 1024;
 pub const SPLICE_FINITE_BYTES_GLOBAL: usize = 256 * 1024 * 1024;
@@ -318,8 +326,21 @@ pub(crate) struct ReliableOpenedStream {
 /// One request to open a QUIC stream on the destination connection. The source
 /// lane actor owns the returned stream; the destination pump only performs the
 /// connection operation so the registry never has to retain a transport handle.
+/// What a destination stream is opened for: the class decides how long its open may wait and
+/// what a failed open costs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StreamClass {
+    /// A persistent lane: an open that cannot complete closes the destination connection.
+    Durable,
+    /// One transfer: it waits a bounded time and fails alone.
+    Finite,
+    /// A flow segment: it waits for stream credit for as long as its source stays, and fails
+    /// alone.
+    Flow,
+}
+
 pub(crate) struct ReliableOpenRequest {
-    pub(crate) finite: bool,
+    pub(crate) class: StreamClass,
     pub(crate) reply: oneshot::Sender<Option<ReliableOpenedStream>>,
     /// Told, before `reply`, when the destination has no stream credit and the
     /// open must wait for another stream to close.

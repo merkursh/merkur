@@ -25,6 +25,7 @@ use zeroize::Zeroizing;
 mod box_link;
 mod connector_channel;
 mod content;
+mod flow;
 mod hybrid;
 pub mod traversal;
 mod identity;
@@ -39,6 +40,10 @@ mod wasm_chacha;
 pub use box_link::*;
 pub use connector_channel::*;
 pub use content::*;
+pub use flow::{
+    FLOW_RECORD_PLAINTEXT_MAX_BYTES, FLOW_START_RECORD_BYTES, FLOW_TAG_BYTES, FlowError,
+    FlowOpener, FlowSealer,
+};
 pub use hybrid::*;
 pub use identity::*;
 pub use rebind::*;
@@ -422,6 +427,12 @@ impl NoiseHandshake {
                 self.state.get_handshake_hash(),
                 self.initiator,
             )?,
+            flow::FlowDomain::new(
+                send,
+                receive,
+                self.state.get_handshake_hash(),
+                self.initiator,
+            )?,
         ))
     }
 }
@@ -576,6 +587,7 @@ fn transport_cipher(key: &[u8; 32]) -> Result<Box<dyn Cipher>, NoiseError> {
 /// permanently wedges the lane.
 pub struct NoiseTransport {
     content: content::ContentDomain,
+    flow: flow::FlowDomain,
     send_cipher: Box<dyn Cipher>,
     receive_cipher: Box<dyn Cipher>,
     send_stream: [u64; LANE_COUNT],
@@ -589,9 +601,11 @@ impl NoiseTransport {
         send_cipher: Box<dyn Cipher>,
         receive_cipher: Box<dyn Cipher>,
         content: content::ContentDomain,
+        flow: flow::FlowDomain,
     ) -> Self {
         Self {
             content,
+            flow,
             send_cipher,
             receive_cipher,
             send_stream: [0; LANE_COUNT],

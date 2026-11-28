@@ -24,6 +24,9 @@ pub(super) struct Recv {
     /// Stream offset through which arrival has already returned connection
     /// credit, so a later read of those bytes returns none.
     pub(super) credited: u64,
+    /// This stream's own receive window, when the application set one; see
+    /// `RecvStream::set_receive_window`. The configured window otherwise.
+    pub(super) window: Option<u64>,
 }
 
 impl Recv {
@@ -36,6 +39,7 @@ impl Recv {
             stopped: false,
             credit_on_arrival: false,
             credited: 0,
+            window: None,
         })
     }
 
@@ -48,6 +52,12 @@ impl Recv {
         self.stopped = false;
         self.credit_on_arrival = false;
         self.credited = 0;
+        self.window = None;
+    }
+
+    /// The window this stream grants: its own, or the configured `default`.
+    pub(super) fn window(&self, default: u64) -> u64 {
+        self.window.unwrap_or(default)
     }
 
     /// Connection-level credit still owed for bytes up to `offset`: those not
@@ -137,7 +147,10 @@ impl Recv {
     /// `false` the new window should only be transmitted if a previous transmission
     /// had failed.
     pub(super) fn max_stream_data(&mut self, stream_receive_window: u64) -> (u64, ShouldTransmit) {
-        let max_stream_data = self.assembler.bytes_read() + stream_receive_window;
+        // A window set below what was already granted grants nothing more until reads catch
+        // up: credit once sent is never withdrawn.
+        let max_stream_data =
+            (self.assembler.bytes_read() + stream_receive_window).max(self.sent_max_stream_data);
 
         // Only announce a window update if it's significant enough
         // to make it worthwhile sending a MAX_STREAM_DATA frame.
@@ -393,7 +406,8 @@ impl<'a> Chunks<'a> {
 
         // If the stream hasn't finished, we may need to issue stream-level flow control credit
         if let ChunksState::Readable(mut rs) = state {
-            let (_, max_stream_data) = rs.max_stream_data(self.streams.stream_receive_window);
+            let window = rs.window(self.streams.stream_receive_window);
+            let (_, max_stream_data) = rs.max_stream_data(window);
             should_transmit |= max_stream_data.0;
             if max_stream_data.0 {
                 self.pending.max_stream_data.insert(self.id);

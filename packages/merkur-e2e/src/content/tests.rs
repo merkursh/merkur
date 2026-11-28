@@ -8,6 +8,7 @@ fn pair(epoch: u8) -> (NoiseTransport, NoiseTransport) {
             transport_cipher(send).unwrap(),
             transport_cipher(receive).unwrap(),
             ContentDomain::new(send, receive, &[epoch; 64], initiator).unwrap(),
+            crate::flow::FlowDomain::new(send, receive, &[epoch; 64], initiator).unwrap(),
         )
     };
     (make(&a, &b, true), make(&b, &a, false))

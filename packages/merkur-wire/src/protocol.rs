@@ -12,6 +12,8 @@ pub const CHANNEL_DISPLAY_ACK: u8 = 0x05;
 pub const CHANNEL_DATA_HELLO: u8 = 0x06;
 /// Finite content streams only; keys belong to the independent content domain.
 pub const CHANNEL_GRAPHICS_CONTENT: u8 = 0x07;
+/// A tunnel flow's segment streams; keys belong to the flow domain.
+pub const CHANNEL_TUNNEL_FLOW: u8 = 0x08;
 pub const MSG_TYPE_GEOMETRY_CLAIM: u8 = 0x3b;
 pub const MSG_TYPE_GEOMETRY_STATE: u8 = 0x3c;
 pub const MSG_TYPE_GRAPHICS_REQUEST: u8 = 0x38;

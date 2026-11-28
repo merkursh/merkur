@@ -247,8 +247,8 @@
         }
       ],
       "followed": {
-        "sha256": "0f5ae2249bc8ade5d618e71b3bf30dceb88514c8406790f1502530c6177ff892",
-        "basis": "Lint and test fixes only: named error discards, wildcard arms rewritten as equality or if-let with every branch kept, secret delivery buffers split with checked splits producing the same bytes, a test split in three, and the native driver's control admission unchanged. No transcript, derivation, MAC, message or receiver check changes."
+        "sha256": "5f2dff2faca3718f23245e7efa1a188397e61f41db3a965cd776342ef313eee4",
+        "basis": "Flow segments add their own HKDF domain beside the modelled Noise transport; record 0, admission and retirement are outside the modelled handshake and session authorization, which this diff leaves unchanged"
       }
     },
     "merkur_rebind.spthy": {
@@ -520,8 +520,8 @@
         }
       ],
       "followed": {
-        "sha256": "cbb808438f31eeac4e20fe604280d9176746ac6743da5b15aded103ad2ce3896",
-        "basis": "The session purpose rides the server's session_start offer and the pending request tuple, never the capability, the request transcript, the KDF inputs or any signed or MACed message; the dataplane only gates which terminal channels an authenticated peer reaches and refuses an authentication whose node holds a peer of the other purpose. Genesis, rebind and their receiver checks are unchanged."
+        "sha256": "d3264cfef40bc0cb6080262da13dbc267b8a6733c7c8ed74a977d6322835c243",
+        "basis": "Flow segments add their own HKDF domain beside the modelled Noise transport; record 0, admission and retirement are outside the modelled handshake and session authorization, which this diff leaves unchanged"
       }
     }
   }

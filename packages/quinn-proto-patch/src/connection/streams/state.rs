@@ -580,7 +580,8 @@ impl StreamsState {
             }
             retransmits.get_or_create().max_stream_data.insert(id);
 
-            let (max, _) = rs.max_stream_data(self.stream_receive_window);
+            let window = rs.window(self.stream_receive_window);
+            let (max, _) = rs.max_stream_data(window);
             rs.record_sent_max_stream_data(max);
 
             trace!(stream = %id, max = max, "MAX_STREAM_DATA");
@@ -2524,6 +2525,63 @@ mod tests {
         assert_eq!(client.local_max_data, before);
         assert_eq!(read_all(&mut client, stalled), 256);
         assert_eq!(client.local_max_data, before + 256);
+    }
+
+    #[test]
+    fn a_stream_sized_after_it_opened_grants_its_own_window() {
+        // A configured stream window of 1024 inside a connection window of 1 MiB.
+        let mut client = StreamsState::new(
+            Side::Client,
+            2u32.into(),
+            2u32.into(),
+            1024 * 1024,
+            (1024 * 1024u32).into(),
+            1024u32.into(),
+        );
+        let raised = StreamId::new(Side::Server, Dir::Uni, 0);
+        let lowered = StreamId::new(Side::Server, Dir::Uni, 1);
+        receive(&mut client, raised, 0, 1);
+        receive(&mut client, lowered, 0, 1);
+
+        let mut pending = Retransmits::default();
+        RecvStream {
+            id: raised,
+            state: &mut client,
+            pending: &mut pending,
+        }
+        .set_receive_window(8192u32.into())
+        .unwrap();
+        assert!(
+            pending.max_stream_data.contains(&raised),
+            "a window larger than the one granted is announced at once"
+        );
+        let mut frames = Vec::new();
+        client.write_control_frames(
+            &mut frames,
+            &mut pending,
+            &mut ThinRetransmits::default(),
+            &mut FrameStats::default(),
+            1200,
+        );
+        assert!(!frames.is_empty());
+
+        let mut pending = Retransmits::default();
+        RecvStream {
+            id: lowered,
+            state: &mut client,
+            pending: &mut pending,
+        }
+        .set_receive_window(64u32.into())
+        .unwrap();
+        assert!(
+            !pending.max_stream_data.contains(&lowered),
+            "credit already sent is never taken back, and a smaller window adds none"
+        );
+        assert_eq!(read_all(&mut client, lowered), 1);
+
+        // The raised stream's own window, not the configured 1024, now bounds what may arrive.
+        receive(&mut client, raised, 1, 4096);
+        assert_eq!(read_all(&mut client, raised), 4097);
     }
 
     #[test]

@@ -22,6 +22,7 @@ import {
   contentKeys,
   decodeDescriptor,
 } from './content';
+import { FlowReceiver, FlowSender, flowKeys } from './flow';
 import {
   CTX,
   compositeVerify,
@@ -352,6 +353,67 @@ describe('content-transfer.json', async () => {
         reason: 'duplicate',
       });
       expect(() => receiver.admit(fromHex(v[field].header_hex))).toThrow();
+    });
+  }
+});
+
+interface FlowSegmentVector {
+  readonly segment: number;
+  readonly offset: number;
+  readonly records_hex: readonly string[];
+}
+
+interface FlowDirectionVector {
+  readonly flow: number;
+  readonly segments: readonly FlowSegmentVector[];
+}
+
+interface FlowVector {
+  readonly epoch_hex: string;
+  readonly i2r_split_hex: string;
+  readonly r2i_split_hex: string;
+  readonly plaintexts_hex: readonly string[];
+  readonly initiator_to_responder: FlowDirectionVector;
+  readonly responder_to_initiator: FlowDirectionVector;
+}
+
+describe('flow-segment.json', async () => {
+  const v = await vector<FlowVector>('flow-segment.json');
+  const keys = {
+    k1: fromHex(v.i2r_split_hex),
+    k2: fromHex(v.r2i_split_hex),
+    handshakeHash: fromHex(v.epoch_hex),
+  };
+
+  for (const [role, field, peer] of [
+    ['initiator', 'initiator_to_responder', 'responder'],
+    ['responder', 'responder_to_initiator', 'initiator'],
+  ] as const) {
+    test(`${field}: segments reproduce, admit once by their first record, open in order`, () => {
+      const expected = v[field];
+      const flow = BigInt(expected.flow);
+      const sender = new FlowSender(flowKeys(role, keys));
+      const receiver = new FlowReceiver(flowKeys(peer, keys));
+      for (const segment of expected.segments) {
+        const sealer = sender.segment(flow);
+        expect(sealer.segment).toBe(BigInt(segment.segment));
+        const records = [
+          hex(sealer.start(BigInt(segment.offset))),
+          ...v.plaintexts_hex.map((plaintext) => hex(sealer.seal(fromHex(plaintext)))),
+        ];
+        expect(records).toEqual([...segment.records_hex]);
+
+        const [first, ...rest] = segment.records_hex.map(fromHex);
+        if (first === undefined) throw new Error('a segment has a record 0');
+        expect(() => receiver.admit(flow, sealer.segment, new Uint8Array(first.length))).toThrow();
+        const admitted = receiver.admit(flow, sealer.segment, first);
+        expect(admitted.offset).toBe(BigInt(segment.offset));
+        for (const [index, record] of rest.entries()) {
+          const opened = admitted.opener.open(record);
+          expect(opened.ok && hex(opened.plaintext)).toBe(v.plaintexts_hex[index] ?? '');
+        }
+        expect(() => receiver.admit(flow, sealer.segment, first)).toThrow();
+      }
     });
   }
 });

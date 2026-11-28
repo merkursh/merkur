@@ -79,6 +79,7 @@ export const TRANSPORT_CHANNEL_ID = {
   displayAck: 0x05,
   dataHandshake: 0x06,
   graphicsContent: 0x07,
+  tunnelFlow: 0x08,
 } as const;
 
 export const EDGE_ROUTING_PREFACE_VERSION = 8;

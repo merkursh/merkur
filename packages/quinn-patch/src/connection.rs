@@ -982,6 +982,21 @@ impl Connection {
         Ok(())
     }
 
+    /// Size a receive stream's own window. See [`proto::RecvStream::set_receive_window()`]
+    ///
+    /// Takes the stream's id, so an application can set it while another task
+    /// holds the stream itself.
+    pub fn set_stream_receive_window(
+        &self,
+        stream: StreamId,
+        window: VarInt,
+    ) -> Result<(), ClosedStream> {
+        let mut conn = self.0.state.lock("set_stream_receive_window");
+        conn.inner.recv_stream(stream).set_receive_window(window)?;
+        conn.wake();
+        Ok(())
+    }
+
     /// Whether the peer's flow control for this send stream alone refuses
     /// more data. See [`proto::SendStream::is_blocked_by_stream_credit()`]
     ///

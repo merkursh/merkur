@@ -52,7 +52,12 @@ transport patches are deliberately not workspace members; read it before moving 
   needed (time at most 2× RTT), `PathStats::spurious_lost_*` count it, `DeliveryState` and
   every loss consumer report `lost_packets - spurious_lost_packets`, and its stream data is
   acknowledged, so a queued retransmission is dropped (`SendBuffer::ack` returns the bytes
-  it newly acknowledges; an original and its retransmission can both arrive). It implements
+  it newly acknowledges; an original and its retransmission can both arrive).
+  A receive stream can carry its own window (`RecvStream::set_receive_window`, and
+  `Connection::set_stream_receive_window` in `quinn-patch`): the edge sizes each flow segment's
+  stream to what its destination drains; a window set below what was granted adds nothing
+  until reads catch up, because sent credit is never withdrawn.
+  It implements
   Careful Resume (RFC 9959, `congestion/careful_resume.rs`): a connection hands one successor
   on the same local and peer address the most bytes one window-bounded round delivered
   (`take_careful_resume_observation`, capped by its window), and the successor

@@ -690,9 +690,9 @@ revokes its exact reply owner. Neither capacity refusal nor candidate failure re
 
 ### Stream framing
 
-After the prefaces the edge forwards opaque datagrams and two kinds of reliable stream. A
-**durable** stream carries a one-byte prefix with the high bit clear and a seven-bit channel id,
-then repeated length-delimited bodies. On egress the edge prepends the source attachment id once
+After the prefaces the edge forwards opaque datagrams and three kinds of reliable stream. A
+**durable** stream carries a one-byte prefix with both flags below clear and a six-bit channel
+id, then repeated length-delimited bodies. On egress the edge prepends the source attachment id once
 per stream:
 
 ```text
@@ -705,6 +705,16 @@ A **finite** stream sets the prefix's high bit and carries exactly one transfer:
 and never rotates onto a successor. Finite transfers carry graphics content
 ([graphics contract](graphics.md)).
 
+A **flow** stream clears the high bit and sets bit 6, `[0x40 | channel][opaque bytes…][FIN]`, and
+carries one direction of a tunnel flow for as long as one carrier does: a segment
+([wire spec](session-wire-spec.md) §13). It has no length the edge could check, so it ends on its
+FIN, a reset, the destination's STOP_SENDING, or a change of either attachment; it pins its
+destination like a finite transfer and never rotates. A segment waits for destination stream
+credit with no clock and fails alone, and one past the per-attachment bound is refused alone.
+A flow segment's stream window is what its destination drains in one round trip of its source,
+64 KiB to quinn's 1.25 MB, which every stream is granted before its class is known, so an
+attachment's 51 segments hold at most 64 MiB unread at the edge.
+
 | Limit | Value |
 | --- | --- |
 | Bidirectional streams per connection | 3: the WebTransport request, the routing preface, and a daemon's delivery quote or a browser candidate's proof |
@@ -713,6 +723,8 @@ and never rotates onto a successor. Finite transfers carry graphics content
 | Finite transfer size | 16 MiB |
 | Finite budget per destination direction | 64 MiB |
 | Finite budget registry-wide | 256 MiB |
+| Flow slots per attachment | 51 |
+| Flow segment stream window | 64 KiB to 1.25 MB |
 | Read batch | 16 chunks or 16 KiB |
 | Datagram mailbox per session | 256 batches of up to 8 datagrams |
 
@@ -1242,7 +1254,8 @@ same machine, which is why it rides the server's offer and not the capability.
 Every frame between browser and dataplane belongs to one logical channel. Ids live in
 `packages/shared/src/transport.ts` (`TRANSPORT_CHANNEL_ID`) and
 `packages/merkur-wire/src/protocol.rs`, which the dataplane and the native client share; the edge
-copies the id byte without reading it.
+reads only a stream prefix's two class bits (Stream framing) and copies the channel id without
+interpreting it.
 
 | Id | Channel | Carries |
 | --- | --- | --- |
@@ -1254,6 +1267,7 @@ copies the id byte without reading it.
 | `0x05` | Display ACK | Sealed selective datagram acknowledgements; the same body rides control when reliable delivery is needed |
 | `0x06` | Data-attachment handshake | Plaintext kind and 16-byte nonce on each data connection, matched to a post-Noise claim on signaling |
 | `0x07` | Graphics content | Finite one-transfer streams of sealed image content, keyed in the independent content domain ([graphics](graphics.md)) |
+| `0x08` | Tunnel flow | A tunnel session's flow segments, each sealed under its own key in the flow domain ([wire spec](session-wire-spec.md) §13) |
 
 An `input_run` is `base_seq:u32 | count:u8 | flags:u8 | [probe:u64] |
 [position:u32 | kind:u8 | intent] | shadow_modelled_bits | entries`; `flags` bit 0 is the
