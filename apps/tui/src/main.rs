@@ -143,7 +143,7 @@ fn main() -> ExitCode {
             }
             _ => usage(),
         },
-        "agent" | "forward" | "exec" | "ssh" => agent_command(command, rest),
+        "agent" | "forward" | "exec" | "ssh" | "ssh-proxy" => agent_command(command, rest),
         "machines" => match parse_state(rest) {
             Some(directory) => io_exit(
                 tokio::runtime::Builder::new_current_thread()
@@ -164,6 +164,7 @@ fn print_usage() {
         forward: merkur-tui forward <machine> <local-port>[:<remote-port>] [--remote-host <loopback>]\n\
         exec: merkur-tui exec [-t] <machine> <command>...\n\
         as ssh, for git and rsync: merkur-tui ssh [ssh options] <machine> <command>...\n\
+        ssh <machine>.merkur, for every ssh client: merkur-tui ssh --setup\n\
         agent (started on demand): merkur-tui agent [stop] [--state-dir <path>]\n\
         first sign-in: [--origin <url>] [--opaque-server-key <base64url>] [--username <name>]\n\
         identity custody: [--identity-seal <hardware|software>]\n\
@@ -250,6 +251,41 @@ fn agent_command(command: &str, rest: &[String]) -> ExitCode {
             None => usage(),
         };
     }
+    if command == "ssh-proxy" {
+        let (agent, rest) = leading_agent_options(rest);
+        let (Some(options), [host]) = (parse_agent(&agent), rest) else {
+            return usage();
+        };
+        let code = runtime()
+            .block_on(merkur_tui::ssh::proxy(options, host.clone()))
+            .unwrap_or_else(|error| {
+                eprintln!("merkur: {error}");
+                255
+            });
+        // As for exec: the reactor's reader of standard input need not be waited for.
+        std::process::exit(i32::from(code));
+    }
+    if command == "ssh"
+        && let (agent, [setup]) = leading_agent_options(rest)
+        && setup == "--setup"
+    {
+        if parse_agent(&agent).is_none() {
+            return usage();
+        }
+        return match merkur_tui::ssh::setup(&agent) {
+            Ok(path) => {
+                println!(
+                    "Wrote Host *.merkur to {}: ssh <machine>.merkur now reaches a machine",
+                    path.display()
+                );
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("merkur: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if command == "exec" || command == "ssh" {
         let parsed = if command == "exec" {
             parse_exec(rest).ok_or_else(String::new)
@@ -287,12 +323,8 @@ fn agent_command(command: &str, rest: &[String]) -> ExitCode {
     }
 }
 
-/// What `parse_ssh` says for `ssh -G`.
-const SSH_CONFIGURATION: &str = "-G";
-
-/// `ssh [agent options] <ssh options> <host> <command>…`, as git and rsync run `ssh`: Merkur's
-/// own options lead, and the rest is read as `ssh` reads it (`merkur_tui::ssh`).
-fn parse_ssh(args: &[String]) -> Result<(merkur_tui::agent::Options, String, String, bool), String> {
+/// The agent's options that lead `args`, and the rest: `ssh` never takes a long option.
+fn leading_agent_options(args: &[String]) -> (Vec<String>, &[String]) {
     let mut agent = Vec::new();
     let mut rest = args;
     loop {
@@ -305,9 +337,18 @@ fn parse_ssh(args: &[String]) -> Result<(merkur_tui::agent::Options, String, Str
                 agent.push(flag.clone());
                 rest = more;
             }
-            _ => break,
+            _ => return (agent, rest),
         }
     }
+}
+
+/// What `parse_ssh` says for `ssh -G`.
+const SSH_CONFIGURATION: &str = "-G";
+
+/// `ssh [agent options] <ssh options> <host> <command>…`, as git and rsync run `ssh`: Merkur's
+/// own options lead, and the rest is read as `ssh` reads it (`merkur_tui::ssh`).
+fn parse_ssh(args: &[String]) -> Result<(merkur_tui::agent::Options, String, String, bool), String> {
+    let (agent, rest) = leading_agent_options(args);
     let options = parse_agent(&agent).ok_or_else(String::new)?;
     match merkur_tui::ssh::parse(rest, |name| std::env::var(name).ok())? {
         merkur_tui::ssh::Asked::Configuration => Err(SSH_CONFIGURATION.to_owned()),

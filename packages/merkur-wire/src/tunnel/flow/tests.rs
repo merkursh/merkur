@@ -508,6 +508,7 @@ fn an_exec_target_reaches_the_daemon_with_its_command_and_terminal() {
     use super::{COMMAND_MAX_BYTES, Exec, TERM_MAX_BYTES, Terminal};
     let piped = Target::Exec(Exec::new(b"git-upload-pack 'repo.git'".to_vec(), None).unwrap());
     assert_eq!(opened(piped.clone()), Ok(Some(piped)));
+    assert_eq!(opened(Target::Ssh), Ok(Some(Target::Ssh)));
     let terminal = Terminal::new(120, 40, "xterm-256color".into()).unwrap();
     let longest = Target::Exec(Exec::new(vec![b'x'; COMMAND_MAX_BYTES], Some(terminal)).unwrap());
     assert_eq!(opened(longest.clone()), Ok(Some(longest)));
@@ -541,7 +542,8 @@ fn a_malformed_exec_open_does_not_decode() {
         &[0x02, 1, 0, 0, 0, 24, 1, b'x', b'l', b's'],  // no columns
         &[0x02, 1, 0, 80, 0, 24, 1, b';', b'l', b's'], // a TERM byte outside its set
         &[0x02, 0, b'l', 0, b's'],                     // a NUL in the command
-        &[0x03, 0, b'l', b's'],                        // an unknown target kind
+        &[0x03, 0],                                    // an SSH target with a body
+        &[0x04, 0, b'l', b's'],                        // an unknown target kind
     ] {
         let mut daemon = Flow::accept();
         daemon.begin_segment(seg(1), 0).unwrap();

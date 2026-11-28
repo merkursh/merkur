@@ -247,8 +247,8 @@
         }
       ],
       "followed": {
-        "sha256": "8aff194a68abdc69d8a1532b3a9c540371b3a8adc699a277e3cb31c158dcc46f",
-        "basis": "Exec flows ride the flow layer: a new OPEN target and the exec stream inside DATA, and the peer registry takes the login shell for the tunnel hub; the modelled handshake, session authorization and rebind messages are unchanged"
+        "sha256": "5f3f0b9a261659f1a9176771f35cdd31bc71a8a80a8fc5d412555c394543baac",
+        "basis": "SSH flows add an OPEN target and a server process the connector starts per flow; the peer registry and its tunnel hub are otherwise unchanged, and the modelled handshake, session authorization and rebind messages are untouched"
       }
     },
     "merkur_rebind.spthy": {
@@ -520,8 +520,8 @@
         }
       ],
       "followed": {
-        "sha256": "9298d2235d2c862b7f14e920431d31b7f5f763a4680413192ddaaef4337e8204",
-        "basis": "Exec flows ride the flow layer: a new OPEN target and the exec stream inside DATA, and the peer registry takes the login shell for the tunnel hub; the modelled handshake, session authorization and rebind messages are unchanged"
+        "sha256": "cca6cee82beb3f90c1d8a8f134a8a2b2f94f6f6ed3273de72987708b63311664",
+        "basis": "SSH flows add an OPEN target and a server process the connector starts per flow; the peer registry and its tunnel hub are otherwise unchanged, and the modelled handshake, session authorization and rebind messages are untouched"
       }
     }
   }

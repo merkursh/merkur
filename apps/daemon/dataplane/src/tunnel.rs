@@ -8,13 +8,10 @@
 
 use std::ffi::OsStr;
 use std::io;
-use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::process::CommandExt;
 use std::pin::Pin;
-use std::process::Stdio;
 use std::sync::Arc;
-use std::task::{Context, Poll, ready};
+use std::task::{Context, Poll};
 
 use merkur_tunnel::Budgets;
 use merkur_tunnel::daemon::{Connector, Hub};
@@ -23,16 +20,15 @@ use merkur_wire::protocol::{
     MSG_TYPE_TUNNEL_READY, MSG_TYPE_TUNNEL_SUPERSEDED, encode_proto_frame,
 };
 use merkur_wire::tunnel::TunnelReady;
-use merkur_wire::tunnel::exec::Exit;
 use merkur_wire::tunnel::flow::{Exec, ResetCode, Target, Terminal};
-use rustix::process::Pid;
-use tokio::io::unix::AsyncFd;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::process::{ChildStderr, ChildStdin, ChildStdout};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use wtransport::{Connection, RecvStream};
+
+use crate::child::{self, Resize};
 
 /// Resource bound on what this daemon's flows keep for resending, all together.
 const RETAINED_BYTES: u64 = 256 * 1024 * 1024;
@@ -42,6 +38,10 @@ const RECEIVED_BYTES: u64 = 256 * 1024 * 1024;
 /// machine's terminals, which its terminal sessions need as well. A genesis past it is refused
 /// with `Limit`.
 const TERMINALS_MAX: usize = 64;
+/// Resource bound on the SSH sessions this daemon runs at once, each a process holding at most
+/// eight terminals (`ssh_session`): with exec's, well under the terminals a machine has. A genesis
+/// past it is refused with `Limit`.
+const SSH_SESSIONS_MAX: usize = 16;
 
 pub(crate) type TunnelHub = Hub<Arc<Connection>, RecvStream, Targets>;
 
@@ -52,6 +52,7 @@ pub(crate) fn hub(shell: Arc<str>) -> TunnelHub {
         Targets {
             shell,
             terminals: Arc::new(Semaphore::new(TERMINALS_MAX)),
+            ssh_sessions: Arc::new(Semaphore::new(SSH_SESSIONS_MAX)),
         },
     )
 }
@@ -62,29 +63,33 @@ pub(crate) fn hub(shell: Arc<str>) -> TunnelHub {
 pub(crate) struct Targets {
     shell: Arc<str>,
     terminals: Arc<Semaphore>,
+    ssh_sessions: Arc<Semaphore>,
 }
 
 pub(crate) enum TargetRead {
     Tcp(OwnedReadHalf),
     Exec(ExecOutput),
+    /// An SSH session's output: the server's side of the connection.
+    Ssh(ChildStdout),
 }
 
 pub(crate) enum TargetWrite {
     Tcp(OwnedWriteHalf),
-    Exec(ExecInput, Reaper),
+    Exec(ExecInput, child::Reaper),
+    /// An SSH session's input, closed when the client's side of the connection ends, and its
+    /// place among [`SSH_SESSIONS_MAX`].
+    Ssh(Option<ChildStdin>, child::Reaper, OwnedSemaphorePermit),
 }
-
-type Resize = Box<dyn FnMut(u16, u16) -> io::Result<()> + Send + Unpin>;
 
 pub(crate) enum ExecOutput {
     Piped(Output<ChildStdout, ChildStderr>),
-    Terminal(Output<TerminalOutput, tokio::io::Empty>),
+    Terminal(Output<child::TerminalOutput, tokio::io::Empty>),
 }
 
 pub(crate) enum ExecInput {
     Piped(Input<ChildStdin, Resize>),
     Terminal {
-        input: Input<TerminalInput, Resize>,
+        input: Input<child::TerminalInput, Resize>,
         /// One of [`TERMINALS_MAX`], held while the terminal is.
         _terminal: OwnedSemaphorePermit,
     },
@@ -105,6 +110,12 @@ impl Connector for Targets {
                     .map_err(|_unreached| ResetCode::Refused)?;
                 let (read, write) = stream.into_split();
                 Ok((TargetRead::Tcp(read), TargetWrite::Tcp(write)))
+            }
+            Target::Ssh => {
+                let permit = Arc::clone(&self.ssh_sessions)
+                    .try_acquire_owned()
+                    .map_err(|_bound| ResetCode::Limit)?;
+                self.ssh(permit).map_err(|_unstarted| ResetCode::Refused)
             }
             Target::Exec(exec) => match exec.terminal() {
                 None => self.piped(&exec).map_err(|_unstarted| ResetCode::Refused),
@@ -141,6 +152,13 @@ impl Connector for Targets {
                 // The terminal closes with its halves, which hangs it up.
                 drop((read, input, reaper));
             }
+            // Ending the session closes its channels' terminals and streams, as `sshd` does.
+            TargetWrite::Ssh(input, reaper, permit) => {
+                if !clean {
+                    reaper.kill();
+                }
+                drop((read, input, reaper, permit));
+            }
         }
     }
 }
@@ -158,35 +176,42 @@ impl Targets {
         command
     }
 
-    fn piped(&self, exec: &Exec) -> io::Result<(TargetRead, TargetWrite)> {
-        let mut command = self.command(exec);
+    /// `merkur-dataplane ssh-session` on the flow's bytes: this program, in a session and process
+    /// group of its own, its errors in the dataplane's log.
+    fn ssh(&self, permit: OwnedSemaphorePermit) -> io::Result<(TargetRead, TargetWrite)> {
+        let mut command = std::process::Command::new(std::env::current_exe()?);
         command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .arg("ssh-session")
+            .arg("--shell")
+            .arg(&*self.shell)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::inherit());
         // SAFETY: setsid takes no arguments, touches no memory and is async-signal-safe.
         unsafe {
-            command.pre_exec(|| {
+            std::os::unix::process::CommandExt::pre_exec(&mut command, || {
                 rustix::process::setsid()?;
                 Ok(())
             });
         }
-        let mut child = command.spawn()?;
-        let (Some(stdin), Some(stdout), Some(stderr)) =
-            (child.stdin.take(), child.stdout.take(), child.stderr.take())
-        else {
-            return Err(io::Error::other("a command without its pipes"));
+        let mut session = command.spawn()?;
+        let (Some(stdin), Some(stdout)) = (session.stdin.take(), session.stdout.take()) else {
+            return Err(io::Error::other("an SSH session without its pipes"));
         };
-        let (reaper, exit, _exited) = Reaper::watch(&child)?;
-        let output = Output::new(
-            ChildStdout::from_std(stdout)?,
-            Some(ChildStderr::from_std(stderr)?),
-            exit,
-        );
-        let input = Input::new(ChildStdin::from_std(stdin)?, None::<Resize>);
+        let (reaper, _exit, _exited) = child::Reaper::watch(&session)?;
+        Ok((
+            TargetRead::Ssh(ChildStdout::from_std(stdout)?),
+            TargetWrite::Ssh(Some(ChildStdin::from_std(stdin)?), reaper, permit),
+        ))
+    }
+
+    fn piped(&self, exec: &Exec) -> io::Result<(TargetRead, TargetWrite)> {
+        let child = child::piped(self.command(exec))?;
+        let output = Output::new(child.stdout, Some(child.stderr), child.exit);
+        let input = Input::new(child.stdin, None::<Resize>);
         Ok((
             TargetRead::Exec(ExecOutput::Piped(output)),
-            TargetWrite::Exec(ExecInput::Piped(input), reaper),
+            TargetWrite::Exec(ExecInput::Piped(input), child.reaper),
         ))
     }
 
@@ -196,62 +221,14 @@ impl Targets {
         terminal: &Terminal,
         permit: OwnedSemaphorePermit,
     ) -> io::Result<(TargetRead, TargetWrite)> {
-        use rustix::fs::{Mode, OFlags};
-        use rustix::pty::OpenptFlags;
-        let master = rustix::pty::openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY)?;
-        // Before any spawn: the master is the flow's, and no command inherits it.
-        rustix::io::fcntl_setfd(&master, rustix::io::FdFlags::CLOEXEC)?;
-        rustix::pty::grantpt(&master)?;
-        rustix::pty::unlockpt(&master)?;
-        let name = rustix::pty::ptsname(&master, Vec::new())?;
-        let slave: OwnedFd = rustix::fs::open(
-            name.as_c_str(),
-            OFlags::RDWR | OFlags::NOCTTY | OFlags::CLOEXEC,
-            Mode::empty(),
+        let child = child::in_terminal(
+            self.command(exec),
+            terminal.cols(),
+            terminal.rows(),
+            terminal.term(),
         )?;
-        resize(&master, terminal.cols(), terminal.rows())?;
-        let mut command = self.command(exec);
-        command
-            .env("TERM", terminal.term())
-            .stdin(Stdio::from(slave.try_clone()?))
-            .stdout(Stdio::from(slave.try_clone()?))
-            .stderr(Stdio::from(slave));
-        // Standard input is already the terminal when this runs, and the new session takes it as
-        // its controlling terminal.
-        let take_terminal = || -> io::Result<()> {
-            rustix::process::setsid()?;
-            // SAFETY: descriptor 0 is open, the terminal set up for the child, for the call.
-            let terminal = unsafe { std::os::fd::BorrowedFd::borrow_raw(0) };
-            rustix::process::ioctl_tiocsctty(terminal)?;
-            Ok(())
-        };
-        // SAFETY: setsid and TIOCSCTTY take no pointers into this process's memory and are
-        // async-signal-safe.
-        unsafe {
-            command.pre_exec(take_terminal);
-        }
-        let child = command.spawn()?;
-        let (reaper, exit, exited) = Reaper::watch(&child)?;
-        // The flow owns the master: unlike a terminal session's, nothing else reads or writes
-        // it, so it is read and written without blocking, and closing it hangs the terminal up.
-        rustix::io::ioctl_fionbio(&master, true)?;
-        // SAFETY: an `OwnedFd` owns its descriptor, which stays open, and the same, until it is
-        // dropped with the `AsyncFd`.
-        let master = Arc::new(
-            unsafe { AsyncFd::register(master) }
-                .map_err(|unregistered| io::Error::other(unregistered.to_string()))?,
-        );
-        let resized = Arc::clone(&master);
-        let resize: Resize = Box::new(move |cols, rows| resize(resized.get_ref(), cols, rows));
-        let output = Output::new(
-            TerminalOutput {
-                master: Arc::clone(&master),
-                exited: Some(exited),
-            },
-            None,
-            exit,
-        );
-        let input = Input::new(TerminalInput { master }, Some(resize));
+        let output = Output::new(child.output, None, child.exit);
+        let input = Input::new(child.input, Some(child.resize));
         Ok((
             TargetRead::Exec(ExecOutput::Terminal(output)),
             TargetWrite::Exec(
@@ -259,185 +236,9 @@ impl Targets {
                     input,
                     _terminal: permit,
                 },
-                reaper,
+                child.reaper,
             ),
         ))
-    }
-}
-
-/// A command's process, watched until it exits and reaped once its flow is closed: the exited
-/// process keeps its id, and with it its group's, from being given to another until then.
-pub(crate) struct Reaper {
-    group: Pid,
-    release: Option<std::sync::mpsc::Sender<()>>,
-}
-
-impl Reaper {
-    /// Watches `child` on a thread of its own: its exit, and that it exited, are told once it
-    /// has, without reaping it.
-    fn watch(
-        child: &std::process::Child,
-    ) -> io::Result<(Self, oneshot::Receiver<Exit>, oneshot::Receiver<()>)> {
-        let group = i32::try_from(child.id())
-            .ok()
-            .and_then(Pid::from_raw)
-            .ok_or_else(|| io::Error::other("a command without its process"))?;
-        let (told, exit) = oneshot::channel();
-        let (tell_exited, exited) = oneshot::channel();
-        let (release, released) = std::sync::mpsc::channel::<()>();
-        std::thread::Builder::new()
-            .name("merkur-exec-wait".into())
-            .spawn(move || {
-                let options =
-                    rustix::process::WaitIdOptions::EXITED | rustix::process::WaitIdOptions::NOWAIT;
-                let status = loop {
-                    match rustix::process::waitid(rustix::process::WaitId::Pid(group), options) {
-                        Err(rustix::io::Errno::INTR) | Ok(None) => {}
-                        Ok(Some(status)) => break Some(status),
-                        Err(_unwaitable) => break None,
-                    }
-                };
-                let exit = match status {
-                    Some(status) => match (status.exit_status(), status.terminating_signal()) {
-                        (Some(code), _) => Exit::Status(u32::try_from(code).unwrap_or(u32::MAX)),
-                        (None, Some(signal)) => {
-                            Exit::Signal(u32::try_from(signal).unwrap_or(u32::MAX))
-                        }
-                        (None, None) => Exit::Status(u32::MAX),
-                    },
-                    None => Exit::Status(u32::MAX),
-                };
-                // A flow that already ended no longer listens.
-                let _unheard = (told.send(exit), tell_exited.send(()));
-                // Released when the flow is closed, after any kill of the group; a dropped
-                // sender releases it all the same.
-                let _released = released.recv();
-                let _reaped =
-                    rustix::process::waitpid(Some(group), rustix::process::WaitOptions::empty());
-            })?;
-        Ok((
-            Self {
-                group,
-                release: Some(release),
-            },
-            exit,
-            exited,
-        ))
-    }
-
-    /// Kills the command's process group: its process has not been reaped, so the group is
-    /// still its own.
-    fn kill(&self) {
-        // A group whose processes all exited has nothing left to kill.
-        let _gone = rustix::process::kill_process_group(self.group, rustix::process::Signal::KILL);
-    }
-}
-
-impl Drop for Reaper {
-    fn drop(&mut self) {
-        if let Some(release) = self.release.take() {
-            // A watcher that already ended has nothing to release.
-            let _gone = release.send(());
-        }
-    }
-}
-
-fn resize(master: &OwnedFd, cols: u16, rows: u16) -> io::Result<()> {
-    rustix::termios::tcsetwinsize(
-        master,
-        rustix::termios::Winsize {
-            ws_row: rows,
-            ws_col: cols,
-            ws_xpixel: 0,
-            ws_ypixel: 0,
-        },
-    )?;
-    Ok(())
-}
-
-/// A terminal's output, read from its master. It ends when the terminal does, and once the
-/// command has exited and the terminal holds nothing more: a process the command left behind on
-/// the terminal does not keep the flow open.
-pub(crate) struct TerminalOutput {
-    master: Arc<AsyncFd<OwnedFd>>,
-    /// Resolves once the command has exited; `None` once it has.
-    exited: Option<oneshot::Receiver<()>>,
-}
-
-/// Reads what the terminal holds now: `None` when it holds nothing.
-fn read_now(master: &OwnedFd, buf: &mut ReadBuf<'_>) -> io::Result<Option<()>> {
-    match rustix::io::read(master, buf.initialize_unfilled()) {
-        Ok(read) => {
-            buf.advance(read);
-            Ok(Some(()))
-        }
-        // The terminal ended: Linux answers a closed terminal so, and macOS with an end.
-        Err(rustix::io::Errno::IO) => Ok(Some(())),
-        Err(rustix::io::Errno::AGAIN) => Ok(None),
-        Err(error) => Err(error.into()),
-    }
-}
-
-impl AsyncRead for TerminalOutput {
-    fn poll_read(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        let this = self.get_mut();
-        loop {
-            if let Poll::Ready(mut guard) = this.master.poll_read_ready(cx)? {
-                match guard.try_io(|master| {
-                    read_now(master.get_ref(), buf)?
-                        .ok_or_else(|| io::Error::from(io::ErrorKind::WouldBlock))
-                }) {
-                    Ok(read) => return Poll::Ready(read),
-                    // Not readable after all: the readiness is cleared, and polled again.
-                    Err(_would_block) => continue,
-                }
-            }
-            if let Some(exited) = this.exited.as_mut()
-                && Pin::new(exited).poll(cx).is_ready()
-            {
-                this.exited = None;
-            }
-            if this.exited.is_none() {
-                // What the command wrote before it exited is in the terminal now: read it as it
-                // is, without waiting for a readiness the reactor may not have seen yet, then end.
-                return Poll::Ready(read_now(this.master.get_ref(), buf).map(|_ended| ()));
-            }
-            return Poll::Pending;
-        }
-    }
-}
-
-/// A terminal's input, written to its master.
-pub(crate) struct TerminalInput {
-    master: Arc<AsyncFd<OwnedFd>>,
-}
-
-impl AsyncWrite for TerminalInput {
-    fn poll_write(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        loop {
-            let mut guard = ready!(self.master.poll_write_ready(cx))?;
-            match guard.try_io(|master| Ok(rustix::io::write(master.get_ref(), buf)?)) {
-                Ok(written) => return Poll::Ready(written),
-                Err(_would_block) => {}
-            }
-        }
-    }
-
-    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Poll::Ready(Ok(()))
-    }
-
-    /// A terminal has no half to close: the command reads its input's end as the user types it.
-    fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Poll::Ready(Ok(()))
     }
 }
 
@@ -451,6 +252,7 @@ impl AsyncRead for TargetRead {
             Self::Tcp(read) => Pin::new(read).poll_read(cx, buf),
             Self::Exec(ExecOutput::Piped(output)) => Pin::new(output).poll_read(cx, buf),
             Self::Exec(ExecOutput::Terminal(output)) => Pin::new(output).poll_read(cx, buf),
+            Self::Ssh(output) => Pin::new(output).poll_read(cx, buf),
         }
     }
 }
@@ -465,6 +267,8 @@ impl AsyncWrite for TargetWrite {
             Self::Tcp(write) => Pin::new(write).poll_write(cx, buf),
             Self::Exec(ExecInput::Piped(input), _) => Pin::new(input).poll_write(cx, buf),
             Self::Exec(ExecInput::Terminal { input, .. }, _) => Pin::new(input).poll_write(cx, buf),
+            Self::Ssh(Some(input), ..) => Pin::new(input).poll_write(cx, buf),
+            Self::Ssh(None, ..) => Poll::Ready(Err(io::ErrorKind::BrokenPipe.into())),
         }
     }
 
@@ -473,6 +277,8 @@ impl AsyncWrite for TargetWrite {
             Self::Tcp(write) => Pin::new(write).poll_flush(cx),
             Self::Exec(ExecInput::Piped(input), _) => Pin::new(input).poll_flush(cx),
             Self::Exec(ExecInput::Terminal { input, .. }, _) => Pin::new(input).poll_flush(cx),
+            Self::Ssh(Some(input), ..) => Pin::new(input).poll_flush(cx),
+            Self::Ssh(None, ..) => Poll::Ready(Ok(())),
         }
     }
 
@@ -481,6 +287,11 @@ impl AsyncWrite for TargetWrite {
             Self::Tcp(write) => Pin::new(write).poll_shutdown(cx),
             Self::Exec(ExecInput::Piped(input), _) => Pin::new(input).poll_shutdown(cx),
             Self::Exec(ExecInput::Terminal { input, .. }, _) => Pin::new(input).poll_shutdown(cx),
+            // Dropping the session's input closes it, which the server reads as the client gone.
+            Self::Ssh(input, ..) => {
+                drop(input.take());
+                Poll::Ready(Ok(()))
+            }
         }
     }
 }

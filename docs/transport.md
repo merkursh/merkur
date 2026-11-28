@@ -1251,8 +1251,9 @@ display cache. The purpose grants nothing: both purposes authorize the same dele
 same machine, which is why it rides the server's offer and not the capability.
 
 A tunnel session carries flows (`session-wire-spec.md` §13): forwarded connections to loopback
-TCP listeners on the daemon's machine, and commands its user's login shell runs, as `ssh` runs
-them, with their input, output, errors and exit carried as an exec stream (§13.7). The dataplane's tunnel hub (`merkur_tunnel::daemon`, run
+TCP listeners on the daemon's machine, commands its user's login shell runs, as `ssh` runs
+them, with their input, output, errors and exit carried as an exec stream (§13.7), and SSH
+connections to a server the daemon starts per flow (`merkur-dataplane ssh-session`). The dataplane's tunnel hub (`merkur_tunnel::daemon`, run
 by `apps/daemon/dataplane/src/tunnel.rs`) owns them, and nothing a flow carries passes through
 the session owner. When a tunnel session's Noise transport installs, the owner authenticates it
 with the hub, which supersedes the delegation's earlier tunnel session (its keys admit nothing more, and it is
@@ -1267,7 +1268,8 @@ A command runs on pipes, or in a terminal the dataplane opens and the flow alone
 without blocking; at most 64 commands run in terminals at once. Its flows share 256 MiB kept for resending and 256
 MiB of windows granted past the 256 KiB every running flow is granted at its start. On the client,
 the local session agent (`merkur-tui agent`, [processes](processes.md)) holds one tunnel session
-per machine; `merkur forward` and `merkur exec` reach the machine through it.
+per machine; `merkur forward`, `merkur exec`, `merkur ssh` and the `ssh-proxy` behind `ssh
+<machine>.merkur` reach the machine through it.
 
 ## Logical Channels
 

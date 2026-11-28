@@ -38,6 +38,7 @@ const BLOCKED: u8 = 0x12;
 
 const CONNECT: u8 = 0x01;
 const EXEC: u8 = 0x02;
+const SSH: u8 = 0x03;
 const CREDIT_BODY_BYTES: usize = 12;
 const RESET_BODY_BYTES: usize = 4;
 
@@ -50,6 +51,8 @@ pub enum Target {
     /// A command the daemon's user's login shell runs, as `ssh` runs one. Its input, output,
     /// errors and exit ride the flow's bytes as an exec stream ([`super::exec`]).
     Exec(Exec),
+    /// An SSH server, which the flow's bytes are a connection to.
+    Ssh,
 }
 
 /// Wire fact: the longest command an exec target names. An OPEN shares its record with the
@@ -858,6 +861,7 @@ fn encode_open(out: &mut Vec<u8>, target: &Target) {
             }
             body.extend_from_slice(&exec.command);
         }
+        Target::Ssh => body.push(SSH),
     }
     put_item(out, OPEN, &body);
 }
@@ -867,6 +871,7 @@ fn decode_target(body: &[u8]) -> Result<Target, FlowViolation> {
     match kind {
         CONNECT => decode_connect(rest),
         EXEC => decode_exec(rest),
+        SSH if rest.is_empty() => Ok(Target::Ssh),
         _ => Err(FlowViolation),
     }
 }

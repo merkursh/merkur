@@ -306,7 +306,9 @@ open until the agent exits, and serves one JSON-line request per connection: a `
 long as its command's connection, listening on 127.0.0.1 and ::1 on one port, with at most one
 delegation's flow bound of open connections per machine; an `exec` hands its command's connection
 to an exec flow once the command runs, so that connection carries the exec stream, which
-`merkur-tui exec` relays to and from its own standard streams. `merkur-tui ssh` is the same
+`merkur-tui exec` relays to and from its own standard streams. `merkur-tui ssh-proxy <host>`,
+the `ProxyCommand` of the `Host *.merkur` block `merkur ssh --setup` writes, hands its connection
+to an SSH flow the same way and copies its standard streams to and from it. `merkur-tui ssh` is the same
 command for git and rsync: it reads the command line they give `ssh`, taking only the options they
 pass and refusing any other by name, sends the variables `SendEnv` names as assignments ahead of
 the command, runs `-s sftp` as the machine's `sftp-server`, and answers git's `-G` probe as
@@ -329,6 +331,7 @@ merkur daemon (Bun)
 └── merkur-dataplane (Rust)
     ├── user shell in a PTY
     ├── exec commands (one `shell -c` per exec flow, in a process group of its own)
+    ├── merkur-dataplane ssh-session (one SSH server per SSH flow, on the flow's bytes)
     └── merkur-image-worker (one isolated inline or descriptor image decode job)
 ```
 

@@ -48,6 +48,9 @@ mod session;
 pub mod sim;
 mod telemetry;
 mod transport;
+mod child;
+#[cfg(not(merkur_sim))]
+mod ssh_session;
 mod tunnel;
 mod webtransport;
 mod wt_upgrade;
@@ -1059,6 +1062,9 @@ pub fn main() {
     }
     if args.first().is_some_and(|arg| arg == "process-stop") {
         std::process::exit(process_stop::run(&args[1..]));
+    }
+    if args.first().is_some_and(|arg| arg == "ssh-session") {
+        std::process::exit(ssh_session::run(&args[1..]));
     }
     tracing_subscriber::fmt()
         .with_env_filter(

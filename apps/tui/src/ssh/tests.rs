@@ -142,3 +142,38 @@ fn git_learns_that_openssh_options_are_taken() {
         Ok(Asked::Run(_))
     ));
 }
+
+#[test]
+fn setup_puts_its_block_first_and_replaces_an_earlier_one() {
+    let block = super::stanza(std::path::Path::new("/opt/merkur/merkur-tui"), &[]);
+    assert!(
+        block.contains("ProxyCommand '/opt/merkur/merkur-tui' ssh-proxy %n"),
+        "{block}"
+    );
+    assert!(
+        block.trim_end().ends_with("Host *\n# merkur: end"),
+        "{block}"
+    );
+    let odd = super::stanza(
+        std::path::Path::new("/Users/a b/100%/merkur-tui"),
+        &["--state-dir".into(), "/x y".into()],
+    );
+    assert!(
+        odd.contains(
+            "ProxyCommand '/Users/a b/100%%/merkur-tui' ssh-proxy '--state-dir' '/x y' %n"
+        ),
+        "{odd}"
+    );
+    let before = "Host github.com\n    User git\n";
+    let once = super::configured(before, &block);
+    assert!(once.starts_with(&block), "{once}");
+    assert!(once.ends_with(before), "{once}");
+    let newer = super::stanza(std::path::Path::new("/usr/local/bin/merkur-tui"), &[]);
+    let twice = super::configured(&once, &newer);
+    assert_eq!(
+        twice,
+        super::configured(before, &newer),
+        "one block, the newer"
+    );
+    assert_eq!(super::configured("", &block), block);
+}

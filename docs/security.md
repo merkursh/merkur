@@ -1201,6 +1201,35 @@ operator account, connects (`connections_need_boxes`).
   the container is destroyed when the job ends or after ten minutes. The application server
   never can.
 
+## Tunnel Sessions
+
+A tunnel session (`transport.md`, Tunnel Sessions) authorizes nothing a terminal session of the
+same delegation does not: both reach the machine as its daemon's user, which is why the session's
+purpose rides the server's offer and not the capability. Each flow is sealed under keys of its own,
+derived from the session's Noise transport (`session-wire-spec.md` §13.1), so the edge carries
+flows it can neither read nor tell apart from other streams of the session. A connect flow reaches
+only the machine's loopback: an OPEN naming any other address does not decode. An exec runs as
+`ssh` runs a command, in the daemon user's login shell, and an SSH flow reaches a server the daemon
+starts for that flow alone, in a process of its own so the SSH protocol is parsed outside the
+dataplane. That server accepts the `none` method, because the flow already authenticated the
+delegation, and its Ed25519 host key is made for the one connection: the tunnel session, not the
+key, authenticates the machine, so nothing persists a host key to be stolen or pinned. The
+`Host *.merkur` block `merkur ssh --setup` writes therefore turns host-key checking off for those
+names alone; its `ProxyCommand` is the only path to them, and a pipe to a local process is not a
+network an attacker sits on. The server refuses agent and X11 forwarding and remote forwards, and
+its local forwards reach only loopback, `localhost` being 127.0.0.1 and then ::1, never a name
+it looks up. A channel's command outlives its channel as under `sshd`: closing the channel closes
+the command's terminal, which hangs it up, or its pipes, while `merkur exec`, whose client is gone
+when its flow ends, kills the command's group. A signal the client sends reaches the command's
+whole process group. Each session is bounded: 32 session channels, 8 terminals and 256 forwards,
+with at most 16 sessions on a daemon, so SSH and exec together hold well under the terminals a
+machine has.
+
+On the client, the local session agent's socket is 0600 in the account's 0700 directory, and the
+agent stops once the store no longer names its delegation, so a logout or a new login never leaves
+it serving the old one. A forward listens on the machine's loopback, where, as with `ssh -L`, every
+local user can reach it.
+
 ## Sensitive Local State And Hard Cutover
 
 `~/.merkur/config.json` is written atomically as mode `0600` inside a mode-`0700` directory. It

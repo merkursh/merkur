@@ -81,6 +81,11 @@ pub(crate) enum Ask {
     /// A command on a machine; once the agent says it runs, the connection carries its exec
     /// stream (`session-wire-spec.md` §13.7) in both directions until the flow ends.
     Exec(Run),
+    /// An SSH connection to the machine `host` names (`resolve_host`); once the agent says it
+    /// runs, the connection carries it as it is.
+    Ssh {
+        host: String,
+    },
     /// The agent exits, ending every tunnel session.
     Stop,
 }
@@ -282,6 +287,47 @@ pub async fn machines(account: &Account, credentials: &Credentials) -> io::Resul
     }
 }
 
+/// The id of the machine an SSH host names, `<machine>.merkur` or `<machine>`: its id, or its name
+/// as a host name ([`host_name`]) when no other machine's is the same.
+pub fn resolve_host(machines: &[Device], host: &str) -> io::Result<String> {
+    let name = host
+        .strip_suffix(".merkur")
+        .unwrap_or(host)
+        .to_ascii_lowercase();
+    if let Some(machine) = machines
+        .iter()
+        .find(|machine| machine.id.eq_ignore_ascii_case(&name))
+    {
+        return Ok(machine.id.clone());
+    }
+    let mut matches = machines
+        .iter()
+        .filter(|machine| host_name(&machine.name) == name);
+    let first = matches
+        .next()
+        .ok_or_else(|| io::Error::other(format!("No machine is {name}.merkur")))?;
+    if matches.next().is_some() {
+        return Err(io::Error::other(format!(
+            "{name}.merkur names more than one machine; use <id>.merkur"
+        )));
+    }
+    Ok(first.id.clone())
+}
+
+/// A machine's name as a host name: lower case, each run of characters a host name cannot hold
+/// one `-`, none at either end. "Work laptop" is `work-laptop`.
+pub fn host_name(name: &str) -> String {
+    let mut host = String::new();
+    for character in name.chars() {
+        if character.is_ascii_alphanumeric() {
+            host.push(character.to_ascii_lowercase());
+        } else if !host.is_empty() && !host.ends_with('-') {
+            host.push('-');
+        }
+    }
+    host.trim_end_matches('-').to_owned()
+}
+
 /// The id of the machine `name` names: its id, or its name when no other machine has it.
 pub fn resolve_machine(machines: &[Device], name: &str) -> io::Result<String> {
     if let Some(machine) = machines.iter().find(|machine| machine.id == name) {
@@ -407,6 +453,7 @@ impl Agent {
         match request.ask {
             Ask::Forward(forward) => self.forward(forward, read, &mut write).await,
             Ask::Exec(run) => self.exec(run, read, write).await,
+            Ask::Ssh { host } => self.ssh(&host, read, write).await,
             Ask::Stop => self.exit(&mut write).await,
         }
     }
@@ -434,13 +481,45 @@ impl Agent {
             Ok::<_, io::Error>((resolve_machine(&machines, &run.machine)?, exec))
         }
         .await;
-        let (machine, exec) = match opened {
-            Ok(opened) => opened,
-            Err(error) => return send(&mut reply, &Reply::Error(error.to_string())).await,
-        };
+        match opened {
+            Ok((machine, exec)) => {
+                self.carry(&machine, Target::Exec(exec), client, reply)
+                    .await
+            }
+            Err(error) => send(&mut reply, &Reply::Error(error.to_string())).await,
+        }
+    }
+
+    /// Opens an SSH flow to the machine `host` names, carrying the command's connection as it is.
+    async fn ssh(
+        &self,
+        host: &str,
+        client: BufReader<OwnedReadHalf>,
+        mut reply: OwnedWriteHalf,
+    ) -> io::Result<()> {
+        let machine = async {
+            let machines = machines(&self.account, &self.credentials).await?;
+            resolve_host(&machines, host)
+        }
+        .await;
+        match machine {
+            Ok(machine) => self.carry(&machine, Target::Ssh, client, reply).await,
+            Err(error) => send(&mut reply, &Reply::Error(error.to_string())).await,
+        }
+    }
+
+    /// Opens a flow to `target` on `machine` once a connection is free, the command's own
+    /// connection its local end, and holds it until the flow ends.
+    async fn carry(
+        &self,
+        machine: &str,
+        target: Target,
+        client: BufReader<OwnedReadHalf>,
+        mut reply: OwnedWriteHalf,
+    ) -> io::Result<()> {
         let Held {
             flows, connections, ..
-        } = self.tunnel(&machine);
+        } = self.tunnel(machine);
         let permit = connections
             .acquire_owned()
             .await
@@ -448,7 +527,7 @@ impl Agent {
         send(&mut reply, &Reply::Running).await?;
         let hangup = Box::pin(hung_up(&reply)?);
         let outcome = flows.open(
-            Target::Exec(exec),
+            target,
             Box::new(CommandLocal {
                 read: client,
                 write: reply,

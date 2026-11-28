@@ -92,7 +92,7 @@ OPTIONS
   },
   ssh: {
     description: 'Run a command on a machine the way git and rsync run ssh.',
-    usage: 'merkur ssh [ssh options] <machine> <command>...',
+    usage: 'merkur ssh [ssh options] <machine> <command>... | merkur ssh --setup',
     body: `EXAMPLES
   GIT_SSH_COMMAND="merkur ssh" git clone ssh://work-laptop/~/src/app.git
   rsync -a -e "merkur ssh" ./site/ work-laptop:site/
@@ -100,7 +100,11 @@ OPTIONS
 It takes the options git and rsync pass to ssh, sends the variables named by
 SendEnv, and refuses any other option by name. The port and user change
 nothing: a command runs as the machine's own user. -s sftp runs the
-machine's sftp-server.`,
+machine's sftp-server.
+
+merkur ssh --setup adds Host *.merkur to ~/.ssh/config, so ssh, scp, sftp,
+VS Code, Cursor, JetBrains and Mutagen reach a machine as <machine>.merkur,
+its name in lower case with dashes, or its ID.`,
   },
   link: {
     description: 'Make this machine available in your Merkur account.',

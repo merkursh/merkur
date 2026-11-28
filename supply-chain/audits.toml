@@ -1,6 +1,66 @@
 
 # cargo-vet audits file
 
+[[audits.aead]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.6.1"
+notes = """
+No unsafe, build script or ambient-capability use. AEAD traits with in-place helpers over a `Buffer` trait (`Vec`, `BytesMut`, `ArrayVec`). Tag-length arithmetic is checked, so short ciphertexts return `Error` without panicking. `dev` macros embed the calling crate's blobby test vectors.
+"""
+
+[[audits.aes]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.9.4"
+notes = """
+No build script, FFI, asm or ambient-capability use. Unsafe is runtime-detected AES-NI, VAES and ARMv8 AES intrinsics: target-feature calls made after a `cpufeatures` token check, unaligned loads and stores within `Block`/`ParBlocks` arrays, one `u32` view of the aarch64 round-key array, and `zeroize_flat_type` on POD key schedules.
+The key-schedule union variant is chosen and read under the same stored token for the AES-NI and ARMv8 paths. The VAES256/VAES512 dispatch reads the AES-NI variant after checking only the `vaes` token. That breaks only on a CPUID that reports VAES without AES-NI, which no real CPU does. We accept it for x86_64 hosts that report both and for aarch64.
+"""
+
+[[audits.aes-gcm]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.11.1"
+notes = """
+No unsafe, build script or ambient-capability use. AES-GCM composed from `ctr::CtrCore<_, Ctr32BE>` and `ghash::GHash`. Input lengths are bounded by `P_MAX`/`A_MAX` before the counter is used, so the 32-bit counter cannot exhaust and `apply_keystream_partial` cannot panic. The tag is compared with `ctutils::CtEq` before decryption.
+"""
+
+[[audits.android_system_properties]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.1.5 -> 0.1.6"
+notes = """
+The property callback passed to __system_property_read_callback is now `unsafe extern "C"` instead of a Rust-ABI fn, and the read-callback signature's return type is corrected to void. This fixes an ABI mismatch in 0.1.5.
+Non-UTF-8 property values now yield None instead of panicking inside the C callback. The payload is an Option<String> that matches the cookie type.
+The rest is comments, an example that prints persist.sys.timezone, license expression syntax and normalized Cargo.toml. No new unsafe, dependency or capability.
+"""
+
+[[audits.argon2]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.6.0"
+notes = """
+No build script, filesystem, network or process access. Unsafe code is limited to the
+zeroed `Blocks` allocation (checked `Layout`, null-checked, freed with the same layout), an AVX2
+`target_feature` call gated on a `cpufeatures` runtime check, and `SegmentView`, which hands out
+block references from one raw pointer over the `&mut [Block]`. `SegmentView::get_block` asserts
+bounds and that the block is not in another lane of the current slice; `get_block_mut` asserts the
+block is in the view's own segment. Callers create one view per lane per slice, matching RFC 9106
+section 3.4.
+"""
+
+[[audits.bcrypt-pbkdf]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.11.0"
+notes = """
+No unsafe code, build script, filesystem, network or process access. `bcrypt_pbkdf_with_memory`
+rejects empty passphrase or salt, zero rounds, output lengths outside 1..=1024 and short work
+buffers before deriving; the heap buffer is used only when output exceeds 256 bytes. Cost scales
+with the caller-supplied `rounds`.
+"""
+
 [[audits.bit-vec]]
 who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
 criteria = "safe-to-run"
@@ -10,6 +70,43 @@ No unsafe, build script, dependency, process or network change. Bitwise ops mask
 last partial block inside `process` instead of filling it with ones and fixing it
 afterwards, so nand/nor/xnor change detection is correct; split_off no longer pushes
 a storage block beyond what the result's length needs. Tests are added for both.
+"""
+
+[[audits.blake2]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.11.0"
+notes = """
+No build script, filesystem, network or process access. The single unsafe block views the
+`#[repr(C)]` four-word `u32x4`/`u64x4` state vectors as bytes for output; the structs have no
+padding and the slice borrows `self`. Compression is portable Rust with no intrinsics or asm.
+"""
+
+[[audits.block-padding]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.4.2"
+notes = """
+No unsafe, build script or ambient-capability use. Padding schemes over `hybrid_array::Array` blocks. Unpadding returns `Error` on malformed input. The only panics come from block sizes over 255 or a pad position larger than the block, both caller or type parameters.
+"""
+
+[[audits.blowfish]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.10.0"
+notes = """
+No unsafe code (`deny(unsafe_code)`), build script, filesystem, network or process access. Pure
+table-based Blowfish plus the bcrypt `eks` key schedule used by bcrypt-pbkdf; keys outside 4..=56
+bytes are rejected before key expansion and S-box lookups are byte-masked.
+"""
+
+[[audits.byteorder]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "1.5.0"
+notes = """
+The unsafe code falls into three patterns. Same-size, same-alignment slice casts between signed and unsigned integers and between floats and integers of equal width, with const alignment asserts for floats. Reads of a stack integer as [u8; N] followed by a copy_nonoverlapping bounded by asserted nbytes. A &mut [u8] view of initialized integer and float slices passed to Read::read_exact.
+Every bit pattern is valid for the types involved, so these are sound. No build script, dependency, filesystem, process or network use.
 """
 
 [[audits.bytes]]
@@ -22,6 +119,14 @@ extends it with iter.take(spare capacity), so it never reallocates and nothing i
 twice if the iterator panics; put_u8 writes one byte after reserve(1). Also fixes
 try_get_int sign extension, releases the shared reference when truncating to zero and
 keeps Chain::chunks_vectored order. No new dependency, build script, process or network use.
+"""
+
+[[audits.cbc]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.2.1"
+notes = """
+No unsafe, build script, dependency beyond `cipher`, or ambient-capability use. CBC chaining over fixed-size `Array` blocks inside `cipher` backend closures. With the `zeroize` feature the IV is zeroized on drop.
 """
 
 [[audits.cc]]
@@ -47,6 +152,24 @@ notes = """
 Documentation only: notes on MSVC archiver argument style and on commands carrying
 the whole environment, plus a tombi formatter override. No code, unsafe, build script,
 process or network change.
+"""
+
+[[audits.chrono]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.4.45"
+notes = """
+Unsafe is limited to a NonZeroI32::new_unchecked in NaiveDate::from_yof (every caller guarantees ordinal >= 1), from_utf8_unchecked on a TimeZoneName restricted to [0-9A-Za-z+-], CStr::from_bytes_with_nul_unchecked up to the first NUL, a Send impl for Date bounded on Offset: Send, mem::zeroed for two repr(C) Win32 structs, and GetTimeZoneInformationForYear with assume_init only after success.
+Filesystem and env access is read-only local-zone discovery: TZ, /etc/localtime, the zoneinfo directories, and the Android/OHOS tzdata archive located through ANDROID_* roots. The Android/OHOS tzdata index parser can panic on a truncated system file.
+No build script. Tests run /usr/bin/date and regenerate the Windows bindings file inside the crate.
+"""
+
+[[audits.cipher]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.4.4 -> 0.5.2"
+notes = """
+Removes both unsafe blocks of 0.4.4. The crate is `forbid(unsafe_code)`. Trait reorganisation into block, stream and tweak modules on `crypto-common` 0.2 and `inout` 0.2. The stream wrapper's partial-block buffer moves to `block-buffer` 0.12 `ReadBuffer`, and the remaining-block check uses checked arithmetic. No build script, process, network or filesystem change. `include_bytes!` appears only in `dev` test macros.
 """
 
 [[audits.clap]]
@@ -120,6 +243,14 @@ Limb::select on arm. BoxedMontyForm gains a fixed-N squaring kernel for 24/27/32
 with loops bounded by public sizes only, checked against BigUint in new tests.
 """
 
+[[audits.ctr]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.10.1"
+notes = """
+No unsafe, build script or ambient-capability use. CTR flavors keep the counter beside the nonce words, add it with wrapping arithmetic and report remaining blocks to `cipher` so the stream wrapper refuses to wrap. With the `zeroize` feature counter state is zeroized on drop.
+"""
+
 [[audits.ctutils]]
 who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
 criteria = "safe-to-deploy"
@@ -131,6 +262,29 @@ Thumb-1 and the result bit on Thumb-1; u8/u16 less-than widen to the u32 path on
 CtLt routes through the hardened constructors on Thumb-1 (and u64 on riscv32), and CtGt is
 CtLt with swapped operands. Adds borrowing_sub_mask_u32/u64 sharing the existing
 black_boxed borrow computation. Signed ct_neg uses wrapping_neg, so MIN maps to MIN.
+"""
+
+[[audits.curve25519-dalek]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "5.0.0"
+notes = """
+The unsafe code is the AVX2 and AVX-512 IFMA backends, plus one `#[repr(transparent)]` reference
+cast for `RISTRETTO_BASEPOINT_TABLE`. Every SIMD intrinsic works on registers only: no loads,
+stores or pointers. `#[unsafe_target_feature]` turns each annotated item into a safe wrapper
+around a `#[target_feature]` fn. Those wrappers are reachable only through `pub(crate) backend`,
+whose dispatch checks avx512ifma/avx512vl and then avx2 with `cpufeatures` at runtime and falls
+back to the serial backend. `build.rs` reads `CARGO_CFG_*` variables, runs `rustc -vV` through
+`rustc_version`, and only prints `rustc-cfg` directives.
+"""
+
+[[audits.delegate]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.13.5"
+notes = """
+Proc macro built only on syn, quote and proc-macro2. It parses method signatures inside delegate! blocks and emits forwarding methods that call the same-named method, field or trait function on the target expression, with optional .await, into/try_into/unwrap wrapping and #[expr] templates.
+Generated code contains unsafe only when the user's own signature is `unsafe fn`. No build script, filesystem, network or environment access at expansion time.
 """
 
 [[audits.der]]
@@ -147,6 +301,37 @@ FlagSet compares encoded octets; Option(None, None) is Equal; ContextSpecific Va
 bool TryFrom<AnyRef> no longer recurse into themselves. Adds the AsBitStringRef trait.
 """
 
+[[audits.des]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.9.0"
+notes = """
+No unsafe, build script or ambient-capability use. Bit-permutation DES and 3DES with S-box indices masked to 6 bits, and a weak-key check that compares every 8-byte subkey against the 64-entry table without branching on the key.
+"""
+
+[[audits.ed25519]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "3.0.0"
+notes = """
+No unsafe (`forbid(unsafe_code)`), build script, I/O or network. Signature is a pair of 32-byte
+arrays with length-checked slice, hex and serde decoding. PKCS#8 and SPKI conversions check the
+Ed25519 OID, reject parameters, require the `04 20` inner octet-string prefix and exact 32-byte
+keys. The optional zerocopy derives apply to padding-free byte-array structs.
+"""
+
+[[audits.ed25519-dalek]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "3.0.0"
+notes = """
+No unsafe (`forbid(unsafe_code)` outside test/batch, and no unsafe in batch either), build script,
+I/O or network. Keypair decoding checks that the public half matches the secret. The strict
+verifiers reject small-order R and A. Batch verification uses an embedded STROBE-based Merlin
+transcript with deterministic coefficients. The secret key is excluded from Debug and wiped on drop
+with `zeroize`.
+"""
+
 [[audits.elliptic-curve]]
 who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
 criteria = "safe-to-deploy"
@@ -159,6 +344,16 @@ into the low bytes; the big-endian offset subtraction is guarded by the length r
 check. The rest is rustdoc markup fixes and a little-endian test curve.
 """
 
+[[audits.enum_dispatch]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.3.13"
+notes = """
+Attribute proc macro on syn, quote, proc-macro2 and once_cell. It generates a match-based trait impl that forwards each method to the enum variant's inner value, plus From and TryInto impls for each variant.
+Trait and enum definitions are cached as token strings in process-global Mutex maps, so the two annotations can meet across invocations. No build script, filesystem, network or environment access.
+The generated impl is `unsafe impl` only when the annotated trait is declared unsafe, and it then forwards to the variants' own impls.
+"""
+
 [[audits.errno]]
 who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
 criteria = "safe-to-deploy"
@@ -168,6 +363,18 @@ Target support only: NuttX joins the __errno list, Fuchsia and mlibc link
 __errno_location, target_os = "qnx" links __get_errno_ptr, plus a clippy::msrv attribute,
 doc links and a CI action bump. No build script, new dependency, process or network use;
 no new unsafe code.
+"""
+
+[[audits.fiat-crypto]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.3.0"
+notes = """
+Machine-generated field arithmetic from the fiat-crypto Coq extraction, with each module headed by
+its generator command line. A grep over all 33 source files finds no `unsafe`, no `use`
+statements, no `extern`, `asm!`, `include_*!` or macros. The only external paths are
+`core::ops::Index` and `IndexMut`. No build script and no dependencies. The `std` feature only
+switches `no_std` off.
 """
 
 [[audits.find-msvc-tools]]
@@ -206,6 +413,14 @@ panicking; percent-encoding requirement rises to 2.3.2. No unsafe, build script,
 process or network use.
 """
 
+[[audits.ghash]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.5.0 -> 0.6.0"
+notes = """
+No unsafe, build script or ambient-capability use in either version. Ports to `polyval` 0.7 hazmat field elements, drops `opaque-debug`, and forwards 4-block batches to POLYVAL after byte-reversing a cloned copy.
+"""
+
 [[audits.hashbrown]]
 who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
 criteria = "safe-to-deploy"
@@ -215,6 +430,53 @@ into_allocation moves the allocator out of a ManuallyDrop once and drops it when
 table never allocated, fixing a leak; ProbeSeq::move_next uses wrapping arithmetic;
 std::hash::RandomState replaces the hash_map path; impls loosened from the default
 hasher and allocator. No new dependency, build script, process or network use.
+"""
+
+[[audits.hex]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.4.3"
+notes = """
+Safe-Rust hex encoding and decoding. Every indexing path is preceded by length checks (even input length, output length equal to half the input), and invalid characters return FromHexError.
+No unsafe, build script, I/O or required dependencies. The optional serde helpers wrap the same safe functions.
+"""
+
+[[audits.hex-literal]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "1.1.0"
+notes = """
+no_std crate with a macro_rules! hex! macro. It decodes hex string literals into a byte array with const fns inside a const block, so malformed input fails at compile time.
+No unsafe, build script, proc macro, dependency or I/O.
+"""
+
+[[audits.hkdf]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.13.0"
+notes = """
+No unsafe (`unsafe_code = "forbid"`), build script, I/O or network. RFC 5869 extract/expand over
+an `HmacImpl` trait implemented for `hmac::Hmac` and `hmac::SimpleHmac`. Expand checks
+`okm.len() <= 255 * HashLen` before iterating, so the one-byte block counter cannot overflow.
+`from_prk` rejects keys shorter than HashLen. The optional `kdf` feature adds a `Kdf` impl.
+"""
+
+[[audits.iana-time-zone]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.1.64 -> 0.1.65"
+notes = """
+Adds two wasm backends. The wasm32-wasi backend returns the TZ environment variable or "Etc/UTC". The emscripten backend evaluates the fixed script Intl.DateTimeFormat().resolvedOptions().timeZone through emscripten_run_script_string, null-checks the result and copies it out immediately.
+Each backend is selected by its own target_os cfg. The rest of the diff is changelog, compile_error text, CI workflows and the dev lockfile. No build script or dependency change.
+"""
+
+[[audits.iana-time-zone-haiku]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.1.2"
+notes = """
+One FFI call into a bundled C++ shim that copies BTimeZone::ID() into a 32-byte stack buffer. The C++ side copies only when the length fits, catches all exceptions and returns 0 on failure, and the Rust side bounds the returned length with slice::get.
+build.rs compiles the shim with cc into OUT_DIR on every target (a stub returning 0 off Haiku) and links libbe only for Haiku targets. It reads only TARGET.
 """
 
 [[audits.icu_collections]]
@@ -306,6 +568,14 @@ instead of BTreeSet::from_iter over an array literal. Minimums rise to icu_local
 or network use.
 """
 
+[[audits.inout]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.2.2 -> 0.2.6"
+notes = """
+Fixes the Stacked/Tree Borrows violations in `InOutBufReserved::split_reserved` and `PaddedInOutBuf` (GHSA-2943-gp7x-qg39) by deriving every pointer from the stored raw pointers. `into_padded_blocks` now checks output capacity in whole blocks, and returns `PadError` when a `Padding` impl returns blocks that do not start at the input pointer or do not number `in_len / BS`. Other changes are pointer-cast spelling and `#[must_use]`. No build script, dependency, process or network change.
+"""
+
 [[audits.itoa]]
 who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
 criteria = "safe-to-deploy"
@@ -316,6 +586,30 @@ build script, new dependency, process or network use. Each index is in bounds: t
 is the type's MAX_STR_LEN, offset starts at its length and drops by the digits written,
 which never exceed the type's decimal width; a signed buffer holds one byte more than the
 unsigned_abs digits, so the '-' lands at offset >= 0. Tests gain black_box and CI bumps.
+"""
+
+[[audits.keccak]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.1.6 -> 0.2.2"
+notes = """
+The 0.1.6 inline-asm ARMv8 backend is replaced by `#[target_feature(enable = "sha3")]` NEON SHA3
+intrinsics that work only on registers and constant-indexed `[_; 25]` arrays. They run only after
+`cpufeatures` detection, whose token is a private field of `Keccak`, or under a
+`keccak_backend = "aarch64_sha3"` cfg that `compile_error!`s without static `sha3`. The safe
+`Fn1600` pointers the backend returns are reachable only inside `with_backend` after that check.
+The soft and portable-SIMD backends have no unsafe. No build script, asm, I/O or network.
+"""
+
+[[audits.kem]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.3.0"
+notes = """
+Trait-only crate for KEMs, `no_std` and `#![forbid(unsafe_code)]`, with no build script.
+`decapsulate_slice` and `try_decapsulate_slice` convert slices with `try_into` and return the
+length error. The OS RNG is reached only through the opt-in `getrandom` feature (`SysRng` in
+`UnwrapErr`).
 """
 
 [[audits.libc]]
@@ -357,6 +651,15 @@ changelog and README badge. The only source change drops the html_root_url doc a
 No build script, new dependency, process or network use; no unsafe code changes.
 """
 
+[[audits.md5]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.8.1"
+notes = """
+Pure safe-Rust MD5 (RFC 1321) with no dependencies. The block buffer is indexed only within 64-byte bounds that consume computes, and the bit count wraps.
+No unsafe, build script or I/O beyond an io::Write impl that hashes the bytes written to it. MD5 is broken for collision resistance, as the crate documents.
+"""
+
 [[audits.mio]]
 who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
 criteria = "safe-to-deploy"
@@ -369,6 +672,31 @@ repr(C) Op with the OVERLAPPED first; it is leaked to the kernel on submit and r
 with Box::from_raw once in its completion callback, or at once if submission fails.
 CancelIoEx gets the Op address under the Io lock, read_done sets the buffer length to the
 kernel's byte count within the reserved capacity, and iocp passes a mutable list pointer.
+"""
+
+[[audits.ml-kem]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.3.4"
+notes = """
+No unsafe code, build script or FFI. The library is `no_std` and does no I/O. The OS RNG is used
+only behind the `getrandom` feature, and `std::fs` appears only in the Wycheproof test harness.
+Encapsulation keys pass the FIPS 203 modulus check (re-encode and compare) before use. SPKI and
+PKCS#8 decoding check lengths with `try_into` and return errors. Decapsulation does implicit
+rejection with a constant-time select. `KeyExport::to_bytes` panics, as documented, for a key
+loaded from the deprecated expanded form.
+"""
+
+[[audits.module-lattice]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.2.4"
+notes = """
+No unsafe code, build script or I/O. The crate is `no_std`, with `alloc` only for the optional
+`Box` path in `MaybeBox`. Polynomial and NTT arithmetic plus ByteEncode/ByteDecode work on
+hybrid-array types whose lengths are fixed at compile time by typenum. Decode copies each
+`lcm(D,8)/8`-byte chunk into a 16-byte buffer with bounds-checked slicing, and masks each
+coefficient to D bits.
 """
 
 [[audits.netdev]]
@@ -384,6 +712,32 @@ a 376-byte `lifreq` matching the size encoded in the request; iOS DNS uses
 res_9_ninit/getservers with a 552-byte state and MAXNS slots. BSD in6_ifreq is padded
 to the kernel's 288 bytes (const-asserted); Windows SendARP writes into a zeroed
 [u32; 2] and GetAdaptersAddresses into an aligned MaybeUninit adapter buffer.
+"""
+
+[[audits.nix]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.31.4"
+notes = """
+Audited with only the `mman` feature (the set russh-cryptovec 0.62 enables); `-Zunpretty=expanded` on macOS and Linux confirmed the compiled code is errno, `fcntl::AT_FDCWD`, `sys::mman`, `sys::sysinfo` (Linux), `sys::time` value types, five `unistd` wrappers (close, read, write, pipe, sleep) and `NixPath`.
+All FFI goes through `libc`; no `extern` blocks, `asm!`, `#[link]` or `#[no_mangle]`. The mman functions are `unsafe fn` that pass a `NonNull` address and length to the syscall and check `MAP_FAILED` before `NonNull::new_unchecked`.
+`pipe` and `sysinfo` call `assume_init` only after the syscall succeeds; `NixPath` for `[u8]` NUL-terminates inside a 1024-byte stack buffer and validates with `CStr::from_bytes_with_nul`, falling back to `CString` for longer paths.
+`AT_FDCWD` is a `BorrowedFd` over a sentinel fd (-100 or -2), which meets `BorrowedFd`'s only layout rule (not -1); the `*at` functions it serves are compiled out.
+The build script only emits target-OS cfg aliases through `cfg_aliases`. Other modules (socket, process, signal, ioctl, ptrace, fs and the rest) were not compiled and were not audited.
+"""
+
+[[audits.num-bigint]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.4.5 -> 0.5.1"
+notes = """
+No build script, I/O or network. One new unsafe site: `random_biguint` (`bigrand/traits.rs:76`)
+fills an initialised digit Vec through a byte slice whose length `ceil(bits/8)` fits within the
+Vec. The x86 `div` asm (`nomem`) now picks a 32- or 64-bit register by digit width, and every
+caller still guarantees `hi < divisor`. The addcarry/subborrow intrinsics and the ASCII-only
+`from_utf8_unchecked` in `to_str_radix` are unchanged in substance. The other changes are safe
+code: inline single-digit storage (`BigDigits`), Burnikel-Ziegler division, and divide-and-conquer
+radix conversion.
 """
 
 [[audits.openssl-probe]]
@@ -466,6 +820,39 @@ parent span context. Adds ParentBasedSampler, a ShouldSample that delegates to a
 per-branch sampler. The rest is tests and documentation.
 """
 
+[[audits.p384]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.14.0"
+notes = """
+No unsafe (`forbid(unsafe_code)`), build script, I/O or network. NIST P-384 field and scalar types
+come from `primefield` Montgomery macros over `crypto-bigint` U384. The fiat-crypto backend is
+optional behind `cfg(p384_backend = "fiat")`. ECDH and ECDSA are type aliases over `elliptic-curve`
+and `ecdsa`. hash2curve reduces a fixed 72-byte array split into two 36-byte halves.
+"""
+
+[[audits.p521]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.14.0"
+notes = """
+No unsafe, build script, I/O or network. The P-521 base field is fiat-crypto generated
+unsaturated-limb code (`p521_64.rs`/`p521_32.rs`, chosen by `cpubits!`), wrapped as tight and loose
+field elements. Decoding checks the value against the modulus before conversion. The scalar field
+uses `primefield` Montgomery macros. `invert_unwrap` is used only in const initialisers.
+"""
+
+[[audits.pageant]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.2.5"
+notes = """
+Windows-only Pageant transport. Every unsafe block is a Win32 call (GetUserNameExA/GetUserNameA, CryptProtectMemory, CreateFileMappingW, MapViewOfFile, SendMessageA WM_COPYDATA, FindWindowW) or a copy into or out of the 8192-byte shared mapping. Each copy is bounds-checked against the mapping length before it runs.
+The response size read from shared memory is checked with checked_add before allocation. Request frames over 8192 bytes are dropped before they are buffered.
+The MapViewOfFile return value is not checked for null, so a mapping failure crashes on the first copy instead of returning an error. No input can trigger it.
+No build script, process, filesystem or socket use.
+"""
+
 [[audits.parking_lot]]
 who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
 criteria = "safe-to-deploy"
@@ -496,6 +883,50 @@ LazyLock. WordLock uses strict-provenance AtomicPtr. Edition 2024, MSRV 1.95. No
 or network use.
 """
 
+[[audits.password-hash]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.6.1"
+notes = """
+No unsafe code (`forbid(unsafe_code)`), build script, filesystem, network or process access.
+Defines the password hasher and verifier traits and re-exports `phc` string types; the optional
+`getrandom` feature fills a 16-byte salt.
+"""
+
+[[audits.pbkdf2]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.13.0"
+notes = """
+No unsafe, build script, I/O or network. PBKDF2 over any `KeyInit + Update + FixedOutput` PRF,
+plus HMAC helpers and optional MCF/PHC password-hash front ends. Parsed parameters are range-checked
+(rounds >= 1000, output 10..=64 for PHC). Buffers are fixed 64-byte arrays sliced with checked
+`get_mut`. The block counter is `u32` and would wrap only past 2^32 output blocks, a length the caller chooses.
+"""
+
+[[audits.pem-rfc7468]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.7.0 -> 1.0.0"
+notes = """
+No new unsafe, build script, I/O or network. The one existing `from_utf8_unchecked` in `encode`
+stays guarded by an always-on check that every output byte is ASCII. New `detect_base64_line_width`
+and `Decoder::new_detect_wrap` use the first EOL offset as the wrap width, and base64ct rejects
+widths below its minimum. The rest is the edition 2024 migration, `core::error::Error`, and
+message text.
+"""
+
+[[audits.phc]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.6.1"
+notes = """
+No unsafe code (`forbid(unsafe_code)`), build script, filesystem, network or process access.
+Parses and formats PHC password-hash strings into fixed-size stack buffers, checking parameter
+string (127 bytes) and salt (64 bytes Base64) lengths before copying. `ParamsString`'s
+`FromIterator` impl panics on an invalid pair; string parsing returns errors instead.
+"""
+
 [[audits.pin-project-lite]]
 who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
 criteria = "safe-to-deploy"
@@ -504,6 +935,30 @@ notes = """
 The generated MustNotImplDrop check gains a ?Sized bound so a Drop impl on an
 always-unsized type is still rejected; comment and expansion-test updates. No unsafe
 change in generated code, no build script, process or network use.
+"""
+
+[[audits.pkcs5]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.8.1"
+notes = """
+No unsafe (`forbid(unsafe_code)`), build script, I/O or network outside tests. PBES1/PBES2 parameter
+decoding with PBKDF2 or scrypt and AES-CBC/GCM. Key sizes are fixed per cipher and capped at 32
+bytes. Discretion: a decoded scrypt costParameter of 0 panics at `pbes2/kdf.rs:512` (`expect` after
+a wrapping `leading_zeros` subtraction) when decryption is attempted. PBKDF2 iteration and scrypt
+cost limits are not enforced on decode. Both matter only when decrypting attacker-supplied
+encrypted keys. Merkur reaches this code only through russh decrypting operator-supplied key files.
+"""
+
+[[audits.pkcs8]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.11.0"
+notes = """
+No unsafe (`forbid(unsafe_code)`), build script or network. PKCS#8 v1/v2 PrivateKeyInfo decoding
+checks that the version matches the presence of the public-key field. EncryptedPrivateKeyInfo
+decrypts through pkcs5 PBES2. Filesystem access is limited to the `std`-gated file helpers on a
+caller-supplied path. Debug output omits key material.
 """
 
 [[audits.plist]]
@@ -517,6 +972,22 @@ always wrapped in BufReader; quoted strings are collected as bytes and decoded a
 and keep a leading `/`. The binary reader caches scalar objects of up to 8 bytes in a
 tag/content table beside the offset table, with bounds-checked object indices.
 '''
+
+[[audits.poly1305]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.9.1"
+notes = """
+No build script, FFI or ambient-capability use. Unsafe is the AVX2 backend: a `ManuallyDrop` union of AVX2 and soft states selected and read under one stored `cpufeatures` token, 16- and 32-byte unaligned loads of the key and of blocks, stores into local arrays and the 16-byte tag, and register-only limb arithmetic. `zeroize_flat_type` is applied to a state containing `Option`s that are never read after zeroing. The fuzz module and its AFL corpus compile only under `cfg(test/fuzzing)`.
+"""
+
+[[audits.polyval]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.7.3"
+notes = """
+No build script, FFI or ambient-capability use. Unsafe is the CLMUL (x86 `avx`+`pclmulqdq`) and PMULL (aarch64 `aes`) backend: target-feature functions called only under a `cpufeatures` token stored with the state, 16-byte unaligned loads and stores, and `zeroize_flat_type` over byte-array field elements. The portable fallback and the `hazmat` field arithmetic are safe code.
+"""
 
 [[audits.prost]]
 who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
@@ -607,6 +1078,45 @@ Position's Ord made consistent with Eq, off-by-one fix in the parser, interval a
 literal tweaks. No unsafe, new dependency, build script, process or network use.
 """
 
+[[audits.russh]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.65.4"
+notes = """
+One unsafe block: offset_from in server_read_auth_request_pk computes the signed prefix of a
+publickey auth request from a reader that ssh-encoding only ever advances with split_at over the
+same packet buffer, and the result feeds a bounds-checked slice. The crate denies unwrap, expect,
+indexing and panic lints; the read path caps packet length at 256 KiB plus headroom, rejects
+lengths below the probe block and checks padding, and kex server_dh reads only payloads already
+length-checked by Bytes::decode. Filesystem, environment and socket use is in caller-invoked
+helpers (known_hosts, key and certificate loading, ssh-agent socket, TCP bind and connect); tests
+spawn ssh-agent, ssh-add and sshd against temp dirs. No build script.
+"""
+
+[[audits.russh-cryptovec]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.62.0"
+notes = """
+CryptoVec is a raw-pointer byte buffer allocated with alloc_zeroed at align 1, power-of-two
+capacity capped at 2^62, mlocked on allocation and zeroed, munlocked and freed with the same
+layout on reallocation and drop. Every unsafe block slices or writes only inside [0, size) after
+a resize that checks the length sum; bytes past size stay zero, so no uninitialised memory is
+exposed. The zeroing barrier is an empty readonly asm! copied from RustCrypto zeroize. Platform
+code calls nix mlock/munlock, or VirtualLock with a page refcount table on Windows. No build
+script, fs, network or process use.
+"""
+
+[[audits.russh-util]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.52.0"
+notes = """
+Two small modules: spawn() runs a future on tokio (wasm-bindgen-futures on wasm32) and returns
+its output through a oneshot channel, and Instant re-exports std::time::Instant (a chrono
+wrapper on wasm32). No unsafe, build script, fs, network, process or env use.
+"""
+
 [[audits.rustix]]
 who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
 criteria = "safe-to-deploy"
@@ -648,6 +1158,14 @@ verifying signatures, exposed via EndEntityCert::sct_log_timestamps. Adds spki_f
 and VerifiedPath::issuer_spki, which re-wrap a trust anchor's SPKI in a SEQUENCE.
 """
 
+[[audits.salsa20]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.11.0"
+notes = """
+No unsafe, build script or ambient-capability use. Portable Salsa20/XSalsa20 core with constant-index quarter rounds behind `cipher`'s stream wrapper. The block counter goes through `StreamCipherSeekCore`.
+"""
+
 [[audits.schannel]]
 who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
 criteria = "safe-to-deploy"
@@ -660,6 +1178,31 @@ unsafe call passes the same arguments as the old code, with the NUL-terminated w
 alive across the call. Test fingerprint constants change.
 """
 
+[[audits.scrypt]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.12.0"
+notes = """
+Unsafe is limited to the SSE2 and wasm simd128 BlockMix backends, both chosen by static
+`target_feature` cfg. They do unaligned 16-byte loads and stores into slices of length 128*r, with
+offsets bounded by the chunk index arithmetic. Every caller passes r*128-byte slices built from
+`Params::new`, which requires r, p > 0 and checked n*r*128 / p*r*128 sizes. No build script, I/O or
+network. `Params::new` computes `r * p` unchecked in u32, which can wrap for r, p >= 2^16. That only
+loosens the RFC bound and cannot cause memory unsafety.
+"""
+
+[[audits.serdect]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.4.3"
+notes = """
+No unsafe (`forbid(unsafe_code)`), build script, I/O or network. Constant-time hex (via `base16ct`)
+or raw-bytes serde helpers. Binary deserialisation copies into the caller buffer after an exact or
+upper-bound length check. In the human-readable array path, a hex string shorter than the array is
+accepted and the remaining bytes keep their initial value. This affects value strictness, not
+memory safety.
+"""
+
 [[audits.serial2]]
 who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
 criteria = "safe-to-deploy"
@@ -669,6 +1212,42 @@ Adds SerialPort::close() to report close errors, and set_break returns Unsupport
 Emscripten. No build script, new dependency, process or network use. The new unsafe blocks
 call libc::close on the fd from File::into_raw_fd (Unix) and CloseHandle on the handle from
 into_raw_handle (Windows); the File is consumed, so the descriptor is closed exactly once.
+"""
+
+[[audits.sha1]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.10.6 -> 0.11.0"
+notes = """
+Backends were restructured under a `sha1_backend` cfg. Forced backends `compile_error!` without
+the needed target features, and the default path uses `cpufeatures` runtime detection as before.
+The aarch64 path replaces the `sha1-asm` dependency with NEON SHA1 intrinsics in a
+`#[target_feature(enable = "sha2")]` fn whose loads and stores stay inside `[u32; 5]` and
+`[u8; 64]`. The x86 SHA-NI path now loads and stores the state with unaligned 16-byte ops. The
+loongarch64 `asm!` body is unchanged. No build script, I/O or network.
+"""
+
+[[audits.sha3]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.10.8 -> 0.12.0"
+notes = """
+No unsafe (`forbid(unsafe_code)`), build script, I/O or network. The crate is rewritten on
+`keccak 0.2` and `sponge-cursor`, and SHAKE/cSHAKE/TurboSHAKE are dropped. Padding indexes are
+bounded by the cursor invariant. State deserialization validates the cursor position with
+`SpongeCursor::new`, so a crafted 201-byte serialized state cannot break sponge-cursor's
+`pos < RATE` invariant.
+"""
+
+[[audits.shake]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.1.0"
+notes = """
+No unsafe (`forbid(unsafe_code)`), build script, I/O or network. SHAKE128/256 over `keccak` and
+`sponge-cursor`. Absorb and squeeze go through `SpongeCursor::absorb_u64_le` and
+`squeeze_read_u64_le` with `Keccak::with_f1600`. `pad` XORs 0x1F at the cursor byte and 0x80 at
+the last rate byte. Both indices are bounded by RATE (136 or 168, const-asserted). Zeroize on drop is behind the `zeroize` feature.
 """
 
 [[audits.signal-hook]]
@@ -700,6 +1279,64 @@ notes = """
 The crate was reformatted; after normalizing both versions with rustfmt the library
 source is identical, and only tests change (alloc::vec! paths). No code, unsafe, build
 script, process or network change.
+"""
+
+[[audits.spki]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.8.1"
+notes = """
+No unsafe (`forbid(unsafe_code)`), build script or network. X.509 SubjectPublicKeyInfo and
+AlgorithmIdentifier types decode through `der`. Filesystem access is limited to the `std`-gated
+read/write-file helpers, which take a caller-supplied path and delegate to `der::Document`. Tests
+use a tempdir.
+"""
+
+[[audits.sponge-cursor]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.1.0"
+notes = """
+Five unsafe blocks. Two are `unreachable_unchecked` on `pos >= RATE` in `pos()`/`raw_pos()`. The
+private `pos` field is only set through `Default` (0, const-asserted RATE in 1..255), `new`
+(checked) and `set_pos` (asserts), so the branch is dead. Three reinterpret `[u64; N]` as
+`[u8; RATE]` on little-endian targets under a const assert that RATE bytes fit in the state. u8 has
+alignment 1 and every bit pattern is valid. No build script, I/O or network.
+"""
+
+[[audits.ssh-cipher]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.3.0"
+notes = """
+No unsafe code, build script, filesystem, network or process access. Wraps RustCrypto AES, 3DES,
+AES-GCM and ChaCha20-Poly1305 for OpenSSH key and transport encryption; block modes reject buffers
+that are not a whole number of blocks, and the Poly1305 MAC helper bounds AAD to one block with
+checked arithmetic.
+"""
+
+[[audits.ssh-encoding]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.3.0"
+notes = """
+No unsafe code, build script, filesystem, network or process access. SSH wire, Base64 and PEM
+readers check every length prefix against the remaining input before slicing or allocating, and
+`usize` length prefixes are capped at 0xFFFFF.
+"""
+
+[[audits.ssh-key]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+version = "0.7.0-rc.12"
+notes = """
+No unsafe code, build script or proc macro; `unsafe_code` is forbidden in the manifest. Filesystem
+access exists only behind the `std` feature in caller-invoked APIs: `read_openssh_file` and
+`write_openssh_file` on private and public keys, `Certificate::read_file`/`write_file`,
+`AuthorizedKeys::read_file`, `KnownHosts::read_file`, and `DotSsh`, which resolves `~/.ssh` from
+`env::home_dir()` and reads or writes keys there. Private keys are written with mode 0o600 on
+creation only; reads perform no permission checks. Decrypting an encrypted key runs bcrypt-pbkdf or
+Argon2 with the rounds and memory cost stored in the key file.
 """
 
 [[audits.syn]]
@@ -804,6 +1441,14 @@ now uses an include list, so scripts/unicode.py is no longer shipped; the script
 vcs commit still downloads the UCD from unicode.org and writes the src/gen files.
 gen/tables.rs holds only static arrays; gen/tables_test.rs is compiled only under
 cfg(test). Spot-read the lookup code and tables.
+"""
+
+[[audits.universal-hash]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.5.1 -> 0.6.1"
+notes = """
+Removes the only unsafe block, the `to_blocks` slice reinterpretation, in favour of `Array::slice_as_chunks`, and the crate is now `forbid(unsafe_code)`. Moves to `crypto-common` 0.2 and replaces `subtle` with `ctutils` for tag verification. No build script, process, network or filesystem change.
 """
 
 [[audits.url]]

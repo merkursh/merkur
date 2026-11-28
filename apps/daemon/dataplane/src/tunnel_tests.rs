@@ -13,6 +13,7 @@ fn targets_of(terminals: usize) -> Targets {
     Targets {
         shell: "/bin/sh".into(),
         terminals: std::sync::Arc::new(tokio::sync::Semaphore::new(terminals)),
+        ssh_sessions: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
     }
 }
 
@@ -132,8 +133,8 @@ async fn an_exec_in_a_terminal_takes_its_size_and_follows_a_window() {
 async fn an_aborted_exec_ends_its_group_and_is_reaped_after() {
     let (read, write) = exec("sleep 30 & sleep 30", None).await;
     let group = match &write {
-        TargetWrite::Exec(_, reaper) => reaper.group,
-        TargetWrite::Tcp(_) => panic!("an exec's write half"),
+        TargetWrite::Exec(_, reaper) => reaper.group(),
+        TargetWrite::Tcp(_) | TargetWrite::Ssh(..) => panic!("an exec's write half"),
     };
     targets().close((read, write), false);
     // Killed, then reaped: the group's id names no process once both are done.

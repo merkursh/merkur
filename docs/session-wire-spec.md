@@ -1486,7 +1486,7 @@ item = u8(kind) || u16be(len(body)) || body
 
 | Kind | Item | Body | Counted |
 | --- | --- | --- | --- |
-| `0x01` | OPEN | `u8(0x01 connect) ‖ u8(4 or 6) ‖ address ‖ u16be(port)`, or `u8(0x02 exec) ‖ terminal ‖ command` | yes |
+| `0x01` | OPEN | `u8(0x01 connect) ‖ u8(4 or 6) ‖ address ‖ u16be(port)`, `u8(0x02 exec) ‖ terminal ‖ command`, or `u8(0x03 ssh)` | yes |
 | `0x02` | DATA | 1 to 16 445 bytes | yes |
 | `0x03` | END | empty | yes |
 | `0x10` | CREDIT | `u64be(delivered) ‖ u32be(window)` | no |
@@ -1510,7 +1510,13 @@ violation.
   least 1 and `TERM` 1 to 64 bytes of `[A-Za-z0-9._+-]`; its command is the rest of the body, 1 to
   8 192 bytes with no NUL. The daemon runs it as `ssh` runs one, `shell -c command` in its user's
   home with the login shell terminal sessions start, in a terminal of that size and `TERM` when
-  it names one; the flow's DATA is then its exec stream (§13.7).
+  it names one; the flow's DATA is then its exec stream (§13.7). An SSH target's flow carries an
+  SSH connection to a server the daemon starts for it, one process per flow, that accepts the
+  `none` method, since the flow already authenticated the delegation, and runs everything as the
+  daemon's user; its host key is made for that connection, as the flow, not the key,
+  authenticates the machine. A daemon runs at most 16 SSH sessions at once, and a genesis past that
+  is refused with code 5; a session holds at most 32 session channels, 8 terminals, 64 variables a
+  channel and 256 local forwards, and refuses what goes past them.
 - **DATA** carries the flow's bytes. **END** ends its direction: no counted item follows it.
 - **CREDIT** names, for the direction opposite to the record's, the offset its receiver's
   application has written (`delivered`) and how far past it the sender of that direction may go

@@ -645,6 +645,79 @@ fn exec_reports_streams_and_status(binary: &str, directory: &str, machine: &str)
     assert_eq!(output.status.code(), Some(137), "{output:?}");
     command_ends_with_its_client(binary, directory, machine);
     git_through_the_ssh_front_end(binary, directory, machine);
+    openssh_through_the_proxy(binary, directory, machine);
+}
+
+/// OpenSSH's own `ssh` and `sftp` reach the machine through `merkur-tui ssh-proxy`, with the options
+/// `merkur ssh --setup` writes for `Host *.merkur`.
+fn openssh_through_the_proxy(binary: &str, directory: &str, machine: &str) {
+    let proxy = format!(
+        "ProxyCommand={binary} ssh-proxy --state-dir {directory} {} %n",
+        edge_flags().join(" ")
+    );
+    let options = [
+        "-F",
+        "/dev/null",
+        "-o",
+        proxy.as_str(),
+        "-o",
+        "StrictHostKeyChecking=no",
+        "-o",
+        "UserKnownHostsFile=/dev/null",
+        "-o",
+        "LogLevel=ERROR",
+    ];
+    let host = format!("{machine}.merkur");
+    let started = Instant::now();
+    let output = Command::new("ssh")
+        .args(options)
+        .arg(&host)
+        .arg("printf ok; printf err >&2; exit 4")
+        .stdin(Stdio::null())
+        .output()
+        .expect("ssh runs");
+    assert_eq!(
+        (
+            output.stdout.as_slice(),
+            output.stderr.as_slice(),
+            output.status.code()
+        ),
+        (&b"ok"[..], &b"err"[..], Some(4)),
+        "{output:?}"
+    );
+    println!(
+        "{}",
+        json!({ "benchmark": "tunnel-openssh-command", "ms": started.elapsed().as_millis() })
+    );
+
+    let root = std::path::PathBuf::from(directory).join("sftp");
+    std::fs::create_dir_all(&root).expect("sftp root");
+    let sent: Vec<u8> = (0..1u32 << 20)
+        .map(|index| index.to_le_bytes()[2])
+        .collect();
+    std::fs::write(root.join("sent"), &sent).expect("local file");
+    std::fs::write(
+        root.join("batch"),
+        format!(
+            "put {} {}\n",
+            root.join("sent").display(),
+            root.join("received").display()
+        ),
+    )
+    .expect("sftp batch");
+    let output = Command::new("sftp")
+        .args(options)
+        .arg("-b")
+        .arg(root.join("batch"))
+        .arg(&host)
+        .stdin(Stdio::null())
+        .output()
+        .expect("sftp runs");
+    assert!(output.status.success(), "sftp: {output:?}");
+    assert!(
+        std::fs::read(root.join("received")).expect("the uploaded file") == sent,
+        "the upload arrives whole"
+    );
 }
 
 /// git clones and pushes over `merkur-tui ssh` as it would over `ssh`: its upload-pack and

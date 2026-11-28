@@ -195,5 +195,164 @@ fn quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', r"'\''"))
 }
 
+/// `merkur-tui ssh-proxy <host>`: OpenSSH's `ProxyCommand` for `Host *.merkur`. Its standard
+/// input and output become an SSH connection to the server the machine `host` names starts for it,
+/// through the agent's tunnel session.
+pub async fn proxy(options: crate::agent::Options, host: String) -> std::io::Result<u8> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+    use crate::agent::{Ask, Reply, Request};
+    let directory = crate::account_store::prepare(&options.state_directory)?;
+    let request = Request {
+        link: options.link,
+        ask: Ask::Ssh { host },
+    };
+    let (first, replies, mut write) = crate::agent::ask(&directory, &options, &request).await?;
+    match first {
+        Reply::Running => {}
+        Reply::Error(error) | Reply::Ended(error) => {
+            eprintln!("merkur: {error}");
+            return Ok(255);
+        }
+        Reply::Stopped | Reply::Listening(_) => {
+            return Err(std::io::Error::other("the agent answered something else"));
+        }
+    }
+    let mut read = replies.into_inner();
+    let sending = async {
+        let mut stdin = tokio::io::BufReader::with_capacity(PROXY_BUFFER, tokio::io::stdin());
+        tokio::io::copy_buf(&mut stdin, &mut write).await?;
+        write.shutdown().await
+    };
+    let receiving = async {
+        let mut stdout = tokio::io::stdout();
+        // What the agent already read past its reply, then the rest.
+        let held = read.buffer().to_vec();
+        stdout.write_all(&held).await?;
+        read.consume(held.len());
+        let mut read = tokio::io::BufReader::with_capacity(PROXY_BUFFER, read.into_inner());
+        tokio::io::copy_buf(&mut read, &mut stdout).await?;
+        stdout.flush().await
+    };
+    tokio::pin!(sending, receiving);
+    tokio::select! {
+        // The connection ended: OpenSSH reads its end.
+        received = &mut receiving => received?,
+        sent = &mut sending => {
+            sent?;
+            receiving.await?;
+        }
+    }
+    Ok(0)
+}
+
+/// The proxy's reads and writes: one SSH packet window's worth.
+const PROXY_BUFFER: usize = 256 * 1024;
+
+/// The marks around the block `merkur ssh --setup` writes in `~/.ssh/config`.
+const SETUP_BEGIN: &str = "# merkur: begin";
+const SETUP_END: &str = "# merkur: end";
+
+/// The `~/.ssh/config` block for `Host *.merkur`: the proxy is `program`, and its options are
+/// `options`, each one a word. Host keys are not checked: each connection's is made for it, and
+/// the tunnel session, not the key, authenticates the machine.
+///
+/// The block ends with `Host *`, so the lines after it apply to every host again, as they did
+/// before it was written.
+pub fn stanza(program: &std::path::Path, options: &[String]) -> String {
+    let mut proxy = proxy_word(&program.display().to_string());
+    proxy.push_str(" ssh-proxy");
+    for option in options {
+        proxy.push(' ');
+        proxy.push_str(&proxy_word(option));
+    }
+    format!(
+        "{SETUP_BEGIN}\nHost *.merkur\n    ProxyCommand {proxy} %n\n    StrictHostKeyChecking no\n    UserKnownHostsFile /dev/null\n    LogLevel ERROR\nHost *\n{SETUP_END}\n"
+    )
+}
+
+/// `word` as one word of a `ProxyCommand`, which OpenSSH hands a shell after expanding `%`.
+fn proxy_word(word: &str) -> String {
+    quote(&word.replace('%', "%%"))
+}
+
+/// `config` with its Merkur block replaced by `block`, first: in an OpenSSH configuration the
+/// first value given for a host wins.
+pub fn configured(config: &str, block: &str) -> String {
+    let mut kept = String::new();
+    let mut inside = false;
+    for line in config.lines() {
+        if line.trim() == SETUP_BEGIN {
+            inside = true;
+        } else if line.trim() == SETUP_END {
+            inside = false;
+        } else if !inside {
+            kept.push_str(line);
+            kept.push('\n');
+        }
+    }
+    // The blank line that set an earlier block apart is set again, once.
+    let kept = kept.trim_start_matches('\n');
+    format!("{block}{}{kept}", if kept.is_empty() { "" } else { "\n" })
+}
+
+/// `merkur ssh --setup`: writes the Merkur block into `~/.ssh/config`, replacing an earlier one,
+/// so `ssh <machine>.merkur` and every tool that runs `ssh` reach the machine.
+pub fn setup(options: &[String]) -> std::io::Result<std::path::PathBuf> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    let home = std::env::var_os("HOME").ok_or_else(|| std::io::Error::other("no HOME"))?;
+    let directory = std::path::PathBuf::from(home).join(".ssh");
+    match std::fs::DirBuilder::new().mode(0o700).create(&directory) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error),
+    }
+    // A configuration kept elsewhere and linked here is written where it is kept.
+    let path = match std::fs::canonicalize(directory.join("config")) {
+        Ok(path) => path,
+        // A link to nothing is refused rather than replaced by a file of its own.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let config = directory.join("config");
+            if std::fs::symlink_metadata(&config).is_ok() {
+                return Err(std::io::Error::other(format!(
+                    "{} links to a file that does not exist",
+                    config.display()
+                )));
+            }
+            config
+        }
+        Err(error) => return Err(error),
+    };
+    let directory = path
+        .parent()
+        .ok_or_else(|| std::io::Error::other("a configuration with no directory"))?
+        .to_path_buf();
+    let config = match std::fs::read_to_string(&path) {
+        Ok(config) => config,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(error),
+    };
+    let block = stanza(&std::env::current_exe()?, options);
+    let written = directory.join(format!(".config.merkur-{}", std::process::id()));
+    // One left by an earlier run of this process id is this program's own.
+    match std::fs::remove_file(&written) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&written)?;
+        file.write_all(configured(&config, &block).as_bytes())?;
+        file.sync_all()?;
+    }
+    std::fs::rename(&written, &path)?;
+    Ok(path)
+}
+
 #[cfg(test)]
 mod tests;
