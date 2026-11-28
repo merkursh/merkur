@@ -1,0 +1,265 @@
+Security-Review-Diff: sha256:ec54afce2c0a82ffa6862de4db1235bb750fceffdb6ced1f2d5d17f9907a832e
+
+# Review: Tamarin theory for the hosted-box link (staged diff)
+
+## Scope
+
+Staged diff on `main` (base `666b11ac`):
+
+- `tools/tamarin/merkur_box_link.spthy` (new), `tools/tamarin/proofs.json`, `tools/tamarin/README.md`
+- `scripts/tamarin.ts` (THEORIES entry), `scripts/tamarin.test.ts`, `scripts/security-review.ts`
+- `docs/security.md` (Linking A Daemon, Protocol Assurance), `.claude/rules/crypto-bootstrap.md`
+
+Checked against: `packages/merkur-e2e/src/box_link.rs`, `apps/web/src/auth/box-link.ts`,
+`apps/web/src/auth/daemon-link-workflow.ts`, `packages/shared/src/user-authorization.ts`,
+`packages/merkur-authorization/src/link.rs`, `apps/daemon/src/cli/link.ts`,
+`apps/web/src/app/createAppController.ts` (`onCreateBox`),
+`apps/server/src/services/box-host-service.ts` (`createLinked`),
+`packages/merkur-e2e/src/connector_channel.rs` and `secret_delivery.rs` (headers and salts only), and
+the private host code `merkur-box/boxd/src/box-link.ts`, `routes.ts` (`POST /boxes/linked`) and
+`box-service.ts` (`startLinking`).
+
+## Verdict
+
+**Final verdict, after re-review (round 2): approve.** M1 and every Low finding are resolved in
+the newly staged diff; see "Resolution (round 2)" at the end. Three Info items remain open, and
+none of them blocks the commit.
+
+**Round 1 verdict: changes needed.** The rules match the code, and every abstraction I checked is sound.
+I found no protocol defect. The problem is what the theory claims. No lemma covers the daemon's
+check of the approval MAC, so the theory does not prove that a box's daemon pins the root of the
+user who created it. The README nevertheless says "For a hosted box this theory proves it", and
+that `daemon_completion` "rests on the root's signature and the MAC". One abstraction row also
+describes boxd's origin handling wrongly. Everything else is Low or Info.
+
+## What was verified
+
+- **Rules against code**, message by message:
+  - Certificate transcript and context (`box_link.rs:135-162`, `209-227`; `box-link.ts:34-71`).
+  - Request per certified host, duplicate host refused (`box-link.ts:81-112`).
+  - Key derivation and AD: the inputs are salt, ss, len‖box‖len‖origin, SHA-512(ct) and host nonce; the AD is domain‖names‖host nonce (`box_link.rs:110-130`).
+  - Seal and open (`box_link.rs:263-295`, `361-382`). The answer names the host, and the browser opens with that host's request (`createAppController.ts:1036-1037`, `box-link.ts:118-125`).
+  - Claim commitment over the full claim, and recomputation of the identity-key commitment (`user-authorization.ts:761-778`, `1087-1138`; `link.rs:90-101`).
+  - Binding fields (`daemon-link-workflow.ts:80-92`; `user-authorization.ts:980-1012`).
+  - Approval MAC: domain‖server nonce‖SHA-512(payload) under the link secret (`user-authorization.ts:838-852`, `link.rs:207-221`).
+  - Daemon receiver checks: MAC, claim id, commitment, root commitment, binding with its own daemon id, identity commitment, server origin and claim id (`link.ts:387-399`, `485-512`).
+  - boxd draws 32 fresh bytes per seal (`merkur-box/boxd/src/box-link.ts:102-118`). It seals for, and starts the daemon against, the request body's `serverOrigin` and `name` (`merkur-box/boxd/src/routes.ts:199-221`, `box-service.ts:981-1042`). The server fills these with its own `serverOrigin` and the browser's `boxId` (`box-host-service.ts:373-383`).
+- **Every file:line citation** in the new README rows: all are accurate (`box_link.rs:110/124/135/209/241/263/336/361`, `box-link.ts:34/81/95/120`, `daemon-link-workflow.ts:42-62/80/178`, `user-authorization.ts:761/838/883`, `link.rs:90/207`, `link.ts:387-391/485`).
+- **Proof runs** (tamarin-prover 1.12, Maude 3.5.1, scratch copies):
+  - Re-proved `code_secrecy` (verified, 25 steps), `daemon_completion` (verified, 11) and `exec_compromised_host_binds` (verified, 14).
+  - Mutation: I removed the MAC from `Daemon_Complete` (`In(<payload, anymac, sn>)`). `daemon_completion` still verifies (11 steps), and so does `exec_box_link` (19). The other lemmas never mention `DaemonLinked`, so they cannot change.
+  - A host-side helper, `host_ls_secret`: a link secret sealed for an honest request's ciphertext stays secret unless that host's link key leaked or ML-KEM broke. It verified in 51 steps.
+  - A daemon-side root-agreement lemma, and a narrower MAC-origin helper, did not terminate within about 3 minutes each. I tried the default heuristic, `s`, and a MAC-first tactic. **Status unknown, not falsified.**
+- **Gate**:
+  - `bun test scripts/tamarin.test.ts`: 18 pass. That includes the invariant that every followed file is a review path (`tamarin.test.ts:345-346`).
+  - The staged theory's SHA-256 (`523c985c…`) matches `proofs.json`.
+  - Lemma counts are 30, 33 and 11, so the corrected 30→33 is right.
+
+## Findings
+
+### M1 (Medium): no lemma protects the daemon's MAC check, and the README claims more than is proved
+
+`tools/tamarin/merkur_box_link.spthy:172-178` and `295-300`; `tools/tamarin/README.md:301-303` and `:431`.
+
+`daemon_completion` only covers the case where the root that signed the binding is an honest user's root (`RootKey(U, rsk)`). That case follows from the root signature alone: I deleted the MAC from `Daemon_Complete` and the lemma still verifies, as does every other lemma. The MAC check (`link.ts:387-395`) is what stops the server from getting the box's daemon to pin a root key of the server's own. No lemma states that property. Two README sentences say it is proved:
+
+- README:301: "The session theory assumes linking installs the right root key and binding. For a hosted box this theory proves it."
+- README:431: "`daemon_completion` rests on the root's signature and the MAC."
+
+**Fix:** pick one.
+
+- **(a)** Add a daemon-side agreement lemma and prove it. Annotate `Approved(ls, U, pk(rsk))` in `Browser_Approve` and `Accepted(ls, U, rpk)` in `Daemon_Complete`. Reuse `host_ls_secret` (statement below; it verifies in 51 steps). The lemma would read:
+
+  ```
+  lemma box_daemon_root:
+    "All H ek B O B2 O2 c cid ls U U2 rpk #i #j #k.
+       Accepted(ls, U2, rpk) @ #i & HostSealed(H, ek, B2, O2, c, cid, ls) @ #j &
+       Requested(U, O, B, H, ek, c) @ #k ==>
+         (Ex #a. Approved(ls, U2, rpk) @ #a & #a < #i) |
+         (Ex sk #r. LinkKeyReveal(H, sk) @ #r & ek = kpk(sk)) | (Ex #r. KemBreak() @ #r)"
+  ```
+
+  It needs a tactic, because the default search did not end within 3 minutes. Then re-run the mutation without the MAC: this lemma should come back falsified.
+- **(b)** Narrow the prose. Say that the theory proves the browser binds the right daemon, and that the daemon completes under an honest root only on that root's binding. Say that it does not prove the daemon refuses a root the server supplies. Drop "and the MAC" from README:431.
+
+The host-side helper that verified:
+
+```
+lemma host_ls_secret [reuse]:
+  "All H ek B O B2 O2 c cid ls U #i #j #k.
+     HostSealed(H, ek, B2, O2, c, cid, ls) @ #i &
+     Requested(U, O, B, H, ek, c) @ #k & K(ls) @ #j ==>
+       (Ex sk #r. LinkKeyReveal(H, sk) @ #r & ek = kpk(sk)) | (Ex #r. KemBreak() @ #r)"
+```
+
+### L1 (Low): the abstraction row describes boxd's origins wrongly
+
+`tools/tamarin/README.md:431`.
+
+The row says "boxd seals for its configured app origin and starts the daemon against its configured server origin". In fact boxd takes both from the create request body's `serverOrigin`, for the seal and for `merkur link` alike (`merkur-box/boxd/src/routes.ts:199-221`). The application server supplies that value (`apps/server/src/services/box-host-service.ts:380`). `BOXD_APP_ORIGIN` is not used on this path. So `Host_Create_Box`, with `In(<B, O, c>)` and `BoxDaemon(O, …)`, describes what the code does exactly: one value the server chooses, used for both. It is not an over-approximation of a fixed origin. The conclusion stands; the argument does not.
+
+**Fix:** rewrite the code column and the argument. "boxd seals for, and starts the daemon against, the origin and box name the create request carries (`merkur-box` routes), which the server chooses. The model gives the adversary that choice."
+
+### L2 (Low): the request and open row says "Exactly what the code does", but the model allows more
+
+`tools/tamarin/README.md:429`; theory `:111-118` and `:144-152`.
+
+The code wipes every request after the first `open`, whichever host it names (`box-link.ts:118-125`, `free()`). It also makes one request per host per create. The model consumes only the named host's `Req`, so a browser can open one answer per host. Because `!Box` is persistent, `Browser_Request` can also fire any number of times per host and box. This over-approximation is sound for the safety lemmas, but the row calls the model exact.
+
+**Fix:** say "an over-approximation: the model also lets a browser make several requests per host and open one answer per request. The code makes one per host and wipes all of them after one open."
+
+### L3 (Low): the not-modelled bullet is wrong about secret delivery, and the shared-key assumption is unstated
+
+`tools/tamarin/README.md:451-452`.
+
+The bullet says "The connector channel and secret delivery, which use the same host keys, have no theory." That is right for the connector channel only. Secret delivery encapsulates to the daemon's own ML-KEM key, which comes from its identity custody (`secret_delivery.rs:1-14`), not to a host key. The connector channel does decapsulate under the same host link key (`merkur-box/boxd/src/box-link.ts:72-85`). The box-link lemmas therefore assume that this second use leaks nothing about a box-link shared secret. That holds in the random-oracle reading because the HKDF salts differ: `merkur-box-link\0` (`box_link.rs:54`) against `merkur-connector-channel\0` (`connector_channel.rs:53`).
+
+**Fix:** correct the bullet. Add an abstraction row: "the host link key also accepts connector channels; their keys use a distinct HKDF salt, so a box-link ciphertext presented there yields an independent key".
+
+### L4 (Low): the host-compromise row overstates the equivalence
+
+`tools/tamarin/README.md:430`.
+
+The row says "a leaked link key gives the adversary exactly that power". A compromised host can also read the identity key of each box daemon it starts, because boxes link with `--identity-backend software` (`box-service.ts:1032`). `LinkKeyReveal` does not hand over that key. No box-link lemma depends on that key staying secret, so nothing is unsound.
+
+**Fix:** say "at least that power for this theory's lemmas; the daemon identity keys a compromised host also reads matter to the session theory, whose identity-leak exceptions cover them."
+
+### I1 (Info): `seal_key_unique` restates an assumption
+
+Theory `:267-268`; README:428; docs/security.md:1636.
+
+The lemma follows from `Fr(~hn)` alone. It would still hold if the key left out ss, the ciphertext, the box and the origin. So it proves no more than the assumption in README:428 that the host nonce is fresh. I checked that assumption against boxd (`crypto.getRandomValues` per seal). The author's mutation, removing the host nonce, shows the lemma is not vacuous.
+
+**Fix:** state in the table that it "follows from the host nonce being fresh (an assumption about boxd)".
+
+### I2 (Info): the model checks a claim id the browser does not check directly
+
+Theory `:157-165`.
+
+`Browser_Approve` requires the claim's id to equal the code's claim id. The browser never compares them: it uses `claim.linkClaimId` as the server returned it (`daemon-link-workflow.ts:165-178`, `84-95`). This is sound, because the commitment under the link secret binds the claim id, and absent the exceptions only the daemon commits under that secret.
+
+**Fix:** add that reasoning to the claim abstraction row.
+
+### I3 (Info): the second claim read is compared by commitment only
+
+README:435. The code compares only the two reads' commitments (`daemon-link-workflow.ts:60`). Equal commitments imply equal claims only by SHA-512 collision resistance.
+
+**Fix:** say that in the row.
+
+### I4 (Info): wording in docs/security.md
+
+docs/security.md:1633-1635.
+
+- "only the requesting browser learns the code": the host and daemon hold it too. The lemma covers the link secret; the claim id is public.
+- "unless the box-host authority's key, the link key … or ML-KEM broke": the keys leak rather than break.
+
+**Fix:** "the server never learns the code's secret" and "leaked … or ML-KEM broke".
+
+### I5 (Info): the caller that picks the opening request is not followed
+
+`apps/web/src/app/createAppController.ts:1036-1040`. This code passes `created.hostId` to `open` and disposes the requests. It is not in THEORIES. The risk is low, because the API of `box-link.ts`, which is followed, enforces opening with the named host.
+
+**Fix:** none needed; noted for completeness.
+
+### I6 (Info): one rule line is over-long
+
+`.claude/rules/crypto-bootstrap.md:50`. The edited line runs past the file's wrap width of about 90 columns.
+
+**Fix:** reflow.
+
+## Not checked
+
+- I did not re-prove all 11 lemmas. I re-ran 3; the rest rely on the author's record.
+- I did not run `check:tamarin`, `tamarin:prove` or the pre-commit hook; only `scripts/tamarin.test.ts`.
+- The proposed `box_daemon_root` lemma is unresolved: neither proved nor falsified within the time budget.
+- I did not read the e2e-wasm bindings (`packages/e2e-wasm/src`) that sit between `box-link.ts` and `box_link.rs`. I assumed they pass arguments through unchanged.
+- Not read: the server's claim-inspection and approval routes, the connector-channel protocol beyond its salt, or boxd's `waitForLinkCode` (whether the code it reads is the daemon's own).
+- No implementation testing of ML-KEM implicit rejection. That abstraction row is checked by argument only.
+
+## Resolution (round 2)
+
+I re-reviewed the newly staged diff. The theory's SHA-256 is now `0da2a10f…`; `proofs.json`
+records it and 77 lemmas (30 + 33 + 14).
+
+### Re-verification
+
+- **Proofs on the staged theory** (tamarin-prover 1.12, 3-minute cap):
+  - `approval_origin`: verified, 5 steps.
+  - `daemon_root_agreement`: verified, 139 steps, 2.4 s.
+- **Mutation** (MAC removed from `Daemon_Complete`, `approval_origin` no longer `[reuse]`):
+  - `approval_origin`: falsified, 16 steps.
+  - `daemon_root_agreement`: falsified, 16 steps.
+  - So the MAC check is now load-bearing in a proved lemma.
+- **Gate tests:** `bun test scripts/tamarin.test.ts`: 18 pass.
+  - `connector_channel.rs` is now followed. It sits under the `packages/merkur-e2e/src` review
+    path, so the review-path invariant still holds.
+
+### The new lemmas
+
+- **`host_link_secret` [reuse]**
+  - It is the helper I proposed, with `KU` in place of `K`.
+  - For a fresh name, `K` implies an earlier `KU`, so the `KU` form is at least as strong.
+- **`approval_origin` [reuse]**
+  - Statement: an approval is accepted only if the browser approved under the same link secret,
+    user and root key, or the adversary derived the link secret earlier.
+  - It hides `code_authenticity` and `host_link_secret`, so its proof rests only on the key
+    custody helpers.
+  - It is sound to reuse, since it is proved and placed before its users.
+- **`daemon_root_agreement`**
+  - Premises: the daemon completes, its host created it for some ciphertext, and an honest
+    browser requested that ciphertext. The box id and origin may differ between the request and
+    the creation, which strengthens the lemma.
+  - Conclusion: the binding's user is the requester (`U2 = U`), and the pinned root key is that
+    user's own.
+  - Exceptions: only that host's link key leaking, or ML-KEM breaking. It needs neither an
+    authority exception nor a root-reveal exception.
+  - The premises are satisfiable (`exec_box_link`), and the exceptions are not vacuous
+    (`exec_compromised_host_binds`).
+  - This is the right daemon-side statement.
+
+### Finding by finding
+
+- **M1: resolved.**
+  - The daemon-side lemma is proved, and fails without the MAC.
+  - README:431 no longer claims that `daemon_completion` rests on the MAC.
+  - The README's "proves it from both ends" is now backed by `box_binding`,
+    `daemon_root_agreement` and `daemon_completion`, for a box started for an honest request.
+- **L1: resolved.** The origin row now says boxd takes the box name and `serverOrigin` from the
+  server's create request, and calls the model exact. This matches `merkur-box`
+  `boxd/src/routes.ts:199-221`.
+- **L2: resolved.** The request row is now called an over-approximation, and states the wipe after
+  the first open.
+- **L3: resolved.**
+  - The not-modelled bullet now says that secret delivery is sealed to the daemon's own key.
+  - There is a new domain-separation row. Its citations are accurate:
+    `connector_channel.rs:356` (`accept_connector_channel`) and `:53` (`KEY_SALT`).
+- **L4: resolved.** The host row now names the daemon identity keys and says no box-link lemma
+  rests on them.
+- **I1: resolved.** The `seal_key_unique` table row and the docs now say that it follows from the
+  fresh host nonce.
+- **I2: open (Info).** The claim row still does not say that the model checks the claim id
+  against the code, which the browser does not do directly. This is sound because the commitment
+  binds the claim id.
+- **I3: open (Info).** README:435 still says the second read "must match the first", but the code
+  compares only the commitment.
+- **I4: resolved.** The docs now say "no one but that host and the requesting browser", and
+  "leaked … or ML-KEM broke".
+- **I5: accepted as is,** as I rated it.
+- **I6: partly resolved (Info).**
+  - Lines over 100 columns remain:
+    - `.claude/rules/crypto-bootstrap.md:51` (114 columns).
+    - `docs/security.md:1638` (121): the `daemon_root_agreement` sentence.
+    - `tools/tamarin/README.md:108` (108): the Tactics bullet.
+  - The Tactics bullet now says "The session and rebind theories define goal rankings", although
+    the box-link theory defines one too (`approval`). The paragraph after it covers that tactic.
+
+### Not checked in round 2
+
+- I did not re-prove the 12 lemmas other than `approval_origin` and `daemon_root_agreement`.
+- I did not run `tamarin:prove`, `check:tamarin` or `check:docs`.
+
+## After the re-review (author)
+
+- I2, I3: the claim-read abstraction row now says the second read's commitment must equal the first's, relying on SHA-512 collision resistance, and that the model's claim-id match stands for the commitment binding the claim id.
+- I6: the three long lines are reflowed, and the Tactics bullet again says each theory defines goal rankings (the box-link theory has `approval`).
+- These are prose-only changes. `check:tamarin --staged` passes, and `scripts/tamarin.test.ts` and `scripts/security-review.test.ts` pass (23 tests).
