@@ -1066,6 +1066,10 @@ pub fn main() {
     if args.first().is_some_and(|arg| arg == "ssh-session") {
         std::process::exit(ssh_session::run(&args[1..]));
     }
+    #[cfg(all(target_os = "linux", target_endian = "little"))]
+    if args.first().is_some_and(|arg| arg == "port-watch") {
+        std::process::exit(merkur_port_watch::run_from_systemd(&args[1..]));
+    }
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::from_default_env()

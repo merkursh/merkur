@@ -241,6 +241,7 @@ Bun and TypeScript handle the application and orchestration; Rust owns the termi
 | `packages/graphics-codec-probe`     | Benchmark-only graphics decoder.                                             |
 | `packages/merkur-fec`               | Display forward error correction.                                            |
 | `packages/merkur-trace`             | Bounded native trace recorder: spans, boundary evidence, capture files.      |
+| `packages/merkur-port-watch`        | The TCP listeners a box user opens and closes, read from the kernel.        |
 | `packages/merkur-tunnel`            | One tunnel flow between a local socket and its sealed, resumable segments.  |
 | `packages/merkur-graphics`          | Kitty graphics ingestion, placement, and resource ownership.                 |
 | `packages/merkur-image-worker`      | Isolated image decoding and tile encoding.                                   |

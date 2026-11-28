@@ -351,6 +351,24 @@ terminal whose master the flow reads and writes without blocking, at most 64 ter
 A thread per command waits for its exit without reaping it, and reaps it once the flow is closed,
 after an aborted flow killed its group, so the group's id stays its own until then.
 
+On a box, `merkur-dataplane port-watch --uid <user>` runs apart from the daemon, under a user of
+its own with `CAP_BPF`, `CAP_PERFMON`, `CAP_SYSLOG` and `CAP_DAC_READ_SEARCH` alone
+(`packages/merkur-port-watch`), and serves the listening socket systemd made for the box user
+alone and passed it, so it touches no path. It builds a BPF program for the
+`sock:inet_sock_set_state` tracepoint from that tracepoint's own format file, with no compiler,
+libbpf or BTF, attaches it, and only then reads `/proc/net/tcp` and `tcp6`. Every socket is known
+by its kernel address, which the program records and the tables print to a reader with
+`CAP_SYSLOG`, so a socket both tables and ring report is one socket however the two overlap, and
+sockets sharing a port are one listener until the last closes. Changes reach it through a ring
+buffer in the order they happened, filtered in the kernel to TCP sockets of tasks of the user; a
+record the full ring cannot take is counted, and a moved count makes it read the tables again and
+send the difference. Each of at most 16 readers is sent a `+ <address> <port>` line for every
+listener open when it connects, then a `+` or `-` line for each change; one that falls a thousand
+changes behind is dropped, and its next connection starts from a fresh snapshot. A change is the
+uid of the task making it, while the tables name a socket's creator, and a listener in another
+network namespace of the same user, a rootless container's, is reported though the box's loopback
+does not reach it.
+
 Inline graphics query, transmit and transmit-and-place commands launch the sibling `merkur-image-worker` with a
 clean environment and bounded pipes. The canonical terminal parser holds command order;
 the owner retains one unread PTY buffer while helper capacity or validation is pending.

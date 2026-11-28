@@ -33,6 +33,7 @@ PACKAGES = [
     "//packages/merkur-graphics",
     "//packages/merkur-identity-seal",
     "//packages/merkur-image-worker",
+    "//packages/merkur-port-watch",
     "//packages/merkur-stun-protocol",
     "//packages/merkur-trace",
     "//packages/merkur-traversal",

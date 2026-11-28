@@ -247,8 +247,8 @@
         }
       ],
       "followed": {
-        "sha256": "5f3f0b9a261659f1a9176771f35cdd31bc71a8a80a8fc5d412555c394543baac",
-        "basis": "SSH flows add an OPEN target and a server process the connector starts per flow; the peer registry and its tunnel hub are otherwise unchanged, and the modelled handshake, session authorization and rebind messages are untouched"
+        "sha256": "f20f76dac731aabb3b79e47241e0ddc9cb9fc710a020a131b08017389700767b",
+        "basis": "The dataplane gains a Linux-only port-watch entry point that calls a new crate before any session code runs; the modelled handshake, session authorization and rebind are untouched"
       }
     },
     "merkur_rebind.spthy": {
@@ -520,8 +520,8 @@
         }
       ],
       "followed": {
-        "sha256": "cca6cee82beb3f90c1d8a8f134a8a2b2f94f6f6ed3273de72987708b63311664",
-        "basis": "SSH flows add an OPEN target and a server process the connector starts per flow; the peer registry and its tunnel hub are otherwise unchanged, and the modelled handshake, session authorization and rebind messages are untouched"
+        "sha256": "32b4764c9006ae8a122e4cd61f0dfeb770dba46434e3f6709c0d8eb7c0e1580d",
+        "basis": "The dataplane gains a Linux-only port-watch entry point that calls a new crate before any session code runs; the modelled handshake, session authorization and rebind are untouched"
       }
     }
   }

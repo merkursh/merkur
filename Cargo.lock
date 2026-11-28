@@ -2631,6 +2631,7 @@ dependencies = [
  "merkur-graphics",
  "merkur-identity-seal",
  "merkur-image-worker",
+ "merkur-port-watch",
  "merkur-stun-protocol",
  "merkur-trace",
  "merkur-traversal",
@@ -2781,6 +2782,14 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "zeroize",
+]
+
+[[package]]
+name = "merkur-port-watch"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "tokio",
 ]
 
 [[package]]

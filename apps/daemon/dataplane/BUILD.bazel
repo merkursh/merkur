@@ -52,6 +52,12 @@ _DEPS = [
     "//packages/merkur-wire:merkur_wire",
 ]
 
+# The box port watcher (`port-watch`), which only Linux kernels can run.
+_DEPS += select({
+    "@platforms//os:linux": ["//packages/merkur-port-watch:merkur_port_watch"],
+    "//conditions:default": [],
+})
+
 _DEV_DEPS = [
     "//packages/merkur-client:merkur_client",
     "//packages/term-wasm:term_wasm",
