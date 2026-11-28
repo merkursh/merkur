@@ -1349,7 +1349,7 @@ mod client {
     }
 
     #[tokio::test]
-    async fn a_copy_of_the_last_tunnel_ready_after_the_session_was_lost_changes_nothing() {
+    async fn a_copy_of_the_last_tunnel_ready_changes_nothing() {
         let hub: DaemonHub = Hub::new(Budgets::new(8 << 20, 16 << 20), Echoes);
         let (flows, owed) = Flows::new(Budgets::new(8 << 20, 16 << 20));
         releasing(&hub, owed, Arc::new(Mutex::new("node".to_owned())));
@@ -1386,7 +1386,6 @@ mod client {
         writing.write_all(b"one").await.unwrap();
         let mut first = [0; 3];
         reading.read_exact(&mut first).await.unwrap();
-        flows.lost();
         // The daemon's copy of the same authentication's READY, on another link.
         flows.ready(&authenticated.ready, route.clone());
         flows.carrier(route.carrier.clone());

@@ -1659,12 +1659,10 @@ fn a_tunnel_session_takes_the_first_tunnel_ready_of_each_noise_session() {
         };
     let first = harness.session.flows().unwrap();
     let interactive = harness.interactive;
+    deliver(&mut harness, &mut incumbent, interactive, NOW + 30);
     assert_eq!(
-        deliver(&mut harness, &mut incumbent, interactive, NOW + 30),
-        vec![Action::TunnelReady {
-            ready: ready.clone(),
-            flows: first.clone()
-        }]
+        harness.session.take_tunnel_ready(),
+        Some((ready.clone(), first.clone()))
     );
 
     let candidate = escalate(&mut harness);
@@ -1686,12 +1684,10 @@ fn a_tunnel_session_takes_the_first_tunnel_ready_of_each_noise_session() {
     let second = harness.session.flows().unwrap();
     assert!(!first.is_live() && second.is_live() && first != second);
     let successor = ConnId(candidate.0 + 1);
+    deliver(&mut harness, &mut daemon, successor, NOW + 1_070);
     assert_eq!(
-        deliver(&mut harness, &mut daemon, successor, NOW + 1_070),
-        vec![Action::TunnelReady {
-            ready,
-            flows: second
-        }],
+        harness.session.take_tunnel_ready(),
+        Some((ready, second)),
         "the successor's READY is the first of its Noise session"
     );
 }

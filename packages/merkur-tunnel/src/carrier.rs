@@ -35,6 +35,35 @@ impl SegmentSource for RecvStream {
     }
 }
 
+/// A native client's carrier: the same connection by value, as its driver holds it.
+impl Carrier for Connection {
+    type Sink = SendStream;
+
+    fn open(&self) -> impl Future<Output = io::Result<SendStream>> + Send {
+        let connection = self.clone();
+        async move {
+            let opening = connection.open_uni().await.map_err(io::Error::other)?;
+            opening.await.map_err(io::Error::other)
+        }
+    }
+
+    fn window(&self) -> u32 {
+        window_of(self)
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        self.quic_connection().stable_id() == other.quic_connection().stable_id()
+    }
+}
+
+/// Two congestion windows of `connection`, between the floor and the ceiling.
+fn window_of(connection: &Connection) -> u32 {
+    let cwnd = connection.quic_connection().delivery_state().cwnd;
+    u32::try_from(cwnd.saturating_mul(2))
+        .unwrap_or(u32::MAX)
+        .clamp(WINDOW_FLOOR, WINDOW_CEILING)
+}
+
 /// A WebTransport connection carrying a flow's segments: an edge attachment or a direct
 /// connection. The window is two congestion windows of the connection, between the floor and
 /// the ceiling. The congestion window measures this end's sending direction, the only one QUIC
@@ -56,9 +85,6 @@ impl Carrier for Arc<Connection> {
     }
 
     fn window(&self) -> u32 {
-        let cwnd = self.quic_connection().delivery_state().cwnd;
-        u32::try_from(cwnd.saturating_mul(2))
-            .unwrap_or(u32::MAX)
-            .clamp(WINDOW_FLOOR, WINDOW_CEILING)
+        window_of(self)
     }
 }

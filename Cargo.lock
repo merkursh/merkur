@@ -2255,6 +2255,7 @@ dependencies = [
  "merkur-edge-protocol",
  "merkur-stun-protocol",
  "merkur-traversal",
+ "merkur-tunnel",
  "merkur-wire",
  "netdev",
  "opaque-ke",

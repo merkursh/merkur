@@ -10,10 +10,12 @@
 mod carrier;
 pub mod client;
 pub mod daemon;
+mod local;
 mod pump;
 pub mod segment;
 
 pub use carrier::{WINDOW_CEILING, WINDOW_FLOOR};
+pub use local::TcpLocal;
 pub use pump::{
     Budget, Budgets, Carrier, Inbound, RETAINED_BUDGET_FLOOR, Route, SegmentSink, SegmentSource,
     run,

@@ -66,7 +66,7 @@ struct State<C, S> {
     waiting: VecDeque<Waiting>,
     /// Running flows whose OPEN the daemon has not acknowledged yet.
     unacknowledged: BTreeSet<u64>,
-    superseded: bool,
+    ended: bool,
 }
 
 struct Running<C, S> {
@@ -99,7 +99,7 @@ where
                 running: HashMap::new(),
                 waiting: VecDeque::new(),
                 unacknowledged: BTreeSet::new(),
-                superseded: false,
+                ended: false,
             })),
             budgets,
             releases,
@@ -122,7 +122,7 @@ where
             local,
             done,
         };
-        if state.superseded || state.next.is_none() {
+        if state.ended || state.next.is_none() {
             refuse(waiting);
             return ended;
         }
@@ -143,7 +143,7 @@ where
             .accepted
             .as_ref()
             .is_some_and(|accepted| accepted.is_same_session(&route.flows));
-        if state.superseded || copy || !route.flows.is_live() {
+        if state.ended || copy || !route.flows.is_live() {
             return;
         }
         state.accepted = Some(route.flows.clone());
@@ -188,18 +188,11 @@ where
         }
     }
 
-    /// The session's transport ended, its keys retired: flows opened from now on wait for the
-    /// next authentication's `TUNNEL_READY`. Running flows keep their routes until that
-    /// reconciles them. A carrier loss alone is no session loss.
-    pub fn lost(&self) {
-        self.lock().route = None;
-    }
-
-    /// A newer tunnel session of this delegation replaced this one: every flow ends here, and no
-    /// new one opens.
-    pub fn superseded(&self) {
+    /// The tunnel session ended: a newer one of this delegation superseded it, or it closed for
+    /// good. Every flow ends here, and no new one opens.
+    pub fn end(&self) {
         let mut state = self.lock();
-        state.superseded = true;
+        state.ended = true;
         state.route = None;
         state.running.clear();
         state.unacknowledged.clear();
@@ -329,7 +322,7 @@ where
             return Some(waiting);
         }
         // An aborted flow that never sent has nothing to tell the daemon: it ends here.
-        if flow.has_sent() || flow.is_reset() || state.superseded || state.next.is_none() {
+        if flow.has_sent() || flow.is_reset() || state.ended || state.next.is_none() {
             return Some(waiting);
         }
         // Ahead of the flows opened after it, so they start in the order they were opened.
@@ -338,12 +331,12 @@ where
         None
     }
 
-    fn superseded_now(&self) -> bool {
-        self.lock().superseded
+    fn ended_now(&self) -> bool {
+        self.lock().ended
     }
 }
 
-/// An open that can never start: a superseded session's, or one with no id left.
+/// An open that can never start: an ended tunnel's, or one with no id left.
 fn refuse(waiting: Waiting) {
     waiting.local.close(false);
     let _unheard = waiting.done.send(FlowState::Reset(ResetCode::Aborted));
@@ -383,7 +376,7 @@ async fn drive<C, S>(
     // here with nothing delivered there.
     waiting.local.close(state == FlowState::Complete);
     let verdict = match state {
-        FlowState::Open if flows.superseded_now() => FlowState::Reset(ResetCode::Aborted),
+        FlowState::Open if flows.ended_now() => FlowState::Reset(ResetCode::Aborted),
         // Its route went: the daemon lost it.
         FlowState::Open => FlowState::Reset(ResetCode::UnknownFlow),
         ended @ (FlowState::Complete | FlowState::Reset(_)) => ended,

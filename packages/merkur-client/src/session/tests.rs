@@ -2475,18 +2475,23 @@ fn a_tunnel_session_takes_the_first_tunnel_ready_of_its_noise_session_and_a_term
         drain(&mut harness.session)
     };
     let frame = encode_proto_frame(MSG_TYPE_TUNNEL_READY, &held.encode());
-    assert!(
-        deliver(&mut harness, &frame, NOW + 60).is_empty(),
+    assert!(deliver(&mut harness, &frame, NOW + 60).is_empty());
+    assert_eq!(
+        harness.session.take_tunnel_ready(),
+        None,
         "a terminal session"
     );
     harness.session.config.purpose = SessionPurpose::Tunnel;
     let flows = harness.session.flows().unwrap();
-    assert_eq!(
-        deliver(&mut harness, &frame, NOW + 61),
-        vec![Action::TunnelReady { ready: held, flows }]
-    );
     assert!(
-        deliver(&mut harness, &frame, NOW + 62).is_empty(),
+        deliver(&mut harness, &frame, NOW + 61).is_empty(),
+        "no host output"
+    );
+    assert_eq!(harness.session.take_tunnel_ready(), Some((held, flows)));
+    deliver(&mut harness, &frame, NOW + 62);
+    assert_eq!(
+        harness.session.take_tunnel_ready(),
+        None,
         "the copy a later link carries"
     );
     let closing = deliver(

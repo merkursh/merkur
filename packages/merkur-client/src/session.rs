@@ -193,13 +193,6 @@ pub enum Action {
         id: OpenUrlId,
         url: String,
     },
-    /// A tunnel session's `TUNNEL_READY`: the first of each authentication, which reconciles
-    /// the client's flows (`session-wire-spec.md` §13.6), with the keys of the Noise session it
-    /// was opened under, so it is never paired with a later one's. Later copies are dropped here.
-    TunnelReady {
-        ready: merkur_wire::tunnel::TunnelReady,
-        flows: merkur_e2e::FlowHandle,
-    },
     /// A display lineage boundary for the viewer, ahead of any frame after it.
     DisplayFence(DisplayFence),
     /// Who owns the shared terminal's size, as the daemon last stated it.
@@ -293,7 +286,6 @@ impl Action {
                 | Self::TerminalUi(_)
                 | Self::Observation(_)
                 | Self::OpenUrl { .. }
-                | Self::TunnelReady { .. }
                 | Self::DisplayFence(_)
                 | Self::GeometryState(_)
                 | Self::GraphicsClock { .. }
@@ -730,6 +722,9 @@ pub struct Session {
     /// Whether this Noise session's `TUNNEL_READY` was taken: the daemon sends it on every
     /// interactive link, and only the first counts.
     tunnel_ready_taken: bool,
+    /// That `TUNNEL_READY`, with the keys it was opened under, until its driver takes it: a
+    /// tunnel session's flows reconcile with it whatever the host's output is doing.
+    tunnel_ready: Option<(merkur_wire::tunnel::TunnelReady, merkur_e2e::FlowHandle)>,
     reliable_blocked: Vec<(ConnId, u8)>,
     display_ack_owed: Option<(DisplayAckPayload, bool)>,
     pong_owed: Vec<(ConnId, [u8; 16])>,
@@ -912,6 +907,7 @@ impl Session {
             primary_revision: 0,
             carrier_announced: None,
             tunnel_ready_taken: false,
+            tunnel_ready: None,
             reliable_blocked: Vec::new(),
             display_ack_owed: None,
             pong_owed: Vec::new(),
@@ -1372,6 +1368,19 @@ impl Session {
         ) {
             self.carrier_announced = Some(next);
         }
+    }
+
+    /// This Noise session's `TUNNEL_READY`, the first it took, with the keys it was opened
+    /// under, once; a tunnel session's driver takes it whenever it comes.
+    pub fn take_tunnel_ready(
+        &mut self,
+    ) -> Option<(merkur_wire::tunnel::TunnelReady, merkur_e2e::FlowHandle)> {
+        self.tunnel_ready.take()
+    }
+
+    /// The interactive edge lane, which a tunnel session's flow segments ride.
+    pub fn interactive_lane(&self) -> Option<ConnId> {
+        self.lanes.as_ref().map(|lanes| lanes.interactive)
     }
 
     /// The current Noise session's flow keys, for a tunnel session's flows.
@@ -2613,7 +2622,7 @@ impl Session {
                         && let Some(flows) = self.flows()
                     {
                         self.tunnel_ready_taken = true;
-                        self.actions.push_back(Action::TunnelReady { ready, flows });
+                        self.tunnel_ready = Some((ready, flows));
                     }
                     return true;
                 }

@@ -1551,6 +1551,9 @@ releases release nothing, and whose lineage ends so it cannot rebind back in, an
 its `TUNNEL_READY` snapshot in the same step: a segment admitted under the earlier session's keys
 creates no flow after that. A client told its tunnel session was superseded disconnects it and does
 not authenticate it again on its own; a client runs one tunnel session per delegation and daemon.
+A tunnel session's flows end with it on the client, superseded, closed, or stopped by its host: a
+session closes only for a reason no retry changes (the daemon unlinked, the delegation refused), and
+its successor starts with no flows.
 
 After every authentication of a tunnel session, the daemon's first CTRL message is `TUNNEL_READY`
 (`0x41`): the highest flow id it created for the session's delegation, and every flow it holds for

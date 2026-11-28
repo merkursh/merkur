@@ -57,13 +57,6 @@ pub enum Output {
         id: OpenUrlId,
         url: String,
     },
-    /// A tunnel session's `TUNNEL_READY`, the first of its authentication, with the keys it was
-    /// opened under: the host reconciles its flows with the pair. A newer tunnel session's
-    /// replacing this one arrives as `Status::Closed(CloseReason::Superseded)`.
-    TunnelReady {
-        ready: merkur_wire::tunnel::TunnelReady,
-        flows: merkur_e2e::FlowHandle,
-    },
     /// A verified graphics asset of the scene of display lineage `epoch`.
     GraphicsAsset {
         epoch: u32,
@@ -289,8 +282,150 @@ pub async fn run(
         edge_port,
         commands,
         output,
+        None,
     )
     .await;
+}
+
+/// A client's flows to one daemon, as a tunnel session's driver carries them.
+pub type TunnelFlows = merkur_tunnel::client::Flows<wtransport::Connection, wtransport::RecvStream>;
+
+/// A client's flows to one daemon, and the releases they owe it.
+pub struct Tunnel {
+    pub flows: TunnelFlows,
+    releases: mpsc::UnboundedReceiver<u64>,
+}
+
+impl Tunnel {
+    /// A tunnel's flows within `budgets`; the host opens flows on a clone of `flows`.
+    pub fn new(budgets: merkur_tunnel::Budgets) -> Self {
+        let (flows, releases) = merkur_tunnel::client::Flows::new(budgets);
+        Self { flows, releases }
+    }
+}
+
+/// Resource bound: the releases a tunnel holds unsent. Its own flows' ids span less than one
+/// delegation's window and a `TUNNEL_READY` names at most one set, so only ids a daemon makes up
+/// pass it; one dropped there is still held by the daemon, which names it again.
+const OWED_RELEASES_MAX: usize = 2 * merkur_wire::tunnel::MAX_FLOWS_PER_DELEGATION;
+
+/// [`run`] for a tunnel session (`Config::purpose` is `Tunnel`): its driver also carries
+/// `tunnel`. Every flow segment the daemon opens goes to its flows, each authentication's
+/// `TUNNEL_READY` reconciles them on the interactive lane, and their releases leave as
+/// `FLOW_RELEASE`. The flows end with the session, whatever ended it: a session closes only for
+/// good, and a superseded one recovers nothing.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "`run`'s arguments and the tunnel the session carries"
+)]
+pub async fn run_tunnel(
+    session: Session,
+    daemon_id: &str,
+    issuer: Arc<dyn Issuer>,
+    delegate: Arc<dyn MlDsa87Signer>,
+    edge_port: Option<u16>,
+    commands: CommandReceiver,
+    output: Outputs,
+    tunnel: Tunnel,
+) {
+    drive_session(
+        (session, crate::traversal::Owner::new()),
+        daemon_id,
+        issuer,
+        delegate,
+        edge_port,
+        commands,
+        output,
+        Some(tunnel),
+    )
+    .await;
+}
+
+/// A tunnel as its session's driver keeps it in step with the session, whatever the host's
+/// output is doing.
+struct Carried {
+    tunnel: Tunnel,
+    /// Releases owed and not yet sealed.
+    owed: std::collections::BTreeSet<u64>,
+    /// The session's last `TUNNEL_READY`, until an interactive carrier takes its route.
+    pending: Option<(merkur_wire::tunnel::TunnelReady, merkur_e2e::FlowHandle)>,
+    /// The interactive lane the flows' route last named.
+    lane: Option<ConnId>,
+}
+
+impl Carried {
+    fn new(tunnel: Tunnel) -> Self {
+        Self {
+            tunnel,
+            owed: std::collections::BTreeSet::new(),
+            pending: None,
+            lane: None,
+        }
+    }
+
+    fn owe(&mut self, flow: u64) {
+        if self.owed.len() < OWED_RELEASES_MAX {
+            self.owed.insert(flow);
+        }
+    }
+
+    /// Takes the session's `TUNNEL_READY` and its releases. A `TUNNEL_READY` reconciles the
+    /// flows on the interactive lane once its carrier is held, while its keys are still the
+    /// session's; a new interactive lane under the same keys moves the route to it.
+    fn step(&mut self, session: &mut Session, carriers: &HashMap<ConnId, Carrier>) {
+        if let Some(ready) = session.take_tunnel_ready() {
+            self.pending = Some(ready);
+        }
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|(_, flows)| !flows.is_live())
+        {
+            // A newer authentication retired its keys, and brings its own.
+            self.pending = None;
+        }
+        let lane = session.interactive_lane();
+        if let Some(connection) = lane
+            .and_then(|lane| carriers.get(&lane))
+            .map(Carrier::connection)
+        {
+            if let Some((ready, flows)) = self.pending.take() {
+                self.tunnel.flows.ready(
+                    &ready,
+                    merkur_tunnel::Route {
+                        flows,
+                        carrier: connection.clone(),
+                    },
+                );
+                self.lane = lane;
+            } else if lane != self.lane {
+                self.tunnel.flows.carrier(connection.clone());
+                self.lane = lane;
+            }
+        }
+        self.release(session);
+    }
+
+    /// Seals what releases the session can take now, at most a whole set at a time.
+    fn release(&mut self, session: &mut Session) {
+        while !self.owed.is_empty() {
+            let batch: Vec<u64> = self
+                .owed
+                .iter()
+                .copied()
+                .take(merkur_wire::tunnel::MAX_FLOWS_PER_DELEGATION)
+                .collect();
+            let Some(set) = merkur_wire::tunnel::FlowSet::new(batch.clone()) else {
+                return;
+            };
+            if !session.release_flows(&set) {
+                return;
+            }
+            for flow in batch {
+                self.owed.remove(&flow);
+            }
+        }
+    }
 }
 
 async fn drive_session(
@@ -301,7 +436,9 @@ async fn drive_session(
     edge_port: Option<u16>,
     mut commands: CommandReceiver,
     output: Outputs,
+    tunnel: Option<Tunnel>,
 ) {
+    let mut carried = tunnel.map(Carried::new);
     let epoch = Instant::now();
     let now_ms = move || epoch.elapsed().as_millis() as u64;
     let mut entropy = OsEntropy;
@@ -583,6 +720,10 @@ async fn drive_session(
             }
         }
 
+        if let Some(carried) = carried.as_mut() {
+            carried.step(&mut session, &carriers);
+        }
+
         if session.peek_host_action().is_none() {
             for lease in &mut ingress_leases {
                 drop(lease.take());
@@ -631,7 +772,15 @@ async fn drive_session(
                 deliver(&mut session, Task::Carrier(event), now_ms(), &mut carriers, &mut dialing, &mut issuance_refused, &mut entropy);
             }
             Some(delivery) = inbound.control.recv() => {
-                if held_control.is_empty() && ingress_leases[0].is_none() && admits(&session, &carriers, delivery.inbound()) {
+                if let Inbound::FlowSegment { .. } = delivery.inbound() {
+                    // A flow segment is the flows', and never the session's.
+                    let (event, _lease) = delivery.into_parts();
+                    if let (Inbound::FlowSegment { conn, stream }, Some(carried)) = (event, carried.as_ref())
+                        && carriers.contains_key(&conn)
+                    {
+                        carried.tunnel.flows.intake(stream);
+                    }
+                } else if held_control.is_empty() && ingress_leases[0].is_none() && admits(&session, &carriers, delivery.inbound()) {
                     ingress_leases[0] = deliver_control(&mut session, delivery, now_ms(), &mut carriers, &mut dialing, &mut issuance_refused, &mut entropy);
                 } else {
                     held_control.push_back(delivery);
@@ -658,6 +807,16 @@ async fn drive_session(
                     session.handle(now_ms(), Event::AuthorizationDenied, &mut entropy);
                 }
             }
+            Some(flow) = async {
+                match carried.as_mut() {
+                    Some(carried) => carried.tunnel.releases.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                if let Some(carried) = carried.as_mut() {
+                    carried.owe(flow);
+                }
+            }
             Some(()) = hints.recv() => {
                 traversal.network_changed(&mut session);
                 session.connectivity_hint(now_ms(), &mut entropy);
@@ -679,6 +838,9 @@ async fn drive_session(
     drop(writes);
     owned_tasks.stop().await;
     traversal.shutdown().await;
+    if let Some(carried) = carried {
+        carried.tunnel.flows.end();
+    }
 }
 
 fn apply_command(session: &mut Session, delivery: CommandDelivery, now_ms: u64) {
@@ -729,7 +891,6 @@ fn host_output(action: Action) -> Option<Output> {
         },
         Action::TerminalUi(effect) => Output::TerminalUi(effect),
         Action::OpenUrl { id, url } => Output::OpenUrl { id, url },
-        Action::TunnelReady { ready, flows } => Output::TunnelReady { ready, flows },
         Action::DisplayFence(fence) => Output::DisplayFence(fence),
         Action::GraphicsAsset {
             epoch,
@@ -898,7 +1059,8 @@ fn deliver(
             let conn = match &inbound {
                 Inbound::Splice(conn, _)
                 | Inbound::Closed { conn, .. }
-                | Inbound::Finite { conn, .. } => *conn,
+                | Inbound::Finite { conn, .. }
+                | Inbound::FlowSegment { conn, .. } => *conn,
                 Inbound::Reliable { conn, .. }
                 | Inbound::Datagram { conn, .. }
                 | Inbound::Proof { conn, .. } => *conn,
@@ -908,6 +1070,8 @@ fn deliver(
                 return;
             }
             match inbound {
+                // The control lane's receiver hands these to the flows before they come here.
+                Inbound::FlowSegment { .. } => {}
                 Inbound::Splice(conn, event) => {
                     session.handle(now_ms, Event::Splice(conn, event), entropy)
                 }

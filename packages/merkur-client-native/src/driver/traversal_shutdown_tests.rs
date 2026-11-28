@@ -73,6 +73,7 @@ async fn command_eof_waits_for_router_delete_before_the_driver_can_exit() {
         None,
         input,
         output,
+        None,
     ));
     assert_eq!(
         tokio::time::timeout(std::time::Duration::from_secs(3), received.recv())

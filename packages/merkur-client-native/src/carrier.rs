@@ -79,6 +79,12 @@ pub enum Inbound {
         stream: u64,
         part: Finite,
     },
+    /// A flow segment the daemon opened, its prefix byte read: the tunnel session's flows take
+    /// it as it is.
+    FlowSegment {
+        conn: ConnId,
+        stream: wtransport::RecvStream,
+    },
 }
 
 /// One part of a finite stream, as its reader hands it over.
@@ -370,6 +376,11 @@ impl Carrier {
     }
 
     /// Best effort, as datagrams are: a full send queue drops this one.
+    /// The connection under this carrier, which a tunnel session's flow segments ride.
+    pub fn connection(&self) -> &Connection {
+        &self.connection
+    }
+
     pub fn send_datagram(&self, payload: &[u8]) -> bool {
         self.connection.send_datagram(payload).is_ok()
     }
@@ -537,6 +548,11 @@ async fn read_stream(
     let source = u64::from_be_bytes(head[..8].try_into().expect("eight bytes"));
     let channel = head[8];
     let inbound = inbound.channel_lane(channel);
+    if channel == merkur_tunnel::segment::FLOW_SEGMENT_PREFIX {
+        // Its reader is the flow's own; a driver that has gone takes nothing.
+        let _taken = inbound.send(Inbound::FlowSegment { conn, stream }).await;
+        return Ok(());
+    }
     if channel & FINITE_STREAM_BIT != 0 {
         read_finite(conn, channel, stream, inbound).await;
         return Ok(());

@@ -15,6 +15,7 @@ libc = "0.2"
 merkur-authorization = { path = "../merkur-authorization" }
 merkur-client = { path = "../merkur-client" }
 merkur-e2e = { path = "../merkur-e2e" }
+merkur-tunnel = { path = "../merkur-tunnel" }
 merkur-edge-protocol = { path = "../merkur-edge-protocol" }
 merkur-wire = { path = "../merkur-wire" }
 # The viewer's grid: the terminal the browser runs, built for the host.

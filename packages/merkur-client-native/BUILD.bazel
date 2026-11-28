@@ -34,6 +34,7 @@ rust_library(
         "//packages/merkur-authorization:merkur_authorization",
         "//packages/merkur-client:merkur_client",
         "//packages/merkur-e2e:merkur_e2e",
+        "//packages/merkur-tunnel:merkur_tunnel",
         "//packages/merkur-edge-protocol:merkur_edge_protocol",
         "//packages/merkur-stun-protocol:merkur_stun_protocol",
         "//packages/merkur-traversal:merkur_traversal",
