@@ -1,0 +1,60 @@
+Security-Review-Diff: sha256:f2c358cd1c97e94bc4f3a021622f46bdb3522c726cfb1fa802ade8b216c12323
+
+**Verdict: ready to commit. No blocker and no should-fix remain. Every finding from the three earlier passes is closed; four notes stay open, none of which blocks.**
+
+Reviewed: the staged diff in `/Users/tentacles/Projects/mercury-tunnels` (`step4b3.diff`), meaning merkur-e2e `FlowHandle`, `packages/merkur-tunnel` and the new `Flow::owes_successor` in merkur-wire. I compared pump.rs and tests.rs against the previous round's text, line by line. Nothing was compiled or run. The coordinator reports 6 pump tests passing over 3 runs, plus 33 merkur-wire tunnel tests and rust_lint.
+
+---
+
+## Closed in this round
+
+- **Last RESET or CREDIT cut short (previous blocker).** After any segment end other than `Finished` or `Abandoned`, `send` sets `owed = flow.owes_successor()`. Every case works out:
+  - an Open flow owes nothing and simply carries on;
+  - a flow that has sent its own RESET, or is Complete, opens a successor, and `start_segment` re-queues the RESET or marks the CREDIT due;
+  - the run returns only after a segment ends `Finished`, meaning its last record was written and FIN followed;
+  - `Abandoned` still returns at once, which is teardown.
+
+  The new test makes a carrier buffer only 50 bytes, so the 43-byte header and part of the RESET record leave and `next_plaintext` has already marked the RESET as sent. A route change then follows, and the test asserts the next carrier's segment opens to "RESET, refused". On the tokio test runtime, which is single-threaded, `yield_now` lets the run reach the stuck write before the route changes, so the cut-short path really is exercised.
+- **An owed segment answering a peer's RESET (previous S2).** `Flow::owes_successor()` is `Reset::Sent(_) || Complete`. A run that starts finished owes a segment only in that case, so a flow the peer reset (`Reset::Received`) returns without answering. The merkur-wire test covers the open, sent and received cases.
+- **Re-running an Open flow (previous S1).** `run`'s doc now states the contract:
+  - only a finished flow is run again;
+  - a new session or carrier for an Open flow is a new `Route` on the running flow's watch;
+  - a run that returns an Open flow (its route's sender gone) has dropped any reads it had not yet queued, so it is never re-run on the same socket.
+
+  With that contract, the lost-read, receive-charge and retention-gap cases cannot arise.
+- **Notes from the last round.**
+  - `flows.sealer(id)` is now minted only after `open()` succeeds, and a sink opened under a retired session is `reset()` rather than dropped.
+  - `Budgets::new` raises `retained` to `RETAINED_BUDGET_FLOOR`. That is `4·DATA_MAX + 12`, exactly `encoded(4·DATA_MAX)`, the largest single read.
+  - The all-or-nothing fairness of `take` and the forced initial windows are accepted as stated, with the 1 024-flow bound limiting the latter.
+- **Still sound from the earlier passes:**
+  - key custody: drop clears `live`, then wipes the seeds under the lock, and mints, admissions and seals that race with it come out retired;
+  - B1's retention: read first, then take and spend in one poll, and `Core::drop` releases both shares, including on cancel;
+  - B2's owed first segment;
+  - S1's route-raced open and writes;
+  - S3's receive budget;
+  - supersession;
+  - waits that enable before they check;
+  - accounting that neither underflows nor drifts;
+  - segment framing.
+
+---
+
+## Notes
+
+- **N1. A struct literal can bypass the floor.** `Budgets` still has `pub` fields, so `Budgets { retained: Budget::new(small), .. }` skips `RETAINED_BUDGET_FLOOR`, and a full read would then wait forever. The tests now use `Budgets::new`. Making the fields private, with accessors, would close this.
+- **N2. Owed resends stop at release, not at a refusal.** Suppose a flow owes a resend (its own RESET, or Complete) and the peer stops that segment because the peer has already released the flow. A client stops segments for flows it does not hold. The run then reopens on every `Stopped` until the daemon receives `FLOW_RELEASE` and its caller ends the run. That is paced by the RTT and ends at release, which §13.6 requires to arrive. This fits the hub obligations already recorded, and the hub should end the run as soon as the release arrives.
+- **N3. Duplicate comment.** pump.rs:540-542 has the first line of the `owed` comment twice, once in the old wording and once in the new. It is cosmetic.
+- **N4. Carried from earlier rounds, accepted or deferred:**
+  - same-carrier reroutes and the RTT-paced reopen loop are hub obligations;
+  - forced `INITIAL_WINDOW` charges can exceed the receive budget by up to flows × 256 KiB;
+  - the exact `take` can be starved by smaller takes;
+  - the cwnd-based window is documented as sized from this end's sending direction;
+  - the one-record retirement window in merkur-e2e is unchanged.
+
+---
+
+## Resolution (author)
+
+- Floor bypass closed: `Budgets` fields are private; `Budgets::new` is the only constructor, with `retained()` and `received()` accessors.
+- Duplicate comment line removed.
+- The hub ends a released flow's run at once (dropping its route sender), which bounds the stop-driven reopen loop; recorded with the other hub obligations.
