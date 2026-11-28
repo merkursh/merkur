@@ -1,0 +1,101 @@
+Security-Review-Diff: sha256:27d12e568672496c9fbb267d3b68d1f09509e66a7aa65b95ffecdf6ebc65b3ce
+
+# Final pass: tunnel flow layer (step4a4)
+
+Scope: the staged diff (`flow.rs`, `tunnel.rs` with `CreatedFlows`, `FlowSet` and `TunnelReady`,
+`protocol.rs` with 0x41 to 0x43, the fuzz target, spec §13.4 to §13.6). Read-only. The
+merkur-wire lib tests pass: 77 passed, 1 ignored.
+
+## Verdict
+
+Ready to commit after one spec-rule correction (NS-1).
+
+**What holds:**
+
+- I found no remaining way to deliver a client's bytes to a target twice.
+- I found no split verdict that changes what the target sees.
+- I found no unbounded daemon state.
+
+**NS-1: the client's in-flight bound is the wrong shape.** It is a count, but the daemon's window
+is over ids, so the spec's claim that "the client's 1024 in flight all lie above the floor" is
+false. The consequence is a spurious `UnknownFlow` reset, never a duplicate. The fix is a one-line
+change to the rule, below.
+
+## Status of the third pass
+
+| Finding | Status |
+| --- | --- |
+| NB-A geneses out of id order | Fixed at the daemon. `CreatedFlows` admits each id once, above `highest − 1024`. I checked the bitset slide (`new[i] = old[i−w] << b \| old[i−w−1] >> (64−b)`), the `≥ 1024` and `u64` edges, and the 200 000-step reference test. A refused genesis is admitted, and a never-sent flow is renumbered. The client-side bound is NS-1. |
+| NS-A one client per delegation | Fixed as specified (`TUNNEL_SUPERSEDED`, no self-reauthentication, the per-device lock arriving with the agent). Without the lock, a client that missed the message costs at most one extra round of mutual release before the later authentication wins. |
+| NS-B close label | Fixed in the spec: the client's outcome is the flow's outcome. |
+| NN-A | Fixed: `unacknowledged() = end − base`, which is 0 after `release()`. |
+| NN-B, NN-C, NN-D | Addressed. |
+
+## Should-fix
+
+### NS-1. "At most 1024 flows in flight" does not keep in-flight ids above the floor (§13.6)
+
+The daemon's floor is `highest − 1024`, which is measured in ids. The client's bound is a count
+of flows whose OPEN is unacknowledged. A count does not keep ids inside a range: a genesis that
+stalls (its stream retransmitting, or its carrier slow) does not stop later flows from being
+opened, acknowledged and freed one after another.
+
+Sequence:
+1. The client opens X = 1, and its genesis stalls.
+2. The client opens flows 2 to 1025 one after another. Each is acknowledged before the next
+   opens, so at most two flows are ever in flight, and `highest` reaches 1025.
+3. X arrives. `behind = 1024 ≥ 1024`, so `admit` refuses it, and the client gets RESET 2.
+
+The outcome is a spurious reset, not a duplicate. It needs a long stall during heavy flow
+turnover, which is rare but deterministic, and it contradicts the spec sentence quoted above.
+
+**Fix:** state the bound in ids. The client never allocates an id at or above
+`oldest unacknowledged genesis id + 1024`. With that rule every in-flight id is above the floor
+in any arrival order, which is exactly what `CreatedFlows` needs.
+
+Also define "acknowledged". The proof that a genesis was admitted is any daemon segment for the
+flow: the daemon only follows flows it holds, and its first record is a CREDIT, or a RESET 5 when
+the genesis was refused at the bound. A CREDIT whose `delivered` covers the OPEN also counts, but
+it depends on the target connecting and can be much later. Count either one, and say so, so that
+the agent implements a single definition.
+
+## Notes
+
+- **N-1.** `TUNNEL_SUPERSEDED` is best-effort: a superseded client whose carrier is already gone
+  never sees it. The spec relies on the agent's per-device lock for the guarantee, and it reads
+  that way. Keep the lock in the agent's commit, together with a test where two agents contend
+  for one delegation.
+- **N-2.** The daemon checks "held" before "genesis", so a held flow whose id has fallen below the
+  floor still resumes. That is correct, and the spec's order ("a segment for a flow it does not
+  hold … unless … genesis") says the same. Keep that order in merkur-tunnel's dispatch.
+
+## Final check of the three questions
+
+- **Duplicate delivery to a target.** None found:
+  - Within a session, `CreatedFlows` creates an id at most once, and a late or replayed genesis
+    finds its id taken or below the floor.
+  - At supersession, the snapshot and the retirement are one step.
+  - Across a restart, the window is new and old keys cannot open anything.
+  - Unlisted flows that ever sent anything are reset and never resent.
+  - A listed flow resumes at `acked`, and an OPEN below `received` is skipped.
+  - A refused genesis is admitted, so a resend of it is not a genesis.
+- **Split verdict.**
+  - A Complete end implies `ends_exchanged` on the other end, which can then neither reset nor be
+    reset, and `receive` ignores a Complete flow.
+  - A Complete client's release closes the daemon cleanly.
+  - The remaining clean-close-against-abort case is defined as not an outcome, and the target
+    cannot observe it.
+- **Unbounded state.**
+  - At most 1024 held flows per delegation, and one tunnel session per delegation.
+  - `CreatedFlows` is 128 bytes.
+  - A reset flow holds no items.
+  - The per-flow cap is 64 MiB. The shared per-process budget, which reads `unacknowledged()`,
+    arrives with the pump.
+  - `FlowSet` holds at most 1024 entries, and its parsing is strict.
+
+---
+
+## Resolution (author)
+
+- **NS-1 fixed in §13.6:** the client never allocates an id 1024 or more above its oldest flow whose OPEN the daemon has not acknowledged; a daemon acknowledges an OPEN with any segment for the flow (a RESET included) or with a CREDIT past it. The window sentence now says every genesis in flight lies above the floor because their ids span less than 1024.
+- **Notes carried into the implementation commits:** the agent's per-device, per-delegation lock ships with a contention test (TUNNEL_SUPERSEDED cannot reach a client whose carrier is gone); the daemon's dispatch checks held flows before genesis admission, so a held flow below the floor still resumes.
