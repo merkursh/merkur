@@ -1,0 +1,88 @@
+Security-Review-Diff: sha256:245625443f8b01517100a10a112347aa938c565c5361aa9c8f30cd8697a0e23b
+
+# Security review: merkur-e2e on the wiping RustCrypto line (hkdf_sha512)
+
+Reviewer: an independent read-only agent, given the working-tree diff and the crate sources. The
+reviewer did not write the change.
+
+## Scope
+
+`packages/merkur-e2e` moves from hkdf 0.12.4, hmac 0.12.1 and sha2 0.10.9 to hkdf 0.13.0,
+hmac 0.13.0 (`zeroize`) and sha2 0.11.1 (`zeroize`). Every HKDF-Extract in the crate goes through
+`hybrid::hkdf_sha512`, which extracts into a wiped buffer. The call sites are:
+
+- `box_link`
+- `secret_delivery`
+- `connector_channel` (its hand-written extract is removed)
+- `content`
+- `identity`
+- `traversal`
+- `hybrid` (genesis and `bind_noise`)
+
+The lock files, the WASM and simulator workspaces, and `MODULE.bazel.lock` follow.
+
+## Verdict
+
+Approved for the code; changes were needed in the prose. Those changes are made.
+
+## What was verified
+
+- **Identical bytes at every call site.** Salt, IKM, info and output length are unchanged at each
+  one. For the absent salt, `hkdf_sha512(&[], seed)` equals `Hkdf::new(None, seed)`: an empty key
+  and HashLen zero bytes both pad to 128 zero bytes (hkdf-0.13.0 `lib.rs:47`; hmac-0.13.0
+  `utils.rs:15-16`).
+- **Error paths.** The new error path cannot fire: `from_prk` on a 64-byte key always succeeds.
+- **Tests.**
+  - `cargo test -p merkur-e2e`: 118 passed, including the committed interop vectors.
+  - `hkdf_sha512_is_rfc_5869` checks against `Hkdf::new` and against OpenSSL vectors.
+  - A new fixed OpenSSL vector covers the box-link code key.
+  - Dependents: merkur-authorization, merkur-client, merkur-identity-seal and merkur-keyd (561
+    tests pass).
+  - The e2e-wasm conformance suite passes (29) on a module rebuilt with Cargo for wasm32 with
+    simd128 and bound with wasm-bindgen 0.2.127.
+  - Server suites that use the WASM pass (51).
+- **Wiping is real.**
+  - `digest/zeroize` is enabled through both `hmac/zeroize` and `sha2/zeroize`, which also turns
+    on `block-buffer/zeroize`.
+  - `BlockBuffer` (block-buffer-0.12.1 `lib.rs:433-437`) and `Sha512VarCore` (sha2-0.11.1
+    `block_api.rs:217-223`) wipe on drop.
+  - `Hmac` and `Hkdf` wipe through their fields.
+- **Constant-time comparisons unchanged.** They are still `subtle::ct_eq` at `rebind.rs:269` and
+  `traversal.rs:53`.
+- **Supply chain.**
+  - hmac 0.13.0, sha2 0.11.1, digest 0.11.3 and block-buffer 0.12.1 were already in `Cargo.lock`
+    with the same checksums, through p256 0.14.
+  - hkdf 0.13.0 is the only new crate. It is a RustCrypto release; checksum `4aaa26c7…` matches the
+    downloaded crate.
+
+## Findings and resolution
+
+1. **Medium (prose): the docs overstated the residue.**
+   - *Finding:* the text named only HMAC's padded key block as left on the stack.
+   - *Also unwiped:*
+     - HMAC's inner hash. In an extract the salt is public, so this hash plus one SHA-512 gives
+       the extracted key.
+     - HKDF's expansion blocks, which are the derived keys.
+     - SHA-512's message schedule.
+   - *Resolution:* `docs/security.md` now lists all four as unwiped stack temporaries inside the
+     crates. The `Cargo.toml` and `hkdf_sha512` comments say the same. None of these is new: 0.12
+     left them too.
+2. **Low (prose): "every HKDF" was too broad.**
+   - *Finding:* `rebind.rs:240` and `content.rs:268` call `Hkdf::from_prk` on inputs that already
+     are pseudorandom keys.
+   - *Resolution:* the docs and the comment now say "every HKDF-Extract", and the comment names the
+     `from_prk` case.
+3. **Low (tests): no fixed vector at the box-link call site.**
+   - *Finding:* the box link was the site that prompted this work.
+   - *Resolution:* added `the_code_key_is_the_fixed_hkdf_of_its_inputs`, with a vector computed by
+     OpenSSL. The connector channel and traversal keep round-trip coverage plus the shared helper's
+     vectors.
+4. **Info: wiping is not checked at compile time.**
+   - *Finding:* `Hmac` is not `ZeroizeOnDrop`; it wipes only because its fields wipe on drop.
+   - *Resolution:* recorded here. Nothing in this repository can assert it.
+
+## Gates not run locally
+
+`check:protocol` and `build:wasm` are Bazel targets. Locally they fail on the pinned LLVM toolchain
+download (HTTP 404 from the hidden GitHub org), before reaching this change. Cargo stood in for
+both, as above.
