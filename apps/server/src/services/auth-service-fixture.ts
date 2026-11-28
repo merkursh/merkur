@@ -37,7 +37,12 @@ import {
   createAuthService,
 } from './auth-service';
 import type { KeyService } from './key-service';
-import { keydCredentials, startTestKeyService, type TestKeyService } from './keyd-test-support';
+import {
+  KEYD_START_BOUND_MS,
+  keydCredentials,
+  startTestKeyService,
+  type TestKeyService,
+} from './keyd-test-support';
 import type { MailSender } from './mail-sender';
 import { deliverPendingNotifications } from './notification-outbox-service';
 import type { RedisCommandClient, RedisService } from './redis-service';
@@ -75,7 +80,7 @@ export function useAuthServiceFixture(): void {
     keys = await startTestKeyService(credentials);
     db = await createMigratedKyselyDatabase<DatabaseSchema>(':memory:');
     service = fixtureService(keys.service);
-  });
+  }, KEYD_START_BOUND_MS);
   afterEach(async () => {
     await keys.stop();
   });

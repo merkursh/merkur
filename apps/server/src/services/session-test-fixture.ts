@@ -24,7 +24,12 @@ import { type DaemonControlService, DaemonUnavailable } from './daemon-control-s
 import type { DeviceService } from './device-service';
 import type { EdgeRegistration, EdgeRegistryService } from './edge-registry-service';
 import type { KeyService } from './key-service';
-import { keydCredentials, startTestKeyService, type TestKeyService } from './keyd-test-support';
+import {
+  KEYD_START_BOUND_MS,
+  keydCredentials,
+  startTestKeyService,
+  type TestKeyService,
+} from './keyd-test-support';
 import type {
   CreatedSessionPresence,
   DaemonPresence,
@@ -80,7 +85,7 @@ export function useSessionKeyd(): void {
   beforeAll(async () => {
     keydCredentialDirectory = await keydCredentials();
     keyd = await startTestKeyService(keydCredentialDirectory);
-  });
+  }, KEYD_START_BOUND_MS);
   afterAll(async () => {
     await keyd?.stop();
     if (keydCredentialDirectory !== undefined)

@@ -27,6 +27,13 @@ export async function keydCredentials(files?: Readonly<Record<string, string>>):
   return directory;
 }
 
+/**
+ * The bound a hook that starts keyd passes Bun. The start itself ends on keyd's ready line or
+ * its exit; Bun only requires a hook to have a bound, and its 5 s default cut a start short on a
+ * loaded machine. This is under the medium Bazel test's own 300 s ceiling.
+ */
+export const KEYD_START_BOUND_MS = 120_000;
+
 export interface RunningKeyd {
   readonly socket: string;
   stop(): Promise<void>;
