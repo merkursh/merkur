@@ -55,6 +55,9 @@ export const SECURITY_REVIEW_PATHS: readonly string[] = [
   'packages/shared/src/user-authorization.ts',
   'packages/merkur-client-native/src/driver.rs',
   'apps/web/src/auth/browser-delegation.ts',
+  'apps/web/src/auth/box-link.ts',
+  'apps/web/src/auth/daemon-link-workflow.ts',
+  'apps/daemon/src/cli/link.ts',
 ];
 
 export const NOTES_REF = 'refs/notes/security-review';

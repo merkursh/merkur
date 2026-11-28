@@ -46,6 +46,12 @@ lemma key_root:
 end
 `;
 
+const BOX_LINK = `theory B begin
+lemma box_binding:
+  "All x #i. K(x) @ #i ==> F"
+end
+`;
+
 const README = `# Theories
 
 ### Session theory: \`merkur_session.spthy\`
@@ -62,6 +68,12 @@ const README = `# Theories
 | \`key_root\` | The root key, again. | ? | ? | ? |
 | \`chain_secret\` | Chain secrecy. | ? | ? | ? |
 
+### Box-link theory: \`merkur_box_link.spthy\`
+
+| Lemma | Statement | Kind | Verdict | Time |
+| --- | --- | --- | --- | --- |
+| \`box_binding\` | The root binds the host's daemon. | ? | ? | ? |
+
 ## What is modelled
 
 Cites \`packages/merkur-e2e/src/hybrid.rs:460\`, \`session/rebind_flow.rs:975\`,
@@ -75,6 +87,7 @@ Renewal (\`renewal.rs\`) changes no secret.
 const TEXTS = {
   'merkur_session.spthy': SESSION,
   'merkur_rebind.spthy': REBIND,
+  'merkur_box_link.spthy': BOX_LINK,
 };
 
 function code(edited = ''): Map<string, string> {
@@ -264,6 +277,10 @@ describe('findings', () => {
     const shared = 'docs/session-wire-spec.md';
     expect(findings(snapshot({ followed: code(shared) }))[0]).toStartWith(
       'The code merkur_session.spthy and merkur_rebind.spthy models changed',
+    );
+    const boxOnly = 'packages/merkur-e2e/src/box_link.rs';
+    expect(findings(snapshot({ followed: code(boxOnly) }))[0]).toStartWith(
+      'The code merkur_box_link.spthy models changed',
     );
   });
 

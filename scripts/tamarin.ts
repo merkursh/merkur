@@ -103,6 +103,18 @@ export const THEORIES = new Map([
       'packages/merkur-e2e/src/rebind_keeper.rs',
     ],
   ],
+  [
+    'merkur_box_link.spthy',
+    [
+      'apps/daemon/src/cli/link.ts',
+      'apps/web/src/auth/box-link.ts',
+      'apps/web/src/auth/daemon-link-workflow.ts',
+      'packages/merkur-authorization/src/link.rs',
+      'packages/merkur-e2e/src/box_link.rs',
+      'packages/merkur-e2e/src/connector_channel.rs',
+      'packages/shared/src/user-authorization.ts',
+    ],
+  ],
 ]);
 
 export const FOLLOWED = [...new Set([...THEORIES.values()].flat())].sort();
