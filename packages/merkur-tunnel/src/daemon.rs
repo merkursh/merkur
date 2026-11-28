@@ -36,7 +36,7 @@ pub trait Connector: Clone + Send + Sync + 'static {
 
 /// Resource bound on how long a segment that started may take to be admitted or answered, and a
 /// target to be reached: as long as any of the dataplane's inbound streams may stall.
-const ADMISSION_BOUND: std::time::Duration = std::time::Duration::from_secs(30);
+pub(crate) const ADMISSION_BOUND: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// The daemon's flows, shared by everything that hands it segments.
 pub struct Hub<C, S, K> {
@@ -418,6 +418,9 @@ async fn serve<C, S, K>(
     S: SegmentSource,
     K: Connector,
 {
+    // A new flow's first run opens a segment at once, its first record a CREDIT: a client that
+    // released the flow before its genesis arrived meets that segment, finds the flow unknown,
+    // and releases it again, which is how that race ends.
     let reached = tokio::time::timeout(ADMISSION_BOUND, connector.connect(target)).await;
     let mut flow = match reached {
         Ok(Ok((mut read, mut write))) => {

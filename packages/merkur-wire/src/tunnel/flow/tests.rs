@@ -216,6 +216,45 @@ fn small_pushes_join_the_last_unsent_item_and_never_one_a_segment_wrote() {
 }
 
 #[test]
+fn a_sender_stopped_by_its_own_bounds_is_credited_below_an_eighth_of_the_window() {
+    let (mut client, mut daemon) = pair();
+    let mut at_daemon = Received::default();
+    let mut at_client = Received::default();
+    feed(&mut daemon, 1, &drain(&mut client), &mut at_daemon).unwrap();
+    feed(&mut client, 1, &drain(&mut daemon), &mut at_client).unwrap();
+    assert!(!client.blocked(), "nothing unacknowledged: nothing to tell");
+    client.push_data(&[1; 1000]);
+    let data = drain(&mut client);
+    assert!(client.blocked());
+    assert!(!client.blocked(), "once a stall");
+    // The daemon has the data but not yet delivered it: it credits on its next delivery.
+    let mut pending = Vec::new();
+    for record in &data {
+        daemon
+            .receive(seg(1), record, &mut |delivery| {
+                if let Delivery::Data { end, .. } = delivery {
+                    pending.push(end);
+                }
+            })
+            .unwrap();
+    }
+    feed(&mut daemon, 1, &drain(&mut client), &mut at_daemon).unwrap();
+    assert!(
+        !daemon.has_output(),
+        "1000 bytes is under an eighth of the window"
+    );
+    daemon.delivered(pending[0]);
+    assert!(
+        daemon.has_output(),
+        "the blocked sender is credited at once"
+    );
+    feed(&mut client, 1, &drain(&mut daemon), &mut at_client).unwrap();
+    client.push_data(&[2; 10]);
+    drain(&mut client);
+    assert!(client.blocked(), "an acknowledgment ended the stall");
+}
+
+#[test]
 fn a_record_past_the_granted_window_is_a_violation() {
     let (mut client, mut daemon) = pair();
     client.push_data(&vec![1; usize::try_from(INITIAL_WINDOW).unwrap()]);

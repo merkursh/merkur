@@ -250,6 +250,8 @@ fn a_segment_outliving_its_session_is_retired() {
 fn handles_of_one_session_share_its_segment_numbers_and_admissions() {
     let (client, daemon) = pair(7);
     let (first_handle, second_handle) = (client.flows(), client.flows());
+    assert!(first_handle.is_same_session(&second_handle));
+    assert!(!first_handle.is_same_session(&daemon.flows()));
     let mut one = first_handle.sealer(4).unwrap();
     let mut two = second_handle.sealer(4).unwrap();
     assert_eq!(

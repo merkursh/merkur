@@ -1036,3 +1036,451 @@ mod hub {
         assert_eq!(ready.superseded, [Arc::<str>::from("node")]);
     }
 }
+
+mod client {
+    //! A client's flow table against the daemon's hub, across re-authentications.
+
+    use std::io;
+    use std::net::Ipv4Addr;
+    use std::sync::{Arc, Mutex};
+
+    use merkur_e2e::NoiseTransport;
+    use merkur_wire::tunnel::FlowSet;
+    use merkur_wire::tunnel::flow::{FlowState, Target};
+    use tokio::io::{
+        AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadHalf, WriteHalf,
+        duplex,
+    };
+    use tokio::sync::mpsc;
+
+    use super::{MemCarrier, MemSource, connection, echo, payload, sessions};
+    use crate::client::{Flows, Local};
+    use crate::daemon::{Connector, Hub};
+    use crate::segment::FLOW_SEGMENT_PREFIX;
+    use crate::{Budgets, Route};
+
+    #[derive(Clone)]
+    struct Echoes;
+
+    impl Connector for Echoes {
+        type Read = ReadHalf<DuplexStream>;
+        type Write = WriteHalf<DuplexStream>;
+
+        async fn connect(&self, _target: Target) -> io::Result<(Self::Read, Self::Write)> {
+            let (local, target) = duplex(256 * 1024);
+            echo(target);
+            Ok(tokio::io::split(local))
+        }
+
+        fn close(&self, _local: (Self::Read, Self::Write), _clean: bool) {}
+    }
+
+    /// The application's end, recording how it was closed.
+    struct Application {
+        read: ReadHalf<DuplexStream>,
+        write: WriteHalf<DuplexStream>,
+        closes: Arc<Mutex<Vec<bool>>>,
+    }
+
+    impl Local for Application {
+        fn halves(
+            &mut self,
+        ) -> (
+            &mut (dyn AsyncRead + Unpin + Send),
+            &mut (dyn AsyncWrite + Unpin + Send),
+        ) {
+            (&mut self.read, &mut self.write)
+        }
+
+        fn close(self: Box<Self>, clean: bool) {
+            self.closes.lock().unwrap().push(clean);
+        }
+    }
+
+    type DaemonHub = Hub<MemCarrier, MemSource, Echoes>;
+    type ClientFlows = Flows<MemCarrier, MemSource>;
+
+    const DELEGATION: &str = "delegation";
+
+    /// Authenticates a tunnel session as `node` and connects it: the daemon's side feeds the
+    /// hub, the client's side the client's flows, which take the session's `TUNNEL_READY`.
+    fn authenticate(
+        hub: &DaemonHub,
+        flows: &ClientFlows,
+        node: &str,
+    ) -> (MemCarrier, Box<dyn std::any::Any>) {
+        let (client_session, daemon_session): (NoiseTransport, NoiseTransport) = sessions();
+        let authenticated =
+            hub.authenticate(node.into(), DELEGATION.into(), daemon_session.flows());
+        let ((client_carrier, mut at_client), (daemon_carrier, mut at_daemon)) = connection();
+        let daemon = hub.clone();
+        let node: Arc<str> = node.into();
+        tokio::spawn(async move {
+            while let Some(mut source) = at_daemon.recv().await {
+                let mut prefix = [0];
+                if source.read_exact(&mut prefix).await.is_ok() && prefix == [FLOW_SEGMENT_PREFIX] {
+                    daemon.intake(Arc::clone(&node), daemon_carrier.clone(), source);
+                }
+            }
+        });
+        let client = flows.clone();
+        tokio::spawn(async move {
+            while let Some(mut source) = at_client.recv().await {
+                let mut prefix = [0];
+                if source.read_exact(&mut prefix).await.is_ok() && prefix == [FLOW_SEGMENT_PREFIX] {
+                    client.intake(source);
+                }
+            }
+        });
+        flows.ready(
+            &authenticated.ready,
+            Route {
+                flows: client_session.flows(),
+                carrier: client_carrier.clone(),
+            },
+        );
+        (client_carrier, Box::new((client_session, daemon_session)))
+    }
+
+    /// Passes the client's releases on to the hub, as `FLOW_RELEASE` would, from `node`.
+    fn releasing(
+        hub: &DaemonHub,
+        mut owed: mpsc::UnboundedReceiver<u64>,
+        node: Arc<Mutex<String>>,
+    ) {
+        let hub = hub.clone();
+        tokio::spawn(async move {
+            while let Some(flow) = owed.recv().await {
+                let node = node.lock().unwrap().clone();
+                hub.release(&node, &FlowSet::new(vec![flow]).unwrap());
+            }
+        });
+    }
+
+    fn application() -> (Box<dyn Local>, DuplexStream, Arc<Mutex<Vec<bool>>>) {
+        let (user, local) = duplex(256 * 1024);
+        let (read, write) = tokio::io::split(local);
+        let closes = Arc::<Mutex<Vec<bool>>>::default();
+        let local = Application {
+            read,
+            write,
+            closes: Arc::clone(&closes),
+        };
+        (Box::new(local), user, closes)
+    }
+
+    const LOCAL: Target = Target::Connect {
+        address: std::net::IpAddr::V4(Ipv4Addr::LOCALHOST),
+        port: 8080,
+    };
+
+    #[tokio::test]
+    async fn a_flow_resumes_across_a_new_authentication_and_each_byte_arrives_once() {
+        let hub: DaemonHub = Hub::new(Budgets::new(8 << 20, 16 << 20), Echoes);
+        let (flows, owed) = Flows::new(Budgets::new(8 << 20, 16 << 20));
+        let node = Arc::new(Mutex::new("first".to_owned()));
+        releasing(&hub, owed, Arc::clone(&node));
+        let (first, _keep_first) = authenticate(&hub, &flows, "first");
+        let (local, user, closes) = application();
+        let ended = flows.open(LOCAL, local);
+        let sent = payload(3_000_000);
+        let (mut reading, mut writing) = tokio::io::split(user);
+        let writer = {
+            let sent = sent.clone();
+            tokio::spawn(async move {
+                writing.write_all(&sent).await.unwrap();
+                writing.shutdown().await.unwrap();
+            })
+        };
+        let mut echoed = vec![0; 700_000];
+        reading.read_exact(&mut echoed).await.unwrap();
+        // The carrier dies, and the client authenticates a new tunnel session with new keys.
+        first.kill();
+        *node.lock().unwrap() = "second".to_owned();
+        let (_second, _keep_second) = authenticate(&hub, &flows, "second");
+        reading.read_to_end(&mut echoed).await.unwrap();
+        writer.await.unwrap();
+        assert!(echoed == sent, "the resumed echo differs");
+        assert_eq!(ended.await.unwrap(), FlowState::Complete);
+        assert_eq!(*closes.lock().unwrap(), [true]);
+        for _ in 0..200 {
+            if hub.held(DELEGATION).flows().is_empty() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            hub.held(DELEGATION).flows().is_empty(),
+            "the client released its flow"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_flow_opened_before_any_session_waits_and_then_runs() {
+        let hub: DaemonHub = Hub::new(Budgets::new(8 << 20, 16 << 20), Echoes);
+        let (flows, owed) = Flows::new(Budgets::new(8 << 20, 16 << 20));
+        releasing(&hub, owed, Arc::new(Mutex::new("node".to_owned())));
+        let (local, user, _closes) = application();
+        let ended = flows.open(LOCAL, local);
+        let (_carrier, _keep) = authenticate(&hub, &flows, "node");
+        let echoed = super::exchange(user, payload(10_000)).await;
+        assert_eq!(echoed.len(), 10_000);
+        assert_eq!(ended.await.unwrap(), FlowState::Complete);
+    }
+
+    #[tokio::test]
+    async fn a_flow_the_daemon_never_received_is_reset_here_and_never_sent_again() {
+        let hub: DaemonHub = Hub::new(Budgets::new(8 << 20, 16 << 20), Echoes);
+        let (flows, _owed) = Flows::new(Budgets::new(8 << 20, 16 << 20));
+        // A first session whose carrier never reaches the hub: the flow's OPEN is lost.
+        let ((blackhole, _at_client), (_daemon_side, _unread)) = connection();
+        let (client_session, _daemon_session) = sessions();
+        flows.ready(
+            &merkur_wire::tunnel::TunnelReady::default(),
+            Route {
+                flows: client_session.flows(),
+                carrier: blackhole,
+            },
+        );
+        let (local, _user, closes) = application();
+        let ended = flows.open(LOCAL, local);
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+        // The next authentication's TUNNEL_READY does not name it.
+        let (_carrier, _keep) = authenticate(&hub, &flows, "node");
+        assert_eq!(
+            ended.await.unwrap(),
+            FlowState::Reset(merkur_wire::tunnel::flow::ResetCode::UnknownFlow)
+        );
+        assert_eq!(
+            *closes.lock().unwrap(),
+            [false],
+            "it was cut short, so it is aborted"
+        );
+        assert!(
+            hub.held(DELEGATION).flows().is_empty(),
+            "no OPEN was resent"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_copy_of_the_current_tunnel_ready_changes_nothing() {
+        let hub: DaemonHub = Hub::new(Budgets::new(8 << 20, 16 << 20), Echoes);
+        let (flows, owed) = Flows::new(Budgets::new(8 << 20, 16 << 20));
+        releasing(&hub, owed, Arc::new(Mutex::new("node".to_owned())));
+        let (client_session, daemon_session) = sessions();
+        let authenticated =
+            hub.authenticate("node".into(), DELEGATION.into(), daemon_session.flows());
+        let ((carrier, mut at_client), (daemon_carrier, mut at_daemon)) = connection();
+        let daemon = hub.clone();
+        tokio::spawn(async move {
+            while let Some(mut source) = at_daemon.recv().await {
+                let mut prefix = [0];
+                if source.read_exact(&mut prefix).await.is_ok() {
+                    daemon.intake("node".into(), daemon_carrier.clone(), source);
+                }
+            }
+        });
+        let client = flows.clone();
+        tokio::spawn(async move {
+            while let Some(mut source) = at_client.recv().await {
+                let mut prefix = [0];
+                if source.read_exact(&mut prefix).await.is_ok() {
+                    client.intake(source);
+                }
+            }
+        });
+        let route = Route {
+            flows: client_session.flows(),
+            carrier,
+        };
+        flows.ready(&authenticated.ready, route.clone());
+        let (local, user, closes) = application();
+        let ended = flows.open(LOCAL, local);
+        let (mut reading, mut writing) = tokio::io::split(user);
+        writing.write_all(b"before the copy").await.unwrap();
+        let mut first = [0; 15];
+        reading.read_exact(&mut first).await.unwrap();
+        // The same authentication's READY again, as a later link carries it: no reset.
+        flows.ready(&merkur_wire::tunnel::TunnelReady::default(), route);
+        writing.write_all(b" and after").await.unwrap();
+        writing.shutdown().await.unwrap();
+        let mut rest = Vec::new();
+        reading.read_to_end(&mut rest).await.unwrap();
+        assert_eq!(rest, b" and after");
+        assert_eq!(ended.await.unwrap(), FlowState::Complete);
+        assert_eq!(*closes.lock().unwrap(), [true]);
+    }
+
+    #[tokio::test]
+    async fn a_flow_that_never_sent_waits_through_an_outage_and_runs_after() {
+        let hub: DaemonHub = Hub::new(Budgets::new(8 << 20, 16 << 20), Echoes);
+        let (flows, owed) = Flows::new(Budgets::new(8 << 20, 16 << 20));
+        releasing(&hub, owed, Arc::new(Mutex::new("node".to_owned())));
+        // A session whose carrier is already dead: no segment can open on it.
+        let ((dead, _at_client), (_daemon_side, _at_daemon)) = connection();
+        dead.kill();
+        let (stale_session, _stale_daemon) = sessions();
+        flows.ready(
+            &merkur_wire::tunnel::TunnelReady::default(),
+            Route {
+                flows: stale_session.flows(),
+                carrier: dead,
+            },
+        );
+        let (local, user, _closes) = application();
+        let ended = flows.open(LOCAL, local);
+        // The application speaks first: its request is read while nothing can be sent.
+        let request = payload(20_000);
+        let (mut reading, mut writing) = tokio::io::split(user);
+        writing.write_all(&request).await.unwrap();
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+        // The next authentication does not name it, and it never sent: it runs then, under a
+        // fresh id, with every byte its socket gave it.
+        let (_carrier, _keep) = authenticate(&hub, &flows, "node");
+        writing.shutdown().await.unwrap();
+        let mut echoed = Vec::new();
+        reading.read_to_end(&mut echoed).await.unwrap();
+        assert!(echoed == request, "the request lost bytes");
+        assert_eq!(ended.await.unwrap(), FlowState::Complete);
+    }
+
+    #[tokio::test]
+    async fn a_copy_of_the_last_tunnel_ready_after_the_session_was_lost_changes_nothing() {
+        let hub: DaemonHub = Hub::new(Budgets::new(8 << 20, 16 << 20), Echoes);
+        let (flows, owed) = Flows::new(Budgets::new(8 << 20, 16 << 20));
+        releasing(&hub, owed, Arc::new(Mutex::new("node".to_owned())));
+        let (client_session, daemon_session) = sessions();
+        let authenticated =
+            hub.authenticate("node".into(), DELEGATION.into(), daemon_session.flows());
+        let ((carrier, mut at_client), (daemon_carrier, mut at_daemon)) = connection();
+        let daemon = hub.clone();
+        tokio::spawn(async move {
+            while let Some(mut source) = at_daemon.recv().await {
+                let mut prefix = [0];
+                if source.read_exact(&mut prefix).await.is_ok() {
+                    daemon.intake("node".into(), daemon_carrier.clone(), source);
+                }
+            }
+        });
+        let client = flows.clone();
+        tokio::spawn(async move {
+            while let Some(mut source) = at_client.recv().await {
+                let mut prefix = [0];
+                if source.read_exact(&mut prefix).await.is_ok() {
+                    client.intake(source);
+                }
+            }
+        });
+        let route = Route {
+            flows: client_session.flows(),
+            carrier,
+        };
+        flows.ready(&authenticated.ready, route.clone());
+        let (local, user, _closes) = application();
+        let ended = flows.open(LOCAL, local);
+        let (mut reading, mut writing) = tokio::io::split(user);
+        writing.write_all(b"one").await.unwrap();
+        let mut first = [0; 3];
+        reading.read_exact(&mut first).await.unwrap();
+        flows.lost();
+        // The daemon's copy of the same authentication's READY, on another link.
+        flows.ready(&authenticated.ready, route.clone());
+        flows.carrier(route.carrier.clone());
+        writing.write_all(b" two").await.unwrap();
+        writing.shutdown().await.unwrap();
+        let mut rest = Vec::new();
+        reading.read_to_end(&mut rest).await.unwrap();
+        assert_eq!(rest, b" two");
+        assert_eq!(ended.await.unwrap(), FlowState::Complete);
+    }
+
+    #[tokio::test]
+    async fn with_no_id_left_an_open_is_refused_at_once() {
+        let (flows, _owed): (ClientFlows, _) = Flows::new(Budgets::new(8 << 20, 16 << 20));
+        let ((carrier, _at_client), _daemon) = connection();
+        let (client_session, _daemon_session) = sessions();
+        let exhausted = merkur_wire::tunnel::TunnelReady {
+            highest: u64::MAX,
+            held: FlowSet::default(),
+        };
+        flows.ready(
+            &exhausted,
+            Route {
+                flows: client_session.flows(),
+                carrier,
+            },
+        );
+        let (local, _user, closes) = application();
+        assert_eq!(
+            flows.open(LOCAL, local).await.unwrap(),
+            FlowState::Reset(merkur_wire::tunnel::flow::ResetCode::Aborted)
+        );
+        assert_eq!(*closes.lock().unwrap(), [false]);
+    }
+
+    #[tokio::test]
+    async fn idle_flows_hold_no_budget_and_an_active_one_keeps_moving() {
+        use crate::RETAINED_BUDGET_FLOOR;
+        let hub: DaemonHub = Hub::new(Budgets::new(8 << 20, 16 << 20), Echoes);
+        // The least retained budget an end can have: one read's worth.
+        let (flows, owed) = Flows::new(Budgets::new(RETAINED_BUDGET_FLOOR, 16 << 20));
+        releasing(&hub, owed, Arc::new(Mutex::new("node".to_owned())));
+        let (_carrier, _keep) = authenticate(&hub, &flows, "node");
+        let mut idle = Vec::new();
+        for _ in 0..10 {
+            let (local, user, _closes) = application();
+            idle.push((flows.open(LOCAL, local), user));
+        }
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+        let (local, user, _closes) = application();
+        let ended = flows.open(LOCAL, local);
+        let sent = payload(500_000);
+        let echoed = super::exchange(user, sent.clone()).await;
+        assert!(echoed == sent, "the active flow stalled or lost bytes");
+        assert_eq!(ended.await.unwrap(), FlowState::Complete);
+        drop(idle);
+    }
+
+    #[tokio::test]
+    async fn flows_gone_idle_below_their_receivers_threshold_give_the_budget_back() {
+        use crate::RETAINED_BUDGET_FLOOR;
+        let hub: DaemonHub = Hub::new(Budgets::new(8 << 20, 16 << 20), Echoes);
+        let (flows, owed) = Flows::new(Budgets::new(RETAINED_BUDGET_FLOOR, 16 << 20));
+        releasing(&hub, owed, Arc::new(Mutex::new("node".to_owned())));
+        let (_carrier, _keep) = authenticate(&hub, &flows, "node");
+        // Idle flows that each read while the budget had room, under an eighth of the daemon's
+        // window, and together hold more than all of it: none of them ever met it full.
+        let mut idle = Vec::new();
+        for size in [30 * 1024, 30 * 1024, 10 * 1024] {
+            let (local, user, _closes) = application();
+            let ended = flows.open(LOCAL, local);
+            let (mut reading, mut writing) = tokio::io::split(user);
+            // An exchange first, so the daemon's first segment and its CREDIT are out before the
+            // bytes that stay unacknowledged.
+            writing.write_all(b"hello").await.unwrap();
+            let mut hello = [0; 5];
+            reading.read_exact(&mut hello).await.unwrap();
+            writing.write_all(&payload(size)).await.unwrap();
+            idle.push((ended, reading, writing));
+            for _ in 0..100 {
+                tokio::task::yield_now().await;
+            }
+        }
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+        let (local, user, _closes) = application();
+        let ended = flows.open(LOCAL, local);
+        let sent = payload(500_000);
+        let echoed = super::exchange(user, sent.clone()).await;
+        assert!(echoed == sent, "the active flow stalled or lost bytes");
+        assert_eq!(ended.await.unwrap(), FlowState::Complete);
+        drop(idle);
+    }
+}

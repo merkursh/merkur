@@ -1491,6 +1491,7 @@ item = u8(kind) || u16be(len(body)) || body
 | `0x03` | END | empty | yes |
 | `0x10` | CREDIT | `u64be(delivered) ‖ u32be(window)` | no |
 | `0x11` | RESET | `u32be(code)`: 1 refused, 2 unknown flow, 3 aborted, 4 violation, 5 limit | no |
+| `0x12` | BLOCKED | empty | no |
 
 A direction's offset space is the concatenation of its counted items, each occupying its encoded
 length; record 0 (§13.3) names the offset of the segment's first counted item, and a segment's
@@ -1509,12 +1510,17 @@ violation.
 - **CREDIT** names, for the direction opposite to the record's, the offset its receiver's
   application has written (`delivered`) and how far past it the sender of that direction may go
   (`window`, at least 64 KiB; a smaller value means 64 KiB). That sender's limit is the greatest
-  `delivered + window` it has been given, and never falls. Before any CREDIT each direction may
-  send 256 KiB. A counted item that would end past the limit its receiver granted is a violation,
-  as is a `delivered` above what the end receiving the CREDIT wrote, or one above its last
-  acknowledged offset that is off an item boundary; a `delivered` below that offset is stale and
-  changes nothing. The first record of every segment carries a CREDIT, unless it carries a RESET.
-  A sender keeps at most 64 MiB unacknowledged, whatever window it is granted.
+  `delivered + window` it has been given, and never falls. Before any CREDIT each direction may send
+  256 KiB. A counted item that would end past the limit its receiver granted is a violation, as is a
+  `delivered` above what the end receiving the CREDIT wrote, or one above its last acknowledged
+  offset that is off an item boundary; a `delivered` below that offset is stale and changes nothing.
+  The first record of every segment carries a CREDIT, unless it carries a RESET. A sender keeps at
+  most 64 MiB unacknowledged, whatever window it is granted.
+- **BLOCKED** says the sender's own resource bounds, not the window it was granted, stopped it while
+  it holds unacknowledged items. A sender sends it once per stall: again only after a CREDIT
+  acknowledged more, or as part of a successor segment. A receiver that delivered anything it has
+  not credited answers with a CREDIT at once, and otherwise with its next delivery, rather than
+  waiting for an eighth of its window.
 - **RESET** ends the flow on both ends; nothing after it is read or delivered, it is never
   acknowledged, and its sender keeps nothing to resend. An end that sent one sends it again as
   the first record of every successor segment of the flow, starting at the offset the peer last

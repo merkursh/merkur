@@ -133,6 +133,11 @@ impl FlowHandle {
         self.live.load(Ordering::Acquire) && !self.keys.is_poisoned()
     }
 
+    /// Whether `other` is a handle on this same session's keys.
+    pub fn is_same_session(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.live, &other.live)
+    }
+
     fn with_keys<T>(
         &self,
         use_keys: impl FnOnce(&mut FlowKeys) -> Result<T, FlowError>,

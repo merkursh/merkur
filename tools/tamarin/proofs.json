@@ -247,8 +247,8 @@
         }
       ],
       "followed": {
-        "sha256": "8a8422201c928e834bcac0098d74e8de38a42b6ed8c4354b58a77782474a36eb",
-        "basis": "The dataplane hands tunnel flows to a hub outside the session owner, admits FLOW_RELEASE on tunnel sessions and sends TUNNEL_READY and TUNNEL_SUPERSEDED; the modelled handshake, session authorization and rebind messages are unchanged, and a superseded tunnel peer only loses its lineage"
+        "sha256": "d592bd125fffdf5c640399a53ceb5503badb6ceba96a1675e558484256bcf6ad",
+        "basis": "Adds the client's sans-IO-driven flow table, a BLOCKED flow item inside sealed flow segments and a same-session check on flow handles; the modelled handshake, session authorization and rebind are unchanged"
       }
     },
     "merkur_rebind.spthy": {
@@ -520,8 +520,8 @@
         }
       ],
       "followed": {
-        "sha256": "c9b2da802fa9ea507c89ed05b80c020b2e3de00e197e97a7ad588587c96b3ac3",
-        "basis": "The dataplane hands tunnel flows to a hub outside the session owner, admits FLOW_RELEASE on tunnel sessions and sends TUNNEL_READY and TUNNEL_SUPERSEDED; the modelled handshake, session authorization and rebind messages are unchanged, and a superseded tunnel peer only loses its lineage"
+        "sha256": "9c35eb7225ebec814ea797b97616d1ab837a890e8c3f0254014713e3cc53554c",
+        "basis": "Adds the client's sans-IO-driven flow table, a BLOCKED flow item inside sealed flow segments and a same-session check on flow handles; the modelled handshake, session authorization and rebind are unchanged"
       }
     }
   }

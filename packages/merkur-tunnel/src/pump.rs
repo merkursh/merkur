@@ -86,7 +86,8 @@ struct BudgetState {
     freed: Notify,
 }
 
-/// The least a retained budget can be: one full local read, encoded.
+/// The least a retained budget can be: one full local read, encoded. A budget is passed by at
+/// most one read a running flow, since a read waits for room and is charged what it added.
 pub const RETAINED_BUDGET_FLOOR: u64 = ((4 * DATA_MAX_BYTES) + 4 * ITEM_HEADER_BYTES) as u64;
 
 impl Budget {
@@ -100,14 +101,9 @@ impl Budget {
         }))
     }
 
-    /// Takes exactly `bytes` of the budget, or nothing.
-    fn take(&self, bytes: u64) -> bool {
-        self.0
-            .used
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |used| {
-                (used + bytes <= self.0.bytes).then_some(used + bytes)
-            })
-            .is_ok()
+    /// Whether anything of the budget is left.
+    fn has_room(&self) -> bool {
+        self.0.used.load(Ordering::Acquire) < self.0.bytes
     }
 
     /// Takes up to `bytes` of the budget; returns how many.
@@ -284,11 +280,10 @@ impl Core {
 ///
 /// A daemon keeps a finished flow until the client releases it, and runs it again, with
 /// nothing local, when a successor segment arrives: a run that starts finished owes the peer
-/// one segment when [`Flow::owes_successor`], which resends its RESET or its last CREDIT. Only a
-/// finished flow is run again: a new session or carrier for an open flow is a new [`Route`] on
-/// the running flow's watch. A run that returns an open flow, its route's sender gone, has
-/// dropped what it read and did not yet queue, so that flow is never run again on the same
-/// socket.
+/// one segment when [`Flow::owes_successor`], which resends its RESET or its last CREDIT. A new
+/// session or carrier for a running flow is a new [`Route`] on its watch. A run that returns an
+/// open flow, its route's sender gone, has queued every byte its socket gave it: a client runs a
+/// flow that never sent again, on the same socket, under a fresh id.
 pub async fn run<C, S>(
     id: u64,
     flow: Flow,
@@ -346,20 +341,16 @@ async fn from_local(core: &Core, mut read: impl AsyncRead + Unpin) -> Infallible
         if chunk.is_empty() {
             break;
         }
-        // Read first: an idle socket holds no budget, and a cancelled read leaks none.
+        // A read waits for room in the budget but takes none: an idle socket holds nothing. A
+        // completed read is queued and charged what it added in the same step, so a byte read is
+        // never dropped, and the budget is passed by at most one read a running flow.
+        room_in_budget(core).await;
         match read.read(chunk).await {
             Ok(0) => {
                 core.update(Flow::push_end);
                 break;
             }
-            Ok(read) => {
-                let bytes = chunk.get(..read).unwrap_or_default();
-                let needed = encoded(read);
-                // The reservation is taken and spent in one step, with no wait between.
-                core.until(|_| core.budgets.retained.take(needed).then_some(()))
-                    .await;
-                core.push(bytes, needed);
-            }
+            Ok(read) => core.push(chunk.get(..read).unwrap_or_default(), 0),
             Err(_closed) => {
                 core.update(|flow| flow.reset(ResetCode::Aborted));
                 break;
@@ -369,14 +360,38 @@ async fn from_local(core: &Core, mut read: impl AsyncRead + Unpin) -> Infallible
     pending().await
 }
 
-/// The encoded size of `body` DATA bytes in whole items.
-fn encoded(body: usize) -> u64 {
-    (body + body.div_ceil(DATA_MAX_BYTES) * ITEM_HEADER_BYTES) as u64
-}
-
 enum Opened {
     Record(SegmentId, Vec<u8>),
     Ended(SegmentId),
+}
+
+/// Waits for room in the retained budget. A flow its own end's budget stops tells the peer once
+/// a stall (BLOCKED), so the peer credits what it delivered even below an eighth of its window.
+///
+/// No other flow need be asked: a flow comes here after each read, before it waits on its socket
+/// again, so the flow whose read took the budget past full is the next to find it full, and it
+/// holds the bytes that did it. Every flow waiting on its socket read while there was room, so
+/// once that flow is credited the budget has room again. The two holders that never come here
+/// are credited by other rules: a flow its window stopped, at an eighth of the receiver's window,
+/// and a flow past its END, when the receiver delivers that END.
+async fn room_in_budget(core: &Core) {
+    loop {
+        let changed = core.changed.notified();
+        let freed = core.budgets.retained.0.freed.notified();
+        tokio::pin!(changed, freed);
+        changed.as_mut().enable();
+        freed.as_mut().enable();
+        if core.budgets.retained.has_room() {
+            return;
+        }
+        if core.lock().flow.blocked() {
+            core.changed.notify_waiters();
+        }
+        tokio::select! {
+            () = changed => {}
+            () = freed => {}
+        }
+    }
 }
 
 /// The task reading one inbound segment; dropping it ends the read and refuses the rest.

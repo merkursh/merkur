@@ -34,6 +34,7 @@ const DATA: u8 = 0x02;
 const END: u8 = 0x03;
 const CREDIT: u8 = 0x10;
 const RESET: u8 = 0x11;
+const BLOCKED: u8 = 0x12;
 
 const CONNECT: u8 = 0x01;
 const CREDIT_BODY_BYTES: usize = 12;
@@ -182,6 +183,18 @@ struct Outbound {
     written: u64,
     /// The offset after this direction's END, once queued.
     ended: Option<u64>,
+    /// Whether this end told the peer its own bounds stopped it, since the peer last
+    /// acknowledged anything.
+    blocked: Blocked,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Blocked {
+    No,
+    /// To go with the next record.
+    Due,
+    /// Sent on the current segment; a successor sends it again.
+    Sent,
 }
 
 #[derive(Debug)]
@@ -197,6 +210,8 @@ struct Inbound {
     /// The delivered offset the last CREDIT carried.
     credited: u64,
     credit_due: bool,
+    /// The peer said its own bounds stopped it: the next delivery is credited at once.
+    peer_blocked: bool,
     /// The current inbound segment's number and the offset of its next item.
     segment: Option<(SegmentId, u64)>,
     /// The offset after the peer's END.
@@ -232,6 +247,7 @@ impl Flow {
                 cursor_offset: 0,
                 written: 0,
                 ended: None,
+                blocked: Blocked::No,
             },
             inbound: Inbound {
                 received: 0,
@@ -241,6 +257,7 @@ impl Flow {
                 credited: 0,
                 // The first outbound record tells the peer this end is there.
                 credit_due: true,
+                peer_blocked: false,
                 segment: None,
                 ended: None,
             },
@@ -392,6 +409,9 @@ impl Flow {
         if let Reset::Sent(code) = self.reset {
             self.reset = Reset::Queued(code);
         }
+        if out.blocked == Blocked::Sent {
+            out.blocked = Blocked::Due;
+        }
         self.inbound.credit_due = true;
         out.base
     }
@@ -400,7 +420,9 @@ impl Flow {
     pub fn has_output(&self) -> bool {
         matches!(self.reset, Reset::Queued(_))
             || (self.reset == Reset::None
-                && (self.inbound.credit_due || self.out.next_item_fits().is_some()))
+                && (self.inbound.credit_due
+                    || self.out.blocked == Blocked::Due
+                    || self.out.next_item_fits().is_some()))
     }
 
     /// The current segment's next record plaintext into `out`: a due CREDIT and the queued items
@@ -429,6 +451,10 @@ impl Flow {
                 .granted
                 .max(inbound.delivered.saturating_add(inbound.window));
             inbound.credit_due = false;
+        }
+        if self.out.blocked == Blocked::Due {
+            put_item(out, BLOCKED, &[]);
+            self.out.blocked = Blocked::Sent;
         }
         while let Some(item) = self.out.next_item_fits() {
             if out.len() + item.len() > RECORD_PLAINTEXT_MAX_BYTES {
@@ -495,6 +521,14 @@ impl Flow {
                         break Err(violation);
                     }
                 }
+                BLOCKED if body.is_empty() => {
+                    let inbound = &mut self.inbound;
+                    if inbound.delivered > inbound.credited {
+                        inbound.credit_due = true;
+                    } else {
+                        inbound.peer_blocked = true;
+                    }
+                }
                 RESET => {
                     let code = match decode_reset(body) {
                         Ok(code) => code,
@@ -556,10 +590,27 @@ impl Flow {
         let inbound = &mut self.inbound;
         inbound.delivered = inbound.delivered.max(end.min(inbound.received));
         let behind = inbound.delivered - inbound.credited;
-        if behind > 0 && (behind >= inbound.window / 8 || inbound.ended == Some(inbound.delivered))
+        if behind > 0
+            && (behind >= inbound.window / 8
+                || inbound.ended == Some(inbound.delivered)
+                || inbound.peer_blocked)
         {
             inbound.credit_due = true;
+            inbound.peer_blocked = false;
         }
+    }
+
+    /// This end's own bounds stopped it before the peer's window did. While it holds
+    /// unacknowledged bytes, the peer is told once (BLOCKED), so a receiver that would credit
+    /// only at an eighth of its window credits what it delivered instead. `true` when that
+    /// became due.
+    pub fn blocked(&mut self) -> bool {
+        let out = &mut self.out;
+        if self.reset != Reset::None || out.blocked != Blocked::No || out.acked >= out.end {
+            return false;
+        }
+        out.blocked = Blocked::Due;
+        true
     }
 
     fn credit(&mut self, body: &[u8]) -> Result<(), FlowViolation> {
@@ -587,6 +638,8 @@ impl Flow {
                 return Err(FlowViolation);
             }
             out.acked = delivered;
+            // An acknowledgment ends the stall: a later one is told again.
+            out.blocked = Blocked::No;
             out.acked_index = index;
             // Drop what the current segment has already written past.
             while out.cursor > 0 && out.base < out.acked {
