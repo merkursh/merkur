@@ -1,16 +1,16 @@
 //! The mandatory P-256 half of the daemon identity. Hardware and software
 //! sign exactly the same prehash; no backend identifier selects a verifier.
 
-use hkdf::Hkdf;
 use p256::ecdsa::{
     Signature, SigningKey, VerifyingKey,
     signature::hazmat::{PrehashSigner, PrehashVerifier},
 };
 use p256::elliptic_curve::scalar::IsHigh;
-use sha2::{Digest, Sha256, Sha512};
+use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crate::SessionCryptoError;
+use crate::hybrid::hkdf_sha512;
 
 pub const DAEMON_IDENTITY_P256_PUBLIC_KEY_BYTES: usize = 65;
 pub const DAEMON_IDENTITY_P256_SIGNATURE_BYTES: usize = 64;
@@ -81,7 +81,7 @@ pub struct SoftwareP256SigningKey(SigningKey);
 
 impl SoftwareP256SigningKey {
     pub fn from_seed(seed: &[u8; 32]) -> Result<Self, SessionCryptoError> {
-        let hkdf = Hkdf::<Sha512>::new(None, seed);
+        let hkdf = hkdf_sha512(&[], seed)?;
         let mut candidate = Zeroizing::new([0u8; 32]);
         for counter in 0u32..=u32::MAX {
             hkdf.expand_multi_info(

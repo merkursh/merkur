@@ -30,12 +30,11 @@
 //! within a channel stalls the job and learns nothing. The counter is not on
 //! the wire.
 
-use hkdf::Hkdf;
-use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha512};
 use snow::types::Cipher;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
+use crate::hybrid::hkdf_sha512;
 use crate::{
     BoxHostKey, ML_KEM_CIPHERTEXT_BYTES, ML_KEM_ENCAPS_RANDOM_BYTES, SessionCryptoError,
     SessionServerEncapsulation, box_link::length_prefixed,
@@ -157,9 +156,9 @@ struct Channel {
 }
 
 impl Channel {
-    /// Derives both directions' keys and resolves their ciphers once. The
-    /// pseudorandom key is extracted into a buffer this function wipes, as
-    /// `expand_session_secrets` does; each key is wiped once its cipher holds it.
+    /// Derives both directions' keys and resolves their ciphers once, through
+    /// [`hkdf_sha512`], which wipes what it extracts; each key is wiped once its
+    /// cipher holds it.
     fn new(
         shared_secret: &[u8; 32],
         names: &[u8],
@@ -169,12 +168,7 @@ impl Channel {
         receive_label: &'static [u8],
     ) -> Result<Self, ConnectorChannelError> {
         let ciphertext_digest: [u8; 64] = Sha512::digest(ciphertext).into();
-        let mut extract = <Hmac<Sha512> as Mac>::new_from_slice(KEY_SALT)
-            .map_err(|_invalid_length| SessionCryptoError::Kdf)?;
-        extract.update(shared_secret);
-        let mut prk = Zeroizing::new(<[u8; 64]>::from(extract.finalize().into_bytes()));
-        let hkdf =
-            Hkdf::<Sha512>::from_prk(&*prk).map_err(|_invalid_length| SessionCryptoError::Kdf)?;
+        let hkdf = hkdf_sha512(KEY_SALT, shared_secret)?;
         let cipher = |label: &[u8]| -> Result<Box<dyn Cipher>, ConnectorChannelError> {
             let mut key = Zeroizing::new([0; 32]);
             hkdf.expand_multi_info(&[names, &ciphertext_digest, host_nonce, label], &mut *key)
@@ -184,7 +178,6 @@ impl Channel {
         };
         let send_cipher = cipher(send_label)?;
         let receive_cipher = cipher(receive_label)?;
-        prk.zeroize();
         let mut associated_prefix =
             Vec::with_capacity(AD_DOMAIN.len() + names.len() + CONNECTOR_HOST_NONCE_BYTES);
         associated_prefix.extend_from_slice(AD_DOMAIN);

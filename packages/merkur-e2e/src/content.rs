@@ -11,6 +11,7 @@ use sha2::Sha512;
 use snow::types::Cipher;
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::hybrid::hkdf_sha512;
 use crate::{NoiseError, NoiseTransport, ReplayWindow, transport_cipher};
 
 mod requests;
@@ -255,7 +256,8 @@ fn direction_seed(
     direction: u8,
 ) -> Result<Zeroizing<[u8; 64]>, NoiseError> {
     let mut seed = Zeroizing::new([0; 64]);
-    Hkdf::<Sha512>::new(Some(epoch), key)
+    hkdf_sha512(epoch, key)
+        .map_err(|_| NoiseError::Params)?
         .expand_multi_info(&[SEED_INFO, &[direction]], &mut *seed)
         .map_err(|_| NoiseError::Params)?;
     Ok(seed)

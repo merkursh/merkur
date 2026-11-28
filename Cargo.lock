@@ -341,6 +341,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2f6c7dbe95a6ed67ad9f18e57daf93a2f034c524b99fd2b76d18fdfeb6660aa"
 dependencies = [
  "hybrid-array",
+ "zeroize",
 ]
 
 [[package]]
@@ -942,6 +943,7 @@ dependencies = [
  "const-oid 0.10.3",
  "crypto-common 0.2.2",
  "ctutils",
+ "zeroize",
 ]
 
 [[package]]
@@ -1561,6 +1563,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7b5f8eb2ad728638ea2c7d47a21db23b7b58a72ed6a38256b8a1849f15fbbdf7"
 dependencies = [
  "hmac 0.12.1",
+]
+
+[[package]]
+name = "hkdf"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4aaa26c720c68b866f2c96ef5c1264b3e6f473fe5d4ce61cd44bbe913e553018"
+dependencies = [
+ "hmac 0.13.0",
 ]
 
 [[package]]
@@ -2198,7 +2209,7 @@ dependencies = [
  "aes-gcm",
  "base64 0.23.1",
  "ghash",
- "hkdf",
+ "hkdf 0.12.4",
  "merkur-e2e",
  "polyval",
  "serde",
@@ -2329,14 +2340,14 @@ dependencies = [
  "chacha20poly1305",
  "criterion",
  "getrandom 0.3.4",
- "hkdf",
- "hmac 0.12.1",
+ "hkdf 0.13.0",
+ "hmac 0.13.0",
  "libcrux-ml-dsa",
  "libcrux-ml-kem",
  "p256",
  "poly1305",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.1",
  "snow",
  "subtle",
  "wasm-bindgen-test",
@@ -2855,7 +2866,7 @@ dependencies = [
  "ed25519-dalek",
  "elliptic-curve 0.13.8",
  "generic-array",
- "hkdf",
+ "hkdf 0.12.4",
  "hmac 0.12.1",
  "rand 0.8.8",
  "serde",

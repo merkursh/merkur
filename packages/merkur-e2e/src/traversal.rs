@@ -1,10 +1,11 @@
 //! Purpose-separated authority for native UDP traversal.
 
-use hkdf::Hkdf;
 use hmac::digest::KeyInit;
 use hmac::{Hmac, Mac};
 use sha2::Sha512;
 use zeroize::Zeroizing;
+
+use crate::hybrid::hkdf_sha512;
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct TraversalKey(Zeroizing<[u8; 32]>);
@@ -23,7 +24,7 @@ pub struct CheckKeys {
 
 impl TraversalKey {
     pub fn derive(direct: &[u8; 32], session_id: &str) -> Result<Self, crate::SessionCryptoError> {
-        let hkdf = Hkdf::<Sha512>::new(Some(b"merkur-traversal/root\0"), direct);
+        let hkdf = hkdf_sha512(b"merkur-traversal/root\0", direct)?;
         let mut key = Zeroizing::new([0; 32]);
         hkdf.expand(session_id.as_bytes(), &mut *key)
             .map_err(|_error| crate::SessionCryptoError::Kdf)?;
@@ -58,7 +59,7 @@ impl TraversalKey {
         manifest: u64,
         binding: u64,
     ) -> Result<CheckKeys, crate::SessionCryptoError> {
-        let hkdf = Hkdf::<Sha512>::new(Some(b"merkur-traversal/checks\0"), &*self.0);
+        let hkdf = hkdf_sha512(b"merkur-traversal/checks\0", &*self.0)?;
         let mut context = [0; 24];
         context[..8].copy_from_slice(&client_generation.to_be_bytes());
         context[8..16].copy_from_slice(&manifest.to_be_bytes());

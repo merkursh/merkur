@@ -11,11 +11,11 @@ path = "../../../../../packages/merkur-e2e/src/lib.rs"
 
 [dependencies]
 p256 = { version = "=0.14.0", "default-features" = false, features = ["ecdsa","arithmetic"] }
-hkdf = { version = "=0.12.4", "default-features" = false }
-hmac = { version = "=0.12.1", "default-features" = false }
+hkdf = { version = "=0.13.0", "default-features" = false }
+hmac = { version = "=0.13.0", "default-features" = false, features = ["zeroize"] }
 libcrux-ml-dsa = { version = "=0.0.11", "default-features" = false, features = ["mldsa87"] }
 libcrux-ml-kem = { version = "=0.0.11", "default-features" = false, features = ["mlkem1024"] }
-sha2 = { version = "=0.10.9", "default-features" = false }
+sha2 = { version = "=0.11.1", "default-features" = false, features = ["zeroize"] }
 subtle = { version = "=2.6.1", "default-features" = false }
 snow = { version = "0.10", "default-features" = false, features = ["risky-raw-split"] }
 zeroize = { version = "=1.9.1", "default-features" = false, features = ["alloc"] }

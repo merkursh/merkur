@@ -247,8 +247,8 @@
         }
       ],
       "followed": {
-        "sha256": "22d7daaba300dc3d1fac66fe5f32d3032add73b914696b7ac2760749fe8980a3",
-        "basis": "lib.rs only exports the new connector_channel module; box_link and secret_delivery are not modelled, and no modelled session, rebind or identity code changed"
+        "sha256": "c66ca36d7e3c6d5e41a5ce9c4a0fd842a132d2102df53e1f2c4febab83beb74a",
+        "basis": "Same HKDF-SHA-512 inputs and outputs at every derivation; only the crate versions and the extract helper changed, which the theories do not model"
       }
     },
     "merkur_rebind.spthy": {
@@ -520,8 +520,8 @@
         }
       ],
       "followed": {
-        "sha256": "ac13cc8b3e3974ce73e6b6490c104f43f2fd8a3e2c4c57b108b118f16e936a74",
-        "basis": "lib.rs only exports the new connector_channel module; box_link and secret_delivery are not modelled, and no modelled session, rebind or identity code changed"
+        "sha256": "d734ddd175b435ebed542986353c1ded4044e1dba4d211c09c6d9ffb1deb224a",
+        "basis": "Same HKDF-SHA-512 inputs and outputs at every derivation; only the crate versions and the extract helper changed, which the theories do not model"
       }
     }
   }

@@ -769,7 +769,16 @@ Traffic keys last for the committed Noise generation; authorization renewal does
 them. A carrier rebind performs fresh key agreement. Merkur claims no recovery from a live
 generation's traffic-key disclosure without fresh agreement, and no complete erasure of
 historical process memory: owned buffers are wiped where supported, while Snow, provider
-internals, compiler copies and browser-private storage can retain secret material.
+internals, compiler copies and browser-private storage can retain secret material. Every
+HKDF-Extract in `merkur-e2e` goes through `hkdf_sha512`, which extracts into a buffer it wipes. The
+SHA-512 and HMAC states that absorb a shared secret, and the one an `Hkdf` keeps for expansion,
+wipe themselves on drop (the `zeroize` features of `sha2` and `hmac`). Stack temporaries inside
+those crates are not wiped, and some can recover a key:
+- HMAC's padded key block.
+- Its inner hash. With the extract's salt public, one more SHA-512 turns this hash into the
+  extracted key.
+- HKDF's expansion blocks, which are the derived keys.
+- SHA-512's message schedule.
 An unfinished KEM-bound issuance is never renewed. Recovering after its expiry creates a new
 issuance, nonce, keypair, proof and handshake; terminal authorization denial closes the session.
 An established lineage instead renews its carrier authorization as described below. The in-session direct WebTransport upgrade proves the

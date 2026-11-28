@@ -31,11 +31,11 @@
 //! encapsulation key`. Adding a host needs no new pin; revoking one rotates the
 //! authority and re-certifies the hosts that remain.
 
-use hkdf::Hkdf;
 use libcrux_ml_kem::mlkem1024::{self, MlKem1024Ciphertext, MlKem1024PrivateKey};
 use sha2::{Digest, Sha512};
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::hybrid::hkdf_sha512;
 use crate::{
     DAEMON_IDENTITY_PUBLIC_KEY_BYTES, DAEMON_IDENTITY_SIGNATURE_BYTES,
     DAEMON_IDENTITY_SIGNING_RANDOM_BYTES, DaemonIdentitySigningKey, ML_KEM_CIPHERTEXT_BYTES,
@@ -115,7 +115,7 @@ fn derive_key(
 ) -> Result<Zeroizing<[u8; 32]>, BoxLinkError> {
     let mut key = Zeroizing::new([0; 32]);
     let ciphertext_digest: [u8; 64] = Sha512::digest(ciphertext).into();
-    Hkdf::<Sha512>::new(Some(KEY_SALT), shared_secret)
+    hkdf_sha512(KEY_SALT, shared_secret)?
         .expand_multi_info(&[names, &ciphertext_digest, host_nonce], &mut *key)
         .map_err(|_invalid_length| SessionCryptoError::Kdf)?;
     Ok(key)
@@ -392,6 +392,21 @@ mod tests {
 
     fn host() -> BoxHostKey {
         BoxHostKey::from_seed(&mut [7; ML_KEM_KEYGEN_SEED_BYTES]).unwrap()
+    }
+
+    /// The code key is HKDF-SHA-512 as RFC 5869 defines it, fixed by a vector
+    /// computed apart from this crate (OpenSSL, through Node's `hkdfSync`).
+    #[test]
+    fn the_code_key_is_the_fixed_hkdf_of_its_inputs() {
+        let key = derive_key(
+            &[1; 32],
+            &names("box-1", ORIGIN).unwrap(),
+            &[2; ML_KEM_CIPHERTEXT_BYTES],
+            &[3; BOX_LINK_HOST_NONCE_BYTES],
+        )
+        .unwrap();
+        let hex: String = key.iter().map(|byte| format!("{byte:02x}")).collect();
+        assert_eq!(hex, "ae901c6d2f0b39fb31feba21881631884f7e18c62aeff0e58a032ce3c11ef3b6");
     }
 
     #[test]

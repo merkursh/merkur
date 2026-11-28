@@ -17,13 +17,13 @@
 //! refused, and a delivery sealed for one version cannot be relabelled as
 //! another.
 
-use hkdf::Hkdf;
 use libcrux_ml_kem::mlkem1024::{
     self, MlKem1024Ciphertext, MlKem1024PrivateKey, MlKem1024PublicKey,
 };
 use sha2::{Digest, Sha512};
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::hybrid::hkdf_sha512;
 use crate::{
     ML_KEM_CIPHERTEXT_BYTES, ML_KEM_DECAPSULATION_KEY_BYTES, ML_KEM_ENCAPS_RANDOM_BYTES,
     ML_KEM_ENCAPSULATION_KEY_BYTES, ML_KEM_KEYGEN_SEED_BYTES, SessionCryptoError,
@@ -93,7 +93,7 @@ fn derive_key(
 ) -> Result<Zeroizing<[u8; 32]>, SecretDeliveryError> {
     let mut key = Zeroizing::new([0; 32]);
     let ciphertext_digest: [u8; 64] = Sha512::digest(ciphertext).into();
-    Hkdf::<Sha512>::new(Some(KEY_SALT), shared_secret)
+    hkdf_sha512(KEY_SALT, shared_secret)?
         .expand_multi_info(&[names, &ciphertext_digest], &mut *key)
         .map_err(|_invalid_length| SessionCryptoError::Kdf)?;
     Ok(key)

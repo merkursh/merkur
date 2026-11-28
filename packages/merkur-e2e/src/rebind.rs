@@ -48,7 +48,7 @@
 //! browser out of rebind with a single unauthenticated packet.
 
 use hkdf::Hkdf;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha512};
 use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, Zeroizing};
@@ -251,7 +251,7 @@ pub(crate) fn rebind_mac(
 ) -> Result<[u8; SESSION_REBIND_MAC_BYTES], SessionCryptoError> {
     let key = rebind_mac_key(rebind_secret)?;
     let mut mac =
-        <Hmac<Sha512> as Mac>::new_from_slice(&*key).map_err(|_| SessionCryptoError::Kdf)?;
+        <Hmac<Sha512> as KeyInit>::new_from_slice(&*key).map_err(|_| SessionCryptoError::Kdf)?;
     mac.update(domain);
     mac.update(&(transcript.len() as u64).to_be_bytes());
     mac.update(transcript);

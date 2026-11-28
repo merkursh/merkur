@@ -6,7 +6,8 @@
 //! cannot drift between implementations.
 
 use hkdf::Hkdf;
-use hmac::{Hmac, Mac};
+use hmac::digest::FixedOutput;
+use hmac::{Hmac, KeyInit, Mac};
 use libcrux_ml_dsa::ml_dsa_87::{
     self, MLDSA87Signature, MLDSA87SigningKey, MLDSA87VerificationKey,
 };
@@ -177,7 +178,7 @@ pub fn sha512(message: &[u8]) -> [u8; 64] {
 /// HMAC-SHA-512 for the daemon link approval MAC.
 pub fn hmac_sha512(key: &[u8], message: &[u8]) -> Result<[u8; 64], SessionCryptoError> {
     let mut mac =
-        <Hmac<Sha512> as Mac>::new_from_slice(key).map_err(|_| SessionCryptoError::Kdf)?;
+        <Hmac<Sha512> as KeyInit>::new_from_slice(key).map_err(|_| SessionCryptoError::Kdf)?;
     mac.update(message);
     Ok(mac.finalize().into_bytes().into())
 }
@@ -758,25 +759,34 @@ pub fn derive_session_secrets(
     secrets
 }
 
+/// HKDF-SHA-512 extract, ready to expand: the one way this crate runs
+/// HKDF-Extract (an input that already is a pseudorandom key goes straight to
+/// `Hkdf::from_prk`).
+///
+/// The extract runs here rather than through `Hkdf::new`, whose pseudorandom
+/// key comes back as an array nothing wipes; here it lands in a buffer wiped
+/// before return. The `Hmac` states that absorb `ikm`, and the one the
+/// returned `Hkdf` keeps for expansion, wipe themselves on drop (the `zeroize`
+/// features of `hmac` and `sha2`); the stack temporaries inside those crates
+/// do not (`docs/security.md`). An empty `salt` is RFC 5869's absent salt.
+pub(crate) fn hkdf_sha512(salt: &[u8], ikm: &[u8]) -> Result<Hkdf<Sha512>, SessionCryptoError> {
+    let mut extract =
+        <Hmac<Sha512> as KeyInit>::new_from_slice(salt).map_err(|_| SessionCryptoError::Kdf)?;
+    extract.update(ikm);
+    let mut prk = Zeroizing::new([0u8; 64]);
+    extract.finalize_into((&mut *prk).into());
+    let hkdf = Hkdf::<Sha512>::from_prk(&*prk).map_err(|_| SessionCryptoError::Kdf);
+    prk.zeroize();
+    hkdf
+}
+
 /// Shared expansion for both session-secret producers: the genesis combiner
 /// above and the carrier-rebind combiner in [`crate::rebind`].
-///
-/// HKDF-Extract is performed explicitly rather than through `Hkdf::new` so the
-/// pseudorandom key has an owner that is wiped. `hkdf 0.12.4` keeps its copy
-/// inside an `Hmac` core that does not zeroize on drop, and one of these
-/// outputs now roots a multi-generation rebind chain that outlives the call by
-/// minutes — so the copy this function controls must not be left in freed
-/// memory. The residual inside `Hkdf` is why the pseudorandom key is never
-/// retained for anything beyond this expansion.
 pub(crate) fn expand_session_secrets(
     salt: &[u8; 64],
     ikm: &[u8],
 ) -> Result<SessionBootstrapSecrets, SessionCryptoError> {
-    let mut extract =
-        <Hmac<Sha512> as Mac>::new_from_slice(salt).map_err(|_| SessionCryptoError::Kdf)?;
-    extract.update(ikm);
-    let mut prk = Zeroizing::new(<[u8; 64]>::from(extract.finalize().into_bytes()));
-    let hkdf = Hkdf::<Sha512>::from_prk(&*prk).map_err(|_| SessionCryptoError::Kdf)?;
+    let hkdf = hkdf_sha512(salt, ikm)?;
 
     let mut secrets = SessionBootstrapSecrets {
         bytes: [0u8; SESSION_SECRETS_BYTES],
@@ -789,7 +799,6 @@ pub(crate) fn expand_session_secrets(
         .map_err(|_| SessionCryptoError::Kdf)?;
     hkdf.expand(REBIND_SECRET_INFO, rebind_secret)
         .map_err(|_| SessionCryptoError::Kdf)?;
-    prk.zeroize();
     Ok(secrets)
 }
 
@@ -832,11 +841,7 @@ impl SessionBootstrapSecrets {
         ikm[..96].copy_from_slice(&self.bytes[32..]);
         ikm[96..128].copy_from_slice(&checkpoint.contribution.0);
         ikm[128..].copy_from_slice(&checkpoint.contribution.1);
-        let mut extract =
-            <Hmac<Sha512> as Mac>::new_from_slice(&*salt).map_err(|_| SessionCryptoError::Kdf)?;
-        extract.update(&*ikm);
-        let mut prk = Zeroizing::new(<[u8; 64]>::from(extract.finalize().into_bytes()));
-        let hkdf = Hkdf::<Sha512>::from_prk(&*prk).map_err(|_| SessionCryptoError::Kdf)?;
+        let hkdf = hkdf_sha512(&*salt, &*ikm)?;
         hkdf.expand(
             b"merkur-session/hybrid-direct-upgrade",
             &mut self.bytes[32..64],
@@ -849,7 +854,6 @@ impl SessionBootstrapSecrets {
         .map_err(|_| SessionCryptoError::Kdf)?;
         ikm.zeroize();
         salt.zeroize();
-        prk.zeroize();
         Ok(SessionSecrets { bytes: self.bytes })
     }
 
@@ -1494,5 +1498,40 @@ mod refactor_equivalence {
             .unwrap();
         assert_eq!(&secrets.as_bytes()[64..], &expected_rebind);
         assert_ne!(&secrets.as_bytes()[64..96], secrets.noise_psk());
+    }
+
+    /// `hkdf_sha512` is RFC 5869 HKDF-SHA-512: the crate's own form, and an
+    /// implementation of its own (OpenSSL, through Node's `crypto.hkdfSync`),
+    /// give the same bytes, an empty salt being the absent one.
+    #[test]
+    fn hkdf_sha512_is_rfc_5869() {
+        let expand = |hkdf: &Hkdf<Sha512>, info: &[u8], length: usize| {
+            let mut out = vec![0u8; length];
+            hkdf.expand(info, &mut out).unwrap();
+            out
+        };
+        let salted = hkdf_sha512(b"merkur-box-link\0", &[7; 32]).unwrap();
+        assert_eq!(
+            expand(&salted, b"info", 42),
+            expand(&Hkdf::<Sha512>::new(Some(b"merkur-box-link\0"), &[7; 32]), b"info", 42),
+        );
+        assert_eq!(
+            hex(&expand(&salted, b"info", 42)),
+            "a44d48938e63480a21013943f52864b9d9e5d2028e3b68c1c659a350612fa6247b1e57af4ae03ff74108",
+        );
+        let unsalted = hkdf_sha512(&[], &[0x11; 32]).unwrap();
+        let info = b"merkur-daemon-identity-p256\0";
+        assert_eq!(
+            expand(&unsalted, info, 32),
+            expand(&Hkdf::<Sha512>::new(None, &[0x11; 32]), info, 32),
+        );
+        assert_eq!(
+            hex(&expand(&unsalted, info, 32)),
+            "cdba3c10eb6790de28b4100d5d1f1abdc881b200fde0f865756dca902c9921a8",
+        );
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
     }
 }
