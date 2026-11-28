@@ -468,6 +468,22 @@ fn a_reset_ends_the_flow_on_both_ends_and_nothing_follows_it() {
 }
 
 #[test]
+fn only_its_own_reset_or_a_completion_owes_the_peer_a_successor() {
+    let (mut client, mut daemon) = pair();
+    assert!(!daemon.owes_successor(), "an open flow sends as it goes");
+    let mut at_daemon = Received::default();
+    feed(&mut daemon, 1, &drain(&mut client), &mut at_daemon).unwrap();
+    daemon.reset(ResetCode::Aborted);
+    drain(&mut daemon);
+    assert!(daemon.owes_successor(), "its RESET is sent again");
+    let mut reset = Vec::new();
+    reset_record(ResetCode::Aborted, &mut reset);
+    let mut at_client = Received::default();
+    feed(&mut client, 1, &[reset], &mut at_client).unwrap();
+    assert!(!client.owes_successor(), "a RESET is never answered");
+}
+
+#[test]
 fn a_reset_is_sent_again_on_every_successor_segment() {
     let (mut client, mut daemon) = pair();
     client.push_data(b"payload");

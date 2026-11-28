@@ -2527,6 +2527,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "merkur-tunnel"
+version = "0.1.0"
+dependencies = [
+ "merkur-e2e",
+ "merkur-wire",
+ "tokio",
+ "wtransport",
+]
+
+[[package]]
 name = "merkur-wire"
 version = "0.1.0"
 dependencies = [

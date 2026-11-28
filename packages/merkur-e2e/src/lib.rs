@@ -42,7 +42,7 @@ pub use connector_channel::*;
 pub use content::*;
 pub use flow::{
     FLOW_RECORD_PLAINTEXT_MAX_BYTES, FLOW_START_RECORD_BYTES, FLOW_TAG_BYTES, FlowError,
-    FlowOpener, FlowSealer,
+    FlowHandle, FlowOpener, FlowSealer,
 };
 pub use hybrid::*;
 pub use identity::*;

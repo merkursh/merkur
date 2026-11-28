@@ -1,0 +1,21 @@
+[package]
+name = "merkur-tunnel"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+# One flow's bytes between a local socket and its segments (session-wire-spec §13), the one
+# implementation both ends of a tunnel session link: the dataplane for the flows a client opens,
+# the native client for the flows it opens.
+[dependencies]
+merkur-e2e = { path = "../merkur-e2e" }
+merkur-wire = { path = "../merkur-wire" }
+wtransport = { version = "0.7", features = ["quinn"] }
+tokio = { version = "1", features = ["io-util", "macros", "rt", "sync"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "test-util", "time"] }
+
+[lints]
+workspace = true

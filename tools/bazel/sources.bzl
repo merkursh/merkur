@@ -36,6 +36,7 @@ PACKAGES = [
     "//packages/merkur-stun-protocol",
     "//packages/merkur-trace",
     "//packages/merkur-traversal",
+    "//packages/merkur-tunnel",
     "//packages/merkur-wire",
     "//packages/profile",
     "//packages/protocol",

@@ -1407,10 +1407,11 @@ K_s(seed, flow, s) = Expand(prk = seed, info = "merkur.flow.segment\0" || u64be(
 
 A sender numbers the segments it sends `s = 1, 2, …` across all its flows and allocates `s` just
 before it writes the segment's header, so a number names exactly one key, no key seals twice, and
-the numbers a receiver sees stay close together. `s ≤ 2^64 − 2`: a sender that has used it has
-no further segment, and the session must be replaced by a rebind or a new genesis, whose new
-`epoch` gives every segment new keys. A segment's sealer and opener end with the Noise session
-that keyed them.
+the numbers a receiver sees stay close together. `s ≤ 2^64 − 2`: a sender that has used it has no
+further segment, and the session must be replaced by a rebind or a new genesis, whose new `epoch`
+gives every segment new keys. Every handle on a session's flow keys, and every sealer and opener
+they made, ends with the Noise session that keyed them, and the session's direction seeds are wiped
+when it ends.
 
 A receiver admits a segment number once, through the §7.4 window over `s`, and only after the
 segment's record 0 has opened under `K_s` (§13.3): a header nobody sealed moves nothing. A

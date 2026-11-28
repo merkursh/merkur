@@ -247,8 +247,8 @@
         }
       ],
       "followed": {
-        "sha256": "6b85cf2c5a5a11c9e627f14824e58d468a820afea587e67587e345cfc4e713e2",
-        "basis": "Adds tunnel control message types (TUNNEL_READY, FLOW_RELEASE, TUNNEL_SUPERSEDED) and the sans-IO flow item layer carried inside already-sealed flow segments; the modelled handshake, session authorization and rebind messages are unchanged"
+        "sha256": "1b97349292d646365b00516e850c383bde8b2b74f3d73b00b3c7826c950f1a4f",
+        "basis": "Flow keys become a shareable handle over the same per-session HKDF domain, retired and wiped with the transport, and the flow layer gains owes_successor; the modelled handshake, session authorization and rebind are unchanged"
       }
     },
     "merkur_rebind.spthy": {
@@ -520,8 +520,8 @@
         }
       ],
       "followed": {
-        "sha256": "0c0801d1deb65b26ddd78aff43dd1d422720786540bdab067561d28308a32040",
-        "basis": "Adds tunnel control message types (TUNNEL_READY, FLOW_RELEASE, TUNNEL_SUPERSEDED) and the sans-IO flow item layer carried inside already-sealed flow segments; the modelled handshake, session authorization and rebind messages are unchanged"
+        "sha256": "8b4172e625badcc91609aff67c9fa3512b4a2ac6a0cc3ffd5c7cd55e90786a23",
+        "basis": "Flow keys become a shareable handle over the same per-session HKDF domain, retired and wiped with the transport, and the flow layer gains owes_successor; the modelled handshake, session authorization and rebind are unchanged"
       }
     }
   }

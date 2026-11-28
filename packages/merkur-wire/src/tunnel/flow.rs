@@ -342,6 +342,13 @@ impl Flow {
         self.reset != Reset::None
     }
 
+    /// Whether a finished flow owes the peer a successor segment when one of the peer's arrives:
+    /// its own RESET, which every successor carries again, or the last CREDIT of a complete
+    /// flow. A flow the peer reset owes nothing: a RESET is never answered.
+    pub fn owes_successor(&self) -> bool {
+        matches!(self.reset, Reset::Sent(_)) || self.state() == FlowState::Complete
+    }
+
     /// Whether any segment ever carried this end's items: a client flow that never sent its
     /// OPEN can wait for a daemon that has not heard of it.
     pub fn has_sent(&self) -> bool {

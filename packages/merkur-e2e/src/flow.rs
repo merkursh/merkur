@@ -14,7 +14,7 @@
 //! ordered, and a record's index is its nonce.
 
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
 
@@ -67,12 +67,24 @@ impl std::fmt::Display for FlowError {
 
 impl std::error::Error for FlowError {}
 
-pub(crate) struct FlowDomain {
+/// One Noise session's flow keys, owned by its transport. When the transport drops, every
+/// [`FlowHandle`] it gave out, and every sealer and opener they made, refuses from then on, and
+/// the direction seeds are wiped at once rather than when the last handle goes.
+pub(crate) struct FlowDomain(FlowHandle);
+
+/// The flow keys of one Noise session, for the tasks that carry its flows: cloned freely, and
+/// locked once per segment, never per record.
+#[derive(Clone)]
+pub struct FlowHandle {
+    keys: Arc<Mutex<Option<FlowKeys>>>,
+    live: Arc<AtomicBool>,
+}
+
+struct FlowKeys {
     send: Zeroizing<[u8; 64]>,
     receive: Zeroizing<[u8; 64]>,
     next_segment: u64,
     admitted: ReplayWindow,
-    live: Arc<AtomicBool>,
 }
 
 impl FlowDomain {
@@ -84,45 +96,77 @@ impl FlowDomain {
     ) -> Result<Self, NoiseError> {
         let epoch: [u8; 64] = epoch.try_into().map_err(|_length| NoiseError::Params)?;
         let send_direction = u8::from(!initiator);
-        Ok(Self {
+        let keys = FlowKeys {
             send: direction_seed(send, &epoch, send_direction)?,
             receive: direction_seed(receive, &epoch, send_direction ^ 1)?,
             next_segment: 1,
             admitted: ReplayWindow::default(),
+        };
+        Ok(Self(FlowHandle {
+            keys: Arc::new(Mutex::new(Some(keys))),
             live: Arc::new(AtomicBool::new(true)),
-        })
+        }))
+    }
+
+    pub(crate) fn handle(&self) -> FlowHandle {
+        self.0.clone()
     }
 }
 
 impl Drop for FlowDomain {
     fn drop(&mut self) {
-        self.live.store(false, Ordering::Release);
+        self.0.live.store(false, Ordering::Release);
+        // A panic while the lock was held leaves the keys as they were: wipe them all the same.
+        let keys = match self.0.keys.lock() {
+            Ok(mut keys) => keys.take(),
+            Err(poisoned) => poisoned.into_inner().take(),
+        };
+        drop(keys);
     }
 }
 
-impl NoiseTransport {
+impl FlowHandle {
+    /// Whether the session that keyed these flows is still the one in place: false from the
+    /// moment its transport dropped, or once a panic poisoned the keys, which every call then
+    /// refuses.
+    pub fn is_live(&self) -> bool {
+        self.live.load(Ordering::Acquire) && !self.keys.is_poisoned()
+    }
+
+    fn with_keys<T>(
+        &self,
+        use_keys: impl FnOnce(&mut FlowKeys) -> Result<T, FlowError>,
+    ) -> Result<T, FlowError> {
+        if !self.live.load(Ordering::Acquire) {
+            return Err(FlowError::Retired);
+        }
+        let mut keys = self.keys.lock().map_err(|_poisoned| FlowError::Retired)?;
+        use_keys(keys.as_mut().ok_or(FlowError::Retired)?)
+    }
+
     /// A new segment of `flow` in this side's direction, under a segment number no other
     /// sealer of this session has had. Allocate it just before its header is written, so the
     /// numbers a receiver sees stay close together.
-    pub fn flow_sealer(&mut self, flow: u64) -> Result<FlowSealer, FlowError> {
-        let domain = &mut self.flow;
-        let segment = domain.next_segment;
-        let next = segment.checked_add(1).ok_or(FlowError::Exhausted)?;
-        let cipher = segment_cipher(&domain.send, flow, segment)?;
-        domain.next_segment = next;
-        Ok(FlowSealer {
-            cipher,
-            segment,
-            next: 0,
-            live: Arc::clone(&domain.live),
+    pub fn sealer(&self, flow: u64) -> Result<FlowSealer, FlowError> {
+        self.with_keys(|keys| {
+            let segment = keys.next_segment;
+            let next = segment.checked_add(1).ok_or(FlowError::Exhausted)?;
+            let cipher = segment_cipher(&keys.send, flow, segment)?;
+            keys.next_segment = next;
+            Ok(FlowSealer {
+                cipher,
+                segment,
+                next: 0,
+                live: Arc::clone(&self.live),
+            })
         })
     }
 
     /// Admits the peer's segment `segment` of `flow` by opening its record 0, the segment's
     /// start offset: the number is consumed only once that record authenticates under its key
     /// and holds exactly an offset. Returns the opener, at record 1, and the offset.
-    pub fn flow_opener(
-        &mut self,
+    pub fn opener(
+        &self,
         flow: u64,
         segment: u64,
         first: &[u8],
@@ -130,24 +174,32 @@ impl NoiseTransport {
         if segment == 0 || first.len() != FLOW_START_RECORD_BYTES {
             return Err(FlowError::Invalid);
         }
-        let domain = &mut self.flow;
-        if !domain.admitted.check(segment) {
-            return Err(FlowError::Replay);
-        }
-        let mut opener = FlowOpener {
-            cipher: segment_cipher(&domain.receive, flow, segment)?,
-            next: 0,
-            dead: false,
-            live: Arc::clone(&domain.live),
-        };
-        let mut out = [0; FLOW_START_RECORD_BYTES];
-        let opened = opener.open_into(first, &mut out)?;
-        let Some(offset) = out.first_chunk::<8>().filter(|_| opened == 8) else {
-            return Err(FlowError::Invalid);
-        };
-        let offset = u64::from_be_bytes(*offset);
-        domain.admitted.advance(segment);
-        Ok((opener, offset))
+        self.with_keys(|keys| {
+            if !keys.admitted.check(segment) {
+                return Err(FlowError::Replay);
+            }
+            let mut opener = FlowOpener {
+                cipher: segment_cipher(&keys.receive, flow, segment)?,
+                next: 0,
+                dead: false,
+                live: Arc::clone(&self.live),
+            };
+            let mut out = [0; FLOW_START_RECORD_BYTES];
+            let opened = opener.open_into(first, &mut out)?;
+            let Some(offset) = out.first_chunk::<8>().filter(|_| opened == 8) else {
+                return Err(FlowError::Invalid);
+            };
+            let offset = u64::from_be_bytes(*offset);
+            keys.admitted.advance(segment);
+            Ok((opener, offset))
+        })
+    }
+}
+
+impl NoiseTransport {
+    /// This session's flow keys, for the tasks that carry its flows.
+    pub fn flows(&self) -> FlowHandle {
+        self.flow.handle()
     }
 }
 

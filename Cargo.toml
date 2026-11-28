@@ -26,6 +26,7 @@ members = [
   "packages/merkur-image-worker",
   "packages/merkur-identity-seal",
   "packages/merkur-trace",
+  "packages/merkur-tunnel",
   "packages/term-wasm",
   "packages/vte-patch"
 ]
