@@ -1242,12 +1242,27 @@ reaches the terminal: the dataplane schedules it no snapshot, display work, dige
 terminal events, `merkur open` requests, prompt anchor, input-routing word or geometry state, its
 Noise transport seals nothing on the PTY or display channels, it drops the session's PTY and
 display-acknowledgement frames, and its control lane admits only heartbeat pings and pongs,
-disconnects, transport hints, upgrade acknowledgements and carrier announcements. A node never
+disconnects, transport hints, upgrade acknowledgements, carrier announcements and flow
+releases. A node never
 changes purpose: an authentication whose node holds a peer of the other purpose is refused, and a
 resume answers `lineage_held` only for a lineage of the requested purpose. A tunnel peer is retained across a
 carrier loss once its genesis opened a rebind lineage, where a terminal peer needs an initialized
 display cache. The purpose grants nothing: both purposes authorize the same delegation for the
 same machine, which is why it rides the server's offer and not the capability.
+
+A tunnel session carries flows (`session-wire-spec.md` §13): forwarded connections to loopback
+TCP listeners on the daemon's machine. The dataplane's tunnel hub (`merkur_tunnel::daemon`, run
+by `apps/daemon/dataplane/src/tunnel.rs`) owns them, and nothing a flow carries passes through
+the session owner. When a tunnel session's Noise transport installs, the owner authenticates it
+with the hub, which supersedes the delegation's earlier tunnel session (its keys admit nothing more, and it is
+sent `TUNNEL_SUPERSEDED`, on which its client disconnects it) and takes the session's
+`TUNNEL_READY`, its first CTRL message, sent on every interactive edge carrier the authentication
+links. Flow segments ride the interactive edge carrier: its reliable
+acceptor hands every `0x48` stream to the hub as it reads the preface, and each flow's daemon
+segments follow the carrier of its newest client segment. The hub holds every flow it accepted
+until the client's `FLOW_RELEASE`, and closes a flow's TCP connection cleanly only when both its
+directions ended, aborting it (RST) otherwise. Its flows share 256 MiB kept for resending and 256
+MiB of windows granted past the 256 KiB every running flow is granted at its start.
 
 ## Logical Channels
 

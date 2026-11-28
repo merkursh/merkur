@@ -2312,6 +2312,7 @@ dependencies = [
  "merkur-stun-protocol",
  "merkur-trace",
  "merkur-traversal",
+ "merkur-tunnel",
  "merkur-wire",
  "netdev",
  "portable-pty",

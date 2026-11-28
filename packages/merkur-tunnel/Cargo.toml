@@ -12,7 +12,7 @@ publish = false
 merkur-e2e = { path = "../merkur-e2e" }
 merkur-wire = { path = "../merkur-wire" }
 wtransport = { version = "0.7", features = ["quinn"] }
-tokio = { version = "1", features = ["io-util", "macros", "rt", "sync"] }
+tokio = { version = "1", features = ["io-util", "macros", "rt", "sync", "time"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "test-util", "time"] }

@@ -411,6 +411,8 @@ fn only_a_record_whose_first_counted_item_is_a_valid_open_is_a_genesis() {
     let mut reset = Vec::new();
     reset_record(ResetCode::UnknownFlow, &mut reset);
     assert_eq!(genesis_target(&reset), None, "a RESET is never a genesis");
+    assert!(super::starts_with_reset(&reset));
+    assert!(!super::starts_with_reset(&genesis[0]));
     assert_eq!(genesis_target(&[]), None);
     assert_eq!(genesis_target(&[0x10, 0, 12]), None, "a truncated CREDIT");
     let mut wide = genesis[0].clone();

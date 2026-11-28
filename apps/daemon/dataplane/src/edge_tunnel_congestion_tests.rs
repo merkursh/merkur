@@ -34,6 +34,7 @@ async fn successor_source_discards_partial_and_late_streams_without_closing_daem
                     generation: 1,
                     lane: EdgeLane::Signaling,
                 },
+                tunnels: crate::tunnel::hub(),
             },
             EdgeLane::Signaling,
         ));

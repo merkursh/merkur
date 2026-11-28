@@ -51,6 +51,10 @@ impl Carrier for Arc<Connection> {
         }
     }
 
+    fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(self, other)
+    }
+
     fn window(&self) -> u32 {
         let cwnd = self.quic_connection().delivery_state().cwnd;
         u32::try_from(cwnd.saturating_mul(2))

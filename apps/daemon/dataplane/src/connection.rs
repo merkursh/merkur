@@ -2983,6 +2983,9 @@ pub struct PeerDisplayState {
     /// the authentication that binds the session (`splice_resumed_peer`). A tunnel peer reaches
     /// only flows: no display, input, geometry or terminal events, in or out.
     pub(crate) purpose: merkur_wire::tunnel::SessionPurpose,
+    /// A tunnel session's `TUNNEL_READY`, taken when its Noise transport installed and sent as
+    /// its first CTRL message on every interactive carrier that authentication links.
+    pub(crate) tunnel_ready: Option<merkur_wire::tunnel::TunnelReady>,
     pub(crate) pending_identity_signature:
         Option<Box<crate::session::auth_flow::PendingIdentitySignature>>,
     /// Anchor generation last delivered to this peer, so an unchanged prompt
@@ -3620,6 +3623,7 @@ impl PeerDisplayState {
             authenticated: false,
             // Unread until an authentication sets it with `authenticated`.
             purpose: merkur_wire::tunnel::SessionPurpose::Terminal,
+            tunnel_ready: None,
             pending_identity_signature: None,
             last_editor_anchor_generation: 0,
             input_routing_sent: None,

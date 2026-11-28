@@ -247,8 +247,8 @@
         }
       ],
       "followed": {
-        "sha256": "1b97349292d646365b00516e850c383bde8b2b74f3d73b00b3c7826c950f1a4f",
-        "basis": "Flow keys become a shareable handle over the same per-session HKDF domain, retired and wiped with the transport, and the flow layer gains owes_successor; the modelled handshake, session authorization and rebind are unchanged"
+        "sha256": "8a8422201c928e834bcac0098d74e8de38a42b6ed8c4354b58a77782474a36eb",
+        "basis": "The dataplane hands tunnel flows to a hub outside the session owner, admits FLOW_RELEASE on tunnel sessions and sends TUNNEL_READY and TUNNEL_SUPERSEDED; the modelled handshake, session authorization and rebind messages are unchanged, and a superseded tunnel peer only loses its lineage"
       }
     },
     "merkur_rebind.spthy": {
@@ -520,8 +520,8 @@
         }
       ],
       "followed": {
-        "sha256": "8b4172e625badcc91609aff67c9fa3512b4a2ac6a0cc3ffd5c7cd55e90786a23",
-        "basis": "Flow keys become a shareable handle over the same per-session HKDF domain, retired and wiped with the transport, and the flow layer gains owes_successor; the modelled handshake, session authorization and rebind are unchanged"
+        "sha256": "c9b2da802fa9ea507c89ed05b80c020b2e3de00e197e97a7ad588587c96b3ac3",
+        "basis": "The dataplane hands tunnel flows to a hub outside the session owner, admits FLOW_RELEASE on tunnel sessions and sends TUNNEL_READY and TUNNEL_SUPERSEDED; the modelled handshake, session authorization and rebind messages are unchanged, and a superseded tunnel peer only loses its lineage"
       }
     }
   }

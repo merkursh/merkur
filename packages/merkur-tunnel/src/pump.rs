@@ -53,6 +53,8 @@ pub trait Carrier: Clone + Send + Sync {
     fn open(&self) -> impl Future<Output = io::Result<Self::Sink>> + Send;
     /// The window this end would grant a flow whose segments ride this carrier.
     fn window(&self) -> u32;
+    /// Whether `other` is this same connection.
+    fn same(&self, other: &Self) -> bool;
 }
 
 /// Where a flow's outbound segments go: the session whose keys seal them, and the carrier they
@@ -276,7 +278,9 @@ impl Core {
 /// Runs flow `id` between `local` and its segments until it is complete or reset on this end
 /// and nothing is left to send, and hands the flow back. Segments the peer opens arrive on
 /// `inbound`; outbound segments follow `route`, and a route whose sender is gone ends the run
-/// where the flow stands. The flow holds its shares of `budgets` while it runs.
+/// where the flow stands. The flow holds its shares of `budgets` while it runs. The caller keeps
+/// the local socket: after the run it closes it cleanly when [`Flow::ends_exchanged`], and
+/// aborts it otherwise, so a reset is never taken for a clean end.
 ///
 /// A daemon keeps a finished flow until the client releases it, and runs it again, with
 /// nothing local, when a successor segment arrives: a run that starts finished owes the peer
@@ -289,8 +293,8 @@ pub async fn run<C, S>(
     id: u64,
     flow: Flow,
     local: (
-        impl AsyncRead + Unpin + Send,
-        impl AsyncWrite + Unpin + Send,
+        &mut (impl AsyncRead + Unpin + Send),
+        &mut (impl AsyncWrite + Unpin + Send),
     ),
     inbound: &mut mpsc::Receiver<Inbound<S>>,
     route: &mut watch::Receiver<Option<Route<C>>>,

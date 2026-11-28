@@ -325,15 +325,21 @@ impl Flow {
     /// retained is sent again. A flow whose two ENDs were both exchanged, this end's written and
     /// the peer's delivered, has nothing left to abandon, and stays as it is.
     pub fn reset(&mut self, code: ResetCode) {
-        let ends_exchanged = self.out.ended.is_some_and(|end| self.out.written >= end)
-            && self
-                .inbound
-                .ended
-                .is_some_and(|end| self.inbound.delivered >= end);
-        if self.reset == Reset::None && self.state() == FlowState::Open && !ends_exchanged {
+        if self.reset == Reset::None && self.state() == FlowState::Open && !self.ends_exchanged() {
             self.reset = Reset::Queued(code);
             self.out.release();
         }
+    }
+
+    /// Whether both ENDs were exchanged, this end's written and the peer's delivered, with no
+    /// RESET either way: both directions of the application's socket ended cleanly.
+    pub fn ends_exchanged(&self) -> bool {
+        !matches!(self.reset, Reset::Sent(_) | Reset::Received(_))
+            && self.out.ended.is_some_and(|end| self.out.written >= end)
+            && self
+                .inbound
+                .ended
+                .is_some_and(|end| self.inbound.delivered >= end)
     }
 
     /// Whether either end reset the flow, its RESET sent, received or still queued: nothing is
@@ -653,6 +659,11 @@ pub fn genesis_target(mut record: &[u8]) -> Option<Target> {
         }
     }
     None
+}
+
+/// Whether a record's first item is a RESET: such a record is never answered (§13.6).
+pub fn starts_with_reset(record: &[u8]) -> bool {
+    record.first() == Some(&RESET)
 }
 
 fn put_item(out: &mut Vec<u8>, kind: u8, body: &[u8]) {

@@ -174,6 +174,10 @@ impl Carrier for MemCarrier {
     fn window(&self) -> u32 {
         1 << 20
     }
+
+    fn same(&self, other: &Self) -> bool {
+        self.streams.same_channel(&other.streams)
+    }
 }
 
 /// A connection: each side's carrier, and the streams each side accepts.
@@ -369,10 +373,11 @@ fn start_with(target: impl FnOnce(DuplexStream)) -> Ends {
     let client = {
         let budgets = budgets.clone();
         tokio::spawn(async move {
+            let (mut local_read, mut local_write) = tokio::io::split(client_local);
             run(
                 FLOW,
                 flow,
-                tokio::io::split(client_local),
+                (&mut local_read, &mut local_write),
                 &mut client_segments,
                 &mut client_routes,
                 &budgets,
@@ -383,10 +388,11 @@ fn start_with(target: impl FnOnce(DuplexStream)) -> Ends {
     let daemon = {
         let budgets = budgets.clone();
         tokio::spawn(async move {
+            let (mut local_read, mut local_write) = tokio::io::split(daemon_local);
             run(
                 FLOW,
                 Flow::accept(),
-                tokio::io::split(daemon_local),
+                (&mut local_read, &mut local_write),
                 &mut daemon_segments,
                 &mut daemon_routes,
                 &budgets,
@@ -529,10 +535,11 @@ async fn a_finished_flow_run_again_resends_its_reset_on_one_segment() {
     }));
     let budgets = Budgets::new(1 << 20, 1 << 20);
     let (local, _peer) = duplex(64);
+    let (mut local_read, mut local_write) = tokio::io::split(local);
     let flow = run(
         FLOW,
         flow,
-        tokio::io::split(local),
+        (&mut local_read, &mut local_write),
         &mut segments,
         &mut routes,
         &budgets,
@@ -618,10 +625,11 @@ async fn a_last_reset_cut_short_by_a_new_route_is_sent_on_the_next_segment() {
     let running = {
         let budgets = budgets.clone();
         tokio::spawn(async move {
+            let (mut local_read, mut local_write) = tokio::io::split(local);
             run(
                 FLOW,
                 flow,
-                tokio::io::split(local),
+                (&mut local_read, &mut local_write),
                 &mut segments,
                 &mut routes,
                 &budgets,
@@ -662,4 +670,369 @@ async fn a_last_reset_cut_short_by_a_new_route_is_sent_on_the_next_segment() {
         [0x11, 0, 4, 0, 0, 0, 1],
         "RESET, refused"
     );
+}
+
+mod hub {
+    //! The daemon's hub over in-memory carriers, a client's pumps on the other side.
+
+    use std::collections::HashMap;
+    use std::io;
+    use std::net::Ipv4Addr;
+    use std::sync::{Arc, Mutex};
+
+    use merkur_e2e::{FlowHandle, NoiseTransport};
+    use merkur_wire::tunnel::FlowSet;
+    use merkur_wire::tunnel::flow::{Flow, FlowState, ResetCode, SegmentId, Target};
+    use tokio::io::{AsyncReadExt, DuplexStream, ReadHalf, WriteHalf, duplex};
+    use tokio::sync::{mpsc, watch};
+    use tokio::task::JoinHandle;
+
+    use super::{MemCarrier, MemSource, connection, echo, exchange, payload, sessions};
+    use crate::daemon::{Connector, Hub};
+    use crate::segment::{FLOW_SEGMENT_PREFIX, read_header};
+    use crate::{Budgets, Inbound, Route, run};
+
+    /// Each flow reaches an echo of its own; with `refuse` every target is unreachable. Each
+    /// close is recorded: `true` for a clean one, `false` for an abort.
+    #[derive(Clone)]
+    struct Echoes {
+        refuse: bool,
+        closes: Arc<Mutex<Vec<bool>>>,
+    }
+
+    impl Connector for Echoes {
+        type Read = ReadHalf<DuplexStream>;
+        type Write = WriteHalf<DuplexStream>;
+
+        async fn connect(&self, _target: Target) -> io::Result<(Self::Read, Self::Write)> {
+            if self.refuse {
+                return Err(io::Error::from(io::ErrorKind::ConnectionRefused));
+            }
+            let (local, target) = duplex(256 * 1024);
+            echo(target);
+            Ok(tokio::io::split(local))
+        }
+
+        fn close(&self, _local: (Self::Read, Self::Write), clean: bool) {
+            self.closes.lock().unwrap().push(clean);
+        }
+    }
+
+    type DaemonHub = Hub<MemCarrier, MemSource, Echoes>;
+    type Flows = Arc<Mutex<HashMap<u64, mpsc::Sender<Inbound<MemSource>>>>>;
+
+    const DELEGATION: &str = "delegation";
+
+    /// The client's side of one tunnel session: its keys, its carrier to the daemon, and its
+    /// flows by id, to which its intake hands every daemon segment.
+    struct Client {
+        keys: FlowHandle,
+        carrier: MemCarrier,
+        flows: Flows,
+        budgets: Budgets,
+        _sessions: (NoiseTransport, NoiseTransport),
+    }
+
+    /// Authenticates a tunnel session of `DELEGATION` as `node` at `hub`, over a new
+    /// connection whose daemon side hands every flow segment to the hub.
+    fn session(hub: &DaemonHub, node: &str) -> (Client, crate::daemon::Authenticated) {
+        let (client_session, daemon_session) = sessions();
+        let authenticated =
+            hub.authenticate(node.into(), DELEGATION.into(), daemon_session.flows());
+        let ((client_carrier, mut at_client), (daemon_carrier, mut at_daemon)) = connection();
+        let daemon = hub.clone();
+        let node: Arc<str> = node.into();
+        tokio::spawn(async move {
+            while let Some(mut source) = at_daemon.recv().await {
+                let mut prefix = [0];
+                if source.read_exact(&mut prefix).await.is_ok() && prefix == [FLOW_SEGMENT_PREFIX] {
+                    daemon.intake(Arc::clone(&node), daemon_carrier.clone(), source);
+                }
+            }
+        });
+        let flows: Flows = Arc::default();
+        let keys = client_session.flows();
+        {
+            let (flows, keys) = (Arc::clone(&flows), keys.clone());
+            tokio::spawn(async move {
+                while let Some(mut source) = at_client.recv().await {
+                    let mut prefix = [0];
+                    if source.read_exact(&mut prefix).await.is_err() {
+                        continue;
+                    }
+                    let Ok(header) = read_header(&mut source).await else {
+                        continue;
+                    };
+                    let Ok((opener, offset)) =
+                        keys.opener(header.flow, header.segment, &header.first)
+                    else {
+                        continue;
+                    };
+                    let flow = flows.lock().unwrap().get(&header.flow).cloned();
+                    if let Some(flow) = flow {
+                        let segment = Inbound {
+                            segment: SegmentId {
+                                session: 0,
+                                number: header.segment,
+                            },
+                            opener,
+                            offset,
+                            source,
+                            opened: None,
+                        };
+                        let _gone = flow.send(segment).await;
+                    }
+                }
+            });
+        }
+        let client = Client {
+            keys,
+            carrier: client_carrier,
+            flows,
+            budgets: Budgets::new(8 << 20, 16 << 20),
+            _sessions: (client_session, daemon_session),
+        };
+        (client, authenticated)
+    }
+
+    /// Runs client flow `id` over `client`: its task, its application socket and the sender of
+    /// its route.
+    fn open(
+        client: &Client,
+        id: u64,
+    ) -> (
+        JoinHandle<Flow>,
+        DuplexStream,
+        watch::Sender<Option<Route<MemCarrier>>>,
+    ) {
+        let (application, local) = duplex(256 * 1024);
+        let (inbound, mut segments) = mpsc::channel(8);
+        client.flows.lock().unwrap().insert(id, inbound);
+        let (routes, mut route) = watch::channel(Some(Route {
+            flows: client.keys.clone(),
+            carrier: client.carrier.clone(),
+        }));
+        let budgets = client.budgets.clone();
+        let flow = Flow::open(Target::Connect {
+            address: Ipv4Addr::LOCALHOST.into(),
+            port: 80,
+        });
+        let task = tokio::spawn(async move {
+            let (mut local_read, mut local_write) = tokio::io::split(local);
+            run(
+                id,
+                flow,
+                (&mut local_read, &mut local_write),
+                &mut segments,
+                &mut route,
+                &budgets,
+            )
+            .await
+        });
+        (task, application, routes)
+    }
+
+    fn hub(refuse: bool) -> DaemonHub {
+        hub_closing(refuse).0
+    }
+
+    /// A hub, and the record of how its targets were closed.
+    fn hub_closing(refuse: bool) -> (DaemonHub, Arc<Mutex<Vec<bool>>>) {
+        let closes = Arc::<Mutex<Vec<bool>>>::default();
+        let echoes = Echoes {
+            refuse,
+            closes: Arc::clone(&closes),
+        };
+        (Hub::new(Budgets::new(8 << 20, 16 << 20), echoes), closes)
+    }
+
+    #[tokio::test]
+    async fn a_flow_through_the_hub_echoes_completes_and_is_held_until_released() {
+        let (hub, closes) = hub_closing(false);
+        let (client, ready) = session(&hub, "node");
+        assert!(ready.superseded.is_empty() && ready.ready.held.flows().is_empty());
+        let (task, application, _route) = open(&client, 7);
+        let sent = payload(700_000);
+        assert!(exchange(application, sent.clone()).await == sent);
+        assert_eq!(task.await.unwrap().state(), FlowState::Complete);
+        assert_eq!(
+            hub.held(DELEGATION).flows(),
+            [7],
+            "held until the client releases it"
+        );
+        hub.release("node", &FlowSet::new(vec![7, 99]).unwrap());
+        assert!(
+            hub.held(DELEGATION).flows().is_empty(),
+            "an unknown id is ignored"
+        );
+        assert_eq!(
+            *closes.lock().unwrap(),
+            [true],
+            "a complete flow closes its target cleanly"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_open_flow_released_aborts_its_target_rather_than_ending_it() {
+        let (hub, closes) = hub_closing(false);
+        let (client, _ready) = session(&hub, "node");
+        let (_task, application, _route) = open(&client, 7);
+        let (_reading, mut writing) = tokio::io::split(application);
+        tokio::io::AsyncWriteExt::write_all(&mut writing, b"half a request")
+            .await
+            .unwrap();
+        while hub.held(DELEGATION).flows().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        hub.release("node", &FlowSet::new(vec![7]).unwrap());
+        while closes.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            *closes.lock().unwrap(),
+            [false],
+            "a cut-short flow is no clean end"
+        );
+    }
+
+    #[tokio::test]
+    async fn flows_opened_together_are_both_created_whatever_order_they_arrive_in() {
+        let hub = hub(false);
+        let (client, _ready) = session(&hub, "node");
+        // The later id opens first, so its genesis arrives first.
+        let (later, later_application, _later_route) = open(&client, 12);
+        tokio::task::yield_now().await;
+        let (earlier, earlier_application, _earlier_route) = open(&client, 11);
+        let (a, b) = tokio::join!(
+            exchange(later_application, payload(50_000)),
+            exchange(earlier_application, payload(60_000)),
+        );
+        assert_eq!((a.len(), b.len()), (50_000, 60_000));
+        assert_eq!(later.await.unwrap().state(), FlowState::Complete);
+        assert_eq!(earlier.await.unwrap().state(), FlowState::Complete);
+        assert_eq!(hub.held(DELEGATION).flows(), [11, 12]);
+    }
+
+    #[tokio::test]
+    async fn a_released_flows_successor_is_answered_as_unknown() {
+        let hub = hub(false);
+        let (client, _ready) = session(&hub, "node");
+        let (task, application, route) = open(&client, 7);
+        let (_reading, mut writing) = tokio::io::split(application);
+        tokio::io::AsyncWriteExt::write_all(&mut writing, b"held open")
+            .await
+            .unwrap();
+        while hub.held(DELEGATION).flows().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        hub.release("node", &FlowSet::new(vec![7]).unwrap());
+        // The client moves the flow to a new segment, which the daemon no longer holds.
+        route.send_modify(|_| {});
+        assert_eq!(
+            task.await.unwrap().state(),
+            FlowState::Reset(ResetCode::UnknownFlow)
+        );
+        drop(writing);
+    }
+
+    #[tokio::test]
+    async fn a_superseded_sessions_genesis_creates_nothing() {
+        let hub = hub(false);
+        let (earlier, _ready) = session(&hub, "earlier");
+        let (_later, ready) = session(&hub, "later");
+        assert_eq!(ready.superseded, [Arc::<str>::from("earlier")]);
+        let (task, application, route) = open(&earlier, 7);
+        let (_reading, _writing) = tokio::io::split(application);
+        // The earlier session's keys no longer admit anything: its segments are stopped
+        // unanswered, and the daemon retires that session, telling its client it was superseded.
+        for _ in 0..200 {
+            tokio::task::yield_now().await;
+        }
+        assert!(hub.held(DELEGATION).flows().is_empty());
+        drop(route);
+        assert_eq!(
+            task.await.unwrap().state(),
+            FlowState::Open,
+            "it ends where it stood"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reset_for_a_flow_the_daemon_does_not_hold_is_never_answered() {
+        use crate::Carrier;
+        use merkur_e2e::{FLOW_START_RECORD_BYTES, FLOW_TAG_BYTES};
+        use tokio::io::AsyncWriteExt;
+        let hub = hub(false);
+        let (client, _ready) = session(&hub, "node");
+        // Any daemon segment for flow 9 would land here.
+        let (answers, mut answered) = mpsc::channel(1);
+        client.flows.lock().unwrap().insert(9, answers);
+        let mut sealer = client.keys.sealer(9).unwrap();
+        let mut first = [0; FLOW_START_RECORD_BYTES];
+        sealer.seal_start(0, &mut first).unwrap();
+        let mut reset = Vec::new();
+        merkur_wire::tunnel::flow::reset_record(ResetCode::Aborted, &mut reset);
+        let mut record = vec![0; 2 + reset.len() + FLOW_TAG_BYTES];
+        let written = sealer.seal_into(&reset, &mut record[2..]).unwrap();
+        record[..2].copy_from_slice(&u16::try_from(written).unwrap().to_be_bytes());
+        let mut sink = client.carrier.open().await.unwrap();
+        sink.write_all(&crate::segment::encode_header(9, sealer.segment(), &first))
+            .await
+            .unwrap();
+        sink.write_all(&record).await.unwrap();
+        sink.shutdown().await.unwrap();
+        for _ in 0..200 {
+            tokio::task::yield_now().await;
+        }
+        assert!(answered.try_recv().is_err(), "a RESET was answered");
+        assert!(hub.held(DELEGATION).flows().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_superseded_session_releases_none_of_its_successors_flows() {
+        let hub = hub(false);
+        let (_earlier, _ready) = session(&hub, "earlier");
+        let (later, _ready) = session(&hub, "later");
+        let (task, application, _route) = open(&later, 7);
+        assert_eq!(exchange(application, payload(1000)).await.len(), 1000);
+        task.await.unwrap();
+        hub.release("earlier", &FlowSet::new(vec![7]).unwrap());
+        assert_eq!(
+            hub.held(DELEGATION).flows(),
+            [7],
+            "the superseded node released it"
+        );
+        hub.release("later", &FlowSet::new(vec![7]).unwrap());
+        assert!(hub.held(DELEGATION).flows().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_target_that_cannot_be_reached_is_refused() {
+        let hub = hub(true);
+        let (client, _ready) = session(&hub, "node");
+        let (task, application, _route) = open(&client, 7);
+        let (_reading, _writing) = tokio::io::split(application);
+        assert_eq!(
+            task.await.unwrap().state(),
+            FlowState::Reset(ResetCode::Refused)
+        );
+        assert_eq!(
+            hub.held(DELEGATION).flows(),
+            [7],
+            "a refused flow is held too"
+        );
+    }
+
+    #[tokio::test]
+    async fn tunnel_ready_names_what_the_daemon_holds_and_its_highest_id() {
+        let hub = hub(false);
+        let (client, _ready) = session(&hub, "node");
+        let (task, application, _route) = open(&client, 41);
+        assert_eq!(exchange(application, payload(1000)).await.len(), 1000);
+        task.await.unwrap();
+        let (_again, ready) = session(&hub, "node-after-reauth");
+        assert_eq!(ready.ready.highest, 41);
+        assert_eq!(ready.ready.held.flows(), [41]);
+        assert_eq!(ready.superseded, [Arc::<str>::from("node")]);
+    }
 }

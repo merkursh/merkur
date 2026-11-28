@@ -8,6 +8,7 @@
 //! opens a flow, which carrier it follows and which segments reach it are each end's own.
 
 mod carrier;
+pub mod daemon;
 mod pump;
 pub mod segment;
 

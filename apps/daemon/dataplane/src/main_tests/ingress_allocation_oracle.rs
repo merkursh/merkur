@@ -18,6 +18,7 @@ fn edge_datagram_message_is_allocation_free() {
             generation: 17,
             lane: EdgeLane::Interactive,
         },
+        tunnels: crate::tunnel::hub(),
     };
     std::hint::black_box(ingress.message(
         carrier[0],

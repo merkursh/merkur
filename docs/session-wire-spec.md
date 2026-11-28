@@ -1540,14 +1540,17 @@ inferred.
 
 A delegation has one tunnel session at a time on a daemon, and its flows belong to it. A tunnel
 session that authenticates for a delegation supersedes the delegation's earlier one, whose peer the
-daemon sends `TUNNEL_SUPERSEDED` (`0x43`, empty) and retires, and the daemon takes its
-`TUNNEL_READY` snapshot in the same step: a segment admitted under the earlier session's keys
-creates no flow after that. A client told its tunnel session was superseded does not authenticate
-again on its own; a client runs one tunnel session per delegation and daemon.
+daemon sends `TUNNEL_SUPERSEDED` (`0x43`, empty), whose keys admit nothing from then on, whose
+releases release nothing, and whose lineage ends so it cannot rebind back in, and the daemon takes
+its `TUNNEL_READY` snapshot in the same step: a segment admitted under the earlier session's keys
+creates no flow after that. A client told its tunnel session was superseded disconnects it and does
+not authenticate it again on its own; a client runs one tunnel session per delegation and daemon.
 
-After every authentication of a tunnel session, the daemon's first CTRL message is
-`TUNNEL_READY` (`0x41`): the highest flow id it created for the session's delegation, and every
-flow it holds for it. The client releases flows only with `FLOW_RELEASE` (`0x42`).
+After every authentication of a tunnel session, the daemon's first CTRL message is `TUNNEL_READY`
+(`0x41`): the highest flow id it created for the session's delegation, and every flow it holds for
+it. The daemon sends the same `TUNNEL_READY` again on every interactive carrier the authentication
+links, in case one was lost with its carrier; a client takes only the first of each authentication.
+The client releases flows only with `FLOW_RELEASE` (`0x42`).
 
 ```text
 tunnel_ready = u64be(highest) || flow_set        // no held flow above highest

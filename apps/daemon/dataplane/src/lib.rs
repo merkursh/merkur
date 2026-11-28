@@ -48,6 +48,7 @@ mod session;
 pub mod sim;
 mod telemetry;
 mod transport;
+mod tunnel;
 mod webtransport;
 mod wt_upgrade;
 
@@ -3363,6 +3364,7 @@ async fn run(host: Host) -> Result<(), Box<dyn std::error::Error>> {
                                     tunnel, attach.peer_id.clone(), attach.session_id,
                                     attach.generation, EdgeLane::Signaling,
                                     peer_msg_tx.clone(), edge_lane_closed_tx.clone(),
+                                    registry.tunnels.clone(),
                                 );
                                 if let Some(peer) = registry.peers.get_mut(attach.peer_id.as_str()) {
                                     session::rebind_flow::flush_pending_rebind_response(
@@ -3419,6 +3421,7 @@ async fn run(host: Host) -> Result<(), Box<dyn std::error::Error>> {
                                     EdgeLane::Bulk,
                                     peer_msg_tx.clone(),
                                     edge_lane_closed_tx.clone(),
+                                    registry.tunnels.clone(),
                                 );
                                 info!(
                                     "edge BULK tunnel up: peer={} session_id={}#bulk",
@@ -3465,6 +3468,7 @@ async fn run(host: Host) -> Result<(), Box<dyn std::error::Error>> {
                                 EdgeLane::Interactive,
                                 peer_msg_tx.clone(),
                                 edge_lane_closed_tx.clone(),
+                                registry.tunnels.clone(),
                             );
                             // Installing the carrier is a display-readiness
                             // edge: a peer with no counterpart is not
@@ -4366,6 +4370,7 @@ fn spawn_edge_tunnel_lifecycle(
     lane: EdgeLane,
     peer_msg_tx: mpsc::Sender<PeerMessage>,
     edge_lane_closed_tx: mpsc::Sender<EdgeLaneEvent>,
+    tunnels: tunnel::TunnelHub,
 ) {
     let ingress_peer_id: Arc<str> = Arc::from(peer_id.as_str());
     let edge_ingress = EdgeIngressIdentity {
@@ -4377,6 +4382,7 @@ fn spawn_edge_tunnel_lifecycle(
         tx: peer_msg_tx,
         peer_node_id: ingress_peer_id.clone(),
         identity: edge_ingress.clone(),
+        tunnels,
     });
     if let Some(mut candidates) = tunnel.spawn_candidate_receivers() {
         let events = edge_lane_closed_tx.clone();
@@ -4986,6 +4992,7 @@ async fn handle_signaling_message(
         wt_temp_to_real,
         wt_upgrade_pending,
         parked,
+        tunnels,
         ..
     } = registry;
     // The one parse and the one envelope check: `merkur-wire` holds the exact
@@ -5200,6 +5207,9 @@ async fn handle_signaling_message(
                 control_link_fresh,
             )
             .await;
+            if completed.is_some() {
+                authenticate_tunnel(peer_key, peers, tunnels, now_ms);
+            }
             action.wake_display_flush = completed.is_some();
             action.noise_ready_frames = completed.unwrap_or_default();
         }
@@ -6671,6 +6681,7 @@ fn tunnel_session_ctrl(msg_type: u8) -> bool {
             | MSG_TYPE_TRANSPORT_HINT
             | network::protocol::MSG_TYPE_WEBTRANSPORT_UPGRADE_ACK
             | network::protocol::MSG_TYPE_CARRIER_PRIMARY
+            | network::protocol::MSG_TYPE_FLOW_RELEASE
     )
 }
 
@@ -6832,6 +6843,18 @@ async fn handle_ctrl_channel(
         handle_display_snapshot_request(msg, peers);
     } else if msg_type == MSG_TYPE_DISPLAY_RESUME && body.len() >= 12 {
         handle_display_resume(msg, body, peers, current_row_hashes, current_row_captures);
+    } else if msg_type == network::protocol::MSG_TYPE_FLOW_RELEASE {
+        // The client releases flows it holds no longer; only a tunnel session holds any.
+        if msg.delivery != DeliveryMode::Stream {
+            return;
+        }
+        let tunnel = peers.get(&*msg.peer_node_id).is_some_and(|peer| {
+            peer.authenticated && peer.purpose == merkur_wire::tunnel::SessionPurpose::Tunnel
+        });
+        // The hub resolves the node's delegation itself: a superseded session releases nothing.
+        if tunnel && let Some(released) = merkur_wire::tunnel::FlowSet::parse(body) {
+            registry.tunnels.release(&msg.peer_node_id, &released);
+        }
     } else if msg_type == MSG_TYPE_DISCONNECT && body.len() == 1 {
         if msg.delivery != DeliveryMode::Stream {
             return;
@@ -6958,6 +6981,57 @@ async fn handle_explicit_peer_disconnect(
     network::remove_edge_connections(network_state, &msg.peer_node_id).await;
 }
 
+/// Seals `frame` on CTRL to `peer` over its primary carrier; `false` when it could not leave.
+fn send_ctrl_frame(peer: &mut PeerDisplayState, frame: &[u8], now_ms: f64) -> bool {
+    let Some(sealed) = peer.seal_stream(CHANNEL_CTRL, frame) else {
+        return false;
+    };
+    let primary = peer.primary_path(now_ms);
+    let edge = peer.edge_tunnel.clone();
+    transport_send_reliable_with_fallback(
+        &mut peer.paths,
+        primary,
+        CHANNEL_CTRL,
+        ReliablePayload::Heap(sealed),
+        peer.direct_session.as_ref(),
+        edge.as_ref(),
+        now_ms,
+    )
+    .is_some()
+}
+
+/// A tunnel peer's Noise transport installed: its session takes its delegation's flows from any
+/// earlier tunnel session, whose keys admit nothing from this step on and which is told it was
+/// superseded, and its `TUNNEL_READY` waits for its interactive carrier (`session-wire-spec.md`
+/// §13.6). A superseded session's client disconnects it; its carrier is left to carry the word.
+fn authenticate_tunnel(
+    node: &Arc<str>,
+    peers: &mut PeerMap,
+    tunnels: &tunnel::TunnelHub,
+    now_ms: f64,
+) {
+    let Some(peer) = peers.get_mut(&**node) else {
+        return;
+    };
+    if peer.purpose != merkur_wire::tunnel::SessionPurpose::Tunnel {
+        return;
+    }
+    let Some(keys) = peer.noise.as_ref().map(merkur_e2e::NoiseTransport::flows) else {
+        return;
+    };
+    let delegation: Arc<str> = Arc::from(peer.delegation_id.as_str());
+    let authenticated = tunnels.authenticate(Arc::clone(node), delegation, keys);
+    peer.tunnel_ready = Some(authenticated.ready);
+    for earlier in authenticated.superseded {
+        if let Some(old) = peers.get_mut(&*earlier) {
+            old.tunnel_ready = None;
+            // No lineage, so it cannot rebind back in: its next carrier loss retires it.
+            old.rebind = None;
+            send_ctrl_frame(old, &tunnel::superseded_frame(), now_ms);
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "main_tests/resize_order_tests.rs"]
 mod resize_order_tests;
@@ -7067,6 +7141,8 @@ struct PeerRegistry {
     /// Direct connections refused at their first record. Records already
     /// queued behind it are dropped unread until the close lands.
     direct_refused: std::collections::HashSet<Arc<str>>,
+    /// Tunnel sessions' flows, which the carriers feed directly.
+    tunnels: tunnel::TunnelHub,
 }
 
 /// A direct connection answering a rebind before its upgrade: the lineage its
@@ -7087,6 +7163,7 @@ impl PeerRegistry {
             wt_upgrade_pending: HashMap::new(),
             direct_candidates: HashMap::new(),
             direct_refused: std::collections::HashSet::new(),
+            tunnels: tunnel::hub(),
         }
     }
 }
@@ -8715,6 +8792,12 @@ async fn link_data_tunnel(
     if lane == EdgeLane::Interactive {
         geometry::edge_ready(peer);
         assets::edge_ready(peer);
+        // A tunnel session's first CTRL message goes once it has a carrier to go on, and again
+        // on every carrier this authentication links, in case the last one lost it: the client
+        // takes the first of an authentication.
+        if let Some(frame) = peer.tunnel_ready.as_ref().map(tunnel::ready_frame) {
+            send_ctrl_frame(peer, &frame, now_ms);
+        }
     }
     true
 }

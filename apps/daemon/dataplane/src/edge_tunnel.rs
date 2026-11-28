@@ -791,6 +791,8 @@ pub struct EdgeIngress {
     pub tx: mpsc::Sender<PeerMessage>,
     pub peer_node_id: Arc<str>,
     pub identity: EdgeIngressIdentity,
+    /// Where the carrier's flow segments go, past the owner.
+    pub(crate) tunnels: crate::tunnel::TunnelHub,
 }
 
 impl EdgeIngress {
@@ -2421,6 +2423,44 @@ fn register_reliable_channel(
     Ok(())
 }
 
+/// Reads a stream's preface. A flow segment binds no persistent channel: it goes to the tunnel
+/// hub and claims none.
+async fn bind(
+    recv: wtransport::RecvStream,
+    permit: OwnedSemaphorePermit,
+    lane: EdgeLane,
+    ingress: EdgeIngress,
+    conn: Arc<Connection>,
+) -> Result<Option<(u64, u8, wtransport::RecvStream, OwnedSemaphorePermit)>, ReliableLaneTaskError>
+{
+    match read_reliable_channel_preface(recv, permit).await? {
+        Some((_, channel, recv, permit))
+            if channel == merkur_tunnel::segment::FLOW_SEGMENT_PREFIX =>
+        {
+            hand_to_tunnels(lane, &ingress, &conn, recv, permit);
+            Ok(None)
+        }
+        bound => Ok(bound),
+    }
+}
+
+/// The tunnel hub takes a flow segment as it is, on the interactive lane only, and its
+/// reliable-stream slot goes back at once.
+fn hand_to_tunnels(
+    lane: EdgeLane,
+    ingress: &EdgeIngress,
+    conn: &Arc<Connection>,
+    recv: wtransport::RecvStream,
+    permit: OwnedSemaphorePermit,
+) {
+    drop(permit);
+    if lane == EdgeLane::Interactive {
+        ingress
+            .tunnels
+            .intake(Arc::clone(&ingress.peer_node_id), Arc::clone(conn), recv);
+    }
+}
+
 /// Accept and pump this generation's inbound reliable channels. An explicit
 /// source retirement releases its channel. Other lane ends and framing faults
 /// end the carrier; a source generation's successor displaces its old readers.
@@ -2521,7 +2561,7 @@ async fn run_reliable_acceptor(
                     Ok::<_, ReliableLaneTaskError>((recv, permit))
                 } => {
                     let (recv, permit) = accepted?;
-                    binders.spawn(read_reliable_channel_preface(recv, permit));
+                    binders.spawn(bind(recv, permit, lane, ingress.clone(), Arc::clone(&conn)));
                 }
             }
         }
@@ -4951,6 +4991,7 @@ mod tests {
                 generation: 7,
                 lane: EdgeLane::Interactive,
             },
+            tunnels: crate::tunnel::hub(),
         };
         (ingress, rx)
     }
@@ -5506,6 +5547,7 @@ mod tests {
             tx: tx.clone(),
             peer_node_id: Arc::from("browser-1"),
             identity: datagram_identity.clone(),
+            tunnels: crate::tunnel::hub(),
         };
         assert!(matches!(
             datagrams.enqueue_datagram(bytes::Bytes::from_static(b"\x05sealed-display-frame")),
@@ -5535,6 +5577,7 @@ mod tests {
                 tx,
                 peer_node_id: Arc::from("browser-2"),
                 identity: reliable_identity.clone(),
+                tunnels: crate::tunnel::hub(),
             },
         ));
         send.write_all(&reliable_record(b"sealed-reliable-commit"))

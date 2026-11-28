@@ -33,6 +33,7 @@ merkur-graphics = { path = "../../../packages/merkur-graphics" }
 merkur-image-worker = { path = "../../../packages/merkur-image-worker" }
 merkur-trace = { path = "../../../packages/merkur-trace" }
 merkur-wire = { path = "../../../packages/merkur-wire" }
+merkur-tunnel = { path = "../../../packages/merkur-tunnel" }
 bytes = "1"
 # Vectorized byte search for the two scans the PTY path runs over every read
 # alongside the VT parser. Already in the lock file as a transitive dependency.
