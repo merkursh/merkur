@@ -277,6 +277,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2f6c7dbe95a6ed67ad9f18e57daf93a2f034c524b99fd2b76d18fdfeb6660aa"
 dependencies = [
  "hybrid-array",
+ "zeroize",
 ]
 
 [[package]]
@@ -863,6 +864,7 @@ dependencies = [
  "const-oid",
  "crypto-common 0.2.2",
  "ctutils",
+ "zeroize",
 ]
 
 [[package]]
@@ -1307,6 +1309,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hkdf"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4aaa26c720c68b866f2c96ef5c1264b3e6f473fe5d4ce61cd44bbe913e553018"
+dependencies = [
+ "hmac 0.13.0",
+]
+
+[[package]]
 name = "hmac"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1721,7 +1732,7 @@ dependencies = [
  "aes-gcm",
  "base64 0.23.1",
  "ghash",
- "hkdf",
+ "hkdf 0.12.4",
  "merkur-e2e",
  "polyval",
  "serde",
@@ -1740,7 +1751,7 @@ dependencies = [
  "base64 0.23.1",
  "bolero",
  "ghash",
- "hkdf",
+ "hkdf 0.12.4",
  "merkur-e2e",
  "polyval",
  "serde",
@@ -1812,13 +1823,13 @@ dependencies = [
 name = "merkur-e2e"
 version = "0.1.0"
 dependencies = [
- "hkdf",
- "hmac 0.12.1",
+ "hkdf 0.13.0",
+ "hmac 0.13.0",
  "libcrux-ml-dsa",
  "libcrux-ml-kem",
  "p256",
  "poly1305",
- "sha2 0.10.9",
+ "sha2 0.11.1",
  "snow",
  "subtle",
  "zeroize",
@@ -1833,14 +1844,14 @@ dependencies = [
  "chacha20poly1305",
  "criterion",
  "getrandom 0.3.4",
- "hkdf",
- "hmac 0.12.1",
+ "hkdf 0.13.0",
+ "hmac 0.13.0",
  "libcrux-ml-dsa",
  "libcrux-ml-kem",
  "p256",
  "poly1305",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.1",
  "snow",
  "subtle",
  "wasm-bindgen-test",
