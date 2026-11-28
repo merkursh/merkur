@@ -431,6 +431,20 @@ describe('billing', () => {
     expect(await code(billing.checkout('alice', 'pro'))).toBe('subscription_exists');
   });
 
+  test('an unlimited account buys nothing, and Paddle never hears of it', async () => {
+    await subscribe('pro');
+    await db.updateTable('users').set({ privileged_at: 1 }).execute();
+    const transactions = paddle.transactions.size;
+    expect(await code(billing.checkout('bob', 'ultra'))).toBe('account_unlimited');
+    expect(await code(billing.changePlan('alice', 'ultra'))).toBe('account_unlimited');
+    expect(await code(billing.setExtraPools('alice', 1))).toBe('account_unlimited');
+    expect(paddle.transactions.size).toBe(transactions);
+    expect(await db.selectFrom('billing_checkouts').selectAll().execute()).toEqual([]);
+    const read = await run(billing.read('alice'));
+    expect(read.plan).toBe('pro');
+    expect(read.unlimited).toBe(true);
+  });
+
   test('notifications late or twice never take the record backwards', async () => {
     const { subscription } = await subscribe('ultra');
     const changed = await run(

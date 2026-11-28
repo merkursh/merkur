@@ -63,6 +63,8 @@ function refusal(code: string): string {
       return 'Too many changes at once. Try again in a few minutes.';
     case 'change_pending':
       return 'Another change is still going through. Try again in a moment.';
+    case 'account_unlimited':
+      return 'This account has unlimited access and nothing to buy.';
     default:
       return FAILED_ERROR;
   }
@@ -78,6 +80,7 @@ const REFUSALS = [
     'refund_unavailable',
     'rate_limited',
     'change_pending',
+    'account_unlimited',
   ].map(refusal),
 ];
 

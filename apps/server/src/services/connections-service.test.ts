@@ -428,6 +428,29 @@ describe('connector jobs', () => {
     await run(service().reserveJob('alice', 'codex', 'renew'));
   });
 
+  test('an unlimited account has no daily limit, but still runs one job at once', async () => {
+    const now = Date.now();
+    await db.updateTable('users').set({ privileged_at: 1 }).where('id', '=', 'bob').execute();
+    await db
+      .insertInto('connector_jobs')
+      .values(
+        Array.from({ length: CONNECTOR_JOBS_PER_DAY }, (_, index) => ({
+          id: `done-${index}`,
+          user_id: 'bob',
+          host_id: 'host-a',
+          provider: 'codex',
+          kind: 'renew',
+          created_at: now - 60_000,
+          ended_at: now - 30_000,
+        })),
+      )
+      .execute();
+    await run(service().reserveJob('bob', 'codex', 'renew'));
+    expect(await failure(service().reserveJob('bob', 'claude', 'sign-in'))).toBeInstanceOf(
+      ConnectorJobRunningError,
+    );
+  });
+
   test('a job goes to the first open host with room, and none has room when all are full', async () => {
     const fill = async (hostId: string) => {
       await db

@@ -555,7 +555,7 @@ delivery: `GET /api/connections` lists the vault-sealed records; `POST /api/conn
 write a record with the deliveries that carry it to the boxes, in one transaction; and
 `POST /api/connections/:id/lease` takes the two-minute renewal lease. Sign-in and renewal run as
 connector jobs on a box host: `POST /api/connections/jobs/reserve` records a job on the first open
-host with room (`connector_jobs`; one live job per account, twenty a day), `.../jobs/:jobId/start`
+host with room (`connector_jobs`; one live job per account, twenty a day unless unlimited), `.../jobs/:jobId/start`
 starts it there and answers the host's nonce, `.../messages` relays sealed messages each way (a
 poll holds its request up to 25 s), and `DELETE .../jobs/:jobId` aborts it. A job is live until it
 ends (cancelled, refused by its host, or done) or ten minutes pass, when its host destroys it. The

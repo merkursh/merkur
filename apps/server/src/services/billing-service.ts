@@ -60,7 +60,9 @@ export type BillingErrorCode =
   /** Past the window, already refunded for this account, email or card, or nothing to refund. */
   | 'refund_unavailable'
   /** Another change to this account's billing is still going through. */
-  | 'change_pending';
+  | 'change_pending'
+  /** The account is unlimited (`users.privileged_at`): there is nothing to buy. */
+  | 'account_unlimited';
 
 export class BillingError extends Data.TaggedError('BillingError')<{
   readonly code: BillingErrorCode;
@@ -476,8 +478,17 @@ export function createBillingService({
     yield* store(updated);
   });
 
+  /** Refuses any purchase by an unlimited account, before Paddle hears of it. */
+  const refuseUnlimited = Effect.fnUntraced(function* (userId: string) {
+    const row = yield* query('read-privilege', () =>
+      db.selectNoFrom([privilegedSql(userId).as('privileged')]).executeTakeFirstOrThrow(),
+    );
+    if (row.privileged) return yield* new BillingError({ code: 'account_unlimited' });
+  });
+
   const checkout = Effect.fn('BillingService.checkout')(function* (userId: string, plan: PaidPlan) {
     const { client, config: paddleConfig } = yield* requirePaddle();
+    yield* refuseUnlimited(userId);
     const held = yield* readSubscription(userId);
     if (held !== undefined && held.status !== 'canceled') {
       return yield* new BillingError({ code: 'subscription_exists' });
@@ -518,6 +529,7 @@ export function createBillingService({
     plan: PaidPlan,
   ) {
     const { client, config: paddleConfig } = yield* requirePaddle();
+    yield* refuseUnlimited(userId);
     const row = yield* entitledSubscription(userId);
     if (row.plan === plan) return yield* new BillingError({ code: 'plan_unchanged' });
     // Pro holds no pools, so moving to it drops Ultra's extra ones too.
@@ -530,6 +542,7 @@ export function createBillingService({
     extraPools: number,
   ) {
     const { client, config: paddleConfig } = yield* requirePaddle();
+    yield* refuseUnlimited(userId);
     const row = yield* entitledSubscription(userId);
     if (row.plan !== 'ultra') return yield* new BillingError({ code: 'pools_need_ultra' });
     if (extraPools === row.extra_pools) return;

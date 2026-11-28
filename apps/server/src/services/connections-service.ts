@@ -25,7 +25,7 @@ import {
 } from './box-host-service';
 import { publishSecretsChanged } from './browser-session-presence';
 import { DaemonControlServiceTag } from './daemon-control-service';
-import { holdsPoolsSql } from './entitlement';
+import { holdsPoolsSql, privilegedSql } from './entitlement';
 import { type InfrastructureError, infrastructureError } from './errors';
 import { PushNotificationServiceTag } from './push-notification-service';
 import { RedisServiceTag } from './redis-service';
@@ -315,10 +315,11 @@ function hasLiveJobSql(userId: string, nowMs: number) {
     WHERE own_job.user_id = ${userId} AND ${liveJobSql('own_job', nowMs)})`;
 }
 
-function jobsTodaySql(userId: string, nowMs: number) {
-  return sql<number>`(SELECT count(*) FROM connector_jobs AS day_job
+/** Whether the account may start another job today: an unlimited account always may. */
+function withinDailyJobsSql(userId: string, nowMs: number) {
+  return sql<boolean>`(${privilegedSql(userId)} OR (SELECT count(*) FROM connector_jobs AS day_job
     WHERE day_job.user_id = ${userId}
-      AND day_job.created_at > ${nowMs - CONNECTOR_JOB_RETENTION_MS})`;
+      AND day_job.created_at > ${nowMs - CONNECTOR_JOB_RETENTION_MS}) < ${CONNECTOR_JOBS_PER_DAY})`;
 }
 
 function hostLoadSql(hostId: string, nowMs: number) {
@@ -583,20 +584,23 @@ export function createConnectionsService(
       kind: ConnectorJobKind,
     ) {
       const now = yield* Clock.currentTimeMillis;
-      /** The account-level refusal, if any: entitlement, a live job, the daily limit. */
+      /**
+       * The account-level refusal, if any: entitlement, a live job, the daily
+       * limit, which an unlimited account (`users.privileged_at`) does not have.
+       */
       const refusal = Effect.fnUntraced(function* () {
         const row = yield* query('read-admission', () =>
           db
             .selectNoFrom([
               holdsPoolsSql(userId).as('holds'),
               hasLiveJobSql(userId, now).as('running'),
-              jobsTodaySql(userId, now).as('today'),
+              withinDailyJobsSql(userId, now).as('within'),
             ])
             .executeTakeFirstOrThrow(),
         );
         if (!row.holds) return new ConnectionsNeedBoxesError();
         if (row.running) return new ConnectorJobRunningError();
-        if (Number(row.today) >= CONNECTOR_JOBS_PER_DAY) {
+        if (!row.within) {
           return new ConnectorJobsLimitError({ limit: CONNECTOR_JOBS_PER_DAY });
         }
         return null;
@@ -624,7 +628,7 @@ export function createConnectionsService(
                 ])
                 .where(holdsPoolsSql(userId))
                 .where(sql<boolean>`NOT ${hasLiveJobSql(userId, now)}`)
-                .where(sql<boolean>`${jobsTodaySql(userId, now)} < ${CONNECTOR_JOBS_PER_DAY}`)
+                .where(withinDailyJobsSql(userId, now))
                 .where(sql<boolean>`${hostLoadSql(hostId, now)} < ${CONNECTOR_JOBS_PER_HOST}`),
             )
             .executeTakeFirst(),

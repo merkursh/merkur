@@ -539,8 +539,13 @@ plan, so two approvals racing at the limit cannot both pass. A machine counts on
 its approved claim can still complete; relinking a machine already on the account adds nothing; a
 hosted box never counts. Machines linked under a larger plan stay linked when it ends; new links
 are refused until the account is back under its limit. An account with `users.privileged_at` set
-has no machine limit and no pool limit; an operator sets that column directly in the database, as
-with `suspended_at`, and no route grants it.
+is unlimited: no machine, pool or snapshot limit and no daily connector job limit, and it buys
+nothing, since checkout, plan changes and extra pools refuse it (`account_unlimited`) before
+Paddle is asked. It is an entitlement, not authority: the account can do nothing another account
+cannot. No route grants it. An operator sets it with `apps/server/scripts/account-privilege.ts`
+(`grant`, `revoke`, `show`), which names one account by its unique username. The script needs the
+database itself, which in production listens only on the host's loopback, so the authority is
+root on the host.
 
 The machine list shows the account's used slots and limit (or unlimited access), using
 the same count as approval enforcement. At capacity the server returns no install/link
@@ -1173,7 +1178,7 @@ operator account, connects (`connections_need_boxes`).
   against the box-host authority it pins, encapsulates to it, and binds the channel to the job,
   host, origin, provider and kind and to a nonce the host adds when it starts the job; each
   direction has its own key and a strict counter. The server picks the host, keeps the limits
-  (one live job per account, twenty a day, as many per host as the host runs), and relays the
+  (one live job per account, twenty a day unless the account is unlimited, as many per host as the host runs), and relays the
   ciphertext and the host's nonce unread. It holds no key to a job.
 - **The box host sees the credential.** The provider's CLI runs in the host's container, so the
   host operator can read a credential while a job runs, the same trust as any hosted box, and

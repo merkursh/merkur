@@ -642,6 +642,18 @@ MODULES = {
             ":tsconfig.json.module",
         ],
         "package.json": [],
+        "scripts/account-privilege.test.ts": [
+            ":package.json.module",
+            ":scripts/account-privilege.ts.module",
+            ":scripts/tsconfig.json.module",
+            ":src/db/migrate.ts.module",
+            ":src/services/billing-test-fixture.ts.module",
+        ],
+        "scripts/account-privilege.ts": [
+            ":package.json.module",
+            ":scripts/tsconfig.json.module",
+            ":src/db/client.ts.module",
+        ],
         "scripts/benchmark-effect-scope.test.ts": [
             "//apps/server:node_modules/effect",
             ":package.json.module",
