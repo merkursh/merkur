@@ -148,6 +148,9 @@ pub struct ConfigureCmd {
 #[serde(deny_unknown_fields)]
 pub struct StartSessionCmd {
     pub command_id: String,
+    /// From the server's control offer: a tunnel peer reaches only flows, a terminal peer
+    /// only the terminal.
+    pub purpose: merkur_wire::tunnel::SessionPurpose,
     pub user_id: String,
     pub delegation_id: String,
     pub session_id: String,
@@ -278,6 +281,7 @@ mod tests {
             serde_json::from_str::<StartSessionCmd>(
                 r#"{
                     "command_id":"command-1",
+                    "purpose":"terminal",
                     "user_id":"user-1",
                     "delegation_id":"delegation-1",
                     "session_id":"session-1",

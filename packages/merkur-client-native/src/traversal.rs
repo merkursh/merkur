@@ -1183,6 +1183,7 @@ mod tests {
         Session::new(
             merkur_client::session::Config {
                 browser_node_id: "client".into(),
+                purpose: merkur_wire::tunnel::SessionPurpose::Terminal,
                 relay_only: false,
             },
             merkur_client::auth::Delegation {

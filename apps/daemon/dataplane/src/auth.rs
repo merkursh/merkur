@@ -4,6 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
+use merkur_wire::tunnel::SessionPurpose;
 use ring::rand::{SecureRandom, SystemRandom};
 #[cfg(test)]
 use serde::Deserialize;
@@ -567,6 +568,7 @@ pub struct PendingSessionRequest {
     user_id: String,
     delegation_id: String,
     session_id: String,
+    purpose: SessionPurpose,
     client_nonce: [u8; NONCE_BYTES],
     encapsulation_key: [u8; merkur_e2e::ML_KEM_ENCAPSULATION_KEY_BYTES],
 }
@@ -576,6 +578,7 @@ impl PendingSessionRequest {
         user_id: &str,
         delegation_id: &str,
         session_id: &str,
+        purpose: SessionPurpose,
         client_nonce: &str,
         encapsulation_key: &str,
     ) -> Result<Self, AuthError> {
@@ -589,6 +592,7 @@ impl PendingSessionRequest {
             user_id: user_id.to_string(),
             delegation_id: delegation_id.to_string(),
             session_id: session_id.to_string(),
+            purpose,
             client_nonce: decode_canonical_array(client_nonce)
                 .map_err(|_| AuthError::MalformedToken)?,
             encapsulation_key: decode_canonical_array(encapsulation_key)
@@ -602,6 +606,11 @@ impl PendingSessionRequest {
 
     pub fn delegation_id(&self) -> &str {
         &self.delegation_id
+    }
+
+    /// What the server offered this session for; the authenticated peer reaches only that.
+    pub fn purpose(&self) -> SessionPurpose {
+        self.purpose
     }
 
     pub fn matches(
@@ -631,6 +640,7 @@ impl PendingSessionRequest {
         self.user_id == other.user_id
             && self.delegation_id == other.delegation_id
             && self.session_id == other.session_id
+            && self.purpose == other.purpose
             && bool::from(cryptographic_tuple_matches)
     }
 }
@@ -910,6 +920,7 @@ mod tests {
             "user-a",
             "delegation-a",
             "session-a",
+            SessionPurpose::Terminal,
             &URL_SAFE_NO_PAD.encode(nonce),
             &URL_SAFE_NO_PAD.encode(key),
         )
@@ -926,6 +937,7 @@ mod tests {
             "user-a",
             "delegation-a",
             "session-a",
+            SessionPurpose::Terminal,
             &URL_SAFE_NO_PAD.encode(nonce),
             &URL_SAFE_NO_PAD.encode(key),
         )
@@ -934,6 +946,7 @@ mod tests {
             "user-b",
             "delegation-a",
             "session-a",
+            SessionPurpose::Terminal,
             &URL_SAFE_NO_PAD.encode(nonce),
             &URL_SAFE_NO_PAD.encode(key),
         )
@@ -942,6 +955,16 @@ mod tests {
             "user-a",
             "delegation-b",
             "session-a",
+            SessionPurpose::Terminal,
+            &URL_SAFE_NO_PAD.encode(nonce),
+            &URL_SAFE_NO_PAD.encode(key),
+        )
+        .unwrap();
+        let changed_purpose = PendingSessionRequest::from_encoded(
+            "user-a",
+            "delegation-a",
+            "session-a",
+            SessionPurpose::Tunnel,
             &URL_SAFE_NO_PAD.encode(nonce),
             &URL_SAFE_NO_PAD.encode(key),
         )
@@ -949,11 +972,13 @@ mod tests {
         assert!(pending.same_offer(&exact_retry));
         assert!(!pending.same_offer(&changed_user));
         assert!(!pending.same_offer(&changed_delegation));
+        assert!(!pending.same_offer(&changed_purpose));
         assert!(
             PendingSessionRequest::from_encoded(
                 "user-a",
                 "delegation-a",
                 "session-a",
+                SessionPurpose::Terminal,
                 &format!("{}=", URL_SAFE_NO_PAD.encode(nonce)),
                 &URL_SAFE_NO_PAD.encode(key),
             )

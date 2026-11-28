@@ -140,6 +140,7 @@ function buildApp(input: {
 function requestSession(
   app: ReturnType<typeof buildApp>,
   body: {
+    readonly purpose?: 'terminal' | 'tunnel' | undefined;
     readonly daemonId: string;
     readonly browserNodeId: string;
     readonly delegationId?: string;
@@ -161,6 +162,7 @@ function requestSession(
         ...headers,
       },
       body: JSON.stringify({
+        purpose: 'terminal',
         delegationId: body.delegationId ?? TEST_DELEGATION_ID,
         clientNonce: CLIENT_NONCE,
         encapsulationKey: ENCAPSULATION_KEY,
@@ -242,6 +244,7 @@ describe('session-routes /sessions/request edge fields', () => {
     expect(message.browserNodeId).toBe('browser-1');
     expect(message.offer).toEqual({
       userId: TEST_USER_ID,
+      purpose: 'terminal',
       delegationId: TEST_DELEGATION_ID,
       edgeWtUrl: 'https://edge.example:4433',
       edgeCertHashes: [VALID_CERT_HASH],
@@ -249,6 +252,34 @@ describe('session-routes /sessions/request edge fields', () => {
       encapsulationKey: ENCAPSULATION_KEY,
       resumesSessionId: '',
     });
+  });
+
+  test('offers the daemon the purpose the client asked for, and refuses a request with none', async () => {
+    const sentDaemonMessages: SentDaemonMessage[] = [];
+    const app = buildApp({
+      config: createFakeConfig(),
+      coordination: createFakeCoordination({}),
+      sentDaemonMessages,
+    });
+
+    const tunnel = await requestSession(app, {
+      purpose: 'tunnel',
+      daemonId: 'daemon-1',
+      browserNodeId: 'browser-1',
+      issuanceId: 'issuance-1',
+    });
+    expect(tunnel.status).toBe(200);
+    const message: unknown = JSON.parse(sentDaemonMessages[0]?.payload ?? '{}');
+    expect(message).toMatchObject({ offer: { purpose: 'tunnel' } });
+
+    const unstated = await requestSession(app, {
+      purpose: undefined,
+      daemonId: 'daemon-1',
+      browserNodeId: 'browser-1',
+      issuanceId: 'issuance-2',
+    });
+    expect(unstated.status).toBe(422);
+    expect(sentDaemonMessages).toHaveLength(1);
   });
 
   test('returns 503 when session_start cannot be delivered to the daemon', async () => {
@@ -308,6 +339,7 @@ describe('session-routes /sessions/request edge fields', () => {
     const pushed = JSON.parse(sentDaemonMessages[0]?.payload ?? '{}') as Record<string, unknown>;
     expect(pushed.offer).toEqual({
       userId: TEST_USER_ID,
+      purpose: 'terminal',
       delegationId: TEST_DELEGATION_ID,
       edgeWtUrl: body.edgeWtUrl,
       edgeCertHashes: body.edgeCertHashes,

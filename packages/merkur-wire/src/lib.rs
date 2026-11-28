@@ -27,5 +27,6 @@ pub mod input_record;
 pub mod protocol;
 pub mod signaling;
 pub mod traversal;
+pub mod tunnel;
 
 pub mod terminal_ui;

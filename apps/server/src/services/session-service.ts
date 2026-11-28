@@ -5,7 +5,7 @@ import {
   deriveSessionRequestCommitment,
   type SessionAuthorizationClaims,
 } from '@merkur/auth';
-import { MAX_STUN_SERVERS } from '@merkur/daemon-control-protocol';
+import { MAX_STUN_SERVERS, type SessionPurpose } from '@merkur/daemon-control-protocol';
 import { normalizeEdgeWebTransportUrl, spanAttributes } from '@merkur/shared';
 import { type DaemonBinding, parseDaemonBinding } from '@merkur/shared/user-authorization';
 import { Clock, Context, Data, Effect, Fiber, Layer, Predicate } from 'effect';
@@ -41,6 +41,7 @@ export class SessionIdentityStateError extends Data.TaggedError('SessionIdentity
 }> {}
 
 interface SessionRequestInput {
+  readonly purpose: SessionPurpose;
   readonly daemonId: string;
   readonly browserNodeId: string;
   readonly delegationId: string;
@@ -509,6 +510,7 @@ export const SessionServiceLive = Layer.effect(
                   browserNodeId: input.browserNodeId,
                   offer: {
                     userId: principal.userId,
+                    purpose: input.purpose,
                     delegationId: principal.delegationId,
                     edgeWtUrl: prepared.edgeWtUrl,
                     edgeCertHashes: prepared.edgeCertHashes,

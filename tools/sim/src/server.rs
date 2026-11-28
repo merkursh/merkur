@@ -434,6 +434,7 @@ impl Server {
         let command_id = format!("start-{number}");
         let command = serde_json::to_vec(&serde_json::json!({
             "command_id": command_id,
+            "purpose": request.purpose,
             "user_id": USER_ID,
             "delegation_id": request.delegation_id,
             "session_id": session_id,

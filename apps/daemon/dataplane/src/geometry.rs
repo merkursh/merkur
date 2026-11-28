@@ -250,7 +250,10 @@ pub(crate) fn reap(peer: &mut PeerDisplayState) {
 }
 
 pub(crate) fn publish(authority: &Authority, peers: &mut PeerMap, now_ms: f64) {
-    for peer in peers.values_mut().filter(|peer| peer.authenticated) {
+    for peer in peers
+        .values_mut()
+        .filter(|peer| peer.authenticated && peer.views_terminal())
+    {
         let body = authority.state(peer);
         let via = peer.primary_path(now_ms);
         enqueue(peer, body, via);

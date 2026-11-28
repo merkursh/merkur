@@ -139,9 +139,21 @@ export interface DaemonControlRevocationMessage {
   readonly revocationGeneration: number;
 }
 
+/**
+ * What a session is for. A `terminal` session drives the daemon's terminal: display, input and
+ * geometry. A `tunnel` session carries only flows (forwarded connections, exec, SSH) and is
+ * never sent the display. Both grant the same delegation the same machine.
+ */
+export type SessionPurpose = 'terminal' | 'tunnel';
+
+export function isSessionPurpose(value: unknown): value is SessionPurpose {
+  return value === 'terminal' || value === 'tunnel';
+}
+
 export interface DaemonControlSessionOffer {
   /** Authenticated account that owns the linked daemon. */
   readonly userId: string;
+  readonly purpose: SessionPurpose;
   /** Root-authorized browser delegation required for this exact session. */
   readonly delegationId: string;
   /** Browser-generated nonce for this one-use post-quantum bootstrap. */
@@ -477,6 +489,7 @@ const COMMAND_ACCEPTED_KEYS = ['type', 'version', 'commandId', 'status'] as cons
 const COMMAND_REJECTED_KEYS = ['type', 'version', 'commandId', 'status', 'reason'] as const;
 const SESSION_OFFER_KEYS = [
   'userId',
+  'purpose',
   'delegationId',
   'clientNonce',
   'encapsulationKey',
@@ -1247,6 +1260,7 @@ function parseSessionOffer(value: unknown): DaemonControlSessionOffer | null {
     value.resumesSessionId === '' ? '' : readIdentifier(value.resumesSessionId);
   if (
     userId === null ||
+    !isSessionPurpose(value.purpose) ||
     delegationId === null ||
     resumesSessionId === null ||
     !isCanonicalBase64UrlBytes(value.clientNonce, SESSION_CLIENT_NONCE_BYTES) ||
@@ -1259,6 +1273,7 @@ function parseSessionOffer(value: unknown): DaemonControlSessionOffer | null {
   }
   return {
     userId,
+    purpose: value.purpose,
     delegationId,
     clientNonce: value.clientNonce,
     encapsulationKey: value.encapsulationKey,

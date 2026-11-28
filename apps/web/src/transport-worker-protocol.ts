@@ -64,6 +64,8 @@ export interface RequestSessionResult {
  * the session `resumesIssuanceId` issued. The daemon decides which applies.
  */
 export interface ResumeSessionRequest {
+  /** The browser's core states it as every terminal session does. */
+  readonly purpose: 'terminal';
   readonly daemonId: string;
   readonly browserNodeId: string;
   readonly issuanceId: string;

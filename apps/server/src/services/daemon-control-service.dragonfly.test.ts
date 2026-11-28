@@ -287,6 +287,7 @@ if (dragonflyUrl === undefined) {
                 edgeWtUrl: 'https://edge.example/integration',
                 edgeCertHashes: [CERT_HASH],
                 resumesSessionId: '',
+                purpose: 'terminal',
               },
             })
             .pipe(

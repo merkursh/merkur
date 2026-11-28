@@ -131,6 +131,7 @@ fn authenticating_with(
     let mut session = Session::new(
         Config {
             browser_node_id: BROWSER_NODE_ID.into(),
+            purpose: merkur_wire::tunnel::SessionPurpose::Terminal,
             relay_only: false,
         },
         delegation,
@@ -236,6 +237,7 @@ fn a_cold_connect_holds_the_remembered_edge_open_while_the_server_answers() {
     let mut session = Session::new(
         Config {
             browser_node_id: BROWSER_NODE_ID.into(),
+            purpose: merkur_wire::tunnel::SessionPurpose::Terminal,
             relay_only: false,
         },
         delegation,
@@ -302,6 +304,7 @@ fn a_signature_the_delegate_did_not_make_fails_closed_before_flight_one() {
     let mut session = Session::new(
         Config {
             browser_node_id: BROWSER_NODE_ID.into(),
+            purpose: merkur_wire::tunnel::SessionPurpose::Terminal,
             relay_only: false,
         },
         delegation,
@@ -348,6 +351,7 @@ fn a_signer_that_never_answers_ends_the_attempt_and_its_late_answer_is_dropped()
     let mut session = Session::new(
         Config {
             browser_node_id: BROWSER_NODE_ID.into(),
+            purpose: merkur_wire::tunnel::SessionPurpose::Terminal,
             relay_only: false,
         },
         delegation,
@@ -1252,6 +1256,7 @@ fn a_refused_or_mismatched_issuance_closes_the_session() {
     let mut session = Session::new(
         Config {
             browser_node_id: BROWSER_NODE_ID.into(),
+            purpose: merkur_wire::tunnel::SessionPurpose::Terminal,
             relay_only: false,
         },
         delegation,

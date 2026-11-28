@@ -332,6 +332,7 @@ describe('DataplaneClient lifecycle', () => {
         'https://edge.example/session',
         ['hash'],
         '',
+        'terminal',
       ),
     );
     required(sidecars[0]).emitClose(0);
@@ -1062,6 +1063,7 @@ describe('DataplaneClient acknowledged commands', () => {
         'https://edge.example/session',
         ['hash-a'],
         'session-0',
+        'tunnel',
       ),
     );
     const cancel = Effect.runPromise(
@@ -1071,6 +1073,7 @@ describe('DataplaneClient acknowledged commands', () => {
     expect(frames.map((frame) => frame.kind)).toEqual([CMD_START_SESSION, CMD_CANCEL_SESSION]);
     expect(JSON.parse(new TextDecoder().decode(frames[0]?.payload))).toEqual({
       command_id: 'command-start',
+      purpose: 'tunnel',
       user_id: 'user-1',
       delegation_id: 'delegation-1',
       session_id: 'session-1',

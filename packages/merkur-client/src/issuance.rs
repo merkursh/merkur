@@ -30,6 +30,7 @@ const EDGE_ATTACH_TICKET_BYTES: usize = 42;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IssuanceRequest {
+    pub purpose: merkur_wire::tunnel::SessionPurpose,
     pub delegation_id: String,
     pub daemon_id: String,
     pub browser_node_id: String,
@@ -155,6 +156,7 @@ pub const RESUME_PATH: &str = "/api/sessions/resume";
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResumeRequest {
+    pub purpose: merkur_wire::tunnel::SessionPurpose,
     pub delegation_id: String,
     pub daemon_id: String,
     pub browser_node_id: String,
@@ -274,6 +276,7 @@ mod tests {
     #[test]
     fn the_request_body_is_what_the_server_route_reads() {
         let request = IssuanceRequest {
+            purpose: merkur_wire::tunnel::SessionPurpose::Tunnel,
             delegation_id: "g".into(),
             daemon_id: "d".into(),
             browser_node_id: "b".into(),
@@ -284,7 +287,7 @@ mod tests {
         };
         assert_eq!(
             serde_json::to_string(&request).unwrap(),
-            r#"{"delegationId":"g","daemonId":"d","browserNodeId":"b","issuanceId":"i","clientNonce":"n","encapsulationKey":"k"}"#
+            r#"{"purpose":"tunnel","delegationId":"g","daemonId":"d","browserNodeId":"b","issuanceId":"i","clientNonce":"n","encapsulationKey":"k"}"#
         );
     }
 }

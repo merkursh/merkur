@@ -47,6 +47,7 @@ const SessionIssuanceErrorResponses = {
 };
 
 const SessionBootstrapFields = {
+  purpose: t.Union([t.Literal('terminal'), t.Literal('tunnel')]),
   daemonId: t.String({ minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9_-]+$' }),
   browserNodeId: t.String({ minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9_-]+$' }),
   delegationId: t.String({ minLength: 1, maxLength: 128 }),

@@ -2979,6 +2979,10 @@ pub struct PeerDisplayState {
     pub(crate) geometry_fence: Option<crate::network::protocol::RunGeometry>,
     pub(crate) geometry_reply: Option<Box<crate::geometry::Reply>>,
     pub authenticated: bool,
+    /// What the server's control offer said this session is for, set with `authenticated` by
+    /// the authentication that binds the session (`splice_resumed_peer`). A tunnel peer reaches
+    /// only flows: no display, input, geometry or terminal events, in or out.
+    pub(crate) purpose: merkur_wire::tunnel::SessionPurpose,
     pub(crate) pending_identity_signature:
         Option<Box<crate::session::auth_flow::PendingIdentitySignature>>,
     /// Anchor generation last delivered to this peer, so an unchanged prompt
@@ -3513,6 +3517,23 @@ impl PeerDisplayState {
         self.paths.webtransport.available || (self.paths.edge.available && !self.is_rebinding())
     }
 
+    /// Whether this peer's session drives the terminal: display, input, geometry and terminal
+    /// events. A tunnel session never does.
+    pub(crate) fn views_terminal(&self) -> bool {
+        self.purpose == merkur_wire::tunnel::SessionPurpose::Terminal
+    }
+
+    /// Whether this peer holds a session worth keeping across a carrier loss: a terminal peer
+    /// once its display cache is initialized, a tunnel peer once its genesis opened a rebind
+    /// lineage, because its flows, not a display, are what a successor carrier resumes.
+    pub(crate) fn holds_retained_session(&self) -> bool {
+        self.authenticated
+            && match self.purpose {
+                merkur_wire::tunnel::SessionPurpose::Terminal => self.display_cache.initialized,
+                merkur_wire::tunnel::SessionPurpose::Tunnel => self.rebind.is_some(),
+            }
+    }
+
     /// The admitted direct session while it is open. A retired one closes as
     /// the registry drops it, so a closed session is exactly a registry
     /// without one. Lock-free: no registry lock, no connection-state lock.
@@ -3597,6 +3618,8 @@ impl PeerDisplayState {
             geometry_fence: None,
             geometry_reply: None,
             authenticated: false,
+            // Unread until an authentication sets it with `authenticated`.
+            purpose: merkur_wire::tunnel::SessionPurpose::Terminal,
             pending_identity_signature: None,
             last_editor_anchor_generation: 0,
             input_routing_sent: None,
@@ -3733,9 +3756,28 @@ impl PeerDisplayState {
     /// channel owns no Noise lane (e.g. signaling) — callers must never emit
     /// unsealed terminal data, so a `None` result drops the send.
     pub fn seal_stream(&mut self, channel_id: u8, plaintext: &[u8]) -> Option<Vec<u8>> {
-        let lane = crate::e2e::lane_for_channel(channel_id)?;
+        let lane = self.sealable_lane(channel_id)?;
         let transport = self.noise.as_mut()?;
         transport.seal_stream(lane, plaintext).ok()
+    }
+
+    /// The Noise lane a frame on `channel_id` seals under, or `None`: a channel with no lane,
+    /// and for a tunnel session every channel that carries the terminal (input and its
+    /// acknowledgement, display rows, commits and their acknowledgements). Whatever schedules a
+    /// send, no terminal byte is sealed for a peer that never views the terminal.
+    fn sealable_lane(&self, channel_id: u8) -> Option<usize> {
+        use crate::network::protocol::{
+            CHANNEL_DISPLAY_ACK, CHANNEL_DISPLAY_COMMIT, CHANNEL_DISPLAY_DATAGRAM, CHANNEL_PTY,
+        };
+        if !self.views_terminal()
+            && matches!(
+                channel_id,
+                CHANNEL_PTY | CHANNEL_DISPLAY_DATAGRAM | CHANNEL_DISPLAY_COMMIT | CHANNEL_DISPLAY_ACK
+            )
+        {
+            return None;
+        }
+        crate::e2e::lane_for_channel(channel_id)
     }
 
     /// Seal a plaintext terminal frame for the datagram sub-lane of
@@ -3745,7 +3787,7 @@ impl PeerDisplayState {
     /// `seal_display_wire`); tests read the bare sealed frame through this.
     #[cfg(test)]
     pub fn seal_datagram(&mut self, channel_id: u8, plaintext: &[u8]) -> Option<Vec<u8>> {
-        let lane = crate::e2e::lane_for_channel(channel_id)?;
+        let lane = self.sealable_lane(channel_id)?;
         let transport = self.noise.as_mut()?;
         transport.seal_datagram(lane, plaintext).ok()
     }
@@ -3770,7 +3812,7 @@ impl PeerDisplayState {
         channel_id: u8,
         plaintext: &[u8],
     ) -> Option<usize> {
-        let lane = crate::e2e::lane_for_channel(channel_id)?;
+        let lane = self.sealable_lane(channel_id)?;
         let transport = self.noise.as_mut()?;
         let required = 1 + plaintext.len() + crate::e2e::FRAME_OVERHEAD;
         if wire.len() < required {
@@ -3805,7 +3847,7 @@ impl PeerDisplayState {
     }
 
     fn seal_datagram_owned(&mut self, channel_id: u8, plaintext: &[u8]) -> Option<bytes::Bytes> {
-        let lane = crate::e2e::lane_for_channel(channel_id)?;
+        let lane = self.sealable_lane(channel_id)?;
         let transport = self.noise.as_mut()?;
         let required = 1 + plaintext.len() + crate::e2e::FRAME_OVERHEAD;
         let mut wire = self.datagram_wire_pool.take(required);
@@ -3832,7 +3874,7 @@ impl PeerDisplayState {
         plaintext: &[u8],
         out: &mut [u8],
     ) -> Option<usize> {
-        let lane = crate::e2e::lane_for_channel(channel_id)?;
+        let lane = self.sealable_lane(channel_id)?;
         let transport = self.noise.as_mut()?;
         transport.seal_into(lane, false, plaintext, out).ok()
     }

@@ -239,7 +239,7 @@ pub(crate) fn park_disconnected_peer(
     if state.cancel_display_prepare() {
         state.needs_full_diff = true;
     }
-    if state.authenticated && state.display_cache.initialized {
+    if state.holds_retained_session() {
         let _ = parked.park(state, now_ms);
     }
 }

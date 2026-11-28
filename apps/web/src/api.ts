@@ -404,6 +404,8 @@ export function requestSessionEffect(
   return edenEffect((effectSignal) =>
     api.api.sessions.request.post(
       {
+        // The browser drives the terminal; only the local agent opens tunnel sessions.
+        purpose: 'terminal',
         delegationId,
         daemonId,
         browserNodeId,

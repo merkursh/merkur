@@ -34,6 +34,7 @@ useSessionKeyd();
 
 const principal = { userId: TEST_USER_ID, delegationId: TEST_DELEGATION_ID };
 const request = {
+  purpose: 'terminal' as const,
   daemonId: 'daemon-1',
   browserNodeId: 'browser-1',
   delegationId: TEST_DELEGATION_ID,
@@ -198,6 +199,7 @@ describe('SessionService renewal', () => {
 
 describe('SessionService resume', () => {
   const resumeInput = {
+    purpose: request.purpose,
     daemonId: request.daemonId,
     browserNodeId: request.browserNodeId,
     delegationId: request.delegationId,

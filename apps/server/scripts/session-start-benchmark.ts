@@ -131,6 +131,7 @@ const program = Effect.gen(function* () {
       browserNodeId,
       offer: {
         userId,
+        purpose: 'terminal',
         clientNonce: Buffer.alloc(32, 8).toString('base64url'),
         encapsulationKey: Buffer.alloc(1_568, 9).toString('base64url'),
         edgeWtUrl: 'https://edge.example/benchmark',

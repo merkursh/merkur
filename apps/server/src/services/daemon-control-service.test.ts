@@ -58,6 +58,7 @@ const USER_ID = 'user-1';
 const CERT_HASH = btoa(String.fromCharCode(...new Uint8Array(32).fill(7)));
 const SESSION_OFFER = {
   userId: USER_ID,
+  purpose: 'terminal',
   delegationId: 'delegation-1',
   clientNonce: Buffer.alloc(32, 8).toString('base64url'),
   encapsulationKey: Buffer.alloc(1_568, 9).toString('base64url'),

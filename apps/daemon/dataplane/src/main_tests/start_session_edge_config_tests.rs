@@ -3,6 +3,7 @@ use super::*;
 fn start_session_payload(session_id: &str, browser_node_id: &str) -> Vec<u8> {
     serde_json::to_vec(&serde_json::json!({
         "command_id": "command-1",
+        "purpose": "terminal",
         "user_id": "user-1",
         "delegation_id": "delegation-1",
         "session_id": session_id,
@@ -370,6 +371,85 @@ async fn a_start_resuming_a_held_lineage_is_refused_and_installs_nothing() {
         "a lineage this daemon no longer holds starts over"
     );
     assert!(harness.registry.edge_dials.contains_key("browser-1"));
+}
+
+/// A held lineage answers only a start of its own purpose: a node's terminal lineage is never
+/// rebound by a tunnel session, and a tunnel peer keeps its lineage with no display at all.
+#[tokio::test]
+async fn a_held_lineage_answers_only_its_own_purpose() {
+    let mut harness = CancelHarness::new();
+    let mut peer = crate::session::liveness::lineage_peer(100.0);
+    peer.signal_session_id = "session-0".into();
+    harness.registry.peers.insert("browser-1".into(), peer);
+    let (attach_tx, _attach_rx) = mpsc::channel(1);
+    let mut next_generation = 0;
+    let mut start = |harness: &mut CancelHarness, purpose: &str| {
+        let mut payload: serde_json::Value =
+            serde_json::from_slice(&start_session_payload("session-1", "browser-1")).unwrap();
+        payload["resumes_session_id"] = "session-0".into();
+        payload["purpose"] = purpose.into();
+        handle_start_session(
+            &harness.registry.peers,
+            &mut harness.registry.edge_dials,
+            &mut harness.cancelled,
+            &mut next_generation,
+            &attach_tx,
+            &edge_tunnel::EdgeAdmission::for_test(),
+            &harness.event_tx,
+            &serde_json::to_vec(&payload).unwrap(),
+            101.0,
+        )
+    };
+    assert!(
+        start(&mut harness, "tunnel"),
+        "a terminal lineage is no tunnel session's to rebind"
+    );
+    assert!(harness.registry.edge_dials.contains_key("browser-1"));
+
+    let held = harness.registry.peers.get_mut("browser-1").unwrap();
+    held.purpose = merkur_wire::tunnel::SessionPurpose::Tunnel;
+    held.display_cache.initialized = false;
+    assert!(
+        held.holds_retained_session(),
+        "its lineage is what a tunnel keeps"
+    );
+    harness.registry.edge_dials.clear();
+    assert!(
+        !start(&mut harness, "tunnel"),
+        "the held tunnel lineage rebinds"
+    );
+    assert!(harness.registry.edge_dials.is_empty());
+
+    let held = harness.registry.peers.get_mut("browser-1").unwrap();
+    held.purpose = merkur_wire::tunnel::SessionPurpose::Terminal;
+    assert!(
+        !held.holds_retained_session(),
+        "a terminal peer with no display has nothing to keep"
+    );
+}
+
+#[test]
+fn a_tunnel_session_sends_only_its_own_control_messages() {
+    for msg_type in [
+        MSG_TYPE_HEARTBEAT_PING,
+        MSG_TYPE_HEARTBEAT_PONG,
+        MSG_TYPE_DISCONNECT,
+        MSG_TYPE_TRANSPORT_HINT,
+        network::protocol::MSG_TYPE_WEBTRANSPORT_UPGRADE_ACK,
+        network::protocol::MSG_TYPE_CARRIER_PRIMARY,
+    ] {
+        assert!(tunnel_session_ctrl(msg_type));
+    }
+    for msg_type in [
+        network::protocol::MSG_TYPE_GEOMETRY_CLAIM,
+        MSG_TYPE_GRAPHICS_REQUEST,
+        MSG_TYPE_OPEN_URL_ACK,
+        network::protocol::MSG_TYPE_RESIZE,
+        network::protocol::MSG_TYPE_DISPLAY_RESUME,
+        network::protocol::MSG_TYPE_DISPLAY_SNAPSHOT_REQUEST,
+    ] {
+        assert!(!tunnel_session_ctrl(msg_type));
+    }
 }
 
 #[tokio::test]

@@ -15,6 +15,7 @@ the trust model has [`docs/security.md`](./security.md).
 - [Edge Relay](#edge-relay)
 - [Direct-Path Candidates](#direct-path-candidates)
 - [STUN Responder](#stun-responder)
+- [Tunnel Sessions](#tunnel-sessions)
 - [Logical Channels](#logical-channels)
 - [Input Records](#input-records)
 - [Display Codec, Compression, And Recovery](#display-codec-compression-and-recovery)
@@ -248,13 +249,15 @@ then leaving the path. The whole exchange after issuance is three flights.
 
 1. The browser unlocks the browser's 30-day delegation from its profile-local vault while the
    crypto runtime initialises. It creates a fresh 32-byte nonce and a one-use ML-KEM-1024 keypair
-   and requests a session over authenticated HTTPS with the delegation id and a new issuance id.
+   and requests a session over authenticated HTTPS with the delegation id, a new issuance id and
+   the session's purpose: `terminal` for the browser and the terminal client, `tunnel` for the
+   local agent's flows (see Tunnel Sessions).
 2. The server checks that the delegation is active, checks account ownership and the user-root
    daemon binding, resolves the daemon's composite identity, prepares a durable issuance, and
    selects one healthy edge replica.
 3. The server dispatches a uniquely identified `session_start` to the daemon's owning replica,
    through fenced Redis pub/sub when the owner is another instance. The offer binds user, browser
-   delegation, browser, session, browser nonce, and the one-use ML-KEM public key. The daemon
+   delegation, browser, session, purpose, browser nonce, and the one-use ML-KEM public key. The daemon
    acknowledges only after the dataplane admits the command to its bounded queue; a rejection or
    an acknowledgement timeout fails the request closed.
 4. The server returns the edge coordinates, the daemon's public identity and user-root binding,
@@ -1216,6 +1219,23 @@ responder port (`MERKUR_STUN_CHANGE_PORTS`) that is never listed in `STUN_SERVER
 conntrack NAT an unsolicited reply from a port the daemon later probes is tracked as a flow
 first, the probe collides with it, and an endpoint-independent NAT reads as symmetric. Filtering
 never suppresses a candidate.
+
+## Tunnel Sessions
+
+Every session states its purpose in the issuance request and the resume request
+(`merkur_wire::tunnel::SessionPurpose`), and the server carries it to the daemon in the
+`session_start` offer. A `terminal` session is what this document describes everywhere else. A
+`tunnel` session is the same session, established, rebound and resumed the same way, that never
+reaches the terminal: the dataplane schedules it no snapshot, display work, digest, link table,
+terminal events, `merkur open` requests, prompt anchor, input-routing word or geometry state, its
+Noise transport seals nothing on the PTY or display channels, it drops the session's PTY and
+display-acknowledgement frames, and its control lane admits only heartbeat pings and pongs,
+disconnects, transport hints, upgrade acknowledgements and carrier announcements. A node never
+changes purpose: an authentication whose node holds a peer of the other purpose is refused, and a
+resume answers `lineage_held` only for a lineage of the requested purpose. A tunnel peer is retained across a
+carrier loss once its genesis opened a rebind lineage, where a terminal peer needs an initialized
+display cache. The purpose grants nothing: both purposes authorize the same delegation for the
+same machine, which is why it rides the server's offer and not the capability.
 
 ## Logical Channels
 

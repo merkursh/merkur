@@ -6246,7 +6246,11 @@ pub(crate) fn send_link_table_if_changed(
     peer: &mut PeerDisplayState,
     now_ms: f64,
 ) {
-    if !peer.authenticated || !peer.is_e2e_ready() || !peer.has_display_counterpart() {
+    if !peer.authenticated
+        || !peer.views_terminal()
+        || !peer.is_e2e_ready()
+        || !peer.has_display_counterpart()
+    {
         return;
     }
     let frames = {
@@ -6302,7 +6306,11 @@ pub(crate) fn send_terminal_ui(terminal: &mut TerminalState, peers: &mut PeerMap
     let ui = terminal.terminal_ui();
     let mut retired = ui.newest;
     for peer in peers.values_mut() {
-        if !peer.authenticated || !peer.is_e2e_ready() || !peer.has_display_counterpart() {
+        if !peer.authenticated
+            || !peer.views_terminal()
+            || !peer.is_e2e_ready()
+            || !peer.has_display_counterpart()
+        {
             peer.terminal_ui_sent = Some(ui.newest);
             peer.terminal_title_sent = None;
             continue;
@@ -6360,6 +6368,7 @@ pub(crate) async fn send_open_url_requests(
     for peer in peers.values_mut() {
         if peer.open_url_sent >= newest
             || !peer.authenticated
+            || !peer.views_terminal()
             || !peer.is_e2e_ready()
             || !peer.has_display_counterpart()
         {
@@ -6451,7 +6460,7 @@ pub(crate) fn send_editor_anchor_if_changed(
     now_ms: f64,
 ) {
     let generation = terminal.editor_anchor_generation();
-    if generation == peer.last_editor_anchor_generation {
+    if generation == peer.last_editor_anchor_generation || !peer.views_terminal() {
         return;
     }
 
@@ -6522,7 +6531,7 @@ pub(crate) fn send_input_routing_if_changed(
     // completes, above the position this word would name, with a header
     // captured before the word: it would release the word to the old modes.
     // The completion schedules the flush turn that sends the word after it.
-    if peer.display_prepare_in_flight.is_some() {
+    if peer.display_prepare_in_flight.is_some() || !peer.views_terminal() {
         return;
     }
     let word = terminal.input_routing_word();
@@ -7572,6 +7581,7 @@ pub(crate) fn schedule_pending_snapshots(
 #[inline]
 fn peer_snapshot_due(peer: &PeerDisplayState, now_ms: f64) -> bool {
     peer.authenticated
+        && peer.views_terminal()
         && peer.is_e2e_ready()
         && peer.needs_snapshot
         && peer.display_prepare_in_flight.is_none()
@@ -7621,7 +7631,11 @@ pub(crate) async fn finish_snapshot_prepare(
             continue;
         }
         peer.display_prepare_in_flight = None;
-        if !peer.authenticated || !peer.is_e2e_ready() || !peer.needs_snapshot {
+        if !peer.authenticated
+            || !peer.views_terminal()
+            || !peer.is_e2e_ready()
+            || !peer.needs_snapshot
+        {
             continue;
         }
         if terminal_revision > display_revision {
@@ -7973,7 +7987,7 @@ fn next_resend_due_ms(peer: &PeerDisplayState, now_ms: f64) -> Option<f64> {
 pub(crate) fn has_active_display_peers(peers: &PeerMap) -> bool {
     peers
         .values()
-        .any(|peer| peer.authenticated && peer.is_e2e_ready())
+        .any(|peer| peer.authenticated && peer.views_terminal() && peer.is_e2e_ready())
 }
 
 /// Whether this peer may be offered display work at all.
@@ -7989,6 +8003,7 @@ pub(crate) fn has_active_display_peers(peers: &PeerMap) -> bool {
 /// prepare worker a live peer is contending for.
 fn peer_display_ready(peer: &PeerDisplayState) -> bool {
     peer.authenticated
+        && peer.views_terminal()
         && peer.is_e2e_ready()
         && peer.display_prepare_in_flight.is_none()
         && peer.has_display_counterpart()

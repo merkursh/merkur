@@ -131,7 +131,7 @@ pub(crate) async fn send_heartbeat_if_due(
     let Some(peer) = peers.get_mut(peer_id) else {
         return;
     };
-    if !peer.authenticated || !peer.display_cache.initialized {
+    if !peer.authenticated || !peer.views_terminal() || !peer.display_cache.initialized {
         return;
     }
     if peer.needs_snapshot {
@@ -469,7 +469,7 @@ pub(crate) fn classify_counterpart_detach(
     if peer.paths.webtransport.available {
         return CounterpartDetachAction::Ignore;
     }
-    if !peer.authenticated || !peer.display_cache.initialized {
+    if !peer.holds_retained_session() {
         return CounterpartDetachAction::Retire;
     }
     if peer.rebind.is_none() {

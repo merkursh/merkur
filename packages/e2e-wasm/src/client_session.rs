@@ -74,6 +74,8 @@ impl ClientSession {
             session: Session::new(
                 Config {
                     browser_node_id,
+                    // The browser drives the terminal; it never opens a tunnel session.
+                    purpose: merkur_wire::tunnel::SessionPurpose::Terminal,
                     relay_only,
                 },
                 delegation,

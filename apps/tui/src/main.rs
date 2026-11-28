@@ -406,6 +406,7 @@ async fn run_headless(headless: Headless) -> ExitCode {
     let session = Session::new(
         Config {
             browser_node_id: uuid_v4(&mut entropy),
+            purpose: merkur_wire::tunnel::SessionPurpose::Terminal,
             relay_only: headless.relay_only,
         },
         signed_in.delegation,

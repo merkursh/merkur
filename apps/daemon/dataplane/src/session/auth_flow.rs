@@ -269,6 +269,26 @@ pub(crate) async fn handle_session_auth(
         }
     };
 
+    // A node never changes purpose. A peer held under this id for the other purpose is another
+    // client's, and its carriers, lineage and geometry are not this authentication's to take.
+    let held_purpose = match peers.get(&peer_key) {
+        Some(held) => Some(held.purpose),
+        None => parked.get_mut(&peer_key).map(|held| held.purpose),
+    };
+    if held_purpose.is_some_and(|held| held != pending_request.purpose()) {
+        warn!(
+            peer = effective_peer_id,
+            "session purpose differs from the peer this node holds"
+        );
+        return reject_session_auth(
+            network_state,
+            effective_peer_id,
+            candidate,
+            "session purpose mismatch",
+        )
+        .await;
+    }
+
     // A successor hybrid exchange is a hard carrier-lineage cut. Remove the
     // direct-WT registry owner before clearing/replacing the peer's Noise and
     // upgrade secrets; queued frames from that connection then fail the exact
@@ -285,6 +305,7 @@ pub(crate) async fn handle_session_auth(
         effective_peer_id,
         validated.session_id.clone(),
         validated.delegation_id.clone(),
+        pending_request.purpose(),
         terminal,
         now_ms,
     );
@@ -682,9 +703,12 @@ pub(crate) fn splice_resumed_peer(
     effective_peer_id: &str,
     session_id: String,
     delegation_id: String,
+    purpose: merkur_wire::tunnel::SessionPurpose,
     terminal: &TerminalState,
     now_ms: f64,
 ) -> PeerDisplayState {
+    // The caller refuses an authentication whose node holds a peer of the other purpose.
+    debug_assert!(preserved.as_ref().is_none_or(|p| p.purpose == purpose));
     let preserved_input_seq = preserved.as_ref().map(|p| p.keystroke_next_expected_seq);
     let preserved_queued_input_seq = preserved.as_ref().map(|p| p.keystroke_next_queued_seq);
     let mut disowned_rows = 0;
@@ -707,6 +731,7 @@ pub(crate) fn splice_resumed_peer(
         && peer.display_cache.rows == terminal.rows;
 
     peer.authenticated = true;
+    peer.purpose = purpose;
     peer.signal_session_id = session_id;
     peer.delegation_id = delegation_id;
     peer.auth_timeout_at_ms = None;
@@ -1094,6 +1119,7 @@ mod tests {
             USER_ID,
             DELEGATION_ID,
             SESSION_ID,
+            merkur_wire::tunnel::SessionPurpose::Terminal,
             &URL_SAFE_NO_PAD.encode(client_nonce),
             &URL_SAFE_NO_PAD.encode(encapsulation_key),
         )
@@ -1606,6 +1632,82 @@ mod tests {
             .expect("event output shutdown");
     }
 
+    /// A node never changes purpose: a terminal authentication under the id of a held tunnel
+    /// peer, live or parked, is refused before anything about that peer is touched.
+    #[tokio::test]
+    async fn an_authentication_never_takes_over_a_peer_of_the_other_purpose() {
+        for parked_peer in [false, true] {
+            let fixture = session_auth_fixture();
+            let authority = Some(fixture.authority);
+            let authorization = Some(fixture.authorization);
+            let identity = Some(fixture.identity);
+            let network_state = Arc::new(RwLock::new(NetworkState::new()));
+            let (capture_tx, _capture_rx) = tokio::sync::mpsc::unbounded_channel();
+            let edge_tunnel = Arc::new(EdgeTunnel::new_capture(capture_tx));
+            assert!(
+                network::register_edge_signaling(
+                    &network_state,
+                    BROWSER_ID,
+                    Arc::clone(&edge_tunnel),
+                )
+                .await
+                .is_none()
+            );
+            let (event_tx, mut event_output, _captured_events) = test_capturing_event_sink();
+            let (terminal_event_tx, _terminal_event_rx) = crossbeam_channel::unbounded();
+            let terminal = TerminalState::new(80, 24, terminal_event_tx);
+            let mut held = PeerDisplayState::new(BROWSER_ID.into(), PeerTransport::Edge);
+            held.authenticated = true;
+            held.purpose = merkur_wire::tunnel::SessionPurpose::Tunnel;
+            held.signal_session_id = "tunnel-session".into();
+            let mut peers = PeerMap::new();
+            let mut parked = ParkedPeers::new();
+            if parked_peer {
+                parked.park(held, 0.0);
+            } else {
+                peers.insert(BROWSER_ID.into(), held);
+            }
+            let (completion_tx, mut completion_rx) = tokio::sync::mpsc::channel(1);
+
+            assert!(
+                !handle_session_auth(
+                    &Arc::from(BROWSER_ID),
+                    &fixture.message,
+                    &authority,
+                    &authorization,
+                    &None,
+                    &network_state,
+                    &event_tx,
+                    &mut peers,
+                    &terminal,
+                    1.0,
+                    &identity,
+                    Some(&fixture.pending),
+                    &mut parked,
+                    &test_static(),
+                    &completion_tx,
+                    None,
+                )
+                .await
+            );
+            let held = if parked_peer {
+                parked.get_mut(BROWSER_ID).expect("still parked")
+            } else {
+                peers.get_mut(BROWSER_ID).expect("still live")
+            };
+            assert_eq!(held.purpose, merkur_wire::tunnel::SessionPurpose::Tunnel);
+            assert_eq!(held.signal_session_id, "tunnel-session");
+            assert!(
+                completion_rx.try_recv().is_err(),
+                "no signature was started for the refused authentication"
+            );
+            event_output
+                .shutdown()
+                .await
+                .expect("event output shutdown");
+        }
+    }
+
     /// The daemon takes the browser address from the edge's report of the
     /// path the browser's own signaling connection validated, never from
     /// anything the browser sends.
@@ -2072,6 +2174,7 @@ mod tests {
             BROWSER_ID,
             "successor-session".to_string(),
             DELEGATION_ID.to_string(),
+            merkur_wire::tunnel::SessionPurpose::Terminal,
             &terminal,
             1_000.0,
         );
@@ -2114,6 +2217,7 @@ mod tests {
             BROWSER_ID,
             "successor-session".to_string(),
             DELEGATION_ID.to_string(),
+            merkur_wire::tunnel::SessionPurpose::Terminal,
             &terminal,
             1_000.0,
         );
@@ -2181,6 +2285,7 @@ mod tests {
             BROWSER_ID,
             "successor-session".to_string(),
             DELEGATION_ID.to_string(),
+            merkur_wire::tunnel::SessionPurpose::Terminal,
             &terminal,
             1_000.0,
         );

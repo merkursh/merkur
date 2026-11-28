@@ -435,6 +435,9 @@ pub enum Event<'a> {
 
 pub struct Config {
     pub browser_node_id: String,
+    /// What every issuance of this session asks for: the browser and the terminal client
+    /// drive the terminal, the local agent carries flows.
+    pub purpose: merkur_wire::tunnel::SessionPurpose,
     /// Never race the daemon's direct path: every frame crosses the edge
     /// relay. Only the e2e harness sets it, so that its impairment proxy
     /// sees every frame, as the browser's `VITE_FORCE_EDGE` build does.
@@ -1486,6 +1489,7 @@ impl Session {
             let (client_nonce, encapsulation_key) = pending.request_fields();
             self.actions
                 .push_back(Action::RequestIssuance(IssuanceRequest {
+                    purpose: self.config.purpose,
                     delegation_id: self.delegation.certificate.delegation_id.clone(),
                     daemon_id: self.daemon_id.clone(),
                     browser_node_id: self.config.browser_node_id.clone(),
@@ -3627,6 +3631,7 @@ impl Session {
         let (client_nonce, encapsulation_key) = pending.request_fields();
         let issuance_id = uuid_v4(entropy);
         self.actions.push_back(Action::RequestResume(ResumeRequest {
+            purpose: self.config.purpose,
             delegation_id: renewal.delegation_id,
             daemon_id: renewal.daemon_id,
             browser_node_id: renewal.browser_node_id,

@@ -247,8 +247,8 @@
         }
       ],
       "followed": {
-        "sha256": "c66ca36d7e3c6d5e41a5ce9c4a0fd842a132d2102df53e1f2c4febab83beb74a",
-        "basis": "Same HKDF-SHA-512 inputs and outputs at every derivation; only the crate versions and the extract helper changed, which the theories do not model"
+        "sha256": "393c70717d3c504b5c02ed8680ec5b39557491be140ede8d37b5876b2d942a89",
+        "basis": "The session purpose rides the server's session_start offer and the pending request tuple, never the capability, the request transcript, the KDF inputs or any signed or MACed message; the dataplane only gates which terminal channels an authenticated peer reaches and refuses an authentication whose node holds a peer of the other purpose. Genesis, rebind and their receiver checks are unchanged."
       }
     },
     "merkur_rebind.spthy": {
@@ -520,8 +520,8 @@
         }
       ],
       "followed": {
-        "sha256": "d734ddd175b435ebed542986353c1ded4044e1dba4d211c09c6d9ffb1deb224a",
-        "basis": "Same HKDF-SHA-512 inputs and outputs at every derivation; only the crate versions and the extract helper changed, which the theories do not model"
+        "sha256": "cbb808438f31eeac4e20fe604280d9176746ac6743da5b15aded103ad2ce3896",
+        "basis": "The session purpose rides the server's session_start offer and the pending request tuple, never the capability, the request transcript, the KDF inputs or any signed or MACed message; the dataplane only gates which terminal channels an authenticated peer reaches and refuses an authentication whose node holds a peer of the other purpose. Genesis, rebind and their receiver checks are unchanged."
       }
     }
   }

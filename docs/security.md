@@ -784,6 +784,13 @@ issuance, nonce, keypair, proof and handshake; terminal authorization denial clo
 An established lineage instead renews its carrier authorization as described below. The in-session direct WebTransport upgrade proves the
 separately derived upgrade key and reuses established Noise.
 
+A session's purpose, `terminal` or `tunnel` ([transport](transport.md#tunnel-sessions)), reaches
+the daemon in the server's `session_start` offer, not in the capability or any transcript the
+client signs. It authorizes nothing: both purposes give the same delegation the same machine, and a
+tunnel peer is refused every terminal channel down to the seal. A server that flips it can only
+deny the session, and the client cannot tell that it did. Were delegations ever scoped by purpose,
+the purpose would have to move into the signed request commitment.
+
 ## Carrier Rebind
 
 Rebind lets a browser survive a carrier change (a phone switching networks or a carrier closing)

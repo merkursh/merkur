@@ -5620,6 +5620,10 @@ async fn handle_peer_message(
         OpenOutcome::Drop => return false,
     };
     let authenticated_terminal_frame = opened_len.is_some();
+    // A tunnel session never reaches the terminal: no input, no display acknowledgement.
+    if !peer.views_terminal() && matches!(msg.channel_id, CHANNEL_PTY | CHANNEL_DISPLAY_ACK) {
+        return false;
+    }
 
     // Only an authenticated E2E open is carrier evidence. Updating before the
     // open allowed invalid ciphertext to keep a path alive. Expected multipath
@@ -6655,6 +6659,21 @@ fn handle_pty_channel(
     PtyLaneOutcome::default()
 }
 
+/// The control messages a tunnel session may send: the session's own liveness, path and
+/// teardown. Everything that reaches the terminal (geometry, focus, display repair, graphics,
+/// `merkur open` acknowledgements, measurement) belongs to terminal sessions only.
+fn tunnel_session_ctrl(msg_type: u8) -> bool {
+    matches!(
+        msg_type,
+        MSG_TYPE_HEARTBEAT_PING
+            | MSG_TYPE_HEARTBEAT_PONG
+            | MSG_TYPE_DISCONNECT
+            | MSG_TYPE_TRANSPORT_HINT
+            | network::protocol::MSG_TYPE_WEBTRANSPORT_UPGRADE_ACK
+            | network::protocol::MSG_TYPE_CARRIER_PRIMARY
+    )
+}
+
 async fn handle_ctrl_channel(
     msg: &PeerMessage,
     payload: &[u8],
@@ -6673,6 +6692,22 @@ async fn handle_ctrl_channel(
         warn!("malformed protocol frame on ctrl lane; dropping");
         return;
     };
+    if peers
+        .get(&*msg.peer_node_id)
+        .is_some_and(|peer| !peer.views_terminal())
+        && !tunnel_session_ctrl(msg_type)
+    {
+        // Its own budget: a tunnel client's refused records must not spend the one that
+        // reports a terminal client's version skew.
+        static REFUSED_TUNNEL_CTRL: WarningCount = WarningCount::new(0);
+        if within_warning_budget(&REFUSED_TUNNEL_CTRL) {
+            warn!(
+                "refused terminal message from a tunnel session: type=0x{msg_type:02x} body_len={}",
+                body.len()
+            );
+        }
+        return;
+    }
     if matches!(
         msg_type,
         MSG_TYPE_GRAPHICS_REQUEST | MSG_TYPE_GRAPHICS_CANCEL
@@ -7414,6 +7449,7 @@ fn test_pending_session_request(session_id: &str, seed: u8) -> PendingSessionReq
         "user-1",
         "delegation-1",
         session_id,
+        merkur_wire::tunnel::SessionPurpose::Terminal,
         &base64::engine::general_purpose::URL_SAFE_NO_PAD
             .encode([seed; merkur_e2e::SESSION_NONCE_BYTES]),
         &base64::engine::general_purpose::URL_SAFE_NO_PAD
@@ -8197,7 +8233,7 @@ async fn handle_edge_lane_closed(
     let resumable_interactive_owner = closed.lane == EdgeLane::Interactive
         && peers
             .get(closed.peer_id.as_str())
-            .is_some_and(|peer| peer.authenticated && peer.display_cache.initialized);
+            .is_some_and(PeerDisplayState::holds_retained_session);
     let mut owned_peer_lane = false;
     if let Some(peer) = peers.get_mut(closed.peer_id.as_str()) {
         if closed.lane == EdgeLane::Bulk {
@@ -8381,9 +8417,10 @@ fn handle_start_session(
     // A returning browser whose lineage this daemon still holds rebinds it;
     // the server answers it with a renewal instead of this session.
     if !cmd.resumes_session_id.is_empty()
-        && peers
-            .get(cmd.browser_node_id.as_str())
-            .is_some_and(|peer| session::liveness::holds_lineage(peer, &cmd.resumes_session_id))
+        && peers.get(cmd.browser_node_id.as_str()).is_some_and(|peer| {
+            peer.purpose == cmd.purpose
+                && session::liveness::holds_lineage(peer, &cmd.resumes_session_id)
+        })
     {
         reject_command(event_tx, &cmd.command_id, "lineage_held");
         return false;
@@ -8392,6 +8429,7 @@ fn handle_start_session(
         &cmd.user_id,
         &cmd.delegation_id,
         &cmd.session_id,
+        cmd.purpose,
         &cmd.client_nonce,
         &cmd.encapsulation_key,
     ) {

@@ -1,6 +1,6 @@
 import type { Readable, Writable } from 'node:stream';
 import type { DaemonIdentitySeal } from '@merkur/config';
-import type { DaemonControlEdge } from '@merkur/daemon-control-protocol';
+import type { DaemonControlEdge, SessionPurpose } from '@merkur/daemon-control-protocol';
 import { hasExactKeys, isRecord } from '@merkur/shared';
 import {
   createSidecarFrame,
@@ -425,6 +425,7 @@ export interface DataplaneClient {
     edgeCertHashes: readonly string[],
     /** The session a returning browser's start replaces, or empty (`lineage_held`). */
     resumesSessionId: string,
+    purpose: SessionPurpose,
   ): Effect.Effect<DataplaneCommandResult>;
   cancelSessionEffect(
     commandId: string,
@@ -779,9 +780,11 @@ function makeDataplaneClient(
       edgeWtUrl: string,
       edgeCertHashes: readonly string[],
       resumesSessionId: string,
+      purpose: SessionPurpose,
     ): Effect.Effect<DataplaneCommandResult> {
       return requestAcknowledgedCommandEffect(commandId, CMD_START_SESSION, {
         command_id: commandId,
+        purpose,
         user_id: userId,
         delegation_id: delegationId,
         session_id: sessionId,

@@ -41,6 +41,7 @@ const EDGES = [
 
 const SESSION_OFFER = {
   userId: 'user-1',
+  purpose: 'terminal',
   delegationId: 'delegation-1',
   clientNonce: CLIENT_NONCE,
   encapsulationKey: ENCAPSULATION_KEY,

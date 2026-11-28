@@ -70,6 +70,7 @@ impl Client {
         let session = Session::new(
             Config {
                 browser_node_id: browser_node_id.clone(),
+                purpose: merkur_wire::tunnel::SessionPurpose::Terminal,
                 relay_only,
             },
             account.delegation(),

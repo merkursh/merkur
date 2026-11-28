@@ -5007,6 +5007,70 @@ fn pre_e2e_snapshot_is_dormant_even_with_an_unrelated_ready_peer() {
 }
 
 #[test]
+fn a_tunnel_session_is_never_offered_the_display() {
+    let mut tunnel = PeerDisplayState::new("tunnel".into(), PeerTransport::Edge);
+    tunnel.authenticated = true;
+    tunnel.purpose = merkur_wire::tunnel::SessionPurpose::Tunnel;
+    tunnel.noise = Some(established_daemon_noise());
+    assert!(tunnel.needs_snapshot, "a fresh peer owes a snapshot");
+
+    let mut peers = PeerMap::from([(Arc::clone(&tunnel.peer_id), tunnel)]);
+    assert!(!has_active_display_peers(&peers));
+    assert!(
+        !has_runnable_display_work(&peers, true, 0, &[], 0.0),
+        "an owed snapshot and a dirty terminal are no work for a tunnel session"
+    );
+    let mut cursor = DisplayFlushCursor::default();
+    take_display_peer_batch(&mut peers, true, 0, &[], &mut cursor, 0.0);
+    assert!(selected_ids(&cursor).is_empty());
+
+    let terminal = peers.get_mut("tunnel").unwrap();
+    terminal.purpose = merkur_wire::tunnel::SessionPurpose::Terminal;
+    assert!(
+        has_runnable_display_work(&peers, true, 0, &[], 0.0),
+        "the same peer as a terminal session owes its snapshot"
+    );
+}
+
+#[test]
+fn a_tunnel_session_beside_a_terminal_session_gets_none_of_its_display() {
+    let mut terminal = PeerDisplayState::new("terminal".into(), PeerTransport::Edge);
+    terminal.authenticated = true;
+    terminal.noise = Some(established_daemon_noise());
+    let mut tunnel = PeerDisplayState::new("tunnel".into(), PeerTransport::Edge);
+    tunnel.authenticated = true;
+    tunnel.purpose = merkur_wire::tunnel::SessionPurpose::Tunnel;
+    tunnel.noise = Some(established_daemon_noise());
+
+    assert!(peer_snapshot_due(&terminal, 0.0));
+    assert!(
+        !peer_snapshot_due(&tunnel, 0.0),
+        "no snapshot batch takes a tunnel peer along"
+    );
+    for channel in [
+        CHANNEL_PTY,
+        CHANNEL_DISPLAY_DATAGRAM,
+        CHANNEL_DISPLAY_COMMIT,
+        CHANNEL_DISPLAY_ACK,
+    ] {
+        assert!(tunnel.seal_stream(channel, b"frame").is_none());
+        assert!(terminal.seal_stream(channel, b"frame").is_some());
+    }
+    assert!(
+        tunnel.seal_stream(CHANNEL_CTRL, b"frame").is_some(),
+        "its own session's control records still seal"
+    );
+
+    let mut peers = PeerMap::from([
+        (Arc::clone(&terminal.peer_id), terminal),
+        (Arc::clone(&tunnel.peer_id), tunnel),
+    ]);
+    let mut cursor = DisplayFlushCursor::default();
+    take_display_peer_batch(&mut peers, true, 0, &[], &mut cursor, 0.0);
+    assert_eq!(selected_ids(&cursor), ["terminal"]);
+}
+
+#[test]
 fn pre_e2e_peer_cannot_defeat_a_ready_snapshot_backoff() {
     let mut ready = PeerDisplayState::new("ready".into(), PeerTransport::Edge);
     ready.authenticated = true;
