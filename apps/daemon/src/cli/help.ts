@@ -71,6 +71,25 @@ OPTIONS
   --edge-port <port>       Override the relay port
   --relay-only            Use the relay without a direct connection`,
   },
+  exec: {
+    description: 'Run a command on a machine, as ssh runs one.',
+    usage: 'merkur exec [-t] [options] <machine> <command>...',
+    body: `EXAMPLES
+  merkur exec "Work laptop" uname -a
+  merkur exec "Work laptop" 'cd ~/src && git status'
+  tar c . | merkur exec "Work laptop" 'tar x -C ~/copy'
+
+The command runs in the machine's login shell, its input, output and errors
+are this terminal's, and merkur exits with its status. -t runs it in a
+terminal of this one's size, where Ctrl-C reaches the command; without -t,
+Ctrl-C ends merkur exec, and the command with it.
+
+OPTIONS
+  -t                       Run the command in a terminal
+  --state-dir <path>       Directory for this terminal's saved account
+  --edge-port <port>       Override the relay port
+  --relay-only            Use the relay without a direct connection`,
+  },
   link: {
     description: 'Make this machine available in your Merkur account.',
     usage: 'merkur link <origin> [--identity-backend software] [--replace-identity]',
@@ -189,6 +208,8 @@ YOUR ACCOUNT
   connect <machine>  Connect by ID or exact name
   forward <machine> <port>
                      Reach a port on a machine from localhost
+  exec <machine> <command>
+                     Run a command on a machine
 
 THIS MACHINE
   link <origin>      Link using the command from your browser
@@ -216,6 +237,19 @@ https://github.com/merkur-sh/merkur
 `;
 
 /** All public help entry points share the same command guide. */
+/** Whether a command line asks for help. What follows `exec`'s machine is the remote command's,
+ * flags included, so only its first argument can. */
+export function asksForHelp(command: string | undefined, args: readonly string[]): boolean {
+  const own = command === 'exec' ? args.slice(0, 1) : args;
+  return (
+    command === 'help' ||
+    command === '--help' ||
+    command === '-h' ||
+    own.includes('--help') ||
+    own.includes('-h')
+  );
+}
+
 export function renderCliHelp(topic?: string, color = cliColor(process.stdout)): string | null {
   const entry = topic !== undefined && Object.hasOwn(HELP, topic) ? HELP[topic] : undefined;
   if (topic !== undefined && entry === undefined) return null;

@@ -247,8 +247,8 @@
         }
       ],
       "followed": {
-        "sha256": "c2866586c5ebd64e8086a6fb52f39244289439d4fc023cc12994b51f65c50466",
-        "basis": "The native driver carries a tunnel session's flows: flow segments go to the flow table, the session keeps each authentication's TUNNEL_READY for the driver, and releases leave as sealed FLOW_RELEASE; the modelled handshake, session authorization and rebind messages are unchanged"
+        "sha256": "8aff194a68abdc69d8a1532b3a9c540371b3a8adc699a277e3cb31c158dcc46f",
+        "basis": "Exec flows ride the flow layer: a new OPEN target and the exec stream inside DATA, and the peer registry takes the login shell for the tunnel hub; the modelled handshake, session authorization and rebind messages are unchanged"
       }
     },
     "merkur_rebind.spthy": {
@@ -520,8 +520,8 @@
         }
       ],
       "followed": {
-        "sha256": "2a3eb80b7abb18077339af36c382792257f280be0e6112c20766b8ff67adefb8",
-        "basis": "The native driver carries a tunnel session's flows: flow segments go to the flow table, the session keeps each authentication's TUNNEL_READY for the driver, and releases leave as sealed FLOW_RELEASE; the modelled handshake, session authorization and rebind messages are unchanged"
+        "sha256": "9298d2235d2c862b7f14e920431d31b7f5f763a4680413192ddaaef4337e8204",
+        "basis": "Exec flows ride the flow layer: a new OPEN target and the exec stream inside DATA, and the peer registry takes the login shell for the tunnel hub; the modelled handshake, session authorization and rebind messages are unchanged"
       }
     }
   }

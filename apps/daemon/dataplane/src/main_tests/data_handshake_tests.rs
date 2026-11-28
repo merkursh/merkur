@@ -338,7 +338,7 @@ async fn final_peer_disconnect_releases_bulk_generation_ownership() {
         wt_upgrade_pending: HashMap::new(),
         direct_candidates: HashMap::new(),
         direct_refused: std::collections::HashSet::new(),
-        tunnels: crate::tunnel::hub(),
+        tunnels: crate::tunnel::hub("/bin/sh".into()),
     };
 
     let path_survived = handle_direct_webtransport_disconnected_event(
@@ -487,7 +487,7 @@ async fn current_direct_disconnect_requeues_only_its_attempts_before_edge_reoffe
         wt_upgrade_pending: HashMap::new(),
         direct_candidates: HashMap::new(),
         direct_refused: std::collections::HashSet::new(),
-        tunnels: crate::tunnel::hub(),
+        tunnels: crate::tunnel::hub("/bin/sh".into()),
     };
 
     assert!(
@@ -589,7 +589,7 @@ async fn explicit_disconnect_releases_peer_and_registry_transport_ownership() {
     let mut registry = PeerRegistry {
         peers: std::mem::take(&mut peers),
         edge_dials: std::mem::take(&mut edge_dials),
-        ..PeerRegistry::new()
+        ..PeerRegistry::new("/bin/sh".into())
     };
 
     handle_explicit_peer_disconnect(&message, &[1], &mut registry, &network_state, &event_tx).await;
@@ -649,7 +649,7 @@ async fn revocation_closes_registry_only_lanes_and_retires_redial_ownership() {
         peers: std::mem::take(&mut peers),
         edge_dials: std::mem::take(&mut edge_dials),
         wt_temp_to_real: std::mem::take(&mut temp_to_real),
-        ..PeerRegistry::new()
+        ..PeerRegistry::new("/bin/sh".into())
     };
 
     evict_revoked_peer(PEER_ID, &mut registry, &network_state).await;

@@ -4,10 +4,12 @@
 
 use std::collections::HashMap;
 use std::fs::Permissions;
+use std::future::Future;
 use std::io::{self, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -20,10 +22,12 @@ use merkur_client_native::account::{Account, Credentials};
 use merkur_client_native::driver::{self, OsEntropy, Output, Tunnel, TunnelFlows};
 use merkur_client_native::issuer::AccountIssuer;
 use merkur_identity_seal::KeyCustody;
+use merkur_tunnel::client::Local;
 use merkur_tunnel::{Budgets, TcpLocal};
-use merkur_wire::tunnel::flow::Target;
+use merkur_wire::tunnel::flow::{Exec, Target, Terminal};
 use merkur_wire::tunnel::{MAX_FLOWS_PER_DELEGATION, SessionPurpose};
 use serde::{Deserialize, Serialize};
+use tokio::io::unix::AsyncFd;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream, UnixListener, UnixStream};
@@ -65,17 +69,38 @@ pub struct Link {
 /// What a command asks of the agent: the request's line opens the connection.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Request {
-    link: Link,
-    ask: Ask,
+pub(crate) struct Request {
+    pub(crate) link: Link,
+    pub(crate) ask: Ask,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
-enum Ask {
+pub(crate) enum Ask {
     Forward(Forward),
+    /// A command on a machine; once the agent says it runs, the connection carries its exec
+    /// stream (`session-wire-spec.md` §13.7) in both directions until the flow ends.
+    Exec(Run),
     /// The agent exits, ending every tunnel session.
     Stop,
+}
+
+/// A command for a machine's shell, and the terminal it runs in when it has one.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Run {
+    /// A machine's id, or its name when no other machine has it.
+    pub machine: String,
+    pub command: String,
+    pub terminal: Option<RunTerminal>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunTerminal {
+    pub cols: u16,
+    pub rows: u16,
+    pub term: String,
 }
 
 /// A local TCP port that reaches a port on a machine's loopback, for as long as the requesting
@@ -93,8 +118,10 @@ pub struct Forward {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
-enum Reply {
+pub(crate) enum Reply {
     Listening(u16),
+    /// The command runs: the exec stream follows.
+    Running,
     /// The machine's tunnel session ended, and the forward with it.
     Ended(String),
     /// The agent stopped, because it was asked to or because its account changed.
@@ -182,6 +209,7 @@ pub async fn forward(options: Options, forward: Forward) -> io::Result<u8> {
             return Ok(1);
         }
         Reply::Stopped => return Err(io::Error::other("the agent stopped")),
+        Reply::Running => return Err(invalid("a reply to an exec")),
     }
     tokio::select! {
         stopped = tokio::signal::ctrl_c() => stopped.map(|()| 0),
@@ -189,7 +217,9 @@ pub async fn forward(options: Options, forward: Forward) -> io::Result<u8> {
             let reason = match ended? {
                 Reply::Ended(reason) | Reply::Error(reason) => reason,
                 Reply::Stopped => "the agent stopped".to_owned(),
-                Reply::Listening(_) => return Err(invalid("a second listening reply")),
+                Reply::Listening(_) | Reply::Running => {
+                    return Err(invalid("a second listening reply"));
+                }
             };
             eprintln!("merkur: the tunnel to {machine} ended: {reason}");
             Ok(1)
@@ -284,6 +314,55 @@ struct Agent {
     machines: Mutex<HashMap<String, Machine>>,
 }
 
+/// A command's connection to the agent as an exec flow's local end: it reads the command's
+/// frames and writes the daemon's. The command closing its end of the connection is its input's
+/// end; the connection closing altogether is the command gone, which ends the machine's command
+/// too.
+struct CommandLocal {
+    read: BufReader<OwnedReadHalf>,
+    write: OwnedWriteHalf,
+    hangup: Pin<Box<dyn Future<Output = ()> + Send>>,
+}
+
+impl Local for CommandLocal {
+    fn halves(
+        &mut self,
+    ) -> (
+        &mut (dyn tokio::io::AsyncRead + Unpin + Send),
+        &mut (dyn tokio::io::AsyncWrite + Unpin + Send),
+        &mut (dyn Future<Output = ()> + Unpin + Send),
+    ) {
+        (&mut self.read, &mut self.write, &mut self.hangup)
+    }
+
+    /// Dropping it closes the connection either way: the command tells a completed flow from a
+    /// lost one by whether its EXIT came first.
+    fn close(self: Box<Self>, _clean: bool) {}
+}
+
+/// Resolves once the command at the other end of `connection` has gone: the connection's write
+/// side closed, which a command closing only its own end, its input's, does not do.
+fn hung_up(connection: &OwnedWriteHalf) -> io::Result<impl Future<Output = ()> + Send + 'static> {
+    let watched = rustix::io::dup(connection.as_ref())?;
+    // SAFETY: an `OwnedFd` owns its descriptor, which stays open, and the same, until it is
+    // dropped with the `AsyncFd`.
+    let watched =
+        unsafe { AsyncFd::register_with_interest(watched, tokio::io::Interest::WRITABLE) }
+            .map_err(|unregistered| io::Error::other(unregistered.to_string()))?;
+    Ok(async move {
+        loop {
+            let Ok(mut guard) = watched.writable().await else {
+                return;
+            };
+            if guard.ready().is_write_closed() {
+                return;
+            }
+            // Writable but open: wait for the next change.
+            guard.clear_ready();
+        }
+    })
+}
+
 /// One machine's tunnel session.
 struct Machine {
     flows: TunnelFlows,
@@ -327,8 +406,59 @@ impl Agent {
         }
         match request.ask {
             Ask::Forward(forward) => self.forward(forward, read, &mut write).await,
+            Ask::Exec(run) => self.exec(run, read, write).await,
             Ask::Stop => self.exit(&mut write).await,
         }
+    }
+
+    /// Runs `run` on its machine, the requesting connection carrying the exec stream: its end
+    /// after the command's EXIT is the command's end, and an end before it a lost flow.
+    async fn exec(
+        &self,
+        run: Run,
+        client: BufReader<OwnedReadHalf>,
+        mut reply: OwnedWriteHalf,
+    ) -> io::Result<()> {
+        let opened = async {
+            let terminal: Option<Terminal> = match run.terminal {
+                Some(terminal) => Some(
+                    Terminal::new(terminal.cols, terminal.rows, terminal.term)
+                        .ok_or_else(|| io::Error::other("a terminal this command cannot name"))?,
+                ),
+                None => None,
+            };
+            let exec = Exec::new(run.command.into_bytes(), terminal).ok_or_else(|| {
+                io::Error::other("a command of 1 to 8192 bytes, with no NUL, runs")
+            })?;
+            let machines = machines(&self.account, &self.credentials).await?;
+            Ok::<_, io::Error>((resolve_machine(&machines, &run.machine)?, exec))
+        }
+        .await;
+        let (machine, exec) = match opened {
+            Ok(opened) => opened,
+            Err(error) => return send(&mut reply, &Reply::Error(error.to_string())).await,
+        };
+        let Held {
+            flows, connections, ..
+        } = self.tunnel(&machine);
+        let permit = connections
+            .acquire_owned()
+            .await
+            .map_err(|_closed| io::Error::other("the machine's connections closed"))?;
+        send(&mut reply, &Reply::Running).await?;
+        let hangup = Box::pin(hung_up(&reply)?);
+        let outcome = flows.open(
+            Target::Exec(exec),
+            Box::new(CommandLocal {
+                read: client,
+                write: reply,
+                hangup,
+            }),
+        );
+        // The command learns the flow's end on its connection.
+        let _ended = outcome.await;
+        drop(permit);
+        Ok(())
     }
 
     /// Whether the store still holds this agent's delegation: a logout or another login ends it.
@@ -403,7 +533,7 @@ impl Agent {
                 }
                 accepted = accept(&v4, v6.as_ref()), if permit.is_some() => {
                     let held = permit.take();
-                    let outcome = flows.open(target, Box::new(TcpLocal::new(accepted?)?));
+                    let outcome = flows.open(target.clone(), Box::new(TcpLocal::new(accepted?)?));
                     tokio::spawn(async move {
                         // The application learns the flow's end on its own socket.
                         let _ended = outcome.await;
@@ -551,7 +681,7 @@ fn announce_ready() -> io::Result<()> {
 /// Sends `request` to the directory's agent, starting the agent when none answers: its first
 /// reply, the replies that follow, and the command's end of the connection, which the request
 /// lasts as long as. An agent that stopped because the store changed is replaced once.
-async fn ask(
+pub(crate) async fn ask(
     directory: &Path,
     options: &Options,
     request: &Request,
@@ -713,3 +843,6 @@ async fn reply(replies: &mut tokio::io::Lines<BufReader<OwnedReadHalf>>) -> io::
 fn invalid(what: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, what)
 }
+
+#[cfg(test)]
+mod tests;

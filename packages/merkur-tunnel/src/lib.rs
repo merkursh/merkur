@@ -10,6 +10,7 @@
 mod carrier;
 pub mod client;
 pub mod daemon;
+pub mod exec;
 mod local;
 mod pump;
 pub mod segment;

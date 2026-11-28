@@ -7,6 +7,7 @@
 //! accepts, and sends the releases it hands back as `FLOW_RELEASE`.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use merkur_wire::tunnel::flow::{Flow, FlowState, ResetCode, SegmentId, Target};
@@ -20,12 +21,15 @@ use crate::segment::read_header;
 
 /// The application's end of a flow: a forwarded connection, or a command's standard streams.
 pub trait Local: Send + 'static {
-    /// The halves the flow reads from and writes to.
+    /// The halves the flow reads from and writes to, and what resolves once the application has
+    /// gone: one that goes before the daemon's END reached it cuts the flow short, which ends the
+    /// target there. Its read half ending is only its own direction's end.
     fn halves(
         &mut self,
     ) -> (
         &mut (dyn AsyncRead + Unpin + Send),
         &mut (dyn AsyncWrite + Unpin + Send),
+        &mut (dyn Future<Output = ()> + Unpin + Send),
     );
     /// Closes it after the flow: cleanly when the flow completed, otherwise by aborting it, so
     /// the application never takes a reset for an end.
@@ -356,11 +360,11 @@ async fn drive<C, S>(
 {
     let flow = std::mem::replace(&mut waiting.flow, Flow::accept());
     waiting.flow = {
-        let (mut read, mut write) = waiting.local.halves();
+        let (mut read, mut write, mut hangup) = waiting.local.halves();
         run(
             id,
             flow,
-            (&mut read, &mut write),
+            (&mut read, &mut write, &mut hangup),
             &mut segments,
             &mut route,
             &budgets,

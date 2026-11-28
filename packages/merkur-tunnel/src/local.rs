@@ -11,13 +11,19 @@ use crate::client::Local;
 pub struct TcpLocal {
     read: OwnedReadHalf,
     write: OwnedWriteHalf,
+    /// A TCP application's end is its FIN, which its read half takes: it hangs up nothing more.
+    hangup: std::future::Pending<()>,
 }
 
 impl TcpLocal {
     pub fn new(stream: TcpStream) -> std::io::Result<Self> {
         stream.set_nodelay(true)?;
         let (read, write) = stream.into_split();
-        Ok(Self { read, write })
+        Ok(Self {
+            read,
+            write,
+            hangup: std::future::pending(),
+        })
     }
 }
 
@@ -27,8 +33,9 @@ impl Local for TcpLocal {
     ) -> (
         &mut (dyn AsyncRead + Unpin + Send),
         &mut (dyn AsyncWrite + Unpin + Send),
+        &mut (dyn std::future::Future<Output = ()> + Unpin + Send),
     ) {
-        (&mut self.read, &mut self.write)
+        (&mut self.read, &mut self.write, &mut self.hangup)
     }
 
     fn close(self: Box<Self>, clean: bool) {

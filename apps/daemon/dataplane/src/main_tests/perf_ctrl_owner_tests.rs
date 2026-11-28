@@ -8,7 +8,7 @@ async fn ignored_perf_configuration_never_lends_another_owner_trace_token() {
     let (terminal_tx, _terminal_rx) = unbounded();
     let mut terminal = TerminalState::new(80, 24, terminal_tx);
     let (event_tx, _event_output) = test_event_sink();
-    let mut registry = PeerRegistry::new();
+    let mut registry = PeerRegistry::new("/bin/sh".into());
     for id in ["owner", "other"] {
         let mut peer = PeerDisplayState::new(id.into(), PeerTransport::WebTransport);
         peer.signal_session_id = "original-session".into();

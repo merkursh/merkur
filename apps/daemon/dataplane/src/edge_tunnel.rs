@@ -4991,7 +4991,7 @@ mod tests {
                 generation: 7,
                 lane: EdgeLane::Interactive,
             },
-            tunnels: crate::tunnel::hub(),
+            tunnels: crate::tunnel::hub("/bin/sh".into()),
         };
         (ingress, rx)
     }
@@ -5547,7 +5547,7 @@ mod tests {
             tx: tx.clone(),
             peer_node_id: Arc::from("browser-1"),
             identity: datagram_identity.clone(),
-            tunnels: crate::tunnel::hub(),
+            tunnels: crate::tunnel::hub("/bin/sh".into()),
         };
         assert!(matches!(
             datagrams.enqueue_datagram(bytes::Bytes::from_static(b"\x05sealed-display-frame")),
@@ -5577,7 +5577,7 @@ mod tests {
                 tx,
                 peer_node_id: Arc::from("browser-2"),
                 identity: reliable_identity.clone(),
-                tunnels: crate::tunnel::hub(),
+                tunnels: crate::tunnel::hub("/bin/sh".into()),
             },
         ));
         send.write_all(&reliable_record(b"sealed-reliable-commit"))

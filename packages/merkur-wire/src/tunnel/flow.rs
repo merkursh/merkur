@@ -1,6 +1,6 @@
 //! The flow layer: what a flow's segments carry after record 0 (`session-wire-spec.md` §13.5).
 //!
-//! A flow is one forwarded connection (and, as they land, one exec or one SSH connection). Each
+//! A flow is one forwarded connection or one exec (and, as it lands, one SSH connection). Each
 //! direction is a stream of items. Counted items (OPEN, DATA, END) occupy the direction's offset
 //! space by their encoded length and are retained by their sender until the receiver's CREDIT
 //! says it delivered them, so a successor segment resends exactly what may be missing. CREDIT and
@@ -37,15 +37,82 @@ const RESET: u8 = 0x11;
 const BLOCKED: u8 = 0x12;
 
 const CONNECT: u8 = 0x01;
+const EXEC: u8 = 0x02;
 const CREDIT_BODY_BYTES: usize = 12;
 const RESET_BODY_BYTES: usize = 4;
 
 /// What a flow reaches on the daemon's machine, named by its OPEN.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
     /// A TCP connection to a loopback listener. A forward never leaves the machine: an address
     /// that is not loopback does not decode.
     Connect { address: IpAddr, port: u16 },
+    /// A command the daemon's user's login shell runs, as `ssh` runs one. Its input, output,
+    /// errors and exit ride the flow's bytes as an exec stream ([`super::exec`]).
+    Exec(Exec),
+}
+
+/// Wire fact: the longest command an exec target names. An OPEN shares its record with the
+/// segment's first CREDIT, and this leaves room for both and the terminal.
+pub const COMMAND_MAX_BYTES: usize = 8 * 1024;
+/// Wire fact: the longest `TERM` an exec terminal names.
+pub const TERM_MAX_BYTES: usize = 64;
+
+/// An exec target: the command, and the terminal it runs in when it has one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Exec {
+    command: Vec<u8>,
+    terminal: Option<Terminal>,
+}
+
+/// The terminal an exec runs in: its size, and its `TERM`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Terminal {
+    cols: u16,
+    rows: u16,
+    term: String,
+}
+
+impl Exec {
+    /// `command` (1 to [`COMMAND_MAX_BYTES`] bytes, none NUL) in `terminal`, or `None` when
+    /// either cannot be sent.
+    pub fn new(command: Vec<u8>, terminal: Option<Terminal>) -> Option<Self> {
+        (!command.is_empty() && command.len() <= COMMAND_MAX_BYTES && !command.contains(&0))
+            .then_some(Self { command, terminal })
+    }
+
+    pub fn command(&self) -> &[u8] {
+        &self.command
+    }
+
+    pub fn terminal(&self) -> Option<&Terminal> {
+        self.terminal.as_ref()
+    }
+}
+
+impl Terminal {
+    /// A terminal of `cols` by `rows` cells (each at least 1) named `term` (1 to
+    /// [`TERM_MAX_BYTES`] of `[A-Za-z0-9._+-]`), or `None`.
+    pub fn new(cols: u16, rows: u16, term: String) -> Option<Self> {
+        let named = !term.is_empty()
+            && term.len() <= TERM_MAX_BYTES
+            && term
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._+-".contains(&byte));
+        (cols > 0 && rows > 0 && named).then_some(Self { cols, rows, term })
+    }
+
+    pub fn cols(&self) -> u16 {
+        self.cols
+    }
+
+    pub fn rows(&self) -> u16 {
+        self.rows
+    }
+
+    pub fn term(&self) -> &str {
+        &self.term
+    }
 }
 
 /// Why a flow ended without both of its directions completing.
@@ -223,7 +290,7 @@ impl Flow {
     pub fn open(target: Target) -> Self {
         let mut flow = Self::new(Side::Client);
         let mut item = Vec::with_capacity(ITEM_HEADER_BYTES + 20);
-        encode_open(&mut item, target);
+        encode_open(&mut item, &target);
         flow.out.queue(item);
         flow
     }
@@ -346,6 +413,13 @@ impl Flow {
             self.reset = Reset::Queued(code);
             self.out.release();
         }
+    }
+
+    /// Whether the peer's END reached this end's application: its direction is over here.
+    pub fn peer_end_delivered(&self) -> bool {
+        self.inbound
+            .ended
+            .is_some_and(|end| self.inbound.delivered >= end)
     }
 
     /// Whether both ENDs were exchanged, this end's written and the peer's delivered, with no
@@ -752,7 +826,7 @@ fn decode_reset(body: &[u8]) -> Result<ResetCode, FlowViolation> {
     ResetCode::from_wire(u32::from_be_bytes(body)).ok_or(FlowViolation)
 }
 
-fn encode_open(out: &mut Vec<u8>, target: Target) {
+fn encode_open(out: &mut Vec<u8>, target: &Target) {
     let mut body = Vec::with_capacity(20);
     match target {
         Target::Connect { address, port } => {
@@ -769,15 +843,35 @@ fn encode_open(out: &mut Vec<u8>, target: Target) {
             }
             body.extend_from_slice(&port.to_be_bytes());
         }
+        Target::Exec(exec) => {
+            body.push(EXEC);
+            match &exec.terminal {
+                None => body.push(0),
+                Some(terminal) => {
+                    body.push(1);
+                    body.extend_from_slice(&terminal.cols.to_be_bytes());
+                    body.extend_from_slice(&terminal.rows.to_be_bytes());
+                    // At most TERM_MAX_BYTES, which a u8 holds.
+                    body.push(u8::try_from(terminal.term.len()).unwrap_or(u8::MAX));
+                    body.extend_from_slice(terminal.term.as_bytes());
+                }
+            }
+            body.extend_from_slice(&exec.command);
+        }
     }
     put_item(out, OPEN, &body);
 }
 
 fn decode_target(body: &[u8]) -> Result<Target, FlowViolation> {
     let (&kind, rest) = body.split_first().ok_or(FlowViolation)?;
-    if kind != CONNECT {
-        return Err(FlowViolation);
+    match kind {
+        CONNECT => decode_connect(rest),
+        EXEC => decode_exec(rest),
+        _ => Err(FlowViolation),
     }
+}
+
+fn decode_connect(rest: &[u8]) -> Result<Target, FlowViolation> {
     let (&family, rest) = rest.split_first().ok_or(FlowViolation)?;
     let (address, rest) = match family {
         4 => {
@@ -798,6 +892,33 @@ fn decode_target(body: &[u8]) -> Result<Target, FlowViolation> {
         address,
         port: u16::from_be_bytes(port),
     })
+}
+
+fn decode_exec(rest: &[u8]) -> Result<Target, FlowViolation> {
+    let (&has_terminal, rest) = rest.split_first().ok_or(FlowViolation)?;
+    let (terminal, command) = match has_terminal {
+        0 => (None, rest),
+        1 => {
+            let (cols, rest) = rest.split_first_chunk::<2>().ok_or(FlowViolation)?;
+            let (rows, rest) = rest.split_first_chunk::<2>().ok_or(FlowViolation)?;
+            let (&length, rest) = rest.split_first().ok_or(FlowViolation)?;
+            let (term, rest) = rest
+                .split_at_checked(usize::from(length))
+                .ok_or(FlowViolation)?;
+            let term = std::str::from_utf8(term).map_err(|_invalid| FlowViolation)?;
+            let terminal = Terminal::new(
+                u16::from_be_bytes(*cols),
+                u16::from_be_bytes(*rows),
+                term.to_owned(),
+            )
+            .ok_or(FlowViolation)?;
+            (Some(terminal), rest)
+        }
+        _ => return Err(FlowViolation),
+    };
+    Exec::new(command.to_vec(), terminal)
+        .map(Target::Exec)
+        .ok_or(FlowViolation)
 }
 
 #[cfg(test)]

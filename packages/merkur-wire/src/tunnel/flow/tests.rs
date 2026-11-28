@@ -487,8 +487,71 @@ fn an_open_to_anything_but_loopback_does_not_decode() {
     let mut daemon = Flow::accept();
     daemon.begin_segment(seg(1), 0).unwrap();
     let mut got = Received::default();
-    feed(&mut daemon, 1, &drain(&mut client_of(v6)), &mut got).unwrap();
+    feed(&mut daemon, 1, &drain(&mut client_of(v6.clone())), &mut got).unwrap();
     assert_eq!(got.open, Some(v6));
+}
+
+/// What the daemon decodes from a client's OPEN for `target`.
+fn opened(target: Target) -> Result<Option<Target>, FlowViolation> {
+    let mut daemon = Flow::accept();
+    // A fresh flow takes its first segment.
+    daemon
+        .begin_segment(seg(1), 0)
+        .map_err(|_refused| FlowViolation)?;
+    let mut got = Received::default();
+    feed(&mut daemon, 1, &drain(&mut client_of(target)), &mut got)?;
+    Ok(got.open)
+}
+
+#[test]
+fn an_exec_target_reaches_the_daemon_with_its_command_and_terminal() {
+    use super::{COMMAND_MAX_BYTES, Exec, TERM_MAX_BYTES, Terminal};
+    let piped = Target::Exec(Exec::new(b"git-upload-pack 'repo.git'".to_vec(), None).unwrap());
+    assert_eq!(opened(piped.clone()), Ok(Some(piped)));
+    let terminal = Terminal::new(120, 40, "xterm-256color".into()).unwrap();
+    let longest = Target::Exec(Exec::new(vec![b'x'; COMMAND_MAX_BYTES], Some(terminal)).unwrap());
+    assert_eq!(opened(longest.clone()), Ok(Some(longest)));
+
+    assert_eq!(Exec::new(Vec::new(), None), None, "an empty command");
+    assert_eq!(Exec::new(vec![b'x'; COMMAND_MAX_BYTES + 1], None), None);
+    assert_eq!(Exec::new(b"a\0b".to_vec(), None), None, "a NUL");
+    assert_eq!(Terminal::new(0, 24, "xterm".into()), None);
+    assert_eq!(Terminal::new(80, 0, "xterm".into()), None);
+    assert_eq!(Terminal::new(80, 24, String::new()), None);
+    assert_eq!(Terminal::new(80, 24, "x".repeat(TERM_MAX_BYTES + 1)), None);
+    assert_eq!(Terminal::new(80, 24, "xterm;rm".into()), None);
+}
+
+#[test]
+fn a_malformed_exec_open_does_not_decode() {
+    // A segment's first record written by hand: its CREDIT, then the OPEN item.
+    let item = |body: &[u8]| {
+        let mut record = vec![0x10, 0, 12];
+        record.extend_from_slice(&0u64.to_be_bytes());
+        record.extend_from_slice(&WINDOW_FLOOR.to_be_bytes());
+        record.push(0x01);
+        record.extend_from_slice(&u16::try_from(body.len()).unwrap().to_be_bytes());
+        record.extend_from_slice(body);
+        record
+    };
+    for body in [
+        &[0x02, 0][..],                                // no command
+        &[0x02, 2, b'l', b's'],                        // an unknown terminal flag
+        &[0x02, 1, 0, 80, 0, 24, 5, b'x', b't', b'e'], // TERM cut short
+        &[0x02, 1, 0, 0, 0, 24, 1, b'x', b'l', b's'],  // no columns
+        &[0x02, 1, 0, 80, 0, 24, 1, b';', b'l', b's'], // a TERM byte outside its set
+        &[0x02, 0, b'l', 0, b's'],                     // a NUL in the command
+        &[0x03, 0, b'l', b's'],                        // an unknown target kind
+    ] {
+        let mut daemon = Flow::accept();
+        daemon.begin_segment(seg(1), 0).unwrap();
+        let mut got = Received::default();
+        assert_eq!(
+            feed(&mut daemon, 1, &[item(body)], &mut got),
+            Err(FlowViolation),
+            "{body:?}"
+        );
+    }
 }
 
 #[test]

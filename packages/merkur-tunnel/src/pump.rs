@@ -290,6 +290,7 @@ pub async fn run<C, S>(
     local: (
         &mut (impl AsyncRead + Unpin + Send),
         &mut (impl AsyncWrite + Unpin + Send),
+        &mut (impl Future<Output = ()> + Unpin + Send),
     ),
     inbound: &mut mpsc::Receiver<Inbound<S>>,
     route: &mut watch::Receiver<Option<Route<C>>>,
@@ -312,12 +313,12 @@ where
         changed: Notify::new(),
         budgets: budgets.clone(),
     };
-    let (read, write) = local;
+    let (read, write, hangup) = local;
     let (writes, written) = mpsc::unbounded_channel();
     tokio::select! {
         biased;
         () = send(id, &core, route) => {}
-        never = from_local(&core, read) => match never {},
+        never = from_local(&core, read, hangup) => match never {},
         never = receive(&core, inbound, &writes) => match never {},
         never = to_local(&core, written, write) => match never {},
     }
@@ -326,7 +327,27 @@ where
     std::mem::replace(&mut core.lock().flow, Flow::accept())
 }
 
-async fn from_local(core: &Core, mut read: impl AsyncRead + Unpin) -> Infallible {
+/// Reads the local socket into the flow until it ends, then waits for its application to hang
+/// up: one that goes before the peer's END reached it cuts the flow short.
+async fn from_local(
+    core: &Core,
+    read: impl AsyncRead + Unpin,
+    hangup: &mut (impl Future<Output = ()> + Unpin),
+) -> Infallible {
+    tokio::select! {
+        biased;
+        () = &mut *hangup => {}
+        () = read_local(core, read) => (&mut *hangup).await,
+    }
+    core.update(|flow| {
+        if !flow.peer_end_delivered() {
+            flow.reset(ResetCode::Aborted);
+        }
+    });
+    pending().await
+}
+
+async fn read_local(core: &Core, mut read: impl AsyncRead + Unpin) {
     let mut buffer = vec![0; 4 * DATA_MAX_BYTES];
     loop {
         let room = core
@@ -336,10 +357,10 @@ async fn from_local(core: &Core, mut read: impl AsyncRead + Unpin) -> Infallible
             })
             .await;
         let Some(chunk) = buffer.get_mut(..room.min(4 * DATA_MAX_BYTES)) else {
-            break;
+            return;
         };
         if chunk.is_empty() {
-            break;
+            return;
         }
         // A read waits for room in the budget but takes none: an idle socket holds nothing. A
         // completed read is queued and charged what it added in the same step, so a byte read is
@@ -348,16 +369,15 @@ async fn from_local(core: &Core, mut read: impl AsyncRead + Unpin) -> Infallible
         match read.read(chunk).await {
             Ok(0) => {
                 core.update(Flow::push_end);
-                break;
+                return;
             }
             Ok(read) => core.push(chunk.get(..read).unwrap_or_default(), 0),
             Err(_closed) => {
                 core.update(|flow| flow.reset(ResetCode::Aborted));
-                break;
+                return;
             }
         }
     }
-    pending().await
 }
 
 enum Opened {

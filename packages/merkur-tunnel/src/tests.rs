@@ -318,6 +318,8 @@ struct Ends {
     daemon_inbound: mpsc::Sender<Inbound<MemSource>>,
     client_inbound: mpsc::Sender<Inbound<MemSource>>,
     daemon_route: watch::Sender<Option<Route<MemCarrier>>>,
+    /// Hangs up the client's application.
+    hangup: tokio::sync::oneshot::Sender<()>,
     _sessions: (NoiseTransport, NoiseTransport),
 }
 
@@ -370,14 +372,21 @@ fn start_with(target: impl FnOnce(DuplexStream)) -> Ends {
     });
     // Both ends share one set of budgets here, as every flow of one end does.
     let budgets = Budgets::new(4 << 20, 8 << 20);
+    let (hangup, hung_up) = tokio::sync::oneshot::channel();
     let client = {
         let budgets = budgets.clone();
         tokio::spawn(async move {
             let (mut local_read, mut local_write) = tokio::io::split(client_local);
+            // Only a sent hangup hangs up: a test that never sends one keeps its application.
+            let mut hangup = Box::pin(async move {
+                if hung_up.await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+            });
             run(
                 FLOW,
                 flow,
-                (&mut local_read, &mut local_write),
+                (&mut local_read, &mut local_write, &mut hangup),
                 &mut client_segments,
                 &mut client_routes,
                 &budgets,
@@ -392,7 +401,11 @@ fn start_with(target: impl FnOnce(DuplexStream)) -> Ends {
             run(
                 FLOW,
                 Flow::accept(),
-                (&mut local_read, &mut local_write),
+                (
+                    &mut local_read,
+                    &mut local_write,
+                    &mut std::future::pending(),
+                ),
                 &mut daemon_segments,
                 &mut daemon_routes,
                 &budgets,
@@ -411,6 +424,7 @@ fn start_with(target: impl FnOnce(DuplexStream)) -> Ends {
         daemon_inbound,
         client_inbound,
         daemon_route,
+        hangup,
         _sessions: (client_session, daemon_session),
     }
 }
@@ -452,6 +466,44 @@ async fn a_flow_echoes_through_its_segments_and_completes_on_both_ends() {
         0,
         "a finished flow grants nothing"
     );
+}
+
+#[tokio::test]
+async fn an_application_that_hangs_up_before_the_daemons_end_resets_the_flow() {
+    // A target that takes everything and never ends: a command that outlives its client.
+    let ends = start_with(|target| {
+        tokio::spawn(async move {
+            let mut target = target;
+            let mut taken = Vec::new();
+            let _ended = target.read_to_end(&mut taken).await;
+            std::future::pending::<()>().await;
+        });
+    });
+    ends.connect();
+    let (_read, mut write) = tokio::io::split(ends.application);
+    write.write_all(b"input").await.unwrap();
+    write.shutdown().await.unwrap();
+    ends.hangup.send(()).unwrap();
+    assert!(matches!(
+        ends.client.await.unwrap().state(),
+        FlowState::Reset(_)
+    ));
+    assert!(matches!(
+        ends.daemon.await.unwrap().state(),
+        FlowState::Reset(_)
+    ));
+}
+
+#[tokio::test]
+async fn a_hangup_after_the_daemons_end_is_the_flows_clean_end() {
+    let ends = start();
+    ends.connect();
+    let sent = payload(10_000);
+    assert!(exchange(ends.application, sent.clone()).await == sent);
+    // The run may have finished already, and taken its hangup with it.
+    let _gone = ends.hangup.send(());
+    assert_eq!(ends.client.await.unwrap().state(), FlowState::Complete);
+    assert_eq!(ends.daemon.await.unwrap().state(), FlowState::Complete);
 }
 
 #[tokio::test]
@@ -539,7 +591,11 @@ async fn a_finished_flow_run_again_resends_its_reset_on_one_segment() {
     let flow = run(
         FLOW,
         flow,
-        (&mut local_read, &mut local_write),
+        (
+            &mut local_read,
+            &mut local_write,
+            &mut std::future::pending(),
+        ),
         &mut segments,
         &mut routes,
         &budgets,
@@ -629,7 +685,11 @@ async fn a_last_reset_cut_short_by_a_new_route_is_sent_on_the_next_segment() {
             run(
                 FLOW,
                 flow,
-                (&mut local_read, &mut local_write),
+                (
+                    &mut local_read,
+                    &mut local_write,
+                    &mut std::future::pending(),
+                ),
                 &mut segments,
                 &mut routes,
                 &budgets,
@@ -676,7 +736,6 @@ mod hub {
     //! The daemon's hub over in-memory carriers, a client's pumps on the other side.
 
     use std::collections::HashMap;
-    use std::io;
     use std::net::Ipv4Addr;
     use std::sync::{Arc, Mutex};
 
@@ -704,9 +763,9 @@ mod hub {
         type Read = ReadHalf<DuplexStream>;
         type Write = WriteHalf<DuplexStream>;
 
-        async fn connect(&self, _target: Target) -> io::Result<(Self::Read, Self::Write)> {
+        async fn connect(&self, _target: Target) -> Result<(Self::Read, Self::Write), ResetCode> {
             if self.refuse {
-                return Err(io::Error::from(io::ErrorKind::ConnectionRefused));
+                return Err(ResetCode::Refused);
             }
             let (local, target) = duplex(256 * 1024);
             echo(target);
@@ -822,7 +881,11 @@ mod hub {
             run(
                 id,
                 flow,
-                (&mut local_read, &mut local_write),
+                (
+                    &mut local_read,
+                    &mut local_write,
+                    &mut std::future::pending(),
+                ),
                 &mut segments,
                 &mut route,
                 &budgets,
@@ -1040,13 +1103,12 @@ mod hub {
 mod client {
     //! A client's flow table against the daemon's hub, across re-authentications.
 
-    use std::io;
     use std::net::Ipv4Addr;
     use std::sync::{Arc, Mutex};
 
     use merkur_e2e::NoiseTransport;
     use merkur_wire::tunnel::FlowSet;
-    use merkur_wire::tunnel::flow::{FlowState, Target};
+    use merkur_wire::tunnel::flow::{FlowState, ResetCode, Target};
     use tokio::io::{
         AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadHalf, WriteHalf,
         duplex,
@@ -1066,7 +1128,7 @@ mod client {
         type Read = ReadHalf<DuplexStream>;
         type Write = WriteHalf<DuplexStream>;
 
-        async fn connect(&self, _target: Target) -> io::Result<(Self::Read, Self::Write)> {
+        async fn connect(&self, _target: Target) -> Result<(Self::Read, Self::Write), ResetCode> {
             let (local, target) = duplex(256 * 1024);
             echo(target);
             Ok(tokio::io::split(local))
@@ -1079,6 +1141,7 @@ mod client {
     struct Application {
         read: ReadHalf<DuplexStream>,
         write: WriteHalf<DuplexStream>,
+        hangup: std::future::Pending<()>,
         closes: Arc<Mutex<Vec<bool>>>,
     }
 
@@ -1088,8 +1151,9 @@ mod client {
         ) -> (
             &mut (dyn AsyncRead + Unpin + Send),
             &mut (dyn AsyncWrite + Unpin + Send),
+            &mut (dyn std::future::Future<Output = ()> + Unpin + Send),
         ) {
-            (&mut self.read, &mut self.write)
+            (&mut self.read, &mut self.write, &mut self.hangup)
         }
 
         fn close(self: Box<Self>, clean: bool) {
@@ -1164,6 +1228,7 @@ mod client {
         let local = Application {
             read,
             write,
+            hangup: std::future::pending(),
             closes: Arc::clone(&closes),
         };
         (Box::new(local), user, closes)

@@ -11,7 +11,7 @@ fn profile_ipc_owner_superseded_end_does_not_stop_the_new_observation() {
         return;
     }
     let (event_tx, _output) = test_event_sink();
-    let mut registry = PeerRegistry::new();
+    let mut registry = PeerRegistry::new("/bin/sh".into());
     let mut peer = PeerDisplayState::new("profile-peer".into(), PeerTransport::WebTransport);
     peer.authenticated = true;
     peer.signal_session_id = "profile-session".into();

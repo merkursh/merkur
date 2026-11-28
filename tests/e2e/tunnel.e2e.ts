@@ -27,10 +27,11 @@ const test = daemonTest.extend<{ interactiveClientBinary: string }>({
 /**
  * The native client signs in, its agent opens a tunnel session to the linked machine, and
  * `merkur-tui forward` serves a local port that reaches an echo listener on the machine's
- * loopback. Eight MiB go through and come back intact on two connections, the second riding the
- * session the first opened; Ctrl-C then stops the forward cleanly.
+ * loopback: eight MiB come back intact over each loopback. `merkur-tui exec` then runs commands
+ * there, with their output, errors, input and status apart, and a forward started right after
+ * the agent stops starts its own.
  */
-test('a forwarded port reaches the machine through the tunnel session', async ({
+test('forwards and commands reach the machine through the tunnel session', async ({
   interactiveClientBinary,
   linkedDaemon,
   baseURL,
@@ -64,7 +65,7 @@ test('a forwarded port reaches the machine through the tunnel session', async ({
     child.stdin.end(`${linkedDaemon.password}\n`);
     expect(await exited, logs.join('')).toBe(0);
     for (const line of logs.join('').split('\n')) {
-      if (!line.includes('"benchmark":"tunnel-forward-echo"')) continue;
+      if (!line.includes('"benchmark":"tunnel-')) continue;
       process.stdout.write(`${line}\n`);
     }
   } finally {

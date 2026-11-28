@@ -1486,7 +1486,7 @@ item = u8(kind) || u16be(len(body)) || body
 
 | Kind | Item | Body | Counted |
 | --- | --- | --- | --- |
-| `0x01` | OPEN | `u8(0x01 connect) ‖ u8(4 or 6) ‖ address ‖ u16be(port)` | yes |
+| `0x01` | OPEN | `u8(0x01 connect) ‖ u8(4 or 6) ‖ address ‖ u16be(port)`, or `u8(0x02 exec) ‖ terminal ‖ command` | yes |
 | `0x02` | DATA | 1 to 16 445 bytes | yes |
 | `0x03` | END | empty | yes |
 | `0x10` | CREDIT | `u64be(delivered) ‖ u32be(window)` | no |
@@ -1505,7 +1505,12 @@ violation.
 - **OPEN** is the first item of the client's direction, at offset 0, and nowhere else; the
   daemon's direction has none. A connect target is a loopback address: any other does not
   decode. Every loopback port is reachable: a tunnel session reaches exactly what a terminal
-  session of the same delegation could, a shell as the daemon's user.
+  session of the same delegation could, a shell as the daemon's user. An exec target's terminal
+  is `u8(0)` for none, or `u8(1) ‖ u16be(cols) ‖ u16be(rows) ‖ u8(len) ‖ TERM`, with both sizes at
+  least 1 and `TERM` 1 to 64 bytes of `[A-Za-z0-9._+-]`; its command is the rest of the body, 1 to
+  8 192 bytes with no NUL. The daemon runs it as `ssh` runs one, `shell -c command` in its user's
+  home with the login shell terminal sessions start, in a terminal of that size and `TERM` when
+  it names one; the flow's DATA is then its exec stream (§13.7).
 - **DATA** carries the flow's bytes. **END** ends its direction: no counted item follows it.
 - **CREDIT** names, for the direction opposite to the record's, the offset its receiver's
   application has written (`delivered`) and how far past it the sender of that direction may go
@@ -1594,3 +1599,42 @@ flow. Code 2 always means reset: a daemon that lost a flow cannot say how it end
 never releases a flow leaves it held until its next authentication's `TUNNEL_READY`, and an end
 whose peer's last CREDIT never arrives stays open until the client's release or its next
 authentication.
+
+### 13.7 Exec stream
+
+Source: `packages/merkur-wire/src/tunnel/exec.rs`
+
+An exec flow's DATA bytes, in each direction, are a sequence of frames; frame and item boundaries
+are unrelated:
+
+```text
+frame = u8(kind) || u16be(len(body)) || body
+```
+
+| Kind | Frame | From | Body |
+| --- | --- | --- | --- |
+| `0x01` | STDIN | client | 1 to 65 535 bytes |
+| `0x02` | STDOUT | daemon | 1 to 65 535 bytes |
+| `0x03` | STDERR | daemon | 1 to 65 535 bytes |
+| `0x04` | WINDOW | client | `u16be(cols) ‖ u16be(rows)`, each at least 1 |
+| `0x05` | EXIT | daemon | `u8(0 status, 1 signal) ‖ u32be(value)` |
+
+The client's END is the end of the command's input; WINDOW resizes the command's terminal, and a
+command without one takes none. A command in a terminal has one stream, which arrives as STDOUT.
+The daemon sends EXIT once the command's output and errors both ended and it exited, and then its
+END; input sent after the command closed its input is dropped, so the EXIT still arrives. A frame
+its direction does not carry, an empty data frame, a body of the wrong length, anything after
+EXIT, and an END inside a frame or, from the daemon, before its EXIT, are violations. A client
+whose flow ends without an EXIT reports the command lost; an aborted flow kills the command's
+process group, which the daemon reaps only after, so its id names no other process when it does.
+
+The command runs in its own session and process group, with the daemon's environment, as a
+terminal session's shell gets it, and `SHELL`, and `TERM` in a terminal. A command in a terminal
+ends its output once it exited and the terminal holds nothing more, even when a process it left
+behind still holds the terminal, and closing the terminal at the flow's end hangs that process
+up; a piped command's output ends only when every process holding its output or errors closed
+them, as with `ssh`. A daemon runs at most 64 commands in terminals at once, each holding one of
+the machine's terminals, and a genesis past that is refused with code 5. A client whose
+application goes before the daemon's END reached it resets the flow, so a command whose client
+was killed is killed in turn, while an application closing only its own direction is the end of
+the command's input.

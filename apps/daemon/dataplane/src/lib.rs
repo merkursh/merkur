@@ -1357,7 +1357,7 @@ async fn run(host: Host) -> Result<(), Box<dyn std::error::Error>> {
         mut snapshot_prepare_completion_rx,
     ) = start_display_prepare_worker();
     // One owner for every browser-identity-keyed registry; see `PeerRegistry`.
-    let mut registry = PeerRegistry::new();
+    let mut registry = PeerRegistry::new(Arc::from(args.shell.as_str()));
     // Owner-loop-owned destination for inbound terminal opens. Kept here rather
     // than on the peer so the opened plaintext borrows something disjoint from
     // the peer map, leaving dispatch free to take that map mutably. It grows to
@@ -7153,7 +7153,8 @@ struct DirectCandidate {
 }
 
 impl PeerRegistry {
-    fn new() -> Self {
+    /// `shell` is the login shell an exec flow runs in, as terminal sessions start it.
+    fn new(shell: Arc<str>) -> Self {
         Self {
             input_refill: input::InputRefill::default(),
             peers: HashMap::new(),
@@ -7163,7 +7164,7 @@ impl PeerRegistry {
             wt_upgrade_pending: HashMap::new(),
             direct_candidates: HashMap::new(),
             direct_refused: std::collections::HashSet::new(),
-            tunnels: tunnel::hub(),
+            tunnels: tunnel::hub(shell),
         }
     }
 }

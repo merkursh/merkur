@@ -304,7 +304,11 @@ that finds no agent spawns one under `agent.start` in a session of its own, logg
 `agent.log`, which each start truncates. It holds one tunnel session per machine a command named,
 open until the agent exits, and serves one JSON-line request per connection: a `forward` lasts as
 long as its command's connection, listening on 127.0.0.1 and ::1 on one port, with at most one
-delegation's flow bound of open connections per machine. A request names the edge options its
+delegation's flow bound of open connections per machine; an `exec` hands its command's connection
+to an exec flow once the command runs, so that connection carries the exec stream, which
+`merkur-tui exec` relays to and from its own standard streams. The connection closing altogether,
+the command gone, aborts the flow, which kills the machine's command; the command closing only its
+end is its input's end. A request names the edge options its
 command was given, and an agent started with others refuses it. The agent exits on
 `merkur-tui agent stop`, which `logout` sends before signing out, and at the first request after
 the store stops naming its delegation, removing its socket and releasing its instance lock before
@@ -320,6 +324,7 @@ command that started it.
 merkur daemon (Bun)
 └── merkur-dataplane (Rust)
     ├── user shell in a PTY
+    ├── exec commands (one `shell -c` per exec flow, in a process group of its own)
     └── merkur-image-worker (one isolated inline or descriptor image decode job)
 ```
 
@@ -333,7 +338,11 @@ an unexpected failure in any critical owner terminates the runtime. The
 Rust dataplane owns PTY state, server-capability/control-offer validation, user-root daemon-binding
 and browser-delegation verification, revocation enforcement, permanent daemon-identity response
 signing, one-use ML-KEM/Noise bootstrap, edge/direct WebTransport, input sequencing, display
-synchronization, ACK/resync/FEC, and transport heartbeat policy.
+synchronization, ACK/resync/FEC, and transport heartbeat policy. Each exec flow of a tunnel
+session runs its command as a child in a session and process group of its own, on pipes or in a
+terminal whose master the flow reads and writes without blocking, at most 64 terminals at once.
+A thread per command waits for its exit without reaping it, and reaps it once the flow is closed,
+after an aborted flow killed its group, so the group's id stays its own until then.
 
 Inline graphics query, transmit and transmit-and-place commands launch the sibling `merkur-image-worker` with a
 clean environment and bounded pipes. The canonical terminal parser holds command order;

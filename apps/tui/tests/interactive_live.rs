@@ -550,6 +550,7 @@ fn authenticated_tunnel_forward() {
     echo_through(std::net::Ipv4Addr::LOCALHOST.into(), port, 0);
     echo_through(std::net::Ipv6Addr::LOCALHOST.into(), port, 1);
     interrupt(forward);
+    exec_reports_streams_and_status(&pty.binary, &directory, &machine);
     stop_agent(&pty.binary, &directory);
     assert!(agent.wait().expect("the agent exits").success());
 
@@ -585,6 +586,93 @@ fn start_forward(binary: &str, machine: &str, echo_port: u16, directory: &str) -
         .parse()
         .expect("forward port");
     (forward, port)
+}
+
+/// `merkur-tui exec` on the machine: separate output and errors, the command's status, its input
+/// to the end, and a signal's status.
+fn exec_reports_streams_and_status(binary: &str, directory: &str, machine: &str) {
+    let exec = |words: &[&str], input: &[u8]| {
+        let mut child = Command::new(binary)
+            .args(["exec", "--state-dir", directory])
+            .args(edge_flags())
+            .arg(machine)
+            .args(words)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("exec starts");
+        let mut stdin = child.stdin.take().expect("exec input");
+        let input = input.to_vec();
+        let writing = std::thread::spawn(move || stdin.write_all(&input));
+        let started = Instant::now();
+        let output = child.wait_with_output().expect("exec ends");
+        writing
+            .join()
+            .expect("writer")
+            .expect("exec takes its input");
+        (output, started.elapsed())
+    };
+    let (output, took) = exec(&["printf out; printf err >&2; exit 3"], b"");
+    assert_eq!(
+        (
+            output.stdout.as_slice(),
+            output.stderr.as_slice(),
+            output.status.code()
+        ),
+        (&b"out"[..], &b"err"[..], Some(3))
+    );
+    println!(
+        "{}",
+        json!({ "benchmark": "tunnel-exec-first", "ms": took.as_millis() })
+    );
+    let input: Vec<u8> = (0..4u32 << 20)
+        .map(|index| index.to_le_bytes()[1])
+        .collect();
+    let (output, took) = exec(&["cat"], &input);
+    assert!(
+        output.stdout == input,
+        "{} of {} bytes",
+        output.stdout.len(),
+        input.len()
+    );
+    assert_eq!(output.status.code(), Some(0));
+    println!(
+        "{}",
+        json!({ "benchmark": "tunnel-exec-cat", "bytes": input.len(), "ms": took.as_millis() })
+    );
+    let (output, _) = exec(&["kill -9 $$"], b"");
+    assert_eq!(output.status.code(), Some(137), "{output:?}");
+    command_ends_with_its_client(binary, directory, machine);
+}
+
+/// A killed `merkur-tui exec` takes its command with it: the machine (this one, in the harness)
+/// kills the command once the client is gone.
+fn command_ends_with_its_client(binary: &str, directory: &str, machine: &str) {
+    let mut client = Command::new(binary)
+        .args(["exec", "--state-dir", directory])
+        .args(edge_flags())
+        .args([machine, "printf '%s\\n' $$; exec sleep 300"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .expect("exec starts");
+    let pid: i32 = first_line(&mut client)
+        .trim()
+        .parse()
+        .expect("the command's pid");
+    client.kill().expect("the client dies");
+    client.wait().expect("the client is reaped");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    // SAFETY: signal 0 only asks whether a process exists.
+    while unsafe { libc::kill(pid, 0) } == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "the command {pid} outlived its client"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// Ctrl-C stops a forward cleanly.

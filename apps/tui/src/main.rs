@@ -143,7 +143,7 @@ fn main() -> ExitCode {
             }
             _ => usage(),
         },
-        "agent" | "forward" => agent_command(command, rest),
+        "agent" | "forward" | "exec" => agent_command(command, rest),
         "machines" => match parse_state(rest) {
             Some(directory) => io_exit(
                 tokio::runtime::Builder::new_current_thread()
@@ -162,6 +162,7 @@ fn print_usage() {
     println!(
         "usage: merkur-tui [login|logout|machines|connect <machine>] [--state-dir <path>]\n\
         forward: merkur-tui forward <machine> <local-port>[:<remote-port>] [--remote-host <loopback>]\n\
+        exec: merkur-tui exec [-t] <machine> <command>...\n\
         agent (started on demand): merkur-tui agent [stop] [--state-dir <path>]\n\
         first sign-in: [--origin <url>] [--opaque-server-key <base64url>] [--username <name>]\n\
         identity custody: [--identity-seal <hardware|software>]\n\
@@ -248,12 +249,55 @@ fn agent_command(command: &str, rest: &[String]) -> ExitCode {
             None => usage(),
         };
     }
+    if command == "exec" {
+        let Some((options, machine, words, terminal)) = parse_exec(rest) else {
+            return usage();
+        };
+        let code = match runtime().block_on(merkur_tui::exec::exec(
+            options, machine, words, terminal,
+        )) {
+            Ok(code) => code,
+            Err(error) => {
+                eprintln!("merkur: {error}");
+                255
+            }
+        };
+        // The reactor's reader of standard input may still wait for a key; the command's
+        // status is final, so this process ends without waiting for it.
+        std::process::exit(i32::from(code));
+    }
     match parse_forward(rest) {
         Some((options, forward)) => {
             io_exit(runtime().block_on(merkur_tui::agent::forward(options, forward)))
         }
         None => usage(),
     }
+}
+
+/// `exec [-t] [agent options] <machine> <command>…`: the words after the machine are the
+/// command, joined by spaces, as `ssh` joins them.
+fn parse_exec(args: &[String]) -> Option<(merkur_tui::agent::Options, String, String, bool)> {
+    let mut terminal = false;
+    let mut agent = Vec::new();
+    let mut args = args.iter();
+    let machine = loop {
+        let arg = args.next()?;
+        match arg.as_str() {
+            "-t" if !terminal => terminal = true,
+            "--state-dir" | "--edge-port" => {
+                agent.push(arg.clone());
+                agent.push(args.next()?.clone());
+            }
+            "--relay-only" => agent.push(arg.clone()),
+            value if !value.starts_with('-') && !value.is_empty() => break value.to_owned(),
+            _ => return None,
+        }
+    };
+    let command = args.map(String::as_str).collect::<Vec<_>>().join(" ");
+    if command.is_empty() {
+        return None;
+    }
+    Some((parse_agent(&agent)?, machine, command, terminal))
 }
 
 /// The agent's options: the account directory, and how its sessions reach the edge.

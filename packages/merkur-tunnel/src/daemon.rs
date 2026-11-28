@@ -7,7 +7,6 @@
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use merkur_e2e::{FLOW_START_RECORD_BYTES, FLOW_TAG_BYTES, FlowHandle};
@@ -25,10 +24,12 @@ use crate::segment::{encode_header, read_header, read_record};
 pub trait Connector: Clone + Send + Sync + 'static {
     type Read: AsyncRead + Unpin + Send + 'static;
     type Write: AsyncWrite + Unpin + Send + 'static;
+    /// Reaches `target`, or says why it was refused: `Refused` when it could not be reached,
+    /// `Limit` at a bound of the connector's own.
     fn connect(
         &self,
         target: Target,
-    ) -> impl Future<Output = io::Result<(Self::Read, Self::Write)>> + Send;
+    ) -> impl Future<Output = Result<(Self::Read, Self::Write), ResetCode>> + Send;
     /// Closes a flow's target: cleanly when the flow ended cleanly, otherwise by aborting it,
     /// so the application never takes a reset for an end.
     fn close(&self, local: (Self::Read, Self::Write), clean: bool);
@@ -427,7 +428,7 @@ async fn serve<C, S, K>(
             let flow = run(
                 id,
                 Flow::accept(),
-                (&mut read, &mut write),
+                (&mut read, &mut write, &mut std::future::pending()),
                 &mut inbound,
                 &mut route,
                 &budgets,
@@ -437,7 +438,11 @@ async fn serve<C, S, K>(
             connector.close((read, write), flow.ends_exchanged());
             flow
         }
-        Ok(Err(_)) | Err(_) => {
+        unreached => {
+            let code = match unreached {
+                Ok(Err(code)) => code,
+                Ok(Ok(_)) | Err(_) => ResetCode::Refused,
+            };
             // The genesis is queued first: take its OPEN, then refuse the flow.
             let Some(genesis) = inbound.recv().await else {
                 return;
@@ -449,12 +454,12 @@ async fn serve<C, S, K>(
                 // A genesis that breaks the rules is refused all the same.
                 let _violation = flow.receive(genesis.segment, opened, &mut |_| {});
             }
-            flow.reset(ResetCode::Refused);
+            flow.reset(code);
             let (mut read, mut write) = (tokio::io::empty(), tokio::io::sink());
             run(
                 id,
                 flow,
-                (&mut read, &mut write),
+                (&mut read, &mut write, &mut std::future::pending()),
                 &mut inbound,
                 &mut route,
                 &budgets,
@@ -473,7 +478,7 @@ async fn serve<C, S, K>(
         flow = run(
             id,
             flow,
-            (&mut read, &mut write),
+            (&mut read, &mut write, &mut std::future::pending()),
             &mut successor,
             &mut route,
             &budgets,

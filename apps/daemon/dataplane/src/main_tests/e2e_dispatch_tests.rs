@@ -982,7 +982,7 @@ async fn a_join_reaches_its_handler_only_on_an_edge_candidate(
     let payload = merkur_wire::signaling::ClientSignal::SessionRebindJoin(request)
         .to_json()
         .into_bytes();
-    let mut registry = PeerRegistry::new();
+    let mut registry = PeerRegistry::new("/bin/sh".into());
     registry.peers = peers;
     let (event_tx, _event_output) = crate::ipc::events::test_event_sink();
     let mut telemetry = session::rebind_flow::RebindTelemetry::new(event_tx.clone());

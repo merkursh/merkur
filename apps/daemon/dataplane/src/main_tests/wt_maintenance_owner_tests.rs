@@ -326,7 +326,7 @@ async fn retiring_no_identity_does_not_wake_admission() {
     let (requests, mut commands) = webtransport::admission::channel();
     state.write().await.admission_requests = Some(requests);
     let wt_state = Some(state);
-    let mut registry = PeerRegistry::new();
+    let mut registry = PeerRegistry::new("/bin/sh".into());
     let network_state = Arc::new(RwLock::new(NetworkState::new()));
 
     retire_peer_transport_ownership(Vec::new(), &mut registry, &network_state, &wt_state).await;
@@ -539,7 +539,7 @@ async fn only_a_proven_direct_path_notice_reaches_the_handler() {
     peer.signal_session_id = "session-1".into();
     peer.upgrade_secret = Some([7; 32]);
     peer.manifest_generation = 3;
-    let mut registry = PeerRegistry::new();
+    let mut registry = PeerRegistry::new("/bin/sh".into());
     registry.peers.insert(REAL_ID.into(), peer);
     let id: Arc<str> = Arc::from(REAL_ID);
     let key = merkur_e2e::traversal::TraversalKey::derive(&[7; 32], "session-1").unwrap();
@@ -590,7 +590,7 @@ async fn stale_a_disconnect_after_b_install_cannot_remove_or_demote_b() {
     let mut peer = PeerDisplayState::new(REAL_ID.into(), PeerTransport::WebTransport);
     peer.authenticated = true;
     peer.paths.webtransport.available = true;
-    let mut registry = PeerRegistry::new();
+    let mut registry = PeerRegistry::new("/bin/sh".into());
     registry.peers.insert(REAL_ID.into(), peer);
     registry.wt_temp_to_real = HashMap::from([
         ("wt-pending-a".to_string(), Arc::from(REAL_ID)),

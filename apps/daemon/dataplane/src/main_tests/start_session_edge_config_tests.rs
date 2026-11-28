@@ -162,7 +162,7 @@ impl CancelHarness {
         let (event_tx, event_output) = test_event_sink();
         Self {
             cancelled: CancelledSessions::default(),
-            registry: PeerRegistry::new(),
+            registry: PeerRegistry::new("/bin/sh".into()),
             network_state: Arc::new(RwLock::new(NetworkState::new())),
             wt_state: None,
             event_tx,
@@ -883,7 +883,7 @@ async fn expiring_pending_replacement_preserves_authenticated_predecessor_lanes(
     predecessor.edge_tunnel = Some(predecessor_interactive.clone());
     predecessor.edge_tunnel_bulk = Some(predecessor_bulk.clone());
     predecessor.latest_input_seq = 17;
-    let mut registry = PeerRegistry::new();
+    let mut registry = PeerRegistry::new("/bin/sh".into());
     registry.peers.insert(PEER_ID.into(), predecessor);
 
     let mut next_generation = 0;
@@ -1345,7 +1345,7 @@ async fn heartbeat_expiry_retires_both_edge_lanes_before_the_next_owner_event() 
             lifecycle: EdgeDialLifecycle::default(),
         },
     )]);
-    let mut registry = PeerRegistry::new();
+    let mut registry = PeerRegistry::new("/bin/sh".into());
     registry.edge_dials = std::mem::take(&mut edge_dials);
     registry.parked = std::mem::replace(&mut parked, ParkedPeers::new());
     let wt_state = None;

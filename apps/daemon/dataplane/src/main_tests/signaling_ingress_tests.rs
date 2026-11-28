@@ -31,7 +31,7 @@ fn one_kind_of_warning_is_logged_sixteen_times_and_then_not() {
 async fn a_malformed_rebind_envelope_is_counted_and_reports_no_id_the_daemon_refuses() {
     let (event_tx, mut event_output, captured) = ipc::events::test_capturing_event_sink();
     let mut rebind_telemetry = session::rebind_flow::RebindTelemetry::new(event_tx.clone());
-    let mut registry = PeerRegistry::new();
+    let mut registry = PeerRegistry::new("/bin/sh".into());
     let (terminal_event_tx, _terminal_event_rx) = crossbeam_channel::unbounded();
     let mut terminal = TerminalState::new(80, 24, terminal_event_tx);
     let network_state = Arc::new(RwLock::new(NetworkState::new()));

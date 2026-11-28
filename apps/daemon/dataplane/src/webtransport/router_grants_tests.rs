@@ -395,7 +395,7 @@ async fn authenticated_direct_provider_retains_its_actual_ipv6_grant() {
     provider.retain_router_grant(&state, "browser");
     state.v6_pinhole = None;
     assert!(factory.reserve(source, port, socket.clone()).is_none());
-    let mut registry = crate::PeerRegistry::new();
+    let mut registry = crate::PeerRegistry::new("/bin/sh".into());
     let mut parked = crate::connection::PeerDisplayState::new(
         "browser".into(),
         crate::connection::PeerTransport::Edge,

@@ -2,7 +2,7 @@
   {
     "crate": "merkur-wire",
     "source": "wire.rs",
-    "tests": ["fuzz_wire", "fuzz_flow_items", "signaling::fuzz_signaling"],
+    "tests": ["fuzz_wire", "fuzz_flow_items", "fuzz_exec_stream", "signaling::fuzz_signaling"],
     "maxLength": 32768,
     "proofs": ["proof_proto_frame", "proof_data_handshake"]
   },

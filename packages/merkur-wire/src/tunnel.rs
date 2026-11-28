@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod exec;
 pub mod flow;
 
 /// What a session is for, stated in the session request and carried to the daemon in the

@@ -114,6 +114,72 @@ fn fuzz_wire() {
     bolero::check!().with_max_len(4096).for_each(check);
 }
 
+/// The exec stream (§13.7) as a peer writes it, read by both ends in pieces of a size the input
+/// chooses: neither panics, every header step takes a byte of the input it is given, and the
+/// streams, controls and violation it decodes are the same however the input is split.
+#[test]
+fn fuzz_exec_stream() {
+    use merkur_wire::tunnel::exec::{
+        Control, Exit, ExecViolation, From, Parser, Stream, data_header, exit, window,
+    };
+    type Decoded = (Vec<u8>, Vec<u8>, Vec<u8>, Vec<Control>, bool);
+    let decode = |from: From, bytes: &[u8], chunk: usize| -> Result<Decoded, ExecViolation> {
+        let mut parser = Parser::new(from);
+        let (mut stdin, mut stdout, mut stderr, mut controls) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for mut piece in bytes.chunks(chunk) {
+            while !piece.is_empty() {
+                if let Some((stream, left)) = parser.data() {
+                    let (taken, rest) = piece.split_at(left.min(piece.len()));
+                    match stream {
+                        Stream::Stdin => stdin.extend_from_slice(taken),
+                        Stream::Stdout => stdout.extend_from_slice(taken),
+                        Stream::Stderr => stderr.extend_from_slice(taken),
+                    }
+                    parser.took(taken.len());
+                    piece = rest;
+                } else {
+                    let (taken, control) = parser.header(piece)?;
+                    assert!(taken > 0, "a header step takes a byte");
+                    controls.extend(control);
+                    piece = piece.get(taken..).unwrap_or_default();
+                }
+            }
+        }
+        Ok((stdin, stdout, stderr, controls, parser.may_end()))
+    };
+    let frame = |stream: Stream, body: &[u8]| {
+        let mut bytes = data_header(stream, body.len()).to_vec();
+        bytes.extend_from_slice(body);
+        bytes
+    };
+    let mut daemon = vec![5];
+    daemon.extend(frame(Stream::Stdout, b"out"));
+    daemon.extend(frame(Stream::Stderr, b"err"));
+    daemon.extend(exit(Exit::Status(3)));
+    let mut client = vec![2];
+    client.extend(frame(Stream::Stdin, b"ls\n"));
+    client.extend(window(80, 24));
+    seeds::persist(&[
+        ("encoder-exec-daemon", daemon),
+        ("encoder-exec-client", client),
+    ]);
+    let check = |input: &[u8]| {
+        let Some((&split, bytes)) = input.split_first() else {
+            return;
+        };
+        let chunk = usize::from(split % 32) + 1;
+        for from in [From::Client, From::Daemon] {
+            assert_eq!(
+                decode(from, bytes, bytes.len().max(1)),
+                decode(from, bytes, chunk),
+                "{from:?} split in {chunk}"
+            );
+        }
+    };
+    bolero::check!().with_max_len(4096).for_each(check);
+}
+
 /// The flow layer (`session-wire-spec.md` §13.5) run by a program a peer chose, at a daemon's
 /// end past a real genesis and at a client's end. Each op is a record of the current segment, a
 /// new segment at a chosen offset, a local push drained to the peer (so CREDITs can name what
@@ -132,7 +198,7 @@ fn fuzz_flow_items() {
         port: 5173,
     };
     let genesis = {
-        let mut client = Flow::open(local);
+        let mut client = Flow::open(local.clone());
         client.start_segment();
         client.push_data(&[7; 40_000]);
         client.push_end();
@@ -240,7 +306,7 @@ fn fuzz_flow_items() {
                 .expect("a genesis the encoder wrote");
         }
         let mut client = End {
-            flow: Flow::open(local),
+            flow: Flow::open(local.clone()),
             segment: SegmentId {
                 session: 0,
                 number: 0,

@@ -4,7 +4,7 @@ import { waitForProcessSignal } from '@merkur/shared/node-signals';
 import { releasePublicKeyFingerprint } from '@merkur/shared/release-signature';
 import { Cause, Deferred, Effect, Exit, Fiber, Layer, Scope, Tracer } from 'effect';
 import { createCliLogger } from './cli/cli-output';
-import { renderCliHelp } from './cli/help';
+import { asksForHelp, renderCliHelp } from './cli/help';
 import { runInstallCommand } from './cli/install';
 import { runLicensesCommand } from './cli/licenses';
 import { runLinkCommand } from './cli/link';
@@ -41,6 +41,7 @@ const CLI_COMMANDS: Readonly<Record<string, CliCommand>> = {
   machines: (commandArgs) => runTuiCommand(['machines', ...commandArgs]),
   connect: (commandArgs) => runTuiCommand(['connect', ...commandArgs]),
   forward: (commandArgs) => runTuiCommand(['forward', ...commandArgs]),
+  exec: (commandArgs) => runTuiCommand(['exec', ...commandArgs]),
   setup: (commandArgs) => runSetupCommand(commandArgs, cliLogger),
   link: (commandArgs) => runLinkCommand(commandArgs, cliLogger),
   install: () => runInstallCommand(cliLogger),
@@ -53,13 +54,7 @@ const CLI_COMMANDS: Readonly<Record<string, CliCommand>> = {
   env: (commandArgs) => runEnvCommand(commandArgs),
 };
 
-if (
-  command === 'help' ||
-  command === '--help' ||
-  command === '-h' ||
-  args.includes('--help') ||
-  args.includes('-h')
-) {
+if (asksForHelp(command, args)) {
   const topic = command === 'help' ? args[0] : command?.startsWith('-') ? undefined : command;
   const help = renderCliHelp(topic);
   if (help === null) {
