@@ -10,6 +10,7 @@ pub mod interactive;
 pub mod session_view;
 
 pub mod account_store;
+pub mod agent;
 
 pub mod workspace;
 

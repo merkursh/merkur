@@ -505,19 +505,7 @@ impl Workspace {
         Ok(())
     }
     fn resolve_machine(&self, name: &str) -> io::Result<String> {
-        if let Some(machine) = self.machines.iter().find(|machine| machine.id == name) {
-            return Ok(machine.id.clone());
-        }
-        let mut matches = self.machines.iter().filter(|machine| machine.name == name);
-        let first = matches
-            .next()
-            .ok_or_else(|| io::Error::other(format!("No machine named {name}")))?;
-        if matches.next().is_some() {
-            return Err(io::Error::other(format!(
-                "Machine name {name} is ambiguous; use its ID"
-            )));
-        }
-        Ok(first.id.clone())
+        crate::agent::resolve_machine(&self.machines, name)
     }
     fn move_machine(&mut self, direction: i32) {
         if self.machines.is_empty() {

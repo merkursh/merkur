@@ -16,6 +16,18 @@ use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
+/// How the harness's client reaches its edge.
+fn edge_flags() -> Vec<String> {
+    let mut flags = Vec::new();
+    if let Ok(port) = std::env::var("EDGE_PROXY_BROWSER_PORT") {
+        flags.extend(["--edge-port".to_owned(), port]);
+    }
+    if std::env::var("FORCE_EDGE").as_deref() != Ok("0") {
+        flags.push("--relay-only".to_owned());
+    }
+    flags
+}
+
 struct Pty {
     child: Child,
     input: Option<ChildStdin>,
@@ -30,17 +42,19 @@ struct Pty {
     exit: Option<i64>,
 }
 impl Pty {
-    fn open() -> Self {
+    /// The shipped executable's `command` (`connect` or `login`) in a fresh account directory.
+    fn open(command: &str) -> Self {
         let binary = std::env::var("MERKUR_TUI_TEST_BIN").expect("harness-built binary");
-        let state_directory = std::env::temp_dir().join(format!(
-            "merkur-live-account-{}",
-            merkur_client::uuid_v4(&mut merkur_client_native::driver::OsEntropy)
-        ));
+        // Short: the agent's socket lives in it, and a socket path holds about 100 bytes.
+        let mut name = merkur_client::uuid_v4(&mut merkur_client_native::driver::OsEntropy);
+        name.truncate(13);
+        let state_directory = std::env::temp_dir().join(format!("merkur-live-{name}"));
         // The bridge travels inside this executable, which the harness runs from wherever its
         // build left it.
+        let program = command;
         let mut command = Command::new("python3");
         command.args(["-c", include_str!("pty_bridge.py")]);
-        command.arg(&binary).arg("connect").args([
+        command.arg(&binary).arg(program).args([
             "--state-dir",
             state_directory.to_str().expect("test path"),
             "--identity-seal",
@@ -54,12 +68,7 @@ impl Pty {
         ] {
             command.args([flag, &std::env::var(var).expect(var)]);
         }
-        if let Ok(port) = std::env::var("EDGE_PROXY_BROWSER_PORT") {
-            command.args(["--edge-port", &port]);
-        }
-        if std::env::var("FORCE_EDGE").as_deref() != Ok("0") {
-            command.arg("--relay-only");
-        }
+        command.args(edge_flags());
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -273,7 +282,7 @@ fn authenticated_interactive_session() {
         .lock()
         .read_line(&mut password)
         .expect("password on stdin");
-    let mut pty = Pty::open();
+    let mut pty = Pty::open("connect");
     pty.until(|pty| pty.screen().iter().any(|row| row.contains("Password")));
     pty.send(password.trim_end_matches(['\r', '\n']).as_bytes());
     // A traditional host sends DEL for the Mac Delete key and CR for Enter.
@@ -440,5 +449,160 @@ finally:
         result.status.success(),
         "{}",
         String::from_utf8_lossy(&result.stderr)
+    );
+}
+
+/// A loopback listener on this machine that sends back every byte it takes, then ends.
+fn echo_listener() -> u16 {
+    let echo = std::net::TcpListener::bind("127.0.0.1:0").expect("echo listener");
+    let port = echo.local_addr().expect("echo address").port();
+    std::thread::spawn(move || {
+        for stream in echo.incoming() {
+            let Ok(stream) = stream else { break };
+            std::thread::spawn(move || {
+                let (mut from, mut to) = (stream.try_clone().expect("echo stream"), stream);
+                if std::io::copy(&mut from, &mut to).is_ok() {
+                    // The client may already be gone; the copy ended either way.
+                    let _closed = to.shutdown(std::net::Shutdown::Write);
+                }
+            });
+        }
+    });
+    port
+}
+
+/// The first line a child prints on its standard output.
+fn first_line(child: &mut Child) -> String {
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().expect("child output"))
+        .read_line(&mut line)
+        .expect("child's first line");
+    line
+}
+
+/// Sends 8 MiB through the forward at `loopback`:`port` and checks they come back in order.
+fn echo_through(loopback: std::net::IpAddr, port: u16, round: u8) {
+    let started = Instant::now();
+    let payload: Vec<u8> = (0..8 << 20)
+        .map(|index: u32| index.wrapping_mul(31).to_le_bytes()[0] ^ round)
+        .collect();
+    let stream = std::net::TcpStream::connect((loopback, port)).expect("forwarded port");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(60)))
+        .expect("read timeout");
+    let mut writer = stream.try_clone().expect("forwarded stream");
+    let sent = payload.clone();
+    let writing = std::thread::spawn(move || {
+        writer.write_all(&sent).expect("bytes reach the forward");
+        writer
+            .shutdown(std::net::Shutdown::Write)
+            .expect("the forward takes our end");
+    });
+    let mut received = Vec::with_capacity(payload.len());
+    let mut reader = stream;
+    std::io::Read::read_to_end(&mut reader, &mut received).expect("the echo comes back");
+    writing.join().expect("writer");
+    assert!(
+        received == payload,
+        "round {round}: {} of {} bytes",
+        received.len(),
+        payload.len()
+    );
+    println!(
+        "{}",
+        json!({ "benchmark": "tunnel-forward-echo", "round": round, "loopback": loopback.to_string(), "bytes": payload.len(), "ms": started.elapsed().as_millis() })
+    );
+}
+
+/// Signs in with `login`, then forwards a local port through the agent's tunnel session to an
+/// echo listener on the linked machine (this one, in the harness) and checks that every byte
+/// comes back in order, on two connections, one per loopback: the second rides the session the
+/// first opened. Ctrl-C stops the forward and `agent stop` the agent.
+#[test]
+#[ignore = "needs the edge harness's fresh account, linked daemon and release binary"]
+fn authenticated_tunnel_forward() {
+    let mut password = Zeroizing::new(String::new());
+    std::io::stdin()
+        .lock()
+        .read_line(&mut password)
+        .expect("password on stdin");
+    let mut pty = Pty::open("login");
+    pty.until(|pty| pty.screen().iter().any(|row| row.contains("Password")));
+    pty.send(password.trim_end_matches(['\r', '\n']).as_bytes());
+    pty.send(b"\r");
+    pty.until(|pty| pty.exit.is_some());
+    assert_eq!(pty.exit, Some(0), "login: {:?}", pty.screen());
+    let echo_port = echo_listener();
+
+    let directory = pty.state_directory.to_str().expect("test path").to_owned();
+    let mut agent = Command::new(&pty.binary)
+        .args(["agent", "--state-dir", &directory])
+        .args(edge_flags())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .expect("agent starts");
+    assert_eq!(first_line(&mut agent).trim_end(), "ready");
+
+    let machine = std::env::var("MERKUR_TUI_TEST_MACHINE").expect("MERKUR_TUI_TEST_MACHINE");
+    let (forward, port) = start_forward(&pty.binary, &machine, echo_port, &directory);
+    echo_through(std::net::Ipv4Addr::LOCALHOST.into(), port, 0);
+    echo_through(std::net::Ipv6Addr::LOCALHOST.into(), port, 1);
+    interrupt(forward);
+    stop_agent(&pty.binary, &directory);
+    assert!(agent.wait().expect("the agent exits").success());
+
+    // Straight after a stop, a command starts its own agent: the stopped one gave up its socket
+    // and its lock before it said so.
+    let (forward, port) = start_forward(&pty.binary, &machine, echo_port, &directory);
+    echo_through(std::net::Ipv4Addr::LOCALHOST.into(), port, 2);
+    interrupt(forward);
+    stop_agent(&pty.binary, &directory);
+}
+
+/// `merkur-tui forward` from a free local port to `echo_port` on the machine, and that port.
+fn start_forward(binary: &str, machine: &str, echo_port: u16, directory: &str) -> (Child, u16) {
+    let mut forward = Command::new(binary)
+        .args(["forward", machine, &format!("0:{echo_port}")])
+        .args(["--state-dir", directory])
+        .args(edge_flags())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .expect("forward starts");
+    let listening = first_line(&mut forward);
+    assert!(
+        listening.starts_with("Forwarding localhost:"),
+        "forward's first line: {listening:?}"
+    );
+    let port = listening
+        .strip_prefix("Forwarding localhost:")
+        .and_then(|rest| rest.split_once(' '))
+        .map(|(port, _)| port)
+        .expect("forward's port")
+        .parse()
+        .expect("forward port");
+    (forward, port)
+}
+
+/// Ctrl-C stops a forward cleanly.
+fn interrupt(mut forward: Child) {
+    let pid = i32::try_from(forward.id()).expect("forward's pid");
+    // SAFETY: a live child's pid, and a signal number; no memory is touched.
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGINT) }, 0);
+    assert!(forward.wait().expect("forward exits").success());
+}
+
+fn stop_agent(binary: &str, directory: &str) {
+    let stopped = Command::new(binary)
+        .args(["agent", "stop", "--state-dir", directory])
+        .output()
+        .expect("agent stop runs");
+    assert!(
+        stopped.status.success(),
+        "agent stop: {}",
+        String::from_utf8_lossy(&stopped.stderr)
     );
 }

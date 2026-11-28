@@ -40,6 +40,7 @@ const CLI_COMMANDS: Readonly<Record<string, CliCommand>> = {
   logout: (commandArgs) => runTuiCommand(['logout', ...commandArgs]),
   machines: (commandArgs) => runTuiCommand(['machines', ...commandArgs]),
   connect: (commandArgs) => runTuiCommand(['connect', ...commandArgs]),
+  forward: (commandArgs) => runTuiCommand(['forward', ...commandArgs]),
   setup: (commandArgs) => runSetupCommand(commandArgs, cliLogger),
   link: (commandArgs) => runLinkCommand(commandArgs, cliLogger),
   install: () => runInstallCommand(cliLogger),

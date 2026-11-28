@@ -46,6 +46,7 @@ export default defineConfig({
     '**/startup-latency.e2e.ts',
     '**/transport-latency.e2e.ts',
     '**/tui-direct.e2e.ts',
+    '**/tunnel.e2e.ts',
     '**/tui-headless.e2e.ts',
     '**/tui-rebind.e2e.ts',
     '**/wire-plaintext.e2e.ts',

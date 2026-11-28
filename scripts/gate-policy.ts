@@ -128,7 +128,7 @@ export const RULES: readonly Rule[] = [
     name: 'tui',
     globs: ['apps/tui/**'],
     effects: { deferred: ['test:e2e:transport'] },
-    note: 'The terminal client is proven only against a real splice: `tui-headless` drives the built binary in the transport phase.',
+    note: 'The terminal client is proven only against a real splice: `tui-headless` and `tunnel` drive the built binary in the transport phase.',
   },
   {
     name: 'bounded-proofs',

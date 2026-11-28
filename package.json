@@ -53,7 +53,7 @@
     "test:e2e:site": "bun run build:site:e2e && playwright test -c playwright.site.config.mjs",
     "test:wasm-cipher": "bazel test //tools/bazel/wasm/merkur-e2e-cipher:test",
     "test:e2e:transport": "bun run scripts/run-edge-harness.ts",
-    "test:e2e:tui": "bun run scripts/run-edge-harness.ts tui-headless.e2e.ts tui-rebind.e2e.ts --workers=1",
+    "test:e2e:tui": "bun run scripts/run-edge-harness.ts tui-headless.e2e.ts tui-rebind.e2e.ts tunnel.e2e.ts --workers=1",
     "test:e2e:latency": "bun run scripts/run-edge-harness.ts transport-latency.e2e.ts --workers=1",
     "test:e2e:latency:impaired": "EDGE_NETWORK_PROFILE=typical EDGE_NETWORK_DATAGRAM_LOSS_PERCENT=3 EDGE_NETWORK_REORDER=moderate bun run scripts/run-edge-harness.ts transport-latency.e2e.ts --workers=1",
     "test:e2e:transport:impaired": "EDGE_NETWORK_PROFILE=typical EDGE_NETWORK_DATAGRAM_LOSS_PERCENT=3 EDGE_NETWORK_REORDER=moderate bun run scripts/run-edge-harness.ts terminal.e2e.ts terminal-geometry-matrix.e2e.ts terminal-input-matrix.e2e.ts terminal-performance-matrix.e2e.ts terminal-touch.e2e.ts terminal-touch-matrix.e2e.ts transport-latency.e2e.ts",

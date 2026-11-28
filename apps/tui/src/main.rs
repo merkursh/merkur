@@ -100,6 +100,8 @@ fn main() -> ExitCode {
                     .build()
                     .expect("account reactor")
                     .block_on(async move {
+                        // The agent holds this login's sessions: they end before it does.
+                        merkur_tui::agent::stop(&directory).await?;
                         let store = tokio::task::spawn_blocking(move || {
                             merkur_tui::account_store::Store::open(&directory)
                         })
@@ -141,6 +143,7 @@ fn main() -> ExitCode {
             }
             _ => usage(),
         },
+        "agent" | "forward" => agent_command(command, rest),
         "machines" => match parse_state(rest) {
             Some(directory) => io_exit(
                 tokio::runtime::Builder::new_current_thread()
@@ -158,6 +161,8 @@ fn main() -> ExitCode {
 fn print_usage() {
     println!(
         "usage: merkur-tui [login|logout|machines|connect <machine>] [--state-dir <path>]\n\
+        forward: merkur-tui forward <machine> <local-port>[:<remote-port>] [--remote-host <loopback>]\n\
+        agent (started on demand): merkur-tui agent [stop] [--state-dir <path>]\n\
         first sign-in: [--origin <url>] [--opaque-server-key <base64url>] [--username <name>]\n\
         identity custody: [--identity-seal <hardware|software>]\n\
         headless: --origin <url> --opaque-server-key <base64url> --username <name> --machine <id>"
@@ -215,6 +220,104 @@ fn parse_state(args: &[String]) -> Option<std::path::PathBuf> {
         [flag, directory] if flag == "--state-dir" => Some(directory.into()),
         _ => None,
     }
+}
+
+/// The local session agent, and the commands it serves.
+fn agent_command(command: &str, rest: &[String]) -> ExitCode {
+    let runtime = || {
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("agent runtime")
+    };
+    if command == "agent" {
+        if let [stop, rest @ ..] = rest
+            && stop == "stop"
+        {
+            return match parse_state(rest) {
+                Some(directory) => io_exit(
+                    runtime()
+                        .block_on(merkur_tui::agent::stop(&directory))
+                        .map(|()| 0),
+                ),
+                None => usage(),
+            };
+        }
+        return match parse_agent(rest) {
+            Some(options) => io_exit(runtime().block_on(merkur_tui::agent::serve(options))),
+            None => usage(),
+        };
+    }
+    match parse_forward(rest) {
+        Some((options, forward)) => {
+            io_exit(runtime().block_on(merkur_tui::agent::forward(options, forward)))
+        }
+        None => usage(),
+    }
+}
+
+/// The agent's options: the account directory, and how its sessions reach the edge.
+fn parse_agent(args: &[String]) -> Option<merkur_tui::agent::Options> {
+    let mut state_directory = None;
+    let mut edge_port = None;
+    let mut relay_only = false;
+    let mut args = args.iter();
+    while let Some(flag) = args.next() {
+        match flag.as_str() {
+            "--state-dir" if state_directory.is_none() => {
+                state_directory = Some(std::path::PathBuf::from(args.next()?))
+            }
+            "--edge-port" if edge_port.is_none() => edge_port = Some(args.next()?.parse().ok()?),
+            "--relay-only" if !relay_only => relay_only = true,
+            _ => return None,
+        }
+    }
+    Some(merkur_tui::agent::Options {
+        state_directory: state_directory.or_else(|| parse_state(&[]))?,
+        link: merkur_tui::agent::Link {
+            edge_port,
+            relay_only,
+        },
+    })
+}
+
+/// `forward <machine> <local-port>[:<remote-port>] [--remote-host <loopback>]` and the agent's
+/// options. The remote port defaults to the local one, and the remote host to 127.0.0.1.
+fn parse_forward(
+    args: &[String],
+) -> Option<(merkur_tui::agent::Options, merkur_tui::agent::Forward)> {
+    let [machine, ports, rest @ ..] = args else {
+        return None;
+    };
+    if machine.starts_with('-') || machine.is_empty() {
+        return None;
+    }
+    let (local, remote_port) = match ports.split_once(':') {
+        Some((local, remote)) => (local.parse().ok()?, remote.parse().ok()?),
+        None => {
+            let port = ports.parse().ok()?;
+            (port, port)
+        }
+    };
+    let mut remote_host = None;
+    let mut agent = Vec::new();
+    let mut rest = rest.iter();
+    while let Some(flag) = rest.next() {
+        if flag == "--remote-host" && remote_host.is_none() {
+            remote_host = Some(rest.next()?.parse::<std::net::IpAddr>().ok()?);
+        } else {
+            agent.push(flag.clone());
+        }
+    }
+    Some((
+        parse_agent(&agent)?,
+        merkur_tui::agent::Forward {
+            machine: machine.clone(),
+            local,
+            remote_host: remote_host.unwrap_or(std::net::Ipv4Addr::LOCALHOST.into()),
+            remote_port,
+        },
+    ))
 }
 
 fn parse_connect(args: &[String]) -> Option<merkur_tui::interactive::Connect> {
@@ -294,53 +397,24 @@ async fn list_machines(directory: std::path::PathBuf) -> std::io::Result<u8> {
     let account = Account::new(&resumed.profile.origin, pin)
         .map_err(|error| std::io::Error::other(format!("{error:?}")))?;
     let credentials = Credentials::stored(&resumed.session, resumed.store);
-    let mut events = account
-        .devices(&credentials, None)
-        .await
-        .map_err(|error| std::io::Error::other(format!("{error:?}")))?;
-    loop {
-        match events
-            .next()
-            .await
-            .map_err(|error| std::io::Error::other(format!("{error:?}")))?
-        {
-            Some(merkur_client_native::account::devices::Event::Snapshot(snapshot)) => {
-                let mut list = merkur_client_native::account::devices::List::default();
-                list.apply(merkur_client_native::account::devices::Event::Snapshot(
-                    snapshot,
-                ))
-                .map_err(|error| std::io::Error::other(format!("{error:?}")))?;
-                println!("ID\tNAME\tPLATFORM\tSTATUS");
-                for device in list.devices {
-                    let clean = |value: &str| {
-                        value
-                            .chars()
-                            .filter(|c| !c.is_control())
-                            .collect::<String>()
-                    };
-                    println!(
-                        "{}\t{}\t{}\t{:?}",
-                        clean(&device.id),
-                        clean(&device.name),
-                        clean(&device.platform),
-                        device.status
-                    );
-                }
-                return Ok(0);
-            }
-            Some(merkur_client_native::account::devices::Event::SessionEnded) => {
-                return Err(std::io::Error::other(
-                    "account session revoked; sign in again",
-                ));
-            }
-            None => {
-                return Err(std::io::Error::other(
-                    "machine stream ended before its snapshot",
-                ));
-            }
-            _ => {}
-        }
+    let machines = merkur_tui::agent::machines(&account, &credentials).await?;
+    println!("ID\tNAME\tPLATFORM\tSTATUS");
+    for device in machines {
+        let clean = |value: &str| {
+            value
+                .chars()
+                .filter(|c| !c.is_control())
+                .collect::<String>()
+        };
+        println!(
+            "{}\t{}\t{}\t{:?}",
+            clean(&device.id),
+            clean(&device.name),
+            clean(&device.platform),
+            device.status
+        );
     }
+    Ok(0)
 }
 
 fn emit(value: serde_json::Value) {

@@ -54,6 +54,23 @@ OPTIONS
 ${SESSION_OPTIONS}
   --machine <id>          Alternative to the positional machine name`,
   },
+  forward: {
+    description: "Reach a port on a machine's localhost from this one.",
+    usage: 'merkur forward <machine> <port>[:<machine-port>] [options]',
+    body: `EXAMPLES
+  merkur forward "Work laptop" 5173       localhost:5173 here reaches 5173 there
+  merkur forward "Work laptop" 8080:3000  localhost:8080 here reaches 3000 there
+
+Connections survive network changes and sleep. Ctrl-C stops the forward.
+Like ssh -L, the forward listens on this machine's localhost, where every
+local user can reach it.
+
+OPTIONS
+  --remote-host <address>  The machine's loopback address (default 127.0.0.1)
+  --state-dir <path>       Directory for this terminal's saved account
+  --edge-port <port>       Override the relay port
+  --relay-only            Use the relay without a direct connection`,
+  },
   link: {
     description: 'Make this machine available in your Merkur account.',
     usage: 'merkur link <origin> [--identity-backend software] [--replace-identity]',
@@ -170,6 +187,8 @@ YOUR ACCOUNT
   logout             Sign this terminal client out
   machines           List machine names, IDs, and availability
   connect <machine>  Connect by ID or exact name
+  forward <machine> <port>
+                     Reach a port on a machine from localhost
 
 THIS MACHINE
   link <origin>      Link using the command from your browser

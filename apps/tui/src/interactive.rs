@@ -248,6 +248,8 @@ pub async fn connect(mut options: Connect) -> io::Result<u8> {
                     Err(AccountError::WrongCredentials) => return Ok(None),
                     Err(error) => return Err(io::Error::other(format!("{error:?}"))),
                 };
+                // An agent left from an earlier login of this directory ends before this one.
+                runtime.block_on(crate::agent::stop(&directory))?;
                 let store =
                     match Store::create(&directory, &login_username, &pin, &signed_in, identity) {
                         Ok(store) => store,

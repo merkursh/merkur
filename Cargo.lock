@@ -2516,6 +2516,7 @@ dependencies = [
  "merkur-codec",
  "merkur-graphics",
  "merkur-identity-seal",
+ "merkur-tunnel",
  "merkur-wire",
  "png",
  "ring",

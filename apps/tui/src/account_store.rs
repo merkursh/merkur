@@ -172,6 +172,11 @@ impl Store {
         Ok(store)
     }
 
+    /// The delegation this store names.
+    pub fn delegation_id(&self) -> &str {
+        &self.delegation_id
+    }
+
     pub fn open(directory: &Path) -> io::Result<Option<Arc<Self>>> {
         let directory = prepare(directory)?;
         let _lock = lock(&directory)?;
@@ -470,7 +475,7 @@ fn delegate(profile: &Profile) -> io::Result<Arc<dyn KeyCustody>> {
 
 /// The directory's canonical path: the Keychain names its credentials by it,
 /// so removing an account never depends on parsing its record.
-fn prepare(directory: &Path) -> io::Result<PathBuf> {
+pub(crate) fn prepare(directory: &Path) -> io::Result<PathBuf> {
     match fs::DirBuilder::new().mode(0o700).create(directory) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
@@ -490,7 +495,7 @@ fn prepare(directory: &Path) -> io::Result<PathBuf> {
     fs::canonicalize(directory)
 }
 
-fn open(path: &Path, create: bool) -> io::Result<File> {
+pub(crate) fn open(path: &Path, create: bool) -> io::Result<File> {
     let file = OpenOptions::new()
         .read(true)
         .write(create)

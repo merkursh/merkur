@@ -29,6 +29,7 @@ _DEPS = [
     "//packages/merkur-client-native:merkur_client_native",
     "//packages/merkur-graphics:merkur_graphics",
     "//packages/merkur-identity-seal:merkur_identity_seal",
+    "//packages/merkur-tunnel:merkur_tunnel",
     "//packages/merkur-wire:merkur_wire",
     "//packages/term-wasm:term_wasm",
 ]

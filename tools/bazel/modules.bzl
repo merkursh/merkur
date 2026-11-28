@@ -12477,6 +12477,7 @@ TYPE_INPUTS = {
             "e2e/tui-headless.e2e.ts",
             "e2e/tui-nat.e2e.ts",
             "e2e/tui-rebind.e2e.ts",
+            "e2e/tunnel.e2e.ts",
             "e2e/wait-edge-registration.ts",
             "e2e/wire-plaintext.e2e.ts",
             "helpers/browser-locks.ts",

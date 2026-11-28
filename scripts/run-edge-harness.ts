@@ -136,6 +136,7 @@ const FUNCTIONAL_SPECS = [
   'terminal-touch.e2e.ts',
   'terminal.e2e.ts',
   'tui-headless.e2e.ts',
+  'tunnel.e2e.ts',
 ];
 // One worker per three cores, because a worker is not one process: it runs a
 // Chromium, a merkur daemon and a dataplane, and competes for one GPU.

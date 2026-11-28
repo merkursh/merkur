@@ -296,6 +296,22 @@ regular files use bounded reads. Pending input does not keep the runtime alive a
 session closes. The transport harness exercises both headless sessions and the interactive
 executable in a controlling PTY, with Alacritty interpreting its ANSI output independently.
 
+`merkur-tui agent` is the local session agent: one long-lived process per account directory,
+started by the first command that needs it and left running. It takes `agent.start`, then the
+`agent.lock` instance lock, resumes the stored account, binds `agent.sock` (0600, in the
+directory's 0700 private tree), prints `ready` and only then releases `agent.start`; a command
+that finds no agent spawns one under `agent.start` in a session of its own, logging to
+`agent.log`, which each start truncates. It holds one tunnel session per machine a command named,
+open until the agent exits, and serves one JSON-line request per connection: a `forward` lasts as
+long as its command's connection, listening on 127.0.0.1 and ::1 on one port, with at most one
+delegation's flow bound of open connections per machine. A request names the edge options its
+command was given, and an agent started with others refuses it. The agent exits on
+`merkur-tui agent stop`, which `logout` sends before signing out, and at the first request after
+the store stops naming its delegation, removing its socket and releasing its instance lock before
+it replies, so the command's next connection starts a replacement; `login` stops a leftover agent
+too. Its sessions and forwarded connections end with it. The agent keeps the environment of the
+command that started it.
+
 ## Local Daemon
 
 `apps/daemon/src/index.ts` is a thin lifecycle owner:
@@ -715,8 +731,8 @@ No single command runs every spec. Each spec belongs to exactly one config:
 | `test:e2e:email` | `playwright.email.config.mjs` | default | `auth-email` | one Playwright run |
 | `test:e2e:burst` | `playwright.burst.config.mjs` | default | `display-burst-paint`, `fence-poll-cadence` | one Playwright run |
 | `test:e2e:site` | `playwright.site.config.mjs` | default | `site`, `site-blog` | one Playwright run |
-| `test:e2e:transport` | `playwright.edge.config.mjs` | default | `carrier-rebind`, `client-idle-work`, `device-list-updates`, `edge-handshake-reorder`, `edge-sweep`, `ios-webkit-startup`, `startup-latency`, `terminal`, `terminal-cursor-motion`, `terminal-geometry-matrix`, `terminal-graphics`, `terminal-input-matrix`, `terminal-links`, `terminal-performance-matrix`, `terminal-selection`, `terminal-touch`, `terminal-touch-matrix`, `transport-latency`, `tui-headless` | serial `--workers=1`: `startup-latency`, `terminal-performance-matrix`, `transport-latency`; then 16 functional specs in parallel |
-| `test:e2e:tui` | `playwright.edge.config.mjs` | default | `tui-headless`, `tui-rebind` | one Playwright run, `--workers=1` |
+| `test:e2e:transport` | `playwright.edge.config.mjs` | default | `carrier-rebind`, `client-idle-work`, `device-list-updates`, `edge-handshake-reorder`, `edge-sweep`, `ios-webkit-startup`, `startup-latency`, `terminal`, `terminal-cursor-motion`, `terminal-geometry-matrix`, `terminal-graphics`, `terminal-input-matrix`, `terminal-links`, `terminal-performance-matrix`, `terminal-selection`, `terminal-touch`, `terminal-touch-matrix`, `transport-latency`, `tui-headless`, `tunnel` | serial `--workers=1`: `startup-latency`, `terminal-performance-matrix`, `transport-latency`; then 17 functional specs in parallel |
+| `test:e2e:tui` | `playwright.edge.config.mjs` | default | `tui-headless`, `tui-rebind`, `tunnel` | one Playwright run, `--workers=1` |
 | `test:e2e:latency` | `playwright.edge.config.mjs` | default | `transport-latency` | one Playwright run, `--workers=1` |
 | `test:e2e:latency:impaired` | `playwright.edge.config.mjs` | `typical`, 3% loss, moderate reorder | `transport-latency` | one Playwright run, `--workers=1` |
 | `test:e2e:transport:impaired` | `playwright.edge.config.mjs` | `typical`, 3% loss, moderate reorder | `terminal`, `terminal-geometry-matrix`, `terminal-input-matrix`, `terminal-performance-matrix`, `terminal-touch`, `terminal-touch-matrix`, `transport-latency` | one Playwright run |
