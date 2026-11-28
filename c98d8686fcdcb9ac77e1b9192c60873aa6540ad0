@@ -1,0 +1,296 @@
+Security-Review-Diff: sha256:68b5634a8dd062242b8c146583e53a3d7c992328ba9ca4cc01e60b11d2e0b3d2
+
+# Review: exec flows (step 5b)
+
+Read-only. I read the following against §13.7:
+- `merkur-wire` `tunnel/exec.rs` and the `Target::Exec` codec in `flow.rs`;
+- `merkur-tunnel` `exec.rs` (`Output`, `Input`);
+- the dataplane `tunnel.rs` (`Targets`, the piped and terminal spawn, `close`);
+- the agent's `exec` request and `apps/tui/src/exec.rs`.
+
+## Verdict
+
+**The wire and parser layer is ready.** The daemon-side process handling has four should-fixes,
+all about lifetime and resources rather than authority:
+
+- **SF1.** A command connection that drops leaves the remote command running, an interactive
+  `-t` shell indefinitely.
+- **SF2.** The process-group SIGKILL can hit a reused pid.
+- **SF3.** The terminal copy threads can outlive the flow, and the master is never hung up.
+- **SF4.** Nothing bounds terminal execs, so the daemon's own terminal sessions can run out of
+  ptys.
+
+What a client of the same delegation can do is no more than its own shell could do on the
+machine. The point of SF1, SF3 and SF4 is that the dataplane's own threads, descriptors and ptys,
+and therefore the daemon's other sessions, must not be what pays for it.
+
+## What holds
+
+### Wire
+
+- **OPEN.** The OPEN exec body is validated by the constructors on both encode and decode:
+  - the command is 1 to 8192 bytes with no NUL;
+  - cols and rows are at least 1;
+  - TERM is 1 to 64 bytes of `[A-Za-z0-9._+-]`.
+- **Record size.** The longest OPEN (about 8.3 KB) fits a record beside the first CREDIT.
+- **Parser.** It never buffers data. Header and control bytes go through `header()`, data through
+  `data()`/`took()`. Every framing rule is enforced:
+  - the wrong kind for the direction;
+  - an empty data frame;
+  - a control body of the wrong length;
+  - a zero window;
+  - anything after EXIT;
+  - an end other than between frames, or after EXIT for the daemon's direction.
+
+  `header` takes at least one byte of any input that is not empty, so `Input::poll_write` always
+  makes progress. The split-invariance fuzz target is the right property.
+
+### `Output`
+
+**It cannot emit EXIT early or lose data.**
+- EXIT is produced only once both streams have returned EOF (`None`) and `pending` is fully
+  drained, because the top of `poll_read` drains `pending` before anything else.
+- A read of more than 0 bytes always becomes a whole frame, either in place or in `pending`.
+- A read of 0 is the stream's end.
+- With 3 bytes of room or fewer, the 512-byte scratch frame is drained across later calls, and a
+  call never returns `Ready` having filled 0 bytes while data is pending. The pump never passes an
+  empty buffer.
+
+### `Input`
+
+- STDIN goes to the child with partial writes honoured.
+- After `BrokenPipe` the rest is consumed and dropped, so the exit still arrives.
+- A WINDOW without a terminal is a violation.
+- Shutdown requires `may_end`, then closes stdin.
+
+### `pre_exec` closures
+
+Both are async-signal-safe. `setsid()` and `ioctl(0, TIOCSCTTY)` allocate nothing, and
+`io::Error::from(Errno)` is a raw OS error. std runs `pre_exec` after it has `dup2`ed the stdio
+redirects, so fd 0 is the slave when `TIOCSCTTY` runs. A `pre_exec` closure also disables
+`posix_spawn`, which is what makes this order hold.
+
+### Agent and command relay
+
+- **No parsing in the agent.** It passes the command's socket to the flow as `CommandLocal`, so
+  the daemon's `Parser` is the only judge of the client's direction, and the command's `Parser`
+  checks the daemon's.
+- **Permits.** The connection permit covers the exec's lifetime.
+- **Exit mapping.** The command's exit is `status & 0xff`, then `128 + signal`, then `255` when
+  the flow ended before EXIT.
+- **Raw mode.** It is entered after `Running` and restored on drop, before `process::exit`.
+
+### Environment
+
+Inheriting the dataplane's environment matches terminal sessions, which also inherit the
+supervisor's environment through `CommandBuilder` and only add to it. So it grants nothing new.
+See N1 for the hygiene point.
+
+## Should-fix
+
+### SF1. A command connection that drops leaves the remote command running
+
+For an exec, `CommandLocal` reading EOF means "the command's input ended". The agent cannot tell
+that from "the command is gone": a Ctrl-C without `-t`, a closed terminal window, or a killed
+`merkur-tui`. In both cases the agent's `from_local` reads EOF and pushes END, and the daemon
+closes the child's stdin. After that:
+
+- **A silent command keeps running.** For example `sleep 1000`, or a server. It holds the flow,
+  the agent's permit and the daemon-side child until it exits. Only output it writes later makes
+  the agent's `to_local` fail, which resets the flow.
+- **A `-t` interactive shell keeps running indefinitely.** Closing the stdin pipe does nothing to a
+  pty, and nothing hangs the pty up. The shell and its pty live on until the agent's tunnel session
+  ends, and after that until this delegation's next tunnel authentication releases the flow. sshd,
+  by contrast, hangs up the pty when the client goes.
+
+**Fix:** there is a deterministic signal for each side.
+- **Agent side.** A command that closed its socket entirely produces HUP on the agent's end, and
+  tokio reports `is_write_closed()` on the write half's readiness. A half-close (shutdown of the
+  command's write side) does not. Have `CommandLocal` treat write-closed as the command being
+  gone, and reset the flow (Aborted) at once.
+- **Command side.** `merkur-tui exec` must then never close its socket before EXIT except by
+  exiting. Its `relay_input` already ends input with `shutdown()`, which is a half-close, so the
+  rule holds.
+
+### SF2. `kill_process_group(pid)` after the leader was reaped can signal a reused pid
+
+`exited()` reaps the child as soon as it exits, and `close(clean = false)` later sends SIGKILL to
+the pgid equal to that pid. While any member of the group lives, the kernel does not reuse a pid
+still in use as a pgid. Once every member has exited, the number is free: an unrelated process
+can get it and become a group leader with it (`setsid` or `setpgid`).
+
+That case is reachable: an abort that arrives after the command has finished. For example, the
+client resets after EXIT while the flow has not yet exchanged both ENDs. The SIGKILL then hits the
+unrelated process.
+
+**Fix (deterministic):** keep the leader unreaped until the flow is closed.
+- Observe its exit with `waitid(P_PID, pid, WEXITED | WNOWAIT)`. Linux and macOS both support
+  `WNOWAIT`. The zombie keeps the pid, and therefore the pgid, reserved.
+- Send EXIT from that observation.
+- In `close`, `killpg` first when the close is not clean, then reap.
+
+This replaces `tokio::process::Child::wait`, which always reaps. Run a blocking `waitid` on the
+blocking pool, or use a pidfd on Linux.
+
+### SF3. Terminal copy threads can outlive the flow, and the master is never hung up
+
+Each terminal exec starts two blocking threads, each holding a duplicate of the master:
+- **master → pipe** ends at the master's EOF (macOS) or EIO (Linux), that is, only once every
+  descriptor of the slave is closed;
+- **pipe → master** ends at the pipe's EOF, or when a write to the master fails.
+
+**How they outlive the flow:**
+- *A process outside the group holds the slave.* For example `setsid cmd &` with inherited stdio,
+  or a daemonizing tool that keeps its stdio. The master never reads EOF, so the read thread blocks
+  forever, holding a master descriptor. The pty is never freed, and `killpg` does not reach that
+  process.
+- *The child stops reading input while input is queued.* The write thread blocks in
+  `write(master)`. On a clean close, nothing kills the child.
+- *Output never ends.* Because `Output` waits for that same master EOF, the flow never sends EXIT
+  in the first case, even though the command (the shell) has exited.
+- *No hangup.* Since the threads hold the master, closing the flow does not close it, so the
+  session never gets SIGHUP. sshd's hangup on disconnect depends on exactly that close.
+
+**Fix:**
+1. Give this pty a non-blocking master of its own, under `tokio::io::unix::AsyncFd`, owned by the
+   flow's `Read`/`Write` halves. Remove the threads. The dataplane's terminal sessions can keep
+   their blocking masters; this is a separate pty.
+2. Dropping the halves closes the master, which delivers the hangup.
+3. End `Output` for a terminal when the child's exit has been observed (SF2) and the master has
+   nothing more readable: a read that returns `WouldBlock`, or EIO. Do not wait for every holder
+   of the slave. That is what sshd does for a pty session, and it is deterministic.
+
+This also removes two threads per exec (SF4).
+
+### SF4. Nothing bounds terminal execs per delegation
+
+A delegation can hold up to 1024 flows, each of which can be a terminal exec. Each costs a pty
+and, today, two threads. macOS caps ptys at `kern.tty.ptmx_max`, 511 by default. A client that
+opens a few hundred, deliberately or through a script, exhausts the ptys. The daemon's own
+terminal sessions then fail at `openpty`, and so does every other user of the box.
+
+**Fix:** a fixed bound on concurrent terminal execs per delegation, well below the system's pty
+limit (64, say). A genesis past it is refused with `Limit`, as the flow bound is. Name the bound
+in §13.7.
+
+## Notes
+
+- **N1. Environment.** Exec, like terminal sessions, passes the dataplane's own variables
+  (`RUST_LOG`, `MERKUR_*` internals) to user commands. It grants nothing, but build one child
+  environment for both: the supervisor's minus the dataplane's internals, plus `SHELL`, `TERM`
+  and `HOME`. Say in §13.7 what an exec's environment is.
+- **N2. Coalesce WINDOW.** Each WINDOW costs one ioctl and one SIGWINCH to the foreground group.
+  A burst of 7-byte frames gives one each. Apply only the last WINDOW the parser completed within
+  one `poll_write`.
+- **N3. Terminal bounds.** cols and rows are only `≥ 1`, so 65535 × 65535 reaches
+  `TIOCSWINSZ`. Apply the bounds terminal sessions use (`validate_terminal_dimensions`) in
+  `Terminal::new`, so the wire refuses what the daemon would not accept for its own terminals.
+- **N4. Background jobs without `-t`.** A piped command that leaves a background job holding its
+  stdout (`cmd &`) never reaches stdout EOF, so its EXIT never comes. That matches `ssh`'s
+  well-known behaviour, so document it in the `exec` help.
+- **N5. Ctrl-C without `-t`.** It ends `merkur-tui exec` locally, and the remote command then ends
+  only through SF1's abort. Once SF1 is in, state in the help that an interrupted exec kills the
+  remote command's process group.
+
+---
+
+# Re-check after fixes (refreshed step5b.diff)
+
+## Verdict
+
+**Ready to commit.** SF1 to SF4 are fixed. The three points you asked about hold. One note
+remains: there is still one blocking waiter thread per running exec.
+
+## The waitid / waitpid pairing (SF2)
+
+**Order of events.**
+1. The waiter thread blocks in `waitid(P_PID, pid, WEXITED | WNOWAIT)`, retrying on EINTR. It
+   cannot return `Ok(None)` without `WNOHANG`.
+2. It reports Exit, and for terminals that the command exited, leaving the leader a zombie, so the
+   pid, and with it the pgid, stays reserved.
+3. It waits for release, then `waitpid`s.
+4. An aborted `close` kills the group before it drops the `Reaper`, so `killpg` always targets the
+   group's own pgid, whose leader has not been reaped.
+
+**A `Reaper` dropped before the child exits.** The release message is queued in the channel. The
+thread is still in `waitid` until the child exits; it then finds the message and reaps at once.
+Nothing leaks except the thread for the child's remaining life. A clean close cannot happen while
+the child runs, because a clean close needs the daemon's END, which follows EXIT. The only drop
+without a kill is the task being aborted at daemon shutdown, where the orphan goes to init.
+
+**tokio's SIGCHLD handling.** It reaps only the children it spawned, each by its own pid
+(`try_wait`, that is `waitpid(pid, WNOHANG)`, through its orphan queue). These commands are std
+`Command` children, never registered with tokio. Nothing in the dataplane or merkur-tunnel calls
+`waitpid(-1)` or `WaitId::All`, or sets `SIGCHLD` to `SIG_IGN` / `SA_NOCLDWAIT` (I grepped for
+all of these). So no one else can reap the leader before release, and an `ECHILD` from `waitid`
+would come from a future regression, not from today's code. The std `Child` is dropped without a
+wait, which std does not do on drop either.
+
+## The direct read after exit (SF3)
+
+`TerminalOutput` reads readiness-driven until the exit is told. After that it reads the master
+directly until EAGAIN, EIO or 0, each of which ends the stream.
+
+**No output can be lost on Linux.** Linux moves slave writes to the master through the tty flip
+buffer's work item. `n_tty_read` on a non-blocking master runs `tty_buffer_flush_work` before it
+returns EAGAIN when no input is available. Every byte the command wrote before it exited, and so
+before `waitid` returned, is therefore readable or flushed before the first EAGAIN.
+
+**Everything else ends correctly.**
+- On macOS, the pty write is synchronous into the master's queue.
+- An EIO in the readiness path before the exit is told (every slave closed) ends output early, and
+  `Output` still waits for the exit before EXIT. That is correct.
+- A background job that keeps writing keeps the direct reads returning data, so the flow lasts as
+  long as it writes, which matches what §13.7 now states. One that holds the slave silently gives
+  EAGAIN, and the flow ends, as the `sleep 30 &` test shows.
+
+**The master's lifetime.** It is `CLOEXEC` from right after `openpt`, `FIONBIO`, and owned only by
+the flow's local through the shared `AsyncFd`. Closing the flow closes it, and with it the hangup
+to the session. No thread holds a duplicate any more.
+
+## The hangup's edge handling (SF1)
+
+**Linux.** `unix_poll` reports EPOLLHUP only when the socket's `sk_shutdown == SHUTDOWN_MASK`.
+- The peer's `close` sets both shutdown bits on our side, so EPOLLHUP is reported, and tokio marks
+  write-closed.
+- The peer's `shutdown(SHUT_WR)`, which is the command's stdin EOF, sets only `RCV_SHUTDOWN`:
+  EPOLLRDHUP and EPOLLIN, read-closed only.
+
+**macOS.** The peer's close raises `EV_EOF` on `EVFILT_WRITE`, and tokio marks write-closed. A
+half-close raises `EV_EOF` only on `EVFILT_READ`.
+
+So `is_write_closed()` means a full close on both systems, and the unit test with a `UnixStream`
+pair pins the half-close case.
+
+**The duplicate descriptor.** WRITABLE interest on a dup of the socket is a separate registration
+of the same open file, which epoll and kqueue both allow. Edge-triggered, it fires at registration
+and on state changes. `clear_ready` between edges means a spurious writable edge, from the socket
+buffer draining after the agent's writes, costs one wake-up and nothing more. The dup closes, and
+deregisters, when the flow drops `CommandLocal`.
+
+**When the reset fires.** It requires the daemon's END not yet delivered. A command that exits
+normally does so after `relay_output` reads EOF, which follows the agent's `shutdown` on END
+delivery, so a normal exit never resets.
+
+## SF4
+
+The bound is 64 terminals for the whole daemon, taken with `try_acquire`, so the 65th gets
+`Limit`. The permit lives in the flow's local and is freed when it closes. The reason for a bound
+across the daemon (the ptys belong to the machine, and every delegation on a daemon is the same
+account) is sound, and it keeps the daemon's own terminal sessions well under macOS's 511.
+
+`Connector::connect` returning `ResetCode` keeps both refusals deterministic: a timeout is
+`Refused`.
+
+## Notes
+
+- **N6.** Each running exec, piped or in a terminal, has one blocking `merkur-exec-wait` thread,
+  and piped execs are bounded only by the 1024-flow bound. Without threads:
+  - Linux: a pidfd under `AsyncFd`, then `waitid(P_PIDFD, …, WEXITED | WNOWAIT)` on readiness.
+  - macOS: `EVFILT_PROC`/`NOTE_EXIT` on a kqueue registered with tokio, then
+    `waitid(P_PID, …, WNOWAIT)`.
+
+  Either keeps the zombie-holds-the-pgid property. This is not blocking. It is the remaining
+  per-exec cost in the dataplane process, and worth its own step.
+- **N2 and N3, declined.** Your reasons hold. WINDOW costs the client's own command a SIGWINCH and
+  the daemon one ioctl, bounded by the flow's window. An exec terminal sizes no daemon-side state.
