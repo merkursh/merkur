@@ -1630,3 +1630,68 @@ fn initial_invalid_binding_is_terminal_even_after_transport_recovery() {
     );
     assert_eq!(harness.session.next_deadline(), None);
 }
+
+/// The successor a rebind publishes is a new Noise session: its `TUNNEL_READY` is the first of
+/// that session, and is taken with its keys.
+#[test]
+fn a_tunnel_session_takes_the_first_tunnel_ready_of_each_noise_session() {
+    use merkur_wire::protocol::MSG_TYPE_TUNNEL_READY;
+    use merkur_wire::tunnel::{SessionPurpose, TunnelReady};
+    let (mut harness, mut incumbent) = ready();
+    harness.session.config.purpose = SessionPurpose::Tunnel;
+    let ready = TunnelReady::default();
+    let frame = encode_proto_frame(MSG_TYPE_TUNNEL_READY, &ready.encode());
+    let lane = merkur_e2e::lane_for_channel(CHANNEL_CTRL).unwrap();
+    let deliver =
+        |harness: &mut Harness, daemon: &mut NoiseTransport, conn: ConnId, at: u64| {
+            let sealed = daemon.seal_stream(lane, &frame).unwrap();
+            harness.session.handle(
+                at,
+                Event::Reliable {
+                    conn,
+                    source: DAEMON_ATTACHMENT,
+                    channel: CHANNEL_CTRL,
+                    payload: &sealed,
+                },
+                &mut harness.entropy,
+            );
+            drain(&mut harness.session)
+        };
+    let first = harness.session.flows().unwrap();
+    let interactive = harness.interactive;
+    assert_eq!(
+        deliver(&mut harness, &mut incumbent, interactive, NOW + 30),
+        vec![Action::TunnelReady {
+            ready: ready.clone(),
+            flows: first.clone()
+        }]
+    );
+
+    let candidate = escalate(&mut harness);
+    let (rebound, in_flight) = rebind(&mut harness, candidate, NOW + 1_040);
+    deliver_proof(&mut harness, NOW + 1_050, candidate, &rebound);
+    let sent = proofs(&drain(&mut harness.session), candidate);
+    let [
+        final_flight @ ClientSignal::RebindFinal(RebindFinal { .. }),
+        reconcile,
+    ] = &sent[..]
+    else {
+        panic!("the final and the reconcile leave together: {sent:?}");
+    };
+    let mut daemon = harness.lineage.commit(in_flight, final_flight);
+    let acknowledgement = harness.lineage.reconcile(reconcile);
+    deliver_proof(&mut harness, NOW + 1_060, candidate, &acknowledgement);
+    drain(&mut harness.session);
+
+    let second = harness.session.flows().unwrap();
+    assert!(!first.is_live() && second.is_live() && first != second);
+    let successor = ConnId(candidate.0 + 1);
+    assert_eq!(
+        deliver(&mut harness, &mut daemon, successor, NOW + 1_070),
+        vec![Action::TunnelReady {
+            ready,
+            flows: second
+        }],
+        "the successor's READY is the first of its Noise session"
+    );
+}

@@ -730,6 +730,8 @@ impl ClientSession {
                 ]);
                 20
             }
+            // The browser opens terminal sessions only: a tunnel's messages never become these.
+            Action::TunnelReady { .. } => 0,
             Action::OpenUrl { id, url } => {
                 self.words[0] = id.epoch;
                 self.words[1] = id.seq;

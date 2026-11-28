@@ -338,7 +338,11 @@ fn a_signature_the_delegate_did_not_make_fails_closed_before_flight_one() {
         panic!("signaling dials first");
     };
     session.handle(NOW + 5, Event::Connected(signaling), &mut entropy);
-    assert_eq!(drain(&mut session), [], "nothing to send before the signature");
+    assert_eq!(
+        drain(&mut session),
+        [],
+        "nothing to send before the signature"
+    );
     let request = session.take_signature_request().expect("one proof to sign");
     assert!(session.take_signature_request().is_none());
     // Another key's signature over the right proof, as a faulty signer returns.
@@ -1175,7 +1179,12 @@ fn run_fences(
                 return None;
             };
             let (_, body) = decode_proto_frame(&plaintext).unwrap();
-            Some(parse_input_run(body).expect("a canonical input run").0.geometry)
+            Some(
+                parse_input_run(body)
+                    .expect("a canonical input run")
+                    .0
+                    .geometry,
+            )
         })
         .collect()
 }
@@ -2169,7 +2178,8 @@ fn a_graphics_job_is_told_to_a_recording_host_as_io_and_to_no_other() {
         )
     };
     assert!(h.session.send_host_observation(&enable(1)));
-    h.session.graphics_demand(lineage, vec![tile("a"), tile("b")]);
+    h.session
+        .graphics_demand(lineage, vec![tile("a"), tile("b")]);
     // The transitions are I/O: no host output stands in front of them.
     assert!(
         std::iter::from_fn(|| h.session.poll_host_action()).all(|action| !job(&action)),
@@ -2438,4 +2448,94 @@ fn idle_retry_marks_duplicates_for_ack_replacement() {
     );
     assert!(h.session.outbox.is_empty());
     assert_eq!(h.session.input_retry.deadline(), None);
+}
+
+#[test]
+fn a_tunnel_session_takes_the_first_tunnel_ready_of_its_noise_session_and_a_terminal_none() {
+    use merkur_wire::protocol::{MSG_TYPE_TUNNEL_READY, MSG_TYPE_TUNNEL_SUPERSEDED};
+    use merkur_wire::tunnel::{FlowSet, SessionPurpose, TunnelReady};
+    let (mut harness, mut daemon) = ready();
+    let held = TunnelReady {
+        highest: 4,
+        held: FlowSet::new(vec![4]).unwrap(),
+    };
+    let lane = merkur_e2e::lane_for_channel(CHANNEL_CTRL).unwrap();
+    let mut deliver = |harness: &mut Harness, frame: &[u8], at: u64| {
+        let sealed = daemon.seal_stream(lane, frame).unwrap();
+        harness.session.handle(
+            at,
+            Event::Reliable {
+                conn: harness.interactive,
+                source: DAEMON_ATTACHMENT,
+                channel: CHANNEL_CTRL,
+                payload: &sealed,
+            },
+            &mut harness.entropy,
+        );
+        drain(&mut harness.session)
+    };
+    let frame = encode_proto_frame(MSG_TYPE_TUNNEL_READY, &held.encode());
+    assert!(
+        deliver(&mut harness, &frame, NOW + 60).is_empty(),
+        "a terminal session"
+    );
+    harness.session.config.purpose = SessionPurpose::Tunnel;
+    let flows = harness.session.flows().unwrap();
+    assert_eq!(
+        deliver(&mut harness, &frame, NOW + 61),
+        vec![Action::TunnelReady { ready: held, flows }]
+    );
+    assert!(
+        deliver(&mut harness, &frame, NOW + 62).is_empty(),
+        "the copy a later link carries"
+    );
+    let closing = deliver(
+        &mut harness,
+        &encode_proto_frame(MSG_TYPE_TUNNEL_SUPERSEDED, &[]),
+        NOW + 63,
+    );
+    assert!(
+        closing.contains(&Action::Status(Status::Closed(CloseReason::Superseded))),
+        "{closing:?}"
+    );
+    // A carrier loss after that recovers nothing: no resume, no issuance.
+    harness.session.handle(
+        NOW + 64,
+        Event::Closed {
+            conn: harness.interactive,
+            egress_budget: false,
+        },
+        &mut harness.entropy,
+    );
+    let after = drain(&mut harness.session);
+    assert!(
+        !after.iter().any(|action| matches!(
+            action,
+            Action::RequestIssuance(_) | Action::RequestResume(_) | Action::Dial { .. }
+        )),
+        "{after:?}"
+    );
+}
+
+#[test]
+fn a_release_leaves_sealed_on_ctrl() {
+    use merkur_wire::protocol::MSG_TYPE_FLOW_RELEASE;
+    use merkur_wire::tunnel::FlowSet;
+    let (mut harness, mut daemon) = ready();
+    let released = FlowSet::new(vec![2, 9]).unwrap();
+    assert!(
+        !harness.session.release_flows(&released) && harness.session.flows().is_none(),
+        "a terminal session holds no flows"
+    );
+    harness.session.config.purpose = merkur_wire::tunnel::SessionPurpose::Tunnel;
+    assert!(harness.session.release_flows(&released));
+    assert_eq!(
+        ctrl_frame(
+            &mut daemon,
+            &drain(&mut harness.session),
+            harness.interactive
+        ),
+        encode_proto_frame(MSG_TYPE_FLOW_RELEASE, &released.encode())
+    );
+    assert!(harness.session.flows().is_some());
 }

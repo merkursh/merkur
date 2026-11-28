@@ -508,6 +508,11 @@ async fn run_headless(headless: Headless) -> ExitCode {
                     emit(json!({ "event": "open_url", "epoch": id.epoch, "seq": id.seq, "url": url }));
                     if let Some(commands) = &commands { let _ = commands.send(Command::OpenUrlAcknowledged(id)); }
                 },
+                Some(Output::TunnelReady { ready, .. }) => {
+                    // Flow ids as strings: JSON numbers lose precision past 2^53.
+                    let held: Vec<String> = ready.held.flows().iter().map(u64::to_string).collect();
+                    emit(json!({ "event": "tunnel_ready", "highest": ready.highest.to_string(), "held": held }));
+                },
                 Some(Output::Status(status)) => {
                     emit(json!({ "event": "status", "status": format!("{status:?}") }));
                     if let Status::Closed(_) = status {

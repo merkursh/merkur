@@ -57,6 +57,13 @@ pub enum Output {
         id: OpenUrlId,
         url: String,
     },
+    /// A tunnel session's `TUNNEL_READY`, the first of its authentication, with the keys it was
+    /// opened under: the host reconciles its flows with the pair. A newer tunnel session's
+    /// replacing this one arrives as `Status::Closed(CloseReason::Superseded)`.
+    TunnelReady {
+        ready: merkur_wire::tunnel::TunnelReady,
+        flows: merkur_e2e::FlowHandle,
+    },
     /// A verified graphics asset of the scene of display lineage `epoch`.
     GraphicsAsset {
         epoch: u32,
@@ -722,6 +729,7 @@ fn host_output(action: Action) -> Option<Output> {
         },
         Action::TerminalUi(effect) => Output::TerminalUi(effect),
         Action::OpenUrl { id, url } => Output::OpenUrl { id, url },
+        Action::TunnelReady { ready, flows } => Output::TunnelReady { ready, flows },
         Action::DisplayFence(fence) => Output::DisplayFence(fence),
         Action::GraphicsAsset {
             epoch,

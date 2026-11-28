@@ -37,12 +37,12 @@ use merkur_wire::protocol::{
     DATA_HANDSHAKE_NONCE_BYTES, DataHandshakeKind, DisplayAckPayload, EdgeLane,
     MSG_TYPE_CARRIER_PRIMARY, MSG_TYPE_DISPLAY_ACK, MSG_TYPE_DISPLAY_HASH_DIGEST,
     MSG_TYPE_DISPLAY_LINK_TABLE, MSG_TYPE_DISPLAY_REPAIR_END, MSG_TYPE_DISPLAY_RESUME,
-    MSG_TYPE_DISPLAY_RESYNC_ROWS, MSG_TYPE_DISPLAY_SNAPSHOT_REQUEST, MSG_TYPE_GEOMETRY_STATE,
-    MSG_TYPE_GRAPHICS_UNAVAILABLE,
-    MSG_TYPE_HEARTBEAT_PING, MSG_TYPE_HEARTBEAT_PONG, MSG_TYPE_INPUT_ACK, MSG_TYPE_OPEN_URL,
-    MSG_TYPE_OPEN_URL_ACK, MSG_TYPE_RESIZE, OpenUrlId, RunGeometry, decode_data_handshake_frame,
-    decode_proto_frame, encode_data_handshake_frame, encode_probed_input_run_into,
-    encode_proto_frame, parse_open_url,
+    MSG_TYPE_DISPLAY_RESYNC_ROWS, MSG_TYPE_DISPLAY_SNAPSHOT_REQUEST, MSG_TYPE_FLOW_RELEASE,
+    MSG_TYPE_GEOMETRY_STATE, MSG_TYPE_GRAPHICS_UNAVAILABLE, MSG_TYPE_HEARTBEAT_PING,
+    MSG_TYPE_HEARTBEAT_PONG, MSG_TYPE_INPUT_ACK, MSG_TYPE_OPEN_URL, MSG_TYPE_OPEN_URL_ACK,
+    MSG_TYPE_RESIZE, MSG_TYPE_TUNNEL_READY, MSG_TYPE_TUNNEL_SUPERSEDED, OpenUrlId, RunGeometry,
+    decode_data_handshake_frame, decode_proto_frame, encode_data_handshake_frame,
+    encode_probed_input_run_into, encode_proto_frame, parse_open_url,
 };
 use merkur_wire::signaling::{ClientSignal, DaemonSignal, DataClaim, DataLane, SessionRebindJoin};
 use merkur_wire::{protocol::MSG_TYPE_TERMINAL_UI, terminal_ui::TerminalUi};
@@ -193,6 +193,13 @@ pub enum Action {
         id: OpenUrlId,
         url: String,
     },
+    /// A tunnel session's `TUNNEL_READY`: the first of each authentication, which reconciles
+    /// the client's flows (`session-wire-spec.md` §13.6), with the keys of the Noise session it
+    /// was opened under, so it is never paired with a later one's. Later copies are dropped here.
+    TunnelReady {
+        ready: merkur_wire::tunnel::TunnelReady,
+        flows: merkur_e2e::FlowHandle,
+    },
     /// A display lineage boundary for the viewer, ahead of any frame after it.
     DisplayFence(DisplayFence),
     /// Who owns the shared terminal's size, as the daemon last stated it.
@@ -286,6 +293,7 @@ impl Action {
                 | Self::TerminalUi(_)
                 | Self::Observation(_)
                 | Self::OpenUrl { .. }
+                | Self::TunnelReady { .. }
                 | Self::DisplayFence(_)
                 | Self::GeometryState(_)
                 | Self::GraphicsClock { .. }
@@ -377,6 +385,9 @@ pub enum CloseReason {
     Auth(AuthError),
     AuthRejected,
     EdgeLost,
+    /// A newer tunnel session of this delegation replaced this one (`TUNNEL_SUPERSEDED`): it
+    /// ends here, recovers nothing, and its host ends its flows.
+    Superseded,
 }
 
 pub enum Event<'a> {
@@ -716,6 +727,9 @@ pub struct Session {
     primary_revision: u32,
     /// The choice and floors last announced to the daemon in this Noise session.
     carrier_announced: Option<CarrierPrimary>,
+    /// Whether this Noise session's `TUNNEL_READY` was taken: the daemon sends it on every
+    /// interactive link, and only the first counts.
+    tunnel_ready_taken: bool,
     reliable_blocked: Vec<(ConnId, u8)>,
     display_ack_owed: Option<(DisplayAckPayload, bool)>,
     pong_owed: Vec<(ConnId, [u8; 16])>,
@@ -897,6 +911,7 @@ impl Session {
             primary_path: None,
             primary_revision: 0,
             carrier_announced: None,
+            tunnel_ready_taken: false,
             reliable_blocked: Vec::new(),
             display_ack_owed: None,
             pong_owed: Vec::new(),
@@ -1357,6 +1372,42 @@ impl Session {
         ) {
             self.carrier_announced = Some(next);
         }
+    }
+
+    /// The current Noise session's flow keys, for a tunnel session's flows.
+    pub fn flows(&self) -> Option<merkur_e2e::FlowHandle> {
+        if self.config.purpose != merkur_wire::tunnel::SessionPurpose::Tunnel {
+            return None;
+        }
+        let Phase::Established(established) = &self.phase else {
+            return None;
+        };
+        Some(established.transport.flows())
+    }
+
+    /// Tells the daemon this client no longer holds `released` (`FLOW_RELEASE`); `false` when
+    /// it could not leave now, and the caller sends it again.
+    pub fn release_flows(&mut self, released: &merkur_wire::tunnel::FlowSet) -> bool {
+        if self.config.purpose != merkur_wire::tunnel::SessionPurpose::Tunnel {
+            return false;
+        }
+        let Some(conn) = self.primary_conn() else {
+            return false;
+        };
+        if writer_lane_blocked(&self.reliable_blocked, conn, CHANNEL_CTRL) {
+            return false;
+        }
+        let Phase::Established(established) = &mut self.phase else {
+            return false;
+        };
+        seal_reliable(
+            established,
+            &mut self.buffers,
+            conn,
+            CHANNEL_CTRL,
+            &encode_proto_frame(MSG_TYPE_FLOW_RELEASE, &released.encode()),
+            &mut self.actions,
+        )
     }
 
     pub fn quality_revision(&self) -> u32 {
@@ -2553,6 +2604,31 @@ impl Session {
                 MSG_TYPE_DISPLAY_LINK_TABLE if datagram || channel != CHANNEL_CTRL => {
                     return true;
                 }
+                MSG_TYPE_TUNNEL_READY => {
+                    if !datagram
+                        && channel == CHANNEL_CTRL
+                        && self.config.purpose == merkur_wire::tunnel::SessionPurpose::Tunnel
+                        && !self.tunnel_ready_taken
+                        && let Some(ready) = merkur_wire::tunnel::TunnelReady::parse(body)
+                        && let Some(flows) = self.flows()
+                    {
+                        self.tunnel_ready_taken = true;
+                        self.actions.push_back(Action::TunnelReady { ready, flows });
+                    }
+                    return true;
+                }
+                MSG_TYPE_TUNNEL_SUPERSEDED => {
+                    if !datagram
+                        && channel == CHANNEL_CTRL
+                        && self.config.purpose == merkur_wire::tunnel::SessionPurpose::Tunnel
+                        && body.is_empty()
+                    {
+                        // Ended inside the session, so its own recovery cannot authenticate it
+                        // again and supersede the session that replaced it.
+                        self.fail(now_ms, CloseReason::Superseded);
+                    }
+                    return true;
+                }
                 MSG_TYPE_OPEN_URL => {
                     if !datagram
                         && channel == CHANNEL_CTRL
@@ -2783,6 +2859,7 @@ impl Session {
                     self.resync_rows_owed = None;
                     self.pong_owed.clear();
                     self.carrier_announced = None;
+                    self.tunnel_ready_taken = false;
                     self.host_observation_owed = std::array::from_fn(|_| None);
                     self.resume_watchdog_ms = None;
                     self.display_lineage = self.display_lineage.wrapping_add(1).max(1);
@@ -3091,6 +3168,7 @@ impl Session {
                             established.transport = successor.transport;
                             established.direct_upgrade_secret = successor.direct_upgrade_secret;
                             self.carrier_announced = None;
+                            self.tunnel_ready_taken = false;
                         }
                         self.send_rebind(now_ms, entropy);
                     }
@@ -3351,6 +3429,7 @@ impl Session {
         established.direct_upgrade_secret = successor.direct_upgrade_secret;
         established.uncertain = None;
         self.carrier_announced = None;
+        self.tunnel_ready_taken = false;
         self.backoff_delay_ms = 0;
         let committed = self.recovery.authenticated(now_ms);
         self.publish_recovery(committed);
@@ -4493,7 +4572,9 @@ impl Session {
                 }
                 CloseReason::Auth(_) => RecoveryEndReason::AuthRejected,
                 CloseReason::EdgeLost => RecoveryEndReason::CarrierFailed,
-                CloseReason::InputOverflow => RecoveryEndReason::OwnerCancelled,
+                CloseReason::InputOverflow | CloseReason::Superseded => {
+                    RecoveryEndReason::OwnerCancelled
+                }
             }),
             CancellationInitiator::Attempt,
         );

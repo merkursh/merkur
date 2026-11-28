@@ -125,6 +125,24 @@ impl Drop for FlowDomain {
     }
 }
 
+/// Two handles are equal when they hold the same session's keys.
+impl PartialEq for FlowHandle {
+    fn eq(&self, other: &Self) -> bool {
+        self.is_same_session(other)
+    }
+}
+
+impl Eq for FlowHandle {}
+
+/// Opaque: a handle names a session, and shows none of its keys.
+impl std::fmt::Debug for FlowHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FlowHandle")
+            .field("live", &self.is_live())
+            .finish_non_exhaustive()
+    }
+}
+
 impl FlowHandle {
     /// Whether the session that keyed these flows is still the one in place: false from the
     /// moment its transport dropped, or once a panic poisoned the keys, which every call then

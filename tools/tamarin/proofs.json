@@ -247,8 +247,8 @@
         }
       ],
       "followed": {
-        "sha256": "d592bd125fffdf5c640399a53ceb5503badb6ceba96a1675e558484256bcf6ad",
-        "basis": "Adds the client's sans-IO-driven flow table, a BLOCKED flow item inside sealed flow segments and a same-session check on flow handles; the modelled handshake, session authorization and rebind are unchanged"
+        "sha256": "3304eee857931382fe5f214ab6a4e4d06ccfd807e36d7b85a82b4e54146358f4",
+        "basis": "The client session surfaces TUNNEL_READY per Noise session with its flow keys, closes on TUNNEL_SUPERSEDED through the existing terminal path, and seals FLOW_RELEASE on tunnel sessions; the modelled handshake, session authorization and rebind messages are unchanged"
       }
     },
     "merkur_rebind.spthy": {
@@ -520,8 +520,8 @@
         }
       ],
       "followed": {
-        "sha256": "9c35eb7225ebec814ea797b97616d1ab837a890e8c3f0254014713e3cc53554c",
-        "basis": "Adds the client's sans-IO-driven flow table, a BLOCKED flow item inside sealed flow segments and a same-session check on flow handles; the modelled handshake, session authorization and rebind are unchanged"
+        "sha256": "0847e1f2233337cb3abdb5149a9cad5bb2c5aed0157738958ed5a3834ea27cbd",
+        "basis": "The client session surfaces TUNNEL_READY per Noise session with its flow keys, closes on TUNNEL_SUPERSEDED through the existing terminal path, and seals FLOW_RELEASE on tunnel sessions; the modelled handshake, session authorization and rebind messages are unchanged"
       }
     }
   }
