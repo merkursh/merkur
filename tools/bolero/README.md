@@ -44,6 +44,7 @@ with the intended diagnostic.
 | Target | Boundary and invariant |
 | --- | --- |
 | `fuzz_wire` | Canonical framing, exact lengths, handshake and input-run parsing, input-record validation agreement. |
+| `fuzz_flow_items` | Flow items (§13.5) under a peer-chosen program of records, segment starts, local pushes and ENDs, confirmations, cuts, new sessions and window changes, at a daemon's end past a real genesis and at a client's: no panic, every item contiguous and inside the largest window granted, nothing after a reset, a finished flow stays finished; every `TunnelReady` and `FlowSet` that parses re-encodes to its input. |
 | `fuzz_stun` | Both network parsers, real authenticated encoder output, wrong-key and modified-request rejection, response integrity. |
 | `fuzz_display_ingress` | Untrusted staged display frames cannot change authoritative terminal state before apply; released slots and budgets recover. |
 | `fuzz_display_mz` | Real compressed ingress enforces an MZ payload that decodes to exactly the declared rows, preserves authority on rejection and releases staging ownership. |

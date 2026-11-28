@@ -428,6 +428,20 @@ impl CarrierPrimary {
     }
 }
 
+/// Daemon -> client (CTRL lane, reliable), tunnel sessions only, body =
+/// [`crate::tunnel::TunnelReady`]: the first message after every authentication, naming the
+/// highest flow the daemon created and every flow it holds for the client's delegation
+/// (`session-wire-spec.md` §13.6).
+pub const MSG_TYPE_TUNNEL_READY: u8 = 0x41;
+/// Client -> daemon (CTRL lane, reliable), tunnel sessions only, body =
+/// [`crate::tunnel::FlowSet`]: flows the client no longer holds. The daemon drops each, and
+/// aborts one still open.
+pub const MSG_TYPE_FLOW_RELEASE: u8 = 0x42;
+/// Daemon -> client (CTRL lane, reliable), tunnel sessions only, empty: a newer tunnel session of
+/// the same delegation authenticated, so this one's flows are no longer its own. A client so told
+/// does not authenticate this tunnel session again on its own.
+pub const MSG_TYPE_TUNNEL_SUPERSEDED: u8 = 0x43;
+
 /// Largest body a length-prefixed protocol frame can carry (24-bit length).
 pub const PROTO_MAX_BODY_BYTES: usize = 0x00ff_ffff;
 /// Browser -> daemon, CTRL lane: `enabled:u8 | observation_epoch:u32`.

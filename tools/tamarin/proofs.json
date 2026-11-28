@@ -247,8 +247,8 @@
         }
       ],
       "followed": {
-        "sha256": "5f2dff2faca3718f23245e7efa1a188397e61f41db3a965cd776342ef313eee4",
-        "basis": "Flow segments add their own HKDF domain beside the modelled Noise transport; record 0, admission and retirement are outside the modelled handshake and session authorization, which this diff leaves unchanged"
+        "sha256": "6b85cf2c5a5a11c9e627f14824e58d468a820afea587e67587e345cfc4e713e2",
+        "basis": "Adds tunnel control message types (TUNNEL_READY, FLOW_RELEASE, TUNNEL_SUPERSEDED) and the sans-IO flow item layer carried inside already-sealed flow segments; the modelled handshake, session authorization and rebind messages are unchanged"
       }
     },
     "merkur_rebind.spthy": {
@@ -520,8 +520,8 @@
         }
       ],
       "followed": {
-        "sha256": "d3264cfef40bc0cb6080262da13dbc267b8a6733c7c8ed74a977d6322835c243",
-        "basis": "Flow segments add their own HKDF domain beside the modelled Noise transport; record 0, admission and retirement are outside the modelled handshake and session authorization, which this diff leaves unchanged"
+        "sha256": "0c0801d1deb65b26ddd78aff43dd1d422720786540bdab067561d28308a32040",
+        "basis": "Adds tunnel control message types (TUNNEL_READY, FLOW_RELEASE, TUNNEL_SUPERSEDED) and the sans-IO flow item layer carried inside already-sealed flow segments; the modelled handshake, session authorization and rebind messages are unchanged"
       }
     }
   }

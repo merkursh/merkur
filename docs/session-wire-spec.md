@@ -1423,13 +1423,13 @@ open, is refused as §13.4 says.
 segment = (0x40 | 0x08):u8 || u64be(flow) || u64be(s) || (u16be(len(record_i)) || record_i)…
 ```
 
-The prefix byte is the edge's flow stream class (`transport.md`, Stream framing); through the
-edge, the receiver reads the edge's `u64be(source_attachment)` before it. On a direct connection
-the stream carries `segment` exactly, with no prefix ahead of it. `16 ≤ len(record_i) ≤ 16 464`. A record whose length is
-outside that range, or whose bytes do not open, kills the segment: no later record of it is
-opened. A FIN or a reset is never the end of a flow: a flow's direction ends only with an
-authenticated record of the flow layer, and a segment cut short leaves the flow waiting for its
-successor.
+The prefix byte is the edge's flow stream class (`transport.md`, Stream framing); through the edge,
+the receiver reads the edge's `u64be(source_attachment)` before it. On a direct connection the
+stream carries `segment` exactly, with no prefix ahead of it. `16 ≤ len(record_i) ≤ 16 464`. A
+record whose length is outside that range, or whose bytes do not open, kills the segment: no later
+record of it is opened. A FIN or a reset is never the end of a flow: a flow's direction ends only
+with an authenticated record of the flow layer, and a segment cut short leaves the flow waiting for
+its successor.
 
 ### 13.3 Records
 
@@ -1445,21 +1445,139 @@ records open strictly in order; `i ≤ 2^64 − 2`. `len(plaintext_i) ≤ 16 448
 is valid. Record 0's plaintext is exactly `u64be(offset)` (record 0 is 24 bytes): the byte position
 in the flow's direction at which this segment's data begins, so a resume point is authenticated
 with the segment that carries it, and a segment is admitted only with it. Records 1 and later
-carry the flow layer's records, which this section does not interpret.
+carry the flow layer's items (§13.5).
 
-A receiver delivers each byte of a flow's direction once. Bytes a segment carries below the
-receiver's delivered offset (a resume that overlaps what arrived, or a relay replaying a copy
-of a genuine segment) are discarded; a segment whose offset is above the delivered offset leaves
-a gap and is refused.
+A receiver delivers each byte of a flow's direction once. Items a segment carries below the
+offset the receiver has received (a resume that overlaps what arrived, or a relay replaying a
+copy of a genuine segment) are discarded; a segment whose offset is above it leaves a gap and is
+refused.
 
-### 13.4 Refusals
+### 13.4 Refusals and supersession
 
 A segment stream is one-way, so a receiver refuses a segment, at admission or later, by
 stopping it (STOP_SENDING); the code carries nothing, because the edge does not pass it on. A
 sender treats any stop or reset of its segment the same way: its flow is unchanged, it keeps
-every byte from the delivered offset the receiver last acknowledged, and it sends them again on
+every item from the delivered offset the receiver last acknowledged, and it sends them again on
 a new segment that starts there.
+
+A flow has one current segment per direction: the newest admitted one. A receiver orders a flow's
+segments by the session whose keys admitted them, counting its own authentications of the tunnel
+session strictly upward, and then by `s`, which starts again at 1 in every session. A newer segment
+supersedes the current one, and the receiver stops the older one; one that arrives older than the
+current segment, or whose start would leave a gap, is stopped and leaves the current segment
+current. A sender ignores a stop or reset of a segment that is no longer its flow's current one. A
+successor always starts at the delivered offset the sender last had acknowledged, which is never
+above what the receiver received, so supersession loses nothing.
 
 Vector `flow-segment.json`: `i2r_split_hex` and `r2i_split_hex` stand for `k1` and `k2`;
 `epoch_hex` is the epoch; each direction sends segments 1 and 2 of flow 3, at offsets 0 and 41,
 each with its offset as record 0 and the two plaintexts as records 1 and 2.
+
+### 13.5 Flow items
+
+Source: `packages/merkur-wire/src/tunnel/flow.rs`
+
+Each record plaintext from record 1 on is zero or more whole items:
+
+```text
+item = u8(kind) || u16be(len(body)) || body
+```
+
+| Kind | Item | Body | Counted |
+| --- | --- | --- | --- |
+| `0x01` | OPEN | `u8(0x01 connect) ‖ u8(4 or 6) ‖ address ‖ u16be(port)` | yes |
+| `0x02` | DATA | 1 to 16 445 bytes | yes |
+| `0x03` | END | empty | yes |
+| `0x10` | CREDIT | `u64be(delivered) ‖ u32be(window)` | no |
+| `0x11` | RESET | `u32be(code)`: 1 refused, 2 unknown flow, 3 aborted, 4 violation, 5 limit | no |
+
+A direction's offset space is the concatenation of its counted items, each occupying its encoded
+length; record 0 (§13.3) names the offset of the segment's first counted item, and a segment's
+counted items are contiguous from it. A sender keeps every counted item from the offset its peer
+last acknowledged and resends them on a successor; an item no segment has written may still
+grow, and one any segment wrote never changes. A receiver hands each counted item to its
+application once and acknowledges only what the application has written, so every acknowledged
+offset is an item boundary. An item that starts below the received offset and ends above it is a
+violation.
+
+- **OPEN** is the first item of the client's direction, at offset 0, and nowhere else; the
+  daemon's direction has none. A connect target is a loopback address: any other does not
+  decode. Every loopback port is reachable: a tunnel session reaches exactly what a terminal
+  session of the same delegation could, a shell as the daemon's user.
+- **DATA** carries the flow's bytes. **END** ends its direction: no counted item follows it.
+- **CREDIT** names, for the direction opposite to the record's, the offset its receiver's
+  application has written (`delivered`) and how far past it the sender of that direction may go
+  (`window`, at least 64 KiB; a smaller value means 64 KiB). That sender's limit is the greatest
+  `delivered + window` it has been given, and never falls. Before any CREDIT each direction may
+  send 256 KiB. A counted item that would end past the limit its receiver granted is a violation,
+  as is a `delivered` above what the end receiving the CREDIT wrote, or one above its last
+  acknowledged offset that is off an item boundary; a `delivered` below that offset is stale and
+  changes nothing. The first record of every segment carries a CREDIT, unless it carries a RESET.
+  A sender keeps at most 64 MiB unacknowledged, whatever window it is granted.
+- **RESET** ends the flow on both ends; nothing after it is read or delivered, it is never
+  acknowledged, and its sender keeps nothing to resend. An end that sent one sends it again as
+  the first record of every successor segment of the flow, starting at the offset the peer last
+  acknowledged. An end whose own END is written and that delivered the peer's sends none: the
+  flow has nothing left to abandon. Any violation resets with code 4.
+
+An end is complete once its own END is acknowledged, it delivered the peer's END, and a CREDIT
+saying so has left it; a complete end reads nothing more of the flow. A flow whose ENDs were
+both exchanged has nothing left to abandon, so a violation after that leaves it as it is until
+the client releases it.
+
+### 13.6 Flow lifetime
+
+The client alone decides when a flow is gone. A daemon holds every flow it accepted, open, complete
+or reset, until the client releases it; a client releases a flow once it is complete or reset on its
+end. A release closes the daemon's end: cleanly when both ENDs were exchanged (the daemon's written,
+the client's delivered), even if the client's last CREDIT is still in flight, and otherwise by
+aborting it. How the daemon closed is not the flow's outcome, which is the client's: a client that
+aborted after the daemon's side had both ENDs is still reported aborted where it ran, and the
+target, both of whose directions were shut, sees no difference. A daemon ignores a release of a flow
+it does not hold, and never answers a segment for a flow the client still holds with anything it
+inferred.
+
+A delegation has one tunnel session at a time on a daemon, and its flows belong to it. A tunnel
+session that authenticates for a delegation supersedes the delegation's earlier one, whose peer the
+daemon sends `TUNNEL_SUPERSEDED` (`0x43`, empty) and retires, and the daemon takes its
+`TUNNEL_READY` snapshot in the same step: a segment admitted under the earlier session's keys
+creates no flow after that. A client told its tunnel session was superseded does not authenticate
+again on its own; a client runs one tunnel session per delegation and daemon.
+
+After every authentication of a tunnel session, the daemon's first CTRL message is
+`TUNNEL_READY` (`0x41`): the highest flow id it created for the session's delegation, and every
+flow it holds for it. The client releases flows only with `FLOW_RELEASE` (`0x42`).
+
+```text
+tunnel_ready = u64be(highest) || flow_set        // no held flow above highest
+flow_release = flow_set
+flow_set     = u16be(count) || u64be(flow)…      // strictly ascending, count ≤ 1024
+```
+
+On `TUNNEL_READY` the client resets on its own end every flow it holds that the set does not name
+and that any segment ever carried, without sending it again: the daemon never received its OPEN, or
+restarted, so resending could reach the target twice. A flow none of whose items ever left the
+client keeps waiting to be sent, and takes a fresh id when it first is. It releases every flow the
+set names that it does not hold, opens a segment for every flow it holds that the set names, and
+allocates every new flow id above `highest` and above every id it allocated before; with no id left
+above both, it opens no more flows on that daemon. It never allocates an id 1024 or more above its
+oldest flow whose OPEN the daemon has not acknowledged; a daemon acknowledges an OPEN with any
+segment for the flow, a RESET included, or with a CREDIT past it. It opens no segment before
+`TUNNEL_READY`. The daemon follows: each flow's outbound segments ride the carrier of its current
+inbound segment.
+
+A daemon answers a segment for a flow it does not hold with a RESET with code 2, on a segment of its
+own for that flow at offset 0, unless the segment is a genesis: offset 0, a first counted item that
+is a valid OPEN, and a flow id the daemon's admission window takes. The window
+(`merkur_wire::tunnel::CreatedFlows`) takes an id once, and only above its floor, the highest id
+created less 1024: flows opened together arrive in any order, and every genesis the client has in
+flight lies above the floor, because its ids span less than 1024. A genesis creates the flow, or is
+refused with code 5 at the daemon's bound of 1024 flows a delegation; a genesis answered either way
+is taken, so a resend of a refused one is not a genesis either. A late copy of a released flow's
+genesis creates nothing, its id taken or below the floor; a restarted daemon starts from an empty
+window, and no carrier of its predecessor reaches it. A record that starts with a RESET is never
+answered. A client that receives a segment for a flow it does not hold stops it and releases the
+flow. Code 2 always means reset: a daemon that lost a flow cannot say how it ended. A client that
+never releases a flow leaves it held until its next authentication's `TUNNEL_READY`, and an end
+whose peer's last CREDIT never arrives stays open until the client's release or its next
+authentication.

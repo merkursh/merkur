@@ -114,6 +114,259 @@ fn fuzz_wire() {
     bolero::check!().with_max_len(4096).for_each(check);
 }
 
+/// The flow layer (`session-wire-spec.md` §13.5) run by a program a peer chose, at a daemon's
+/// end past a real genesis and at a client's end. Each op is a record of the current segment, a
+/// new segment at a chosen offset, a local push drained to the peer (so CREDITs can name what
+/// was written), an application confirmation, a cut, or a window change. Neither end panics; each
+/// delivered item starts exactly where the last ended and ends inside the largest window the end
+/// can have granted; nothing is delivered after a reset; and a finished flow stays finished.
+#[test]
+fn fuzz_flow_items() {
+    use merkur_wire::tunnel::flow::{
+        Delivery, Flow, FlowState, INITIAL_WINDOW, ITEM_HEADER_BYTES, ResetCode, SegmentId, Target,
+        WINDOW_FLOOR, reset_record,
+    };
+    use merkur_wire::tunnel::{FlowSet, TunnelReady};
+    let local = Target::Connect {
+        address: std::net::Ipv4Addr::LOCALHOST.into(),
+        port: 5173,
+    };
+    let genesis = {
+        let mut client = Flow::open(local);
+        client.start_segment();
+        client.push_data(&[7; 40_000]);
+        client.push_end();
+        let mut records = Vec::new();
+        let mut record = Vec::new();
+        while client.next_plaintext(&mut record) {
+            records.push(record.clone());
+        }
+        records
+    };
+    let program = |ops: &[(u8, Vec<u8>)]| {
+        let mut bytes = Vec::new();
+        for (op, payload) in ops {
+            bytes.push(*op);
+            bytes.extend_from_slice(&u16::try_from(payload.len()).expect("an op").to_be_bytes());
+            bytes.extend_from_slice(payload);
+        }
+        bytes
+    };
+    let mut reset = Vec::new();
+    reset_record(ResetCode::Aborted, &mut reset);
+    let seeds = vec![
+        (
+            "encoder-flow-genesis",
+            program(
+                &genesis
+                    .iter()
+                    .map(|record| (0, record.clone()))
+                    .collect::<Vec<_>>(),
+            ),
+        ),
+        (
+            "encoder-flow-resume",
+            program(&[
+                (2, vec![0, 64]),
+                (4, Vec::new()),
+                (1, vec![0, 0, 0, 0, 0]),
+                (2, vec![0, 0]),
+                (0, genesis[0].clone()),
+                (3, Vec::new()),
+                (0, reset),
+            ]),
+        ),
+    ];
+    seeds::persist(&seeds);
+    struct End {
+        flow: Flow,
+        segment: SegmentId,
+        last: u64,
+        pending: Vec<u64>,
+        confirmed: u64,
+        granted: u64,
+        window: u64,
+        finished: Option<FlowState>,
+        reset: bool,
+    }
+    impl End {
+        fn drain(&mut self) {
+            // A CREDIT can leave only from here, naming what is confirmed now.
+            self.granted = self.granted.max(self.confirmed + self.window);
+            let mut record = Vec::new();
+            while self.flow.next_plaintext(&mut record) {}
+        }
+    }
+    let check = |bytes: &[u8]| {
+        let mut ops = Vec::new();
+        let mut rest = bytes;
+        while let Some((&op, tail)) = rest.split_first() {
+            let Some((length, tail)) = tail.split_first_chunk::<2>() else {
+                break;
+            };
+            let length = usize::from(u16::from_be_bytes(*length)).min(tail.len());
+            let (payload, tail) = tail.split_at(length);
+            ops.push((op, payload));
+            rest = tail;
+        }
+        let first = SegmentId {
+            session: 0,
+            number: 1,
+        };
+        let mut daemon = End {
+            flow: Flow::accept(),
+            segment: first,
+            last: 0,
+            pending: Vec::new(),
+            confirmed: 0,
+            granted: INITIAL_WINDOW,
+            window: INITIAL_WINDOW,
+            finished: None,
+            reset: false,
+        };
+        daemon
+            .flow
+            .begin_segment(first, 0)
+            .expect("the genesis segment");
+        for record in &genesis {
+            daemon
+                .flow
+                .receive(first, record, &mut |delivery| match delivery {
+                    Delivery::Open { end, .. }
+                    | Delivery::Data { end, .. }
+                    | Delivery::End { end } => daemon.last = end,
+                    Delivery::Reset(_) => {}
+                })
+                .expect("a genesis the encoder wrote");
+        }
+        let mut client = End {
+            flow: Flow::open(local),
+            segment: SegmentId {
+                session: 0,
+                number: 0,
+            },
+            last: 0,
+            pending: Vec::new(),
+            confirmed: 0,
+            granted: INITIAL_WINDOW,
+            window: INITIAL_WINDOW,
+            finished: None,
+            reset: false,
+        };
+        client.flow.start_segment();
+        for end in [&mut daemon, &mut client] {
+            end.flow.delivered(end.last);
+            end.confirmed = end.last;
+            end.pending.clear();
+            for (op, payload) in &ops {
+                if let Some(ready) = TunnelReady::parse(payload) {
+                    assert_eq!(ready.encode(), *payload, "one spelling");
+                }
+                if let Some(set) = FlowSet::parse(payload) {
+                    assert_eq!(set.encode(), *payload, "one spelling");
+                }
+                match op % 6 {
+                    0 => {
+                        let End {
+                            flow,
+                            segment,
+                            last,
+                            pending,
+                            granted,
+                            reset,
+                            ..
+                        } = &mut *end;
+                        let received = flow.receive(*segment, payload, &mut |delivery| {
+                            assert!(!*reset, "a reset flow delivers nothing");
+                            let (start, finish) = match delivery {
+                                Delivery::Open { end, .. } => (0, end),
+                                Delivery::Data { bytes, end } => {
+                                    assert!(!bytes.is_empty());
+                                    (end - (ITEM_HEADER_BYTES + bytes.len()) as u64, end)
+                                }
+                                Delivery::End { end } => (end - ITEM_HEADER_BYTES as u64, end),
+                                Delivery::Reset(_) => {
+                                    *reset = true;
+                                    return;
+                                }
+                            };
+                            assert_eq!(start, *last, "items are contiguous");
+                            assert!(finish <= *granted, "an item past the granted window");
+                            *last = finish;
+                            pending.push(finish);
+                        });
+                        if received.is_err() {
+                            end.flow.reset(ResetCode::Violation);
+                        }
+                        // A reset of a flow whose ENDs were exchanged changes nothing.
+                        end.reset = end.flow.is_reset();
+                    }
+                    1 => {
+                        let (step, offset) = payload.split_first().unwrap_or((&1, &[]));
+                        let offset = offset
+                            .first_chunk::<4>()
+                            .map_or(0, |offset| u64::from(u32::from_be_bytes(*offset)));
+                        // Step 0 is a new session, whose numbers start again.
+                        let next = match step {
+                            0 => SegmentId {
+                                session: end.segment.session + 1,
+                                number: 1,
+                            },
+                            step => SegmentId {
+                                session: end.segment.session,
+                                number: end.segment.number + u64::from(*step),
+                            },
+                        };
+                        if end.flow.begin_segment(next, offset).is_ok() {
+                            end.segment = next;
+                        }
+                    }
+                    2 => {
+                        let count = payload
+                            .first_chunk::<2>()
+                            .map_or(0, |count| usize::from(u16::from_be_bytes(*count)));
+                        // A push of nothing ends this end's direction.
+                        if count == 0 {
+                            end.flow.push_end();
+                        } else {
+                            end.flow.push_data(&vec![1; count]);
+                        }
+                        end.drain();
+                    }
+                    3 => {
+                        if !end.pending.is_empty() {
+                            let confirmed = end.pending.remove(0);
+                            end.flow.delivered(confirmed);
+                            end.confirmed = end.confirmed.max(confirmed);
+                        }
+                    }
+                    4 => {
+                        end.flow.start_segment();
+                        end.drain();
+                    }
+                    _ => {
+                        let window = payload
+                            .first_chunk::<4>()
+                            .map_or(0, |window| u32::from_be_bytes(*window));
+                        end.flow.set_window(window);
+                        end.window = u64::from(window.max(WINDOW_FLOOR));
+                    }
+                }
+                let state = end.flow.state();
+                if let Some(finished) = end.finished {
+                    assert_eq!(state, finished, "a finished flow stays finished");
+                } else if state != FlowState::Open {
+                    end.finished = Some(state);
+                }
+            }
+        }
+    };
+    for (_, seed) in &seeds {
+        check(seed);
+    }
+    bolero::check!().with_max_len(32_768).for_each(check);
+}
+
 // Bounded proofs: the random engine runs each closure in `cargo test`, and Kani
 // proves the ones `targets.json` lists for every input up to the stated length.
 // Each keeps one property, so a counterexample names the property it broke.
