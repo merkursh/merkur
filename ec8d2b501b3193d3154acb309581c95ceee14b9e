@@ -1,0 +1,345 @@
+Security-Review-Diff: sha256:79b6eb338eec0d9fd91392120655f396e842d03bb4a41cc7cca27d0cb87e868a
+
+# Review: the box port watcher (step 7a)
+
+Read-only. Files: `packages/merkur-port-watch/src/{lib,program,linux,proc_net}.rs`, and the
+dataplane's `port-watch` dispatch and its `docs/processes.md` paragraph.
+
+## Verdict
+
+**Not ready.** The unsafe code, the syscall structures, the BPF program and the ring drain are
+correct; I found no memory-safety problem. Two blockers:
+
+- **B1.** Attaching first and then reading `/proc` does not "leave the true state". A listener
+  opened between the attach and the read is counted twice, and stays listed after it closes.
+- **B2.** As root, `serve` changes the mode and owner of the socket path in a way that follows a
+  symlink. If the box user can write the socket's directory, they can take ownership of any file
+  on the box.
+
+There are also four should-fixes:
+- a dropped ring record leaves a lasting wrong state, contrary to the code's comment;
+- the stated privilege is incomplete;
+- connected readers have no bound;
+- events come from every network namespace, while the snapshot covers one.
+
+## What holds
+
+### Syscall structures
+
+- **`MapCreate`.** Five `u32` fields, 20 bytes, no padding. A size shorter than the kernel's union
+  is accepted, with the rest taken as zero. For `RINGBUF`, key and value sizes are 0 and
+  `max_entries` is a power of two that is a whole number of pages. 256 KiB is that on 4 KiB and
+  16 KiB pages, and on 64 KiB pages too.
+- **`ProgramLoad`.** 48 bytes, laid out as the kernel's prefix, with `prog_flags` named so that
+  offsets 44 to 47 are zero rather than padding. `insns` points at `Instruction`, which is
+  `#[repr(C)]`, 8 bytes and without padding. `license` is a static C string. The log retry is
+  correct.
+- **`PerfAttr`.** Exactly the 64-byte `PERF_ATTR_SIZE_VER0`. `PERF_EVENT_IOC_SET_BPF`
+  (`_IOW('$', 8, u32)`) and `ENABLE` are the right numbers. With `pid -1, cpu 0`, the program
+  attached through SET_BPF hangs off the tracepoint's own program array, so it runs on every CPU;
+  libbpf attaches the same way. The event starts enabled because `disabled` is 0, and that does no
+  harm.
+- **Descriptors.** `bpf(2)` returns its descriptors `O_CLOEXEC`, and the perf event uses
+  `PERF_FLAG_FD_CLOEXEC`.
+
+### mmap
+
+- **The mappings.** The consumer page is mapped read-write at offset 0. The producer page plus
+  `2 × data` is mapped read-only at offset one page, which is the layout `ringbuf_map_mmap`
+  allows and the one libbpf uses.
+- **Failure and drop.** A failed second map unmaps the first. In `Drop`, both mappings are
+  unmapped before the `AsyncFd` closes the descriptor. A program that is still attached keeps the
+  map alive on the kernel side, and `Watch` drops `ring`, then `_event`, then `_program`.
+
+### Drain
+
+- **Positions.** The producer position is loaded with Acquire, which pairs with the kernel's
+  `smp_store_release`. Each header is loaded with Acquire, which pairs with the commit's release.
+  BUSY stops the drain, DISCARD is skipped, and only a record of the expected size is copied.
+- **Advance.** The step is `roundup(size + 8, 8)`, which is libbpf's `roundup_len`. The consumer
+  position is stored with Release after every record.
+- **Bounds.** The header is 8-aligned. `offset + 8 + 32` lies inside the double mapping. `position
+  < end` bounds the loop even if a length were garbage.
+- **Wake-ups.** The ring's adaptive wake-up fires only when the consumer has caught up, and
+  tokio's AsyncFd is edge-triggered. Even so, no wake-up is lost. `clear_ready` clears readiness
+  only if no new event (tick) arrived after the guard was taken, so a commit that lands between
+  the empty drain and `clear_ready` still leaves the fd ready. A commit after `clear_ready`
+  raises a new edge.
+
+### BPF program
+
+**Control flow.** Into LISTEN: `jeq` +3 skips the oldstate check, with `r8 = 1`. Out of LISTEN:
+`r8 = 0`. Anything else, or a protocol other than TCP, or a `uid` mismatch on the low 32 bits
+(`jne32` on `w0`), jumps to the exit.
+
+**The jump fixup.** It matches exactly the jumps that go to the exit:
+- `JNE` and `JNE32`;
+- `JEQ` with an immediate of 0, the null check;
+- but not the `JEQ … 10` at index 3, nor the second slot of `ld_imm64`, whose code is 0.
+
+Offsets are `exit - index - 1`, relative to the next instruction. I traced all four fixed jumps to
+index 32, `r0 = 0`.
+
+**Registers.** `r6` to `r9` survive the calls, and `r1` to `r5` are set again after each call.
+
+**Ring buffer.** `ringbuf_reserve(map, 32, 0)` is null-checked, and on every path after a
+successful reserve, `ringbuf_submit(r9, 0)` follows. The stores (8 bits at 0, 16 at 2 and 4, 32 at
+8, 64 at 16 and 24) stay inside 32 bytes. The padding bytes 1, 6–7 and 12–15 are left as whatever
+the ring held. That is this ring's own earlier records, which the reader ignores, so it is
+harmless.
+
+**Context access.** A tracepoint's context access must be a read, at an offset of at least 8, and
+aligned to its size. On 6.8 the layout puts `oldstate` and `newstate` at 16 and 20, `sport`,
+`family` and `protocol` at 24, 28 and 30, `saddr` at 32, and `saddr_v6` at 40, all aligned. See
+N1 for other layouts.
+
+### Protocol and parsing
+
+**Line protocol.** `+`/`-` followed by `IpAddr`'s `Display` and the port. IPv6 has no brackets or
+zone, and an IPv4-mapped address prints as `::ffff:a.b.c.d`. `parse` takes exactly three words.
+The server never reads from a reader.
+
+**`/proc/net/tcp`.** The column walk `nth(1)` local, `nth(1)` state, `nth(3)` uid is right. Each
+32-bit word is in the host's byte order, as the kernel prints it with `%08X`.
+
+## Blockers
+
+### B1. Counting after "attach, then snapshot" double-counts a listener opened in between
+
+`Open` counts sockets per (address, port), and counting is not idempotent. Each record in the ring
+is applied after the `/proc` snapshot, including records for changes that the snapshot already
+contains.
+
+Concretely, at box start, when services start listening:
+1. `Watch::start` attaches.
+2. A process listens on `0.0.0.0:3000`. Its `Listening` record enters the ring, and its socket is
+   hashed into the listening table right after the tracepoint.
+3. The `/proc` read happens next, so the snapshot holds `0.0.0.0:3000` with a count of 1.
+4. The ring's `Listening` is applied, and the count becomes 2.
+5. Later the process closes the socket. `Closed` takes the count to 1, so the listener is still
+   advertised. It stays advertised until the watcher restarts, and every reader's snapshot says
+   so.
+
+A `/proc` read is also not atomic: it walks the hash buckets progressively, so a change made during
+the read may or may not appear in it. No ordering of the ring against the read resolves which
+changes the snapshot already holds. The `processes.md` paragraph and `Watch::start`'s doc state the
+opposite.
+
+**Fix (deterministic): key by the socket, not by a count.**
+- Add the tracepoint's `skaddr` field (the `struct sock *`, size 8) to the record.
+- Make `Open` a map from socket to listener: `Listening` inserts, and `Closed` removes. Both are
+  idempotent, so a change the snapshot already holds is a no-op when applied again.
+- A listener is open while any socket maps to it.
+
+The snapshot must then name the same identity. `/proc/net/tcp` prints each socket's `struct sock *`
+in its pointer column through `%pK`. The kernel shows the real value only to a reader with
+`CAP_SYSLOG` under `kptr_restrict = 1`, the Ubuntu default, and checks that against the opener's
+credentials. So the watcher needs `CAP_SYSLOG` in addition. The pointers never leave the root
+process: the line protocol carries only the address and the port.
+
+If adding `CAP_SYSLOG` is not acceptable, the equivalent identity without it needs BTF, for
+example through a BPF TCP iterator, or by reading the inode through `bpf_probe_read_kernel` with
+offsets from BTF. Any count-based scheme stays ambiguous, for the reason above.
+
+Test: a listener opened after `attach` and before the `/proc` read, then closed, must not be
+listed.
+
+### B2. `set_permissions` and `chown` on the socket path follow symlinks, as root
+
+`serve` runs `remove_file(path)`, then `bind(path)`, then `chmod(path, 0600)`, then
+`chown(path, uid)`. `chmod` and `chown` resolve the path again and follow a symlink.
+
+If the box user can write the directory that holds the path, for example a socket under their own
+runtime directory or the daemon's directory, they can do this between `bind` and `chown`:
+1. rename the new socket away;
+2. put a symlink at `path` that points to `/etc/shadow`, `/etc/sudoers`, or a root-owned binary.
+
+Root then changes that file to mode 0600 and gives it to the box user, which is a full escalation
+from the box user to root. Likewise, `remove_file` on a path whose *parent* component the user can
+swap for a symlink unlinks a file of the user's choosing.
+
+**Fix.**
+- **The directory.** Require the socket's directory to be owned by root and writable only by root
+  (check with `fstat` on an `O_DIRECTORY | O_NOFOLLOW` handle), and do every step relative to it:
+  `unlinkat`, `bind` on the path, and `fchownat(dirfd, name, uid, -1, AT_SYMLINK_NOFOLLOW)`.
+- **The mode.** Get 0600 at creation without `chmod`: set `umask(0o177)` around `bind`, since the
+  process is single-purpose.
+- **Simpler.** Bind in a root-owned `/run/merkur/` and grant the user access through the
+  directory's group, or have systemd create the socket (`SocketUser=`, `SocketMode=0600`) and pass
+  it in, so the watcher never touches a path as root.
+
+## Should-fix
+
+### S1. A full ring leaves a lasting wrong state
+
+The program's comment says "A full ring drops the record: the next snapshot a reader takes still
+says the truth". That is not so. A reader's snapshot comes from the in-memory `Open`, not from
+`/proc`, so a dropped `Closed` lists a listener forever, and a dropped `Listening` never lists it.
+
+A burst of more than about 6,000 changes is unlikely from one user, but it is not impossible: a
+test suite that opens and closes ports, or a fork-heavy server.
+
+**Fix (deterministic).**
+- The program counts its failed reserves: a one-entry `BPF_MAP_TYPE_ARRAY`, with an atomic add on
+  the failure path instead of the bare jump to the exit.
+- After every drain, the watcher reads the counter. When it has moved, it resynchronizes: it takes
+  a fresh snapshot, replaces `Open`, and sends readers the difference (`-` for what went, `+` for
+  what came).
+- With socket identity (B1), a resync is exact: replace the set, then apply later records
+  idempotently.
+
+### S2. The stated privilege is incomplete
+
+- **Missing capabilities.** `docs/processes.md` and the dataplane's doc say "as root with
+  `CAP_BPF` and `CAP_PERFMON` alone". But `chown` to another uid needs `CAP_CHOWN`, even for root,
+  so with only those two capabilities `serve` fails at the `chown`. The privileged-container
+  tests could not catch this, because they had every capability.
+- **What uid 0 still has.** uid 0 without `CAP_DAC_OVERRIDE` still owns, and can read and write,
+  every root-owned file: `/etc/shadow` is `root:shadow 0640`, and much of `/etc` is root's. So
+  "alone" understates the reach. Add that `CAP_BPF` with `CAP_PERFMON` permits tracing programs,
+  which can read kernel memory. That is inherent to the design, and the program is fixed, but a
+  compromise of this process reads the kernel and root's files.
+- **Recommendation.** Run the watcher as a dedicated unprivileged uid with ambient `CAP_BPF` and
+  `CAP_PERFMON`, plus `CAP_DAC_READ_SEARCH` for tracefs, which is `0700 root` on current kernels.
+  Have the socket created for it (B2's systemd option), so it needs neither uid 0 nor
+  `CAP_CHOWN`. Then state exactly that set.
+
+### S3. Connected readers have no bound
+
+Each accepted reader gets a task. A reader that connects and never reads blocks its task in
+`write_all` once the socket buffer is full. The broadcast's lag rule never runs, because the task
+never calls `recv` again. So the user's processes can grow the number of tasks and descriptors in
+the root process without limit.
+
+**Fix:** a fixed bound on concurrent readers, a `Semaphore` such as 16, with refusal past it. That
+is deterministic; a write timeout would not be.
+
+### S4. Events come from every network namespace; the snapshot covers one
+
+The tracepoint fires in every network namespace, and the filter is the init namespace's uid.
+Rootless containers map their root to the user's uid. So a container's listener inside its own
+network namespace (podman's `:80`) is reported as a listener on the box. Through the box's loopback
+it is unreachable, and it never appears in `/proc/net/tcp`, which shows the watcher's namespace
+only.
+
+**Fix.** Filter by network namespace. The tracepoint does not carry one, so the program needs
+`bpf_get_current_task` and the netns inode through BTF offsets. Alternatively, B1's identity check
+against the watcher's own namespace: on a resync, a socket absent from this namespace's `/proc` is
+dropped. At the least, state the limitation in `processes.md`.
+
+## Notes
+
+- **N1.** `saddr_v6` is read as two 8-byte loads. They are aligned on 6.8's layout (offset 40). A
+  kernel whose layout put it at a multiple of 4 but not of 8 would be refused by the verifier, with
+  a misaligned context access. That fails closed, with the verifier's log, but four 32-bit loads
+  would work on every layout `Layout::parse` accepts.
+- **N2.** The `registers` byte as `src << 4 | dst` is the little-endian bitfield order. On a
+  big-endian kernel (s390x) the nibbles swap. Merkur's boxes are x86-64 and arm64, both
+  little-endian; say so, or `cfg` on `target_endian`.
+- **N3.** Attribution: the program filters on the uid of the task that runs the transition. For
+  listen and close, that is the socket's owner in practice. `/proc` filters on `sk_uid`, the
+  creator. A socket passed to another user's process over `SCM_RIGHTS`, then listened on or closed
+  last by that process, is attributed differently on the two sides. It is rare; state it.
+- **N4.** A `Closed` for an unknown listener is ignored, without underflow. A family other than
+  IPv4 or IPv6 yields no change.
+
+---
+
+# Re-check after fixes (refreshed step7a.diff)
+
+## Verdict
+
+**Ready to commit after one should-fix (S5): under `kptr_restrict = 0` the `/proc` pointers are
+hashed, so the B1 identity silently fails.** B1, B2, S1 to S4 and N1 to N3 are fixed.
+
+## B1: fixed, with one hole (S5)
+
+**The record.** The ring record carries the tracepoint's raw `skaddr`. `Open` maps each socket to
+its listener and counts sockets per listener:
+- taking a known socket with the same listener is a no-op;
+- dropping an unknown socket is a no-op;
+- a known socket listening under a new listener drops the old one first.
+
+**The overlap cases.** I traced the ones that matter, on top of a snapshot:
+- *Listening in both the snapshot and the ring:* one socket, and one close ends it. Your test
+  covers this.
+- *A socket closed and its memory reused for a new listener, all between attach and the read.*
+  The snapshot has `P → L2`; the ring has `Listening(P, L1)`, `Closed(P)`, `Listening(P, L2)`.
+  Applied in order, that is `P → L1`, then removed, then `P → L2`: correct.
+- *An old socket's `Closed(P)` in the ring ahead of the snapshot's new socket at `P`, whose own
+  `Listening` follows.* There is a momentary removal, then it is re-added: correct by the end. The
+  only visible effect is during the initial application, before any reader can have connected.
+
+**Column and refusal.** Column 11 is `/proc/net/tcp{,6}`'s pointer column. A zero is refused with
+`Hidden`, so `kptr_restrict = 2`, lockdown "confidentiality", and a missing `CAP_SYSLOG` all fail
+closed.
+
+## B2 and S2: fixed
+
+The watcher no longer touches a path. It takes fd 3 only under `LISTEN_PID == pid` and
+`LISTEN_FDS == 1`, and systemd's `.socket` unit creates it with `SocketUser=<box user>` and
+`SocketMode=0600`. Nothing runs as root, and there is no `chown`.
+
+The stated set (`CAP_BPF`, `CAP_PERFMON`, `CAP_SYSLOG`, `CAP_DAC_READ_SEARCH`, under
+`DynamicUser`) is the right minimum:
+- `CAP_BPF` and `CAP_PERFMON` for a tracing program and a tracepoint perf event;
+- `CAP_DAC_READ_SEARCH` for the `0700` tracefs;
+- `CAP_SYSLOG` for the pointer column.
+
+`DynamicUser` keeps `euid == uid`, which `restricted_pointer` also requires.
+
+## S1: fixed
+
+**The program.** On a failed reserve it jumps to its own block. That block stores key 0 at
+`r10 − 4`, sets `r2 = r10 − 4`, loads the map into `r1`, calls `map_lookup_elem`, and checks for
+null with `jeq` +2, which lands on `r0 = 0; exit`. Then `r1 = 1` and `BPF_ATOMIC | BPF_DW` add on
+`*(u64 *)r0`.
+
+The labels `Ahead`, `Exit` and `Dropped` all resolve forward: `JEQ … 10` at 3 lands at 7, the
+protocol load. The 40-byte record's stores stay inside 40: `skaddr` at 0, the flag at 8, the
+family at 10, the port at 12, IPv4 at 16, and IPv6 as four words at 24 to 36.
+
+**The watcher.** It reads the counter after every drain. On a change it returns a fresh snapshot,
+and `replace` sends the difference, closes first. Ring records after the resync are applied
+idempotently under socket identity, so a change between the counter read and the snapshot is
+handled whichever side shows it.
+
+## S3, S4 and N1 to N3
+
+- **S3.** 16 readers. A reader past that is refused at accept, and the permit lives in the
+  reader's task.
+- **S4 and N3.** Documented in `processes.md`.
+- **N1.** Four 32-bit loads for `saddr_v6`.
+- **N2.** `target_endian = "little"`.
+
+## Should-fix
+
+### S5. `kptr_restrict = 0` prints *hashed* pointers, and keys then never match
+
+`%pK` with `kptr_restrict = 0` falls back to plain `%p`, which on every kernel since 4.15 prints a
+siphash of the pointer, not the pointer (`restricted_pointer`, `case 0`). It is non-zero, so
+`Hidden` does not catch it.
+
+The snapshot's keys are then hashes, while the ring's are raw `skaddr`s. Nothing ever matches:
+- a listener open at the snapshot and closed later stays listed forever;
+- one opened between attach and read is counted twice, which is B1 again, silently.
+
+Ubuntu ships `1`, but `0` is a common sysctl tweak, and some distributions and container hosts
+leave it there.
+
+**Fix (deterministic):** at start, and at each resync, read `/proc/sys/kernel/kptr_restrict` and
+require exactly `1` (with `CAP_SYSLOG`). Refuse `0` with an error that says why. `2` already fails
+as `Hidden`. Add a unit test of the refusal.
+
+## Note
+
+- **N5.** `LISTEN_FDS` checks the count, not the kind. A unit misconfigured to pass a non-socket,
+  or a socket that is not listening, fails only at the first `accept`. Checking
+  `getsockopt(SO_ACCEPTCONN)` and `SO_DOMAIN == AF_UNIX` on fd 3, and unsetting
+  `LISTEN_PID`/`LISTEN_FDS`, as `sd_listen_fds(1)` does, would make it fail at start with a clear
+  message.
+
+## Applied after the last pass (by the author, as specified above)
+- S5: `proc_net::addresses_shown` requires `/proc/sys/kernel/kptr_restrict` to read exactly `1` on every snapshot (start and resync) and refuses `0` (hashed) and `2` (zero) with `Hidden`; unit test covers all three.
+- N5: the systemd entry point moved into the crate (`run_from_systemd`, compiled and tested on Linux): it unsets `LISTEN_PID`/`LISTEN_FDS`, and refuses fd 3 unless it is a Unix socket (`local_addr`) in the listening state (`SO_ACCEPTCONN`); a test covers the refusal without systemd's socket. The dataplane calls it.
+Linux 16/16 (serial, privileged), Clippy with the ratcheted lints clean; macOS unit, rust_lint and the dataplane build pass.
