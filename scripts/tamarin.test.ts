@@ -52,6 +52,18 @@ lemma box_binding:
 end
 `;
 
+const CONNECTOR = `theory C begin
+lemma host_message_secrecy:
+  "All x #i. K(x) @ #i ==> F"
+end
+`;
+
+const DELIVERY = `theory D begin
+lemma delivery_authenticity:
+  "All x #i. K(x) @ #i ==> F"
+end
+`;
+
 const README = `# Theories
 
 ### Session theory: \`merkur_session.spthy\`
@@ -74,6 +86,18 @@ const README = `# Theories
 | --- | --- | --- | --- | --- |
 | \`box_binding\` | The root binds the host's daemon. | ? | ? | ? |
 
+### Connector-channel theory: \`merkur_connector_channel.spthy\`
+
+| Lemma | Statement | Kind | Verdict | Time |
+| --- | --- | --- | --- | --- |
+| \`host_message_secrecy\` | The host's messages stay secret. | ? | ? | ? |
+
+### Secret-delivery theory: \`merkur_secret_delivery.spthy\`
+
+| Lemma | Statement | Kind | Verdict | Time |
+| --- | --- | --- | --- | --- |
+| \`delivery_authenticity\` | The daemon applies only what a delegate sealed. | ? | ? | ? |
+
 ## What is modelled
 
 Cites \`packages/merkur-e2e/src/hybrid.rs:460\`, \`session/rebind_flow.rs:975\`,
@@ -88,6 +112,8 @@ const TEXTS = {
   'merkur_session.spthy': SESSION,
   'merkur_rebind.spthy': REBIND,
   'merkur_box_link.spthy': BOX_LINK,
+  'merkur_connector_channel.spthy': CONNECTOR,
+  'merkur_secret_delivery.spthy': DELIVERY,
 };
 
 function code(edited = ''): Map<string, string> {
@@ -278,9 +304,17 @@ describe('findings', () => {
     expect(findings(snapshot({ followed: code(shared) }))[0]).toStartWith(
       'The code merkur_session.spthy and merkur_rebind.spthy models changed',
     );
-    const boxOnly = 'packages/merkur-e2e/src/box_link.rs';
+    const boxOnly = 'packages/merkur-authorization/src/link.rs';
     expect(findings(snapshot({ followed: code(boxOnly) }))[0]).toStartWith(
       'The code merkur_box_link.spthy models changed',
+    );
+    const connectorOnly = 'apps/web/src/app/connections.ts';
+    expect(findings(snapshot({ followed: code(connectorOnly) }))[0]).toStartWith(
+      'The code merkur_connector_channel.spthy models changed',
+    );
+    const deliveryOnly = 'apps/daemon/src/services/daemon-secrets.ts';
+    expect(findings(snapshot({ followed: code(deliveryOnly) }))[0]).toStartWith(
+      'The code merkur_secret_delivery.spthy models changed',
     );
   });
 

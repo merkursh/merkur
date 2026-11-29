@@ -1,6 +1,6 @@
-# Tamarin models of session bootstrap, carrier rebind and box linking
+# Tamarin models of session bootstrap, carrier rebind, daemon linking, connector channels and secret delivery
 
-Three symbolic (Dolev-Yao) theories, proved with [Tamarin](https://tamarin-prover.com) 1.12 and
+Five symbolic (Dolev-Yao) theories, proved with [Tamarin](https://tamarin-prover.com) 1.12 and
 Maude 3.5. Every lemma in every theory is proved; the tables below give each one's step count.
 
 - `merkur_session.spthy` covers how a terminal session is established between a browser and a
@@ -10,17 +10,30 @@ Maude 3.5. Every lemma in every theory is proved; the tables below give each one
   every rebind flight, the commit, reconciliation, and chaining across generations. A `Setup`
   rule installs the lineage genesis hands over, and the adversary gets the one value genesis
   computes from that secret (the genesis final MAC) for any message it chooses.
-- `merkur_box_link.spthy` covers linking a hosted box: the browser's request to each certified
-  box host, the host's sealed link code, and the link claim and approval that bind the box's
-  daemon to the user's root. It stands alone: it shares no state with the other two.
+- `merkur_box_link.spthy` covers linking a daemon: for a hosted box, the browser's request to
+  each certified box host and the host's sealed link code; for a machine of the user's own, the
+  code the user carries from it; for both, the link claim and approval that bind the daemon to
+  the user's root. Box-host authorities rotate, and the hosts' link keys also answer connector
+  channels.
+- `merkur_connector_channel.spthy` covers the channel a browser and a box host share for one
+  connector job (an AI provider sign-in or renewal): the request to the certified host key, the
+  host nonce, a key per direction, and the counter each direction seals under.
+- `merkur_secret_delivery.spthy` covers delivering a box's environment and connections to its
+  daemon: the delivery key the daemon's identity announces, the browser's seal and its
+  delegate's signature, the daemon's checks, revocation and the version that only goes up.
+
+The last three stand apart from the first two and from each other: they share no state.
+`merkur_secret_delivery.spthy` abstracts linking to a rule that binds a daemon, whose premise
+`merkur_box_link.spthy` proves.
 
 The prose these theories check is in [docs/security.md](../../docs/security.md): Trust
-Boundaries, Browser Delegations, Session Establishment, Carrier Rebind, Linking A Daemon. The
+Boundaries, Browser Delegations, Session Establishment, Carrier Rebind, Linking A Daemon, Secret
+Profiles, Connections. The
 code each theory follows is listed under its name in `THEORIES` in `scripts/tamarin.ts`: every
 file its abstractions cite and every file holding a message, derivation, MAC or receiver check it
 states, in `packages/merkur-e2e`, `packages/merkur-authorization`, `packages/merkur-client`, the
-dataplane's `lib.rs`, `auth.rs` and session flows, `docs/session-wire-spec.md`, and the
-browser's and daemon's link code.
+dataplane's `lib.rs`, `auth.rs`, session flows and identity tool, `docs/session-wire-spec.md`,
+and the browser's and daemon's link, connector and delivery code.
 
 ## Keeping the theories in step
 
@@ -121,12 +134,24 @@ Tamarin's default search does not terminate on most of these lemmas. Four things
   run `tamarin-prover merkur_rebind.spthy -D=EXEC_MIN --prove=exec_two_rebinds` until one run
   finds the trace, and paste that run's proof back after the formula, one step per line.
 
-The box-link theory proves most of its safety lemmas under the default search. The daemon's side
-uses two reused helpers stated with `KU` (`host_link_secret`, `approval_origin`): an approval
-MAC the adversary builds needs `KU` of the link secret, which a `K` exception never closes. It
-also uses an `approval` tactic, which settles the daemon's state and the approval MAC first. The
-witnesses use the `s` heuristic and allow one box, one request and one host link key; without
-those bounds the search does not end.
+The box-link theory proves most of its safety lemmas under the default search. The binding and
+daemon lemmas reuse helpers stated with `KU` (`host_link_secret`, `local_link_secret`,
+`approval_origin`): a commitment or approval MAC the adversary builds needs `KU` of the link
+secret, which a `K` exception never closes. Without the first two, `box_binding` does not finish
+once machine links or several authorities are in the theory. The daemon's side also uses an
+`approval` tactic, which settles the daemon's state and the approval MAC first. The witnesses use the `s` heuristic and allow one authority, one
+box, one request and one host link key; without those bounds the search does not end.
+
+The connector-channel and secret-delivery theories loop: each channel direction, and each
+daemon's delivery version, is a counter in one state fact. Each such fact is keyed by a fresh
+value its creating rule draws (the browser's channel by a model-only name `~ch`, the host's by
+its nonce, the daemon's by its id), so Tamarin treats it as injective, and every rule that
+consumes it records the counters (`BrowserUse`, `HostUse`, `HeldUse`). Order lemmas proved by
+induction under a `later_use` tactic, which solves the later step's state first, turn the loop
+into facts the once-only and rollback lemmas reuse. In the connector theory, `*_step_keys`
+ties every step to the keys its end derived at setup, and a `channel` tactic keeps the state
+loop for last, so secrecy and authenticity reach the keys through those invariants rather than
+by unrolling the loop.
 
 ## Lemmas and verdicts
 
@@ -271,31 +296,37 @@ genesis alone, because genesis's Diffie-Hellman terms multiply with every rebind
 
 ### Box-link theory: `merkur_box_link.spthy`
 
-Items as in the session table: 1 executability, 2 secrecy, 4 authentication of the box's daemon,
-5 authorization by the user's root. Each exception names what the statement assumes intact for a
-request to host H under link key ek: the authority key, H's link key ek, and ML-KEM. "Leaked"
-below means the key reached the adversary; "broke" means ML-KEM itself fell.
+Items as in the session table: 1 executability, 2 secrecy, 4 authentication of the daemon, 5
+authorization by the user's root. Each exception names what the statement assumes intact for a
+request to host H under link key ek: the authority the browser's build pins, H's link key ek,
+and ML-KEM; for a machine of the user's own, that machine. "Leaked" below means the key reached
+the adversary; "broke" means ML-KEM itself fell.
 
 | Lemma | Item | Statement | Kind | Verdict | Time |
 | --- | --- | --- | --- | --- | --- |
-| `key_root` | - | Helper: a user root key is known only after `Root_Reveal`. | all-traces | verified (3 steps) | 1 s |
-| `key_authority` | - | Helper: the box-host authority key is known only after `Authority_Reveal`. | all-traces | verified (3 steps) | 1 s |
-| `key_link` | - | Helper: a host link key is known only after that key leaked or ML-KEM broke. | all-traces | verified (4 steps) | 1 s |
-| `exec_box_link` | 1 | An honest box link: the browser binds the daemon the host started for its request, and that daemon completes. | exists-trace | verified (20 steps) | 10 s |
-| `exec_replayed_request` | 1 | The server replays one request to its host, which seals a second code, and the browser opens one of them. | exists-trace | verified (12 steps) | 1 s |
-| `exec_compromised_host_binds` | 1 | With a host's link key leaked, the browser binds a daemon that host never started: the host exception is not vacuous. | exists-trace | verified (14 steps) | 1 s |
-| `code_secrecy` | 2 | The link code a browser opens is unknown to the adversary unless the authority key or the host's link key the browser encapsulated to leaked, or ML-KEM broke. | all-traces | verified (25 steps) | 1 s |
+| `key_root` | - | Helper: a user root key is known only after `Root_Reveal`. | all-traces | verified (3 steps) | 2 s |
+| `key_authority` | - | Helper: a box-host authority key is known only after its `Authority_Reveal`. | all-traces | verified (3 steps) | 3 s |
+| `key_link` | - | Helper: a host link key is known only after that key leaked or ML-KEM broke. | all-traces | verified (4 steps) | 4 s |
+| `request_certified` | 2, 4 | A browser encapsulates only to a link key the authority its build pins certified for that host and origin, unless that authority leaked: once the authority rotates, a key it did not certify again (a revoked host, a leaked key) is never used by a build that pins the new authority. | all-traces | verified (7 steps) | 6 s |
+| `exec_box_link` | 1 | An honest box link: the browser binds the daemon the host started for its request, and that daemon completes. | exists-trace | verified (20 steps) | 81 s |
+| `exec_replayed_request` | 1 | The server replays one request to its host, which seals a second code, and the browser opens one of them. | exists-trace | verified (12 steps) | 8 s |
+| `exec_compromised_host_binds` | 1 | With a host's link key leaked, the browser binds a daemon that host never started: the host exception is not vacuous. | exists-trace | verified (14 steps) | 7 s |
+| `code_secrecy` | 2 | The link code a browser opens is unknown to the adversary unless the authority its build pins or the host's link key the browser encapsulated to leaked, or ML-KEM broke. | all-traces | verified (33 steps) | 19 s |
 | `seal_key_unique` | 2 | No two seals share a key, a replayed request's included, so no two codes share a key and AEAD nonce. It follows from the fresh host nonce alone, so it states that assumption's consequence. | all-traces | verified (2 steps) | 0 s |
-| `code_authenticity` | 4 | The code a browser opens is one its host sealed for exactly that request, box and origin, under the key the browser encapsulated to. | all-traces | verified (16 steps) | 1 s |
-| `box_binding` | 4, 5 | The user's root binds only the identity key of the daemon the host started for that browser's request, box and origin: the server cannot answer the claim with a daemon key of its own. | all-traces | verified (570 steps) | 40 s |
-| `daemon_completion` | 5 | A box's daemon completes under an honest user's root only on that user's browser binding exactly that daemon and identity key. | all-traces | verified (11 steps) | 1 s |
-| `host_link_secret` | - | Helper: the link secret of a box started for an honest browser's request is never derived by the adversary unless that host's link key leaked or ML-KEM broke. | all-traces | verified (51 steps) | 2 s |
-| `approval_origin` | - | Helper: a daemon accepts an approval only as a browser made it under the same link secret, user and root, or once the adversary derived that secret. | all-traces | verified (5 steps) | 0 s |
-| `daemon_root_agreement` | 4, 5 | A box's daemon started for an honest browser's request completes only under that browser's user and that user's own root key, unless the host's link key leaked or ML-KEM broke: the server cannot have it pin a root of its choosing. | all-traces | verified (139 steps) | 3 s |
+| `code_authenticity` | 4 | The code a browser opens is one its host sealed for exactly that request, box and origin, under the key the browser encapsulated to. | all-traces | verified (20 steps) | 13 s |
+| `box_binding` | 4, 5 | The user's root binds only the identity key of the daemon the host started for that browser's request, box and origin: the server cannot answer the claim with a daemon key of its own. | all-traces | verified (22 steps) | 2 s |
+| `daemon_completion` | 5 | A daemon, of a box or a machine, completes under an honest user's root only on that user's browser binding exactly that daemon and identity key. | all-traces | verified (16 steps) | 9 s |
+| `host_link_secret` | - | Helper: the link secret of a box started for an honest browser's request is never derived by the adversary unless that host's link key leaked or ML-KEM broke. | all-traces | verified (59 steps) | 10 s |
+| `approval_origin` | - | Helper: a daemon accepts an approval only as a browser made it under the same link secret, user and root, or once the adversary derived that secret. | all-traces | verified (9 steps) | 7 s |
+| `daemon_root_agreement` | 4, 5 | A box's daemon started for an honest browser's request completes only under that browser's user and that user's own root key, unless the host's link key leaked or ML-KEM broke: the server cannot have it pin a root of its choosing. | all-traces | verified (137 steps) | 9 s |
+| `exec_local_link` | 1 | An honest link of a machine: the user's browser binds the daemon that showed the code, and that daemon completes. | exists-trace | verified (17 steps) | 10 s |
+| `local_link_secret` | - | Helper: a machine's link secret is never derived by the adversary unless that machine leaked it. | all-traces | verified (4 steps) | 6 s |
+| `local_binding` | 4, 5 | The user's root binds only the identity key of the daemon that showed the code the user carried: the server can answer the claim neither with a daemon key of its own nor with another daemon's claim, a box's included. | all-traces | verified (8 steps) | 5 s |
+| `local_root_agreement` | 4, 5 | A machine's daemon completes only under the user who carried its code and that user's own root key, unless the machine leaked its link secret. | all-traces | verified (118 steps) | 16 s |
 
 What the box-link theory establishes, against a server that controls every message and chooses
 which request reaches which host, how often, and for which box and origin, unless the authority
-key or the host's link key leaked or ML-KEM broke:
+the browser pins or the host's link key leaked or ML-KEM broke:
 
 - **The code stays with the browser and the host.** Of everyone but the host, only the browser
   that made the request learns the code. Every seal has a key of its own; that one holds
@@ -306,10 +337,108 @@ key or the host's link key leaked or ML-KEM broke:
 - **The daemon pins its requester's root.** A box's daemon started for a browser's request
   completes only under that browser's user and root key, and only on that user's binding of it.
   The second half needs only the root key intact.
+- **A machine of the user's own links the same way**, with the out-of-band code standing in for
+  the host's seal: the root binds only the daemon that showed the code, and that daemon pins
+  only the root of the user who carried it, unless the machine itself leaked its link secret.
+  Box and machine claims share one approval format and run side by side, and neither can be
+  passed off as the other.
+- **Rotation revokes, for builds that pin the new authority.** A build encapsulates only to keys
+  its pinned authority certified, so in a build pinning the rotated authority a revoked host or a
+  leaked key it did not certify again is never used, whatever the old authority signed. Which
+  build a browser runs is outside the model: the server serves the app. The connector channel's use of the same host keys
+  (`Host_Connector`) leaves every lemma standing.
 
-The session theory assumes linking installs the right root key and binding. For a hosted box
-this theory proves it from both ends. A local machine's code reaches the browser through the
-user, out of band, and that channel is not modelled.
+The session theory assumes linking installs the right root key and binding. This theory proves it
+from both ends, for a hosted box and for a machine of the user's own.
+
+### Connector-channel theory: `merkur_connector_channel.spthy`
+
+Items: 1 executability, 2 secrecy, 4 authentication of the other end, 6 order and replay. Each
+exception names what the statement assumes intact for a job's request c to host H under link
+key ek: the authority the browser's build pins, H's link key ek (H itself, which runs the job's
+container), and ML-KEM.
+
+| Lemma | Item | Statement | Kind | Verdict | Time |
+| --- | --- | --- | --- | --- | --- |
+| `key_authority` | - | Helper: a box-host authority key is known only after its `Authority_Reveal`. | all-traces | verified (3 steps) | 1 s |
+| `key_link` | - | Helper: a host link key is known only after that key leaked or ML-KEM broke. | all-traces | verified (4 steps) | 1 s |
+| `request_certified` | - | Helper: a browser encapsulates only to a link key its pinned authority certified for that host and its origin, unless that authority leaked. | all-traces | verified (6 steps) | 1 s |
+| `request_secret` | - | Helper: the shared secret of a browser's request stays secret. | all-traces | verified (10 steps) | 1 s |
+| `browser_step_keys` | - | Helper: every step of the browser's channel runs under the keys it derived when it bound the host nonce (induction over the loop). | all-traces | verified (13 steps) | 1 s |
+| `host_step_keys` | - | Helper: the same for the host, under the keys it derived when it accepted. | all-traces | verified (13 steps) | 1 s |
+| `browser_keys_secret` | - | Helper: both keys of a browser's channel stay secret. | all-traces | verified (22 steps) | 2 s |
+| `host_keys_secret` | - | Helper: both keys of a channel the host accepted for an honest browser's request stay secret. | all-traces | verified (24 steps) | 2 s |
+| `exec_job` | 1 | A whole job: the browser sends, the host opens, the host answers, the browser opens the answer. | exists-trace | verified (28 steps) | 10 s |
+| `exec_replayed_accept` | 1 | The server replays one request to its host, which accepts it twice, each a channel of its own. | exists-trace | verified (14 steps) | 3 s |
+| `browser_message_secrecy` | 2 | What the browser sends (the pasted code, a refresh token) stays secret. | all-traces | verified (23 steps) | 3 s |
+| `host_message_secrecy` | 2 | What the host sends in a channel an honest browser opened (the sign-in link, the credential) stays secret. | all-traces | verified (17 steps) | 2 s |
+| `channel_key_unique` | 2 | Every accept derives keys of its own, a replayed ciphertext's included, so no two channels share a key and counter nonce. | all-traces | verified (16 steps) | 1 s |
+| `host_message_authenticity` | 4, 6 | The browser opens, at counter i, only the message the host it encapsulated to sent at counter i of the channel for this job's names, this ciphertext and this host nonce. | all-traces | verified (23 steps) | 3 s |
+| `browser_message_authenticity` | 4, 6 | The host opens, at counter i, only the message the browser that made the ciphertext sent at counter i, for these names and this host nonce. | all-traces | verified (18 steps) | 3 s |
+| `browser_after_open` | - | Helper: once the browser opened a counter, every later step of its channel expects a higher one (induction). | all-traces | verified (46 steps) | 5 s |
+| `host_after_open` | - | Helper: the same for the host. | all-traces | verified (75 steps) | 6 s |
+| `browser_receives_once` | 6 | The browser opens each counter of a channel at most once. | all-traces | verified (4 steps) | 1 s |
+| `host_receives_once` | 6 | The host opens each counter of a channel at most once. | all-traces | verified (4 steps) | 1 s |
+
+What the connector-channel theory establishes, against a server that picks the host and the job
+id and relays every message, unless the authority the browser pins or the host's link key leaked
+or ML-KEM broke:
+
+- **Only the browser and the host read the job.** The pasted code, a refresh token, the sign-in
+  link and the credential stay secret, and every accept, a replayed one included, has keys of its
+  own.
+- **Each end hears only the other, in order.** A message opens only at the counter it was sealed
+  at, in the channel for the job's id, host, origin, provider and kind, its ciphertext and host
+  nonce; the server can neither forge, reorder, replay nor move a message to another job,
+  provider or kind. A replayed message is delivered once at most.
+
+### Secret-delivery theory: `merkur_secret_delivery.spthy`
+
+Items: 1 executability, 2 secrecy, 5 authorization by the user's root, 6 replay.
+
+| Lemma | Item | Statement | Kind | Verdict | Time |
+| --- | --- | --- | --- | --- | --- |
+| `key_root` | - | Helper: a user root key is known only after `Root_Reveal`. | all-traces | verified (3 steps) | 6 s |
+| `key_delegate` | - | Helper: a delegate key is known only after its `Delegate_Reveal`. | all-traces | verified (4 steps) | 5 s |
+| `key_identity` | - | Helper: a daemon identity key is known only after its `Identity_Reveal`. | all-traces | verified (3 steps) | 6 s |
+| `key_delivery` | - | Helper: a daemon's delivery key is known only after it leaked or ML-KEM broke. | all-traces | verified (4 steps) | 5 s |
+| `held_after_apply` | - | Helper: every apply after one at version v holds at least v (induction over the daemon's state). | all-traces | verified (453 steps) | 31 s |
+| `exec_delivery` | 1 | A browser seals a delivery and the daemon that pins its root applies it. | exists-trace | verified (30 steps) | 148 s |
+| `exec_two_deliveries` | 1 | The daemon applies two deliveries in turn, the second at a newer version. | exists-trace | verified (31 steps) | 41 s |
+| `delivery_secrecy` | 2 | What a browser seals to a daemon stays secret unless that daemon's identity or delivery key leaked or ML-KEM broke; no root, delegate or server exception. | all-traces | verified (29 steps) | 4 s |
+| `delivery_authenticity` | 5 | A daemon that pins an honest user's root applies only what a delegate of that user sealed for this daemon at this version, unless that delegate's key leaked before the daemon recorded its revocation. | all-traces | verified (45 steps) | 5 s |
+| `delivery_secrecy_by_id` | 2 | What a browser seals for an honest daemon's id stays secret unless that daemon's keys leaked, ML-KEM broke, the root leaked, or the user also linked, under that same id, a machine the adversary controls. | all-traces | verified (15 steps) | 3 s |
+| `exec_foreign_id` | 2 | That last exception is reachable: a machine the adversary controls, linked under an honest daemon's id, is sealed what was meant for that daemon. | exists-trace | verified (14 steps) | 5 s |
+| `no_rollback` | 6 | A daemon's applied version numbers only go up: a delivery at a version it has passed is refused. | all-traces | verified (2 steps) | 0 s |
+| `exec_content_rollback` | 6 | Version numbers are not content order: with nothing compromised, the server has newer content sealed at a lower version than an older delivery it held back, and the daemon applies the older content last. | exists-trace | verified (32 steps) | 19 s |
+| `applied_once` | 6 | A daemon applies each version at most once. | all-traces | verified (4 steps) | 2 s |
+
+What the secret-delivery theory establishes, against a server that stores and relays every
+delivery, serves every binding and delivery key, and names the version the browser seals for:
+
+- **Only the daemon reads what is sealed to its identity**, unless its own identity or delivery
+  key leaked or ML-KEM broke. A key the server substitutes for that identity fails the browser's
+  checks of the root's binding and the identity's statement; even the root and the delegate
+  leaking expose nothing a browser sealed to an honest daemon's identity.
+- **Only the account writes it.** The server holds every delivery key, yet a daemon applies only
+  what a delegate of its pinned root signed, for that daemon and that version. A leaked delegate
+  writes only until the daemon records its revocation.
+- **Version numbers only go up**, so a delivery at a version the daemon has passed is refused,
+  and each version is applied once.
+
+Two gaps are proved reachable rather than ruled out:
+
+- **Content can roll back.** The server names the version the browser seals for, so it can have
+  newer content sealed at a lower version than an older delivery it held back, deliver the newer
+  one, then the older one, which the daemon applies last (`exec_content_rollback`).
+- **A daemon id is not unique to one identity.** The browser takes the identity from any
+  binding its root signed for that id, so if the user ever linked a machine the adversary
+  controls (a box on a compromised host, say) under an honest daemon's id, the server can have
+  that daemon's deliveries sealed to it (`delivery_secrecy_by_id`, `exec_foreign_id`).
+  `delivery_secrecy` covers a delivery sealed to the daemon's own identity.
+
+`delivery_authenticity` assumes the daemon pins an honest root; `merkur_box_link.spthy` proves
+which root a linked daemon pins (`daemon_root_agreement`, `local_root_agreement`).
 
 ## What is modelled
 
@@ -381,7 +510,39 @@ that host's request only. It checks the claim the server shows against the commi
 code's secret, its root signs the binding of the claimed identity key to its user, the daemon id,
 its origin and the claim, and it MACs the approval under the link secret and the server's nonce.
 The daemon completes on an approval under its own link secret that names its claim and
-commitment, and whose root binding names its id, identity key, origin and claim.
+commitment, and whose root binding names its id, identity key, origin and claim. A machine of the
+user's own runs the same claim, approval and completion, but its daemon hands the code to the
+user, a linear fact the user's browser consumes, and the code never crosses the network. Any
+number of authority keys exist, each pinned by the builds of its releases, and a browser checks
+a host's key against the one its build pins. The hosts also answer connector channels under the
+same link keys (`Host_Connector`), for any ciphertext and job the adversary sends.
+
+**Connector channel** (`merkur_connector_channel.spthy`). The server names the job id and the
+host. The browser checks that host's link key against the authority its build pins, its own
+origin and the host id, and encapsulates a fresh shared secret to it under the job's names (job,
+host, origin, provider, kind). The host accepts any ciphertext the adversary sends it, as often
+as it likes, under its own host id, draws a fresh nonce and sends it in the clear. Each end
+derives `h(<'connector', ss, names, h(ciphertext), host nonce, direction>)` for each direction,
+and seals every message under its direction's key and counter with associated data
+`<'connectormessage', names, host nonce, direction, counter>`; a receiver opens only its next
+counter, and only an authentic message advances it. Each message is a fresh secret: the pasted
+code and a refresh token one way, the sign-in link and the credential the other. The same link
+key also seals box-link codes (`Host_Box_Link`) for any request the adversary sends.
+
+**Secret delivery** (`merkur_secret_delivery.spthy`). A daemon announces its delivery key in a
+statement its identity signs, `<'deliverykey', daemon id, key>`. Linking is abstracted: a user's
+root signs a binding of a daemon id to an identity key and the daemon pins that root, or the user
+links a machine the adversary controls, or a daemon pins a root the adversary chose. The browser
+checks that its root bound the daemon id to the identity key the server shows and that the
+identity announced the key, encapsulates a fresh shared secret to it, and seals a fresh
+plaintext under `h(<'secretdelivery', ss, <daemon id, version>, h(ciphertext)>)` with
+`<'secretdeliveryplain', daemon id, version>` as associated data, for the version the server
+names. Its delegate signs `<'deliveryauth', daemon id, version, h(sealed)>`, sent with the
+root-signed delegation. The daemon applies a delivery only when its pinned root signed the
+delegation for its user and origin, the delegate signed this delivery for its own id and the
+version, the version is newer than the one it holds (the `Newer` restriction), and the
+delegation is not among its tombstones (the `NotRevoked` restriction); it then holds that
+version.
 
 **Compromise.** Each of these is a rule the adversary may fire at any time:
 
@@ -391,8 +552,12 @@ commitment, and whose root binding names its id, identity key, origin and claim.
   persistent record written where each secret is created; session and rebind theories);
 - every X25519 secret leaks (`DH_Break`, a quantum adversary);
 - every ML-KEM decapsulation key leaks (`KEM_Break`; also in the box-link theory);
-- the box-host authority's key, any one host link key (which stands for that host being
-  compromised), or a user root key leaks (box-link theory).
+- a box-host authority's key, any one host link key (which stands for that host being
+  compromised), or a user root key leaks (box-link and connector-channel theories);
+- a machine of the user's own leaks its identity key and link secret (`Local_Reveal`, box-link
+  theory);
+- a user root, a delegate, a daemon identity or a daemon delivery key leaks (secret-delivery
+  theory).
 
 **Revocation** (session theory). A delegate signs a statement whose target is another
 delegation of the same user. The daemon verifies the actor's certificate and the statement.
@@ -407,7 +572,7 @@ Each row names what a reviewer must check against the code.
 | --- | --- | --- |
 | One signature per daemon response, standing for the mandatory ML-DSA-87 + P-256 pair | `verify_daemon_identity_signature`, `packages/merkur-e2e/src/hybrid.rs:460` (both verified, 470-480) | Sound for unforgeability: a forgery of the pair needs a forgery of each. The model never breaks a signature scheme, so it says nothing about one breaking alone. |
 | Signatures are Tamarin's deterministic `sign/verify`, checked by pattern-matching the signed term | ML-DSA-87 hedged signing, `hybrid.rs:400`; `records.rs:184-297` | Sound for authentication. Hedged signatures differ per call, and the model gives the adversary at most what it has in reality (it can replay a signature it saw). Message recovery from a signature is not modelled; every signed message is sent in clear or is derivable anyway. |
-| Each long-term key signs only what the model gives it: the daemon identity key session responses, the root delegations and daemon bindings, a delegate session proofs and revocations. A delegate also signs renewal proofs, under the session-proof context | Contexts: daemon `merkur-session-ready`, `hybrid.rs:58`; its management proofs `merkur-daemon-http` and `merkur-daemon-control`, `identity.rs:21-22`, chosen only through `ManagementPurpose`, `identity_signer.rs:20-30`; root `merkur-browser-delegation`, `merkur-daemon-binding` and `merkur-account-deletion`, delegate `merkur-session-delegation` and `merkur-delegation-revocation`, `user-authorization.ts:23-27`; a delegate signs only proofs the client core built, through `sign_session_delegation_proof` (`client_session.rs:812`, `driver.rs:361`), and `signSessionDelegationProof` builds its proof from the request itself; the browser's root and delegate signatures, `browser-delegation.ts` renewal proofs, `merkur-e2e/src/renewal.rs:17`, prepared by `merkur-client/src/renewal.rs` and raised with genesis proofs by `merkur-client/src/session.rs` | Sound because every other signature a key makes carries another ML-DSA context and P-256 domain, or, for a renewal proof, another transcript domain (`merkur-session-renewal/delegation` against the genesis proof's `merkur-session-delegation-proof\0`, `hybrid.rs:64`) under the same context, and the daemon verifies against a proof it rebuilds, so it never verifies as a modelled statement: a management proof, a renewal proof or an account deletion gives the adversary nothing the model leaves out. A path that signed caller-chosen bytes under a modelled context would be a signing oracle the model excludes, so every one of these files is followed. |
+| Each long-term key signs only what the model gives it: the daemon identity key session responses, the root delegations and daemon bindings, a delegate session proofs and revocations. A delegate also signs renewal proofs, under the session-proof context | Contexts: daemon `merkur-session-ready`, `hybrid.rs:58`; its management proofs `merkur-daemon-http` and `merkur-daemon-control`, `identity.rs:21-22`, chosen only through `ManagementPurpose`, `identity_signer.rs:20-30`; root `merkur-browser-delegation`, `merkur-daemon-binding` and `merkur-account-deletion`, delegate `merkur-session-delegation`, `merkur-delegation-revocation` and `merkur-secret-delivery-authorization`, `user-authorization.ts:23-35`, and the daemon identity's `merkur-secret-delivery-key`, `secret_delivery.rs:35` (both modelled in the secret-delivery theory); a delegate signs only proofs the client core built, through `sign_session_delegation_proof` (`client_session.rs:812`, `driver.rs:361`), and `signSessionDelegationProof` builds its proof from the request itself; the browser's root and delegate signatures, `browser-delegation.ts` renewal proofs, `merkur-e2e/src/renewal.rs:17`, prepared by `merkur-client/src/renewal.rs` and raised with genesis proofs by `merkur-client/src/session.rs` | Sound because every other signature a key makes carries another ML-DSA context and P-256 domain, or, for a renewal proof, another transcript domain (`merkur-session-renewal/delegation` against the genesis proof's `merkur-session-delegation-proof\0`, `hybrid.rs:64`) under the same context, and the daemon verifies against a proof it rebuilds, so it never verifies as a modelled statement: a management proof, a renewal proof or an account deletion gives the adversary nothing the model leaves out. A path that signed caller-chosen bytes under a modelled context would be a signing oracle the model excludes, so every one of these files is followed. |
 | ML-KEM-1024 is `kenc(ss, kpk(sk))` / `kdec`, where the encapsulator chooses `ss`; `kdec` only reduces on a well-formed ciphertext | `SessionServerEncapsulation::new`, `hybrid.rs:631`; `SessionClientBootstrap::complete`, `hybrid.rs:594`; `RebindClientBootstrap::complete`, `rebind.rs:485` | IND-CCA KEM idealisation. Implicit rejection (a pseudo-random secret for a bad ciphertext) is collapsed to "no decapsulation"; the browser decapsulates only after the signature or answer MAC verified, so it only ever sees authenticated ciphertexts. |
 | Noise `XXpsk3` keeps one DH term: `ck2 = H(ee)`, `h2 = H(prologue, msg1, msg2)`, `ck3 = H(ck2, psk)`, `msg3 = <s_i, MAC_{ck3}(h3)>`, transport key `H(ck3)`. `es`, `se`, and the psk-mode mixing of ephemeral publics into the chaining key are left out | `PendingNoiseInitiator`/`PendingNoiseResponder`/`AwaitingNoisePsk`, `packages/merkur-e2e/src/lib.rs:116-217`; `into_transport`, `lib.rs:400`; client static is fresh per session, `packages/merkur-client/src/auth.rs:147`; daemon static is per process, `lib.rs:305-316` | Sound for every lemma here: dropping KDF inputs, secret or public, only makes the adversary stronger. Both statics are unpinned and never authenticate anyone (the daemon is authenticated by its signature or answer MAC, the browser by its delegate signature or `RS`), so `es` and `se` add only defence-in-depth secrecy, and `ee` alone carries the classical secret. The prologue enters only the handshake hash, as in Noise. The encryption of the statics and the empty payload tags are dropped. The two Split keys are one symbolic key. With all four DH terms, every hash match between the two views has dozens of AC unifiers. |
 | The message-2 checkpoint is `ck2` itself (the raw Split of the chaining key after `ee`, `es`) plus `h2` | `AwaitingNoisePsk::new`, `lib.rs:167-176`; `bind_noise`, `hybrid.rs:770-806` | Raw Split is a PRF of `ck2`; using `ck2` gives the adversary the same knowledge. |
@@ -430,7 +595,7 @@ Each row names what a reviewer must check against the code.
 | Rebind theory: no tombstone restriction | `lib.rs:2711-2757` | Removing a restriction only adds traces, so no rebind lemma depends on revocation. |
 | Witnesses name the honest path's milestones and allow one request, answer, query and acknowledgement per generation | `rebind_flow.rs:975`, `reconcile_flow.rs:45-69` | They state that the honest path exists. The safety lemmas range over every behaviour, these included. |
 | Revocation is a restriction refusing every check after the tombstone | `validate_certificate_at`, `auth.rs:249-290`; eviction of live, dialing and parked peers, `apps/daemon/dataplane/src/lib.rs:2711-2757` | It assumes eviction is complete: every peer and dial of that delegation, at every later check. |
-| One user root, one identity per daemon id, one server key; linking is trusted | `UserAuthorization::new`, `auth.rs:82-137` | Linking ([Linking A Daemon](../../docs/security.md#linking-a-daemon)) is assumed to install the right root key and binding. |
+| One user root, one identity per daemon id, one server key; linking is trusted | `UserAuthorization::new`, `auth.rs:82-137` | Linking ([Linking A Daemon](../../docs/security.md#linking-a-daemon)) is assumed to install the right root key and binding, and the box-link theory proves it does. One identity per daemon id is an assumption the code does not enforce: the browser accepts any binding its root signed for the id, so a machine the user linked under another daemon's id stands in for it, as the secret-delivery theory shows (`exec_foreign_id`). |
 | Box-link theory: ML-KEM-1024 is the same abstract KEM; the host answers only a ciphertext that decapsulates | `BoxLinkRequest::new`, `packages/merkur-e2e/src/box_link.rs:241`; `BoxHostKey::decapsulate`, `box_link.rs:336` | Implicit rejection gives the host a secret nobody else holds, and a code sealed under it opens for no one, so dropping that answer hides nothing from the adversary. |
 | Box-link theory: the code key (HKDF-SHA-512) is one hash `h(<'boxlink', ss, box, origin, h(ciphertext), host nonce>)`; ChaCha20-Poly1305 under a zero nonce is an ideal AEAD `aead(key, ad, code)` with associated data `<'boxlinkcode', box, origin, host nonce>` | `derive_key`, `box_link.rs:110`; `associated_data`, `box_link.rs:124`; `seal_link_code`, `box_link.rs:361`; `BoxLinkRequest::open`, `box_link.rs:263` | Random-oracle and ideal-AEAD idealisation; the length-prefixed names are assumed injective. An ideal AEAD survives key and nonce reuse, so the model cannot express the keystream reuse the host nonce prevents. `seal_key_unique` proves what rules it out: every seal has a key of its own. |
 | Box-link theory: the host nonce is fresh for every seal | `seal_link_code` takes it from its caller, `box_link.rs:361`; boxd's link sealer (in the private `merkur-box` repository) draws 32 random bytes for each seal | An assumption about the caller, which this repository does not follow. A repeated nonce would void `seal_key_unique`. |
@@ -443,7 +608,22 @@ Each row names what a reviewer must check against the code.
 | Box-link theory: the binding is `<'binding', user, root key, daemon id, h(identity key), origin, claim id>` under the root key; its issue time is left out and the root key stands for its commitment | `createDaemonBinding`, `daemon-link-workflow.ts:80`; `verifyRootBinding`, `link.ts:485` | The commitment is a hash of the root key, so it binds the same key. The issue time is a public integer the server's clock window checks; time is not modelled. The root signs a binding under context `merkur-daemon-binding` and nothing else there. |
 | Box-link theory: the approval MAC is `mac(<'approvalmac', server nonce, h(payload)>, link secret)` over claim id, commitment, root key and the signed binding; the root epoch is left out | `createDaemonLinkApproval`, `user-authorization.ts:838`; `verifyDaemonLinkApproval`, `user-authorization.ts:883`; `LinkApprovalPayload::mac`, `link.rs:207`; the daemon's checks of claim id and commitment, `link.ts:387-391` | HMAC-SHA-512 as a free MAC. The root epoch is a public integer; leaving it out loses agreement on it only. |
 | Box-link theory: the browser reads the claim once | `approvePermanentDaemonLink` reads it before and after the root unlock and refuses a changed commitment, `daemon-link-workflow.ts:42-62` | The second read's commitment must equal the first's, and the commitment binds the whole claim (SHA-512 collision resistance), so one read stands for both. The model also matches the claim id against the code's, which the browser leaves to the commitment, since the claim id is inside it. |
-| Box-link theory: one authority and one root per user; a host may hold any number of link keys | `VITE_MERKUR_BOX_HOST_AUTHORITY_KEY`, read in `certifiedLinkKeys`, `box-link.ts:34` | A certificate carries no epoch or expiry, so every key the authority ever certified for a host stays valid, as the model's many keys per host allow. Rotating the authority is a new build, outside the model. |
+| Box-link and connector-channel theories: any number of authority keys, each pinned by the builds of its releases, and builds of every pin may run at once; one root per user; a host may hold any number of link keys | `VITE_MERKUR_BOX_HOST_AUTHORITY_KEY`, read in `certifiedLinkKeys`, `box-link.ts:34` | A certificate carries no epoch or expiry, so every key an authority ever certified for a host stays valid under that authority, as the model's many keys per host allow. Rotating the authority is a new key in a new build; old builds still running is an over-approximation. Whether a build pins the current authority is a matter of which web release a browser runs, outside the model. |
+| Box-link theory: a machine of the user's own shows its code to the user, who carries it to a browser of their account (a linear fact, so each code is approved once per account); the code never crosses the network | `formatDaemonLinkCode` and the `<origin>/link#<code>` address, `link.ts:372-379`; the browser reads the fragment, `approvePermanentDaemonLink`, `daemon-link-workflow.ts:30` | An assumption: the person who reads the code is the user who runs the command, and the fragment reaches no server. A code a stranger hands the user (phishing) is outside the model; the link token, which the model does not need against a malicious server, is what keeps a stranger's daemon from opening a claim against the account. |
+| Connector-channel theory: the KEM, hash and AEAD idealisations of the box link; the keys are `h(<'connector', ss, names, h(ciphertext), host nonce, direction>)`, the associated data `<'connectormessage', names, host nonce, direction, counter>` | `Channel::new`, `packages/merkur-e2e/src/connector_channel.rs:162`; `associated_data`, `connector_channel.rs:197`; `KEY_SALT`, `connector_channel.rs:53`; names encoded at `connector_channel.rs:117` | Random-oracle and ideal-AEAD idealisation, as for the box link; the length-prefixed names are assumed injective. The counter is not on the wire, as in the code. |
+| Connector-channel theory: counters are natural numbers starting at one; a receiver opens only its next counter, and only an authentic message advances it | `Channel::seal`, `connector_channel.rs:205`; `Channel::open`, `connector_channel.rs:224` | The code's counters start at zero; the offset is a renaming. Counter exhaustion (`u64::MAX`) is a refusal, which changes no state. |
+| Connector-channel theory: the browser binds the host nonce once, before it seals or opens, and keeps one channel per request; the model names the bound channel with a fresh `~ch` | `ConnectorChannelRequest::bind`, `connector_channel.rs:290`; `runConnectorJob`, `apps/web/src/app/connections.ts:326`, which binds the nonce `api.start` returns before the first message | The name only keys the state; it is never sent. |
+| Connector-channel theory: the server names the job id, host and origin the host accepts under; the host derives under its own host id | `accept_connector_channel`, `connector_channel.rs:356`; boxd passes its configured host id and application origin (`merkur-box`) | The host id is exact. boxd binds its own configured origin, where the model lets the adversary choose it: an over-approximation. |
+| Connector-channel theory: the host nonce is fresh for every accept | boxd draws 32 random bytes for each accept (`merkur-box`) | An assumption about the caller, as for the box link's host nonce; `channel_key_unique` rests on it. |
+| Connector-channel theory: every message is a fresh secret, sent in any number and order the ends choose | `runConnectorJob` sends the opening message and the code and reads the host's in order, `connections.ts:326-375` | Over-approximation of the job's message flow; what a message says (a link, a code, a token, a credential, a failure) is not modelled. |
+| Connector-channel theory: a host and the job's container are one party; a host compromise is its link key leaking | boxd runs the provider's CLI in a container on the host (`merkur-box`) | The host is trusted as the operator: it sees the credential while the job runs. Every lemma excepts its link key. |
+| Secret-delivery theory: the KEM, hash and AEAD idealisations; the key is `h(<'secretdelivery', ss, <daemon id, version>, h(ciphertext)>)`, used once under a zero nonce, with associated data `<'secretdeliveryplain', daemon id, version>` | `names`, `packages/merkur-e2e/src/secret_delivery.rs:78`; `derive_key`, `secret_delivery.rs:89`; `associated_data`, `secret_delivery.rs:102`; `seal_secret_delivery`, `secret_delivery.rs:166`; `SecretDeliveryKey::open`, `secret_delivery.rs:231` | Random-oracle and ideal-AEAD idealisation. Every seal draws a fresh shared secret, so a key is never reused. |
+| Secret-delivery theory: the delivery-key statement is one signature over `<'deliverykey', daemon id, key>` by the daemon's identity, standing for the mandatory ML-DSA-87 + P-256 pair | `secret_delivery_key_statement`, `secret_delivery.rs:112`; `verify_secret_delivery_key`, `secret_delivery.rs:129`; signed by `merkur identity` `secret-key`, `apps/daemon/dataplane/src/identity_cli.rs:77-95` | As for the session theory's identity signatures. The identity signs nothing else under `merkur-secret-delivery-key`, and the daemon signs its own key only. |
+| Secret-delivery theory: the browser checks the root's binding of the daemon id to the identity key, and the identity's statement over the key; the binding's claim id and issue time are left out | `verifiedSecretDeliveryKey`, `packages/shared/src/user-authorization.ts:455`; `verifiedDeliveryKeys`, `apps/web/src/app/box-deliveries.ts:85` | The browser takes the binding's claim id and issue time as they are, so it checks nothing about them. It accepts any binding its root signed for the id, which is what `delivery_secrecy_by_id` and `exec_foreign_id` state. |
+| Secret-delivery theory: the delegate signs `<'deliveryauth', daemon id, version, h(sealed)>` under the root-signed delegation `<'delegation', user, h(root key), id, delegate key, origin>`; the root epoch and the delegation's lifetime are left out | `secretDeliveryAuthorizationMessage`, `user-authorization.ts:526`; `signSecretDelivery`, `user-authorization.ts:551`; `verifySecretDeliveryAuthorization`, `user-authorization.ts:575` | Root-epoch rotation and time are not modelled; leaving them out lets an old delegation sign, which only strengthens the adversary. |
+| Secret-delivery theory: the browser seals for whatever version the server names | `sealDeliveries` takes the box's version from the server and seals for the next, `box-deliveries.ts:158-185` | Exact: the server serves the version. |
+| Secret-delivery theory: the daemon's version is one state fact per daemon id, from one; it applies a delivery only when the version is newer (`Newer`) and the delegation is not among its tombstones (`NotRevoked`), and then holds that version | `apply`, `apps/daemon/src/services/daemon-secrets.ts:116`; version check `daemon-secrets.ts:127`; authorization and tombstones `daemon-secrets.ts:133-151`; one delivery at a time, `daemon-secrets.ts:107` | The code holds version 0 for none and keys the record by daemon id, so a relinked machine, a new daemon id, starts again; the offset is a renaming. The files are not modelled: a write that fails or is cut short leaves new content on disk under the old version, and a record that is lost or torn reads as version 0, so the next delivery at any version applies. Revocation is by order of events, as in the session theory, so that a leaked delegate writes only until the daemon records its revocation rests on the daemon reading its tombstones at each delivery (`daemon-secrets.ts:146`). |
+| Secret-delivery theory: linking is a rule binding an honest daemon to a user's root, beside a foreign machine the user links and a daemon that pins an adversary's root | `merkur_box_link.spthy` | The link theory proves which root a daemon pins; the extra rules add behaviours only. |
 
 ## What is not modelled
 
@@ -457,7 +637,23 @@ Each row names what a reviewer must check against the code.
 - Refusals (`session_rebind_refused`), which change no state on either side.
 - OPAQUE, the root envelope, password reset and root-epoch rotation.
 - A signature scheme breaking on its own (the composite is modelled as one unforgeable scheme).
-- In the box link: the link token and poll token, the claim's ten-minute lifetime, the machine
-  limit, rotating the authority, and a local machine's out-of-band code. The connector channel,
-  which shares the host link key, and secret delivery, sealed to the daemon's own ML-KEM key,
-  have no theory.
+- In the link: the link token and poll token, the claim's ten-minute lifetime and the machine
+  limit. The tokens are bearer credentials the server issues and checks, so against a server the
+  model already treats as the adversary they constrain nothing; they keep a stranger's daemon
+  from opening a claim against an account while the server is honest, which no theory here
+  assumes. The lifetime is time and the limit is server policy.
+- In the connector channel: what each message says, the job's ten-minute container lifetime,
+  and the server's job limits.
+- In secret delivery: how a delivery is composed and who receives one (the server picks the
+  recipient boxes among every daemon the root ever bound, unlinked ones included), the profiles'
+  own sealing under the account's vault key, withholding a delivery, the files the daemon writes
+  and the held version's persistence, and re-linking, which carries tombstones only within one
+  lineage (`link.ts:451-473`).
+- In the connector channel, beyond the above: the server's `done` flag and message index, which
+  are unauthenticated and bear on liveness only; the host does not authenticate the browser, so
+  the server can run a job as itself; and the refresh-token lease, which the server coordinates.
+- In the box link: each host has a link key of its own. The link code's names carry no host id,
+  so a key certified for two host ids would let the server pass one host's answer off as the
+  other's.
+- Browser code integrity. The server serves the web app, so every browser-side check here, the
+  authority pin and its rotation included, assumes the browser runs the honest current build.

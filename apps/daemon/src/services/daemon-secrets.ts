@@ -38,7 +38,9 @@ import { logEffect } from '../logger';
  * delegation, checked against this daemon's own root, epoch, origin and
  * revocation tombstones) and when its version is newer than the one the
  * shells hold: the server can neither write an environment of its own nor
- * replay an older one.
+ * replay a version the shells have passed. The version is the server's number,
+ * not the content's order: a delivery it held back at a higher version still
+ * applies after a newer one sealed lower.
  */
 export interface DaemonSecrets {
   /** The key the control link announces, worked out once it succeeds; `null` without one. */

@@ -1,0 +1,346 @@
+theory MerkurConnectorChannel
+begin
+
+/*
+ * The channel a browser and a box host share for one connector job: an AI
+ * provider sign-in or renewal that runs in a throwaway container on the host.
+ *
+ * Roles: the box-host authority (an offline signing key each browser build
+ * pins), box hosts (each with ML-KEM link keys of its own, the keys the box
+ * link uses), and browsers. The application server, which picks the host and
+ * the job id, serves the host keys, and relays the ciphertext, the host nonce
+ * and every message, is the Dolev-Yao adversary, as is every network path.
+ *
+ * The browser encapsulates to a host link key its pinned authority certified
+ * for that host and its own origin. The host decapsulates under the job's
+ * names (job, host, origin, provider, kind), adds a fresh nonce in the clear,
+ * and both ends derive one key per direction from the shared secret, the
+ * names, the ciphertext, the host nonce and the direction's label. Each
+ * direction seals under a counter that starts at one and is bound in the
+ * associated data; a receiver opens only its next counter.
+ *
+ * The same link key also answers box-link requests (Host_Box_Link), so the
+ * adversary holds every box-link seal the host makes: the lemmas hold with
+ * the key shared.
+ *
+ * tools/tamarin/README.md lists the abstractions against the code and the
+ * verdict of each lemma.
+ */
+
+builtins: signing, hashing, natural-numbers
+
+// ML-KEM-1024 as an abstract KEM: the encapsulator picks the shared secret.
+// ChaCha20-Poly1305 as an ideal AEAD with associated data.
+functions: kpk/1, kenc/2, kdec/2 [destructor], aead/3, adec/3 [destructor]
+equations: kdec(sk, kenc(m, kpk(sk))) = m,
+           adec(k, ad, aead(k, ad, m)) = m
+
+// ---------------------------------------------------------------------------
+// Long-term keys and their compromise
+
+// Each authority generation's public key is pinned in the browser builds of
+// its releases. Rotating the authority is a new generation.
+rule Authority_Key:
+    [ Fr(~ask) ]
+  --[ AuthorityKey(~ask) ]->
+    [ !Authority(~ask), !AuthorityPin(pk(~ask)), Out(pk(~ask)) ]
+
+rule Authority_Reveal:
+    [ !Authority(ask) ]
+  --[ AuthorityReveal(ask) ]->
+    [ Out(ask) ]
+
+rule Host_Link_Key:
+    [ Fr(~hsk) ]
+  --[ LinkKey($H, ~hsk) ]->
+    [ !HostKey($H, ~hsk), !KemKey(~hsk), Out(kpk(~hsk)) ]
+
+// One of a host's link keys leaks, or the host itself is compromised (it runs
+// the job's container and sees the credential): either way the adversary
+// decapsulates and seals as that host.
+rule Link_Key_Reveal:
+    [ !HostKey(H, hsk) ]
+  --[ LinkKeyReveal(H, hsk) ]->
+    [ Out(hsk) ]
+
+rule KEM_Break:
+    [ !KemKey(k) ]
+  --[ KemBreak() ]->
+    [ Out(k) ]
+
+rule Certify:
+    let t = <'hostlinkkey', H, $O, kpk(hsk)>
+    in
+    [ !Authority(ask), !HostKey(H, hsk) ]
+  --[ Certified(pk(ask), H, $O, kpk(hsk)) ]->
+    [ Out(sign(t, ask)) ]
+
+// The box link's seal under the same link key, for any request and names the
+// server sends, with a code the adversary does not choose.
+rule Host_Box_Link:
+    let ss = kdec(hsk, c)
+        names = <B, O>
+        key = h(<'boxlink', ss, names, h(c), ~hn>)
+    in
+    [ !HostKey(H, hsk), In(<B, O, c>), Fr(~hn), Fr(~code) ]
+  --[ BoxLinkSeal(H) ]->
+    [ Out(<~hn, aead(key, <'boxlinkcode', names, ~hn>, ~code)>) ]
+
+// ---------------------------------------------------------------------------
+// One job's channel
+
+// A browser on origin O starts a job of provider P and kind K on the host the
+// server names, under the job id the server assigns, once the host's link key
+// verifies against the authority this build pins.
+rule Browser_Request:
+    let names = <J, H, $O, $P, $K>
+        c = kenc(~ss, ek)
+    in
+    [ !AuthorityPin(pk(ask)), In(<J, H, ek, sign(<'hostlinkkey', H, $O, ek>, ask)>), Fr(~ss) ]
+  --[ Requested(names, ek, c), Pinned(c, pk(ask)) ]->
+    [ BrowserJob(~ss, names, ek, c), Out(c) ]
+
+// The host accepts the ciphertext for the job the server names, adds a fresh
+// nonce, and derives both directions' keys.
+rule Host_Accept:
+    let ss = kdec(hsk, c)
+        names = <J, H, O, P, K>
+        kbh = h(<'connector', ss, names, h(c), ~hn, 'browser-to-host'>)
+        khb = h(<'connector', ss, names, h(c), ~hn, 'host-to-browser'>)
+    in
+    [ !HostKey(H, hsk), In(<c, J, O, P, K>), Fr(~hn) ]
+  --[ Accepted(H, kpk(hsk), names, c, ~hn), HostKeys(H, c, ~hn, kbh, khb),
+      ChannelKey(kbh), ChannelKey(khb) ]->
+    [ HostChannel(~hn, H, names, c, kbh, khb, %1, %1), Out(~hn) ]
+
+// The browser binds the host nonce once, before it seals or opens anything.
+// ~ch names the bound channel in the model only, so its state is injective.
+rule Browser_Bind:
+    let kbh = h(<'connector', ss, names, h(c), hn, 'browser-to-host'>)
+        khb = h(<'connector', ss, names, h(c), hn, 'host-to-browser'>)
+    in
+    [ BrowserJob(ss, names, ek, c), In(hn), Fr(~ch) ]
+  --[ Bound(names, ek, c, hn), BrowserKeys(names, ek, c, hn, kbh, khb) ]->
+    [ BrowserChannel(~ch, names, ek, c, hn, kbh, khb, %1, %1) ]
+
+// What the browser sends (the code the user pastes back, a refresh token) and
+// what the host sends (the sign-in link, the credential) are each a fresh
+// secret, sealed under the direction's key and counter.
+rule Browser_Send:
+    let ad = <'connectormessage', names, hn, 'browser-to-host', %s>
+    in
+    [ BrowserChannel(ch, names, ek, c, hn, kbh, khb, %s, %r), Fr(~m) ]
+  --[ BrowserSent(names, c, hn, %s, ~m), BrowserStep(names, ek, c, hn, kbh, khb),
+      BrowserUse(ch, %s, %r) ]->
+    [ BrowserChannel(ch, names, ek, c, hn, kbh, khb, %s %+ %1, %r), Out(aead(kbh, ad, ~m)) ]
+
+rule Host_Receive:
+    let ad = <'connectormessage', names, hn, 'browser-to-host', %r>
+    in
+    [ HostChannel(hn, H, names, c, kbh, khb, %s, %r), In(aead(kbh, ad, m)) ]
+  --[ HostReceived(H, names, c, hn, %r, m), HostStep(H, c, hn, kbh, khb),
+      HostUse(hn, %s, %r), HostOpened(hn, %r) ]->
+    [ HostChannel(hn, H, names, c, kbh, khb, %s, %r %+ %1) ]
+
+rule Host_Send:
+    let ad = <'connectormessage', names, hn, 'host-to-browser', %s>
+    in
+    [ HostChannel(hn, H, names, c, kbh, khb, %s, %r), Fr(~m) ]
+  --[ HostSent(H, names, c, hn, %s, ~m), HostStep(H, c, hn, kbh, khb),
+      HostUse(hn, %s, %r) ]->
+    [ HostChannel(hn, H, names, c, kbh, khb, %s %+ %1, %r), Out(aead(khb, ad, ~m)) ]
+
+rule Browser_Receive:
+    let ad = <'connectormessage', names, hn, 'host-to-browser', %r>
+    in
+    [ BrowserChannel(ch, names, ek, c, hn, kbh, khb, %s, %r), In(aead(khb, ad, m)) ]
+  --[ BrowserReceived(names, ek, c, hn, %r, m), BrowserStep(names, ek, c, hn, kbh, khb),
+      BrowserUse(ch, %s, %r), BrowserOpened(ch, %r) ]->
+    [ BrowserChannel(ch, names, ek, c, hn, kbh, khb, %s, %r %+ %1) ]
+
+
+// ===========================================================================
+// Lemmas
+//
+// Compromise vocabulary used in the exceptions, for a browser's request c to
+// host H under link key ek: the authority that browser pins leaked, or the
+// link key ek of H leaked (H is compromised), or ML-KEM broke.
+
+// --- 0. Key custody (helper lemmas, reused by the others) -------------------
+
+lemma key_authority [reuse]:
+  "All k #i #j. AuthorityKey(k) @ #i & K(k) @ #j ==> Ex #r. AuthorityReveal(k) @ #r"
+
+lemma key_link [reuse]:
+  "All H k #i #j. LinkKey(H, k) @ #i & K(k) @ #j ==>
+     (Ex #r. LinkKeyReveal(H, k) @ #r) | (Ex #r. KemBreak() @ #r)"
+
+// A browser encapsulates only to a link key the authority it pins certified
+// for that host and its own origin: a key a rotated authority no longer
+// certifies is never used by a build that pins it.
+lemma request_certified [reuse]:
+  "All J H O P K ek c apk #i #p.
+     Requested(<J, H, O, P, K>, ek, c) @ #i & Pinned(c, apk) @ #p ==>
+       (Ex #j. Certified(apk, H, O, ek) @ #j & #j < #i) |
+       (Ex ask #r. AuthorityReveal(ask) @ #r & apk = pk(ask))"
+
+// The shared secret of an honest request stays secret.
+lemma request_secret [reuse]:
+  "All names ek c ss #i #j.
+     Requested(names, ek, c) @ #i & c = kenc(ss, ek) & K(ss) @ #j ==>
+       (Ex ask #p #r. Pinned(c, pk(ask)) @ #p & AuthorityReveal(ask) @ #r) |
+       (Ex H sk #r. LinkKeyReveal(H, sk) @ #r & ek = kpk(sk)) |
+       (Ex #r. KemBreak() @ #r)"
+
+// Every step of an end's channel runs under the keys that end derived when it
+// set the channel up: the counters loop, the keys do not change.
+lemma browser_step_keys [use_induction, reuse]:
+  "All names ek c hn kbh khb #i.
+     BrowserStep(names, ek, c, hn, kbh, khb) @ #i ==> Ex #j. BrowserKeys(names, ek, c, hn, kbh, khb) @ #j & #j < #i"
+
+lemma host_step_keys [use_induction, reuse]:
+  "All H c hn kbh khb #i.
+     HostStep(H, c, hn, kbh, khb) @ #i ==> Ex #j. HostKeys(H, c, hn, kbh, khb) @ #j & #j < #i"
+
+// The keys of a channel an honest browser opened stay secret, at both ends.
+lemma browser_keys_secret [reuse]:
+  "All names ek c hn kbh khb #i.
+     BrowserKeys(names, ek, c, hn, kbh, khb) @ #i &
+     ((Ex #j. K(kbh) @ #j) | (Ex #j. K(khb) @ #j)) ==>
+       (Ex ask #p #r. Pinned(c, pk(ask)) @ #p & AuthorityReveal(ask) @ #r) |
+       (Ex H sk #r. LinkKeyReveal(H, sk) @ #r & ek = kpk(sk)) |
+       (Ex #r. KemBreak() @ #r)"
+
+lemma host_keys_secret [reuse]:
+  "All H ek names c hn kbh khb #i #a #q.
+     HostKeys(H, c, hn, kbh, khb) @ #i & Accepted(H, ek, names, c, hn) @ #a &
+     Requested(names, ek, c) @ #q &
+     ((Ex #j. K(kbh) @ #j) | (Ex #j. K(khb) @ #j)) ==>
+       (Ex ask #p #r. Pinned(c, pk(ask)) @ #p & AuthorityReveal(ask) @ #r) |
+       (Ex sk #r. LinkKeyReveal(H, sk) @ #r & ek = kpk(sk)) |
+       (Ex #r. KemBreak() @ #r)"
+
+// --- 1. Executability -------------------------------------------------------
+
+// A whole job: the browser sends one message, the host opens it, the host
+// answers, the browser opens the answer, with nothing compromised.
+lemma exec_job [heuristic=s]:
+  exists-trace
+  "Ex H names ek c hn m1 m2 #a #b #c #d.
+     BrowserSent(names, c, hn, %1, m1) @ #a &
+     HostReceived(H, names, c, hn, %1, m1) @ #b &
+     HostSent(H, names, c, hn, %1, m2) @ #c &
+     BrowserReceived(names, ek, c, hn, %1, m2) @ #d &
+     (All n1 e1 c1 n2 e2 c2 #x #y. Requested(n1, e1, c1) @ #x & Requested(n2, e2, c2) @ #y ==> #x = #y) &
+     (All h1 k1 h2 k2 #x #y. LinkKey(h1, k1) @ #x & LinkKey(h2, k2) @ #y ==> #x = #y) &
+     (All k1 k2 #x #y. AuthorityKey(k1) @ #x & AuthorityKey(k2) @ #y ==> #x = #y) &
+     not (Ex k #r. AuthorityReveal(k) @ #r) &
+     not (Ex h k #r. LinkKeyReveal(h, k) @ #r) &
+     not (Ex #r. KemBreak() @ #r)"
+
+// The server replays one request to its host twice; each accept is a channel
+// of its own.
+lemma exec_replayed_accept [heuristic=s]:
+  exists-trace
+  "Ex H ek names c hn hn2 #a #b.
+     Accepted(H, ek, names, c, hn) @ #a & Accepted(H, ek, names, c, hn2) @ #b & not (#a = #b) &
+     (Ex #r. Requested(names, ek, c) @ #r) &
+     (All n1 e1 c1 n2 e2 c2 #x #y. Requested(n1, e1, c1) @ #x & Requested(n2, e2, c2) @ #y ==> #x = #y) &
+     (All h1 k1 h2 k2 #x #y. LinkKey(h1, k1) @ #x & LinkKey(h2, k2) @ #y ==> #x = #y) &
+     not (Ex k #r. AuthorityReveal(k) @ #r) &
+     not (Ex h k #r. LinkKeyReveal(h, k) @ #r) &
+     not (Ex #r. KemBreak() @ #r)"
+
+// `channel`: the lemmas below reach the keys through the invariants above, so
+// a channel's state is the last goal solved, never unrolled through its loop.
+tactic: channel
+presort: s
+deprio:
+  regex "^BrowserChannel[(]|^HostChannel[(]"
+
+// --- 2. Secrecy -------------------------------------------------------------
+
+// What the browser sends (the pasted code, a refresh token) stays secret.
+lemma browser_message_secrecy [heuristic={channel}]:
+  "All names c hn i m H J O P K ek #s #q #j.
+     BrowserSent(names, c, hn, i, m) @ #s & Requested(names, ek, c) @ #q &
+     names = <J, H, O, P, K> & K(m) @ #j ==>
+       (Ex ask #p #r. Pinned(c, pk(ask)) @ #p & AuthorityReveal(ask) @ #r) |
+       (Ex sk #r. LinkKeyReveal(H, sk) @ #r & ek = kpk(sk)) |
+       (Ex #r. KemBreak() @ #r)"
+
+// What the host sends in a channel an honest browser opened (the sign-in
+// link, the credential) stays secret.
+lemma host_message_secrecy [heuristic={channel}]:
+  "All H ek names c hn i m #s #a #q #j.
+     HostSent(H, names, c, hn, i, m) @ #s & Accepted(H, ek, names, c, hn) @ #a &
+     Requested(names, ek, c) @ #q & K(m) @ #j ==>
+       (Ex ask #p #r. Pinned(c, pk(ask)) @ #p & AuthorityReveal(ask) @ #r) |
+       (Ex sk #r. LinkKeyReveal(H, sk) @ #r & ek = kpk(sk)) |
+       (Ex #r. KemBreak() @ #r)"
+
+// Every accept derives keys of its own, a replayed ciphertext included, so no
+// two channels share a key and counter nonce.
+lemma channel_key_unique:
+  "All k #i #j. ChannelKey(k) @ #i & ChannelKey(k) @ #j ==> #i = #j"
+
+// --- 3. Authenticity and order ---------------------------------------------
+
+// The browser opens, at counter i, only the message the host it encapsulated
+// to sent at counter i of the channel for this job's names, this ciphertext
+// and this host nonce: the server can neither forge, reorder nor relabel a
+// message, nor move one to another job, provider or kind.
+lemma host_message_authenticity [heuristic={channel}]:
+  "All J H O P K ek c hn i m #r.
+     BrowserReceived(<J, H, O, P, K>, ek, c, hn, i, m) @ #r ==>
+       (Ex #s. HostSent(H, <J, H, O, P, K>, c, hn, i, m) @ #s & #s < #r) |
+       (Ex ask #p #x. Pinned(c, pk(ask)) @ #p & AuthorityReveal(ask) @ #x) |
+       (Ex sk #x. LinkKeyReveal(H, sk) @ #x & ek = kpk(sk)) |
+       (Ex #x. KemBreak() @ #x)"
+
+// The host opens, at counter i, only the message the browser that made this
+// ciphertext sent at counter i, for these names and this host nonce.
+lemma browser_message_authenticity [heuristic={channel}]:
+  "All H ek names c hn i m #r #a #q.
+     HostReceived(H, names, c, hn, i, m) @ #r & Accepted(H, ek, names, c, hn) @ #a &
+     Requested(names, ek, c) @ #q ==>
+       (Ex #s. BrowserSent(names, c, hn, i, m) @ #s & #s < #r) |
+       (Ex ask #p #x. Pinned(c, pk(ask)) @ #p & AuthorityReveal(ask) @ #x) |
+       (Ex sk #x. LinkKeyReveal(H, sk) @ #x & ek = kpk(sk)) |
+       (Ex #x. KemBreak() @ #x)"
+
+// Each end's channel is one state fact keyed by a fresh value (the browser's
+// shared secret, the host's nonce), so Tamarin treats it as injective and its
+// steps are totally ordered. Once a counter is opened, every later step of
+// that channel expects a higher one.
+// `later_use`: start from the later step (#j), resolve the state it
+// consumed, and leave the earlier one and what the adversary knows alone: the
+// induction hypothesis covers the chain behind #j.
+tactic: later_use
+presort: s
+prio:
+  regex "@ #j$"
+prio:
+  regex "▶. #j$"
+deprio:
+  regex "^!KU[(]"
+deprio:
+  regex "▶. #(a|vr)"
+
+lemma browser_after_open [reuse, use_induction, heuristic={later_use}, hide_lemma=request_certified, hide_lemma=request_secret, hide_lemma=browser_keys_secret, hide_lemma=host_keys_secret]:
+  "All x r s2 r2 #a #j.
+     BrowserOpened(x, r) @ #a & BrowserUse(x, s2, r2) @ #j & #a < #j ==> r << r2"
+
+lemma host_after_open [reuse, use_induction, heuristic={later_use}, hide_lemma=request_certified, hide_lemma=request_secret, hide_lemma=browser_keys_secret, hide_lemma=host_keys_secret]:
+  "All x r s2 r2 #a #j.
+     HostOpened(x, r) @ #a & HostUse(x, s2, r2) @ #j & #a < #j ==> r << r2"
+
+// Each end opens each counter of a channel at most once, so a replayed
+// message is never delivered twice.
+lemma browser_receives_once:
+  "All x r #a #b. BrowserOpened(x, r) @ #a & BrowserOpened(x, r) @ #b ==> #a = #b"
+
+lemma host_receives_once:
+  "All x r #a #b. HostOpened(x, r) @ #a & HostOpened(x, r) @ #b ==> #a = #b"
+
+end
