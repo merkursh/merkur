@@ -4,7 +4,7 @@ import path from 'node:path';
 
 /**
  * A security review bound to the exact diff of every commit that touches the session crypto,
- * the dataplane's session code, account authentication or the wire protocol.
+ * the dataplane's session code, account authentication, the wire protocol or tunnel sessions.
  *
  * - `record <file>`: binds a review (the `security-review` skill's report, or a read-only
  *   Codex review) to the staged diff of those paths, by the diff's SHA-256.
@@ -13,7 +13,9 @@ import path from 'node:path';
  * - `attach` (`.githooks/post-commit`): writes the review onto the new commit as a note in
  *   `refs/notes/security-review`, which goes out with `git push origin refs/notes/security-review`.
  * - `verify <base> <head>` (CI): every commit in the range that touches those paths carries a
- *   note naming its own diff.
+ *   note naming its own diff. A commit is judged by the paths its parent lists and those it lists
+ *   itself: a widening binds the commit that makes it and every later one and asks nothing of
+ *   earlier ones, and no commit drops a path from review in the same step as it changes one.
  *
  * A diff is `git diff --binary` of the paths below; the staged diff and the committed one are
  * the same bytes, so the digest the review was recorded under is the commit's.
@@ -40,9 +42,30 @@ export const SECURITY_REVIEW_PATHS: readonly string[] = [
   'apps/server/src/http/routes/auth-routes.ts',
   'apps/server/src/http/daemon-request-auth.ts',
   'apps/server/src/http/edge-registration-auth.ts',
+  // Tunnel sessions: what a flow reaches on the machine (connections, commands, the SSH server),
+  // the flows themselves, the box's privileged port watcher, and who the local agent admits.
+  'packages/merkur-tunnel/src',
+  'packages/merkur-port-watch/src',
+  'apps/daemon/dataplane/src/tunnel.rs',
+  'apps/daemon/dataplane/src/child.rs',
+  'apps/daemon/dataplane/src/ssh_session.rs',
+  'apps/daemon/dataplane/src/ports.rs',
+  'apps/daemon/dataplane/src/connection.rs',
+  'packages/merkur-client-native/src/carrier.rs',
+  'apps/tui/src/agent.rs',
+  'apps/tui/src/agent',
+  'apps/tui/src/exec.rs',
+  // What reaches a machine as `<machine>.merkur` (its SSH config, with host-key checking off for
+  // those names, and the proxy behind it), and the account store its credentials live in.
+  'apps/tui/src/ssh.rs',
+  'apps/tui/src/account_store.rs',
   // The Tamarin theories, their proof record and the gate that keeps them proved: a model
   // change, or a confirmation that a code change leaves the model valid, is judged with the
   // code it follows. Every file a theory follows is a review path (`scripts/tamarin.test.ts`).
+  // The gate itself: narrowing the list, or what checks it, is reviewed like what it guards.
+  'scripts/security-review.ts',
+  '.githooks/pre-commit',
+  '.githooks/post-commit',
   'tools/tamarin',
   'scripts/tamarin.ts',
   '.github/workflows/tamarin.yml',
@@ -82,15 +105,65 @@ export function noteDigest(note: string): string | null {
   return DIGEST_LINE.exec(note)?.[1] ?? null;
 }
 
+/** The staged diff over the paths `HEAD` lists and those the staged copy of this file lists. */
 async function stagedDiff(cwd: string): Promise<string> {
-  return git(['diff', '--cached', '--binary', '--', ...SECURITY_REVIEW_PATHS], cwd);
+  const head = (
+    await git(['rev-parse', '--verify', '--quiet', 'HEAD'], cwd).catch(() => '')
+  ).trim();
+  const staged = await git(['ls-files', '--', LIST_FILE], cwd);
+  const paths = union(
+    head === '' ? [] : await pathsAt(head, cwd),
+    staged.trim() === '' ? [] : listedPaths(await git(['show', `:${LIST_FILE}`], cwd)),
+  );
+  if (paths.length === 0) return '';
+  return git(['diff', '--cached', '--binary', '--', ...paths], cwd);
 }
 
-async function commitDiff(commit: string, cwd: string): Promise<string> {
+function union(first: readonly string[], second: readonly string[]): string[] {
+  return [...new Set([...first, ...second])];
+}
+
+/** The paths `commit` is judged by: its first parent's and its own. */
+async function judgedPaths(commit: string, cwd: string): Promise<readonly string[]> {
+  const parents = (await git(['rev-list', '--parents', '-n', '1', commit], cwd)).trim().split(' ');
+  const parent = parents[1];
+  return union(parent === undefined ? [] : await pathsAt(parent, cwd), await pathsAt(commit, cwd));
+}
+
+async function commitDiff(commit: string, paths: readonly string[], cwd: string): Promise<string> {
+  if (paths.length === 0) return '';
   const parents = (await git(['rev-list', '--parents', '-n', '1', commit], cwd)).trim().split(' ');
   // A merge is reviewed against its first parent: what it brings onto the branch.
   const base = parents[1] ?? '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
-  return git(['diff', '--binary', base, commit, '--', ...SECURITY_REVIEW_PATHS], cwd);
+  return git(['diff', '--binary', base, commit, '--', ...paths], cwd);
+}
+
+/** Wire fact: this file, whose list at a commit is the gate that commit was made under. */
+const LIST_FILE = 'scripts/security-review.ts';
+const LIST_OPENS = 'export const SECURITY_REVIEW_PATHS: readonly string[] = [';
+
+/** The paths a copy of this file lists, one quoted entry a line. A line of the list that is no
+ * entry, comment or blank is refused, so no entry written another way drops out of review. */
+export function listedPaths(source: string): string[] {
+  const start = source.indexOf(LIST_OPENS);
+  const end = source.indexOf('\n];', start);
+  if (start < 0 || end < 0) throw new Error(`${LIST_FILE} holds no review path list`);
+  const paths: string[] = [];
+  for (const line of source.slice(start + LIST_OPENS.length, end).split('\n')) {
+    const entry = /^ {2}'([^']+)',$/.exec(line)?.[1];
+    if (entry !== undefined) paths.push(entry);
+    else if (line.trim() !== '' && !line.trim().startsWith('//')) {
+      throw new Error(`${LIST_FILE}: a review path list line that is no entry: ${line}`);
+    }
+  }
+  return paths;
+}
+
+/** The review paths as `commit` lists them; none before the gate existed. */
+async function pathsAt(commit: string, cwd: string): Promise<readonly string[]> {
+  const listed = await git(['ls-tree', '--name-only', commit, '--', LIST_FILE], cwd);
+  if (listed.trim() === '') return [];
+  return listedPaths(await git(['show', `${commit}:${LIST_FILE}`], cwd));
 }
 
 async function reviewStore(cwd: string): Promise<string> {
@@ -130,7 +203,7 @@ export async function checkStaged(cwd: string): Promise<number> {
 }
 
 export async function attach(cwd: string): Promise<void> {
-  const diff = await commitDiff('HEAD', cwd);
+  const diff = await commitDiff('HEAD', await judgedPaths('HEAD', cwd), cwd);
   if (diff === '') return;
   const digest = diffDigest(diff);
   const file = path.join(await reviewStore(cwd), `${digest}.md`);
@@ -152,7 +225,7 @@ export async function verify(base: string, head: string, cwd: string): Promise<n
     .filter((line) => line !== '');
   const failures: string[] = [];
   for (const commit of commits) {
-    const diff = await commitDiff(commit, cwd);
+    const diff = await commitDiff(commit, await judgedPaths(commit, cwd), cwd);
     if (diff === '') continue;
     const digest = diffDigest(diff);
     let note = '';

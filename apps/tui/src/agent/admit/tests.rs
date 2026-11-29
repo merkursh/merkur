@@ -206,3 +206,34 @@ async fn a_gate_hands_on_admitted_bytes_and_fails_on_refused_ones() {
         }
     }
 }
+
+/// A client that wrote and closed before the agent looked: macOS keeps its socket's owner, so it is
+/// found; Linux records the socket as no one's (uid 0), so it is refused, as any connection the
+/// agent cannot place is: admitting it would admit any user's request sent and hung up on.
+#[tokio::test]
+async fn a_client_that_closed_before_the_lookup_is_placed_as_its_kernel_records_it() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let mut client = TcpStream::connect(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+    client.write_all(b"GET / HTTP/1.1\r\n\r\n").await.unwrap();
+    drop(client);
+    let (accepted, _peer) = listener.accept().await.unwrap();
+    // The client's FIN has arrived: its socket is the kernel's alone now.
+    let mut gone = [0u8; 64];
+    let mut accepted = accepted;
+    let mut read = 0;
+    while let Ok(more) = accepted.read(&mut gone[read..]).await {
+        if more == 0 {
+            break;
+        }
+        read += more;
+    }
+    let found = ours(&accepted).await;
+    if cfg!(target_os = "macos") {
+        assert!(found, "macOS keeps a closed socket's owner");
+    } else if !rustix::process::geteuid().is_root() {
+        // Root's own uid is the one Linux gives a socket it records as no one's.
+        assert!(!found, "Linux records a closed socket as no one's");
+    }
+}

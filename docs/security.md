@@ -1231,7 +1231,8 @@ it serving the old one. A forward listens on the machine's loopback, where, as w
 local user can reach it. Every port the agent listens on admits only its own user: on each
 connection, on Linux and macOS alike, it reads the connecting socket's owner from the kernel
 (`NETLINK_SOCK_DIAG` on Linux, `net.inet.tcp.pcblist64` on macOS) and resets one it cannot place
-or another user owns. A box's
+or another user owns. On Linux that includes a client that closed its end before the agent looked,
+whose socket the kernel then records as no one's. A box's
 ports it serves need no command, and every listener the box user opens is reachable from the
 owner's machine while it listens, by the owner's own processes and browser. A forward's or a box
 port's first bytes keep a browser page that may not reach it out, as a browser speaks only HTTP or
@@ -1648,12 +1649,19 @@ Six checks look at the session protocol itself rather than at its parsers.
   renewal by a revoked delegation, and a capability replayed within its acceptance window.
 - **A security review on every change to these paths.** `.githooks/pre-commit` refuses a commit
   whose staged diff touches the session crypto, the dataplane's session code, account
-  authentication, the wire protocol, or the Tamarin theories and the code they model
+  authentication, the wire protocol, the Tamarin theories and the code they model, or what a
+  tunnel session reaches and admits (its flows and their carriers, commands, SSH server, the box's
+  port watcher, the local agent's listeners, the `*.merkur` SSH setup and proxy, and the account
+  store the agent's credentials live in)
   (`SECURITY_REVIEW_PATHS` in `scripts/security-review.ts`) unless a review was recorded for
   exactly that diff (`bun run security-review record <report>`, keyed by the diff's SHA-256).
   `.githooks/post-commit` attaches it to the commit as a note in `refs/notes/security-review`,
   which is pushed with the commit, and CI's `security-review` job fails a pushed commit on those
-  paths whose note names another diff or is missing.
+  paths whose note names another diff or is missing. A commit is judged by the paths its parent
+  lists and those it lists itself: widening the list asks nothing of commits made before, no
+  commit drops a path from review while it changes one, and the gate's own files are on the
+  list. The box image's units, which
+  give the port watcher its privileges, are the private box repository's, outside this gate.
 - **A symbolic model, every lemma proved.** [`tools/tamarin`](../tools/tamarin/README.md) holds
   two Tamarin theories against a Dolev-Yao network, a compromised server, leaked long-term keys
   and broken primitive families, and Tamarin proves every lemma in both: the 30 of
