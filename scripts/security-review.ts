@@ -58,6 +58,11 @@ export const SECURITY_REVIEW_PATHS: readonly string[] = [
   'apps/web/src/auth/box-link.ts',
   'apps/web/src/auth/daemon-link-workflow.ts',
   'apps/daemon/src/cli/link.ts',
+  'apps/web/src/app/connections.ts',
+  'apps/web/src/app/box-deliveries.ts',
+  'apps/daemon/src/services/daemon-secrets.ts',
+  'apps/daemon/dataplane/src/identity_cli.rs',
+  'apps/daemon/src/cli/identity-seal.ts',
 ];
 
 export const NOTES_REF = 'refs/notes/security-review';

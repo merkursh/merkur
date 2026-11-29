@@ -527,9 +527,9 @@ daemon of its choosing for any new box. A certificate carries no epoch or expiry
 host's earlier link key stays valid until the authority rotates, so revoking a host, or replacing a
 host's link key because it leaked, rotates the authority: a new pin in a web release, and new
 certificates for the hosts that remain, whose keys do not change. A build without the pin creates
-no boxes. The Tamarin theory `tools/tamarin/merkur_box_link.spthy` models this exchange and the
-claim it authenticates, and proves the code's secrecy and the binding's authenticity (see
-[Protocol Assurance](#protocol-assurance)).
+no boxes. The Tamarin theory `tools/tamarin/merkur_box_link.spthy` models this exchange, the
+claim it authenticates, a machine's out-of-band code and the authority's rotation, and proves
+the code's secrecy and the binding's authenticity (see [Protocol Assurance](#protocol-assurance)).
 No daemon API key exists. The first completion queues a device resync in the link transaction,
 so open lists load the device with its current presence. Completed-claim replay returns success
 without another device invalidation.
@@ -1078,7 +1078,9 @@ insert. A subscription entitles while Paddle reports it `active` or `past_due`.
 ## Secret Profiles
 
 Settings → Secrets holds secret profiles: named sets of environment variables a box receives.
-The server stores and relays them and never reads one.
+The server stores and relays them and never reads one. The Tamarin theory
+`tools/tamarin/merkur_secret_delivery.spthy` models a box's delivery key, the browser's seal and
+signature, and the daemon's checks (see [Protocol Assurance](#protocol-assurance)).
 
 - **The account's key.** `deriveSecretVaultKey` (`apps/web/src/auth/user-root.ts`) derives an
   AES-256-GCM key from the user-root seed: HKDF-SHA-512, salt
@@ -1104,7 +1106,9 @@ The server stores and relays them and never reads one.
   (`merkur_e2e::secret_delivery`). The server checks the signatures against the identity the
   daemon linked with before keeping it. The browser checks them again, and checks that the
   account root signed the daemon binding for that identity, account and origin
-  (`verifiedSecretDeliveryKey`), so a server cannot substitute a key of its own.
+  (`verifiedSecretDeliveryKey`), so a server cannot substitute a key of its own for a daemon's
+  identity. It can for a daemon id, if the user ever linked a machine the server controls under
+  that id: the browser accepts any binding its root signed for the id.
 - **Deliveries.** A box has one delivery: its profile's environment (at most 8 KiB encoded) and
   the account's active connections (Connections below), as JSON of at most 16 KiB
   (`parseBoxDelivery`, `packages/shared/src/secret-entries.ts`). The browser seals it to the
@@ -1116,8 +1120,10 @@ The server stores and relays them and never reads one.
   in the same step. The
   server sends the latest delivery over the control link after each registration and whenever
   it changes. The daemon opens a delivery only when its version is newer than the one its
-  shells hold, so a replayed older delivery changes nothing, and a delivery sealed for one
-  version or daemon does not open as another.
+  shells hold, so a delivery at a version the daemon has passed changes nothing, and a delivery
+  sealed for one version or daemon does not open as another. The version is the server's
+  number, not the content's order: a server can have newer content sealed at a lower version
+  than an older delivery it held back, and deliver the older one last.
 - **Who may write a box's environment.** The server holds every box's delivery key, so a
   sealed delivery alone proves nothing about its author. Each delivery therefore carries the
   sealing browser's delegation certificate and its delegate's ML-DSA-87 signature, under
@@ -1190,7 +1196,9 @@ operator account, connects (`connections_need_boxes`).
   host, origin, provider and kind and to a nonce the host adds when it starts the job; each
   direction has its own key and a strict counter. The server picks the host, keeps the limits
   (one live job per account, twenty a day unless the account is unlimited, as many per host as the host runs), and relays the
-  ciphertext and the host's nonce unread. It holds no key to a job.
+  ciphertext and the host's nonce unread. It holds no key to a job. The Tamarin theory
+  `tools/tamarin/merkur_connector_channel.spthy` models the channel (see
+  [Protocol Assurance](#protocol-assurance)).
 - **The box host sees the credential.** The provider's CLI runs in the host's container, so the
   host operator can read a credential while a job runs, the same trust as any hosted box, and
   the container is destroyed when the job ends or after ten minutes. The application server
@@ -1597,10 +1605,12 @@ Six checks look at the session protocol itself rather than at its parsers.
   which is pushed with the commit, and CI's `security-review` job fails a pushed commit on those
   paths whose note names another diff or is missing.
 - **A symbolic model, every lemma proved.** [`tools/tamarin`](../tools/tamarin/README.md) holds
-  three Tamarin theories against a Dolev-Yao network, a compromised server, leaked long-term keys
-  and broken primitive families, and Tamarin proves every lemma in all three: the 30 of
-  `merkur_session.spthy` (genesis), the 33 of `merkur_rebind.spthy` (the carrier rebind) and
-  the 14 of `merkur_box_link.spthy` (linking a hosted box).
+  five Tamarin theories against a Dolev-Yao network, a compromised server, leaked long-term keys
+  and broken primitive families, and Tamarin proves every lemma in all five: the 30 of
+  `merkur_session.spthy` (genesis), the 33 of `merkur_rebind.spthy` (the carrier rebind), the
+  19 of `merkur_box_link.spthy` (linking a hosted box or a machine of the user's own), the 19 of
+  `merkur_connector_channel.spthy` (a connector job's channel) and the 14 of
+  `merkur_secret_delivery.spthy` (delivering a box's environment).
   For genesis: an honest session completes, also with the server compromised and with the
   browser's own delegate compromised (`exec_genesis`, `exec_genesis_server_compromised`,
   `exec_kci`). With the server compromised, each end's traffic key stays secret unless that
@@ -1630,8 +1640,8 @@ Six checks look at the session protocol itself rather than at its parsers.
   direct binding (`exec_answer`, `exec_accept`, `exec_commit`, `exec_rebind`,
   `exec_second_answer`, `exec_two_rebinds`, `exec_join`, `exec_direct_bind`). For the box link,
   against a server that chooses which request reaches which host, how often, and for which box
-  and origin: unless the box-host authority's key or the link key the browser encapsulated to
-  leaked, or ML-KEM broke, no one but that host and the requesting browser learns the code, it is
+  and origin: unless the box-host authority the browser's build pins or the link key the browser
+  encapsulated to leaked, or ML-KEM broke, no one but that host and the requesting browser learns the code, it is
   the one that host sealed for that request, box and origin, and the user's root binds only the
   identity key of the daemon the host started for it (`code_secrecy`, `code_authenticity`,
   `box_binding`). Under the same exceptions, the box's daemon completes only under the requesting
@@ -1639,8 +1649,28 @@ Six checks look at the session protocol itself rather than at its parsers.
   that user's binding of it (`daemon_completion`). With a fresh host nonce, every seal has a key of its own, a replayed
   request's too (`seal_key_unique`). An honest link, a replayed request and a compromised host
   binding a daemon of its own are reachable (`exec_box_link`, `exec_replayed_request`,
-  `exec_compromised_host_binds`). The remaining lemmas are helpers the proofs reuse (`key_*`,
-  `host_link_secret`, `approval_origin`, `daemon_prk_secret`, `daemon_ck2_secret`,
+  `exec_compromised_host_binds`). A browser encapsulates only to a key its pinned authority
+  certified, so rotating the authority retires every key it does not certify again in builds
+  that pin the new one (`request_certified`). For a machine of the user's own, whose code the user carries: unless
+  the machine leaked its link secret, the root binds only the daemon that showed the code, and
+  that daemon completes only under that user's own root key (`local_binding`,
+  `local_root_agreement`, reachable by `exec_local_link`). For a connector job, unless the
+  pinned authority, the host's link key or ML-KEM fell: what either end sends stays secret, every
+  accept has keys of its own, and each end opens only what the other sealed at that counter of
+  that job's channel, once (`browser_message_secrecy`, `host_message_secrecy`,
+  `channel_key_unique`, `host_message_authenticity`, `browser_message_authenticity`,
+  `browser_receives_once`, `host_receives_once`, reachable by `exec_job` and
+  `exec_replayed_accept`). For secret delivery: what a browser seals to a daemon's identity stays
+  secret unless that daemon's own keys leaked or ML-KEM broke; a daemon that pins an honest root
+  applies only what a delegate of that user sealed for it at that version, unless that delegate
+  leaked before the daemon recorded its revocation; and version numbers only go up (`delivery_secrecy`,
+  `delivery_authenticity`, `no_rollback`, `applied_once`, reachable by `exec_delivery` and
+  `exec_two_deliveries`). Two gaps are proved reachable instead: a daemon id the user also linked
+  to a machine the server controls is sealed to that machine (`delivery_secrecy_by_id`,
+  `exec_foreign_id`), and since the server names the version, older content can be applied after
+  newer (`exec_content_rollback`). The remaining lemmas are helpers the proofs reuse (`key_*`,
+  `request_secret`, `*_step_keys`, `*_keys_secret`, `*_after_open`, `held_after_apply`,
+  `host_link_secret`, `local_link_secret`, `approval_origin`, `daemon_prk_secret`, `daemon_ck2_secret`,
   `daemon_noise_secret`, `d_order`, `b_order`, `d_created_order`, `b_created_order`,
   `d_use_created`, `b_use_created`, `secret_owner`). The join between the theories, that a
   completed genesis is the rebind theory's starting state, is argued in the README rather than

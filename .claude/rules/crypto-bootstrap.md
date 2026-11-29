@@ -46,8 +46,8 @@ buffers in linear memory rather than allocating per frame.
   The incumbent Noise/direct generation stays usable while a successor is tentative; only
   a fully validated successor triggers the transactional key cut. Bounds live in
   `SessionPolicy` and are mirrored in `packages/config/src/reconnect-policy.ts`.
-- The Tamarin theories in `tools/tamarin` model genesis, the rebind and the hosted-box link,
-  and every lemma is proved. `THEORIES` in `scripts/tamarin.ts` lists the code and spec each
+- The Tamarin theories in `tools/tamarin` model genesis, the rebind, daemon linking,
+  connector channels and secret delivery, and every lemma is proved. `THEORIES` in `scripts/tamarin.ts` lists the code and spec each
   theory models, and `tools/tamarin/proofs.json` pins those files and the proved theories by
   digest. A commit that changes a transcript, KDF input, MAC tag, message, state transition or receiver check there
   updates the theory and runs `bun run tamarin:prove [theory]`, which records only if every
