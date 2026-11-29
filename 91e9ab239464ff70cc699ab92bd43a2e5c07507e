@@ -1,0 +1,341 @@
+Security-Review-Diff: sha256:1d997a73202cf69cbf2ed329f924a445de03c326e113a4e3a8f273ecefc050b1
+
+# Review: connector-channel, secret-delivery and extended box-link Tamarin theories
+
+Scope: the uncommitted working tree (`git diff` against c40095ab plus the two new `.spthy` files),
+read against the code each theory names, and boxd in `~/Projects/merkur-box` (read-only).
+Adversary: the application server plus every network path.
+
+Parse check only (`tamarin-prover <file> --derivcheck-timeout=0`): all three theories report
+"All wellformedness checks were successful". Lemma counts match the prose: box link 19, connector
+channel 19, secret delivery 11.
+
+## Verdict
+
+Two Medium findings, both in secret delivery. The model is faithful in each case: it lets the
+server do what the code lets it do. The problem is the prose. The README, the lemma comments,
+`docs/security.md` and two code comments claim properties the lemmas do not state, and those
+properties are false.
+
+1. The server picks the version label, so it can replay an older delivery after a newer one.
+2. `delivery_secrecy` covers only deliveries sealed to a daemon's real identity. The browser
+   picks an identity by daemon id, and that id is chosen by whichever machine claims it.
+
+I found no place where a model rule performs a check that the code does not perform in a way
+that makes a lemma prove something untrue. The extra checks are all implied by other bound
+values (details under each theory). Every cited file:line I checked is correct, except one
+stale row (Low-5).
+
+---
+
+## Medium
+
+### M1. "No rollback" is false for content: the server picks the version a browser seals for
+
+Evidence:
+- The browser seals for `box.deliveryVersion + 1`, and `box` comes from the server:
+  `apps/web/src/app/box-deliveries.ts:170`. The README says so itself (row "the browser seals for
+  whatever version the server names", `README.md:607`). The model does the same:
+  `merkur_secret_delivery.spthy:155` takes `%v` from `In`.
+- The daemon checks only `deliveryVersion <= held`: `apps/daemon/src/services/daemon-secrets.ts:127`.
+- No browser-side or daemon-authenticated record of which version a box holds exists. The
+  compare-and-set that `connections.ts:97` mentions runs on the server.
+
+Scenario. A box holds version 4.
+1. The user saves profile P1 (secret S1), or the account holds a Codex connection. The server
+   reports `deliveryVersion = 9`, so the browser seals D_old at v10. The server stores D_old and
+   does not deliver it.
+2. The user rotates S1 to S2, or disconnects Codex. The server reports `deliveryVersion = 4`, so
+   the browser seals D_new at v5. The server delivers it, and the daemon now holds 5.
+3. The server delivers D_old (v10 > 5). The daemon applies it.
+
+The box is back on S1, or has Codex's `auth.json` again, after it had applied the newer state.
+
+`no_rollback` is true as stated: version numbers only go up. Its comment, "the server cannot
+replay an older delivery" (`spthy:280`), is not. The same overclaim appears in:
+- `README.md:408` ("an older delivery replayed changes nothing") and `README.md:421`;
+- `docs/security.md:1121` ("so a replayed older delivery changes nothing");
+- `docs/security.md:1662`;
+- `packages/merkur-e2e/src/secret_delivery.rs:15-18` ("a server replaying an older delivery is
+  refused");
+- `daemon-secrets.ts:40-41` ("nor replay an older one").
+
+The difference from plain withholding matters. Withholding freezes a box. This attack reverts a
+box that already applied the newer state.
+
+Fix. Either:
+- give the daemon a fact the server cannot set, for example a daemon-identity-signed "held
+  version" statement bound to a browser nonce, or a browser-side monotonic counter per box kept
+  under the vault key; or
+- restate the property as "applied versions strictly increase, each version at most once, and a
+  sealed delivery cannot be relabelled; the server chooses the label and so the order of the
+  contents it delivers". Then add an exists-trace lemma showing a Sealed-later delivery applied
+  before a Sealed-earlier one, so the limit is on record.
+
+### M2. A delivery for daemon id D can be sealed to another identity the root bound under D
+
+Evidence:
+- `delivery_secrecy` (`spthy:257-262`) assumes `Sealed(U, D, pk(idsk), …) & DaemonKeys(D, idsk,
+  dsk)`, that is, the genuine identity of D. It says nothing about a seal for daemon id D to a
+  different identity key.
+- The model already allows that case: `Link_Foreign` (`spthy:118-123`) lets the root bind any
+  adversary-chosen `<D, pkid>`, including an honest daemon's id.
+- In the code, the daemon id is chosen by the linking daemon (`generateDaemonId: randomUUID`,
+  `apps/daemon/src/cli/link.ts:151`; claim at `:324-327`). The browser binds
+  `current.claim.daemonId` without checking it is new (`daemon-link-workflow.ts:84`).
+- `verifiedDeliveryKeys` keys by `box.deviceId` from the server, and accepts any binding the root
+  ever signed for that id (`box-deliveries.ts:96-111`, `user-authorization.ts:455-508`).
+- Profile recipients are daemon ids (`docs/security.md:1093-1094`). Connections go to every box
+  the server lists (`everyBox`, `connections.ts:507`).
+
+Scenario. The user links one machine the adversary controls: a box on a compromised host, or a
+compromised local machine. That machine claims the daemon id of an honest box Y on another host.
+The root signs `binding(Y_id, pk_X)`. From then on the server serves Y's row with X's identity,
+binding and delivery key. Every check in `verifiedSecretDeliveryKey` passes, and the browser
+seals Y's profile to X.
+
+One compromised host then reads the profiles meant for boxes on other hosts.
+`docs/security.md:1105-1109` ("so a server cannot substitute a key of its own") and
+`README.md:415-416` ("A key the server substitutes fails the browser's checks") claim the
+opposite, and no lemma proves them.
+
+Fix:
+- Code: put identity commitments, or the binding digest, in the recipients, not bare daemon ids.
+  Have the browser refuse two root-signed bindings with the same daemon id.
+- Model: add a lemma that states the dependence, for example "Sealed(U, D, pkid, …) for an honest
+  D's genuine key, or else a `LinkedForeign(U, D, _)` happened or the root leaked". Reword the
+  prose to "sealed to the identity the root bound under that id".
+
+---
+
+## Low
+
+### L1. Rotation "retires" keys only for browsers that run a build pinning the new authority
+
+The server serves the web app (`docs/security.md:126-130`). In-browser code has no rollback floor:
+the verifier is "delivered by the same origin" (`docs/security.md:1447`). So the adversary can
+serve an older genuine build that pins the old authority, and that build still encapsulates to a
+leaked or revoked host key.
+
+`request_certified` is correctly stated per pin, and README row 594 hedges. But these read as
+unconditional:
+- `docs/security.md:1648-1650` ("rotating the authority retires every key it does not certify
+  again");
+- `README.md:344-347` ("Rotation revokes … whatever the old authority signed").
+
+Fix: qualify both with "for a browser running a build that pins the rotated authority", and name
+the first-load boundary.
+
+### L2. A failed or interrupted apply leaves new content under the old version
+
+`daemon-secrets.ts:169-200` writes the env, fish and Codex files, then the version. A write
+failure (`:193-200`) or a crash before the last write leaves new content applied with `held`
+unchanged. Combined with M1, the server can then apply any signed delivery with a version between
+`held` and the one just written, which is an older state.
+
+`readApplied` also treats a malformed or unparseable record as version 0 (`:234-236`). That resets
+the floor, which the model's `Held` never does.
+
+README row 608 ("A failed write leaves the version as it was, which only refuses") is inaccurate.
+It should name the partial-apply window and add the record's loss or reset to "What is not
+modelled".
+
+### L3. Authority-leak exceptions carry no time order, so the lemmas under-claim
+
+In `code_secrecy`, `code_authenticity`, `box_binding` and all the connector lemmas, the exception
+`Pinned(c, pk(ask)) & AuthorityReveal(ask)` holds even when the authority leaked after the
+request. Before a leak, the certificate can only come from `Certify`. So
+`(Ex #r. AuthorityReveal(ask) @ #r & #r < #i)` is provable and stronger. Requiring the leak
+before the request (the `#r < #i` form) means an authority compromise found later does not void
+the guarantee for past links and jobs.
+
+This hides no attack. The docs' "unless the authority leaked" simply gives up more than it has
+to. The link-key and KEM exceptions are right to stay untimed: the keys are static, so a later
+leak decapsulates past ciphertexts.
+
+### L4. Wasm and bridge code that maps arguments onto the modelled names is not followed
+
+- `packages/e2e-wasm/src/lib.rs` builds `ConnectorNames` (`:465-485`, `:508-527`) and wraps
+  `verify_box_host_link_key` (`:644-660`), `BoxLinkRequest` and `sealLinkCode`.
+- `packages/e2e-wasm/src/authorization.rs` wraps `verify_secret_delivery_key` and
+  `seal_secret_delivery`.
+- `apps/daemon/src/cli/identity-seal.ts` passes the daemon id and version to `open-secrets` and
+  `secret-key`.
+
+None of these is in the `THEORIES` lists (`scripts/tamarin.ts:107-136`). A swapped `host_id` and
+`origin`, or a hard-coded version, there would change what is bound without tripping
+`check:tamarin`. Add them to the connector, box-link and secret-delivery lists, which also makes
+them security-review paths.
+
+### L5. Session-theory abstraction row 558 is stale
+
+It cites the signing contexts at `user-authorization.ts:23-27`; they now span `:23-35`. Its
+registry of what each key signs omits two contexts:
+- the delegate's `merkur-secret-delivery-authorization` (`user-authorization.ts:29-31`);
+- the daemon identity's `merkur-secret-delivery-key` (`secret_delivery.rs:35`, also listed in
+  `identity.rs:20`).
+
+The soundness argument still holds, since the contexts are distinct. But this row is where a
+reviewer checks for signing oracles, and README row 606 does not give the delegate-side
+context-separation argument that row 604 gives for the identity.
+
+---
+
+## Info
+
+- **The model forces a claim-id equality the browser leaves to the commitment.** In
+  `Browser_Approve` and `Browser_Approve_Local`, the claim's `cid` must equal the code's. The
+  browser instead checks the commitment over `claim.linkClaimId` as the server returned it
+  (`daemon-link-workflow.ts:165-178`). This is equivalent, because the commitment hashes the
+  claim id under `ls`, and README row 593 says so. Not a soundness issue.
+- **The model treats a local code as single-use; the code does not.** `LocalCode` and `Code` are
+  linear, so each code is approved once. A user can paste one code again, or into two browsers.
+  Every extra approval binds the same D and pkid, so no lemma changes. Row 595 calls it "a linear
+  fact the browser consumes"; "assumed approved once per account" would be exact.
+- **`NotRevoked` makes part of an exception always true.** Because of the restriction, the
+  `not (Ex #x. Revoked(D, did) @ #x & #x < #i)` part of `delivery_authenticity`'s exception holds
+  in every trace. "A leaked delegate writes only until the daemon records its revocation" is
+  therefore an assumption about `daemon-secrets.ts:146-151`, not a proved fact. The restriction
+  matches the code, which re-reads `config.revoked_delegations` at each delivery.
+- **The box link assumes each host has its own key.** The box link's names carry no host id
+  (`box_link.rs:97-108`), and `Host_Link_Key` gives each `$H` a fresh key. If the authority
+  certified one key for two host ids, the server could deliver a box made on H2 as H1's answer.
+  The code's doc comment states the assumption; the README does not.
+- **Restrictions match the code.** `OneRootPerUser` ignores root-epoch rotation, which the global
+  not-modelled list already covers. `Newer` matches `daemon-secrets.ts:127` (offset 1, a
+  renaming).
+- **The connector model is faithful.**
+  - Keys: HKDF salt and info match (`connector_channel.rs:170-178`).
+  - Associated data and counters match (`:181-203`).
+  - Bind-once matches (`:290-307`).
+  - The host uses its own configured host id and origin (`connector-jobs.ts:548,572-577`). The
+    model's adversary-chosen origin over-approximates this.
+  - The browser checks the certificate for the reserved `hostId` and its own origin
+    (`connections.ts:333-347`).
+  - `Host_Box_Link` and `Host_Connector` cover both directions of the shared link key. The salts
+    are distinct, and boxd uses the key for nothing else (`boxd/src/box-link.ts:60-82`).
+- **The secret-delivery model is faithful in its messages.**
+  - The key is derived over `len‖id‖u64be(v)‖SHA-512(ct)` (`secret_delivery.rs:78-100`).
+  - The associated data is `domain‖names` (`:102-107`).
+  - The delegate signs `len‖id‖u64be(v)‖SHA-512(sealed)` (`user-authorization.ts:526-541`).
+  - The daemon checks user, origin, epoch, lifetime and tombstones, all from its own config
+    (`daemon-secrets.ts:133-151`).
+  - The browser checks the binding and the identity statement (`user-authorization.ts:455-508`).
+  - The delivery key is derived from the identity custody (`identity_cli.rs:157-162`). Identity
+    compromise therefore implies delivery-key compromise. The model's separate reveals are sound,
+    because both are exceptions.
+
+## Additions for "What is not modelled"
+
+1. **Secret delivery:**
+   - who receives what. The server chooses the recipient boxes among every daemon the root ever
+     bound, unlinked ones included, and connections go to every listed box;
+   - daemon-id uniqueness (M2);
+   - the version label and so the order of contents (M1), and withholding;
+   - persistence of the held version: the partial-apply window, and the record lost or reset to
+     0 (L2);
+   - re-linking, which resets tombstones outside the same lineage (`link.ts:451-473`).
+2. **All three theories:** browser code integrity. The server serves the app, so every
+   browser-side check, and the authority pin with its rotation, assumes the honest current build.
+3. **Connector channel:**
+   - the server's `done` flag and message index are unauthenticated, which affects liveness
+     only;
+   - the host does not authenticate the browser, so the server can run jobs as itself;
+   - the refresh-token lease is coordinated by the server, so a double use the provider revokes
+     is a denial of service.
+4. **Box link:** each host's link key is distinct.
+5. **Followed files:** the wasm and bridge files in L4.
+
+---
+
+## Re-review
+
+Scope: the staged index (`git diff --cached`). The working tree equals the index. I parse-checked
+the staged `merkur_secret_delivery.spthy` and `merkur_box_link.spthy` (copies outside the repo,
+`--derivcheck-timeout=0`): "All wellformedness checks were successful". I ran no proofs.
+
+### Theory changes
+
+- **No safety lemma was weakened.**
+  - `merkur_connector_channel.spthy` is byte-identical to the version I reviewed.
+  - In `merkur_box_link.spthy`, every rule, restriction and all-traces formula is unchanged. What
+    changed is the lemma order (`host_link_secret` and `local_link_secret` now come before
+    `box_binding`), the new `hide_lemma=local_link_secret` on `approval_origin`, and extra
+    conjuncts on the exists-trace witnesses. Moving a `[reuse]` helper earlier creates no circular
+    dependency, because the lemmas it now precedes are not `[reuse]`. Extra conjuncts only narrow
+    a witness, so the non-vacuity they show still holds.
+  - In `merkur_secret_delivery.spthy`, the rules are unchanged (Daemon_Apply still ends at
+    `spthy:174`).
+- **`delivery_secrecy_by_id` is meaningful, and its exceptions are the right ones.** A seal to a
+  pkid other than D's real key needs a root signature over `(D, pkid)`, which only
+  `Link_Foreign` or a root leak gives. The seal to D's own key is still covered by
+  `delivery_secrecy`'s exceptions.
+- **`exec_foreign_id` witnesses the right thing.** With no identity or delivery-key leak allowed,
+  `K(s)` forces the pkid to be the adversary's.
+- **`exec_content_rollback` encodes the M1 scenario exactly:** s1 sealed at v3 before s2 at v2,
+  s2 applied first, s1 applied last.
+
+### Status of each finding
+
+| Finding | Status |
+| --- | --- |
+| M1 content rollback | **Recorded, not fixed (the code gap stays open, as intended).** Closed in the theory and in the prose of the README and `docs/security.md` (1121-1126 and 1670-1671). Two code comments, in followed files, still overclaim: `packages/merkur-e2e/src/secret_delivery.rs:15-18` ("a server replaying an older delivery is refused") and `apps/daemon/src/services/daemon-secrets.ts:40-41` ("nor replay an older one"). Fixing them needs `tamarin:confirm`. |
+| M2 daemon-id collision | **Recorded, not fixed (the code gap stays open).** Closed in the theory, `docs/security.md:1109-1111`, `README.md:418-437` and the row at `README.md:622`. |
+| L1 rotation | Closed: `README.md:310` and `:345-349`, `docs/security.md:1653-1654`, and the not-modelled bullet at `README.md:658-659`. |
+| L2 failed or interrupted apply | Closed: the row at `README.md:625` now states the partial-apply window and the version-0 reset. |
+| L3 time-ordered authority exceptions | Not taken. The lemmas stay sound; they under-claim. |
+| L4 unfollowed files | Closed: `scripts/tamarin.ts` lists `packages/e2e-wasm/src/lib.rs` for box link and connector, and `packages/e2e-wasm/src/authorization.rs` and `apps/daemon/src/cli/identity-seal.ts` for delivery. All three are review paths (`security-review.ts`: `packages/e2e-wasm/src`, and the new identity-seal entry). |
+| L5 stale row | Closed: the row at `README.md:575` cites `user-authorization.ts:23-35` and both new contexts. |
+| Info and not-modelled items | Closed: rows 612 and 625, and the not-modelled bullets at `README.md:647-659`. |
+
+### New observations (Low or Info)
+
+1. **Low. `exec_content_rollback` does not rule out a compromised link, though its comment says
+   "nothing compromised".**
+   - The problem: `Applied(D, U, rpk, …)` leaves `rpk` free, and nothing excludes
+     `Link_Adversary_Root`, which the README calls a compromised link. So Tamarin may have found
+     a trace in which the daemon pins an adversary root and adversary-signed authorizations carry
+     the browser's sealed blobs. That trace shows a different weakness, not "older content applied
+     after newer under the user's own root with nothing compromised".
+   - The fix: add `Ex rsk #r. RootKey(U, rsk) @ #r & rpk = pk(rsk)` to the witness. This also
+     covers `Link_Adversary_Root` choosing the honest key, which amounts to an honest link.
+   - The same gap is in `exec_delivery` (whose comment says "the daemon pinning the root that
+     bound it") and in `exec_two_deliveries`. All three are exists-trace lemmas, so adding the
+     conjunct only narrows the trace.
+2. **Info. The session theory's "one identity per daemon id" row (`README.md:598`) is an
+   assumption the code does not enforce, as M2 shows.**
+   - The session browser also accepts any binding its root signed for the identity the server
+     names. So the server can point a session meant for daemon Y at a foreign machine the user
+     linked under Y's id.
+   - In practice this adds little to what the server can already do, since it labels the machine
+     list.
+   - Still, the row should say the assumption is not checked, and cite M2 (`exec_foreign_id`).
+3. **Info. `docs/security.md:1662` still reads "what a browser seals to a daemon stays secret".**
+   "To a daemon's identity" would match `delivery_secrecy`. The next sentence states the gap, so
+   this is wording only.
+
+---
+
+## Final
+
+I checked these against the staged index. I ran no proofs and did not inspect the proof records
+in `proofs.json`.
+
+- **The honest-root conjunct is in all three witnesses.**
+  - `exec_delivery` and `exec_two_deliveries` carry
+    `Ex rsk #r. RootKey(U, rsk) @ #r & rpk = pk(rsk)` at `merkur_secret_delivery.spthy:225` and
+    `:241`; `exec_content_rollback` carries it at `:330`.
+  - All three are exists-trace, so the conjunct only narrows the trace. Each now shows its claim
+    under the user's own root. **Closed.**
+- **The session row now says the assumption is unchecked.** `README.md:598` states that one
+  identity per daemon id is an assumption the code does not enforce, and cites `exec_foreign_id`.
+  **Closed.**
+- **The Protocol Assurance wording is fixed.** `docs/security.md:1663` reads "seals to a daemon's
+  identity", and `:1666` reads "version numbers only go up". **Closed.**
+- **The daemon comment is corrected.** `daemon-secrets.ts:36-44` now says the server cannot
+  "replay a version the shells have passed", and adds that the version is the server's number,
+  not the content's order. It is accurate. **Closed.**
+- **One overclaim remains, and it is now reported to the owner.**
+  `packages/merkur-e2e/src/secret_delivery.rs:15-18` still says "a server replaying an older
+  delivery is refused". It is behind the plan gate, so this is the one open prose item.
+- **Still open by decision:** the M1 and M2 code gaps (recorded, not fixed), and L3 (not taken).
