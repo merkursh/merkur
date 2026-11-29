@@ -163,7 +163,7 @@ fn main() -> ExitCode {
 fn print_usage() {
     println!(
         "usage: merkur-tui [login|logout|machines|connect <machine>] [--state-dir <path>]\n\
-        forward: merkur-tui forward <machine> <local-port>[:<remote-port>] [--remote-host <loopback>]\n\
+        forward: merkur-tui forward <machine> <local-port>[:<remote-port>] [--remote-host <loopback>] [--raw]\n\
         exec: merkur-tui exec [-t] <machine> <command>...\n\
         the account's boxes' ports, as they open: merkur-tui ports\n\
         as ssh, for git and rsync: merkur-tui ssh [ssh options] <machine> <command>...\n\
@@ -439,11 +439,14 @@ fn parse_forward(
         }
     };
     let mut remote_host = None;
+    let mut raw = false;
     let mut agent = Vec::new();
     let mut rest = rest.iter();
     while let Some(flag) = rest.next() {
         if flag == "--remote-host" && remote_host.is_none() {
             remote_host = Some(rest.next()?.parse::<std::net::IpAddr>().ok()?);
+        } else if flag == "--raw" && !raw {
+            raw = true;
         } else {
             agent.push(flag.clone());
         }
@@ -455,6 +458,7 @@ fn parse_forward(
             local,
             remote_host: remote_host.unwrap_or(std::net::Ipv4Addr::LOCALHOST.into()),
             remote_port,
+            raw,
         },
     ))
 }

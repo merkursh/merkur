@@ -337,7 +337,12 @@ characters of its id added when that is no other box's alone: it reads the reque
 one, opens a connect flow to that port and sends the head and the rest of the connection on it,
 WebSocket upgrades included, and answers a request for no box port itself, and one a page of
 another site sent (`Sec-Fetch-Site`, or `Origin`), unless it is a navigation of the whole page that
-only reads; a connection past the box session's flows is answered 503. A system that keeps
+only reads; a connection past the box session's flows is answered 503. Every port the agent
+listens on, a forward's, a box port's and the router's, admits only the agent's own user, by the
+kernel's record of the connecting socket's owner, and a forward's or a box port's connection is
+judged by its first bytes before the server is sent any, unless `merkur forward --raw` asked for
+none ([security](security.md)). The owner lookup runs on the blocking pool, so each connection's
+waits on no other's. A system that keeps
 port 80 for root is told the `sysctl` that frees it, and `localhost:<port>` serves on. `merkur
 ports` (`Ask::Ports`) shows what is served, and again at each change.
 

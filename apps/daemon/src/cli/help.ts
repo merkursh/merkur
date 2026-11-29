@@ -67,6 +67,7 @@ local user can reach it.
 
 OPTIONS
   --remote-host <address>  The machine's loopback address (default 127.0.0.1)
+  --raw                    Take a request naming any host, not only a loopback one
   --state-dir <path>       Directory for this terminal's saved account
   --edge-port <port>       Override the relay port
   --relay-only            Use the relay without a direct connection`,

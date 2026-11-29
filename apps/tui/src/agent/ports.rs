@@ -6,28 +6,22 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::task::{Context, Poll};
 
 use merkur_client_native::account::AccountError;
 use merkur_client_native::account::devices::{Device, Event, List, Status};
-use merkur_tunnel::client::Local;
 use merkur_wire::tunnel::Ports;
 use merkur_wire::tunnel::flow::Target;
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
-use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
-use super::{Agent, Held, accept, ended_with, host_name, serve_connections};
+use super::{Agent, Held, accept, admit, ended_with, host_name, serve_connections};
 
 /// Wire fact: the port `<port>.<box>.localhost` is served on, which a browser names by naming none.
 const ROUTER_PORT: u16 = 80;
-/// Resource bound: a request's head, whose `Host` names the box and the port.
-const HEAD_MAX_BYTES: usize = 16 * 1024;
 /// Resource bound: connections listening sockets queue before the agent accepts them.
 const BACKLOG: u32 = 1024;
 
@@ -248,7 +242,7 @@ pub(super) async fn serve(shared: Arc<Shared>, id: String, held: Held) {
                         (Arc::clone(&shared), id.clone(), *port, flows.clone(), Arc::clone(&connections));
                     here.insert(port, tokio::spawn(async move {
                         let target = || shared.boxes().target(&id, port);
-                        let error = serve_connections(&v4, v6.as_ref(), &flows, &target, &connections).await;
+                        let error = serve_connections(&v4, v6.as_ref(), &flows, &target, &connections, true).await;
                         eprintln!("merkur agent: localhost:{port} stopped: {error}");
                     }));
                 }
@@ -405,6 +399,10 @@ async fn route(shared: Arc<Shared>) {
             id,
         };
         let task = tokio::spawn(async move {
+            if !admit::ours(&stream).await {
+                admit::reset(stream);
+                return;
+            }
             if let Err(error) = forward_request(&shared, stream, read).await {
                 eprintln!("merkur agent: a <port>.<box>.localhost request: {error}");
             }
@@ -491,11 +489,7 @@ pub(super) async fn forward_request<Reading>(
         return answer(&mut stream, "503 Service Unavailable", told).await;
     };
     let (read, write) = stream.into_split();
-    let local = Routed {
-        read: Headed { head, at: 0, read },
-        write,
-        hangup: std::future::pending(),
-    };
+    let local = admit::Admitted::routed(read, write, head);
     let _ended = held.flows.open(target, Box::new(local)).await;
     drop(permit);
     Ok(())
@@ -514,7 +508,7 @@ async fn read_head(stream: &mut TcpStream) -> io::Result<Option<Vec<u8>>> {
         if head.windows(4).any(|window| window == b"\r\n\r\n") {
             return Ok(Some(head));
         }
-        if head.len() > HEAD_MAX_BYTES {
+        if head.len() > admit::HEAD_MAX_BYTES {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "a request head past its bound",
@@ -523,43 +517,20 @@ async fn read_head(stream: &mut TcpStream) -> io::Result<Option<Vec<u8>>> {
     }
 }
 
-/// The value of a request head's first header `name`.
-fn header<'head>(head: &'head [u8], name: &str) -> Option<&'head str> {
-    let head = std::str::from_utf8(head).ok()?;
-    head.split("\r\n").skip(1).find_map(|line| {
-        let (field, value) = line.split_once(':')?;
-        field.eq_ignore_ascii_case(name).then(|| value.trim())
-    })
-}
-
-/// Whether a browser says a page of a site other than the box's sent the request: its
-/// `Sec-Fetch-Site`, or, from one that sends none, an `Origin` other than one of the box's ports.
-/// A cross-site navigation of the whole page that only reads (`GET`, `HEAD`) is the box's, as a
-/// typed address is; one into a frame is not.
+/// Whether a browser says a page of a site other than the box's sent the request
+/// ([`admit::cross_site`]): the box's site is its ports, `http://<port>.<label>.localhost`.
 pub(super) fn cross_site(head: &[u8], label: &str) -> bool {
-    let reads = head.starts_with(b"GET ") || head.starts_with(b"HEAD ");
-    if let Some(site) = header(head, "sec-fetch-site") {
-        let navigates = header(head, "sec-fetch-mode")
-            .is_some_and(|mode| mode.eq_ignore_ascii_case("navigate"))
-            && header(head, "sec-fetch-dest")
-                .is_some_and(|dest| dest.eq_ignore_ascii_case("document"));
-        return site.eq_ignore_ascii_case("cross-site") && !(navigates && reads);
-    }
-    let Some(origin) = header(head, "origin") else {
-        return false;
-    };
-    let origin = origin.to_ascii_lowercase();
-    let Some(name) = origin.strip_prefix("http://") else {
-        return true;
-    };
-    let name = name.strip_suffix(":80").unwrap_or(name);
     let site = format!("{label}.localhost");
-    !(name == site || name.ends_with(&format!(".{site}")))
+    admit::cross_site(head, |origin| {
+        origin.scheme == "http"
+            && matches!(origin.port, None | Some("80"))
+            && (origin.name == site || origin.name.ends_with(&format!(".{site}")))
+    })
 }
 
 /// The port and the box label a request's `Host`, `<port>.<label>.localhost`, names.
 pub(super) fn host(head: &[u8]) -> Option<(u16, String)> {
-    let value = header(head, "host")?.to_ascii_lowercase();
+    let value = admit::header(head, "host")?.to_ascii_lowercase();
     let name = match value.rsplit_once(':') {
         Some((name, port)) if port == ROUTER_PORT.to_string() => name,
         Some(_other_port) => return None,
@@ -578,61 +549,6 @@ async fn answer(stream: &mut TcpStream, status: &str, body: &str) -> io::Result<
     );
     stream.write_all(response.as_bytes()).await?;
     stream.shutdown().await
-}
-
-/// A routed connection as a flow's application end: the head the router read, then the rest.
-struct Routed {
-    read: Headed,
-    write: OwnedWriteHalf,
-    /// A TCP application's end is its FIN, which its read half takes.
-    hangup: std::future::Pending<()>,
-}
-
-impl Local for Routed {
-    fn halves(
-        &mut self,
-    ) -> (
-        &mut (dyn AsyncRead + Unpin + Send),
-        &mut (dyn AsyncWrite + Unpin + Send),
-        &mut (dyn std::future::Future<Output = ()> + Unpin + Send),
-    ) {
-        (&mut self.read, &mut self.write, &mut self.hangup)
-    }
-
-    /// As a forwarded connection closes: with its FIN when the flow completed, an RST otherwise.
-    fn close(self: Box<Self>, clean: bool) {
-        if clean {
-            return;
-        }
-        if let Ok(stream) = self.read.read.reunite(self.write) {
-            // A socket that cannot take the option is dropped as it is.
-            let _unset = stream.set_zero_linger();
-        }
-    }
-}
-
-/// A connection's read half after the head the router already read from it.
-struct Headed {
-    head: Vec<u8>,
-    at: usize,
-    read: OwnedReadHalf,
-}
-
-impl AsyncRead for Headed {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        context: &mut Context<'_>,
-        buffer: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        let this = &mut *self;
-        if let Some(rest) = this.head.get(this.at..).filter(|rest| !rest.is_empty()) {
-            let taken = rest.len().min(buffer.remaining());
-            buffer.put_slice(rest.get(..taken).unwrap_or_default());
-            this.at += taken;
-            return Poll::Ready(Ok(()));
-        }
-        Pin::new(&mut this.read).poll_read(context, buffer)
-    }
 }
 
 #[cfg(test)]

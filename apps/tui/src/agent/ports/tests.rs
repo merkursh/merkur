@@ -203,8 +203,9 @@ async fn a_box_port_is_served_here_until_its_session_ends() {
     ending.send_replace(Some("stopped".into()));
     serving.await.unwrap();
     assert!(shared.subscribe().borrow().is_empty());
+    // The connection it accepted may linger on the port: it is free to bind as the agent binds.
     assert!(
-        listener(SocketAddr::from((Ipv4Addr::LOCALHOST, free)), false).is_ok(),
+        bind(free).await.is_some(),
         "the port is free again once the session ended"
     );
 }
@@ -243,15 +244,11 @@ async fn a_routed_connection_reads_its_head_then_the_rest() {
         .unwrap();
     let (server, _peer) = router.accept().await.unwrap();
     let (read, _write) = server.into_split();
-    let mut headed = super::Headed {
-        head: b"GET / HTTP/1.1\r\n\r\n".to_vec(),
-        at: 0,
-        read,
-    };
+    let mut gate = super::admit::Gate::admitted(read, b"GET / HTTP/1.1\r\n\r\n".to_vec());
     client.write_all(b"body").await.unwrap();
     client.shutdown().await.unwrap();
     let mut all = Vec::new();
-    headed.read_to_end(&mut all).await.unwrap();
+    gate.read_to_end(&mut all).await.unwrap();
     assert_eq!(all, b"GET / HTTP/1.1\r\n\r\nbody");
 }
 

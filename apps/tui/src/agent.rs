@@ -23,8 +23,8 @@ use merkur_client_native::account::{Account, Credentials};
 use merkur_client_native::driver::{self, OsEntropy, Output, Tunnel, TunnelFlows};
 use merkur_client_native::issuer::AccountIssuer;
 use merkur_identity_seal::KeyCustody;
+use merkur_tunnel::Budgets;
 use merkur_tunnel::client::Local;
-use merkur_tunnel::{Budgets, TcpLocal};
 use merkur_wire::tunnel::flow::{Exec, Target, Terminal};
 use merkur_wire::tunnel::{MAX_FLOWS_PER_DELEGATION, Ports, SessionPurpose};
 use serde::{Deserialize, Serialize};
@@ -36,6 +36,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 
 use crate::account_store::{self, Store};
 
+mod admit;
 mod ports;
 pub use ports::Served;
 
@@ -128,6 +129,9 @@ pub struct Forward {
     pub local: u16,
     pub remote_host: IpAddr,
     pub remote_port: u16,
+    /// Takes every connection of the user's as it comes, unjudged by its first bytes: for a tool
+    /// that names a host other than loopback, which a browser page of a rebound name does too.
+    pub raw: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -703,7 +707,7 @@ impl Agent {
         let mut rest = [0; 1];
         let target = || Some(target.clone());
         tokio::select! {
-            error = serve_connections(&v4, v6.as_ref(), &flows, &target, &connections) => Err(error),
+            error = serve_connections(&v4, v6.as_ref(), &flows, &target, &connections, !forward.raw) => Err(error),
             // The command closed its end: the forward stops.
             read = client.read(&mut rest) => {
                 match read? {
@@ -822,24 +826,39 @@ async fn serve_connections(
     flows: &TunnelFlows,
     target: &(dyn Fn() -> Option<Target> + Sync),
     connections: &Arc<Semaphore>,
+    judged: bool,
 ) -> io::Error {
     loop {
         // At the bound, no connection is accepted until one closes.
         let Ok(permit) = Arc::clone(connections).acquire_owned().await else {
             return io::Error::other("the session's connections closed");
         };
-        let local = match accept(v4, v6).await.and_then(TcpLocal::new) {
-            Ok(local) => local,
+        let stream = match accept(v4, v6).await {
+            Ok(stream) => stream,
             Err(error) => return error,
         };
-        let Some(target) = target() else {
-            Box::new(local).close(false);
+        let port = stream.local_addr().map(|address| address.port());
+        let (Ok(port), Some(target)) = (port, target()) else {
+            admit::reset(stream);
             continue;
         };
-        let outcome = flows.open(target, Box::new(local));
+        let flows = flows.clone();
         tokio::spawn(async move {
+            // Another user's process, or a browser page that may not reach the port, gets nothing.
+            if !admit::ours(&stream).await {
+                admit::reset(stream);
+                return;
+            }
+            let local = if judged {
+                admit::Admitted::judging(stream, port)
+            } else {
+                admit::Admitted::raw(stream)
+            };
+            let Ok(local) = local else {
+                return;
+            };
             // The application learns the flow's end on its own socket.
-            let _ended = outcome.await;
+            let _ended = flows.open(target, Box::new(local)).await;
             drop::<OwnedSemaphorePermit>(permit);
         });
     }

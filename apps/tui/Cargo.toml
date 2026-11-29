@@ -26,7 +26,7 @@ merkur-client-native = { path = "../../packages/merkur-client-native" }
 merkur-tunnel = { path = "../../packages/merkur-tunnel" }
 merkur-wire = { path = "../../packages/merkur-wire" }
 term-wasm = { path = "../../packages/term-wasm" }
-rustix = { version = "1.1.6", features = ["event", "fs", "process", "stdio", "termios"] }
+rustix = { version = "1.1.6", features = ["event", "fs", "net", "process", "stdio", "termios"] }
 base64 = "0.23"
 png = "=0.18.1"
 serde_json = "1"

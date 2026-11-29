@@ -1228,14 +1228,28 @@ machine has.
 On the client, the local session agent's socket is 0600 in the account's 0700 directory, and the
 agent stops once the store no longer names its delegation, so a logout or a new login never leaves
 it serving the old one. A forward listens on the machine's loopback, where, as with `ssh -L`, every
-local user can reach it. A box's ports the agent serves need no command: every listener the box
-user opens is reachable from the owner's machine's loopback while it listens, by every local user
-there and by the owner's browser, as a server the owner ran on that machine would be. At
-`localhost:<port>`, a page whose name resolves to 127.0.0.1 (DNS rebinding) reaches it unless the
-server checks `Host`, as such a local server is reached. The router on port 80 sends on only a
-request whose `Host` names a box port, which a rebound name never does, and refuses one a page of
-another site sent, unless it is a navigation of the whole page that only reads, so no other site
-frames a box's page. `PORTS` names loopback addresses only, so a connect flow
+local user can reach it. Every port the agent listens on admits only its own user: on each
+connection, on Linux and macOS alike, it reads the connecting socket's owner from the kernel
+(`NETLINK_SOCK_DIAG` on Linux, `net.inet.tcp.pcblist64` on macOS) and resets one it cannot place
+or another user owns. A box's
+ports it serves need no command, and every listener the box user opens is reachable from the
+owner's machine while it listens, by the owner's own processes and browser. A forward's or a box
+port's first bytes keep a browser page that may not reach it out, as a browser speaks only HTTP or
+TLS: an HTTP/1 request, known by its request line whatever its method token, must name a loopback
+host (`localhost` or a name under it, an address in 127.0.0.0/8, `[::1]`) at that port, which a name
+rebound to 127.0.0.1 never does, and come from no page of another site
+(`Sec-Fetch-Site`, or `Origin`) unless it navigates the whole page and only reads; a TLS ClientHello
+must ask for no host but a loopback one. A refused connection's flow is reset before the server is
+sent a byte; bytes no browser sends go on as they are, and a server that speaks first is heard at
+once. A page of another site can still send blind requests over TLS, whose `Origin` the agent
+cannot read, to a server it has a certificate for. A tool that names another host is refused just
+as a rebound page is, since nothing tells them apart: `curl -H 'Host: …'` or `--resolve`, a local
+reverse proxy that keeps the name it was asked for, a phone reaching the laptop through a tunnel,
+and a request head past 16 KiB;
+`merkur forward --raw` takes its connections unjudged, still only the user's own, and a refused
+connection is named in the agent's log. The router on port 80 sends on only a request
+whose `Host` names a box port, and refuses one a page of another site sent on the same terms, so
+no other site frames a box's page. `PORTS` names loopback addresses only, so a connect flow
 it leads to reaches nothing a box's own loopback does not. On the box, the port watcher holds four
 capabilities under a user of its own, and its socket is the box user's alone, which is the one user
 whose listeners it reports.
