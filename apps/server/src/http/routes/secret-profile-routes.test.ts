@@ -31,11 +31,13 @@ const SEALED = 'A'.repeat(Math.ceil((1_600 * 4) / 3));
 const PROFILE_BODY = { nonce: 'A'.repeat(16), ciphertext: 'B'.repeat(40) };
 const DELIVERY = {
   deviceId: 'box-1',
-  version: 2,
+  revision: 2,
+  challenge: Buffer.alloc(32, 2).toString('base64url'),
   sealed: SEALED,
   certificate: '{"delegationId":"d-1"}',
   signature: Buffer.alloc(4_627, 1).toString('base64url'),
 };
+const BOX_LIST = { version: 1, nonce: 'A'.repeat(16), ciphertext: 'C'.repeat(40) };
 
 function makeApp(profiles: Partial<SecretProfileService>, signedIn = true) {
   const unexpected = () => Effect.die(new Error('unexpected secret profile call'));
@@ -103,6 +105,7 @@ describe('secret profile routes', () => {
         await app.handle(
           request('PUT', '/api/secret-profiles', {
             profiles: [version(2)],
+            boxList: BOX_LIST,
             deliveries: [DELIVERY],
           }),
         )
@@ -117,7 +120,7 @@ describe('secret profile routes', () => {
     ).toBe(204);
     expect(calls).toEqual([
       JSON.stringify(['create', 'user-1', PROFILE, { id: PROFILE, ...PROFILE_BODY }]),
-      JSON.stringify(['write', BROWSER, [version(2)], [DELIVERY]]),
+      JSON.stringify(['write', BROWSER, [version(2)], BOX_LIST, [DELIVERY]]),
       JSON.stringify(['remove', BROWSER, PROFILE, [DELIVERY]]),
     ]);
   });
@@ -126,7 +129,11 @@ describe('secret profile routes', () => {
     const answer = async (error: SecretProfileError) => {
       const app = makeApp({ write: () => Effect.fail(error) });
       const response = await app.handle(
-        request('PUT', '/api/secret-profiles', { profiles: [version(2)], deliveries: [] }),
+        request('PUT', '/api/secret-profiles', {
+          profiles: [version(2)],
+          boxList: null,
+          deliveries: [],
+        }),
       );
       return [response.status, await response.json()];
     };
@@ -165,10 +172,13 @@ describe('secret profile routes', () => {
       expect((await app.handle(request('POST', '/api/secret-profiles', body))).status).toBe(400);
     }
     for (const body of [
-      { profiles: [version(0)], deliveries: [] },
-      { profiles: [], deliveries: [{ ...DELIVERY, version: 0 }] },
-      { profiles: [], deliveries: [{ ...DELIVERY, sealed: 'AAAA' }] },
-      { profiles: [version(2), version(3), version(4)], deliveries: [] },
+      { profiles: [version(0)], boxList: null, deliveries: [] },
+      { profiles: [], boxList: null, deliveries: [{ ...DELIVERY, revision: 0 }] },
+      { profiles: [], boxList: null, deliveries: [{ ...DELIVERY, challenge: 'AAAA' }] },
+      { profiles: [], boxList: null, deliveries: [{ ...DELIVERY, sealed: 'AAAA' }] },
+      { profiles: [version(2), version(3), version(4)], boxList: null, deliveries: [] },
+      { profiles: [], boxList: { ...BOX_LIST, version: 0 }, deliveries: [] },
+      { profiles: [], deliveries: [] },
     ]) {
       expect((await app.handle(request('PUT', '/api/secret-profiles', body))).status).toBe(400);
     }

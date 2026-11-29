@@ -277,15 +277,17 @@ export interface DaemonControlTelemetryMessage {
 
 /**
  * The box's environment, sealed in the browser to this daemon's delivery key
- * for `deliveryVersion` (`merkur-e2e`'s `secret_delivery`). The server holds
- * the latest one per daemon and sends it after `registered` and whenever it
- * changes; the daemon opens it only when `deliveryVersion` is newer than the
- * last it applied, so a replayed older delivery changes nothing.
+ * under the challenge the daemon announced (`merkur-e2e`'s `secret_delivery`).
+ * The server holds the latest one per daemon and sends it after `registered`
+ * and whenever it changes; the daemon opens it only under the challenge it
+ * holds now, so a replayed or held-back delivery changes nothing.
+ * `revision` is the server's count of the box's deliveries, which the daemon
+ * reports back; it is in no signature or key.
  */
 export interface DaemonControlSecretsMessage {
   readonly type: 'secrets';
   readonly version: typeof DAEMON_CONTROL_PROTOCOL_VERSION;
-  readonly deliveryVersion: number;
+  readonly revision: number;
   readonly sealed: string;
   /**
    * The sealing browser's delegation certificate (serialized) and its
@@ -363,19 +365,26 @@ export interface DaemonControlSecretKeyMessage {
   readonly publicKey: string;
   readonly signature: string;
   readonly p256Signature: string;
+  /** The 32-byte challenge, base64url, the next delivery must be sealed under. */
+  readonly challenge: string;
 }
 
-/** The delivery version the daemon has opened and written for its shells. */
-export interface DaemonControlSecretsAppliedMessage {
-  readonly type: 'secrets_applied';
+/**
+ * What the daemon holds after a delivery: the delivery's revision when it
+ * opened and wrote it for its shells, `0` when it did not, and the challenge
+ * the next delivery must be sealed under.
+ */
+export interface DaemonControlSecretsHeldMessage {
+  readonly type: 'secrets_held';
   readonly version: typeof DAEMON_CONTROL_PROTOCOL_VERSION;
-  readonly deliveryVersion: number;
+  readonly revision: number;
+  readonly challenge: string;
 }
 
 export type DaemonControlDaemonMessage =
   | DaemonControlCommandAckMessage
   | DaemonControlSecretKeyMessage
-  | DaemonControlSecretsAppliedMessage;
+  | DaemonControlSecretsHeldMessage;
 
 const REGISTERED_KEYS = [
   'type',
@@ -471,20 +480,22 @@ const DELEGATION_REVOKE_KEYS = [
   'traceparent',
 ] as const;
 const SUPERSEDED_KEYS = ['type', 'version'] as const;
-const SECRETS_KEYS = [
-  'type',
-  'version',
-  'deliveryVersion',
-  'sealed',
-  'certificate',
-  'signature',
-] as const;
-/** The highest delivery version: browsers seal it as a 32-bit count. */
-const MAX_SECRET_DELIVERY_VERSION = 4_294_967_295;
+const SECRETS_KEYS = ['type', 'version', 'revision', 'sealed', 'certificate', 'signature'] as const;
+/** The highest delivery revision: a bound on the server's count, as `api-schema` states it. */
+const MAX_SECRET_DELIVERY_REVISION = 4_294_967_295;
+/** A delivery challenge: 32 bytes (`merkur-e2e`'s `SECRET_DELIVERY_CHALLENGE_BYTES`). */
+const SECRET_DELIVERY_CHALLENGE_BYTES = 32;
 /** A serialized delegation certificate: about 10 KB, bounded by its own fields' limits. */
 const MAX_DELEGATION_CERTIFICATE_CHARS = 16_384;
-const SECRET_KEY_KEYS = ['type', 'version', 'publicKey', 'signature', 'p256Signature'] as const;
-const SECRETS_APPLIED_KEYS = ['type', 'version', 'deliveryVersion'] as const;
+const SECRET_KEY_KEYS = [
+  'type',
+  'version',
+  'publicKey',
+  'signature',
+  'p256Signature',
+  'challenge',
+] as const;
+const SECRETS_HELD_KEYS = ['type', 'version', 'revision', 'challenge'] as const;
 const COMMAND_ACCEPTED_KEYS = ['type', 'version', 'commandId', 'status'] as const;
 const COMMAND_REJECTED_KEYS = ['type', 'version', 'commandId', 'status', 'reason'] as const;
 const SESSION_OFFER_KEYS = [
@@ -531,11 +542,11 @@ export function parseDaemonControlServerMessage(raw: unknown): DaemonControlServ
       return release === null ? null : createDaemonControlReleaseStagedMessage(release);
     }
     case 'secrets': {
-      const deliveryVersion = readPositiveSafeInteger(decoded.deliveryVersion);
+      const revision = readPositiveSafeInteger(decoded.revision);
       const certificate = readIdentifier(decoded.certificate, MAX_DELEGATION_CERTIFICATE_CHARS);
       return hasExactKeys(decoded, SECRETS_KEYS) &&
-        deliveryVersion !== null &&
-        deliveryVersion <= MAX_SECRET_DELIVERY_VERSION &&
+        revision !== null &&
+        revision <= MAX_SECRET_DELIVERY_REVISION &&
         certificate !== null &&
         isCanonicalBase64UrlBytes(decoded.signature, ML_DSA_87_SIGNATURE_BYTES) &&
         isCanonicalBase64UrlBytesWithin(
@@ -544,7 +555,7 @@ export function parseDaemonControlServerMessage(raw: unknown): DaemonControlServ
           SECRET_DELIVERY_MAX_BYTES,
         )
         ? createDaemonControlSecretsMessage(
-            deliveryVersion,
+            revision,
             decoded.sealed,
             certificate,
             decoded.signature,
@@ -573,18 +584,23 @@ export function parseDaemonControlDaemonMessage(raw: unknown): DaemonControlDaem
     return hasExactKeys(decoded, SECRET_KEY_KEYS) &&
       isCanonicalBase64UrlBytes(decoded.publicKey, ML_KEM_1024_ENCAPSULATION_KEY_BYTES) &&
       isCanonicalBase64UrlBytes(decoded.signature, ML_DSA_87_SIGNATURE_BYTES) &&
-      isCanonicalBase64UrlBytes(decoded.p256Signature, P256_SIGNATURE_BYTES)
+      isCanonicalBase64UrlBytes(decoded.p256Signature, P256_SIGNATURE_BYTES) &&
+      isCanonicalBase64UrlBytes(decoded.challenge, SECRET_DELIVERY_CHALLENGE_BYTES)
       ? createDaemonControlSecretKeyMessage(
           decoded.publicKey,
           decoded.signature,
           decoded.p256Signature,
+          decoded.challenge,
         )
       : null;
   }
-  if (decoded.type === 'secrets_applied') {
-    const deliveryVersion = readPositiveSafeInteger(decoded.deliveryVersion);
-    return hasExactKeys(decoded, SECRETS_APPLIED_KEYS) && deliveryVersion !== null
-      ? createDaemonControlSecretsAppliedMessage(deliveryVersion)
+  if (decoded.type === 'secrets_held') {
+    const revision = readNonNegativeSafeInteger(decoded.revision);
+    return hasExactKeys(decoded, SECRETS_HELD_KEYS) &&
+      revision !== null &&
+      revision <= MAX_SECRET_DELIVERY_REVISION &&
+      isCanonicalBase64UrlBytes(decoded.challenge, SECRET_DELIVERY_CHALLENGE_BYTES)
+      ? createDaemonControlSecretsHeldMessage(revision, decoded.challenge)
       : null;
   }
   if (decoded.type !== 'command_ack') {
@@ -850,7 +866,7 @@ export function createDaemonControlCommandAckMessage(
 }
 
 export function createDaemonControlSecretsMessage(
-  deliveryVersion: number,
+  revision: number,
   sealed: string,
   certificate: string,
   signature: string,
@@ -858,7 +874,7 @@ export function createDaemonControlSecretsMessage(
   return {
     type: 'secrets',
     version: DAEMON_CONTROL_PROTOCOL_VERSION,
-    deliveryVersion,
+    revision,
     sealed,
     certificate,
     signature,
@@ -869,6 +885,7 @@ export function createDaemonControlSecretKeyMessage(
   publicKey: string,
   signature: string,
   p256Signature: string,
+  challenge: string,
 ): DaemonControlSecretKeyMessage {
   return {
     type: 'secret_key',
@@ -876,13 +893,15 @@ export function createDaemonControlSecretKeyMessage(
     publicKey,
     signature,
     p256Signature,
+    challenge,
   };
 }
 
-export function createDaemonControlSecretsAppliedMessage(
-  deliveryVersion: number,
-): DaemonControlSecretsAppliedMessage {
-  return { type: 'secrets_applied', version: DAEMON_CONTROL_PROTOCOL_VERSION, deliveryVersion };
+export function createDaemonControlSecretsHeldMessage(
+  revision: number,
+  challenge: string,
+): DaemonControlSecretsHeldMessage {
+  return { type: 'secrets_held', version: DAEMON_CONTROL_PROTOCOL_VERSION, revision, challenge };
 }
 
 export function encodeDaemonControlMessage(

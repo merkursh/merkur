@@ -17,6 +17,8 @@ export const USER_AUTHORIZATION_PUBLIC_KEY_BYTES = 2_592;
 export const USER_AUTHORIZATION_SIGNATURE_BYTES = 4_627;
 export const USER_AUTHORIZATION_HASH_BYTES = 64;
 export const USER_AUTHORIZATION_NONCE_BYTES = 32;
+/** The challenge a daemon holds for its next secret delivery (`merkur-e2e`'s `secret_delivery`). */
+export const SECRET_DELIVERY_CHALLENGE_BYTES = 32;
 export const USER_DELEGATION_LIFETIME_MS = 30 * 24 * 60 * 60 * 1_000;
 export const USER_ROOT_INITIAL_EPOCH = 1;
 
@@ -507,37 +509,39 @@ export function verifiedSecretDeliveryKey(
   }
 }
 
-/** Seals `plaintext` to a verified delivery key, for that daemon and delivery version. */
+/**
+ * Seals `plaintext` to a verified delivery key, for that daemon and the
+ * challenge it holds: the daemon opens it only while it still holds that
+ * challenge.
+ */
 export function sealSecretDelivery(
   deliveryKey: Uint8Array,
   daemonId: string,
-  version: number,
+  challenge: Uint8Array,
   plaintext: Uint8Array,
 ): Uint8Array {
   const randomness = crypto.getRandomValues(new Uint8Array(32));
-  return e2eWasm().sealSecretDelivery(deliveryKey, daemonId, version, plaintext, randomness);
+  return e2eWasm().sealSecretDelivery(deliveryKey, daemonId, challenge, plaintext, randomness);
 }
 
 /**
- * The delivery a delegate signs: `len||daemon id || u64be(version) ||
+ * The delivery a delegate signs: `len||daemon id || challenge ||
  * SHA-512(sealed)`, so the signature covers exactly one delivery, to one box,
- * at one version.
+ * under one challenge.
  */
 function secretDeliveryAuthorizationMessage(
   daemonId: string,
-  version: number,
+  challenge: Uint8Array,
   sealed: Uint8Array,
 ): Uint8Array {
   requireId(daemonId, 'daemon id');
-  if (!Number.isSafeInteger(version) || version < 1) {
-    throw new Error('secret delivery version must be a positive integer');
+  if (challenge.byteLength !== SECRET_DELIVERY_CHALLENGE_BYTES) {
+    throw new Error('secret delivery challenge must be 32 bytes');
   }
   const id = TEXT_ENCODER.encode(daemonId);
-  const header = new Uint8Array(16);
-  const view = new DataView(header.buffer);
-  view.setBigUint64(0, BigInt(id.byteLength));
-  view.setBigUint64(8, BigInt(version));
-  return concatBytes(header.subarray(0, 8), id, header.subarray(8), e2eWasm().sha512(sealed));
+  const length = new Uint8Array(8);
+  new DataView(length.buffer).setBigUint64(0, BigInt(id.byteLength));
+  return concatBytes(length, id, challenge, e2eWasm().sha512(sealed));
 }
 
 /** How a browser vouches for a delivery: its delegation, and its delegate's signature. */
@@ -551,13 +555,13 @@ export interface SecretDeliveryAuthorization {
 export function signSecretDelivery(
   delegateKey: MlDsa87SigningKey,
   daemonId: string,
-  version: number,
+  challenge: Uint8Array,
   sealed: Uint8Array,
   signingEntropy?: Uint8Array,
 ): string {
   return encodeBase64Url(
     signBytes(
-      secretDeliveryAuthorizationMessage(daemonId, version, sealed),
+      secretDeliveryAuthorizationMessage(daemonId, challenge, sealed),
       delegateKey,
       SECRET_DELIVERY_AUTHORIZATION_CONTEXT,
       signingEntropy,
@@ -574,7 +578,11 @@ export function signSecretDelivery(
  */
 export function verifySecretDeliveryAuthorization(
   authorization: SecretDeliveryAuthorization,
-  delivery: { readonly daemonId: string; readonly version: number; readonly sealed: Uint8Array },
+  delivery: {
+    readonly daemonId: string;
+    readonly challenge: Uint8Array;
+    readonly sealed: Uint8Array;
+  },
   authority: {
     readonly rootPublicKey: Uint8Array;
     readonly userId: string;
@@ -609,7 +617,7 @@ export function verifySecretDeliveryAuthorization(
         'delegate public key',
       ),
       SECRET_DELIVERY_AUTHORIZATION_CONTEXT,
-      secretDeliveryAuthorizationMessage(delivery.daemonId, delivery.version, delivery.sealed),
+      secretDeliveryAuthorizationMessage(delivery.daemonId, delivery.challenge, delivery.sealed),
       requireBase64Url(authorization.signature, USER_AUTHORIZATION_SIGNATURE_BYTES, 'signature'),
     );
   } catch (error) {

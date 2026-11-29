@@ -133,6 +133,8 @@ export const THEORIES = new Map([
       'apps/daemon/src/cli/identity-seal.ts',
       'apps/daemon/src/services/daemon-secrets.ts',
       'apps/web/src/app/box-deliveries.ts',
+      'apps/web/src/app/box-list.ts',
+      'apps/web/src/app/secret-profiles.ts',
       'packages/e2e-wasm/src/authorization.rs',
       'packages/merkur-e2e/src/secret_delivery.rs',
       'packages/shared/src/user-authorization.ts',

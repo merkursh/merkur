@@ -27,12 +27,18 @@ const LINK_SERVER_TIME_MAX_AGE_MS = 20_000;
  */
 export type DaemonLinkApprovalOutcome = 'approved' | 'machine_limit_reached' | 'failed';
 
+/** The machine an approval bound: its daemon id and its identity's key commitment. */
+export interface ApprovedDaemon {
+  readonly daemonId: string;
+  readonly identity: string;
+}
+
 export async function approvePermanentDaemonLink(
   account: ActiveBrowserAccount,
   code: string,
   password: string,
   signal?: AbortSignal,
-): Promise<string> {
+): Promise<ApprovedDaemon> {
   const parsedCode = parseDaemonLinkCode(code.trim());
   let rootSeed: Uint8Array | null = null;
   let rootPublicKey: Uint8Array | null = null;
@@ -107,8 +113,12 @@ export async function approvePermanentDaemonLink(
         approval,
         signal,
       );
-      // The machine this approval bound, by the id its root-signed binding names.
-      return current.claim.daemonId;
+      // The machine this approval bound, by the id and identity its
+      // root-signed binding names.
+      return {
+        daemonId: current.claim.daemonId,
+        identity: current.claim.daemonIdentityKeyCommitment,
+      };
     } finally {
       rootKey.free();
       rootKeyPublicKey.fill(0);

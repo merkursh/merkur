@@ -10,6 +10,7 @@ import {
   decodeUserAuthorizationBytes,
   deriveUserAuthorizationSigningKey,
   type MlDsa87SigningKey,
+  SECRET_DELIVERY_CHALLENGE_BYTES,
   type SecretDeliveryAuthorization,
   sealSecretDelivery,
   serializeUserDelegationCertificate,
@@ -20,7 +21,7 @@ import {
 
 import type { SecretDelivery } from '../api';
 import { type ActiveBrowserAccount, unlockActiveBrowserDelegation } from '../auth/account-workflow';
-import { encodeBase64Url } from '../auth/encoding';
+import { decodeBase64UrlExact, encodeBase64Url } from '../auth/encoding';
 
 /**
  * What a box is sent: one delivery holds everything, the environment of the
@@ -47,9 +48,14 @@ export interface DeliveryContents {
   readonly connections: BoxConnections;
 }
 
-/** The boxes a delivery can reach, and the delivery keys that verified in this browser. */
+/**
+ * The boxes the server shows, which of them are on the account's sealed box
+ * list under the identity shown (`listed`, the only ones a delivery reaches),
+ * and the delivery keys that verified in this browser for those.
+ */
 export interface DeliveryTargets {
   readonly boxes: readonly SecretBox[];
+  readonly listed: ReadonlySet<string>;
   readonly keys: ReadonlyMap<string, Uint8Array>;
 }
 
@@ -78,13 +84,15 @@ export function receivesDelivery(contents: DeliveryContents, deviceId: string): 
 }
 
 /**
- * The delivery keys that verify against the account root: each box's identity
- * bound by the root, and the key that identity announced. A key that does not
- * verify is left out, so nothing is ever sealed to it.
+ * The delivery keys that verify against the account root, for the boxes on
+ * the box list (`listed`): each box's identity bound by the root, and the key
+ * that identity announced. A key that does not verify is left out, so nothing
+ * is ever sealed to it.
  */
 export function verifiedDeliveryKeys(
   account: ActiveBrowserAccount,
   boxes: readonly SecretBox[],
+  listed: ReadonlySet<string>,
 ): Map<string, Uint8Array> {
   const userId = account.session.userId;
   const rootPublicKey = decodeUserAuthorizationBytes(
@@ -94,7 +102,7 @@ export function verifiedDeliveryKeys(
   );
   const keys = new Map<string, Uint8Array>();
   for (const box of boxes) {
-    if (box.deliveryKey === null) continue;
+    if (box.deliveryKey === null || !listed.has(box.deviceId)) continue;
     const key = verifiedSecretDeliveryKey(
       {
         daemonId: box.deviceId,
@@ -117,7 +125,7 @@ export function verifiedDeliveryKeys(
 /** Signs one sealed delivery as this browser's delegate. */
 export type DeliverySigner = (
   deviceId: string,
-  version: number,
+  challenge: Uint8Array,
   sealed: Uint8Array,
 ) => SecretDeliveryAuthorization;
 
@@ -137,9 +145,9 @@ export async function withDeliverySigner<T>(
     key = deriveUserAuthorizationSigningKey(unlocked.delegateSeed);
     const signingKey = key;
     const certificate = serializeUserDelegationCertificate(unlocked.certificate);
-    return await use((deviceId, version, sealed) => ({
+    return await use((deviceId, challenge, sealed) => ({
       certificate,
-      signature: signSecretDelivery(signingKey, deviceId, version, sealed),
+      signature: signSecretDelivery(signingKey, deviceId, challenge, sealed),
     }));
   } finally {
     key?.free();
@@ -150,9 +158,10 @@ export async function withDeliverySigner<T>(
 
 /**
  * The deliveries that bring each of `deviceIds` to `contents`, sealed to the
- * box for the version after the one it holds; `null` when one of them
- * announced a key that does not verify here. A box whose daemon has announced
- * no key yet is left out: it is sealed its delivery once its key arrives
+ * box under the challenge its daemon holds, as its next revision; `null` when
+ * one of them announced a key that does not verify here. A box off the box
+ * list is never sealed to. A box whose daemon has announced no key or
+ * challenge yet is left out: it is sealed its delivery once they arrive
  * (`waitingBoxes`).
  */
 export function sealDeliveries(
@@ -163,19 +172,26 @@ export function sealDeliveries(
 ): SecretDelivery[] | null {
   const deliveries: SecretDelivery[] = [];
   for (const deviceId of deviceIds) {
+    if (!targets.listed.has(deviceId)) continue;
     const box = targets.boxes.find((candidate) => candidate.deviceId === deviceId);
-    if (box === undefined || box.deliveryKey === null) continue;
+    if (box === undefined || box.deliveryKey === null || box.challenge === null) continue;
     const key = targets.keys.get(deviceId);
     if (key === undefined) return null;
-    const version = box.deliveryVersion + 1;
+    const revision = box.deliveryRevision + 1;
+    const challenge = decodeBase64UrlExact(
+      box.challenge,
+      SECRET_DELIVERY_CHALLENGE_BYTES,
+      'delivery challenge',
+    );
     const plaintext = encodeBoxDelivery(composeBoxDelivery(contents, deviceId));
     try {
-      const sealed = sealSecretDelivery(key, deviceId, version, plaintext);
+      const sealed = sealSecretDelivery(key, deviceId, challenge, plaintext);
       deliveries.push({
         deviceId,
-        version,
+        revision,
+        challenge: box.challenge,
         sealed: encodeBase64Url(sealed),
-        ...sign(deviceId, version, sealed),
+        ...sign(deviceId, challenge, sealed),
       });
     } finally {
       plaintext.fill(0);
@@ -184,22 +200,38 @@ export function sealDeliveries(
   return deliveries;
 }
 
-/** Every box of the account, for a write that changes what all of them hold. */
+/** Every box on the account's box list, for a write that changes what all of them hold. */
 export function everyBox(targets: DeliveryTargets): string[] {
-  return targets.boxes.map((box) => box.deviceId);
+  return targets.boxes.filter((box) => targets.listed.has(box.deviceId)).map((box) => box.deviceId);
 }
 
 /**
- * The boxes whose key verified here but that were never sealed anything, and
- * that `contents` gives something: a box linked before its daemon announced a
- * key, or created after the account connected a subscription.
+ * Whether `box` has to be sealed its delivery again by whichever browser hears
+ * of it: it was never sealed anything, or the delivery it was sent was sealed
+ * under a challenge its daemon has since replaced (a lost record, or a write
+ * that raced its last apply), so it will never open there.
+ */
+export function needsDelivery(box: SecretBox): boolean {
+  if (box.challenge === null) return false;
+  return (
+    box.deliveryRevision === 0 ||
+    (box.deliveryRevision > box.appliedRevision && box.deliveryChallenge !== box.challenge)
+  );
+}
+
+/**
+ * The boxes on the box list whose key verified here, that `contents` gives
+ * something, and that need a delivery sealed (`needsDelivery`): a box linked
+ * before its daemon announced a key, created after the account connected a
+ * subscription, or whose last delivery went stale.
  */
 export function waitingBoxes(targets: DeliveryTargets, contents: DeliveryContents): string[] {
   return targets.boxes
     .filter(
       (box) =>
-        box.deliveryVersion === 0 &&
+        targets.listed.has(box.deviceId) &&
         targets.keys.has(box.deviceId) &&
+        needsDelivery(box) &&
         receivesDelivery(contents, box.deviceId),
     )
     .map((box) => box.deviceId);

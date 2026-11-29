@@ -105,10 +105,12 @@ fn execute(
             )
             .map_err(std::io::Error::from)?;
         }
-        ["open-secrets", daemon_id, version] => {
-            let version: u64 = version
-                .parse()
-                .map_err(|_not_a_version| SealError::InvalidMaterial)?;
+        ["open-secrets", daemon_id, challenge] => {
+            let challenge: [u8; merkur_e2e::SECRET_DELIVERY_CHALLENGE_BYTES] = URL_SAFE_NO_PAD
+                .decode(challenge)
+                .map_err(|_not_base64url| SealError::InvalidMaterial)?
+                .try_into()
+                .map_err(|_wrong_length| SealError::InvalidMaterial)?;
             let mut bytes = Zeroizing::new(Vec::new());
             input
                 .take(OPEN_SECRETS_INPUT_MAX_BYTES as u64 + 1)
@@ -124,7 +126,7 @@ fn execute(
             let custody = identity_seal::open(&request.seal)?;
             let key = delivery_key(&*custody)?;
             let plaintext = key
-                .open(&sealed, daemon_id, version)
+                .open(&sealed, daemon_id, &challenge)
                 .map_err(|_unopened| SealError::Crypto)?;
             // Written from the wiped buffer itself: a `json!` value would hold an unwiped copy.
             // base64url needs no JSON escaping.
@@ -210,10 +212,11 @@ mod tests {
             &bytes(&announced["p256Signature"]),
         )
         .expect("the identity vouches for its delivery key");
+        let challenge = [7; merkur_e2e::SECRET_DELIVERY_CHALLENGE_BYTES];
         let sealed = merkur_e2e::seal_secret_delivery(
             &bytes(&announced["publicKey"]),
             "daemon-1",
-            7,
+            &challenge,
             b"[]",
             [4; 32],
         )
@@ -225,22 +228,32 @@ mod tests {
         .unwrap();
         let mut opened = Vec::new();
         execute(
-            &["open-secrets".into(), "daemon-1".into(), "7".into()],
+            &[
+                "open-secrets".into(),
+                "daemon-1".into(),
+                URL_SAFE_NO_PAD.encode(challenge),
+            ],
             &mut request.as_slice(),
             &mut opened,
         )
         .unwrap();
         let opened: serde_json::Value = serde_json::from_slice(&opened).unwrap();
         assert_eq!(bytes(&opened["plaintext"]), b"[]");
-        for replayed in ["6", "8"] {
+        let mut next = challenge;
+        next[0] ^= 1;
+        for other in [
+            URL_SAFE_NO_PAD.encode(next),
+            URL_SAFE_NO_PAD.encode([7; 31]),
+            "7".into(),
+        ] {
             assert!(
                 execute(
-                    &["open-secrets".into(), "daemon-1".into(), replayed.into()],
+                    &["open-secrets".into(), "daemon-1".into(), other],
                     &mut request.as_slice(),
                     &mut Vec::new()
                 )
                 .is_err(),
-                "a delivery opens only under its own version"
+                "a delivery opens only under its own challenge"
             );
         }
         for refused in [

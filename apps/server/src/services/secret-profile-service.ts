@@ -1,5 +1,6 @@
 import {
   MAX_SECRET_PROFILES,
+  type SealedBoxList,
   type SecretBox,
   type SecretDelivery,
   type SecretProfileListResponse,
@@ -29,9 +30,11 @@ import {
  * the browser under a key derived from the account root; a delivery is sealed
  * in the browser to one box's delivery key, which that box's identity
  * announced and the browser checked against the binding the root signed.
- * What the server decides is order: a profile's `version` and each box's
- * delivery version move by exactly one per write, and a write lands whole or
- * not at all, so two browsers cannot overwrite each other unseen.
+ * Which boxes the account's deliveries may reach is sealed the same way, in
+ * the box list. What the server decides is order: a profile's and the box
+ * list's `version` and each box's delivery revision move by exactly one per
+ * write, and a write lands whole or not at all, so two browsers cannot
+ * overwrite each other unseen.
  */
 
 export class SecretProfileNotFoundError extends Data.TaggedError('SecretProfileNotFoundError')<{
@@ -39,11 +42,11 @@ export class SecretProfileNotFoundError extends Data.TaggedError('SecretProfileN
 }> {}
 
 /**
- * The write was based on a profile version that has moved on, or names a
- * profile id already taken. The browser reads again and seals again.
+ * The write was based on a profile or box-list version that has moved on, or
+ * names a profile id already taken. The browser reads again and seals again.
  */
 export class SecretProfileConflictError extends Data.TaggedError('SecretProfileConflictError')<{
-  readonly reason: 'profile_version' | 'profile_exists';
+  readonly reason: 'profile_version' | 'profile_exists' | 'box_list_version';
 }> {}
 
 export class SecretProfileLimitError extends Data.TaggedError('SecretProfileLimitError')<{
@@ -78,12 +81,14 @@ export interface SecretProfileService {
     profile: SecretProfileWrite,
   ): Effect.Effect<void, WriteError>;
   /**
-   * Writes the next version of each profile in `profiles` and each delivery,
-   * in one transaction: every one or none.
+   * Writes the next version of each profile in `profiles`, of the box list
+   * when `boxList` is not null, and each delivery, in one transaction: every
+   * one or none.
    */
   write(
     browser: WritingBrowser,
     profiles: readonly SecretProfileVersionWrite[],
+    boxList: SealedBoxList | null,
     deliveries: readonly SecretDelivery[],
   ): Effect.Effect<void, WriteError>;
   /** Deletes the profile, with the deliveries that clear the boxes it reached. */
@@ -156,7 +161,7 @@ export function createSecretProfileService(
 
   return {
     list: Effect.fn('SecretProfileService.list')(function* (userId: string) {
-      const [profiles, boxes] = yield* Effect.tryPromise({
+      const [profiles, boxes, account] = yield* Effect.tryPromise({
         try: () =>
           Promise.all([
             db
@@ -176,13 +181,20 @@ export function createSecretProfileService(
                 'secret_key',
                 'secret_key_signature',
                 'secret_key_p256_signature',
-                'secret_delivery_version',
-                'secret_applied_version',
+                'secret_challenge',
+                'secret_delivery_revision',
+                'secret_delivery_challenge',
+                'secret_applied_revision',
               ])
               .where('user_id', '=', userId)
               .where('box_id', 'is not', null)
               .orderBy('name', 'asc')
               .execute(),
+            db
+              .selectFrom('users')
+              .select(['box_list_version', 'box_list_nonce', 'box_list_ciphertext'])
+              .where('id', '=', userId)
+              .executeTakeFirst(),
           ]),
         catch: infrastructureError('secret-profiles', 'list'),
       });
@@ -215,11 +227,24 @@ export function createSecretProfileService(
                           signature: row.secret_key_signature,
                           p256Signature: row.secret_key_p256_signature,
                         },
-                  deliveryVersion: row.secret_delivery_version,
-                  appliedVersion: row.secret_applied_version,
+                  challenge: row.secret_challenge,
+                  deliveryRevision: row.secret_delivery_revision,
+                  deliveryChallenge: row.secret_delivery_challenge,
+                  appliedRevision: row.secret_applied_revision,
                 },
               ],
         ),
+        boxList:
+          account === undefined ||
+          account.box_list_version < 1 ||
+          account.box_list_nonce === null ||
+          account.box_list_ciphertext === null
+            ? null
+            : {
+                version: account.box_list_version,
+                nonce: account.box_list_nonce,
+                ciphertext: account.box_list_ciphertext,
+              },
       };
     }),
 
@@ -263,11 +288,25 @@ export function createSecretProfileService(
     write: Effect.fn('SecretProfileService.write')(function* (
       browser: WritingBrowser,
       profiles: readonly SecretProfileVersionWrite[],
+      boxList: SealedBoxList | null,
       deliveries: readonly SecretDelivery[],
     ) {
       const { userId } = browser;
       const now = yield* Clock.currentTimeMillis;
       yield* transaction('write', async (trx) => {
+        if (boxList !== null) {
+          const written = await trx
+            .updateTable('users')
+            .set({
+              box_list_version: boxList.version,
+              box_list_nonce: boxList.nonce,
+              box_list_ciphertext: boxList.ciphertext,
+            })
+            .where('id', '=', userId)
+            .where('box_list_version', '=', boxList.version - 1)
+            .executeTakeFirst();
+          if (Number(written.numUpdatedRows) !== 1) conflict('box_list_version');
+        }
         if (new Set(profiles.map((profile) => profile.id)).size !== profiles.length) {
           conflict('profile_version');
         }

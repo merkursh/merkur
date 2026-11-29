@@ -143,7 +143,8 @@ import {
 } from './navigation';
 import { createNotificationDestination } from './notification-destination';
 import {
-  addBoxToProfile,
+  addLinkedBox,
+  canListBoxes,
   deliverToWaitingBoxes,
   removeBoxFromProfiles,
   type SecretProfilesSource,
@@ -1018,6 +1019,12 @@ export function createAppController(): AppController {
       const currentAccount = account();
       if (currentAccount === null) return false;
       try {
+        // Only a browser that can seal the box list may make a box: one made
+        // anywhere else would never be sealed anything.
+        if (!(await canListBoxes(secretProfiles, new AbortController().signal))) {
+          logger.warn('box_create_locked', { boxId });
+          return false;
+        }
         // The box host seals the code to this browser's request, made only to
         // a host key the pinned authority certified, so the server that relays
         // it never holds a code it could answer with a key of its own.
@@ -1041,20 +1048,17 @@ export function createAppController(): AppController {
         }
         // The box's daemon is already polling for this approval; until it
         // lands, the container exists but is not a device.
-        const daemonId = await approvePermanentDaemonLink(currentAccount, linkCode, password);
-        if (secretProfileId !== null) {
-          // Sealed into the profile as one of its recipients: the box receives
-          // it once its daemon announces its key, from whichever browser of the
-          // account hears that first.
-          await addBoxToProfile(
-            secretProfiles,
-            secretProfileId,
-            daemonId,
-            new AbortController().signal,
-          ).catch((error) => {
-            logger.warn('box_secret_profile_failed', { boxId, error: String(error) });
-          });
-        }
+        const approved = await approvePermanentDaemonLink(currentAccount, linkCode, password);
+        // Sealed onto the box list, and into the profile as one of its
+        // recipients: the box receives its delivery once its daemon announces
+        // its key, from whichever browser of the account hears that first. A
+        // box off the list is never sealed anything.
+        await addLinkedBox(
+          secretProfiles,
+          { deviceId: approved.daemonId, identity: approved.identity },
+          secretProfileId,
+          new AbortController().signal,
+        );
         // The new row arrives on the live stream as an `added` delta, in this
         // tab and every other one; nothing here needs to refetch.
         return true;
@@ -1906,8 +1910,9 @@ export function createAppController(): AppController {
   async function onDeviceRemove(device: Device): Promise<void> {
     const token = accessToken();
     if (token === null) return;
-    // Out of every secret profile first: its binding outlives the unlink, and
-    // only the sealed recipients keep a later save from sealing to it.
+    // Off the box list and out of every secret profile first: its binding
+    // outlives the unlink, and only those sealed records keep a later write
+    // from sealing to it.
     const removedFromProfiles = await removeBoxFromProfiles(
       secretProfiles,
       device.id,

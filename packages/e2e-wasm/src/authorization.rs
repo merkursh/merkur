@@ -148,12 +148,12 @@ pub fn verify_secret_delivery_key(
 }
 
 /// Seals a box's environment to its daemon's verified delivery key, for that
-/// daemon and that delivery version. `randomness` is 32 fresh bytes, wiped.
+/// daemon and the challenge it announced. `randomness` is 32 fresh bytes, wiped.
 #[wasm_bindgen(js_name = sealSecretDelivery)]
 pub fn seal_secret_delivery(
     encapsulation_key: &[u8],
     daemon_id: &str,
-    version: u32,
+    challenge: &[u8],
     plaintext: &[u8],
     randomness: &mut [u8],
 ) -> Result<Vec<u8>, JsError> {
@@ -162,10 +162,14 @@ pub fn seal_secret_delivery(
     let randomness = Zeroizing::new(copied.map_err(|_wrong_length| {
         JsError::new("secret delivery randomness must be exactly 32 bytes")
     })?);
+    let challenge: &[u8; merkur_e2e::SECRET_DELIVERY_CHALLENGE_BYTES] =
+        challenge.try_into().map_err(|_wrong_length| {
+            JsError::new("secret delivery challenge must be exactly 32 bytes")
+        })?;
     merkur_e2e::seal_secret_delivery(
         encapsulation_key,
         daemon_id,
-        u64::from(version),
+        challenge,
         plaintext,
         *randomness,
     )

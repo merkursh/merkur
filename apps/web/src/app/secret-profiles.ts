@@ -37,6 +37,16 @@ import {
   waitingBoxes,
   withDeliverySigner,
 } from './box-deliveries';
+import {
+  type BoxList,
+  type BoxListEntry,
+  boundIdentity,
+  listedBoxes,
+  openBoxList,
+  sealBoxList,
+  withBox,
+  withoutBox,
+} from './box-list';
 import { boxConnectionsOf, type OpenedConnection, openConnection } from './connection-records';
 
 const logger = createLogger('secret-profiles');
@@ -120,6 +130,13 @@ interface SecretState extends DeliveryTargets {
   readonly view: SecretProfilesView;
   readonly vaultKey: CryptoKey | null;
   readonly userId: string;
+  /**
+   * The account's box list as it opened here; `null` when the browser holds
+   * no vault key or the record does not open, so no box is listed.
+   */
+  readonly boxList: BoxList | null;
+  /** Whether the account has no box list record at all. */
+  readonly boxListAbsent: boolean;
 }
 
 /** The account's state every delivery is composed from: its profiles and its connections. */
@@ -211,14 +228,14 @@ async function openProfile(
 
 /** Where a box stands, from what it receives and holds and whether its key verified here. */
 export function secretBoxStatus(
-  box: Pick<SecretBox, 'deliveryVersion' | 'appliedVersion'>,
+  box: Pick<SecretBox, 'deliveryRevision' | 'appliedRevision' | 'challenge'>,
   profileId: string | null,
   keyed: boolean,
 ): SecretBoxStatus {
-  if (profileId === null && box.deliveryVersion === box.appliedVersion) return 'none';
-  if (!keyed) return 'waiting-for-box';
-  if (profileId !== null && box.deliveryVersion === 0) return 'waiting-for-box';
-  return box.appliedVersion >= box.deliveryVersion ? 'synced' : 'sending';
+  if (profileId === null && box.deliveryRevision === box.appliedRevision) return 'none';
+  if (!keyed || box.challenge === null) return 'waiting-for-box';
+  if (profileId !== null && box.deliveryRevision === 0) return 'waiting-for-box';
+  return box.appliedRevision >= box.deliveryRevision ? 'synced' : 'sending';
 }
 
 /** Reads the account's secrets and opens what this browser can. */
@@ -229,7 +246,15 @@ async function readSecretState(
   const userId = account.session.userId;
   const vaultKey = await loadSecretVaultKey(userId);
   await loadE2eWasmModule();
-  const keys = verifiedDeliveryKeys(account, list.boxes);
+  const boxList = vaultKey === null ? null : await openBoxList(vaultKey, userId, list.boxList);
+  if (vaultKey !== null && boxList === null) {
+    logger.warn('secret_box_list_unreadable', {});
+  }
+  if (list.boxList !== null && boxList !== null) markBoxListSeen(userId);
+  // Only a box on the sealed list, under the identity its binding names, is
+  // one of the account's boxes here; any other the server shows is left out.
+  const listed = listedBoxes(account, boxList, list.boxes);
+  const keys = verifiedDeliveryKeys(account, list.boxes, listed);
   const opened =
     vaultKey === null
       ? []
@@ -240,21 +265,26 @@ async function readSecretState(
       locked: vaultKey === null,
       profiles,
       unreadable: vaultKey === null ? 0 : list.profiles.length - profiles.length,
-      boxes: list.boxes.map((box) => {
-        const profileId = profileOf(profiles, box.deviceId)?.id ?? null;
-        return {
-          deviceId: box.deviceId,
-          name: box.name,
-          profileId,
-          status: secretBoxStatus(box, profileId, keys.has(box.deviceId)),
-        };
-      }),
+      boxes: list.boxes
+        .filter((box) => listed.has(box.deviceId))
+        .map((box) => {
+          const profileId = profileOf(profiles, box.deviceId)?.id ?? null;
+          return {
+            deviceId: box.deviceId,
+            name: box.name,
+            profileId,
+            status: secretBoxStatus(box, profileId, keys.has(box.deviceId)),
+          };
+        }),
     },
     account,
     storedProfiles: list.profiles.length,
     vaultKey,
     userId,
+    boxList,
+    boxListAbsent: list.boxList === null,
     boxes: list.boxes,
+    listed,
     keys,
   };
 }
@@ -344,18 +374,86 @@ export async function readDeliveryState(
   };
 }
 
+/** How many times a write that lost a compare-and-set to another browser is read and sealed again. */
+const BOX_LIST_WRITE_ATTEMPTS = 3;
+
+function boxListSeenKey(userId: string): string {
+  return `merkur-box-list-seen:${userId}`;
+}
+
 /**
- * Seals what each box is sent to every box that has never been sealed
- * anything, once its key verifies and the account gives it something: a box
- * added to a profile before its daemon announced a key, or one created while
- * the account had a connection. Any browser of the account may do it; the
- * delivery version makes a second browser's attempt a refused duplicate.
+ * Whether this browser has opened a box list for the account before: once it
+ * has, an absent list is a list the server dropped, never one to adopt.
+ */
+function boxListSeen(userId: string): boolean {
+  try {
+    return globalThis.localStorage?.getItem(boxListSeenKey(userId)) === '1';
+  } catch (error) {
+    // Storage this browser refuses (a `SecurityError`) holds nothing.
+    if (error instanceof DOMException) return false;
+    throw error;
+  }
+}
+
+function markBoxListSeen(userId: string): void {
+  try {
+    globalThis.localStorage?.setItem(boxListSeenKey(userId), '1');
+  } catch (error) {
+    // Refused or full storage (`SecurityError`, `QuotaExceededError`) loses the
+    // mark; adoption then rests on the server alone.
+    if (!(error instanceof DOMException)) throw error;
+    logger.warn('secret_box_list_mark_lost', { error: error.name });
+  }
+}
+
+/**
+ * The one-time adoption of the boxes an account had before its box list
+ * existed: where the account has no list record and this browser never saw
+ * one, every box whose root binding verifies here, and whose id the server
+ * shows once, goes on a new one. Removed once the accounts that had boxes hold
+ * a list; from then on an absent list is an empty one. Answers whether it
+ * wrote one, so the caller reads again.
+ */
+async function adoptBoxes(
+  source: Pick<SecretProfilesSource, 'authorize'>,
+  state: SecretState,
+  signal: AbortSignal,
+): Promise<boolean> {
+  if (!state.boxListAbsent || state.vaultKey === null || boxListSeen(state.userId)) return false;
+  const shown = new Map<string, number>();
+  for (const box of state.boxes) shown.set(box.deviceId, (shown.get(box.deviceId) ?? 0) + 1);
+  const boxes = state.boxes.flatMap((box): BoxListEntry[] => {
+    const identity = shown.get(box.deviceId) === 1 ? boundIdentity(state.account, box) : null;
+    return identity === null ? [] : [{ deviceId: box.deviceId, identity }];
+  });
+  const sealed = await sealBoxList(state.vaultKey, state.userId, 1, boxes);
+  try {
+    await source.authorize(signal, (token) => writeSecretProfiles(token, [], sealed, [], signal));
+    logger.info('secret_box_list_adopted', { boxes: boxes.length });
+  } catch (error) {
+    // Another browser adopted first: its list is the one to read.
+    if (!isApiError(error) || error.code !== 'secret_profile_stale') throw error;
+  }
+  return true;
+}
+
+/**
+ * Seals what each box is sent to every box on the box list that needs it,
+ * once its key verifies and the account gives it something: a box added to a
+ * profile before its daemon announced a key, one created while the account
+ * had a connection, or one whose last delivery was sealed under a challenge
+ * its daemon has replaced. Any browser of the account may do it; the delivery
+ * revision makes a second browser's attempt a refused duplicate.
  */
 export async function deliverToWaitingBoxes(
   source: Pick<SecretProfilesSource, 'account' | 'authorize'>,
   signal: AbortSignal,
 ): Promise<void> {
-  const state = await readDeliveryState(source, signal);
+  const first = await readDeliveryState(source, signal);
+  if (first === null || first.vaultKey === null) return;
+  const state = (await adoptBoxes(source, first, signal))
+    ? await readDeliveryState(source, signal)
+    : first;
   if (state === null || state.vaultKey === null) return;
   const contents = contentsOf(state, state.view.profiles);
   if (contents === null) {
@@ -369,35 +467,88 @@ export async function deliverToWaitingBoxes(
     sealDeliveries(state, sign, waiting, contents),
   );
   if (deliveries === null || deliveries.length === 0) return;
-  await source.authorize(signal, (token) => writeSecretProfiles(token, [], deliveries, signal));
+  await source.authorize(signal, (token) =>
+    writeSecretProfiles(token, [], null, deliveries, signal),
+  );
+}
+
+/** Whether this browser can open, and so write, the account's box list. */
+export async function canListBoxes(
+  source: Pick<SecretProfilesSource, 'account' | 'authorize'>,
+  signal: AbortSignal,
+): Promise<boolean> {
+  const state = await readState(source, signal);
+  return state !== null && state.vaultKey !== null && state.boxList !== null;
 }
 
 /**
- * Adds a box that has just been linked to `profileId`'s recipients, sealed in
- * the profile, so the box receives it once its daemon announces its key.
+ * Puts a box that has just been linked on the account's box list, under the
+ * identity its binding names, and on `profileId`'s recipients when one is
+ * given, in one write: the box receives its delivery once its daemon
+ * announces its key. Refused when the box list already holds the box's id
+ * under another identity.
  */
-export async function addBoxToProfile(
+export async function addLinkedBox(
   source: Pick<SecretProfilesSource, 'account' | 'authorize'>,
-  profileId: string,
-  deviceId: string,
+  entry: BoxListEntry,
+  profileId: string | null,
   signal: AbortSignal,
 ): Promise<void> {
-  const state = await readState(source, signal);
-  if (state === null || state.vaultKey === null) throw new Error('Secrets are locked');
-  const profile = state.view.profiles.find((candidate) => candidate.id === profileId);
-  if (profile === undefined) throw new Error('Secret profile is not available');
-  const sealed = await sealProfile(state.vaultKey, state.userId, {
-    ...profile,
-    version: profile.version + 1,
-    recipients: [...liveRecipients(state, profile.recipients), deviceId],
-  });
-  await source.authorize(signal, (token) => writeSecretProfiles(token, [sealed], [], signal));
+  for (let attempt = 1; ; attempt += 1) {
+    const read = await readState(source, signal);
+    // The boxes made before the list go on it first, or this write would
+    // start a list without them.
+    const state =
+      read !== null && (await adoptBoxes(source, read, signal))
+        ? await readState(source, signal)
+        : read;
+    if (state === null || state.vaultKey === null || state.boxList === null) {
+      throw new Error('Secrets are locked');
+    }
+    const next = withBox(state.boxList, entry);
+    if (next === null) throw new Error('Box id is already listed under another identity');
+    const boxList =
+      next === state.boxList
+        ? null
+        : await sealBoxList(state.vaultKey, state.userId, next.version, next.boxes);
+    const profiles: SealedSecretProfileVersion[] = [];
+    // A profile deleted meanwhile is left out: the box still goes on the list,
+    // which is the one place it can be put afterwards.
+    const profile =
+      profileId === null
+        ? undefined
+        : state.view.profiles.find((candidate) => candidate.id === profileId);
+    if (profileId !== null && profile === undefined) {
+      logger.warn('box_secret_profile_gone', { profileId });
+    }
+    if (profile !== undefined) {
+      profiles.push(
+        await sealProfile(state.vaultKey, state.userId, {
+          ...profile,
+          version: profile.version + 1,
+          recipients: [...liveRecipients(state, profile.recipients), entry.deviceId],
+        }),
+      );
+    }
+    if (boxList === null && profiles.length === 0) return;
+    try {
+      await source.authorize(signal, (token) =>
+        writeSecretProfiles(token, profiles, boxList, [], signal),
+      );
+      return;
+    } catch (error) {
+      // Another browser wrote the list or the profile first: read and seal again.
+      const stale = isApiError(error) && error.code === 'secret_profile_stale';
+      if (!stale || attempt >= BOX_LIST_WRITE_ATTEMPTS) throw error;
+    }
+  }
 }
 
 /**
- * Drops a machine that is about to be unlinked from every profile that names
- * it. Its link binding outlives the unlink, so this sealed list is what keeps
- * a later save from sealing to it, whatever box list a server serves.
+ * Takes a machine that is about to be unlinked off the box list and out of
+ * every profile that names it. Its link binding outlives the unlink, so these
+ * sealed records are what keep a later write from sealing to it, whatever
+ * boxes a server serves.
  */
 export async function removeBoxFromProfiles(
   source: Pick<SecretProfilesSource, 'account' | 'authorize'>,
@@ -406,20 +557,39 @@ export async function removeBoxFromProfiles(
 ): Promise<void> {
   const state = await readState(source, signal);
   if (state === null) return;
-  if (state.vaultKey === null) {
-    // A browser that cannot open the profiles cannot take the machine out of
-    // them, so it does not unlink one that might still be named there.
-    if (state.storedProfiles > 0) throw new Error('Secret profiles are locked in this browser');
+  if (state.vaultKey === null || state.boxList === null) {
+    // A browser that cannot open the profiles or the box list cannot take the
+    // machine off them, so it does not unlink one that might still be there.
+    if (state.storedProfiles > 0 || !state.boxListAbsent) {
+      throw new Error('Secret profiles are locked in this browser');
+    }
     return;
   }
-  for (const profile of state.view.profiles) {
-    if (!profile.recipients.includes(deviceId)) continue;
-    const sealed = await sealProfile(state.vaultKey, state.userId, {
-      ...profile,
-      version: profile.version + 1,
-      recipients: profile.recipients.filter((recipient) => recipient !== deviceId),
-    });
-    await source.authorize(signal, (token) => writeSecretProfiles(token, [sealed], [], signal));
+  const { vaultKey, userId } = state;
+  const listed = withoutBox(state.boxList, deviceId);
+  let boxList =
+    listed === state.boxList
+      ? null
+      : await sealBoxList(vaultKey, userId, listed.version, listed.boxes);
+  const profiles = await Promise.all(
+    state.view.profiles
+      .filter((profile) => profile.recipients.includes(deviceId))
+      .map((profile) =>
+        sealProfile(vaultKey, userId, {
+          ...profile,
+          version: profile.version + 1,
+          recipients: profile.recipients.filter((recipient) => recipient !== deviceId),
+        }),
+      ),
+  );
+  // The list and the first two profiles in one write, as many as one write
+  // carries; a machine some third profile names leaves that one next.
+  for (let start = 0; start === 0 || start < profiles.length; start += 2) {
+    const batch = profiles.slice(start, start + 2);
+    const list = boxList;
+    if (list === null && batch.length === 0) break;
+    await source.authorize(signal, (token) => writeSecretProfiles(token, batch, list, [], signal));
+    boxList = null;
   }
 }
 
@@ -495,7 +665,7 @@ export function createSecretProfiles(source: () => SecretProfilesSource): Secret
   ): Promise<SecretWriteOutcome> =>
     source()
       .authorize(lifetime.signal, (token) =>
-        writeSecretProfiles(token, profiles, deliveries, lifetime.signal),
+        writeSecretProfiles(token, profiles, null, deliveries, lifetime.signal),
       )
       .then(() => 'saved' as const);
 

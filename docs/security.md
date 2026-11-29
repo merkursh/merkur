@@ -1114,27 +1114,58 @@ signature, and the daemon's checks (see [Protocol Assurance](#protocol-assurance
   daemon linked with before keeping it. The browser checks them again, and checks that the
   account root signed the daemon binding for that identity, account and origin
   (`verifiedSecretDeliveryKey`), so a server cannot substitute a key of its own for a daemon's
-  identity. It can for a daemon id, if the user ever linked a machine the server controls under
-  that id: the browser accepts any binding its root signed for the id.
+  identity. Nor can it for a daemon id: a browser seals only to the identity the box list holds
+  for that id (below).
+- **The box list.** Which boxes the account's deliveries may reach is sealed under the same key,
+  AES-GCM with associated data `merkur-box-list\0<user id>\0<version>`: one entry per box, its
+  daemon id and the commitment of the identity the root bound it to
+  (`apps/web/src/app/box-list.ts`). The browser that creates a box writes its entry right after
+  the link approval, refusing an id already listed under another identity, and a browser that
+  cannot open the list refuses to create a box; the browser that deletes a box takes it off.
+  The server keeps the ciphertext and a version that moves by one per write. A browser seals
+  only to a box on the list whose root-signed binding names exactly the identity listed, so the
+  server cannot add a machine, put another identity under a box's id, or have a removed box
+  sealed to by listing it again, and an id it shows twice is never sealed to. What the list
+  cannot hold off is its own replay: a server that kept the sealed list from before a box was
+  removed can serve that copy, and no state a browser reads tells a current copy from an older
+  one.
+- **Adopting the boxes made before the list.** Where the account has no list record and this
+  browser has never opened one for it, the browser puts every box whose root binding verifies,
+  and whose id the server shows once, on a new list, before any other write to it. While that
+  adoption ships, a server can answer a browser that never saw the list with none and have it
+  adopt what the server shows, a removed box or a local machine shown as a box included; a
+  browser that has opened the list once keeps a mark of it in its storage and adopts no more
+  while it keeps that mark (a private window, cleared site data or evicted storage loses it).
 - **Deliveries.** A box has one delivery: its profile's environment (at most 8 KiB encoded) and
   the account's active connections (Connections below), as JSON of at most 16 KiB
-  (`parseBoxDelivery`, `packages/shared/src/secret-entries.ts`). The browser seals it to the
-  box's verified key for that box's next delivery version: ML-KEM-1024 encapsulation, HKDF-SHA-512 over the shared secret, the daemon
-  id, the version and the ciphertext's digest, then ChaCha20-Poly1305 with the daemon id and
-  version as associated data. A write carries the next version of each profile it changes (two
-  when a box moves between them) and a delivery for each box whose environment changes, and
-  lands whole or not at all; deleting a profile delivers each of its boxes an empty environment
-  in the same step. The
-  server sends the latest delivery over the control link after each registration and whenever
-  it changes. The daemon opens a delivery only when its version is newer than the one its
-  shells hold, so a delivery at a version the daemon has passed changes nothing, and a delivery
-  sealed for one version or daemon does not open as another. The version is the server's
-  number, not the content's order: a server can have newer content sealed at a lower version
-  than an older delivery it held back, and deliver the older one last.
+  (`parseBoxDelivery`, `packages/shared/src/secret-entries.ts`). Each daemon holds a challenge,
+  32 random bytes it announces with its delivery key, and the browser seals the delivery to the
+  box's verified key under that challenge: ML-KEM-1024 encapsulation, HKDF-SHA-512 over the
+  shared secret, the daemon id, the challenge and the ciphertext's digest, then
+  ChaCha20-Poly1305 with the daemon id and challenge as associated data. A write carries the
+  next version of each profile it changes (two when a box moves between them) and a delivery
+  for each box whose environment changes, each the box's next delivery revision, and lands whole
+  or not at all; deleting a profile delivers each of its boxes an empty environment in the same
+  step. The revision is the server's compare-and-set, so two browsers cannot overwrite each
+  other unseen, and is in no key or signature. The server refuses a delivery sealed under a
+  challenge other than the one the daemon last announced, and sends the latest delivery over
+  the control link after each registration and whenever it changes, while it is sealed under
+  the challenge the daemon holds. The daemon opens a delivery only under the challenge it holds
+  now, and draws and records the next one before it writes anything the delivery carries; the
+  server learns a challenge only once it is drawn. So a delivery the server held back, or
+  replays, never opens after a newer one applied, and a crash, a failed write or a lost or torn
+  record leaves a challenge that nothing sealed before opens under (the record is flushed to
+  disk before the files that follow it). What a browser seals is what it read: a server that
+  serves an older profile or connection record it kept can have that older content sealed
+  under a fresh challenge. A delivery the daemon refuses (its delegation expired before the box
+  came back, say) keeps the challenge, so the box waits for the account's next write. The daemon reports the
+  revision it applied and its new challenge; a box whose stored delivery was sealed under a
+  challenge it has since replaced is sealed again by the next browser of the account that
+  hears of it.
 - **Who may write a box's environment.** The server holds every box's delivery key, so a
   sealed delivery alone proves nothing about its author. Each delivery therefore carries the
   sealing browser's delegation certificate and its delegate's ML-DSA-87 signature, under
-  `merkur-secret-delivery-authorization`, over `len||daemon id || u64be(version) ||
+  `merkur-secret-delivery-authorization`, over `len||daemon id || challenge ||
   SHA-512(sealed)`. The daemon opens a delivery only after checking, against its own config,
   that the account root signed the delegation for this account, origin and root epoch, that it
   is valid now and not among its revocation tombstones, and that the delegate signed exactly
@@ -1148,26 +1179,27 @@ signature, and the daemon's checks (see [Protocol Assurance](#protocol-assurance
   `~/.merkur/secrets.fish` (mode `0600`), with a Claude Code connection's token as
   `CLAUDE_CODE_OAUTH_TOKEN` (a name no profile may use), then a Codex connection's
   `~/.codex/auth.json` (mode `0600`, directory `0700`) and `cli_auth_credentials_store = "file"`
-  in `~/.codex/config.toml`, and last the version, with the daemon id it was delivered to, to
-  `secrets-applied.json`. That record also holds the SHA-256 of each `auth.json` the daemon
-  wrote, so a delivery without Codex removes only a login the daemon wrote, never one the user
-  made. The shell integration loads the environment in every new shell, and `merkur env` prints
+  in `~/.codex/config.toml`. Before any of them, `secrets-applied.json` records the next
+  challenge with the daemon id it belongs to. That record also holds the SHA-256 of each
+  `auth.json` the daemon wrote, so a delivery without Codex removes only a login the daemon
+  wrote, never one the user made. The shell integration loads the environment in every new shell, and `merkur env` prints
   it for an open one. A box made from a snapshot deletes the `~/.merkur` files with its
   inherited identity before its daemon starts, and is delivered its own once it links.
   A snapshot is a copy of the box's disk, so it holds the box's environment as delivered,
   readable to whoever holds the box host's pool key; deleting a profile, or a password reset,
   does not reach into snapshots already taken.
-- **Unlinking a box.** The browser that deletes a box first removes it from every profile that
-  names it, since the box's root-signed binding outlives the unlink, and refuses to delete it
-  when it cannot open the account's profiles. A box deleted from elsewhere (the terminal
-  client) stays a recipient until a browser removes it: an honest server stops listing it, so
-  it is left out of deliveries, but a malicious server can keep listing it, or serve an older
-  profile version that names it, and later saves seal to it. Whoever holds that box's custody
-  material could then open them.
-- **A new box.** The browser that creates a box adds its daemon, by the id the box's link
-  approval bound, to the chosen profile's recipients. A recipient whose daemon has not announced
-  a key yet is left out of deliveries; once the key arrives (the server tells browsers with a
-  `secrets-changed` event), any browser of the account seals it the current profile.
+- **Unlinking a box.** The browser that deletes a box first takes it off the box list and out
+  of every profile that names it, since the box's root-signed binding outlives the unlink, and
+  refuses to delete it when it cannot open the account's profiles or box list. A box deleted
+  from elsewhere (the terminal client) stays on the list until a browser removes it: an honest
+  server stops listing it, so it is left out of deliveries, but a malicious server can keep
+  showing it, and later saves seal to it. Whoever holds that box's custody material could then
+  open them.
+- **A new box.** The browser that creates a box puts it on the box list, and its daemon on the
+  chosen profile's recipients, by the id and identity the box's link approval bound, in one
+  write. A box whose daemon has not announced a key and challenge yet is left out of
+  deliveries; once they arrive (the server tells browsers with a `secrets-changed` event), any
+  browser of the account seals it the current profile.
 
 ## Connections
 
@@ -1677,7 +1709,7 @@ Six checks look at the session protocol itself rather than at its parsers.
   and broken primitive families, and Tamarin proves every lemma in all five: the 30 of
   `merkur_session.spthy` (genesis), the 33 of `merkur_rebind.spthy` (the carrier rebind), the
   19 of `merkur_box_link.spthy` (linking a hosted box or a machine of the user's own), the 19 of
-  `merkur_connector_channel.spthy` (a connector job's channel) and the 14 of
+  `merkur_connector_channel.spthy` (a connector job's channel) and the 17 of
   `merkur_secret_delivery.spthy` (delivering a box's environment).
   For genesis: an honest session completes, also with the server compromised and with the
   browser's own delegate compromised (`exec_genesis`, `exec_genesis_server_compromised`,
@@ -1729,15 +1761,18 @@ Six checks look at the session protocol itself rather than at its parsers.
   `channel_key_unique`, `host_message_authenticity`, `browser_message_authenticity`,
   `browser_receives_once`, `host_receives_once`, reachable by `exec_job` and
   `exec_replayed_accept`). For secret delivery: what a browser seals to a daemon's identity stays
-  secret unless that daemon's own keys leaked or ML-KEM broke; a daemon that pins an honest root
-  applies only what a delegate of that user sealed for it at that version, unless that delegate
-  leaked before the daemon recorded its revocation; and version numbers only go up (`delivery_secrecy`,
-  `delivery_authenticity`, `no_rollback`, `applied_once`, reachable by `exec_delivery` and
-  `exec_two_deliveries`). Two gaps are proved reachable instead: a daemon id the user also linked
-  to a machine the server controls is sealed to that machine (`delivery_secrecy_by_id`,
-  `exec_foreign_id`), and since the server names the version, older content can be applied after
-  newer (`exec_content_rollback`). The remaining lemmas are helpers the proofs reuse (`key_*`,
-  `request_secret`, `*_step_keys`, `*_keys_secret`, `*_after_open`, `held_after_apply`,
+  secret unless that daemon's own keys leaked or ML-KEM broke; a browser seals only to a box on
+  the account's box list, under the identity listed, so what it seals for a box the user linked
+  stays secret unless that box's keys or the root leaked or the user took the box off the list,
+  and a box off the list is sealed nothing more (`delivery_secrecy`, `delivery_secrecy_listed`,
+  `no_seal_after_unlist`, with the unlisting exception reachable by `exec_relisted_foreign`); a
+  daemon that pins an honest root applies only what a delegate of that user sealed for it under
+  the challenge it holds, unless that delegate leaked before the daemon recorded its revocation;
+  and content never rolls back: whatever a daemon applies was sealed after the delivery it
+  holds, a lost record included, and each challenge applies once (`delivery_authenticity`,
+  `no_content_rollback`, `applied_once`, reachable by `exec_delivery`, `exec_two_deliveries` and
+  `exec_reset_then_delivery`). The remaining lemmas are helpers the proofs reuse (`key_*`,
+  `request_secret`, `*_step_keys`, `*_keys_secret`, `*_after_open`, `challenge_*`,
   `host_link_secret`, `local_link_secret`, `approval_origin`, `daemon_prk_secret`, `daemon_ck2_secret`,
   `daemon_noise_secret`, `d_order`, `b_order`, `d_created_order`, `b_created_order`,
   `d_use_created`, `b_use_created`, `secret_owner`). The join between the theories, that a

@@ -149,11 +149,13 @@ export interface Daemons {
   last_seen: number | null;
   name: string;
   platform: string;
-  secret_applied_version: Generated<number>;
+  secret_applied_revision: Generated<number>;
+  secret_challenge: string | null;
   secret_delivery: string | null;
   secret_delivery_certificate: string | null;
+  secret_delivery_challenge: string | null;
+  secret_delivery_revision: Generated<number>;
   secret_delivery_signature: string | null;
-  secret_delivery_version: Generated<number>;
   secret_key: string | null;
   secret_key_p256_signature: string | null;
   secret_key_signature: string | null;
@@ -270,6 +272,9 @@ export interface Subscriptions {
 }
 
 export interface Users {
+  box_list_ciphertext: string | null;
+  box_list_nonce: string | null;
+  box_list_version: Generated<number>;
   created_at: number;
   deletion_scheduled_at: number | null;
   id: string | null;

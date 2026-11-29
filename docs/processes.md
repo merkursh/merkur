@@ -612,18 +612,19 @@ leaves snapshots alone: a box made from one forgets the identity it carried.
 
 A box's secret profile and the account's connections reach it as one delivery over the daemon
 control link (`docs/security.md`, Secret Profiles). After `registered` the daemon sends `secret_key`, its delivery key and the identity
-signatures over it, which the server keeps on the `daemons` row once they verify. The server
-sends `secrets`, the latest delivery, its version, and the sealing browser's delegation and
-signature, which the daemon verifies against its own root before opening it, after each
-registration and whenever a
-browser writes a new one (`pushSecretsChanged`, fanned out over the broker as
-`secrets_changed`); the daemon applies a newer one through `merkur-dataplane identity-seal
-open-secrets`, writes the shells' environment and Codex's `~/.codex/auth.json`, and answers
-`secrets_applied` with the version its shells hold. Which boxes
-receive a profile is sealed in the profile, so the server stores ciphertext and delivery
-versions and nothing that chooses a recipient. Each change publishes `secrets-changed` on the
-browser event stream, which is how a browser learns that a new box's key arrived and seals its
-first delivery. A delivery holds up to 16 KiB of plaintext, so the control link's frames go up to
+signatures over it, and the challenge it holds, which the server keeps on the `daemons` row
+once the signatures verify. The server sends `secrets`, the latest delivery, its revision, and
+the sealing browser's delegation and signature, which the daemon verifies against its own root
+before opening it, after each registration and whenever a browser writes a new one
+(`pushSecretsChanged`, fanned out over the broker as `secrets_changed`), while the delivery is
+sealed under the challenge the daemon holds. The daemon opens it under that challenge through
+`merkur-dataplane identity-seal open-secrets`, records its next challenge, writes the shells'
+environment and Codex's `~/.codex/auth.json`, and answers `secrets_held` with the revision it
+applied (`0` when it applied none) and the new challenge. Which boxes receive a profile is
+sealed in the profile, and which boxes are the account's in its box list, so the server stores
+ciphertext, revisions and challenges and nothing that chooses a recipient. Each change
+publishes `secrets-changed` on the browser event stream, which is how a browser learns that a
+new box's key arrived, or a box's delivery went stale, and seals it a delivery. A delivery holds up to 16 KiB of plaintext, so the control link's frames go up to
 64 KiB (`MAX_DAEMON_CONTROL_FRAME_BYTES`), with two frames of backpressure on each side.
 
 An account's AI subscription connections (`docs/security.md`, Connections) ride the same

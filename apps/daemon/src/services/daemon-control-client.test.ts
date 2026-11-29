@@ -23,7 +23,7 @@ import {
   createDaemonControlReleaseStagedMessage,
   createDaemonControlRevocationMessage,
   createDaemonControlSecretKeyMessage,
-  createDaemonControlSecretsAppliedMessage,
+  createDaemonControlSecretsHeldMessage,
   createDaemonControlSecretsMessage,
   createDaemonControlSessionCancelMessage,
   createDaemonControlSessionStartMessage,
@@ -284,20 +284,24 @@ describe('daemon control connection', () => {
     const signature = Buffer.alloc(4_627, 2).toString('base64url');
     const p256Signature = Buffer.alloc(64, 3).toString('base64url');
     const sealed = Buffer.alloc(1_600, 4).toString('base64url');
+    const challenge = Buffer.alloc(32, 5).toString('base64url');
+    const next = Buffer.alloc(32, 6).toString('base64url');
     const offered: number[] = [];
-    let held = 0;
+    let applied = false;
     await Effect.runPromise(
       Effect.scoped(
         Effect.gen(function* () {
           yield* runHarnessControlClient(harness, undefined, harness.dataplane, {
             secrets: {
-              announcement: Effect.succeed({ publicKey, signature, p256Signature }),
-              apply: ({ deliveryVersion }) =>
+              announcement: Effect.succeed({ publicKey, signature, p256Signature, challenge }),
+              apply: ({ revision }) =>
                 Effect.sync(() => {
-                  offered.push(deliveryVersion);
-                  // An older delivery is refused: what is held stays held.
-                  held = Math.max(held, deliveryVersion);
-                  return held;
+                  offered.push(revision);
+                  // The first applies and replaces the challenge; the next,
+                  // sealed under the old one, is refused.
+                  if (applied) return { revision: 0, challenge: next };
+                  applied = true;
+                  return { revision, challenge: next };
                 }),
             },
           }).pipe(Effect.forkScoped);
@@ -338,7 +342,7 @@ describe('daemon control connection', () => {
             waitFor(
               () =>
                 outboundMessages(socket).filter(
-                  (message) => isRecord(message) && message.type === 'secrets_applied',
+                  (message) => isRecord(message) && message.type === 'secrets_held',
                 ).length === 2,
             ),
           );
@@ -353,12 +357,12 @@ describe('daemon control connection', () => {
             outboundMessages(socket).filter(
               (message) =>
                 isRecord(message) &&
-                (message.type === 'secret_key' || message.type === 'secrets_applied'),
+                (message.type === 'secret_key' || message.type === 'secrets_held'),
             ),
           ).toEqual([
-            createDaemonControlSecretKeyMessage(publicKey, signature, p256Signature),
-            createDaemonControlSecretsAppliedMessage(3),
-            createDaemonControlSecretsAppliedMessage(3),
+            createDaemonControlSecretKeyMessage(publicKey, signature, p256Signature, challenge),
+            createDaemonControlSecretsHeldMessage(3, next),
+            createDaemonControlSecretsHeldMessage(0, next),
           ]);
         }),
       ).pipe(Effect.provide(TestClock.layer())),
@@ -2324,7 +2328,7 @@ function runHarnessControlClient(
     dependencies: harness.dependencies,
     health,
     setTelemetryEnabled: () => Effect.void,
-    secrets: { announcement: Effect.succeed(null), apply: () => Effect.succeed(0) },
+    secrets: { announcement: Effect.succeed(null), apply: () => Effect.succeed(null) },
     ...options,
   }).pipe(Effect.provide(EffectLogger.layer([captureLogger])));
 }

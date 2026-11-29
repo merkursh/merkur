@@ -182,18 +182,44 @@ export const isSecretProfileContent = compileCheck(
   ),
 );
 
+/** How many boxes the sealed box list holds: as many as one write can deliver to. */
+export const MAX_BOX_LIST_ENTRIES = 200;
+
 /**
- * The delivery version a daemon's shells hold, and the daemon it was delivered
- * to, as `secrets-applied.json` records it: a machine linked again under
- * another id starts from none. `codexAuth` holds the SHA-256 (hex) of each
- * Codex `auth.json` the daemon wrote that may still be on disk, so it removes
- * only a file of its own, never the user's own Codex login.
+ * The account's box list, as the browser seals it under the vault key: each
+ * box (daemon id) a browser of the account linked, with the commitment of the
+ * identity the root bound it to. One entry per daemon id.
+ */
+export const isBoxListContent = compileCheck(
+  Type.Object(
+    {
+      boxes: Type.Array(
+        Type.Object(
+          {
+            deviceId: Type.String({ pattern: '^[\\s\\S]{1,128}$' }),
+            identity: Type.String({ pattern: '^[A-Za-z0-9_-]{86}$' }),
+          },
+          { additionalProperties: false },
+        ),
+        { maxItems: MAX_BOX_LIST_ENTRIES },
+      ),
+    },
+    { additionalProperties: false },
+  ),
+);
+
+/**
+ * The challenge a daemon's next delivery must be sealed under, and the daemon
+ * it belongs to, as `secrets-applied.json` records it: a machine linked again
+ * under another id draws a new one. `codexAuth` holds the SHA-256 (hex) of
+ * each Codex `auth.json` the daemon wrote that may still be on disk, so it
+ * removes only a file of its own, never the user's own Codex login.
  */
 export const isSecretsAppliedRecord = compileCheck(
   Type.Object(
     {
       daemonId: Type.String({ pattern: '^[\\s\\S]{1,128}$' }),
-      deliveryVersion: Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
+      challenge: Type.String({ pattern: '^[A-Za-z0-9_-]{43}$' }),
       codexAuth: Type.Optional(
         Type.Array(Type.String({ pattern: '^[0-9a-f]{64}$' }), { minItems: 1, maxItems: 2 }),
       ),

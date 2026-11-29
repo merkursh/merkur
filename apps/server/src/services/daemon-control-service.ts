@@ -457,8 +457,8 @@ interface ControlConnection {
   telemetryEnabled: boolean;
   /** Coalesces secret profile changes for the serialized secrets worker. */
   readonly secretsWake: Queue.Queue<void>;
-  /** The delivery version last sent to this daemon; 0 for none. */
-  secretsSentVersion: number;
+  /** The delivery revision last sent to this daemon; 0 for none. */
+  secretsSentRevision: number;
   readonly presenceLeaseFinalized: Deferred.Deferred<void, RedisError>;
   presenceLeaseAcquired: boolean;
   /**
@@ -1079,7 +1079,7 @@ export function createDaemonControlService(
               telemetryWake,
               telemetryEnabled: false,
               secretsWake,
-              secretsSentVersion: 0,
+              secretsSentRevision: 0,
               presenceLeaseFinalized,
               presenceLeaseAcquired: false,
               claimSeq: null,
@@ -1346,7 +1346,7 @@ export function createDaemonControlService(
           reason: 'invalid_frame',
         });
       }
-      if (message.type === 'secret_key' || message.type === 'secrets_applied') {
+      if (message.type === 'secret_key' || message.type === 'secrets_held') {
         return recordSecretsReport(connection, message);
       }
       return Effect.gen(function* () {
@@ -2136,16 +2136,14 @@ export function createDaemonControlService(
   }
 
   /**
-   * A daemon's report about its secrets: the key it announced, kept once its
-   * identity's signatures verify, or the version its shells hold. Neither is a
-   * command, and a failure to record one is logged, never fatal to the link.
+   * A daemon's report about its secrets: the key and challenge it announced,
+   * the key kept once its identity's signatures verify, or what it holds after
+   * a delivery. Neither is a command, and a failure to record one is logged,
+   * never fatal to the link.
    */
   function recordSecretsReport(
     connection: ControlConnection,
-    message: Extract<
-      DaemonControlDaemonMessage,
-      { readonly type: 'secret_key' | 'secrets_applied' }
-    >,
+    message: Extract<DaemonControlDaemonMessage, { readonly type: 'secret_key' | 'secrets_held' }>,
   ): Effect.Effect<void> {
     const secrets = dependencies.secrets;
     if (secrets === undefined) return Effect.void;
@@ -2156,6 +2154,7 @@ export function createDaemonControlService(
               publicKey: message.publicKey,
               signature: message.signature,
               p256Signature: message.p256Signature,
+              challenge: message.challenge,
             })
             .pipe(
               Effect.flatMap((kept) =>
@@ -2166,7 +2165,10 @@ export function createDaemonControlService(
                     }),
               ),
             )
-        : secrets.recordApplied(connection.userId, connection.daemonId, message.deliveryVersion);
+        : secrets.recordHeld(connection.userId, connection.daemonId, {
+            revision: message.revision,
+            challenge: message.challenge,
+          });
     return record.pipe(
       Effect.catch((error) =>
         logWithLoggerEffect(logger, 'warn', 'daemon_control_secrets_record_failed', {
@@ -2207,11 +2209,11 @@ export function createDaemonControlService(
           Effect.retry(SignalingReconnectSchedule),
           Effect.orDie,
         );
-        if (delivery === null || delivery.version <= connection.secretsSentVersion) continue;
+        if (delivery === null || delivery.revision <= connection.secretsSentRevision) continue;
         yield* sendFrame(
           connection,
           createDaemonControlSecretsMessage(
-            delivery.version,
+            delivery.revision,
             delivery.sealed,
             delivery.certificate,
             delivery.signature,
@@ -2219,7 +2221,7 @@ export function createDaemonControlService(
         ).pipe(
           Effect.tap(() =>
             Effect.sync(() => {
-              connection.secretsSentVersion = delivery.version;
+              connection.secretsSentRevision = delivery.revision;
             }),
           ),
           Effect.catch((error) =>

@@ -182,6 +182,7 @@ async function addBox(id: string, userId = 'alice'): Promise<void> {
       secret_key: vector.publicKey,
       secret_key_signature: vector.signature,
       secret_key_p256_signature: vector.p256Signature,
+      secret_challenge: CHALLENGE,
     })
     .execute();
 }
@@ -210,16 +211,20 @@ function aliceCertificate(): string {
 
 const CERTIFICATE = aliceCertificate();
 
-/** A delivery alice's browser sealed and signed for `version`. */
-const delivery = (deviceId: string, version: number): SecretDelivery => ({
+/** The challenge every test box's daemon holds. */
+const CHALLENGE = Buffer.alloc(32, 7).toString('base64url');
+
+/** A delivery alice's browser sealed and signed as the box's `revision`. */
+const delivery = (deviceId: string, revision: number): SecretDelivery => ({
   deviceId,
-  version,
+  revision,
+  challenge: CHALLENGE,
   sealed: vector.sealed,
   certificate: CERTIFICATE,
   signature: signSecretDelivery(
     DELEGATE,
     deviceId,
-    version,
+    new Uint8Array(Buffer.from(CHALLENGE, 'base64url')),
     new Uint8Array(Buffer.from(vector.sealed, 'base64url')),
   ),
 });
@@ -362,10 +367,10 @@ describe('connections', () => {
     const box = () =>
       db
         .selectFrom('daemons')
-        .select(['secret_delivery_version', 'secret_delivery'])
+        .select(['secret_delivery_revision', 'secret_delivery'])
         .where('id', '=', 'box-1')
         .executeTakeFirstOrThrow();
-    expect(await box()).toEqual({ secret_delivery_version: 1, secret_delivery: vector.sealed });
+    expect(await box()).toEqual({ secret_delivery_revision: 1, secret_delivery: vector.sealed });
     expect(woken).toEqual(['alice']);
     // A delivery that skips a version refuses the whole write.
     expect(
@@ -379,7 +384,7 @@ describe('connections', () => {
     expect((await run(connections.list('alice'))).connections[0]?.active).toBe(true);
     await run(connections.update(ALICE, CONNECTION, next(2), [delivery('box-1', 2)]));
     await run(connections.remove(ALICE, CONNECTION, [delivery('box-1', 3)]));
-    expect((await box()).secret_delivery_version).toBe(3);
+    expect((await box()).secret_delivery_revision).toBe(3);
     expect(await connectionRow(CONNECTION)).toBeUndefined();
     expect(await failure(connections.remove(ALICE, CONNECTION, []))).toBeInstanceOf(
       ConnectionNotFoundError,

@@ -9,13 +9,14 @@
 //! and holds no key that opens it.
 //!
 //! `key = HKDF-SHA-512(salt = "merkur-secret-delivery\0", ikm = shared secret,
-//!        info = len||daemon_id || u64be(version) || SHA-512(kem ciphertext))`,
+//!        info = len||daemon_id || challenge || SHA-512(kem ciphertext))`,
 //! used once with ChaCha20-Poly1305 under a zero nonce and associated data
-//! `"merkur-secret-delivery-plaintext\0" || len||daemon_id || u64be(version)`.
-//! The version is the box's delivery counter: a daemon applies only a version
-//! newer than the last it applied, so a server replaying an older delivery is
-//! refused, and a delivery sealed for one version cannot be relabelled as
-//! another.
+//! `"merkur-secret-delivery-plaintext\0" || len||daemon_id || challenge`.
+//! The challenge is 32 random bytes the daemon holds and announces; it opens a
+//! delivery only under the challenge it holds now, and draws a new one before
+//! it writes what the delivery carries. A server learns a challenge only once
+//! the daemon has drawn it, so every delivery a daemon applies was sealed after
+//! the one it applied before, and no delivery ever applies twice.
 
 use libcrux_ml_kem::mlkem1024::{
     self, MlKem1024Ciphertext, MlKem1024PrivateKey, MlKem1024PublicKey,
@@ -41,6 +42,9 @@ pub const SECRET_DELIVERY_KEY_CONTEXT: &[u8] = b"merkur-secret-delivery-key";
 pub const SECRET_DELIVERY_PLAINTEXT_MAX_BYTES: usize = 16_384;
 /// The Poly1305 tag a delivery carries.
 pub const SECRET_DELIVERY_TAG_BYTES: usize = 16;
+/// The daemon's delivery challenge: a wire fact, as the control link and the
+/// browser carry it.
+pub const SECRET_DELIVERY_CHALLENGE_BYTES: usize = 32;
 
 const KEY_SALT: &[u8] = b"merkur-secret-delivery\0";
 const AD_DOMAIN: &[u8] = b"merkur-secret-delivery-plaintext\0";
@@ -53,7 +57,7 @@ pub enum SecretDeliveryError {
     /// The plaintext is longer than [`SECRET_DELIVERY_PLAINTEXT_MAX_BYTES`], or
     /// a sealed delivery is too short or too long to hold one.
     Length,
-    /// The delivery did not authenticate under this daemon's key, id and version.
+    /// The delivery did not authenticate under this daemon's key, id and challenge.
     Unauthentic,
 }
 
@@ -75,14 +79,17 @@ impl From<SessionCryptoError> for SecretDeliveryError {
     }
 }
 
-fn names(daemon_id: &str, version: u64) -> Result<Vec<u8>, SecretDeliveryError> {
+fn names(
+    daemon_id: &str,
+    challenge: &[u8; SECRET_DELIVERY_CHALLENGE_BYTES],
+) -> Result<Vec<u8>, SecretDeliveryError> {
     if daemon_id.is_empty() {
         return Err(SessionCryptoError::EmptyField("daemon_id").into());
     }
-    let mut out = Vec::with_capacity(16 + daemon_id.len());
+    let mut out = Vec::with_capacity(8 + daemon_id.len() + SECRET_DELIVERY_CHALLENGE_BYTES);
     out.extend_from_slice(&(daemon_id.len() as u64).to_be_bytes());
     out.extend_from_slice(daemon_id.as_bytes());
-    out.extend_from_slice(&version.to_be_bytes());
+    out.extend_from_slice(challenge);
     Ok(out)
 }
 
@@ -160,13 +167,13 @@ pub fn verify_secret_delivery_key(
     Ok(())
 }
 
-/// Seals `plaintext` to the daemon's delivery key, for that daemon and that
-/// delivery version, with 32 fresh random bytes that are wiped on every path.
-/// The result is the ML-KEM ciphertext followed by the sealed plaintext.
+/// Seals `plaintext` to the daemon's delivery key, for that daemon and the
+/// challenge it announced, with 32 fresh random bytes that are wiped on every
+/// path. The result is the ML-KEM ciphertext followed by the sealed plaintext.
 pub fn seal_secret_delivery(
     encapsulation_key: &[u8],
     daemon_id: &str,
-    version: u64,
+    challenge: &[u8; SECRET_DELIVERY_CHALLENGE_BYTES],
     plaintext: &[u8],
     randomness: [u8; ML_KEM_ENCAPS_RANDOM_BYTES],
 ) -> Result<Vec<u8>, SecretDeliveryError> {
@@ -174,7 +181,7 @@ pub fn seal_secret_delivery(
     if plaintext.len() > SECRET_DELIVERY_PLAINTEXT_MAX_BYTES {
         return Err(SecretDeliveryError::Length);
     }
-    let names = names(daemon_id, version)?;
+    let names = names(daemon_id, challenge)?;
     let encapsulation = SessionServerEncapsulation::new(encapsulation_key, *randomness)?;
     randomness.zeroize();
     let ciphertext = *encapsulation.ciphertext();
@@ -225,12 +232,12 @@ impl SecretDeliveryKey {
         &self.encapsulation_key
     }
 
-    /// Opens a delivery sealed for this daemon and this version.
+    /// Opens a delivery sealed for this daemon and this challenge.
     pub fn open(
         &self,
         sealed: &[u8],
         daemon_id: &str,
-        version: u64,
+        challenge: &[u8; SECRET_DELIVERY_CHALLENGE_BYTES],
     ) -> Result<Zeroizing<Vec<u8>>, SecretDeliveryError> {
         let Some(length) = sealed
             .len()
@@ -241,7 +248,7 @@ impl SecretDeliveryKey {
         if length > SECRET_DELIVERY_PLAINTEXT_MAX_BYTES {
             return Err(SecretDeliveryError::Length);
         }
-        let names = names(daemon_id, version)?;
+        let names = names(daemon_id, challenge)?;
         let (ciphertext, body) = sealed
             .split_first_chunk::<ML_KEM_CIPHERTEXT_BYTES>()
             .ok_or(SecretDeliveryError::Length)?;
@@ -271,17 +278,23 @@ mod tests {
     use crate::{DaemonIdentitySigningKey, SoftwareP256SigningKey};
 
     const SECRETS: &[u8] = br#"[["GITHUB_TOKEN","ghp_example"]]"#;
+    const CHALLENGE: [u8; SECRET_DELIVERY_CHALLENGE_BYTES] = [3; SECRET_DELIVERY_CHALLENGE_BYTES];
 
     fn daemon() -> SecretDeliveryKey {
         SecretDeliveryKey::from_seed(&mut [7; ML_KEM_KEYGEN_SEED_BYTES]).unwrap()
     }
 
     #[test]
-    fn the_daemon_opens_what_the_browser_sealed_for_its_id_and_version() {
+    fn the_daemon_opens_what_the_browser_sealed_for_its_id_and_challenge() {
         let daemon = daemon();
-        let sealed =
-            seal_secret_delivery(daemon.encapsulation_key(), "daemon-1", 3, SECRETS, [9; 32])
-                .unwrap();
+        let sealed = seal_secret_delivery(
+            daemon.encapsulation_key(),
+            "daemon-1",
+            &CHALLENGE,
+            SECRETS,
+            [9; 32],
+        )
+        .unwrap();
         assert_eq!(
             sealed.len(),
             ML_KEM_CIPHERTEXT_BYTES + SECRETS.len() + SECRET_DELIVERY_TAG_BYTES
@@ -292,24 +305,33 @@ mod tests {
                 .any(|window| window == SECRETS),
             "the relay sees no secret"
         );
-        assert_eq!(&**daemon.open(&sealed, "daemon-1", 3).unwrap(), SECRETS);
+        assert_eq!(
+            &**daemon.open(&sealed, "daemon-1", &CHALLENGE).unwrap(),
+            SECRETS
+        );
     }
 
     #[test]
-    fn a_delivery_for_another_daemon_version_or_key_does_not_open() {
+    fn a_delivery_for_another_daemon_challenge_or_key_does_not_open() {
         let daemon = daemon();
         let other = SecretDeliveryKey::from_seed(&mut [8; ML_KEM_KEYGEN_SEED_BYTES]).unwrap();
-        let sealed =
-            seal_secret_delivery(daemon.encapsulation_key(), "daemon-1", 3, SECRETS, [9; 32])
-                .unwrap();
-        for (key, id, version) in [
-            (&daemon, "daemon-2", 3),
-            (&daemon, "daemon-1", 2),
-            (&daemon, "daemon-1", 4),
-            (&other, "daemon-1", 3),
+        let sealed = seal_secret_delivery(
+            daemon.encapsulation_key(),
+            "daemon-1",
+            &CHALLENGE,
+            SECRETS,
+            [9; 32],
+        )
+        .unwrap();
+        let mut next = CHALLENGE;
+        next[31] ^= 1;
+        for (key, id, challenge) in [
+            (&daemon, "daemon-2", &CHALLENGE),
+            (&daemon, "daemon-1", &next),
+            (&other, "daemon-1", &CHALLENGE),
         ] {
             assert_eq!(
-                key.open(&sealed, id, version).err(),
+                key.open(&sealed, id, challenge).err(),
                 Some(SecretDeliveryError::Unauthentic)
             );
         }
@@ -317,13 +339,13 @@ mod tests {
         let last = tampered.len() - 1;
         tampered[last] ^= 1;
         assert_eq!(
-            daemon.open(&tampered, "daemon-1", 3).err(),
+            daemon.open(&tampered, "daemon-1", &CHALLENGE).err(),
             Some(SecretDeliveryError::Unauthentic)
         );
         let mut swapped_kem = sealed;
         swapped_kem[0] ^= 1;
         assert_eq!(
-            daemon.open(&swapped_kem, "daemon-1", 3).err(),
+            daemon.open(&swapped_kem, "daemon-1", &CHALLENGE).err(),
             Some(SecretDeliveryError::Unauthentic)
         );
     }
@@ -332,18 +354,23 @@ mod tests {
     fn the_largest_plaintext_seals_and_one_byte_more_is_refused() {
         let daemon = daemon();
         let largest = vec![b'x'; SECRET_DELIVERY_PLAINTEXT_MAX_BYTES];
-        let sealed =
-            seal_secret_delivery(daemon.encapsulation_key(), "daemon-1", 1, &largest, [1; 32])
-                .unwrap();
+        let sealed = seal_secret_delivery(
+            daemon.encapsulation_key(),
+            "daemon-1",
+            &CHALLENGE,
+            &largest,
+            [1; 32],
+        )
+        .unwrap();
         assert_eq!(
-            &**daemon.open(&sealed, "daemon-1", 1).unwrap(),
+            &**daemon.open(&sealed, "daemon-1", &CHALLENGE).unwrap(),
             &largest[..]
         );
         assert_eq!(
             seal_secret_delivery(
                 daemon.encapsulation_key(),
                 "daemon-1",
-                1,
+                &CHALLENGE,
                 &[b'x'; SECRET_DELIVERY_PLAINTEXT_MAX_BYTES + 1],
                 [1; 32]
             ),
@@ -352,19 +379,30 @@ mod tests {
         let mut longer = sealed;
         longer.push(0);
         assert_eq!(
-            daemon.open(&longer, "daemon-1", 1).err(),
+            daemon.open(&longer, "daemon-1", &CHALLENGE).err(),
             Some(SecretDeliveryError::Length)
         );
         assert_eq!(
             daemon
-                .open(&[0; ML_KEM_CIPHERTEXT_BYTES + 15], "daemon-1", 1)
+                .open(&[0; ML_KEM_CIPHERTEXT_BYTES + 15], "daemon-1", &CHALLENGE)
                 .err(),
             Some(SecretDeliveryError::Length)
         );
         // An empty environment is a delivery too: it clears the box's secrets.
-        let empty =
-            seal_secret_delivery(daemon.encapsulation_key(), "daemon-1", 2, &[], [1; 32]).unwrap();
-        assert!(daemon.open(&empty, "daemon-1", 2).unwrap().is_empty());
+        let empty = seal_secret_delivery(
+            daemon.encapsulation_key(),
+            "daemon-1",
+            &CHALLENGE,
+            &[],
+            [1; 32],
+        )
+        .unwrap();
+        assert!(
+            daemon
+                .open(&empty, "daemon-1", &CHALLENGE)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -450,9 +488,14 @@ mod tests {
         let p256_signature = p256
             .sign_digest(&daemon_p256_digest(SECRET_DELIVERY_KEY_CONTEXT, &statement))
             .unwrap();
-        let sealed =
-            seal_secret_delivery(daemon.encapsulation_key(), "daemon-1", 3, SECRETS, [9; 32])
-                .unwrap();
+        let sealed = seal_secret_delivery(
+            daemon.encapsulation_key(),
+            "daemon-1",
+            &CHALLENGE,
+            SECRETS,
+            [9; 32],
+        )
+        .unwrap();
         serde_json::json!({
             "daemonId": "daemon-1",
             "deliveryKeySeed": URL_SAFE_NO_PAD.encode([7u8; ML_KEM_KEYGEN_SEED_BYTES]),
@@ -461,7 +504,7 @@ mod tests {
             "publicKey": URL_SAFE_NO_PAD.encode(daemon.encapsulation_key()),
             "signature": URL_SAFE_NO_PAD.encode(signature),
             "p256Signature": URL_SAFE_NO_PAD.encode(p256_signature),
-            "deliveryVersion": 3,
+            "challenge": URL_SAFE_NO_PAD.encode(CHALLENGE),
             "plaintext": std::str::from_utf8(SECRETS).unwrap(),
             "sealed": URL_SAFE_NO_PAD.encode(&sealed),
         })
@@ -489,7 +532,7 @@ mod tests {
             .decode(vector["sealed"].as_str().unwrap())
             .unwrap();
         assert_eq!(
-            &**daemon().open(&sealed, "daemon-1", 3).unwrap(),
+            &**daemon().open(&sealed, "daemon-1", &CHALLENGE).unwrap(),
             vector["plaintext"].as_str().unwrap().as_bytes()
         );
     }

@@ -8,7 +8,7 @@ import {
   createDaemonControlReleaseStagedMessage,
   createDaemonControlRevocationMessage,
   createDaemonControlSecretKeyMessage,
-  createDaemonControlSecretsAppliedMessage,
+  createDaemonControlSecretsHeldMessage,
   createDaemonControlSecretsMessage,
   createDaemonControlSessionCancelMessage,
   createDaemonControlSessionStartMessage,
@@ -531,24 +531,37 @@ describe('daemon control protocol v1', () => {
     });
   });
   test('secret messages carry exact key, signature and delivery lengths', () => {
+    const challenge = Buffer.alloc(32, 6).toString('base64url');
     const key = createDaemonControlSecretKeyMessage(
       ENCAPSULATION_KEY,
       DELEGATION_SIGNATURE,
       Buffer.alloc(64, 3).toString('base64url'),
+      challenge,
     );
     expect(parseDaemonControlDaemonMessage(JSON.stringify(key))).toEqual(key);
-    expect(
-      parseDaemonControlDaemonMessage(JSON.stringify({ ...key, p256Signature: 'AAAA' })),
-    ).toBeNull();
-    expect(
-      parseDaemonControlDaemonMessage(JSON.stringify({ ...key, publicKey: DELEGATE_PUBLIC_KEY })),
-    ).toBeNull();
+    for (const changed of [
+      { p256Signature: 'AAAA' },
+      { publicKey: DELEGATE_PUBLIC_KEY },
+      { challenge: Buffer.alloc(31, 6).toString('base64url') },
+      { challenge: undefined },
+    ]) {
+      expect(parseDaemonControlDaemonMessage(JSON.stringify({ ...key, ...changed }))).toBeNull();
+    }
 
-    const applied = createDaemonControlSecretsAppliedMessage(4);
-    expect(parseDaemonControlDaemonMessage(JSON.stringify(applied))).toEqual(applied);
-    expect(
-      parseDaemonControlDaemonMessage(JSON.stringify({ ...applied, deliveryVersion: 0 })),
-    ).toBeNull();
+    // What the daemon holds after a delivery: `0` when it did not apply.
+    for (const revision of [0, 4]) {
+      const held = createDaemonControlSecretsHeldMessage(revision, challenge);
+      expect(parseDaemonControlDaemonMessage(JSON.stringify(held))).toEqual(held);
+    }
+    const held = createDaemonControlSecretsHeldMessage(4, challenge);
+    for (const changed of [
+      { revision: -1 },
+      { revision: 4_294_967_296 },
+      { challenge: 'AAAA' },
+      { deliveryVersion: 4 },
+    ]) {
+      expect(parseDaemonControlDaemonMessage(JSON.stringify({ ...held, ...changed }))).toBeNull();
+    }
 
     const smallest = Buffer.alloc(1_568 + 16, 5).toString('base64url');
     const largest = Buffer.alloc(1_568 + 16 + SECRET_DELIVERY_PLAINTEXT_MAX_BYTES, 5).toString(
@@ -567,8 +580,8 @@ describe('daemon control protocol v1', () => {
       expiresAt: EXPIRES_AT,
       signature: DELEGATION_SIGNATURE,
     });
-    const secrets = (version: number, sealed: string) =>
-      createDaemonControlSecretsMessage(version, sealed, certificate, DELEGATION_SIGNATURE);
+    const secrets = (revision: number, sealed: string) =>
+      createDaemonControlSecretsMessage(revision, sealed, certificate, DELEGATION_SIGNATURE);
     for (const sealed of [smallest, largest]) {
       expect(parseDaemonControlServerMessage(JSON.stringify(secrets(2, sealed)))).toEqual(
         secrets(2, sealed),
@@ -586,9 +599,9 @@ describe('daemon control protocol v1', () => {
         unreadable,
       );
     }
-    // Versions a browser cannot seal, a malformed certificate or signature.
-    for (const version of [0, 4_294_967_296]) {
-      expect(parseDaemonControlServerMessage(JSON.stringify(secrets(version, smallest)))).toEqual(
+    // Revisions out of bounds, a malformed certificate or signature.
+    for (const revision of [0, 4_294_967_296]) {
+      expect(parseDaemonControlServerMessage(JSON.stringify(secrets(revision, smallest)))).toEqual(
         unreadable,
       );
     }

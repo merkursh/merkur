@@ -2,7 +2,7 @@ import { describe, expect, spyOn, test } from 'bun:test';
 import {
   createDaemonControlCommandAckMessage,
   createDaemonControlSecretKeyMessage,
-  createDaemonControlSecretsAppliedMessage,
+  createDaemonControlSecretsHeldMessage,
   createDaemonControlSessionCancelMessage,
   type DaemonControlServerMessage,
   encodeDaemonControlMessage,
@@ -280,10 +280,15 @@ describe('DaemonControlService', () => {
       certificate: '{"delegationId":"d-1"}',
       signature: Buffer.alloc(4_627, 6).toString('base64url'),
     };
-    let latest: { version: number; sealed: string; certificate: string; signature: string } | null =
-      { version: 2, sealed, ...authorization };
+    let latest: {
+      revision: number;
+      sealed: string;
+      certificate: string;
+      signature: string;
+    } | null = { revision: 2, sealed, ...authorization };
+    const challenge = Buffer.alloc(32, 4).toString('base64url');
     const keys: string[] = [];
-    const applied: number[] = [];
+    const held: Array<{ revision: number; challenge: string }> = [];
     let sent = (): void => {};
     let reported = (): void => {};
     const socket = new TestSocket();
@@ -292,13 +297,13 @@ describe('DaemonControlService', () => {
         delivery: () => Effect.sync(() => latest),
         recordKey: (_userId, _daemonId, key) =>
           Effect.sync(() => {
-            keys.push(key.publicKey);
+            keys.push(`${key.publicKey}:${key.challenge}`);
             reported();
             return true;
           }),
-        recordApplied: (_userId, _daemonId, version) =>
+        recordHeld: (_userId, _daemonId, report) =>
           Effect.sync(() => {
-            applied.push(version);
+            held.push(report);
             reported();
           }),
       },
@@ -326,20 +331,18 @@ describe('DaemonControlService', () => {
       await register(service, socket);
       await first;
       expect(socket.messagesOfType('secrets')).toEqual([
-        { type: 'secrets', version: 1, deliveryVersion: 2, sealed, ...authorization },
+        { type: 'secrets', version: 1, revision: 2, sealed, ...authorization },
       ]);
 
       // Nothing newer: a wake sends nothing; a newer delivery goes out once.
       await push();
-      latest = { version: 3, sealed, ...authorization };
+      latest = { revision: 3, sealed, ...authorization };
       const second = new Promise<void>((resolve) => {
         sent = resolve;
       });
       await push();
       await second;
-      expect(socket.messagesOfType('secrets').map((message) => message.deliveryVersion)).toEqual([
-        2, 3,
-      ]);
+      expect(socket.messagesOfType('secrets').map((message) => message.revision)).toEqual([2, 3]);
 
       const keyRecorded = new Promise<void>((resolve) => {
         reported = resolve;
@@ -353,6 +356,7 @@ describe('DaemonControlService', () => {
               publicKey,
               Buffer.alloc(4_627, 2).toString('base64url'),
               Buffer.alloc(64, 3).toString('base64url'),
+              challenge,
             ),
           ),
         ),
@@ -361,11 +365,11 @@ describe('DaemonControlService', () => {
       await Effect.runPromise(
         service.receive(
           'connection-1',
-          encodeDaemonControlMessage(createDaemonControlSecretsAppliedMessage(3)),
+          encodeDaemonControlMessage(createDaemonControlSecretsHeldMessage(3, challenge)),
         ),
       );
-      expect(keys).toEqual([publicKey]);
-      expect(applied).toEqual([3]);
+      expect(keys).toEqual([`${publicKey}:${challenge}`]);
+      expect(held).toEqual([{ revision: 3, challenge }]);
     } finally {
       await Effect.runPromise(service.shutdown);
     }

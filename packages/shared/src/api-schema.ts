@@ -605,10 +605,13 @@ export const SECRET_PROFILE_ID_PATTERN = '^[0-9a-f]{32}$';
 /** How many secret profiles one account keeps. */
 export const MAX_SECRET_PROFILES = 50;
 /**
- * The highest delivery version a box can be sent: the version is sealed as a
- * 32-bit count by the browser's WASM binding.
+ * The highest compare-and-set count the secrets keep: a profile's, a
+ * connection's or the box list's version, and a box's delivery revision. A
+ * resource bound; none of them is in a key or signature.
  */
-export const MAX_SECRET_DELIVERY_VERSION = 4_294_967_295;
+export const MAX_SECRET_REVISION = 4_294_967_295;
+/** The most the sealed box list may take: its entries, AES-GCM, for every box an account can hold. */
+export const BOX_LIST_CIPHERTEXT_MAX_BYTES = 32_768;
 /** The most one sealed profile may take: its name and entries, AES-GCM, with room to spare. */
 export const SECRET_PROFILE_CIPHERTEXT_MAX_BYTES = 24_576;
 /**
@@ -620,7 +623,10 @@ export const SECRET_DELIVERY_MIN_BYTES = 1_568 + 16;
 export const SECRET_DELIVERY_MAX_BYTES = 1_568 + 16_384 + 16;
 
 const SecretProfileId = Type.String({ pattern: SECRET_PROFILE_ID_PATTERN });
-const SecretVersion = Type.Integer({ minimum: 1, maximum: MAX_SECRET_DELIVERY_VERSION });
+const SecretVersion = Type.Integer({ minimum: 1, maximum: MAX_SECRET_REVISION });
+const SecretRevisionOrNone = Type.Integer({ minimum: 0, maximum: MAX_SECRET_REVISION });
+/** A daemon's delivery challenge, 32 bytes (`merkur-e2e`'s `SECRET_DELIVERY_CHALLENGE_BYTES`). */
+const SecretDeliveryChallenge = Base64Url(32);
 
 /** Base64url whose decoded length the service checks exactly; the pattern bounds the text. */
 function Base64UrlUpTo(minBytes: number, maxBytes: number) {
@@ -658,8 +664,10 @@ export type SecretDeliveryKey = Static<typeof SecretDeliveryKey>;
 /**
  * A box a profile can be delivered to, with what the browser verifies before
  * sealing to it: the identity its user root bound, and the key that identity
- * announced. `deliveryKey` is null until the box's daemon has announced one.
- * Which profile a box receives is not here: it is sealed in the profiles.
+ * announced. `deliveryKey` and `challenge` are null until the box's daemon has
+ * announced them. Which profile a box receives is not here: it is sealed in
+ * the profiles, and whether it is one of the account's boxes at all is sealed
+ * in the box list.
  */
 export const SecretBox = Type.Object(
   {
@@ -670,20 +678,42 @@ export const SecretBox = Type.Object(
     /** The root-signed daemon binding, as the daemon's link stored it (JSON). */
     daemonBinding: Text(1, 16_384),
     deliveryKey: Type.Union([SecretDeliveryKey, Type.Null()]),
-    /** The latest delivery sealed to it; 0 for none. */
-    deliveryVersion: Type.Integer({ minimum: 0, maximum: MAX_SECRET_DELIVERY_VERSION }),
-    /** The delivery its shells hold, as its daemon reported; 0 for none. */
-    appliedVersion: Type.Integer({ minimum: 0, maximum: MAX_SECRET_DELIVERY_VERSION }),
+    /** The challenge its daemon holds now: the next delivery is sealed under it. */
+    challenge: Type.Union([SecretDeliveryChallenge, Type.Null()]),
+    /** The revision of the latest delivery sealed to it; 0 for none. */
+    deliveryRevision: SecretRevisionOrNone,
+    /** The challenge that delivery was sealed under; null for none. */
+    deliveryChallenge: Type.Union([SecretDeliveryChallenge, Type.Null()]),
+    /** The revision its shells hold, as its daemon reported; 0 for none. */
+    appliedRevision: SecretRevisionOrNone,
   },
   { additionalProperties: false },
 );
 
 export type SecretBox = Static<typeof SecretBox>;
 
+/**
+ * The account's box list, sealed in the browser under the account's vault
+ * key: each box a browser of the account linked, with its identity's
+ * commitment. A browser seals a delivery only to a box on it.
+ */
+export const SealedBoxList = Type.Object(
+  {
+    version: SecretVersion,
+    nonce: Base64Url(12),
+    ciphertext: Base64UrlUpTo(16, BOX_LIST_CIPHERTEXT_MAX_BYTES),
+  },
+  { additionalProperties: false },
+);
+
+export type SealedBoxList = Static<typeof SealedBoxList>;
+
 export const SecretProfileListResponse = Type.Object(
   {
     profiles: Type.Array(SecretProfileRecord),
     boxes: Type.Array(SecretBox),
+    /** Null until a browser of the account first writes it. */
+    boxList: Type.Union([SealedBoxList, Type.Null()]),
   },
   { additionalProperties: false },
 );
@@ -691,14 +721,17 @@ export const SecretProfileListResponse = Type.Object(
 export type SecretProfileListResponse = Static<typeof SecretProfileListResponse>;
 
 /**
- * One box's environment, sealed in the browser to that box for `version`, with
- * what the box checks before it opens it: the sealing browser's delegation
- * certificate (serialized) and its delegate's signature over this delivery.
+ * One box's environment, sealed in the browser to that box under `challenge`,
+ * with what the box checks before it opens it: the sealing browser's
+ * delegation certificate (serialized) and its delegate's signature over this
+ * delivery. `revision` is the box's next delivery revision, the
+ * compare-and-set that keeps two browsers from overwriting each other unseen.
  */
 export const SecretDelivery = Type.Object(
   {
     deviceId: Id,
-    version: SecretVersion,
+    revision: SecretVersion,
+    challenge: SecretDeliveryChallenge,
     sealed: Base64UrlUpTo(SECRET_DELIVERY_MIN_BYTES, SECRET_DELIVERY_MAX_BYTES),
     certificate: Text(1, 16_384),
     signature: Base64Url(4_627),
@@ -732,12 +765,13 @@ export const SecretProfileVersion = Type.Object(
 
 /**
  * One write, all or nothing: the next version of each profile it changes (two
- * when a box moves from one to another) and a delivery for each box whose
- * environment changes.
+ * when a box moves from one to another), the box list's next version when a box
+ * joins or leaves it, and a delivery for each box whose environment changes.
  */
 export const SecretProfileWriteBody = Type.Object(
   {
     profiles: Type.Array(SecretProfileVersion, { maxItems: 2 }),
+    boxList: Type.Union([SealedBoxList, Type.Null()]),
     deliveries: SecretDeliveries,
   },
   { additionalProperties: false },

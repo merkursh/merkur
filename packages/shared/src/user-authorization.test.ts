@@ -640,9 +640,13 @@ describe('secret delivery keys', () => {
 
     if (key === null) throw new Error('the vector key verifies');
     const plaintext = new TextEncoder().encode('[["A","b"]]');
-    const sealed = sealSecretDelivery(key, vector.daemonId, 4, plaintext);
+    const challenge = new Uint8Array(32).fill(4);
+    const sealed = sealSecretDelivery(key, vector.daemonId, challenge, plaintext);
     expect(sealed.byteLength).toBe(1_568 + plaintext.byteLength + 16);
-    expect(() => sealSecretDelivery(key, vector.daemonId, 4, new Uint8Array(16_385))).toThrow();
+    expect(() =>
+      sealSecretDelivery(key, vector.daemonId, challenge, new Uint8Array(16_385)),
+    ).toThrow();
+    expect(() => sealSecretDelivery(key, vector.daemonId, new Uint8Array(31), plaintext)).toThrow();
   });
 });
 
@@ -650,9 +654,10 @@ describe('secret delivery authorization', () => {
   test('a box accepts a delivery only as its account’s live delegate signed it', () => {
     const { root, delegate, certificate } = makeCertificate();
     const sealed = new Uint8Array(1_600).fill(7);
+    const challenge = new Uint8Array(32).fill(4);
     const authorization = {
       certificate: serializeUserDelegationCertificate(certificate),
-      signature: signSecretDelivery(delegate, 'daemon-1', 4, sealed),
+      signature: signSecretDelivery(delegate, 'daemon-1', challenge, sealed),
     };
     const authority = {
       rootPublicKey: root.publicKey,
@@ -662,13 +667,13 @@ describe('secret delivery authorization', () => {
       nowMs: NOW,
       revokedDelegationIds: new Set<string>(),
     };
-    const delivery = { daemonId: 'daemon-1', version: 4, sealed };
+    const delivery = { daemonId: 'daemon-1', challenge, sealed };
     expect(verifySecretDeliveryAuthorization(authorization, delivery, authority)).toBe(true);
 
     const other = new Uint8Array(1_600).fill(8);
     for (const [changedDelivery, changedAuthority] of [
       [{ ...delivery, daemonId: 'daemon-2' }, authority],
-      [{ ...delivery, version: 5 }, authority],
+      [{ ...delivery, challenge: new Uint8Array(32).fill(5) }, authority],
       [{ ...delivery, sealed: other }, authority],
       [delivery, { ...authority, userId: 'user-2' }],
       [delivery, { ...authority, serverOrigin: 'https://evil.example' }],
@@ -690,7 +695,7 @@ describe('secret delivery authorization', () => {
     // The root itself, or any key but the delegate's, signing is no authorization.
     expect(
       verifySecretDeliveryAuthorization(
-        { ...authorization, signature: signSecretDelivery(root, 'daemon-1', 4, sealed) },
+        { ...authorization, signature: signSecretDelivery(root, 'daemon-1', challenge, sealed) },
         delivery,
         authority,
       ),

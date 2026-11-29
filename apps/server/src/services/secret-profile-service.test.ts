@@ -36,6 +36,7 @@ interface Vector {
   readonly signature: string;
   readonly p256Signature: string;
   readonly sealed: string;
+  readonly challenge: string;
 }
 
 // SAFETY: the committed vector, written by merkur-e2e's own test, has these fields.
@@ -45,6 +46,8 @@ const vector = JSON.parse(
     'utf8',
   ),
 ) as Vector;
+const CHALLENGE = vector.challenge;
+const NEXT_CHALLENGE = Buffer.alloc(32, 8).toString('base64url');
 const KEY = {
   publicKey: vector.publicKey,
   signature: vector.signature,
@@ -81,6 +84,7 @@ beforeEach(async () => {
   told = [];
 });
 
+/** A box; `keyed` when its daemon has announced its key and challenge. */
 async function addBox(id: string, userId = 'alice', keyed = true): Promise<void> {
   await db
     .insertInto('daemons')
@@ -98,6 +102,7 @@ async function addBox(id: string, userId = 'alice', keyed = true): Promise<void>
       secret_key: keyed ? KEY.publicKey : null,
       secret_key_signature: keyed ? KEY.signature : null,
       secret_key_p256_signature: keyed ? KEY.p256Signature : null,
+      secret_challenge: keyed ? CHALLENGE : null,
     })
     .execute();
 }
@@ -148,20 +153,22 @@ function certificate(userId: 'alice' | 'bob', delegationId: string): string {
 
 const ALICE_CERTIFICATE = certificate('alice', 'delegation-a');
 
-/** A delivery alice's browser sealed and signed. */
+/** A delivery alice's browser sealed and signed under `challenge`. */
 const delivery = (
   deviceId: string,
-  version: number,
+  revision: number,
   certificateText = ALICE_CERTIFICATE,
+  challenge = CHALLENGE,
 ): SecretDelivery => ({
   deviceId,
-  version,
+  revision,
+  challenge,
   sealed: SEALED,
   certificate: certificateText,
   signature: signSecretDelivery(
     DELEGATE,
     deviceId,
-    version,
+    new Uint8Array(Buffer.from(challenge, 'base64url')),
     new Uint8Array(Buffer.from(SEALED, 'base64url')),
   ),
 });
@@ -175,13 +182,25 @@ async function failure<A, E>(effect: Effect.Effect<A, E>): Promise<E> {
 async function boxRow(id: string) {
   return db
     .selectFrom('daemons')
-    .select(['secret_delivery_version', 'secret_delivery', 'secret_applied_version'])
+    .select([
+      'secret_delivery_revision',
+      'secret_delivery',
+      'secret_delivery_challenge',
+      'secret_applied_revision',
+      'secret_challenge',
+    ])
     .where('id', '=', id)
     .executeTakeFirstOrThrow();
 }
 
 const version = (id: string, next: number, ciphertext = 'B'.repeat(40)) => ({
   id,
+  version: next,
+  nonce: 'A'.repeat(16),
+  ciphertext,
+});
+
+const boxList = (next: number, ciphertext = 'C'.repeat(40)) => ({
   version: next,
   nonce: 'A'.repeat(16),
   ciphertext,
@@ -195,6 +214,7 @@ describe('secret profiles', () => {
     expect(listed.profiles).toEqual([
       { id: PROFILE, version: 1, ...SEALED_PROFILE, updatedAt: expect.any(Number) },
     ]);
+    expect(listed.boxList).toBeNull();
     expect((await Effect.runPromise(profiles.list('bob'))).profiles).toEqual([]);
     expect(await failure(profiles.create('bob', PROFILE, SEALED_PROFILE))).toBeInstanceOf(
       SecretProfileConflictError,
@@ -223,11 +243,9 @@ describe('secret profiles', () => {
     told = [];
     // A box moves from one profile to the other: both change, in one step.
     await Effect.runPromise(
-      profiles.write(
-        ALICE,
-        [version(PROFILE, 2, 'C'.repeat(40)), version(OTHER, 2)],
-        [delivery('box-1', 1)],
-      ),
+      profiles.write(ALICE, [version(PROFILE, 2, 'C'.repeat(40)), version(OTHER, 2)], null, [
+        delivery('box-1', 1),
+      ]),
     );
     const listed = await Effect.runPromise(profiles.list('alice'));
     expect(listed.profiles.map((profile) => [profile.id, profile.version])).toEqual([
@@ -235,49 +253,81 @@ describe('secret profiles', () => {
       [OTHER, 2],
     ]);
     expect(await boxRow('box-1')).toEqual({
-      secret_delivery_version: 1,
+      secret_delivery_revision: 1,
       secret_delivery: SEALED,
-      secret_applied_version: 0,
+      secret_delivery_challenge: CHALLENGE,
+      secret_applied_revision: 0,
+      secret_challenge: CHALLENGE,
     });
     expect(listed.boxes.find((box) => box.deviceId === 'box-1')).toMatchObject({
       deliveryKey: KEY,
-      deliveryVersion: 1,
-      appliedVersion: 0,
+      challenge: CHALLENGE,
+      deliveryRevision: 1,
+      deliveryChallenge: CHALLENGE,
+      appliedRevision: 0,
     });
     expect(woken).toEqual(['alice']);
     expect(told).toEqual(['alice']);
   });
 
-  test('a stale version anywhere refuses the whole write', async () => {
+  test('a stale version, revision or challenge anywhere refuses the whole write', async () => {
     await addBox('box-1');
     const profiles = service();
     await Effect.runPromise(profiles.create('alice', PROFILE, SEALED_PROFILE));
     await Effect.runPromise(profiles.create('alice', OTHER, SEALED_PROFILE));
-    for (const [written, deliveries, refusal] of [
+    for (const [written, list, deliveries, refusal] of [
       // Another browser saved the profile first.
-      [[version(PROFILE, 3)], [], SecretProfileConflictError],
+      [[version(PROFILE, 3)], null, [], SecretProfileConflictError],
       // One of two profiles is stale: the other does not move either.
-      [[version(PROFILE, 2), version(OTHER, 5)], [], SecretProfileConflictError],
-      // A delivery skips a version, repeats one, or names a box twice.
-      [[version(PROFILE, 2)], [delivery('box-1', 2)], SecretDeliveryConflictError],
+      [[version(PROFILE, 2), version(OTHER, 5)], null, [], SecretProfileConflictError],
+      // The box list skips a version.
+      [[version(PROFILE, 2)], boxList(2), [], SecretProfileConflictError],
+      // A delivery skips a revision, repeats one, or names a box twice.
+      [[version(PROFILE, 2)], null, [delivery('box-1', 2)], SecretDeliveryConflictError],
       [
         [version(PROFILE, 2)],
+        null,
         [delivery('box-1', 1), delivery('box-1', 1)],
+        SecretDeliveryConflictError,
+      ],
+      // Sealed under a challenge the daemon does not hold: it would never open.
+      [
+        [version(PROFILE, 2)],
+        null,
+        [delivery('box-1', 1, ALICE_CERTIFICATE, NEXT_CHALLENGE)],
         SecretDeliveryConflictError,
       ],
       // A sealed delivery of no possible length.
       [
         [version(PROFILE, 2)],
+        null,
         [{ ...delivery('box-1', 1), sealed: 'AAAA' }],
         SecretDeliveryConflictError,
       ],
     ] as const) {
-      expect(await failure(profiles.write(ALICE, written, deliveries))).toBeInstanceOf(refusal);
+      expect(await failure(profiles.write(ALICE, written, list, deliveries))).toBeInstanceOf(
+        refusal,
+      );
     }
     const listed = await Effect.runPromise(profiles.list('alice'));
     expect(listed.profiles.map((profile) => profile.version)).toEqual([1, 1]);
-    expect((await boxRow('box-1')).secret_delivery_version).toBe(0);
+    expect(listed.boxList).toBeNull();
+    expect((await boxRow('box-1')).secret_delivery_revision).toBe(0);
     expect(woken).toEqual([]);
+  });
+
+  test('the box list moves by one version per write, for its own account only', async () => {
+    const profiles = service();
+    await Effect.runPromise(profiles.write(ALICE, [], boxList(1), []));
+    expect((await Effect.runPromise(profiles.list('alice'))).boxList).toEqual(boxList(1));
+    expect(await failure(profiles.write(ALICE, [], boxList(1, 'D'.repeat(40)), []))).toBeInstanceOf(
+      SecretProfileConflictError,
+    );
+    await Effect.runPromise(profiles.write(ALICE, [], boxList(2, 'D'.repeat(40)), []));
+    expect((await Effect.runPromise(profiles.list('alice'))).boxList).toEqual(
+      boxList(2, 'D'.repeat(40)),
+    );
+    expect((await Effect.runPromise(profiles.list('bob'))).boxList).toBeNull();
   });
 
   test('a delivery the sending browser did not sign is refused before it is stored', async () => {
@@ -288,25 +338,25 @@ describe('secret profiles', () => {
       delivery('box-1', 1, certificate('alice', 'delegation-other')),
       delivery('box-1', 1, certificate('bob', 'delegation-a')),
       { ...delivery('box-1', 1), certificate: '\u0001' },
-      // Signed for another version or box.
-      { ...delivery('box-1', 2), version: 1 },
+      // Signed under another challenge, or for another box.
+      { ...delivery('box-1', 1, ALICE_CERTIFICATE, NEXT_CHALLENGE), challenge: CHALLENGE },
       { ...delivery('box-2', 1), deviceId: 'box-1' },
     ]) {
-      expect(await failure(profiles.write(ALICE, [], [forged]))).toBeInstanceOf(
+      expect(await failure(profiles.write(ALICE, [], null, [forged]))).toBeInstanceOf(
         SecretDeliveryUnauthorizedError,
       );
     }
-    expect((await boxRow('box-1')).secret_delivery_version).toBe(0);
+    expect((await boxRow('box-1')).secret_delivery_revision).toBe(0);
   });
 
-  test('only the account’s own boxes with an announced key receive a delivery', async () => {
+  test('only the account’s own boxes with an announced key and challenge receive a delivery', async () => {
     await addBox('bobs', 'bob');
     await addBox('silent', 'alice', false);
     const profiles = service();
     for (const deviceId of ['bobs', 'silent', 'nowhere']) {
-      expect(await failure(profiles.write(ALICE, [], [delivery(deviceId, 1)]))).toBeInstanceOf(
-        SecretBoxNotFoundError,
-      );
+      expect(
+        await failure(profiles.write(ALICE, [], null, [delivery(deviceId, 1)])),
+      ).toBeInstanceOf(SecretBoxNotFoundError);
     }
   });
 
@@ -314,13 +364,15 @@ describe('secret profiles', () => {
     await addBox('box-1');
     const profiles = service();
     await Effect.runPromise(profiles.create('alice', PROFILE, SEALED_PROFILE));
-    await Effect.runPromise(profiles.write(ALICE, [version(PROFILE, 2)], [delivery('box-1', 1)]));
+    await Effect.runPromise(
+      profiles.write(ALICE, [version(PROFILE, 2)], null, [delivery('box-1', 1)]),
+    );
     expect(await failure(profiles.remove(ALICE, PROFILE, [delivery('box-1', 5)]))).toBeInstanceOf(
       SecretDeliveryConflictError,
     );
     expect((await Effect.runPromise(profiles.list('alice'))).profiles).toHaveLength(1);
     await Effect.runPromise(profiles.remove(ALICE, PROFILE, [delivery('box-1', 2)]));
-    expect((await boxRow('box-1')).secret_delivery_version).toBe(2);
+    expect((await boxRow('box-1')).secret_delivery_revision).toBe(2);
     expect((await Effect.runPromise(profiles.list('alice'))).profiles).toEqual([]);
     expect(await failure(profiles.remove(ALICE, PROFILE, []))).toBeInstanceOf(
       SecretProfileNotFoundError,
@@ -330,7 +382,7 @@ describe('secret profiles', () => {
   test('another account cannot change or delete a profile', async () => {
     const profiles = service();
     await Effect.runPromise(profiles.create('alice', PROFILE, SEALED_PROFILE));
-    expect(await failure(profiles.write(BOB, [version(PROFILE, 2)], []))).toBeInstanceOf(
+    expect(await failure(profiles.write(BOB, [version(PROFILE, 2)], null, []))).toBeInstanceOf(
       SecretProfileNotFoundError,
     );
     expect(await failure(profiles.remove(BOB, PROFILE, []))).toBeInstanceOf(
@@ -340,52 +392,109 @@ describe('secret profiles', () => {
 });
 
 describe('daemon secrets store', () => {
-  test('a key is kept only when the identity on the row signed it', async () => {
-    await addBox(vector.daemonId, 'alice', false);
-    const store = createDaemonSecretsStore(db, (userId) =>
+  const store = () =>
+    createDaemonSecretsStore(db, (userId) =>
       Effect.sync(() => {
         told.push(userId);
       }),
     );
-    const forged = { ...KEY, signature: `B${KEY.signature.slice(1)}` };
-    expect(await Effect.runPromise(store.recordKey('alice', vector.daemonId, forged))).toBe(false);
-    expect(await Effect.runPromise(store.recordKey('alice', 'nobody', KEY))).toBe(false);
+
+  test('a key is kept only when the identity on the row signed it, with its challenge', async () => {
+    await addBox(vector.daemonId, 'alice', false);
+    const secrets = store();
+    const announced = { ...KEY, challenge: CHALLENGE };
+    const forged = { ...announced, signature: `B${KEY.signature.slice(1)}` };
+    expect(await Effect.runPromise(secrets.recordKey('alice', vector.daemonId, forged))).toBe(
+      false,
+    );
+    expect(await Effect.runPromise(secrets.recordKey('alice', 'nobody', announced))).toBe(false);
     expect(told).toEqual([]);
-    expect(await Effect.runPromise(store.recordKey('alice', vector.daemonId, KEY))).toBe(true);
+    expect(await Effect.runPromise(secrets.recordKey('alice', vector.daemonId, announced))).toBe(
+      true,
+    );
     // Announced again on every registration: kept once, and browsers told once.
-    expect(await Effect.runPromise(store.recordKey('alice', vector.daemonId, KEY))).toBe(true);
+    expect(await Effect.runPromise(secrets.recordKey('alice', vector.daemonId, announced))).toBe(
+      true,
+    );
     expect(told).toEqual(['alice']);
-    expect(await Effect.runPromise(store.recordKey('bob', vector.daemonId, KEY))).toBe(false);
+    // A new challenge under the same key (a record lost) is kept, and told.
+    expect(
+      await Effect.runPromise(
+        secrets.recordKey('alice', vector.daemonId, { ...announced, challenge: NEXT_CHALLENGE }),
+      ),
+    ).toBe(true);
+    expect(told).toEqual(['alice', 'alice']);
+    expect(await Effect.runPromise(secrets.recordKey('bob', vector.daemonId, announced))).toBe(
+      false,
+    );
     const row = await db
       .selectFrom('daemons')
-      .select(['secret_key', 'secret_key_signature'])
+      .select(['secret_key', 'secret_key_signature', 'secret_challenge'])
       .where('id', '=', vector.daemonId)
       .executeTakeFirstOrThrow();
-    expect(row).toEqual({ secret_key: KEY.publicKey, secret_key_signature: KEY.signature });
+    expect(row).toEqual({
+      secret_key: KEY.publicKey,
+      secret_key_signature: KEY.signature,
+      secret_challenge: NEXT_CHALLENGE,
+    });
   });
 
-  test('the latest delivery is read, and applied versions only move forward within it', async () => {
+  test('the latest delivery is sent only while its challenge is held, and applied revisions only move forward', async () => {
     await addBox('box-1');
-    const store = createDaemonSecretsStore(db, (userId) =>
-      Effect.sync(() => {
-        told.push(userId);
-      }),
-    );
-    expect(await Effect.runPromise(store.delivery('box-1'))).toBeNull();
+    const secrets = store();
+    expect(await Effect.runPromise(secrets.delivery('box-1'))).toBeNull();
     const profiles = service();
-    await Effect.runPromise(profiles.write(ALICE, [], [delivery('box-1', 1)]));
+    await Effect.runPromise(profiles.write(ALICE, [], null, [delivery('box-1', 1)]));
     const second = delivery('box-1', 2);
-    await Effect.runPromise(profiles.write(ALICE, [], [second]));
-    expect(await Effect.runPromise(store.delivery('box-1'))).toEqual({
-      version: 2,
+    await Effect.runPromise(profiles.write(ALICE, [], null, [second]));
+    expect(await Effect.runPromise(secrets.delivery('box-1'))).toEqual({
+      revision: 2,
       sealed: SEALED,
       certificate: ALICE_CERTIFICATE,
       signature: second.signature,
     });
-    await Effect.runPromise(store.recordApplied('alice', 'box-1', 9));
-    expect((await boxRow('box-1')).secret_applied_version).toBe(0);
-    await Effect.runPromise(store.recordApplied('alice', 'box-1', 2));
-    await Effect.runPromise(store.recordApplied('alice', 'box-1', 1));
-    expect((await boxRow('box-1')).secret_applied_version).toBe(2);
+    // Past what was delivered, the revision does not move.
+    await Effect.runPromise(
+      secrets.recordHeld('alice', 'box-1', { revision: 9, challenge: CHALLENGE }),
+    );
+    expect((await boxRow('box-1')).secret_applied_revision).toBe(0);
+    told = [];
+    await Effect.runPromise(
+      secrets.recordHeld('alice', 'box-1', { revision: 2, challenge: NEXT_CHALLENGE }),
+    );
+    await Effect.runPromise(
+      secrets.recordHeld('alice', 'box-1', { revision: 1, challenge: NEXT_CHALLENGE }),
+    );
+    expect(await boxRow('box-1')).toMatchObject({
+      secret_applied_revision: 2,
+      secret_challenge: NEXT_CHALLENGE,
+    });
+    expect(told).toEqual(['alice']);
+    // The stored delivery was sealed under the challenge the daemon replaced.
+    expect(await Effect.runPromise(secrets.delivery('box-1'))).toBeNull();
+  });
+
+  test('a delivery refused under a replaced challenge is withheld, and shows stale', async () => {
+    await addBox('box-1');
+    const secrets = store();
+    const profiles = service();
+    await Effect.runPromise(profiles.write(ALICE, [], null, [delivery('box-1', 1)]));
+    // The daemon lost its record: it applied nothing and holds a new challenge.
+    await Effect.runPromise(
+      secrets.recordHeld('alice', 'box-1', { revision: 0, challenge: NEXT_CHALLENGE }),
+    );
+    expect(await Effect.runPromise(secrets.delivery('box-1'))).toBeNull();
+    const [box] = (await Effect.runPromise(profiles.list('alice'))).boxes;
+    expect(box).toMatchObject({
+      challenge: NEXT_CHALLENGE,
+      deliveryRevision: 1,
+      deliveryChallenge: CHALLENGE,
+      appliedRevision: 0,
+    });
+    // Sealed again under the new challenge, it is sent.
+    await Effect.runPromise(
+      profiles.write(ALICE, [], null, [delivery('box-1', 2, ALICE_CERTIFICATE, NEXT_CHALLENGE)]),
+    );
+    expect((await Effect.runPromise(secrets.delivery('box-1')))?.revision).toBe(2);
   });
 });

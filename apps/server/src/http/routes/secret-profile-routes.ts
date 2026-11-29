@@ -103,7 +103,12 @@ export function secretProfileRoutesPlugin({
             runServerProgram,
             Effect.gen(function* () {
               const profiles = yield* SecretProfileServiceTag;
-              yield* profiles.write({ userId, delegationId }, body.profiles, body.deliveries);
+              yield* profiles.write(
+                { userId, delegationId },
+                body.profiles,
+                body.boxList,
+                body.deliveries,
+              );
               return status(STATUS_NO_CONTENT, undefined);
             }),
             options(request, 'secret_profile_write_failed'),

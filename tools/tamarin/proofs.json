@@ -247,8 +247,8 @@
         }
       ],
       "followed": {
-        "sha256": "ced3cc3acdda4dc6b52eff67bf95a79e6fbe67f0a9e563c60961009cafa354db",
-        "basis": "PORTS is a new daemon-to-client CTRL message on tunnel sessions after authentication, carrying no key material; the modelled handshake, session authorization and rebind are unchanged"
+        "sha256": "1e29cf2339597735a9d90d9ccfe29f9a71b26321b34b3487b8ef2c329e116460",
+        "basis": "Only secret delivery changed in files these theories follow: user-authorization.ts and e2e-wasm authorization.rs seal and sign deliveries under the daemon's challenge (modelled and proved in merkur_secret_delivery.spthy); connections.ts seals connections only to listed boxes; daemon-link-workflow.ts returns the bound identity commitment. The session, box-link and connector messages and checks are unchanged"
       }
     },
     "merkur_rebind.spthy": {
@@ -681,8 +681,8 @@
         }
       ],
       "followed": {
-        "sha256": "8f5676df15008f06180284199ec473c53515e0e61cc50ea9d579bfbec8f52b32",
-        "basis": "tunnels' lint fixes over main's followed code: error variables named, verify_box_host_link_key's error mapping restated as an if with the same two outcomes, the ML-KEM ciphertext split with split_first_chunk instead of slicing, open-secrets writing the same JSON bytes from the wiped buffer, and a connector_channel test split into three; no modelled message, key or check changed"
+        "sha256": "0ffcc7b51191c747583f9069f7694b97534c05488423efa1bde6dae9ef46c9cc",
+        "basis": "Only secret delivery changed in files these theories follow: user-authorization.ts and e2e-wasm authorization.rs seal and sign deliveries under the daemon's challenge (modelled and proved in merkur_secret_delivery.spthy); connections.ts seals connections only to listed boxes; daemon-link-workflow.ts returns the bound identity commitment. The session, box-link and connector messages and checks are unchanged"
       }
     },
     "merkur_connector_channel.spthy": {
@@ -842,12 +842,12 @@
         }
       ],
       "followed": {
-        "sha256": "accb82a2d9ab50b7ae4803db88f69886ba8a55f23853dd0a166a1a2b01da6886",
-        "basis": "tunnels' lint fixes over main's followed code: error variables named, verify_box_host_link_key's error mapping restated as an if with the same two outcomes, the ML-KEM ciphertext split with split_first_chunk instead of slicing, open-secrets writing the same JSON bytes from the wiped buffer, and a connector_channel test split into three; no modelled message, key or check changed"
+        "sha256": "4fdc6f1da939da370818d12979a1f32e1d631927830ae828b0315df8169a5261",
+        "basis": "Only secret delivery changed in files these theories follow: user-authorization.ts and e2e-wasm authorization.rs seal and sign deliveries under the daemon's challenge (modelled and proved in merkur_secret_delivery.spthy); connections.ts seals connections only to listed boxes; daemon-link-workflow.ts returns the bound identity commitment. The session, box-link and connector messages and checks are unchanged"
       }
     },
     "merkur_secret_delivery.spthy": {
-      "sha256": "3873a341f4bca613b50ee719a999ab033c797017c78b55dc242b928585cb9f1d",
+      "sha256": "e935277730f9f52d35e9956450169f30ad81439d88be5d6d0bffb065e8fe525d",
       "lemmas": [
         {
           "name": "key_root",
@@ -855,7 +855,7 @@
           "execMin": false,
           "stored": false,
           "steps": 3,
-          "seconds": 6
+          "seconds": 1
         },
         {
           "name": "key_delegate",
@@ -863,7 +863,7 @@
           "execMin": false,
           "stored": false,
           "steps": 4,
-          "seconds": 5
+          "seconds": 1
         },
         {
           "name": "key_identity",
@@ -871,7 +871,7 @@
           "execMin": false,
           "stored": false,
           "steps": 3,
-          "seconds": 6
+          "seconds": 1
         },
         {
           "name": "key_delivery",
@@ -879,66 +879,98 @@
           "execMin": false,
           "stored": false,
           "steps": 4,
-          "seconds": 5
+          "seconds": 1
         },
         {
-          "name": "held_after_apply",
+          "name": "challenge_drawn",
           "kind": "all-traces",
           "execMin": false,
           "stored": false,
-          "steps": 453,
-          "seconds": 31
+          "steps": 40,
+          "seconds": 1
+        },
+        {
+          "name": "challenge_public_after_drawn",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 20,
+          "seconds": 1
+        },
+        {
+          "name": "challenge_after_apply",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 563,
+          "seconds": 8
         },
         {
           "name": "exec_delivery",
           "kind": "exists-trace",
           "execMin": false,
           "stored": false,
-          "steps": 30,
-          "seconds": 148
+          "steps": 24,
+          "seconds": 129
         },
         {
           "name": "exec_two_deliveries",
           "kind": "exists-trace",
           "execMin": false,
           "stored": false,
-          "steps": 31,
-          "seconds": 41
+          "steps": 36,
+          "seconds": 11
         },
         {
-          "name": "delivery_secrecy",
-          "kind": "all-traces",
+          "name": "exec_reset_then_delivery",
+          "kind": "exists-trace",
           "execMin": false,
           "stored": false,
           "steps": 29,
           "seconds": 4
         },
         {
-          "name": "delivery_secrecy_by_id",
+          "name": "delivery_secrecy",
           "kind": "all-traces",
           "execMin": false,
           "stored": false,
-          "steps": 15,
-          "seconds": 3
+          "steps": 241,
+          "seconds": 5
         },
         {
-          "name": "exec_foreign_id",
+          "name": "delivery_secrecy_listed",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 43,
+          "seconds": 1
+        },
+        {
+          "name": "exec_relisted_foreign",
           "kind": "exists-trace",
           "execMin": false,
           "stored": false,
-          "steps": 14,
-          "seconds": 5
+          "steps": 51,
+          "seconds": 24
+        },
+        {
+          "name": "no_seal_after_unlist",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 6,
+          "seconds": 0
         },
         {
           "name": "delivery_authenticity",
           "kind": "all-traces",
           "execMin": false,
           "stored": false,
-          "steps": 45,
-          "seconds": 5
+          "steps": 83,
+          "seconds": 2
         },
         {
-          "name": "no_rollback",
+          "name": "no_content_rollback",
           "kind": "all-traces",
           "execMin": false,
           "stored": false,
@@ -946,25 +978,17 @@
           "seconds": 0
         },
         {
-          "name": "exec_content_rollback",
-          "kind": "exists-trace",
-          "execMin": false,
-          "stored": false,
-          "steps": 32,
-          "seconds": 19
-        },
-        {
           "name": "applied_once",
           "kind": "all-traces",
           "execMin": false,
           "stored": false,
           "steps": 4,
-          "seconds": 2
+          "seconds": 0
         }
       ],
       "followed": {
-        "sha256": "95d90d219fee231f162bcd6b0530094ed1b003d0a1f4675dd43e8686de92dacb",
-        "basis": "tunnels' lint fixes over main's followed code: error variables named, verify_box_host_link_key's error mapping restated as an if with the same two outcomes, the ML-KEM ciphertext split with split_first_chunk instead of slicing, open-secrets writing the same JSON bytes from the wiped buffer, and a connector_channel test split into three; no modelled message, key or check changed"
+        "sha256": "a0a095c7d51a3fe6e04ebc468e84cecedfb358da22040e19735c6ec32d4ff19b",
+        "basis": "proof"
       }
     }
   }

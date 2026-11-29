@@ -2,7 +2,7 @@ import { daemonControlTranscript, parseDaemonChallenge } from '@merkur/auth';
 import {
   createDaemonControlCommandAckMessage,
   createDaemonControlSecretKeyMessage,
-  createDaemonControlSecretsAppliedMessage,
+  createDaemonControlSecretsHeldMessage,
   type DaemonControlCommandMessage,
   type DaemonControlRegisteredMessage,
   type DaemonControlServerMessage,
@@ -744,28 +744,31 @@ type ControlSend = (
 ) => Effect.Effect<boolean>;
 
 /**
- * Announces this daemon's secret delivery key, after every registration, so a
- * server that lost the row, or a new one, learns it before a browser has to
- * seal to it. A send that fails is the connection's own failure, which the
- * loop sees next.
+ * Announces this daemon's secret delivery key and the challenge it holds,
+ * after every registration, so a server that lost the row, or a new one,
+ * learns them before a browser has to seal to it. A send that fails is the
+ * connection's own failure, which the loop sees next.
  */
 function announceDeliveryKey(secrets: DaemonSecrets, send: ControlSend): Effect.Effect<void> {
   return Effect.gen(function* () {
-    const deliveryKey = yield* secrets.announcement;
-    if (deliveryKey === null) return;
+    const announcement = yield* secrets.announcement;
+    if (announcement === null) return;
     yield* send(
       createDaemonControlSecretKeyMessage(
-        deliveryKey.publicKey,
-        deliveryKey.signature,
-        deliveryKey.p256Signature,
+        announcement.publicKey,
+        announcement.signature,
+        announcement.p256Signature,
+        announcement.challenge,
       ),
     );
   });
 }
 
 /**
- * Applies a delivery and answers with the version the shells hold. One the
- * daemon cannot read is refused on its own: the link it arrives on stays up.
+ * Applies a delivery and answers with what the daemon holds afterwards: the
+ * revision, when it applied, and the challenge the next one must be sealed
+ * under. One the daemon cannot read is refused on its own: the link it
+ * arrives on stays up.
  */
 function receiveSecretsEffect(
   message: Extract<DaemonControlStateMessage, { readonly type: 'secrets' | 'secrets_unreadable' }>,
@@ -778,12 +781,14 @@ function receiveSecretsEffect(
       return;
     }
     const held = yield* secrets.apply({
-      deliveryVersion: message.deliveryVersion,
+      revision: message.revision,
       sealed: message.sealed,
       certificate: message.certificate,
       signature: message.signature,
     });
-    if (held > 0) yield* send(createDaemonControlSecretsAppliedMessage(held));
+    if (held !== null) {
+      yield* send(createDaemonControlSecretsHeldMessage(held.revision, held.challenge));
+    }
   });
 }
 

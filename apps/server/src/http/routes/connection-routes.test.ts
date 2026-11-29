@@ -39,7 +39,8 @@ const RECORD = {
 } as const;
 const DELIVERY = {
   deviceId: 'box-1',
-  version: 2,
+  revision: 2,
+  challenge: Buffer.alloc(32, 2).toString('base64url'),
   sealed: 'A'.repeat(Math.ceil((1_600 * 4) / 3)),
   certificate: '{"delegationId":"d-1"}',
   signature: Buffer.alloc(4_627, 1).toString('base64url'),

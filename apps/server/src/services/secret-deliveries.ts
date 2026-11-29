@@ -1,5 +1,5 @@
 import {
-  MAX_SECRET_DELIVERY_VERSION,
+  MAX_SECRET_REVISION,
   SECRET_DELIVERY_MAX_BYTES,
   SECRET_DELIVERY_MIN_BYTES,
   type SecretDelivery,
@@ -23,8 +23,11 @@ import type { DatabaseSchema } from '../db/types';
  * it reaches, in the same transaction as the change itself.
  *
  * One delivery per box holds everything the box is sent. A box's delivery
- * version moves by exactly one per write, so two browsers sealing at once
+ * revision moves by exactly one per write, so two browsers sealing at once
  * cannot overwrite each other unseen: the second is refused and seals again.
+ * A delivery must be sealed under the challenge the box's daemon last
+ * announced; one sealed under an older challenge would never open there, so it
+ * is refused as stale and the browser seals again.
  */
 
 /** A delivery names a machine that is not one of this account's boxes with a key. */
@@ -33,8 +36,9 @@ export class SecretBoxNotFoundError extends Data.TaggedError('SecretBoxNotFoundE
 }> {}
 
 /**
- * A delivery was based on a box's delivery version that has moved on, names a
- * box twice, or is of no possible length. The browser reads again and seals again.
+ * A delivery was based on a box's delivery revision that has moved on, or on a
+ * challenge its daemon has replaced, names a box twice, or is of no possible
+ * length. The browser reads again and seals again.
  */
 export class SecretDeliveryConflictError extends Data.TaggedError('SecretDeliveryConflictError') {}
 
@@ -108,7 +112,7 @@ export async function writeDeliveries(
     'user-root public key',
   );
   for (const delivery of deliveries) {
-    if (delivery.version > MAX_SECRET_DELIVERY_VERSION || !isSealedDelivery(delivery.sealed)) {
+    if (delivery.revision > MAX_SECRET_REVISION || !isSealedDelivery(delivery.sealed)) {
       throw new SecretDeliveryConflictError();
     }
     const certificate = authorizedCertificate(browser, delivery, {
@@ -118,25 +122,27 @@ export async function writeDeliveries(
     });
     const box = await trx
       .selectFrom('daemons')
-      .select(['secret_key'])
+      .select(['secret_key', 'secret_challenge'])
       .where('id', '=', delivery.deviceId)
       .where('user_id', '=', userId)
       .where('box_id', 'is not', null)
       .executeTakeFirst();
-    if (box === undefined || box.secret_key === null) {
+    if (box === undefined || box.secret_key === null || box.secret_challenge === null) {
       throw new SecretBoxNotFoundError({ deviceId: delivery.deviceId });
     }
     const written = await trx
       .updateTable('daemons')
       .set({
-        secret_delivery_version: delivery.version,
+        secret_delivery_revision: delivery.revision,
+        secret_delivery_challenge: delivery.challenge,
         secret_delivery: delivery.sealed,
         secret_delivery_certificate: certificate,
         secret_delivery_signature: delivery.signature,
       })
       .where('id', '=', delivery.deviceId)
       .where('user_id', '=', userId)
-      .where('secret_delivery_version', '=', delivery.version - 1)
+      .where('secret_delivery_revision', '=', delivery.revision - 1)
+      .where('secret_challenge', '=', delivery.challenge)
       .executeTakeFirst();
     if (Number(written.numUpdatedRows) !== 1) throw new SecretDeliveryConflictError();
   }
@@ -179,7 +185,7 @@ function authorizedCertificate(
       { certificate: canonical, signature: delivery.signature },
       {
         daemonId: delivery.deviceId,
-        version: delivery.version,
+        challenge: new Uint8Array(Buffer.from(delivery.challenge, 'base64url')),
         sealed: new Uint8Array(Buffer.from(delivery.sealed, 'base64url')),
       },
       {

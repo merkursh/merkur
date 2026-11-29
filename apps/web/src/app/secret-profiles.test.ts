@@ -41,10 +41,11 @@ describe('importing profiles', () => {
 describe('box status', () => {
   const status = (
     profileId: string | null,
-    deliveryVersion: number,
-    appliedVersion: number,
+    deliveryRevision: number,
+    appliedRevision: number,
     keyed: boolean,
-  ) => secretBoxStatus({ deliveryVersion, appliedVersion }, profileId, keyed);
+    challenge: string | null = 'challenge',
+  ) => secretBoxStatus({ deliveryRevision, appliedRevision, challenge }, profileId, keyed);
 
   test('says what the box holds, never more than it confirmed', () => {
     expect(status(null, 0, 0, false)).toBe('none');
@@ -59,5 +60,7 @@ describe('box status', () => {
     expect(status('p', 0, 0, true)).toBe('waiting-for-box');
     expect(status('p', 2, 1, true)).toBe('sending');
     expect(status('p', 2, 2, true)).toBe('synced');
+    // Keyed, but its daemon has announced no challenge to seal under yet.
+    expect(status('p', 0, 0, true, null)).toBe('waiting-for-box');
   });
 });

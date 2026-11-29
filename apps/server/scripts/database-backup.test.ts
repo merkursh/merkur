@@ -50,6 +50,9 @@ describe('database backup', () => {
           last_sign_in_at: 20,
           inactivity_notice_sent_at: 30,
           telemetry_consent: 1,
+          box_list_version: 0,
+          box_list_nonce: null,
+          box_list_ciphertext: null,
         },
       ]);
       const daemons = await restored.selectFrom('daemons').select(['id', 'name']).execute();

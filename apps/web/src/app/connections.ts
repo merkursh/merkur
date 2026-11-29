@@ -94,7 +94,8 @@ export const RENEWAL_CHECK_MS = 30 * 60_000;
 /** The longest the box host holds a poll for the job's next message. */
 const POLL_WAIT_SECONDS = 25;
 /**
- * Writes sealed over delivery versions another browser moved meanwhile are
+ * Writes sealed over delivery revisions another browser moved meanwhile, or
+ * under a challenge a box's daemon has since replaced, are
  * sealed again from a fresh read; one that keeps conflicting is reported.
  */
 const WRITE_ATTEMPTS = 3;
@@ -514,7 +515,8 @@ function deliveriesForAll(
 
 /**
  * Reads the state afresh and runs `write` with this browser's signer, again
- * from a fresh read while the server finds a box's delivery version moved on.
+ * from a fresh read while the server finds a box's delivery revision or
+ * challenge moved on.
  */
 async function writeFresh(
   source: Pick<ConnectionsSource, 'account' | 'authorize'>,
@@ -537,9 +539,15 @@ async function writeFresh(
   }
 }
 
-/** Whether a box announced a key that did not verify here. */
+/**
+ * Whether a box on the box list announced a key that did not verify here. A
+ * box off the list is sealed nothing, so it holds up no connection.
+ */
 function hasUnverifiedBox(state: DeliveryState): boolean {
-  return state.boxes.some((box) => box.deliveryKey !== null && !state.keys.has(box.deviceId));
+  return state.boxes.some(
+    (box) =>
+      state.listed.has(box.deviceId) && box.deliveryKey !== null && !state.keys.has(box.deviceId),
+  );
 }
 
 /** Removes `provider`'s inactive connections but `keep`: an earlier sign-in, replaced. */

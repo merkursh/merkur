@@ -144,6 +144,9 @@ describe('schema migration', () => {
         'last_sign_in_at',
         'inactivity_notice_sent_at',
         'telemetry_consent',
+        'box_list_version',
+        'box_list_nonce',
+        'box_list_ciphertext',
       ]);
       expect(await tableColumns(db, 'daemons')).toContain('identity_seal_backend');
       for (const table of ['link_tokens', 'daemon_link_claims', 'daemons']) {

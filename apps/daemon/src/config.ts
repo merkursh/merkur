@@ -154,7 +154,7 @@ export function merkurInstallRootPath(): string {
 
 /**
  * Where a delivery to this machine lands: the environment for bash and zsh,
- * the same for fish, and the delivery version they hold, all owner-only in the
+ * the same for fish, and the challenge the next delivery is sealed under, all owner-only in the
  * owner-only `~/.merkur`; and Codex's home, `~/.codex`, for a Codex connection.
  */
 export function daemonSecretsPaths() {

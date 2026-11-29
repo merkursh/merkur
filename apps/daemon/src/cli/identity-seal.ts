@@ -180,16 +180,16 @@ export const secretDeliveryKeyEffect = Effect.fnUntraced(function* (
 });
 
 /**
- * Opens a delivery sealed to this daemon for `deliveryVersion`. The caller
- * owns the returned plaintext and wipes it.
+ * Opens a delivery sealed to this daemon under `challenge` (base64url). The
+ * caller owns the returned plaintext and wipes it.
  */
 export const openSecretDeliveryEffect = Effect.fnUntraced(function* (
   seal: DaemonIdentitySeal,
   daemonId: string,
-  deliveryVersion: number,
+  challenge: string,
   sealed: string,
 ) {
-  const value = yield* runIdentitySeal(['open-secrets', daemonId, String(deliveryVersion)], {
+  const value = yield* runIdentitySeal(['open-secrets', daemonId, challenge], {
     seal,
     sealed,
   });

@@ -15,13 +15,30 @@ if (globalThis.location === undefined) {
     configurable: true,
   });
 }
-const { composeBoxDelivery, receivesDelivery, sealDeliveries, waitingBoxes } = await import(
-  './box-deliveries'
-);
+const {
+  composeBoxDelivery,
+  everyBox,
+  needsDelivery,
+  receivesDelivery,
+  sealDeliveries,
+  waitingBoxes,
+} = await import('./box-deliveries');
 
 const CLAUDE = { claude: { token: 'claude-box-credential' } };
+const CHALLENGE = Buffer.alloc(32, 1).toString('base64url');
+const REPLACED = Buffer.alloc(32, 2).toString('base64url');
 
-function box(deviceId: string, deliveryVersion: number, keyed = true): SecretBox {
+/** A box whose delivery `revision` was sealed under `sealedUnder` and applied up to `applied`. */
+function box(
+  deviceId: string,
+  revision: number,
+  keyed = true,
+  {
+    challenge = keyed ? CHALLENGE : null,
+    sealedUnder = revision === 0 ? null : CHALLENGE,
+    applied = revision,
+  }: { challenge?: string | null; sealedUnder?: string | null; applied?: number } = {},
+): SecretBox {
   return {
     deviceId,
     name: deviceId,
@@ -29,9 +46,19 @@ function box(deviceId: string, deliveryVersion: number, keyed = true): SecretBox
     identityP256PublicKey: '',
     daemonBinding: '{}',
     deliveryKey: keyed ? { publicKey: '', signature: '', p256Signature: '' } : null,
-    deliveryVersion,
-    appliedVersion: deliveryVersion,
+    challenge,
+    deliveryRevision: revision,
+    deliveryChallenge: sealedUnder,
+    appliedRevision: applied,
   };
+}
+
+function targets(
+  boxes: readonly SecretBox[],
+  keys: ReadonlyMap<string, Uint8Array>,
+  listed: Iterable<string> = boxes.map((candidate) => candidate.deviceId),
+): DeliveryTargets {
+  return { boxes, keys, listed: new Set(listed) };
 }
 
 const profiles = [
@@ -58,18 +85,52 @@ describe('composing a delivery', () => {
     expect(receivesDelivery({ profiles: [], connections: CLAUDE }, 'box-c')).toBe(true);
   });
 
-  test('waiting boxes: keyed here, never sealed anything, and given something', () => {
-    const targets: DeliveryTargets = {
-      boxes: [box('box-a', 0), box('box-b', 3), box('box-c', 0), box('box-d', 0, false)],
-      keys: new Map([
-        ['box-a', new Uint8Array()],
-        ['box-b', new Uint8Array()],
-        ['box-c', new Uint8Array()],
-      ]),
+  test('a box needs a delivery when it was never sealed one, or the one it was sent went stale', () => {
+    expect(needsDelivery(box('box-a', 0))).toBe(true);
+    expect(needsDelivery(box('box-a', 3))).toBe(false);
+    // Sent, not yet applied, under the challenge it holds: on its way.
+    expect(needsDelivery(box('box-a', 3, true, { applied: 2 }))).toBe(false);
+    // Sent under a challenge the daemon has replaced: it will never open.
+    expect(needsDelivery(box('box-a', 3, true, { applied: 2, sealedUnder: REPLACED }))).toBe(true);
+    // Applied, and the daemon moved on to the next challenge: nothing pending.
+    expect(needsDelivery(box('box-a', 3, true, { sealedUnder: REPLACED }))).toBe(false);
+    // No challenge announced yet: nothing can be sealed.
+    expect(needsDelivery(box('box-a', 0, true, { challenge: null }))).toBe(false);
+  });
+
+  test('waiting boxes: on the box list, keyed here, needing a delivery, and given something', () => {
+    const waiting = targets(
+      [
+        box('box-a', 0),
+        box('box-b', 3),
+        box('box-c', 0),
+        box('box-d', 0, false),
+        box('box-e', 2, true, { applied: 1, sealedUnder: REPLACED }),
+        box('box-f', 0),
+      ],
+      new Map(
+        ['box-a', 'box-b', 'box-c', 'box-e', 'box-f'].map((id) => [id, new Uint8Array()] as const),
+      ),
+      ['box-a', 'box-b', 'box-c', 'box-d', 'box-e'],
+    );
+    const all = {
+      profiles: [...profiles, { entries: [], recipients: ['box-e'] }],
+      connections: {},
     };
-    expect(waitingBoxes(targets, { profiles, connections: {} })).toEqual(['box-a']);
-    // With a connection, a box no profile names is waiting too.
-    expect(waitingBoxes(targets, { profiles, connections: CLAUDE })).toEqual(['box-a', 'box-c']);
+    expect(waitingBoxes(waiting, all)).toEqual(['box-a', 'box-e']);
+    // With a connection, a box no profile names is waiting too; one off the
+    // box list never is.
+    expect(waitingBoxes(waiting, { ...all, connections: CLAUDE })).toEqual([
+      'box-a',
+      'box-c',
+      'box-e',
+    ]);
+  });
+
+  test('every box means every box on the box list', () => {
+    expect(everyBox(targets([box('box-a', 0), box('box-b', 0)], new Map(), ['box-b']))).toEqual([
+      'box-b',
+    ]);
   });
 
   test('the box credential carries no renewable token', () => {
@@ -105,40 +166,46 @@ describe('sealing deliveries', () => {
     host.free();
   });
 
-  test('each keyed box is sealed the version after its own, signed for that version', () => {
+  test('each keyed, listed box is sealed under its challenge as its next revision', () => {
     const signed: string[] = [];
-    const targets: DeliveryTargets = {
-      boxes: [box('box-a', 2), box('box-b', 0), box('box-c', 0, false)],
-      keys: new Map([
-        ['box-a', key],
-        ['box-b', key],
-      ]),
-    };
     const deliveries = sealDeliveries(
-      targets,
-      (deviceId, version) => {
-        signed.push(`${deviceId}@${version}`);
+      targets(
+        [
+          box('box-a', 2),
+          box('box-b', 0, true, { challenge: REPLACED }),
+          box('box-c', 0, false),
+          box('box-d', 0),
+          box('box-e', 0, true, { challenge: null }),
+        ],
+        new Map([
+          ['box-a', key],
+          ['box-b', key],
+          ['box-d', key],
+          ['box-e', key],
+        ]),
+        ['box-a', 'box-b', 'box-c', 'box-e'],
+      ),
+      (deviceId, challenge) => {
+        signed.push(`${deviceId}:${Buffer.from(challenge).toString('base64url')}`);
         return { certificate: 'certificate', signature: 'signature' };
       },
-      ['box-a', 'box-b', 'box-c'],
+      ['box-a', 'box-b', 'box-c', 'box-d', 'box-e'],
       { profiles, connections: CLAUDE },
     );
-    // A box with no key yet is left for when its key arrives.
-    expect(deliveries?.map(({ deviceId, version }) => `${deviceId}@${version}`)).toEqual([
-      'box-a@3',
-      'box-b@1',
-    ]);
-    expect(signed).toEqual(['box-a@3', 'box-b@1']);
+    // A box with no key or challenge yet is left for when they arrive; one
+    // off the box list is never sealed to.
+    expect(
+      deliveries?.map(
+        ({ deviceId, revision, challenge }) => `${deviceId}@${revision}:${challenge}`,
+      ),
+    ).toEqual([`box-a@3:${CHALLENGE}`, `box-b@1:${REPLACED}`]);
+    expect(signed).toEqual([`box-a:${CHALLENGE}`, `box-b:${REPLACED}`]);
   });
 
-  test('a box whose announced key did not verify refuses the whole write', () => {
-    const targets: DeliveryTargets = {
-      boxes: [box('box-a', 0), box('box-b', 0)],
-      keys: new Map([['box-a', key]]),
-    };
+  test('a listed box whose announced key did not verify refuses the whole write', () => {
     expect(
       sealDeliveries(
-        targets,
+        targets([box('box-a', 0), box('box-b', 0)], new Map([['box-a', key]])),
         () => ({ certificate: 'certificate', signature: 'signature' }),
         ['box-a', 'box-b'],
         { profiles: [], connections: CLAUDE },

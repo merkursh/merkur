@@ -19,8 +19,9 @@ Maude 3.5. Every lemma in every theory is proved; the tables below give each one
   connector job (an AI provider sign-in or renewal): the request to the certified host key, the
   host nonce, a key per direction, and the counter each direction seals under.
 - `merkur_secret_delivery.spthy` covers delivering a box's environment and connections to its
-  daemon: the delivery key the daemon's identity announces, the browser's seal and its
-  delegate's signature, the daemon's checks, revocation and the version that only goes up.
+  daemon: the delivery key the daemon's identity announces, the account's sealed box list, the
+  browser's seal under the daemon's challenge and its delegate's signature, the daemon's checks,
+  revocation, and the challenge it replaces at every apply.
 
 The last three stand apart from the first two and from each other: they share no state.
 `merkur_secret_delivery.spthy` abstracts linking to a rule that binds a daemon, whose premise
@@ -142,13 +143,16 @@ once machine links or several authorities are in the theory. The daemon's side a
 `approval` tactic, which settles the daemon's state and the approval MAC first. The witnesses use the `s` heuristic and allow one authority, one
 box, one request and one host link key; without those bounds the search does not end.
 
-The connector-channel and secret-delivery theories loop: each channel direction, and each
-daemon's delivery version, is a counter in one state fact. Each such fact is keyed by a fresh
-value its creating rule draws (the browser's channel by a model-only name `~ch`, the host's by
-its nonce, the daemon's by its id), so Tamarin treats it as injective, and every rule that
-consumes it records the counters (`BrowserUse`, `HostUse`, `HeldUse`). Order lemmas proved by
-induction under a `later_use` tactic, which solves the later step's state first, turn the loop
-into facts the once-only and rollback lemmas reuse. In the connector theory, `*_step_keys`
+The connector-channel and secret-delivery theories loop: each channel direction is a counter in
+one state fact, and each daemon's delivery challenge is one state fact it replaces at every
+step. Each such fact is keyed by a fresh value its creating rule draws (the browser's channel
+by a model-only name `~ch`, the host's by its nonce, the daemon's by its id), so Tamarin treats
+it as injective, and every rule that consumes it records what it held (`BrowserUse`, `HostUse`,
+`HeldUse`). Order lemmas proved by induction under a `later_use` tactic, which solves the later
+step's state first, turn the loop into facts the once-only and rollback lemmas reuse. In the
+secret-delivery theory `challenge_drawn` is hidden from the two helpers after it, and the
+challenge helpers from `exec_two_deliveries` and `delivery_authenticity`: applied to every
+step, it asks for an earlier challenge without end. In the connector theory, `*_step_keys`
 ties every step to the keys its end derived at setup, and a `channel` tactic keeps the state
 loop for last, so secrecy and authenticity reach the keys through those invariants rather than
 by unrolling the loop.
@@ -398,44 +402,52 @@ Items: 1 executability, 2 secrecy, 5 authorization by the user's root, 6 replay.
 
 | Lemma | Item | Statement | Kind | Verdict | Time |
 | --- | --- | --- | --- | --- | --- |
-| `key_root` | - | Helper: a user root key is known only after `Root_Reveal`. | all-traces | verified (3 steps) | 6 s |
-| `key_delegate` | - | Helper: a delegate key is known only after its `Delegate_Reveal`. | all-traces | verified (4 steps) | 5 s |
-| `key_identity` | - | Helper: a daemon identity key is known only after its `Identity_Reveal`. | all-traces | verified (3 steps) | 6 s |
-| `key_delivery` | - | Helper: a daemon's delivery key is known only after it leaked or ML-KEM broke. | all-traces | verified (4 steps) | 5 s |
-| `held_after_apply` | - | Helper: every apply after one at version v holds at least v (induction over the daemon's state). | all-traces | verified (453 steps) | 31 s |
-| `exec_delivery` | 1 | A browser seals a delivery and the daemon that pins its root applies it. | exists-trace | verified (30 steps) | 148 s |
-| `exec_two_deliveries` | 1 | The daemon applies two deliveries in turn, the second at a newer version. | exists-trace | verified (31 steps) | 41 s |
-| `delivery_secrecy` | 2 | What a browser seals to a daemon stays secret unless that daemon's identity or delivery key leaked or ML-KEM broke; no root, delegate or server exception. | all-traces | verified (29 steps) | 4 s |
-| `delivery_authenticity` | 5 | A daemon that pins an honest user's root applies only what a delegate of that user sealed for this daemon at this version, unless that delegate's key leaked before the daemon recorded its revocation. | all-traces | verified (45 steps) | 5 s |
-| `delivery_secrecy_by_id` | 2 | What a browser seals for an honest daemon's id stays secret unless that daemon's keys leaked, ML-KEM broke, the root leaked, or the user also linked, under that same id, a machine the adversary controls. | all-traces | verified (15 steps) | 3 s |
-| `exec_foreign_id` | 2 | That last exception is reachable: a machine the adversary controls, linked under an honest daemon's id, is sealed what was meant for that daemon. | exists-trace | verified (14 steps) | 5 s |
-| `no_rollback` | 6 | A daemon's applied version numbers only go up: a delivery at a version it has passed is refused. | all-traces | verified (2 steps) | 0 s |
-| `exec_content_rollback` | 6 | Version numbers are not content order: with nothing compromised, the server has newer content sealed at a lower version than an older delivery it held back, and the daemon applies the older content last. | exists-trace | verified (32 steps) | 19 s |
-| `applied_once` | 6 | A daemon applies each version at most once. | all-traces | verified (4 steps) | 2 s |
+| `key_root` | - | Helper: a user root key is known only after `Root_Reveal`. | all-traces | verified (3 steps) | 1 s |
+| `key_delegate` | - | Helper: a delegate key is known only after its `Delegate_Reveal`. | all-traces | verified (4 steps) | 1 s |
+| `key_identity` | - | Helper: a daemon identity key is known only after its `Identity_Reveal`. | all-traces | verified (3 steps) | 1 s |
+| `key_delivery` | - | Helper: a daemon's delivery key is known only after it leaked or ML-KEM broke. | all-traces | verified (4 steps) | 1 s |
+| `challenge_drawn` | - | Helper: every challenge a daemon steps from was drawn earlier by that daemon (induction over its state). | all-traces | verified (40 steps) | 1 s |
+| `challenge_public_after_drawn` | - | Helper: a challenge is known only after the daemon drew it. | all-traces | verified (20 steps) | 1 s |
+| `challenge_after_apply` | - | Helper: the challenge any step after an apply consumes was drawn at or after that apply (induction over the daemon's state). | all-traces | verified (563 steps) | 8 s |
+| `exec_delivery` | 1 | A browser seals a delivery and the daemon that pins its root applies it. | exists-trace | verified (24 steps) | 129 s |
+| `exec_two_deliveries` | 1 | The daemon applies two deliveries in turn, each under the challenge it held. | exists-trace | verified (36 steps) | 11 s |
+| `exec_reset_then_delivery` | 1 | A daemon whose record was lost takes a delivery sealed under the challenge it drew afterwards. | exists-trace | verified (29 steps) | 4 s |
+| `delivery_secrecy` | 2 | What a browser seals to a daemon stays secret unless that daemon's identity or delivery key leaked or ML-KEM broke; no root, delegate or server exception. | all-traces | verified (241 steps) | 5 s |
+| `delivery_secrecy_listed` | 2 | What a browser seals for an honest daemon the user linked stays secret unless that daemon's keys leaked, ML-KEM broke, the root leaked, or the user took the box off the box list. | all-traces | verified (43 steps) | 1 s |
+| `exec_relisted_foreign` | 2 | That last exception is reachable: once the box is off the list, its id can be listed for a machine the adversary controls, which is sealed what the id names. | exists-trace | verified (51 steps) | 24 s |
+| `no_seal_after_unlist` | 2 | A box taken off the box list is sealed nothing more unless it is listed again. | all-traces | verified (6 steps) | 0 s |
+| `delivery_authenticity` | 5 | A daemon that pins an honest user's root applies only what a delegate of that user sealed for this daemon under this challenge, unless that delegate's key leaked before the daemon recorded its revocation. | all-traces | verified (83 steps) | 2 s |
+| `no_content_rollback` | 6 | Whatever a daemon applies after a delivery was sealed after that delivery applied: a held-back or replayed delivery never lands on a newer one. | all-traces | verified (2 steps) | 0 s |
+| `applied_once` | 6 | A daemon applies each challenge at most once. | all-traces | verified (4 steps) | 0 s |
 
 What the secret-delivery theory establishes, against a server that stores and relays every
-delivery, serves every binding and delivery key, and names the version the browser seals for:
+delivery, serves every binding, delivery key, challenge and sealed box list, and chooses which
+deliveries to send and when:
 
 - **Only the daemon reads what is sealed to its identity**, unless its own identity or delivery
   key leaked or ML-KEM broke. A key the server substitutes for that identity fails the browser's
   checks of the root's binding and the identity's statement; even the root and the delegate
   leaking expose nothing a browser sealed to an honest daemon's identity.
+- **Only the boxes the user listed receive anything, under the identity listed.** A browser
+  seals only to a box on the account's box list, whose entry names the identity the root bound
+  when the box was linked, one identity per daemon id. The server can put no other machine
+  under a box's id, and a box taken off the list is sealed nothing more.
 - **Only the account writes it.** The server holds every delivery key, yet a daemon applies only
-  what a delegate of its pinned root signed, for that daemon and that version. A leaked delegate
-  writes only until the daemon records its revocation.
-- **Version numbers only go up**, so a delivery at a version the daemon has passed is refused,
-  and each version is applied once.
+  what a delegate of its pinned root signed, for that daemon and the challenge it holds. A
+  leaked delegate writes only until the daemon records its revocation.
+- **Content never rolls back.** A daemon opens a delivery only under the challenge it holds and
+  draws a new one before writing it, and the server learns a challenge only once it is drawn,
+  so whatever a daemon applies was sealed after the delivery it holds, a lost record included
+  (`Daemon_Reset`). Each challenge is applied once. This is the order of seals: what a browser
+  seals is what it read, so an older profile or connection record the server serves again is
+  sealed as it is.
 
-Two gaps are proved reachable rather than ruled out:
-
-- **Content can roll back.** The server names the version the browser seals for, so it can have
-  newer content sealed at a lower version than an older delivery it held back, deliver the newer
-  one, then the older one, which the daemon applies last (`exec_content_rollback`).
-- **A daemon id is not unique to one identity.** The browser takes the identity from any
-  binding its root signed for that id, so if the user ever linked a machine the adversary
-  controls (a box on a compromised host, say) under an honest daemon's id, the server can have
-  that daemon's deliveries sealed to it (`delivery_secrecy_by_id`, `exec_foreign_id`).
-  `delivery_secrecy` covers a delivery sealed to the daemon's own identity.
+Two limits stand outside the model: the box list and the profiles are browser state the theory
+takes as current, and a server that kept older sealed copies can serve them again; and the
+one-time adoption of the boxes made before the list, which a server can trigger in a browser
+that never opened one, or lost the mark that it did (see [What is not modelled](#what-is-not-modelled)). The model also takes
+the daemon's record writes as durable in order, which the daemon gets by flushing each file
+and its directory (`writeOwnerOnly`, `apps/daemon/src/services/daemon-secrets.ts`).
 
 `delivery_authenticity` assumes the daemon pins an honest root; `merkur_box_link.spthy` proves
 which root a linked daemon pins (`daemon_root_agreement`, `local_root_agreement`).
@@ -530,19 +542,23 @@ code and a refresh token one way, the sign-in link and the credential the other.
 key also seals box-link codes (`Host_Box_Link`) for any request the adversary sends.
 
 **Secret delivery** (`merkur_secret_delivery.spthy`). A daemon announces its delivery key in a
-statement its identity signs, `<'deliverykey', daemon id, key>`. Linking is abstracted: a user's
-root signs a binding of a daemon id to an identity key and the daemon pins that root, or the user
-links a machine the adversary controls, or a daemon pins a root the adversary chose. The browser
-checks that its root bound the daemon id to the identity key the server shows and that the
-identity announced the key, encapsulates a fresh shared secret to it, and seals a fresh
-plaintext under `h(<'secretdelivery', ss, <daemon id, version>, h(ciphertext)>)` with
-`<'secretdeliveryplain', daemon id, version>` as associated data, for the version the server
-names. Its delegate signs `<'deliveryauth', daemon id, version, h(sealed)>`, sent with the
-root-signed delegation. The daemon applies a delivery only when its pinned root signed the
-delegation for its user and origin, the delegate signed this delivery for its own id and the
-version, the version is newer than the one it holds (the `Newer` restriction), and the
-delegation is not among its tombstones (the `NotRevoked` restriction); it then holds that
-version.
+statement its identity signs, `<'deliverykey', daemon id, key>`, and a fresh challenge it holds.
+Linking is abstracted: a user's root signs a binding of a daemon id to an identity key, the
+daemon pins that root and the linking browser puts the box on the account's box list under that
+identity (`List`); or the user links a machine the adversary controls, listed the same way; or a
+daemon pins a root the adversary chose. The user may take a box off the list (`Unlist`), and a
+leaked root lets the adversary write a list of its own (`List_Forged`). The browser seals only
+to a box on the list under the identity listed (`SealListed`), one identity per daemon id on
+the list (`OneIdentityPerId`). It checks that its root bound the daemon id to the identity key
+the server shows and that the identity announced the key, encapsulates a fresh shared secret to
+it, and seals a fresh plaintext under `h(<'secretdelivery', ss, <daemon id, challenge>,
+h(ciphertext)>)` with `<'secretdeliveryplain', daemon id, challenge>` as associated data, for
+the challenge the server shows. Its delegate signs `<'deliveryauth', daemon id, challenge,
+h(sealed)>`, sent with the root-signed delegation. The daemon applies a delivery only when its
+pinned root signed the delegation for its user and origin, the delegate signed this delivery for
+its own id under the challenge it holds, and the delegation is not among its tombstones (the
+`NotRevoked` restriction); in the same step it draws a new challenge and announces it. A lost or
+torn record draws one too, applying nothing (`Daemon_Reset`).
 
 **Compromise.** Each of these is a rule the adversary may fire at any time:
 
@@ -595,7 +611,7 @@ Each row names what a reviewer must check against the code.
 | Rebind theory: no tombstone restriction | `lib.rs:2711-2757` | Removing a restriction only adds traces, so no rebind lemma depends on revocation. |
 | Witnesses name the honest path's milestones and allow one request, answer, query and acknowledgement per generation | `rebind_flow.rs:975`, `reconcile_flow.rs:45-69` | They state that the honest path exists. The safety lemmas range over every behaviour, these included. |
 | Revocation is a restriction refusing every check after the tombstone | `validate_certificate_at`, `auth.rs:249-290`; eviction of live, dialing and parked peers, `apps/daemon/dataplane/src/lib.rs:2711-2757` | It assumes eviction is complete: every peer and dial of that delegation, at every later check. |
-| One user root, one identity per daemon id, one server key; linking is trusted | `UserAuthorization::new`, `auth.rs:82-137` | Linking ([Linking A Daemon](../../docs/security.md#linking-a-daemon)) is assumed to install the right root key and binding, and the box-link theory proves it does. One identity per daemon id is an assumption the code does not enforce: the browser accepts any binding its root signed for the id, so a machine the user linked under another daemon's id stands in for it, as the secret-delivery theory shows (`exec_foreign_id`). |
+| One user root, one identity per daemon id, one server key; linking is trusted | `UserAuthorization::new`, `auth.rs:82-137` | Linking ([Linking A Daemon](../../docs/security.md#linking-a-daemon)) is assumed to install the right root key and binding, and the box-link theory proves it does. For secret delivery the browser enforces one identity per daemon id on the account's box list (`withBox`, `apps/web/src/app/box-list.ts:105`), and seals only to the identity listed; elsewhere a machine the user linked under another daemon's id would still present a binding the root signed. |
 | Box-link theory: ML-KEM-1024 is the same abstract KEM; the host answers only a ciphertext that decapsulates | `BoxLinkRequest::new`, `packages/merkur-e2e/src/box_link.rs:241`; `BoxHostKey::decapsulate`, `box_link.rs:336` | Implicit rejection gives the host a secret nobody else holds, and a code sealed under it opens for no one, so dropping that answer hides nothing from the adversary. |
 | Box-link theory: the code key (HKDF-SHA-512) is one hash `h(<'boxlink', ss, box, origin, h(ciphertext), host nonce>)`; ChaCha20-Poly1305 under a zero nonce is an ideal AEAD `aead(key, ad, code)` with associated data `<'boxlinkcode', box, origin, host nonce>` | `derive_key`, `box_link.rs:110`; `associated_data`, `box_link.rs:124`; `seal_link_code`, `box_link.rs:361`; `BoxLinkRequest::open`, `box_link.rs:263` | Random-oracle and ideal-AEAD idealisation; the length-prefixed names are assumed injective. An ideal AEAD survives key and nonce reuse, so the model cannot express the keystream reuse the host nonce prevents. `seal_key_unique` proves what rules it out: every seal has a key of its own. |
 | Box-link theory: the host nonce is fresh for every seal | `seal_link_code` takes it from its caller, `box_link.rs:361`; boxd's link sealer (in the private `merkur-box` repository) draws 32 random bytes for each seal | An assumption about the caller, which this repository does not follow. A repeated nonce would void `seal_key_unique`. |
@@ -617,13 +633,14 @@ Each row names what a reviewer must check against the code.
 | Connector-channel theory: the host nonce is fresh for every accept | boxd draws 32 random bytes for each accept (`merkur-box`) | An assumption about the caller, as for the box link's host nonce; `channel_key_unique` rests on it. |
 | Connector-channel theory: every message is a fresh secret, sent in any number and order the ends choose | `runConnectorJob` sends the opening message and the code and reads the host's in order, `connections.ts:326-375` | Over-approximation of the job's message flow; what a message says (a link, a code, a token, a credential, a failure) is not modelled. |
 | Connector-channel theory: a host and the job's container are one party; a host compromise is its link key leaking | boxd runs the provider's CLI in a container on the host (`merkur-box`) | The host is trusted as the operator: it sees the credential while the job runs. Every lemma excepts its link key. |
-| Secret-delivery theory: the KEM, hash and AEAD idealisations; the key is `h(<'secretdelivery', ss, <daemon id, version>, h(ciphertext)>)`, used once under a zero nonce, with associated data `<'secretdeliveryplain', daemon id, version>` | `names`, `packages/merkur-e2e/src/secret_delivery.rs:78`; `derive_key`, `secret_delivery.rs:89`; `associated_data`, `secret_delivery.rs:102`; `seal_secret_delivery`, `secret_delivery.rs:166`; `SecretDeliveryKey::open`, `secret_delivery.rs:231` | Random-oracle and ideal-AEAD idealisation. Every seal draws a fresh shared secret, so a key is never reused. |
-| Secret-delivery theory: the delivery-key statement is one signature over `<'deliverykey', daemon id, key>` by the daemon's identity, standing for the mandatory ML-DSA-87 + P-256 pair | `secret_delivery_key_statement`, `secret_delivery.rs:112`; `verify_secret_delivery_key`, `secret_delivery.rs:129`; signed by `merkur identity` `secret-key`, `apps/daemon/dataplane/src/identity_cli.rs:77-95` | As for the session theory's identity signatures. The identity signs nothing else under `merkur-secret-delivery-key`, and the daemon signs its own key only. |
-| Secret-delivery theory: the browser checks the root's binding of the daemon id to the identity key, and the identity's statement over the key; the binding's claim id and issue time are left out | `verifiedSecretDeliveryKey`, `packages/shared/src/user-authorization.ts:455`; `verifiedDeliveryKeys`, `apps/web/src/app/box-deliveries.ts:85` | The browser takes the binding's claim id and issue time as they are, so it checks nothing about them. It accepts any binding its root signed for the id, which is what `delivery_secrecy_by_id` and `exec_foreign_id` state. |
-| Secret-delivery theory: the delegate signs `<'deliveryauth', daemon id, version, h(sealed)>` under the root-signed delegation `<'delegation', user, h(root key), id, delegate key, origin>`; the root epoch and the delegation's lifetime are left out | `secretDeliveryAuthorizationMessage`, `user-authorization.ts:526`; `signSecretDelivery`, `user-authorization.ts:551`; `verifySecretDeliveryAuthorization`, `user-authorization.ts:575` | Root-epoch rotation and time are not modelled; leaving them out lets an old delegation sign, which only strengthens the adversary. |
-| Secret-delivery theory: the browser seals for whatever version the server names | `sealDeliveries` takes the box's version from the server and seals for the next, `box-deliveries.ts:158-185` | Exact: the server serves the version. |
-| Secret-delivery theory: the daemon's version is one state fact per daemon id, from one; it applies a delivery only when the version is newer (`Newer`) and the delegation is not among its tombstones (`NotRevoked`), and then holds that version | `apply`, `apps/daemon/src/services/daemon-secrets.ts:116`; version check `daemon-secrets.ts:127`; authorization and tombstones `daemon-secrets.ts:133-151`; one delivery at a time, `daemon-secrets.ts:107` | The code holds version 0 for none and keys the record by daemon id, so a relinked machine, a new daemon id, starts again; the offset is a renaming. The files are not modelled: a write that fails or is cut short leaves new content on disk under the old version, and a record that is lost or torn reads as version 0, so the next delivery at any version applies. Revocation is by order of events, as in the session theory, so that a leaked delegate writes only until the daemon records its revocation rests on the daemon reading its tombstones at each delivery (`daemon-secrets.ts:146`). |
-| Secret-delivery theory: linking is a rule binding an honest daemon to a user's root, beside a foreign machine the user links and a daemon that pins an adversary's root | `merkur_box_link.spthy` | The link theory proves which root a daemon pins; the extra rules add behaviours only. |
+| Secret-delivery theory: the KEM, hash and AEAD idealisations; the key is `h(<'secretdelivery', ss, <daemon id, challenge>, h(ciphertext)>)`, used once under a zero nonce, with associated data `<'secretdeliveryplain', daemon id, challenge>` | `names`, `packages/merkur-e2e/src/secret_delivery.rs:82`; `derive_key`, `secret_delivery.rs:96`; `associated_data`, `secret_delivery.rs:109`; `seal_secret_delivery`, `secret_delivery.rs:173`; `SecretDeliveryKey::open`, `secret_delivery.rs:238`; the challenge passed to `open-secrets`, `apps/daemon/dataplane/src/identity_cli.rs:108-130` | Random-oracle and ideal-AEAD idealisation. Every seal draws a fresh shared secret, so a key is never reused. |
+| Secret-delivery theory: the delivery-key statement is one signature over `<'deliverykey', daemon id, key>` by the daemon's identity, standing for the mandatory ML-DSA-87 + P-256 pair | `secret_delivery_key_statement`, `secret_delivery.rs:119`; `verify_secret_delivery_key`, `secret_delivery.rs:136`; signed by `merkur identity` `secret-key`, `apps/daemon/dataplane/src/identity_cli.rs:77-95` | As for the session theory's identity signatures. The identity signs nothing else under `merkur-secret-delivery-key`, and the daemon signs its own key only. |
+| Secret-delivery theory: the browser checks the root's binding of the daemon id to the identity key, and the identity's statement over the key; the binding's claim id and issue time are left out | `verifiedSecretDeliveryKey`, `packages/shared/src/user-authorization.ts:457`; `boundIdentity`, `apps/web/src/app/box-list.ts:130`; `verifiedDeliveryKeys`, `apps/web/src/app/box-deliveries.ts:92` | The browser takes the binding's claim id and issue time as they are, so it checks nothing about them. |
+| Secret-delivery theory: the box list is the browser's set of `List` entries, `(box id, h(identity key))`; a seal needs its entry with no `Unlisted` since (`SealListed`), a second entry for an id needs an `Unlisted` between (`OneIdentityPerId`), and only a leaked root writes another (`List_Forged`) | `sealBoxList`, `openBoxList`, `withBox`, `withoutBox`, `listedBoxes`, `apps/web/src/app/box-list.ts:48-187`; read in `readSecretState` and checked by `verifiedDeliveryKeys`, `sealDeliveries`, `everyBox` and `waitingBoxes`, `apps/web/src/app/box-deliveries.ts:92-238`; written at box creation and removal, `addLinkedBox` and `removeBoxFromProfiles`, `apps/web/src/app/secret-profiles.ts:487-591` | The list is sealed under the account's vault key and read whole, so the model takes the copy a browser opens as the current one. A server that kept the sealed list from before a removal can serve it again, and the box is then listed: the model leaves this replay out. The server's box rows are one per id in the model; the code lists no id the server shows twice (`listedBoxes`). A missing list holds no box, except that while the one-time adoption of the boxes made before the list ships (`adoptBoxes`, `secret-profiles.ts:413`), a browser that never opened a list adopts what the server shows; adoption is not modelled. |
+| Secret-delivery theory: the delegate signs `<'deliveryauth', daemon id, challenge, h(sealed)>` under the root-signed delegation `<'delegation', user, h(root key), id, delegate key, origin>`; the root epoch and the delegation's lifetime are left out | `secretDeliveryAuthorizationMessage`, `user-authorization.ts:532`; `signSecretDelivery`, `user-authorization.ts:555`; `verifySecretDeliveryAuthorization`, `user-authorization.ts:579` | Root-epoch rotation and time are not modelled; leaving them out lets an old delegation sign, which only strengthens the adversary. |
+| Secret-delivery theory: the browser seals under whatever challenge the server shows | `sealDeliveries` takes the box's challenge from the server, `box-deliveries.ts:167-208` | Exact: the server serves the challenge. Its revision, the compare-and-set that keeps two browsers from overwriting each other, is in no key or signature and is not modelled. |
+| Secret-delivery theory: the daemon's challenge is one state fact per daemon id, drawn fresh; it applies a delivery only under the challenge it holds and when the delegation is not among its tombstones (`NotRevoked`), drawing the next challenge in the same step, and a lost record draws a new one (`Daemon_Reset`) | `apply`, `apps/daemon/src/services/daemon-secrets.ts:167`; the held challenge, drawn when the record holds none, `daemon-secrets.ts:143-149`; authorization and tombstones `daemon-secrets.ts:189-209`; the next challenge recorded before any file is written, `daemon-secrets.ts:234-239`, each write flushed with its directory, `writeOwnerOnly`, `daemon-secrets.ts:472`; one delivery at a time, `daemon-secrets.ts:136` | The code records the next challenge, then writes the files; a crash or a failed write between them is a `Daemon_Reset` after the apply, so it never applies again. A torn, missing or relinked record draws a new challenge, which is `Daemon_Reset`. Revocation is by order of events, as in the session theory, so that a leaked delegate writes only until the daemon records its revocation rests on the daemon reading its tombstones at each delivery (`daemon-secrets.ts:206`). |
+| Secret-delivery theory: linking is a rule binding an honest daemon to a user's root and listing it, beside a foreign machine the user links and lists and a daemon that pins an adversary's root | `merkur_box_link.spthy`; the list entry written after the approval, `addLinkedBox`, `secret-profiles.ts:487` | The link theory proves which root a daemon pins and which identity the browser binds; the extra rules add behaviours only. |
 
 ## What is not modelled
 
@@ -644,11 +661,17 @@ Each row names what a reviewer must check against the code.
   assumes. The lifetime is time and the limit is server policy.
 - In the connector channel: what each message says, the job's ten-minute container lifetime,
   and the server's job limits.
-- In secret delivery: how a delivery is composed and who receives one (the server picks the
-  recipient boxes among every daemon the root ever bound, unlinked ones included), the profiles'
-  own sealing under the account's vault key, withholding a delivery, the files the daemon writes
-  and the held version's persistence, and re-linking, which carries tombstones only within one
-  lineage (`link.ts:451-473`).
+- In secret delivery: how a delivery is composed, the profiles' and the box list's own sealing
+  under the account's vault key, and the replay of either. The browser cannot tell a current
+  sealed record from an older one the server kept, so a server that saved the box list from
+  before a removal, and holds that box's keys, can have it sealed to again, and an older
+  profile it serves is sealed as it is. The one-time adoption of the boxes made before the
+  list: a browser that never opened a list for the account, or lost its storage's mark that it
+  did, adopts what the server shows. Also
+  withholding a delivery, which of several deliveries sealed under one challenge the server
+  sends, a refused delivery leaving its box waiting for the next write, the files the daemon
+  writes and their durability, the server's revision count and the status it shows, and
+  re-linking, which carries tombstones only within one lineage (`link.ts:451-473`).
 - In the connector channel, beyond the above: the server's `done` flag and message index, which
   are unauthenticated and bear on liveness only; the host does not authenticate the browser, so
   the server can run a job as itself; and the refresh-token lease, which the server coordinates.

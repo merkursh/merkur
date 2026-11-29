@@ -37,6 +37,7 @@ import {
   type PaidPlan,
   PushVapidPublicKeyResponse,
   ReleaseResponse,
+  type SealedBoxList,
   type SecretDelivery,
   SecretProfileListResponse,
   SnapshotListResponse,
@@ -678,7 +679,7 @@ export function deleteSnapshot(
   );
 }
 
-export type { SecretDelivery, SecretProfileListResponse };
+export type { SealedBoxList, SecretDelivery, SecretProfileListResponse };
 
 /** The account's secret profiles, as ciphertext, and the boxes they reach. */
 export function listSecretProfiles(
@@ -726,17 +727,21 @@ export interface SealedSecretProfileVersion extends SealedSecretProfile {
   readonly version: number;
 }
 
-/** Writes profiles and deliveries in one step: every one lands, or none. */
+/**
+ * Writes profiles, the box list's next version (`null` to leave it) and
+ * deliveries in one step: every one lands, or none.
+ */
 export function writeSecretProfiles(
   accessToken: string,
   profiles: readonly SealedSecretProfileVersion[],
+  boxList: SealedBoxList | null,
   deliveries: readonly SecretDelivery[],
   signal: AbortSignal,
 ): Promise<void> {
   return Effect.runPromise(
     edenEffect((requestSignal) =>
       api.api['secret-profiles'].put(
-        { profiles: [...profiles], deliveries: [...deliveries] },
+        { profiles: [...profiles], boxList, deliveries: [...deliveries] },
         authenticatedRequestOptions(accessToken, requestSignal),
       ),
     ).pipe(Effect.asVoid),
