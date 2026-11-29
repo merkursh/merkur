@@ -1,0 +1,207 @@
+Security-Review-Diff: sha256:4289b2a5960f1d0ea1b1ecf1e0b1d955785cac486055384450785b9aa53b255d
+
+# Review: widening `SECURITY_REVIEW_PATHS` to tunnel sessions (step-gate)
+
+Read-only. Read: the 77-line diff; the whole `SECURITY_REVIEW_PATHS` list in
+`scripts/security-review.ts`; the branch's files.
+
+## Verdict
+
+**The direction is right, but it is not ready as it stands.** Three findings:
+
+- **The list is still missing paths.** Five more are security-relevant, two of them clearly.
+- **The new test does not prove what it states on Linux, and will likely fail in CI.**
+- **The re-binding is right for two of the ten commits.** For the other eight it binds review text
+  that did not see the tunnel code those commits changed.
+
+## 1. Paths still outside the list
+
+**Should be added:**
+
+- **`apps/tui/src/ssh.rs`.**
+  - `setup` writes `~/.ssh/config` with `StrictHostKeyChecking no` and
+    `UserKnownHostsFile /dev/null` for `*.merkur`, plus a `ProxyCommand` built from the program's
+    path with shell quoting and `%` doubling.
+  - `proxy` is the only path to those names.
+  - `parse` turns `SendEnv` values into a shell command line through `quote`.
+
+  A mistake in any of these is a security bug: a config that disables host-key checking beyond
+  `*.merkur`, an injected `ProxyCommand`, or shell injection through an environment value. This is
+  the clearest omission.
+- **`apps/tui/src/account_store.rs`.** It is the credential store: OAuth tokens, the delegation and
+  its delegate key custody. It also holds `prepare` and `open`, the 0700 directory and the
+  `O_NOFOLLOW`, owner, mode and `nlink` checks that the agent's socket, locks and log rely on. This
+  branch changed it (`pub(crate)`, `delegation_id()`), and the agent's stop-on-logout guarantee
+  (step 5a, SF1) rests on it. If it is not on the list because it predates the branch, it belongs
+  there for the account path anyway.
+- **`packages/merkur-client-native/src/carrier.rs`.** `read_stream` sends a stream with prefix
+  `0x48` to the flows as `FlowSegment`, ahead of every other check, so it bypasses the session.
+  That routing is the boundary that keeps flow segments away from session parsing, and its
+  ordering against the finite bit is security-relevant. `driver.rs` is already on the list; the
+  carrier half of the same boundary should be too.
+
+**Worth adding:**
+
+- **`apps/tui/src/exec.rs`.** It parses the daemon's exec stream with the wire `Parser`, which is
+  covered, puts the local terminal into raw mode, and relays it. Its exit-code mapping and
+  raw-mode restore are not security-critical. It is the local end of an authenticated command,
+  though, and adding it keeps "what a tunnel session reaches" whole on the client side.
+- **`apps/daemon/dataplane/src/connection.rs`.** It holds the per-peer tunnel state:
+  `tunnel_ready`, `tunnel_ports`, and what is cleared on supersession. `lib.rs` is already listed.
+  A change to the per-peer fields there can reopen step 4d2/4d3's pairing and supersession
+  findings without touching any listed file.
+
+**Fine to leave out:**
+- `apps/daemon/src` passing `--ports-socket` from `MERKUR_PORTS_SOCKET`: the dataplane trusts
+  whatever answers that path, but setting the daemon's environment already takes the box user's
+  authority.
+- `device-service.ts`'s `box` flag;
+- the Bolero targets;
+- `main.rs` argument parsing.
+
+**Outside this repository.** The box image's units (`merkur-port-watch.socket` and `.service`:
+`SocketUser`, `SocketMode`, `DynamicUser`, and exactly four capabilities) define the watcher's
+whole privilege. They live in the separate box repository, which should have its own equivalent
+gate. Say so in `docs/security.md`, so nobody assumes this gate covers them.
+
+## 2. `docs/security.md`
+
+The widened sentence matches the new entries. Once the additions above land, extend it with "the
+`ssh` setup and proxy, and the account store". Mention the box image's units as gated elsewhere.
+
+## 3. The new test: wrong premise on Linux
+
+`a_client_that_has_already_closed_is_still_this_users` passes on Linux only because the container
+runs as root.
+
+**Why it passes as root.** On Linux, an orphaned client that has sent its FIN, once its FIN is
+ACKed, becomes a time-wait socket at once. `tcp_rcv_state_process`'s FIN_WAIT1 → FIN_WAIT2 path
+calls `tcp_time_wait(sk, TCP_FIN_WAIT2, tmo)` when `tcp_fin_time` is at most `TCP_TIMEWAIT_LEN`,
+and both are 60 s by default. The test reads to EOF, which waits for that FIN, so by the time it
+looks up the socket, the client is a time-wait socket. `inet_diag` reports those with uid 0.
+Under root, `geteuid()` is also 0, so `ours` returns true for the wrong reason.
+
+**What happens as a normal user.** On a Linux runner that is not root, which includes GitHub's
+`ubuntu` runners, the same test should fail: uid 0 against the runner's uid. N1 from step 7c, that
+such a client may be refused, is then *true* on Linux. macOS keeps the socket and its `so_uid`
+attached, which is why it passed there.
+
+**Fix:**
+- Run the Linux case as an unprivileged user; with the container, `su` to a test user.
+- Expect the refusal on Linux and the admission on macOS, or `cfg` the test to macOS and state the
+  Linux behaviour.
+- Add a precondition so that no test of `ours` runs with `geteuid() == 0` on Linux; otherwise
+  uid 0 time-wait answers hide the very case being tested.
+- Restore N1's sentence in `docs/security.md`: on Linux, a client that closes before the agent
+  looks may be refused.
+
+## 4. The re-bound notes
+
+A note asserts "a review was recorded for exactly this diff". The digest is now computed over the
+widened path set, so each re-bound note claims that its review text covered the commit's changes
+under the new paths too.
+
+- **5c172c03 → `step5a-review.md`, and 34da35e1 → `step7c-review.md`: right.** Those reports
+  reviewed exactly those changes.
+- **The other eight kept text that, by its origin, reviewed only the old-path part of each commit:
+  wrong in substance.** The "re-bound, old digest …" line is honest about where the note came from,
+  but the note now vouches for code its text never saw. The reviews of that code exist. As I
+  understand the branch's commits, bind each one to the report that reviewed its tunnel paths:
+
+  | Commit | Report |
+  | --- | --- |
+  | Flow layer (97e0c8af) | step 4a's report (already the reviewed text if its note was mine) |
+  | The client's flows (a0de23a2) | `step4d1-review.md` |
+  | Native driver wiring (1df0b64f) | `step4d3-review.md` |
+  | Exec flows (c98d8686) | `step5b-review.md` |
+  | SSH server (4654839d) | `step6-review.md` |
+  | Port watcher | `step7a-review.md` |
+  | Box listeners carried to the laptop | `step7b-review.md` |
+  | Pump (a2776174), daemon hub (7871b5eb) | the other reviewer's reports of those commits |
+
+  Where a commit's old note *was* one of these reports, keep it. Otherwise append the right report
+  to the old text, so the note is the old review plus the review of the tunnel code, both bound to
+  the new digest. Do this before the notes are pushed.
+- **The real problem is structural.** Verification digests every commit over the list as it is
+  *now*. So every widening of the list forces history's notes to be rewritten, and a rewritten
+  note can quietly claim more than was reviewed. A deterministic alternative: record in each note
+  the path list it was bound under, or that list's hash. `verify` then digests each commit over the
+  list recorded in its own note, so widening the list changes only future commits, and nothing is
+  re-bound.
+
+---
+
+# Re-check after rework (refreshed step-gate.diff)
+
+## Verdict
+
+**Ready to commit after one should-fix (G1).** Judging each commit by its *own* copy of the list
+lets a commit that narrows the list exempt itself. The other items are fixed:
+- the five paths are added;
+- the test now asserts what each kernel records;
+- the documentation is updated;
+- no note is rewritten, and the local notes ref is reset to the pushed `0f47504d`. Judging each
+  commit by a list of its own is the structural fix the first review asked for.
+
+## G1 (should-fix). A commit's own list can exempt the commit itself
+
+`verify` takes a commit's paths from `scripts/security-review.ts` *at that commit*, and
+`check-staged` takes them from the working tree, which is what is being committed. So a single
+commit that deletes `'apps/daemon/dataplane/src/session',` from the list *and* changes session
+code is judged under the narrowed list. That commit needs no review, either at pre-commit or in
+`verify`. The same holds for a commit that weakens the gate's own logic: `scripts/security-review.ts`
+and the hooks are not on the list at all.
+
+To be fair, this is not new. Before, too, the running list was the one being committed. But the
+per-commit rule makes it the rule rather than an accident, and it is the one way left to slip an
+unreviewed change past the gate by design.
+
+**Fix (deterministic):**
+- Judge a commit by the union of its parent's list, the gate in force when it was made, and its
+  own list, so a widening still applies to the widening commit, as your test checks:
+  `paths(commit) = listedPaths(parent) ∪ listedPaths(commit)`. For merges, take the union over the
+  first parent.
+- `check-staged` and `record` use `listedPaths(HEAD) ∪ listedPaths(staged)` likewise.
+- Put the gate on its own list: `scripts/security-review.ts`, `.githooks/pre-commit` and
+  `.githooks/post-commit`. A change to the list or to the verification logic is then itself
+  reviewed. With the union rule, a narrowing commit both is judged under the old list and needs a
+  review of the narrowing.
+- Add a test: a commit that removes a listed path and changes a file under it fails `verify`
+  without a note.
+
+## Checked
+
+**`listedPaths`.** It takes the lines that match `^  '<path>',$` between the opener and `\n];`.
+Comments and blank lines fall through, as intended. Two weaknesses, both caught today only by the
+test that compares `listedPaths(current)` with `SECURITY_REVIEW_PATHS`:
+- an entry written another way (double quotes, a trailing comment, a one-line array after a
+  reformat) is silently dropped;
+- historic copies are never compared.
+
+Make the parse strict: every line inside the array must be a comment, blank, or an entry, and any
+other line throws. A badly formed copy then fails `verify` instead of shrinking the list silently.
+That matters once G1 makes the parent's list load-bearing.
+
+**`pathsAt`.** No gate file at the commit means no paths, which is right: no gate existed then.
+A historic copy whose array used another declaration form throws in `listedPaths`, so verifying an
+older range fails loudly rather than passing. `verify main HEAD` passing shows the branch's range
+parses.
+
+**`attach`** uses HEAD's own list, which is consistent with how the note is bound.
+
+**The closed-client test.**
+- macOS: found.
+- Linux as a non-root user: refused, which is what the kernel's time-wait socket says.
+- Linux as root: asserts nothing.
+
+It passes as `other` and as root in the container. `docs/security.md` states the Linux refusal.
+
+**The added paths** (`connection.rs`, `carrier.rs`, `exec.rs`, `ssh.rs`, `account_store.rs`)
+complete the list from the first review. The docs now place the box image's units outside this
+gate, in the box repository.
+
+## Applied after the last pass (by the author, as specified above)
+- G1: a commit is judged by its first parent's list unioned with its own (`judgedPaths`, used by verify and attach); check-staged and record use HEAD's list unioned with the staged copy's. The gate's own files (scripts/security-review.ts, .githooks/pre-commit, .githooks/post-commit) are on the list. Test: narrowing the list while changing a file it guarded fails check-staged and verify.
+- `listedPaths` is strict: a line in the array that is not an entry, a `//` comment or blank throws. Test covers a double-quoted entry and a trailing comment.
+- docs/security.md states the parent-and-own rule and that the gate's files are listed.
+security-review.test passes; `verify main HEAD` passes on the branch.
