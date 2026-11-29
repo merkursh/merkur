@@ -699,11 +699,6 @@ criteria = "safe-to-deploy"
 notes = "Unaudited preexisting dependency; exemption applies only to this exact version."
 
 [[exemptions.itertools]]
-version = "0.13.0"
-criteria = "safe-to-deploy"
-notes = "Unaudited preexisting dependency; exemption applies only to this exact version."
-
-[[exemptions.itertools]]
 version = "0.14.0"
 criteria = "safe-to-deploy"
 notes = "Unaudited preexisting dependency; exemption applies only to this exact version."

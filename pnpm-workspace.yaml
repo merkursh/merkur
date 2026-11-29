@@ -6,7 +6,7 @@ catalog:
   '@elysia/eden': 2.0.0-rc.1
   '@noble/post-quantum': 0.7.1
   '@serenity-kit/opaque': 1.1.0
-  effect: 4.1.4
+  effect: 4.1.5
   elysia: 2.0.0-rc.4
   exact-mirror: 1.2.7
   typebox: 1.4.7

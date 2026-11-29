@@ -29,7 +29,7 @@ serde_json = "1"
 # The same width table the terminal grid lays cells out by, so a prediction
 # never claims a cell the grid would give two.
 unicode-width = "0.2"
-zeroize = { version = "=1.9.1", default-features = false, features = ["alloc"] }
+zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
 # The `testing` hooks, for tests of what follows key exhaustion.

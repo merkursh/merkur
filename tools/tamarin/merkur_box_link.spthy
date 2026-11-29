@@ -1,0 +1,350 @@
+theory MerkurBoxLink
+begin
+
+/*
+ * Linking a hosted box.
+ *
+ * Roles: the box-host authority (an offline signing key the browser build
+ * pins), box hosts (each with ML-KEM link keys of its own), user roots and the
+ * browsers they unlock, and the daemon each box host starts inside a new box.
+ * The application server, which serves the host keys, relays the create
+ * request and its answer, and carries the link claim and its approval, is the
+ * Dolev-Yao adversary, as is every network path.
+ *
+ * The browser encapsulates to a host link key the authority certified for that
+ * host and its own origin. The host decapsulates, starts the box's daemon,
+ * which commits to its identity under a fresh link secret, and seals the link
+ * code (claim id, link secret) under a key derived from the shared secret, the
+ * box, the origin, the ciphertext and a fresh host nonce. The browser opens
+ * the code with the request it made of that host, checks the claim against the
+ * commitment, and has its root sign a binding of the daemon's identity key,
+ * MACed under the link secret. The daemon completes only on that MAC and a
+ * binding of its own identity.
+ *
+ * tools/tamarin/README.md lists the abstractions against the code and the
+ * verdict of each lemma.
+ */
+
+builtins: signing, hashing
+
+// ML-KEM-1024 as an abstract KEM: the encapsulator picks the shared secret.
+// ChaCha20-Poly1305 as an ideal AEAD with associated data.
+functions: kpk/1, kenc/2, kdec/2 [destructor], mac/2, aead/3, adec/3 [destructor]
+equations: kdec(sk, kenc(m, kpk(sk))) = m,
+           adec(k, ad, aead(k, ad, m)) = m
+
+// ---------------------------------------------------------------------------
+// Restrictions
+
+restriction OneAuthority:
+  "All #i #j. AuthorityInit() @ #i & AuthorityInit() @ #j ==> #i = #j"
+
+restriction OneRootPerUser:
+  "All U #i #j. RootInit(U) @ #i & RootInit(U) @ #j ==> #i = #j"
+
+// ---------------------------------------------------------------------------
+// Long-term keys and their compromise
+
+// The authority's public key is pinned in every browser build.
+rule Authority_Key:
+    [ Fr(~ask) ]
+  --[ AuthorityInit(), AuthorityKey(~ask) ]->
+    [ !Authority(~ask), !AuthorityPin(pk(~ask)), Out(pk(~ask)) ]
+
+// The authority's signing key leaks: the adversary certifies keys of its own.
+rule Authority_Reveal:
+    [ !Authority(ask) ]
+  --[ AuthorityReveal() ]->
+    [ Out(ask) ]
+
+// A host generates a link key, which never leaves it. A host may hold several
+// over time: a certificate for an earlier key stays valid until the authority
+// rotates.
+rule Host_Link_Key:
+    [ Fr(~hsk) ]
+  --[ LinkKey($H, ~hsk) ]->
+    [ !HostKey($H, ~hsk), !KemKey(~hsk), Out(kpk(~hsk)) ]
+
+// One of a host's link keys leaks, or the host itself is compromised: either
+// way the adversary decapsulates and seals as that host.
+rule Link_Key_Reveal:
+    [ !HostKey(H, hsk) ]
+  --[ LinkKeyReveal(H, hsk) ]->
+    [ Out(hsk) ]
+
+// KEM_Break hands the adversary every ML-KEM decapsulation key.
+rule KEM_Break:
+    [ !KemKey(k) ]
+  --[ KemBreak() ]->
+    [ Out(k) ]
+
+// The authority certifies a host's link key for an application origin.
+rule Certify:
+    let t = <'hostlinkkey', H, $O, kpk(hsk)>
+    in
+    [ !Authority(ask), !HostKey(H, hsk) ]
+  --[ Certified(H, $O, kpk(hsk)) ]->
+    [ Out(sign(t, ask)) ]
+
+rule Root_Init:
+    [ Fr(~rsk) ]
+  --[ RootInit($U), RootKey($U, ~rsk) ]->
+    [ !Root($U, ~rsk), Out(pk(~rsk)) ]
+
+rule Root_Reveal:
+    [ !Root(U, rsk) ]
+  --[ RootReveal(U) ]->
+    [ Out(rsk) ]
+
+// ---------------------------------------------------------------------------
+// Creating a box
+
+// A browser of user U on origin O names a new box.
+rule Browser_Box:
+    [ !Root(U, rsk), Fr(~B) ]
+  --[ BoxIntent(U, $O, ~B) ]->
+    [ !Box(U, $O, ~B), Out(~B) ]
+
+// For each host the server lists, the browser checks the host's link key
+// against the pinned authority for that host and its own origin, and
+// encapsulates to it. It keeps one request per host.
+rule Browser_Request:
+    let c = kenc(~ss, ek)
+    in
+    [ !Box(U, O, B), !AuthorityPin(pk(ask)),
+      In(<H, ek, sign(<'hostlinkkey', H, O, ek>, ask)>), Fr(~ss) ]
+  --[ Requested(U, O, B, H, ek, c) ]->
+    [ Req(U, O, B, H, ek, ~ss, c), Out(c) ]
+
+// The host decapsulates the ciphertext the create request carried for it,
+// starts the box's daemon, which generates its identity, claim id and link
+// secret and commits to the claim, and seals the code under a key of its own
+// for this request, box, origin and fresh host nonce. The server chooses
+// which request reaches the host, how often, and for which box and origin.
+rule Host_Create_Box:
+    let ss = kdec(hsk, c)
+        names = <B, O>
+        key = h(<'boxlink', ss, names, h(c), ~hn>)
+        ad = <'boxlinkcode', names, ~hn>
+        pkid = pk(~idsk)
+        claim = <'claim', ~cid, ~D, pkid>
+        cm = h(<'claimcommit', claim, ~ls>)
+    in
+    [ !HostKey(H, hsk), In(<B, O, c>),
+      Fr(~hn), Fr(~idsk), Fr(~cid), Fr(~D), Fr(~ls) ]
+  --[ HostCreated(H, kpk(hsk), B, O, c, ~D, pkid),
+      HostSealed(H, kpk(hsk), B, O, c, ~cid, ~ls),
+      SealKey(key) ]->
+    [ BoxDaemon(O, ~D, ~idsk, ~cid, ~ls, cm),
+      Out(<~hn, aead(key, ad, <~cid, ~ls>)>),
+      Out(<claim, cm>) ]
+
+// The answer names the host; the browser opens it with that host's request
+// only, once.
+rule Browser_Open:
+    let names = <B, O>
+        key = h(<'boxlink', ss, names, h(c), hn>)
+        ad = <'boxlinkcode', names, hn>
+    in
+    [ Req(U, O, B, H, ek, ss, c), In(<H, hn, aead(key, ad, <cid, ls>)>) ]
+  --[ Opened(U, O, B, H, ek, c, cid, ls) ]->
+    [ Code(U, O, B, H, ek, c, cid, ls) ]
+
+// ---------------------------------------------------------------------------
+// The link claim
+
+// The browser checks the claim the server shows against its commitment under
+// the code's secret, then its root signs the binding of the claimed identity
+// key and the approval is MACed under the link secret and the server's nonce.
+rule Browser_Approve:
+    let claim = <'claim', cid, D, pkid>
+        cm = h(<'claimcommit', claim, ls>)
+        binding = <'binding', U, pk(rsk), D, h(pkid), O, cid>
+        payload = <'approval', cid, cm, pk(rsk), binding, sign(binding, rsk)>
+    in
+    [ Code(U, O, B, H, ek, c, cid, ls), !Root(U, rsk), In(<claim, cm, sn>) ]
+  --[ Binds(U, O, B, H, ek, c, D, pkid), Approved(ls, U, pk(rsk)) ]->
+    [ Out(<payload, mac(<'approvalmac', sn, h(payload)>, ls)>) ]
+
+// The daemon accepts an approval MACed under its link secret, naming its own
+// claim and commitment, whose root binding names its id, identity key, origin
+// and claim, and pins that root.
+rule Daemon_Complete:
+    let binding = <'binding', U, pk(rsk), D, h(pk(idsk)), O, cid>
+        payload = <'approval', cid, cm, pk(rsk), binding, sign(binding, rsk)>
+    in
+    [ BoxDaemon(O, D, idsk, cid, ls, cm),
+      In(<payload, mac(<'approvalmac', sn, h(payload)>, ls), sn>) ]
+  --[ DaemonLinked(D, U, pk(rsk), pk(idsk)), Accepted(ls, U, pk(rsk)) ]->
+    [ ]
+
+
+// ===========================================================================
+// Lemmas
+//
+// Compromise vocabulary used in the exceptions, for a request to host H under
+// link key ek: the authority key leaked, or the link key ek of H leaked (H is
+// compromised), or ML-KEM broke.
+
+// --- 0. Key custody (helper lemmas, reused by the others) -------------------
+
+lemma key_root [reuse]:
+  "All U k #i #j. RootKey(U, k) @ #i & K(k) @ #j ==> Ex #r. RootReveal(U) @ #r"
+
+lemma key_authority [reuse]:
+  "All k #i #j. AuthorityKey(k) @ #i & K(k) @ #j ==> Ex #r. AuthorityReveal() @ #r"
+
+lemma key_link [reuse]:
+  "All H k #i #j. LinkKey(H, k) @ #i & K(k) @ #j ==>
+     (Ex #r. LinkKeyReveal(H, k) @ #r) | (Ex #r. KemBreak() @ #r)"
+
+// --- 1. Executability -------------------------------------------------------
+// Each witness allows one box, one request and one host key, and names how
+// many boxes the host starts; the safety lemmas range over every behaviour.
+
+// An honest box link: the browser binds the daemon the host started for its
+// request, and that daemon completes, with nothing compromised.
+lemma exec_box_link [heuristic=s]:
+  exists-trace
+  "Ex U O B H ek c D pkid rpk #i #j.
+     Binds(U, O, B, H, ek, c, D, pkid) @ #i &
+     DaemonLinked(D, U, rpk, pkid) @ #j &
+     (All a1 b1 c1 a2 b2 c2 #a #b. BoxIntent(a1, b1, c1) @ #a & BoxIntent(a2, b2, c2) @ #b ==> #a = #b) &
+     (All a1 b1 c1 d1 e1 f1 a2 b2 c2 d2 e2 f2 #a #b.
+        Requested(a1, b1, c1, d1, e1, f1) @ #a & Requested(a2, b2, c2, d2, e2, f2) @ #b ==> #a = #b) &
+     (All a1 b1 c1 d1 e1 f1 g1 a2 b2 c2 d2 e2 f2 g2 #a #b.
+        HostCreated(a1, b1, c1, d1, e1, f1, g1) @ #a & HostCreated(a2, b2, c2, d2, e2, f2, g2) @ #b ==> #a = #b) &
+     (All a1 b1 a2 b2 #a #b. LinkKey(a1, b1) @ #a & LinkKey(a2, b2) @ #b ==> #a = #b) &
+     not (Ex #r. AuthorityReveal() @ #r) &
+     not (Ex h k #r. LinkKeyReveal(h, k) @ #r) &
+     not (Ex #r. KemBreak() @ #r) &
+     not (Ex u #r. RootReveal(u) @ #r)"
+
+// The server replays one request to its host, which seals a second code under
+// a key of its own, and the browser opens one of them.
+lemma exec_replayed_request [heuristic=s]:
+  exists-trace
+  "Ex U O B H ek c cid ls cid2 ls2 #i #j #k.
+     HostSealed(H, ek, B, O, c, cid, ls) @ #i &
+     HostSealed(H, ek, B, O, c, cid2, ls2) @ #j & not (#i = #j) &
+     Opened(U, O, B, H, ek, c, cid, ls) @ #k &
+     (All a1 b1 c1 a2 b2 c2 #a #b. BoxIntent(a1, b1, c1) @ #a & BoxIntent(a2, b2, c2) @ #b ==> #a = #b) &
+     (All a1 b1 c1 d1 e1 f1 a2 b2 c2 d2 e2 f2 #a #b.
+        Requested(a1, b1, c1, d1, e1, f1) @ #a & Requested(a2, b2, c2, d2, e2, f2) @ #b ==> #a = #b) &
+     (All a1 b1 a2 b2 #a #b. LinkKey(a1, b1) @ #a & LinkKey(a2, b2) @ #b ==> #a = #b) &
+     not (Ex #r. AuthorityReveal() @ #r) &
+     not (Ex h k #r. LinkKeyReveal(h, k) @ #r) &
+     not (Ex #r. KemBreak() @ #r)"
+
+// Non-vacuity of the host exception: a compromised host gets the browser to
+// bind a daemon it never started.
+lemma exec_compromised_host_binds [heuristic=s]:
+  exists-trace
+  "Ex U O B H ek c D pkid #i.
+     Binds(U, O, B, H, ek, c, D, pkid) @ #i &
+     not (Ex a1 b1 c1 d1 e1 f1 g1 #j. HostCreated(a1, b1, c1, d1, e1, f1, g1) @ #j) &
+     (All a1 b1 c1 a2 b2 c2 #a #b. BoxIntent(a1, b1, c1) @ #a & BoxIntent(a2, b2, c2) @ #b ==> #a = #b) &
+     (All a1 b1 c1 d1 e1 f1 a2 b2 c2 d2 e2 f2 #a #b.
+        Requested(a1, b1, c1, d1, e1, f1) @ #a & Requested(a2, b2, c2, d2, e2, f2) @ #b ==> #a = #b) &
+     (All a1 b1 a2 b2 #a #b. LinkKey(a1, b1) @ #a & LinkKey(a2, b2) @ #b ==> #a = #b) &
+     not (Ex #r. AuthorityReveal() @ #r) &
+     not (Ex #r. KemBreak() @ #r)"
+
+// --- 2. Secrecy -------------------------------------------------------------
+
+// The link code the browser opens is unknown to the server, unless the
+// authority key leaked, the host's link key the browser encapsulated to leaked,
+// or ML-KEM broke.
+lemma code_secrecy:
+  "All U O B H ek c cid ls #i #j.
+     Opened(U, O, B, H, ek, c, cid, ls) @ #i & K(ls) @ #j ==>
+       (Ex #r. AuthorityReveal() @ #r) |
+       (Ex sk #r. LinkKeyReveal(H, sk) @ #r & ek = kpk(sk)) |
+       (Ex #r. KemBreak() @ #r)"
+
+// Every seal is under a key of its own, a replayed request included, so no two
+// codes share a key and AEAD nonce.
+lemma seal_key_unique:
+  "All k #i #j. SealKey(k) @ #i & SealKey(k) @ #j ==> #i = #j"
+
+// --- 3. Authenticity --------------------------------------------------------
+
+// The code the browser opens is one host H sealed for exactly this request,
+// box and origin, under the key the browser encapsulated to.
+lemma code_authenticity [reuse]:
+  "All U O B H ek c cid ls #i.
+     Opened(U, O, B, H, ek, c, cid, ls) @ #i ==>
+       (Ex #j. HostSealed(H, ek, B, O, c, cid, ls) @ #j & #j < #i) |
+       (Ex #r. AuthorityReveal() @ #r) |
+       (Ex sk #r. LinkKeyReveal(H, sk) @ #r & ek = kpk(sk)) |
+       (Ex #r. KemBreak() @ #r)"
+
+// The browser's root binds only the identity key of the daemon host H started
+// for this browser's request, box and origin: the server cannot answer the
+// claim with a daemon key of its own.
+lemma box_binding:
+  "All U O B H ek c D pkid #i.
+     Binds(U, O, B, H, ek, c, D, pkid) @ #i ==>
+       (Ex #j. HostCreated(H, ek, B, O, c, D, pkid) @ #j & #j < #i) |
+       (Ex #r. AuthorityReveal() @ #r) |
+       (Ex sk #r. LinkKeyReveal(H, sk) @ #r & ek = kpk(sk)) |
+       (Ex #r. KemBreak() @ #r)"
+
+// A box's daemon completes under an honest user's root only on that user's
+// browser binding exactly this daemon and identity key.
+lemma daemon_completion:
+  "All D U rsk pkid #i #k.
+     DaemonLinked(D, U, pk(rsk), pkid) @ #i & RootKey(U, rsk) @ #k ==>
+       (Ex O B H ek c #j. Binds(U, O, B, H, ek, c, D, pkid) @ #j & #j < #i) |
+       (Ex #r. RootReveal(U) @ #r)"
+
+// --- 4. The daemon's side ----------------------------------------------------
+// `daemon_completion` assumes the root the approval names is honest. These
+// lemmas prove the daemon pins no root but its requester's: only the browser
+// that asked for the box holds the link secret its approval is MACed under.
+// Knowledge is stated with `KU`, the adversary deriving a term: a MAC the
+// adversary builds needs `KU` of its key, which a `K` exception never closes.
+
+// `approval`: resolve the daemon's state and the approval MAC before anything
+// else, then the browser's code and request; the root's signature is left for
+// last.
+tactic: approval
+presort: s
+prio:
+  regex "^BoxDaemon[(]"
+prio:
+  regex "^!KU[(] mac[(]"
+prio:
+  regex "^Code[(]|^Req[(]"
+deprio:
+  regex "^!KU[(] sign[(]"
+
+// The link secret of a box started for an honest browser's request is never
+// derived by the adversary, unless that host's link key leaked or ML-KEM broke.
+lemma host_link_secret [reuse]:
+  "All H ek B O B2 O2 c cid ls U #i #j #k.
+     HostSealed(H, ek, B2, O2, c, cid, ls) @ #i &
+     Requested(U, O, B, H, ek, c) @ #k & KU(ls) @ #j ==>
+       (Ex sk #r. LinkKeyReveal(H, sk) @ #r & ek = kpk(sk)) |
+       (Ex #r. KemBreak() @ #r)"
+
+// A daemon accepts an approval only as a browser made it under the same link
+// secret, user and root, or once the adversary derived that secret.
+lemma approval_origin [reuse, heuristic={approval}, hide_lemma=code_authenticity, hide_lemma=host_link_secret]:
+  "All ls U rpk #i.
+     Accepted(ls, U, rpk) @ #i ==>
+       (Ex #a. Approved(ls, U, rpk) @ #a & #a < #i) | (Ex #k. KU(ls) @ #k & #k < #i)"
+
+// A box's daemon started for an honest browser's request completes only under
+// that browser's user and that user's own root key: the server cannot have it
+// pin a root of its choosing.
+lemma daemon_root_agreement [heuristic={approval}]:
+  "All D U2 rpk pkid H ek B O B2 O2 c U #i #j #k.
+     DaemonLinked(D, U2, rpk, pkid) @ #i &
+     HostCreated(H, ek, B2, O2, c, D, pkid) @ #j &
+     Requested(U, O, B, H, ek, c) @ #k ==>
+       (U2 = U & (Ex rsk #r. RootKey(U, rsk) @ #r & rpk = pk(rsk))) |
+       (Ex sk #r. LinkKeyReveal(H, sk) @ #r & ek = kpk(sk)) |
+       (Ex #r. KemBreak() @ #r)"
+
+end

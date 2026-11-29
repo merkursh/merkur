@@ -12,7 +12,7 @@ path = "../../../../packages/graphics-wasm/src/lib.rs"
 [dependencies]
 merkur-graphics = { path = "crates/merkur-graphics", default-features = false }
 wasm-bindgen = { version = "=0.2.127" }
-zeroize = { version = "=1.9.1", default-features = false, features = ["alloc"] }
+zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }
 
 [lints]
 workspace = true

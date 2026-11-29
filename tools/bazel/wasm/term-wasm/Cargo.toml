@@ -15,7 +15,7 @@ wasm-bindgen = { version = "=0.2.127" }
 merkur-codec = { path = "crates/merkur-codec", default-features = false }
 merkur-graphics = { path = "crates/merkur-graphics", default-features = false }
 merkur-wire = { path = "crates/merkur-wire", default-features = false }
-zeroize = { version = "=1.9.1", default-features = false, features = ["alloc"] }
+zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }
 fontdue = { version = "0.9", default-features = false, features = ["simd", "hashbrown"] }
 hashbrown = { version = "0.17" }
 unicode-width = { version = "0.2" }

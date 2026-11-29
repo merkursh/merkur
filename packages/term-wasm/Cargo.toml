@@ -14,7 +14,7 @@ wasm-bindgen = "=0.2.127"
 merkur-codec = { path = "../merkur-codec" }
 merkur-graphics = { path = "../merkur-graphics" }
 merkur-wire = { path = "../merkur-wire", default-features = false }
-zeroize = { version = "=1.9.1", default-features = false, features = ["alloc"] }
+zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }
 fontdue = "0.9"
 hashbrown = "0.17"
 unicode-width = "0.2"

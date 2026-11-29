@@ -61,6 +61,19 @@ buffers before deriving; the heap buffer is used only when output exceeds 256 by
 with the caller-supplied `rounds`.
 """
 
+[[audits.bindgen]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.73.1 -> 0.73.2"
+notes = """
+Codegen changes only: bitfield getters and setters are emitted with their unsafe
+blocks around each raw access instead of one block around the body; a bitfield unit
+records its known offset in the struct and gets padding before it from that offset, and
+a typedef or enum takes its inner type's layout (cached in a Cell). The new unsafe lines are
+inside quote! templates for generated code, not code bindgen runs. Dependencies,
+build.rs and process spawning (the libclang lookup) are unchanged; no network use.
+"""
+
 [[audits.bit-vec]]
 who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
 criteria = "safe-to-run"
@@ -212,6 +225,20 @@ overflow, replacing a byte-count check that let five-byte arcs above u32::MAX tr
 The generated OID database gains RFC 6211 id-aa-cmsAlgorithmProtect
 (1.2.840.113549.1.9.52) under two names. The manifest excludes oiddbgen/; the rest is
 doc links and a regression test.
+"""
+
+[[audits.crabgrind]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.3.1 -> 0.4.0"
+notes = """
+Linked only under cfg(valgrind_ct_test) by libcrux-secrets, which no Merkur build sets.
+bindgen moves to 0.73. build.rs adds an assert that VALGRIND_INCLUDE holds
+valgrind/valgrind.h. The C shim takes const char*. The println/print_stacktrace macros
+move behind a new `alloc` feature and build their CStr with from_ptr over a string
+format! terminates with NUL, replacing from_bytes_with_nul_unchecked, which was UB for
+an interior NUL. The rest is documentation. No network or filesystem use beyond the
+header lookup.
 """
 
 [[audits.crc32fast]]
@@ -461,6 +488,20 @@ an `HmacImpl` trait implemented for `hmac::Hmac` and `hmac::SimpleHmac`. Expand 
 `from_prk` rejects keys shorter than HashLen. The optional `kdf` feature adds a `Kdf` impl.
 """
 
+[[audits.hkdf]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.12.4 -> 0.13.0"
+notes = """
+Edition 2024, hmac 0.13, and lints with unsafe_code = "forbid". The sealed HmacImpl
+trait becomes a public trait in hmac_impl.rs whose Hmac and SimpleHmac impls only
+delegate to KeyInit, Update and FixedOutput. expand_multi_info keeps RFC 5869: the
+255 * HashLen output cap, a one-byte counter from 1, and the previous block chained
+into each HMAC. New optional dependency kdf behind a feature of the same name, which
+nothing enables. Tests move to RFC 5869 and Wycheproof blobs. include_str! reads only
+the README for documentation. No build script, network or filesystem use.
+"""
+
 [[audits.iana-time-zone]]
 who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
 criteria = "safe-to-deploy"
@@ -624,6 +665,70 @@ gpregs/fpregs layout fix, Android prop_info as an extern type, Apple mach items 
 macOS-only, AIX f_fsid as c_ulong. build.rs adds three Emscripten cfgs set from the existing
 emcc -dumpversion probe, which runs only for Emscripten targets; no new process, network
 use or dependency.
+"""
+
+[[audits.libcrux-intrinsics]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.0.9 -> 0.0.10"
+notes = """
+build.rs adds only cargo:rerun-if-changed and rerun-if-env-changed lines for the
+LIBCRUX_{DIS,EN}ABLE_SIMD{128,256} variables it already reads. The README moves the
+side-channel note into a section and says zeroization is best effort. No code change.
+"""
+
+[[audits.libcrux-ml-dsa]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.0.11 -> 0.0.12"
+notes = """
+Adds generate_key_pair_mut to the ml_dsa_44 and ml_dsa_87 modules, which writes the
+same generic generate_key_pair into caller-provided arrays. The portable
+infinity_norm_exceeds accumulates into a u8 with a non-short-circuiting | instead of a
+bool ||, so it no longer branches on each comparison; the result is unchanged. build.rs
+adds only rerun-if lines. Dependencies move to the matching libcrux 0.0.10/0.0.8/0.0.12
+releases. Tests and hax/F* annotations follow. No new unsafe, network or filesystem
+use.
+"""
+
+[[audits.libcrux-ml-kem]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.0.11 -> 0.0.12"
+notes = """
+is_non_zero now routes through barrier::ct_barrier_u8, an #[inline(never)]
+core::hint::black_box, on every build, eurydice included (where C supplies the
+barrier), so the compiler cannot learn the result is 0 or 1 and turn select_ct's
+masking into a branch. build.rs adds only rerun-if lines. Dependencies move to the
+matching libcrux releases. No new unsafe, network or filesystem use.
+"""
+
+[[audits.libcrux-secrets]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.0.7 -> 0.0.8"
+notes = """
+crabgrind moves to 0.4.0 under cfg(valgrind_ct_test), which no Merkur build sets, and
+CastOps gets a clippy allow. No code change.
+"""
+
+[[audits.libcrux-sha3]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.0.11 -> 0.0.12"
+notes = """
+The digest trait impls gain cfg_attr(hax, hax_lib::exclude) attributes, which
+ordinary builds ignore; an ACVP test target is added. build.rs adds only rerun-if
+lines. Dependencies move to libcrux-intrinsics 0.0.10 and libcrux-traits 0.0.10. No
+code change in what Merkur compiles.
+"""
+
+[[audits.libcrux-traits]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.0.9 -> 0.0.10"
+notes = """
+libcrux-secrets moves to =0.0.8. No code change.
 """
 
 [[audits.lock_api]]
@@ -1552,6 +1657,23 @@ delta = "0.8.63 -> 0.8.64"
 notes = """
 Version bump and UI-test expectation updates only; generated code unchanged. No proc
 macro logic, build script, process or network change.
+"""
+
+[[audits.zeroize]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "1.9.1 -> 1.9.2"
+notes = """
+Slice, flat-type and Option zeroing go through a new bulk.rs. On targets with a stable
+asm! barrier (x86, x86_64, aarch64, arm and the rest) it writes with ptr::write_bytes or
+slice::fill, then calls optimization_barrier, an asm! block that takes the pointer
+with readonly (not nomem), so the compiler must keep the writes. On every other target,
+wasm32 included, it keeps volatile writes, now in 16-byte chunks plus a volatile tail.
+New public zeroize_bytes uses the same backend. The non-asm optimization_barrier drops
+its read_volatile helper and keeps core::hint::black_box. The asm barrier, x86.rs and
+aarch64.rs are unchanged. New unsafe blocks are the write_bytes/from_raw_parts pairs
+over exclusively borrowed ranges, with safety comments. criterion is a dev-dependency.
+No network or filesystem use.
 """
 
 [[audits.zerovec]]

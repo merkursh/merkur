@@ -29,12 +29,12 @@ p256 = { version = "=0.14.0", default-features = false, features = ["ecdsa", "ar
 # inside these crates stay unwiped (`docs/security.md`).
 hkdf = { version = "=0.13.0", default-features = false }
 hmac = { version = "=0.13.0", default-features = false, features = ["zeroize"] }
-libcrux-ml-dsa = { version = "=0.0.11", default-features = false, features = ["mldsa87"] }
-libcrux-ml-kem = { version = "=0.0.11", default-features = false, features = ["mlkem1024"] }
+libcrux-ml-dsa = { version = "=0.0.12", default-features = false, features = ["mldsa87"] }
+libcrux-ml-kem = { version = "=0.0.12", default-features = false, features = ["mlkem1024"] }
 sha2 = { version = "=0.11.1", default-features = false, features = ["zeroize"] }
 subtle = { version = "=2.6.1", default-features = false }
 snow = { version = "0.10", default-features = false, features = ["risky-raw-split"] }
-zeroize = { version = "=1.9.1", default-features = false, features = ["alloc"] }
+zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }
 
 # The browser transport cipher (`src/wasm_chacha.rs`) keeps Poly1305 on the
 # audited crate snow's resolver already links; only ChaCha20 is replaced.

@@ -523,6 +523,127 @@
         "sha256": "54e1e4252f5bd0e330c12ff19f8a9b2a2934b3f1a8046ebdfc83a6cf36192e1a",
         "basis": "PORTS is a new daemon-to-client CTRL message on tunnel sessions after authentication, carrying no key material; the modelled handshake, session authorization and rebind are unchanged"
       }
+    },
+    "merkur_box_link.spthy": {
+      "sha256": "0da2a10f1f43fa71411199a02d0b6aec3d7258022649ca4ee70ed2cc4089f060",
+      "lemmas": [
+        {
+          "name": "key_root",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 3,
+          "seconds": 1
+        },
+        {
+          "name": "key_authority",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 3,
+          "seconds": 1
+        },
+        {
+          "name": "key_link",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 4,
+          "seconds": 1
+        },
+        {
+          "name": "exec_box_link",
+          "kind": "exists-trace",
+          "execMin": false,
+          "stored": false,
+          "steps": 20,
+          "seconds": 10
+        },
+        {
+          "name": "exec_replayed_request",
+          "kind": "exists-trace",
+          "execMin": false,
+          "stored": false,
+          "steps": 12,
+          "seconds": 1
+        },
+        {
+          "name": "exec_compromised_host_binds",
+          "kind": "exists-trace",
+          "execMin": false,
+          "stored": false,
+          "steps": 14,
+          "seconds": 1
+        },
+        {
+          "name": "code_secrecy",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 25,
+          "seconds": 1
+        },
+        {
+          "name": "seal_key_unique",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 2,
+          "seconds": 0
+        },
+        {
+          "name": "code_authenticity",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 16,
+          "seconds": 1
+        },
+        {
+          "name": "box_binding",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 570,
+          "seconds": 40
+        },
+        {
+          "name": "daemon_completion",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 11,
+          "seconds": 1
+        },
+        {
+          "name": "host_link_secret",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 51,
+          "seconds": 2
+        },
+        {
+          "name": "approval_origin",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 5,
+          "seconds": 0
+        },
+        {
+          "name": "daemon_root_agreement",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 139,
+          "seconds": 3
+        }
+      ],
+      "followed": {
+        "sha256": "eaa3050289f0484841b1e750a982b58c94480c4342cd854aec59a3e7cca24eab",
+        "basis": "verify_box_host_link_key's error mapping restated as an if with the same two outcomes, and a connector_channel test split into three; no modelled message, key or check changed"
+      }
     }
   }
 }

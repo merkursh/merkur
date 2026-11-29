@@ -76,13 +76,13 @@ jobs:
       # The extractor reads the workspace through Cargo, which needs the pinned toolchain.
       - if: matrix.language == 'rust'
         run: rustup show active-toolchain
-      - uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+      - uses: github/codeql-action/init@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
         with:
           languages: ${{ matrix.language }}
           build-mode: none
           config-file: ./.github/codeql/codeql-config.yml
           queries: ${{ matrix.queries }}
-      - uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+      - uses: github/codeql-action/analyze@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
         with:
           category: /language:${{ matrix.language }}
 
@@ -101,7 +101,7 @@ jobs:
       - run: rustup show active-toolchain
       # The same bundle the analysis runs, so the queries compile against the same libraries.
       - id: codeql
-        uses: github/codeql-action/setup-codeql@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        uses: github/codeql-action/setup-codeql@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
       # Each test extracts its fixture, runs its query and compares the alerts with the
       # `$ Alert` and `$ Source` annotations: a query that stops firing, or fires on a fixture's
       # safe case, fails here. The Rust extractor checks each fixture with a toolchain of its own,

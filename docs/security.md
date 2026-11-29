@@ -527,7 +527,9 @@ daemon of its choosing for any new box. A certificate carries no epoch or expiry
 host's earlier link key stays valid until the authority rotates, so revoking a host, or replacing a
 host's link key because it leaked, rotates the authority: a new pin in a web release, and new
 certificates for the hosts that remain, whose keys do not change. A build without the pin creates
-no boxes.
+no boxes. The Tamarin theory `tools/tamarin/merkur_box_link.spthy` models this exchange and the
+claim it authenticates, and proves the code's secrecy and the binding's authenticity (see
+[Protocol Assurance](#protocol-assurance)).
 No daemon API key exists. The first completion queues a device resync in the link transaction,
 so open lists load the device with its current presence. Completed-claim replay returns success
 without another device invalidation.
@@ -1663,9 +1665,10 @@ Six checks look at the session protocol itself rather than at its parsers.
   list. The box image's units, which
   give the port watcher its privileges, are the private box repository's, outside this gate.
 - **A symbolic model, every lemma proved.** [`tools/tamarin`](../tools/tamarin/README.md) holds
-  two Tamarin theories against a Dolev-Yao network, a compromised server, leaked long-term keys
-  and broken primitive families, and Tamarin proves every lemma in both: the 30 of
-  `merkur_session.spthy` (genesis) and the 30 of `merkur_rebind.spthy` (the carrier rebind).
+  three Tamarin theories against a Dolev-Yao network, a compromised server, leaked long-term keys
+  and broken primitive families, and Tamarin proves every lemma in all three: the 30 of
+  `merkur_session.spthy` (genesis), the 33 of `merkur_rebind.spthy` (the carrier rebind) and
+  the 14 of `merkur_box_link.spthy` (linking a hosted box).
   For genesis: an honest session completes, also with the server compromised and with the
   browser's own delegate compromised (`exec_genesis`, `exec_genesis_server_compromised`,
   `exec_kci`). With the server compromised, each end's traffic key stays secret unless that
@@ -1693,8 +1696,19 @@ Six checks look at the session protocol itself rather than at its parsers.
   only by the browser's join for its own routing nonce (`direct_binding`, `join_selection`,
   `join_agreement`); and each step is reachable, up to two consecutive rebinds, a join and a
   direct binding (`exec_answer`, `exec_accept`, `exec_commit`, `exec_rebind`,
-  `exec_second_answer`, `exec_two_rebinds`, `exec_join`, `exec_direct_bind`). The remaining lemmas
-  are helpers the proofs reuse (`key_*`, `daemon_prk_secret`, `daemon_ck2_secret`,
+  `exec_second_answer`, `exec_two_rebinds`, `exec_join`, `exec_direct_bind`). For the box link,
+  against a server that chooses which request reaches which host, how often, and for which box
+  and origin: unless the box-host authority's key or the link key the browser encapsulated to
+  leaked, or ML-KEM broke, no one but that host and the requesting browser learns the code, it is
+  the one that host sealed for that request, box and origin, and the user's root binds only the
+  identity key of the daemon the host started for it (`code_secrecy`, `code_authenticity`,
+  `box_binding`). Under the same exceptions, the box's daemon completes only under the requesting
+  user and that user's own root key (`daemon_root_agreement`), and under an honest root only on
+  that user's binding of it (`daemon_completion`). With a fresh host nonce, every seal has a key of its own, a replayed
+  request's too (`seal_key_unique`). An honest link, a replayed request and a compromised host
+  binding a daemon of its own are reachable (`exec_box_link`, `exec_replayed_request`,
+  `exec_compromised_host_binds`). The remaining lemmas are helpers the proofs reuse (`key_*`,
+  `host_link_secret`, `approval_origin`, `daemon_prk_secret`, `daemon_ck2_secret`,
   `daemon_noise_secret`, `d_order`, `b_order`, `d_created_order`, `b_created_order`,
   `d_use_created`, `b_use_created`, `secret_owner`). The join between the theories, that a
   completed genesis is the rebind theory's starting state, is argued in the README rather than

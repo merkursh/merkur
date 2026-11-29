@@ -31,7 +31,7 @@ jobs:
     # The App key is an environment secret, and the environment admits only `main`.
     environment: dependency-updates
     env:
-      RENOVATE_IMAGE: ghcr.io/renovatebot/renovate:44.251.0@sha256:64adaabe8ee3e34820c2b044b5f87e281aa278bf53e5d76df2ce800f9cc9407a
+      RENOVATE_IMAGE: ghcr.io/renovatebot/renovate:44.257.9@sha256:d6b65ff3562dd499240b23d34ef806ec7e5fd2675e4236a027dfb36774f2aa75
     steps:
       - name: Cache registry lookups
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -42,7 +42,7 @@ jobs:
       # The image runs as its own user, which must own the directory it caches into.
       - run: mkdir -p "$RUNNER_TEMP/renovate-cache" && sudo chown -R 12021:0 "$RUNNER_TEMP/renovate-cache"
       - id: token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.RENOVATE_APP_CLIENT_ID }}
           private-key: ${{ secrets.RENOVATE_APP_PRIVATE_KEY }}
