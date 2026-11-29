@@ -548,16 +548,27 @@ describe('daemon control protocol v1', () => {
       expect(parseDaemonControlDaemonMessage(JSON.stringify({ ...key, ...changed }))).toBeNull();
     }
 
-    // What the daemon holds after a delivery: `0` when it did not apply.
-    for (const revision of [0, 4]) {
-      const held = createDaemonControlSecretsHeldMessage(revision, challenge);
+    // What the daemon holds after a delivery: `0` when it did not apply, and
+    // whether it refused the delivery for what it is.
+    for (const [revision, refused] of [
+      [0, 5],
+      [0, 0],
+      [4, 0],
+    ] as const) {
+      const held = createDaemonControlSecretsHeldMessage(revision, challenge, refused);
       expect(parseDaemonControlDaemonMessage(JSON.stringify(held))).toEqual(held);
     }
-    const held = createDaemonControlSecretsHeldMessage(4, challenge);
+    const held = createDaemonControlSecretsHeldMessage(4, challenge, 0);
     for (const changed of [
       { revision: -1 },
       { revision: 4_294_967_296 },
       { challenge: 'AAAA' },
+      { refused: true },
+      { refused: -1 },
+      { refused: 4_294_967_296 },
+      { refused: undefined },
+      // Applied and refused at once.
+      { refused: 3 },
       { deliveryVersion: 4 },
     ]) {
       expect(parseDaemonControlDaemonMessage(JSON.stringify({ ...held, ...changed }))).toBeNull();
@@ -580,8 +591,8 @@ describe('daemon control protocol v1', () => {
       expiresAt: EXPIRES_AT,
       signature: DELEGATION_SIGNATURE,
     });
-    const secrets = (revision: number, sealed: string) =>
-      createDaemonControlSecretsMessage(revision, sealed, certificate, DELEGATION_SIGNATURE);
+    const secrets = (revision: number, sealed: string, epoch = 3) =>
+      createDaemonControlSecretsMessage(revision, epoch, sealed, certificate, DELEGATION_SIGNATURE);
     for (const sealed of [smallest, largest]) {
       expect(parseDaemonControlServerMessage(JSON.stringify(secrets(2, sealed)))).toEqual(
         secrets(2, sealed),
@@ -599,11 +610,14 @@ describe('daemon control protocol v1', () => {
         unreadable,
       );
     }
-    // Revisions out of bounds, a malformed certificate or signature.
+    // Revisions or epochs out of bounds, a malformed certificate or signature.
     for (const revision of [0, 4_294_967_296]) {
       expect(parseDaemonControlServerMessage(JSON.stringify(secrets(revision, smallest)))).toEqual(
         unreadable,
       );
+      expect(
+        parseDaemonControlServerMessage(JSON.stringify(secrets(2, smallest, revision))),
+      ).toEqual(unreadable);
     }
     for (const changed of [{ signature: 'AAAA' }, { certificate: '\u0001' }, { extra: 1 }]) {
       expect(
@@ -616,7 +630,8 @@ describe('daemon control protocol v1', () => {
     ).toBeNull();
     // The largest delivery with the largest certificate still fits one frame.
     expect(
-      new TextEncoder().encode(JSON.stringify(secrets(4_294_967_295, largest))).byteLength,
+      new TextEncoder().encode(JSON.stringify(secrets(4_294_967_295, largest, 4_294_967_295)))
+        .byteLength,
     ).toBeLessThanOrEqual(MAX_DAEMON_CONTROL_FRAME_BYTES);
   });
 });

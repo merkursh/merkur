@@ -294,14 +294,14 @@ describe('daemon control connection', () => {
           yield* runHarnessControlClient(harness, undefined, harness.dataplane, {
             secrets: {
               announcement: Effect.succeed({ publicKey, signature, p256Signature, challenge }),
-              apply: ({ revision }) =>
+              apply: ({ revision, epoch }) =>
                 Effect.sync(() => {
-                  offered.push(revision);
+                  offered.push(revision * 100 + epoch);
                   // The first applies and replaces the challenge; the next,
                   // sealed under the old one, is refused.
-                  if (applied) return { revision: 0, challenge: next };
+                  if (applied) return { revision: 0, challenge: next, refused: revision };
                   applied = true;
-                  return { revision, challenge: next };
+                  return { revision, challenge: next, refused: 0 };
                 }),
             },
           }).pipe(Effect.forkScoped);
@@ -334,9 +334,13 @@ describe('daemon control connection', () => {
           );
           const certificate = '{"delegationId":"d-1"}';
           // A delivery the daemon cannot read is refused on its own; the link stays up.
-          socket.emitMessage(createDaemonControlSecretsMessage(9, sealed, '\u0001', signature));
-          socket.emitMessage(createDaemonControlSecretsMessage(3, sealed, certificate, signature));
-          socket.emitMessage(createDaemonControlSecretsMessage(1, sealed, certificate, signature));
+          socket.emitMessage(createDaemonControlSecretsMessage(9, 9, sealed, '\u0001', signature));
+          socket.emitMessage(
+            createDaemonControlSecretsMessage(3, 7, sealed, certificate, signature),
+          );
+          socket.emitMessage(
+            createDaemonControlSecretsMessage(1, 5, sealed, certificate, signature),
+          );
           yield* Effect.promise(() => waitFor(() => offered.length === 2));
           yield* Effect.promise(() =>
             waitFor(
@@ -346,7 +350,8 @@ describe('daemon control connection', () => {
                 ).length === 2,
             ),
           );
-          expect(offered).toEqual([3, 1]);
+          // Each delivery reaches the daemon with its revision and its epoch.
+          expect(offered).toEqual([307, 105]);
           expect(
             harness.logs.filter((entry) => entry.message === 'secret_delivery_refused'),
           ).toHaveLength(1);
@@ -361,8 +366,8 @@ describe('daemon control connection', () => {
             ),
           ).toEqual([
             createDaemonControlSecretKeyMessage(publicKey, signature, p256Signature, challenge),
-            createDaemonControlSecretsHeldMessage(3, next),
-            createDaemonControlSecretsHeldMessage(0, next),
+            createDaemonControlSecretsHeldMessage(3, next, 0),
+            createDaemonControlSecretsHeldMessage(0, next, 1),
           ]);
         }),
       ).pipe(Effect.provide(TestClock.layer())),

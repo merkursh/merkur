@@ -83,7 +83,7 @@ export const SECURITY_REVIEW_PATHS: readonly string[] = [
   'apps/daemon/src/cli/link.ts',
   'apps/web/src/app/connections.ts',
   'apps/web/src/app/box-deliveries.ts',
-  'apps/web/src/app/box-list.ts',
+  'apps/web/src/app/secrets-index.ts',
   'apps/web/src/app/secret-profiles.ts',
   'apps/server/src/services/secret-deliveries.ts',
   'apps/server/src/services/daemon-secrets-store.ts',

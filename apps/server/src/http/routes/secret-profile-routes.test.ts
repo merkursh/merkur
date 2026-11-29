@@ -33,11 +33,19 @@ const DELIVERY = {
   deviceId: 'box-1',
   revision: 2,
   challenge: Buffer.alloc(32, 2).toString('base64url'),
+  epoch: 3,
   sealed: SEALED,
   certificate: '{"delegationId":"d-1"}',
   signature: Buffer.alloc(4_627, 1).toString('base64url'),
 };
-const BOX_LIST = { version: 1, nonce: 'A'.repeat(16), ciphertext: 'C'.repeat(40) };
+/** A signed secrets index, as the browser writes it; the service checks the signature. */
+const INDEX = {
+  version: 3,
+  nonce: 'A'.repeat(16),
+  ciphertext: 'C'.repeat(40),
+  certificate: '{"delegationId":"d-1"}',
+  signature: Buffer.alloc(4_627, 2).toString('base64url'),
+};
 
 function makeApp(profiles: Partial<SecretProfileService>, signedIn = true) {
   const unexpected = () => Effect.die(new Error('unexpected secret profile call'));
@@ -75,12 +83,13 @@ type Body =
   | Static<typeof SecretProfileWriteBody>
   | Static<typeof SecretProfileDeleteBody>;
 
+/** A request carrying `json` as its body, as written. */
+function requestOf(method: string, path: string, json: string): Request {
+  return new Request(`http://merkur.test${path}`, { method, headers: HEADERS, body: json });
+}
+
 function request(method: string, path: string, body: Body): Request {
-  return new Request(`http://merkur.test${path}`, {
-    method,
-    headers: HEADERS,
-    body: JSON.stringify(body),
-  });
+  return requestOf(method, path, JSON.stringify(body));
 }
 
 /** The authenticated browser a write names, as the routes pass it on. */
@@ -97,15 +106,18 @@ describe('secret profile routes', () => {
       remove: (...args) => Effect.sync(() => void calls.push(JSON.stringify(['remove', ...args]))),
     });
     expect(
-      (await app.handle(request('POST', '/api/secret-profiles', { id: PROFILE, ...PROFILE_BODY })))
-        .status,
+      (
+        await app.handle(
+          request('POST', '/api/secret-profiles', { id: PROFILE, ...PROFILE_BODY, index: INDEX }),
+        )
+      ).status,
     ).toBe(204);
     expect(
       (
         await app.handle(
           request('PUT', '/api/secret-profiles', {
             profiles: [version(2)],
-            boxList: BOX_LIST,
+            index: INDEX,
             deliveries: [DELIVERY],
           }),
         )
@@ -114,14 +126,17 @@ describe('secret profile routes', () => {
     expect(
       (
         await app.handle(
-          request('DELETE', `/api/secret-profiles/${PROFILE}`, { deliveries: [DELIVERY] }),
+          request('DELETE', `/api/secret-profiles/${PROFILE}`, {
+            index: INDEX,
+            deliveries: [DELIVERY],
+          }),
         )
       ).status,
     ).toBe(204);
     expect(calls).toEqual([
-      JSON.stringify(['create', 'user-1', PROFILE, { id: PROFILE, ...PROFILE_BODY }]),
-      JSON.stringify(['write', BROWSER, [version(2)], BOX_LIST, [DELIVERY]]),
-      JSON.stringify(['remove', BROWSER, PROFILE, [DELIVERY]]),
+      JSON.stringify(['create', BROWSER, PROFILE, PROFILE_BODY, INDEX]),
+      JSON.stringify(['write', BROWSER, [version(2)], INDEX, [DELIVERY]]),
+      JSON.stringify(['remove', BROWSER, PROFILE, INDEX, [DELIVERY]]),
     ]);
   });
 
@@ -131,7 +146,7 @@ describe('secret profile routes', () => {
       const response = await app.handle(
         request('PUT', '/api/secret-profiles', {
           profiles: [version(2)],
-          boxList: null,
+          index: null,
           deliveries: [],
         }),
       );
@@ -166,21 +181,28 @@ describe('secret profile routes', () => {
   test('malformed ids, versions, sizes and counts are refused before the service runs', async () => {
     const app = makeApp({});
     for (const body of [
-      { id: 'not-hex', ...PROFILE_BODY },
-      { id: PROFILE, nonce: 'short', ciphertext: PROFILE_BODY.ciphertext },
+      { id: 'not-hex', ...PROFILE_BODY, index: INDEX },
+      { id: PROFILE, nonce: 'short', ciphertext: PROFILE_BODY.ciphertext, index: INDEX },
+      // A profile created without the index that names it.
+      { id: PROFILE, ...PROFILE_BODY },
     ]) {
-      expect((await app.handle(request('POST', '/api/secret-profiles', body))).status).toBe(400);
+      expect(
+        (await app.handle(requestOf('POST', '/api/secret-profiles', JSON.stringify(body)))).status,
+      ).toBe(400);
     }
     for (const body of [
-      { profiles: [version(0)], boxList: null, deliveries: [] },
-      { profiles: [], boxList: null, deliveries: [{ ...DELIVERY, revision: 0 }] },
-      { profiles: [], boxList: null, deliveries: [{ ...DELIVERY, challenge: 'AAAA' }] },
-      { profiles: [], boxList: null, deliveries: [{ ...DELIVERY, sealed: 'AAAA' }] },
-      { profiles: [version(2), version(3), version(4)], boxList: null, deliveries: [] },
-      { profiles: [], boxList: { ...BOX_LIST, version: 0 }, deliveries: [] },
+      { profiles: [version(0)], index: null, deliveries: [] },
+      { profiles: [], index: null, deliveries: [{ ...DELIVERY, revision: 0 }] },
+      { profiles: [], index: null, deliveries: [{ ...DELIVERY, challenge: 'AAAA' }] },
+      { profiles: [], index: null, deliveries: [{ ...DELIVERY, sealed: 'AAAA' }] },
+      { profiles: [version(2), version(3), version(4)], index: null, deliveries: [] },
+      { profiles: [], index: { ...INDEX, version: 0 }, deliveries: [] },
+      { profiles: [], index: null, deliveries: [{ ...DELIVERY, epoch: 0 }] },
       { profiles: [], deliveries: [] },
     ]) {
-      expect((await app.handle(request('PUT', '/api/secret-profiles', body))).status).toBe(400);
+      expect(
+        (await app.handle(requestOf('PUT', '/api/secret-profiles', JSON.stringify(body)))).status,
+      ).toBe(400);
     }
   });
 

@@ -182,15 +182,47 @@ export const isSecretProfileContent = compileCheck(
   ),
 );
 
-/** How many boxes the sealed box list holds: as many as one write can deliver to. */
-export const MAX_BOX_LIST_ENTRIES = 200;
+/** How many boxes the secrets index holds: as many as one write can deliver to. */
+export const MAX_INDEXED_BOXES = 200;
+/**
+ * How many removed boxes the secrets index remembers, newest kept: a resource
+ * bound on the sealed record. A box removed longer ago than that many
+ * removals can be offered to add again.
+ */
+export const MAX_REMOVED_BOXES = 1_000;
+
+/** A record the secrets index names: its id and the one version a browser opens. */
+const IndexedRecord = Type.Object(
+  {
+    id: Type.String({ pattern: '^[0-9a-f]{32}$' }),
+    version: Type.Integer({ minimum: 1, maximum: 4_294_967_295 }),
+  },
+  { additionalProperties: false },
+);
 
 /**
- * The account's box list, as the browser seals it under the vault key: each
- * box (daemon id) a browser of the account linked, with the commitment of the
- * identity the root bound it to. One entry per daemon id.
+ * A connection the secrets index names, and whether it is its provider's
+ * active one, the one boxes are delivered: the index says so, not the
+ * server's own flag.
  */
-export const isBoxListContent = compileCheck(
+const IndexedConnection = Type.Object(
+  {
+    id: Type.String({ pattern: '^[0-9a-f]{32}$' }),
+    version: Type.Integer({ minimum: 1, maximum: 4_294_967_295 }),
+    active: Type.Boolean(),
+  },
+  { additionalProperties: false },
+);
+
+/**
+ * The account's secrets index, as the browser seals it under the vault key:
+ * each box (daemon id) a browser of the account linked, with the commitment of
+ * the identity the root bound it to, one entry per daemon id; the daemon ids
+ * of the boxes taken off it, oldest first, which are never offered to add
+ * again; and the id and version of every profile and connection record the
+ * account holds.
+ */
+export const isSecretsIndexContent = compileCheck(
   Type.Object(
     {
       boxes: Type.Array(
@@ -201,17 +233,23 @@ export const isBoxListContent = compileCheck(
           },
           { additionalProperties: false },
         ),
-        { maxItems: MAX_BOX_LIST_ENTRIES },
+        { maxItems: MAX_INDEXED_BOXES },
       ),
+      removed: Type.Array(Type.String({ pattern: '^[\\s\\S]{1,128}$' }), {
+        maxItems: MAX_REMOVED_BOXES,
+      }),
+      profiles: Type.Array(IndexedRecord, { maxItems: 50 }),
+      connections: Type.Array(IndexedConnection, { maxItems: 16 }),
     },
     { additionalProperties: false },
   ),
 );
 
 /**
- * The challenge a daemon's next delivery must be sealed under, and the daemon
- * it belongs to, as `secrets-applied.json` records it: a machine linked again
- * under another id draws a new one. `codexAuth` holds the SHA-256 (hex) of
+ * The challenge a daemon's next delivery must be sealed under, the epoch of
+ * the delivery its shells hold, and the daemon and account root they belong
+ * to, as `secrets-applied.json` records them: a machine linked again under
+ * another id or root draws a new challenge at epoch 0. `codexAuth` holds the SHA-256 (hex) of
  * each Codex `auth.json` the daemon wrote that may still be on disk, so it
  * removes only a file of its own, never the user's own Codex login.
  */
@@ -219,13 +257,27 @@ export const isSecretsAppliedRecord = compileCheck(
   Type.Object(
     {
       daemonId: Type.String({ pattern: '^[\\s\\S]{1,128}$' }),
+      /** The commitment of the account root the daemon was linked under. */
+      root: Type.String({ pattern: '^[\\s\\S]{1,128}$' }),
       challenge: Type.String({ pattern: '^[A-Za-z0-9_-]{43}$' }),
+      /** The secrets index version of the delivery the shells hold; 0 for none. */
+      epoch: Type.Integer({ minimum: 0, maximum: 4_294_967_295 }),
       codexAuth: Type.Optional(
         Type.Array(Type.String({ pattern: '^[0-9a-f]{64}$' }), { minItems: 1, maxItems: 2 }),
       ),
     },
     { additionalProperties: false },
   ),
+);
+
+/**
+ * The Codex digests a `secrets-applied.json` that is not whole still names:
+ * they name files the daemon wrote, which are its to remove.
+ */
+export const isCodexDigestsRecord = compileCheck(
+  Type.Object({
+    codexAuth: Type.Array(Type.String({ pattern: '^[0-9a-f]{64}$' }), { maxItems: 2 }),
+  }),
 );
 
 /**

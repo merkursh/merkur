@@ -1569,8 +1569,15 @@ async function finishPasswordResetTransaction(
   await db.deleteFrom('daemon_link_claims').where('user_id', '=', flow.userId).execute();
   await db.deleteFrom('link_tokens').where('user_id', '=', flow.userId).execute();
   await db.deleteFrom('daemons').where('user_id', '=', flow.userId).execute();
-  // Sealed under a key the discarded root derived: no browser can open them again.
+  // Sealed under a key the discarded root derived: no browser can open them
+  // again. The index starts over at version 0, under the new root's key.
   await db.deleteFrom('secret_profiles').where('user_id', '=', flow.userId).execute();
+  await db.deleteFrom('connections').where('user_id', '=', flow.userId).execute();
+  await db
+    .updateTable('users')
+    .set({ secrets_index_version: 0, secrets_index_nonce: null, secrets_index_ciphertext: null })
+    .where('id', '=', flow.userId)
+    .execute();
   // The browsers these reach were signed out above and can no longer ask to be
   // forgotten.
   await db.deleteFrom('push_subscriptions').where('user_id', '=', flow.userId).execute();

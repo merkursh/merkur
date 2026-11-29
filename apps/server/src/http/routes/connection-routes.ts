@@ -120,10 +120,11 @@ export function connectionRoutesPlugin({
           runRouteEffect(
             runServerProgram,
             Effect.gen(function* () {
-              const { deliveries, ...connection } = body;
+              const { deliveries, index, ...connection } = body;
               yield* (yield* ConnectionsServiceTag).create(
                 { userId, delegationId },
                 connection,
+                index,
                 deliveries,
               );
               return status(STATUS_NO_CONTENT, undefined);
@@ -142,11 +143,12 @@ export function connectionRoutesPlugin({
           runRouteEffect(
             runServerProgram,
             Effect.gen(function* () {
-              const { deliveries, ...connection } = body;
+              const { deliveries, index, ...connection } = body;
               yield* (yield* ConnectionsServiceTag).update(
                 { userId, delegationId },
                 params.id,
                 connection,
+                index,
                 deliveries,
               );
               return status(STATUS_NO_CONTENT, undefined);
@@ -193,6 +195,7 @@ export function connectionRoutesPlugin({
               yield* (yield* ConnectionsServiceTag).remove(
                 { userId, delegationId },
                 params.id,
+                body.index,
                 body.deliveries,
               );
               return status(STATUS_NO_CONTENT, undefined);

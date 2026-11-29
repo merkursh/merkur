@@ -282,12 +282,15 @@ export interface DaemonControlTelemetryMessage {
  * and whenever it changes; the daemon opens it only under the challenge it
  * holds now, so a replayed or held-back delivery changes nothing.
  * `revision` is the server's count of the box's deliveries, which the daemon
- * reports back; it is in no signature or key.
+ * reports back; it is in no signature or key. `epoch` is the version of the
+ * account's secrets index the delivery was composed from: the signature covers
+ * it, and the daemon applies no epoch older than the one it holds.
  */
 export interface DaemonControlSecretsMessage {
   readonly type: 'secrets';
   readonly version: typeof DAEMON_CONTROL_PROTOCOL_VERSION;
   readonly revision: number;
+  readonly epoch: number;
   readonly sealed: string;
   /**
    * The sealing browser's delegation certificate (serialized) and its
@@ -371,14 +374,18 @@ export interface DaemonControlSecretKeyMessage {
 
 /**
  * What the daemon holds after a delivery: the delivery's revision when it
- * opened and wrote it for its shells, `0` when it did not, and the challenge
- * the next delivery must be sealed under.
+ * opened and wrote it for its shells, `0` when it did not, the challenge the
+ * next delivery must be sealed under, and the revision of the delivery it
+ * refused for what it is (unauthorized, of an older epoch, or not opening to a
+ * valid environment), `0` when it refused none, so the server withholds that
+ * delivery and a browser of another delegation seals it again.
  */
 export interface DaemonControlSecretsHeldMessage {
   readonly type: 'secrets_held';
   readonly version: typeof DAEMON_CONTROL_PROTOCOL_VERSION;
   readonly revision: number;
   readonly challenge: string;
+  readonly refused: number;
 }
 
 export type DaemonControlDaemonMessage =
@@ -480,8 +487,16 @@ const DELEGATION_REVOKE_KEYS = [
   'traceparent',
 ] as const;
 const SUPERSEDED_KEYS = ['type', 'version'] as const;
-const SECRETS_KEYS = ['type', 'version', 'revision', 'sealed', 'certificate', 'signature'] as const;
-/** The highest delivery revision: a bound on the server's count, as `api-schema` states it. */
+const SECRETS_KEYS = [
+  'type',
+  'version',
+  'revision',
+  'epoch',
+  'sealed',
+  'certificate',
+  'signature',
+] as const;
+/** The highest delivery revision or epoch: a bound on the server's counts, as `api-schema` states it. */
 const MAX_SECRET_DELIVERY_REVISION = 4_294_967_295;
 /** A delivery challenge: 32 bytes (`merkur-e2e`'s `SECRET_DELIVERY_CHALLENGE_BYTES`). */
 const SECRET_DELIVERY_CHALLENGE_BYTES = 32;
@@ -495,7 +510,7 @@ const SECRET_KEY_KEYS = [
   'p256Signature',
   'challenge',
 ] as const;
-const SECRETS_HELD_KEYS = ['type', 'version', 'revision', 'challenge'] as const;
+const SECRETS_HELD_KEYS = ['type', 'version', 'revision', 'challenge', 'refused'] as const;
 const COMMAND_ACCEPTED_KEYS = ['type', 'version', 'commandId', 'status'] as const;
 const COMMAND_REJECTED_KEYS = ['type', 'version', 'commandId', 'status', 'reason'] as const;
 const SESSION_OFFER_KEYS = [
@@ -543,10 +558,13 @@ export function parseDaemonControlServerMessage(raw: unknown): DaemonControlServ
     }
     case 'secrets': {
       const revision = readPositiveSafeInteger(decoded.revision);
+      const epoch = readPositiveSafeInteger(decoded.epoch);
       const certificate = readIdentifier(decoded.certificate, MAX_DELEGATION_CERTIFICATE_CHARS);
       return hasExactKeys(decoded, SECRETS_KEYS) &&
         revision !== null &&
         revision <= MAX_SECRET_DELIVERY_REVISION &&
+        epoch !== null &&
+        epoch <= MAX_SECRET_DELIVERY_REVISION &&
         certificate !== null &&
         isCanonicalBase64UrlBytes(decoded.signature, ML_DSA_87_SIGNATURE_BYTES) &&
         isCanonicalBase64UrlBytesWithin(
@@ -556,6 +574,7 @@ export function parseDaemonControlServerMessage(raw: unknown): DaemonControlServ
         )
         ? createDaemonControlSecretsMessage(
             revision,
+            epoch,
             decoded.sealed,
             certificate,
             decoded.signature,
@@ -596,11 +615,16 @@ export function parseDaemonControlDaemonMessage(raw: unknown): DaemonControlDaem
   }
   if (decoded.type === 'secrets_held') {
     const revision = readNonNegativeSafeInteger(decoded.revision);
+    const refused = readNonNegativeSafeInteger(decoded.refused);
     return hasExactKeys(decoded, SECRETS_HELD_KEYS) &&
       revision !== null &&
       revision <= MAX_SECRET_DELIVERY_REVISION &&
+      refused !== null &&
+      refused <= MAX_SECRET_DELIVERY_REVISION &&
+      // A delivery is applied or refused, never both.
+      (revision === 0 || refused === 0) &&
       isCanonicalBase64UrlBytes(decoded.challenge, SECRET_DELIVERY_CHALLENGE_BYTES)
-      ? createDaemonControlSecretsHeldMessage(revision, decoded.challenge)
+      ? createDaemonControlSecretsHeldMessage(revision, decoded.challenge, refused)
       : null;
   }
   if (decoded.type !== 'command_ack') {
@@ -867,6 +891,7 @@ export function createDaemonControlCommandAckMessage(
 
 export function createDaemonControlSecretsMessage(
   revision: number,
+  epoch: number,
   sealed: string,
   certificate: string,
   signature: string,
@@ -875,6 +900,7 @@ export function createDaemonControlSecretsMessage(
     type: 'secrets',
     version: DAEMON_CONTROL_PROTOCOL_VERSION,
     revision,
+    epoch,
     sealed,
     certificate,
     signature,
@@ -900,8 +926,15 @@ export function createDaemonControlSecretKeyMessage(
 export function createDaemonControlSecretsHeldMessage(
   revision: number,
   challenge: string,
+  refused: number,
 ): DaemonControlSecretsHeldMessage {
-  return { type: 'secrets_held', version: DAEMON_CONTROL_PROTOCOL_VERSION, revision, challenge };
+  return {
+    type: 'secrets_held',
+    version: DAEMON_CONTROL_PROTOCOL_VERSION,
+    revision,
+    challenge,
+    refused,
+  };
 }
 
 export function encodeDaemonControlMessage(

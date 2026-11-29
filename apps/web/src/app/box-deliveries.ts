@@ -1,5 +1,5 @@
 import { createLogger } from '@merkur/logger';
-import type { SecretBox } from '@merkur/shared/api-schema';
+import type { SealedSecretsIndex, SecretBox, SignedSecretsIndex } from '@merkur/shared/api-schema';
 import {
   type BoxConnections,
   type BoxDelivery,
@@ -15,13 +15,14 @@ import {
   sealSecretDelivery,
   serializeUserDelegationCertificate,
   signSecretDelivery,
+  signSecretsIndex,
   USER_AUTHORIZATION_PUBLIC_KEY_BYTES,
   verifiedSecretDeliveryKey,
 } from '@merkur/shared/user-authorization';
 
 import type { SecretDelivery } from '../api';
 import { type ActiveBrowserAccount, unlockActiveBrowserDelegation } from '../auth/account-workflow';
-import { decodeBase64UrlExact, encodeBase64Url } from '../auth/encoding';
+import { decodeBase64Url, decodeBase64UrlExact, encodeBase64Url } from '../auth/encoding';
 
 /**
  * What a box is sent: one delivery holds everything, the environment of the
@@ -49,9 +50,9 @@ export interface DeliveryContents {
 }
 
 /**
- * The boxes the server shows, which of them are on the account's sealed box
- * list under the identity shown (`listed`, the only ones a delivery reaches),
- * and the delivery keys that verified in this browser for those.
+ * The boxes the server shows, which of them are on the account's secrets
+ * index under the identity shown (`listed`, the only ones a delivery
+ * reaches), and the delivery keys that verified in this browser for those.
  */
 export interface DeliveryTargets {
   readonly boxes: readonly SecretBox[];
@@ -85,7 +86,7 @@ export function receivesDelivery(contents: DeliveryContents, deviceId: string): 
 
 /**
  * The delivery keys that verify against the account root, for the boxes on
- * the box list (`listed`): each box's identity bound by the root, and the key
+ * the secrets index (`listed`): each box's identity bound by the root, and the key
  * that identity announced. A key that does not verify is left out, so nothing
  * is ever sealed to it.
  */
@@ -122,22 +123,28 @@ export function verifiedDeliveryKeys(
   return keys;
 }
 
-/** Signs one sealed delivery as this browser's delegate. */
+/** Signs one sealed delivery, composed at `epoch`, as this browser's delegate. */
 export type DeliverySigner = (
   deviceId: string,
   challenge: Uint8Array,
+  epoch: number,
   sealed: Uint8Array,
 ) => SecretDeliveryAuthorization;
 
+/** Signs the sealed secrets index's next version as this browser's delegate. */
+export type IndexSigner = (sealed: SealedSecretsIndex) => SignedSecretsIndex;
+
 /**
  * Runs `use` with this browser's delegate as the signer of every delivery it
- * seals: a box opens only a delivery a browser of its account signed, so the
- * server, which holds every box's key, cannot write one. The delegate seed is
- * wiped and the key freed however `use` ends.
+ * seals and of the secrets index it writes: a box opens only a delivery a
+ * browser of its account signed, so the server, which holds every box's key,
+ * cannot write one, and the server stores only an index a browser of the
+ * account signed, so an access token alone cannot replace it. The delegate
+ * seed is wiped and the key freed however `use` ends.
  */
 export async function withDeliverySigner<T>(
   account: ActiveBrowserAccount,
-  use: (sign: DeliverySigner) => Promise<T>,
+  use: (sign: DeliverySigner, signIndex: IndexSigner) => Promise<T>,
 ): Promise<T> {
   const unlocked = await unlockActiveBrowserDelegation(account);
   let key: MlDsa87SigningKey | null = null;
@@ -145,10 +152,24 @@ export async function withDeliverySigner<T>(
     key = deriveUserAuthorizationSigningKey(unlocked.delegateSeed);
     const signingKey = key;
     const certificate = serializeUserDelegationCertificate(unlocked.certificate);
-    return await use((deviceId, challenge, sealed) => ({
-      certificate,
-      signature: signSecretDelivery(signingKey, deviceId, challenge, sealed),
-    }));
+    const userId = account.session.userId;
+    return await use(
+      (deviceId, challenge, epoch, sealed) => ({
+        certificate,
+        signature: signSecretDelivery(signingKey, deviceId, challenge, epoch, sealed),
+      }),
+      (sealed) => ({
+        ...sealed,
+        certificate,
+        signature: signSecretsIndex(
+          signingKey,
+          userId,
+          sealed.version,
+          decodeBase64UrlExact(sealed.nonce, 12, 'secrets index nonce'),
+          decodeBase64Url(sealed.ciphertext),
+        ),
+      }),
+    );
   } finally {
     key?.free();
     unlocked.delegateSeed.fill(0);
@@ -157,18 +178,19 @@ export async function withDeliverySigner<T>(
 }
 
 /**
- * The deliveries that bring each of `deviceIds` to `contents`, sealed to the
- * box under the challenge its daemon holds, as its next revision; `null` when
- * one of them announced a key that does not verify here. A box off the box
- * list is never sealed to. A box whose daemon has announced no key or
- * challenge yet is left out: it is sealed its delivery once they arrive
- * (`waitingBoxes`).
+ * The deliveries that bring each of `deviceIds` to `contents`, the account's
+ * secrets as of index version `epoch`, sealed to the box under the challenge
+ * its daemon holds, as its next revision; `null` when one of them announced a
+ * key that does not verify here. A box off the index is never sealed to. A
+ * box whose daemon has announced no key or challenge yet is left out: it is
+ * sealed its delivery once they arrive (`waitingBoxes`).
  */
 export function sealDeliveries(
   targets: DeliveryTargets,
   sign: DeliverySigner,
   deviceIds: readonly string[],
   contents: DeliveryContents,
+  epoch: number,
 ): SecretDelivery[] | null {
   const deliveries: SecretDelivery[] = [];
   for (const deviceId of deviceIds) {
@@ -190,8 +212,9 @@ export function sealDeliveries(
         deviceId,
         revision,
         challenge: box.challenge,
+        epoch,
         sealed: encodeBase64Url(sealed),
-        ...sign(deviceId, challenge, sealed),
+        ...sign(deviceId, challenge, epoch, sealed),
       });
     } finally {
       plaintext.fill(0);
@@ -200,30 +223,37 @@ export function sealDeliveries(
   return deliveries;
 }
 
-/** Every box on the account's box list, for a write that changes what all of them hold. */
+/** Every box on the account's secrets index, for a write that changes what all of them hold. */
 export function everyBox(targets: DeliveryTargets): string[] {
   return targets.boxes.filter((box) => targets.listed.has(box.deviceId)).map((box) => box.deviceId);
 }
 
 /**
- * Whether `box` has to be sealed its delivery again by whichever browser hears
- * of it: it was never sealed anything, or the delivery it was sent was sealed
- * under a challenge its daemon has since replaced (a lost record, or a write
- * that raced its last apply), so it will never open there.
+ * Whether `box` has to be sealed its delivery again by this browser: it was
+ * never sealed anything; the delivery it was sent was sealed under a challenge
+ * its daemon has since replaced (a lost record, or a write that raced its last
+ * apply), so it will never open there; or its daemon refused that delivery
+ * (signed by a delegation that expired while the box was stopped, or failing
+ * to write) and has refused none of this browser's delegation since its last
+ * apply. So each delegation seals a refused delivery again at most once, and a
+ * daemon that refuses every seal ends the round.
  */
 export function needsDelivery(box: SecretBox): boolean {
   if (box.challenge === null) return false;
-  return (
-    box.deliveryRevision === 0 ||
-    (box.deliveryRevision > box.appliedRevision && box.deliveryChallenge !== box.challenge)
-  );
+  if (box.deliveryRevision === 0) return true;
+  if (box.deliveryRevision <= box.appliedRevision) return false;
+  // A refusal decides before staleness: a delivery whose write failed after
+  // the challenge moved is both, and only once per delegation is it sealed again.
+  if (box.deliveryRefused) return !box.refusedHere;
+  return box.deliveryChallenge !== box.challenge;
 }
 
 /**
- * The boxes on the box list whose key verified here, that `contents` gives
- * something, and that need a delivery sealed (`needsDelivery`): a box linked
- * before its daemon announced a key, created after the account connected a
- * subscription, or whose last delivery went stale.
+ * The boxes on the secrets index whose key verified here, that `contents`
+ * gives something, and that need a delivery sealed (`needsDelivery`): a box
+ * linked before its daemon announced a key, created after the account
+ * connected a subscription, whose last delivery went stale, or whose daemon
+ * refused it from another delegation.
  */
 export function waitingBoxes(targets: DeliveryTargets, contents: DeliveryContents): string[] {
   return targets.boxes

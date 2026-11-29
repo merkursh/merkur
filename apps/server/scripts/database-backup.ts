@@ -56,6 +56,7 @@ const TABLES = [
   'box_snapshots',
   'snapshot_removals',
   'secret_profiles',
+  'secret_delivery_refusals',
   'connections',
   'connector_jobs',
   'notification_outbox',

@@ -41,6 +41,7 @@ import { readForAccount, screenLifetime } from '../lib/skeleton-hold';
 import {
   type DeliverySigner,
   everyBox,
+  type IndexSigner,
   sealDeliveries,
   withDeliverySigner,
 } from './box-deliveries';
@@ -52,7 +53,19 @@ import {
   openConnection,
   sealConnection,
 } from './connection-records';
-import { type DeliveryState, readConnections, readDeliveryState } from './secret-profiles';
+import {
+  type DeliveryState,
+  openTrustedIndex,
+  readConnections,
+  readDeliveryState,
+} from './secret-profiles';
+import {
+  indexedConnections,
+  type SecretsIndex,
+  sealSecretsIndex,
+  withConnection,
+  withoutConnection,
+} from './secrets-index';
 
 /**
  * The account's AI subscription connections: Claude Code and Codex, signed in
@@ -134,6 +147,8 @@ export type ConnectionProblem =
   | 'locked'
   /** A box announced a key that did not verify: nothing was sent. */
   | 'unverified'
+  /** The server served an older or partial copy of the account's secrets: nothing was written. */
+  | 'untrusted'
   /** The box host's key is not certified by the authority this build pins. */
   | 'uncertified'
   /** The host sent a sign-in page off the provider's hosts. */
@@ -502,33 +517,47 @@ function deliveriesForAll(
   sign: DeliverySigner,
   provider: ConnectionProvider,
   secret: ConnectionSecret | null,
+  epoch: number,
 ): SecretDelivery[] {
   const connections = boxConnectionsOf(state.connections, provider, secret);
   if (connections === null || state.view.unreadable > 0) throw new JobProblem('locked');
-  const deliveries = sealDeliveries(state, sign, everyBox(state), {
-    profiles: state.view.profiles,
-    connections,
-  });
+  const deliveries = sealDeliveries(
+    state,
+    sign,
+    everyBox(state),
+    { profiles: state.view.profiles, connections },
+    epoch,
+  );
   if (deliveries === null) throw new JobProblem('unverified');
   return deliveries;
 }
 
 /**
- * Reads the state afresh and runs `write` with this browser's signer, again
- * from a fresh read while the server finds a box's delivery revision or
- * challenge moved on.
+ * Reads the state afresh and runs `write` with this browser's signer and the
+ * account's secrets index, from a state it may write from (the index whole and
+ * no older than one seen here), again from a fresh read while the server finds
+ * the index, a box's delivery revision or its challenge moved on.
  */
 async function writeFresh(
   source: Pick<ConnectionsSource, 'account' | 'authorize'>,
   signal: AbortSignal,
-  write: (state: DeliveryState, key: CryptoKey, sign: DeliverySigner) => Promise<void>,
+  write: (
+    state: DeliveryState,
+    key: CryptoKey,
+    index: SecretsIndex,
+    sign: DeliverySigner,
+    signIndex: IndexSigner,
+  ) => Promise<void>,
 ): Promise<void> {
   for (let attempt = 1; ; attempt += 1) {
     const state = await readDeliveryState(source, signal);
     if (state === null || state.vaultKey === null) throw new JobProblem('locked');
-    const key = state.vaultKey;
+    if (!state.intact || state.index === null) throw new JobProblem('untrusted');
+    const { vaultKey: key, index } = state;
     try {
-      await withDeliverySigner(state.account, (sign) => write(state, key, sign));
+      await withDeliverySigner(state.account, (sign, signIndex) =>
+        write(state, key, index, sign, signIndex),
+      );
       return;
     } catch (error) {
       if (attempt < WRITE_ATTEMPTS && isApiError(error) && error.code === 'connection_stale') {
@@ -540,8 +569,8 @@ async function writeFresh(
 }
 
 /**
- * Whether a box on the box list announced a key that did not verify here. A
- * box off the list is sealed nothing, so it holds up no connection.
+ * Whether a box the secrets index names announced a key that did not verify here. A
+ * box it does not name is sealed nothing, so it holds up no connection.
  */
 function hasUnverifiedBox(state: DeliveryState): boolean {
   return state.boxes.some(
@@ -550,17 +579,32 @@ function hasUnverifiedBox(state: DeliveryState): boolean {
   );
 }
 
-/** Removes `provider`'s inactive connections but `keep`: an earlier sign-in, replaced. */
+/**
+ * Removes `provider`'s inactive connections but `keep`: an earlier sign-in,
+ * replaced. Inactive as the secrets index says, one write each.
+ */
 async function retireInactive(
-  source: Pick<ConnectionsSource, 'authorize'>,
+  source: Pick<ConnectionsSource, 'account' | 'authorize'>,
   provider: ConnectionProvider,
   keep: string | null,
   signal: AbortSignal,
 ): Promise<void> {
-  const list = await readConnections(source, signal);
-  for (const record of list?.connections ?? []) {
-    if (record.provider !== provider || record.active || record.id === keep) continue;
-    await source.authorize(signal, (token) => deleteConnection(token, record.id, [], signal));
+  for (;;) {
+    let retired = false;
+    await writeFresh(source, signal, async (state, key, index, _sign, signIndex) => {
+      const stale = state.connections.find(
+        ({ record }) => record.provider === provider && !record.active && record.id !== keep,
+      );
+      if (stale === undefined) return;
+      const sealedIndex = signIndex(
+        await sealSecretsIndex(key, state.userId, withoutConnection(index, stale.record.id)),
+      );
+      await source.authorize(signal, (token) =>
+        deleteConnection(token, stale.record.id, sealedIndex, [], signal),
+      );
+      retired = true;
+    });
+    if (!retired) return;
   }
 }
 
@@ -622,9 +666,20 @@ export async function connectProvider(
       onPrompt,
     });
     const id = newConnectionId();
-    await writeFresh(source, signal, async (state, key, sign) => {
-      const deliveries = deliveriesForAll(state, sign, provider, secret);
-      const sealed = await sealConnection(key, state.userId, id, 1, secret);
+    await writeFresh(source, signal, async (state, key, index, sign, signIndex) => {
+      // The new one is its provider's active connection; every other of that
+      // provider stops being, on the index as on the server.
+      const sameProvider = new Set(
+        state.connections
+          .filter(({ record }) => record.provider === provider)
+          .map(({ record }) => record.id),
+      );
+      const next = withConnection(index, { id, version: 1, active: true }, sameProvider);
+      const deliveries = deliveriesForAll(state, sign, provider, secret, next.version);
+      const [sealed, sealedIndex] = await Promise.all([
+        sealConnection(key, state.userId, id, 1, secret),
+        sealSecretsIndex(key, state.userId, next).then(signIndex),
+      ]);
       await source.authorize(signal, (token) =>
         createConnection(
           token,
@@ -636,6 +691,7 @@ export async function connectProvider(
             renewAt: renewAtOf(secret),
             expiresAt: secret.expiresAt,
           },
+          sealedIndex,
           deliveries,
           signal,
         ),
@@ -659,14 +715,16 @@ export async function disconnectProvider(
   signal: AbortSignal,
 ): Promise<ConnectionOutcome> {
   const settled = await settle(signal, 'disconnect', async () => {
-    await writeFresh(source, signal, async (state, _key, sign) => {
+    await writeFresh(source, signal, async (state, key, index, sign, signIndex) => {
       const active = state.connections.find(
         ({ record }) => record.provider === provider && record.active,
       );
       if (active === undefined) return;
-      const deliveries = deliveriesForAll(state, sign, provider, null);
+      const next = withoutConnection(index, active.record.id);
+      const deliveries = deliveriesForAll(state, sign, provider, null, next.version);
+      const sealedIndex = signIndex(await sealSecretsIndex(key, state.userId, next));
       await source.authorize(signal, (token) =>
-        deleteConnection(token, active.record.id, deliveries, signal),
+        deleteConnection(token, active.record.id, sealedIndex, deliveries, signal),
       );
     });
     await retireInactive(source, provider, null, signal);
@@ -740,17 +798,28 @@ export async function renewDueConnection(
       return job.outcome;
     }
     const secret = job.value;
-    await writeFresh(source, signal, async (current, key, sign) => {
+    await writeFresh(source, signal, async (current, key, index, sign, signIndex) => {
       const held = current.connections.find((candidate) => candidate.record.id === record.id);
       if (held === undefined) throw new JobProblem('connection_not_found');
       const version = held.record.version + 1;
-      const deliveries = held.record.active ? deliveriesForAll(current, sign, 'codex', secret) : [];
-      const sealed = await sealConnection(key, current.userId, record.id, version, secret);
+      const next = withConnection(
+        index,
+        { id: record.id, version, active: held.record.active },
+        new Set(),
+      );
+      const deliveries = held.record.active
+        ? deliveriesForAll(current, sign, 'codex', secret, next.version)
+        : [];
+      const [sealed, sealedIndex] = await Promise.all([
+        sealConnection(key, current.userId, record.id, version, secret),
+        sealSecretsIndex(key, current.userId, next).then(signIndex),
+      ]);
       await source.authorize(signal, (token) =>
         updateConnection(
           token,
           record.id,
           { version, ...sealed, renewAt: renewAtOf(secret), expiresAt: secret.expiresAt },
+          sealedIndex,
           deliveries,
           signal,
         ),
@@ -846,7 +915,11 @@ async function readView(
     claude: null,
     codex: null,
   };
-  for (const record of connections?.connections ?? []) {
+  // Only the connections the secrets index names, active as it says, from an
+  // index no older than one this browser opened before.
+  const index = await openTrustedIndex(account, vaultKey, list.index);
+  const named = index === null ? [] : indexedConnections(index, connections.connections).records;
+  for (const record of named) {
     if (!record.active) continue;
     const secret = vaultKey === null ? null : await openConnection(vaultKey, userId, record);
     summaries[record.provider] = {
@@ -859,7 +932,7 @@ async function readView(
     };
   }
   return {
-    available: connections !== null,
+    available: connections.available,
     locked: vaultKey === null,
     boxes: list.boxes.length,
     connections: summaries,
@@ -934,7 +1007,7 @@ export function createConnectedProviders(
     return readForAccount(previous, account(), [], async (_current, signal) => {
       const list = await readConnections({ authorize }, signal);
       return CONNECTION_PROVIDERS.filter((provider) =>
-        (list?.connections ?? []).some((record) => record.provider === provider && record.active),
+        list.connections.some((record) => record.provider === provider && record.active),
       );
     });
   });

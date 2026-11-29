@@ -27,6 +27,7 @@ import {
   sealSecretDelivery,
   serializeUserDelegationCertificate,
   signSecretDelivery,
+  signSecretsIndex,
   signSessionDelegationProof,
   USER_AUTHORIZATION_HASH_BYTES,
   USER_AUTHORIZATION_SIGNATURE_BYTES,
@@ -39,6 +40,7 @@ import {
   verifyDelegationRevocationStatement,
   verifySecretDeliveryAuthorization,
   verifySecretDeliveryKey,
+  verifySecretsIndexAuthorization,
   verifySessionDelegationProof,
   verifyUserDelegationCertificate,
 } from './user-authorization';
@@ -657,7 +659,7 @@ describe('secret delivery authorization', () => {
     const challenge = new Uint8Array(32).fill(4);
     const authorization = {
       certificate: serializeUserDelegationCertificate(certificate),
-      signature: signSecretDelivery(delegate, 'daemon-1', challenge, sealed),
+      signature: signSecretDelivery(delegate, 'daemon-1', challenge, 6, sealed),
     };
     const authority = {
       rootPublicKey: root.publicKey,
@@ -667,13 +669,16 @@ describe('secret delivery authorization', () => {
       nowMs: NOW,
       revokedDelegationIds: new Set<string>(),
     };
-    const delivery = { daemonId: 'daemon-1', challenge, sealed };
+    const delivery = { daemonId: 'daemon-1', challenge, epoch: 6, sealed };
     expect(verifySecretDeliveryAuthorization(authorization, delivery, authority)).toBe(true);
 
     const other = new Uint8Array(1_600).fill(8);
     for (const [changedDelivery, changedAuthority] of [
       [{ ...delivery, daemonId: 'daemon-2' }, authority],
       [{ ...delivery, challenge: new Uint8Array(32).fill(5) }, authority],
+      // Another epoch: an older copy of the account's secrets relabelled newer, or the reverse.
+      [{ ...delivery, epoch: 5 }, authority],
+      [{ ...delivery, epoch: 7 }, authority],
       [{ ...delivery, sealed: other }, authority],
       [delivery, { ...authority, userId: 'user-2' }],
       [delivery, { ...authority, serverOrigin: 'https://evil.example' }],
@@ -695,7 +700,7 @@ describe('secret delivery authorization', () => {
     // The root itself, or any key but the delegate's, signing is no authorization.
     expect(
       verifySecretDeliveryAuthorization(
-        { ...authorization, signature: signSecretDelivery(root, 'daemon-1', challenge, sealed) },
+        { ...authorization, signature: signSecretDelivery(root, 'daemon-1', challenge, 6, sealed) },
         delivery,
         authority,
       ),
@@ -707,5 +712,49 @@ describe('secret delivery authorization', () => {
         authority,
       ),
     ).toBe(false);
+  });
+
+  test('the server keeps an index only as the account’s live delegate signed that version', () => {
+    const { root, delegate, certificate } = makeCertificate();
+    const nonce = new Uint8Array(12).fill(1);
+    const ciphertext = new Uint8Array(64).fill(2);
+    const authorization = {
+      certificate: serializeUserDelegationCertificate(certificate),
+      signature: signSecretsIndex(delegate, 'user-1', 4, nonce, ciphertext),
+    };
+    const authority = {
+      rootPublicKey: root.publicKey,
+      userId: 'user-1',
+      serverOrigin: ORIGIN,
+      rootEpoch: 1,
+      nowMs: NOW,
+      revokedDelegationIds: new Set<string>(),
+    };
+    const index = { version: 4, nonce, ciphertext };
+    expect(verifySecretsIndexAuthorization(authorization, index, authority)).toBe(true);
+    for (const [changedIndex, changedAuthority] of [
+      [{ ...index, version: 5 }, authority],
+      [{ ...index, nonce: new Uint8Array(12).fill(3) }, authority],
+      [{ ...index, ciphertext: new Uint8Array(64).fill(4) }, authority],
+      // The same bytes, signed for another account.
+      [index, { ...authority, userId: 'user-2' }],
+      [index, { ...authority, nowMs: certificate.expiresAt }],
+    ] as const) {
+      expect(verifySecretsIndexAuthorization(authorization, changedIndex, changedAuthority)).toBe(
+        false,
+      );
+    }
+    // A delivery signature over the same bytes is not an index signature.
+    expect(
+      verifySecretsIndexAuthorization(
+        {
+          ...authorization,
+          signature: signSecretDelivery(delegate, 'user-1', new Uint8Array(32), 4, ciphertext),
+        },
+        index,
+        authority,
+      ),
+    ).toBe(false);
+    expect(() => signSecretsIndex(delegate, 'user-1', 0, nonce, ciphertext)).toThrow();
   });
 });

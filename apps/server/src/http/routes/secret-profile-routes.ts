@@ -64,12 +64,12 @@ export function secretProfileRoutesPlugin({
       .get(
         '/secret-profiles',
         { response: { 200: ApiModels.SecretProfileListResponse, 401: ApiModels.ErrorResponse } },
-        async ({ request, userId }) =>
+        async ({ request, userId, delegationId }) =>
           runRouteEffect(
             runServerProgram,
             Effect.gen(function* () {
               const profiles = yield* SecretProfileServiceTag;
-              return yield* profiles.list(userId);
+              return yield* profiles.list({ userId, delegationId });
             }),
             options(request, 'secret_profile_list_failed'),
           ),
@@ -84,12 +84,13 @@ export function secretProfileRoutesPlugin({
             409: ApiModels.ErrorResponse,
           },
         },
-        async ({ body, request, userId }) =>
+        async ({ body, request, userId, delegationId }) =>
           runRouteEffect(
             runServerProgram,
             Effect.gen(function* () {
               const profiles = yield* SecretProfileServiceTag;
-              yield* profiles.create(userId, body.id, body);
+              const { id, index, ...profile } = body;
+              yield* profiles.create({ userId, delegationId }, id, profile, index);
               return status(STATUS_NO_CONTENT, undefined);
             }),
             options(request, 'secret_profile_create_failed'),
@@ -106,7 +107,7 @@ export function secretProfileRoutesPlugin({
               yield* profiles.write(
                 { userId, delegationId },
                 body.profiles,
-                body.boxList,
+                body.index,
                 body.deliveries,
               );
               return status(STATUS_NO_CONTENT, undefined);
@@ -126,7 +127,12 @@ export function secretProfileRoutesPlugin({
             runServerProgram,
             Effect.gen(function* () {
               const profiles = yield* SecretProfileServiceTag;
-              yield* profiles.remove({ userId, delegationId }, params.id, body.deliveries);
+              yield* profiles.remove(
+                { userId, delegationId },
+                params.id,
+                body.index,
+                body.deliveries,
+              );
               return status(STATUS_NO_CONTENT, undefined);
             }),
             options(request, 'secret_profile_delete_failed'),

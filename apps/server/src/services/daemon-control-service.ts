@@ -2168,6 +2168,7 @@ export function createDaemonControlService(
         : secrets.recordHeld(connection.userId, connection.daemonId, {
             revision: message.revision,
             challenge: message.challenge,
+            refused: message.refused,
           });
     return record.pipe(
       Effect.catch((error) =>
@@ -2214,6 +2215,7 @@ export function createDaemonControlService(
           connection,
           createDaemonControlSecretsMessage(
             delivery.revision,
+            delivery.epoch,
             delivery.sealed,
             delivery.certificate,
             delivery.signature,

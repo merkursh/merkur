@@ -613,24 +613,33 @@ leaves snapshots alone: a box made from one forgets the identity it carried.
 A box's secret profile and the account's connections reach it as one delivery over the daemon
 control link (`docs/security.md`, Secret Profiles). After `registered` the daemon sends `secret_key`, its delivery key and the identity
 signatures over it, and the challenge it holds, which the server keeps on the `daemons` row
-once the signatures verify. The server sends `secrets`, the latest delivery, its revision, and
-the sealing browser's delegation and signature, which the daemon verifies against its own root
+once the signatures verify. The server sends `secrets`, the latest delivery, its revision, the
+epoch it was composed at, and the sealing browser's delegation and signature, which the daemon verifies against its own root
 before opening it, after each registration and whenever a browser writes a new one
 (`pushSecretsChanged`, fanned out over the broker as `secrets_changed`), while the delivery is
-sealed under the challenge the daemon holds. The daemon opens it under that challenge through
-`merkur-dataplane identity-seal open-secrets`, records its next challenge, writes the shells'
-environment and Codex's `~/.codex/auth.json`, and answers `secrets_held` with the revision it
-applied (`0` when it applied none) and the new challenge. Which boxes receive a profile is
-sealed in the profile, and which boxes are the account's in its box list, so the server stores
-ciphertext, revisions and challenges and nothing that chooses a recipient. Each change
+sealed under the challenge the daemon holds and the daemon has not refused it. The daemon refuses
+an epoch older than the one it holds, opens the rest under that challenge through
+`merkur-dataplane identity-seal open-secrets`, records its next challenge and the epoch, writes
+the shells' environment and Codex's `~/.codex/auth.json`, and answers `secrets_held` with the
+revision it applied (`0` when it applied none), the challenge it holds, and the revision of a
+delivery it refused for what it is (`refused`, `0` for none). The server withholds that
+delivery and records the delegation that signed it (`secret_delivery_refusals`, cleared when the
+challenge moves), so each browser delegation seals a refused delivery again at most once. Which
+boxes receive a profile is sealed in the profile, and which boxes are the account's, with the
+version of every profile and connection record, in the account's secrets index
+(`users.secrets_index_*`, written in the same transaction as every record it names, and only
+as the sending browser's delegate signed it), so the server stores ciphertext, revisions, epochs
+and challenges and nothing that chooses a recipient. Each change
 publishes `secrets-changed` on the browser event stream, which is how a browser learns that a
-new box's key arrived, or a box's delivery went stale, and seals it a delivery. A delivery holds up to 16 KiB of plaintext, so the control link's frames go up to
+new box's key arrived, or a box's delivery went stale or was refused, and seals it a delivery. A delivery holds up to 16 KiB of plaintext, so the control link's frames go up to
 64 KiB (`MAX_DAEMON_CONTROL_FRAME_BYTES`), with two frames of backpressure on each side.
 
 An account's AI subscription connections (`docs/security.md`, Connections) ride the same
-delivery: `GET /api/connections` lists the vault-sealed records; `POST /api/connections`,
-`PUT /api/connections/:id` (compare-and-set on the version) and `DELETE /api/connections/:id`
-write a record with the deliveries that carry it to the boxes, in one transaction; and
+delivery: `GET /api/connections` lists the vault-sealed records with the secrets index, to
+every account, and says whether it may make connections (`available`); `POST
+/api/connections`, `PUT /api/connections/:id` (compare-and-set on the version) and `DELETE
+/api/connections/:id` write a record with the index's next version and the deliveries that carry
+it to the boxes, in one transaction; and
 `POST /api/connections/:id/lease` takes the two-minute renewal lease. Sign-in and renewal run as
 connector jobs on a box host: `POST /api/connections/jobs/reserve` records a job on the first open
 host with room (`connector_jobs`; one live job per account, twenty a day unless unlimited), `.../jobs/:jobId/start`

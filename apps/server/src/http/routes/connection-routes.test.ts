@@ -41,6 +41,7 @@ const DELIVERY = {
   deviceId: 'box-1',
   revision: 2,
   challenge: Buffer.alloc(32, 2).toString('base64url'),
+  epoch: 3,
   sealed: 'A'.repeat(Math.ceil((1_600 * 4) / 3)),
   certificate: '{"delegationId":"d-1"}',
   signature: Buffer.alloc(4_627, 1).toString('base64url'),
@@ -49,6 +50,14 @@ const KEM_CIPHERTEXT = Buffer.alloc(1_568, 7).toString('base64url');
 const HOST_NONCE = Buffer.alloc(32, 3).toString('base64url');
 /** The authenticated browser a write names, as the routes pass it on. */
 const BROWSER = { userId: 'user-1', delegationId: 'd-1' };
+/** A signed secrets index, as the browser writes it; the service checks the signature. */
+const INDEX = {
+  version: 3,
+  nonce: 'A'.repeat(16),
+  ciphertext: 'C'.repeat(40),
+  certificate: '{"delegationId":"d-1"}',
+  signature: Buffer.alloc(4_627, 2).toString('base64url'),
+};
 
 function makeApp(connections: Partial<ConnectionsService>, signedIn = true) {
   const unexpected = () => Effect.die(new Error('unexpected connections call'));
@@ -130,26 +139,32 @@ describe('connection routes', () => {
     const update = { version: 2, nonce: RECORD.nonce, ciphertext: RECORD.ciphertext };
     const times = { renewAt: 3_000, expiresAt: 4_000 };
     const answers = [
-      await app.handle(request('POST', '/api/connections', { ...RECORD, deliveries: [DELIVERY] })),
+      await app.handle(
+        request('POST', '/api/connections', { ...RECORD, index: INDEX, deliveries: [DELIVERY] }),
+      ),
       await app.handle(
         request('PUT', `/api/connections/${CONNECTION}`, {
           ...update,
           ...times,
+          index: INDEX,
           deliveries: [DELIVERY],
         }),
       ),
       await app.handle(request('POST', `/api/connections/${CONNECTION}/lease`, { version: 2 })),
       await app.handle(
-        request('DELETE', `/api/connections/${CONNECTION}`, { deliveries: [DELIVERY] }),
+        request('DELETE', `/api/connections/${CONNECTION}`, {
+          index: INDEX,
+          deliveries: [DELIVERY],
+        }),
       ),
     ];
     expect(answers.map((answer) => answer.status)).toEqual([204, 204, 200, 204]);
     expect(await answers[2]?.json()).toEqual({ renewingUntil: 9_000 });
     expect(calls).toEqual([
-      ['create', BROWSER, RECORD, [DELIVERY]],
-      ['update', BROWSER, CONNECTION, { ...update, ...times }, [DELIVERY]],
+      ['create', BROWSER, RECORD, INDEX, [DELIVERY]],
+      ['update', BROWSER, CONNECTION, { ...update, ...times }, INDEX, [DELIVERY]],
       ['lease', 'user-1', CONNECTION, 2],
-      ['remove', BROWSER, CONNECTION, [DELIVERY]],
+      ['remove', BROWSER, CONNECTION, INDEX, [DELIVERY]],
     ]);
   });
 
@@ -251,11 +266,15 @@ describe('connection routes', () => {
   test('malformed ids, providers, sizes and polls are refused before the service runs', async () => {
     const app = makeApp({});
     for (const body of [
-      { ...RECORD, id: 'not-hex', deliveries: [] },
-      { ...RECORD, provider: 'gemini', deliveries: [] },
-      { ...RECORD, nonce: 'short', deliveries: [] },
-      { ...RECORD, label: '', deliveries: [] },
-      { ...RECORD, deliveries: [{ ...DELIVERY, sealed: 'AAAA' }] },
+      { ...RECORD, id: 'not-hex', index: INDEX, deliveries: [] },
+      { ...RECORD, provider: 'gemini', index: INDEX, deliveries: [] },
+      { ...RECORD, nonce: 'short', index: INDEX, deliveries: [] },
+      { ...RECORD, label: '', index: INDEX, deliveries: [] },
+      { ...RECORD, index: INDEX, deliveries: [{ ...DELIVERY, sealed: 'AAAA' }] },
+      { ...RECORD, index: INDEX, deliveries: [{ ...DELIVERY, epoch: 0 }] },
+      { ...RECORD, index: { ...INDEX, version: 0 }, deliveries: [] },
+      // A connection written without the index that names it.
+      { ...RECORD, deliveries: [] },
       { ...RECORD },
     ]) {
       expect((await app.handle(request('POST', '/api/connections', body))).status).toBe(400);

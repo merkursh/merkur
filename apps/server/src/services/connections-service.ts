@@ -8,6 +8,7 @@ import {
   type ConnectorJobMessagesResponse,
   type ConnectorJobStartedResponse,
   MAX_CONNECTIONS,
+  type SignedSecretsIndex,
   type SecretDelivery,
 } from '@merkur/shared/api-schema';
 import { Clock, Context, Data, Effect, Layer, Result } from 'effect';
@@ -31,9 +32,12 @@ import { PushNotificationServiceTag } from './push-notification-service';
 import { RedisServiceTag } from './redis-service';
 import {
   isSecretDeliveryError,
+  SECRETS_INDEX_COLUMNS,
   type SecretDeliveryError,
+  storedSecretsIndex,
   type WritingBrowser,
   writeDeliveries,
+  writeSecretsIndex,
 } from './secret-deliveries';
 
 /**
@@ -145,9 +149,7 @@ export interface ConnectionUpdate {
 }
 
 export interface ConnectionsService {
-  list(
-    userId: string,
-  ): Effect.Effect<ConnectionsResponse, ConnectionsNeedBoxesError | InfrastructureError>;
+  list(userId: string): Effect.Effect<ConnectionsResponse, InfrastructureError>;
   /**
    * Adds a connection as its provider's active one (the one active before
    * stays, inactive) and writes the deliveries, in one transaction.
@@ -155,13 +157,18 @@ export interface ConnectionsService {
   create(
     browser: WritingBrowser,
     connection: ConnectionCreate,
+    index: SignedSecretsIndex,
     deliveries: readonly SecretDelivery[],
   ): Effect.Effect<void, ConnectionWriteError>;
-  /** Writes the connection's next version, ending any lease, with its deliveries. */
+  /**
+   * Writes the connection's next version, ending any lease, with the secrets
+   * index's next version and its deliveries.
+   */
   update(
     browser: WritingBrowser,
     connectionId: string,
     connection: ConnectionUpdate,
+    index: SignedSecretsIndex,
     deliveries: readonly SecretDelivery[],
   ): Effect.Effect<void, ConnectionWriteError>;
   /** Takes the renewal lease on `version`, when no other browser holds it; answers its end. */
@@ -177,10 +184,14 @@ export interface ConnectionsService {
     | ConnectionRenewingError
     | InfrastructureError
   >;
-  /** Deletes the connection, with the deliveries that clear it from the boxes. */
+  /**
+   * Deletes the connection, with the secrets index's next version and the
+   * deliveries that clear it from the boxes.
+   */
   remove(
     browser: WritingBrowser,
     connectionId: string,
+    index: SignedSecretsIndex,
     deliveries: readonly SecretDelivery[],
   ): Effect.Effect<void, ConnectionWriteError>;
   /** Records a job on a box host with room for it, within the account's limits. */
@@ -393,29 +404,40 @@ export function createConnectionsService(
 
   return {
     list: Effect.fn('ConnectionsService.list')(function* (userId: string) {
-      yield* requireEntitled(userId);
-      const rows = yield* query('list', () =>
-        db
-          .selectFrom('connections')
-          .select([
-            'id',
-            'provider',
-            'label',
-            'version',
-            'active',
-            'renew_at',
-            'expires_at',
-            'renewing_until',
-            'created_at',
-            'nonce',
-            'ciphertext',
-          ])
-          .where('user_id', '=', userId)
-          .orderBy('created_at', 'asc')
-          .orderBy('id', 'asc')
-          .execute(),
+      // Listed to every account: one without pools still holds the records its
+      // secrets index names, and a browser reads them to write anything.
+      const [rows, account, pools] = yield* query('list', () =>
+        Promise.all([
+          db
+            .selectFrom('connections')
+            .select([
+              'id',
+              'provider',
+              'label',
+              'version',
+              'active',
+              'renew_at',
+              'expires_at',
+              'renewing_until',
+              'created_at',
+              'nonce',
+              'ciphertext',
+            ])
+            .where('user_id', '=', userId)
+            .orderBy('created_at', 'asc')
+            .orderBy('id', 'asc')
+            .execute(),
+          db
+            .selectFrom('users')
+            .select(SECRETS_INDEX_COLUMNS)
+            .where('id', '=', userId)
+            .executeTakeFirst(),
+          db.selectNoFrom([holdsPoolsSql(userId).as('holds')]).executeTakeFirstOrThrow(),
+        ]),
       );
       return {
+        available: Boolean(pools.holds),
+        index: storedSecretsIndex(account),
         connections: rows.flatMap((row): ConnectionRecord[] => {
           const { provider } = row;
           // The column's check admits only providers; the generated type is wider.
@@ -443,12 +465,14 @@ export function createConnectionsService(
     create: Effect.fn('ConnectionsService.create')(function* (
       browser: WritingBrowser,
       connection: ConnectionCreate,
+      index: SignedSecretsIndex,
       deliveries: readonly SecretDelivery[],
     ) {
       const { userId } = browser;
       const now = yield* Clock.currentTimeMillis;
       yield* transaction('create', async (trx) => {
         await requirePools(trx, userId);
+        const epoch = await writeSecretsIndex(trx, browser, index, now);
         const held = await trx
           .selectFrom('connections')
           .select(({ fn }) => fn.countAll<number>().as('count'))
@@ -489,7 +513,7 @@ export function createConnectionsService(
             updated_at: now,
           })
           .execute();
-        await writeDeliveries(trx, browser, deliveries, now);
+        await writeDeliveries(trx, browser, deliveries, epoch, now);
       });
       yield* changed(userId, deliveries);
     }),
@@ -498,12 +522,14 @@ export function createConnectionsService(
       browser: WritingBrowser,
       connectionId: string,
       connection: ConnectionUpdate,
+      index: SignedSecretsIndex,
       deliveries: readonly SecretDelivery[],
     ) {
       const { userId } = browser;
       const now = yield* Clock.currentTimeMillis;
       yield* transaction('update', async (trx) => {
         await requirePools(trx, userId);
+        const epoch = await writeSecretsIndex(trx, browser, index, now);
         const written = await trx
           .updateTable('connections')
           .set({
@@ -520,7 +546,7 @@ export function createConnectionsService(
           .where('version', '=', connection.version - 1)
           .executeTakeFirst();
         if (Number(written.numUpdatedRows) !== 1) await missedWrite(trx, userId, connectionId);
-        await writeDeliveries(trx, browser, deliveries, now);
+        await writeDeliveries(trx, browser, deliveries, epoch, now);
       });
       yield* changed(userId, deliveries);
     }),
@@ -560,11 +586,13 @@ export function createConnectionsService(
     remove: Effect.fn('ConnectionsService.remove')(function* (
       browser: WritingBrowser,
       connectionId: string,
+      index: SignedSecretsIndex,
       deliveries: readonly SecretDelivery[],
     ) {
       const { userId } = browser;
       const now = yield* Clock.currentTimeMillis;
       yield* transaction('remove', async (trx) => {
+        const epoch = await writeSecretsIndex(trx, browser, index, now);
         const removed = await trx
           .deleteFrom('connections')
           .where('id', '=', connectionId)
@@ -573,7 +601,7 @@ export function createConnectionsService(
         if (Number(removed.numDeletedRows) !== 1) {
           throw new ConnectionNotFoundError({ connectionId });
         }
-        await writeDeliveries(trx, browser, deliveries, now);
+        await writeDeliveries(trx, browser, deliveries, epoch, now);
       });
       yield* changed(userId, deliveries);
     }),

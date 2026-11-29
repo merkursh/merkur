@@ -31,6 +31,14 @@ export const USER_DELEGATION_CONTEXT = TEXT_ENCODER.encode('merkur-browser-deleg
 const SECRET_DELIVERY_AUTHORIZATION_CONTEXT = TEXT_ENCODER.encode(
   'merkur-secret-delivery-authorization',
 );
+/**
+ * What a browser delegate signs a write of the account's secrets index under,
+ * so an access token alone, without the delegate, cannot replace the index
+ * every browser reads.
+ */
+const SECRETS_INDEX_AUTHORIZATION_CONTEXT = TEXT_ENCODER.encode(
+  'merkur-secrets-index-authorization',
+);
 export const SESSION_DELEGATION_CONTEXT = TEXT_ENCODER.encode('merkur-session-delegation');
 export const DAEMON_BINDING_CONTEXT = TEXT_ENCODER.encode('merkur-daemon-binding');
 export const DELEGATION_REVOCATION_CONTEXT = TEXT_ENCODER.encode('merkur-delegation-revocation');
@@ -525,23 +533,36 @@ export function sealSecretDelivery(
 }
 
 /**
- * The delivery a delegate signs: `len||daemon id || challenge ||
- * SHA-512(sealed)`, so the signature covers exactly one delivery, to one box,
- * under one challenge.
+ * The delivery a delegate signs: `len||daemon id || challenge || u64be(epoch)
+ * || SHA-512(sealed)`, so the signature covers exactly one delivery, to one
+ * box, under one challenge, composed from one version of the account's
+ * secrets index.
  */
 function secretDeliveryAuthorizationMessage(
   daemonId: string,
   challenge: Uint8Array,
+  epoch: number,
   sealed: Uint8Array,
 ): Uint8Array {
   requireId(daemonId, 'daemon id');
   if (challenge.byteLength !== SECRET_DELIVERY_CHALLENGE_BYTES) {
     throw new Error('secret delivery challenge must be 32 bytes');
   }
+  if (!Number.isSafeInteger(epoch) || epoch < 1) {
+    throw new Error('secret delivery epoch must be a positive integer');
+  }
   const id = TEXT_ENCODER.encode(daemonId);
-  const length = new Uint8Array(8);
-  new DataView(length.buffer).setBigUint64(0, BigInt(id.byteLength));
-  return concatBytes(length, id, challenge, e2eWasm().sha512(sealed));
+  const header = new Uint8Array(16);
+  const view = new DataView(header.buffer);
+  view.setBigUint64(0, BigInt(id.byteLength));
+  view.setBigUint64(8, BigInt(epoch));
+  return concatBytes(
+    header.subarray(0, 8),
+    id,
+    challenge,
+    header.subarray(8),
+    e2eWasm().sha512(sealed),
+  );
 }
 
 /** How a browser vouches for a delivery: its delegation, and its delegate's signature. */
@@ -556,12 +577,13 @@ export function signSecretDelivery(
   delegateKey: MlDsa87SigningKey,
   daemonId: string,
   challenge: Uint8Array,
+  epoch: number,
   sealed: Uint8Array,
   signingEntropy?: Uint8Array,
 ): string {
   return encodeBase64Url(
     signBytes(
-      secretDeliveryAuthorizationMessage(daemonId, challenge, sealed),
+      secretDeliveryAuthorizationMessage(daemonId, challenge, epoch, sealed),
       delegateKey,
       SECRET_DELIVERY_AUTHORIZATION_CONTEXT,
       signingEntropy,
@@ -569,28 +591,26 @@ export function signSecretDelivery(
   );
 }
 
+/** Who a delegate's signature is checked against: the account's root and its live delegations. */
+export interface DelegateAuthority {
+  readonly rootPublicKey: Uint8Array;
+  readonly userId: string;
+  readonly serverOrigin: string;
+  readonly rootEpoch: number;
+  readonly nowMs: number;
+  readonly revokedDelegationIds: ReadonlySet<string>;
+}
+
 /**
- * Whether a browser of this daemon's account sealed this delivery: a
- * delegation the account root signed, for this account, origin and root
- * epoch, valid now and not revoked, whose delegate signed exactly this
- * delivery. Every value but the delivery itself comes from the daemon's own
- * config, never from the server.
+ * Whether `authorization` is a delegation the account root signed, for this
+ * account, origin and root epoch, valid now and not revoked, whose delegate
+ * signed `message` under `context`.
  */
-export function verifySecretDeliveryAuthorization(
+function verifyDelegateSignature(
   authorization: SecretDeliveryAuthorization,
-  delivery: {
-    readonly daemonId: string;
-    readonly challenge: Uint8Array;
-    readonly sealed: Uint8Array;
-  },
-  authority: {
-    readonly rootPublicKey: Uint8Array;
-    readonly userId: string;
-    readonly serverOrigin: string;
-    readonly rootEpoch: number;
-    readonly nowMs: number;
-    readonly revokedDelegationIds: ReadonlySet<string>;
-  },
+  context: Uint8Array,
+  message: () => Uint8Array,
+  authority: DelegateAuthority,
 ): boolean {
   let value: unknown;
   try {
@@ -616,15 +636,117 @@ export function verifySecretDeliveryAuthorization(
         USER_AUTHORIZATION_PUBLIC_KEY_BYTES,
         'delegate public key',
       ),
-      SECRET_DELIVERY_AUTHORIZATION_CONTEXT,
-      secretDeliveryAuthorizationMessage(delivery.daemonId, delivery.challenge, delivery.sealed),
+      context,
+      message(),
       requireBase64Url(authorization.signature, USER_AUTHORIZATION_SIGNATURE_BYTES, 'signature'),
     );
   } catch (error) {
-    // A malformed signature, key or delivery is a delivery no delegate signed.
+    // A malformed signature, key or message is one no delegate signed.
     if (error instanceof Error) return false;
     throw error;
   }
+}
+
+/**
+ * Whether a browser of this daemon's account sealed this delivery: a
+ * delegation the account root signed, for this account, origin and root
+ * epoch, valid now and not revoked, whose delegate signed exactly this
+ * delivery. Every value but the delivery itself comes from the daemon's own
+ * config, never from the server.
+ */
+export function verifySecretDeliveryAuthorization(
+  authorization: SecretDeliveryAuthorization,
+  delivery: {
+    readonly daemonId: string;
+    readonly challenge: Uint8Array;
+    readonly epoch: number;
+    readonly sealed: Uint8Array;
+  },
+  authority: DelegateAuthority,
+): boolean {
+  return verifyDelegateSignature(
+    authorization,
+    SECRET_DELIVERY_AUTHORIZATION_CONTEXT,
+    () =>
+      secretDeliveryAuthorizationMessage(
+        delivery.daemonId,
+        delivery.challenge,
+        delivery.epoch,
+        delivery.sealed,
+      ),
+    authority,
+  );
+}
+
+/**
+ * The index write a delegate signs: `len||user id || u64be(version) ||
+ * SHA-512(nonce || ciphertext)`, one version of one account's sealed index.
+ */
+function secretsIndexAuthorizationMessage(
+  userId: string,
+  version: number,
+  nonce: Uint8Array,
+  ciphertext: Uint8Array,
+): Uint8Array {
+  requireId(userId, 'user id');
+  if (!Number.isSafeInteger(version) || version < 1) {
+    throw new Error('secrets index version must be a positive integer');
+  }
+  if (nonce.byteLength !== 12) throw new Error('secrets index nonce must be 12 bytes');
+  const id = TEXT_ENCODER.encode(userId);
+  const header = new Uint8Array(16);
+  const view = new DataView(header.buffer);
+  view.setBigUint64(0, BigInt(id.byteLength));
+  view.setBigUint64(8, BigInt(version));
+  return concatBytes(
+    header.subarray(0, 8),
+    id,
+    header.subarray(8),
+    e2eWasm().sha512(concatBytes(nonce, ciphertext)),
+  );
+}
+
+/** The delegate's signature over one version of the sealed secrets index, base64url. */
+export function signSecretsIndex(
+  delegateKey: MlDsa87SigningKey,
+  userId: string,
+  version: number,
+  nonce: Uint8Array,
+  ciphertext: Uint8Array,
+  signingEntropy?: Uint8Array,
+): string {
+  return encodeBase64Url(
+    signBytes(
+      secretsIndexAuthorizationMessage(userId, version, nonce, ciphertext),
+      delegateKey,
+      SECRETS_INDEX_AUTHORIZATION_CONTEXT,
+      signingEntropy,
+    ),
+  );
+}
+
+/** Whether a browser delegate of the account signed this version of its secrets index. */
+export function verifySecretsIndexAuthorization(
+  authorization: SecretDeliveryAuthorization,
+  index: {
+    readonly version: number;
+    readonly nonce: Uint8Array;
+    readonly ciphertext: Uint8Array;
+  },
+  authority: DelegateAuthority,
+): boolean {
+  return verifyDelegateSignature(
+    authorization,
+    SECRETS_INDEX_AUTHORIZATION_CONTEXT,
+    () =>
+      secretsIndexAuthorizationMessage(
+        authority.userId,
+        index.version,
+        index.nonce,
+        index.ciphertext,
+      ),
+    authority,
+  );
 }
 
 export function createDelegationRevocationStatement(

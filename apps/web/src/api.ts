@@ -37,9 +37,9 @@ import {
   type PaidPlan,
   PushVapidPublicKeyResponse,
   ReleaseResponse,
-  type SealedBoxList,
   type SecretDelivery,
   SecretProfileListResponse,
+  type SignedSecretsIndex,
   SnapshotListResponse,
   SnapshotTooLargeResponse,
 } from '@merkur/shared/api-schema';
@@ -679,7 +679,7 @@ export function deleteSnapshot(
   );
 }
 
-export type { SealedBoxList, SecretDelivery, SecretProfileListResponse };
+export type { SecretDelivery, SecretProfileListResponse, SignedSecretsIndex };
 
 /** The account's secret profiles, as ciphertext, and the boxes they reach. */
 export function listSecretProfiles(
@@ -704,16 +704,18 @@ export interface SealedSecretProfile {
   readonly ciphertext: string;
 }
 
+/** Adds a profile at version 1, with the secrets index's next version that names it. */
 export function createSecretProfile(
   accessToken: string,
   id: string,
   profile: SealedSecretProfile,
+  index: SignedSecretsIndex,
   signal: AbortSignal,
 ): Promise<void> {
   return Effect.runPromise(
     edenEffect((requestSignal) =>
       api.api['secret-profiles'].post(
-        { id, ...profile },
+        { id, ...profile, index },
         authenticatedRequestOptions(accessToken, requestSignal),
       ),
     ).pipe(Effect.asVoid),
@@ -728,20 +730,20 @@ export interface SealedSecretProfileVersion extends SealedSecretProfile {
 }
 
 /**
- * Writes profiles, the box list's next version (`null` to leave it) and
- * deliveries in one step: every one lands, or none.
+ * Writes profiles, the secrets index's next version (`null` for deliveries
+ * alone) and deliveries in one step: every one lands, or none.
  */
 export function writeSecretProfiles(
   accessToken: string,
   profiles: readonly SealedSecretProfileVersion[],
-  boxList: SealedBoxList | null,
+  index: SignedSecretsIndex | null,
   deliveries: readonly SecretDelivery[],
   signal: AbortSignal,
 ): Promise<void> {
   return Effect.runPromise(
     edenEffect((requestSignal) =>
       api.api['secret-profiles'].put(
-        { profiles: [...profiles], boxList, deliveries: [...deliveries] },
+        { profiles: [...profiles], index, deliveries: [...deliveries] },
         authenticatedRequestOptions(accessToken, requestSignal),
       ),
     ).pipe(Effect.asVoid),
@@ -752,13 +754,14 @@ export function writeSecretProfiles(
 export function deleteSecretProfile(
   accessToken: string,
   id: string,
+  index: SignedSecretsIndex,
   deliveries: readonly SecretDelivery[],
   signal: AbortSignal,
 ): Promise<void> {
   return Effect.runPromise(
     edenEffect((requestSignal) =>
       api.api['secret-profiles']({ id }).delete(
-        { deliveries: [...deliveries] },
+        { index, deliveries: [...deliveries] },
         authenticatedRequestOptions(accessToken, requestSignal),
       ),
     ).pipe(Effect.asVoid),
@@ -809,13 +812,14 @@ export function createConnection(
     readonly provider: ConnectionProvider;
     readonly label: string;
   },
+  index: SignedSecretsIndex,
   deliveries: readonly SecretDelivery[],
   signal: AbortSignal,
 ): Promise<void> {
   return Effect.runPromise(
     edenEffect((requestSignal) =>
       api.api.connections.post(
-        { ...connection, deliveries: [...deliveries] },
+        { ...connection, index, deliveries: [...deliveries] },
         authenticatedRequestOptions(accessToken, requestSignal),
       ),
     ).pipe(Effect.asVoid),
@@ -828,6 +832,7 @@ export function updateConnection(
   accessToken: string,
   id: string,
   connection: SealedConnection & { readonly version: number },
+  index: SignedSecretsIndex,
   deliveries: readonly SecretDelivery[],
   signal: AbortSignal,
 ): Promise<void> {
@@ -836,7 +841,7 @@ export function updateConnection(
       api.api
         .connections({ id })
         .put(
-          { ...connection, deliveries: [...deliveries] },
+          { ...connection, index, deliveries: [...deliveries] },
           authenticatedRequestOptions(accessToken, requestSignal),
         ),
     ).pipe(Effect.asVoid),
@@ -869,6 +874,7 @@ export function leaseConnection(
 export function deleteConnection(
   accessToken: string,
   id: string,
+  index: SignedSecretsIndex,
   deliveries: readonly SecretDelivery[],
   signal: AbortSignal,
 ): Promise<void> {
@@ -877,7 +883,7 @@ export function deleteConnection(
       api.api
         .connections({ id })
         .delete(
-          { deliveries: [...deliveries] },
+          { index, deliveries: [...deliveries] },
           authenticatedRequestOptions(accessToken, requestSignal),
         ),
     ).pipe(Effect.asVoid),

@@ -606,12 +606,17 @@ export const SECRET_PROFILE_ID_PATTERN = '^[0-9a-f]{32}$';
 export const MAX_SECRET_PROFILES = 50;
 /**
  * The highest compare-and-set count the secrets keep: a profile's, a
- * connection's or the box list's version, and a box's delivery revision. A
- * resource bound; none of them is in a key or signature.
+ * connection's or the secrets index's version, and a box's delivery revision.
+ * A resource bound. The index's version is also the epoch a delivery's
+ * signature carries.
  */
 export const MAX_SECRET_REVISION = 4_294_967_295;
-/** The most the sealed box list may take: its entries, AES-GCM, for every box an account can hold. */
-export const BOX_LIST_CIPHERTEXT_MAX_BYTES = 32_768;
+/**
+ * The most the sealed secrets index may take: an entry for every box, profile
+ * and connection an account can hold and every removed box it remembers,
+ * AES-GCM.
+ */
+export const SECRETS_INDEX_CIPHERTEXT_MAX_BYTES = 262_144;
 /** The most one sealed profile may take: its name and entries, AES-GCM, with room to spare. */
 export const SECRET_PROFILE_CIPHERTEXT_MAX_BYTES = 24_576;
 /**
@@ -667,7 +672,7 @@ export type SecretDeliveryKey = Static<typeof SecretDeliveryKey>;
  * announced. `deliveryKey` and `challenge` are null until the box's daemon has
  * announced them. Which profile a box receives is not here: it is sealed in
  * the profiles, and whether it is one of the account's boxes at all is sealed
- * in the box list.
+ * in the secrets index.
  */
 export const SecretBox = Type.Object(
   {
@@ -686,6 +691,14 @@ export const SecretBox = Type.Object(
     deliveryChallenge: Type.Union([SecretDeliveryChallenge, Type.Null()]),
     /** The revision its shells hold, as its daemon reported; 0 for none. */
     appliedRevision: SecretRevisionOrNone,
+    /** Whether its daemon refused the latest delivery it was sent. */
+    deliveryRefused: Type.Boolean(),
+    /**
+     * Whether its daemon refused a delivery the requesting browser's delegation
+     * signed under the challenge it holds now: that browser does not seal it
+     * again.
+     */
+    refusedHere: Type.Boolean(),
   },
   { additionalProperties: false },
 );
@@ -693,27 +706,50 @@ export const SecretBox = Type.Object(
 export type SecretBox = Static<typeof SecretBox>;
 
 /**
- * The account's box list, sealed in the browser under the account's vault
- * key: each box a browser of the account linked, with its identity's
- * commitment. A browser seals a delivery only to a box on it.
+ * The account's secrets index, sealed in the browser under the account's
+ * vault key: each box a browser of the account linked, with its identity's
+ * commitment, and the version of every profile and connection record. A
+ * browser seals a delivery only to a box on it, only from records it names,
+ * and its version is the epoch every delivery carries.
  */
-export const SealedBoxList = Type.Object(
+export const SealedSecretsIndex = Type.Object(
   {
     version: SecretVersion,
     nonce: Base64Url(12),
-    ciphertext: Base64UrlUpTo(16, BOX_LIST_CIPHERTEXT_MAX_BYTES),
+    ciphertext: Base64UrlUpTo(16, SECRETS_INDEX_CIPHERTEXT_MAX_BYTES),
   },
   { additionalProperties: false },
 );
 
-export type SealedBoxList = Static<typeof SealedBoxList>;
+export type SealedSecretsIndex = Static<typeof SealedSecretsIndex>;
+
+/** The index as the server keeps it: null until a browser of the account first writes it. */
+const StoredSecretsIndex = Type.Union([SealedSecretsIndex, Type.Null()]);
+
+/**
+ * The index as a browser writes it: its sealed next version, with the
+ * browser's delegation certificate (serialized) and its delegate's signature
+ * over it, which the server checks against the browser that sends it. An
+ * access token alone cannot replace the index every browser reads.
+ */
+export const SignedSecretsIndex = Type.Object(
+  {
+    version: SecretVersion,
+    nonce: Base64Url(12),
+    ciphertext: Base64UrlUpTo(16, SECRETS_INDEX_CIPHERTEXT_MAX_BYTES),
+    certificate: Text(1, 16_384),
+    signature: Base64Url(4_627),
+  },
+  { additionalProperties: false },
+);
+
+export type SignedSecretsIndex = Static<typeof SignedSecretsIndex>;
 
 export const SecretProfileListResponse = Type.Object(
   {
     profiles: Type.Array(SecretProfileRecord),
     boxes: Type.Array(SecretBox),
-    /** Null until a browser of the account first writes it. */
-    boxList: Type.Union([SealedBoxList, Type.Null()]),
+    index: StoredSecretsIndex,
   },
   { additionalProperties: false },
 );
@@ -726,12 +762,15 @@ export type SecretProfileListResponse = Static<typeof SecretProfileListResponse>
  * delegation certificate (serialized) and its delegate's signature over this
  * delivery. `revision` is the box's next delivery revision, the
  * compare-and-set that keeps two browsers from overwriting each other unseen.
+ * `epoch` is the secrets index version the delivery was composed from, which
+ * the signature covers and the daemon never lets go back.
  */
 export const SecretDelivery = Type.Object(
   {
     deviceId: Id,
     revision: SecretVersion,
     challenge: SecretDeliveryChallenge,
+    epoch: SecretVersion,
     sealed: Base64UrlUpTo(SECRET_DELIVERY_MIN_BYTES, SECRET_DELIVERY_MAX_BYTES),
     certificate: Text(1, 16_384),
     signature: Base64Url(4_627),
@@ -743,11 +782,13 @@ export type SecretDelivery = Static<typeof SecretDelivery>;
 
 const SecretDeliveries = Type.Array(SecretDelivery, { maxItems: 200 });
 
+/** A new profile, with the secrets index's next version that names it. */
 export const SecretProfileCreateBody = Type.Object(
   {
     id: SecretProfileId,
     nonce: Base64Url(12),
     ciphertext: Base64UrlUpTo(16, SECRET_PROFILE_CIPHERTEXT_MAX_BYTES),
+    index: SignedSecretsIndex,
   },
   { additionalProperties: false },
 );
@@ -765,21 +806,26 @@ export const SecretProfileVersion = Type.Object(
 
 /**
  * One write, all or nothing: the next version of each profile it changes (two
- * when a box moves from one to another), the box list's next version when a box
- * joins or leaves it, and a delivery for each box whose environment changes.
+ * when a box moves from one to another), the secrets index's next version,
+ * which every write that changes a profile or a box on it carries, and a
+ * delivery for each box whose environment changes. A write of deliveries
+ * alone (sealing a box that was waiting) carries no index.
  */
 export const SecretProfileWriteBody = Type.Object(
   {
     profiles: Type.Array(SecretProfileVersion, { maxItems: 2 }),
-    boxList: Type.Union([SealedBoxList, Type.Null()]),
+    index: Type.Union([SignedSecretsIndex, Type.Null()]),
     deliveries: SecretDeliveries,
   },
   { additionalProperties: false },
 );
 
-/** Deleting a profile clears it from every box that receives it: an empty delivery each. */
+/**
+ * Deleting a profile clears it from every box that receives it, an empty
+ * delivery each, and drops it from the secrets index.
+ */
 export const SecretProfileDeleteBody = Type.Object(
-  { deliveries: SecretDeliveries },
+  { index: SignedSecretsIndex, deliveries: SecretDeliveries },
   { additionalProperties: false },
 );
 
@@ -841,7 +887,17 @@ export const ConnectionRecord = Type.Object(
 export type ConnectionRecord = Static<typeof ConnectionRecord>;
 
 export const ConnectionsResponse = Type.Object(
-  { connections: Type.Array(ConnectionRecord, { maxItems: MAX_CONNECTIONS }) },
+  {
+    /**
+     * Whether the account may make connections: it holds box pools, or is an
+     * operator account. One that may not still lists, and can drop, those it
+     * keeps.
+     */
+    available: Type.Boolean(),
+    connections: Type.Array(ConnectionRecord, { maxItems: MAX_CONNECTIONS }),
+    /** The secrets index, which names the version of each connection a browser opens. */
+    index: StoredSecretsIndex,
+  },
   { additionalProperties: false },
 );
 
@@ -860,6 +916,7 @@ export const ConnectionCreateBody = Type.Object(
     ciphertext: ConnectionCiphertext,
     renewAt: Timestamp,
     expiresAt: Timestamp,
+    index: SignedSecretsIndex,
     deliveries: SecretDeliveries,
   },
   { additionalProperties: false },
@@ -867,7 +924,8 @@ export const ConnectionCreateBody = Type.Object(
 
 /**
  * A connection's next version (the one it replaces plus one, as sealed into
- * the record), with the deliveries that carry it to the boxes.
+ * the record), with the secrets index's next version and the deliveries that
+ * carry it to the boxes.
  */
 export const ConnectionUpdateBody = Type.Object(
   {
@@ -876,6 +934,7 @@ export const ConnectionUpdateBody = Type.Object(
     ciphertext: ConnectionCiphertext,
     renewAt: Timestamp,
     expiresAt: Timestamp,
+    index: SignedSecretsIndex,
     deliveries: SecretDeliveries,
   },
   { additionalProperties: false },
@@ -894,9 +953,12 @@ export const ConnectionLeaseResponse = Type.Object(
 
 export type ConnectionLeaseResponse = Static<typeof ConnectionLeaseResponse>;
 
-/** Deleting a connection clears it from every box that has it: a delivery each. */
+/**
+ * Deleting a connection clears it from every box that has it, a delivery
+ * each, and drops it from the secrets index.
+ */
 export const ConnectionDeleteBody = Type.Object(
-  { deliveries: SecretDeliveries },
+  { index: SignedSecretsIndex, deliveries: SecretDeliveries },
   { additionalProperties: false },
 );
 

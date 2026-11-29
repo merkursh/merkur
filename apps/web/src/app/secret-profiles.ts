@@ -1,5 +1,5 @@
 import { createLogger } from '@merkur/logger';
-import type { SecretBox, SecretProfileRecord } from '@merkur/shared/api-schema';
+import type { SealedSecretsIndex, SecretBox, SecretProfileRecord } from '@merkur/shared/api-schema';
 import {
   isSecretProfileContent,
   parseJsonBytes,
@@ -31,29 +31,38 @@ import {
   type DeliveryProfile,
   type DeliverySigner,
   type DeliveryTargets,
+  type IndexSigner,
   profileOf,
   sealDeliveries,
   verifiedDeliveryKeys,
   waitingBoxes,
   withDeliverySigner,
 } from './box-deliveries';
+import { boxConnectionsOf, type OpenedConnection, openConnection } from './connection-records';
 import {
-  type BoxList,
-  type BoxListEntry,
-  boundIdentity,
+  addableBoxes,
+  type IndexedBox,
+  indexedConnections,
+  indexedProfiles,
+  indexSeen,
   listedBoxes,
-  openBoxList,
-  sealBoxList,
+  markIndexSeen,
+  openSecretsIndex,
+  type SecretsIndex,
+  sealSecretsIndex,
   withBox,
   withoutBox,
-} from './box-list';
-import { boxConnectionsOf, type OpenedConnection, openConnection } from './connection-records';
+  withoutProfile,
+  withProfiles,
+} from './secrets-index';
 
 const logger = createLogger('secret-profiles');
 
 /** A profile name: 1 to 64 characters, not blank. */
 export const SECRET_PROFILE_NAME_MAX = 64;
 const AES_NONCE_BYTES = 12;
+/** How many times a write that lost a compare-and-set to another browser is read and sealed again. */
+const WRITE_ATTEMPTS = 3;
 
 /** One profile, opened in this browser. */
 export interface SecretProfile {
@@ -85,16 +94,30 @@ export interface SecretBoxView {
   readonly status: SecretBoxStatus;
 }
 
+/** A box of the account's whose root binding verifies but that is not on the secrets index. */
+export interface AddableBox {
+  readonly deviceId: string;
+  readonly name: string;
+}
+
 export interface SecretProfilesView {
   /**
    * `locked`: this browser holds no key for the account's secrets, so nothing
    * can be opened or sealed here until the account signs in again.
    */
   readonly locked: boolean;
+  /**
+   * `intact`: the secrets index opened, is no older than one this browser has
+   * opened before, and every record it names is here. When it is not, nothing
+   * is written or sealed: what the server served is an older or partial copy.
+   */
+  readonly intact: boolean;
   readonly profiles: readonly SecretProfile[];
   /** Profiles stored for the account that this browser's key does not open. */
   readonly unreadable: number;
   readonly boxes: readonly SecretBoxView[];
+  /** Boxes not on the index, which the user may add one by one. */
+  readonly addable: readonly AddableBox[];
 }
 
 export type SecretWriteOutcome =
@@ -103,6 +126,8 @@ export type SecretWriteOutcome =
   | 'stale'
   /** A box that receives the profile did not prove its key; nothing was sent. */
   | 'unverified'
+  /** The server served an older or partial copy of the account's secrets; nothing was written. */
+  | 'untrusted'
   | 'limit'
   | 'locked'
   | SecretEntriesProblem
@@ -117,7 +142,14 @@ export interface SecretProfilesSource {
   onChanged(listener: () => void): () => void;
 }
 
-const EMPTY: SecretProfilesView = { locked: false, profiles: [], unreadable: 0, boxes: [] };
+const EMPTY: SecretProfilesView = {
+  locked: false,
+  intact: true,
+  profiles: [],
+  unreadable: 0,
+  boxes: [],
+  addable: [],
+};
 
 /**
  * Everything one read knows, with what the screen must not hold: the vault
@@ -127,21 +159,23 @@ interface SecretState extends DeliveryTargets {
   readonly account: ActiveBrowserAccount;
   /** How many profiles the account stores, opened here or not. */
   readonly storedProfiles: number;
+  /** Whether the account stores a secrets index, opened here or not. */
+  readonly storedIndex: boolean;
   readonly view: SecretProfilesView;
   readonly vaultKey: CryptoKey | null;
   readonly userId: string;
   /**
-   * The account's box list as it opened here; `null` when the browser holds
-   * no vault key or the record does not open, so no box is listed.
+   * The account's secrets index as it opened here; `null` when the browser
+   * holds no vault key or the record does not open.
    */
-  readonly boxList: BoxList | null;
-  /** Whether the account has no box list record at all. */
-  readonly boxListAbsent: boolean;
+  readonly index: SecretsIndex | null;
+  /** Whether the index and every record it names can be written from (`view.intact`). */
+  readonly intact: boolean;
 }
 
 /** The account's state every delivery is composed from: its profiles and its connections. */
 export interface DeliveryState extends SecretState {
-  /** The account's connections, opened where this browser's key opens them. */
+  /** The connections the index names, active as it says, opened where this browser's key opens them. */
   readonly connections: readonly OpenedConnection[];
   /** Whether the account may keep connections: it has box pools. */
   readonly connectionsAvailable: boolean;
@@ -238,6 +272,47 @@ export function secretBoxStatus(
   return box.appliedRevision >= box.deliveryRevision ? 'synced' : 'sending';
 }
 
+/**
+ * Opens the account's secrets index: `null` without a vault key or when it
+ * does not open; `replayed` when it is older than one this browser opened
+ * before (an absent one included), which this browser never writes over.
+ */
+async function openIndex(
+  account: ActiveBrowserAccount,
+  vaultKey: CryptoKey | null,
+  sealed: SealedSecretsIndex | null,
+): Promise<{ readonly index: SecretsIndex | null; readonly replayed: boolean }> {
+  if (vaultKey === null) return { index: null, replayed: false };
+  const index = await openSecretsIndex(vaultKey, account.session.userId, sealed);
+  if (index === null) {
+    logger.warn('secrets_index_unreadable', {});
+    return { index: null, replayed: false };
+  }
+  const seen = indexSeen(account);
+  if (index.version < seen) {
+    logger.warn('secrets_index_replayed', { version: index.version, seen });
+    return { index, replayed: true };
+  }
+  // The record's own version, which the open bound through its associated
+  // data: the mark is a count, and holds nothing the index says.
+  markIndexSeen(account, sealed?.version ?? 0);
+  return { index, replayed: false };
+}
+
+/**
+ * The account's secrets index as this browser may read from it: `null`
+ * without a vault key, when it does not open, or when it is older than one
+ * this browser opened before.
+ */
+export async function openTrustedIndex(
+  account: ActiveBrowserAccount,
+  vaultKey: CryptoKey | null,
+  sealed: SealedSecretsIndex | null,
+): Promise<SecretsIndex | null> {
+  const { index, replayed } = await openIndex(account, vaultKey, sealed);
+  return replayed ? null : index;
+}
+
 /** Reads the account's secrets and opens what this browser can. */
 async function readSecretState(
   account: ActiveBrowserAccount,
@@ -246,25 +321,27 @@ async function readSecretState(
   const userId = account.session.userId;
   const vaultKey = await loadSecretVaultKey(userId);
   await loadE2eWasmModule();
-  const boxList = vaultKey === null ? null : await openBoxList(vaultKey, userId, list.boxList);
-  if (vaultKey !== null && boxList === null) {
-    logger.warn('secret_box_list_unreadable', {});
-  }
-  if (list.boxList !== null && boxList !== null) markBoxListSeen(userId);
-  // Only a box on the sealed list, under the identity its binding names, is
-  // one of the account's boxes here; any other the server shows is left out.
-  const listed = listedBoxes(account, boxList, list.boxes);
+  const { index, replayed } = await openIndex(account, vaultKey, list.index);
+  // Only a box on the index, under the identity its binding names, is one of
+  // the account's boxes here; any other the server shows is left out.
+  const trusted = replayed ? null : index;
+  const listed = listedBoxes(account, trusted, list.boxes);
   const keys = verifiedDeliveryKeys(account, list.boxes, listed);
+  // Only the records the index names, at the versions it names, are opened.
+  const named =
+    trusted === null ? { records: [], whole: false } : indexedProfiles(trusted, list.profiles);
   const opened =
     vaultKey === null
       ? []
-      : await Promise.all(list.profiles.map((record) => openProfile(vaultKey, userId, record)));
+      : await Promise.all(named.records.map((record) => openProfile(vaultKey, userId, record)));
   const profiles = opened.filter((profile): profile is SecretProfile => profile !== null);
+  const intact = trusted !== null && named.whole && profiles.length === named.records.length;
   return {
     view: {
       locked: vaultKey === null,
+      intact: vaultKey === null || intact,
       profiles,
-      unreadable: vaultKey === null ? 0 : list.profiles.length - profiles.length,
+      unreadable: vaultKey === null ? 0 : named.records.length - profiles.length,
       boxes: list.boxes
         .filter((box) => listed.has(box.deviceId))
         .map((box) => {
@@ -276,13 +353,18 @@ async function readSecretState(
             status: secretBoxStatus(box, profileId, keys.has(box.deviceId)),
           };
         }),
+      addable: addableBoxes(account, trusted, list.boxes).map((entry) => ({
+        deviceId: entry.deviceId,
+        name: list.boxes.find((box) => box.deviceId === entry.deviceId)?.name ?? entry.deviceId,
+      })),
     },
     account,
     storedProfiles: list.profiles.length,
+    storedIndex: list.index !== null,
     vaultKey,
     userId,
-    boxList,
-    boxListAbsent: list.boxList === null,
+    index: trusted,
+    intact,
     boxes: list.boxes,
     listed,
     keys,
@@ -310,9 +392,14 @@ function replacing(
   return profiles.map((candidate) => (candidate.id === profile.id ? profile : candidate));
 }
 
-/** The recipients that are still this account's boxes: a deleted box drops out. */
+/**
+ * The recipients still on the account's secrets index: a box taken off it
+ * drops out. One the server leaves out of what it shows stays, so the server
+ * cannot take a box out of a profile by hiding it during a save.
+ */
 function liveRecipients(state: SecretState, recipients: readonly string[]): string[] {
-  return recipients.filter((deviceId) => state.boxes.some((box) => box.deviceId === deviceId));
+  const listed = new Set(state.index?.boxes.map((box) => box.deviceId));
+  return recipients.filter((deviceId) => listed.has(deviceId));
 }
 
 function newProfileId(): string {
@@ -332,22 +419,22 @@ async function readState(
   return readSecretState(account, list);
 }
 
-/** The account's connections, or null for an account without box pools, which keeps none. */
-export async function readConnections(
+/**
+ * The account's connections, and whether it may make them: an account without
+ * box pools still lists those it keeps, which its secrets index names.
+ */
+export function readConnections(
   source: Pick<SecretProfilesSource, 'authorize'>,
   signal: AbortSignal,
-): Promise<ConnectionsResponse | null> {
-  try {
-    return await source.authorize(signal, (token) => listConnections(token, signal));
-  } catch (error) {
-    if (isApiError(error) && error.code === 'connections_need_boxes') return null;
-    throw error;
-  }
+): Promise<ConnectionsResponse> {
+  return source.authorize(signal, (token) => listConnections(token, signal));
 }
 
 /**
  * Reads everything a delivery is composed from, afresh: the profiles, the
- * boxes and their keys, and the connections, opened where this browser can.
+ * boxes and their keys, and the connections the index names, opened where
+ * this browser can. Both reads carry the index; they must agree, or the state
+ * is not one to write from.
  */
 export async function readDeliveryState(
   source: Pick<SecretProfilesSource, 'account' | 'authorize'>,
@@ -360,13 +447,19 @@ export async function readDeliveryState(
     readConnections(source, signal),
   ]);
   const state = await readSecretState(account, list);
-  const records = connections?.connections ?? [];
-  const { vaultKey, userId } = state;
+  const { vaultKey, userId, index } = state;
+  const sameIndex = (connections.index?.version ?? 0) === (list.index?.version ?? 0);
+  const named =
+    index === null
+      ? { records: [], whole: false }
+      : indexedConnections(index, connections.connections);
   return {
     ...state,
-    connectionsAvailable: connections !== null,
+    intact: state.intact && sameIndex && named.whole,
+    view: { ...state.view, intact: state.view.intact && sameIndex && named.whole },
+    connectionsAvailable: connections.available,
     connections: await Promise.all(
-      records.map(async (record) => ({
+      named.records.map(async (record) => ({
         record,
         secret: vaultKey === null ? null : await openConnection(vaultKey, userId, record),
       })),
@@ -374,87 +467,60 @@ export async function readDeliveryState(
   };
 }
 
-/** How many times a write that lost a compare-and-set to another browser is read and sealed again. */
-const BOX_LIST_WRITE_ATTEMPTS = 3;
-
-function boxListSeenKey(userId: string): string {
-  return `merkur-box-list-seen:${userId}`;
+/** Raised inside a write to end it with an outcome. */
+class WriteRefused extends Error {
+  constructor(readonly outcome: Exclude<SecretWriteOutcome, 'saved'>) {
+    super(outcome);
+  }
 }
 
 /**
- * Whether this browser has opened a box list for the account before: once it
- * has, an absent list is a list the server dropped, never one to adopt.
+ * Reads afresh and runs `write` from a state it may write from: the vault key
+ * opens the index, which is whole and no older than one seen here. Read and
+ * sealed again when another browser wrote first.
  */
-function boxListSeen(userId: string): boolean {
-  try {
-    return globalThis.localStorage?.getItem(boxListSeenKey(userId)) === '1';
-  } catch (error) {
-    // Storage this browser refuses (a `SecurityError`) holds nothing.
-    if (error instanceof DOMException) return false;
-    throw error;
-  }
-}
-
-function markBoxListSeen(userId: string): void {
-  try {
-    globalThis.localStorage?.setItem(boxListSeenKey(userId), '1');
-  } catch (error) {
-    // Refused or full storage (`SecurityError`, `QuotaExceededError`) loses the
-    // mark; adoption then rests on the server alone.
-    if (!(error instanceof DOMException)) throw error;
-    logger.warn('secret_box_list_mark_lost', { error: error.name });
+async function writeFromIntact<S extends SecretState>(
+  read: () => Promise<S | null>,
+  write: (
+    state: S,
+    key: CryptoKey,
+    index: SecretsIndex,
+    sign: DeliverySigner,
+    signIndex: IndexSigner,
+  ) => Promise<void>,
+): Promise<void> {
+  for (let attempt = 1; ; attempt += 1) {
+    const state = await read();
+    if (state === null || state.vaultKey === null) throw new WriteRefused('locked');
+    if (!state.intact || state.index === null) throw new WriteRefused('untrusted');
+    const { vaultKey, index } = state;
+    try {
+      await withDeliverySigner(state.account, (sign, signIndex) =>
+        write(state, vaultKey, index, sign, signIndex),
+      );
+      return;
+    } catch (error) {
+      const stale = isApiError(error) && error.code === 'secret_profile_stale';
+      if (!stale || attempt >= WRITE_ATTEMPTS) throw error;
+    }
   }
 }
 
 /**
- * The one-time adoption of the boxes an account had before its box list
- * existed: where the account has no list record and this browser never saw
- * one, every box whose root binding verifies here, and whose id the server
- * shows once, goes on a new one. Removed once the accounts that had boxes hold
- * a list; from then on an absent list is an empty one. Answers whether it
- * wrote one, so the caller reads again.
- */
-async function adoptBoxes(
-  source: Pick<SecretProfilesSource, 'authorize'>,
-  state: SecretState,
-  signal: AbortSignal,
-): Promise<boolean> {
-  if (!state.boxListAbsent || state.vaultKey === null || boxListSeen(state.userId)) return false;
-  const shown = new Map<string, number>();
-  for (const box of state.boxes) shown.set(box.deviceId, (shown.get(box.deviceId) ?? 0) + 1);
-  const boxes = state.boxes.flatMap((box): BoxListEntry[] => {
-    const identity = shown.get(box.deviceId) === 1 ? boundIdentity(state.account, box) : null;
-    return identity === null ? [] : [{ deviceId: box.deviceId, identity }];
-  });
-  const sealed = await sealBoxList(state.vaultKey, state.userId, 1, boxes);
-  try {
-    await source.authorize(signal, (token) => writeSecretProfiles(token, [], sealed, [], signal));
-    logger.info('secret_box_list_adopted', { boxes: boxes.length });
-  } catch (error) {
-    // Another browser adopted first: its list is the one to read.
-    if (!isApiError(error) || error.code !== 'secret_profile_stale') throw error;
-  }
-  return true;
-}
-
-/**
- * Seals what each box is sent to every box on the box list that needs it,
- * once its key verifies and the account gives it something: a box added to a
- * profile before its daemon announced a key, one created while the account
- * had a connection, or one whose last delivery was sealed under a challenge
- * its daemon has replaced. Any browser of the account may do it; the delivery
+ * Seals what each box is sent to every box on the secrets index that needs
+ * it, once its key verifies and the account gives it something: a box added
+ * to a profile before its daemon announced a key, one created while the
+ * account had a connection, one whose last delivery was sealed under a
+ * challenge its daemon has replaced, or one whose daemon refused a delivery of
+ * another delegation. Any browser of the account may do it; the delivery
  * revision makes a second browser's attempt a refused duplicate.
  */
 export async function deliverToWaitingBoxes(
   source: Pick<SecretProfilesSource, 'account' | 'authorize'>,
   signal: AbortSignal,
 ): Promise<void> {
-  const first = await readDeliveryState(source, signal);
-  if (first === null || first.vaultKey === null) return;
-  const state = (await adoptBoxes(source, first, signal))
-    ? await readDeliveryState(source, signal)
-    : first;
-  if (state === null || state.vaultKey === null) return;
+  const state = await readDeliveryState(source, signal);
+  if (state === null || state.vaultKey === null || !state.intact || state.index === null) return;
   const contents = contentsOf(state, state.view.profiles);
   if (contents === null) {
     logger.warn('secret_waiting_delivery_locked', {});
@@ -462,9 +528,10 @@ export async function deliverToWaitingBoxes(
   }
   const waiting = waitingBoxes(state, contents);
   if (waiting.length === 0) return;
+  const epoch = state.index.version;
   const deliveries = await withDeliverySigner(state.account, async (sign) =>
     // Every waiting box's key verified, so none is refused here.
-    sealDeliveries(state, sign, waiting, contents),
+    sealDeliveries(state, sign, waiting, contents, epoch),
   );
   if (deliveries === null || deliveries.length === 0) return;
   await source.authorize(signal, (token) =>
@@ -472,124 +539,120 @@ export async function deliverToWaitingBoxes(
   );
 }
 
-/** Whether this browser can open, and so write, the account's box list. */
+/** Whether this browser can open, and so write, the account's secrets index. */
 export async function canListBoxes(
   source: Pick<SecretProfilesSource, 'account' | 'authorize'>,
   signal: AbortSignal,
 ): Promise<boolean> {
   const state = await readState(source, signal);
-  return state !== null && state.vaultKey !== null && state.boxList !== null;
+  return state !== null && state.vaultKey !== null && state.intact;
 }
 
 /**
- * Puts a box that has just been linked on the account's box list, under the
- * identity its binding names, and on `profileId`'s recipients when one is
- * given, in one write: the box receives its delivery once its daemon
- * announces its key. Refused when the box list already holds the box's id
- * under another identity.
+ * Puts a box on the account's secrets index, under the identity its binding
+ * names, and on `profileId`'s recipients when one is given, in one write: the
+ * box receives its delivery once its daemon announces its key. A box just
+ * linked comes here, and so does one the user adds by hand. Refused when the
+ * index already holds the box's id under another identity.
  */
 export async function addLinkedBox(
   source: Pick<SecretProfilesSource, 'account' | 'authorize'>,
-  entry: BoxListEntry,
+  entry: IndexedBox,
   profileId: string | null,
   signal: AbortSignal,
 ): Promise<void> {
-  for (let attempt = 1; ; attempt += 1) {
-    const read = await readState(source, signal);
-    // The boxes made before the list go on it first, or this write would
-    // start a list without them.
-    const state =
-      read !== null && (await adoptBoxes(source, read, signal))
-        ? await readState(source, signal)
-        : read;
-    if (state === null || state.vaultKey === null || state.boxList === null) {
-      throw new Error('Secrets are locked');
-    }
-    const next = withBox(state.boxList, entry);
-    if (next === null) throw new Error('Box id is already listed under another identity');
-    const boxList =
-      next === state.boxList
-        ? null
-        : await sealBoxList(state.vaultKey, state.userId, next.version, next.boxes);
-    const profiles: SealedSecretProfileVersion[] = [];
-    // A profile deleted meanwhile is left out: the box still goes on the list,
-    // which is the one place it can be put afterwards.
-    const profile =
-      profileId === null
-        ? undefined
-        : state.view.profiles.find((candidate) => candidate.id === profileId);
-    if (profileId !== null && profile === undefined) {
-      logger.warn('box_secret_profile_gone', { profileId });
-    }
-    if (profile !== undefined) {
-      profiles.push(
-        await sealProfile(state.vaultKey, state.userId, {
-          ...profile,
-          version: profile.version + 1,
-          recipients: [...liveRecipients(state, profile.recipients), entry.deviceId],
-        }),
+  await writeFromIntact(
+    () => readState(source, signal),
+    async (state, key, index, _sign, signIndex) => {
+      const listed = withBox(index, entry);
+      if (listed === null)
+        throw new Error(
+          'Box id was removed, is listed under another identity, or the index is full',
+        );
+      // A profile deleted meanwhile is left out: the box still goes on the
+      // index, which is the one place it can be put afterwards.
+      const profile =
+        profileId === null
+          ? undefined
+          : state.view.profiles.find((candidate) => candidate.id === profileId);
+      if (profileId !== null && profile === undefined) {
+        logger.warn('box_secret_profile_gone', { profileId });
+      }
+      const changed =
+        profile === undefined
+          ? []
+          : [
+              {
+                ...profile,
+                version: profile.version + 1,
+                recipients: [...liveRecipients(state, profile.recipients), entry.deviceId],
+              },
+            ];
+      if (listed === index && changed.length === 0) return;
+      const next = changed.length === 0 ? listed : withProfiles(listed, changed);
+      const sealedIndex = signIndex(await sealSecretsIndex(key, state.userId, next));
+      const profiles = await Promise.all(
+        changed.map((profile) => sealProfile(key, state.userId, profile)),
       );
-    }
-    if (boxList === null && profiles.length === 0) return;
-    try {
       await source.authorize(signal, (token) =>
-        writeSecretProfiles(token, profiles, boxList, [], signal),
+        writeSecretProfiles(token, profiles, sealedIndex, [], signal),
       );
-      return;
-    } catch (error) {
-      // Another browser wrote the list or the profile first: read and seal again.
-      const stale = isApiError(error) && error.code === 'secret_profile_stale';
-      if (!stale || attempt >= BOX_LIST_WRITE_ATTEMPTS) throw error;
-    }
-  }
+    },
+  );
 }
 
 /**
- * Takes a machine that is about to be unlinked off the box list and out of
- * every profile that names it. Its link binding outlives the unlink, so these
- * sealed records are what keep a later write from sealing to it, whatever
- * boxes a server serves.
+ * Takes a machine that is about to be unlinked off the secrets index and out
+ * of every profile that names it. Its link binding outlives the unlink, so
+ * these sealed records are what keep a later write from sealing to it,
+ * whatever boxes a server serves.
  */
 export async function removeBoxFromProfiles(
   source: Pick<SecretProfilesSource, 'account' | 'authorize'>,
   deviceId: string,
   signal: AbortSignal,
 ): Promise<void> {
-  const state = await readState(source, signal);
-  if (state === null) return;
-  if (state.vaultKey === null || state.boxList === null) {
-    // A browser that cannot open the profiles or the box list cannot take the
-    // machine off them, so it does not unlink one that might still be there.
-    if (state.storedProfiles > 0 || !state.boxListAbsent) {
+  const read = await readState(source, signal);
+  if (read === null) return;
+  if (read.vaultKey === null) {
+    // A browser that cannot open the secrets cannot take the machine off
+    // them, so it does not unlink one that might still be there.
+    if (read.storedProfiles > 0 || read.storedIndex) {
       throw new Error('Secret profiles are locked in this browser');
     }
     return;
   }
-  const { vaultKey, userId } = state;
-  const listed = withoutBox(state.boxList, deviceId);
-  let boxList =
-    listed === state.boxList
-      ? null
-      : await sealBoxList(vaultKey, userId, listed.version, listed.boxes);
-  const profiles = await Promise.all(
-    state.view.profiles
-      .filter((profile) => profile.recipients.includes(deviceId))
-      .map((profile) =>
-        sealProfile(vaultKey, userId, {
-          ...profile,
-          version: profile.version + 1,
-          recipients: profile.recipients.filter((recipient) => recipient !== deviceId),
-        }),
-      ),
-  );
-  // The list and the first two profiles in one write, as many as one write
-  // carries; a machine some third profile names leaves that one next.
-  for (let start = 0; start === 0 || start < profiles.length; start += 2) {
-    const batch = profiles.slice(start, start + 2);
-    const list = boxList;
-    if (list === null && batch.length === 0) break;
-    await source.authorize(signal, (token) => writeSecretProfiles(token, batch, list, [], signal));
-    boxList = null;
+  // As many profiles as one write carries, the index with them, until none
+  // names the machine and the index no longer holds it.
+  for (;;) {
+    let done = false;
+    await writeFromIntact(
+      () => readState(source, signal),
+      async (state, key, index, _sign, signIndex) => {
+        const changed = state.view.profiles
+          .filter((profile) => profile.recipients.includes(deviceId))
+          .slice(0, 2)
+          .map((profile) => ({
+            ...profile,
+            version: profile.version + 1,
+            recipients: profile.recipients.filter((recipient) => recipient !== deviceId),
+          }));
+        const unlisted = withoutBox(index, deviceId);
+        if (unlisted === index && changed.length === 0) {
+          done = true;
+          return;
+        }
+        const next = changed.length === 0 ? unlisted : withProfiles(unlisted, changed);
+        const sealedIndex = signIndex(await sealSecretsIndex(key, state.userId, next));
+        const profiles = await Promise.all(
+          changed.map((profile) => sealProfile(key, state.userId, profile)),
+        );
+        await source.authorize(signal, (token) =>
+          writeSecretProfiles(token, profiles, sealedIndex, [], signal),
+        );
+      },
+    );
+    if (done) return;
   }
 }
 
@@ -606,20 +669,27 @@ export interface SecretProfiles {
   remove(profileId: string): Promise<SecretWriteOutcome>;
   /** Makes `profileId` (or none) what box `deviceId` receives, sealing it now. */
   assign(deviceId: string, profileId: string | null): Promise<SecretWriteOutcome>;
+  /** Puts box `deviceId`, which the user chose as theirs, on the secrets index. */
+  addBox(deviceId: string): Promise<SecretWriteOutcome>;
 }
 
 /**
  * The account's secret profiles, for the screen that shows them: created by
  * it, read while it is mounted, released with it. Every write reads the state
  * afresh, seals in this browser before anything leaves it, and lands whole or
- * not at all.
+ * not at all, with the secrets index's next version that names what changed.
  */
 export function createSecretProfiles(source: () => SecretProfilesSource): SecretProfiles {
   const [view] = createOptimistic<SecretProfilesView>((previous) => {
     const { account, authorize } = source();
     return readForAccount(previous, account(), EMPTY, async (current, signal) => {
-      const list = await authorize(signal, (token) => listSecretProfiles(token, signal));
-      return (await readSecretState(current, list)).view;
+      const [list, connections] = await Promise.all([
+        authorize(signal, (token) => listSecretProfiles(token, signal)),
+        readConnections({ authorize }, signal),
+      ]);
+      const state = await readSecretState(current, list);
+      const sameIndex = (connections.index?.version ?? 0) === (list.index?.version ?? 0);
+      return { ...state.view, intact: state.view.intact && sameIndex };
     });
   });
 
@@ -630,22 +700,15 @@ export function createSecretProfiles(source: () => SecretProfilesSource): Secret
     ),
   };
 
-  const write = async (
-    entries: readonly SecretEntry[],
-    run: (
-      state: DeliveryState,
-      key: CryptoKey,
-      sign: DeliverySigner,
-    ) => Promise<SecretWriteOutcome>,
-  ): Promise<SecretWriteOutcome> => {
-    const problem = secretEntriesProblem(entries);
-    if (problem !== null) return problem;
+  /**
+   * Runs one change and answers how it ended: its own outcome, or what a
+   * refusal or failure on the way means. The view is read again either way.
+   */
+  const settle = async (change: () => Promise<SecretWriteOutcome>): Promise<SecretWriteOutcome> => {
     try {
-      const state = await readDeliveryState(source(), lifetime.signal);
-      if (state === null || state.vaultKey === null) return 'locked';
-      const vaultKey = state.vaultKey;
-      return await withDeliverySigner(state.account, (sign) => run(state, vaultKey, sign));
+      return await change();
     } catch (error) {
+      if (error instanceof WriteRefused) return error.outcome;
       if (isApiError(error)) {
         if (error.code === 'secret_profile_stale' || error.code === 'secret_profile_not_found') {
           return 'stale';
@@ -659,43 +722,94 @@ export function createSecretProfiles(source: () => SecretProfilesSource): Secret
     }
   };
 
-  const send = (
-    profiles: readonly SealedSecretProfileVersion[],
-    deliveries: readonly SecretDelivery[],
-  ): Promise<SecretWriteOutcome> =>
-    source()
-      .authorize(lifetime.signal, (token) =>
-        writeSecretProfiles(token, profiles, null, deliveries, lifetime.signal),
-      )
-      .then(() => 'saved' as const);
+  /**
+   * One write from an intact state, with this browser's signer: `run` answers
+   * the profiles it changes, the index after them, and the deliveries to seal
+   * from the contents they leave.
+   */
+  const write = async (
+    entries: readonly SecretEntry[],
+    run: (
+      state: DeliveryState,
+      key: CryptoKey,
+      index: SecretsIndex,
+      sign: DeliverySigner,
+      signIndex: IndexSigner,
+    ) => Promise<void>,
+  ): Promise<SecretWriteOutcome> => {
+    const problem = secretEntriesProblem(entries);
+    if (problem !== null) return problem;
+    return settle(async () => {
+      await writeFromIntact(() => readDeliveryState(source(), lifetime.signal), run);
+      return 'saved';
+    });
+  };
+
+  /** The deliveries for `deviceIds` from `contents` at `epoch`; refused when a key did not verify. */
+  const seal = (
+    state: DeliveryState,
+    sign: DeliverySigner,
+    deviceIds: readonly string[],
+    contents: DeliveryContents | null,
+    epoch: number,
+  ): SecretDelivery[] => {
+    if (contents === null) throw new WriteRefused('locked');
+    const deliveries = sealDeliveries(state, sign, deviceIds, contents, epoch);
+    if (deliveries === null) throw new WriteRefused('unverified');
+    return deliveries;
+  };
+
+  /** Writes `changed` profiles, the index after them, and their deliveries. */
+  const writeProfiles = async (
+    state: DeliveryState,
+    key: CryptoKey,
+    index: SecretsIndex,
+    sign: DeliverySigner,
+    signIndex: IndexSigner,
+    changed: readonly SecretProfile[],
+    deviceIds: readonly string[],
+  ): Promise<void> => {
+    const next = withProfiles(index, changed);
+    const contents = contentsOf(
+      state,
+      changed.reduce<readonly SecretProfile[]>(replacing, state.view.profiles),
+    );
+    const deliveries = seal(state, sign, deviceIds, contents, next.version);
+    const [sealedIndex, profiles] = await Promise.all([
+      sealSecretsIndex(key, state.userId, next).then(signIndex),
+      Promise.all(changed.map((profile) => sealProfile(key, state.userId, profile))),
+    ]);
+    await source().authorize(lifetime.signal, (token) =>
+      writeSecretProfiles(token, profiles, sealedIndex, deliveries, lifetime.signal),
+    );
+  };
 
   return {
     view,
     refresh: () => refresh(view),
     create: (name, entries) =>
-      write(entries, async (state, key) => {
+      write(entries, async (state, key, index, _sign, signIndex) => {
         const id = newProfileId();
-        const sealed = await sealProfile(key, state.userId, {
-          id,
-          version: 1,
-          name,
-          entries,
-          recipients: [],
-        });
+        const [sealed, sealedIndex] = await Promise.all([
+          sealProfile(key, state.userId, { id, version: 1, name, entries, recipients: [] }),
+          sealSecretsIndex(key, state.userId, withProfiles(index, [{ id, version: 1 }])).then(
+            signIndex,
+          ),
+        ]);
         await source().authorize(lifetime.signal, (token) =>
           createSecretProfile(
             token,
             id,
             { nonce: sealed.nonce, ciphertext: sealed.ciphertext },
+            sealedIndex,
             lifetime.signal,
           ),
         );
-        return 'saved';
       }),
     save: (profileId, name, entries) =>
-      write(entries, async (state, key, sign) => {
+      write(entries, async (state, key, index, sign, signIndex) => {
         const profile = state.view.profiles.find((candidate) => candidate.id === profileId);
-        if (profile === undefined) return 'stale';
+        if (profile === undefined) throw new WriteRefused('stale');
         const next: SecretProfile = {
           ...profile,
           version: profile.version + 1,
@@ -703,39 +817,34 @@ export function createSecretProfiles(source: () => SecretProfilesSource): Secret
           entries,
           recipients: liveRecipients(state, profile.recipients),
         };
-        const contents = contentsOf(state, replacing(state.view.profiles, next));
-        if (contents === null) return 'locked';
-        const deliveries = sealDeliveries(state, sign, next.recipients, contents);
-        if (deliveries === null) return 'unverified';
-        return send([await sealProfile(key, state.userId, next)], deliveries);
+        await writeProfiles(state, key, index, sign, signIndex, [next], next.recipients);
       }),
     remove: (profileId) =>
-      write([], async (state, _key, sign) => {
+      write([], async (state, key, index, sign, signIndex) => {
         const profile = state.view.profiles.find((candidate) => candidate.id === profileId);
-        if (profile === undefined) return 'stale';
+        if (profile === undefined) throw new WriteRefused('stale');
+        const next = withoutProfile(index, profileId);
         // Every box it reached loses its environment in the same step, and
         // keeps its connections.
         const contents = contentsOf(
           state,
           state.view.profiles.filter((candidate) => candidate.id !== profileId),
         );
-        if (contents === null) return 'locked';
-        const deliveries = sealDeliveries(state, sign, profile.recipients, contents);
-        if (deliveries === null) return 'unverified';
+        const deliveries = seal(state, sign, profile.recipients, contents, next.version);
+        const sealedIndex = signIndex(await sealSecretsIndex(key, state.userId, next));
         await source().authorize(lifetime.signal, (token) =>
-          deleteSecretProfile(token, profileId, deliveries, lifetime.signal),
+          deleteSecretProfile(token, profileId, sealedIndex, deliveries, lifetime.signal),
         );
-        return 'saved';
       }),
     assign: (deviceId, profileId) =>
-      write([], async (state, key, sign) => {
+      write([], async (state, key, index, sign, signIndex) => {
         const before = profileOf(state.view.profiles, deviceId);
-        if (before?.id === (profileId ?? undefined)) return 'saved';
+        if (before?.id === (profileId ?? undefined)) return;
         const after =
           profileId === null
             ? null
             : state.view.profiles.find((candidate) => candidate.id === profileId);
-        if (after === undefined) return 'stale';
+        if (after === undefined) throw new WriteRefused('stale');
         const changed: SecretProfile[] = [];
         if (before !== undefined) {
           changed.push({
@@ -753,19 +862,21 @@ export function createSecretProfiles(source: () => SecretProfilesSource): Secret
             recipients: [...liveRecipients(state, after.recipients), deviceId],
           });
         }
-        const contents = contentsOf(
-          state,
-          changed.reduce<readonly SecretProfile[]>(replacing, state.view.profiles),
-        );
-        if (contents === null) return 'locked';
         // The box's own delivery changes now if it can be sealed to; a box
         // with no key yet is sealed it once its key arrives.
-        const deliveries = sealDeliveries(state, sign, [deviceId], contents);
-        if (deliveries === null) return 'unverified';
-        const profiles: SealedSecretProfileVersion[] = await Promise.all(
-          changed.map((profile) => sealProfile(key, state.userId, profile)),
+        await writeProfiles(state, key, index, sign, signIndex, changed, [deviceId]);
+      }),
+    addBox: (deviceId) =>
+      settle(async () => {
+        const state = await readState(source(), lifetime.signal);
+        if (state === null || state.vaultKey === null) return 'locked';
+        // Against every box shown: an id the server shows twice is never addable.
+        const entry = addableBoxes(state.account, state.index, state.boxes).find(
+          (candidate) => candidate.deviceId === deviceId,
         );
-        return send(profiles, deliveries);
+        if (entry === undefined) return 'stale';
+        await addLinkedBox(source(), entry, null, lifetime.signal);
+        return 'saved';
       }),
   };
 }

@@ -46,6 +46,7 @@ describe('schema migration', () => {
         'notification_outbox',
         'push_subscriptions',
         'refresh_tokens',
+        'secret_delivery_refusals',
         'secret_profiles',
         'snapshot_removals',
         'subscription_cancellations',
@@ -144,9 +145,9 @@ describe('schema migration', () => {
         'last_sign_in_at',
         'inactivity_notice_sent_at',
         'telemetry_consent',
-        'box_list_version',
-        'box_list_nonce',
-        'box_list_ciphertext',
+        'secrets_index_version',
+        'secrets_index_nonce',
+        'secrets_index_ciphertext',
       ]);
       expect(await tableColumns(db, 'daemons')).toContain('identity_seal_backend');
       for (const table of ['link_tokens', 'daemon_link_claims', 'daemons']) {

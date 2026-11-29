@@ -282,13 +282,14 @@ describe('DaemonControlService', () => {
     };
     let latest: {
       revision: number;
+      epoch: number;
       sealed: string;
       certificate: string;
       signature: string;
-    } | null = { revision: 2, sealed, ...authorization };
+    } | null = { revision: 2, epoch: 4, sealed, ...authorization };
     const challenge = Buffer.alloc(32, 4).toString('base64url');
     const keys: string[] = [];
-    const held: Array<{ revision: number; challenge: string }> = [];
+    const held: Array<{ revision: number; challenge: string; refused: number }> = [];
     let sent = (): void => {};
     let reported = (): void => {};
     const socket = new TestSocket();
@@ -331,12 +332,12 @@ describe('DaemonControlService', () => {
       await register(service, socket);
       await first;
       expect(socket.messagesOfType('secrets')).toEqual([
-        { type: 'secrets', version: 1, revision: 2, sealed, ...authorization },
+        { type: 'secrets', version: 1, revision: 2, epoch: 4, sealed, ...authorization },
       ]);
 
       // Nothing newer: a wake sends nothing; a newer delivery goes out once.
       await push();
-      latest = { revision: 3, sealed, ...authorization };
+      latest = { revision: 3, epoch: 5, sealed, ...authorization };
       const second = new Promise<void>((resolve) => {
         sent = resolve;
       });
@@ -365,11 +366,20 @@ describe('DaemonControlService', () => {
       await Effect.runPromise(
         service.receive(
           'connection-1',
-          encodeDaemonControlMessage(createDaemonControlSecretsHeldMessage(3, challenge)),
+          encodeDaemonControlMessage(createDaemonControlSecretsHeldMessage(3, challenge, 0)),
+        ),
+      );
+      await Effect.runPromise(
+        service.receive(
+          'connection-1',
+          encodeDaemonControlMessage(createDaemonControlSecretsHeldMessage(0, challenge, 3)),
         ),
       );
       expect(keys).toEqual([`${publicKey}:${challenge}`]);
-      expect(held).toEqual([{ revision: 3, challenge }]);
+      expect(held).toEqual([
+        { revision: 3, challenge, refused: 0 },
+        { revision: 0, challenge, refused: 3 },
+      ]);
     } finally {
       await Effect.runPromise(service.shutdown);
     }

@@ -782,12 +782,15 @@ function receiveSecretsEffect(
     }
     const held = yield* secrets.apply({
       revision: message.revision,
+      epoch: message.epoch,
       sealed: message.sealed,
       certificate: message.certificate,
       signature: message.signature,
     });
     if (held !== null) {
-      yield* send(createDaemonControlSecretsHeldMessage(held.revision, held.challenge));
+      yield* send(
+        createDaemonControlSecretsHeldMessage(held.revision, held.challenge, held.refused),
+      );
     }
   });
 }

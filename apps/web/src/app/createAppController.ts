@@ -1019,8 +1019,8 @@ export function createAppController(): AppController {
       const currentAccount = account();
       if (currentAccount === null) return false;
       try {
-        // Only a browser that can seal the box list may make a box: one made
-        // anywhere else would never be sealed anything.
+        // Only a browser that can seal the secrets index may make a box: one
+        // made anywhere else would never be sealed anything until it is added.
         if (!(await canListBoxes(secretProfiles, new AbortController().signal))) {
           logger.warn('box_create_locked', { boxId });
           return false;
@@ -1049,10 +1049,10 @@ export function createAppController(): AppController {
         // The box's daemon is already polling for this approval; until it
         // lands, the container exists but is not a device.
         const approved = await approvePermanentDaemonLink(currentAccount, linkCode, password);
-        // Sealed onto the box list, and into the profile as one of its
+        // Sealed into the secrets index, and into the profile as one of its
         // recipients: the box receives its delivery once its daemon announces
         // its key, from whichever browser of the account hears that first. A
-        // box off the list is never sealed anything.
+        // box the index does not name is never sealed anything.
         await addLinkedBox(
           secretProfiles,
           { deviceId: approved.daemonId, identity: approved.identity },
@@ -1910,7 +1910,7 @@ export function createAppController(): AppController {
   async function onDeviceRemove(device: Device): Promise<void> {
     const token = accessToken();
     if (token === null) return;
-    // Off the box list and out of every secret profile first: its binding
+    // Out of the secrets index and every secret profile first: its binding
     // outlives the unlink, and only those sealed records keep a later write
     // from sealing to it.
     const removedFromProfiles = await removeBoxFromProfiles(

@@ -7,11 +7,13 @@ import {
   Errored,
   For,
   Loading,
+  onCleanup,
   type Setter,
   Show,
 } from 'solid-js';
 
 import {
+  type AddableBox,
   createSecretProfiles,
   importEntries,
   SECRET_PROFILE_NAME_MAX,
@@ -33,6 +35,7 @@ import { createSubmission, DONE, refused } from '../lib/submission';
 const OUTCOME_ERROR: Readonly<Record<Exclude<SecretWriteOutcome, 'saved'>, string>> = {
   stale: 'Changed in another browser. The latest is shown; make your change again.',
   unverified: 'A box that receives this did not prove its key. Nothing was sent.',
+  untrusted: 'The server sent an older or incomplete copy of your secrets, so nothing was changed.',
   limit: 'You keep as many profiles as Merkur allows. Delete one first.',
   locked: 'Sign out and back in on this browser to open your secrets.',
   too_many: 'A profile holds at most 100 variables.',
@@ -112,6 +115,11 @@ const SecretSettings: Component<Props> = (props) => {
                 run <code class="font-mono text-ink">eval "$(merkur env)"</code>.
               </span>
             </MessageSlot>
+            <Show when={!secrets.view().intact}>
+              <p class="text-[12.5px] leading-[1.55] text-badink" role="status">
+                {OUTCOME_ERROR.untrusted} Nothing will be sealed from this copy.
+              </p>
+            </Show>
             <Show when={secrets.view().unreadable > 0}>
               <p class="text-[12.5px] leading-[1.55] text-meta">
                 {secrets.view().unreadable} profile
@@ -180,6 +188,9 @@ const SecretSettings: Component<Props> = (props) => {
 
           <Show when={secrets.view().boxes.length > 0}>
             <BoxProfiles secrets={secrets} />
+          </Show>
+          <Show when={secrets.view().addable.length > 0}>
+            <AddableBoxes secrets={secrets} />
           </Show>
         </Show>
       </Loading>
@@ -577,6 +588,103 @@ const BoxProfileRow: Component<{
           {(profile) => <option value={profile.id}>{profile.name}</option>}
         </For>
       </select>
+    </div>
+  );
+};
+
+const ADD_ERROR = 'Unable to add that box.';
+
+/**
+ * Boxes of the account that receive no secrets yet: ones made before this
+ * browser kept the account's index, or whose place on it was lost. Each is
+ * added only when the user says it is theirs.
+ */
+const AddableBoxes: Component<{ readonly secrets: SecretProfiles }> = (props) => {
+  const [error, setError] = createSignal('');
+  return (
+    <section class="flex flex-col gap-[10px]">
+      <h2 class="eyebrow">Not receiving secrets</h2>
+      <MessageSlot
+        id="secret-addable-description"
+        errorId="secret-addable-error"
+        attempt={0}
+        error={error()}
+        reserve={[ADD_ERROR, OUTCOME_ERROR.untrusted, OUTCOME_ERROR.locked]}
+        class="text-[12.5px] leading-[1.55] text-meta"
+      >
+        Add a box only if you recognise it as one of yours. Once added, it can receive profiles and
+        connections.
+      </MessageSlot>
+      <div class="pref-group">
+        <For each={props.secrets.view().addable}>
+          {(box) => (
+            <AddableBoxRow
+              box={box}
+              onAdd={async () => {
+                setError('');
+                const outcome = await props.secrets.addBox(box.deviceId);
+                if (outcome === 'untrusted' || outcome === 'locked') {
+                  setError(OUTCOME_ERROR[outcome]);
+                } else if (outcome !== 'saved') {
+                  setError(ADD_ERROR);
+                }
+              }}
+            />
+          )}
+        </For>
+      </div>
+    </section>
+  );
+};
+
+const AddableBoxRow: Component<{
+  readonly box: AddableBox;
+  onAdd(): Promise<void>;
+}> = (props) => {
+  const [pending, setPending] = createSignal(false);
+  // Whether the button holds focus: a removed node fires no blur in Chromium.
+  let focused = false;
+  let group: HTMLElement | null = null;
+  onCleanup(() => {
+    if (!focused) return;
+    // Added, the row leaves this list: focus goes to the box's profile choice,
+    // its next step. A row rebuilt by a refresh hands focus to its own new
+    // button, never to another box's, where Enter would add the wrong box.
+    const deviceId = props.box.deviceId;
+    const next = group;
+    queueMicrotask(() => {
+      const target =
+        document.getElementById(`secret-box-${deviceId}`) ??
+        document.getElementById(`secret-add-${deviceId}`) ??
+        next?.querySelector<HTMLButtonElement>('button');
+      target?.focus();
+    });
+  });
+  return (
+    <div ref={(element) => (group = element.parentElement)} class="pref-row items-center">
+      <p
+        ref={truncatedTooltip(() => props.box.name)}
+        class="min-w-0 flex-1 truncate text-[14px] font-medium leading-5 text-ink"
+      >
+        {props.box.name}
+      </p>
+      <button
+        id={`secret-add-${props.box.deviceId}`}
+        type="button"
+        class="btn-ghost btn-sm"
+        onFocus={() => (focused = true)}
+        onBlur={() => (focused = false)}
+        aria-label={`Add ${props.box.name} to receive secrets`}
+        aria-disabled={ariaBool(pending())}
+        aria-busy={ariaBool(pending())}
+        onClick={() => {
+          if (pending()) return;
+          setPending(true);
+          void props.onAdd().finally(() => setPending(false));
+        }}
+      >
+        <BusyLabel busy={pending()} idle="Add" pending="Adding…" spinnerClass="h-3 w-3" onFill />
+      </button>
     </div>
   );
 };

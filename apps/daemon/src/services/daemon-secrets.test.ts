@@ -30,6 +30,8 @@ const SEAL: DaemonIdentitySeal = { backend: 'software', material: 'material' };
 const ORIGIN = 'https://merkur.example';
 const DAEMON = 'daemon-1';
 const root = deriveUserAuthorizationSigningKey(new Uint8Array(32).fill(0x11));
+/** The commitment the daemon's record names: the root its config pins. */
+const ROOT_COMMITMENT = deriveUserRootKeyCommitment(root.publicKey);
 const delegate = deriveUserAuthorizationSigningKey(new Uint8Array(32).fill(0x22));
 
 function certificateFor(delegationId: string, userId = 'user-1') {
@@ -76,21 +78,31 @@ const OTHER_CHALLENGE = Buffer.alloc(32, 9).toString('base64url');
 /** What the fake custody opens: each sealed name, under exactly one challenge. */
 type Sealed = Map<string, { challenge: string; plaintext: Uint8Array }>;
 
-/** A delivery the account's browser signed, for this daemon under `challenge`. */
+/**
+ * A delivery the account's browser signed, for this daemon under `challenge`,
+ * composed at `epoch` (the revision unless named).
+ */
 function signed(
   sealed: string,
   revision: number,
   challenge: string,
-  overrides: { readonly certificate?: string; readonly daemonId?: string } = {},
+  overrides: {
+    readonly certificate?: string;
+    readonly daemonId?: string;
+    readonly epoch?: number;
+  } = {},
 ): SecretDeliveryInput {
+  const epoch = overrides.epoch ?? revision;
   return {
     revision,
+    epoch,
     sealed,
     certificate: overrides.certificate ?? CERTIFICATE,
     signature: signSecretDelivery(
       delegate,
       overrides.daemonId ?? DAEMON,
       new Uint8Array(Buffer.from(challenge, 'base64url')),
+      epoch,
       new Uint8Array(Buffer.from(sealed, 'base64url')),
     ),
   };
@@ -160,13 +172,14 @@ async function setup(revoked: readonly string[] = []) {
     opened: fake.opened,
     /**
      * What a browser does: reads the challenge the daemon announces and seals
-     * `plaintext` under it, as the next revision.
+     * `plaintext` under it, as the next revision, composed at `epoch` (the
+     * revision unless named).
      */
-    async seal(name: string, plaintext: Uint8Array): Promise<SecretDeliveryInput> {
+    async seal(name: string, plaintext: Uint8Array, epoch?: number): Promise<SecretDeliveryInput> {
       const challenge = await challengeOf(secrets);
       sealed.set(name, { challenge, plaintext });
       revision += 1;
-      return signed(name, revision, challenge);
+      return signed(name, revision, challenge, epoch === undefined ? {} : { epoch });
     },
   };
 }
@@ -200,7 +213,9 @@ describe('daemon secrets', () => {
     expect(await readFile(paths.fish, 'utf8')).toBe("set -gx TOKEN 'it\\'s'\n");
     expect(JSON.parse(await readFile(paths.applied, 'utf8'))).toEqual({
       daemonId: DAEMON,
+      root: ROOT_COMMITMENT,
       challenge: held?.challenge,
+      epoch: 1,
     });
     for (const path of [paths.posix, paths.fish, paths.applied]) {
       expect((await stat(path)).mode & 0o777).toBe(0o600);
@@ -225,7 +240,7 @@ describe('daemon secrets', () => {
       signed(FIRST, 1, challenge, { certificate: certificateFor('revoked-delegation') }),
       { ...signed(FIRST, 1, challenge), certificate: 'not json' },
     ]) {
-      expect(await apply(secrets, forged)).toEqual({ revision: 0, challenge });
+      expect(await apply(secrets, forged)).toEqual({ revision: 0, challenge, refused: 1 });
     }
     expect(opened).toEqual([]);
     expect(await Bun.file(paths.posix).exists()).toBe(false);
@@ -240,18 +255,62 @@ describe('daemon secrets', () => {
     const held = await apply(secrets, newer);
     expect(held?.revision).toBe(2);
     for (const late of [older, newer]) {
-      expect(await apply(secrets, late)).toEqual({ revision: 0, challenge: held?.challenge ?? '' });
+      expect(await apply(secrets, late)).toEqual({
+        revision: 0,
+        challenge: held?.challenge ?? '',
+        refused: late.revision,
+      });
     }
     // The signature covers the challenge, so neither is even opened.
     expect(opened).toEqual([SECOND]);
     expect(await readFile(paths.posix, 'utf8')).toBe("export A='newer'\n");
   });
 
+  test('an older epoch is refused even under the challenge held: a copy of the secrets the server kept', async () => {
+    const { paths, secrets, seal, opened } = await setup();
+    const held = await apply(secrets, await seal(FIRST, env([['A', 'at five']]), 5));
+    expect(held?.revision).toBe(1);
+    // Sealed by a browser the server served the account's secrets as of epoch 4.
+    const replayed = await seal(SECOND, env([['A', 'at four']]), 4);
+    expect(await apply(secrets, replayed)).toEqual({
+      revision: 0,
+      challenge: held?.challenge ?? '',
+      refused: 2,
+    });
+    expect(opened).toEqual([FIRST]);
+    expect(await readFile(paths.posix, 'utf8')).toBe("export A='at five'\n");
+    // The same epoch, as a browser reseals the same state, still applies.
+    expect((await apply(secrets, await seal(THIRD, env([['A', 'again']]), 5)))?.revision).toBe(3);
+  });
+
+  test('a torn record keeps the Codex logins it still names, so they are removed later', async () => {
+    const { paths, secrets, seal } = await setup();
+    await apply(secrets, await seal(FIRST, env([], { codex: CODEX })));
+    const [written] = JSON.parse(await readFile(paths.applied, 'utf8')).codexAuth;
+    // A record of another shape, which names the login this machine wrote.
+    await writeFile(paths.applied, JSON.stringify({ daemonId: DAEMON, codexAuth: [written] }));
+    expect((await apply(secrets, await seal(SECOND, env([]))))?.revision).toBe(2);
+    expect(await Bun.file(join(paths.codexHome, 'auth.json')).exists()).toBe(false);
+  });
+
   test('a lost, torn or relinked record draws a new challenge, and what was sealed before stays shut', async () => {
     for (const record of [
       null,
       '{"daemonId":',
-      JSON.stringify({ daemonId: 'daemon-before-relink', challenge: OTHER_CHALLENGE }),
+      JSON.stringify({
+        daemonId: 'daemon-before-relink',
+        root: ROOT_COMMITMENT,
+        challenge: OTHER_CHALLENGE,
+        epoch: 0,
+      }),
+      // The same id linked again under another account root: its epoch counts
+      // another account's secrets, so it is not held here.
+      JSON.stringify({
+        daemonId: DAEMON,
+        root: 'another-root',
+        challenge: OTHER_CHALLENGE,
+        epoch: 9,
+      }),
       // 43 characters, but not canonical base64url of 32 bytes.
       JSON.stringify({ daemonId: DAEMON, challenge: `${'A'.repeat(42)}B` }),
     ]) {
@@ -262,7 +321,11 @@ describe('daemon secrets', () => {
       else await writeFile(paths.applied, record);
       const after = await challengeOf(secrets);
       expect(after).not.toBe(before);
-      expect(await apply(secrets, pending)).toEqual({ revision: 0, challenge: after });
+      expect(await apply(secrets, pending)).toEqual({
+        revision: 0,
+        challenge: after,
+        refused: 1,
+      });
       expect(await Bun.file(paths.posix).exists()).toBe(false);
       // Sealed again under the new challenge, it applies.
       expect((await apply(secrets, await seal(SECOND, env([['A', 'x']]))))?.revision).toBe(2);
@@ -273,7 +336,11 @@ describe('daemon secrets', () => {
     const { paths, secrets, seal } = await setup();
     const held = await apply(secrets, await seal(FIRST, env([['A', 'kept']])));
     const broken = await seal(BROKEN, new TextEncoder().encode('[["bad key","x"]]'));
-    expect(await apply(secrets, broken)).toEqual({ revision: 0, challenge: held?.challenge ?? '' });
+    expect(await apply(secrets, broken)).toEqual({
+      revision: 0,
+      challenge: held?.challenge ?? '',
+      refused: 2,
+    });
     expect(await readFile(paths.posix, 'utf8')).toBe("export A='kept'\n");
     // Refused before anything was written: the challenge is unchanged.
     expect(await challengeOf(secrets)).toBe(held?.challenge ?? '');
@@ -342,7 +409,9 @@ describe('daemon secrets', () => {
     );
     expect(JSON.parse(await readFile(paths.applied, 'utf8'))).toEqual({
       daemonId: DAEMON,
+      root: ROOT_COMMITMENT,
       challenge: held?.challenge,
+      epoch: 2,
     });
   });
 
@@ -403,12 +472,15 @@ describe('daemon secrets', () => {
     await writeFile(paths.codexHome, 'not a directory');
     const held = await apply(secrets, delivery);
     expect(held?.revision).toBe(0);
+    // Reported refused, so no browser reseals it again and again onto this disk.
+    expect(held?.refused).toBe(1);
     expect(held?.challenge).not.toBe(before);
     expect(await readFile(paths.posix, 'utf8')).toBe("export A='x'\n");
     // The same delivery is refused: a browser seals it again under the new challenge.
     expect(await apply(secrets, delivery)).toEqual({
       revision: 0,
       challenge: held?.challenge ?? '',
+      refused: 1,
     });
   });
 

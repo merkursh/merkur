@@ -54,6 +54,7 @@ const PROBLEM_COPY: Readonly<Record<ConnectionProblem, string>> = {
   refused: 'The sign-in was refused. Check the code and try again.',
   locked: 'Sign out and back in on this browser to open your connections.',
   unverified: 'A box did not prove its key, so nothing was sent.',
+  untrusted: 'The server sent an older or incomplete copy of your secrets, so nothing was changed.',
   uncertified: "The sign-in host's key is not certified, so nothing was sent to it.",
   untrusted_link: "The sign-in host sent a page off the provider's site. It was not opened.",
   protocol: 'The sign-in host answered out of turn. Try again.',

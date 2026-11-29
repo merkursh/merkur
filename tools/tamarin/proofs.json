@@ -247,8 +247,8 @@
         }
       ],
       "followed": {
-        "sha256": "1e29cf2339597735a9d90d9ccfe29f9a71b26321b34b3487b8ef2c329e116460",
-        "basis": "Only secret delivery changed in files these theories follow: user-authorization.ts and e2e-wasm authorization.rs seal and sign deliveries under the daemon's challenge (modelled and proved in merkur_secret_delivery.spthy); connections.ts seals connections only to listed boxes; daemon-link-workflow.ts returns the bound identity commitment. The session, box-link and connector messages and checks are unchanged"
+        "sha256": "93e4f184af93e153d4a2767e40aa57616be34a2d2de5df94aa4d7753f860867d",
+        "basis": "This round leaves every modelled message, key and check as proved: the daemon's secrets_held now reports the refused revision and its record names its account root (a relink is the modelled Daemon_Reset; a refusal changes no state); the browser signs secrets index writes with its delegate and keeps removed-box tombstones in the index, both browser and server state outside the model; liveRecipients and the Connections view read the trusted index. The secret-delivery theory was proved on this change's protocol (epoch, challenge) and its README states the new limits."
       }
     },
     "merkur_rebind.spthy": {
@@ -681,8 +681,8 @@
         }
       ],
       "followed": {
-        "sha256": "0ffcc7b51191c747583f9069f7694b97534c05488423efa1bde6dae9ef46c9cc",
-        "basis": "Only secret delivery changed in files these theories follow: user-authorization.ts and e2e-wasm authorization.rs seal and sign deliveries under the daemon's challenge (modelled and proved in merkur_secret_delivery.spthy); connections.ts seals connections only to listed boxes; daemon-link-workflow.ts returns the bound identity commitment. The session, box-link and connector messages and checks are unchanged"
+        "sha256": "687afe6976e9f2fc0f74fbea14a3ad6ce8ed3b847764254fa29b72cd46a80cf1",
+        "basis": "This round leaves every modelled message, key and check as proved: the daemon's secrets_held now reports the refused revision and its record names its account root (a relink is the modelled Daemon_Reset; a refusal changes no state); the browser signs secrets index writes with its delegate and keeps removed-box tombstones in the index, both browser and server state outside the model; liveRecipients and the Connections view read the trusted index. The secret-delivery theory was proved on this change's protocol (epoch, challenge) and its README states the new limits."
       }
     },
     "merkur_connector_channel.spthy": {
@@ -842,12 +842,12 @@
         }
       ],
       "followed": {
-        "sha256": "4fdc6f1da939da370818d12979a1f32e1d631927830ae828b0315df8169a5261",
-        "basis": "Only secret delivery changed in files these theories follow: user-authorization.ts and e2e-wasm authorization.rs seal and sign deliveries under the daemon's challenge (modelled and proved in merkur_secret_delivery.spthy); connections.ts seals connections only to listed boxes; daemon-link-workflow.ts returns the bound identity commitment. The session, box-link and connector messages and checks are unchanged"
+        "sha256": "c3627cbf2e43f4f112b6258899ef866c4d4a008aa889a3764d0216ff028c2609",
+        "basis": "Since the proof and the last confirm, the secret-delivery code changed only outside the modelled protocol: refusal bookkeeping (a failed write is reported refused; refusal records last until an apply; the browser checks a refusal before staleness), which changes no daemon state the theory holds; removed-box tombstones and the index's box cap, browser state that only narrows SealListed; the connections list answering every account; and the Secrets screen's focus. Messages, keys, the challenge, the epoch and the daemon's checks are as proved."
       }
     },
     "merkur_secret_delivery.spthy": {
-      "sha256": "e935277730f9f52d35e9956450169f30ad81439d88be5d6d0bffb065e8fe525d",
+      "sha256": "3f7bf1f766ec48db7f56c300134c623439a17aea557e6270a497f1e6d1c4163f",
       "lemmas": [
         {
           "name": "key_root",
@@ -855,7 +855,7 @@
           "execMin": false,
           "stored": false,
           "steps": 3,
-          "seconds": 1
+          "seconds": 3
         },
         {
           "name": "key_delegate",
@@ -863,7 +863,7 @@
           "execMin": false,
           "stored": false,
           "steps": 4,
-          "seconds": 1
+          "seconds": 3
         },
         {
           "name": "key_identity",
@@ -871,7 +871,7 @@
           "execMin": false,
           "stored": false,
           "steps": 3,
-          "seconds": 1
+          "seconds": 3
         },
         {
           "name": "key_delivery",
@@ -879,55 +879,71 @@
           "execMin": false,
           "stored": false,
           "steps": 4,
-          "seconds": 1
+          "seconds": 3
         },
         {
           "name": "challenge_drawn",
           "kind": "all-traces",
           "execMin": false,
           "stored": false,
-          "steps": 40,
-          "seconds": 1
+          "steps": 63,
+          "seconds": 5
         },
         {
           "name": "challenge_public_after_drawn",
           "kind": "all-traces",
           "execMin": false,
           "stored": false,
-          "steps": 20,
-          "seconds": 1
+          "steps": 32,
+          "seconds": 5
         },
         {
           "name": "challenge_after_apply",
           "kind": "all-traces",
           "execMin": false,
           "stored": false,
-          "steps": 563,
-          "seconds": 8
+          "steps": 4631,
+          "seconds": 268
+        },
+        {
+          "name": "epoch_floor",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 50,
+          "seconds": 5
         },
         {
           "name": "exec_delivery",
           "kind": "exists-trace",
           "execMin": false,
           "stored": false,
-          "steps": 24,
-          "seconds": 129
+          "steps": 25,
+          "seconds": 179
         },
         {
           "name": "exec_two_deliveries",
           "kind": "exists-trace",
           "execMin": false,
           "stored": false,
-          "steps": 36,
-          "seconds": 11
+          "steps": 41,
+          "seconds": 208
         },
         {
           "name": "exec_reset_then_delivery",
           "kind": "exists-trace",
           "execMin": false,
           "stored": false,
-          "steps": 29,
-          "seconds": 4
+          "steps": 26,
+          "seconds": 22
+        },
+        {
+          "name": "exec_older_epoch_after_reset",
+          "kind": "exists-trace",
+          "execMin": false,
+          "stored": false,
+          "steps": 33,
+          "seconds": 61
         },
         {
           "name": "delivery_secrecy",
@@ -935,7 +951,7 @@
           "execMin": false,
           "stored": false,
           "steps": 241,
-          "seconds": 5
+          "seconds": 22
         },
         {
           "name": "delivery_secrecy_listed",
@@ -943,7 +959,7 @@
           "execMin": false,
           "stored": false,
           "steps": 43,
-          "seconds": 1
+          "seconds": 6
         },
         {
           "name": "exec_relisted_foreign",
@@ -951,7 +967,7 @@
           "execMin": false,
           "stored": false,
           "steps": 51,
-          "seconds": 24
+          "seconds": 120
         },
         {
           "name": "no_seal_after_unlist",
@@ -959,15 +975,15 @@
           "execMin": false,
           "stored": false,
           "steps": 6,
-          "seconds": 0
+          "seconds": 3
         },
         {
           "name": "delivery_authenticity",
           "kind": "all-traces",
           "execMin": false,
           "stored": false,
-          "steps": 83,
-          "seconds": 2
+          "steps": 166,
+          "seconds": 19
         },
         {
           "name": "no_content_rollback",
@@ -978,17 +994,25 @@
           "seconds": 0
         },
         {
+          "name": "no_epoch_rollback",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 17,
+          "seconds": 3
+        },
+        {
           "name": "applied_once",
           "kind": "all-traces",
           "execMin": false,
           "stored": false,
           "steps": 4,
-          "seconds": 0
+          "seconds": 3
         }
       ],
       "followed": {
-        "sha256": "a0a095c7d51a3fe6e04ebc468e84cecedfb358da22040e19735c6ec32d4ff19b",
-        "basis": "proof"
+        "sha256": "14eed9e92b97ea86dd811934926a9ac12f67e908b3813b6f6ad6e723452cd6da",
+        "basis": "Lint-only restructuring: the daemon decodes a torn record's Codex digests with a schema instead of typeof checks, the browser settles write outcomes through one helper, and two return-type annotations are inferred. No modelled message, key or check changes."
       }
     }
   }

@@ -8,6 +8,7 @@ import {
   encodeUserAuthorizationBytes,
   serializeUserDelegationCertificate,
   signSecretDelivery,
+  signSecretsIndex,
   USER_DELEGATION_LIFETIME_MS,
 } from '@merkur/shared/user-authorization';
 import { Effect, Result } from 'effect';
@@ -187,15 +188,15 @@ async function addBox(id: string, userId = 'alice'): Promise<void> {
     .execute();
 }
 
-/** A delegation alice's root signed, as her browser holds it. */
-function aliceCertificate(): string {
+/** The delegation an account's root signed, as its browser holds it. */
+function certificateOf(userId: 'alice' | 'bob'): string {
   const now = Date.now();
   return serializeUserDelegationCertificate(
     createUserDelegationCertificate(
       {
-        userId: 'alice',
-        rootKeyCommitment: deriveUserRootKeyCommitment(ROOTS.alice.publicKey),
-        delegationId: ALICE.delegationId,
+        userId,
+        rootKeyCommitment: deriveUserRootKeyCommitment(ROOTS[userId].publicKey),
+        delegationId: (userId === 'alice' ? ALICE : BOB).delegationId,
         delegatePublicKey: encodeUserAuthorizationBytes(DELEGATE.publicKey),
         scopes: ['terminal-session', 'session-revoke'],
         serverOrigin: ORIGIN,
@@ -203,31 +204,60 @@ function aliceCertificate(): string {
         issuedAt: now - 1_000,
         expiresAt: now - 1_000 + USER_DELEGATION_LIFETIME_MS,
       },
-      ROOTS.alice,
+      ROOTS[userId],
       new Uint8Array(32).fill(0x33),
     ),
   );
 }
 
-const CERTIFICATE = aliceCertificate();
+const CERTIFICATE = certificateOf('alice');
 
 /** The challenge every test box's daemon holds. */
 const CHALLENGE = Buffer.alloc(32, 7).toString('base64url');
 
-/** A delivery alice's browser sealed and signed as the box's `revision`. */
-const delivery = (deviceId: string, revision: number): SecretDelivery => ({
+/**
+ * A delivery alice's browser sealed and signed as the box's `revision`,
+ * composed at secrets index version `epoch`.
+ */
+const delivery = (deviceId: string, revision: number, epoch: number): SecretDelivery => ({
   deviceId,
   revision,
   challenge: CHALLENGE,
+  epoch,
   sealed: vector.sealed,
   certificate: CERTIFICATE,
   signature: signSecretDelivery(
     DELEGATE,
     deviceId,
     new Uint8Array(Buffer.from(CHALLENGE, 'base64url')),
+    epoch,
     new Uint8Array(Buffer.from(vector.sealed, 'base64url')),
   ),
 });
+
+/** The account's secrets index's next version, as its browser would sign and write it now. */
+async function nextIndex(userId: 'alice' | 'bob') {
+  const row = await db
+    .selectFrom('users')
+    .select('secrets_index_version')
+    .where('id', '=', userId)
+    .executeTakeFirstOrThrow();
+  const version = row.secrets_index_version + 1;
+  const [nonce, ciphertext] = ['A'.repeat(16), 'C'.repeat(40)] as const;
+  return {
+    version,
+    nonce,
+    ciphertext,
+    certificate: certificateOf(userId),
+    signature: signSecretsIndex(
+      DELEGATE,
+      userId,
+      version,
+      new Uint8Array(Buffer.from(nonce, 'base64url')),
+      new Uint8Array(Buffer.from(ciphertext, 'base64url')),
+    ),
+  };
+}
 
 const record = (id: string, provider: 'claude' | 'codex' = 'codex') => ({
   id,
@@ -264,24 +294,26 @@ async function connectionRow(id: string) {
 describe('connections', () => {
   test('only an account with pools, or an operator account, connects', async () => {
     const connections = service();
+    // Listed to every account, which keeps what its secrets index names.
+    expect(await run(connections.list('bob'))).toMatchObject({ available: false, connections: [] });
     for (const refused of [
-      connections.list('bob'),
-      connections.create(BOB, record(CONNECTION), []),
+      connections.create(BOB, record(CONNECTION), await nextIndex('bob'), []),
       connections.lease('bob', CONNECTION, 1),
       connections.reserveJob('bob', 'codex', 'sign-in'),
     ]) {
       expect(await failure<unknown, unknown>(refused)).toBeInstanceOf(ConnectionsNeedBoxesError);
     }
     await db.updateTable('users').set({ privileged_at: 1 }).where('id', '=', 'bob').execute();
-    await run(connections.create(BOB, record(CONNECTION), []));
+    await run(connections.create(BOB, record(CONNECTION), await nextIndex('bob'), []));
+    expect(await run(connections.list('bob'))).toMatchObject({ available: true });
     expect((await run(connections.list('bob'))).connections).toHaveLength(1);
   });
 
   test('a new connection becomes its provider’s active one, and the one before stays inactive', async () => {
     const connections = service();
-    await run(connections.create(ALICE, record(CONNECTION), []));
-    await run(connections.create(ALICE, record(THIRD, 'claude'), []));
-    await run(connections.create(ALICE, record(OTHER), []));
+    await run(connections.create(ALICE, record(CONNECTION), await nextIndex('alice'), []));
+    await run(connections.create(ALICE, record(THIRD, 'claude'), await nextIndex('alice'), []));
+    await run(connections.create(ALICE, record(OTHER), await nextIndex('alice'), []));
     const listed = (await run(connections.list('alice'))).connections;
     // Listed by creation time; rows made in the same millisecond come by id.
     expect(listed.map((row) => [row.id, row.provider, row.active, row.version]).sort()).toEqual([
@@ -298,28 +330,28 @@ describe('connections', () => {
     });
     // An id is taken once, by whichever account.
     await db.updateTable('users').set({ privileged_at: 1 }).where('id', '=', 'bob').execute();
-    expect(await failure(connections.create(BOB, record(CONNECTION), []))).toEqual(
-      new ConnectionConflictError({ reason: 'exists' }),
-    );
+    expect(
+      await failure(connections.create(BOB, record(CONNECTION), await nextIndex('bob'), [])),
+    ).toEqual(new ConnectionConflictError({ reason: 'exists' }));
     expect(told).toEqual(['alice', 'alice', 'alice']);
     expect(woken).toEqual([]);
   });
 
   test('a write names the version it replaces, and ends the renewal lease', async () => {
     const connections = service();
-    await run(connections.create(ALICE, record(CONNECTION), []));
+    await run(connections.create(ALICE, record(CONNECTION), await nextIndex('alice'), []));
     await run(connections.lease('alice', CONNECTION, 1));
-    expect(await failure(connections.update(ALICE, CONNECTION, next(3), []))).toEqual(
-      new ConnectionConflictError({ reason: 'version' }),
-    );
-    expect(await failure(connections.update(BOB, CONNECTION, next(2), []))).toBeInstanceOf(
-      ConnectionsNeedBoxesError,
-    );
+    expect(
+      await failure(connections.update(ALICE, CONNECTION, next(3), await nextIndex('alice'), [])),
+    ).toEqual(new ConnectionConflictError({ reason: 'version' }));
+    expect(
+      await failure(connections.update(BOB, CONNECTION, next(2), await nextIndex('bob'), [])),
+    ).toBeInstanceOf(ConnectionsNeedBoxesError);
     await db.updateTable('users').set({ privileged_at: 1 }).where('id', '=', 'bob').execute();
-    expect(await failure(connections.update(BOB, CONNECTION, next(2), []))).toBeInstanceOf(
-      ConnectionNotFoundError,
-    );
-    await run(connections.update(ALICE, CONNECTION, next(2), []));
+    expect(
+      await failure(connections.update(BOB, CONNECTION, next(2), await nextIndex('bob'), [])),
+    ).toBeInstanceOf(ConnectionNotFoundError);
+    await run(connections.update(ALICE, CONNECTION, next(2), await nextIndex('alice'), []));
     expect(await connectionRow(CONNECTION)).toEqual({
       version: 2,
       active: 1,
@@ -327,14 +359,14 @@ describe('connections', () => {
       renew_at: 5_000,
     });
     // The same version again is stale: another browser wrote it first.
-    expect(await failure(connections.update(ALICE, CONNECTION, next(2), []))).toBeInstanceOf(
-      ConnectionConflictError,
-    );
+    expect(
+      await failure(connections.update(ALICE, CONNECTION, next(2), await nextIndex('alice'), [])),
+    ).toBeInstanceOf(ConnectionConflictError);
   });
 
   test('of two browsers taking the renewal lease at once, one gets it', async () => {
     const connections = service();
-    await run(connections.create(ALICE, record(CONNECTION), []));
+    await run(connections.create(ALICE, record(CONNECTION), await nextIndex('alice'), []));
     const [first, second] = await Promise.all([
       Effect.runPromise(Effect.result(connections.lease('alice', CONNECTION, 1))),
       Effect.runPromise(Effect.result(connections.lease('alice', CONNECTION, 1))),
@@ -363,7 +395,11 @@ describe('connections', () => {
   test('deliveries move each box by one, in the same step as the record', async () => {
     await addBox('box-1');
     const connections = service();
-    await run(connections.create(ALICE, record(CONNECTION), [delivery('box-1', 1)]));
+    await run(
+      connections.create(ALICE, record(CONNECTION), await nextIndex('alice'), [
+        delivery('box-1', 1, 1),
+      ]),
+    );
     const box = () =>
       db
         .selectFrom('daemons')
@@ -374,21 +410,35 @@ describe('connections', () => {
     expect(woken).toEqual(['alice']);
     // A delivery that skips a version refuses the whole write.
     expect(
-      await failure(connections.update(ALICE, CONNECTION, next(2), [delivery('box-1', 3)])),
+      await failure(
+        connections.update(ALICE, CONNECTION, next(2), await nextIndex('alice'), [
+          delivery('box-1', 3, 2),
+        ]),
+      ),
     ).toBeInstanceOf(SecretDeliveryConflictError);
     expect((await connectionRow(CONNECTION))?.version).toBe(1);
     expect(
-      await failure(connections.create(ALICE, record(OTHER), [delivery('box-1', 1)])),
+      await failure(
+        connections.create(ALICE, record(OTHER), await nextIndex('alice'), [
+          delivery('box-1', 1, 2),
+        ]),
+      ),
     ).toBeInstanceOf(SecretDeliveryConflictError);
     expect(await connectionRow(OTHER)).toBeUndefined();
     expect((await run(connections.list('alice'))).connections[0]?.active).toBe(true);
-    await run(connections.update(ALICE, CONNECTION, next(2), [delivery('box-1', 2)]));
-    await run(connections.remove(ALICE, CONNECTION, [delivery('box-1', 3)]));
+    await run(
+      connections.update(ALICE, CONNECTION, next(2), await nextIndex('alice'), [
+        delivery('box-1', 2, 2),
+      ]),
+    );
+    await run(
+      connections.remove(ALICE, CONNECTION, await nextIndex('alice'), [delivery('box-1', 3, 3)]),
+    );
     expect((await box()).secret_delivery_revision).toBe(3);
     expect(await connectionRow(CONNECTION)).toBeUndefined();
-    expect(await failure(connections.remove(ALICE, CONNECTION, []))).toBeInstanceOf(
-      ConnectionNotFoundError,
-    );
+    expect(
+      await failure(connections.remove(ALICE, CONNECTION, await nextIndex('alice'), [])),
+    ).toBeInstanceOf(ConnectionNotFoundError);
   });
 });
 
@@ -619,6 +669,7 @@ describe('connection maintenance', () => {
       connections.create(
         ALICE,
         { ...record(CONNECTION), renewAt: now - 1_000, expiresAt: later },
+        await nextIndex('alice'),
         [],
       ),
     );
@@ -627,6 +678,7 @@ describe('connection maintenance', () => {
       connections.create(
         ALICE,
         { ...record(OTHER, 'claude'), renewAt: now - 1_000, expiresAt: later },
+        await nextIndex('alice'),
         [],
       ),
     );
@@ -634,6 +686,7 @@ describe('connection maintenance', () => {
       connections.create(
         ALICE,
         { ...record(THIRD, 'claude'), renewAt: now + 60_000, expiresAt: later },
+        await nextIndex('alice'),
         [],
       ),
     );
@@ -721,6 +774,7 @@ describe('connection maintenance', () => {
       connections.create(
         ALICE,
         { ...record(CONNECTION), renewAt: now - 1_000, expiresAt: now + 86_400_000 },
+        await nextIndex('alice'),
         [],
       ),
     );
@@ -740,6 +794,7 @@ describe('connection maintenance', () => {
       connections.create(
         ALICE,
         { ...record(OTHER, 'claude'), renewAt: now - 2_000, expiresAt: now - 1_000 },
+        await nextIndex('alice'),
         [],
       ),
     );

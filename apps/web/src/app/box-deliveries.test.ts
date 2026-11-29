@@ -28,7 +28,11 @@ const CLAUDE = { claude: { token: 'claude-box-credential' } };
 const CHALLENGE = Buffer.alloc(32, 1).toString('base64url');
 const REPLACED = Buffer.alloc(32, 2).toString('base64url');
 
-/** A box whose delivery `revision` was sealed under `sealedUnder` and applied up to `applied`. */
+/**
+ * A box whose delivery `revision` was sealed under `sealedUnder` and applied
+ * up to `applied`, or refused, and whether a delivery of this browser's
+ * delegation was refused under the challenge it holds.
+ */
 function box(
   deviceId: string,
   revision: number,
@@ -37,7 +41,15 @@ function box(
     challenge = keyed ? CHALLENGE : null,
     sealedUnder = revision === 0 ? null : CHALLENGE,
     applied = revision,
-  }: { challenge?: string | null; sealedUnder?: string | null; applied?: number } = {},
+    refused = false,
+    refusedHere = false,
+  }: {
+    challenge?: string | null;
+    sealedUnder?: string | null;
+    applied?: number;
+    refused?: boolean;
+    refusedHere?: boolean;
+  } = {},
 ): SecretBox {
   return {
     deviceId,
@@ -50,6 +62,8 @@ function box(
     deliveryRevision: revision,
     deliveryChallenge: sealedUnder,
     appliedRevision: applied,
+    deliveryRefused: refused,
+    refusedHere,
   };
 }
 
@@ -98,7 +112,24 @@ describe('composing a delivery', () => {
     expect(needsDelivery(box('box-a', 0, true, { challenge: null }))).toBe(false);
   });
 
-  test('waiting boxes: on the box list, keyed here, needing a delivery, and given something', () => {
+  test('a delivery the daemon refused is sealed again once by each delegation', () => {
+    // Signed by a delegation that expired while the box was stopped: this one reseals it.
+    expect(needsDelivery(box('box-a', 3, true, { applied: 2, refused: true }))).toBe(true);
+    // The daemon already refused one of this delegation's under the challenge it
+    // holds: sealed again here, it would only be refused again.
+    expect(
+      needsDelivery(box('box-a', 3, true, { applied: 2, refused: true, refusedHere: true })),
+    ).toBe(false);
+    // Its write failed after the daemon moved its challenge: refused and stale,
+    // it is still sealed again at most once per delegation.
+    const failed = { applied: 2, refused: true, sealedUnder: REPLACED };
+    expect(needsDelivery(box('box-a', 3, true, failed))).toBe(true);
+    expect(needsDelivery(box('box-a', 3, true, { ...failed, refusedHere: true }))).toBe(false);
+    // Refused, then applied by a later write: nothing pending.
+    expect(needsDelivery(box('box-a', 3, true, { refused: true }))).toBe(false);
+  });
+
+  test('waiting boxes: on the secrets index, keyed here, needing a delivery, and given something', () => {
     const waiting = targets(
       [
         box('box-a', 0),
@@ -118,8 +149,8 @@ describe('composing a delivery', () => {
       connections: {},
     };
     expect(waitingBoxes(waiting, all)).toEqual(['box-a', 'box-e']);
-    // With a connection, a box no profile names is waiting too; one off the
-    // box list never is.
+    // With a connection, a box no profile names is waiting too; one the
+    // index does not name never is.
     expect(waitingBoxes(waiting, { ...all, connections: CLAUDE })).toEqual([
       'box-a',
       'box-c',
@@ -127,7 +158,7 @@ describe('composing a delivery', () => {
     ]);
   });
 
-  test('every box means every box on the box list', () => {
+  test('every box means every box on the secrets index', () => {
     expect(everyBox(targets([box('box-a', 0), box('box-b', 0)], new Map(), ['box-b']))).toEqual([
       'box-b',
     ]);
@@ -185,21 +216,24 @@ describe('sealing deliveries', () => {
         ]),
         ['box-a', 'box-b', 'box-c', 'box-e'],
       ),
-      (deviceId, challenge) => {
-        signed.push(`${deviceId}:${Buffer.from(challenge).toString('base64url')}`);
+      (deviceId, challenge, epoch) => {
+        signed.push(`${deviceId}:${Buffer.from(challenge).toString('base64url')}:${epoch}`);
         return { certificate: 'certificate', signature: 'signature' };
       },
       ['box-a', 'box-b', 'box-c', 'box-d', 'box-e'],
       { profiles, connections: CLAUDE },
+      7,
     );
     // A box with no key or challenge yet is left for when they arrive; one
-    // off the box list is never sealed to.
+    // the index does not name is never sealed to.
     expect(
       deliveries?.map(
-        ({ deviceId, revision, challenge }) => `${deviceId}@${revision}:${challenge}`,
+        ({ deviceId, revision, challenge, epoch }) =>
+          `${deviceId}@${revision}:${challenge}:${epoch}`,
       ),
-    ).toEqual([`box-a@3:${CHALLENGE}`, `box-b@1:${REPLACED}`]);
-    expect(signed).toEqual([`box-a:${CHALLENGE}`, `box-b:${REPLACED}`]);
+    ).toEqual([`box-a@3:${CHALLENGE}:7`, `box-b@1:${REPLACED}:7`]);
+    // The signature covers the epoch the deliveries were composed at.
+    expect(signed).toEqual([`box-a:${CHALLENGE}:7`, `box-b:${REPLACED}:7`]);
   });
 
   test('a listed box whose announced key did not verify refuses the whole write', () => {
@@ -209,6 +243,7 @@ describe('sealing deliveries', () => {
         () => ({ certificate: 'certificate', signature: 'signature' }),
         ['box-a', 'box-b'],
         { profiles: [], connections: CLAUDE },
+        1,
       ),
     ).toBeNull();
   });

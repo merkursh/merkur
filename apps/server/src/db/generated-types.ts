@@ -154,6 +154,9 @@ export interface Daemons {
   secret_delivery: string | null;
   secret_delivery_certificate: string | null;
   secret_delivery_challenge: string | null;
+  secret_delivery_delegation: string | null;
+  secret_delivery_epoch: Generated<number>;
+  secret_delivery_refused: Generated<number>;
   secret_delivery_revision: Generated<number>;
   secret_delivery_signature: string | null;
   secret_key: string | null;
@@ -231,6 +234,11 @@ export interface RefreshTokens {
   user_id: string;
 }
 
+export interface SecretDeliveryRefusals {
+  daemon_id: string;
+  delegation_id: string;
+}
+
 export interface SecretProfiles {
   ciphertext: string;
   created_at: number;
@@ -272,9 +280,6 @@ export interface Subscriptions {
 }
 
 export interface Users {
-  box_list_ciphertext: string | null;
-  box_list_nonce: string | null;
-  box_list_version: Generated<number>;
   created_at: number;
   deletion_scheduled_at: number | null;
   id: string | null;
@@ -287,6 +292,9 @@ export interface Users {
   root_epoch: number;
   root_key_commitment: string;
   root_public_key: string;
+  secrets_index_ciphertext: string | null;
+  secrets_index_nonce: string | null;
+  secrets_index_version: Generated<number>;
   suspended_at: number | null;
   telemetry_consent: number | null;
   username: string;
@@ -314,6 +322,7 @@ export interface DB {
   notification_outbox: NotificationOutbox;
   push_subscriptions: PushSubscriptions;
   refresh_tokens: RefreshTokens;
+  secret_delivery_refusals: SecretDeliveryRefusals;
   secret_profiles: SecretProfiles;
   snapshot_removals: SnapshotRemovals;
   subscription_cancellations: SubscriptionCancellations;
