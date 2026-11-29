@@ -1556,6 +1556,11 @@ mod tests {
             let deadline = std::time::Instant::now() + SHELL_MARKER_TIMEOUT;
             let mut received = Vec::new();
             loop {
+                // A submission closes the editor itself, before fish writes anything: the next
+                // chunk may already hold the `read` prompt, which opens it again.
+                if terminal.shell_integration_input_active() == expected {
+                    return;
+                }
                 let remaining = deadline.saturating_duration_since(std::time::Instant::now());
                 assert!(
                     !remaining.is_zero(),
@@ -1570,9 +1575,6 @@ mod tests {
                     Ok(TerminalEvent::PtyBytes(bytes, _)) => {
                         received.extend_from_slice(&bytes);
                         apply_test_pty_output(terminal, terminal_event_rx, writer, &bytes);
-                        if terminal.shell_integration_input_active() == expected {
-                            return;
-                        }
                     }
                     Ok(TerminalEvent::PtyReadClosed) => {
                         panic!("fish closed before the editor boundary; output={received:?}")
