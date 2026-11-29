@@ -1011,8 +1011,8 @@
         }
       ],
       "followed": {
-        "sha256": "14eed9e92b97ea86dd811934926a9ac12f67e908b3813b6f6ad6e723452cd6da",
-        "basis": "Lint-only restructuring: the daemon decodes a torn record's Codex digests with a schema instead of typeof checks, the browser settles write outcomes through one helper, and two return-type annotations are inferred. No modelled message, key or check changes."
+        "sha256": "ba66d6d6fc96a89a2927c87ffe2a940f83f9418eea7e013efd8b5476cf7820aa",
+        "basis": "Refactor only: identity_cli's open-secrets arm moves into its own function and secret-profiles' seal-and-write tail into writeProfilesAndIndex, with the same inputs, order and checks; the modelled delivery protocol is unchanged"
       }
     }
   }

@@ -31,6 +31,11 @@ export interface HeadlessClient {
   readonly next: (match: (event: HeadlessEvent) => boolean, timeoutMs: number) => Promise<void>;
 }
 
+/** Waits until the client owns the terminal's size, which it sets with its cell pixels. */
+export function ownsGeometry(client: HeadlessClient): Promise<void> {
+  return client.next((event) => event.event === 'geometry' && event.status === 'Owner', 15_000);
+}
+
 /** Has the client print its presented screen (`SIGUSR1`), and returns it. */
 export async function presentedScreen(client: HeadlessClient): Promise<HeadlessEvent> {
   const screens = () => client.events.filter((event) => event.event === 'screen');

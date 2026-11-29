@@ -417,16 +417,20 @@ export function createBillingService({
     yield* logWithLoggerEffect(logger, 'error', event, { subscriptionId, transactionId });
   });
 
-  /** Reads a subscription the server holds from Paddle again and stores it. */
-  const resync = Effect.fnUntraced(function* (subscriptionId: string) {
-    if (paddle === null) return;
-    const held = yield* query('read-held', () =>
+  /** The account holding a subscription, if one does. */
+  const readHolder = (subscriptionId: string) =>
+    query('read-held', () =>
       db
         .selectFrom('subscriptions')
         .select('user_id')
         .where('subscription_id', '=', subscriptionId)
         .executeTakeFirst(),
     );
+
+  /** Reads a subscription the server holds from Paddle again and stores it. */
+  const resync = Effect.fnUntraced(function* (subscriptionId: string) {
+    if (paddle === null) return;
+    const held = yield* readHolder(subscriptionId);
     if (held === undefined) return;
     yield* store(yield* paddle.getSubscription(subscriptionId));
   });
@@ -771,13 +775,7 @@ export function createBillingService({
     notify: Effect.fn('BillingService.notify')(function* (notification: PaddleNotification) {
       if (notification.kind === 'other' || paddle === null) return;
       const { subscriptionId, transactionId } = notification;
-      const held = yield* query('read-held', () =>
-        db
-          .selectFrom('subscriptions')
-          .select('user_id')
-          .where('subscription_id', '=', subscriptionId)
-          .executeTakeFirst(),
-      );
+      const held = yield* readHolder(subscriptionId);
       if (held !== undefined) {
         yield* store(yield* paddle.getSubscription(subscriptionId));
         return;
@@ -815,13 +813,7 @@ export function createBillingService({
         if (row.refund_transaction_id !== null) {
           // Owed as unbound, then bound by a notification handled beside the
           // one that queued it: an account holds it, so it stays.
-          const held = yield* query('read-held', () =>
-            db
-              .selectFrom('subscriptions')
-              .select('user_id')
-              .where('subscription_id', '=', subscriptionId)
-              .executeTakeFirst(),
-          );
+          const held = yield* readHolder(subscriptionId);
           if (held !== undefined) {
             yield* query('forget-cancellation', () =>
               db

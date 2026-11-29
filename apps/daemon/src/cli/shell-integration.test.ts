@@ -282,36 +282,39 @@ describe('renderShellIntegrationSnippet', () => {
 
 describe('delivered secrets', () => {
   for (const shell of SHELLS) {
-    test(`${shell} exports what the secrets file holds, and starts without one`, async () => {
-      const dir = mkdtempSync(join(tmpdir(), 'merkur-shell-secrets-'));
-      const secrets = join(dir, 'secrets');
-      const entries: SecretEntry[] = [['MERKUR_SECRET_PROBE', "it's\\ there"]];
-      writeFileSync(
-        secrets,
-        shell === 'fish' ? renderFishSecrets(entries) : renderPosixSecrets(entries),
-      );
-      const read = async (secretsPath: string): Promise<string> => {
-        const snippet = join(dir, `snippet.${shell}`);
+    test.skipIf(hostLacks(shell))(
+      `${shell} exports what the secrets file holds, and starts without one`,
+      async () => {
+        const dir = mkdtempSync(join(tmpdir(), 'merkur-shell-secrets-'));
+        const secrets = join(dir, 'secrets');
+        const entries: SecretEntry[] = [['MERKUR_SECRET_PROBE', "it's\\ there"]];
         writeFileSync(
-          snippet,
-          renderShellIntegrationSnippet(shell, join(dir, 'absent-token'), secretsPath),
+          secrets,
+          shell === 'fish' ? renderFishSecrets(entries) : renderPosixSecrets(entries),
         );
-        const child = Bun.spawn(
-          [
-            requiredShellTool(shell),
-            ...INTERPRETER_ARGS[shell],
-            '-c',
-            `source "${snippet}"; printf %s "$MERKUR_SECRET_PROBE"`,
-          ],
-          { stdout: 'pipe', stderr: 'pipe', env: shellEnvironment(join(dir, 'bin'), dir) },
-        );
-        const output = await new Response(child.stdout).text();
-        expect(await child.exited).toBe(0);
-        return output;
-      };
-      expect(await read(secrets)).toBe("it's\\ there");
-      expect(await read(join(dir, 'absent-secrets'))).toBe('');
-    });
+        const read = async (secretsPath: string): Promise<string> => {
+          const snippet = join(dir, `snippet.${shell}`);
+          writeFileSync(
+            snippet,
+            renderShellIntegrationSnippet(shell, join(dir, 'absent-token'), secretsPath),
+          );
+          const child = Bun.spawn(
+            [
+              requiredShellTool(shell),
+              ...INTERPRETER_ARGS[shell],
+              '-c',
+              `source "${snippet}"; printf %s "$MERKUR_SECRET_PROBE"`,
+            ],
+            { stdout: 'pipe', stderr: 'pipe', env: shellEnvironment(join(dir, 'bin'), dir) },
+          );
+          const output = await new Response(child.stdout).text();
+          expect(await child.exited).toBe(0);
+          return output;
+        };
+        expect(await read(secrets)).toBe("it's\\ there");
+        expect(await read(join(dir, 'absent-secrets'))).toBe('');
+      },
+    );
   }
 });
 

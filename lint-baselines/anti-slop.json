@@ -525,13 +525,6 @@
     "no-weak-assertion": 1,
     "require-safety-comment-for-type-assertion": 1
   },
-  "apps/server/src/services/email-admission.test.ts": {
-    "no-runtime-typeof": 1,
-    "no-unknown-parameters": 1
-  },
-  "apps/server/src/services/email-admission.ts": {
-    "no-runtime-typeof": 2
-  },
   "apps/server/src/services/health-service.ts": {
     "no-conditional-empty-object-spread": 1
   },

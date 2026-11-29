@@ -28,6 +28,7 @@ import {
 import BusyLabel from '../components/BusyLabel';
 import HoldButton from '../components/HoldButton';
 import MessageSlot from '../components/MessageSlot';
+import PrefActionRow from '../components/PrefActionRow';
 import { useViewShown } from '../components/view-visibility';
 import { ariaBool } from '../lib/aria';
 import { ABANDONED, createSubmission, DONE, refused } from '../lib/submission';
@@ -215,13 +216,10 @@ const ComesWithUltra: Component<{ onOpenBilling(): void }> = (props) => (
   <section class="flex flex-col gap-[10px]">
     <h2 class="eyebrow">Connections</h2>
     <div class="pref-group">
-      <div class="pref-row items-center">
-        <div class="min-w-0 flex-1">
-          <p class="text-[14px] font-medium leading-5 text-ink">Comes with Ultra</p>
-          <p class="text-[11.5px] leading-[1.5] text-meta">
-            Connect Claude Code and Codex once, and every box runs them on your subscription.
-          </p>
-        </div>
+      <PrefActionRow
+        title="Comes with Ultra"
+        detail="Connect Claude Code and Codex once, and every box runs them on your subscription."
+      >
         <button
           type="button"
           class="btn-ghost btn-sm shrink-0"
@@ -229,7 +227,7 @@ const ComesWithUltra: Component<{ onOpenBilling(): void }> = (props) => (
         >
           See plans
         </button>
-      </div>
+      </PrefActionRow>
     </div>
   </section>
 );

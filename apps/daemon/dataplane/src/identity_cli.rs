@@ -106,39 +106,51 @@ fn execute(
             .map_err(std::io::Error::from)?;
         }
         ["open-secrets", daemon_id, challenge] => {
-            let challenge: [u8; merkur_e2e::SECRET_DELIVERY_CHALLENGE_BYTES] = URL_SAFE_NO_PAD
-                .decode(challenge)
-                .map_err(|_not_base64url| SealError::InvalidMaterial)?
-                .try_into()
-                .map_err(|_wrong_length| SealError::InvalidMaterial)?;
-            let mut bytes = Zeroizing::new(Vec::new());
-            input
-                .take(OPEN_SECRETS_INPUT_MAX_BYTES as u64 + 1)
-                .read_to_end(&mut bytes)?;
-            if bytes.len() > OPEN_SECRETS_INPUT_MAX_BYTES {
-                return Err(SealError::InvalidMaterial);
-            }
-            let request: OpenSecretsRequest =
-                serde_json::from_slice(&bytes).map_err(|_malformed| SealError::InvalidMaterial)?;
-            let sealed = URL_SAFE_NO_PAD
-                .decode(&request.sealed)
-                .map_err(|_not_base64url| SealError::InvalidMaterial)?;
-            let custody = identity_seal::open(&request.seal)?;
-            let key = delivery_key(&*custody)?;
-            let plaintext = key
-                .open(&sealed, daemon_id, &challenge)
-                .map_err(|_unopened| SealError::Crypto)?;
-            // Written from the wiped buffer itself: a `json!` value would hold an unwiped copy.
-            // base64url needs no JSON escaping.
-            let encoded = Zeroizing::new(URL_SAFE_NO_PAD.encode(&*plaintext));
-            output.write_all(b"{\"plaintext\":\"")?;
-            output.write_all(encoded.as_bytes())?;
-            output.write_all(b"\"}")?;
+            open_secrets(daemon_id, challenge, input, output)?
         }
         _ => return Err(SealError::InvalidMaterial),
     }
     output.write_all(b"\n")?;
     output.flush()?;
+    Ok(())
+}
+
+/// Opens a secret delivery sealed to this daemon's delivery key for `challenge`, and writes
+/// its plaintext as base64url.
+fn open_secrets(
+    daemon_id: &str,
+    challenge: &str,
+    input: &mut impl Read,
+    output: &mut impl Write,
+) -> Result<(), SealError> {
+    let challenge: [u8; merkur_e2e::SECRET_DELIVERY_CHALLENGE_BYTES] = URL_SAFE_NO_PAD
+        .decode(challenge)
+        .map_err(|_not_base64url| SealError::InvalidMaterial)?
+        .try_into()
+        .map_err(|_wrong_length| SealError::InvalidMaterial)?;
+    let mut bytes = Zeroizing::new(Vec::new());
+    input
+        .take(OPEN_SECRETS_INPUT_MAX_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > OPEN_SECRETS_INPUT_MAX_BYTES {
+        return Err(SealError::InvalidMaterial);
+    }
+    let request: OpenSecretsRequest =
+        serde_json::from_slice(&bytes).map_err(|_malformed| SealError::InvalidMaterial)?;
+    let sealed = URL_SAFE_NO_PAD
+        .decode(&request.sealed)
+        .map_err(|_not_base64url| SealError::InvalidMaterial)?;
+    let custody = identity_seal::open(&request.seal)?;
+    let key = delivery_key(&*custody)?;
+    let plaintext = key
+        .open(&sealed, daemon_id, &challenge)
+        .map_err(|_unopened| SealError::Crypto)?;
+    // Written from the wiped buffer itself: a `json!` value would hold an unwiped copy.
+    // base64url needs no JSON escaping.
+    let encoded = Zeroizing::new(URL_SAFE_NO_PAD.encode(&*plaintext));
+    output.write_all(b"{\"plaintext\":\"")?;
+    output.write_all(encoded.as_bytes())?;
+    output.write_all(b"\"}")?;
     Ok(())
 }
 

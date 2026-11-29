@@ -318,3 +318,48 @@ function authorizedCertificate(
   }
   return { certificate: canonical, delegationId: certificate.delegationId };
 }
+
+/** A table of records sealed under the secrets index: keyed by `id`, held by `user_id`. */
+type SealedRecordTable = 'connections' | 'secret_profiles';
+
+/** How many records of `table` the account holds. */
+export async function countHeldRecords(
+  trx: Transaction<DatabaseSchema>,
+  table: SealedRecordTable,
+  userId: string,
+): Promise<number> {
+  const held = await trx
+    .selectFrom(table)
+    .select(({ fn }) => fn.countAll<number>().as('count'))
+    .where('user_id', '=', userId)
+    .executeTakeFirstOrThrow();
+  return Number(held.count);
+}
+
+/**
+ * Removes the account's record `id` of `table` under the secrets index's next
+ * version, with the deliveries that version carries. Throws `missing()` when
+ * the account holds no such record.
+ */
+export async function removeSealedRecord(
+  trx: Transaction<DatabaseSchema>,
+  removal: {
+    readonly browser: WritingBrowser;
+    readonly table: SealedRecordTable;
+    readonly id: string;
+    readonly index: SignedSecretsIndex;
+    readonly deliveries: readonly SecretDelivery[];
+    readonly nowMs: number;
+    readonly missing: () => Error;
+  },
+): Promise<void> {
+  const { browser, deliveries, nowMs } = removal;
+  const epoch = await writeSecretsIndex(trx, browser, removal.index, nowMs);
+  const removed = await trx
+    .deleteFrom(removal.table)
+    .where('id', '=', removal.id)
+    .where('user_id', '=', browser.userId)
+    .executeTakeFirst();
+  if (Number(removed.numDeletedRows) !== 1) throw removal.missing();
+  await writeDeliveries(trx, browser, deliveries, epoch, nowMs);
+}

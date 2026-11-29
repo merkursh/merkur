@@ -20,7 +20,6 @@
   "apps/server/src/http/routes/telemetry-routes.ts": 14,
   "apps/server/src/http/web-ui.ts": 1,
   "apps/server/src/services/daemon-control-service.ts": 8,
-  "apps/server/src/services/push-notification-service.ts": 2,
   "apps/server/src/services/realtime-coordination-service.ts": 3,
   "apps/server/src/services/session-issuance-service.ts": 2,
   "apps/site/server/site-server.ts": 1,
@@ -144,6 +143,5 @@
   "tests/e2e/terminal-touch-matrix.e2e.ts": 1,
   "tests/e2e/terminal-touch.e2e.ts": 5,
   "tests/e2e/terminal.e2e.ts": 6,
-  "tests/e2e/transport-latency.e2e.ts": 4,
-  "tests/e2e/tui-headless.e2e.ts": 2
+  "tests/e2e/transport-latency.e2e.ts": 4
 }

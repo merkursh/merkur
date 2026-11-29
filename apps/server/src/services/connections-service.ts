@@ -8,14 +8,14 @@ import {
   type ConnectorJobMessagesResponse,
   type ConnectorJobStartedResponse,
   MAX_CONNECTIONS,
-  type SignedSecretsIndex,
   type SecretDelivery,
+  type SignedSecretsIndex,
 } from '@merkur/shared/api-schema';
 import { Clock, Context, Data, Effect, Layer, Result } from 'effect';
 import { type ExpressionBuilder, type Kysely, sql, type Transaction } from 'kysely';
 
 import { DatabaseService } from '../db/client';
-import { tryDatabaseTransactionPromise, withDatabaseTransaction } from '../db/transaction';
+import { promiseTransactions } from '../db/transaction';
 import type { DatabaseSchema } from '../db/types';
 import { type Logger, logWithLoggerEffect } from '../logger';
 import {
@@ -31,7 +31,9 @@ import { type InfrastructureError, infrastructureError } from './errors';
 import { PushNotificationServiceTag } from './push-notification-service';
 import { RedisServiceTag } from './redis-service';
 import {
+  countHeldRecords,
   isSecretDeliveryError,
+  removeSealedRecord,
   SECRETS_INDEX_COLUMNS,
   type SecretDeliveryError,
   storedSecretsIndex,
@@ -344,16 +346,7 @@ export function createConnectionsService(
 ): ConnectionsService {
   const { boxHosts } = dependencies;
 
-  const transaction = <A>(
-    operation: string,
-    work: (trx: Transaction<DatabaseSchema>) => Promise<A>,
-  ) =>
-    withDatabaseTransaction(db, (trx) =>
-      tryDatabaseTransactionPromise({
-        try: () => work(trx),
-        catch: domainOrInfrastructure(operation),
-      }),
-    );
+  const transaction = promiseTransactions(db, domainOrInfrastructure);
 
   const query = <A>(operation: string, run: () => Promise<A>) =>
     Effect.tryPromise({ try: run, catch: infrastructureError('connections', operation) });
@@ -473,12 +466,7 @@ export function createConnectionsService(
       yield* transaction('create', async (trx) => {
         await requirePools(trx, userId);
         const epoch = await writeSecretsIndex(trx, browser, index, now);
-        const held = await trx
-          .selectFrom('connections')
-          .select(({ fn }) => fn.countAll<number>().as('count'))
-          .where('user_id', '=', userId)
-          .executeTakeFirstOrThrow();
-        if (Number(held.count) >= MAX_CONNECTIONS) {
+        if ((await countHeldRecords(trx, 'connections', userId)) >= MAX_CONNECTIONS) {
           throw new ConnectionLimitError({ limit: MAX_CONNECTIONS });
         }
         const taken = await trx
@@ -589,21 +577,19 @@ export function createConnectionsService(
       index: SignedSecretsIndex,
       deliveries: readonly SecretDelivery[],
     ) {
-      const { userId } = browser;
-      const now = yield* Clock.currentTimeMillis;
-      yield* transaction('remove', async (trx) => {
-        const epoch = await writeSecretsIndex(trx, browser, index, now);
-        const removed = await trx
-          .deleteFrom('connections')
-          .where('id', '=', connectionId)
-          .where('user_id', '=', userId)
-          .executeTakeFirst();
-        if (Number(removed.numDeletedRows) !== 1) {
-          throw new ConnectionNotFoundError({ connectionId });
-        }
-        await writeDeliveries(trx, browser, deliveries, epoch, now);
-      });
-      yield* changed(userId, deliveries);
+      const nowMs = yield* Clock.currentTimeMillis;
+      yield* transaction('remove', (trx) =>
+        removeSealedRecord(trx, {
+          browser,
+          table: 'connections',
+          id: connectionId,
+          index,
+          deliveries,
+          nowMs,
+          missing: () => new ConnectionNotFoundError({ connectionId }),
+        }),
+      );
+      yield* changed(browser.userId, deliveries);
     }),
 
     reserveJob: Effect.fn('ConnectionsService.reserveJob')(function* (

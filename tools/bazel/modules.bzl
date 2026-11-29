@@ -662,6 +662,7 @@ MODULES = {
         "scripts/account-privilege.ts": [
             "//packages/shared:src/e2e-wasm-bun.ts.module",
             ":package.json.module",
+            ":scripts/script-options.ts.module",
             ":scripts/tsconfig.json.module",
             ":src/db/client.ts.module",
         ],
@@ -688,9 +689,14 @@ MODULES = {
         "scripts/database-backup.ts": [
             "//packages/shared:src/e2e-wasm-bun.ts.module",
             ":package.json.module",
+            ":scripts/script-options.ts.module",
             ":scripts/tsconfig.json.module",
             ":src/db/client.ts.module",
             ":src/db/migrate.ts.module",
+        ],
+        "scripts/script-options.ts": [
+            ":package.json.module",
+            ":scripts/tsconfig.json.module",
         ],
         "scripts/session-start-benchmark-artifact.test.ts": [
             ":package.json.module",
@@ -3630,6 +3636,10 @@ MODULES = {
             ":src/lib/visual-viewport.ts.module",
             ":tsconfig.json.module",
         ],
+        "src/components/PrefActionRow.tsx": [
+            ":package.json.module",
+            ":tsconfig.json.module",
+        ],
         "src/components/request-toast.ts": [
             "//apps/web:node_modules/motion",
             "//apps/web:node_modules/solid-js",
@@ -4400,6 +4410,7 @@ MODULES = {
             ":src/components/BusyLabel.tsx.module",
             ":src/components/HoldButton.tsx.module",
             ":src/components/MessageSlot.tsx.module",
+            ":src/components/PrefActionRow.tsx.module",
             ":src/components/view-visibility.ts.module",
             ":src/lib/aria.ts.module",
             ":src/lib/submission.ts.module",
@@ -4438,6 +4449,7 @@ MODULES = {
             ":src/components/BusyLabel.tsx.module",
             ":src/components/HoldButton.tsx.module",
             ":src/components/MessageSlot.tsx.module",
+            ":src/components/PrefActionRow.tsx.module",
             ":src/components/view-visibility.ts.module",
             ":src/lib/aria.ts.module",
             ":src/lib/submission.ts.module",
@@ -5949,6 +5961,7 @@ MODULES = {
             ":src/components/OpenUrlToast.tsx.module",
             ":src/components/OverlayHost.tsx.module",
             ":src/components/PhaseHost.tsx.module",
+            ":src/components/PrefActionRow.tsx.module",
             ":src/components/Sheet.tsx.module",
             ":src/components/StatusGlyph.tsx.module",
             ":src/components/SwUpdateBanner.tsx.module",
@@ -10604,6 +10617,7 @@ TYPE_INPUTS = {
             "src/components/OpenUrlToast.tsx",
             "src/components/OverlayHost.tsx",
             "src/components/PhaseHost.tsx",
+            "src/components/PrefActionRow.tsx",
             "src/components/Sheet.tsx",
             "src/components/StatusGlyph.tsx",
             "src/components/SwUpdateBanner.tsx",
@@ -12441,6 +12455,7 @@ TYPE_INPUTS = {
             "e2e/fixtures/harness-ports.test.ts",
             "e2e/fixtures/harness-ports.ts",
             "e2e/fixtures/headless-client.ts",
+            "e2e/fixtures/interactive-client.ts",
             "e2e/fixtures/native-display-boundaries.test.ts",
             "e2e/fixtures/native-display-boundaries.ts",
             "e2e/fixtures/native-network-namespace.test.ts",

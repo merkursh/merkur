@@ -357,16 +357,7 @@ export const createPushNotificationService = Effect.fnUntraced(function* (
           occurredAt: input.occurredAt,
         });
 
-        yield* Effect.forEach(
-          subscriptions,
-          (subscription) =>
-            sendPushNotificationEffect(vapid, subscription, payload).pipe(
-              Effect.catch((error: InfrastructureError) =>
-                handlePushSendErrorEffect(input.userId, subscription.endpoint, error),
-              ),
-            ),
-          { concurrency: PUSH_SEND_CONCURRENCY, discard: true },
-        );
+        yield* sendToSubscriptions(vapid, input.userId, subscriptions, payload);
       });
     },
 
@@ -386,16 +377,7 @@ export const createPushNotificationService = Effect.fnUntraced(function* (
         tag: `connection-renewal:${input.provider}`,
         occurredAt: now,
       });
-      yield* Effect.forEach(
-        subscriptions,
-        (subscription) =>
-          sendPushNotificationEffect(vapid, subscription, payload).pipe(
-            Effect.catch((error: InfrastructureError) =>
-              handlePushSendErrorEffect(input.userId, subscription.endpoint, error),
-            ),
-          ),
-        { concurrency: PUSH_SEND_CONCURRENCY, discard: true },
-      );
+      yield* sendToSubscriptions(vapid, input.userId, subscriptions, payload);
     }),
 
     notifyFailedSignIn: Effect.fnUntraced(function* (input: FailedSignInNotification) {
@@ -442,16 +424,7 @@ export const createPushNotificationService = Effect.fnUntraced(function* (
       occurredAt: input.occurredAt,
     });
 
-    yield* Effect.forEach(
-      subscriptions,
-      (subscription) =>
-        sendPushNotificationEffect(vapid, subscription, payload).pipe(
-          Effect.catch((error: InfrastructureError) =>
-            handlePushSendErrorEffect(input.userId, subscription.endpoint, error),
-          ),
-        ),
-      { concurrency: PUSH_SEND_CONCURRENCY, discard: true },
-    );
+    yield* sendToSubscriptions(vapid, input.userId, subscriptions, payload);
   });
   yield* Effect.forever(
     Effect.gen(function* () {
@@ -484,6 +457,29 @@ export const createPushNotificationService = Effect.fnUntraced(function* (
       .where('browser_delegations.revoked_at', 'is', null)
       .where('browser_delegations.expires_at', '>', now)
       .execute();
+  }
+
+  /** Sends `payload` to each subscription, forgetting those the push service says are gone. */
+  function sendToSubscriptions(
+    vapid: VapidSigner,
+    userId: string,
+    subscriptions: readonly {
+      readonly endpoint: string;
+      readonly p256dh: string;
+      readonly auth: string;
+    }[],
+    payload: string,
+  ): Effect.Effect<void, InfrastructureError> {
+    return Effect.forEach(
+      subscriptions,
+      (subscription) =>
+        sendPushNotificationEffect(vapid, subscription, payload).pipe(
+          Effect.catch((error: InfrastructureError) =>
+            handlePushSendErrorEffect(userId, subscription.endpoint, error),
+          ),
+        ),
+      { concurrency: PUSH_SEND_CONCURRENCY, discard: true },
+    );
   }
 
   function handlePushSendErrorEffect(

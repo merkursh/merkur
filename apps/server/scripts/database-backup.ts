@@ -26,6 +26,7 @@ import type { InValue } from '@libsql/client';
 import { createDatabaseClient } from '../src/db/client';
 import { createMigratedKyselyDatabase } from '../src/db/migrate';
 import type { DatabaseSchema } from '../src/db/types';
+import { parseOptions, required } from './script-options';
 
 /**
  * Every table, ordered so a row's parents load before it does. Restoring walks
@@ -227,25 +228,6 @@ function assertPortable(table: string, column: string, value: unknown): InValue 
     return value;
   }
   throw new Error(`${table}.${column} holds a value this dump format cannot carry`);
-}
-
-function parseOptions(argv: readonly string[]): Map<string, string> {
-  const options = new Map<string, string>();
-  for (let index = 0; index < argv.length; index += 2) {
-    const key = argv[index];
-    const value = argv[index + 1];
-    if (key === undefined || !key.startsWith('--') || value === undefined) {
-      throw new Error(`malformed option near ${key ?? 'end of arguments'}`);
-    }
-    options.set(key.slice(2), value);
-  }
-  return options;
-}
-
-function required(options: Map<string, string>, name: string): string {
-  const value = options.get(name);
-  if (value === undefined) throw new Error(`--${name} is required`);
-  return value;
 }
 
 /** Keeps a credential embedded in a URL out of the log this prints. */

@@ -62,6 +62,20 @@ export function tryDatabaseTransactionPromise<A, E>(options: {
   });
 }
 
+/**
+ * A service's transaction runner: each named operation's work is one promise,
+ * and what it rejects with is mapped by `mapError(operation)`.
+ */
+export function promiseTransactions<E>(
+  db: Kysely<DatabaseSchema>,
+  mapError: (operation: string) => (cause: unknown) => E,
+) {
+  return <A>(operation: string, work: (trx: DbTransaction) => PromiseLike<A>) =>
+    withDatabaseTransaction(db, (trx) =>
+      tryDatabaseTransactionPromise({ try: () => work(trx), catch: mapError(operation) }),
+    );
+}
+
 export function withDatabaseTransaction<A, E>(
   db: Kysely<DatabaseSchema>,
   use: (trx: DbTransaction) => Effect.Effect<A, E>,

@@ -22,7 +22,7 @@ import {
 } from '../api';
 import type { ActiveBrowserAccount } from '../auth/account-workflow';
 import { loadSecretVaultKey } from '../auth/delegation-vault';
-import { decodeBase64Url, decodeBase64UrlExact, encodeBase64Url } from '../auth/encoding';
+import { encodeBase64Url } from '../auth/encoding';
 import { isApiError } from '../lib/api-error';
 import { loadE2eWasmModule } from '../lib/e2e-wasm-module';
 import { readForAccount, screenLifetime } from '../lib/skeleton-hold';
@@ -38,7 +38,12 @@ import {
   waitingBoxes,
   withDeliverySigner,
 } from './box-deliveries';
-import { boxConnectionsOf, type OpenedConnection, openConnection } from './connection-records';
+import {
+  boxConnectionsOf,
+  type OpenedConnection,
+  openConnection,
+  openSealedRecord,
+} from './connection-records';
 import {
   addableBoxes,
   type IndexedBox,
@@ -226,24 +231,13 @@ async function openProfile(
   userId: string,
   record: SecretProfileRecord,
 ): Promise<SecretProfile | null> {
-  let plaintext: Uint8Array;
-  try {
-    plaintext = new Uint8Array(
-      await crypto.subtle.decrypt(
-        {
-          name: 'AES-GCM',
-          iv: decodeBase64UrlExact(record.nonce, AES_NONCE_BYTES, 'profile nonce'),
-          additionalData: profileAad(userId, record.id, record.version),
-        },
-        key,
-        decodeBase64Url(record.ciphertext),
-      ),
-    );
-  } catch (error) {
-    // Another key, or a record moved to another id or version: it does not open.
-    if (error instanceof DOMException && error.name === 'OperationError') return null;
-    throw error;
-  }
+  const plaintext = await openSealedRecord(
+    key,
+    record,
+    profileAad(userId, record.id, record.version),
+    'profile nonce',
+  );
+  if (plaintext === null) return null;
   try {
     const parsed = parseJsonBytes(plaintext);
     if (parsed === null || !isSecretProfileContent(parsed.value)) return null;
@@ -475,6 +469,27 @@ class WriteRefused extends Error {
 }
 
 /**
+ * Seals `changed` and the index `index` becomes with them, and writes both: a
+ * write of profiles and index alone, with no deliveries.
+ */
+async function writeProfilesAndIndex(
+  source: Pick<SecretProfilesSource, 'authorize'>,
+  key: CryptoKey,
+  userId: string,
+  index: SecretsIndex,
+  changed: readonly SecretProfile[],
+  signIndex: IndexSigner,
+  signal: AbortSignal,
+): Promise<void> {
+  const next = changed.length === 0 ? index : withProfiles(index, changed);
+  const sealedIndex = signIndex(await sealSecretsIndex(key, userId, next));
+  const profiles = await Promise.all(changed.map((profile) => sealProfile(key, userId, profile)));
+  await source.authorize(signal, (token) =>
+    writeSecretProfiles(token, profiles, sealedIndex, [], signal),
+  );
+}
+
+/**
  * Reads afresh and runs `write` from a state it may write from: the vault key
  * opens the index, which is whole and no older than one seen here. Read and
  * sealed again when another browser wrote first.
@@ -589,14 +604,7 @@ export async function addLinkedBox(
               },
             ];
       if (listed === index && changed.length === 0) return;
-      const next = changed.length === 0 ? listed : withProfiles(listed, changed);
-      const sealedIndex = signIndex(await sealSecretsIndex(key, state.userId, next));
-      const profiles = await Promise.all(
-        changed.map((profile) => sealProfile(key, state.userId, profile)),
-      );
-      await source.authorize(signal, (token) =>
-        writeSecretProfiles(token, profiles, sealedIndex, [], signal),
-      );
+      await writeProfilesAndIndex(source, key, state.userId, listed, changed, signIndex, signal);
     },
   );
 }
@@ -642,13 +650,14 @@ export async function removeBoxFromProfiles(
           done = true;
           return;
         }
-        const next = changed.length === 0 ? unlisted : withProfiles(unlisted, changed);
-        const sealedIndex = signIndex(await sealSecretsIndex(key, state.userId, next));
-        const profiles = await Promise.all(
-          changed.map((profile) => sealProfile(key, state.userId, profile)),
-        );
-        await source.authorize(signal, (token) =>
-          writeSecretProfiles(token, profiles, sealedIndex, [], signal),
+        await writeProfilesAndIndex(
+          source,
+          key,
+          state.userId,
+          unlisted,
+          changed,
+          signIndex,
+          signal,
         );
       },
     );

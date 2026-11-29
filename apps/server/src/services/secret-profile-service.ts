@@ -1,22 +1,24 @@
 import {
   MAX_SECRET_PROFILES,
-  type SignedSecretsIndex,
   type SecretBox,
   type SecretDelivery,
   type SecretProfileListResponse,
+  type SignedSecretsIndex,
 } from '@merkur/shared/api-schema';
 import { Clock, Context, Data, Effect, Layer } from 'effect';
-import type { Kysely, Transaction } from 'kysely';
+import type { Kysely } from 'kysely';
 
 import { DatabaseService } from '../db/client';
-import { tryDatabaseTransactionPromise, withDatabaseTransaction } from '../db/transaction';
+import { promiseTransactions } from '../db/transaction';
 import type { DatabaseSchema } from '../db/types';
 import { publishSecretsChanged } from './browser-session-presence';
 import { DaemonControlServiceTag } from './daemon-control-service';
 import { type InfrastructureError, infrastructureError } from './errors';
 import { RedisServiceTag } from './redis-service';
 import {
+  countHeldRecords,
   isSecretDeliveryError,
+  removeSealedRecord,
   SECRETS_INDEX_COLUMNS,
   type SecretDeliveryError,
   storedSecretsIndex,
@@ -160,16 +162,7 @@ export function createSecretProfileService(
   db: Kysely<DatabaseSchema>,
   dependencies: Dependencies,
 ): SecretProfileService {
-  const transaction = <A>(
-    operation: string,
-    work: (trx: Transaction<DatabaseSchema>) => Promise<A>,
-  ) =>
-    withDatabaseTransaction(db, (trx) =>
-      tryDatabaseTransactionPromise({
-        try: () => work(trx),
-        catch: domainOrInfrastructure(operation),
-      }),
-    );
+  const transaction = promiseTransactions(db, domainOrInfrastructure);
 
   return {
     list: Effect.fn('SecretProfileService.list')(function* (browser: WritingBrowser) {
@@ -275,12 +268,7 @@ export function createSecretProfileService(
       const now = yield* Clock.currentTimeMillis;
       yield* transaction('create', async (trx) => {
         await writeSecretsIndex(trx, browser, index, now);
-        const held = await trx
-          .selectFrom('secret_profiles')
-          .select(({ fn }) => fn.countAll<number>().as('count'))
-          .where('user_id', '=', userId)
-          .executeTakeFirstOrThrow();
-        if (Number(held.count) >= MAX_SECRET_PROFILES) {
+        if ((await countHeldRecords(trx, 'secret_profiles', userId)) >= MAX_SECRET_PROFILES) {
           throw new SecretProfileLimitError({ limit: MAX_SECRET_PROFILES });
         }
         const taken = await trx
@@ -357,19 +345,18 @@ export function createSecretProfileService(
       deliveries: readonly SecretDelivery[],
     ) {
       const { userId } = browser;
-      const now = yield* Clock.currentTimeMillis;
-      yield* transaction('remove', async (trx) => {
-        const epoch = await writeSecretsIndex(trx, browser, index, now);
-        const removed = await trx
-          .deleteFrom('secret_profiles')
-          .where('id', '=', profileId)
-          .where('user_id', '=', userId)
-          .executeTakeFirst();
-        if (Number(removed.numDeletedRows) !== 1) {
-          throw new SecretProfileNotFoundError({ profileId });
-        }
-        await writeDeliveries(trx, browser, deliveries, epoch, now);
-      });
+      const nowMs = yield* Clock.currentTimeMillis;
+      yield* transaction('remove', (trx) =>
+        removeSealedRecord(trx, {
+          browser,
+          table: 'secret_profiles',
+          id: profileId,
+          index,
+          deliveries,
+          nowMs,
+          missing: () => new SecretProfileNotFoundError({ profileId }),
+        }),
+      );
       if (deliveries.length > 0) yield* dependencies.deliveriesChanged(userId);
       yield* dependencies.profilesChanged(userId);
     }),

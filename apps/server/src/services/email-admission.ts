@@ -1,5 +1,3 @@
-import { resolve4, resolve6, resolveMx } from 'node:dns/promises';
-
 import { disposableEmailBlocklistSet } from 'disposable-email-domains-js';
 import fakefilter from 'fakefilter/dist/json/data.json';
 import type { Kysely } from 'kysely';
@@ -81,65 +79,4 @@ export async function suspendedMailboxTaken(
     .where('suspended_at', 'is not', null)
     .execute();
   return suspended.some((row) => canonicalMailbox(row.username) === mailbox);
-}
-
-/** The DNS questions `domainTakesMail` asks, in the shape `node:dns/promises` answers them. */
-export interface MailResolver {
-  readonly resolveMx: (name: string) => Promise<readonly { readonly exchange: string }[]>;
-  readonly resolve4: (name: string) => Promise<readonly string[]>;
-  readonly resolve6: (name: string) => Promise<readonly string[]>;
-}
-
-/** The resolver the server process is configured with. */
-export const SYSTEM_MAIL_RESOLVER: MailResolver = { resolveMx, resolve4, resolve6 };
-
-/**
- * What a query is refused with when the name holds no record of the type asked
- * for, or does not exist. Bun reports both as `ENOTFOUND`; c-ares names the
- * first `ENODATA`.
- */
-const NO_RECORD_CODES: ReadonlySet<unknown> = new Set(['ENOTFOUND', 'ENODATA']);
-
-async function records<Row>(answer: Promise<readonly Row[]>): Promise<readonly Row[]> {
-  try {
-    return await answer;
-  } catch (error) {
-    const code =
-      typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined;
-    if (NO_RECORD_CODES.has(code)) return [];
-    // The resolver's own message names the domain, which is half of an address
-    // and must not reach a log. Only its code is passed on.
-    throw new Error(`mail lookup got no answer: ${typeof code === 'string' ? code : 'unknown'}`);
-  }
-}
-
-/**
- * Whether the address's domain has anywhere for mail to go, read from the DNS
- * as a sending server reads it (RFC 5321 section 5.1): its MX records, or with
- * none of those its own address records. A domain whose only MX is the null MX
- * (RFC 7505) says it takes no mail, and a domain with neither MX nor address,
- * which a name that does not exist is, has nowhere to deliver.
- *
- * It is the check for an address no code is mailed to, and it settles the
- * domain, never the mailbox: only a delivered message proves that one.
- *
- * Rejects when the resolver gives no answer (a timeout, a refused or failed
- * query). That says nothing about the domain, so a caller must not read it as
- * either verdict. The rejection carries the resolver's code and never the name
- * that was asked for.
- *
- * Takes an address `normalizeAccountIdentifier` already accepted.
- */
-export async function domainTakesMail(resolver: MailResolver, address: string): Promise<boolean> {
-  // Absolute, so the resolver never tries its search list on the name.
-  const name = `${address.slice(address.lastIndexOf('@') + 1)}.`;
-  const exchanges = await records(resolver.resolveMx(name));
-  if (exchanges.length > 0) {
-    return exchanges.some(({ exchange }) => exchange !== '' && exchange !== '.');
-  }
-  const [v4, v6] = await Promise.all([
-    records(resolver.resolve4(name)),
-    records(resolver.resolve6(name)),
-  ]);
-  return v4.length > 0 || v6.length > 0;
 }

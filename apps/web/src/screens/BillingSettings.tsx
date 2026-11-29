@@ -20,6 +20,7 @@ import {
 import BusyLabel from '../components/BusyLabel';
 import HoldButton from '../components/HoldButton';
 import MessageSlot from '../components/MessageSlot';
+import PrefActionRow from '../components/PrefActionRow';
 import { useViewShown } from '../components/view-visibility';
 import { ariaBool } from '../lib/aria';
 import { createSubmission, DONE, refused } from '../lib/submission';
@@ -226,14 +227,10 @@ const BillingSettings: Component<Props> = (props) => {
             <section class="flex flex-col gap-[10px]">
               <h2 class="eyebrow">Payments</h2>
               <div class="pref-group">
-                <div class="pref-row items-center">
-                  <div class="min-w-0 flex-1">
-                    <p class="text-[14px] font-medium leading-5 text-ink">Manage billing</p>
-                    <p class="text-[11.5px] leading-[1.5] text-meta">
-                      Invoices, the payment method and cancelling, on Paddle, which sells Merkur as
-                      merchant of record.
-                    </p>
-                  </div>
+                <PrefActionRow
+                  title="Manage billing"
+                  detail="Invoices, the payment method and cancelling, on Paddle, which sells Merkur as merchant of record."
+                >
                   <button
                     type="button"
                     class="btn-ghost btn-sm shrink-0"
@@ -242,7 +239,7 @@ const BillingSettings: Component<Props> = (props) => {
                   >
                     Open
                   </button>
-                </div>
+                </PrefActionRow>
                 <Show when={view().refund}>
                   {(refund) => (
                     <div class="pref-row items-center">

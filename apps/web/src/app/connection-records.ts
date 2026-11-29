@@ -139,6 +139,35 @@ export async function sealConnection(
 }
 
 /**
+ * A sealed record's plaintext, or null when it does not open under `key` with
+ * `additionalData`: another key, or a record moved to another id or version.
+ * The caller wipes the plaintext.
+ */
+export async function openSealedRecord(
+  key: CryptoKey,
+  record: { readonly nonce: string; readonly ciphertext: string },
+  additionalData: BufferSource,
+  nonceLabel: string,
+): Promise<Uint8Array | null> {
+  try {
+    return new Uint8Array(
+      await crypto.subtle.decrypt(
+        {
+          name: 'AES-GCM',
+          iv: decodeBase64UrlExact(record.nonce, AES_NONCE_BYTES, nonceLabel),
+          additionalData,
+        },
+        key,
+        decodeBase64Url(record.ciphertext),
+      ),
+    );
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'OperationError') return null;
+    throw error;
+  }
+}
+
+/**
  * Opens `record`, or null when it does not open under `key` as the connection
  * and version it is listed as, or holds anything but its provider's secret.
  */
@@ -147,24 +176,13 @@ export async function openConnection(
   userId: string,
   record: ConnectionRecord,
 ): Promise<ConnectionSecret | null> {
-  let plaintext: Uint8Array;
-  try {
-    plaintext = new Uint8Array(
-      await crypto.subtle.decrypt(
-        {
-          name: 'AES-GCM',
-          iv: decodeBase64UrlExact(record.nonce, AES_NONCE_BYTES, 'connection nonce'),
-          additionalData: connectionAad(userId, record.id, record.version),
-        },
-        key,
-        decodeBase64Url(record.ciphertext),
-      ),
-    );
-  } catch (error) {
-    // Another key, or a record moved to another id or version: it does not open.
-    if (error instanceof DOMException && error.name === 'OperationError') return null;
-    throw error;
-  }
+  const plaintext = await openSealedRecord(
+    key,
+    record,
+    connectionAad(userId, record.id, record.version),
+    'connection nonce',
+  );
+  if (plaintext === null) return null;
   try {
     return connectionSecretOf(record.provider, plaintext);
   } finally {

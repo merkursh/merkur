@@ -1,37 +1,16 @@
-import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { validateDaemonConfig } from '@merkur/config';
-import { bazelTool } from '../../scripts/bazel-tool';
-import { E2E_OPAQUE_PUBLIC_KEY } from '../../scripts/e2e-opaque-pin';
 import { nativeProgram } from '../../scripts/native-artifacts';
-import { test as daemonTest, expect } from './fixtures/daemon-process';
 import {
-  finishClientFixture,
   floodAndSee,
   type HeadlessEvent,
+  ownsGeometry,
   presentedScreen,
   typeAndObserve,
   withHeadlessClient,
 } from './fixtures/headless-client';
-
-// Build the PTY driver (`merkur-tui`'s `interactive_live` test) outside the live-session
-// deadline; Bazel's cache makes an unchanged one free.
-const test = daemonTest.extend<{ interactiveClientBinary: string }>({
-  interactiveClientBinary: [
-    // biome-ignore lint/correctness/noEmptyPattern: Playwright requires destructured fixture dependencies.
-    async ({}, use) => {
-      await use(
-        bazelTool(
-          'interactive_live',
-          '//apps/tui:interactive_live',
-          path.resolve(__dirname, '../..'),
-        ),
-      );
-    },
-    { timeout: 600_000 },
-  ],
-});
+import { expect, runInteractiveDriver, test } from './fixtures/interactive-client';
 
 /**
  * The native client signs in with the password the browser registered, has
@@ -210,7 +189,7 @@ test('the headless client fetches and verifies the tiles of an image the shell s
   baseURL,
 }) => {
   await withHeadlessClient(linkedDaemon, baseURL, async (client) => {
-    await client.next((event) => event.event === 'geometry' && event.status === 'Owner', 15_000);
+    await ownsGeometry(client);
     client.child.stdin.write(
       "printf '\\033_Ga=T,f=24,s=2,v=2,c=4,r=2;////////////////\\033\\\\'\n",
     );
@@ -233,7 +212,7 @@ test('the headless client plays an animation on the daemon clock', async ({
   baseURL,
 }) => {
   await withHeadlessClient(linkedDaemon, baseURL, async (client) => {
-    await client.next((event) => event.event === 'geometry' && event.status === 'Owner', 15_000);
+    await ownsGeometry(client);
     const apc = (control: string, payload = '') => `\\033_G${control};${payload}\\033\\\\`;
     const commands = [
       apc('a=T,q=2,i=9,f=24,s=2,v=2,c=4,r=2', '////////////////'),
@@ -275,47 +254,26 @@ test('the interactive client signs in, follows output and resizes its machine', 
   const binaries =
     baseline === undefined ? [current] : [baseline, current, baseline, current, baseline, current];
   for (const binary of binaries) {
-    const child = spawn(
-      interactiveClientBinary,
-      ['--ignored', '--exact', 'authenticated_interactive_session', '--nocapture'],
-      {
-        cwd: root,
-        env: {
-          ...process.env,
-          MERKUR_TUI_TEST_BIN: binary,
-          MERKUR_TUI_TEST_ORIGIN: new URL(baseURL ?? '').origin,
-          MERKUR_TUI_TEST_PIN: E2E_OPAQUE_PUBLIC_KEY,
-          MERKUR_TUI_TEST_USERNAME: linkedDaemon.username,
-          MERKUR_TUI_TEST_MACHINE: linkedDaemon.daemonId,
-        },
-        stdio: ['pipe', 'pipe', 'pipe'],
-      },
-    );
-    const logs: string[] = [];
-    child.stdout.on('data', (chunk: Buffer) => logs.push(chunk.toString()));
-    child.stderr.on('data', (chunk: Buffer) => logs.push(chunk.toString()));
-    try {
-      const exited = new Promise<number | null>((resolve, reject) => {
-        child.once('error', reject);
-        child.once('exit', resolve);
+    const output = await runInteractiveDriver({
+      driver: interactiveClientBinary,
+      name: 'authenticated_interactive_session',
+      program: binary,
+      machine: linkedDaemon,
+      baseURL,
+      logName: 'interactive-client.log',
+    });
+    for (const line of output.split('\n')) {
+      if (
+        !line.startsWith('{"benchmark":') &&
+        !line.includes('"benchmark":"tui-authoritative-echo"')
+      )
+        continue;
+      const report: unknown = JSON.parse(line);
+      process.stdout.write(`${JSON.stringify(report)}\n`);
+      await test.info().attach('tui-authoritative-echo.json', {
+        body: JSON.stringify(report),
+        contentType: 'application/json',
       });
-      child.stdin.end(`${linkedDaemon.password}\n`);
-      expect(await exited, logs.join('')).toBe(0);
-      for (const line of logs.join('').split('\n')) {
-        if (
-          !line.startsWith('{"benchmark":') &&
-          !line.includes('"benchmark":"tui-authoritative-echo"')
-        )
-          continue;
-        const report: unknown = JSON.parse(line);
-        process.stdout.write(`${JSON.stringify(report)}\n`);
-        await test.info().attach('tui-authoritative-echo.json', {
-          body: JSON.stringify(report),
-          contentType: 'application/json',
-        });
-      }
-    } finally {
-      await finishClientFixture(child, 'interactive-client.log', logs.join(''));
     }
   }
 });

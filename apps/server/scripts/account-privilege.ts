@@ -19,6 +19,7 @@ import type { Kysely } from 'kysely';
 
 import { createDatabase } from '../src/db/client';
 import type { DatabaseSchema } from '../src/db/types';
+import { parseOptions, required } from './script-options';
 
 /** What the tool reports of an account. */
 export interface AccountStanding {
@@ -117,23 +118,4 @@ if (import.meta.main) {
   } finally {
     await db.destroy();
   }
-}
-
-function parseOptions(argv: readonly string[]): Map<string, string> {
-  const options = new Map<string, string>();
-  for (let index = 0; index < argv.length; index += 2) {
-    const key = argv[index];
-    const value = argv[index + 1];
-    if (key === undefined || !key.startsWith('--') || value === undefined) {
-      throw new Error(`malformed option near ${key ?? 'end of arguments'}`);
-    }
-    options.set(key.slice(2), value);
-  }
-  return options;
-}
-
-function required(options: Map<string, string>, name: string): string {
-  const value = options.get(name);
-  if (value === undefined) throw new Error(`--${name} is required`);
-  return value;
 }

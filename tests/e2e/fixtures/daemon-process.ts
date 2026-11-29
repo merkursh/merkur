@@ -88,7 +88,7 @@ interface SpawnedProcess {
   readonly stdoutChunks: string[];
 }
 
-interface LinkedDaemonResources {
+export interface LinkedDaemonResources {
   readonly username: string;
   readonly password: string;
   readonly daemonId: string;
@@ -447,7 +447,7 @@ export async function linkOfflineDaemon(
   };
 }
 
-interface LinkedDaemonFixture {
+export interface LinkedDaemonFixture {
   username: string;
   password: string;
   daemonId: string;
