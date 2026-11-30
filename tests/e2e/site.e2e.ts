@@ -2,7 +2,11 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { type APIResponse, expect, type Page, test } from '@playwright/test';
 
-import { parseSiteManifest, type SiteManifest } from '../../apps/site/server/manifest';
+import {
+  CHECKOUT_ROUTE,
+  parseSiteManifest,
+  type SiteManifest,
+} from '../../apps/site/server/manifest';
 import { RECORDED_PATH, type RecordedRequest, UPSTREAM_ONLY_HEADERS } from './fake-rybbit';
 
 /**
@@ -52,6 +56,11 @@ function manifestPath(manifest: SiteManifest, pattern: RegExp): string {
   return entry.path;
 }
 
+/** The pages a reader or a crawler is pointed at: all but the checkout page. */
+function listedPages(manifest: SiteManifest): string[] {
+  return Object.keys(manifest.routes).filter((route) => route !== CHECKOUT_ROUTE);
+}
+
 /** The fields every response of the site carries, whatever it is. */
 function securityHeaders(manifest: SiteManifest): Record<string, string> {
   const styles = manifest.styleHashes.map((hash) => `'${hash}'`).join(' ');
@@ -64,7 +73,7 @@ function securityHeaders(manifest: SiteManifest): Record<string, string> {
       "img-src 'self'",
       "font-src 'self'",
       `style-src ${styles}`,
-      `form-action ${APP_ORIGIN} 'self'`,
+      "form-action 'none'",
       "base-uri 'none'",
       "frame-ancestors 'none'",
       'upgrade-insecure-requests',
@@ -155,7 +164,7 @@ test.describe('headers', () => {
     const security = securityHeaders(manifest);
     const br = { 'accept-encoding': 'br' };
 
-    for (const page of Object.keys(manifest.routes)) {
+    for (const page of listedPages(manifest)) {
       const response = await request.get(page, { headers: br });
       expect(response.status(), page).toBe(200);
       expectHeaders(response, {
@@ -166,6 +175,15 @@ test.describe('headers', () => {
       });
       expect(response.headers().etag).toMatch(/^"[A-Za-z0-9_-]{22}"$/);
     }
+
+    // The checkout page has its own policy: Paddle's frame, and still no form.
+    const checkout = await request.get(CHECKOUT_ROUTE, { headers: br });
+    expect(checkout.status(), CHECKOUT_ROUTE).toBe(200);
+    const checkoutPolicy = checkout.headers()['content-security-policy'] ?? '';
+    expect(checkoutPolicy).toContain(
+      'frame-src https://buy.paddle.com https://sandbox-buy.paddle.com',
+    );
+    expect(checkoutPolicy).toContain("form-action 'none'");
 
     const identity = await request.get('/', { headers: { 'accept-encoding': 'identity' } });
     expectHeaders(identity, { 'content-encoding': undefined, 'cache-control': REVALIDATED });
@@ -243,7 +261,7 @@ test.describe('what a crawler reads', () => {
       (match) => match[1],
     );
     expect(listed.sort()).toEqual(
-      Object.keys(manifest.routes)
+      listedPages(manifest)
         .map((route) => `${SITE_ORIGIN}${route}`)
         .sort(),
     );
@@ -273,7 +291,7 @@ test.describe('what a crawler reads', () => {
       match[1]?.startsWith(`${SITE_ORIGIN}/`) ? [match[1]] : [],
     );
     expect(linked.sort()).toEqual(
-      Object.keys(manifest.routes)
+      listedPages(manifest)
         .filter((route) => route !== '/')
         .map((route) => `${SITE_ORIGIN}${route}`)
         .sort(),
@@ -578,9 +596,7 @@ test.describe('analytics', () => {
     expect(ruleSet?.errorType).toBeUndefined();
     // Every page the site has, in the manifest's order, and no address that is not one.
     expect(JSON.parse(ruleSet?.sourceText ?? '')).toEqual({
-      prerender: [
-        { where: { href_matches: Object.keys(readManifest().routes) }, eagerness: 'moderate' },
-      ],
+      prerender: [{ where: { href_matches: listedPages(readManifest()) }, eagerness: 'moderate' }],
     });
 
     // Resting on a link to a route is what asks for it. A browser under automation
