@@ -21,7 +21,7 @@ import { createKeybinds } from '../hooks/createKeybinds';
 import { ariaBool } from '../lib/aria';
 import { focusableWithin } from '../lib/focus-trap';
 import { stepIndex } from '../lib/keybinds';
-import { motionDuration } from '../lib/motion';
+import { motionDuration, prefersReducedMotion } from '../lib/motion';
 import { rovingFocus } from '../lib/roving-focus';
 import type { TelemetryWorkerStats } from '../telemetry-worker-protocol';
 import type { TerminalAppearance } from '../terminal/appearance';
@@ -49,7 +49,6 @@ const TAB_LABEL: Record<SettingsTab, string> = {
   sessions: 'Sessions',
   boxes: 'Boxes',
   connections: 'Connections',
-  secrets: 'Secrets',
   billing: 'Billing',
   account: 'Account',
 };
@@ -64,7 +63,7 @@ interface Props {
   /** Whether this screen's route is the one on show, so its keys are live. */
   readonly keysActive: boolean;
   readonly tab: SettingsTab;
-  /** The tabs this account has: the four, plus Admin for an operator. */
+  /** The tabs this account has, in bar order. */
   readonly tabs: readonly SettingsTab[];
   readonly telemetryConsent: TelemetryConsentState;
   readonly telemetryChoicePending: boolean | null;
@@ -92,7 +91,7 @@ interface Props {
 }
 
 /**
- * One settings screen, four tabs, one way back.
+ * One settings screen, a bar of tabs, one way back.
  *
  * Terminal and Keyboard used to be one long page and Sessions a second screen
  * entirely, so comparing two settings meant leaving one screen and entering
@@ -199,6 +198,7 @@ const SettingsScreen: Component<Props> = (props) => {
   function placeInk(glide: boolean): void {
     const tab = tabbarEl.querySelector<HTMLElement>(`[data-settings-tab="${props.tab}"]`);
     if (tab === null) return;
+    revealTab(tab, glide);
     const target = { x: tab.offsetLeft + 8, scaleX: Math.max(0, tab.offsetWidth - 16) };
     inkMotion?.stop();
     inkMotion = animate(
@@ -206,6 +206,20 @@ const SettingsScreen: Component<Props> = (props) => {
       target,
       glide ? { duration: motionDuration(0.12), ease: OUT_EASE } : { duration: 0 },
     );
+  }
+  /**
+   * On a phone the tabs are wider than the screen and the bar scrolls under a
+   * finger. The chosen tab is brought fully into view, with its neighbour's
+   * edge showing past it, so `h`, `l` and the arrows never select a tab the
+   * reader cannot see and the bar always shows that it goes on.
+   */
+  function revealTab(tab: HTMLElement, glide: boolean): void {
+    const peek = 28;
+    const start = tab.offsetLeft - peek;
+    const end = tab.offsetLeft + tab.offsetWidth + peek - tabbarEl.clientWidth;
+    const left = Math.min(Math.max(tabbarEl.scrollLeft, end), start);
+    if (left === tabbarEl.scrollLeft) return;
+    tabbarEl.scrollTo({ left, behavior: glide && !prefersReducedMotion() ? 'smooth' : 'instant' });
   }
   createEffect(
     () => props.tab,
@@ -216,11 +230,15 @@ const SettingsScreen: Component<Props> = (props) => {
   );
 
   // The tab bar is one Tab stop; the arrows, Home and End move along it and
-  // select as they go, as the tab pattern does.
-  function selectMovedTab(item: HTMLElement): void {
-    const tab = props.tabs.find((candidate) => candidate === item.dataset.settingsTab);
-    if (tab !== undefined) props.onTabChange(tab);
-  }
+  // select as they go, as the tab pattern does. Made here, in the component
+  // body, because it registers its own cleanup.
+  const tabbarRoving = rovingFocus({
+    axis: 'horizontal',
+    onMove(item) {
+      const tab = props.tabs.find((candidate) => candidate === item.dataset.settingsTab);
+      if (tab !== undefined) props.onTabChange(tab);
+    },
+  });
   onSettled(() => {
     const observer = new ResizeObserver(() => placeInk(false));
     for (const tab of tabbarEl.querySelectorAll('[data-settings-tab]')) observer.observe(tab);
@@ -258,10 +276,12 @@ const SettingsScreen: Component<Props> = (props) => {
         <span class="w-[30px] shrink-0" />
       </header>
 
+      {/* ui-allow composite: `tabbarRoving` is `rovingFocus` built in the
+          component body, where it may register its cleanup, and applied here. */}
       <div
         ref={(element) => {
           tabbarEl = element;
-          rovingFocus({ axis: 'horizontal', onMove: selectMovedTab })(element);
+          tabbarRoving(element);
         }}
         class="tabbar"
         role="tablist"
@@ -326,6 +346,7 @@ const SettingsScreen: Component<Props> = (props) => {
           </Match>
 
           <Match when={props.tab === 'boxes'}>
+            <SecretSettings source={props.secretProfiles} />
             <BoxSettings source={props.boxSnapshots} />
           </Match>
 
@@ -334,10 +355,6 @@ const SettingsScreen: Component<Props> = (props) => {
               source={props.connections}
               onOpenBilling={() => props.onTabChange('billing')}
             />
-          </Match>
-
-          <Match when={props.tab === 'secrets'}>
-            <SecretSettings source={props.secretProfiles} />
           </Match>
 
           <Match when={props.tab === 'billing'}>

@@ -15,6 +15,7 @@ import { type BrowserSessionsSource, createBrowserSessions } from '../app/browse
 import type { BrowserSessionRecord } from '../auth/account-api';
 import HoldButton from '../components/HoldButton';
 import MessageSlot from '../components/MessageSlot';
+import { SkeletonRow } from '../components/SettingsSkeleton';
 import StatusGlyph from '../components/StatusGlyph';
 import { useViewShown } from '../components/view-visibility';
 import { createKeybinds } from '../hooks/createKeybinds';
@@ -253,7 +254,7 @@ const SessionSettingsSkeleton: Component = () => (
         Current browser
       </span>
       <div class="pref-group">
-        <SkeletonRow />
+        <SkeletonRow glyph />
       </div>
     </section>
     <section class="skeleton-late flex flex-col gap-2" aria-hidden="true">
@@ -264,8 +265,8 @@ const SessionSettingsSkeleton: Component = () => (
         <span class={`${REVOKE_OTHERS_CLASS} invisible`}>Hold to revoke others</span>
       </div>
       <div class="pref-group">
-        <SkeletonRow />
-        <SkeletonRow dim />
+        <SkeletonRow glyph />
+        <SkeletonRow glyph dim />
       </div>
     </section>
   </>
@@ -281,20 +282,6 @@ const SessionsUnavailable: Component<{ retry(): void }> = (props) => (
     <button type="button" class="btn-ghost btn-sm" onClick={() => props.retry()}>
       Try again
     </button>
-  </div>
-);
-
-const SkeletonRow: Component<{ readonly dim?: boolean }> = (props) => (
-  <div class="session-row pref-row" style={{ opacity: props.dim === true ? '0.55' : '1' }}>
-    <span class="h-3.5 w-3.5 shrink-0 rounded-full bg-white/10" />
-    <span class="min-w-0 flex-1">
-      <span class="relative block h-[1lh] text-[14px] font-medium">
-        <span class="absolute inset-y-[3px] left-0 w-[46%] rounded bg-white/9" />
-      </span>
-      <span class="relative mt-px block h-[1lh] text-[12px]">
-        <span class="absolute inset-y-[2px] left-0 w-[68%] rounded bg-white/5" />
-      </span>
-    </span>
   </div>
 );
 

@@ -1084,7 +1084,7 @@ insert. A subscription entitles while Paddle reports it `active` or `past_due`.
 
 ## Secret Profiles
 
-Settings → Secrets holds secret profiles: named sets of environment variables a box receives.
+Settings → Boxes holds secret profiles: named sets of environment variables a box receives.
 The server stores and relays them and never reads one. The Tamarin theory
 `tools/tamarin/merkur_secret_delivery.spthy` models a box's delivery key, the browser's seal and
 signature, and the daemon's checks (see [Protocol Assurance](#protocol-assurance)).

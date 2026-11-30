@@ -23,7 +23,7 @@ import { type Accessor, createSignal } from 'solid-js';
 export type AppPhase = 'bootstrapping' | 'auth' | 'shell';
 
 /**
- * Settings is one screen with five tabs rather than five screens.
+ * Settings is one screen with tabs rather than a screen per tab.
  *
  * Terminal and Keyboard used to be one long page and Sessions a second, so
  * moving between two settings meant leaving one screen and entering another.
@@ -37,7 +37,6 @@ export type SettingsTab =
   | 'sessions'
   | 'boxes'
   | 'connections'
-  | 'secrets'
   | 'billing'
   | 'account';
 
@@ -47,7 +46,6 @@ export const SETTINGS_TABS: readonly SettingsTab[] = [
   'sessions',
   'boxes',
   'connections',
-  'secrets',
   'billing',
   'account',
 ];

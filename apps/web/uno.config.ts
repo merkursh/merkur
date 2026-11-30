@@ -686,10 +686,18 @@ export default defineConfig({
          * appears. One pixel wide and scaled to the tab, so it moves on
          * transform alone.
          */
+        .tabbar {
+          box-shadow: inset 0 -1px 0 ${COLORS.line1};
+          scrollbar-width: none;
+        }
+        .tabbar::-webkit-scrollbar {
+          display: none;
+        }
+
         .tab-ink {
           position: absolute;
           left: 0;
-          bottom: -1px;
+          bottom: 0;
           width: 1px;
           height: 2px;
           background: ${COLORS.ink};
@@ -923,6 +931,10 @@ export default defineConfig({
       'overflow-hidden rounded-md corner-smooth border border-solid border-line2 bg-panel shadow-lift',
     'pref-row':
       'relative flex w-full items-center gap-3 px-[14px] py-[11px] min-h-[52px] text-left bg-transparent border-none tap-transparent',
+    // A row that is itself the control, opening what it names: tinted under the
+    // pointer, ringed inside the group's edge under the keyboard.
+    'pref-press':
+      'cursor-pointer select-none transition-[background-color] duration-tint hover:bg-raised active:bg-raised motion-reduce:transition-none focusable-inset',
     'pref-name': 'block text-[14px] frame:text-[16px] font-medium text-ink tracking-[-0.01em]',
     'pref-sub': 'block text-[12px] frame:text-[14px] text-meta mt-px',
 
@@ -930,8 +942,12 @@ export default defineConfig({
     // moves, because a tab that grows or fills reads as a button. Ink, not the
     // accent: selection is white on black everywhere in the app, and the
     // accent is kept for the one action on a screen and the live dot.
-    tabbar: 'relative flex shrink-0 gap-[2px] px-2 border-b border-solid border-line1',
-    tab: 'relative px-[10px] pt-[11px] pb-[10px] bg-transparent border-none text-[13px] frame:text-[15px] font-medium tracking-[-0.008em] text-meta cursor-pointer select-none tap-transparent transition-[color] duration-tint hover:text-body motion-reduce:transition-none focusable',
+    // On a phone the tabs are wider than the screen, so the bar scrolls along
+    // its own axis. Scrolling clips both axes, so the rule under the tabs is an
+    // inset shadow the ink is painted over, not a border it would fall outside.
+    tabbar:
+      'relative flex shrink-0 gap-[2px] px-2 overflow-x-auto overflow-y-hidden overscroll-x-contain',
+    tab: 'relative shrink-0 whitespace-nowrap px-[10px] pt-[11px] pb-[10px] bg-transparent border-none text-[13px] frame:text-[15px] font-medium tracking-[-0.008em] text-meta cursor-pointer select-none tap-transparent transition-[color] duration-tint hover:text-body motion-reduce:transition-none focusable',
     'tab-on': 'text-ink',
   },
   rules: [

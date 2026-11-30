@@ -1,10 +1,21 @@
 import type { BoxSize, BoxSnapshot } from '@merkur/shared/api-schema';
-import { type Component, createEffect, createSignal, Errored, For, Loading, Show } from 'solid-js';
+import {
+  type Component,
+  createEffect,
+  createSignal,
+  Errored,
+  For,
+  flush,
+  Loading,
+  Show,
+} from 'solid-js';
 
 import { type BoxSnapshotsSource, createBoxSnapshots } from '../app/box-snapshots';
 import BusyLabel from '../components/BusyLabel';
 import HoldButton from '../components/HoldButton';
 import MessageSlot from '../components/MessageSlot';
+import RowChevron from '../components/RowChevron';
+import { SkeletonSection } from '../components/SettingsSkeleton';
 import { truncatedTooltip } from '../components/truncated';
 import { useViewShown } from '../components/view-visibility';
 import { ariaBool } from '../lib/aria';
@@ -19,12 +30,25 @@ const SIZE_LABEL: Readonly<Record<BoxSize, string>> = {
   large: 'Large',
 };
 
-const NAME_ERROR = 'Use 1 to 48 letters, digits, spaces, dots, dashes or underscores.';
+const NAME_ERROR = 'Use 1–48 letters, digits, spaces, dots, dashes or _.';
 const NAME_TAKEN_ERROR = 'A snapshot already has that name.';
-const LIMIT_ERROR = 'You keep as many snapshots as your plan includes. Delete one first.';
+const LIMIT_ERROR = 'Snapshot limit reached. Delete one first.';
 const SAVE_FAILED_ERROR = 'Unable to save the snapshot.';
 const RENAME_FAILED_ERROR = 'Unable to rename that snapshot.';
 const DELETE_FAILED_ERROR = 'Unable to delete that snapshot.';
+/** The longest `tooLargeError` can be, so the slot reserves it. */
+const TOO_LARGE_RESERVE = 'Needs 100.0 GB; 100.0 GB left. Delete a snapshot first.';
+const ERRORS = [
+  NAME_ERROR,
+  NAME_TAKEN_ERROR,
+  LIMIT_ERROR,
+  SAVE_FAILED_ERROR,
+  RENAME_FAILED_ERROR,
+  DELETE_FAILED_ERROR,
+  TOO_LARGE_RESERVE,
+];
+const ERROR_ID = 'box-snapshots-error';
+const DESCRIPTION = 'A saved disk to start new boxes from, without its sign-ins.';
 
 /** Decimal gigabytes, as storage is sold: one decimal under 100, none above. */
 export function formatGigabytes(bytes: number): string {
@@ -34,7 +58,7 @@ export function formatGigabytes(bytes: number): string {
 }
 
 function tooLargeError(bytes: number, allowedBytes: number): string {
-  return `This snapshot needs ${formatGigabytes(bytes)}; ${formatGigabytes(allowedBytes)} is left. Delete a snapshot to make room.`;
+  return `Needs ${formatGigabytes(bytes)}; ${formatGigabytes(allowedBytes)} left. Delete a snapshot first.`;
 }
 
 function todayName(box: string): string {
@@ -42,13 +66,16 @@ function todayName(box: string): string {
   return `${box}-${day}`.slice(0, 48);
 }
 
+type SaveOutcome = Awaited<ReturnType<ReturnType<typeof createBoxSnapshots>['save']>>;
+
 interface Props {
   readonly source: BoxSnapshotsSource;
 }
 
 /**
- * Snapshots of the account's boxes: what the plan includes, saving one, and
- * the ones kept. Read when the tab first opens and on every return to Settings.
+ * Settings → Boxes, its snapshots half: what the plan includes, saving one,
+ * and the ones kept. Read when the tab first opens and on every return to
+ * Settings.
  */
 const BoxSettings: Component<Props> = (props) => {
   const snapshots = createBoxSnapshots(() => props.source);
@@ -57,6 +84,15 @@ const BoxSettings: Component<Props> = (props) => {
     if (now && before === false) snapshots.refresh();
   });
   const [rowError, setRowError] = createSignal('');
+  const [rowAttempt, setRowAttempt] = createSignal(0);
+  const failRow = (message: string) => {
+    setRowError(message);
+    setRowAttempt((count) => count + 1);
+  };
+  const save = createSubmission(async (deviceId: string, name: string) =>
+    saveAnswer(await snapshots.save(deviceId, name)),
+  );
+  const error = (): string => save.failure() ?? rowError();
 
   return (
     <Errored
@@ -66,40 +102,44 @@ const BoxSettings: Component<Props> = (props) => {
         </p>
       }
     >
-      <Loading fallback={<div class="pref-group h-[148px]" aria-hidden="true" />}>
+      <Loading fallback={<SkeletonSection title="Snapshots" description={DESCRIPTION} rows={2} />}>
         <section class="flex flex-col gap-[10px]">
           <div class="flex items-baseline justify-between gap-2">
             <h2 class="eyebrow">Snapshots</h2>
-            <span class="font-mono text-[12px] tabular-nums text-meta">
+            <span class="font-mono text-[11.5px] tabular-nums text-meta">
               <Allowance allowance={snapshots.list().allowance} />
             </span>
           </div>
-          <SaveSnapshotForm
-            boxes={snapshots.list().boxes}
-            onSave={(deviceId, name) => snapshots.save(deviceId, name)}
-          />
-        </section>
-
-        <section class="flex flex-col gap-[10px]">
+          <MessageSlot
+            id="box-snapshots-description"
+            errorId={ERROR_ID}
+            attempt={save.attempt() + rowAttempt()}
+            error={error()}
+            reserve={ERRORS}
+            class="text-[12.5px] leading-[1.55] text-meta"
+          >
+            {DESCRIPTION}
+          </MessageSlot>
           <Show
-            when={snapshots.list().snapshots.length > 0}
+            when={snapshots.list().boxes.length > 0}
             fallback={
               <p class="text-[12.5px] leading-[1.55] text-meta">
-                No snapshots yet. A snapshot keeps a box's disk as it is, so a new box can start
-                from it.
+                Create a box to save snapshots of it.
               </p>
             }
           >
-            <MessageSlot
-              id="box-snapshots-description"
-              errorId="box-snapshots-error"
-              attempt={0}
-              error={rowError()}
-              reserve={[RENAME_FAILED_ERROR, DELETE_FAILED_ERROR]}
-              class="text-[12.5px] leading-[1.55] text-meta"
-            >
-              New boxes from a snapshot start signed out of Claude Code, Codex and GitHub.
-            </MessageSlot>
+            <SaveSnapshotForm
+              boxes={snapshots.list().boxes}
+              pending={save.pending()}
+              nameInvalid={error() === NAME_ERROR || error() === NAME_TAKEN_ERROR}
+              onInvalid={() => save.refuse(NAME_ERROR)}
+              onSave={(deviceId, name) => {
+                setRowError('');
+                return save.submit(deviceId, name).then((answer) => answer.kind === 'done');
+              }}
+            />
+          </Show>
+          <Show when={snapshots.list().snapshots.length > 0}>
             <div class="pref-group">
               <For each={snapshots.list().snapshots}>
                 {(snapshot) => (
@@ -108,13 +148,13 @@ const BoxSettings: Component<Props> = (props) => {
                     onRename={async (name) => {
                       setRowError('');
                       if (!(await snapshots.rename(snapshot.id, name))) {
-                        setRowError(RENAME_FAILED_ERROR);
+                        failRow(RENAME_FAILED_ERROR);
                       }
                     }}
                     onRemove={async () => {
                       setRowError('');
                       if (!(await snapshots.remove(snapshot.id))) {
-                        setRowError(DELETE_FAILED_ERROR);
+                        failRow(DELETE_FAILED_ERROR);
                       }
                     }}
                   />
@@ -128,6 +168,20 @@ const BoxSettings: Component<Props> = (props) => {
   );
 };
 
+function saveAnswer(outcome: SaveOutcome) {
+  if (outcome === null) return refused(SAVE_FAILED_ERROR);
+  switch (outcome.kind) {
+    case 'saved':
+      return DONE;
+    case 'too-large':
+      return refused(tooLargeError(outcome.bytes, outcome.allowedBytes));
+    case 'name-taken':
+      return refused(NAME_TAKEN_ERROR);
+    case 'limit':
+      return refused(LIMIT_ERROR);
+  }
+}
+
 const Allowance: Component<{ readonly allowance: BoxSnapshotsAllowance }> = (props) => (
   <Show
     when={props.allowance.count !== null && props.allowance.bytes !== null}
@@ -140,107 +194,90 @@ const Allowance: Component<{ readonly allowance: BoxSnapshotsAllowance }> = (pro
 
 type BoxSnapshotsAllowance = ReturnType<ReturnType<typeof createBoxSnapshots>['list']>['allowance'];
 
+/**
+ * Saving a snapshot: which box (when there is a choice), its name, and Save.
+ * A blank name takes the one suggested in the field, the box and today.
+ */
 const SaveSnapshotForm: Component<{
   readonly boxes: readonly { readonly deviceId: string; readonly name: string }[];
-  onSave(deviceId: string, name: string): ReturnType<ReturnType<typeof createBoxSnapshots>['save']>;
+  readonly pending: boolean;
+  readonly nameInvalid: boolean;
+  onInvalid(): void;
+  onSave(deviceId: string, name: string): Promise<boolean>;
 }> = (props) => {
   let boxEl: HTMLSelectElement | undefined;
   let nameEl!: HTMLInputElement;
-  const save = createSubmission(async (deviceId: string, name: string) => {
-    const outcome = await props.onSave(deviceId, name);
-    if (outcome === null) return refused(SAVE_FAILED_ERROR);
-    switch (outcome.kind) {
-      case 'saved':
-        return DONE;
-      case 'too-large':
-        return refused(tooLargeError(outcome.bytes, outcome.allowedBytes));
-      case 'name-taken':
-        return refused(NAME_TAKEN_ERROR);
-      case 'limit':
-        return refused(LIMIT_ERROR);
-    }
-  });
-  const pending = save.pending;
-  const error = (): string => save.failure() ?? '';
-  const nameInvalid = (): boolean => error() === NAME_ERROR || error() === NAME_TAKEN_ERROR;
   const chosenBox = (): string => boxEl?.value ?? props.boxes[0]?.deviceId ?? '';
+  const chosenName = (): string =>
+    props.boxes.find((box) => box.deviceId === chosenBox())?.name ?? 'box';
 
   function submit(event: SubmitEvent): void {
     event.preventDefault();
-    if (pending()) return;
-    const name = nameEl.value.trim();
+    if (props.pending) return;
+    const name = nameEl.value.trim() || nameEl.placeholder;
     if (!SNAPSHOT_NAME.test(name)) {
-      save.refuse(NAME_ERROR);
+      props.onInvalid();
       nameEl.focus();
       return;
     }
-    void save.submit(chosenBox(), name).then((answer) => {
-      if (answer.kind === 'done') nameEl.value = '';
+    void props.onSave(chosenBox(), name).then((saved) => {
+      if (saved) nameEl.value = '';
     });
   }
 
   return (
-    <Show
-      when={props.boxes.length > 0}
-      fallback={
-        <p class="text-[12.5px] leading-[1.55] text-meta">Create a box to save snapshots of it.</p>
-      }
-    >
-      <form class="pref-group flex flex-col gap-3 px-4 py-[14px]" onSubmit={submit}>
-        <MessageSlot
-          id="save-snapshot-description"
-          errorId="save-snapshot-error"
-          attempt={save.attempt()}
-          error={error()}
-          reserve={[NAME_ERROR, NAME_TAKEN_ERROR, LIMIT_ERROR, SAVE_FAILED_ERROR]}
-          class="text-[12.5px] leading-[1.55] text-meta"
-        >
-          Saves a box's disk as it is now. The box keeps running.
-        </MessageSlot>
-        <Show when={props.boxes.length > 1}>
-          <label class="field-label">
-            <span class="field-cap">Box</span>
-            <select ref={boxEl} class="field" aria-disabled={ariaBool(pending())}>
-              <For each={props.boxes}>
-                {(box) => <option value={box.deviceId}>{box.name}</option>}
-              </For>
-            </select>
+    <form class="pref-group" onSubmit={submit}>
+      <Show when={props.boxes.length > 1}>
+        <div class="pref-row">
+          <label for="snapshot-box" class="pref-name min-w-0 flex-1">
+            Box
           </label>
-        </Show>
-        <label class="field-label">
-          <span class="field-cap">Snapshot name</span>
-          <input
-            ref={(element) => {
-              nameEl = element;
-              element.placeholder = todayName(props.boxes[0]?.name ?? 'box');
+          <select
+            id="snapshot-box"
+            ref={boxEl}
+            class="field w-[40%] max-w-[176px] shrink-0"
+            aria-disabled={ariaBool(props.pending)}
+            onChange={() => {
+              nameEl.placeholder = todayName(chosenName());
             }}
-            readonly={pending()}
-            aria-disabled={ariaBool(pending())}
-            aria-invalid={nameInvalid() ? 'true' : undefined}
-            aria-describedby={nameInvalid() ? 'save-snapshot-error' : undefined}
-            autocomplete="off"
-            class="field"
-            maxlength={48}
-          />
-        </label>
-        <div class="flex justify-end">
-          <button
-            type="submit"
-            class="btn-primary"
-            aria-disabled={ariaBool(pending())}
-            aria-busy={ariaBool(pending())}
           >
-            <BusyLabel
-              busy={pending()}
-              idle="Save snapshot"
-              pending="Saving…"
-              spinnerClass="h-3 w-3"
-              onFill
-            />
-          </button>
+            <For each={props.boxes}>
+              {(box) => <option value={box.deviceId}>{box.name}</option>}
+            </For>
+          </select>
         </div>
-      </form>
-    </Show>
+      </Show>
+      <div class="pref-row gap-2">
+        <input
+          ref={(element) => {
+            nameEl = element;
+            element.placeholder = todayName(props.boxes[0]?.name ?? 'box');
+          }}
+          readonly={props.pending}
+          aria-label="Snapshot name"
+          aria-disabled={ariaBool(props.pending)}
+          aria-invalid={props.nameInvalid ? 'true' : undefined}
+          aria-describedby={props.nameInvalid ? ERROR_ID : undefined}
+          autocomplete="off"
+          class="field min-w-0 flex-1"
+          maxlength={48}
+        />
+        <button
+          type="submit"
+          class="btn-primary btn-sm shrink-0"
+          aria-disabled={ariaBool(props.pending)}
+          aria-busy={ariaBool(props.pending)}
+        >
+          <BusyLabel
+            busy={props.pending}
+            idle="Save snapshot"
+            pending="Saving…"
+            spinnerClass="h-3 w-3"
+            onFill
+          />
+        </button>
+      </div>
+    </form>
   );
 };
 
@@ -251,6 +288,13 @@ const SnapshotRow: Component<{
 }> = (props) => {
   const [editing, setEditing] = createSignal(false);
   let inputEl!: HTMLInputElement;
+  let rowEl: HTMLButtonElement | undefined;
+
+  function close(): void {
+    setEditing(false);
+    flush();
+    rowEl?.focus();
+  }
 
   function submit(event: SubmitEvent): void {
     event.preventDefault();
@@ -259,7 +303,7 @@ const SnapshotRow: Component<{
       inputEl.focus();
       return;
     }
-    setEditing(false);
+    close();
     if (name !== props.snapshot.name) props.onRename(name);
   }
 
@@ -268,66 +312,70 @@ const SnapshotRow: Component<{
       day: 'numeric',
       month: 'short',
     });
+  const caption = (): string =>
+    props.snapshot.stored
+      ? `${formatGigabytes(props.snapshot.bytes)} · ${SIZE_LABEL[props.snapshot.size]} · ${props.snapshot.sourceBox} · ${day()}`
+      : `Copying off the host… · ${props.snapshot.sourceBox}`;
 
   return (
-    <div class="pref-row items-start">
-      <div class="min-w-0 flex-1">
-        <Show
-          when={editing()}
-          fallback={
-            <p
-              ref={truncatedTooltip(() => props.snapshot.name)}
-              class="truncate text-[14px] font-medium leading-5 text-ink"
-            >
+    <Show
+      when={editing()}
+      fallback={
+        <button
+          ref={rowEl}
+          type="button"
+          class="pref-row pref-press"
+          aria-label={`Rename or delete ${props.snapshot.name}`}
+          onClick={() => setEditing(true)}
+        >
+          <span class="min-w-0 flex-1">
+            <span ref={truncatedTooltip(() => props.snapshot.name)} class="pref-name truncate">
               {props.snapshot.name}
-            </p>
-          }
-        >
-          <form onSubmit={submit} class="flex gap-2">
-            <input
-              ref={(element) => {
-                inputEl = element;
-                element.value = props.snapshot.name;
-                queueMicrotask(() => element.select());
-              }}
-              aria-label={`New name for ${props.snapshot.name}`}
-              class="field h-8 flex-1"
-              maxlength={48}
-              onKeyDown={(event) => {
-                if (event.key === 'Escape') {
-                  event.stopPropagation();
-                  setEditing(false);
-                }
-              }}
-            />
-            <button type="submit" class="btn-ghost btn-sm">
-              Save
-            </button>
-          </form>
-        </Show>
-        <p class="pt-[2px] font-mono text-[11.5px] tabular-nums text-meta">
-          {formatGigabytes(props.snapshot.bytes)} · {SIZE_LABEL[props.snapshot.size]} ·{' '}
-          {props.snapshot.sourceBox} · {day()}
-        </p>
-        <Show when={!props.snapshot.stored}>
-          <p class="text-[11.5px] leading-[1.5] text-meta">Copying off the host…</p>
-        </Show>
-      </div>
-      <div class="flex shrink-0 items-center gap-2">
-        <Show when={!editing()}>
-          <button type="button" class="btn-ghost btn-sm" onClick={() => setEditing(true)}>
-            Rename
+            </span>
+            <span
+              ref={truncatedTooltip(caption)}
+              class="pref-sub truncate font-mono text-[11.5px] tabular-nums"
+            >
+              {caption()}
+            </span>
+          </span>
+          <RowChevron />
+        </button>
+      }
+    >
+      <form
+        onSubmit={submit}
+        class="pref-row flex-wrap gap-2"
+        onKeyDown={(event) => {
+          if (event.key !== 'Escape') return;
+          event.stopPropagation();
+          close();
+        }}
+      >
+        <input
+          ref={(element) => {
+            inputEl = element;
+            element.value = props.snapshot.name;
+            queueMicrotask(() => element.select());
+          }}
+          aria-label={`New name for ${props.snapshot.name}`}
+          class="field min-w-[140px] flex-1"
+          maxlength={48}
+        />
+        <span class="flex items-center gap-2">
+          <HoldButton
+            class="btn-danger btn-sm"
+            label={`Hold to delete ${props.snapshot.name}`}
+            onConfirm={() => props.onRemove()}
+          >
+            Hold to delete
+          </HoldButton>
+          <button type="submit" class="btn-primary btn-sm">
+            Save
           </button>
-        </Show>
-        <HoldButton
-          class="btn-danger btn-sm"
-          label={`Hold to delete ${props.snapshot.name}`}
-          onConfirm={() => props.onRemove()}
-        >
-          Hold to delete
-        </HoldButton>
-      </div>
-    </div>
+        </span>
+      </form>
+    </Show>
   );
 };
 
