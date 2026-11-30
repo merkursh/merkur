@@ -15,6 +15,7 @@ import {
 } from './billing-service';
 import { insertTestBoxHosts } from './box-host-test-fixture';
 import {
+  type PaddleAdjustment,
   type PaddleClient,
   PaddleError,
   type PaddleItem,
@@ -43,6 +44,8 @@ interface FakePaddle {
   readonly client: PaddleClient;
   readonly transactions: Map<string, { status: string; subscriptionId: string | null }>;
   readonly subscriptions: Map<string, PaddleSubscription>;
+  /** Adjustments by transaction, as Paddle's support or a card issuer would make them. */
+  readonly adjustments: Map<string, PaddleAdjustment[]>;
   readonly refunded: string[];
   /** What each refund asked for: null for the whole payment. */
   readonly refundParts: (PaddleRefundPart | null)[];
@@ -55,6 +58,7 @@ interface FakePaddle {
 function fakePaddle(): FakePaddle {
   const transactions = new Map<string, { status: string; subscriptionId: string | null }>();
   const subscriptions = new Map<string, PaddleSubscription>();
+  const adjustments = new Map<string, PaddleAdjustment[]>();
   const refunded: string[] = [];
   const refundParts: (PaddleRefundPart | null)[] = [];
   let clock = 1_000;
@@ -69,6 +73,7 @@ function fakePaddle(): FakePaddle {
   const fake: FakePaddle = {
     transactions,
     subscriptions,
+    adjustments,
     refunded,
     refundParts,
     refuseNextChange: false,
@@ -112,6 +117,15 @@ function fakePaddle(): FakePaddle {
         transactions.has(id)
           ? Effect.succeed({ card: 'visa:4242:12/2030', itemId: `txnitm_${id}`, refundable: 3000 })
           : refused('get-payment'),
+      getAdjustments: (id) => {
+        const transaction = transactions.get(id);
+        return transaction === undefined
+          ? refused('get-adjustments')
+          : Effect.succeed({
+              transaction: { id, ...transaction, card: 'visa:4242:12/2030' },
+              adjustments: adjustments.get(id) ?? [],
+            });
+      },
       refundTransaction: (id, part) =>
         Effect.sync(() => {
           refunded.push(id);
@@ -596,6 +610,57 @@ describe('billing', () => {
       .where('user_id', '=', 'bob')
       .execute();
     expect((await run(billing.read('bob'))).refund).toBeNull();
+  });
+
+  test('a refund Paddle gives outside the app ends the plan once it is approved', async () => {
+    const { transactionId, subscription } = await subscribe('pro');
+    const returned = () => billing.notify({ kind: 'adjustment', transactionId });
+    paddle.adjustments.set(transactionId, [{ action: 'refund', status: 'pending_approval' }]);
+    await run(returned());
+    expect((await run(billing.read('alice'))).status).toBe('active');
+    paddle.adjustments.set(transactionId, [{ action: 'refund', status: 'approved' }]);
+    await run(returned());
+    const read = await run(billing.read('alice'));
+    expect([read.plan, read.status, read.refund]).toEqual(['free', 'canceled', null]);
+    expect(paddle.subscriptions.get(subscription.id)?.status).toBe('canceled');
+    // Sent again, it changes nothing; and the account's one refund is spent.
+    const updatedAt = paddle.subscriptions.get(subscription.id)?.updatedAt;
+    await run(returned());
+    expect(paddle.subscriptions.get(subscription.id)?.updatedAt).toBe(updatedAt);
+    await subscribe('pro');
+    expect(await code(billing.refund('alice'))).toBe('refund_unavailable');
+    expect(paddle.refunded).toEqual([]);
+  });
+
+  test('a chargeback on a renewal ends the plan, and a credit does not', async () => {
+    const { subscription } = await subscribe('ultra');
+    paddle.transactions.set('txn_renewal', {
+      status: 'completed',
+      subscriptionId: subscription.id,
+    });
+    paddle.adjustments.set('txn_renewal', [{ action: 'credit', status: 'approved' }]);
+    await run(billing.notify({ kind: 'adjustment', transactionId: 'txn_renewal' }));
+    expect((await run(billing.read('alice'))).status).toBe('active');
+    expect(await db.selectFrom('billing_refunds').selectAll().execute()).toEqual([]);
+    paddle.adjustments.set('txn_renewal', [
+      { action: 'credit', status: 'approved' },
+      { action: 'chargeback', status: 'approved' },
+    ]);
+    await run(billing.notify({ kind: 'adjustment', transactionId: 'txn_renewal' }));
+    expect((await run(billing.read('alice'))).status).toBe('canceled');
+    expect(await db.selectFrom('billing_refunds').select('user_id').execute()).toEqual([
+      { user_id: 'alice' },
+    ]);
+  });
+
+  test("an in-app refund's own adjustment changes nothing more", async () => {
+    const { transactionId } = await subscribe('pro');
+    await run(billing.refund('alice'));
+    const before = await db.selectFrom('billing_refunds').selectAll().execute();
+    paddle.adjustments.set(transactionId, [{ action: 'refund', status: 'approved' }]);
+    await run(billing.notify({ kind: 'adjustment', transactionId }));
+    expect(await db.selectFrom('billing_refunds').selectAll().execute()).toEqual(before);
+    expect(paddle.refunded).toEqual([transactionId]);
   });
 
   test('a refund whose cancellation Paddle refuses leaves the cancellation owed', async () => {

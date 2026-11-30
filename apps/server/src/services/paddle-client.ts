@@ -67,6 +67,14 @@ export interface PaddlePayment {
   readonly refundable: number;
 }
 
+/** One of Paddle's adjustments to a transaction, as far as billing reads it. */
+export interface PaddleAdjustment {
+  /** `refund`, `chargeback`, `credit`, or one of their reversals and warnings. */
+  readonly action: string;
+  /** `pending_approval`, `approved`, `rejected` or `reversed`. */
+  readonly status: string;
+}
+
 /** A refund of part of a payment's one line item, in the currency's smallest unit. */
 export interface PaddleRefundPart {
   readonly itemId: string;
@@ -81,6 +89,14 @@ export interface PaddleClient {
   ): Effect.Effect<{ readonly id: string; readonly url: string }, PaddleError>;
   getTransaction(transactionId: string): Effect.Effect<PaddleTransaction, PaddleError>;
   getPayment(transactionId: string): Effect.Effect<PaddlePayment, PaddleError>;
+  /** A transaction and every adjustment made to it, whoever made them. */
+  getAdjustments(transactionId: string): Effect.Effect<
+    {
+      readonly transaction: PaddleTransaction;
+      readonly adjustments: readonly PaddleAdjustment[];
+    },
+    PaddleError
+  >;
   /** Cancels a checkout nobody has paid. Paddle refuses once it is paid. */
   cancelTransaction(transactionId: string): Effect.Effect<void, PaddleError>;
   /** Refunds the whole payment, or `part` of it. */
@@ -178,6 +194,15 @@ const isPaymentAnswer = compileCheck(
         line_items: t.Array(t.Object({ id: t.String({ pattern: '^txnitm_[a-z0-9]+$' }) })),
         adjusted_totals: t.Object({ total: Amount }),
       }),
+    }),
+  }),
+);
+
+// Paddle leaves `adjustments` out of a transaction that has none.
+const isAdjustmentsAnswer = compileCheck(
+  t.Object({
+    data: t.Object({
+      adjustments: t.Optional(t.Array(t.Object({ action: t.String(), status: t.String() }))),
     }),
   }),
 );
@@ -391,6 +416,25 @@ export function createPaddleClient(config: PaddleConfig): PaddleClient {
       send('get-payment', `/transactions/${encodeURIComponent(transactionId)}`, {
         method: 'GET',
       }).pipe(Effect.flatMap(decodePayment)),
+
+    getAdjustments: (transactionId) =>
+      send(
+        'get-adjustments',
+        `/transactions/${encodeURIComponent(transactionId)}?include=adjustment`,
+        { method: 'GET' },
+      ).pipe(
+        Effect.flatMap((answer) => {
+          const { body } = answer;
+          if (!isAdjustmentsAnswer(body)) return Effect.fail(unexpected(answer));
+          const adjustments = (body.data.adjustments ?? []).map(({ action, status }) => ({
+            action,
+            status,
+          }));
+          return decodeTransaction(answer).pipe(
+            Effect.map((transaction) => ({ transaction, adjustments })),
+          );
+        }),
+      ),
 
     refundTransaction: (transactionId, part) =>
       send('refund', '/adjustments', {

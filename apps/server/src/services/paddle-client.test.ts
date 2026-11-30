@@ -101,6 +101,49 @@ beforeAll(() => {
           },
         });
       }
+      if (url.pathname === '/transactions/txn_refunded') {
+        return Response.json({
+          data: {
+            id: 'txn_refunded',
+            status: 'completed',
+            subscription_id: 'sub_01hv8x',
+            checkout: null,
+            payments: [
+              {
+                status: 'captured',
+                method_details: {
+                  type: 'card',
+                  card: { type: 'visa', last4: '4242', expiry_month: 5, expiry_year: 2031 },
+                },
+              },
+            ],
+            adjustments: [
+              {
+                id: 'adj_01hv8x',
+                action: 'refund',
+                status: 'approved',
+                type: 'full',
+                transaction_id: 'txn_refunded',
+                subscription_id: 'sub_01hv8x',
+                customer_id: 'ctm_01hv8x',
+                reason: 'Asked Paddle for a refund',
+                currency_code: 'USD',
+              },
+            ],
+          },
+        });
+      }
+      if (url.pathname === '/transactions/txn_plain') {
+        return Response.json({
+          data: {
+            id: 'txn_plain',
+            status: 'completed',
+            subscription_id: 'sub_01hv8x',
+            checkout: null,
+            payments: [],
+          },
+        });
+      }
       if (url.pathname === '/adjustments' && request.method === 'POST') {
         return Response.json({ data: { id: 'adj_01hv8x', status: 'pending_approval' } });
       }
@@ -168,6 +211,21 @@ describe('Paddle client', () => {
       subscriptionId: 'sub_01hv8x',
       card: 'visa:4242:5/2031',
     });
+  });
+
+  test("a transaction's adjustments are read with it, and none is an empty list", async () => {
+    expect(await Effect.runPromise(client().getAdjustments('txn_refunded'))).toEqual({
+      transaction: {
+        id: 'txn_refunded',
+        status: 'completed',
+        subscriptionId: 'sub_01hv8x',
+        card: 'visa:4242:5/2031',
+      },
+      adjustments: [{ action: 'refund', status: 'approved' }],
+    });
+    expect(requests.at(-1)?.path).toBe('/transactions/txn_refunded?include=adjustment');
+    const plain = await Effect.runPromise(client().getAdjustments('txn_plain'));
+    expect(plain.adjustments).toEqual([]);
   });
 
   test('a payment is read as its one line item and what of it is left to refund', async () => {

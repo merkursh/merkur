@@ -77,10 +77,20 @@ describe('Paddle notifications', () => {
     expect(readPaddleNotification(event('customer.updated', { id: 'ctm_01abc' }))).toEqual({
       kind: 'other',
     });
+    // A refund, chargeback or credit names the transaction whose adjustments are read again.
+    for (const type of ['adjustment.created', 'adjustment.updated']) {
+      expect(
+        readPaddleNotification(
+          event(type, { id: 'adj_01abc', transaction_id: 'txn_01abc', subscription_id: null }),
+        ),
+      ).toEqual({ kind: 'adjustment', transactionId: 'txn_01abc' });
+    }
     for (const body of [
       'not json',
       '[]',
       event('subscription.updated', { id: "sub_'; drop" }),
+      event('adjustment.updated', { id: 'adj_01abc' }),
+      event('adjustment.updated', { id: 'txn_01abc', transaction_id: 'txn_01abc' }),
       JSON.stringify({ event_type: 'subscription.updated' }),
     ]) {
       expect(readPaddleNotification(body)).toBeNull();

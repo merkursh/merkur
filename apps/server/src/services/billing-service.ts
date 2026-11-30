@@ -427,6 +427,66 @@ export function createBillingService({
         .executeTakeFirst(),
     );
 
+  /**
+   * Ends the plan a refunded or charged-back payment was for, however the
+   * money went back: asked for in the app, given by Paddle's support (a buyer
+   * may ask Paddle directly), or taken by the card's issuer. It also spends
+   * the account's one refund, as an in-app refund does, so the limit per
+   * account, Paddle customer and card holds for all of them. Only an approved
+   * `refund` or `chargeback` counts: a credit is how an operator gives money
+   * back without ending a plan, and a reversed chargeback leaves the plan ended.
+   * A subscription no account holds is left to the path that refunds it.
+   */
+  const settleAdjustments = Effect.fnUntraced(function* (
+    client: PaddleClient,
+    transactionId: string,
+  ) {
+    const { transaction, adjustments } = yield* client.getAdjustments(transactionId);
+    const subscriptionId = transaction.subscriptionId;
+    const returned = adjustments.some(
+      (adjustment) =>
+        (adjustment.action === 'refund' || adjustment.action === 'chargeback') &&
+        adjustment.status === 'approved',
+    );
+    if (!returned || subscriptionId === null) return;
+    const held = yield* query('read-returned', () =>
+      db
+        .selectFrom('subscriptions')
+        .select(['user_id', 'customer_id', 'status'])
+        .where('subscription_id', '=', subscriptionId)
+        .executeTakeFirst(),
+    );
+    if (held === undefined) return;
+    const now = yield* Clock.currentTimeMillis;
+    // An account, customer or card that already spent its refund keeps the first record.
+    yield* query('record-returned', () =>
+      db
+        .insertInto('billing_refunds')
+        .values({
+          user_id: held.user_id,
+          customer_id: held.customer_id,
+          card: transaction.card === null ? null : cardFingerprint(transaction.card),
+          subscription_id: subscriptionId,
+          refunded_at: now,
+        })
+        .onConflict((conflict) => conflict.doNothing())
+        .execute(),
+    );
+    if (held.status === 'canceled') return;
+    const cancelled = yield* Effect.result(
+      client.cancelSubscription(subscriptionId, 'immediately'),
+    );
+    if (Result.isSuccess(cancelled)) {
+      yield* store(cancelled.success);
+    } else {
+      yield* refundAndCancel(subscriptionId, null, 'billing_returned_cancel_failed');
+    }
+    yield* logWithLoggerEffect(logger, 'info', 'billing_payment_returned', {
+      subscriptionId,
+      transactionId,
+    });
+  });
+
   /** Reads a subscription the server holds from Paddle again and stores it. */
   const resync = Effect.fnUntraced(function* (subscriptionId: string) {
     if (paddle === null) return;
@@ -774,6 +834,10 @@ export function createBillingService({
 
     notify: Effect.fn('BillingService.notify')(function* (notification: PaddleNotification) {
       if (notification.kind === 'other' || paddle === null) return;
+      if (notification.kind === 'adjustment') {
+        yield* settleAdjustments(paddle, notification.transactionId);
+        return;
+      }
       const { subscriptionId, transactionId } = notification;
       const held = yield* readHolder(subscriptionId);
       if (held !== undefined) {

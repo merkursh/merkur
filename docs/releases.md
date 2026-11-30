@@ -593,7 +593,8 @@ key's prefix.
 2. Under Checkout settings, set the default payment link to `https://merkur.sh/pay` (the live
    account approves the domain first; the sandbox approves it at once).
 3. Under Notifications, add a destination at `https://app.merkur.sh/api/paddle/webhook` for
-   the `subscription.*`, `transaction.paid` and `transaction.completed` events. Leave the
+   the `subscription.*`, `transaction.paid`, `transaction.completed`, `adjustment.created` and
+   `adjustment.updated` events. Leave the
    customer portal's plan changes off: the Billing tab changes plans and pools, because only it
    checks the account's boxes still fit.
 4. In `/etc/merkur/server.env`, set `PADDLE_API_KEY` (an API key with transaction, subscription,

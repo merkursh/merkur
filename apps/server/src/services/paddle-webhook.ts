@@ -11,7 +11,8 @@ import { t } from 'elysia';
  * is `ts=<seconds>;h1=<hex>`, the HMAC-SHA256 of `<ts>:<raw body>`, with one
  * `h1` per secret while Paddle rotates them. The server takes nothing from a
  * notification but which subscription or transaction changed; it then reads
- * the subscription from Paddle's API and stores that. So a notification sent
+ * the subscription, or the transaction's adjustments, from Paddle's API and
+ * acts on that. So a notification sent
  * twice, late or out of order changes nothing, and the timestamp needs no
  * tolerance window: a replayed notification only makes the server read again.
  */
@@ -59,10 +60,13 @@ export type PaddleNotification =
       readonly transactionId: string;
       readonly subscriptionId: string;
     }
+  /** A refund, chargeback or credit on a transaction was made or changed status. */
+  | { readonly kind: 'adjustment'; readonly transactionId: string }
   | { readonly kind: 'other' };
 
 const SUBSCRIPTION_ID = '^sub_[a-z0-9]+$';
 const TRANSACTION_ID = '^txn_[a-z0-9]+$';
+const ADJUSTMENT_ID = /^adj_[a-z0-9]+$/;
 const OptionalId = (pattern: string) => t.Optional(t.Union([t.String({ pattern }), t.Null()]));
 
 /** The fields of a notification the server reads; everything else in it is ignored. */
@@ -99,6 +103,11 @@ export function readPaddleNotification(body: string): PaddleNotification | null 
     return subscriptionId === null
       ? { kind: 'other' }
       : { kind: 'transaction', transactionId: data.id, subscriptionId };
+  }
+  if (type === 'adjustment.created' || type === 'adjustment.updated') {
+    const transactionId = data.transaction_id ?? null;
+    if (!ADJUSTMENT_ID.test(data.id) || transactionId === null) return null;
+    return { kind: 'adjustment', transactionId };
   }
   return { kind: 'other' };
 }

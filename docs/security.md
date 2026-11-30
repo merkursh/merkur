@@ -1048,7 +1048,8 @@ insert. A subscription entitles while Paddle reports it `active` or `past_due`.
 - **Notifications.** `POST /api/paddle/webhook` verifies `Paddle-Signature` (HMAC-SHA256 under the
   destination's secret over `<ts>:<raw body>`, any of the `h1` values while Paddle rotates secrets)
   over the exact bytes received, then takes nothing from the body but which subscription or
-  transaction changed. It reads that subscription from Paddle's API and stores Paddle's answer,
+  transaction changed. For an adjustment it reads that transaction's adjustments from Paddle's
+  API (see Refund). Otherwise it reads the subscription from Paddle's API and stores Paddle's answer,
   written only when Paddle's own `updated_at` has not gone backwards. A notification replayed,
   repeated or out of order therefore changes nothing, which is why no timestamp window is applied:
   a replay only makes the server read again. The status is stored even when the items are ones the
@@ -1074,7 +1075,13 @@ insert. A subscription entitles while Paddle reports it `active` or `past_due`.
   once; it outlives the account by up to 24 months. The card is kept as a SHA-256 over Paddle's brand, last four
   digits and expiry, not those values. A cancellation Paddle refuses after the refund is queued and
   retried; a refund Paddle never answered ends the plan too, logged for an operator to check
-  against Paddle's record.
+  against Paddle's record. Money returned outside the app (a refund Paddle's support gives a
+  buyer, or a chargeback) is applied in the same way. On `adjustment.created` or `.updated`, the
+  server reads the transaction's adjustments. An approved `refund` or `chargeback` on a payment
+  for a subscription an account holds cancels that subscription at once. It also writes the
+  `billing_refunds` record, unless the account, customer or card already has one, so the
+  once-only limit covers these refunds too. A `credit` ends nothing: it is how an operator
+  returns money without ending a plan.
 - **Checkout page.** Paddle.js never loads on the app's origin, which holds the account's keys in
   memory: a checkout opens on the website's `/pay` (Paddle's `checkout.url`), which holds no
   secret, in a tab of its own whose opener is cut. The customer portal is Paddle's own signed link.
