@@ -1594,15 +1594,17 @@ export function createAppController(): AppController {
             // grid is repaired or replaced is the Rust viewer's resume claim to
             // decide, answered by the daemon; `preserveDisplay` only says which
             // of the two the overlay below should expect.
-            const newLineage = terminalSessionEpochHandoff.onTransportConnected(
-              next,
-              displayRingFenceToken,
-            );
             // A carrier rebind returns to ready on the lineage already fenced:
             // the worker keeps that grid and reports no second first display
             // for it, so what the terminal showed, or is about to show, stands.
+            //
+            // Cleared before the epoch is published: the worker reads the fence
+            // from the display ring and may already have reported this
+            // lineage's first display, which publishing the epoch delivers.
+            const newLineage = terminalSessionEpochHandoff.isNewLineage(displayRingFenceToken);
+            if (newLineage) displayFrameAppliedForSession = false;
+            terminalSessionEpochHandoff.onTransportConnected(next, displayRingFenceToken);
             if (!newLineage) return;
-            displayFrameAppliedForSession = false;
             // Keep the terminal panel mounted in SIGNALING while the worker
             // waits for its authoritative resume repair or snapshot. CONNECTED
             // means both transport-authenticated and display-ready.
@@ -1630,6 +1632,7 @@ export function createAppController(): AppController {
                 retryOffered: false,
                 detail: 'Display requested',
               });
+              finishFirstDisplayPresentation();
             }
           },
           onWorkerFailure() {

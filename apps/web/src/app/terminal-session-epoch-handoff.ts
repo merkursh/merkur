@@ -8,7 +8,8 @@ export interface TerminalSessionEpochHandoff<TSession, TWorker extends SessionEp
    * transport back at ready on the lineage already fenced (a carrier rebind)
    * brings no new display, so the worker reports no new first display for it.
    */
-  onTransportConnected(session: TSession, displayRingFenceToken: number): boolean;
+  isNewLineage(displayRingFenceToken: number): boolean;
+  onTransportConnected(session: TSession, displayRingFenceToken: number): void;
   onWorkerReady(worker: TWorker): void;
   onWorkerClosed(): void;
   reset(): void;
@@ -36,18 +37,20 @@ export function createTerminalSessionEpochHandoff<
   let latestDisplayRingFenceToken: number | null = null;
 
   return {
-    onTransportConnected(session, displayRingFenceToken): boolean {
-      const newLineage = displayRingFenceToken !== latestDisplayRingFenceToken;
+    isNewLineage(displayRingFenceToken): boolean {
+      return displayRingFenceToken !== latestDisplayRingFenceToken;
+    },
+
+    onTransportConnected(session, displayRingFenceToken): void {
       options.sendCurrentResize(session);
       latestDisplayRingFenceToken = displayRingFenceToken;
       const worker = options.getWorker();
       if (worker === null) {
         epochPending = true;
-        return newLineage;
+        return;
       }
       worker.notifySessionEpoch(displayRingFenceToken);
       epochPending = false;
-      return newLineage;
     },
 
     onWorkerReady(worker): void {

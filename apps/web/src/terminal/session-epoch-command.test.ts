@@ -43,6 +43,32 @@ describe('terminal session epoch command gate', () => {
     expect(gate.currentFenceToken()).toBe(3);
   });
 
+  test('a first display reported before main learns its fence is released by that fence', () => {
+    const gate = createSessionEpochCommandGate<string>(() => {});
+    gate.markReady();
+    // The worker read fence 1 from the display ring and painted before the
+    // transport's ready reached main; it reports a fence's first display once.
+    expect(gate.firstDisplay(1, 'display_snapshot')).toBe(false);
+    expect(gate.notify(1)).toBe('display_snapshot');
+    // Released once: a replayed owner for the same fence brings nothing.
+    expect(gate.notify(1)).toBeNull();
+  });
+
+  test('a held first display is not released by another fence', () => {
+    const gate = createSessionEpochCommandGate<string>(() => {});
+    expect(gate.firstDisplay(2, 'display_snapshot')).toBe(false);
+    expect(gate.notify(1)).toBeNull();
+    expect(gate.notify(2)).toBe('display_snapshot');
+  });
+
+  test('a first display behind the current fence is dropped, not held', () => {
+    const gate = createSessionEpochCommandGate<string>(() => {});
+    gate.notify(2);
+    expect(gate.firstDisplay(1, 'display_snapshot')).toBe(false);
+    expect(gate.notify(2)).toBeNull();
+    expect(gate.firstDisplay(2, 'display_resume')).toBe(true);
+  });
+
   test('readiness with no epoch publishes nothing', () => {
     const posted: SessionEpochCommand[] = [];
     const gate = createSessionEpochCommandGate((command) => posted.push(command));

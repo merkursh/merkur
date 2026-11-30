@@ -97,6 +97,8 @@ import {
   type WorkerEvent,
 } from './terminal-worker-protocol';
 
+type FirstDisplayKind = Extract<WorkerEvent, { kind: 'first_display_gpu_complete' }>['displayKind'];
+
 declare global {
   // Measurement harness only; installed while profiling owns a live terminal.
   var __merkurTerminalPerfVerifyGridConvergence:
@@ -225,9 +227,7 @@ export function createTerminalWorkerClient(
     /** The output has been still for the worker's settle window. */
     onDisplayOutputSettled(): void;
     onDisplayFrameApplied(displayKind: 'display_snapshot' | 'display_delta'): void;
-    onFirstDisplayGpuComplete(
-      displayKind: 'display_snapshot' | 'display_delta' | 'display_resume',
-    ): void;
+    onFirstDisplayGpuComplete(displayKind: FirstDisplayKind): void;
     onDisplayStateReady(cols: number, rows: number): void;
     onDisplayStateApplied(): void;
     onDisplaySnapshotRequest(): void;
@@ -417,7 +417,7 @@ export function createTerminalWorkerClient(
   // Authentication may complete while this client is still installing WASM,
   // fonts, and the renderer. Keep one level-triggered epoch intent: only the
   // latest authenticated lineage matters, and it must be delivered once ready.
-  const sessionEpochCommands = createSessionEpochCommandGate((command) =>
+  const sessionEpochCommands = createSessionEpochCommandGate<FirstDisplayKind>((command) =>
     worker.postMessage(command),
   );
 
@@ -1514,7 +1514,7 @@ export function createTerminalWorkerClient(
       // The worker's epoch is the Rust session's lineage; the fence token is the
       // identity main and the worker both take from the transport.
       const currentFenceToken = sessionEpochCommands.currentFenceToken();
-      const accepted = evt.frameFenceToken === currentFenceToken;
+      const accepted = sessionEpochCommands.firstDisplay(evt.frameFenceToken, evt.displayKind);
       recordFirstDisplayGate(accepted, evt.frameFenceToken, currentFenceToken);
       if (accepted) callbacks.onFirstDisplayGpuComplete(evt.displayKind);
     } else if (evt.kind === 'display_state_ready') {
@@ -2077,7 +2077,11 @@ export function createTerminalWorkerClient(
     predictionWriter.beginEpoch();
     predictionCapture?.reset();
     pendingPredictionFlush = 0;
-    sessionEpochCommands.notify(displayRingFenceToken);
+    const heldFirstDisplay = sessionEpochCommands.notify(displayRingFenceToken);
+    if (heldFirstDisplay !== null && displayRingFenceToken !== null) {
+      recordFirstDisplayGate(true, displayRingFenceToken, displayRingFenceToken);
+      callbacks.onFirstDisplayGpuComplete(heldFirstDisplay);
+    }
   }
 
   return {

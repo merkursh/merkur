@@ -43,11 +43,16 @@ describe('terminal session epoch handoff', () => {
       sendCurrentResize: () => {},
     });
 
-    expect(handoff.onTransportConnected(session, 3)).toBe(true);
-    expect(handoff.onTransportConnected(session, 3)).toBe(false);
-    expect(handoff.onTransportConnected(session, 5)).toBe(true);
+    const connect = (token: number): boolean => {
+      const newLineage = handoff.isNewLineage(token);
+      handoff.onTransportConnected(session, token);
+      return newLineage;
+    };
+    expect(connect(3)).toBe(true);
+    expect(connect(3)).toBe(false);
+    expect(connect(5)).toBe(true);
     handoff.reset();
-    expect(handoff.onTransportConnected(session, 5)).toBe(true);
+    expect(connect(5)).toBe(true);
   });
 
   test('reset prevents a stale pre-teardown edge from reaching a new worker', () => {
