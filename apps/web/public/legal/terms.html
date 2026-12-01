@@ -23,7 +23,7 @@
 </header>
 <main>
   <h1>Terms of Service</h1>
-  <p class="updated">Last updated 30 November 2026</p>
+  <p class="updated">Last updated 1 December 2026</p>
 
   <h2>1. The service</h2>
   <p>Merkur (merkur.sh, the web app, your account, the Merkur daemon and its updates, the Merkur command-line tool, our relay and any hosted boxes: the "service") is run by <strong>Dmytro Pletenskyi</strong>, a private individual ("we", "us"). Contact: <a href="mailto:dmitriy.pletenskoy@gmail.com">dmitriy.pletenskoy@gmail.com</a>. Postal address: see our <a href="https://merkur.sh/contact">Contact / Impressum</a> page. By creating an account or using the service, you accept these terms. Our <a href="/privacy">Privacy Policy</a> describes how we handle personal data. The Merkur software is licensed separately under the AGPL-3.0.</p>
@@ -33,7 +33,7 @@
   <p>Merkur has a free plan and paid plans. The current plans, their prices and their limits, such as the number of linked machines and the box resources included, are shown on our website and in the app. We decide the features, limits and prices and may change them; a new price for a plan you already pay for applies from a later billing period, after reasonable notice.</p>
   <p>Our order process is conducted by our online reseller Paddle.com. Paddle.com is the merchant of record for all our orders (Paddle.com Market Limited and its affiliates): it takes payment, issues invoices, handles VAT and sales tax, and handles billing enquiries and returns. Paddle's buyer terms also apply to your purchase. Prices are in US dollars and include VAT or sales tax where it applies; Paddle shows the total before you pay.</p>
   <p>A paid plan is billed monthly in advance and renews each month until it is cancelled. You can cancel at any time in the app under Settings, Billing; a cancelled plan normally runs to the end of the period you paid for.</p>
-  <p>When a plan that includes hosted boxes ends, its boxes are stopped. They are normally deleted about 14 days later, and their snapshots about 30 days later, unless you take a plan with boxes again before then.</p>
+  <p>When a plan that includes hosted boxes ends, its boxes are stopped, saved and removed from our servers, and we email you. The saved boxes and your snapshots are normally kept for about 7 days, so you can take a plan with boxes again and make boxes from them, and are then deleted, unless a transfer of your data you asked for keeps them longer (section 7).</p>
   <p><strong>We may change, suspend or stop all or part of the service at any time.</strong> Where practical, we will give reasonable notice by email or in the app.</p>
 
   <h2 id="refunds">3. Refunds</h2>
@@ -54,21 +54,27 @@
   <p>If we remove or disable content, or suspend, restrict or close an account or a box, we tell the affected user, normally by email and at the latest when the restriction takes effect, unless the law or an authority's order prevents it. We say what we restricted and for how long, the facts and circumstances we relied on, whether automated means were used, which term of these terms or which law the decision rests on, and how to contest it.</p>
   <p>You can contest such a decision, or our decision on a report you sent us, by replying to our message or writing to the contact address in section 1, normally within six months. We review the decision again, and reverse it without undue delay if it was wrong. You may also bring the matter before the courts.</p>
 
-  <h2>7. No warranty</h2>
+  <h2>7. Taking your data elsewhere</h2>
+  <p>You can ask to take the data of your hosted boxes and your account to another provider or to your own computers, at any time, under Settings, Account. There is no notice period, and we charge nothing for it.</p>
+  <p>We prepare your data within a transitional period of at most 30 days from your request; you may extend it once, to a later date you choose within 7 months of your request. If preparing it within 30 days is technically infeasible, we tell you within 14 working days of your request, with our reasons and an alternative period of at most 7 months. During the transition your service continues as your plan pays for it.</p>
+  <p>Once your data is prepared, you can download it for at least 30 days. Each hosted box and snapshot is a disk image: its raw disk compressed with zstd, which any Linux system can open and common hypervisors can import. Your account (its machines, boxes, snapshots, plan and settings) is a JSON file, and your secret profiles are a JSON file your browser makes, because only your browser can open them. Data about how the service itself runs is not included: sign-in tokens and delegations, connection and session records, logs and performance reports, and the credentials of connected AI subscriptions, which you connect again at your new provider. Invoices are kept by Paddle.</p>
+  <p>While a transfer is open, we keep your data even if your plan ends, you reset your password or your account becomes inactive. When the download period ends, or earlier when you tell us you have everything, the prepared copies are erased and your plan ends with the period you have paid for; the rest of your box data is then erased as when any plan ends (section 2). Deleting your account during a transfer ends it and erases your data. Your data stays in Germany, with Hetzner, throughout.</p>
+
+  <h2>8. No warranty</h2>
   <p><strong>The service is provided "as is" and "as available", and you use it at your own risk.</strong> To the extent permitted by law, we give no warranty of availability, security, data preservation, freedom from errors, or fitness for any purpose.</p>
 
-  <h2>8. Limitation of liability</h2>
+  <h2>9. Limitation of liability</h2>
   <p>To the extent permitted by law, we are not liable for indirect or consequential loss; loss of data, profits or business; the consequences of commands or programs run on your machines or hosted boxes; unauthorised access caused by your failure to secure your account or devices; the acts of other users; or failures of third-party providers.</p>
   <p>To the extent permitted by law, our total liability is limited to the greater of what you paid us in the previous 12 months or 50 US dollars.</p>
   <p>We are not responsible for failures caused by events beyond our reasonable control, such as war, martial law, power or network outages, provider failures or acts of authorities.</p>
   <p>If you use the service for business purposes, you will cover our losses from third-party claims caused by your breach of these terms or by activity on your machines or hosted boxes. This does not apply to consumers.</p>
   <p>Nothing in these terms limits liability for intentional misconduct, gross negligence, death or personal injury, or your mandatory rights as a consumer.</p>
 
-  <h2>9. Changes to these terms and transfer</h2>
+  <h2>10. Changes to these terms and transfer</h2>
   <p>We may change these terms. We will give reasonable notice of material changes by email or in the app before they take effect. If you do not agree, you may stop using the service and delete your account; continuing to use it after the change takes effect means you accept it.</p>
   <p>We may transfer the service and these terms to another operator, such as a company we set up.</p>
 
-  <h2>10. Law and disputes</h2>
+  <h2>11. Law and disputes</h2>
   <p>These terms are governed by the laws of Ukraine, and Ukrainian courts have jurisdiction. If you are a consumer, you keep the protection of the mandatory laws of your country and may sue there. If any part of these terms is unenforceable, the rest still applies.</p>
 
   <footer>
