@@ -53,6 +53,13 @@ describe('database backup', () => {
           secrets_index_version: 0,
           secrets_index_nonce: null,
           secrets_index_ciphertext: null,
+          data_requested_at: null,
+          transition_ends_at: null,
+          transition_extended: 0,
+          transition_infeasible_reason: null,
+          retrieval_ends_at: null,
+          switch_completed_at: null,
+          erasure_confirmed_at: null,
         },
       ]);
       const daemons = await restored.selectFrom('daemons').select(['id', 'name']).execute();
@@ -111,7 +118,9 @@ describe('database backup', () => {
       const subscriptions = await restored.selectFrom('subscriptions').select('plan').execute();
       expect(subscriptions).toEqual([{ plan: 'ultra' }]);
       const removals = await restored.selectFrom('box_removals').selectAll().execute();
-      expect(removals).toEqual([{ box_id: 'box-1', requested_at: 4 }]);
+      expect(removals).toEqual([
+        { box_id: 'box-1', requested_at: 4, user_id: null, reason: 'erasure' },
+      ]);
       expect(await restored.selectFrom('box_hosts').selectAll().execute()).toEqual([
         {
           id: 'host-a',
@@ -129,7 +138,13 @@ describe('database backup', () => {
         await restored.selectFrom('box_snapshots').select(['id', 'host_id']).execute(),
       ).toEqual([{ id: 'snap-1', host_id: 'host-a' }]);
       expect(await restored.selectFrom('snapshot_removals').selectAll().execute()).toEqual([
-        { snapshot_id: 'snap-0', host_id: 'host-a', requested_at: 9 },
+        {
+          snapshot_id: 'snap-0',
+          host_id: 'host-a',
+          requested_at: 9,
+          user_id: null,
+          reason: 'erasure',
+        },
       ]);
       expect(await restored.selectFrom('secret_profiles').select('id').execute()).toEqual([
         { id: 'profile-1' },

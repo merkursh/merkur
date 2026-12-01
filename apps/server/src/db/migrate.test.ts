@@ -38,9 +38,11 @@ describe('schema migration', () => {
         'daemon_link_claims',
         'daemon_unlinks',
         'daemons',
+        'data_exports',
         'delegation_revocation_order',
         'delegation_revocation_outbox',
         'delegation_revocations',
+        'export_removals',
         'keyboard_settings',
         'link_tokens',
         'notification_outbox',
@@ -48,12 +50,18 @@ describe('schema migration', () => {
         'refresh_tokens',
         'secret_delivery_refusals',
         'secret_profiles',
+        'snapshot_bases',
         'snapshot_removals',
         'subscription_cancellations',
         'subscriptions',
         'users',
       ]);
-      expect(await tableColumns(db, 'box_removals')).toEqual(['box_id', 'requested_at']);
+      expect(await tableColumns(db, 'box_removals')).toEqual([
+        'box_id',
+        'requested_at',
+        'user_id',
+        'reason',
+      ]);
       expect(await tableColumns(db, 'box_snapshots')).toEqual([
         'id',
         'user_id',
@@ -64,9 +72,31 @@ describe('schema migration', () => {
         'source_box_id',
         'created_at',
         'stored_at',
+        'final',
+        'archived_at',
+        'expires_at',
+        'base_guid',
       ]);
       expect(await tableColumns(db, 'snapshot_removals')).toEqual([
         'snapshot_id',
+        'host_id',
+        'requested_at',
+        'user_id',
+        'reason',
+      ]);
+      expect(await tableColumns(db, 'snapshot_bases')).toEqual(['host_id', 'guid']);
+      expect(await tableColumns(db, 'data_exports')).toEqual([
+        'id',
+        'user_id',
+        'snapshot_id',
+        'host_id',
+        'requested_at',
+        'bytes',
+        'ready_at',
+        'failed',
+      ]);
+      expect(await tableColumns(db, 'export_removals')).toEqual([
+        'export_id',
         'host_id',
         'requested_at',
       ]);
@@ -93,6 +123,7 @@ describe('schema migration', () => {
         'boxes_stopped_at',
         'boxes_since',
         'paddle_updated_at',
+        'ended_notice_for',
       ]);
       expect(await tableColumns(db, 'box_hosts')).toEqual([
         'id',
@@ -148,6 +179,13 @@ describe('schema migration', () => {
         'secrets_index_version',
         'secrets_index_nonce',
         'secrets_index_ciphertext',
+        'data_requested_at',
+        'transition_ends_at',
+        'transition_extended',
+        'transition_infeasible_reason',
+        'retrieval_ends_at',
+        'switch_completed_at',
+        'erasure_confirmed_at',
       ]);
       expect(await tableColumns(db, 'daemons')).toContain('identity_seal_backend');
       for (const table of ['link_tokens', 'daemon_link_claims', 'daemons']) {
