@@ -149,7 +149,7 @@ const WIDE: readonly Job[] = [
       redraw(140, text('Writing objects: 100% (5/5), 612 bytes | 612.00 KiB/s, done.')),
       write(
         420,
-        text('To github.com:merkur-sh/merkur.git'),
+        text('To github.com:merkursh/merkur.git'),
         text('   7f02b18..a41c9e2  main -> main'),
       ),
     ],

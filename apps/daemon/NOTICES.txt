@@ -6,7 +6,7 @@ Merkur is licensed under the GNU Affero General Public License v3.0, whose
 full text is reproduced below, except for one directory of the repository:
 packages/logger, under the Apache License 2.0. These executables are AGPL and
 include Merkur's own Apache-2.0 logger. The corresponding source is the
-tagged commit this build was made from, at https://github.com/merkur-sh/merkur.
+tagged commit this build was made from, at https://github.com/merkursh/merkur.
 The rest of this file is the attribution for the third-party components
 compiled into the Merkur executables.
 

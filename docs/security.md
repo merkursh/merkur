@@ -1604,9 +1604,9 @@ GitHub plan that supports protection for this repository; the policy file alone 
 protect a branch. Full-SHA enforcement rejects any unpinned workflow:
 
 ```sh
-gh api --method PUT repos/merkur-sh/merkur/branches/main/protection \
+gh api --method PUT repos/merkursh/merkur/branches/main/protection \
   --input .github/main-protection.json
-gh api --method PUT repos/merkur-sh/merkur/actions/permissions \
+gh api --method PUT repos/merkursh/merkur/actions/permissions \
   -F enabled=true -f allowed_actions=all -F sha_pinning_required=true
 ```
 

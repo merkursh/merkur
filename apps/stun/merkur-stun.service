@@ -17,7 +17,7 @@
 
 [Unit]
 Description=Merkur STUN responder
-Documentation=https://github.com/merkur-sh/merkur
+Documentation=https://github.com/merkursh/merkur
 After=network-online.target merkur-stun-addrs.service
 Wants=network-online.target
 Requires=merkur-stun-addrs.service

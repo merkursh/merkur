@@ -6,7 +6,7 @@
 
 [Unit]
 Description=Merkur website
-Documentation=https://github.com/merkur-sh/merkur
+Documentation=https://github.com/merkursh/merkur
 After=network-online.target
 Wants=network-online.target
 

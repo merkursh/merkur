@@ -3,7 +3,7 @@
 ## Reporting a vulnerability
 
 Report vulnerabilities privately through GitHub's
-[private vulnerability reporting](https://github.com/merkur-sh/merkur/security/advisories/new)
+[private vulnerability reporting](https://github.com/merkursh/merkur/security/advisories/new)
 ("Report a vulnerability" on the Security tab). Do not open a public issue.
 
 Include what you found, how to reproduce it, and the version (`merkur version`, or the web

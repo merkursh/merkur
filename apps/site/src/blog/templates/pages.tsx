@@ -8,7 +8,7 @@ import type { Component } from 'solid-js';
 
 import { Glyph, HumanMark, NoAiIcon, POLICY_PATH } from './blocks';
 
-const REPOSITORY = 'https://github.com/merkur-sh/merkur';
+const REPOSITORY = 'https://github.com/merkursh/merkur';
 export const FEED_PATH = '/blog/feed.xml';
 
 /** A post as the pages around it name it. */

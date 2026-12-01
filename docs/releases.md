@@ -438,11 +438,11 @@ issues to the release run and recorded in Sigstore's public transparency log.
 
 ```sh
 # These bytes were built by the release workflow from this tag.
-gh attestation verify merkur-daemon-linux-x64.tar.gz --repo merkur-sh/merkur \
-  --signer-workflow merkur-sh/merkur/.github/workflows/release.yml \
+gh attestation verify merkur-daemon-linux-x64.tar.gz --repo merkursh/merkur \
+  --signer-workflow merkursh/merkur/.github/workflows/release.yml \
   --source-ref refs/tags/vMAJOR.MINOR.PATCH
 # The SBOM the release attested for these bytes.
-gh attestation verify merkur-daemon-linux-x64.tar.gz --repo merkur-sh/merkur \
+gh attestation verify merkur-daemon-linux-x64.tar.gz --repo merkursh/merkur \
   --predicate-type https://cyclonedx.org/bom --format json
 ```
 

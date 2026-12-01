@@ -13,7 +13,7 @@
 
 [Unit]
 Description=Merkur application server
-Documentation=https://github.com/merkur-sh/merkur
+Documentation=https://github.com/merkursh/merkur
 # The server holds none of its keys; it refuses to start without keyd's socket.
 After=network-online.target docker.service merkur-keyd.service
 Wants=network-online.target

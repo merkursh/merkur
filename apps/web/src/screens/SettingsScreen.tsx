@@ -395,11 +395,11 @@ const SettingsScreen: Component<Props> = (props) => {
           . The source of this build, and of the daemon it talks to, is at{' '}
           <a
             class="underline"
-            href="https://github.com/merkur-sh/merkur"
+            href="https://github.com/merkursh/merkur"
             rel="noreferrer"
             target="_blank"
           >
-            github.com/merkur-sh/merkur
+            github.com/merkursh/merkur
           </a>
           ; a linked machine prints the same notices with <code>merkur licenses</code>.
         </p>

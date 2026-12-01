@@ -8,7 +8,7 @@ programs their links resolve to and LLVM's licence, and publishes the result, 19
 zstd, as the repository's `toolchain-llvm-<version>` release, which this rule fetches.
 """
 
-_RELEASE = "https://github.com/merkur-sh/merkur/releases/download/toolchain-llvm-{version}/LLVM-{version}-{platform}.tar.zst"
+_RELEASE = "https://github.com/merkursh/merkur/releases/download/toolchain-llvm-{version}/LLVM-{version}-{platform}.tar.zst"
 
 def _llvm_distribution_impl(rctx):
     rctx.download_and_extract(

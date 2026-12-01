@@ -260,7 +260,7 @@ if (import.meta.main) {
       'create',
       RELEASE_TAG,
       '--repo',
-      'merkur-sh/merkur',
+      'merkursh/merkur',
       '--latest=false',
       '--title',
       `LLVM ${LLVM_VERSION} toolchain`,

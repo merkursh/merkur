@@ -51,7 +51,7 @@ Questions the home page answers:
 
 ## Source
 
-- [Repository](https://github.com/merkur-sh/merkur): The daemon, the relay, the crypto and the renderer, under AGPL-3.0
+- [Repository](https://github.com/merkursh/merkur): The daemon, the relay, the crypto and the renderer, under AGPL-3.0
 
 ## Optional
 

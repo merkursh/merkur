@@ -7,7 +7,7 @@ describe('licenses command', () => {
 
   test('carries Merkur’s own license and the source it corresponds to', () => {
     expect(notices).toContain('GNU AFFERO GENERAL PUBLIC LICENSE');
-    expect(notices).toContain('https://github.com/merkur-sh/merkur');
+    expect(notices).toContain('https://github.com/merkursh/merkur');
     expect(notices.endsWith('\n')).toBe(true);
   });
 

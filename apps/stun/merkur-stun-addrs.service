@@ -16,7 +16,7 @@
 
 [Unit]
 Description=Merkur STUN vantage addresses
-Documentation=https://github.com/merkur-sh/merkur
+Documentation=https://github.com/merkursh/merkur
 After=network-online.target
 Wants=network-online.target
 # The responder binds these addresses, so it must not start before they exist.

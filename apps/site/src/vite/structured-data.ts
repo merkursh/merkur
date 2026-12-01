@@ -8,7 +8,7 @@
  */
 export const STRUCTURED_DATA_MARK = '<!--structured-data-->';
 
-export const REPOSITORY = 'https://github.com/merkur-sh/merkur';
+export const REPOSITORY = 'https://github.com/merkursh/merkur';
 
 const ENTITIES: Readonly<Record<string, string>> = {
   '&amp;': '&',
@@ -21,8 +21,13 @@ const ENTITIES: Readonly<Record<string, string>> = {
 
 /** Markup as the text a reader sees: tags out, entities decoded, runs of space closed up. */
 export function plainText(html: string): string {
-  return html
-    .replace(/<[^>]+>/g, '')
+  // Stripped until nothing changes, so a tag split by another (`<scr<b>ipt>`) is gone too.
+  let text = html;
+  for (let previous = ''; text !== previous; ) {
+    previous = text;
+    text = text.replace(/<[^>]+>/g, '');
+  }
+  return text
     .replace(/&(?:amp|lt|gt|quot|#39|nbsp);/g, (entity) => ENTITIES[entity] ?? entity)
     .replace(/\s+/g, ' ')
     .trim();

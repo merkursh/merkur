@@ -187,7 +187,7 @@ function render(components: readonly Component[], bunVersion: string, ownLicense
   lines.push('full text is reproduced below, except for one directory of the repository:');
   lines.push('packages/logger, under the Apache License 2.0. These executables are AGPL and');
   lines.push("include Merkur's own Apache-2.0 logger. The corresponding source is the");
-  lines.push('tagged commit this build was made from, at https://github.com/merkur-sh/merkur.');
+  lines.push('tagged commit this build was made from, at https://github.com/merkursh/merkur.');
   lines.push('The rest of this file is the attribution for the third-party components');
   lines.push('compiled into the Merkur executables.');
   lines.push('');

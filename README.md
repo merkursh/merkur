@@ -8,8 +8,8 @@ as you would at the desk.
 [How it's different](#how-merkur-is-different) · [How it works](#how-it-works) ·
 [Documentation](#documentation)
 
-[![CI](https://github.com/merkur-sh/merkur/actions/workflows/ci.yml/badge.svg)](https://github.com/merkur-sh/merkur/actions/workflows/ci.yml)
-[![Latest release](https://img.shields.io/github/v/release/merkur-sh/merkur?label=release)](https://github.com/merkur-sh/merkur/releases/latest)
+[![CI](https://github.com/merkursh/merkur/actions/workflows/ci.yml/badge.svg)](https://github.com/merkursh/merkur/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/merkursh/merkur?label=release)](https://github.com/merkursh/merkur/releases/latest)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE)
 
 <a href="docs/assets/cover.png"><img src="docs/assets/cover.png" alt="A desktop browser showing tmux on a remote Linux machine with Claude Code in the left pane and a Neovim file explorer of the project in the right pane. A phone in the corner shows a fresh Claude Code session on the same machine above Merkur's touch keyboard."></a>

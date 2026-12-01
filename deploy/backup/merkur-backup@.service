@@ -4,7 +4,7 @@
 
 [Unit]
 Description=Merkur backup: %i
-Documentation=https://github.com/merkur-sh/merkur
+Documentation=https://github.com/merkursh/merkur
 After=network-online.target docker.service
 Wants=network-online.target
 

@@ -13,7 +13,7 @@
 
 [Unit]
 Description=Merkur key service
-Documentation=https://github.com/merkur-sh/merkur
+Documentation=https://github.com/merkursh/merkur
 
 [Service]
 Type=exec

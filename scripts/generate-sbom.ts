@@ -775,7 +775,7 @@ export function cyclonedx(
         externalReferences: [
           {
             type: 'vcs',
-            url: 'https://github.com/merkur-sh/merkur',
+            url: 'https://github.com/merkursh/merkur',
             comment: `commit ${release.commit}`,
           },
         ],

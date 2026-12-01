@@ -271,7 +271,7 @@ IN A SESSION
   Ctrl-\\ then ? opens the shortcut guide. Ctrl-\\ then q quits.
 
 Run merkur help connect for terminal options and first sign-in.
-https://github.com/merkur-sh/merkur
+https://github.com/merkursh/merkur
 `;
 
 /** All public help entry points share the same command guide. */
