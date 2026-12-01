@@ -67,6 +67,30 @@ services:
       REDIS_PORT: '6379'
     ports:
       - 127.0.0.1:3001:3001
+    # /health answers once the backend has created its ClickHouse tables.
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3001/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+      interval: 10s
+      timeout: 5s
+      start_period: 120s
+      retries: 3
+
+  # Gives every table Rybbit leaves without a TTL the 25 months the privacy
+  # policy states (clickhouse/retention.sh), each time the stack comes up.
+  retention:
+    image: clickhouse/clickhouse-server:26.10.9.12@sha256:60bb5a5d7c0df82933d15dacf5a71e1384f8109cb158e6d0e4023b09cbaf72a3
+    restart: 'no'
+    depends_on:
+      backend:
+        condition: service_healthy
+    env_file: /etc/merkur-analytics/secrets.env
+    entrypoint: [sh, /retention.sh]
+    volumes:
+      - ./clickhouse/retention.sh:/retention.sh:ro
 
   client:
     image: ghcr.io/rybbit-io/rybbit-client:v2.9.3@sha256:39947e9e4da4248de27f78e2fa691eb86654945dff7b74c1d732b78f13273fb3

@@ -630,6 +630,12 @@ internet twice; on a host of its own, Rybbit publishes the backend on its privat
   noeviction`. Secrets live only on the host, in `/etc/merkur-analytics/secrets.env`.
 - Upgrading is a new image tag on the backend and the client together; the backend applies
   its own database migrations at start.
+- Website analytics are kept for 25 months, the period the privacy policy states. Rybbit
+  gives its bot and replay tables shorter TTLs of its own and none to the rest; the one-shot
+  `retention` service (`deploy/analytics/clickhouse/retention.sh`) gives each of those a
+  25-month TTL on its time column every time the stack comes up, once the backend's health
+  check passes, which it does only after creating its tables. A table it cannot read a
+  monthly time column from stops it with an error naming the table.
 
 ### Deploy
 
