@@ -125,7 +125,9 @@ export interface SentMail {
     | 'reset-code'
     | 'reset-no-account'
     | 'reset-done'
-    | 'inactivity';
+    | 'inactivity'
+    | 'plan-ended'
+    | 'transition-extended';
   readonly to: string;
   readonly code: string | null;
   readonly idempotencyKey: string;
@@ -148,6 +150,8 @@ export function recordingMail(sent: SentMail[]): MailSender {
     sendPasswordResetCode: code('reset-code'),
     sendPasswordResetNoAccount: notice('reset-no-account'),
     sendPasswordWasReset: notice('reset-done'),
+    sendPlanEndedNotice: notice('plan-ended'),
+    sendTransitionExtended: notice('transition-extended'),
   };
 }
 

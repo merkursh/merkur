@@ -48,8 +48,19 @@ export interface HostSnapshot {
   readonly id: string;
   readonly size: BoxSize;
   readonly bytes: number;
-  readonly stored: boolean;
+  /**
+   * The ZFS GUID of the base image its stored disk is incremental from, or null
+   * until the host has copied it off itself whole: base, disk and config.
+   */
+  readonly base: string | null;
 }
+
+/** Where an export of a snapshot's disk stands on its host. */
+export type HostExportState =
+  | { readonly state: 'preparing' }
+  | { readonly state: 'ready'; readonly bytes: number }
+  | { readonly state: 'failed'; readonly detail: string }
+  | { readonly state: 'absent' };
 
 /** The shape the box host answers a snapshot with, checked before it is believed. */
 /** The figures a host sends with `snapshot_too_large`. */
@@ -71,14 +82,35 @@ const isHostCapacity = compileCheck(
   }),
 );
 
+/** A base's ZFS GUID as the host prints it. */
+const BASE_GUID = '^\\d{1,20}$';
+
 const isHostSnapshot = compileCheck(
   t.Object({
     id: t.String(),
     size: BoxSizeSchema,
     bytes: t.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
-    stored: t.Boolean(),
+    base: t.Union([t.String({ pattern: BASE_GUID }), t.Null()]),
   }),
 );
+
+const isHostExportState = compileCheck(
+  t.Union([
+    t.Object({ state: t.Literal('preparing') }),
+    t.Object({
+      state: t.Literal('ready'),
+      bytes: t.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
+    }),
+    t.Object({ state: t.Literal('failed'), detail: t.String() }),
+    t.Object({ state: t.Literal('absent') }),
+  ]),
+);
+
+/**
+ * A restore can bring a base image and a disk down from the store. The host
+ * answers once the snapshot is back, so the call waits that long.
+ */
+const RESTORE_TIMEOUT_MS = 30 * 60 * 1_000;
 
 /** A poll's answer, held to the schema the browser holds it to before it is relayed. */
 const isConnectorMessages = compileCheck(ConnectorJobMessagesResponse);
@@ -144,10 +176,61 @@ export interface BoxHostService {
     readonly HostSnapshot[],
     BoxHostError | BoxHostUnconfiguredError | InfrastructureError
   >;
-  /** Deletes a snapshot on the host and off it; an exact 404 means it is already gone. */
+  /**
+   * Deletes a snapshot off the host and, if it is still there, on it; one that
+   * has left the host needs only its id. An exact 404 means it is already gone.
+   */
   removeSnapshot(
     hostId: string,
     snapshotId: string,
+  ): Effect.Effect<void, BoxHostError | BoxHostUnconfiguredError | InfrastructureError>;
+  /**
+   * Removes a wholly stored snapshot from the host, freeing its disk; the
+   * store keeps it. An exact 404 means it has left already.
+   */
+  archiveSnapshot(
+    hostId: string,
+    snapshotId: string,
+  ): Effect.Effect<void, BoxHostError | BoxHostUnconfiguredError | InfrastructureError>;
+  /** Brings an archived snapshot back onto the host, stopped, against its base. */
+  restoreSnapshot(
+    hostId: string,
+    snapshotId: string,
+    base: string,
+  ): Effect.Effect<HostSnapshot, BoxHostError | BoxHostUnconfiguredError | InfrastructureError>;
+  /** Starts writing a snapshot's disk as a compressed image, and answers where it stands. */
+  startExport(
+    hostId: string,
+    exportId: string,
+    snapshotId: string,
+    base: string,
+  ): Effect.Effect<HostExportState, BoxHostError | BoxHostUnconfiguredError | InfrastructureError>;
+  exportState(
+    hostId: string,
+    exportId: string,
+  ): Effect.Effect<HostExportState, BoxHostError | BoxHostUnconfiguredError | InfrastructureError>;
+  /**
+   * The prepared export's bytes, whole or the one range asked for, as the
+   * host's own response: status, length, range and body pass through.
+   */
+  downloadExport(
+    hostId: string,
+    exportId: string,
+    range: string | null,
+  ): Effect.Effect<Response, BoxHostError | BoxHostUnconfiguredError | InfrastructureError>;
+  /** Deletes a prepared export; an exact 404 means it is already gone. */
+  removeExport(
+    hostId: string,
+    exportId: string,
+  ): Effect.Effect<void, BoxHostError | BoxHostUnconfiguredError | InfrastructureError>;
+  /**
+   * Deletes a base image from the host's store. The host refuses with
+   * `base_in_use` (409) while a snapshot there is stored, or being stored,
+   * against it.
+   */
+  removeBase(
+    hostId: string,
+    base: string,
   ): Effect.Effect<void, BoxHostError | BoxHostUnconfiguredError | InfrastructureError>;
   /**
    * Starts a stopped box. A stopped box keeps its share of the host, so the
@@ -269,12 +352,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export function createBoxHostService(options: BoxHostOptions): BoxHostService {
   const { db, tokenKey } = options;
 
-  const request = Effect.fnUntraced(function* (
-    hostId: string,
-    operation: string,
-    path: string,
-    init: { method: string; body?: unknown; timeoutMs?: number },
-  ) {
+  /** The host's row and the token its calls carry. */
+  const hostOf = Effect.fnUntraced(function* (hostId: string, operation: string) {
     if (tokenKey === undefined) return yield* new BoxHostUnconfiguredError({ operation, hostId });
     const row = yield* Effect.tryPromise({
       try: () =>
@@ -290,6 +369,60 @@ export function createBoxHostService(options: BoxHostOptions): BoxHostService {
       try: () => boxHostToken(tokenKey, row),
       catch: () => new BoxHostError({ operation, message: 'box host certificate unreadable' }),
     });
+    return { row, token };
+  });
+
+  /**
+   * A download from the host, its response handed on unread: the body is a
+   * disk image of up to hundreds of gigabytes, streamed to the browser as it
+   * arrives. Only the headers are waited for.
+   */
+  const stream = Effect.fnUntraced(function* (
+    hostId: string,
+    operation: string,
+    path: string,
+    range: string | null,
+  ) {
+    const { row, token } = yield* hostOf(hostId, operation);
+    const headers = new Headers({ authorization: `Bearer ${token}` });
+    // A resumed download asks for the bytes it is missing.
+    if (range !== null) headers.set('range', range);
+    const response = yield* Effect.tryPromise({
+      try: () =>
+        fetch(new URL(path, row.origin), {
+          tls: { ca: row.certificate },
+          method: 'GET',
+          headers,
+        }),
+      catch: (cause) =>
+        new BoxHostError({
+          operation,
+          message: cause instanceof Error ? cause.message : String(cause),
+        }),
+    }).pipe(
+      Effect.timeoutOrElse({
+        duration: options.timeoutMs,
+        orElse: () => new BoxHostError({ operation, message: 'box host request timed out' }),
+      }),
+    );
+    if (!response.ok && response.status !== 416) {
+      const text = yield* Effect.promise(() => response.text().catch(() => ''));
+      return yield* new BoxHostError({
+        operation,
+        message: text.slice(0, 200),
+        status: response.status,
+      });
+    }
+    return response;
+  });
+
+  const request = Effect.fnUntraced(function* (
+    hostId: string,
+    operation: string,
+    path: string,
+    init: { method: string; body?: unknown; timeoutMs?: number },
+  ) {
+    const { row, token } = yield* hostOf(hostId, operation);
     return yield* Effect.tryPromise({
       try: async (signal) => {
         const response = await fetch(new URL(path, row.origin), {
@@ -434,6 +567,78 @@ export function createBoxHostService(options: BoxHostOptions): BoxHostService {
 
     removeSnapshot(hostId, snapshotId) {
       return removeGone(hostId, 'removeSnapshot', `/snapshots/${encodeURIComponent(snapshotId)}`);
+    },
+
+    archiveSnapshot(hostId, snapshotId) {
+      return request(
+        hostId,
+        'archiveSnapshot',
+        `/snapshots/${encodeURIComponent(snapshotId)}/archive`,
+        { method: 'POST' },
+      ).pipe(
+        Effect.asVoid,
+        // Gone from the host already: archived by a pass whose answer was lost.
+        Effect.catchTag('BoxHostError', (error) =>
+          error.status === 404 ? Effect.void : Effect.fail(error),
+        ),
+      );
+    },
+
+    restoreSnapshot(hostId, snapshotId, base) {
+      return request(
+        hostId,
+        'restoreSnapshot',
+        `/snapshots/${encodeURIComponent(snapshotId)}/restore`,
+        { method: 'POST', body: { base }, timeoutMs: RESTORE_TIMEOUT_MS },
+      ).pipe(
+        Effect.flatMap((body) =>
+          isHostSnapshot(body) && body.id === snapshotId
+            ? Effect.succeed(body)
+            : new BoxHostError({
+                operation: 'restoreSnapshot',
+                message: 'box host returned no snapshot',
+              }),
+        ),
+      );
+    },
+
+    startExport(hostId, exportId, snapshotId, base) {
+      return request(hostId, 'startExport', `/exports/${encodeURIComponent(exportId)}`, {
+        method: 'POST',
+        body: { snapshotId, base },
+      }).pipe(
+        Effect.flatMap((body) =>
+          isHostExportState(body)
+            ? Effect.succeed(body)
+            : new BoxHostError({ operation: 'startExport', message: 'box host returned no state' }),
+        ),
+      );
+    },
+
+    exportState(hostId, exportId) {
+      return request(hostId, 'exportState', `/exports/${encodeURIComponent(exportId)}/state`, {
+        method: 'GET',
+      }).pipe(
+        Effect.flatMap((body) =>
+          isHostExportState(body)
+            ? Effect.succeed(body)
+            : new BoxHostError({ operation: 'exportState', message: 'box host returned no state' }),
+        ),
+      );
+    },
+
+    downloadExport(hostId, exportId, range) {
+      return stream(hostId, 'downloadExport', `/exports/${encodeURIComponent(exportId)}`, range);
+    },
+
+    removeExport(hostId, exportId) {
+      return removeGone(hostId, 'removeExport', `/exports/${encodeURIComponent(exportId)}`);
+    },
+
+    removeBase(hostId, base) {
+      return request(hostId, 'removeBase', `/bases/${encodeURIComponent(base)}`, {
+        method: 'DELETE',
+      }).pipe(Effect.asVoid);
     },
 
     start(hostId, boxId) {

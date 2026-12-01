@@ -15,6 +15,26 @@ export const NO_CONNECTOR_JOBS: Pick<
   cancelConnectorJob: () => Effect.die(new Error('unexpected cancelConnectorJob')),
 };
 
+/** The snapshot store and export calls of a box host fake that expects none. */
+export const NO_STORE_CALLS: Pick<
+  BoxHostService,
+  | 'archiveSnapshot'
+  | 'restoreSnapshot'
+  | 'startExport'
+  | 'exportState'
+  | 'downloadExport'
+  | 'removeExport'
+  | 'removeBase'
+> = {
+  archiveSnapshot: () => Effect.die(new Error('unexpected archiveSnapshot')),
+  restoreSnapshot: () => Effect.die(new Error('unexpected restoreSnapshot')),
+  startExport: () => Effect.die(new Error('unexpected startExport')),
+  exportState: () => Effect.die(new Error('unexpected exportState')),
+  downloadExport: () => Effect.die(new Error('unexpected downloadExport')),
+  removeExport: () => Effect.die(new Error('unexpected removeExport')),
+  removeBase: () => Effect.die(new Error('unexpected removeBase')),
+};
+
 /**
  * Two self-signed box host certificates for tests: public halves only, the keys
  * were discarded. `box_hosts` requires one per row, and the token commits to it.

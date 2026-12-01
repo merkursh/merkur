@@ -20,7 +20,7 @@ import type { DatabaseSchema } from '../db/types';
 import { createLogger } from '../logger';
 import { insertTestSubscription } from './billing-test-fixture';
 import { BoxHostError, type BoxHostService, type ConnectorJobStart } from './box-host-service';
-import { insertTestBoxHosts } from './box-host-test-fixture';
+import { insertTestBoxHosts, NO_STORE_CALLS } from './box-host-test-fixture';
 import {
   CONNECTOR_JOB_LIFETIME_MS,
   CONNECTOR_JOB_RETENTION_MS,
@@ -132,6 +132,7 @@ function fakeHost(open: readonly string[]) {
     saveSnapshot: () => Effect.die(new Error('unexpected saveSnapshot')),
     snapshots: () => Effect.die(new Error('unexpected snapshots')),
     removeSnapshot: () => Effect.die(new Error('unexpected removeSnapshot')),
+    ...NO_STORE_CALLS,
     start: () => Effect.die(new Error('unexpected start')),
     stop: () => Effect.die(new Error('unexpected stop')),
     remove: () => Effect.die(new Error('unexpected remove')),

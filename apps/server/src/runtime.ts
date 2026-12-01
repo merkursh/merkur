@@ -31,6 +31,10 @@ import {
 } from './services/daemon-link-claim-service';
 import { DaemonReleaseStoreLive } from './services/daemon-release-store';
 import {
+  DataRequestServiceLive,
+  type DataRequestServiceTag,
+} from './services/data-request-service';
+import {
   DeviceEventsServiceLive,
   type DeviceEventsServiceTag,
 } from './services/device-events-service';
@@ -134,6 +138,10 @@ const ApplicationServicesLive = Layer.mergeAll(
   AccountTelemetryServiceResolvedLive,
   BillingServiceLive,
   BoxSnapshotServiceLive.pipe(Layer.provideMerge(CoreServicesLive)),
+  DataRequestServiceLive.pipe(
+    Layer.provideMerge(BillingServiceLive),
+    Layer.provideMerge(CoreServicesLive),
+  ),
   SecretProfileServiceLive.pipe(Layer.provideMerge(DaemonControlServiceResolvedLive)),
   ConnectionsServiceLive.pipe(Layer.provideMerge(DaemonControlServiceResolvedLive)),
   CoreServicesLive,
@@ -180,6 +188,7 @@ export type ServerRuntimeContext =
   | BrowserPresenceServiceTag
   | BoxHostServiceTag
   | BoxSnapshotServiceTag
+  | DataRequestServiceTag
   | SecretProfileServiceTag
   | ConnectionsServiceTag
   | DaemonControlServiceTag

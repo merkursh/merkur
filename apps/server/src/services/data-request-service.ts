@@ -1,0 +1,791 @@
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+
+import type { AccountExport, DataExportItem, DataRequestStatus } from '@merkur/shared/api-schema';
+import { Clock, Context, Data, DateTime, Effect, Layer, Redacted, Result } from 'effect';
+import type { Kysely } from 'kysely';
+
+import { ServerConfigService } from '../config';
+import { DatabaseService } from '../db/client';
+import type { DatabaseSchema } from '../db/types';
+import { type Logger, logWithLoggerEffect } from '../logger';
+import { type BillingService, BillingServiceTag } from './billing-service';
+import {
+  type BoxHostError,
+  type BoxHostService,
+  BoxHostServiceTag,
+  type BoxHostUnconfiguredError,
+} from './box-host-service';
+import { keepSnapshot } from './box-snapshot-service';
+import {
+  heldSql,
+  INFEASIBLE_TRANSITION_MS,
+  queueExportRemovals,
+  RETRIEVAL_MS,
+  TRANSITION_MS,
+} from './data-hold';
+import { type InfrastructureError, infrastructureError } from './errors';
+
+/**
+ * An account taking its data elsewhere: the EU Data Act's switching
+ * (Art. 23-25), for the hosted boxes Merkur runs.
+ *
+ * A request holds the account's data (`data-hold.ts`) and starts its
+ * transitional period, at most 30 days. Maintenance saves each box's disk as
+ * a final snapshot and prepares every snapshot as a compressed disk image on
+ * its host, without starting any VM; the transition ends when the last is
+ * ready, and the 30-day retrieval period follows. The owner may extend the
+ * transition once, to a date they choose; an operator who finds 30 days
+ * technically infeasible sets an alternative of at most 7 months and the owner
+ * is told why (`scripts/data-request-infeasible.ts`).
+ *
+ * The hold ends when the retrieval period does, or when the owner confirms the
+ * switch complete. Then the prepared files and the snapshots made for them are
+ * deleted, the plan ends with its paid period, and the request closes; the
+ * plan's own lapse erases the rest (`billing-lapse.ts`). Deleting the account
+ * during a transfer is the owner's instruction to erase it all sooner: the
+ * purge reads it (`auth-service.ts`).
+ *
+ * Nothing here charges anything or gives anything: the service continues
+ * exactly as the account pays for it.
+ */
+
+export type DataRequestErrorCode =
+  | 'not_requested'
+  | 'already_requested'
+  | 'extension_used'
+  | 'extension_invalid'
+  | 'transition_over';
+
+export class DataRequestError extends Data.TaggedError('DataRequestError')<{
+  readonly code: DataRequestErrorCode;
+}> {}
+
+/** An export that is not the account's, not ready, or a ticket that does not open it. */
+export class DataExportNotFoundError extends Data.TaggedError('DataExportNotFoundError')<{
+  readonly exportId: string;
+}> {}
+
+/** How long a download ticket opens its file. A broken download asks for a fresh one. */
+const TICKET_MS = 10 * 60 * 1_000;
+
+/**
+ * After this long without every export ready, the operator is alerted: in
+ * time to send the Art. 25(4) notice within its 14 working days.
+ */
+const OVERDUE_MS = 5 * 86_400_000;
+
+export interface DataRequestService {
+  status(userId: string): Effect.Effect<DataRequestStatus, InfrastructureError>;
+  /** Starts a transfer: holds the data and cancels a scheduled account deletion. */
+  request(userId: string): Effect.Effect<DataRequestStatus, InfrastructureError | DataRequestError>;
+  /** Extends the transition, once, to a later date the owner chooses. */
+  extend(
+    userId: string,
+    until: number,
+  ): Effect.Effect<DataRequestStatus, InfrastructureError | DataRequestError>;
+  /** The owner has what they need: the hold ends and the contract with it. */
+  complete(userId: string): Effect.Effect<void, InfrastructureError | DataRequestError>;
+  /** A short-lived ticket a plain link downloads one ready export with. */
+  ticket(
+    userId: string,
+    exportId: string,
+  ): Effect.Effect<string, InfrastructureError | DataExportNotFoundError>;
+  /** The export's bytes, whole or one range, from its host, for a valid ticket. */
+  download(
+    exportId: string,
+    ticket: string,
+    range: string | null,
+  ): Effect.Effect<
+    { readonly response: Response; readonly name: string },
+    InfrastructureError | DataExportNotFoundError | BoxHostError | BoxHostUnconfiguredError
+  >;
+  /** Everything the account holds besides box disks, as one document. */
+  accountExport(userId: string): Effect.Effect<AccountExport, InfrastructureError>;
+}
+
+export class DataRequestServiceTag extends Context.Service<
+  DataRequestServiceTag,
+  DataRequestService
+>()('DataRequestService') {}
+
+export const DataRequestServiceLive = Layer.effect(
+  DataRequestServiceTag,
+  Effect.gen(function* () {
+    const config = yield* ServerConfigService;
+    const billing = yield* BillingServiceTag;
+    return createDataRequestService(yield* DatabaseService, yield* BoxHostServiceTag, {
+      ticketKey: Redacted.value(config.tokenHmacSecret),
+      endPlan: (userId) => billing.cancelAtPeriodEnd(userId),
+    });
+  }),
+);
+
+interface Options {
+  readonly ticketKey: string;
+  /** Ends the account's plan with its paid period: a completed switch ends the contract. */
+  readonly endPlan: (userId: string) => Effect.Effect<void, unknown>;
+}
+
+function ticketMac(key: string, userId: string, exportId: string, expires: number): Buffer {
+  return createHmac('sha512', key)
+    .update(`merkur-data-export-ticket\0${userId}\0${exportId}\0${expires}`)
+    .digest();
+}
+
+/** `<expires>.<user>.<mac>`: bound to one account, one export and a deadline. */
+export function issueTicket(key: string, userId: string, exportId: string, now: number): string {
+  const expires = now + TICKET_MS;
+  const mac = ticketMac(key, userId, exportId, expires).toString('base64url');
+  return `${expires}.${Buffer.from(userId).toString('base64url')}.${mac}`;
+}
+
+/** The account a ticket opens `exportId` for, or null for one forged, for another export or expired. */
+export function readTicket(
+  key: string,
+  exportId: string,
+  ticket: string,
+  now: number,
+): string | null {
+  const [expiresText = '', user = '', mac = ''] = ticket.split('.');
+  const expires = Number(expiresText);
+  if (!/^\d{1,15}$/.test(expiresText) || expires <= now) return null;
+  const userId = Buffer.from(user, 'base64url').toString();
+  const expected = ticketMac(key, userId, exportId, expires);
+  const given = Buffer.from(mac, 'base64url');
+  return given.length === expected.length && timingSafeEqual(given, expected) ? userId : null;
+}
+
+const newExportId = () => randomBytes(20).toString('hex').slice(0, 32);
+
+export function createDataRequestService(
+  db: Kysely<DatabaseSchema>,
+  boxHost: BoxHostService,
+  options: Options,
+): DataRequestService {
+  const query = <A>(operation: string, run: () => Promise<A>) =>
+    Effect.tryPromise({ try: run, catch: infrastructureError('data-request', operation) });
+
+  const readRequest = (userId: string) =>
+    query('read', () =>
+      db
+        .selectFrom('users')
+        .select([
+          'data_requested_at',
+          'transition_ends_at',
+          'transition_extended',
+          'transition_infeasible_reason',
+          'retrieval_ends_at',
+        ])
+        .where('id', '=', userId)
+        .executeTakeFirstOrThrow(),
+    );
+
+  const status = Effect.fn('DataRequestService.status')(function* (userId: string) {
+    const row = yield* readRequest(userId);
+    const exports = yield* query('read-exports', () =>
+      db
+        .selectFrom('data_exports')
+        .innerJoin('box_snapshots', 'box_snapshots.id', 'data_exports.snapshot_id')
+        .select([
+          'data_exports.id',
+          'data_exports.snapshot_id as snapshotId',
+          'box_snapshots.name',
+          'data_exports.bytes',
+          'data_exports.ready_at as readyAt',
+          'data_exports.failed',
+        ])
+        .where('data_exports.user_id', '=', userId)
+        .orderBy('box_snapshots.created_at')
+        .execute(),
+    );
+    const items: DataExportItem[] = exports.map((item) => ({
+      exportId: item.id,
+      snapshotId: item.snapshotId,
+      name: item.name,
+      state: item.readyAt !== null ? 'ready' : item.failed !== null ? 'retrying' : 'preparing',
+      bytes: item.bytes,
+    }));
+    return {
+      requestedAt: row.data_requested_at,
+      transitionEndsAt: row.transition_ends_at,
+      transitionExtended: row.transition_extended === 1,
+      infeasibleReason: row.transition_infeasible_reason,
+      retrievalEndsAt: row.retrieval_ends_at,
+      items,
+    } satisfies DataRequestStatus;
+  });
+
+  return {
+    status,
+
+    request: Effect.fn('DataRequestService.request')(function* (userId: string) {
+      const now = yield* Clock.currentTimeMillis;
+      const started = yield* query('request', () =>
+        db
+          .updateTable('users')
+          .set({
+            data_requested_at: now,
+            transition_ends_at: now + TRANSITION_MS,
+            transition_extended: 0,
+            transition_infeasible_reason: null,
+            retrieval_ends_at: null,
+            switch_completed_at: null,
+            erasure_confirmed_at: null,
+          })
+          .where('id', '=', userId)
+          .where('data_requested_at', 'is', null)
+          // A pending deletion leaves no session to ask with; a request that
+          // raced the deletion's revocation must not call off what the root
+          // key signed. Only a sign-in does that.
+          .where('deletion_scheduled_at', 'is', null)
+          .executeTakeFirst(),
+      );
+      if (Number(started.numUpdatedRows) !== 1) {
+        return yield* new DataRequestError({ code: 'already_requested' });
+      }
+      return yield* status(userId);
+    }),
+
+    extend: Effect.fn('DataRequestService.extend')(function* (userId: string, until: number) {
+      const now = yield* Clock.currentTimeMillis;
+      const row = yield* readRequest(userId);
+      if (row.data_requested_at === null || row.transition_ends_at === null) {
+        return yield* new DataRequestError({ code: 'not_requested' });
+      }
+      if (row.retrieval_ends_at !== null) {
+        return yield* new DataRequestError({ code: 'transition_over' });
+      }
+      if (row.transition_extended === 1)
+        return yield* new DataRequestError({ code: 'extension_used' });
+      // Later than now, and no later than the longest alternative the Act
+      // allows a provider: the hold keeps every byte until it ends.
+      if (
+        until <= Math.max(now, row.transition_ends_at) ||
+        until > row.data_requested_at + INFEASIBLE_TRANSITION_MS
+      ) {
+        return yield* new DataRequestError({ code: 'extension_invalid' });
+      }
+      yield* query('extend', () =>
+        db
+          .updateTable('users')
+          .set({ transition_ends_at: until, transition_extended: 1 })
+          .where('id', '=', userId)
+          .where('transition_extended', '=', 0)
+          .execute(),
+      );
+      return yield* status(userId);
+    }),
+
+    complete: Effect.fn('DataRequestService.complete')(function* (userId: string) {
+      const now = yield* Clock.currentTimeMillis;
+      const done = yield* query('complete', () =>
+        db
+          .updateTable('users')
+          .set({ switch_completed_at: now })
+          .where('id', '=', userId)
+          .where('data_requested_at', 'is not', null)
+          .executeTakeFirst(),
+      );
+      if (Number(done.numUpdatedRows) !== 1) {
+        return yield* new DataRequestError({ code: 'not_requested' });
+      }
+    }),
+
+    ticket: Effect.fn('DataRequestService.ticket')(function* (userId: string, exportId: string) {
+      const row = yield* query('read-export', () =>
+        db
+          .selectFrom('data_exports')
+          .select('ready_at')
+          .where('id', '=', exportId)
+          .where('user_id', '=', userId)
+          .executeTakeFirst(),
+      );
+      if (row?.ready_at == null) return yield* new DataExportNotFoundError({ exportId });
+      return issueTicket(options.ticketKey, userId, exportId, yield* Clock.currentTimeMillis);
+    }),
+
+    download: Effect.fn('DataRequestService.download')(function* (
+      exportId: string,
+      ticket: string,
+      range: string | null,
+    ) {
+      const userId = readTicket(
+        options.ticketKey,
+        exportId,
+        ticket,
+        yield* Clock.currentTimeMillis,
+      );
+      if (userId === null) return yield* new DataExportNotFoundError({ exportId });
+      const row = yield* query('read-download', () =>
+        db
+          .selectFrom('data_exports')
+          .innerJoin('box_snapshots', 'box_snapshots.id', 'data_exports.snapshot_id')
+          .select(['data_exports.host_id as hostId', 'box_snapshots.name', 'data_exports.ready_at'])
+          .where('data_exports.id', '=', exportId)
+          .where('data_exports.user_id', '=', userId)
+          .executeTakeFirst(),
+      );
+      if (row?.ready_at == null) return yield* new DataExportNotFoundError({ exportId });
+      const response = yield* boxHost.downloadExport(row.hostId, exportId, range);
+      return { response, name: row.name };
+    }),
+
+    accountExport: Effect.fn('DataRequestService.accountExport')(function* (userId: string) {
+      const [user, machines, boxes, snapshots, keyboard, subscription, profiles] = yield* query(
+        'account-export',
+        () =>
+          Promise.all([
+            db
+              .selectFrom('users')
+              .select(['username', 'created_at', 'last_sign_in_at', 'telemetry_consent'])
+              .where('id', '=', userId)
+              .executeTakeFirstOrThrow(),
+            db
+              .selectFrom('daemons')
+              .select(['name', 'platform', 'version', 'last_seen', 'box_id'])
+              .where('user_id', '=', userId)
+              .orderBy('name')
+              .execute(),
+            db
+              .selectFrom('boxes')
+              .select(['id', 'size', 'created_at'])
+              .where('user_id', '=', userId)
+              .orderBy('created_at')
+              .execute(),
+            db
+              .selectFrom('box_snapshots')
+              .select(['id', 'name', 'box_size', 'bytes', 'created_at', 'final', 'archived_at'])
+              .where('user_id', '=', userId)
+              .where('box_size', 'is not', null)
+              .orderBy('created_at')
+              .execute(),
+            db
+              .selectFrom('keyboard_settings')
+              .select('settings_json')
+              .where('user_id', '=', userId)
+              .executeTakeFirst(),
+            db
+              .selectFrom('subscriptions')
+              .select([
+                'plan',
+                'status',
+                'extra_pools',
+                'first_billed_at',
+                'period_ends_at',
+                'ended_at',
+              ])
+              .where('user_id', '=', userId)
+              .executeTakeFirst(),
+            db
+              .selectFrom('secret_profiles')
+              .select(['id', 'created_at', 'updated_at'])
+              .where('user_id', '=', userId)
+              .execute(),
+          ]),
+      );
+      return {
+        account: {
+          username: user.username,
+          createdAt: user.created_at,
+          lastSignInAt: user.last_sign_in_at,
+          performanceReports: user.telemetry_consent === 1,
+        },
+        machines: machines.map((machine) => ({
+          name: machine.name,
+          platform: machine.platform,
+          version: machine.version,
+          lastSeen: machine.last_seen,
+          hostedBox: machine.box_id,
+        })),
+        boxes: boxes.map((box) => ({ id: box.id, size: box.size, createdAt: box.created_at })),
+        snapshots: snapshots.map((snapshot) => ({
+          id: snapshot.id,
+          name: snapshot.name,
+          size: snapshot.box_size ?? '',
+          bytes: snapshot.bytes,
+          createdAt: snapshot.created_at,
+          final: snapshot.final === 1,
+          inStoreOnly: snapshot.archived_at !== null,
+        })),
+        keyboardSettings: keyboard?.settings_json ?? null,
+        plan:
+          subscription === undefined
+            ? null
+            : {
+                plan: subscription.plan,
+                status: subscription.status,
+                extraPools: subscription.extra_pools,
+                firstBilledAt: subscription.first_billed_at,
+                periodEndsAt: subscription.period_ends_at,
+                endedAt: subscription.ended_at,
+              },
+        // Sealed to the account's keys in the browser: their contents are in
+        // the browser's own export, never here.
+        secretProfiles: profiles.map((profile) => ({
+          id: profile.id,
+          createdAt: profile.created_at,
+          updatedAt: profile.updated_at,
+        })),
+        invoices: 'Invoices and payment records are kept by Paddle: paddle.net',
+      } satisfies AccountExport;
+    }),
+  };
+}
+
+/**
+ * One pass over every open transfer. For each account still held: each box's
+ * disk saved as a final snapshot once, each stored snapshot started as an
+ * export and followed to ready, the transition closed once all are, and the
+ * operator alerted for any that is overdue. For each whose hold has ended: its
+ * exports and the snapshots made for them owed their deletion, its plan ended
+ * with its paid period, and the request closed. Then every export owed its
+ * deletion is deleted on its host.
+ */
+export function maintainDataRequestsEffect(
+  logger: Logger,
+): Effect.Effect<
+  void,
+  InfrastructureError,
+  DatabaseService | BoxHostServiceTag | BillingServiceTag
+> {
+  return Effect.gen(function* () {
+    const pass: RequestPass = {
+      db: yield* DatabaseService,
+      boxHost: yield* BoxHostServiceTag,
+      billing: yield* BillingServiceTag,
+      logger,
+      now: yield* Clock.currentTimeMillis,
+    };
+    const open = yield* passQuery('list-open', () =>
+      pass.db
+        .selectFrom('users')
+        .select([
+          'id',
+          'data_requested_at as requestedAt',
+          'transition_ends_at as transitionEndsAt',
+          'retrieval_ends_at as retrievalEndsAt',
+        ])
+        .where('data_requested_at', 'is not', null)
+        .select((eb) => heldSql(eb.ref('users.id'), pass.now).as('held'))
+        .execute(),
+    );
+    for (const request of open) {
+      const userId = request.id;
+      const requestedAt = request.requestedAt;
+      if (userId === null || requestedAt === null) continue;
+      if (!request.held) {
+        yield* closeRequest(pass, userId);
+        continue;
+      }
+      const unsaved = yield* saveBoxes(pass, userId, requestedAt);
+      const ready = (yield* prepareExports(pass, userId)) && unsaved === 0;
+      yield* advanceTransition(pass, { ...request, id: userId, requestedAt }, ready);
+    }
+    yield* drainExportRemovals(pass);
+  });
+}
+
+/** What one maintenance pass works with. */
+interface RequestPass {
+  readonly db: Kysely<DatabaseSchema>;
+  readonly boxHost: BoxHostService;
+  readonly billing: Pick<BillingService, 'cancelAtPeriodEnd'>;
+  readonly logger: Logger;
+  readonly now: number;
+}
+
+const passQuery = <A>(operation: string, run: () => Promise<A>) =>
+  Effect.tryPromise({ try: run, catch: infrastructureError('data-request', operation) });
+
+/**
+ * The hold ended: the plan ends with its paid period, then the files and the
+ * snapshots made for them go; the plan's lapse erases the rest. A plan Paddle
+ * would not end keeps the request open, so the next pass asks again.
+ */
+const closeRequest = Effect.fnUntraced(function* (pass: RequestPass, userId: string) {
+  const ended = yield* pass.billing.cancelAtPeriodEnd(userId).pipe(
+    Effect.as(true),
+    Effect.catch((error) =>
+      logWithLoggerEffect(pass.logger, 'warn', 'data_request_plan_end_failed', {
+        userId,
+        errorTag: error._tag,
+      }).pipe(Effect.as(false)),
+    ),
+  );
+  if (!ended) return;
+  yield* passQuery('close', () =>
+    pass.db.transaction().execute(async (trx) => {
+      await queueExportRemovals(trx, userId, pass.now);
+      await trx
+        .updateTable('users')
+        .set({
+          data_requested_at: null,
+          transition_ends_at: null,
+          transition_extended: 0,
+          transition_infeasible_reason: null,
+          retrieval_ends_at: null,
+          switch_completed_at: null,
+          erasure_confirmed_at: null,
+        })
+        .where('id', '=', userId)
+        .execute();
+    }),
+  );
+  yield* logWithLoggerEffect(pass.logger, 'info', 'data_request_closed', { userId });
+});
+
+/**
+ * Each box's disk, saved once for this request. The snapshot exists only for
+ * the export: it expires as soon as nothing holds it. Answers how many boxes
+ * this pass found unsaved.
+ */
+const saveBoxes = Effect.fnUntraced(function* (
+  pass: RequestPass,
+  userId: string,
+  requestedAt: number,
+) {
+  const boxes = yield* passQuery('list-boxes', () =>
+    pass.db
+      .selectFrom('boxes')
+      .select(['boxes.id', 'boxes.host_id as hostId'])
+      .where('boxes.user_id', '=', userId)
+      .where(({ exists, not, selectFrom }) =>
+        not(
+          exists(
+            selectFrom('box_snapshots')
+              .select('box_snapshots.id')
+              .whereRef('box_snapshots.source_box_id', '=', 'boxes.id')
+              .where('box_snapshots.final', '=', 1)
+              .where('box_snapshots.created_at', '>=', requestedAt),
+          ),
+        ),
+      )
+      .execute(),
+  );
+  const today = DateTime.formatIsoDateUtc(DateTime.makeUnsafe(pass.now));
+  for (const box of boxes) {
+    const saved = yield* Effect.result(
+      keepSnapshot(pass.db, pass.boxHost, {
+        userId,
+        hostId: box.hostId,
+        boxId: box.id,
+        name: `${box.id.slice(0, 32)}, for export ${today}`,
+        allowedBytes: Number.MAX_SAFE_INTEGER,
+        reservedBytes: 0,
+        expiresAt: requestedAt,
+      }),
+    );
+    if (Result.isFailure(saved)) {
+      yield* logWithLoggerEffect(pass.logger, 'warn', 'data_request_box_save_failed', {
+        userId,
+        box: box.id,
+        errorTag: saved.failure._tag,
+      });
+    }
+  }
+  return boxes.length;
+});
+
+/** One snapshot of the account and its export, if it has one yet. */
+interface ExportRow {
+  readonly snapshotId: string;
+  readonly hostId: string;
+  readonly base: string | null;
+  readonly storedAt: number | null;
+  readonly exportId: string | null;
+  readonly readyAt: number | null;
+}
+
+/**
+ * Every stored snapshot of the account gets one export, followed to ready.
+ * Answers whether every one is ready by the end of this pass.
+ */
+const prepareExports = Effect.fnUntraced(function* (pass: RequestPass, userId: string) {
+  const snapshots: readonly ExportRow[] = yield* passQuery('list-snapshots', () =>
+    pass.db
+      .selectFrom('box_snapshots')
+      .leftJoin('data_exports', 'data_exports.snapshot_id', 'box_snapshots.id')
+      .select([
+        'box_snapshots.id as snapshotId',
+        'box_snapshots.host_id as hostId',
+        'box_snapshots.base_guid as base',
+        'box_snapshots.stored_at as storedAt',
+        'data_exports.id as exportId',
+        'data_exports.ready_at as readyAt',
+      ])
+      .where('box_snapshots.user_id', '=', userId)
+      .where('box_snapshots.box_size', 'is not', null)
+      .execute(),
+  );
+  let ready = true;
+  for (const snapshot of snapshots) {
+    if (snapshot.readyAt !== null) continue;
+    ready = (yield* followExport(pass, userId, snapshot)) && ready;
+  }
+  return ready;
+});
+
+/**
+ * Starts one snapshot's export, or asks after it, and records what the host
+ * says. A start is idempotent on the host: one preparing or ready is left as it
+ * is, and one that failed or was lost to a restart starts again. Answers
+ * whether it is ready.
+ */
+const followExport = Effect.fnUntraced(function* (
+  pass: RequestPass,
+  userId: string,
+  snapshot: ExportRow,
+) {
+  const base = snapshot.base;
+  if (snapshot.storedAt === null || base === null) return false;
+  const id = snapshot.exportId ?? newExportId();
+  if (snapshot.exportId === null) {
+    yield* passQuery('record-export', () =>
+      pass.db
+        .insertInto('data_exports')
+        .values({
+          id,
+          user_id: userId,
+          snapshot_id: snapshot.snapshotId,
+          host_id: snapshot.hostId,
+          requested_at: pass.now,
+        })
+        .execute(),
+    );
+  }
+  const state = yield* Effect.result(
+    pass.boxHost.startExport(snapshot.hostId, id, snapshot.snapshotId, base),
+  );
+  if (Result.isFailure(state)) {
+    yield* logWithLoggerEffect(pass.logger, 'warn', 'data_export_start_failed', {
+      userId,
+      exportId: id,
+      errorTag: state.failure._tag,
+    });
+    return false;
+  }
+  const answer = state.success;
+  if (answer.state === 'ready') {
+    yield* passQuery('mark-ready', () =>
+      pass.db
+        .updateTable('data_exports')
+        .set({ ready_at: pass.now, bytes: answer.bytes, failed: null })
+        .where('id', '=', id)
+        .execute(),
+    );
+    return true;
+  }
+  if (answer.state === 'failed') {
+    yield* passQuery('mark-failed', () =>
+      pass.db
+        .updateTable('data_exports')
+        .set({ failed: answer.detail })
+        .where('id', '=', id)
+        .execute(),
+    );
+    yield* logWithLoggerEffect(pass.logger, 'warn', 'data_export_failed', {
+      userId,
+      exportId: id,
+      detail: answer.detail,
+    });
+  }
+  return false;
+});
+
+/**
+ * The transition ends when everything is ready, or at its deadline; until then
+ * a request older than five days is logged for Axiom's `data_request_overdue`
+ * monitor, which pages the operator.
+ */
+const advanceTransition = Effect.fnUntraced(function* (
+  pass: RequestPass,
+  request: {
+    readonly id: string;
+    readonly requestedAt: number;
+    readonly transitionEndsAt: number | null;
+    readonly retrievalEndsAt: number | null;
+  },
+  ready: boolean,
+) {
+  const deadline = request.transitionEndsAt;
+  if (request.retrievalEndsAt !== null || deadline === null) return;
+  const ends = ready ? pass.now : deadline <= pass.now ? deadline : null;
+  if (ends === null) {
+    if (pass.now - request.requestedAt < OVERDUE_MS) return;
+    yield* logWithLoggerEffect(pass.logger, 'error', 'data_request_overdue', {
+      userId: request.id,
+      requestedAt: request.requestedAt,
+      transitionEndsAt: deadline,
+    });
+    return;
+  }
+  yield* passQuery('end-transition', () =>
+    pass.db
+      .updateTable('users')
+      .set({ transition_ends_at: ends, retrieval_ends_at: ends + RETRIEVAL_MS })
+      .where('id', '=', request.id)
+      .where('retrieval_ends_at', 'is', null)
+      .execute(),
+  );
+});
+
+/** Every export owed its deletion, deleted on its host; one a host refuses is asked again. */
+const drainExportRemovals = Effect.fnUntraced(function* (pass: RequestPass) {
+  const owed = yield* passQuery('list-export-removals', () =>
+    pass.db.selectFrom('export_removals').select(['export_id', 'host_id']).execute(),
+  );
+  for (const { export_id: exportId, host_id: hostId } of owed) {
+    const removed = yield* pass.boxHost.removeExport(hostId, exportId).pipe(
+      Effect.as(true),
+      Effect.catch((error) =>
+        logWithLoggerEffect(pass.logger, 'warn', 'data_export_removal_failed', {
+          exportId,
+          hostId,
+          errorTag: error._tag,
+        }).pipe(Effect.as(false)),
+      ),
+    );
+    if (!removed) continue;
+    yield* passQuery('complete-export-removal', () =>
+      pass.db.deleteFrom('export_removals').where('export_id', '=', exportId).execute(),
+    );
+  }
+});
+
+/**
+ * Sets an alternative transition when 30 days are technically infeasible
+ * (Art. 25(4)): at most 7 months from the request, with the reason the owner
+ * is told. For the operator's script, which sends the notice.
+ */
+export const setInfeasibleTransition = Effect.fn('DataRequest.setInfeasible')(function* (
+  db: Kysely<DatabaseSchema>,
+  userId: string,
+  until: number,
+  reason: string,
+) {
+  const row = yield* Effect.tryPromise({
+    try: () =>
+      db
+        .selectFrom('users')
+        .select(['data_requested_at', 'retrieval_ends_at', 'username'])
+        .where('id', '=', userId)
+        .executeTakeFirst(),
+    catch: infrastructureError('data-request', 'read-infeasible'),
+  });
+  if (row?.data_requested_at == null) return yield* new DataRequestError({ code: 'not_requested' });
+  if (row.retrieval_ends_at !== null)
+    return yield* new DataRequestError({ code: 'transition_over' });
+  if (until > row.data_requested_at + INFEASIBLE_TRANSITION_MS) {
+    return yield* new DataRequestError({ code: 'extension_invalid' });
+  }
+  yield* Effect.tryPromise({
+    try: () =>
+      db
+        .updateTable('users')
+        .set({ transition_ends_at: until, transition_infeasible_reason: reason })
+        .where('id', '=', userId)
+        .execute(),
+    catch: infrastructureError('data-request', 'set-infeasible'),
+  });
+  return { to: row.username };
+});

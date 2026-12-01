@@ -14,6 +14,7 @@ import { browserSessionRoutesPlugin } from './routes/browser-session-routes';
 import { connectionRoutesPlugin } from './routes/connection-routes';
 import { daemonControlRoutesPlugin } from './routes/daemon-control-routes';
 import { daemonLinkClaimRoutesPlugin } from './routes/daemon-link-claim-routes';
+import { dataExportDownloadPlugin, dataRequestRoutesPlugin } from './routes/data-request-routes';
 import { deviceRoutesPlugin } from './routes/device-routes';
 import { edgeRoutesPlugin } from './routes/edge-routes';
 import { healthRoutesPlugin } from './routes/health-routes';
@@ -110,6 +111,8 @@ export function createServerApp({
     )
     .use(browserSessionRoutesPlugin({ runServerProgram, authorizeRequest, logger }))
     .use(accountRoutesPlugin({ runServerProgram, authorizeRequest, logger }))
+    .use(dataRequestRoutesPlugin({ runServerProgram, authorizeRequest, logger }))
+    .use(dataExportDownloadPlugin({ runServerProgram, logger }))
     .use(
       daemonLinkClaimRoutesPlugin({
         runServerProgram,

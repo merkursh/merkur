@@ -1,4 +1,4 @@
-import { type Component, Show } from 'solid-js';
+import { type Component, type Element, Show } from 'solid-js';
 
 import type { TelemetryConsentState } from '../app/createAppController';
 import BuildVerification from '../components/BuildVerification';
@@ -23,6 +23,8 @@ interface Props {
   readonly deletionCancelled: boolean;
   onDeleteAccount(password: string, signal: AbortSignal): Promise<number>;
   onTelemetryChoice(enabled: boolean): void;
+  /** Taking the account's data elsewhere, set just above the way to delete it. */
+  readonly children: Element;
 }
 
 /** The same scope the machine list's one-time question states. */
@@ -100,6 +102,8 @@ const AccountSettings: Component<Props> = (props) => (
     </div>
 
     <ChangePasswordForm username={props.username} onChangePassword={props.onChangePassword} />
+
+    {props.children}
 
     <DeleteAccountForm
       username={props.username}

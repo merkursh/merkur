@@ -37,13 +37,19 @@ export interface BoxHosts {
 
 export interface BoxRemovals {
   box_id: string;
+  reason: Generated<string>;
   requested_at: number;
+  user_id: string | null;
 }
 
 export interface BoxSnapshots {
+  archived_at: number | null;
+  base_guid: string | null;
   box_size: string | null;
   bytes: number;
   created_at: number;
+  expires_at: number | null;
+  final: Generated<number>;
   host_id: string;
   id: string;
   name: string;
@@ -166,6 +172,17 @@ export interface Daemons {
   version: string | null;
 }
 
+export interface DataExports {
+  bytes: number | null;
+  failed: string | null;
+  host_id: string;
+  id: string;
+  ready_at: number | null;
+  requested_at: number;
+  snapshot_id: string;
+  user_id: string;
+}
+
 export interface DelegationRevocationOrder {
   nonce: string;
   sequence: Generated<number | null>;
@@ -192,6 +209,12 @@ export interface DelegationRevocations {
   revocation_json: string;
   revoked_count: number;
   user_id: string;
+}
+
+export interface ExportRemovals {
+  export_id: string;
+  host_id: string;
+  requested_at: number;
 }
 
 export interface KeyboardSettings {
@@ -249,10 +272,17 @@ export interface SecretProfiles {
   version: number;
 }
 
+export interface SnapshotBases {
+  guid: string;
+  host_id: string;
+}
+
 export interface SnapshotRemovals {
   host_id: string;
+  reason: Generated<string>;
   requested_at: number;
   snapshot_id: string;
+  user_id: string | null;
 }
 
 export interface SubscriptionCancellations {
@@ -267,6 +297,7 @@ export interface Subscriptions {
   cancel_at: number | null;
   customer_id: string;
   ended_at: number | null;
+  ended_notice_for: number | null;
   extra_pools: number;
   first_billed_at: number | null;
   first_plan: string;
@@ -281,12 +312,15 @@ export interface Subscriptions {
 
 export interface Users {
   created_at: number;
+  data_requested_at: number | null;
   deletion_scheduled_at: number | null;
+  erasure_confirmed_at: number | null;
   id: string | null;
   inactivity_notice_sent_at: number | null;
   last_sign_in_at: Generated<number>;
   opaque_registration_record: string;
   privileged_at: number | null;
+  retrieval_ends_at: number | null;
   root_envelope_ciphertext: string;
   root_envelope_nonce: string;
   root_epoch: number;
@@ -296,7 +330,11 @@ export interface Users {
   secrets_index_nonce: string | null;
   secrets_index_version: Generated<number>;
   suspended_at: number | null;
+  switch_completed_at: number | null;
   telemetry_consent: number | null;
+  transition_ends_at: number | null;
+  transition_extended: Generated<number>;
+  transition_infeasible_reason: string | null;
   username: string;
 }
 
@@ -314,9 +352,11 @@ export interface DB {
   daemon_link_claims: DaemonLinkClaims;
   daemon_unlinks: DaemonUnlinks;
   daemons: Daemons;
+  data_exports: DataExports;
   delegation_revocation_order: DelegationRevocationOrder;
   delegation_revocation_outbox: DelegationRevocationOutbox;
   delegation_revocations: DelegationRevocations;
+  export_removals: ExportRemovals;
   keyboard_settings: KeyboardSettings;
   link_tokens: LinkTokens;
   notification_outbox: NotificationOutbox;
@@ -324,6 +364,7 @@ export interface DB {
   refresh_tokens: RefreshTokens;
   secret_delivery_refusals: SecretDeliveryRefusals;
   secret_profiles: SecretProfiles;
+  snapshot_bases: SnapshotBases;
   snapshot_removals: SnapshotRemovals;
   subscription_cancellations: SubscriptionCancellations;
   subscriptions: Subscriptions;

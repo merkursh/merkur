@@ -8,13 +8,14 @@ import { createMigratedKyselyDatabase } from '../db/migrate';
 import { withDatabaseTransaction } from '../db/transaction';
 import type { DatabaseSchema } from '../db/types';
 import { BoxHostError, type BoxHostService, BoxHostServiceTag } from './box-host-service';
-import { insertTestBoxHosts, NO_CONNECTOR_JOBS } from './box-host-test-fixture';
+import { insertTestBoxHosts, NO_CONNECTOR_JOBS, NO_STORE_CALLS } from './box-host-test-fixture';
 import {
   BoxNameHeldError,
   drainBoxRemovalsEffect,
   queueBoxRemovals,
   requireBoxNameFree,
 } from './box-removal';
+import type { RemovalOwner } from './data-hold';
 
 let db: Kysely<DatabaseSchema>;
 
@@ -32,10 +33,16 @@ async function place(boxIds: readonly string[], host = 'host-a'): Promise<void> 
     .execute();
 }
 
-async function queue(boxIds: readonly string[], now: number): Promise<void> {
+async function queue(
+  boxIds: readonly string[],
+  now: number,
+  owner: RemovalOwner = { userId: null, reason: 'erasure' },
+): Promise<void> {
   await place(boxIds);
   await Effect.runPromise(
-    withDatabaseTransaction(db, (trx) => Effect.promise(() => queueBoxRemovals(trx, boxIds, now))),
+    withDatabaseTransaction(db, (trx) =>
+      Effect.promise(() => queueBoxRemovals(trx, boxIds, now, owner)),
+    ),
   );
 }
 
@@ -66,6 +73,7 @@ async function drain(refuse: ReadonlySet<string> = new Set()) {
     snapshots: () => Effect.die(new Error('unexpected snapshots')),
     removeSnapshot: () => Effect.die(new Error('unexpected removeSnapshot')),
     ...NO_CONNECTOR_JOBS,
+    ...NO_STORE_CALLS,
     remove: (hostId, boxId) =>
       refuse.has(boxId)
         ? Effect.fail(new BoxHostError({ operation: 'remove', message: 'down', status: 502 }))
@@ -95,10 +103,43 @@ describe('box removal queue', () => {
     expect(await db.selectFrom('boxes').select('id').execute()).toEqual([]);
   });
 
+  test("a held account's lapse and reset removals wait; its own and archived ones do not", async () => {
+    await db
+      .insertInto('users')
+      .values({
+        id: 'held',
+        username: 'held',
+        opaque_registration_record: 'record',
+        root_public_key: 'root-public-key',
+        root_key_commitment: 'held-commitment',
+        root_epoch: 1,
+        root_envelope_nonce: 'nonce',
+        root_envelope_ciphertext: 'ciphertext',
+        created_at: 1,
+        data_requested_at: 1,
+        transition_ends_at: Date.now() + 86_400_000,
+      })
+      .execute();
+    await queue(['by-lapse'], 1, { userId: 'held', reason: 'lapse' });
+    await queue(['by-reset'], 2, { userId: 'held', reason: 'reset' });
+    await queue(['by-owner'], 3, { userId: 'held', reason: 'owner' });
+    await queue(['by-archive'], 4, { userId: 'held', reason: 'archived' });
+
+    expect((await drain()).removed).toEqual(['by-owner', 'by-archive']);
+    expect(await pending()).toEqual(['by-lapse', 'by-reset']);
+
+    // Once the retrieval period is over, nothing holds them.
+    await db.updateTable('users').set({ retrieval_ends_at: 5 }).where('id', '=', 'held').execute();
+    expect((await drain()).removed).toEqual(['by-lapse', 'by-reset']);
+    expect(await pending()).toEqual([]);
+  });
+
   test('a box no host was recorded for is owed nothing and never asks a host', async () => {
     await Effect.runPromise(
       withDatabaseTransaction(db, (trx) =>
-        Effect.promise(() => queueBoxRemovals(trx, ['box-nowhere'], 1)),
+        Effect.promise(() =>
+          queueBoxRemovals(trx, ['box-nowhere'], 1, { userId: null, reason: 'erasure' }),
+        ),
       ),
     );
     expect((await drain()).removed).toEqual([]);

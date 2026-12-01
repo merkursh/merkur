@@ -344,12 +344,12 @@ export const MAX_EXTRA_POOLS = 99;
 export const REFUND_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
 
 /**
- * After a plan with pools ends, the account's boxes are stopped at once and
- * deleted after this many days, and its snapshots after the second figure,
- * unless it subscribes again first.
+ * After a plan with pools ends, the account's boxes are stopped, saved to the
+ * snapshot store and removed from their host, and they and its snapshots stay
+ * restorable for this many days, unless it subscribes again first or its data
+ * is held for a switch.
  */
-export const LAPSED_BOX_DAYS = 14;
-export const LAPSED_SNAPSHOT_DAYS = 30;
+export const LAPSED_DAYS = 7;
 
 /** A Paddle subscription's status, as Paddle names it. */
 export const SubscriptionStatus = Type.Union([
@@ -555,6 +555,16 @@ export const BoxSnapshot = Type.Object(
     createdAt: Timestamp,
     /** Whether the box host has copied it off the host yet. */
     stored: Type.Boolean(),
+    /**
+     * `host` while it is on its box host (and, once stored, in the store too);
+     * `store` once it lives in the snapshot store only. A box made from it
+     * brings it back to the host first.
+     */
+    place: Type.Union([Type.Literal('host'), Type.Literal('store')]),
+    /** A box's disk saved when its plan ended: outside the allowance, and kept until `expiresAt`. */
+    final: Type.Boolean(),
+    /** When it is deleted, unless its owner's data is held; null while it is kept. */
+    expiresAt: Type.Union([Timestamp, Type.Null()]),
   },
   { additionalProperties: false },
 );
@@ -591,6 +601,115 @@ export const SnapshotListResponse = Type.Object(
 );
 
 export type SnapshotListResponse = Static<typeof SnapshotListResponse>;
+
+/** One box disk or snapshot prepared as a compressed disk image for its owner to download. */
+export const DataExportItem = Type.Object(
+  {
+    exportId: Type.String({ pattern: '^[a-z0-9]{8,40}$' }),
+    snapshotId: Type.String({ pattern: SNAPSHOT_ID_PATTERN }),
+    name: SnapshotName,
+    /** `retrying` is one whose last preparation failed; the server starts it again. */
+    state: Type.Union([Type.Literal('preparing'), Type.Literal('retrying'), Type.Literal('ready')]),
+    /** The file's length once it is ready. */
+    bytes: Type.Union([Timestamp, Type.Null()]),
+  },
+  { additionalProperties: false },
+);
+
+export type DataExportItem = Static<typeof DataExportItem>;
+
+/**
+ * An account's transfer of its data elsewhere (the EU Data Act's switching).
+ * Every date is null while no transfer is open.
+ */
+export const DataRequestStatus = Type.Object(
+  {
+    requestedAt: Type.Union([Timestamp, Type.Null()]),
+    /** When the transitional period ends: at the latest, or once every export is ready. */
+    transitionEndsAt: Type.Union([Timestamp, Type.Null()]),
+    /** Whether the owner has used their one extension. */
+    transitionExtended: Type.Boolean(),
+    /** Why an operator found 30 days technically infeasible, when one did. */
+    infeasibleReason: Type.Union([Text(1, 2000), Type.Null()]),
+    /** When the retrieval period ends; set once the transition has. */
+    retrievalEndsAt: Type.Union([Timestamp, Type.Null()]),
+    items: Type.Array(DataExportItem),
+  },
+  { additionalProperties: false },
+);
+
+export type DataRequestStatus = Static<typeof DataRequestStatus>;
+
+/** The owner's one extension of the transition, to a later date of their choosing. */
+export const DataRequestExtendBody = Type.Object(
+  { until: Timestamp },
+  { additionalProperties: false },
+);
+
+export type DataRequestExtendBody = Static<typeof DataRequestExtendBody>;
+
+/** A short-lived link that downloads one ready export, whole or by byte range. */
+export const DataExportTicketResponse = Type.Object(
+  { url: Text(1, 2000) },
+  { additionalProperties: false },
+);
+
+export type DataExportTicketResponse = Static<typeof DataExportTicketResponse>;
+
+/**
+ * Everything the account holds besides box disks and the secret profiles its
+ * browser keeps sealed, as the `account.json` of an export.
+ */
+export const AccountExport = Type.Object(
+  {
+    account: Type.Object({
+      username: Text(1, 320),
+      createdAt: Timestamp,
+      lastSignInAt: Timestamp,
+      performanceReports: Type.Boolean(),
+    }),
+    machines: Type.Array(
+      Type.Object({
+        name: Text(1, 255),
+        platform: Text(0, 64),
+        version: Type.Union([Text(0, 64), Type.Null()]),
+        lastSeen: Type.Union([Timestamp, Type.Null()]),
+        hostedBox: Type.Union([Text(1, 63), Type.Null()]),
+      }),
+    ),
+    boxes: Type.Array(Type.Object({ id: Text(1, 63), size: Text(1, 16), createdAt: Timestamp })),
+    snapshots: Type.Array(
+      Type.Object({
+        id: Type.String({ pattern: SNAPSHOT_ID_PATTERN }),
+        name: SnapshotName,
+        size: Text(0, 16),
+        bytes: Timestamp,
+        createdAt: Timestamp,
+        final: Type.Boolean(),
+        inStoreOnly: Type.Boolean(),
+      }),
+    ),
+    keyboardSettings: Type.Union([Text(0, 100_000), Type.Null()]),
+    plan: Type.Union([
+      Type.Object({
+        plan: Text(1, 16),
+        status: Text(1, 16),
+        extraPools: Timestamp,
+        firstBilledAt: Type.Union([Timestamp, Type.Null()]),
+        periodEndsAt: Type.Union([Timestamp, Type.Null()]),
+        endedAt: Type.Union([Timestamp, Type.Null()]),
+      }),
+      Type.Null(),
+    ]),
+    secretProfiles: Type.Array(
+      Type.Object({ id: Text(1, 64), createdAt: Timestamp, updatedAt: Timestamp }),
+    ),
+    invoices: Text(1, 200),
+  },
+  { additionalProperties: false },
+);
+
+export type AccountExport = Static<typeof AccountExport>;
 
 /** A save refused because the snapshot is larger than the room the account has left. */
 export const SnapshotTooLargeResponse = Type.Object(

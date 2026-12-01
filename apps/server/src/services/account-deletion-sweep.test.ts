@@ -17,7 +17,7 @@ import {
   verifiedLogin,
 } from './auth-service-fixture';
 import { BoxHostError, type BoxHostService, BoxHostServiceTag } from './box-host-service';
-import { insertTestBoxHosts, NO_CONNECTOR_JOBS } from './box-host-test-fixture';
+import { insertTestBoxHosts, NO_CONNECTOR_JOBS, NO_STORE_CALLS } from './box-host-test-fixture';
 import { drainBoxRemovalsEffect } from './box-removal';
 import { createDeviceService, DeviceServiceTag } from './device-service';
 
@@ -120,6 +120,7 @@ describe('account deletion sweep', () => {
           snapshots: () => Effect.die(new Error('unexpected snapshots')),
           removeSnapshot: () => Effect.die(new Error('unexpected removeSnapshot')),
           ...NO_CONNECTOR_JOBS,
+          ...NO_STORE_CALLS,
           remove: (_hostId, box) => Effect.sync(() => void removed.push(box)),
         }),
       ),
@@ -169,6 +170,7 @@ describe('account deletion sweep', () => {
       snapshots: () => Effect.die(new Error('unexpected snapshots')),
       removeSnapshot: () => Effect.die(new Error('unexpected removeSnapshot')),
       ...NO_CONNECTOR_JOBS,
+      ...NO_STORE_CALLS,
       remove: (_hostId, box) =>
         refuse
           ? Effect.fail(new BoxHostError({ operation: 'remove', message: 'down', status: 502 }))

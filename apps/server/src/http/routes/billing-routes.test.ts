@@ -40,6 +40,7 @@ function makeApp(billing: Partial<BillingService>, allowed = true) {
     setExtraPools: unexpected,
     portal: unexpected,
     refund: unexpected,
+    cancelAtPeriodEnd: unexpected,
     verify: (signature, body) => verifyPaddleSignature(signature, body, SECRET),
     notify: unexpected,
     drainCancellations: unexpected,

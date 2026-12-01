@@ -199,7 +199,7 @@ describe('database retention', () => {
     expect(await db.selectFrom('daemons').selectAll().execute()).toEqual([]);
     expect(await db.selectFrom('push_subscriptions').selectAll().execute()).toEqual([]);
     expect(await db.selectFrom('box_removals').selectAll().execute()).toEqual([
-      { box_id: 'owned-box', requested_at: NOW },
+      { box_id: 'owned-box', requested_at: NOW, user_id: null, reason: 'erasure' },
     ]);
   });
 });

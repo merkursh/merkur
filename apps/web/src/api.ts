@@ -13,6 +13,7 @@ import {
   TERMINAL_KEYBOARD_LAYER_IDS,
 } from '@merkur/shared';
 import {
+  AccountExport,
   AccountTelemetry,
   type BillingResponse,
   BillingResponse as BillingResponseSchema,
@@ -34,6 +35,8 @@ import {
   ConnectorJobReservedResponse as ConnectorJobReservedResponseSchema,
   type ConnectorJobStartedResponse,
   ConnectorJobStartedResponse as ConnectorJobStartedResponseSchema,
+  DataExportTicketResponse,
+  DataRequestStatus,
   type PaidPlan,
   PushVapidPublicKeyResponse,
   ReleaseResponse,
@@ -89,6 +92,9 @@ const asCreatedBox = compileRequire(BoxCreatedResponse, 'Invalid box creation re
 const asBoxHosts = compileRequire(BoxHostsResponse, 'Invalid box host list response');
 const asSnapshotList = compileRequire(SnapshotListResponse, 'Invalid snapshot list response');
 const asSnapshot = compileRequire(BoxSnapshot, 'Invalid snapshot response');
+const asDataRequest = compileRequire(DataRequestStatus, 'Invalid data request response');
+const asDataExportTicket = compileRequire(DataExportTicketResponse, 'Invalid export link response');
+const asAccountExport = compileRequire(AccountExport, 'Invalid account export response');
 const asSecretProfileList = compileRequire(
   SecretProfileListResponse,
   'Invalid secret profile list response',
@@ -1320,6 +1326,99 @@ export function saveAccountTelemetry(
         authenticatedRequestOptions(accessToken, combineAbortSignals(effectSignal, signal)),
       ),
     ).pipe(Effect.map(asAccountTelemetry)),
+  );
+}
+
+/** One call, its answer read through `read` before anything is taken from it. */
+function readAnswer<A, R>(
+  signal: AbortSignal,
+  read: (body: A) => R,
+  request: (requestSignal: AbortSignal) => Promise<EdenResult<A>>,
+): Promise<R> {
+  return Effect.runPromise(
+    edenEffect(request).pipe(
+      Effect.flatMap((body) => Effect.try({ try: () => read(body), catch: toError })),
+    ),
+    { signal },
+  );
+}
+
+/** The account's transfer of its data elsewhere; every date is null while none is open. */
+export function fetchDataRequest(
+  accessToken: string,
+  signal: AbortSignal,
+): Promise<DataRequestStatus> {
+  return readAnswer(signal, asDataRequest, (requestSignal) =>
+    api.api.account['data-request'].get(authenticatedRequestOptions(accessToken, requestSignal)),
+  );
+}
+
+/** Opens a transfer: the account's data is held and prepared for download. */
+export function startDataRequest(
+  accessToken: string,
+  signal: AbortSignal,
+): Promise<DataRequestStatus> {
+  return readAnswer(signal, asDataRequest, (requestSignal) =>
+    api.api.account['data-request'].post(
+      undefined,
+      authenticatedRequestOptions(accessToken, requestSignal),
+    ),
+  );
+}
+
+/** The owner's one extension of the transition, to `until`. */
+export function extendDataRequest(
+  accessToken: string,
+  until: number,
+  signal: AbortSignal,
+): Promise<DataRequestStatus> {
+  return readAnswer(signal, asDataRequest, (requestSignal) =>
+    api.api.account['data-request'].extension.post(
+      { until },
+      authenticatedRequestOptions(accessToken, requestSignal),
+    ),
+  );
+}
+
+/** The owner has what they need: the hold ends, and the plan with its paid period. */
+export function completeDataRequest(
+  accessToken: string,
+  signal: AbortSignal,
+): Promise<DataRequestStatus> {
+  return readAnswer(signal, asDataRequest, (requestSignal) =>
+    api.api.account['data-request'].completion.post(
+      undefined,
+      authenticatedRequestOptions(accessToken, requestSignal),
+    ),
+  );
+}
+
+/** A short-lived link that downloads one ready disk image. */
+export function dataExportLink(
+  accessToken: string,
+  exportId: string,
+  signal: AbortSignal,
+): Promise<string> {
+  return readAnswer(
+    signal,
+    (body) => asDataExportTicket(body).url,
+    (requestSignal) =>
+      api.api.account['data-exports']({ id: exportId }).ticket.post(
+        undefined,
+        authenticatedRequestOptions(accessToken, requestSignal),
+      ),
+  );
+}
+
+/** Everything the account holds besides box disks, as the export's `account.json`. */
+export function fetchAccountExport(
+  accessToken: string,
+  signal: AbortSignal,
+): Promise<AccountExport> {
+  return readAnswer(signal, asAccountExport, (requestSignal) =>
+    api.api.account['data-export.json'].get(
+      authenticatedRequestOptions(accessToken, requestSignal),
+    ),
   );
 }
 

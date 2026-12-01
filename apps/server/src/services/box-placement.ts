@@ -221,7 +221,13 @@ export function createPlacedBox(
       const error = created.failure;
       if (error instanceof BoxHostError && error.message === 'box_capacity') continue;
       yield* Effect.tryPromise({
-        try: () => db.transaction().execute((trx) => queueBoxRemovals(trx, [box.boxId], now)),
+        // A box its owner asked for that failed to come up holds nothing of theirs.
+        try: () =>
+          db
+            .transaction()
+            .execute((trx) =>
+              queueBoxRemovals(trx, [box.boxId], now, { userId: box.userId, reason: 'owner' }),
+            ),
         catch: infrastructureError('box-placement', 'queue-removal'),
       });
       return yield* Effect.fail(error);

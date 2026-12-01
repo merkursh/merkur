@@ -1,10 +1,11 @@
-import { Data, Effect } from 'effect';
+import { Clock, Data, Effect } from 'effect';
 import type { Transaction } from 'kysely';
 
 import { DatabaseService } from '../db/client';
 import type { DatabaseSchema } from '../db/types';
 import { type Logger, logWithLoggerEffect } from '../logger';
 import { BoxHostServiceTag } from './box-host-service';
+import { HELD_REASONS, heldSql, type RemovalOwner } from './data-hold';
 import { type InfrastructureError, infrastructureError } from './errors';
 
 /**
@@ -19,17 +20,26 @@ export const BOX_REMOVAL_INTERVAL = '1 minute';
 
 /**
  * Records, inside the transaction that drops the rows naming them, that these
- * boxes are to be destroyed. A box already queued stays queued once.
+ * boxes of one owner are to be destroyed, and why. A box already queued stays
+ * queued once, under its first reason.
  */
 export async function queueBoxRemovals(
   db: Transaction<DatabaseSchema>,
   boxIds: readonly string[],
   now: number,
+  owner: RemovalOwner,
 ): Promise<void> {
   if (boxIds.length === 0) return;
   await db
     .insertInto('box_removals')
-    .values(boxIds.map((boxId) => ({ box_id: boxId, requested_at: now })))
+    .values(
+      boxIds.map((boxId) => ({
+        box_id: boxId,
+        requested_at: now,
+        user_id: owner.userId,
+        reason: owner.reason,
+      })),
+    )
     .onConflict((conflict) => conflict.column('box_id').doNothing())
     .execute();
 }
@@ -80,7 +90,9 @@ export function requireBoxNameFree(
 }
 
 /**
- * Destroys every box a account erasure, password reset or retention expiry queued, oldest first.
+ * Destroys every queued box, oldest first, except those a hold keeps
+ * (`data-hold.ts`): their owner's data is held, and the reason is one a hold
+ * makes wait. That is read on every pass, just before the host is asked.
  *
  * Runs on the maintenance loop rather than in the reset's request, so a reset
  * never waits on the box host and a host that was down is asked again. A row
@@ -92,12 +104,19 @@ export function drainBoxRemovalsEffect(
 ): Effect.Effect<void, InfrastructureError, DatabaseService | BoxHostServiceTag> {
   return Effect.gen(function* () {
     const db = yield* DatabaseService;
+    const now = yield* Clock.currentTimeMillis;
     const pending = yield* Effect.tryPromise({
       try: () =>
         db
           .selectFrom('box_removals')
           .leftJoin('boxes', 'boxes.id', 'box_removals.box_id')
           .select(['box_removals.box_id as box', 'boxes.host_id as hostId'])
+          .where((eb) =>
+            eb.or([
+              eb('box_removals.reason', 'not in', HELD_REASONS),
+              eb.not(heldSql(eb.ref('box_removals.user_id'), now)),
+            ]),
+          )
           .orderBy('box_removals.requested_at', 'asc')
           .execute(),
       catch: infrastructureError('box-removal', 'list-pending'),

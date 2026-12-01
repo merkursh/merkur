@@ -278,6 +278,8 @@ export function deviceRoutesPlugin({
                     size: body.size,
                   });
                 }
+                // One kept in the store only comes back onto its host first.
+                yield* snapshots.bringBack(userId, body.snapshotId);
                 snapshot = { id: body.snapshotId, hostId: place.hostId };
               }
               const deviceService = yield* DeviceServiceTag;

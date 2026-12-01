@@ -47,6 +47,25 @@ export interface MailSender {
     readonly to: string;
     readonly idempotencyKey: string;
   }): Effect.Effect<void, InfrastructureError>;
+  /**
+   * Tells the account its plan ended: its boxes were removed from their host
+   * and are kept, with its snapshots, until `keptUntil`.
+   */
+  sendPlanEndedNotice(input: {
+    readonly to: string;
+    readonly keptUntil: string;
+    readonly idempotencyKey: string;
+  }): Effect.Effect<void, InfrastructureError>;
+  /**
+   * Tells an account taking its data elsewhere that the transfer cannot be
+   * completed within 30 days, why, and the date it will be (Data Act Art. 25(4)).
+   */
+  sendTransitionExtended(input: {
+    readonly to: string;
+    readonly reason: string;
+    readonly until: string;
+    readonly idempotencyKey: string;
+  }): Effect.Effect<void, InfrastructureError>;
 }
 
 export function createResendMailSender(
@@ -186,6 +205,33 @@ export function createResendMailSender(
           tone: 'bad',
           text: `If it was not you, someone can read this mailbox. Secure it first, then reset the password again on ${host}. Your machines were not reached: a reset cannot open a terminal.`,
         },
+        reason: accountAddress,
+      }),
+    sendPlanEndedNotice: ({ to, keptUntil, idempotencyKey }) =>
+      send('send-plan-ended-notice', idempotencyKey, to, {
+        subject: `Your Merkur boxes are kept until ${keptUntil}`,
+        preview: 'Subscribe again before then to get them back.',
+        title: 'Your plan ended, and your boxes were put away.',
+        deck: `They are kept until ${keptUntil}.`,
+        paragraphs: [
+          `Your plan with boxes on ${host} has ended. Each box was saved as a snapshot and removed from its server; those snapshots and the ones you saved yourself are kept until ${keptUntil}, then deleted.`,
+          'To get them back, take a plan with boxes again before then and make a box from any of them under Settings, Boxes.',
+          'To take your data elsewhere instead, ask under Settings, Account, and download every box and snapshot as a disk image.',
+        ],
+        action: { label: 'Open Merkur', href: publicOrigin },
+        reason: accountAddress,
+      }),
+    sendTransitionExtended: ({ to, reason, until, idempotencyKey }) =>
+      send('send-transition-extended', idempotencyKey, to, {
+        subject: 'Your Merkur data transfer needs more time',
+        preview: `It will be ready by ${until}.`,
+        title: 'Your data transfer needs more time.',
+        deck: `It will be complete by ${until}.`,
+        paragraphs: [
+          `We cannot complete the transfer of your data from ${host} within 30 days of your request. ${reason}`,
+          `It will be complete by ${until}. Your data is kept, and you can keep using the service as before until then.`,
+        ],
+        action: { label: 'Open Merkur', href: publicOrigin },
         reason: accountAddress,
       }),
   };

@@ -14,7 +14,7 @@ import {
   BoxHostServiceTag,
   type HostSnapshot,
 } from './box-host-service';
-import { insertTestBoxHosts, NO_CONNECTOR_JOBS } from './box-host-test-fixture';
+import { insertTestBoxHosts, NO_CONNECTOR_JOBS, NO_STORE_CALLS } from './box-host-test-fixture';
 import {
   createBoxSnapshotService,
   maintainSnapshotsEffect,
@@ -57,9 +57,15 @@ interface FakeHost {
   nextBytes: number;
   /** Snapshots whose deletion the host refuses. */
   readonly refuse: Set<string>;
+  /** Bases deleted from the host's store, by GUID. */
+  readonly removedBases: string[];
+  /** Snapshots brought back from the store. */
+  readonly restored: string[];
 }
 
 function fakeHost(): FakeHost {
+  const removedBases: string[] = [];
+  const restored: string[] = [];
   const kept = new Map<string, HostSnapshot>();
   const saves: Array<{ hostId: string; boxId: string; allowedBytes: number }> = [];
   const refuse = new Set<string>();
@@ -84,11 +90,11 @@ function fakeHost(): FakeHost {
           }),
         );
       }
-      const snapshot = {
+      const snapshot: HostSnapshot = {
         id: snapshotId,
-        size: 'standard' as const,
+        size: 'standard',
         bytes: host.nextBytes,
-        stored: false,
+        base: null,
       };
       kept.set(snapshotId, snapshot);
       return Effect.succeed(snapshot);
@@ -101,12 +107,24 @@ function fakeHost(): FakeHost {
             kept.delete(snapshotId);
           }),
     ...NO_CONNECTOR_JOBS,
+    ...NO_STORE_CALLS,
+    removeBase: (_hostId, base) =>
+      Effect.sync(() => {
+        removedBases.push(base);
+      }),
+    restoreSnapshot: (_hostId, snapshotId) =>
+      Effect.sync(() => {
+        restored.push(snapshotId);
+        return { id: snapshotId, size: 'standard' as const, bytes: 1, base: '1111' };
+      }),
   };
   return {
     service,
     kept,
     saves,
     refuse,
+    removedBases,
+    restored,
     get nextBytes() {
       return host.nextBytes;
     },
@@ -286,7 +304,7 @@ describe('box snapshots', () => {
     const saved = await Effect.runPromise(snapshots.save('alice', 'box-device', 'safe'));
     const kept = host.kept.get(saved.id);
     if (kept === undefined) throw new Error('host kept nothing');
-    host.kept.set(saved.id, { ...kept, stored: true });
+    host.kept.set(saved.id, { ...kept, base: '1111' });
 
     const logger: Logger = { info: () => {}, warn: () => {}, error: () => {} };
     await Effect.runPromise(
@@ -381,7 +399,7 @@ describe('box snapshots', () => {
     const host = fakeHost();
     const snapshots = service(host);
     const saved = await Effect.runPromise(snapshots.save('alice', 'box-device', 'exact'));
-    host.kept.set(saved.id, { id: saved.id, size: 'standard', bytes: 999_000_000, stored: true });
+    host.kept.set(saved.id, { id: saved.id, size: 'standard', bytes: 999_000_000, base: '1111' });
     const logger: Logger = { info: () => {}, warn: () => {}, error: () => {} };
 
     await Effect.runPromise(
@@ -418,5 +436,93 @@ describe('box snapshots', () => {
 
     expect(host.kept.has(saved.id)).toBe(true);
     expect(await db.selectFrom('snapshot_removals').selectAll().execute()).toEqual([]);
+  });
+
+  test('a final snapshot is listed with its day but counts against nothing', async () => {
+    const snapshots = service(fakeHost());
+    await Effect.runPromise(snapshots.save('alice', 'box-device', 'mine'));
+    await db
+      .insertInto('box_snapshots')
+      .values({
+        id: 'finalone',
+        user_id: 'alice',
+        host_id: 'host-a',
+        name: 'quiet-harbor, plan ended',
+        box_size: 'standard',
+        bytes: 5_000_000_000,
+        source_box_id: 'quiet-harbor',
+        created_at: 2,
+        stored_at: 3,
+        final: 1,
+        expires_at: 99,
+        archived_at: 4,
+      })
+      .execute();
+
+    const listed = await Effect.runPromise(snapshots.list('alice'));
+
+    expect(listed.allowance.usedCount).toBe(1);
+    expect(listed.allowance.usedBytes).toBe(1_000_000_000);
+    expect(listed.snapshots.find((snapshot) => snapshot.id === 'finalone')).toMatchObject({
+      final: true,
+      place: 'store',
+      expiresAt: 99,
+    });
+  });
+
+  test('a stored copy records its base, and a base nothing names is deleted from the store', async () => {
+    const host = fakeHost();
+    const snapshots = service(host);
+    const saved = await Effect.runPromise(snapshots.save('alice', 'box-device', 'based'));
+    const kept = host.kept.get(saved.id);
+    if (kept === undefined) throw new Error('host kept nothing');
+    host.kept.set(saved.id, { ...kept, base: '4242' });
+    const logger: Logger = { info: () => {}, warn: () => {}, error: () => {} };
+    const maintain = () =>
+      Effect.runPromise(
+        maintainSnapshotsEffect(logger).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              Layer.succeed(DatabaseService, db),
+              Layer.succeed(BoxHostServiceTag, host.service),
+            ),
+          ),
+        ),
+      );
+
+    await maintain();
+    expect(
+      await db.selectFrom('box_snapshots').select('base_guid').where('id', '=', saved.id).execute(),
+    ).toEqual([{ base_guid: '4242' }]);
+    expect(await db.selectFrom('snapshot_bases').selectAll().execute()).toEqual([
+      { host_id: 'host-a', guid: '4242' },
+    ]);
+    expect(host.removedBases).toEqual([]);
+
+    await Effect.runPromise(snapshots.remove('alice', saved.id));
+    await maintain();
+    expect(host.removedBases).toEqual(['4242']);
+    expect(await db.selectFrom('snapshot_bases').selectAll().execute()).toEqual([]);
+  });
+
+  test('a snapshot kept in the store only comes back onto its host before a box is made', async () => {
+    const host = fakeHost();
+    const snapshots = service(host);
+    const saved = await Effect.runPromise(snapshots.save('alice', 'box-device', 'away'));
+    await db
+      .updateTable('box_snapshots')
+      .set({ stored_at: 1, base_guid: '4242', archived_at: 2 })
+      .where('id', '=', saved.id)
+      .execute();
+
+    await Effect.runPromise(snapshots.bringBack('alice', saved.id));
+    await Effect.runPromise(snapshots.bringBack('alice', saved.id));
+
+    expect(host.restored).toEqual([saved.id]);
+    expect(
+      (await Effect.runPromise(snapshots.list('alice'))).snapshots.find(
+        (snapshot) => snapshot.id === saved.id,
+      )?.place,
+    ).toBe('host');
   });
 });

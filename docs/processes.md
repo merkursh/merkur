@@ -585,8 +585,15 @@ and keeps its name until its host confirms it gone. The server makes these calls
 | `POST /boxes/linked` | Create a box from a name, its size (`small`, `standard` or `large`, the table `BOX_SIZE_SPECS` in `@merkur/shared/api-schema`), `snapshotId` (one of the account's snapshots to start from, or null for the clean image; a snapshot starts only a box of its own size or larger), the server origin, a link token and `linkKeyCiphertext`, the browser's request to this host's certified link key (ML-KEM-1024, unpadded base64url). The answer's `sealedLinkCode` is the code the box's daemon printed, sealed to that ciphertext with `merkur_e2e::BoxHostKey`; only the browser opens it and approves it with the account password. |
 | `GET /capacity` | What the host can still guarantee: its threads, memory and disk, each as `total` and `reserved`. Placement reads the threads. |
 | `POST /boxes/:id/snapshots` | Save the box as snapshot `snapshotId` if its stored stream fits `allowedBytes`, the room the account has left (the server's to know). The answer is the snapshot's `size` and `bytes`; a larger one answers `snapshot_too_large` with both figures and nothing is kept. |
-| `GET /snapshots` | Every snapshot the host keeps, with whether each is copied off the host yet. |
-| `DELETE /snapshots/:id` | Delete a snapshot on the host and in its off-host store. An exact 404 means it is already gone. |
+| `GET /snapshots` | Every snapshot the host keeps, each with `base`: the ZFS GUID of the base image its stored copy is incremental from, or null until the host has copied it off itself whole. |
+| `DELETE /snapshots/:id` | Delete a snapshot in its off-host store and, if it is still there, on the host. An exact 404 means it is already gone. |
+| `POST /snapshots/:id/archive` | Remove a wholly stored snapshot from the host, freeing its disk; the store keeps it. `snapshot_not_stored` until it is stored. |
+| `POST /snapshots/:id/restore` | Bring an archived snapshot back onto the host, stopped, against its `base`. No VM is started. The answer is the snapshot as it lists again. |
+| `POST /exports/:id` | Start writing a snapshot's disk (`snapshotId`, `base`) as a zstd-compressed raw image for its owner to download, without starting any VM; the answer is the export's state. Starting one that is preparing or ready changes nothing. |
+| `GET /exports/:id/state` | An export's state: `preparing`, `ready` with its `bytes`, `failed` with why, or `absent` (never started, or lost to a restart; the server starts it again). |
+| `GET /exports/:id` | A ready export's bytes, whole or the one `Range` asked for. |
+| `DELETE /exports/:id` | Delete an export. An exact 404 means it is already gone. |
+| `DELETE /bases/:guid` | Delete a base image from the host's store once the server counts no snapshot stored against it; `base_in_use` while one on the host is stored, or being stored, against it. |
 | `POST /boxes/:id/start` | Start a stopped box. A stopped box keeps its size reserved, so a start is never refused for capacity. |
 | `DELETE /boxes/:id` | Destroy a box. An exact 404 means the box is already gone; any other refusal is an error. |
 | `POST /connector-jobs` | Start a connector job from its `jobId`, `provider`, `kind`, the app origin and the browser's ML-KEM-1024 `ciphertext` to the host's certified link key. The answer's `hostNonce` (32 bytes) goes to the browser unchanged. A host running as many jobs as it takes answers `connector_capacity`. |
@@ -604,11 +611,37 @@ process turns its reservation into a queued deletion, so the host never keeps a 
 account holds. The stored length, reported once the host has copied a snapshot off itself,
 replaces the measured one. Deleting a snapshot drops its row and
 queues it in `snapshot_removals` in one transaction; account erasure and retention expiry queue
-every snapshot of the account the same way. A maintenance loop (`SNAPSHOT_MAINTENANCE_INTERVAL`,
-one minute) releases abandoned reservations, carries out the queue, leaving a snapshot queued
-until the host confirms it is gone, and records `stored_at` once the host reports a snapshot
-copied off itself. A password reset
+every snapshot of the account the same way. Each queued box and snapshot names its owner and
+why (`box_removals`, `snapshot_removals`: `user_id`, `reason`), and one whose reason is
+`lapse`, `reset` or `retention` waits while its owner's data is held for a transfer
+(`data-hold.ts`), read again on every pass. A maintenance loop
+(`SNAPSHOT_MAINTENANCE_INTERVAL`, one minute) releases abandoned reservations, carries out the
+queue, leaving a snapshot queued until the host confirms it is gone, records `stored_at` and
+`base_guid` once the host reports a snapshot copied off itself (with the base in
+`snapshot_bases`), and deletes from each host's store a base no snapshot names. A password reset
 leaves snapshots alone: a box made from one forgets the identity it carried.
+
+A snapshot is on its host and in the store, or in the store only (`archived_at`). A box made from
+one in the store only brings it back first (`POST /snapshots/:id/restore`). When a plan with
+boxes ends (`billing-lapse.ts`), each pass moves the account on one step: its boxes stop; each is
+saved as a `final` snapshot, outside the allowance, with `expires_at` `LAPSED_DAYS` (7) after the
+end; once every final is stored, the boxes' device rows go and the boxes are removed from their
+host (reason `archived`), every stored snapshot of the account is archived, and the owner is
+emailed once; at `ended_at` plus `LAPSED_DAYS`, every snapshot is deleted unless the data is held.
+
+An account can ask to take its data elsewhere (`data-request-service.ts`, the EU Data Act's
+switching). The request holds the account's data and opens a transition of at most 30 days, which
+the owner may extend once and an operator may set to at most 7 months when 30 days are
+technically infeasible (`apps/server/scripts/data-request-infeasible.ts`, which emails the owner).
+A maintenance loop saves each box as a final snapshot, starts an export of every stored snapshot on
+its host and follows each to ready; the transition ends when all are, and a 30-day retrieval
+period follows. `data_request_overdue` is logged, and alerts, while a request older than five days
+is not ready. Each ready export downloads through `GET /api/data-exports/:id` with a ten-minute
+HMAC ticket bound to the account and the export, proxying the host's ranged answer. When the
+retrieval period ends, or the owner confirms the switch complete, the exports are queued in
+`export_removals`, the plan ends with its paid period and the request closes. A deletion of the
+account signed during a transfer sets `erasure_confirmed_at`, which lets the purge go ahead despite
+the hold; signing in within the grace period clears it with the deletion.
 
 A box's secret profile and the account's connections reach it as one delivery over the daemon
 control link (`docs/security.md`, Secret Profiles). After `registered` the daemon sends `secret_key`, its delivery key and the identity

@@ -80,6 +80,12 @@ export interface BillingService {
   portal(userId: string): Effect.Effect<string, Failure>;
   /** Refunds the first payment and ends the subscription now. */
   refund(userId: string): Effect.Effect<void, Failure>;
+  /**
+   * Ends the account's plan with the period it has paid for, as a completed
+   * data transfer ends the contract. No plan, or one already ending, is left
+   * as it is.
+   */
+  cancelAtPeriodEnd(userId: string): Effect.Effect<void, PaddleError | InfrastructureError>;
   /** Whether a notification body is Paddle's; false whenever billing is off. */
   verify(signature: string | null, body: string): boolean;
   /** Brings the server's record in line with Paddle's after a notification. */
@@ -826,6 +832,13 @@ export function createBillingService({
       const row = yield* readSubscription(userId);
       if (row === undefined) return yield* new BillingError({ code: 'no_subscription' });
       return yield* client.portalUrl(row.customer_id, row.subscription_id);
+    }),
+
+    cancelAtPeriodEnd: Effect.fn('BillingService.cancelAtPeriodEnd')(function* (userId: string) {
+      if (paddle === null) return;
+      const row = yield* readSubscription(userId);
+      if (row === undefined || !ENTITLED.has(row.status) || row.cancel_at !== null) return;
+      yield* store(yield* paddle.cancelSubscription(row.subscription_id, 'next_billing_period'));
     }),
 
     verify: (signature, body) =>

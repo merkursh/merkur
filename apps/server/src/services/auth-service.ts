@@ -54,6 +54,7 @@ import { createAuthFlowStore, type PasswordResetFlow } from './auth-flow-store';
 import { queueSubscriptionCancellation } from './billing-service';
 import { queueBoxRemovals } from './box-removal';
 import { queueSnapshotRemovals, readAccountSnapshots } from './box-snapshot-service';
+import { heldSql, queueExportRemovals } from './data-hold';
 import { readAccountBoxes } from './device-service';
 import { isDisposableAddress, suspendedMailboxTaken } from './email-admission';
 import { type InfrastructureError, infrastructureError } from './errors';
@@ -1393,11 +1394,23 @@ export function createAuthService(
               .select('id')
               .where('id', '=', userId)
               .where('deletion_scheduled_at', '<=', now)
+              // While the account takes its data elsewhere, its deletion waits
+              // for the hold to end (`data-hold.ts`), unless the deletion
+              // itself was signed during the transfer, which is the owner's
+              // instruction to erase.
+              .where((eb) =>
+                eb.or([
+                  eb.not(heldSql(eb.ref('users.id'), now)),
+                  eb('erasure_confirmed_at', 'is not', null),
+                ]),
+              )
               .executeTakeFirst();
             if (eligible === undefined) return false;
             const boxes = await readAccountBoxes(trx, userId);
-            await queueBoxRemovals(trx, boxes.owned, now);
-            await queueSnapshotRemovals(trx, await readAccountSnapshots(trx, userId), now);
+            const owner = { userId: null, reason: 'erasure' } as const;
+            await queueBoxRemovals(trx, boxes.owned, now, owner);
+            await queueSnapshotRemovals(trx, await readAccountSnapshots(trx, userId), now, owner);
+            await queueExportRemovals(trx, userId, now);
             await queueSubscriptionCancellation(trx, userId, now);
             await trx.deleteFrom('users').where('id', '=', userId).execute();
             return true;
@@ -1466,7 +1479,19 @@ async function scheduleAccountDeletionTransaction(
   const scheduledFor = now + ACCOUNT_DELETION_GRACE_MS;
   await db
     .updateTable('users')
-    .set({ deletion_scheduled_at: scheduledFor })
+    .set((eb) => ({
+      deletion_scheduled_at: scheduledFor,
+      // A deletion the root key signed during a data transfer is the owner's
+      // instruction to erase, which the deletion screen says before it asks:
+      // the purge then goes ahead despite the hold. A sign-in within the grace
+      // period calls the deletion off, and with it this instruction.
+      erasure_confirmed_at: eb
+        .case()
+        .when('data_requested_at', 'is not', null)
+        .then(now)
+        .else(eb.ref('erasure_confirmed_at'))
+        .end(),
+    }))
     .where('id', '=', user.id)
     .execute();
   // The account goes dormant immediately. Without this the owner's own tab
@@ -1554,8 +1579,10 @@ async function finishPasswordResetTransaction(
     .where('user_id', '=', flow.userId)
     .executeTakeFirstOrThrow();
   // Queued before the rows that name the boxes are gone: after this
-  // transaction the queue is the only record that the containers exist.
-  await queueBoxRemovals(db, boxes.owned, now);
+  // transaction the queue is the only record that the containers exist. While
+  // the account's data is held for a switch, the queue keeps them until the
+  // hold ends (`data-hold.ts`), so they can still be exported.
+  await queueBoxRemovals(db, boxes.owned, now, { userId: flow.userId, reason: 'reset' });
   await enqueueResetRevocation(db, flow.userId, flow.rootEpoch + 1);
 
   // Everything the discarded root authorized. Dependents first, though each of
@@ -1740,6 +1767,8 @@ async function issueAuthSession(
     .updateTable('users')
     .set({
       deletion_scheduled_at: null,
+      // A data transfer's erasure instruction came with the deletion and goes with it.
+      erasure_confirmed_at: null,
       last_sign_in_at: now,
       inactivity_notice_sent_at: null,
     })

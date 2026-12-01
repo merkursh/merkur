@@ -1,0 +1,353 @@
+import type { AccountExport, DataExportItem } from '@merkur/shared/api-schema';
+import { type Component, createEffect, Errored, For, Loading, Show } from 'solid-js';
+
+import type { BoxSnapshotsSource } from '../app/box-snapshots';
+import { createDataRequest } from '../app/data-request';
+import {
+  createSecretProfiles,
+  type SecretProfile,
+  type SecretProfilesSource,
+} from '../app/secret-profiles';
+import BusyLabel from '../components/BusyLabel';
+import HoldButton from '../components/HoldButton';
+import MessageSlot from '../components/MessageSlot';
+import { SkeletonSection } from '../components/SettingsSkeleton';
+import { truncatedTooltip } from '../components/truncated';
+import { useViewShown } from '../components/view-visibility';
+import { ariaBool } from '../lib/aria';
+import { createSubmission, DONE, refused } from '../lib/submission';
+import { formatGigabytes } from './BoxSettings';
+
+const DESCRIPTION =
+  'Download every box and snapshot as a disk image, and your account as a file, to move them anywhere. We keep everything until you have it, and charge nothing for it.';
+const START_FAILED = 'Unable to start the transfer. Try again.';
+const EXTEND_FAILED = 'Unable to extend the transfer. Pick a later day.';
+const COMPLETE_FAILED = 'Unable to finish the transfer. Try again.';
+const DOWNLOAD_FAILED = 'Unable to download that. Try again.';
+const ERRORS = [START_FAILED, EXTEND_FAILED, COMPLETE_FAILED, DOWNLOAD_FAILED];
+const ERROR_ID = 'data-transfer-error';
+
+const day = (at: number): string =>
+  new Date(at).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' });
+
+/** Saves `body` as `name`, as a download link would. */
+function saveFile(name: string, body: Blob): void {
+  const url = URL.createObjectURL(body);
+  follow(url, name);
+  URL.revokeObjectURL(url);
+}
+
+/** Follows a link as a download, so the browser saves rather than shows it. */
+function follow(href: string, name: string): void {
+  const link = document.createElement('a');
+  link.href = href;
+  link.download = name;
+  link.click();
+}
+
+/** A profile as its export file holds it: its name and its entries, opened here. */
+interface ExportedProfile {
+  readonly name: string;
+  readonly entries: SecretProfile['entries'];
+}
+
+/** One of the two files this screen writes, pretty-printed for whoever reads it next. */
+const json = (value: AccountExport | readonly ExportedProfile[]): Blob =>
+  new Blob([`${JSON.stringify(value, null, 2)}\n`], { type: 'application/json' });
+
+/** What each export's row says while it is prepared, and once it is ready. */
+const ITEM_CAPTION: Readonly<Record<DataExportItem['state'], (item: DataExportItem) => string>> = {
+  preparing: () => 'Preparing…',
+  retrying: () => 'Preparing, again…',
+  ready: (item) => `Disk image · ${formatGigabytes(item.bytes ?? 0)}`,
+};
+
+interface Props {
+  readonly source: BoxSnapshotsSource;
+  readonly secrets: SecretProfilesSource;
+}
+
+/**
+ * Settings → Account, taking the account's data elsewhere (the EU Data Act's
+ * switching). Before a transfer: what it gives and one button. During one:
+ * when it is prepared by, then until when it can be downloaded; each box and
+ * snapshot as it becomes ready; the account document; the secret profiles,
+ * opened here and never by the server; the one extension; and the owner's
+ * word that they have everything, which ends it.
+ */
+const DataTransferSettings: Component<Props> = (props) => {
+  const transfer = createDataRequest(() => props.source);
+  const secrets = createSecretProfiles(() => props.secrets);
+  const shown = useViewShown();
+  createEffect(shown, (now, before) => {
+    if (now && before === false) transfer.refresh();
+  });
+
+  const start = createSubmission(async () =>
+    (await transfer.start()) ? DONE : refused(START_FAILED),
+  );
+  const extend = createSubmission(async (until: number) =>
+    (await transfer.extend(until)) ? DONE : refused(EXTEND_FAILED),
+  );
+  const complete = createSubmission(async () =>
+    (await transfer.complete()) ? DONE : refused(COMPLETE_FAILED),
+  );
+  const download = createSubmission(async (item: DataExportItem) => {
+    const url = await transfer.link(item.exportId);
+    if (url === null) return refused(DOWNLOAD_FAILED);
+    follow(url, `${item.name}.img.zst`);
+    return DONE;
+  });
+  const document = createSubmission(async () => {
+    const account = await transfer.accountDocument();
+    if (account === null) return refused(DOWNLOAD_FAILED);
+    saveFile('account.json', json(account));
+    return DONE;
+  });
+
+  const error = (): string =>
+    start.failure() ??
+    extend.failure() ??
+    complete.failure() ??
+    download.failure() ??
+    document.failure() ??
+    '';
+  const attempts = (): number =>
+    start.attempt() +
+    extend.attempt() +
+    complete.attempt() +
+    download.attempt() +
+    document.attempt();
+
+  return (
+    <Errored
+      fallback={
+        <p class="text-[12.5px] leading-[1.55] text-meta">
+          Data transfer is unavailable. Merkur will show it when the connection returns.
+        </p>
+      }
+    >
+      <Loading
+        fallback={
+          <SkeletonSection title="Take your data elsewhere" description={DESCRIPTION} rows={1} />
+        }
+      >
+        <section class="flex flex-col gap-[10px]">
+          <h2 class="eyebrow">Take your data elsewhere</h2>
+          <MessageSlot
+            id="data-transfer-description"
+            errorId={ERROR_ID}
+            attempt={attempts()}
+            error={error()}
+            reserve={ERRORS}
+            class="text-[12.5px] leading-[1.55] text-meta"
+          >
+            {DESCRIPTION}
+          </MessageSlot>
+          <Show
+            when={transfer.status().requestedAt}
+            fallback={
+              <div class="pref-group">
+                <div class="pref-row">
+                  <span class="min-w-0 flex-1">
+                    <span class="pref-name">Start a transfer</span>
+                    <span class="pref-sub">
+                      Your boxes keep running as your plan pays for them.
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    class="btn-primary btn-sm shrink-0"
+                    aria-disabled={ariaBool(start.pending())}
+                    aria-busy={ariaBool(start.pending())}
+                    onClick={() => {
+                      if (!start.pending()) void start.submit();
+                    }}
+                  >
+                    <BusyLabel
+                      busy={start.pending()}
+                      idle="Start"
+                      pending="Starting…"
+                      spinnerClass="h-3 w-3"
+                      onFill
+                    />
+                  </button>
+                </div>
+              </div>
+            }
+          >
+            {(requestedAt) => (
+              <>
+                <div class="pref-group">
+                  <div class="pref-row">
+                    <span class="min-w-0 flex-1">
+                      <span class="pref-name">Open since {day(requestedAt())}</span>
+                      <span class="pref-sub">
+                        <Show
+                          when={transfer.status().retrievalEndsAt}
+                          fallback={
+                            <>
+                              Being prepared, by {day(transfer.status().transitionEndsAt ?? 0)} at
+                              the latest.
+                            </>
+                          }
+                        >
+                          {(ends) => <>Ready. Download it by {day(ends())}; then it is erased.</>}
+                        </Show>
+                      </span>
+                      <Show when={transfer.status().infeasibleReason}>
+                        {(reason) => <span class="pref-sub">{reason()}</span>}
+                      </Show>
+                    </span>
+                  </div>
+                  <For each={transfer.status().items}>
+                    {(item) => (
+                      <div class="pref-row">
+                        <span class="min-w-0 flex-1">
+                          <span ref={truncatedTooltip(() => item.name)} class="pref-name truncate">
+                            {item.name}
+                          </span>
+                          <span class="pref-sub font-mono text-[11.5px] tabular-nums">
+                            {ITEM_CAPTION[item.state](item)}
+                          </span>
+                        </span>
+                        <button
+                          type="button"
+                          class="btn-quiet btn-sm shrink-0"
+                          aria-disabled={ariaBool(item.state !== 'ready' || download.pending())}
+                          aria-busy={ariaBool(download.pending())}
+                          aria-describedby="data-transfer-formats"
+                          onClick={() => {
+                            if (item.state === 'ready' && !download.pending()) {
+                              void download.submit(item);
+                            }
+                          }}
+                        >
+                          Download
+                        </button>
+                      </div>
+                    )}
+                  </For>
+                  <div class="pref-row">
+                    <span class="min-w-0 flex-1">
+                      <span class="pref-name">Account</span>
+                      <span class="pref-sub">Machines, boxes, snapshots, plan and settings</span>
+                    </span>
+                    <button
+                      type="button"
+                      class="btn-quiet btn-sm shrink-0"
+                      aria-disabled={ariaBool(document.pending())}
+                      aria-busy={ariaBool(document.pending())}
+                      onClick={() => {
+                        if (!document.pending()) void document.submit();
+                      }}
+                    >
+                      Download
+                    </button>
+                  </div>
+                  <Loading fallback={null}>
+                    <Show when={!secrets.view().locked && secrets.view().profiles.length > 0}>
+                      <div class="pref-row">
+                        <span class="min-w-0 flex-1">
+                          <span class="pref-name">Secret profiles</span>
+                          <span class="pref-sub">
+                            Opened in this browser; the server cannot read them
+                          </span>
+                        </span>
+                        <button
+                          type="button"
+                          class="btn-quiet btn-sm shrink-0"
+                          onClick={() =>
+                            saveFile(
+                              'secret-profiles.json',
+                              json(
+                                secrets
+                                  .view()
+                                  .profiles.map(({ name, entries }) => ({ name, entries })),
+                              ),
+                            )
+                          }
+                        >
+                          Download
+                        </button>
+                      </div>
+                    </Show>
+                  </Loading>
+                </div>
+                <p id="data-transfer-formats" class="text-[12px] leading-[1.55] text-meta">
+                  A disk image is a zstd-compressed raw disk: <code>zstd -d</code> gives an image
+                  any Linux machine can mount, and <code>qemu-img</code> converts it for any
+                  hypervisor. Deleting your account during a transfer ends it and erases your data
+                  at once.
+                </p>
+                <div class="pref-group">
+                  <Show
+                    when={
+                      !transfer.status().transitionExtended &&
+                      transfer.status().retrievalEndsAt === null
+                    }
+                  >
+                    <form
+                      class="pref-row gap-2"
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        const field = event.currentTarget.elements.namedItem('until');
+                        if (!(field instanceof HTMLInputElement) || extend.pending()) return;
+                        const until = Date.parse(`${field.value}T23:59:59`);
+                        if (!Number.isFinite(until)) return extend.refuse(EXTEND_FAILED);
+                        void extend.submit(until);
+                      }}
+                    >
+                      <label for="data-transfer-until" class="pref-name min-w-0 flex-1">
+                        Need more time? Once
+                      </label>
+                      <input
+                        id="data-transfer-until"
+                        name="until"
+                        type="date"
+                        class="field w-[40%] max-w-[176px] shrink-0"
+                        aria-invalid={extend.failure() === null ? undefined : 'true'}
+                        aria-describedby={extend.failure() === null ? undefined : ERROR_ID}
+                      />
+                      <button
+                        type="submit"
+                        class="btn-quiet btn-sm shrink-0"
+                        aria-disabled={ariaBool(extend.pending())}
+                        aria-busy={ariaBool(extend.pending())}
+                      >
+                        <BusyLabel
+                          busy={extend.pending()}
+                          idle="Extend"
+                          pending="Extending…"
+                          spinnerClass="h-3 w-3"
+                        />
+                      </button>
+                    </form>
+                  </Show>
+                  <div class="pref-row">
+                    <span class="min-w-0 flex-1">
+                      <span class="pref-name">I have everything</span>
+                      <span class="pref-sub">
+                        Ends the transfer: the copies are erased and your plan ends with its paid
+                        period.
+                      </span>
+                    </span>
+                    <HoldButton
+                      class="btn-quiet btn-sm shrink-0 text-badink"
+                      busy={complete.pending()}
+                      onConfirm={() => void complete.submit()}
+                    >
+                      Hold to finish
+                    </HoldButton>
+                  </div>
+                </div>
+              </>
+            )}
+          </Show>
+        </section>
+      </Loading>
+    </Errored>
+  );
+};
+
+export default DataTransferSettings;

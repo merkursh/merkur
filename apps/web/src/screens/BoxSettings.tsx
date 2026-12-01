@@ -307,14 +307,17 @@ const SnapshotRow: Component<{
     if (name !== props.snapshot.name) props.onRename(name);
   }
 
-  const day = (): string =>
-    new Date(props.snapshot.createdAt).toLocaleDateString(undefined, {
-      day: 'numeric',
-      month: 'short',
-    });
+  const shortDay = (at: number): string =>
+    new Date(at).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+  /** Where it is kept, when that is anything but its box host: the store, and until when. */
+  const place = (): string => {
+    const { place: kept, expiresAt } = props.snapshot;
+    const removed = expiresAt === null ? '' : ` · removed ${shortDay(expiresAt)}`;
+    return kept === 'store' ? ` · in storage${removed}` : removed;
+  };
   const caption = (): string =>
     props.snapshot.stored
-      ? `${formatGigabytes(props.snapshot.bytes)} · ${SIZE_LABEL[props.snapshot.size]} · ${props.snapshot.sourceBox} · ${day()}`
+      ? `${formatGigabytes(props.snapshot.bytes)} · ${SIZE_LABEL[props.snapshot.size]} · ${props.snapshot.sourceBox} · ${shortDay(props.snapshot.createdAt)}${place()}`
       : `Copying off the host… · ${props.snapshot.sourceBox}`;
 
   return (

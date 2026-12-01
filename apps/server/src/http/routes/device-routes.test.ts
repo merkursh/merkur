@@ -16,6 +16,7 @@ import {
 import {
   insertTestBoxHosts,
   NO_CONNECTOR_JOBS,
+  NO_STORE_CALLS,
   TEST_LINK,
 } from '../../services/box-host-test-fixture';
 import {
@@ -91,6 +92,7 @@ describe('device routes', () => {
             snapshots: () => Effect.die(new Error('unexpected snapshots')),
             removeSnapshot: () => Effect.die(new Error('unexpected removeSnapshot')),
             ...NO_CONNECTOR_JOBS,
+            ...NO_STORE_CALLS,
             remove: (hostId) =>
               hostId !== 'host-a'
                 ? Effect.die('removed on the wrong host')
@@ -145,6 +147,7 @@ describe('device routes', () => {
           snapshots: () => Effect.die(new Error('unexpected snapshots')),
           removeSnapshot: () => Effect.die(new Error('unexpected removeSnapshot')),
           ...NO_CONNECTOR_JOBS,
+          ...NO_STORE_CALLS,
           remove: () => Effect.die('unexpected remove'),
         },
       ),
@@ -263,6 +266,7 @@ describe('device routes', () => {
       snapshots: () => Effect.die(new Error('unexpected snapshots')),
       removeSnapshot: () => Effect.die(new Error('unexpected removeSnapshot')),
       ...NO_CONNECTOR_JOBS,
+      ...NO_STORE_CALLS,
       remove: () => Effect.die('unexpected remove'),
     });
     const placed = () => db.selectFrom('boxes').select(['id', 'host_id']).orderBy('id').execute();
@@ -324,6 +328,7 @@ describe('device routes', () => {
       snapshots: () => Effect.die(new Error('unexpected snapshots')),
       removeSnapshot: () => Effect.die(new Error('unexpected removeSnapshot')),
       ...NO_CONNECTOR_JOBS,
+      ...NO_STORE_CALLS,
       remove: () => Effect.die('unexpected remove'),
     });
     const created = await createBox(app, 'elm-court');
@@ -366,6 +371,7 @@ describe('device routes', () => {
       snapshots: () => Effect.die(new Error('unexpected snapshots')),
       removeSnapshot: () => Effect.die(new Error('unexpected removeSnapshot')),
       ...NO_CONNECTOR_JOBS,
+      ...NO_STORE_CALLS,
       remove: () => Effect.die('unexpected remove'),
     });
     const response = await app.handle(new Request('https://merkur.test/api/boxes/hosts'));
@@ -552,6 +558,7 @@ function makeRunServerProgram(
     snapshots: () => Effect.die(new Error('unexpected snapshots')),
     removeSnapshot: () => Effect.die(new Error('unexpected removeSnapshot')),
     ...NO_CONNECTOR_JOBS,
+    ...NO_STORE_CALLS,
     remove: () => Effect.die('unexpected remove'),
   },
 ): typeof runServerProgram {

@@ -30,6 +30,7 @@ import {
 } from './services/box-snapshot-service';
 import { DaemonControlServiceTag } from './services/daemon-control-service';
 import { DAEMON_RELEASE_STORE_DIRECTORY } from './services/daemon-release-store';
+import { maintainDataRequestsEffect } from './services/data-request-service';
 import { DATA_RETENTION_INTERVAL, enforceDataRetentionEffect } from './services/data-retention';
 import { HealthServiceTag, SERVER_HEALTH_COMPONENTS } from './services/health-service';
 import { NotificationOutboxServiceTag } from './services/notification-outbox-service';
@@ -195,6 +196,24 @@ export async function startServer(webDistDirectory: string): Promise<void> {
         Effect.repeat(Schedule.spaced(SNAPSHOT_MAINTENANCE_INTERVAL)),
         Effect.catch((error) =>
           logEffect('error', 'server', 'snapshot_maintenance_loop_failed', {
+            ...errorLogContext(error),
+          }),
+        ),
+        Effect.forkScoped,
+      );
+
+      // Open data transfers: each box saved and every snapshot prepared as a
+      // disk image, each transition and hold followed to its end, and the
+      // files of each ended hold deleted on their hosts.
+      yield* maintainDataRequestsEffect(logger).pipe(
+        Effect.catch((error) =>
+          logEffect('error', 'server', 'data_request_maintenance_failed', {
+            ...errorLogContext(error),
+          }),
+        ),
+        Effect.repeat(Schedule.spaced(SNAPSHOT_MAINTENANCE_INTERVAL)),
+        Effect.catch((error) =>
+          logEffect('error', 'server', 'data_request_maintenance_loop_failed', {
             ...errorLogContext(error),
           }),
         ),

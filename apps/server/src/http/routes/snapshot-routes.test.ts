@@ -23,6 +23,9 @@ const SNAPSHOT = {
   sourceBox: 'quiet-harbor',
   createdAt: 1,
   stored: false,
+  place: 'host' as const,
+  final: false,
+  expiresAt: null,
 };
 
 function makeApp(snapshots: Partial<BoxSnapshotService>, signedIn = true) {
@@ -33,6 +36,7 @@ function makeApp(snapshots: Partial<BoxSnapshotService>, signedIn = true) {
     rename: unexpected,
     remove: unexpected,
     placeOf: unexpected,
+    bringBack: unexpected,
     ...snapshots,
   };
   const layer = Layer.succeed(BoxSnapshotServiceTag, service);

@@ -1,8 +1,7 @@
 import {
   type BillingPlan,
   type BillingResponse,
-  LAPSED_BOX_DAYS,
-  LAPSED_SNAPSHOT_DAYS,
+  LAPSED_DAYS,
   MAX_EXTRA_POOLS,
   MONTHLY_USD,
   type PaidPlan,
@@ -299,8 +298,8 @@ const PlanStanding: Component<{ readonly view: BillingResponse }> = (props) => (
           >
             {(ends) => (
               <>
-                Ends on {day(ends())}. Boxes stop then and are deleted {LAPSED_BOX_DAYS} days later;
-                snapshots {LAPSED_SNAPSHOT_DAYS} days later.
+                Ends on {day(ends())}. Boxes are then saved and removed from their server, and they
+                and your snapshots are kept for {LAPSED_DAYS} days to subscribe again.
               </>
             )}
           </Show>

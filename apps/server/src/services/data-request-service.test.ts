@@ -1,0 +1,264 @@
+import { beforeEach, describe, expect, test } from 'bun:test';
+import { Effect, Result } from 'effect';
+import type { Kysely } from 'kysely';
+
+import { DatabaseService } from '../db/client';
+import { createMigratedKyselyDatabase } from '../db/migrate';
+import type { DatabaseSchema } from '../db/types';
+import type { Logger } from '../logger';
+import { type BillingService, BillingServiceTag } from './billing-service';
+import { insertTestSubscription } from './billing-test-fixture';
+import { type BoxHostService, BoxHostServiceTag, type HostExportState } from './box-host-service';
+import { insertTestBoxHosts, NO_CONNECTOR_JOBS, NO_STORE_CALLS } from './box-host-test-fixture';
+import { RETRIEVAL_MS, TRANSITION_MS } from './data-hold';
+import {
+  createDataRequestService,
+  type DataRequestService,
+  issueTicket,
+  maintainDataRequestsEffect,
+  readTicket,
+} from './data-request-service';
+
+const KEY = 'test-ticket-key';
+const DAY = 86_400_000;
+
+let db: Kysely<DatabaseSchema>;
+let host: FakeHost;
+let service: DataRequestService;
+let endedPlans: string[];
+let logs: string[];
+
+interface FakeHost {
+  readonly service: BoxHostService;
+  /** What each export's next start answers. */
+  readonly states: Map<string, HostExportState>;
+  readonly started: string[];
+  readonly saves: string[];
+  readonly removedExports: string[];
+}
+
+function fakeHost(): FakeHost {
+  const states = new Map<string, HostExportState>();
+  const started: string[] = [];
+  const saves: string[] = [];
+  const removedExports: string[] = [];
+  const unexpected = () => Effect.die(new Error('unexpected box host call'));
+  return {
+    states,
+    started,
+    saves,
+    removedExports,
+    service: {
+      openHostIds: unexpected,
+      freeThreads: unexpected,
+      createLinked: unexpected,
+      start: unexpected,
+      stop: unexpected,
+      remove: unexpected,
+      snapshots: unexpected,
+      removeSnapshot: unexpected,
+      saveSnapshot: (_hostId, boxId, snapshotId) =>
+        Effect.sync(() => {
+          saves.push(boxId);
+          return { id: snapshotId, size: 'standard' as const, bytes: 9, base: null };
+        }),
+      ...NO_CONNECTOR_JOBS,
+      ...NO_STORE_CALLS,
+      startExport: (_hostId, exportId) =>
+        Effect.sync(() => {
+          started.push(exportId);
+          return states.get(exportId) ?? { state: 'preparing' as const };
+        }),
+      removeExport: (_hostId, exportId) => Effect.sync(() => void removedExports.push(exportId)),
+    },
+  };
+}
+
+beforeEach(async () => {
+  db = await createMigratedKyselyDatabase<DatabaseSchema>(':memory:');
+  await insertTestBoxHosts(db);
+  await db
+    .insertInto('users')
+    .values({
+      id: 'alice',
+      username: 'alice@example.test',
+      opaque_registration_record: 'record',
+      root_public_key: 'root-public-key',
+      root_key_commitment: 'root-key-commitment',
+      root_epoch: 1,
+      root_envelope_nonce: 'nonce',
+      root_envelope_ciphertext: 'ciphertext',
+      created_at: 1,
+    })
+    .execute();
+  await insertTestSubscription(db, 'alice', { extraPools: 0 });
+  await db
+    .insertInto('boxes')
+    .values({ id: 'box-1', host_id: 'host-a', user_id: 'alice', size: 'standard', created_at: 0 })
+    .execute();
+  await db
+    .insertInto('box_snapshots')
+    .values({
+      id: 'snapshotone',
+      user_id: 'alice',
+      host_id: 'host-a',
+      name: 'before upgrade',
+      box_size: 'standard',
+      bytes: 1,
+      source_box_id: 'box-1',
+      created_at: 1,
+      stored_at: 2,
+      base_guid: '1111',
+    })
+    .execute();
+  host = fakeHost();
+  endedPlans = [];
+  logs = [];
+  service = createDataRequestService(db, host.service, {
+    ticketKey: KEY,
+    endPlan: (userId) => Effect.sync(() => void endedPlans.push(userId)),
+  });
+});
+
+const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromise(effect);
+const code = async (
+  effect: Effect.Effect<unknown, { readonly _tag: string; readonly code?: string }>,
+) => {
+  const result = await Effect.runPromise(Effect.result(effect));
+  return Result.isSuccess(result) ? 'ok' : (result.failure.code ?? result.failure._tag);
+};
+
+function maintain() {
+  const push = (message: string) => void logs.push(message);
+  const logger: Logger = { info: push, warn: push, error: push };
+  const billing: Pick<BillingService, 'cancelAtPeriodEnd'> = {
+    cancelAtPeriodEnd: (userId) => Effect.sync(() => void endedPlans.push(userId)),
+  };
+  return run(
+    maintainDataRequestsEffect(logger).pipe(
+      Effect.provideService(DatabaseService, db),
+      Effect.provideService(BoxHostServiceTag, host.service),
+      // SAFETY: the pass reaches billing only to end a plan.
+      Effect.provideService(BillingServiceTag, billing as BillingService),
+    ),
+  );
+}
+
+/** The host has copied every snapshot the pass saved off itself. */
+const storeAll = () =>
+  db
+    .updateTable('box_snapshots')
+    .set({ stored_at: Date.now(), base_guid: '1111' })
+    .where('stored_at', 'is', null)
+    .execute();
+
+describe('download tickets', () => {
+  test('open one export for one account until they expire, and nothing else', () => {
+    const ticket = issueTicket(KEY, 'alice', 'exportone', 1_000);
+    expect(readTicket(KEY, 'exportone', ticket, 1_001)).toBe('alice');
+    expect(readTicket(KEY, 'exporttwo', ticket, 1_001)).toBeNull();
+    expect(readTicket('another-key', 'exportone', ticket, 1_001)).toBeNull();
+    expect(readTicket(KEY, 'exportone', ticket, 1_000 + 10 * 60 * 1_000)).toBeNull();
+    const [expires, , mac] = ticket.split('.');
+    const forged = `${expires}.${Buffer.from('bob').toString('base64url')}.${mac}`;
+    expect(readTicket(KEY, 'exportone', forged, 1_001)).toBeNull();
+    expect(readTicket(KEY, 'exportone', 'garbage', 1_001)).toBeNull();
+  });
+});
+
+describe('a data transfer', () => {
+  test('holds the data from the request, never over a deletion the root key signed', async () => {
+    // A request racing the deletion's revocation finds it scheduled and changes nothing.
+    await db
+      .updateTable('users')
+      .set({ deletion_scheduled_at: Date.now() + DAY })
+      .execute();
+    expect(await code(service.request('alice'))).toBe('already_requested');
+    await db.updateTable('users').set({ deletion_scheduled_at: null }).execute();
+
+    const status = await run(service.request('alice'));
+    expect(status.transitionEndsAt).toBe((status.requestedAt ?? 0) + TRANSITION_MS);
+    expect(status.retrievalEndsAt).toBeNull();
+    expect(await code(service.request('alice'))).toBe('already_requested');
+  });
+
+  test('the owner may extend the transition once, to a later day within seven months', async () => {
+    const status = await run(service.request('alice'));
+    const ends = status.transitionEndsAt ?? 0;
+    expect(await code(service.extend('alice', ends - 1))).toBe('extension_invalid');
+    expect(await code(service.extend('alice', (status.requestedAt ?? 0) + 300 * DAY))).toBe(
+      'extension_invalid',
+    );
+    const extended = await run(service.extend('alice', ends + 10 * DAY));
+    expect([extended.transitionEndsAt, extended.transitionExtended]).toEqual([
+      ends + 10 * DAY,
+      true,
+    ]);
+    expect(await code(service.extend('alice', ends + 20 * DAY))).toBe('extension_used');
+  });
+
+  test('saves each box, prepares every snapshot, and ends the transition once all are ready', async () => {
+    await run(service.request('alice'));
+    await maintain();
+    expect(host.saves).toEqual(['box-1']);
+    // The stored snapshot starts at once; the box's own copy waits until it is stored.
+    expect(host.started).toHaveLength(1);
+    expect((await run(service.status('alice'))).retrievalEndsAt).toBeNull();
+
+    await storeAll();
+    await maintain();
+    expect(host.saves).toHaveLength(1);
+    expect(host.started).toHaveLength(3);
+    for (const id of host.started) host.states.set(id, { state: 'ready', bytes: 42 });
+    await maintain();
+
+    const status = await run(service.status('alice'));
+    expect(status.items.map((item) => [item.state, item.bytes])).toEqual([
+      ['ready', 42],
+      ['ready', 42],
+    ]);
+    expect(status.retrievalEndsAt).toBe((status.transitionEndsAt ?? 0) + RETRIEVAL_MS);
+  });
+
+  test('a ready export downloads with a ticket only its owner is given', async () => {
+    await run(service.request('alice'));
+    await maintain();
+    const [exportId = ''] = host.started;
+    expect(await code(service.ticket('alice', exportId))).toBe('DataExportNotFoundError');
+    host.states.set(exportId, { state: 'ready', bytes: 42 });
+    await maintain();
+    expect(await code(service.ticket('bob', exportId))).toBe('DataExportNotFoundError');
+    expect(await run(service.ticket('alice', exportId))).toMatch(/^\d+\.[\w-]+\.[\w-]+$/);
+  });
+
+  test('alerts the operator when exports stall past five days', async () => {
+    await run(service.request('alice'));
+    await db
+      .updateTable('users')
+      .set({ data_requested_at: Date.now() - 6 * DAY })
+      .execute();
+    await maintain();
+    expect(logs).toContain('data_request_overdue');
+  });
+
+  test('a confirmed switch ends the hold: the files go, the plan ends, the request closes', async () => {
+    await run(service.request('alice'));
+    await maintain();
+    const [exportId = ''] = host.started;
+    await run(service.complete('alice'));
+    await maintain();
+
+    expect(await db.selectFrom('data_exports').select('id').execute()).toEqual([]);
+    expect(host.removedExports).toEqual([exportId]);
+    expect(endedPlans).toEqual(['alice']);
+    expect((await run(service.status('alice'))).requestedAt).toBeNull();
+  });
+
+  test('the account document lists what the account holds, not what is sealed', async () => {
+    const document = await run(service.accountExport('alice'));
+    expect(document.account.username).toBe('alice@example.test');
+    expect(document.boxes.map((box) => box.id)).toEqual(['box-1']);
+    expect(document.snapshots.map((snapshot) => snapshot.name)).toEqual(['before upgrade']);
+    expect(document.plan?.plan).toBe('ultra');
+  });
+});

@@ -9,6 +9,7 @@ import { type Logger, logWithLoggerEffect } from '../logger';
 import { queueSubscriptionCancellation } from './billing-service';
 import { queueBoxRemovals } from './box-removal';
 import { queueSnapshotRemovals, readAccountSnapshots } from './box-snapshot-service';
+import { heldSql, queueExportRemovals } from './data-hold';
 import { readAccountBoxes } from './device-service';
 import { infrastructureError } from './errors';
 import { createResendMailSender, type MailSender } from './mail-sender';
@@ -123,14 +124,19 @@ export const enforceDataRetention = Effect.fn('DataRetention.enforce')(function*
                   ]),
             ]),
           )
+          // An account taking its data elsewhere keeps it until its retrieval period ends.
+          .where((eb) => eb.not(heldSql(eb.ref('users.id'), now)))
           .execute();
         let accounts = 0;
         let boxes = 0;
         for (const user of due) {
           if (user.id === null) continue;
           const owned = await readAccountBoxes(trx, user.id);
-          await queueBoxRemovals(trx, owned.owned, now);
-          await queueSnapshotRemovals(trx, await readAccountSnapshots(trx, user.id), now);
+          // The account goes with this transaction, so nothing is held for it.
+          const owner = { userId: null, reason: 'erasure' } as const;
+          await queueBoxRemovals(trx, owned.owned, now, owner);
+          await queueSnapshotRemovals(trx, await readAccountSnapshots(trx, user.id), now, owner);
+          await queueExportRemovals(trx, user.id, now);
           await queueSubscriptionCancellation(trx, user.id, now);
           await trx.deleteFrom('users').where('id', '=', user.id).execute();
           accounts += 1;

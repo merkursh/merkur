@@ -1,0 +1,16 @@
+name: "Merkur — data transfer overdue"
+description: >-
+  An account asked to take its data elsewhere (EU Data Act switching) and five days later not every
+  box and snapshot of it is prepared for download. The Data Act requires a justified notice within
+  14 working days when the 30-day transition is technically infeasible: find out why the exports
+  stall (data_export_failed, data_export_start_failed), and if they cannot finish in time, run
+  apps/server/scripts/data-request-infeasible.ts, which sets the alternative date and emails the
+  owner. The server logs data_request_overdue on every maintenance pass while it lasts.
+interval_minutes: 60
+range_minutes: 60
+operator: Above
+threshold: 0
+apl: |-
+  ['mercury-production-server']
+  | where body == 'data_request_overdue'
+  | summarize count()
