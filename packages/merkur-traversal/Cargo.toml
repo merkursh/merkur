@@ -10,7 +10,8 @@ merkur-stun-protocol = { path = "../merkur-stun-protocol" }
 base64 = "0.23"
 wtransport = { version = "0.7", features = ["quinn"] }
 tokio = { version = "1", features = ["net", "sync", "time", "io-util", "macros", "rt"] }
-ring = "0.17"
+# `std` makes ring's errors `std::error::Error`, which `check.rs` returns as `io::Error`.
+ring = { version = "0.17", features = ["std"] }
 netdev = "0.47"
 socket2 = "0.6"
 libc = "0.2"

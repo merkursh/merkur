@@ -40,6 +40,9 @@ zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }
 # audited crate snow's resolver already links; only ChaCha20 is replaced.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 poly1305 = { version = "=0.8.0", default-features = false }
+# Snow's resolver draws through getrandom 0.4, which picks no browser backend
+# unless this feature is on.
+getrandom04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }
 
 # The committed interop-vector test parses `packages/shared/test-vectors/`.
 [dev-dependencies]
@@ -62,9 +65,9 @@ wasm-bindgen-test = "=0.3.77"
 name = "e2e"
 harness = false
 
-# `getrandom` is a feature switch, never named in code, so `cargo shear` cannot see its use.
+# Both `getrandom`s are feature switches, never named in code, so `cargo shear` cannot see their use.
 [package.metadata.cargo-shear]
-ignored = ["getrandom"]
+ignored = ["getrandom", "getrandom04"]
 
 [lints]
 workspace = true

@@ -167,6 +167,12 @@ the whole environment, plus a tombi formatter override. No code, unsafe, build s
 process or network change.
 """
 
+[[audits.chacha20poly1305]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.10.1 -> 0.11.0"
+notes = "Port to aead 0.6 / cipher 0.5 InOut API. Tag still verified in constant time (subtle) before any keystream is applied; key, nonce and tag sizes unchanged. No unsafe, no build script, no capabilities. Zeroization is now behind an opt-in feature that snow 0.10.2 does not enable."
+
 [[audits.chrono]]
 who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
 criteria = "safe-to-deploy"
@@ -304,6 +310,12 @@ whose dispatch checks avx512ifma/avx512vl and then avx2 with `cpufeatures` at ru
 back to the serial backend. `build.rs` reads `CARGO_CFG_*` variables, runs `rustc -vV` through
 `rustc_version`, and only prints `rustc-cfg` directives.
 """
+
+[[audits.curve25519-dalek]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "5.0.0 -> 5.1.0"
+notes = "IFMA negate_lazy bias raised from 16p to 32p (underflow fix; limb headroom checked). Field squaring refactor is equivalent straight-line code; SIXTEEN_P equals the old literals. New vartime triple-base multiplication and 2^128*B tables, values independently recomputed. Montgomery, clamping and decompress untouched. No new unsafe, build.rs unchanged, only a dev-dependency added."
 
 [[audits.delegate]]
 who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
@@ -1385,6 +1397,12 @@ The crate was reformatted; after normalizing both versions with rustfmt the libr
 source is identical, and only tests change (alloc::vec! paths). No code, unsafe, build
 script, process or network change.
 """
+
+[[audits.snow]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.10.0 -> 0.10.2"
+notes = "Fixes RUSTSEC-2026-0626: restoring a handshake checkpoint resets the CipherState key and nonce and rolls back rs/re; new pre-encryption length checks replace slice panics. No unsafe (forbid kept), build.rs unchanged, no new capabilities. Moves the default resolver to the RustCrypto 0.11 line and curve25519-dalek 5 (audited separately). Adds one non-zeroized copy of the handshake cipher key for checkpointing; snow zeroizes no key in either version."
 
 [[audits.spki]]
 who = "tentacles <32138582+ph1losof@users.noreply.github.com>"

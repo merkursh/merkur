@@ -26,6 +26,7 @@ serde_json = { version = "1" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 poly1305 = { version = "=0.8.0", default-features = false }
+getrandom04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 chacha20poly1305 = { version = "=0.10.1", default-features = false }
