@@ -6,8 +6,10 @@
  * 1.5 GB and decodes none of what it leaves out.
  *
  * An archive is a function of its release and the zstd version: entries in byte order, every time
- * zero, every owner root, modes reduced to executable or not, compressed at level 19. A rerun
- * writes the same bytes, which `MODULE.bazel` pins by SHA-256.
+ * zero, every owner root, modes reduced to executable or not, compressed at level 19 by zstd
+ * `ZSTD_VERSION`. A rerun writes the same bytes, which `MODULE.bazel` pins by SHA-256, and
+ * `--publish` uploads them only when every archive is the one pinned. The LLVM toolchain workflow
+ * (`.github/workflows/toolchain.yml`) runs it.
  *
  *   bun run build:llvm-distribution <directory>            write the archives, print each SHA-256
  *   bun run build:llvm-distribution <directory> --publish  and upload them as the release
@@ -18,6 +20,7 @@ import path from 'node:path';
 
 const LLVM_VERSION = '23.1.5';
 const RELEASE_TAG = `toolchain-llvm-${LLVM_VERSION}`;
+const ZSTD_VERSION = '1.5.7';
 
 /** Each host the build runs on: the official archive's platform, SHA-256 and Linux triple. */
 const HOSTS = [
@@ -111,6 +114,27 @@ async function run(command: readonly string[]): Promise<void> {
   const child = Bun.spawn([...command], { stdin: 'ignore', stderr: 'inherit' });
   const code = await child.exited;
   if (code !== 0) throw new Error(`${command.join(' ')} exited ${code}`);
+}
+
+/** Another zstd release can pack the same files into other bytes than the pins hold. */
+async function requireZstd(): Promise<void> {
+  const child = Bun.spawn(['zstd', '--version'], { stdin: 'ignore', stderr: 'inherit' });
+  const version = await new Response(child.stdout).text();
+  if ((await child.exited) !== 0 || !version.includes(` v${ZSTD_VERSION},`)) {
+    throw new Error(`the archives are packed by zstd ${ZSTD_VERSION}, not ${version.trim()}`);
+  }
+}
+
+/** Each platform's archive SHA-256, as `MODULE.bazel`'s `llvm_distribution` list pins it. */
+async function pinnedDigests(): Promise<Map<string, string>> {
+  const module = await Bun.file(path.join(import.meta.dir, '..', 'MODULE.bazel')).text();
+  const pins = new Map<string, string>();
+  for (const [, platform, digest] of module.matchAll(
+    /\("[a-z0-9_-]+", "([A-Za-z0-9-]+)", "([0-9a-f]{64})"\)/g,
+  )) {
+    if (platform !== undefined && digest !== undefined) pins.set(platform, digest);
+  }
+  return pins;
 }
 
 async function sha256(file: string): Promise<string> {
@@ -246,14 +270,24 @@ if (import.meta.main) {
   if (directory === undefined || (flag !== undefined && flag !== '--publish')) {
     throw new Error('usage: bun run build:llvm-distribution <directory> [--publish]');
   }
+  await requireZstd();
   mkdirSync(directory, { recursive: true });
+  const pins = await pinnedDigests();
   const archives: string[] = [];
+  const unpinned: string[] = [];
   for (const host of HOSTS) {
     const archive = await build(directory, host);
+    const digest = await sha256(archive);
     archives.push(archive);
-    process.stdout.write(`${host.platform} ${await sha256(archive)} ${archive}\n`);
+    if (pins.get(host.platform) !== digest) unpinned.push(host.platform);
+    process.stdout.write(`${host.platform} ${digest} ${archive}\n`);
   }
   if (flag === '--publish') {
+    if (unpinned.length > 0) {
+      throw new Error(
+        `MODULE.bazel pins other bytes for ${unpinned.join(', ')}; nothing published`,
+      );
+    }
     await run([
       'gh',
       'release',

@@ -1,0 +1,43 @@
+name: LLVM toolchain
+
+# Publishes the release Bazel fetches its LLVM from (tools/bazel/llvm/distribution.bzl): the
+# archives scripts/llvm-distribution.ts cuts from LLVM's checksummed release archives, uploaded
+# only when each is the archive MODULE.bazel pins by SHA-256. Run once for each LLVM version.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: llvm-toolchain
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      # The archives' bytes are zstd 1.5.7's, whatever zstd the runner image carries.
+      - name: Build zstd 1.5.7
+        run: |
+          work="$RUNNER_TEMP/zstd"
+          mkdir -p "$work"
+          curl -fsSL -o "$work/zstd-1.5.7.tar.gz" \
+            https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz
+          echo "eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3  $work/zstd-1.5.7.tar.gz" \
+            | sha256sum -c -
+          tar -xzf "$work/zstd-1.5.7.tar.gz" -C "$work"
+          make -C "$work/zstd-1.5.7/programs" -j"$(nproc)" zstd
+          echo "$work/zstd-1.5.7/programs" >> "$GITHUB_PATH"
+      - name: Build the archives and publish them
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bun run build:llvm-distribution "$RUNNER_TEMP/llvm" --publish

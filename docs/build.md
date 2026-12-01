@@ -101,7 +101,7 @@ Every toolchain is prebuilt and pinned by digest, with one source of truth each,
 | Bun | `.bun-version` (`tools/bazel/bun/extensions.bzl`) |
 | Node | `.node-version`, through `rules_nodejs` |
 | pnpm | `packageManager` in `package.json` |
-| C and C++ | `toolchains_llvm`, with a Linux sysroot; the release LLVM cut to what the toolchain uses, about 900 MB of its 8 GB, which `bun run build:llvm-distribution` (`scripts/llvm-distribution.ts`) writes reproducibly from the checksummed release and publishes as the repository's `toolchain-llvm-<version>` release, 190-235 MB of zstd (`tools/bazel/llvm/distribution.bzl`) |
+| C and C++ | `toolchains_llvm`, with a Linux sysroot; the release LLVM cut to what the toolchain uses, about 900 MB of its 8 GB, which `bun run build:llvm-distribution` (`scripts/llvm-distribution.ts`) writes reproducibly from the checksummed release with zstd 1.5.7, and the [LLVM toolchain](../.github/workflows/toolchain.yml) workflow publishes as the repository's `toolchain-llvm-<version>` release once each archive matches its `MODULE.bazel` pin, 190-235 MB of zstd (`tools/bazel/llvm/distribution.bzl`) |
 | wasm-bindgen, binaryen | the `wasm-bindgen` crate `Cargo.lock` pins (`tools/bazel/wasm/extensions.bzl`) |
 | Chromium, Firefox, WebKit | the revisions `playwright-core` names (`tools/bazel/playwright/extensions.bzl`); WebKit's macOS 26 and Ubuntu 26.04 builds |
 | Redis, OpenSSL | the Bazel Central Registry, Redis with TLS (`tools/bazel/redis/redis-tls.patch`) |
