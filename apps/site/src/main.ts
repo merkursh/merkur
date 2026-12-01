@@ -61,7 +61,8 @@ const visited = new Promise<void>((resolve) => {
  * part of the bytes a first paint waits on, and only once the page is visited:
  * a page rendered ahead of a click that never comes records no pageview. It
  * reads the site id from its own tag, and the page names it on
- * `<html data-rybbit-site>`.
+ * `<html data-rybbit-site>`. It keeps nothing in the browser while the site
+ * uses no feature flags (`TRACKING_CONFIG`).
  */
 function loadAnalytics(): void {
   const siteId = document.documentElement.dataset.rybbitSite;

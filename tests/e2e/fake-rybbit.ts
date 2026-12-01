@@ -11,8 +11,9 @@
  * back to recording what the policy says it never does.
  *
  * `script.js` does what Rybbit's script does at load, in miniature: it takes
- * its API base from its own `src`, keeps its random `rybbit-visitor-id` in
- * local storage, reads the site's tracking config, and posts one pageview. As
+ * its API base from its own `src`, reads the site's tracking config, keeps a
+ * random visitor id in local storage only when that config turns feature
+ * flags on, and posts one pageview. As
  * the real script does, it records the address's query string and links
  * followed off the site unless the config it got says not to, and when the
  * config does not arrive it keeps those defaults.
@@ -42,9 +43,6 @@ const SCRIPT = `(() => {
   const script = document.currentScript;
   const api = script.src.slice(0, script.src.lastIndexOf('/script.js'));
   const siteId = script.dataset.siteId;
-  if (localStorage.getItem('rybbit-visitor-id') === null) {
-    localStorage.setItem('rybbit-visitor-id', crypto.randomUUID());
-  }
   const config = { trackQuerystring: true, trackOutbound: true };
   const send = (payload) =>
     fetch(api + '/track', {
@@ -64,6 +62,9 @@ const SCRIPT = `(() => {
     .then((site) => {
       config.trackQuerystring = site.trackUrlParams ?? config.trackQuerystring;
       config.trackOutbound = site.trackOutbound ?? config.trackOutbound;
+      if (site.featureFlagsEnabled === true && localStorage.getItem('rybbit-visitor-id') === null) {
+        localStorage.setItem('rybbit-visitor-id', crypto.randomUUID());
+      }
       send({ type: 'pageview' });
     });
   document.addEventListener('click', (event) => {

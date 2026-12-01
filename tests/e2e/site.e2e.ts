@@ -488,7 +488,7 @@ test.describe('analytics', () => {
       expect(entry.start, entry.path).toBeGreaterThanOrEqual(timing.loadStart);
     }
 
-    // What the privacy policy says the browser keeps: Rybbit's visitor id, and nothing else.
+    // What the privacy policy says the browser keeps: nothing, not even a visitor id.
     const storage = await page.evaluate(async () => ({
       local: Object.keys(localStorage).sort(),
       session: Object.keys(sessionStorage),
@@ -496,7 +496,7 @@ test.describe('analytics', () => {
       databases: (await indexedDB.databases()).map((database) => database.name),
     }));
     expect(storage).toEqual({
-      local: ['rybbit-visitor-id'],
+      local: [],
       session: [],
       cookie: '',
       databases: [],
