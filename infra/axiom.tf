@@ -11,21 +11,13 @@ resource "axiom_label" "opentofu" {
   description = "Managed by infra/ in the merkur repository. Change it there; an edit in Axiom is overwritten by the next apply."
 }
 
-# How long Axiom keeps logs, traces, metrics and performance reports: the
-# "up to about 30 days" the privacy policy states for them
-# (apps/web/public/legal/privacy.html). Axiom deletes older data itself.
-locals {
-  axiom_retention_days = 30
-}
-
-# A dataset holds the data itself, so no plan may replace or delete one.
+# A dataset holds the data itself, so no plan may replace or delete one. Each
+# keeps data for the plan's retention period, after which Axiom deletes it.
 resource "axiom_dataset" "mercury" {
-  name                 = "mercury"
-  kind                 = "axiom:events:v1"
-  edge_deployment      = "cloud.eu-central-1.aws"
-  labels               = [axiom_label.opentofu.id]
-  use_retention_period = true
-  retention_days       = local.axiom_retention_days
+  name            = "mercury"
+  kind            = "axiom:events:v1"
+  edge_deployment = "cloud.eu-central-1.aws"
+  labels          = [axiom_label.opentofu.id]
 
   lifecycle {
     prevent_destroy = true
@@ -33,12 +25,10 @@ resource "axiom_dataset" "mercury" {
 }
 
 resource "axiom_dataset" "mercury_metrics" {
-  name                 = "mercury-metrics"
-  kind                 = "otel:metrics:v1"
-  edge_deployment      = "cloud.eu-central-1.aws"
-  labels               = [axiom_label.opentofu.id]
-  use_retention_period = true
-  retention_days       = local.axiom_retention_days
+  name            = "mercury-metrics"
+  kind            = "otel:metrics:v1"
+  edge_deployment = "cloud.eu-central-1.aws"
+  labels          = [axiom_label.opentofu.id]
 
   lifecycle {
     prevent_destroy = true
@@ -46,12 +36,10 @@ resource "axiom_dataset" "mercury_metrics" {
 }
 
 resource "axiom_dataset" "mercury_perf" {
-  name                 = "mercury-perf"
-  kind                 = "axiom:events:v1"
-  edge_deployment      = "cloud.eu-central-1.aws"
-  labels               = [axiom_label.opentofu.id]
-  use_retention_period = true
-  retention_days       = local.axiom_retention_days
+  name            = "mercury-perf"
+  kind            = "axiom:events:v1"
+  edge_deployment = "cloud.eu-central-1.aws"
+  labels          = [axiom_label.opentofu.id]
 
   lifecycle {
     prevent_destroy = true

@@ -24,7 +24,7 @@ Secrets are written on the host; nothing in this repository or the release carri
 only other copy of the ones a rebuilt host cannot make anew is in the owner's Keychain
 (Rebuilding the app host, below).
 
-- Every host keeps logs for 30 days, the period the privacy policy states: `host/journald.conf`
+- Every host keeps its own logs for 30 days: `host/journald.conf`
   as `/etc/systemd/journald.conf.d/merkur.conf`, and `host/docker-daemon.json` as
   `/etc/docker/daemon.json`, which sends every container's log to the journal.
 - Every host installs Debian's security updates itself (`unattended-upgrades`, on in Debian's
