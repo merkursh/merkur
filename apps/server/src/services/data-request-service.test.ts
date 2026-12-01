@@ -17,6 +17,7 @@ import {
   issueTicket,
   maintainDataRequestsEffect,
   readTicket,
+  setInfeasibleTransition,
 } from './data-request-service';
 
 const KEY = 'test-ticket-key';
@@ -182,22 +183,33 @@ describe('a data transfer', () => {
     expect(await code(service.request('alice'))).toBe('already_requested');
   });
 
-  test('the owner may extend the transition once, to a later day within seven months', async () => {
+  test('the owner may extend the transition once, to any later day', async () => {
     const status = await run(service.request('alice'));
     const ends = status.transitionEndsAt ?? 0;
     expect(await code(service.extend('alice', ends - 1))).toBe('extension_invalid');
-    expect(await code(service.extend('alice', (status.requestedAt ?? 0) + 300 * DAY))).toBe(
-      'extension_invalid',
-    );
-    const extended = await run(service.extend('alice', ends + 10 * DAY));
+    // Past the seven months an operator may set: the period is the owner's to choose.
+    const extended = await run(service.extend('alice', ends + 300 * DAY));
     expect([extended.transitionEndsAt, extended.transitionExtended]).toEqual([
-      ends + 10 * DAY,
+      ends + 300 * DAY,
       true,
     ]);
-    expect(await code(service.extend('alice', ends + 20 * DAY))).toBe('extension_used');
+    expect(await code(service.extend('alice', ends + 400 * DAY))).toBe('extension_used');
   });
 
-  test('saves each box, prepares every snapshot, and ends the transition once all are ready', async () => {
+  test("an operator's alternative period never shortens the owner's extension", async () => {
+    const status = await run(service.request('alice'));
+    const requestedAt = status.requestedAt ?? 0;
+    await run(service.extend('alice', requestedAt + 200 * DAY));
+    const set = await run(setInfeasibleTransition(db, 'alice', requestedAt + 90 * DAY, 'reason'));
+    expect(set.until).toBe(requestedAt + 200 * DAY);
+    const after = await run(service.status('alice'));
+    expect([after.transitionEndsAt, after.infeasibleReason]).toEqual([
+      requestedAt + 200 * DAY,
+      'reason',
+    ]);
+  });
+
+  test('saves each box, prepares every snapshot, and ends the transition at its deadline', async () => {
     await run(service.request('alice'));
     await maintain();
     expect(host.saves).toEqual(['box-1']);
@@ -217,7 +229,13 @@ describe('a data transfer', () => {
       ['ready', 42],
       ['ready', 42],
     ]);
-    expect(status.retrievalEndsAt).toBe((status.transitionEndsAt ?? 0) + RETRIEVAL_MS);
+    // Ready is not the end: the owner keeps their extension until the deadline.
+    expect(status.retrievalEndsAt).toBeNull();
+
+    const deadline = Date.now() - 1;
+    await db.updateTable('users').set({ transition_ends_at: deadline }).execute();
+    await maintain();
+    expect((await run(service.status('alice'))).retrievalEndsAt).toBe(deadline + RETRIEVAL_MS);
   });
 
   test('a ready export downloads with a ticket only its owner is given', async () => {
@@ -231,7 +249,7 @@ describe('a data transfer', () => {
     expect(await run(service.ticket('alice', exportId))).toMatch(/^\d+\.[\w-]+\.[\w-]+$/);
   });
 
-  test('alerts the operator when exports stall past five days', async () => {
+  test('alerts the operator when exports stall past five days, even past the deadline', async () => {
     await run(service.request('alice'));
     await db
       .updateTable('users')
@@ -239,19 +257,57 @@ describe('a data transfer', () => {
       .execute();
     await maintain();
     expect(logs).toContain('data_request_overdue');
+
+    logs.length = 0;
+    await db
+      .updateTable('users')
+      .set({ transition_ends_at: Date.now() - DAY })
+      .execute();
+    await maintain();
+    await maintain();
+    expect(logs.filter((line) => line === 'data_request_overdue')).toHaveLength(2);
   });
 
-  test('a confirmed switch ends the hold: the files go, the plan ends, the request closes', async () => {
+  test('a confirmed switch ends the transition and the plan, and the downloads stay 30 days', async () => {
     await run(service.request('alice'));
     await maintain();
     const [exportId = ''] = host.started;
+    const before = Date.now();
     await run(service.complete('alice'));
-    await maintain();
+    expect(endedPlans).toEqual(['alice']);
+    const status = await run(service.status('alice'));
+    expect(status.completedAt).toBeGreaterThanOrEqual(before);
+    expect(status.transitionEndsAt).toBe(status.completedAt);
+    expect(status.retrievalEndsAt).toBe((status.completedAt ?? 0) + RETRIEVAL_MS);
+    expect(await code(service.extend('alice', Date.now() + DAY))).toBe('transition_over');
 
+    // Still held: nothing is erased before the retrieval period ends.
+    await maintain();
+    expect(host.removedExports).toEqual([]);
+    expect((await run(service.status('alice'))).requestedAt).not.toBeNull();
+    // A second word changes nothing.
+    await run(service.complete('alice'));
+    expect(endedPlans).toEqual(['alice']);
+
+    await db
+      .updateTable('users')
+      .set({ retrieval_ends_at: Date.now() - 1 })
+      .execute();
+    await maintain();
     expect(await db.selectFrom('data_exports').select('id').execute()).toEqual([]);
     expect(host.removedExports).toEqual([exportId]);
-    expect(endedPlans).toEqual(['alice']);
     expect((await run(service.status('alice'))).requestedAt).toBeNull();
+  });
+
+  test('a switch Paddle would not end the plan for is not recorded, and is asked again', async () => {
+    await run(service.request('alice'));
+    const refusing = createDataRequestService(db, host.service, {
+      ticketKey: KEY,
+      endPlan: () => Effect.fail(new Error('paddle refused')),
+    });
+    expect(await code(refusing.complete('alice'))).toBe('InfrastructureError');
+    const status = await run(service.status('alice'));
+    expect([status.completedAt, status.retrievalEndsAt]).toEqual([null, null]);
   });
 
   test('the account document lists what the account holds, not what is sealed', async () => {

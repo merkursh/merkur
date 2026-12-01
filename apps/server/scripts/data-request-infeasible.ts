@@ -56,16 +56,18 @@ if (import.meta.main) {
       .executeTakeFirst();
     if (account?.id == null) throw new Error(`no account is named ${JSON.stringify(username)}`);
     const userId = account.id;
-    const { to } = await Effect.runPromise(setInfeasibleTransition(db, userId, until, reason));
+    // The owner's own extension may already end later, and is never shortened.
+    const set = await Effect.runPromise(setInfeasibleTransition(db, userId, until, reason));
+    const ends = DateTime.formatIsoDateUtc(DateTime.makeUnsafe(set.until));
     await Effect.runPromise(
       mail.sendTransitionExtended({
-        to,
+        to: set.to,
         reason,
-        until: DateTime.formatIsoDateUtc(DateTime.makeUnsafe(until)),
-        idempotencyKey: `${userId}:transition-extended:${until}`,
+        until: ends,
+        idempotencyKey: `${userId}:transition-extended:${set.until}`,
       }),
     );
-    process.stdout.write(`${username}: transition now ends ${untilDay}; the owner was emailed\n`);
+    process.stdout.write(`${username}: transition now ends ${ends}; the owner was emailed\n`);
   } finally {
     await db.destroy();
   }

@@ -1,10 +1,14 @@
-import { type Component, type Element, Show } from 'solid-js';
+import { type Component, Show } from 'solid-js';
 
+import type { BoxSnapshotsSource } from '../app/box-snapshots';
 import type { TelemetryConsentState } from '../app/createAppController';
+import { createDataRequest } from '../app/data-request';
+import type { SecretProfilesSource } from '../app/secret-profiles';
 import BuildVerification from '../components/BuildVerification';
 import ToggleSwitch from '../components/ToggleSwitch';
 import type { TelemetryWorkerStats } from '../telemetry-worker-protocol';
 import ChangePasswordForm from './ChangePasswordForm';
+import DataTransferSettings from './DataTransferSettings';
 import DeleteAccountForm from './DeleteAccountForm';
 
 interface Props {
@@ -23,8 +27,9 @@ interface Props {
   readonly deletionCancelled: boolean;
   onDeleteAccount(password: string, signal: AbortSignal): Promise<number>;
   onTelemetryChoice(enabled: boolean): void;
-  /** Taking the account's data elsewhere, set just above the way to delete it. */
-  readonly children: Element;
+  /** The account's snapshots, which a data transfer covers, and its token. */
+  readonly boxSnapshots: BoxSnapshotsSource;
+  readonly secretProfiles: SecretProfilesSource;
 }
 
 /** The same scope the machine list's one-time question states. */
@@ -44,102 +49,110 @@ const TELEMETRY_SAVE_FAILED = 'Your choice was not saved. Try again.';
  * Logging out is also one press from the machine list — this is the second
  * place it lives rather than the only one, because a settings screen is where
  * people look for it and the home header is where they need it.
+ *
+ * Taking the data elsewhere sits just above the way to delete the account, and
+ * both read the one transfer: deleting during one ends it, which the deletion
+ * form says before it asks.
  */
-const AccountSettings: Component<Props> = (props) => (
-  <>
-    <div class="pref-group shrink-0">
-      <div class="pref-row">
-        <span class="min-w-0 flex-1">
-          <span class="pref-name [overflow-wrap:anywhere]">{props.username ?? 'Signed in'}</span>
-          <span class="pref-sub">Browser delegation renews 30 days from sign-in</span>
-        </span>
-      </div>
-      <div class="pref-row">
-        <span class="min-w-0 flex-1">
-          <span class="pref-name">Performance reporting</span>
-          <span class="swap">
-            <Show
-              when={props.telemetryStats}
-              fallback={
-                <span class="pref-sub" data-on={!props.telemetryChoiceFailed}>
-                  {TELEMETRY_SCOPE}
-                </span>
-              }
-            >
-              {(stats) => (
-                <span
-                  class="pref-sub font-mono frame:text-[16px]"
-                  data-on={!props.telemetryChoiceFailed}
-                >
-                  {formatBytes(stats().bytesShipped)} shipped ·{' '}
-                  {stats().rowsShipped.toLocaleString()} rows
-                  <Show when={stats().recordsLost > 0}>
-                    {' '}
-                    · {stats().recordsLost.toLocaleString()} lost
-                  </Show>
-                  <Show when={stats().sendFailures > 0}> · {stats().sendFailures} failed</Show>
-                  <Show when={stats().budgetExhausted}>
-                    <span class="text-warn"> · budget reached, stopped</span>
-                  </Show>
-                </span>
-              )}
-            </Show>
-            <span class="pref-sub text-badink" role="alert" data-on={props.telemetryChoiceFailed}>
-              {props.telemetryChoiceFailed ? TELEMETRY_SAVE_FAILED : ''}
-            </span>
-            <span class="pref-sub" aria-hidden="true">
-              {TELEMETRY_SAVE_FAILED}
+const AccountSettings: Component<Props> = (props) => {
+  const transfer = createDataRequest(() => props.boxSnapshots);
+  return (
+    <>
+      <div class="pref-group shrink-0">
+        <div class="pref-row">
+          <span class="min-w-0 flex-1">
+            <span class="pref-name [overflow-wrap:anywhere]">{props.username ?? 'Signed in'}</span>
+            <span class="pref-sub">Browser delegation renews 30 days from sign-in</span>
+          </span>
+        </div>
+        <div class="pref-row">
+          <span class="min-w-0 flex-1">
+            <span class="pref-name">Performance reporting</span>
+            <span class="swap">
+              <Show
+                when={props.telemetryStats}
+                fallback={
+                  <span class="pref-sub" data-on={!props.telemetryChoiceFailed}>
+                    {TELEMETRY_SCOPE}
+                  </span>
+                }
+              >
+                {(stats) => (
+                  <span
+                    class="pref-sub font-mono frame:text-[16px]"
+                    data-on={!props.telemetryChoiceFailed}
+                  >
+                    {formatBytes(stats().bytesShipped)} shipped ·{' '}
+                    {stats().rowsShipped.toLocaleString()} rows
+                    <Show when={stats().recordsLost > 0}>
+                      {' '}
+                      · {stats().recordsLost.toLocaleString()} lost
+                    </Show>
+                    <Show when={stats().sendFailures > 0}> · {stats().sendFailures} failed</Show>
+                    <Show when={stats().budgetExhausted}>
+                      <span class="text-warn"> · budget reached, stopped</span>
+                    </Show>
+                  </span>
+                )}
+              </Show>
+              <span class="pref-sub text-badink" role="alert" data-on={props.telemetryChoiceFailed}>
+                {props.telemetryChoiceFailed ? TELEMETRY_SAVE_FAILED : ''}
+              </span>
+              <span class="pref-sub" aria-hidden="true">
+                {TELEMETRY_SAVE_FAILED}
+              </span>
             </span>
           </span>
-        </span>
-        <ToggleSwitch
-          label="Performance reporting"
-          checked={props.telemetryChoicePending ?? props.telemetryConsent === 'on'}
-          busy={props.telemetryChoicePending !== null}
-          onChange={props.onTelemetryChoice}
-        />
+          <ToggleSwitch
+            label="Performance reporting"
+            checked={props.telemetryChoicePending ?? props.telemetryConsent === 'on'}
+            busy={props.telemetryChoicePending !== null}
+            onChange={props.onTelemetryChoice}
+          />
+        </div>
       </div>
-    </div>
 
-    <ChangePasswordForm username={props.username} onChangePassword={props.onChangePassword} />
+      <ChangePasswordForm username={props.username} onChangePassword={props.onChangePassword} />
 
-    {props.children}
+      <DataTransferSettings transfer={transfer} secrets={props.secretProfiles} />
 
-    <DeleteAccountForm
-      username={props.username}
-      deletionCancelled={props.deletionCancelled}
-      onDeleteAccount={props.onDeleteAccount}
-      onLogout={props.onLogout}
-    />
+      <DeleteAccountForm
+        username={props.username}
+        deletionCancelled={props.deletionCancelled}
+        transferOpen={() => transfer.status().requestedAt !== null}
+        onDeleteAccount={props.onDeleteAccount}
+        onLogout={props.onLogout}
+      />
 
-    <BuildVerification />
+      <BuildVerification />
 
-    <div class="pref-group shrink-0">
-      <div class="pref-row min-h-[44px] p-0">
-        <button
-          type="button"
-          onClick={() => void props.onLogout()}
-          class="btn-quiet w-full justify-start gap-[10px] px-[14px] text-badink hover:(bg-badsoft text-badink)"
-        >
-          <svg
-            aria-hidden="true"
-            viewBox="0 0 24 24"
-            class="h-[15px] w-[15px]"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.8"
-            stroke-linecap="round"
-            stroke-linejoin="round"
+      <div class="pref-group shrink-0">
+        <div class="pref-row min-h-[44px] p-0">
+          <button
+            type="button"
+            onClick={() => void props.onLogout()}
+            class="btn-quiet w-full justify-start gap-[10px] px-[14px] text-badink hover:(bg-badsoft text-badink)"
           >
-            <path d="M15 4H8a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h7" />
-            <path d="M10 12h11m0 0-3.5-3.5M21 12l-3.5 3.5" />
-          </svg>
-          Log out
-        </button>
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 24 24"
+              class="h-[15px] w-[15px]"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M15 4H8a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h7" />
+              <path d="M10 12h11m0 0-3.5-3.5M21 12l-3.5 3.5" />
+            </svg>
+            Log out
+          </button>
+        </div>
       </div>
-    </div>
-  </>
-);
+    </>
+  );
+};
 
 export default AccountSettings;
 

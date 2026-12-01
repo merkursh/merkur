@@ -21,6 +21,7 @@ const NONE: DataRequestStatus = {
   transitionExtended: false,
   infeasibleReason: null,
   retrievalEndsAt: null,
+  completedAt: null,
   items: [],
 };
 
@@ -32,7 +33,7 @@ export interface DataRequest {
   start(): Promise<boolean>;
   /** Extends the transition, once, to `until`; resolves whether the server took it. */
   extend(until: number): Promise<boolean>;
-  /** Tells the server the switch is done; resolves whether it took it. */
+  /** Tells the server the switch is done, which ends the plan; resolves whether it took it. */
   complete(): Promise<boolean>;
   /** A short-lived link that downloads one ready disk image, or null if none was given. */
   link(exportId: string): Promise<string | null>;
@@ -41,9 +42,9 @@ export interface DataRequest {
 }
 
 /**
- * The account's data transfer, for the screen that shows it: read while that
- * screen is mounted, and read again on every change it makes, since the
- * server decides every date in it. The account's snapshot source supplies
+ * The account's data transfer, for the account screen that shows it and warns
+ * before a deletion would end it: read while that screen is mounted, and read
+ * again on every change it makes, since the server decides every date in it. The account's snapshot source supplies
  * the account and its token: the transfer covers exactly those snapshots.
  */
 export function createDataRequest(source: () => BoxSnapshotsSource): DataRequest {

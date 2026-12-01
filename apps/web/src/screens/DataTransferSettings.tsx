@@ -1,8 +1,7 @@
-import type { AccountExport, DataExportItem } from '@merkur/shared/api-schema';
+import { type AccountExport, type DataExportItem, RETRIEVAL_DAYS } from '@merkur/shared/api-schema';
 import { type Component, createEffect, Errored, For, Loading, Show } from 'solid-js';
 
-import type { BoxSnapshotsSource } from '../app/box-snapshots';
-import { createDataRequest } from '../app/data-request';
+import type { DataRequest } from '../app/data-request';
 import {
   createSecretProfiles,
   type SecretProfile,
@@ -63,20 +62,22 @@ const ITEM_CAPTION: Readonly<Record<DataExportItem['state'], (item: DataExportIt
 };
 
 interface Props {
-  readonly source: BoxSnapshotsSource;
+  /** The account's transfer, which the account screen also reads to warn before a deletion. */
+  readonly transfer: DataRequest;
   readonly secrets: SecretProfilesSource;
 }
 
 /**
  * Settings → Account, taking the account's data elsewhere (the EU Data Act's
  * switching). Before a transfer: what it gives and one button. During one:
- * when it is prepared by, then until when it can be downloaded; each box and
- * snapshot as it becomes ready; the account document; the secret profiles,
- * opened here and never by the server; the one extension; and the owner's
- * word that they have everything, which ends it.
+ * until when the transition runs, then until when it can be downloaded; each
+ * box and snapshot as it becomes ready; the account document; the secret
+ * profiles, opened here and never by the server; the one extension, while the
+ * transition runs; and the owner's word that they have everything, which ends
+ * the transition and the plan and leaves the downloads open.
  */
 const DataTransferSettings: Component<Props> = (props) => {
-  const transfer = createDataRequest(() => props.source);
+  const transfer = props.transfer;
   const secrets = createSecretProfiles(() => props.secrets);
   const shown = useViewShown();
   createEffect(shown, (now, before) => {
@@ -187,12 +188,19 @@ const DataTransferSettings: Component<Props> = (props) => {
                           when={transfer.status().retrievalEndsAt}
                           fallback={
                             <>
-                              Being prepared, by {day(transfer.status().transitionEndsAt ?? 0)} at
-                              the latest.
+                              Runs until {day(transfer.status().transitionEndsAt ?? 0)}, then you
+                              have {RETRIEVAL_DAYS} more days to download it.
                             </>
                           }
                         >
-                          {(ends) => <>Ready. Download it by {day(ends())}; then it is erased.</>}
+                          {(ends) => (
+                            <>
+                              <Show when={transfer.status().completedAt}>
+                                {(completed) => <>Finished on {day(completed())}. </>}
+                              </Show>
+                              Download it by {day(ends())}; then it is erased.
+                            </>
+                          )}
                         </Show>
                       </span>
                       <Show when={transfer.status().infeasibleReason}>
@@ -277,8 +285,8 @@ const DataTransferSettings: Component<Props> = (props) => {
                 <p id="data-transfer-formats" class="text-[12px] leading-[1.55] text-meta">
                   A disk image is a zstd-compressed raw disk: <code>zstd -d</code> gives an image
                   any Linux machine can mount, and <code>qemu-img</code> converts it for any
-                  hypervisor. Deleting your account during a transfer ends it and erases your data
-                  at once.
+                  hypervisor. Deleting your account during a transfer ends it: your data is erased
+                  when the deletion falls due, whether or not you have downloaded it.
                 </p>
                 <div class="pref-group">
                   <Show
@@ -324,22 +332,38 @@ const DataTransferSettings: Component<Props> = (props) => {
                       </button>
                     </form>
                   </Show>
-                  <div class="pref-row">
-                    <span class="min-w-0 flex-1">
-                      <span class="pref-name">I have everything</span>
-                      <span class="pref-sub">
-                        Ends the transfer: the copies are erased and your plan ends with its paid
-                        period.
+                  <Show when={transfer.status().completedAt === null}>
+                    <div class="pref-row">
+                      <span class="min-w-0 flex-1">
+                        <span class="pref-name">I have everything</span>
+                        <span class="pref-sub">
+                          <Show
+                            when={transfer.status().retrievalEndsAt}
+                            fallback={
+                              <>
+                                Ends the transfer, and your plan with its paid period. Downloads
+                                stay open {RETRIEVAL_DAYS} more days, then are erased.
+                              </>
+                            }
+                          >
+                            {(ends) => (
+                              <>
+                                Ends your plan with its paid period. Downloads stay open until{' '}
+                                {day(ends())}, then are erased.
+                              </>
+                            )}
+                          </Show>
+                        </span>
                       </span>
-                    </span>
-                    <HoldButton
-                      class="btn-quiet btn-sm shrink-0 text-badink"
-                      busy={complete.pending()}
-                      onConfirm={() => void complete.submit()}
-                    >
-                      Hold to finish
-                    </HoldButton>
-                  </div>
+                      <HoldButton
+                        class="btn-quiet btn-sm shrink-0 text-badink"
+                        busy={complete.pending()}
+                        onConfirm={() => void complete.submit()}
+                      >
+                        Hold to finish
+                      </HoldButton>
+                    </div>
+                  </Show>
                 </div>
               </>
             )}

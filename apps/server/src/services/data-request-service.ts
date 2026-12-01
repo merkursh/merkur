@@ -32,18 +32,20 @@ import { type InfrastructureError, infrastructureError } from './errors';
  * A request holds the account's data (`data-hold.ts`) and starts its
  * transitional period, at most 30 days. Maintenance saves each box's disk as
  * a final snapshot and prepares every snapshot as a compressed disk image on
- * its host, without starting any VM; the transition ends when the last is
- * ready, and the 30-day retrieval period follows. The owner may extend the
- * transition once, to a date they choose; an operator who finds 30 days
- * technically infeasible sets an alternative of at most 7 months and the owner
- * is told why (`scripts/data-request-infeasible.ts`).
+ * its host, without starting any VM; each can be downloaded once it is ready.
+ * The owner may extend the transition once, to any later date they choose
+ * (Art. 25(5)); an operator who finds 30 days technically infeasible sets an
+ * alternative of at most 7 months and the owner is told why
+ * (`apps/server/scripts/data-request-infeasible.ts`, Art. 25(4)).
  *
- * The hold ends when the retrieval period does, or when the owner confirms the
- * switch complete. Then the prepared files and the snapshots made for them are
- * deleted, the plan ends with its paid period, and the request closes; the
- * plan's own lapse erases the rest (`billing-lapse.ts`). Deleting the account
- * during a transfer is the owner's instruction to erase it all sooner: the
- * purge reads it (`auth-service.ts`).
+ * The transition ends at its deadline, or sooner when the owner says they have
+ * everything, which also ends the plan with its paid period (the contract ends
+ * with a completed switch). Either way the 30-day retrieval period follows,
+ * and the hold lasts until it ends. Then the prepared files and the snapshots
+ * made for them are deleted, the plan ends with its paid period if it has not
+ * already, and the request closes; the plan's own lapse erases the rest
+ * (`billing-lapse.ts`). Deleting the account during a transfer is the owner's
+ * instruction to erase it all sooner: the purge reads it (`auth-service.ts`).
  *
  * Nothing here charges anything or gives anything: the service continues
  * exactly as the account pays for it.
@@ -78,12 +80,15 @@ export interface DataRequestService {
   status(userId: string): Effect.Effect<DataRequestStatus, InfrastructureError>;
   /** Starts a transfer: holds the data and cancels a scheduled account deletion. */
   request(userId: string): Effect.Effect<DataRequestStatus, InfrastructureError | DataRequestError>;
-  /** Extends the transition, once, to a later date the owner chooses. */
+  /** Extends the transition, once, to any later date the owner chooses. */
   extend(
     userId: string,
     until: number,
   ): Effect.Effect<DataRequestStatus, InfrastructureError | DataRequestError>;
-  /** The owner has what they need: the hold ends and the contract with it. */
+  /**
+   * The owner has what they need: the transition and the contract end, the
+   * plan with its paid period, and the retrieval period starts if it has not.
+   */
   complete(userId: string): Effect.Effect<void, InfrastructureError | DataRequestError>;
   /** A short-lived ticket a plain link downloads one ready export with. */
   ticket(
@@ -175,6 +180,7 @@ export function createDataRequestService(
           'transition_extended',
           'transition_infeasible_reason',
           'retrieval_ends_at',
+          'switch_completed_at',
         ])
         .where('id', '=', userId)
         .executeTakeFirstOrThrow(),
@@ -211,6 +217,7 @@ export function createDataRequestService(
       transitionExtended: row.transition_extended === 1,
       infeasibleReason: row.transition_infeasible_reason,
       retrievalEndsAt: row.retrieval_ends_at,
+      completedAt: row.switch_completed_at,
       items,
     } satisfies DataRequestStatus;
   });
@@ -257,12 +264,9 @@ export function createDataRequestService(
       }
       if (row.transition_extended === 1)
         return yield* new DataRequestError({ code: 'extension_used' });
-      // Later than now, and no later than the longest alternative the Act
-      // allows a provider: the hold keeps every byte until it ends.
-      if (
-        until <= Math.max(now, row.transition_ends_at) ||
-        until > row.data_requested_at + INFEASIBLE_TRANSITION_MS
-      ) {
+      // Any later date: the Act leaves the period to the owner (Art. 25(5)),
+      // and the service goes on only as the plan pays for it.
+      if (until <= Math.max(now, row.transition_ends_at)) {
         return yield* new DataRequestError({ code: 'extension_invalid' });
       }
       yield* query('extend', () =>
@@ -277,18 +281,37 @@ export function createDataRequestService(
     }),
 
     complete: Effect.fn('DataRequestService.complete')(function* (userId: string) {
-      const now = yield* Clock.currentTimeMillis;
-      const done = yield* query('complete', () =>
-        db
-          .updateTable('users')
-          .set({ switch_completed_at: now })
-          .where('id', '=', userId)
-          .where('data_requested_at', 'is not', null)
-          .executeTakeFirst(),
-      );
-      if (Number(done.numUpdatedRows) !== 1) {
+      const row = yield* readRequest(userId);
+      if (row.data_requested_at === null) {
         return yield* new DataRequestError({ code: 'not_requested' });
       }
+      if (row.switch_completed_at !== null) return;
+      // The contract ends with the completed switch: the plan first, so a
+      // refusal leaves nothing recorded and the owner asks again.
+      yield* options
+        .endPlan(userId)
+        .pipe(Effect.mapError(infrastructureError('data-request', 'end-plan')));
+      const now = yield* Clock.currentTimeMillis;
+      // The transition ends now unless it already has; the retrieval period
+      // follows it either way, and the hold with it.
+      yield* query('complete', () =>
+        db
+          .updateTable('users')
+          .set((eb) => ({
+            switch_completed_at: now,
+            transition_ends_at: eb
+              .case()
+              .when('retrieval_ends_at', 'is', null)
+              .then(now)
+              .else(eb.ref('transition_ends_at'))
+              .end(),
+            retrieval_ends_at: eb.fn.coalesce('retrieval_ends_at', eb.val(now + RETRIEVAL_MS)),
+          }))
+          .where('id', '=', userId)
+          .where('data_requested_at', 'is not', null)
+          .where('switch_completed_at', 'is', null)
+          .execute(),
+      );
     }),
 
     ticket: Effect.fn('DataRequestService.ticket')(function* (userId: string, exportId: string) {
@@ -435,8 +458,8 @@ export function createDataRequestService(
 /**
  * One pass over every open transfer. For each account still held: each box's
  * disk saved as a final snapshot once, each stored snapshot started as an
- * export and followed to ready, the transition closed once all are, and the
- * operator alerted for any that is overdue. For each whose hold has ended: its
+ * export and followed to ready, the operator alerted for any that is overdue,
+ * and the transition closed at its deadline. For each whose hold has ended: its
  * exports and the snapshots made for them owed their deletion, its plan ended
  * with its paid period, and the request closed. Then every export owed its
  * deletion is deleted on its host.
@@ -693,9 +716,10 @@ const followExport = Effect.fnUntraced(function* (
 });
 
 /**
- * The transition ends when everything is ready, or at its deadline; until then
- * a request older than five days is logged for Axiom's `data_request_overdue`
- * monitor, which pages the operator.
+ * The transition runs to its deadline, ready or not, so the owner keeps their
+ * extension until then; the retrieval period follows it. A request older than
+ * five days with anything not ready is logged for Axiom's
+ * `data_request_overdue` monitor, which pages the operator.
  */
 const advanceTransition = Effect.fnUntraced(function* (
   pass: RequestPass,
@@ -708,21 +732,18 @@ const advanceTransition = Effect.fnUntraced(function* (
   ready: boolean,
 ) {
   const deadline = request.transitionEndsAt;
-  if (request.retrievalEndsAt !== null || deadline === null) return;
-  const ends = ready ? pass.now : deadline <= pass.now ? deadline : null;
-  if (ends === null) {
-    if (pass.now - request.requestedAt < OVERDUE_MS) return;
+  if (!ready && pass.now - request.requestedAt >= OVERDUE_MS) {
     yield* logWithLoggerEffect(pass.logger, 'error', 'data_request_overdue', {
       userId: request.id,
       requestedAt: request.requestedAt,
       transitionEndsAt: deadline,
     });
-    return;
   }
+  if (request.retrievalEndsAt !== null || deadline === null || deadline > pass.now) return;
   yield* passQuery('end-transition', () =>
     pass.db
       .updateTable('users')
-      .set({ transition_ends_at: ends, retrieval_ends_at: ends + RETRIEVAL_MS })
+      .set({ retrieval_ends_at: deadline + RETRIEVAL_MS })
       .where('id', '=', request.id)
       .where('retrieval_ends_at', 'is', null)
       .execute(),
@@ -755,7 +776,9 @@ const drainExportRemovals = Effect.fnUntraced(function* (pass: RequestPass) {
 /**
  * Sets an alternative transition when 30 days are technically infeasible
  * (Art. 25(4)): at most 7 months from the request, with the reason the owner
- * is told. For the operator's script, which sends the notice.
+ * is told. It never shortens a later date the owner chose with their own
+ * extension, which stays theirs to use (Art. 25(5)). For the operator's
+ * script, which sends the notice.
  */
 export const setInfeasibleTransition = Effect.fn('DataRequest.setInfeasible')(function* (
   db: Kysely<DatabaseSchema>,
@@ -767,7 +790,7 @@ export const setInfeasibleTransition = Effect.fn('DataRequest.setInfeasible')(fu
     try: () =>
       db
         .selectFrom('users')
-        .select(['data_requested_at', 'retrieval_ends_at', 'username'])
+        .select(['data_requested_at', 'transition_ends_at', 'retrieval_ends_at', 'username'])
         .where('id', '=', userId)
         .executeTakeFirst(),
     catch: infrastructureError('data-request', 'read-infeasible'),
@@ -778,14 +801,17 @@ export const setInfeasibleTransition = Effect.fn('DataRequest.setInfeasible')(fu
   if (until > row.data_requested_at + INFEASIBLE_TRANSITION_MS) {
     return yield* new DataRequestError({ code: 'extension_invalid' });
   }
+  const ends = Math.max(row.transition_ends_at ?? 0, until);
   yield* Effect.tryPromise({
     try: () =>
       db
         .updateTable('users')
-        .set({ transition_ends_at: until, transition_infeasible_reason: reason })
+        .set({ transition_ends_at: ends, transition_infeasible_reason: reason })
         .where('id', '=', userId)
+        .where('retrieval_ends_at', 'is', null)
         .execute(),
     catch: infrastructureError('data-request', 'set-infeasible'),
   });
-  return { to: row.username };
+  // When the transition now ends, which is what the owner is told.
+  return { to: row.username, until: ends };
 });

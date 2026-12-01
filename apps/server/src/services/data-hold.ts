@@ -1,4 +1,4 @@
-import { LAPSED_DAYS } from '@merkur/shared/api-schema';
+import { LAPSED_DAYS, RETRIEVAL_DAYS } from '@merkur/shared/api-schema';
 import { type Expression, type Kysely, type RawBuilder, sql, type Transaction } from 'kysely';
 
 import type { DatabaseSchema } from '../db/types';
@@ -8,8 +8,9 @@ import type { DatabaseSchema } from '../db/types';
  *
  * An account that asked to take its data elsewhere (the EU Data Act's
  * switching, `data-request-service.ts`) is held from its request until its
- * retrieval period ends, unless it confirmed the switch complete first. While
- * it is held, nothing deletes what it can still take: not a lapsed plan, not a
+ * retrieval period ends, which follows its transitional period however that
+ * ended: at its deadline, or when the owner said they had everything. While it
+ * is held, nothing deletes what it can still take: not a lapsed plan, not a
  * password reset, not the retention sweep. Removals already queued wait in
  * their queue (`box_removals`, `snapshot_removals`), checked again on every
  * pass just before the host is asked. Only the owner's own deletion of the
@@ -31,7 +32,7 @@ export const LAPSED_MS = LAPSED_DAYS * DAY_MS;
 export const TRANSITION_MS = 30 * DAY_MS;
 
 /** The Data Act's minimum retrieval period, which follows the transition (Art. 25(2)(g)). */
-export const RETRIEVAL_MS = 30 * DAY_MS;
+export const RETRIEVAL_MS = RETRIEVAL_DAYS * DAY_MS;
 
 /** The longest alternative transition an operator may set when 30 days are technically infeasible (Art. 25(4)). */
 export const INFEASIBLE_TRANSITION_MS = 7 * 30 * DAY_MS;
@@ -95,7 +96,6 @@ export function heldSql(
     SELECT 1 FROM users AS held
     WHERE held.id = ${userId}
       AND held.data_requested_at IS NOT NULL
-      AND held.switch_completed_at IS NULL
       AND (held.retrieval_ends_at IS NULL OR held.retrieval_ends_at > ${now})
   )`;
 }

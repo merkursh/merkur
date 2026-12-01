@@ -1,4 +1,12 @@
-import { type Component, createSignal, onCleanup, onSettled, Show } from 'solid-js';
+import {
+  type Component,
+  createSignal,
+  Errored,
+  Loading,
+  onCleanup,
+  onSettled,
+  Show,
+} from 'solid-js';
 
 import { warmAccountOpaque } from '../auth/account-opaque';
 import BusyLabel from '../components/BusyLabel';
@@ -12,12 +20,27 @@ interface Props {
   readonly username: string | null;
   /** True when the sign-in that opened this session called off a scheduled erasure. */
   readonly deletionCancelled: boolean;
+  /**
+   * Whether a data transfer is open, which the deletion would end: an async
+   * read, so the form reads it under its own boundary.
+   */
+  transferOpen(): boolean;
   /** Resolves with the instant the erasure falls due. */
   onDeleteAccount(password: string, signal: AbortSignal): Promise<number>;
   onLogout(): Promise<void>;
 }
 
 const FORM_ID = 'delete-account-form';
+
+const TRANSFER_OPEN =
+  'Your data transfer is still open. Deleting this account ends it instead: your boxes, snapshots and their downloads are erased with the account, whether or not you have downloaded them.';
+const TRANSFER_MAYBE_OPEN =
+  'If a data transfer is open, deleting this account ends it instead: your boxes, snapshots and their downloads are erased with the account, whether or not you have downloaded them.';
+
+/** What deleting does to an open transfer, said before the password is asked for. */
+const TransferWarning: Component<{ readonly text: string }> = (props) => (
+  <p class="m-0 text-[12.5px] leading-[1.55] text-warn frame:text-[14px]">{props.text}</p>
+);
 
 /** Why the server would not schedule the erasure, and whether the password is at fault. */
 interface Refusal {
@@ -142,6 +165,7 @@ const DeleteAccountForm: Component<Props> = (props) => {
             <Show when={open()}>
               <DeleteFields
                 username={props.username}
+                transferOpen={props.transferOpen}
                 pending={schedule.pending()}
                 error={schedule.failure()?.message ?? ''}
                 passwordRefused={schedule.failure()?.passwordRefused === true}
@@ -212,6 +236,7 @@ function formatDue(due: number): string {
 
 interface FieldsProps {
   readonly username: string | null;
+  transferOpen(): boolean;
   readonly pending: boolean;
   readonly error: string;
   readonly passwordRefused: boolean;
@@ -243,6 +268,16 @@ const DeleteFields: Component<FieldsProps> = (props) => {
       aria-busy={ariaBool(props.pending)}
     >
       <input type="hidden" name="username" autocomplete="username" value={props.username ?? ''} />
+      {/* Deleting is the owner's instruction to erase instead of finishing the
+          transfer (`auth-service.ts`), so the form says so before it asks.
+          Unreadable, the warning is given as a condition. */}
+      <Errored fallback={<TransferWarning text={TRANSFER_MAYBE_OPEN} />}>
+        <Loading fallback={null}>
+          <Show when={props.transferOpen()}>
+            <TransferWarning text={TRANSFER_OPEN} />
+          </Show>
+        </Loading>
+      </Errored>
       <label class="field-label" for="delete-account-password">
         <span class="field-cap">Merkur password</span>
         <input

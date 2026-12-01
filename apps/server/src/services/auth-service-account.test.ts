@@ -208,6 +208,85 @@ describe('account deletion', () => {
     expect(user?.id).toBe(actor.userId);
   });
 
+  test('a deletion signed during a data transfer erases despite the hold', async () => {
+    const actor = await registerAccount(OLD_PASSWORD, 0x22, 'current');
+    const now = Date.now();
+    await db
+      .updateTable('users')
+      .set({ data_requested_at: now, transition_ends_at: now + 30 * 24 * 60 * 60 * 1_000 })
+      .where('id', '=', actor.userId)
+      .execute();
+    await Effect.runPromise(
+      service.scheduleAccountDeletion(
+        browser(actor),
+        deletionStatement(actor),
+        await everyDelegation(actor),
+      ),
+    );
+    const signed = await db
+      .selectFrom('users')
+      .select('erasure_confirmed_at')
+      .where('id', '=', actor.userId)
+      .executeTakeFirstOrThrow();
+    expect(signed.erasure_confirmed_at).not.toBeNull();
+
+    // Due, and still held: the signed deletion is the owner's word, so it goes ahead.
+    await db
+      .updateTable('users')
+      .set({ deletion_scheduled_at: 1 })
+      .where('id', '=', actor.userId)
+      .execute();
+    await Effect.runPromise(service.purgeAccount(actor.userId));
+    expect(
+      await db.selectFrom('users').select('id').where('id', '=', actor.userId).execute(),
+    ).toEqual([]);
+  });
+
+  test('signing in withdraws an erasure signed during a transfer, and the hold keeps the data', async () => {
+    const actor = await registerAccount(OLD_PASSWORD, 0x22, 'current');
+    const now = Date.now();
+    await db
+      .updateTable('users')
+      .set({ data_requested_at: now, transition_ends_at: now + 30 * 24 * 60 * 60 * 1_000 })
+      .where('id', '=', actor.userId)
+      .execute();
+    await Effect.runPromise(
+      service.scheduleAccountDeletion(
+        browser(actor),
+        deletionStatement(actor),
+        await everyDelegation(actor),
+      ),
+    );
+    await loginWithNewDelegation(OLD_PASSWORD, 0x24, 'returned');
+    const returned = await db
+      .selectFrom('users')
+      .select(['deletion_scheduled_at', 'erasure_confirmed_at'])
+      .where('id', '=', actor.userId)
+      .executeTakeFirstOrThrow();
+    expect(returned).toEqual({ deletion_scheduled_at: null, erasure_confirmed_at: null });
+
+    // A deletion due without the owner's signed word waits for the hold to end.
+    await db
+      .updateTable('users')
+      .set({ deletion_scheduled_at: 1 })
+      .where('id', '=', actor.userId)
+      .execute();
+    await Effect.runPromise(service.purgeAccount(actor.userId));
+    expect(
+      await db.selectFrom('users').select('id').where('id', '=', actor.userId).execute(),
+    ).toHaveLength(1);
+
+    await db
+      .updateTable('users')
+      .set({ retrieval_ends_at: Date.now() - 1 })
+      .where('id', '=', actor.userId)
+      .execute();
+    await Effect.runPromise(service.purgeAccount(actor.userId));
+    expect(
+      await db.selectFrom('users').select('id').where('id', '=', actor.userId).execute(),
+    ).toEqual([]);
+  });
+
   test('signing in calls the deletion off and says so', async () => {
     const actor = await registerAccount(OLD_PASSWORD, 0x22, 'current');
     const issued = await db

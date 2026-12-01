@@ -38,7 +38,6 @@ import AccountSettings from './AccountSettings';
 import BillingSettings from './BillingSettings';
 import BoxSettings from './BoxSettings';
 import ConnectionsSettings from './ConnectionsSettings';
-import DataTransferSettings from './DataTransferSettings';
 import KeyboardPreferencesEditor from './KeyboardPreferencesEditor';
 import SecretSettings from './SecretSettings';
 import SessionSettings from './SessionSettings';
@@ -374,9 +373,9 @@ const SettingsScreen: Component<Props> = (props) => {
               deletionCancelled={props.deletionCancelled}
               onDeleteAccount={props.onDeleteAccount}
               onTelemetryChoice={props.onTelemetryChoice}
-            >
-              <DataTransferSettings source={props.boxSnapshots} secrets={props.secretProfiles} />
-            </AccountSettings>
+              boxSnapshots={props.boxSnapshots}
+              secretProfiles={props.secretProfiles}
+            />
           </Match>
         </Switch>
 

@@ -351,6 +351,12 @@ export const REFUND_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
  */
 export const LAPSED_DAYS = 7;
 
+/**
+ * How long a data transfer's prepared files stay downloadable once its
+ * transitional period ends: the EU Data Act's minimum (Art. 25(2)(g)).
+ */
+export const RETRIEVAL_DAYS = 30;
+
 /** A Paddle subscription's status, as Paddle names it. */
 export const SubscriptionStatus = Type.Union([
   Type.Literal('active'),
@@ -625,7 +631,7 @@ export type DataExportItem = Static<typeof DataExportItem>;
 export const DataRequestStatus = Type.Object(
   {
     requestedAt: Type.Union([Timestamp, Type.Null()]),
-    /** When the transitional period ends: at the latest, or once every export is ready. */
+    /** When the transitional period ends: its deadline, or when the owner said they had everything. */
     transitionEndsAt: Type.Union([Timestamp, Type.Null()]),
     /** Whether the owner has used their one extension. */
     transitionExtended: Type.Boolean(),
@@ -633,6 +639,8 @@ export const DataRequestStatus = Type.Object(
     infeasibleReason: Type.Union([Text(1, 2000), Type.Null()]),
     /** When the retrieval period ends; set once the transition has. */
     retrievalEndsAt: Type.Union([Timestamp, Type.Null()]),
+    /** When the owner said they had everything, which ended the transition and the plan. */
+    completedAt: Type.Union([Timestamp, Type.Null()]),
     items: Type.Array(DataExportItem),
   },
   { additionalProperties: false },

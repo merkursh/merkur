@@ -631,17 +631,20 @@ emailed once; at `ended_at` plus `LAPSED_DAYS`, every snapshot is deleted unless
 
 An account can ask to take its data elsewhere (`data-request-service.ts`, the EU Data Act's
 switching). The request holds the account's data and opens a transition of at most 30 days, which
-the owner may extend once and an operator may set to at most 7 months when 30 days are
-technically infeasible (`apps/server/scripts/data-request-infeasible.ts`, which emails the owner).
-A maintenance loop saves each box as a final snapshot, starts an export of every stored snapshot on
-its host and follows each to ready; the transition ends when all are, and a 30-day retrieval
-period follows. `data_request_overdue` is logged, and alerts, while a request older than five days
-is not ready. Each ready export downloads through `GET /api/data-exports/:id` with a ten-minute
-HMAC ticket bound to the account and the export, proxying the host's ranged answer. When the
-retrieval period ends, or the owner confirms the switch complete, the exports are queued in
-`export_removals`, the plan ends with its paid period and the request closes. A deletion of the
-account signed during a transfer sets `erasure_confirmed_at`, which lets the purge go ahead despite
-the hold; signing in within the grace period clears it with the deletion.
+the owner may extend once, while it runs, to any later date, and an operator may set to at most 7
+months when 30 days are technically infeasible, never shortening the owner's extension
+(`apps/server/scripts/data-request-infeasible.ts`, which emails the owner). A maintenance loop
+saves each box as a final snapshot, starts an export of every stored snapshot on its host and
+follows each to ready. The transition ends at its deadline, or when the owner confirms the switch
+complete, which also ends the plan with its paid period; a 30-day retrieval period follows either
+way, and the hold lasts until it ends. `data_request_overdue` is logged, and alerts, while a request
+older than five days is not ready. Each ready export downloads through `GET /api/data-exports/:id`
+with a ten-minute HMAC ticket bound to the account and the export, proxying the host's ranged
+answer. When the retrieval period ends, the exports are queued in `export_removals`, the plan ends
+with its paid period if it has not already, and the request closes. A deletion of the account
+signed during a transfer sets `erasure_confirmed_at`, which lets the purge go ahead despite the
+hold, and the deletion form says so before it asks; signing in within the grace period clears it
+with the deletion.
 
 A box's secret profile and the account's connections reach it as one delivery over the daemon
 control link (`docs/security.md`, Secret Profiles). After `registered` the daemon sends `secret_key`, its delivery key and the identity
