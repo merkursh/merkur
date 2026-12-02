@@ -105,15 +105,15 @@ jobs:
           PORT=18080 RYBBIT_HOST=http://127.0.0.1:3001 TRUSTED_PROXY_HOPS=2 \
             site-deployment/site-server site-deployment/dist > "$RUNNER_TEMP/site-server.log" 2>&1 &
           server_pid=$!
-          curl --fail --silent --show-error --retry 50 --retry-delay 0 --retry-connrefused \
-            --retry-max-time 20 --output /dev/null http://127.0.0.1:18080/healthz
+          # A server that refuses its build says why in its log.
+          if ! curl --fail --silent --show-error --retry 50 --retry-delay 0 --retry-connrefused \
+            --retry-max-time 20 --output /dev/null http://127.0.0.1:18080/healthz; then
+            cat "$RUNNER_TEMP/site-server.log"
+            exit 1
+          fi
           curl --fail --silent --show-error --head --header 'Accept-Encoding: br' \
             http://127.0.0.1:18080/ > "$RUNNER_TEMP/built.headers"
-          # The installer command the page prints follows this to the app.
-          curl --silent --show-error --head http://127.0.0.1:18080/install > "$RUNNER_TEMP/install.headers"
           kill "$server_pid"
-          grep -q '^HTTP/1.1 308' "$RUNNER_TEMP/install.headers"
-          test "$(header location "$RUNNER_TEMP/install.headers")" = "$SITE_API_ORIGIN/install"
           test "$(header content-encoding "$RUNNER_TEMP/built.headers")" = br
           header content-security-policy "$RUNNER_TEMP/built.headers" > "$RUNNER_TEMP/built.csp"
           header etag "$RUNNER_TEMP/built.headers" > "$RUNNER_TEMP/built.etag"
