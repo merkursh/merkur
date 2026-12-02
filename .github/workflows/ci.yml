@@ -122,11 +122,15 @@ jobs:
       - run: bun run build:wasm && bun run build:native
       - if: matrix.suite == 'auth'
         run: bun run test:dragonfly
-      # The plaintext gate decrypts the browser's QUIC with tshark.
+      # The plaintext gate decrypts the browser's QUIC with tshark. Ubuntu's AppArmor profile for
+      # tshark reads files only under /tmp; the capture and the TLS key log are in the checkout.
       - if: matrix.suite == 'plaintext'
         env:
           DEBIAN_FRONTEND: noninteractive
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tshark
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends tshark
+          echo "file r ${GITHUB_WORKSPACE}/test-results/**," | sudo tee /etc/apparmor.d/local/tshark
+          sudo apparmor_parser -r /etc/apparmor.d/tshark
       - env:
           SCRIPT: ${{ matrix.script }}
           PW_E2E_OUTPUT_DIR: test-results/ci-${{ matrix.suite }}
