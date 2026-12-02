@@ -1,0 +1,90 @@
+Security-Review-Diff: sha256:b0c887e2b103bc3e6c08ae81f38a920479a0dd8fe34dff20f4ba493bd0c0645e
+
+**Verdict: the diff introduces no findings. It fixes the CI false refusal and slightly tightens the binding. There are pre-existing findings, listed below.**
+
+Scope: `scripts/security-review.ts`, `scripts/security-review.test.ts` (staged diff `sr-fullindex.diff`), `.githooks/pre-commit`, `.githooks/post-commit`, and the `security-review` job in `.github/workflows/ci.yml:58-77`.
+
+## What the diff does, checked
+
+- **`--full-index` makes the blob ids independent of the clone.** Git prints full ids in every `index` line, so `core.abbrev`, the object count (`auto` abbreviation), uniqueness extension, and packed or loose storage no longer matter. `--binary` alone gives full ids only to binary files, which is why text diffs differed (9 characters in the checkout, 8 in CI's clone). A shallow clone cannot produce a wrong digest. A missing parent makes `git rev-list`/`git diff` fail, `verify` throws, and the job goes red. CI uses `fetch-depth: 0` in any case. The object format (SHA-1 or SHA-256) is a property of the repository and carries into a clone.
+- **It does not weaken the gate.** The full ids determine every abbreviation, so the digested bytes carry strictly more information than before. The digest now binds the exact pre-image and post-image blob of every changed file, not only the hunks plus a 32–36-bit prefix. Nothing that was refused before is admitted now, and no review now binds a second diff it could not bind before.
+- **The test is sound.** I ran the new test file against a copy of `HEAD:scripts/security-review.ts` and against the staged copy, both in the scratchpad. Old code: 9 pass, 1 fail, and the failure is `a clone that abbreviates object ids differently verifies the same review`. New code: 10 pass. Setting `core.abbrev=12` at record and attach time and `7` at verify time is a fair stand-in for the object-count difference. `verify` returns 0 only when a note exists and its digest matches, so the assertion cannot pass vacuously.
+- **Transition (operational, not security).** A review already in `.git/merkur-security-reviews/` for work another session has staged was recorded with abbreviated ids. It no longer matches, so that work must be recorded again. This fails closed. Commits CI already refused stay red: `verify` checks only `before..after`, and re-running an old workflow runs the old script. `origin/main..main` is empty, so no local commit carries an old-format note that a push would expose.
+
+## Pre-existing findings (not introduced by this diff)
+
+### 1. Medium: an external diff driver silently opens the pre-commit gate
+
+- **Evidence:** `scripts/security-review.ts:133` runs porcelain `git diff --cached --binary --full-index` without `--no-ext-diff`. `:202` (`if (diff === '') return 0;`) treats empty output as "touches no review path". `attach` at `:221` likewise returns silently on empty output.
+- **Reproduced** in a scratch repo with the staged script and a staged `packages/merkur-e2e/src/lib.rs`:
+  - plain `check-staged` exits 1;
+  - with `GIT_EXTERNAL_DIFF=true` it exits 0;
+  - with `git config diff.external true` it exits 0.
+- **Scenario:** a developer sets `diff.external` to a GUI tool that writes nothing to stdout (`opendiff`, `ksdiff`), or exports `GIT_EXTERNAL_DIFF` in their shell. A change under `packages/auth/src` then commits with no review and no message. Commits go straight to `main`, so CI's `verify` reports the missing note only after the unreviewed code has landed.
+- **Fix:** decide "touches the paths" from the exit status of `git diff --cached --quiet --no-ext-diff -- <paths>`, not from empty output, and pass `--no-ext-diff` (see 2).
+
+### 2. Low to medium (availability, fails closed): the digested bytes depend on developer config and environment
+
+- **Evidence:** the `git` helper (`scripts/security-review.ts:100-107`) passes no `-c` overrides and inherits the full environment. Both diffs (`:133`, `:152`) are porcelain `git diff`, which reads the UI config.
+- **Measured on a sample change** (renamed text file, two text edits, one binary file). The baseline digest changes under each of these:
+  - `diff.noprefix=true`
+  - `diff.mnemonicPrefix=true`
+  - `diff.context=5`
+  - `diff.renames=false`
+  - `color.ui=always`
+  - `core.compression=9` (binary patch)
+  - `diff.external=…`
+  - `GIT_DIFF_OPTS=--unified=1`
+  - `GIT_EXTERNAL_DIFF`
+- **Also documented to change hunks**, though this sample did not trigger them: `diff.algorithm`, `diff.indentHeuristic`, `diff.interHunkContext`, `diff.renameLimit`, `core.quotePath` (non-ASCII paths), and textconv (a `diff=<driver>` attribute plus `diff.<driver>.textconv` in user config or a global attributes file).
+- **Scenario A:** with `diff.mnemonicPrefix=true` in `~/.gitconfig`, the staged diff renders `c/`/`i/` prefixes but the committed diff renders `a/`/`b/`. `record` and `check-staged` agree, but `attach` (post-commit) computes another digest, prints "no recorded review … nothing attached", and CI then refuses the commit as unreviewed.
+- **Scenario B:** with `diff.noprefix` or `diff.context` set, the developer's note digest never matches CI's clean-config digest, so every reviewed commit goes red.
+
+Every case fails closed in CI (a false refusal) except the empty-output case in finding 1.
+
+- **Authors cannot use this to bind a review to an unreviewed change.** CI computes with a clean config, and nothing in the repository can set Git config. Committed `.gitattributes` can select only built-in drivers or `binary`/`-diff`, and those still bind full content. That question is moot in any case, because of finding 5.
+
+### 3. Low (latent, fails closed): system gitattributes and the Git version shape hunk headers
+
+- **Evidence:** Apple Git (`/usr/bin/git`, 2.50.1 Apple Git-155) ships system gitattributes with `*.swift diff=swift` and `*.m`/`*.mm diff=objc`:
+  - `/Library/Developer/CommandLineTools/usr/share/git-core/gitattributes`
+  - the same file inside Xcode
+
+  `git check-attr` reports `diff: swift` for the review path `packages/merkur-identity-seal/src/macos.swift`. CI's Ubuntu Git has no such file.
+- **Not yet triggered.** I edited `macos.swift` at 32 different lines, and Apple Git with system attributes produced the same hunk headers as with `GIT_ATTR_NOSYSTEM=1`, because neither Git defines a `swift` driver.
+- **When it would break:** a `diff.swift.xfuncname` in a developer's config, a future built-in `swift` driver, or an Objective-C file under a review path (`objc` is built in) would change the `@@ … @@` context text on macOS only. Built-in driver patterns and diff internals also change between Git releases, and macOS (2.50/2.54) and CI run different ones.
+
+### 4. Low (latent, fails closed): binary patches depend on zlib
+
+- **Evidence:** `--binary` (`:133`, `:152`) emits a deflated literal or delta. Git deflates at `core.compression`, and setting it to 9 changed the digest. Different zlib implementations (Apple libz, Ubuntu zlib, zlib-ng) may emit different streams at the same level. I could not compare against Ubuntu here: both local Gits link `/usr/lib/libz.1.dylib` and agree.
+- **Exposure today:** none. No file under the review paths is binary (`--numstat` from the empty tree shows no `-` rows).
+
+### 5. Info: the note does not authenticate the review
+
+The author writes the note. Anyone can `record` any non-empty file and `attach` it, or skip the hooks with `--no-verify` and write `Security-Review-Diff: sha256:<CI's digest>` into a note directly. So no Git config trick is needed to "make a reviewed digest match an unreviewed change". The gate protects against accidental and stale reviews, not against a hostile author. That limit holds before and after this diff.
+
+### 6. Low: the tests are not hermetic
+
+- **Evidence:** `scripts/security-review.test.ts:19-26` and `:30-45` neutralise only `commit.gpgsign`. The code under test inherits the user's global and system Git config and environment.
+- **Scenario:** a developer with `diff.mnemonicPrefix=true` or `diff.external` set sees `an unreviewed staged change is refused…` and the new test fail, with nothing wrong in the code.
+- **Fix:** set `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1` and `GIT_ATTR_NOSYSTEM=1` for the test process.
+
+## Recommended hardening (beyond this diff)
+
+Make the digest a function of the commit content only:
+
+- **Either** pin the rendering: run `git -c core.compression=-1 diff-index --cached` / `diff-tree -r` (plumbing ignores the UI config) with `-p --binary --full-index --no-renames --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/ -U3`. Set `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null` and `GIT_ATTR_NOSYSTEM=1`, and drop `GIT_EXTERNAL_DIFF` and `GIT_DIFF_OPTS` from the child environment.
+- **Or** go further and digest the content-addressed listing of the review paths in the parent and in the result (`ls-tree -r` / `ls-files -s`: mode, id, path). That is independent of the diff algorithm, the Git version and zlib.
+
+In both cases, decide "touches the paths" by exit status, not by empty output.
+
+## Resolution
+
+- Findings 1, 2 and 6's cause: both diffs now pass one fixed form (`DIFF_FORM`: `--binary
+  --full-index --no-ext-diff --no-textconv --no-color --no-renames --src-prefix=a/
+  --dst-prefix=b/ --unified=3`), so an external diff can no longer empty the staged diff and
+  `diff.mnemonicPrefix`, `diff.noprefix`, `diff.context`, `color.ui` and `diff.renames` no longer
+  move the digest. Tests: a review recorded under one config verifies under another, and
+  `diff.external` no longer hides a staged change; both fail on the previous script.
+- Not addressed here: findings 3-5 (macOS system attributes, zlib-dependent binary patches, the
+  note being author-written), which this diff neither causes nor worsens.
