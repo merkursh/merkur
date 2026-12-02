@@ -77,6 +77,8 @@ const WRONG_VALUES: readonly unknown[] = [
 
 describe('compileCheck agrees with TypeBox', () => {
   for (const [name, schema] of SCHEMAS) {
+    // A fixed amount of work: on a loaded CI runner a large schema's cases outlast Bun's 5 s
+    // default, which would time the machine, not the checker.
     test(name, () => {
       const check = compileCheck(schema);
       const demand = compileRequire(schema, LABEL);
@@ -113,7 +115,7 @@ describe('compileCheck agrees with TypeBox', () => {
           }
         }
       }
-    });
+    }, 60_000);
   }
 
   test('an optional property may be absent or undefined, a required one may be neither', () => {
