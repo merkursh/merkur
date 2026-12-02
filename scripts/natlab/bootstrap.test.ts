@@ -93,6 +93,7 @@ cp() { :; }
 cd() { :; }
 apt-get() { :; }
 bun() { if [[ $1 == -p ]]; then printf 'pnpm@test'; fi; }
+pnpm() { :; }
 node() {
   if [[ $1 == -p ]]; then "$NATLAB_TEST_NODE" "$@"; return; fi
   printf 'cli:%s\\n' "$1" >> "$NATLAB_TEST_LOG"
@@ -106,7 +107,7 @@ chown() {
   printf 'ownership:%s\\n' "$*" >> "$NATLAB_TEST_LOG"
   return "$NATLAB_CLEANUP_EXIT"
 }
-export -f cp cd apt-get bun node bash chown
+export -f cp cd apt-get bun pnpm node bash chown
 exec /bin/bash "$1" eim-pdf
 `,
         'natlab-bootstrap-proof',

@@ -22,8 +22,12 @@ export DEBIAN_FRONTEND=noninteractive PATH=/runtime:/usr/sbin:/usr/bin:/sbin:/bi
 cp -a /source/. /repo/
 cd /repo
 apt-get update -qq
-apt-get install -y -qq nftables iproute2 conntrack python3 miniupnpd-nftables procps tcpdump redis-server ca-certificates >/dev/null
-bun x "$(bun -p "JSON.parse(require(\"fs\").readFileSync(\"package.json\", \"utf8\")).packageManager")" install --frozen-lockfile
+# The runtime's Node.js links libatomic, which the slim image lacks.
+apt-get install -y -qq nftables iproute2 conntrack python3 miniupnpd-nftables procps tcpdump redis-server ca-certificates libatomic1 >/dev/null
+# pnpm's launcher is a shell script until its install script puts the native binary in its place,
+# and `bun x` neither runs that script nor retries the launcher under a shell.
+bun add --global --trust "$(bun -p "JSON.parse(require(\"fs\").readFileSync(\"package.json\", \"utf8\")).packageManager")"
+PATH="$(bun pm bin --global):$PATH" pnpm install --frozen-lockfile
 playwright_cli="$(node -p 'require.resolve("@playwright/test/cli")')"
 node "$playwright_cli" install --with-deps chromium
 bash scripts/natlab/native.sh "$@"
