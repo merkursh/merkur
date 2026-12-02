@@ -3,7 +3,7 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-use super::{Flight, Gate, judge, ours};
+use super::{Flight, Gate, judge, ours, owner};
 
 /// The kernel's record of a loopback connection's owner, read where the agent reads it, names
 /// this user: on macOS this proves the record layout the lookup reads.
@@ -208,8 +208,9 @@ async fn a_gate_hands_on_admitted_bytes_and_fails_on_refused_ones() {
 }
 
 /// A client that wrote and closed before the agent looked: macOS keeps its socket's owner, so it is
-/// found; Linux records the socket as no one's (uid 0), so it is refused, as any connection the
-/// agent cannot place is: admitting it would admit any user's request sent and hung up on.
+/// found. Linux records it as no one's (uid 0) once it is in TIME_WAIT, and, on older kernels,
+/// while it is still closing; then it is refused, as any connection the agent cannot place is:
+/// admitting it would admit any user's request sent and hung up on.
 #[tokio::test]
 async fn a_client_that_closed_before_the_lookup_is_placed_as_its_kernel_records_it() {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
@@ -234,6 +235,21 @@ async fn a_client_that_closed_before_the_lookup_is_placed_as_its_kernel_records_
         assert!(found, "macOS keeps a closed socket's owner");
     } else if !rustix::process::geteuid().is_root() {
         // Root's own uid is the one Linux gives a socket it records as no one's.
-        assert!(!found, "Linux records a closed socket as no one's");
+        let us = rustix::process::geteuid().as_raw();
+        // Read after the agent's lookup: a closing socket's record only ever moves from its owner
+        // to no one, so one the agent refused cannot be recorded as ours now.
+        let recorded = owner(
+            accepted.local_addr().unwrap(),
+            accepted.peer_addr().unwrap(),
+        )
+        .unwrap();
+        assert!(
+            recorded == us || recorded == 0,
+            "Linux records a closed socket as its owner's or no one's, not {recorded}"
+        );
+        assert!(
+            found || recorded != us,
+            "the agent refused a socket recorded as ours"
+        );
     }
 }

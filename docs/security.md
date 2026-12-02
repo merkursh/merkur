@@ -1315,8 +1315,8 @@ it serving the old one. A forward listens on the machine's loopback, where, as w
 local user can reach it. Every port the agent listens on admits only its own user: on each
 connection, on Linux and macOS alike, it reads the connecting socket's owner from the kernel
 (`NETLINK_SOCK_DIAG` on Linux, `net.inet.tcp.pcblist64` on macOS) and resets one it cannot place
-or another user owns. On Linux that includes a client that closed its end before the agent looked,
-whose socket the kernel then records as no one's. A box's
+or another user owns. On Linux, a client that closed its end before the agent looked is refused once
+its socket is in TIME_WAIT, which the kernel records as no one's. A box's
 ports it serves need no command, and every listener the box user opens is reachable from the
 owner's machine while it listens, by the owner's own processes and browser. A forward's or a box
 port's first bytes keep a browser page that may not reach it out, as a browser speaks only HTTP or

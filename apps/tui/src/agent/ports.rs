@@ -294,18 +294,22 @@ fn reached(ports: Option<&Ports>) -> BTreeMap<u16, IpAddr> {
 /// IPv6 loopback has no ::1 to take.
 ///
 /// The kernel refuses the port to a plain socket for another program's listener, and for earlier
-/// connections on it still in TIME_WAIT, which a box server restarting leaves behind. Only then is
-/// it bound with `SO_REUSEADDR`, which Linux still refuses for a listener; macOS would let it take a
-/// listener's port on the wildcard address, so there it is bound only once a connection to the port
-/// is refused on both loopbacks, the kernel's word that nothing listens there. An application that
-/// starts listening on the wildcard address between that refusal and the bind loses its loopback
-/// connections to the agent.
+/// connections on it still in TIME_WAIT, which a box server restarting leaves behind. Linux binds
+/// with `SO_REUSEADDR` at once: it still refuses a port anything listens on, the wildcard address
+/// included, and a connection the listener accepts inherits the option, without which that
+/// connection's TIME_WAIT would keep even a later `SO_REUSEADDR` socket off the port. macOS would
+/// let such a socket take a listener's port on the wildcard address, so there it is bound with the
+/// option only after a plain bind fails and a connection to the port is refused on both loopbacks,
+/// the kernel's word that nothing listens there. An application that starts listening on the
+/// wildcard address between that refusal and the bind loses its loopback connections to the agent.
 pub(super) async fn bind(port: u16) -> Option<(TcpListener, Option<TcpListener>)> {
-    if let Some(bound) = bind_both(port, false) {
-        return Some(bound);
-    }
-    if cfg!(target_os = "macos") && listened(port).await {
-        return None;
+    if cfg!(target_os = "macos") {
+        if let Some(bound) = bind_both(port, false) {
+            return Some(bound);
+        }
+        if listened(port).await {
+            return None;
+        }
     }
     bind_both(port, true)
 }
