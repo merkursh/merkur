@@ -581,7 +581,7 @@
           "FILE:@@//Cargo.toml 07921dc91fdd564dd86083a85ed6ffe2c122f6a150e7759e04af71161523c3c7",
           "FILE:@@//apps/daemon/dataplane/Cargo.toml 124fc2a97acfad857702a45d4c785634f2d20123dee9ae5e8502ce3d6eb8c39b",
           "FILE:@@//packages/merkur-authorization/Cargo.toml 4196584dc9b19c12c13eda2549500bd352b1790a6d9abc9fec79627857c6116a",
-          "FILE:@@//packages/merkur-e2e/Cargo.toml 5a46535524da361286f150d3c1f379a62f83797fac723a5a3009f75328eb0720",
+          "FILE:@@//packages/merkur-e2e/Cargo.toml 0727a53846fed71a2d43e408de4ba4cdee8f65c341b880924e199574a031e8a0",
           "FILE:@@//packages/merkur-codec/Cargo.toml acc315fc91f30c2b070f48ba646658b66830f9a234f915e52640860c7aa0a8d3",
           "FILE:@@//packages/merkur-graphics/Cargo.toml 294be154927d0a6aee800b4fccd05f99ab4f9329c044cbe44370103e435f4c6f",
           "FILE:@@//packages/merkur-edge-protocol/Cargo.toml f26b3e31d61d431641ba770a5357da1407d7bb7009dbcc848624adf436b5de57",

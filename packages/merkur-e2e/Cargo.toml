@@ -65,9 +65,9 @@ wasm-bindgen-test = "=0.3.77"
 name = "e2e"
 harness = false
 
-# Both `getrandom`s are feature switches, never named in code, so `cargo shear` cannot see their use.
+# `getrandom04` is a feature switch, never named in code, so `cargo shear` cannot see its use.
 [package.metadata.cargo-shear]
-ignored = ["getrandom", "getrandom04"]
+ignored = ["getrandom04"]
 
 [lints]
 workspace = true
