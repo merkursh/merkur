@@ -114,9 +114,26 @@ export function isTextEntryTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   if (target.dataset.terminalHiddenInput === 'true') return false;
   if (target.isContentEditable) return true;
+  if (target instanceof HTMLInputElement) return !KEYLESS_INPUT_TYPES.has(target.type);
   const tag = target.tagName;
-  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+  return tag === 'TEXTAREA' || tag === 'SELECT';
 }
+
+/**
+ * Inputs that take no typed character: a theme tile is a native radio, and `j`
+ * on it walks the settings as it does from a button.
+ */
+const KEYLESS_INPUT_TYPES: ReadonlySet<string> = new Set([
+  'button',
+  'checkbox',
+  'color',
+  'file',
+  'image',
+  'radio',
+  'range',
+  'reset',
+  'submit',
+]);
 
 /**
  * Where a walk over focus targets lands, wrapping at both ends.
