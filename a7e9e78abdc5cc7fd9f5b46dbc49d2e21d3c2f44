@@ -1,0 +1,54 @@
+Security-Review-Diff: sha256:859642ee0f119b1a0470baa978424948dd54a7cb665606c4202c4c16b175103e
+
+# Review: Linux SO_REUSEADDR on box-port listeners
+
+**Verdict: findings (two low, no security defect introduced).** The bind change cannot take, share or hijack another program's listener. The new test can flake, and the new doc and test wording describe the uid 0 case as a property of the kernel when it depends on the socket's state.
+
+## Answers
+
+**Q1. Can Linux SO_REUSEADDR take another program's port? No.**
+- `inet_bind_conflict` (net/ipv4/inet_connection_sock.c) relaxes SO_REUSEADDR only when *both* sockets have `sk_reuse` *and* the other socket is not `TCP_LISTEN`. Every other case conflicts unless both sockets set SO_REUSEPORT and either share a uid or the other is in TIME_WAIT. The agent never sets SO_REUSEPORT (`ports.rs:359`), so the other socket's owner and its SO_REUSEPORT setting make no difference. Any listener on an overlapping address refuses the agent.
+- Address overlap: 127.0.0.1 overlaps 0.0.0.0. It also overlaps `[::]` without IPV6_V6ONLY, because `inet6_bind` leaves the v4 `rcv_saddr` at 0 for `::`, which acts as a v4 wildcard. With V6ONLY set, the 127.0.0.1 bind succeeds, but `::1` conflicts with `[::]`, so `bind_both` returns `None` and drops the v4 listener (`ports.rs:318-323`). The port is reported taken, which is the correct result.
+- Fast path: a bucket's `fastreuse` is cleared when any owner listens, because `inet_csk_update_fastreuse` runs from `inet_csk_listen_start` with the state already `TCP_LISTEN`. A SO_REUSEADDR listener on the port therefore sends the next bind through the full conflict check.
+- What Linux can bind is unchanged. A reuse bind accepts everything a plain bind accepts, and the old Linux code already fell back to the reuse bind with no `listened` probe. The ports the agent ends up holding are the same as before, including on any kernel conflict-check bug. The only change is that the listener and its accepted sockets now carry `sk_reuse`.
+
+**Q2. Do accepted connections that inherit SO_REUSEADDR open a hole? No.**
+While the agent's listener is open, its `TCP_LISTEN` refuses everyone. Once the agent closes it, the agent's established and TIME_WAIT sockets (`tw_reuse`) no longer keep a SO_REUSEADDR binder of any user off the port. Such a program can listen on the port immediately instead of about 60 s later. New connections go to that program. Existing 4-tuples stay with the agent's sockets in ehash, so nothing in flight is redirected. The agent makes no claim about a port it has given back. The `tcp_tw_reuse` default of 2 (loopback only) governs outgoing `connect`, and `sk_reuse` does not affect it.
+
+**Q3. Does admitting a closed socket recorded with the true uid weaken "admits only its own user"? No.**
+`sk_uid` is set when the socket is created. Only `fchown` on the socket fd changes it, and that needs CAP_CHOWN. The lookup is by exact 4-tuple, and the agent's accepted socket holds that tuple, so another user's socket cannot take it during the lookup. Treating an orphaned socket that the kernel attributes to this user as this user's is correct attribution.
+
+## Findings
+
+### 1. Low: the closed-socket test can fail on a correct kernel
+Evidence: `apps/tui/src/agent/admit/tests.rs:233` (`ours`, first lookup) and `:240-249` (`owner`, second lookup, then `assert_eq!(found, recorded == us)`).
+
+The two lookups read the kernel at different moments, and the socket can change state in between. `tcp_fin` puts the receiving side into pingpong mode, so the agent side may delay its ACK of the client's FIN (delayed-ACK minimum about 40 ms). Until that ACK arrives, the client is an orphaned full socket in FIN_WAIT1. On a kernel whose diag reads `sk->sk_uid`, that socket reports the true uid. After the ACK it becomes a timewait socket, which `inet_twsk_diag_fill` always reports as uid 0.
+
+Scenario: on a loaded CI runner, `ours` sees FIN_WAIT1 and returns `found = true`. The delayed ACK then fires. The second `owner` sees TIME_WAIT and returns `recorded = 0`. The assertion fails.
+
+The state only moves from true uid to 0. Fix: assert `found || recorded != us`, or swap the order (read `owner` first, then `ours`) and assert `!found || recorded == us`. Separately, `owner(...).unwrap()` panics if the kernel keeps no record at all. That happens on `tcp_max_tw_buckets` overflow, which is rare.
+
+### 2. Low (doc accuracy): uid 0 depends on the socket's state, not the kernel
+Evidence: `docs/security.md:1318-1319` ("On a Linux kernel that records a socket closed before the agent looked as no one's…") and the comment at `admit/tests.rs:210-213`.
+
+On every kernel, a client socket already in TIME_WAIT (including the FIN_WAIT2 timewait substate) is reported as uid 0 and refused. Only an orphaned full socket (FIN_WAIT1, CLOSING, LAST_ACK) varies:
+- Older kernels read the owner from the inode, which the orphaned socket no longer has, and report 0.
+- Kernels whose `sock_i_uid` became a read of `sk->sk_uid` (the recent series, about 6.16; version not checked here) report the true owner.
+
+On one kernel, the same client can therefore be admitted or refused depending on whether the agent's ACK of its FIN has gone out yet.
+
+Suggested sentence: "On Linux, a client that closed its end before the agent looked is refused once its socket is in TIME_WAIT, which the kernel records as no one's."
+
+## Pre-existing, not introduced by the diff (informational)
+- **Agent running as root:** `ours` compares against `geteuid()` (`admit.rs:31`). A root agent therefore admits every TIME_WAIT socket, since the kernel reports those as uid 0. That means any user's request that is sent and closed before the lookup gets through. The doc's "resets one it cannot place" does not hold for euid 0. In a user namespace, every unmapped uid reads as the overflow uid (65534), so an agent running as that uid has the same problem.
+- **Window between bind and listen:** between `bind` and `listen` in `listener` (`ports.rs:359-361`), the bucket's `fastreuse` lets another program's SO_REUSEADDR bind succeed. Whichever socket listens first wins, and the other gets EADDRINUSE from `listen`. If the agent loses, `listener` returns an error and the port is treated as taken. There is never more than one listener, so nothing is hijacked.
+- **Socket bound but not yet listening:** the Linux path, old fallback included, can take a port that another program has bound with SO_REUSEADDR but not yet started listening on. That program's `listen` then fails. The new ports.rs comment ("refuses a port anything listens on") is accurate, because a bound socket is not listening.
+
+## Resolution
+
+- Finding 1: the test reads `owner` after `ours` and asserts `found || recorded != us`, the only
+  direction a closing socket's record can move (owner to uid 0).
+- Finding 2: the test comment and `docs/security.md` now say Linux records a socket as no one's
+  once it is in TIME_WAIT (and, on older kernels, while still closing).
+- Pre-existing items (root agent, bind-to-listen gap) are outside this diff.
