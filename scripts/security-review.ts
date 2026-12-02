@@ -17,8 +17,9 @@ import path from 'node:path';
  *   itself: a widening binds the commit that makes it and every later one and asks nothing of
  *   earlier ones, and no commit drops a path from review in the same step as it changes one.
  *
- * A diff is `git diff --binary` of the paths below; the staged diff and the committed one are
- * the same bytes, so the digest the review was recorded under is the commit's.
+ * A diff is `git diff` of the paths below in one fixed form (`DIFF_FORM`); the staged diff and
+ * the committed one are the same bytes in any clone, so the digest the review was recorded under
+ * is the commit's.
  */
 
 export const SECURITY_REVIEW_PATHS: readonly string[] = [
@@ -95,6 +96,23 @@ export const SECURITY_REVIEW_PATHS: readonly string[] = [
 export const NOTES_REF = 'refs/notes/security-review';
 const DIGEST_LINE = /^Security-Review-Diff: sha256:([0-9a-f]{64})$/m;
 
+/**
+ * Every option a user's Git config or environment could otherwise choose. Full blob ids, because
+ * Git abbreviates them by how many objects a clone holds; no external diff or textconv, whose
+ * output would stand in for the diff, and empty output would read as no change at all.
+ */
+const DIFF_FORM = [
+  '--binary',
+  '--full-index',
+  '--no-ext-diff',
+  '--no-textconv',
+  '--no-color',
+  '--no-renames',
+  '--src-prefix=a/',
+  '--dst-prefix=b/',
+  '--unified=3',
+] as const;
+
 function git(args: readonly string[], cwd: string): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile('git', args, { cwd, maxBuffer: 1 << 30, encoding: 'utf8' }, (error, out, err) => {
@@ -128,7 +146,7 @@ async function stagedDiff(cwd: string): Promise<string> {
     staged.trim() === '' ? [] : listedPaths(await git(['show', `:${LIST_FILE}`], cwd)),
   );
   if (paths.length === 0) return '';
-  return git(['diff', '--cached', '--binary', '--', ...paths], cwd);
+  return git(['diff', '--cached', ...DIFF_FORM, '--', ...paths], cwd);
 }
 
 function union(first: readonly string[], second: readonly string[]): string[] {
@@ -147,7 +165,7 @@ async function commitDiff(commit: string, paths: readonly string[], cwd: string)
   const parents = (await git(['rev-list', '--parents', '-n', '1', commit], cwd)).trim().split(' ');
   // A merge is reviewed against its first parent: what it brings onto the branch.
   const base = parents[1] ?? '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
-  return git(['diff', '--binary', base, commit, '--', ...paths], cwd);
+  return git(['diff', ...DIFF_FORM, base, commit, '--', ...paths], cwd);
 }
 
 /** Wire fact: this file, whose list at a commit is the gate that commit was made under. */

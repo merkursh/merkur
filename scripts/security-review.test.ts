@@ -133,6 +133,30 @@ describe('security review binding', () => {
     await rm(report, { force: true });
   });
 
+  test('a clone configured otherwise verifies the same review', async () => {
+    // A working checkout holds more objects than CI's clone, so Git abbreviates longer there.
+    await git(repo, 'config', 'core.abbrev', '12');
+    await git(repo, 'config', 'diff.mnemonicPrefix', 'true');
+    await git(repo, 'config', 'diff.context', '7');
+    await stageSensitive('fn seal() {}\n');
+    const report = path.join(repo, '..', `${path.basename(repo)}-review.md`);
+    await writeFile(report, 'No findings.\n');
+    await record(report, repo);
+    await git(repo, 'commit', '-q', '-m', 'seal');
+    await attach(repo);
+    await git(repo, 'config', 'core.abbrev', '7');
+    await git(repo, 'config', 'diff.noprefix', 'true');
+    await git(repo, 'config', 'color.ui', 'always');
+    expect(await verify('HEAD~1', 'HEAD', repo)).toBe(0);
+    await rm(report, { force: true });
+  });
+
+  test('an external diff tool does not hide a staged change', async () => {
+    await git(repo, 'config', 'diff.external', 'true');
+    await stageSensitive('fn seal() {}\n');
+    expect(await checkStaged(repo)).toBe(1);
+  });
+
   test('restaging after the review makes it stale', async () => {
     await stageSensitive('fn seal() {}\n');
     const report = path.join(repo, '..', `${path.basename(repo)}-review.md`);
