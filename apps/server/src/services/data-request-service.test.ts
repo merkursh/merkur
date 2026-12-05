@@ -10,7 +10,7 @@ import { type BillingService, BillingServiceTag } from './billing-service';
 import { insertTestSubscription } from './billing-test-fixture';
 import { type BoxHostService, BoxHostServiceTag, type HostExportState } from './box-host-service';
 import { insertTestBoxHosts, NO_CONNECTOR_JOBS, NO_STORE_CALLS } from './box-host-test-fixture';
-import { RETRIEVAL_MS, TRANSITION_MS } from './data-hold';
+import { RETRIEVAL_MS, sourcesHeldSql, TRANSITION_MS } from './data-hold';
 import {
   createDataRequestService,
   type DataRequestService,
@@ -151,6 +151,24 @@ function maintain(paddleRefuses = false) {
   );
 }
 
+/** The account's last export to be ready, as the pass recorded it. */
+const lastReady = async () =>
+  (
+    await db
+      .selectFrom('data_exports')
+      .select((eb) => eb.fn.max('ready_at').as('at'))
+      .executeTakeFirstOrThrow()
+  ).at ?? 0;
+
+/** Passes until every box is saved and every export ready. */
+async function prepareAll() {
+  await maintain();
+  await storeAll();
+  await maintain();
+  for (const id of host.started) host.states.set(id, { state: 'ready', bytes: 42 });
+  await maintain();
+}
+
 /** The host has copied every snapshot the pass saved off itself. */
 const storeAll = () =>
   db
@@ -238,10 +256,44 @@ describe('a data transfer', () => {
     // Ready is not the end: the owner keeps their extension until the deadline.
     expect(status.retrievalEndsAt).toBeNull();
 
+    // Ready before the deadline: the retrieval period runs from the deadline.
     const deadline = Date.now() - 1;
+    await db
+      .updateTable('data_exports')
+      .set({ ready_at: deadline - DAY })
+      .execute();
     await db.updateTable('users').set({ transition_ends_at: deadline }).execute();
     await maintain();
     expect((await run(service.status('alice'))).retrievalEndsAt).toBe(deadline + RETRIEVAL_MS);
+  });
+
+  test('the retrieval period waits for the last file, however late, and the sources wait with it', async () => {
+    await run(service.request('alice'));
+    await maintain();
+    // The transition and the plan ended long ago, and nothing is ready yet.
+    await db
+      .updateTable('users')
+      .set({ transition_ends_at: Date.now() - 40 * DAY })
+      .execute();
+    await db
+      .updateTable('subscriptions')
+      .set({ status: 'canceled', ended_at: Date.now() - 40 * DAY })
+      .execute();
+    await maintain();
+    const held = () =>
+      db
+        .selectNoFrom(sourcesHeldSql('alice', Date.now()).as('held'))
+        .executeTakeFirstOrThrow()
+        .then((row) => Boolean(row.held));
+    expect((await run(service.status('alice'))).retrievalEndsAt).toBeNull();
+    expect(await held()).toBe(true);
+    expect(await code(service.extend('alice', Date.now() + DAY))).toBe('transition_over');
+
+    await prepareAll();
+    const status = await run(service.status('alice'));
+    expect(status.retrievalEndsAt).toBe((await lastReady()) + RETRIEVAL_MS);
+    expect(status.retrievalEndsAt ?? 0).toBeGreaterThan(Date.now() + RETRIEVAL_MS - DAY);
+    expect(await held()).toBe(false);
   });
 
   test('a ready export downloads with a ticket only its owner is given', async () => {
@@ -277,15 +329,22 @@ describe('a data transfer', () => {
   test('a confirmed switch ends the transition and the plan, and the downloads stay 30 days', async () => {
     await run(service.request('alice'));
     await maintain();
-    const [exportId = ''] = host.started;
     const before = Date.now();
     await run(service.complete('alice'));
     expect(endedPlans).toEqual(['alice']);
     const status = await run(service.status('alice'));
     expect(status.completedAt).toBeGreaterThanOrEqual(before);
     expect(status.transitionEndsAt).toBe(status.completedAt);
-    expect(status.retrievalEndsAt).toBe((status.completedAt ?? 0) + RETRIEVAL_MS);
+    // The retrieval period starts once every file is ready.
+    expect(status.retrievalEndsAt).toBeNull();
     expect(await code(service.extend('alice', Date.now() + DAY))).toBe('transition_over');
+    await prepareAll();
+    expect((await run(service.status('alice'))).retrievalEndsAt).toBe(
+      Math.max(status.completedAt ?? 0, await lastReady()) + RETRIEVAL_MS,
+    );
+    const exportIds = (await db.selectFrom('data_exports').select('id').execute())
+      .map((row) => row.id)
+      .sort();
 
     // Still held: nothing is erased before the retrieval period ends.
     await maintain();
@@ -301,7 +360,7 @@ describe('a data transfer', () => {
       .execute();
     await maintain();
     expect(await db.selectFrom('data_exports').select('id').execute()).toEqual([]);
-    expect(host.removedExports).toEqual([exportId]);
+    expect([...host.removedExports].sort()).toEqual(exportIds);
     expect((await run(service.status('alice'))).requestedAt).toBeNull();
   });
 
@@ -324,9 +383,11 @@ describe('a data transfer', () => {
     expect((await run(service.status('alice'))).requestedAt).toBeNull();
   });
 
-  test("the plan's end ends the transition, and the retrieval period runs from it", async () => {
+  test("the plan's end ends the transition, and the retrieval period runs from it once ready", async () => {
     const status = await run(service.request('alice'));
     await run(service.extend('alice', (status.transitionEndsAt ?? 0) + 60 * DAY));
+    await prepareAll();
+    await db.updateTable('data_exports').set({ ready_at: 1 }).execute();
     const endedAt = Date.now() - 1;
     await db.updateTable('subscriptions').set({ status: 'canceled', ended_at: endedAt }).execute();
     await maintain();

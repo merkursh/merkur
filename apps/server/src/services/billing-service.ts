@@ -467,12 +467,16 @@ export function createBillingService({
    * may ask Paddle directly), or taken by the card's issuer. It also spends
    * the account's one refund, as an in-app refund does, so the limit per
    * account, Paddle customer and card holds for all of them. Only an approved
-   * full `refund` or a `chargeback` counts. A partial refund leaves the plan
-   * running: it is a price reduction (§ 327n BGB), which the consumer takes
-   * instead of ending the contract, or the in-app refund, which ends the plan
-   * itself. A credit is how an operator gives money back without ending a
-   * plan, and a reversed chargeback leaves the plan ended. A subscription no
-   * account holds is left to the path that refunds it.
+   * full `refund` or a `chargeback` counts, and never a recorded price
+   * reduction (§ 327n BGB, `price-reduction.ts`), which the consumer takes
+   * instead of ending the contract, whatever share it returns. A partial
+   * refund leaves the plan running too: a reduction, or the in-app refund,
+   * which ends the plan itself. While a reduction of this payment waits for
+   * Paddle's answer, its adjustment cannot be told from another, so nothing is
+   * settled: Paddle notifies again when that adjustment is approved. A credit
+   * is how an operator gives money back without ending a plan, and a reversed
+   * chargeback leaves the plan ended. A subscription no account holds is left
+   * to the path that refunds it.
    */
   const settleAdjustments = Effect.fnUntraced(function* (
     client: PaddleClient,
@@ -480,11 +484,22 @@ export function createBillingService({
   ) {
     const { transaction, adjustments } = yield* client.getAdjustments(transactionId);
     const subscriptionId = transaction.subscriptionId;
+    const reductions = yield* query('read-reductions', () =>
+      db
+        .selectFrom('price_reductions')
+        .select('adjustment_id')
+        .where('transaction_id', '=', transactionId)
+        .execute(),
+    );
+    if (reductions.some((reduction) => reduction.adjustment_id === null)) return;
+    const reduced = new Set(reductions.map((reduction) => reduction.adjustment_id));
     const returned = adjustments.some(
       (adjustment) =>
         adjustment.status === 'approved' &&
         (adjustment.action === 'chargeback' ||
-          (adjustment.action === 'refund' && adjustment.type === 'full')),
+          (adjustment.action === 'refund' &&
+            adjustment.type === 'full' &&
+            !reduced.has(adjustment.id))),
     );
     if (!returned || subscriptionId === null) return;
     const held = yield* query('read-returned', () =>
@@ -615,7 +630,11 @@ export function createBillingService({
         db.deleteFrom('billing_checkouts').where('transaction_id', '=', transactionId).execute(),
       );
     }
-    const created = yield* client.createCheckout(itemsFor(paddleConfig.prices, plan, 0), userId);
+    const created = yield* client.createCheckout(
+      itemsFor(paddleConfig.prices, plan, 0),
+      userId,
+      paddleConfig.checkoutUrl,
+    );
     const now = yield* Clock.currentTimeMillis;
     yield* query('record-checkout', () =>
       db

@@ -665,6 +665,10 @@ MODULES = {
             ":package.json.module",
             ":tsconfig.json.module",
         ],
+        "migrations/020_price_reductions.ts": [
+            ":package.json.module",
+            ":tsconfig.json.module",
+        ],
         "package.json": [],
         "scripts/account-privilege.test.ts": [
             ":package.json.module",
@@ -775,6 +779,7 @@ MODULES = {
             ":migrations/017_box_archive_and_data_requests.ts.module",
             ":migrations/018_plan_end_deletes.ts.module",
             ":migrations/019_rybbit_erasures.ts.module",
+            ":migrations/020_price_reductions.ts.module",
             ":package.json.module",
             ":src/db/client.ts.module",
             ":src/db/libsql-dialect.ts.module",
@@ -1807,6 +1812,7 @@ MODULES = {
             ":src/services/billing-service.ts.module",
             ":src/services/box-host-test-fixture.ts.module",
             ":src/services/paddle-client.ts.module",
+            ":src/services/price-reduction.ts.module",
             ":tsconfig.json.module",
         ],
         "src/services/billing-service.ts": [
@@ -2456,6 +2462,12 @@ MODULES = {
             "//packages/shared:src/parsing.ts.module",
             "//packages/shared:src/schema-check.ts.module",
             ":package.json.module",
+            ":tsconfig.json.module",
+        ],
+        "src/services/price-reduction.ts": [
+            "//apps/server:node_modules/effect",
+            ":package.json.module",
+            ":src/services/errors.ts.module",
             ":tsconfig.json.module",
         ],
         "src/services/push-notification-service.test.ts": [
@@ -10111,6 +10123,7 @@ TYPE_INPUTS = {
             "migrations/017_box_archive_and_data_requests.ts",
             "migrations/018_plan_end_deletes.ts",
             "migrations/019_rybbit_erasures.ts",
+            "migrations/020_price_reductions.ts",
             "package.json",
             "scripts/benchmark-effect-scope.ts",
             "src/config.ts",
@@ -10293,6 +10306,7 @@ TYPE_INPUTS = {
             "src/services/paddle-client.ts",
             "src/services/paddle-webhook.test.ts",
             "src/services/paddle-webhook.ts",
+            "src/services/price-reduction.ts",
             "src/services/push-notification-service.test.ts",
             "src/services/push-notification-service.ts",
             "src/services/rate-limit-service.dragonfly.test.ts",

@@ -612,8 +612,8 @@ queues it in `snapshot_removals` in one transaction; account erasure and retenti
 every snapshot of the account the same way. Each queued box and snapshot names its owner and
 why (`box_removals`, `snapshot_removals`: `user_id`, `reason`), and one whose reason is
 `lapse`, `reset` or `retention` waits while its owner's open transfer still needs the account's
-boxes and snapshots: until each box is saved for it and every snapshot's export is ready, or its
-retrieval period ends (`sourcesHeldSql`, `data-hold.ts`), read again on every pass. A box already
+boxes and snapshots: until each box is saved for it and every snapshot's export is ready
+(`sourcesHeldSql`, `data-hold.ts`), read again on every pass. A box already
 queued as `lapse` counts as saved. A maintenance loop
 (`SNAPSHOT_MAINTENANCE_INTERVAL`, one minute) releases abandoned reservations, carries out the
 queue, leaving a snapshot queued until the host confirms it is gone, records `stored_at` and
@@ -642,9 +642,11 @@ saves each box as a final snapshot, starts an export of every stored snapshot on
 follows each to ready; an export keeps its snapshot's name (`data_exports.name`), so it lists and
 downloads after the snapshot is gone. The transition ends at its deadline, when the plan ends if
 that is sooner, or when the owner confirms the switch complete, which also ends the plan with its
-paid period; a 30-day retrieval period follows either way, holding the exports alone once the plan
-has ended. `data_request_overdue` is logged, and alerts, while a request older than five days is
-not ready. Each ready export downloads through `GET /api/data-exports/:id` with a ten-minute HMAC
+paid period. A 30-day retrieval period follows once the transition has ended and every export is
+ready, counted from the later of the two, so a late or failing export never shortens it; until
+then the transfer holds the boxes and snapshots, with no time limit, and once they are ready the
+exports alone if the plan has ended. `data_request_overdue` is logged on every pass, and alerts,
+while a request older than five days is not ready. Each ready export downloads through `GET /api/data-exports/:id` with a ten-minute HMAC
 ticket bound to the account and the export, proxying the host's ranged answer. When the retrieval
 period ends, the exports are queued in `export_removals` at once, then the plan ends with its paid
 period if it has not already, and the request closes; a plan end Paddle refuses keeps the request

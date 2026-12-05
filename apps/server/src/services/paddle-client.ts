@@ -69,14 +69,13 @@ export interface PaddlePayment {
 
 /** One of Paddle's adjustments to a transaction, as far as billing reads it. */
 export interface PaddleAdjustment {
+  /** Paddle's `adj_` id. */
+  readonly id: string;
   /** `refund`, `chargeback`, `credit`, or one of their reversals and warnings. */
   readonly action: string;
   /** `pending_approval`, `approved`, `rejected` or `reversed`. */
   readonly status: string;
-  /**
-   * `full`, the whole payment, or `partial`, part of its line items. A price
-   * reduction (§ 327n BGB) is always made as a `partial` one.
-   */
+  /** `full`, the whole payment, or `partial`, part of its line items. */
   readonly type: string;
 }
 
@@ -87,10 +86,14 @@ export interface PaddleRefundPart {
 }
 
 export interface PaddleClient {
-  /** Opens a checkout for these items; the answer is its id and the page that collects payment. */
+  /**
+   * Opens a checkout for these items on `checkoutUrl`, the website's page that
+   * loads Paddle.js; the answer is its id and the page that collects payment.
+   */
   createCheckout(
     items: readonly PaddleItem[],
     userId: string,
+    checkoutUrl: string,
   ): Effect.Effect<{ readonly id: string; readonly url: string }, PaddleError>;
   getTransaction(transactionId: string): Effect.Effect<PaddleTransaction, PaddleError>;
   getPayment(transactionId: string): Effect.Effect<PaddlePayment, PaddleError>;
@@ -109,6 +112,17 @@ export interface PaddleClient {
     transactionId: string,
     part: PaddleRefundPart | null,
   ): Effect.Effect<void, PaddleError>;
+  /** Every line item of a payment, each with its total including tax. */
+  getLineItems(transactionId: string): Effect.Effect<readonly PaddleRefundPart[], PaddleError>;
+  /**
+   * Refunds a price reduction (§ 327n BGB): the whole payment, or `parts` of
+   * its line items, with tax included. Answers the adjustment's id.
+   */
+  reduceTransaction(
+    transactionId: string,
+    parts: readonly PaddleRefundPart[] | null,
+    reason: string,
+  ): Effect.Effect<string, PaddleError>;
   getSubscription(subscriptionId: string): Effect.Effect<PaddleSubscription, PaddleError>;
   /**
    * Replaces the subscription's items, charging or crediting the difference
@@ -203,13 +217,39 @@ const isPaymentAnswer = compileCheck(
   }),
 );
 
+const AdjustmentId = t.String({ pattern: '^adj_[a-z0-9]+$' });
+
 // Paddle leaves `adjustments` out of a transaction that has none.
 const isAdjustmentsAnswer = compileCheck(
   t.Object({
     data: t.Object({
       adjustments: t.Optional(
-        t.Array(t.Object({ action: t.String(), status: t.String(), type: t.String() })),
+        t.Array(
+          t.Object({
+            id: AdjustmentId,
+            action: t.String(),
+            status: t.String(),
+            type: t.String(),
+          }),
+        ),
       ),
+    }),
+  }),
+);
+
+const isAdjustmentAnswer = compileCheck(t.Object({ data: t.Object({ id: AdjustmentId }) }));
+
+const isLineItemsAnswer = compileCheck(
+  t.Object({
+    data: t.Object({
+      details: t.Object({
+        line_items: t.Array(
+          t.Object({
+            id: t.String({ pattern: '^txnitm_[a-z0-9]+$' }),
+            totals: t.Object({ total: Amount }),
+          }),
+        ),
+      }),
     }),
   }),
 );
@@ -336,7 +376,10 @@ function decodePayment(answer: PaddleAnswer): Effect.Effect<PaddlePayment, Paddl
   });
 }
 
-export function createPaddleClient(config: PaddleConfig): PaddleClient {
+/** What a client needs of Paddle's configuration: its API and the key to it. */
+export type PaddleAccess = Pick<PaddleConfig, 'apiOrigin' | 'apiKey'>;
+
+export function createPaddleClient(config: PaddleAccess): PaddleClient {
   const send = (
     operation: string,
     path: string,
@@ -386,7 +429,7 @@ export function createPaddleClient(config: PaddleConfig): PaddleClient {
     list.map((item) => ({ price_id: item.priceId, quantity: item.quantity }));
 
   return {
-    createCheckout: (list, userId) =>
+    createCheckout: (list, userId, checkoutUrl) =>
       send('create-checkout', '/transactions', {
         method: 'POST',
         // The account id is for people reading the dashboard. The server
@@ -394,7 +437,7 @@ export function createPaddleClient(config: PaddleConfig): PaddleClient {
         body: {
           items: items(list),
           custom_data: { account: userId },
-          checkout: { url: config.checkoutUrl },
+          checkout: { url: checkoutUrl },
         },
       }).pipe(
         Effect.flatMap((answer) => {
@@ -402,7 +445,7 @@ export function createPaddleClient(config: PaddleConfig): PaddleClient {
           if (!isTransactionAnswer(body)) return Effect.fail(unexpected(answer));
           const url = body.data.checkout?.url ?? null;
           // Only a checkout on the website's own page: the browser opens this URL.
-          return url !== null && url.startsWith(`${config.checkoutUrl}?_ptxn=${body.data.id}`)
+          return url !== null && url.startsWith(`${checkoutUrl}?_ptxn=${body.data.id}`)
             ? Effect.succeed({ id: body.data.id, url })
             : Effect.fail(unexpected(answer));
         }),
@@ -433,7 +476,8 @@ export function createPaddleClient(config: PaddleConfig): PaddleClient {
         Effect.flatMap((answer) => {
           const { body } = answer;
           if (!isAdjustmentsAnswer(body)) return Effect.fail(unexpected(answer));
-          const adjustments = (body.data.adjustments ?? []).map(({ action, status, type }) => ({
+          const adjustments = (body.data.adjustments ?? []).map(({ id, action, status, type }) => ({
+            id,
             action,
             status,
             type,
@@ -465,6 +509,49 @@ export function createPaddleClient(config: PaddleConfig): PaddleClient {
                 items: [{ item_id: part.itemId, type: 'partial', amount: String(part.amount) }],
               },
       }).pipe(Effect.asVoid),
+
+    getLineItems: (transactionId) =>
+      send('get-line-items', `/transactions/${encodeURIComponent(transactionId)}`, {
+        method: 'GET',
+      }).pipe(
+        Effect.flatMap((answer) => {
+          const { body } = answer;
+          return isLineItemsAnswer(body)
+            ? Effect.succeed(
+                body.data.details.line_items.map((item) => ({
+                  itemId: item.id,
+                  amount: Number(item.totals.total),
+                })),
+              )
+            : Effect.fail(unexpected(answer));
+        }),
+      ),
+
+    reduceTransaction: (transactionId, parts, reason) =>
+      send('reduce', '/adjustments', {
+        method: 'POST',
+        body:
+          parts === null
+            ? { action: 'refund', type: 'full', transaction_id: transactionId, reason }
+            : {
+                action: 'refund',
+                type: 'partial',
+                transaction_id: transactionId,
+                reason,
+                tax_mode: 'internal',
+                items: parts.map((part) => ({
+                  item_id: part.itemId,
+                  type: 'partial',
+                  amount: String(part.amount),
+                })),
+              },
+      }).pipe(
+        Effect.flatMap((answer) =>
+          isAdjustmentAnswer(answer.body)
+            ? Effect.succeed(answer.body.data.id)
+            : Effect.fail(unexpected(answer)),
+        ),
+      ),
 
     getSubscription: (subscriptionId) =>
       send('get-subscription', `/subscriptions/${encodeURIComponent(subscriptionId)}`, {

@@ -289,7 +289,7 @@ export function createDataRequestService(
       if (row.data_requested_at === null || row.transition_ends_at === null) {
         return yield* new DataRequestError({ code: 'not_requested' });
       }
-      if (row.retrieval_ends_at !== null) {
+      if (row.retrieval_ends_at !== null || row.transition_ends_at <= now) {
         return yield* new DataRequestError({ code: 'transition_over' });
       }
       if (row.transition_extended === 1)
@@ -323,7 +323,7 @@ export function createDataRequestService(
         .pipe(Effect.mapError(infrastructureError('data-request', 'end-plan')));
       const now = yield* Clock.currentTimeMillis;
       // The transition ends now unless it already has; the retrieval period
-      // follows it either way, and the hold with it.
+      // starts once every file is ready (`advanceTransition`).
       yield* query('complete', () =>
         db
           .updateTable('users')
@@ -331,11 +331,10 @@ export function createDataRequestService(
             switch_completed_at: now,
             transition_ends_at: eb
               .case()
-              .when('retrieval_ends_at', 'is', null)
+              .when('transition_ends_at', '>', now)
               .then(now)
               .else(eb.ref('transition_ends_at'))
               .end(),
-            retrieval_ends_at: eb.fn.coalesce('retrieval_ends_at', eb.val(now + RETRIEVAL_MS)),
           }))
           .where('id', '=', userId)
           .where('data_requested_at', 'is not', null)
@@ -767,8 +766,11 @@ const followExport = Effect.fnUntraced(function* (
  * The transition runs to its deadline, ready or not, so the owner keeps their
  * extension until then, unless the plan ends first: the service continues
  * through the transition only as the plan pays for it, so its end ends the
- * transition. The retrieval period follows either way. A request older than
- * five days with anything not ready is logged for Axiom's
+ * transition. The retrieval period starts once the transition has ended and
+ * every file is ready, from the later of the two, so the owner always has its
+ * full length to download (Art. 25(2)(g)); until then the transfer holds the
+ * boxes and snapshots, however long preparing takes. A request older than five
+ * days with anything not ready is logged on every pass for Axiom's
  * `data_request_overdue` monitor, which pages the operator.
  */
 const advanceTransition = Effect.fnUntraced(function* (
@@ -795,10 +797,29 @@ const advanceTransition = Effect.fnUntraced(function* (
       ? request.transitionEndsAt
       : Math.min(request.transitionEndsAt, request.planEndedAt);
   if (ends > pass.now) return;
-  yield* passQuery('end-transition', () =>
+  if (ends !== request.transitionEndsAt) {
+    yield* passQuery('end-transition', () =>
+      pass.db
+        .updateTable('users')
+        .set({ transition_ends_at: ends })
+        .where('id', '=', request.id)
+        .where('retrieval_ends_at', 'is', null)
+        .execute(),
+    );
+  }
+  if (!ready) return;
+  const lastReady = yield* passQuery('read-last-ready', () =>
+    pass.db
+      .selectFrom('data_exports')
+      .select((eb) => eb.fn.max('ready_at').as('at'))
+      .where('user_id', '=', request.id)
+      .executeTakeFirst(),
+  );
+  const starts = Math.max(ends, lastReady?.at ?? ends);
+  yield* passQuery('start-retrieval', () =>
     pass.db
       .updateTable('users')
-      .set({ transition_ends_at: ends, retrieval_ends_at: ends + RETRIEVAL_MS })
+      .set({ retrieval_ends_at: starts + RETRIEVAL_MS })
       .where('id', '=', request.id)
       .where('retrieval_ends_at', 'is', null)
       .execute(),
@@ -851,7 +872,8 @@ export const setInfeasibleTransition = Effect.fn('DataRequest.setInfeasible')(fu
     catch: infrastructureError('data-request', 'read-infeasible'),
   });
   if (row?.data_requested_at == null) return yield* new DataRequestError({ code: 'not_requested' });
-  if (row.retrieval_ends_at !== null)
+  const now = yield* Clock.currentTimeMillis;
+  if (row.retrieval_ends_at !== null || (row.transition_ends_at ?? 0) <= now)
     return yield* new DataRequestError({ code: 'transition_over' });
   if (until > row.data_requested_at + INFEASIBLE_TRANSITION_MS) {
     return yield* new DataRequestError({ code: 'extension_invalid' });

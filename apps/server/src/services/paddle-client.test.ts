@@ -194,7 +194,11 @@ describe('Paddle client', () => {
 
   test('a checkout is opened on the website with the items asked for', async () => {
     const created = await Effect.runPromise(
-      client().createCheckout([{ priceId: 'pri_ultra', quantity: 1 }], 'user-1'),
+      client().createCheckout(
+        [{ priceId: 'pri_ultra', quantity: 1 }],
+        'user-1',
+        'https://merkur.test/pay',
+      ),
     );
     expect(created).toEqual({ id: 'txn_01hv8x', url: 'https://merkur.test/pay?_ptxn=txn_01hv8x' });
     expect(requests.at(-1)?.body).toEqual({
@@ -221,7 +225,7 @@ describe('Paddle client', () => {
         subscriptionId: 'sub_01hv8x',
         card: 'visa:4242:5/2031',
       },
-      adjustments: [{ action: 'refund', status: 'approved', type: 'full' }],
+      adjustments: [{ id: 'adj_01hv8x', action: 'refund', status: 'approved', type: 'full' }],
     });
     expect(requests.at(-1)?.path).toBe('/transactions/txn_refunded?include=adjustment');
     const plain = await Effect.runPromise(client().getAdjustments('txn_plain'));
@@ -252,6 +256,36 @@ describe('Paddle client', () => {
       transaction_id: 'txn_paid',
       tax_mode: 'internal',
       items: [{ item_id: 'txnitm_01hv8x', type: 'partial', amount: '2313' }],
+    });
+  });
+
+  test("a payment's line items are read with their totals, tax included", async () => {
+    expect(await Effect.runPromise(client().getLineItems('txn_paid'))).toEqual([
+      { itemId: 'txnitm_01hv8x', amount: 3000 },
+    ]);
+  });
+
+  test('a price reduction refunds the whole payment or shares of its items, and answers its id', async () => {
+    const reason = 'Boxes were unavailable for six days';
+    expect(await Effect.runPromise(client().reduceTransaction('txn_paid', null, reason))).toBe(
+      'adj_01hv8x',
+    );
+    expect(requests.at(-1)?.body).toEqual({
+      action: 'refund',
+      type: 'full',
+      transaction_id: 'txn_paid',
+      reason,
+    });
+    await Effect.runPromise(
+      client().reduceTransaction('txn_paid', [{ itemId: 'txnitm_01hv8x', amount: 600 }], reason),
+    );
+    expect(requests.at(-1)?.body).toEqual({
+      action: 'refund',
+      type: 'partial',
+      transaction_id: 'txn_paid',
+      reason,
+      tax_mode: 'internal',
+      items: [{ item_id: 'txnitm_01hv8x', type: 'partial', amount: '600' }],
     });
   });
 

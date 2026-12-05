@@ -1077,8 +1077,12 @@ insert. A subscription entitles while Paddle reports it `active` or `past_due`.
   retried; a refund Paddle never answered ends the plan too, logged for an operator to check
   against Paddle's record. Money returned outside the app (a refund Paddle's support gives a
   buyer, or a chargeback) is applied in the same way. On `adjustment.created` or `.updated`, the
-  server reads the transaction's adjustments. An approved `refund` or `chargeback` on a payment
-  for a subscription an account holds cancels that subscription at once. It also writes the
+  server reads the transaction's adjustments. An approved full `refund` or a `chargeback` on a
+  payment for a subscription an account holds cancels that subscription at once. A partial refund
+  ends nothing, and neither does a price reduction (§ 327n BGB) of any size, the whole payment
+  included: an operator grants one with `apps/server/scripts/price-reduction.ts`, which records
+  its Paddle adjustment id in `price_reductions` (a row written before Paddle is asked, so a
+  notification that arrives before the answer settles nothing). It also writes the
   `billing_refunds` record, unless the account, customer or card already has one, so the
   once-only limit covers these refunds too. A `credit` ends nothing: it is how an operator
   returns money without ending a plan.

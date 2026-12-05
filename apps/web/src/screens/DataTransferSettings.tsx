@@ -79,6 +79,10 @@ interface Props {
  */
 const DataTransferSettings: Component<Props> = (props) => {
   const transfer = props.transfer;
+  /** Whether the transition still runs, as of the status last read; the screen re-reads it when shown. */
+  const transitionRuns = () =>
+    transfer.status().retrievalEndsAt === null &&
+    (transfer.status().transitionEndsAt ?? 0) > Date.now();
   const secrets = createSecretProfiles(() => props.secrets);
   const shown = useViewShown();
   createEffect(shown, (now, before) => {
@@ -190,11 +194,21 @@ const DataTransferSettings: Component<Props> = (props) => {
                         <Show
                           when={transfer.status().retrievalEndsAt}
                           fallback={
-                            <>
+                            <Show
+                              when={transitionRuns()}
+                              fallback={
+                                <>
+                                  Your files are still being prepared. The downloads stay open{' '}
+                                  {RETRIEVAL_DAYS} days from when the last one is ready.
+                                </>
+                              }
+                            >
                               Runs until {day(transfer.status().transitionEndsAt ?? 0)}, or until
                               your plan ends if that is sooner. Then your boxes and snapshots are
-                              deleted, and the downloads stay open {RETRIEVAL_DAYS} more days.
-                            </>
+                              deleted once their files are ready, and the downloads stay open{' '}
+                              {RETRIEVAL_DAYS} more days, counted from the last file if it is ready
+                              later.
+                            </Show>
                           }
                         >
                           {(ends) => (
@@ -293,12 +307,7 @@ const DataTransferSettings: Component<Props> = (props) => {
                   when the deletion falls due, whether or not you have downloaded it.
                 </p>
                 <div class="pref-group">
-                  <Show
-                    when={
-                      !transfer.status().transitionExtended &&
-                      transfer.status().retrievalEndsAt === null
-                    }
-                  >
+                  <Show when={!transfer.status().transitionExtended && transitionRuns()}>
                     <form
                       class="pref-row gap-2"
                       onSubmit={(event) => {
@@ -346,7 +355,8 @@ const DataTransferSettings: Component<Props> = (props) => {
                             fallback={
                               <>
                                 Ends the transfer, and your plan with its paid period. Downloads
-                                stay open {RETRIEVAL_DAYS} more days, then are erased.
+                                stay open {RETRIEVAL_DAYS} days from when every file is ready, then
+                                are erased.
                               </>
                             }
                           >

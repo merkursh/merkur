@@ -10,7 +10,9 @@ import type { DatabaseSchema } from '../db/types';
  * Two things are held, for different spans:
  * - the account itself and its prepared exports, from the request until its
  *   retrieval period ends (`heldSql`): nothing erases the account for being
- *   inactive or reset, and the exports stay downloadable;
+ *   inactive or reset, and the exports stay downloadable. That period starts
+ *   only once the transition has ended and every export is ready, so the hold
+ *   lasts however long preparing takes;
  * - its boxes and snapshots, the sources the exports are made from, only until
  *   every export is ready (`sourcesHeldSql`). Then the exports are the copy the
  *   transfer owes, and a plan that ended deletes the rest as it would without
@@ -94,8 +96,8 @@ export function heldSql(
  * a box not yet saved for it since the request, or a snapshot (one being
  * saved included) without a ready export. A box an ended plan already gave up
  * (queued for removal as `lapse`) was saved before it was: it counts no more.
- * Bounded by the transfer's own span: once its retrieval period ends nothing
- * is held, ready or not.
+ * Bounded by the transfer's own span: once its retrieval period, which starts
+ * only when everything is ready, ends, nothing is held.
  */
 export function sourcesHeldSql(
   userId: Expression<string | null> | string,

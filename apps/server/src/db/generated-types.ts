@@ -238,6 +238,14 @@ export interface NotificationOutbox {
   user_id: string;
 }
 
+export interface PriceReductions {
+  adjustment_id: string | null;
+  id: string;
+  requested_at: number;
+  transaction_id: string;
+  user_id: string;
+}
+
 export interface PushSubscriptions {
   auth: string;
   delegation_id: string;
@@ -366,6 +374,7 @@ export interface DB {
   keyboard_settings: KeyboardSettings;
   link_tokens: LinkTokens;
   notification_outbox: NotificationOutbox;
+  price_reductions: PriceReductions;
   push_subscriptions: PushSubscriptions;
   refresh_tokens: RefreshTokens;
   rybbit_erasures: RybbitErasures;

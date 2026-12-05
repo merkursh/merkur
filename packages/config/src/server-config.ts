@@ -526,6 +526,18 @@ const PADDLE_API_ORIGIN = {
   production: 'https://api.paddle.com',
 } as const;
 
+/** The Paddle environment an API key names, or undefined for one that is not a Paddle API key. */
+function paddleKeyEnvironment(apiKey: string): PaddleConfig['environment'] | undefined {
+  const kind = PADDLE_API_KEY.exec(apiKey)?.[1];
+  return kind === undefined ? undefined : kind === 'sdbx' ? 'sandbox' : 'production';
+}
+
+/** The API a Paddle API key belongs to, for an operator's script that has only the key. */
+export function paddleApiOrigin(apiKey: string): string | undefined {
+  const environment = paddleKeyEnvironment(apiKey);
+  return environment === undefined ? undefined : PADDLE_API_ORIGIN[environment];
+}
+
 /**
  * Paddle Billing, configured as a group or not at all, like telemetry. The
  * environment is the one the API key names, and the client token must name
@@ -569,14 +581,13 @@ function buildPaddleConfig(
       'Billing requires PADDLE_API_KEY, PADDLE_WEBHOOK_SECRET, PADDLE_CLIENT_TOKEN, PADDLE_PRICE_PRO, PADDLE_PRICE_ULTRA and PADDLE_PRICE_POOL together',
     );
   }
-  const keyKind = PADDLE_API_KEY.exec(apiKey)?.[1];
-  if (keyKind === undefined) {
+  const environment = paddleKeyEnvironment(apiKey);
+  if (environment === undefined) {
     return fail(
       'PADDLE_API_KEY',
       'PADDLE_API_KEY must be a pdl_sdbx_apikey_ or pdl_live_apikey_ key',
     );
   }
-  const environment = keyKind === 'sdbx' ? 'sandbox' : 'production';
   const tokenKind = PADDLE_CLIENT_TOKEN.exec(clientToken)?.[1];
   if (tokenKind === undefined) {
     return fail('PADDLE_CLIENT_TOKEN', 'PADDLE_CLIENT_TOKEN must be a test_ or live_ client token');
