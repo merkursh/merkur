@@ -1,0 +1,46 @@
+Security-Review-Diff: sha256:ddb271e7427c3e4d04779142a78ae724e337665952347a685709cd7d835653d7
+
+# Security review: server-side Rybbit funnel reporting (staged diff)
+
+Scope: the staged diff, with attention on the review paths it touches:
+`apps/server/src/services/auth-service.ts` and `apps/server/src/http/routes/auth-routes.ts`,
+plus what they call (`rybbit-reporter.ts`, `client-ip.ts#resolveVisitor`).
+
+## auth-routes.ts: sign-up report in /api/auth/register/finish
+- Runs only after `finishRegistration` succeeded (a failed finish, including a wrong password
+  on an existing account, fails earlier and refunds the slot), so it cannot be used to probe
+  for existing accounts, and the response is unchanged.
+- `signedUp` forks the Rybbit calls into the reporter's scope, and `call` maps every outcome
+  (HTTP error, network failure, 5 s timeout) to `false` plus a warn log. It cannot fail or
+  delay registration, and it adds no new error channel to the route.
+- Data sent: the HMAC-SHA-256 of the user id under the server-only `RYBBIT_USER_KEY`
+  (Redacted), the client IP as `resolveClientIp` already derives it (same trusted-proxy-hop
+  logic as rate limiting), the User-Agent (truncated to 512), and the traits plan/paying/
+  cohort month. No username, email, session, token or key material is sent.
+- Spoofing X-Forwarded-For past the trusted hops only skews analytics attribution, not
+  authorization. Registration is already rate-limited, so the fan-out is bounded.
+
+## auth-service.ts: queueRybbitErasure in purgeAccount
+- Inserted inside the same transaction that deletes the user (`on conflict do nothing`). A
+  failure rolls back the purge, which is retried as before, so the erasure stays atomic with
+  the deletion.
+- The queue keeps the raw id of an erased account until the next daily drain, like the
+  existing subscription-cancellation and export-removal queues. With Rybbit unconfigured,
+  the silent reporter drains it immediately.
+
+## Reporter and config
+- The Rybbit host comes from config only, with origin validation; no request input reaches
+  the URL apart from the HMAC path segment, so there is no SSRF.
+- The API key appears only in the Authorization header. Log events carry the operation,
+  status and error context, never headers or bodies.
+- The partial-group config is rejected at boot, and the user key must be a canonical
+  32-byte base64url value.
+
+## Billing and link-claim hooks (not review paths, checked anyway)
+- The purchase report runs after `notify` has committed, and its errors are caught and
+  logged, so Paddle's retry semantics are unchanged. Deduplication comes from the
+  checkout-row delete count in the binding transaction.
+- checkout_started is reported only after the checkout URL was created, behind the existing
+  rate limit.
+
+Verdict: no vulnerabilities found. No changes required.
