@@ -2803,6 +2803,16 @@ MODULES = {
             ":package.json.module",
             ":tsconfig.json.module",
         ],
+        "edge/worker.test.ts": [
+            ":edge/worker.ts.module",
+            ":package.json.module",
+            ":tsconfig.json.module",
+        ],
+        "edge/worker.ts": [
+            ":edge/count.ts.module",
+            ":package.json.module",
+            ":tsconfig.json.module",
+        ],
         "fixtures/blog/posts/every-block/figures/models.test.ts": [
             ":fixtures/blog/posts/every-block/figures/parity.model.ts.module",
             ":fixtures/blog/posts/every-block/figures/reconnect.model.ts.module",
@@ -10605,6 +10615,7 @@ TYPE_INPUTS = {
         "apps/site/tsconfig.json": [
             "edge/count.test.ts",
             "edge/count.ts",
+            "edge/worker.test.ts",
             "edge/worker.ts",
             "fixtures/blog/posts/every-block/cover.tsx",
             "fixtures/blog/posts/every-block/figures/models.test.ts",
