@@ -1,7 +1,6 @@
 import {
   type BillingPlan,
   type BillingResponse,
-  LAPSED_DAYS,
   MAX_EXTRA_POOLS,
   MONTHLY_USD,
   type PaidPlan,
@@ -250,7 +249,8 @@ const BillingSettings: Component<Props> = (props) => {
                           {refund().boxDays === 0
                             ? 'Refunds the first payment in full'
                             : `Refunds the first payment less ${refund().boxDays} of ${refund().periodDays} days of box use`}{' '}
-                          and ends the plan now; boxes stop. Once per account, email and card, until{' '}
+                          and ends the plan now: your boxes and snapshots are deleted at once and
+                          cannot be brought back. Once per account, email and card, until{' '}
                           {day(refund().until)}.
                         </p>
                       </div>
@@ -298,15 +298,16 @@ const PlanStanding: Component<{ readonly view: BillingResponse }> = (props) => (
           >
             {(ends) => (
               <>
-                Ends on {day(ends())}. Boxes are then saved and removed from their server, and they
-                and your snapshots are kept for {LAPSED_DAYS} days to subscribe again.
+                Ends on {day(ends())}. Your boxes and snapshots are then deleted and cannot be
+                brought back. To take them elsewhere, request a data transfer before then.
               </>
             )}
           </Show>
         }
       >
-        Paddle could not take the last payment and is trying again. Update the payment method in
-        Manage billing.
+        Paddle could not take the last payment and is trying again; your boxes are stopped until it
+        does. If it ends the plan, your boxes and snapshots are deleted. Update the payment method
+        in Manage billing.
       </Show>
     </Show>
   </Show>

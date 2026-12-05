@@ -1,32 +1,28 @@
-import { LAPSED_DAYS, RETRIEVAL_DAYS } from '@merkur/shared/api-schema';
+import { RETRIEVAL_DAYS } from '@merkur/shared/api-schema';
 import { type Expression, type Kysely, type RawBuilder, sql, type Transaction } from 'kysely';
 
 import type { DatabaseSchema } from '../db/types';
 
 /**
- * Whether an account's data is held: the one rule every deletion path reads.
+ * What a transfer of an account's data elsewhere holds (the EU Data Act's
+ * switching, `data-request-service.ts`), as the rules every deletion path reads.
  *
- * An account that asked to take its data elsewhere (the EU Data Act's
- * switching, `data-request-service.ts`) is held from its request until its
- * retrieval period ends, which follows its transitional period however that
- * ended: at its deadline, or when the owner said they had everything. While it
- * is held, nothing deletes what it can still take: not a lapsed plan, not a
- * password reset, not the retention sweep. Removals already queued wait in
- * their queue (`box_removals`, `snapshot_removals`), checked again on every
- * pass just before the host is asked. Only the owner's own deletion of the
- * account, signed during the transfer (`erasure_confirmed_at`), erases it
- * sooner: the purge itself reads that.
+ * Two things are held, for different spans:
+ * - the account itself and its prepared exports, from the request until its
+ *   retrieval period ends (`heldSql`): nothing erases the account for being
+ *   inactive or reset, and the exports stay downloadable;
+ * - its boxes and snapshots, the sources the exports are made from, only until
+ *   every export is ready (`sourcesHeldSql`). Then the exports are the copy the
+ *   transfer owes, and a plan that ended deletes the rest as it would without
+ *   one (`billing-lapse.ts`).
+ * Removals a hold makes wait stay in their queue (`box_removals`,
+ * `snapshot_removals`), checked again on every pass just before the host is
+ * asked. Only the owner's own deletion of the account, signed during the
+ * transfer (`erasure_confirmed_at`), erases it sooner: the purge itself reads
+ * that.
  */
 
 const DAY_MS = 86_400_000;
-
-/**
- * How long a plan's boxes stay restorable once it ends, as copies in the
- * store: long enough to notice the email that says so and subscribe again.
- * Once nothing sits on the host the window costs only object storage, so cost
- * does not set it.
- */
-export const LAPSED_MS = LAPSED_DAYS * DAY_MS;
 
 /** The Data Act's maximum transitional period (Art. 25(2)(a)). */
 export const TRANSITION_MS = 30 * DAY_MS;
@@ -38,19 +34,11 @@ export const RETRIEVAL_MS = RETRIEVAL_DAYS * DAY_MS;
 export const INFEASIBLE_TRANSITION_MS = 7 * 30 * DAY_MS;
 
 /**
- * Why a box or snapshot is owed its removal. `owner`, `archived`, `erasure`
- * and `hold_ended` go ahead while a hold lasts: the owner asked for them, the
- * box's disk is already kept as a stored final snapshot, the account is gone,
- * or the hold is what ended. The others wait.
+ * Why a box or snapshot is owed its removal. `owner`, `erasure` and
+ * `hold_ended` go ahead while a hold lasts: the owner asked for them, the
+ * account is gone, or the hold is what ended. The others wait.
  */
-export type RemovalReason =
-  | 'owner'
-  | 'archived'
-  | 'lapse'
-  | 'reset'
-  | 'retention'
-  | 'erasure'
-  | 'hold_ended';
+export type RemovalReason = 'owner' | 'lapse' | 'reset' | 'retention' | 'erasure' | 'hold_ended';
 
 /** The reasons a hold makes wait. */
 export const HELD_REASONS: readonly RemovalReason[] = ['lapse', 'reset', 'retention'];
@@ -85,8 +73,9 @@ export async function queueExportRemovals(
 }
 
 /**
- * True while the account `userId` names holds its data at `now`. False for an
- * account that no longer exists.
+ * True while the account `userId` names has a transfer open at `now`: from
+ * its request until its retrieval period ends. False for an account that no
+ * longer exists.
  */
 export function heldSql(
   userId: Expression<string | null> | string,
@@ -97,5 +86,50 @@ export function heldSql(
     WHERE held.id = ${userId}
       AND held.data_requested_at IS NOT NULL
       AND (held.retrieval_ends_at IS NULL OR held.retrieval_ends_at > ${now})
+  )`;
+}
+
+/**
+ * True while the account's open transfer still needs its boxes and snapshots:
+ * a box not yet saved for it since the request, or a snapshot (one being
+ * saved included) without a ready export. A box an ended plan already gave up
+ * (queued for removal as `lapse`) was saved before it was: it counts no more.
+ * Bounded by the transfer's own span: once its retrieval period ends nothing
+ * is held, ready or not.
+ */
+export function sourcesHeldSql(
+  userId: Expression<string | null> | string,
+  now: number,
+): RawBuilder<boolean> {
+  return sql<boolean>`EXISTS (
+    SELECT 1 FROM users AS held
+    WHERE held.id = ${userId}
+      AND held.data_requested_at IS NOT NULL
+      AND (held.retrieval_ends_at IS NULL OR held.retrieval_ends_at > ${now})
+      AND (
+        EXISTS (
+          SELECT 1 FROM boxes AS held_box
+          WHERE held_box.user_id = held.id
+            AND NOT EXISTS (
+              SELECT 1 FROM box_removals AS given_up
+              WHERE given_up.box_id = held_box.id AND given_up.reason = 'lapse'
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM box_snapshots AS saved
+              WHERE saved.source_box_id = held_box.id
+                AND saved.final = 1
+                AND saved.box_size IS NOT NULL
+                AND saved.created_at >= held.data_requested_at
+            )
+        )
+        OR EXISTS (
+          SELECT 1 FROM box_snapshots AS source
+          WHERE source.user_id = held.id
+            AND NOT EXISTS (
+              SELECT 1 FROM data_exports AS prepared
+              WHERE prepared.snapshot_id = source.id AND prepared.ready_at IS NOT NULL
+            )
+        )
+      )
   )`;
 }

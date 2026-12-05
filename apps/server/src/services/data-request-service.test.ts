@@ -19,6 +19,7 @@ import {
   readTicket,
   setInfeasibleTransition,
 } from './data-request-service';
+import { PaddleError } from './paddle-client';
 
 const KEY = 'test-ticket-key';
 const DAY = 86_400_000;
@@ -129,11 +130,16 @@ const code = async (
   return Result.isSuccess(result) ? 'ok' : (result.failure.code ?? result.failure._tag);
 };
 
-function maintain() {
+function maintain(paddleRefuses = false) {
   const push = (message: string) => void logs.push(message);
   const logger: Logger = { info: push, warn: push, error: push };
   const billing: Pick<BillingService, 'cancelAtPeriodEnd'> = {
-    cancelAtPeriodEnd: (userId) => Effect.sync(() => void endedPlans.push(userId)),
+    cancelAtPeriodEnd: (userId) =>
+      paddleRefuses
+        ? Effect.fail(
+            new PaddleError({ operation: 'cancel', status: 503, code: null, message: 'down' }),
+          )
+        : Effect.sync(() => void endedPlans.push(userId)),
   };
   return run(
     maintainDataRequestsEffect(logger).pipe(
@@ -308,6 +314,46 @@ describe('a data transfer', () => {
     expect(await code(refusing.complete('alice'))).toBe('InfrastructureError');
     const status = await run(service.status('alice'));
     expect([status.completedAt, status.retrievalEndsAt]).toEqual([null, null]);
+  });
+
+  test('a transfer is requested only while the plan runs', async () => {
+    await db.updateTable('subscriptions').set({ status: 'canceled', ended_at: 1 }).execute();
+    expect(await code(service.request('alice'))).toBe('no_plan');
+    await db.deleteFrom('subscriptions').execute();
+    expect(await code(service.request('alice'))).toBe('no_plan');
+    expect((await run(service.status('alice'))).requestedAt).toBeNull();
+  });
+
+  test("the plan's end ends the transition, and the retrieval period runs from it", async () => {
+    const status = await run(service.request('alice'));
+    await run(service.extend('alice', (status.transitionEndsAt ?? 0) + 60 * DAY));
+    const endedAt = Date.now() - 1;
+    await db.updateTable('subscriptions').set({ status: 'canceled', ended_at: endedAt }).execute();
+    await maintain();
+    const after = await run(service.status('alice'));
+    expect([after.transitionEndsAt, after.retrievalEndsAt]).toEqual([
+      endedAt,
+      endedAt + RETRIEVAL_MS,
+    ]);
+  });
+
+  test('the files go when the retrieval period ends, even while Paddle refuses the plan end', async () => {
+    await run(service.request('alice'));
+    await maintain();
+    const [exportId = ''] = host.started;
+    await db
+      .updateTable('users')
+      .set({ retrieval_ends_at: Date.now() - 1 })
+      .execute();
+    await maintain(true);
+    expect(host.removedExports).toEqual([exportId]);
+    expect(await db.selectFrom('data_exports').select('id').execute()).toEqual([]);
+    // The request stays open until the plan end is through, and is asked again.
+    expect(logs).toContain('data_request_plan_end_failed');
+    expect((await run(service.status('alice'))).requestedAt).not.toBeNull();
+    await maintain();
+    expect(endedPlans).toEqual(['alice']);
+    expect((await run(service.status('alice'))).requestedAt).toBeNull();
   });
 
   test('the account document lists what the account holds, not what is sealed', async () => {

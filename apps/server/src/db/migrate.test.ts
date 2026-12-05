@@ -73,7 +73,6 @@ describe('schema migration', () => {
         'created_at',
         'stored_at',
         'final',
-        'archived_at',
         'expires_at',
         'base_guid',
       ]);
@@ -94,6 +93,7 @@ describe('schema migration', () => {
         'bytes',
         'ready_at',
         'failed',
+        'name',
       ]);
       expect(await tableColumns(db, 'export_removals')).toEqual([
         'export_id',
@@ -123,7 +123,8 @@ describe('schema migration', () => {
         'boxes_stopped_at',
         'boxes_since',
         'paddle_updated_at',
-        'ended_notice_for',
+        'ending_notice_for',
+        'payment_notice_for',
       ]);
       expect(await tableColumns(db, 'box_hosts')).toEqual([
         'id',

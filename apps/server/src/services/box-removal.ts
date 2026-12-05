@@ -5,7 +5,7 @@ import { DatabaseService } from '../db/client';
 import type { DatabaseSchema } from '../db/types';
 import { type Logger, logWithLoggerEffect } from '../logger';
 import { BoxHostServiceTag } from './box-host-service';
-import { HELD_REASONS, heldSql, type RemovalOwner } from './data-hold';
+import { HELD_REASONS, type RemovalOwner, sourcesHeldSql } from './data-hold';
 import { type InfrastructureError, infrastructureError } from './errors';
 
 /**
@@ -114,7 +114,7 @@ export function drainBoxRemovalsEffect(
           .where((eb) =>
             eb.or([
               eb('box_removals.reason', 'not in', HELD_REASONS),
-              eb.not(heldSql(eb.ref('box_removals.user_id'), now)),
+              eb.not(sourcesHeldSql(eb.ref('box_removals.user_id'), now)),
             ]),
           )
           .orderBy('box_removals.requested_at', 'asc')

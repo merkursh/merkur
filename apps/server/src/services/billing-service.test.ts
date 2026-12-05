@@ -615,10 +615,12 @@ describe('billing', () => {
   test('a refund Paddle gives outside the app ends the plan once it is approved', async () => {
     const { transactionId, subscription } = await subscribe('pro');
     const returned = () => billing.notify({ kind: 'adjustment', transactionId });
-    paddle.adjustments.set(transactionId, [{ action: 'refund', status: 'pending_approval' }]);
+    paddle.adjustments.set(transactionId, [
+      { action: 'refund', status: 'pending_approval', type: 'full' },
+    ]);
     await run(returned());
     expect((await run(billing.read('alice'))).status).toBe('active');
-    paddle.adjustments.set(transactionId, [{ action: 'refund', status: 'approved' }]);
+    paddle.adjustments.set(transactionId, [{ action: 'refund', status: 'approved', type: 'full' }]);
     await run(returned());
     const read = await run(billing.read('alice'));
     expect([read.plan, read.status, read.refund]).toEqual(['free', 'canceled', null]);
@@ -638,13 +640,13 @@ describe('billing', () => {
       status: 'completed',
       subscriptionId: subscription.id,
     });
-    paddle.adjustments.set('txn_renewal', [{ action: 'credit', status: 'approved' }]);
+    paddle.adjustments.set('txn_renewal', [{ action: 'credit', status: 'approved', type: 'full' }]);
     await run(billing.notify({ kind: 'adjustment', transactionId: 'txn_renewal' }));
     expect((await run(billing.read('alice'))).status).toBe('active');
     expect(await db.selectFrom('billing_refunds').selectAll().execute()).toEqual([]);
     paddle.adjustments.set('txn_renewal', [
-      { action: 'credit', status: 'approved' },
-      { action: 'chargeback', status: 'approved' },
+      { action: 'credit', status: 'approved', type: 'full' },
+      { action: 'chargeback', status: 'approved', type: 'full' },
     ]);
     await run(billing.notify({ kind: 'adjustment', transactionId: 'txn_renewal' }));
     expect((await run(billing.read('alice'))).status).toBe('canceled');
@@ -653,11 +655,26 @@ describe('billing', () => {
     ]);
   });
 
+  test('a price reduction (a partial refund) leaves the plan running and the refund unspent', async () => {
+    const { subscription } = await subscribe('ultra');
+    paddle.transactions.set('txn_reduced', {
+      status: 'completed',
+      subscriptionId: subscription.id,
+    });
+    paddle.adjustments.set('txn_reduced', [
+      { action: 'refund', status: 'approved', type: 'partial' },
+    ]);
+    await run(billing.notify({ kind: 'adjustment', transactionId: 'txn_reduced' }));
+    expect((await run(billing.read('alice'))).status).toBe('active');
+    expect(paddle.subscriptions.get(subscription.id)?.status).toBe('active');
+    expect(await db.selectFrom('billing_refunds').selectAll().execute()).toEqual([]);
+  });
+
   test("an in-app refund's own adjustment changes nothing more", async () => {
     const { transactionId } = await subscribe('pro');
     await run(billing.refund('alice'));
     const before = await db.selectFrom('billing_refunds').selectAll().execute();
-    paddle.adjustments.set(transactionId, [{ action: 'refund', status: 'approved' }]);
+    paddle.adjustments.set(transactionId, [{ action: 'refund', status: 'approved', type: 'full' }]);
     await run(billing.notify({ kind: 'adjustment', transactionId }));
     expect(await db.selectFrom('billing_refunds').selectAll().execute()).toEqual(before);
     expect(paddle.refunded).toEqual([transactionId]);

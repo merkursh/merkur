@@ -106,12 +106,6 @@ const isHostExportState = compileCheck(
   ]),
 );
 
-/**
- * A restore can bring a base image and a disk down from the store. The host
- * answers once the snapshot is back, so the call waits that long.
- */
-const RESTORE_TIMEOUT_MS = 30 * 60 * 1_000;
-
 /** A poll's answer, held to the schema the browser holds it to before it is relayed. */
 const isConnectorMessages = compileCheck(ConnectorJobMessagesResponse);
 
@@ -176,28 +170,11 @@ export interface BoxHostService {
     readonly HostSnapshot[],
     BoxHostError | BoxHostUnconfiguredError | InfrastructureError
   >;
-  /**
-   * Deletes a snapshot off the host and, if it is still there, on it; one that
-   * has left the host needs only its id. An exact 404 means it is already gone.
-   */
+  /** Deletes a snapshot in the host's store and on the host. An exact 404 means it is already gone. */
   removeSnapshot(
     hostId: string,
     snapshotId: string,
   ): Effect.Effect<void, BoxHostError | BoxHostUnconfiguredError | InfrastructureError>;
-  /**
-   * Removes a wholly stored snapshot from the host, freeing its disk; the
-   * store keeps it. An exact 404 means it has left already.
-   */
-  archiveSnapshot(
-    hostId: string,
-    snapshotId: string,
-  ): Effect.Effect<void, BoxHostError | BoxHostUnconfiguredError | InfrastructureError>;
-  /** Brings an archived snapshot back onto the host, stopped, against its base. */
-  restoreSnapshot(
-    hostId: string,
-    snapshotId: string,
-    base: string,
-  ): Effect.Effect<HostSnapshot, BoxHostError | BoxHostUnconfiguredError | InfrastructureError>;
   /** Starts writing a snapshot's disk as a compressed image, and answers where it stands. */
   startExport(
     hostId: string,
@@ -567,39 +544,6 @@ export function createBoxHostService(options: BoxHostOptions): BoxHostService {
 
     removeSnapshot(hostId, snapshotId) {
       return removeGone(hostId, 'removeSnapshot', `/snapshots/${encodeURIComponent(snapshotId)}`);
-    },
-
-    archiveSnapshot(hostId, snapshotId) {
-      return request(
-        hostId,
-        'archiveSnapshot',
-        `/snapshots/${encodeURIComponent(snapshotId)}/archive`,
-        { method: 'POST' },
-      ).pipe(
-        Effect.asVoid,
-        // Gone from the host already: archived by a pass whose answer was lost.
-        Effect.catchTag('BoxHostError', (error) =>
-          error.status === 404 ? Effect.void : Effect.fail(error),
-        ),
-      );
-    },
-
-    restoreSnapshot(hostId, snapshotId, base) {
-      return request(
-        hostId,
-        'restoreSnapshot',
-        `/snapshots/${encodeURIComponent(snapshotId)}/restore`,
-        { method: 'POST', body: { base }, timeoutMs: RESTORE_TIMEOUT_MS },
-      ).pipe(
-        Effect.flatMap((body) =>
-          isHostSnapshot(body) && body.id === snapshotId
-            ? Effect.succeed(body)
-            : new BoxHostError({
-                operation: 'restoreSnapshot',
-                message: 'box host returned no snapshot',
-              }),
-        ),
-      );
     },
 
     startExport(hostId, exportId, snapshotId, base) {

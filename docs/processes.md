@@ -587,8 +587,6 @@ and keeps its name until its host confirms it gone. The server makes these calls
 | `POST /boxes/:id/snapshots` | Save the box as snapshot `snapshotId` if its stored stream fits `allowedBytes`, the room the account has left (the server's to know). The answer is the snapshot's `size` and `bytes`; a larger one answers `snapshot_too_large` with both figures and nothing is kept. |
 | `GET /snapshots` | Every snapshot the host keeps, each with `base`: the ZFS GUID of the base image its stored copy is incremental from, or null until the host has copied it off itself whole. |
 | `DELETE /snapshots/:id` | Delete a snapshot in its off-host store and, if it is still there, on the host. An exact 404 means it is already gone. |
-| `POST /snapshots/:id/archive` | Remove a wholly stored snapshot from the host, freeing its disk; the store keeps it. `snapshot_not_stored` until it is stored. |
-| `POST /snapshots/:id/restore` | Bring an archived snapshot back onto the host, stopped, against its `base`. No VM is started. The answer is the snapshot as it lists again. |
 | `POST /exports/:id` | Start writing a snapshot's disk (`snapshotId`, `base`) as a zstd-compressed raw image for its owner to download, without starting any VM; the answer is the export's state. Starting one that is preparing or ready changes nothing. |
 | `GET /exports/:id/state` | An export's state: `preparing`, `ready` with its `bytes`, `failed` with why, or `absent` (never started, or lost to a restart; the server starts it again). |
 | `GET /exports/:id` | A ready export's bytes, whole or the one `Range` asked for. |
@@ -613,35 +611,44 @@ replaces the measured one. Deleting a snapshot drops its row and
 queues it in `snapshot_removals` in one transaction; account erasure and retention expiry queue
 every snapshot of the account the same way. Each queued box and snapshot names its owner and
 why (`box_removals`, `snapshot_removals`: `user_id`, `reason`), and one whose reason is
-`lapse`, `reset` or `retention` waits while its owner's data is held for a transfer
-(`data-hold.ts`), read again on every pass. A maintenance loop
+`lapse`, `reset` or `retention` waits while its owner's open transfer still needs the account's
+boxes and snapshots: until each box is saved for it and every snapshot's export is ready, or its
+retrieval period ends (`sourcesHeldSql`, `data-hold.ts`), read again on every pass. A box already
+queued as `lapse` counts as saved. A maintenance loop
 (`SNAPSHOT_MAINTENANCE_INTERVAL`, one minute) releases abandoned reservations, carries out the
 queue, leaving a snapshot queued until the host confirms it is gone, records `stored_at` and
 `base_guid` once the host reports a snapshot copied off itself (with the base in
 `snapshot_bases`), and deletes from each host's store a base no snapshot names. A password reset
 leaves snapshots alone: a box made from one forgets the identity it carried.
 
-A snapshot is on its host and in the store, or in the store only (`archived_at`). A box made from
-one in the store only brings it back first (`POST /snapshots/:id/restore`). When a plan with
-boxes ends (`billing-lapse.ts`), each pass moves the account on one step: its boxes stop; each is
-saved as a `final` snapshot, outside the allowance, with `expires_at` `LAPSED_DAYS` (7) after the
-end; once every final is stored, the boxes' device rows go and the boxes are removed from their
-host (reason `archived`), every stored snapshot of the account is archived, and the owner is
-emailed once; at `ended_at` plus `LAPSED_DAYS`, every snapshot is deleted unless the data is held.
+Nothing of a plan's boxes outlives the plan (`billing-lapse.ts`). Boxes run only while the plan is
+`active` and they fit its pools: a renewal Paddle is retrying (`past_due`) or boxes beyond the
+pools stop them, and they may start again once paid or fitting. An account holding boxes or
+snapshots is emailed once per scheduled end (`cancel_at`, `subscriptions.ending_notice_for`) and
+once per unpaid period (`payment_notice_for`), each saying what the end deletes. When the server's
+record says the plan ended, its boxes stop, and the next pass reads the subscription from Paddle
+afresh (`BillingService.confirmEnded`, which stores what it reads): only `canceled` there deletes
+anything. Then the boxes' device rows go, and in one transaction the boxes are queued for removal
+and every snapshot row is deleted and queued, all as `lapse`, so an open transfer's sources wait
+for its exports. An unanswered or refused read deletes nothing and is asked again on the next
+pass; billing switched off never confirms an end.
 
 An account can ask to take its data elsewhere (`data-request-service.ts`, the EU Data Act's
-switching). The request holds the account's data and opens a transition of at most 30 days, which
+switching), only while its plan runs (`no_plan` otherwise). The request holds the account's data and opens a transition of at most 30 days, which
 the owner may extend once, while it runs, to any later date, and an operator may set to at most 7
 months when 30 days are technically infeasible, never shortening the owner's extension
 (`apps/server/scripts/data-request-infeasible.ts`, which emails the owner). A maintenance loop
 saves each box as a final snapshot, starts an export of every stored snapshot on its host and
-follows each to ready. The transition ends at its deadline, or when the owner confirms the switch
-complete, which also ends the plan with its paid period; a 30-day retrieval period follows either
-way, and the hold lasts until it ends. `data_request_overdue` is logged, and alerts, while a request
-older than five days is not ready. Each ready export downloads through `GET /api/data-exports/:id`
-with a ten-minute HMAC ticket bound to the account and the export, proxying the host's ranged
-answer. When the retrieval period ends, the exports are queued in `export_removals`, the plan ends
-with its paid period if it has not already, and the request closes. A deletion of the account
+follows each to ready; an export keeps its snapshot's name (`data_exports.name`), so it lists and
+downloads after the snapshot is gone. The transition ends at its deadline, when the plan ends if
+that is sooner, or when the owner confirms the switch complete, which also ends the plan with its
+paid period; a 30-day retrieval period follows either way, holding the exports alone once the plan
+has ended. `data_request_overdue` is logged, and alerts, while a request older than five days is
+not ready. Each ready export downloads through `GET /api/data-exports/:id` with a ten-minute HMAC
+ticket bound to the account and the export, proxying the host's ranged answer. When the retrieval
+period ends, the exports are queued in `export_removals` at once, then the plan ends with its paid
+period if it has not already, and the request closes; a plan end Paddle refuses keeps the request
+open and is asked again, the exports already gone. A deletion of the account
 signed during a transfer sets `erasure_confirmed_at`, which lets the purge go ahead despite the
 hold, and the deletion form says so before it asks; signing in within the grace period clears it
 with the deletion.

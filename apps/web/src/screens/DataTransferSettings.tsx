@@ -18,12 +18,13 @@ import { createSubmission, DONE, refused } from '../lib/submission';
 import { formatGigabytes } from './BoxSettings';
 
 const DESCRIPTION =
-  'Download every box and snapshot as a disk image, and your account as a file, to move them anywhere. We keep everything until you have it, and charge nothing for it.';
+  'Download every box and snapshot as a disk image, and your account as a file, to move them anywhere. Start it while your plan runs: when a plan ends, its boxes and snapshots are deleted.';
 const START_FAILED = 'Unable to start the transfer. Try again.';
+const NO_PLAN = 'A transfer starts only while a plan runs. This account has none.';
 const EXTEND_FAILED = 'Unable to extend the transfer. Pick a later day.';
 const COMPLETE_FAILED = 'Unable to finish the transfer. Try again.';
 const DOWNLOAD_FAILED = 'Unable to download that. Try again.';
-const ERRORS = [START_FAILED, EXTEND_FAILED, COMPLETE_FAILED, DOWNLOAD_FAILED];
+const ERRORS = [START_FAILED, NO_PLAN, EXTEND_FAILED, COMPLETE_FAILED, DOWNLOAD_FAILED];
 const ERROR_ID = 'data-transfer-error';
 
 const day = (at: number): string =>
@@ -84,9 +85,11 @@ const DataTransferSettings: Component<Props> = (props) => {
     if (now && before === false) transfer.refresh();
   });
 
-  const start = createSubmission(async () =>
-    (await transfer.start()) ? DONE : refused(START_FAILED),
-  );
+  const start = createSubmission(async () => {
+    const answer = await transfer.start();
+    if (answer === 'started') return DONE;
+    return refused(answer === 'no_plan' ? NO_PLAN : START_FAILED);
+  });
   const extend = createSubmission(async (until: number) =>
     (await transfer.extend(until)) ? DONE : refused(EXTEND_FAILED),
   );
@@ -188,8 +191,9 @@ const DataTransferSettings: Component<Props> = (props) => {
                           when={transfer.status().retrievalEndsAt}
                           fallback={
                             <>
-                              Runs until {day(transfer.status().transitionEndsAt ?? 0)}, then you
-                              have {RETRIEVAL_DAYS} more days to download it.
+                              Runs until {day(transfer.status().transitionEndsAt ?? 0)}, or until
+                              your plan ends if that is sooner. Then your boxes and snapshots are
+                              deleted, and the downloads stay open {RETRIEVAL_DAYS} more days.
                             </>
                           }
                         >

@@ -103,35 +103,78 @@ describe('box removal queue', () => {
     expect(await db.selectFrom('boxes').select('id').execute()).toEqual([]);
   });
 
-  test("a held account's lapse and reset removals wait; its own and archived ones do not", async () => {
-    await db
-      .insertInto('users')
-      .values({
-        id: 'held',
-        username: 'held',
-        opaque_registration_record: 'record',
-        root_public_key: 'root-public-key',
-        root_key_commitment: 'held-commitment',
-        root_epoch: 1,
-        root_envelope_nonce: 'nonce',
-        root_envelope_ciphertext: 'ciphertext',
-        created_at: 1,
-        data_requested_at: 1,
-        transition_ends_at: Date.now() + 86_400_000,
-      })
-      .execute();
-    await queue(['by-lapse'], 1, { userId: 'held', reason: 'lapse' });
-    await queue(['by-reset'], 2, { userId: 'held', reason: 'reset' });
-    await queue(['by-owner'], 3, { userId: 'held', reason: 'owner' });
-    await queue(['by-archive'], 4, { userId: 'held', reason: 'archived' });
+  describe("a transfer's boxes", () => {
+    beforeEach(async () => {
+      await db
+        .insertInto('users')
+        .values({
+          id: 'held',
+          username: 'held',
+          opaque_registration_record: 'record',
+          root_public_key: 'root-public-key',
+          root_key_commitment: 'held-commitment',
+          root_epoch: 1,
+          root_envelope_nonce: 'nonce',
+          root_envelope_ciphertext: 'ciphertext',
+          created_at: 1,
+          data_requested_at: 1,
+          transition_ends_at: Date.now() + 86_400_000,
+        })
+        .execute();
+      await queue(['by-reset'], 2, { userId: 'held', reason: 'reset' });
+      await queue(['by-owner'], 3, { userId: 'held', reason: 'owner' });
+      await db.updateTable('boxes').set({ user_id: 'held' }).execute();
+    });
 
-    expect((await drain()).removed).toEqual(['by-owner', 'by-archive']);
-    expect(await pending()).toEqual(['by-lapse', 'by-reset']);
+    test('a reset removal waits while the box is unsaved; the owner’s own does not', async () => {
+      expect((await drain()).removed).toEqual(['by-owner']);
+      expect(await pending()).toEqual(['by-reset']);
+    });
 
-    // Once the retrieval period is over, nothing holds them.
-    await db.updateTable('users').set({ retrieval_ends_at: 5 }).where('id', '=', 'held').execute();
-    expect((await drain()).removed).toEqual(['by-lapse', 'by-reset']);
-    expect(await pending()).toEqual([]);
+    test('a reset removal goes once the box is saved and its export is ready', async () => {
+      await drain();
+      await db
+        .insertInto('box_snapshots')
+        .values({
+          id: 'saved-reset',
+          user_id: 'held',
+          host_id: 'host-a',
+          name: 'by-reset, for export',
+          box_size: 'small',
+          bytes: 1,
+          source_box_id: 'by-reset',
+          created_at: 2,
+          stored_at: 3,
+          final: 1,
+          expires_at: 1,
+        })
+        .execute();
+      expect((await drain()).removed).toEqual([]);
+      await db
+        .insertInto('data_exports')
+        .values({
+          id: 'export-reset',
+          user_id: 'held',
+          snapshot_id: 'saved-reset',
+          name: 'by-reset, for export',
+          host_id: 'host-a',
+          requested_at: 3,
+          ready_at: 4,
+        })
+        .execute();
+      expect((await drain()).removed).toEqual(['by-reset']);
+    });
+
+    test('nothing waits once the retrieval period is over, ready or not', async () => {
+      await drain();
+      await db
+        .updateTable('users')
+        .set({ retrieval_ends_at: 5 })
+        .where('id', '=', 'held')
+        .execute();
+      expect((await drain()).removed).toEqual(['by-reset']);
+      expect(await pending()).toEqual([]);
+    });
   });
 
   test('a box no host was recorded for is owed nothing and never asks a host', async () => {

@@ -73,6 +73,11 @@ export interface PaddleAdjustment {
   readonly action: string;
   /** `pending_approval`, `approved`, `rejected` or `reversed`. */
   readonly status: string;
+  /**
+   * `full`, the whole payment, or `partial`, part of its line items. A price
+   * reduction (§ 327n BGB) is always made as a `partial` one.
+   */
+  readonly type: string;
 }
 
 /** A refund of part of a payment's one line item, in the currency's smallest unit. */
@@ -202,7 +207,9 @@ const isPaymentAnswer = compileCheck(
 const isAdjustmentsAnswer = compileCheck(
   t.Object({
     data: t.Object({
-      adjustments: t.Optional(t.Array(t.Object({ action: t.String(), status: t.String() }))),
+      adjustments: t.Optional(
+        t.Array(t.Object({ action: t.String(), status: t.String(), type: t.String() })),
+      ),
     }),
   }),
 );
@@ -426,9 +433,10 @@ export function createPaddleClient(config: PaddleConfig): PaddleClient {
         Effect.flatMap((answer) => {
           const { body } = answer;
           if (!isAdjustmentsAnswer(body)) return Effect.fail(unexpected(answer));
-          const adjustments = (body.data.adjustments ?? []).map(({ action, status }) => ({
+          const adjustments = (body.data.adjustments ?? []).map(({ action, status, type }) => ({
             action,
             status,
+            type,
           }));
           return decodeTransaction(answer).pipe(
             Effect.map((transaction) => ({ transaction, adjustments })),

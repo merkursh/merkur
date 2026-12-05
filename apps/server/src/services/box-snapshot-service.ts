@@ -22,7 +22,7 @@ import {
   type BoxHostUnconfiguredError,
 } from './box-host-service';
 import { boxHostOf } from './box-placement';
-import { HELD_REASONS, heldSql, type RemovalOwner } from './data-hold';
+import { HELD_REASONS, type RemovalOwner, sourcesHeldSql } from './data-hold';
 import { type DeviceService, DeviceServiceTag } from './device-service';
 import { accountPools } from './entitlement';
 import { InfrastructureError, infrastructureError } from './errors';
@@ -104,18 +104,6 @@ export interface BoxSnapshotService {
     userId: string,
     snapshotId: string,
   ): Effect.Effect<SnapshotPlace, InfrastructureError | SnapshotNotFoundError>;
-  /**
-   * Brings one of the account's snapshots back onto its host when it lives in
-   * the store only, so a box can be made from it; one on the host already is
-   * left as it is.
-   */
-  bringBack(
-    userId: string,
-    snapshotId: string,
-  ): Effect.Effect<
-    void,
-    InfrastructureError | SnapshotNotFoundError | BoxHostError | BoxHostUnconfiguredError
-  >;
 }
 
 export interface SnapshotPlace {
@@ -188,7 +176,6 @@ function toSnapshot(row: {
   readonly source_box_id: string;
   readonly created_at: number;
   readonly stored_at: number | null;
-  readonly archived_at: number | null;
   readonly final: number;
   readonly expires_at: number | null;
 }): BoxSnapshot {
@@ -200,13 +187,12 @@ function toSnapshot(row: {
     sourceBox: row.source_box_id,
     createdAt: row.created_at,
     stored: row.stored_at !== null,
-    place: row.archived_at === null ? 'host' : 'store',
     final: row.final === 1,
     expiresAt: row.expires_at,
   };
 }
 
-/** The snapshots the allowance counts: every one but those saved when a plan ended. */
+/** The snapshots the allowance counts: every one but those saved for a data transfer. */
 function counted<Row extends { readonly final: number }>(rows: readonly Row[]): Row[] {
   return rows.filter((row) => row.final === 0);
 }
@@ -397,30 +383,6 @@ export function createBoxSnapshotService(
       const row = yield* owned(userId, snapshotId);
       return { size: row.box_size, hostId: row.host_id };
     }),
-
-    bringBack: Effect.fn('BoxSnapshotService.bringBack')(function* (
-      userId: string,
-      snapshotId: string,
-    ) {
-      const row = yield* owned(userId, snapshotId);
-      if (row.archived_at === null) return;
-      if (row.base_guid === null) {
-        return yield* infrastructureError(
-          'box-snapshots',
-          'bring-back',
-        )(new Error(`archived snapshot ${snapshotId} names no base`));
-      }
-      yield* dependencies.boxHost.restoreSnapshot(row.host_id, snapshotId, row.base_guid);
-      yield* Effect.tryPromise({
-        try: () =>
-          db
-            .updateTable('box_snapshots')
-            .set({ archived_at: null })
-            .where('id', '=', snapshotId)
-            .execute(),
-        catch: infrastructureError('box-snapshots', 'bring-back'),
-      });
-    }),
   };
 }
 
@@ -545,7 +507,6 @@ export function keepSnapshot(
       source_box_id: keep.boxId,
       created_at: createdAt,
       stored_at: null,
-      archived_at: null,
       final,
       expires_at: keep.expiresAt,
     });
@@ -625,7 +586,7 @@ export function maintainSnapshotsEffect(
           .where((eb) =>
             eb.or([
               eb('reason', 'not in', HELD_REASONS),
-              eb.not(heldSql(eb.ref('snapshot_removals.user_id'), now)),
+              eb.not(sourcesHeldSql(eb.ref('snapshot_removals.user_id'), now)),
             ]),
           )
           .orderBy('requested_at', 'asc')

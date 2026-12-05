@@ -344,14 +344,6 @@ export const MAX_EXTRA_POOLS = 99;
 export const REFUND_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
 
 /**
- * After a plan with pools ends, the account's boxes are stopped, saved to the
- * snapshot store and removed from their host, and they and its snapshots stay
- * restorable for this many days, unless it subscribes again first or its data
- * is held for a switch.
- */
-export const LAPSED_DAYS = 7;
-
-/**
  * How long a data transfer's prepared files stay downloadable once its
  * transitional period ends: the EU Data Act's minimum (Art. 25(2)(g)).
  */
@@ -561,13 +553,7 @@ export const BoxSnapshot = Type.Object(
     createdAt: Timestamp,
     /** Whether the box host has copied it off the host yet. */
     stored: Type.Boolean(),
-    /**
-     * `host` while it is on its box host (and, once stored, in the store too);
-     * `store` once it lives in the snapshot store only. A box made from it
-     * brings it back to the host first.
-     */
-    place: Type.Union([Type.Literal('host'), Type.Literal('store')]),
-    /** A box's disk saved when its plan ended: outside the allowance, and kept until `expiresAt`. */
+    /** A box's disk saved for a data transfer: outside the allowance, and kept until `expiresAt`. */
     final: Type.Boolean(),
     /** When it is deleted, unless its owner's data is held; null while it is kept. */
     expiresAt: Type.Union([Timestamp, Type.Null()]),
@@ -694,7 +680,6 @@ export const AccountExport = Type.Object(
         bytes: Timestamp,
         createdAt: Timestamp,
         final: Type.Boolean(),
-        inStoreOnly: Type.Boolean(),
       }),
     ),
     keyboardSettings: Type.Union([Text(0, 100_000), Type.Null()]),

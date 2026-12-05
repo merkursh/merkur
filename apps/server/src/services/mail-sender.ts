@@ -48,12 +48,21 @@ export interface MailSender {
     readonly idempotencyKey: string;
   }): Effect.Effect<void, InfrastructureError>;
   /**
-   * Tells the account its plan ended: its boxes were removed from their host
-   * and are kept, with its snapshots, until `keptUntil`.
+   * Tells an account with boxes or snapshots that its plan is set to end on
+   * `endsAt`, and that they are all deleted then.
    */
-  sendPlanEndedNotice(input: {
+  sendPlanEndingNotice(input: {
     readonly to: string;
-    readonly keptUntil: string;
+    readonly endsAt: string;
+    readonly idempotencyKey: string;
+  }): Effect.Effect<void, InfrastructureError>;
+  /**
+   * Tells an account with boxes or snapshots that its renewal was not paid:
+   * its boxes are stopped, and if Paddle cannot collect, the plan ends and
+   * they are all deleted.
+   */
+  sendPaymentFailedNotice(input: {
+    readonly to: string;
     readonly idempotencyKey: string;
   }): Effect.Effect<void, InfrastructureError>;
   /**
@@ -207,18 +216,32 @@ export function createResendMailSender(
         },
         reason: accountAddress,
       }),
-    sendPlanEndedNotice: ({ to, keptUntil, idempotencyKey }) =>
-      send('send-plan-ended-notice', idempotencyKey, to, {
-        subject: `Your Merkur boxes are kept until ${keptUntil}`,
-        preview: 'Subscribe again before then to get them back.',
-        title: 'Your plan ended, and your boxes were put away.',
-        deck: `They are kept until ${keptUntil}.`,
+    sendPlanEndingNotice: ({ to, endsAt, idempotencyKey }) =>
+      send('send-plan-ending-notice', idempotencyKey, to, {
+        subject: `Your Merkur boxes are deleted on ${endsAt}`,
+        preview: 'Your plan ends then, and nothing of your boxes is kept.',
+        title: 'Your plan ends, and your boxes with it.',
+        deck: `On ${endsAt}.`,
         paragraphs: [
-          `Your plan with boxes on ${host} has ended. Each box was saved as a snapshot and removed from its server; those snapshots and the ones you saved yourself are kept until ${keptUntil}, then deleted.`,
-          'To get them back, take a plan with boxes again before then and make a box from any of them under Settings, Boxes.',
-          'To take your data elsewhere instead, ask under Settings, Account, and download every box and snapshot as a disk image.',
+          `Your plan with boxes on ${host} is set to end on ${endsAt}. When it ends, every box and every snapshot of your account is deleted, and nothing of them is kept.`,
+          'To take your data elsewhere, ask under Settings, Account, before then: every box and snapshot is prepared as a disk image to download.',
         ],
         action: { label: 'Open Merkur', href: publicOrigin },
+        notice: { tone: 'bad', text: 'A deleted box cannot be brought back.' },
+        reason: accountAddress,
+      }),
+    sendPaymentFailedNotice: ({ to, idempotencyKey }) =>
+      send('send-payment-failed-notice', idempotencyKey, to, {
+        subject: 'Your Merkur plan was not paid',
+        preview: 'Your boxes are stopped until it is.',
+        title: 'Your plan was not paid.',
+        deck: 'Your boxes are stopped until it is.',
+        paragraphs: [
+          `The renewal of your plan on ${host} could not be charged, so your boxes are stopped. Paddle, our merchant of record, tries again and emails you how to update your payment method.`,
+          'If the payment does not go through and the plan ends, every box and every snapshot of your account is deleted, and nothing of them is kept. To take your data elsewhere, ask under Settings, Account, while the plan lasts.',
+        ],
+        action: { label: 'Open Merkur', href: publicOrigin },
+        notice: { tone: 'bad', text: 'A deleted box cannot be brought back.' },
         reason: accountAddress,
       }),
     sendTransitionExtended: ({ to, reason, until, idempotencyKey }) =>

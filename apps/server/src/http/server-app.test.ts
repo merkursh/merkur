@@ -277,6 +277,7 @@ const unusedBilling: BillingService = {
   portal: () => Effect.die(new Error('unexpected portal')),
   refund: () => Effect.die(new Error('unexpected refund')),
   cancelAtPeriodEnd: () => Effect.die(new Error('unexpected plan end')),
+  confirmEnded: () => Effect.die(new Error('unexpected plan end check')),
   verify: () => false,
   notify: () => Effect.die(new Error('unexpected notification')),
   drainCancellations: () => Effect.void,

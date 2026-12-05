@@ -278,8 +278,6 @@ export function deviceRoutesPlugin({
                     size: body.size,
                   });
                 }
-                // One kept in the store only comes back onto its host first.
-                yield* snapshots.bringBack(userId, body.snapshotId);
                 snapshot = { id: body.snapshotId, hostId: place.hostId };
               }
               const deviceService = yield* DeviceServiceTag;
@@ -352,7 +350,7 @@ export function deviceRoutesPlugin({
               yield* logWithLoggerEffect(logger, 'warn', 'box_start_unplaced', { boxId });
               return { started: false };
             }
-            // A lapsed plan's boxes stay stopped until its pools hold them again.
+            // An unpaid or ended plan's boxes stay stopped until its pools hold them again.
             yield* requireBoxesFit(yield* DatabaseService, userId);
             const boxHost = yield* BoxHostServiceTag;
             yield* boxHost.start(hostId, boxId);

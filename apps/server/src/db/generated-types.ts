@@ -43,7 +43,6 @@ export interface BoxRemovals {
 }
 
 export interface BoxSnapshots {
-  archived_at: number | null;
   base_guid: string | null;
   box_size: string | null;
   bytes: number;
@@ -177,6 +176,7 @@ export interface DataExports {
   failed: string | null;
   host_id: string;
   id: string;
+  name: Generated<string>;
   ready_at: number | null;
   requested_at: number;
   snapshot_id: string;
@@ -297,12 +297,13 @@ export interface Subscriptions {
   cancel_at: number | null;
   customer_id: string;
   ended_at: number | null;
-  ended_notice_for: number | null;
+  ending_notice_for: number | null;
   extra_pools: number;
   first_billed_at: number | null;
   first_plan: string;
   first_transaction_id: string;
   paddle_updated_at: number;
+  payment_notice_for: number | null;
   period_ends_at: number | null;
   plan: string;
   status: string;

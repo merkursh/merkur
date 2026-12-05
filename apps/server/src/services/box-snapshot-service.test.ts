@@ -59,13 +59,10 @@ interface FakeHost {
   readonly refuse: Set<string>;
   /** Bases deleted from the host's store, by GUID. */
   readonly removedBases: string[];
-  /** Snapshots brought back from the store. */
-  readonly restored: string[];
 }
 
 function fakeHost(): FakeHost {
   const removedBases: string[] = [];
-  const restored: string[] = [];
   const kept = new Map<string, HostSnapshot>();
   const saves: Array<{ hostId: string; boxId: string; allowedBytes: number }> = [];
   const refuse = new Set<string>();
@@ -112,11 +109,6 @@ function fakeHost(): FakeHost {
       Effect.sync(() => {
         removedBases.push(base);
       }),
-    restoreSnapshot: (_hostId, snapshotId) =>
-      Effect.sync(() => {
-        restored.push(snapshotId);
-        return { id: snapshotId, size: 'standard' as const, bytes: 1, base: '1111' };
-      }),
   };
   return {
     service,
@@ -124,7 +116,6 @@ function fakeHost(): FakeHost {
     saves,
     refuse,
     removedBases,
-    restored,
     get nextBytes() {
       return host.nextBytes;
     },
@@ -447,7 +438,7 @@ describe('box snapshots', () => {
         id: 'finalone',
         user_id: 'alice',
         host_id: 'host-a',
-        name: 'quiet-harbor, plan ended',
+        name: 'quiet-harbor, for export',
         box_size: 'standard',
         bytes: 5_000_000_000,
         source_box_id: 'quiet-harbor',
@@ -455,7 +446,6 @@ describe('box snapshots', () => {
         stored_at: 3,
         final: 1,
         expires_at: 99,
-        archived_at: 4,
       })
       .execute();
 
@@ -465,7 +455,6 @@ describe('box snapshots', () => {
     expect(listed.allowance.usedBytes).toBe(1_000_000_000);
     expect(listed.snapshots.find((snapshot) => snapshot.id === 'finalone')).toMatchObject({
       final: true,
-      place: 'store',
       expiresAt: 99,
     });
   });
@@ -503,26 +492,5 @@ describe('box snapshots', () => {
     await maintain();
     expect(host.removedBases).toEqual(['4242']);
     expect(await db.selectFrom('snapshot_bases').selectAll().execute()).toEqual([]);
-  });
-
-  test('a snapshot kept in the store only comes back onto its host before a box is made', async () => {
-    const host = fakeHost();
-    const snapshots = service(host);
-    const saved = await Effect.runPromise(snapshots.save('alice', 'box-device', 'away'));
-    await db
-      .updateTable('box_snapshots')
-      .set({ stored_at: 1, base_guid: '4242', archived_at: 2 })
-      .where('id', '=', saved.id)
-      .execute();
-
-    await Effect.runPromise(snapshots.bringBack('alice', saved.id));
-    await Effect.runPromise(snapshots.bringBack('alice', saved.id));
-
-    expect(host.restored).toEqual([saved.id]);
-    expect(
-      (await Effect.runPromise(snapshots.list('alice'))).snapshots.find(
-        (snapshot) => snapshot.id === saved.id,
-      )?.place,
-    ).toBe('host');
   });
 });

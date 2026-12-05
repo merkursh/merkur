@@ -86,6 +86,14 @@ export interface BillingService {
    * as it is.
    */
   cancelAtPeriodEnd(userId: string): Effect.Effect<void, PaddleError | InfrastructureError>;
+  /**
+   * Whether Paddle, asked now, has the account's subscription `canceled`: the
+   * one fact that lets a plan's boxes and snapshots be deleted. The answer is
+   * stored as any read-back is, so a subscription the server wrongly held as
+   * ended is restored rather than deleted. False with no subscription, and
+   * whenever billing is off.
+   */
+  confirmEnded(userId: string): Effect.Effect<boolean, PaddleError | InfrastructureError>;
   /** Whether a notification body is Paddle's; false whenever billing is off. */
   verify(signature: string | null, body: string): boolean;
   /** Brings the server's record in line with Paddle's after a notification. */
@@ -439,9 +447,12 @@ export function createBillingService({
    * may ask Paddle directly), or taken by the card's issuer. It also spends
    * the account's one refund, as an in-app refund does, so the limit per
    * account, Paddle customer and card holds for all of them. Only an approved
-   * `refund` or `chargeback` counts: a credit is how an operator gives money
-   * back without ending a plan, and a reversed chargeback leaves the plan ended.
-   * A subscription no account holds is left to the path that refunds it.
+   * full `refund` or a `chargeback` counts. A partial refund leaves the plan
+   * running: it is a price reduction (§ 327n BGB), which the consumer takes
+   * instead of ending the contract, or the in-app refund, which ends the plan
+   * itself. A credit is how an operator gives money back without ending a
+   * plan, and a reversed chargeback leaves the plan ended. A subscription no
+   * account holds is left to the path that refunds it.
    */
   const settleAdjustments = Effect.fnUntraced(function* (
     client: PaddleClient,
@@ -451,8 +462,9 @@ export function createBillingService({
     const subscriptionId = transaction.subscriptionId;
     const returned = adjustments.some(
       (adjustment) =>
-        (adjustment.action === 'refund' || adjustment.action === 'chargeback') &&
-        adjustment.status === 'approved',
+        adjustment.status === 'approved' &&
+        (adjustment.action === 'chargeback' ||
+          (adjustment.action === 'refund' && adjustment.type === 'full')),
     );
     if (!returned || subscriptionId === null) return;
     const held = yield* query('read-returned', () =>
@@ -839,6 +851,15 @@ export function createBillingService({
       const row = yield* readSubscription(userId);
       if (row === undefined || !ENTITLED.has(row.status) || row.cancel_at !== null) return;
       yield* store(yield* paddle.cancelSubscription(row.subscription_id, 'next_billing_period'));
+    }),
+
+    confirmEnded: Effect.fn('BillingService.confirmEnded')(function* (userId: string) {
+      if (paddle === null) return false;
+      const row = yield* readSubscription(userId);
+      if (row === undefined) return false;
+      const subscription = yield* paddle.getSubscription(row.subscription_id);
+      yield* store(subscription);
+      return subscription.status === 'canceled';
     }),
 
     verify: (signature, body) =>

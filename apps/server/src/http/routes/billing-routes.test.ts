@@ -41,6 +41,7 @@ function makeApp(billing: Partial<BillingService>, allowed = true) {
     portal: unexpected,
     refund: unexpected,
     cancelAtPeriodEnd: unexpected,
+    confirmEnded: unexpected,
     verify: (signature, body) => verifyPaddleSignature(signature, body, SECRET),
     notify: unexpected,
     drainCancellations: unexpected,

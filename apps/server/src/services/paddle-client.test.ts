@@ -221,7 +221,7 @@ describe('Paddle client', () => {
         subscriptionId: 'sub_01hv8x',
         card: 'visa:4242:5/2031',
       },
-      adjustments: [{ action: 'refund', status: 'approved' }],
+      adjustments: [{ action: 'refund', status: 'approved', type: 'full' }],
     });
     expect(requests.at(-1)?.path).toBe('/transactions/txn_refunded?include=adjustment');
     const plain = await Effect.runPromise(client().getAdjustments('txn_plain'));

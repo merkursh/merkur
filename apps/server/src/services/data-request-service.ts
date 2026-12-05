@@ -29,29 +29,34 @@ import { type InfrastructureError, infrastructureError } from './errors';
  * An account taking its data elsewhere: the EU Data Act's switching
  * (Art. 23-25), for the hosted boxes Merkur runs.
  *
- * A request holds the account's data (`data-hold.ts`) and starts its
- * transitional period, at most 30 days. Maintenance saves each box's disk as
- * a final snapshot and prepares every snapshot as a compressed disk image on
- * its host, without starting any VM; each can be downloaded once it is ready.
- * The owner may extend the transition once, to any later date they choose
- * (Art. 25(5)); an operator who finds 30 days technically infeasible sets an
- * alternative of at most 7 months and the owner is told why
+ * A request is taken only while the account's plan runs: the contract is what
+ * a switch moves away from. It holds the account's data (`data-hold.ts`) and
+ * starts its transitional period, at most 30 days. Maintenance saves each
+ * box's disk as a final snapshot and prepares every snapshot as a compressed
+ * disk image on its host, without starting any VM; each can be downloaded once
+ * it is ready. The owner may extend the transition once, to any later date
+ * they choose (Art. 25(5)); an operator who finds 30 days technically
+ * infeasible sets an alternative of at most 7 months and the owner is told why
  * (`apps/server/scripts/data-request-infeasible.ts`, Art. 25(4)).
  *
- * The transition ends at its deadline, or sooner when the owner says they have
- * everything, which also ends the plan with its paid period (the contract ends
- * with a completed switch). Either way the 30-day retrieval period follows,
- * and the hold lasts until it ends. Then the prepared files and the snapshots
- * made for them are deleted, the plan ends with its paid period if it has not
- * already, and the request closes; the plan's own lapse erases the rest
- * (`billing-lapse.ts`). Deleting the account during a transfer is the owner's
- * instruction to erase it all sooner: the purge reads it (`auth-service.ts`).
+ * The service continues through the transition exactly as the plan pays for
+ * it, so the transition ends at its deadline, when the owner says they have
+ * everything (which also ends the plan with its paid period: the contract ends
+ * with a completed switch), or when the plan ends, whichever comes first. The
+ * 30-day retrieval period follows. Once every export is ready, an ended plan's
+ * boxes and snapshots are deleted as any ended plan's are
+ * (`billing-lapse.ts`), and only the exports remain until retrieval ends. Then
+ * they and the snapshots made for them are deleted, the plan ends with its
+ * paid period if it has not already, and the request closes. Deleting the
+ * account during a transfer is the owner's instruction to erase it all sooner:
+ * the purge reads it (`auth-service.ts`).
  *
- * Nothing here charges anything or gives anything: the service continues
- * exactly as the account pays for it.
+ * Nothing here charges anything or gives anything.
  */
 
 export type DataRequestErrorCode =
+  /** No plan runs: there is no contract to switch away from. */
+  | 'no_plan'
   | 'not_requested'
   | 'already_requested'
   | 'extension_used'
@@ -78,7 +83,7 @@ const OVERDUE_MS = 5 * 86_400_000;
 
 export interface DataRequestService {
   status(userId: string): Effect.Effect<DataRequestStatus, InfrastructureError>;
-  /** Starts a transfer: holds the data and cancels a scheduled account deletion. */
+  /** Starts a transfer while the account's plan runs: holds the data. */
   request(userId: string): Effect.Effect<DataRequestStatus, InfrastructureError | DataRequestError>;
   /** Extends the transition, once, to any later date the owner chooses. */
   extend(
@@ -188,20 +193,22 @@ export function createDataRequestService(
 
   const status = Effect.fn('DataRequestService.status')(function* (userId: string) {
     const row = yield* readRequest(userId);
+    // Read from the exports alone: an ended plan's snapshots are deleted once
+    // their exports are ready, and the exports stay until retrieval ends.
     const exports = yield* query('read-exports', () =>
       db
         .selectFrom('data_exports')
-        .innerJoin('box_snapshots', 'box_snapshots.id', 'data_exports.snapshot_id')
         .select([
-          'data_exports.id',
-          'data_exports.snapshot_id as snapshotId',
-          'box_snapshots.name',
-          'data_exports.bytes',
-          'data_exports.ready_at as readyAt',
-          'data_exports.failed',
+          'id',
+          'snapshot_id as snapshotId',
+          'name',
+          'bytes',
+          'ready_at as readyAt',
+          'failed',
         ])
-        .where('data_exports.user_id', '=', userId)
-        .orderBy('box_snapshots.created_at')
+        .where('user_id', '=', userId)
+        .orderBy('requested_at')
+        .orderBy('name')
         .execute(),
     );
     const items: DataExportItem[] = exports.map((item) => ({
@@ -245,10 +252,33 @@ export function createDataRequestService(
           // raced the deletion's revocation must not call off what the root
           // key signed. Only a sign-in does that.
           .where('deletion_scheduled_at', 'is', null)
+          // Checked in the statement that opens it: a plan Paddle ends
+          // meanwhile has `ended_at` set by then, and the request is refused.
+          .where(({ exists, selectFrom }) =>
+            exists(
+              selectFrom('subscriptions')
+                .select('subscriptions.user_id')
+                .where('subscriptions.user_id', '=', userId)
+                .where('subscriptions.ended_at', 'is', null),
+            ),
+          )
           .executeTakeFirst(),
       );
       if (Number(started.numUpdatedRows) !== 1) {
-        return yield* new DataRequestError({ code: 'already_requested' });
+        const row = yield* readRequest(userId);
+        const plan = yield* query('read-plan', () =>
+          db
+            .selectFrom('subscriptions')
+            .select('ended_at')
+            .where('user_id', '=', userId)
+            .executeTakeFirst(),
+        );
+        return yield* new DataRequestError({
+          code:
+            row.data_requested_at === null && (plan === undefined || plan.ended_at !== null)
+              ? 'no_plan'
+              : 'already_requested',
+        });
       }
       return yield* status(userId);
     }),
@@ -342,10 +372,9 @@ export function createDataRequestService(
       const row = yield* query('read-download', () =>
         db
           .selectFrom('data_exports')
-          .innerJoin('box_snapshots', 'box_snapshots.id', 'data_exports.snapshot_id')
-          .select(['data_exports.host_id as hostId', 'box_snapshots.name', 'data_exports.ready_at'])
-          .where('data_exports.id', '=', exportId)
-          .where('data_exports.user_id', '=', userId)
+          .select(['host_id as hostId', 'name', 'ready_at'])
+          .where('id', '=', exportId)
+          .where('user_id', '=', userId)
           .executeTakeFirst(),
       );
       if (row?.ready_at == null) return yield* new DataExportNotFoundError({ exportId });
@@ -377,7 +406,7 @@ export function createDataRequestService(
               .execute(),
             db
               .selectFrom('box_snapshots')
-              .select(['id', 'name', 'box_size', 'bytes', 'created_at', 'final', 'archived_at'])
+              .select(['id', 'name', 'box_size', 'bytes', 'created_at', 'final'])
               .where('user_id', '=', userId)
               .where('box_size', 'is not', null)
               .orderBy('created_at')
@@ -428,7 +457,6 @@ export function createDataRequestService(
           bytes: snapshot.bytes,
           createdAt: snapshot.created_at,
           final: snapshot.final === 1,
-          inStoreOnly: snapshot.archived_at !== null,
         })),
         keyboardSettings: keyboard?.settings_json ?? null,
         plan:
@@ -482,13 +510,15 @@ export function maintainDataRequestsEffect(
     const open = yield* passQuery('list-open', () =>
       pass.db
         .selectFrom('users')
+        .leftJoin('subscriptions', 'subscriptions.user_id', 'users.id')
         .select([
-          'id',
-          'data_requested_at as requestedAt',
-          'transition_ends_at as transitionEndsAt',
-          'retrieval_ends_at as retrievalEndsAt',
+          'users.id',
+          'users.data_requested_at as requestedAt',
+          'users.transition_ends_at as transitionEndsAt',
+          'users.retrieval_ends_at as retrievalEndsAt',
+          'subscriptions.ended_at as planEndedAt',
         ])
-        .where('data_requested_at', 'is not', null)
+        .where('users.data_requested_at', 'is not', null)
         .select((eb) => heldSql(eb.ref('users.id'), pass.now).as('held'))
         .execute(),
     );
@@ -521,11 +551,16 @@ const passQuery = <A>(operation: string, run: () => Promise<A>) =>
   Effect.tryPromise({ try: run, catch: infrastructureError('data-request', operation) });
 
 /**
- * The hold ended: the plan ends with its paid period, then the files and the
- * snapshots made for them go; the plan's lapse erases the rest. A plan Paddle
- * would not end keeps the request open, so the next pass asks again.
+ * The retrieval period ended: the files go at once, whatever Paddle answers,
+ * and the snapshots made for them expire (`billing-lapse.ts`). Then the plan
+ * ends with its paid period, and the request closes. A plan Paddle would not
+ * end keeps the request open, so the next pass asks again; the files are not
+ * kept for it.
  */
 const closeRequest = Effect.fnUntraced(function* (pass: RequestPass, userId: string) {
+  yield* passQuery('queue-exports', () =>
+    pass.db.transaction().execute((trx) => queueExportRemovals(trx, userId, pass.now)),
+  );
   const ended = yield* pass.billing.cancelAtPeriodEnd(userId).pipe(
     Effect.as(true),
     Effect.catch((error) =>
@@ -538,7 +573,6 @@ const closeRequest = Effect.fnUntraced(function* (pass: RequestPass, userId: str
   if (!ended) return;
   yield* passQuery('close', () =>
     pass.db.transaction().execute(async (trx) => {
-      await queueExportRemovals(trx, userId, pass.now);
       await trx
         .updateTable('users')
         .set({
@@ -559,8 +593,9 @@ const closeRequest = Effect.fnUntraced(function* (pass: RequestPass, userId: str
 
 /**
  * Each box's disk, saved once for this request. The snapshot exists only for
- * the export: it expires as soon as nothing holds it. Answers how many boxes
- * this pass found unsaved.
+ * the export: it expires as soon as nothing holds it. A box its ended plan
+ * gave up was saved before it was (`sourcesHeldSql`) and is not saved again.
+ * Answers how many boxes this pass found unsaved.
  */
 const saveBoxes = Effect.fnUntraced(function* (
   pass: RequestPass,
@@ -580,6 +615,16 @@ const saveBoxes = Effect.fnUntraced(function* (
               .whereRef('box_snapshots.source_box_id', '=', 'boxes.id')
               .where('box_snapshots.final', '=', 1)
               .where('box_snapshots.created_at', '>=', requestedAt),
+          ),
+        ),
+      )
+      .where(({ exists, not, selectFrom }) =>
+        not(
+          exists(
+            selectFrom('box_removals')
+              .select('box_removals.box_id')
+              .whereRef('box_removals.box_id', '=', 'boxes.id')
+              .where('box_removals.reason', '=', 'lapse'),
           ),
         ),
       )
@@ -612,6 +657,7 @@ const saveBoxes = Effect.fnUntraced(function* (
 /** One snapshot of the account and its export, if it has one yet. */
 interface ExportRow {
   readonly snapshotId: string;
+  readonly name: string;
   readonly hostId: string;
   readonly base: string | null;
   readonly storedAt: number | null;
@@ -630,6 +676,7 @@ const prepareExports = Effect.fnUntraced(function* (pass: RequestPass, userId: s
       .leftJoin('data_exports', 'data_exports.snapshot_id', 'box_snapshots.id')
       .select([
         'box_snapshots.id as snapshotId',
+        'box_snapshots.name',
         'box_snapshots.host_id as hostId',
         'box_snapshots.base_guid as base',
         'box_snapshots.stored_at as storedAt',
@@ -670,6 +717,7 @@ const followExport = Effect.fnUntraced(function* (
           id,
           user_id: userId,
           snapshot_id: snapshot.snapshotId,
+          name: snapshot.name,
           host_id: snapshot.hostId,
           requested_at: pass.now,
         })
@@ -717,7 +765,9 @@ const followExport = Effect.fnUntraced(function* (
 
 /**
  * The transition runs to its deadline, ready or not, so the owner keeps their
- * extension until then; the retrieval period follows it. A request older than
+ * extension until then, unless the plan ends first: the service continues
+ * through the transition only as the plan pays for it, so its end ends the
+ * transition. The retrieval period follows either way. A request older than
  * five days with anything not ready is logged for Axiom's
  * `data_request_overdue` monitor, which pages the operator.
  */
@@ -728,22 +778,27 @@ const advanceTransition = Effect.fnUntraced(function* (
     readonly requestedAt: number;
     readonly transitionEndsAt: number | null;
     readonly retrievalEndsAt: number | null;
+    readonly planEndedAt: number | null;
   },
   ready: boolean,
 ) {
-  const deadline = request.transitionEndsAt;
   if (!ready && pass.now - request.requestedAt >= OVERDUE_MS) {
     yield* logWithLoggerEffect(pass.logger, 'error', 'data_request_overdue', {
       userId: request.id,
       requestedAt: request.requestedAt,
-      transitionEndsAt: deadline,
+      transitionEndsAt: request.transitionEndsAt,
     });
   }
-  if (request.retrievalEndsAt !== null || deadline === null || deadline > pass.now) return;
+  if (request.retrievalEndsAt !== null || request.transitionEndsAt === null) return;
+  const ends =
+    request.planEndedAt === null
+      ? request.transitionEndsAt
+      : Math.min(request.transitionEndsAt, request.planEndedAt);
+  if (ends > pass.now) return;
   yield* passQuery('end-transition', () =>
     pass.db
       .updateTable('users')
-      .set({ retrieval_ends_at: deadline + RETRIEVAL_MS })
+      .set({ transition_ends_at: ends, retrieval_ends_at: ends + RETRIEVAL_MS })
       .where('id', '=', request.id)
       .where('retrieval_ends_at', 'is', null)
       .execute(),

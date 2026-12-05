@@ -37,6 +37,7 @@ const REQUEST_STATUS: Readonly<
     typeof STATUS_BAD_REQUEST | typeof STATUS_NOT_FOUND | typeof STATUS_CONFLICT
   >
 > = {
+  no_plan: STATUS_CONFLICT,
   not_requested: STATUS_NOT_FOUND,
   already_requested: STATUS_CONFLICT,
   extension_used: STATUS_CONFLICT,

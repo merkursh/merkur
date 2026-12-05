@@ -10,6 +10,7 @@ import {
   fetchDataRequest,
   startDataRequest,
 } from '../api';
+import { isApiError } from '../lib/api-error';
 import { readForAccount, screenLifetime } from '../lib/skeleton-hold';
 import type { BoxSnapshotsSource } from './box-snapshots';
 
@@ -29,8 +30,11 @@ export interface DataRequest {
   /** The transfer, as an async read: under `<Loading>` until it first lands. */
   readonly status: Accessor<DataRequestStatus>;
   refresh(): void;
-  /** Opens a transfer; resolves whether the server took it. */
-  start(): Promise<boolean>;
+  /**
+   * Opens a transfer; resolves `started`, `no_plan` when the account has no
+   * running plan to transfer from, or `failed`.
+   */
+  start(): Promise<'started' | 'no_plan' | 'failed'>;
   /** Extends the transition, once, to `until`; resolves whether the server took it. */
   extend(until: number): Promise<boolean>;
   /** Tells the server the switch is done, which ends the plan; resolves whether it took it. */
@@ -62,33 +66,42 @@ export function createDataRequest(source: () => BoxSnapshotsSource): DataRequest
     ),
   };
 
-  /** Runs one change and shows the server's answer; resolves whether it was taken. */
+  /**
+   * Runs one change and shows the server's answer; resolves null when it was
+   * taken, else the code the server refused it with (`request_failed` when it
+   * gave none).
+   */
   const change = async (
     event: string,
     request: (token: string, signal: AbortSignal) => Promise<DataRequestStatus>,
-  ): Promise<boolean> => {
+  ): Promise<string | null> => {
     try {
       const next = await source().authorize(lifetime.signal, (token) =>
         request(token, lifetime.signal),
       );
       setStatus(next);
       refresh(status);
-      return true;
+      return null;
     } catch (error) {
       logger.warn(event, { error: String(error) });
-      return false;
+      return isApiError(error) ? error.code : 'request_failed';
     }
   };
 
   return {
     status,
     refresh: () => refresh(status),
-    start: () => change('data_request_failed', startDataRequest),
-    extend: (until) =>
-      change('data_request_extend_failed', (token, signal) =>
+    async start() {
+      const refusal = await change('data_request_failed', startDataRequest);
+      if (refusal === null) return 'started';
+      return refusal === 'no_plan' ? 'no_plan' : 'failed';
+    },
+    extend: async (until) =>
+      (await change('data_request_extend_failed', (token, signal) =>
         extendDataRequest(token, until, signal),
-      ),
-    complete: () => change('data_request_complete_failed', completeDataRequest),
+      )) === null,
+    complete: async () =>
+      (await change('data_request_complete_failed', completeDataRequest)) === null,
     async link(exportId) {
       try {
         return await source().authorize(lifetime.signal, (token) =>

@@ -12,9 +12,11 @@ import { type InfrastructureError, infrastructureError } from './errors';
  * claim approval for machines, the box insert for pools), so two requests
  * racing at a limit cannot both pass a count taken before either wrote. A
  * subscription entitles while Paddle reports it `active` or `past_due`: a
- * failed renewal keeps the plan through Paddle's retries, and anything else
- * (cancelled, paused) is the free plan. Pools are counted in half pools, the
- * size of a Small box. A privileged account (`users.privileged_at`) has no
+ * failed renewal keeps the plan's machines through Paddle's retries, and
+ * anything else (cancelled, paused) is the free plan. Its pools are held only
+ * while it is `active`: an unpaid renewal stops the boxes (`billing-lapse.ts`)
+ * until Paddle collects, and deletes nothing. Pools are counted in half pools,
+ * the size of a Small box. A privileged account (`users.privileged_at`) has no
  * limit of either kind and is decided by the caller.
  */
 
@@ -42,12 +44,12 @@ export function machineLimitSql(userId: Account) {
     ELSE ${PLAN_MACHINES.free} END)`;
 }
 
-/** Half pools the account holds: Ultra's one, plus its extra pools. */
+/** Half pools the account holds: Ultra's one, plus its extra pools, while it is paid. */
 export function poolHalvesSql(userId: Account) {
   return sql<number>`coalesce((SELECT 2 * (1 + own_pools.extra_pools)
     FROM subscriptions AS own_pools
     WHERE own_pools.user_id = ${userId} AND own_pools.plan = 'ultra'
-      AND own_pools.status IN ${ENTITLED}), 0)`;
+      AND own_pools.status = 'active'), 0)`;
 }
 
 /** Half pools the account's boxes take, those being created included. */
@@ -112,8 +114,8 @@ export function requireBoxRoom(
 
 /**
  * Refuses an account whose boxes no longer all fit its pools: a plan that
- * lapsed, or one moved below what its boxes take. Starting a stopped box is
- * refused then, so a lapsed account's boxes stay stopped.
+ * ended or is unpaid, or one moved below what its boxes take. Starting a
+ * stopped box is refused then, so such an account's boxes stay stopped.
  */
 export function requireBoxesFit(
   db: Kysely<DatabaseSchema>,
