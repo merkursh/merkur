@@ -46,6 +46,7 @@ describe('schema migration', () => {
         'keyboard_settings',
         'link_tokens',
         'notification_outbox',
+        'price_reductions',
         'push_subscriptions',
         'refresh_tokens',
         'rybbit_erasures',

@@ -19,6 +19,8 @@ const IMPORT_SPECIFIER_PATTERN =
   /(?:import|export)\s+(?:type\s+)?(?:[^'"()]*?\s+from\s+)?['"]([^'"]+)['"]|import\(\s*['"]([^'"]+)['"]\s*\)/g;
 const COMMAND_SOURCE_PATH_PATTERN = /(?:scripts|spikes)\/[A-Za-z0-9_./-]+\.ts/g;
 const LOCAL_SOURCE_PATH_PATTERN = /['"`](\.{1,2}\/[A-Za-z0-9_./-]+\.tsx?)['"`]/g;
+// A shell script under `scripts/` that builds or runs a source file names it by its path.
+const SHELL_SOURCE_PATH_PATTERN = /\b(?:apps|packages|scripts|spikes)\/[A-Za-z0-9_./-]+\.tsx?/g;
 // A `bun_binary` launches its `entry`; no package script names that file.
 const BAZEL_ENTRY_POINT_PATTERN = /\bentry = "(?:\/\/([A-Za-z0-9_./-]*):)?([A-Za-z0-9_./-]+\.ts)"/g;
 
@@ -173,6 +175,13 @@ async function readCommandEntrypoints(sourceFileSet: ReadonlySet<string>): Promi
         const sourcePath = match[0];
         if (sourceFileSet.has(sourcePath)) entrypoints.add(sourcePath);
       }
+    }
+  }
+  for (const entry of await readdir('scripts', { withFileTypes: true })) {
+    if (!entry.isFile() || !entry.name.endsWith('.sh')) continue;
+    const content = await Bun.file(path.join('scripts', entry.name)).text();
+    for (const match of content.matchAll(SHELL_SOURCE_PATH_PATTERN)) {
+      if (sourceFileSet.has(match[0])) entrypoints.add(match[0]);
     }
   }
   for (const buildPath of await discoverBuildFiles()) {

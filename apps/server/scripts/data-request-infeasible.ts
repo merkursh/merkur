@@ -22,7 +22,7 @@ import { DateTime, Effect, Redacted } from 'effect';
 import { createDatabase } from '../src/db/client';
 import { setInfeasibleTransition } from '../src/services/data-request-service';
 import { createResendMailSender } from '../src/services/mail-sender';
-import { parseOptions, required } from './script-options';
+import { accountId, parseOptions, required } from './script-options';
 
 if (import.meta.main) {
   const options = parseOptions(process.argv.slice(2));
@@ -49,13 +49,7 @@ if (import.meta.main) {
   );
   const db = createDatabase(url, process.env.DB_AUTH_TOKEN);
   try {
-    const account = await db
-      .selectFrom('users')
-      .select('id')
-      .where('username', '=', username)
-      .executeTakeFirst();
-    if (account?.id == null) throw new Error(`no account is named ${JSON.stringify(username)}`);
-    const userId = account.id;
+    const userId = await accountId(db, username);
     // The owner's own extension may already end later, and is never shortened.
     const set = await Effect.runPromise(setInfeasibleTransition(db, userId, until, reason));
     const ends = DateTime.formatIsoDateUtc(DateTime.makeUnsafe(set.until));

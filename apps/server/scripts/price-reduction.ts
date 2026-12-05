@@ -25,7 +25,7 @@ import { Effect, Redacted } from 'effect';
 import { createDatabase } from '../src/db/client';
 import { createPaddleClient } from '../src/services/paddle-client';
 import { grantPriceReduction, recordPriceReduction } from '../src/services/price-reduction';
-import { parseOptions, required } from './script-options';
+import { accountId, parseOptions, required } from './script-options';
 
 if (import.meta.main) {
   const options = parseOptions(process.argv.slice(2));
@@ -41,13 +41,7 @@ if (import.meta.main) {
   const paddle = createPaddleClient({ apiOrigin, apiKey: Redacted.make(apiKey) });
   const db = createDatabase(url, process.env.DB_AUTH_TOKEN);
   try {
-    const account = await db
-      .selectFrom('users')
-      .select('id')
-      .where('username', '=', username)
-      .executeTakeFirst();
-    if (account?.id == null) throw new Error(`no account is named ${JSON.stringify(username)}`);
-    const userId = account.id;
+    const userId = await accountId(db, username);
     const adjustmentId = options.get('adjustment');
     if (adjustmentId !== undefined) {
       await Effect.runPromise(
