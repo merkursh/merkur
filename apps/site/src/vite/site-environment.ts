@@ -8,13 +8,10 @@
  *   URLs); production unless set.
  * - `MERKUR_SITE_API_ORIGIN`: where the app is served (sign-up, sign-in, the
  *   checkout page's token, the installer); production unless set.
- * - `MERKUR_SITE_RYBBIT_SITE_ID`: the Rybbit site id, required: a wrong one
- *   sends every visit to someone else's site.
  */
 export interface SiteEnvironment {
   readonly siteOrigin: string;
   readonly appOrigin: string;
-  readonly rybbitSiteId: string;
 }
 
 type Environment = Readonly<Record<string, string | undefined>>;
@@ -42,15 +39,8 @@ export function readSiteApiOrigin(env: Environment): string {
 }
 
 export function readSiteEnvironment(env: Environment): SiteEnvironment {
-  const rybbitSiteId = env.MERKUR_SITE_RYBBIT_SITE_ID ?? '';
-  if (!/^[A-Za-z0-9_-]+$/.test(rybbitSiteId)) {
-    throw new Error(
-      'MERKUR_SITE_RYBBIT_SITE_ID is required: the Rybbit site id, letters, digits, - or _',
-    );
-  }
   return {
     siteOrigin: origin('MERKUR_SITE_ORIGIN', env.MERKUR_SITE_ORIGIN ?? 'https://merkur.sh'),
     appOrigin: readSiteApiOrigin(env),
-    rybbitSiteId,
   };
 }

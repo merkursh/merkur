@@ -104,10 +104,9 @@ describe('site-manifest.json', () => {
     write('healthz', '');
     expect(() => buildSiteManifest(dist, ROUTES)).toThrow('no content type for healthz');
     rmSync(join(dist, 'healthz'));
-    write('analytics/script.js', '');
-    expect(() => buildSiteManifest(dist, ROUTES)).toThrow(
-      '/analytics/script.js is reserved for the server',
-    );
+    // The site's links out.
+    write('go/app.js', '');
+    expect(() => buildSiteManifest(dist, ROUTES)).toThrow('/go/app.js is reserved for the server');
   });
 
   test('a page the CSP would break, a missing page or an unlisted kind of file stops the build', () => {

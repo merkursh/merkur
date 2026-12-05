@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-rybbit-site="[[rybbit.siteId]]">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -39,8 +39,8 @@
     <h1 id="hero-h" class="h-hero">Your terminal,<br class="wide-only"> <span class="nw">in a <span class="serif-i">browser tab.</span></span></h1>
     <p class="hero-deck">Sessions that survive sleep, flaky <span class="nw">Wi-Fi</span> and switching devices.<span class="wide-only"> Leave Claude Code running at home and pick it up from your phone.</span></p>
     <div class="hero-actions">
-      <a class="btn-site btn-site-primary" href="[[app.origin]]/" data-rybbit-event="cta_start_free" data-rybbit-prop-section="hero">Start free</a>
-      <a class="btn-site btn-site-quiet wide-only" href="#phone" data-rybbit-event="cta_how_it_works">How it works</a>
+      <a class="btn-site btn-site-primary" href="/go/app?from=hero">Start free</a>
+      <a class="btn-site btn-site-quiet wide-only" href="#phone">How it works</a>
     </div>
     <p class="hero-note">Free for [[limit.value]] machines · macOS and Linux</p>
   </section>
@@ -356,7 +356,7 @@
         <h2 id="boxes-h" class="boxes-h serif">A machine for your agents, with a seat for you.</h2>
         <p class="boxes-deck">Hosted Linux boxes <span class="wide-only">that open </span>in the same tab as your own machines. Their room is reserved for you, running or stopped<span class="wide-only">, and a snapshot keeps one for the next</span>.</p>
         <div class="boxes-actions">
-          <a class="btn-site btn-site-primary" href="#pricing" data-rybbit-event="cta_boxes_pricing">See pricing</a>
+          <a class="btn-site btn-site-primary" href="#pricing">See pricing</a>
         </div>
       </div>
       <div class="boxes-art">
@@ -382,7 +382,7 @@
           <li>End-to-end encrypted sessions</li>
           <li>The direct path, the relay and the phone keys</li>
         </ul>
-        <a class="btn-site btn-site-quiet plan-cta" href="[[app.origin]]/" data-rybbit-event="cta_plan" data-rybbit-prop-plan="free">Start free</a>
+        <a class="btn-site btn-site-quiet plan-cta" href="/go/app?from=plan-free">Start free</a>
       </article>
       <article class="tile plan" aria-labelledby="plan-pro-h">
         <h3 id="plan-pro-h" class="plan-name">Pro</h3>
@@ -392,7 +392,7 @@
           <li><strong>[[plan.pro.machines]]</strong> of your own machines</li>
           <li>Everything in Free</li>
         </ul>
-        <a class="btn-site btn-site-quiet plan-cta" href="[[app.origin]]/" data-rybbit-event="cta_plan" data-rybbit-prop-plan="pro">Choose Pro</a>
+        <a class="btn-site btn-site-quiet plan-cta" href="/go/app?from=plan-pro">Choose Pro</a>
       </article>
       <article class="tile plan plan-ultra" aria-labelledby="plan-ultra-h">
         <p class="plan-tag">Boxes included</p>
@@ -405,7 +405,7 @@
           <li>A Standard box in it, or two Small ones</li>
           <li>[[plan.snapshots]]</li>
         </ul>
-        <a class="btn-site btn-site-primary plan-cta" href="[[app.origin]]/" data-rybbit-event="cta_plan" data-rybbit-prop-plan="ultra">Choose Ultra</a>
+        <a class="btn-site btn-site-primary plan-cta" href="/go/app?from=plan-ultra">Choose Ultra</a>
       </article>
     </div>
     <div class="plans-foot" data-reveal>
@@ -472,14 +472,14 @@
         </div>
       </div>
       <div class="sec3-tabs" role="tablist" aria-label="How Merkur keeps sessions private">
-        <button type="button" id="sec-tab-0" class="sec3-tab" role="tab" aria-selected="true" aria-controls="sec-pane-0" data-sec-tab="0" data-rybbit-event="security_tab" data-rybbit-prop-tab="encrypted"><span class="sec3-bar"><span data-sec-bar></span></span><span class="sec3-title"><span class="wide-only">End-to-end encrypted</span><span class="narrow-only">Encrypted</span></span><span class="sec3-text">Sealed in your browser, opened only on your machine. Every connection starts with a fresh ML-KEM-1024 exchange.</span><span class="sec3-tech">ML-KEM-1024 · X25519 · ChaCha20-Poly1305</span></button>
-        <button type="button" id="sec-tab-1" class="sec3-tab" role="tab" aria-selected="false" tabindex="-1" aria-controls="sec-pane-1" data-sec-tab="1" data-rybbit-event="security_tab" data-rybbit-prop-tab="hardware"><span class="sec3-bar"><span data-sec-bar></span></span><span class="sec3-title"><span class="wide-only">Machine keys in hardware</span><span class="narrow-only">Hardware</span></span><span class="sec3-text">Your machine's identity is held by its Secure Enclave or TPM 2.0. A copied disk isn't the machine.</span><span class="sec3-tech">Secure Enclave · TPM 2.0 · ML-DSA-87</span></button>
-        <button type="button" id="sec-tab-2" class="sec3-tab" role="tab" aria-selected="false" tabindex="-1" aria-controls="sec-pane-2" data-sec-tab="2" data-rybbit-event="security_tab" data-rybbit-prop-tab="server"><span class="sec3-bar"><span data-sec-bar></span></span><span class="sec3-title"><span class="wide-only">A server that can't look</span><span class="narrow-only">Server</span></span><span class="sec3-text">merkur.sh signs you in with OPAQUE, issues a short-lived ticket and steps aside.</span><span class="sec3-tech">OPAQUE · ML-DSA-87 tickets</span></button>
+        <button type="button" id="sec-tab-0" class="sec3-tab" role="tab" aria-selected="true" aria-controls="sec-pane-0" data-sec-tab="0"><span class="sec3-bar"><span data-sec-bar></span></span><span class="sec3-title"><span class="wide-only">End-to-end encrypted</span><span class="narrow-only">Encrypted</span></span><span class="sec3-text">Sealed in your browser, opened only on your machine. Every connection starts with a fresh ML-KEM-1024 exchange.</span><span class="sec3-tech">ML-KEM-1024 · X25519 · ChaCha20-Poly1305</span></button>
+        <button type="button" id="sec-tab-1" class="sec3-tab" role="tab" aria-selected="false" tabindex="-1" aria-controls="sec-pane-1" data-sec-tab="1"><span class="sec3-bar"><span data-sec-bar></span></span><span class="sec3-title"><span class="wide-only">Machine keys in hardware</span><span class="narrow-only">Hardware</span></span><span class="sec3-text">Your machine's identity is held by its Secure Enclave or TPM 2.0. A copied disk isn't the machine.</span><span class="sec3-tech">Secure Enclave · TPM 2.0 · ML-DSA-87</span></button>
+        <button type="button" id="sec-tab-2" class="sec3-tab" role="tab" aria-selected="false" tabindex="-1" aria-controls="sec-pane-2" data-sec-tab="2"><span class="sec3-bar"><span data-sec-bar></span></span><span class="sec3-title"><span class="wide-only">A server that can't look</span><span class="narrow-only">Server</span></span><span class="sec3-text">merkur.sh signs you in with OPAQUE, issues a short-lived ticket and steps aside.</span><span class="sec3-tech">OPAQUE · ML-DSA-87 tickets</span></button>
       </div>
     </div>
     <div class="sec-also" data-reveal>
       <p>Also: signed updates that refuse downgrades, and image decoding in a sandbox.</p>
-      <a class="sec-more" href="/security" data-rybbit-event="cta_security_model">Security model <span class="tg" aria-hidden="true">→</span></a>
+      <a class="sec-more" href="/security">Security model <span class="tg" aria-hidden="true">→</span></a>
     </div>
   </section>
 
@@ -491,7 +491,7 @@
         <h2 id="source-h" class="h-source">Open source. <span class="serif-i">Read every line.</span></h2>
         <p class="source-deck">The daemon, the relay, the crypto and the renderer<span class="wide-only"> live</span><span class="narrow-only">,</span> in one public repo.<span class="wide-only"> Audit what runs on your machine, or build it yourself.</span></p>
         <div class="source-actions">
-          <a class="btn-site btn-site-light" href="https://github.com/merkursh/merkur" data-rybbit-event="cta_github" data-rybbit-prop-section="source"><span class="tool-mark tool-github" aria-hidden="true"></span>View on GitHub</a>
+          <a class="btn-site btn-site-light" href="/go/github?from=source"><span class="tool-mark tool-github" aria-hidden="true"></span>View on GitHub</a>
           <span class="cmd wide-only"><span class="cmd-sigil">$</span>git clone github.com/merkursh/merkur</span>
         </div>
       </div>
@@ -534,8 +534,8 @@
       <h2 id="closing-h" class="h-closing">Open your <span class="serif-i">first machine.</span></h2>
       <p class="closing-deck">One command on your Mac or Linux box. Free for [[limit.word]].</p>
       <div class="closing-actions">
-        <a class="btn-site btn-site-primary" href="[[app.origin]]/" data-rybbit-event="cta_start_free" data-rybbit-prop-section="closing">Start free</a>
-        <span class="cmd cmd-copy wide-only"><span class="cmd-sigil">$</span><span data-copy-text>curl -fsSL [[app.origin]]/install | sh</span><button type="button" class="cmd-button" aria-label="Copy install command" data-copy data-rybbit-event="cta_install_copy">Copy</button></span>
+        <a class="btn-site btn-site-primary" href="/go/app?from=closing">Start free</a>
+        <span class="cmd cmd-copy wide-only"><span class="cmd-sigil">$</span><span data-copy-text>curl -fsSL [[app.origin]]/install | sh</span><button type="button" class="cmd-button" aria-label="Copy install command" data-copy>Copy</button></span>
         <p class="unseen" role="status" data-copy-status></p>
       </div>
     </div>

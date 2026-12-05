@@ -59,7 +59,7 @@ describe('parseSiteManifest', () => {
       'the speculation rules’ path',
       manifest({ files: [file({ path: '/speculation-rules.json' })] }),
     ],
-    ['a proxied path', manifest({ files: [file({ path: '/analytics/script.js' })] })],
+    ['a link out', manifest({ files: [file({ path: '/go/app' })] })],
     ['a file shadowing a route', manifest({ files: [file({ path: '/security' })] })],
     ['a path served twice', manifest({ files: [file({}), file({ file: 'fonts/Other.woff2' })] })],
     ['a parent-directory file', manifest({ files: [file({ file: '../secrets.txt' })] })],

@@ -6,9 +6,8 @@
 #
 # The website is reached only through Cloudflare. Its names answer only
 # Cloudflare's ranges (CLOUDFLARE_RANGES, OpenTofu's `cloudflare_ranges`
-# output), with the zone's Origin CA certificate, and
-# Caddy extends X-Forwarded-For only for those peers, so the site's
-# TRUSTED_PROXY_HOPS=2 reads the visitor's address.
+# output), with the zone's Origin CA certificate. The site reads no visitor's
+# address; Caddy extends X-Forwarded-For only for those peers.
 
 app.merkur.sh {
 	reverse_proxy 127.0.0.1:3000

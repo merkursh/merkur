@@ -62,7 +62,6 @@ jobs:
     env:
       SITE_ORIGIN: ${{ vars.MERKUR_SITE_ORIGIN }}
       SITE_API_ORIGIN: ${{ vars.MERKUR_SERVER_ORIGIN }}
-      SITE_RYBBIT_SITE_ID: ${{ vars.MERKUR_SITE_RYBBIT_SITE_ID }}
       CLOUDFLARE_ZONE_ID: ${{ vars.CLOUDFLARE_ZONE_ID }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -78,7 +77,6 @@ jobs:
           test -n "$CLOUDFLARE_ZONE_ID"
           test -n "$SITE_ORIGIN"
           test -n "$SITE_API_ORIGIN"
-          test -n "$SITE_RYBBIT_SITE_ID"
           test "$HAS_SITE_DEPLOY_KEY" = true
           test "$HAS_PURGE_TOKEN" = true
           conclusion=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$DEPLOY_SHA" \
@@ -92,7 +90,6 @@ jobs:
           identity=(
             "--//tools/bazel/release:site_origin=$SITE_ORIGIN"
             "--//tools/bazel/release:site_api_origin=$SITE_API_ORIGIN"
-            "--//tools/bazel/release:site_rybbit_site_id=$SITE_RYBBIT_SITE_ID"
           )
           bazel build --config=release "${identity[@]}" //tools/bazel/release:site
           mkdir site-deployment
@@ -102,8 +99,7 @@ jobs:
           # A header's value; names compare without case (HTTP/1.1 here, HTTP/2 live).
           header() { tr -d '\r' < "$2" | grep -i "^$1:" | head -n 1 | sed 's/^[^:]*:[[:space:]]*//'; }
           test -x site-deployment/site-server
-          PORT=18080 RYBBIT_HOST=http://127.0.0.1:3001 TRUSTED_PROXY_HOPS=2 \
-            site-deployment/site-server site-deployment/dist > "$RUNNER_TEMP/site-server.log" 2>&1 &
+          PORT=18080 site-deployment/site-server site-deployment/dist > "$RUNNER_TEMP/site-server.log" 2>&1 &
           server_pid=$!
           # A server that refuses its build says why in its log.
           if ! curl --fail --silent --show-error --retry 50 --retry-delay 0 --retry-connrefused \

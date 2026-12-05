@@ -19,7 +19,6 @@ package_files()
     ("commit", ""),
     ("site_origin", ""),
     ("site_api_origin", ""),
-    ("site_rybbit_site_id", ""),
     ("release_public_key", ""),
     ("public_origin", ""),
     ("opaque_pin", ""),
@@ -210,7 +209,6 @@ bun_compile(
     settings = {
         ":site_api_origin": "MERKUR_SITE_API_ORIGIN",
         ":site_origin": "MERKUR_SITE_ORIGIN",
-        ":site_rybbit_site_id": "MERKUR_SITE_RYBBIT_SITE_ID",
     },
     tags = _RELEASE,
     target_compatible_with = [

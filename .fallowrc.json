@@ -18,6 +18,7 @@
     "apps/site/fixtures/blog/posts/*/figures/*.tsx",
     "apps/site/fixtures/blog/posts/*/figures/*.test.ts",
     "apps/site/server/index.ts",
+    "apps/site/edge/worker.ts",
     "apps/site/server/build.ts",
     "apps/site/server/*.test.ts",
     "apps/site/scripts/*.ts",
@@ -94,6 +95,10 @@
     },
     {
       "file": "apps/site/uno.config.ts",
+      "exports": ["default"]
+    },
+    {
+      "file": "apps/site/edge/worker.ts",
       "exports": ["default"]
     },
     {

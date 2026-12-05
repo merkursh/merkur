@@ -46,11 +46,7 @@ describe('compiled executable', () => {
     const port = closedPort();
     const child = Bun.spawn([executable, fixture.distDirectory], {
       // No MERKUR_SITE_API_ORIGIN here: the executable carries it.
-      env: {
-        PORT: String(port),
-        RYBBIT_HOST: 'https://app.rybbit.io',
-        TRUSTED_PROXY_HOPS: '1',
-      },
+      env: { PORT: String(port) },
       stdout: 'pipe',
       stderr: 'inherit',
     });

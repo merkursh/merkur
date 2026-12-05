@@ -5,9 +5,9 @@
  *
  *   bun run scripts/build-site-deployment.ts <absolute output directory>
  *
- * The pages and the server are built against `MERKUR_SITE_ORIGIN`, `MERKUR_SITE_API_ORIGIN`
- * and `MERKUR_SITE_RYBBIT_SITE_ID`; none has a default, so a build that does not name them fails
- * here, not in a visitor's browser.
+ * The pages and the server are built against `MERKUR_SITE_ORIGIN` and `MERKUR_SITE_API_ORIGIN`;
+ * neither has a default here, so a build that does not name them fails here, not in a visitor's
+ * browser.
  */
 
 import { cpSync } from 'node:fs';
@@ -20,7 +20,7 @@ if (import.meta.main) {
   const output = outputArgument(
     'bun run scripts/build-site-deployment.ts <absolute output directory>',
   );
-  for (const name of ['MERKUR_SITE_ORIGIN', 'MERKUR_SITE_API_ORIGIN', 'MERKUR_SITE_RYBBIT_SITE_ID'])
+  for (const name of ['MERKUR_SITE_ORIGIN', 'MERKUR_SITE_API_ORIGIN'])
     if ((process.env[name] ?? '') === '') throw new Error(`${name} is required`);
   const build = Bun.spawn([process.execPath, '--bun', 'run', 'build:site'], {
     cwd: ROOT,

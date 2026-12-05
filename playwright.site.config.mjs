@@ -1,17 +1,14 @@
 // Playwright config for merkur.sh: the built site served by its compiled
-// static server, with a fake Rybbit upstream behind `/analytics/*`
-// (tests/e2e/start-site.ts). Run it through `bun run test:e2e:site`, which
+// static server (tests/e2e/start-site.ts). Run it through `bun run test:e2e:site`, which
 // builds the site and the server first.
 import { defineConfig } from '@playwright/test';
 
 const port = Number(process.env.PW_SITE_PORT ?? 24_361);
-const rybbitPort = Number(process.env.PW_SITE_RYBBIT_PORT ?? port + 1);
 const origin = `http://127.0.0.1:${port}`;
 const softwareGpu = process.env.PW_E2E_GPU === 'swiftshader';
 if (process.env.PW_E2E_GPU !== undefined && !softwareGpu) {
   throw new Error('PW_E2E_GPU must be swiftshader or unset for hardware');
 }
-process.env.PW_SITE_RYBBIT_PORT = String(rybbitPort);
 
 export default defineConfig({
   testDir: './tests/e2e',
@@ -43,7 +40,6 @@ export default defineConfig({
     command: 'bun --no-orphans --no-env-file run tests/e2e/start-site.ts',
     env: {
       PW_SITE_PORT: String(port),
-      PW_SITE_RYBBIT_PORT: String(rybbitPort),
     },
     url: `${origin}/healthz`,
     reuseExistingServer: false,

@@ -3,7 +3,7 @@ paths:
   - "apps/site/**"
   - "tests/e2e/site.e2e.ts"
   - "tests/e2e/start-site.ts"
-  - "tests/e2e/fake-rybbit.ts"
+  - "infra/site-edge.tf"
   - "playwright.site.config.mjs"
   - "scripts/compress-site.ts"
   - ".github/workflows/deploy-site.yml"
@@ -203,34 +203,30 @@ blog: no route, no header link, nothing started.
 
 ## Analytics
 
-Rybbit's script is fetched after the first paint, through the site's own `/analytics/`
-proxy. The site answers the script's tracking config itself (`TRACKING_CONFIG` in
-`server/rybbit-proxy.ts`): a pageview, Web Vitals, and a click on a control that names an
-event. Nothing else is recorded, and no script of the site's calls Rybbit.
+The site runs nothing that measures the visitor: no script, no attribute, no beacon, nothing
+read from or stored on the device. A Cloudflare Worker in front of it (`edge/`, deployed by
+`infra/site-edge.tf`) counts from the requests alone and reports to Rybbit after the answer
+has gone (`edge/count.ts` says exactly what is counted and sent):
 
-- A control names its event in the markup: `data-rybbit-event="<name>"`, and
-  `data-rybbit-prop-<key>="<value>"` for where it is or which one it is. Rybbit counts every
-  click on it, so a control whose click sometimes does nothing names the event only while the
-  click will do it: a question's summary while the question is closed (`main.ts`).
-- A property says which control was pressed, never anything about the visitor or what
-  they typed.
-- A control that gains, loses or renames an event changes the table below, and the specs in
-  `tests/e2e/site.e2e.ts` that read it, in the same commit.
+- A page view: a navigation the site answered with a page, or a 304. Not a prefetch, a
+  missing page, an asset, or a page rendered ahead of another site's link.
+- A link out: a call to action is a link to `/go/<target>?from=<where>`, which the site
+  answers with a 302 (`goTargets` in `server/site-server.ts`) and the Worker counts as the
+  event `go_<target>` with `from`. A new call to action that leaves the site goes through
+  `/go/`; a new target is added to `goTargets`. `from` names the section, in lower-case
+  words joined by `-`, never anything about the visitor.
+- What happens in the page (a tab, a question, a copy button, a link to a section) is not
+  counted.
 
-| Event | Properties | The click |
+| Target | Leads to | `from` |
 | --- | --- | --- |
-| `cta_start_free` | `section`: `hero`, `closing`, `security-page` | A "Start free" button, to the app |
-| `cta_sign_in` | | The header's "Sign in", to the app |
-| `cta_open_app` | | "Back to orbit" on the 404 page |
-| `cta_install_copy` | | "Copy" beside the install command |
-| `cta_plan` | `plan`: `free`, `pro`, `ultra` | A plan's button in the pricing section, to the app |
-| `cta_boxes_pricing` | | "See pricing" in the Boxes section |
-| `cta_github` | `section`: `source`, `footer`, `blog-footer`, `post`, `contact` | A link to the repository |
-| `cta_how_it_works` | | The hero's second button |
-| `cta_security_model` | | The security section's link to `/security` |
-| `nav_click` | `to`: `product`, `security`, `source`, `blog`, `boxes`, `pricing`, `faq` | A link in the header |
-| `security_tab` | `tab`: `encrypted`, `hardware`, `server` | A tab of the security section |
-| `faq_open` | `question`: the question's id | A question opened by its summary |
+| `app` | The app | `hero`, `closing`, `security`, `plan-free`, `plan-pro`, `plan-ultra`, `sign-in`, `not-found` |
+| `github` | The repository | `source`, `footer`, `blog-footer` |
+| `issues` | The repository's issues | `contact` |
+
+The app server reports the rest of the funnel to the same Rybbit site (sign-up, checkout,
+purchase, a machine and a box linked) and each account's plan
+(`apps/server/src/services/rybbit-reporter.ts`).
 
 ## After a change
 
@@ -247,12 +243,12 @@ checkout page reads Paddle.js's token from; the pages and the server read it thr
 The site answers a `www.` host with a 308 to the bare host. It serves no installer: the page
 prints the app's (`[[app.origin]]/install`), so the unsigned site is never in a daemon's install path. It also answers `/speculation-rules.json`, which every document names in
 its `Speculation-Rules` header: the manifest's routes, each to be rendered ahead once a
-visitor rests the pointer on a link to it or presses it (`speculationRules` in
+visitor presses a link to it (`conservative`; `speculationRules` in
 `server/site-server.ts`). Only Chromium reads the header. A route is the only thing
-rendered ahead: `/analytics/` records a visit. A page
-rendered ahead loads Rybbit's script only once it is visited (`visited` in `src/main.ts`),
-so a page nobody opened records no pageview. A browser under automation refuses to render
-ahead, so `test:e2e:site` holds the rules, the attempt and the visit gate, not the render.
+rendered ahead, never a `/go/` link. The edge counts a page rendered ahead of this site's
+own link as visited, which a press all but always becomes; a hover would not, so the rules
+never render on one. A browser under automation refuses to render ahead, so
+`test:e2e:site` holds the rules and the attempt, not the render.
 The pricing section's figures are page facts read from `packages/shared/src/api-schema.ts`
 (`readPlanFacts`), the table the server enforces plans with.
 

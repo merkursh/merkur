@@ -7,13 +7,13 @@ import {
   parseSiteManifest,
   type SiteManifest,
 } from '../../apps/site/server/manifest';
-import { RECORDED_PATH, type RecordedRequest, UPSTREAM_ONLY_HEADERS } from './fake-rybbit';
 
 /**
  * merkur.sh as production serves it: the built pages and assets from the
- * compiled static server, `/analytics/*` proxied to a fake Rybbit upstream
- * (`tests/e2e/start-site.ts`). `bun run test:e2e:site` builds both first,
- * against the production origins and the site id `e2e-site`.
+ * compiled static server (`tests/e2e/start-site.ts`). `bun run test:e2e:site`
+ * builds both first, against the production origins. The edge that counts
+ * visits in production (`apps/site/edge`) is not in front of it: its counting
+ * is unit-tested there.
  *
  * The app's origin is production's, `https://app.merkur.sh`, and nothing here
  * reaches it: the one test that follows a Start-free link lands on a page
@@ -24,8 +24,6 @@ import { RECORDED_PATH, type RecordedRequest, UPSTREAM_ONLY_HEADERS } from './fa
 const ROOT = process.cwd();
 const SITE_ORIGIN = 'https://merkur.sh';
 const APP_ORIGIN = 'https://app.merkur.sh';
-const SITE_ID = 'e2e-site';
-const RYBBIT = `http://127.0.0.1:${process.env.PW_SITE_RYBBIT_PORT}`;
 const NO_SUCH_PAGE = '/no-such-page';
 const DESK = { width: 1440, height: 900 } as const;
 const PHONE = { width: 390, height: 844 } as const;
@@ -97,14 +95,6 @@ function expectHeaders(response: APIResponse, expected: Record<string, string | 
   expect(headers['set-cookie'], `${response.url()} set-cookie`).toBeUndefined();
 }
 
-async function recorded(): Promise<RecordedRequest[]> {
-  const response = await fetch(`${RYBBIT}${RECORDED_PATH}`);
-  return (await response.json()) as RecordedRequest[];
-}
-
-/** An event a control names: what Rybbit calls it, and the properties a click sends with it. */
-type NamedEvent = readonly [name: string, properties: Readonly<Record<string, string>>];
-
 /** The header every page carries: its links to the page's sections and the blog, and the way in. */
 /** Console errors, uncaught exceptions and CSP violations, from the first byte. */
 async function watchFaults(page: Page): Promise<() => Promise<string[]>> {
@@ -153,7 +143,6 @@ async function countFrames(page: Page): Promise<() => Promise<number>> {
 /** Settles once the page has loaded, painted, and started everything that moves. */
 async function motionStarted(page: Page): Promise<void> {
   await expect(page.locator('html')).toHaveAttribute('data-faces', 'all');
-  await expect(page.locator('script[src="/analytics/script.js"]')).toHaveCount(1);
 }
 
 test.describe('headers', () => {
@@ -391,51 +380,12 @@ test.describe('what a crawler reads', () => {
   });
 });
 
-test.describe('analytics', () => {
-  test('the proxy serves Rybbit’s script and forwards a beacon with the visitor address and no cookie', async ({
-    request,
-  }) => {
-    const manifest = readManifest();
-    const script = await request.get('/analytics/script.js');
-    expect(script.status()).toBe(200);
-    // Rybbit's own policy fields never become the site's.
-    expectHeaders(script, {
-      ...securityHeaders(manifest),
-      'cache-control': 'public, max-age=0, s-maxage=86400',
-      'access-control-allow-origin': undefined,
-    });
-    expect(UPSTREAM_ONLY_HEADERS['strict-transport-security']).not.toBe(
-      script.headers()['strict-transport-security'],
-    );
-
-    const marker = `beacon-${Date.now()}`;
-    const track = await request.post('/analytics/track', {
-      headers: {
-        'content-type': 'application/json',
-        cookie: 'session=must-not-leave',
-        'user-agent': 'merkur-site-e2e',
-        // The client's own claim, then the one trusted proxy's entry.
-        'x-forwarded-for': '203.0.113.7, 198.51.100.23',
-      },
-      data: { marker },
-    });
-    expect(track.status()).toBe(200);
-    expectHeaders(track, { 'cache-control': 'no-cache' });
-
-    const forwarded = (await recorded()).find((entry) => entry.body.includes(marker));
-    expect(forwarded).toMatchObject({ method: 'POST', path: '/api/track' });
-    expect(forwarded?.headers['x-forwarded-for']).toBe('198.51.100.23');
-    expect(forwarded?.headers['user-agent']).toBe('merkur-site-e2e');
-    expect(forwarded?.headers.cookie).toBeUndefined();
-  });
-
-  test('the page’s own pageview reaches Rybbit through the site origin, and the site keeps nothing else', async ({
+test.describe('what a visit leaves', () => {
+  test('a page keeps nothing in the browser, asks nothing of another origin, and leaves through /go', async ({
     browser,
     baseURL,
   }) => {
-    // Each beacon carries the browser's own user agent, so this visit's are its own.
-    const marker = `merkur-site-e2e-${Date.now()}`;
-    const context = await browser.newContext({ baseURL, userAgent: marker, viewport: DESK });
+    const context = await browser.newContext({ baseURL, viewport: DESK });
     const page = await context.newPage();
     const elsewhere: string[] = [];
     page.on('request', (request) => {
@@ -448,26 +398,9 @@ test.describe('analytics', () => {
       route.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html><title>app' }),
     );
     await page.goto('/?utm_source=e2e');
-    const ours = async () =>
-      (await recorded()).filter(
-        (entry) => entry.path === '/api/track' && entry.headers['user-agent'] === marker,
-      );
-    await expect.poll(async () => (await ours()).length).toBeGreaterThan(0);
-    const beacon = (await ours())[0];
-    // No proxy in front: the visitor is the socket peer.
-    expect(beacon?.headers['x-forwarded-for']).toBe('127.0.0.1');
-    expect(beacon?.headers.cookie).toBeUndefined();
-    // The site answers the tracking config itself; Rybbit's own, which fails here, is never read.
-    expect(
-      (await recorded()).some((entry) => entry.path.startsWith('/api/site/tracking-config/')),
-    ).toBe(false);
-    await expect(page.locator('script[src="/analytics/script.js"]')).toHaveAttribute(
-      'data-site-id',
-      SITE_ID,
-    );
-    expect(await context.cookies()).toEqual([]);
+    await motionStarted(page);
 
-    // Nothing of Rybbit's, and nothing that only moves, is asked for before the window's load event.
+    // Nothing that only moves is asked for before the window's load event.
     const timing = await page.evaluate(() => {
       const navigation = performance.getEntriesByType('navigation')[0] as
         | PerformanceNavigationTiming
@@ -480,9 +413,7 @@ test.describe('analytics', () => {
         ),
       };
     });
-    const late = timing.resources.filter(
-      (entry) => entry.path.startsWith('/analytics/') || AFTER_LOAD_RESOURCE.test(entry.path),
-    );
+    const late = timing.resources.filter((entry) => AFTER_LOAD_RESOURCE.test(entry.path));
     expect(late.length).toBeGreaterThan(0);
     for (const entry of late) {
       expect(entry.start, entry.path).toBeGreaterThanOrEqual(timing.loadStart);
@@ -495,80 +426,24 @@ test.describe('analytics', () => {
       cookie: document.cookie,
       databases: (await indexedDB.databases()).map((database) => database.name),
     }));
-    expect(storage).toEqual({
-      local: [],
-      session: [],
-      cookie: '',
-      databases: [],
-    });
-    // Fonts, pictures, scripts and beacons all come from the site's own origin.
+    expect(storage).toEqual({ local: [], session: [], cookie: '', databases: [] });
+    expect(await context.cookies()).toEqual([]);
+    // Fonts, pictures and scripts all come from the site's own origin.
     expect(elsewhere).toEqual([]);
 
-    // What the privacy policy says is never recorded: the address's query string, and a
-    // link followed off the site.
-    await page.locator('a[data-rybbit-event="cta_start_free"]').first().click();
+    // A call to action leaves through the site's own link out, which leads to the app.
+    const leaving = page.waitForResponse((response) =>
+      new URL(response.url()).pathname.startsWith('/go/'),
+    );
+    await page.locator('a[href="/go/app?from=hero"]').click();
+    const out = await leaving;
+    expect(out.status()).toBe(302);
+    expect(out.headers()['cache-control']).toBe('no-store');
     await page.waitForURL(`${APP_ORIGIN}/`);
-    const bodies = (await ours()).map((entry) => JSON.parse(entry.body) as Record<string, unknown>);
-    expect(bodies.filter((body) => body.type === 'outbound')).toEqual([]);
-    expect(bodies.filter((body) => body.querystring !== '')).toEqual([]);
-    expect(
-      bodies.filter((body) => body.type === 'custom_event').map((body) => body.event_name),
-    ).toEqual(['cta_start_free']);
     await context.close();
   });
 
-  test('a click on a control that names an event sends it once, with its properties', async ({
-    browser,
-    baseURL,
-  }) => {
-    const marker = `merkur-site-e2e-clicks-${Date.now()}`;
-    const context = await browser.newContext({ baseURL, userAgent: marker, viewport: DESK });
-    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
-    const page = await context.newPage();
-    const sent = async () =>
-      (await recorded()).filter(
-        (entry) => entry.path === '/api/track' && entry.headers['user-agent'] === marker,
-      );
-    await page.goto('/');
-    // The pageview is the script's last step, so by then it listens for clicks.
-    await expect.poll(async () => (await sent()).length).toBeGreaterThan(0);
-
-    await page.locator('[data-sec-tab="1"]').click();
-    const summary = page.locator('#what-do-i-install summary');
-    await summary.click();
-    // Open now, so the click that closes it names nothing.
-    await expect(summary).not.toHaveAttribute('data-rybbit-event', /./);
-    await summary.click();
-    await page.locator('.closing-actions [data-copy]').click();
-    // A link to a section of this page: the address changes and the page stays.
-    await page.locator('.top-links a[href="/#faq"]').click();
-    await page.waitForURL(/#faq$/);
-
-    // Each beacon whole, as the stand-in's script posts it from this page.
-    const visit = { site_id: SITE_ID, pathname: '/', querystring: '' };
-    const event = ([name, properties]: NamedEvent): string =>
-      JSON.stringify({
-        ...visit,
-        type: 'custom_event',
-        event_name: name,
-        properties: JSON.stringify(properties),
-      });
-    const expected = [
-      JSON.stringify({ ...visit, type: 'pageview' }),
-      event(['security_tab', { tab: 'hardware' }]),
-      event(['faq_open', { question: 'what-do-i-install' }]),
-      event(['cta_install_copy', {}]),
-      event(['nav_click', { to: 'faq' }]),
-    ].sort();
-    const bodies = async () => (await sent()).map((entry) => entry.body).sort();
-    await expect.poll(bodies).toEqual(expected);
-    // Nothing follows them: each click was counted once.
-    await page.waitForTimeout(300);
-    expect(await bodies()).toEqual(expected);
-    await context.close();
-  });
-
-  test('the browser reads the rules a document names, and renders ahead the page a link is rested on', async ({
+  test('the browser reads the rules a document names, and renders ahead the page a link is pressed on', async ({
     browser,
     baseURL,
   }) => {
@@ -596,64 +471,32 @@ test.describe('analytics', () => {
     expect(ruleSet?.errorType).toBeUndefined();
     // Every page the site has, in the manifest's order, and no address that is not one.
     expect(JSON.parse(ruleSet?.sourceText ?? '')).toEqual({
-      prerender: [{ where: { href_matches: listedPages(readManifest()) }, eagerness: 'moderate' }],
+      prerender: [
+        { where: { href_matches: listedPages(readManifest()) }, eagerness: 'conservative' },
+      ],
     });
 
-    // Resting on a link to a route is what asks for it. A browser under automation
-    // refuses to render ahead, so the attempt is the evidence, not its outcome.
-    await page.locator('[data-rybbit-event="cta_security_model"]').hover();
+    // Pressing a link to a route is what asks for it; resting on it is not. A browser
+    // under automation refuses to render ahead, so the attempt is the evidence, not its
+    // outcome.
+    const link = page.locator('a.sec-more');
+    await link.scrollIntoViewIfNeeded();
+    await link.hover();
+    const box = await link.boundingBox();
+    if (box === null) throw new Error('the security model link has no box');
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
     expect(await attempted).toBe('/security');
     await context.close();
-  });
-
-  test('a page rendered ahead of a click counts as a visit only once it is visited', async ({
-    browser,
-    baseURL,
-  }) => {
-    // This visit's beacons are the ones that carry its user agent.
-    const userAgent = `merkur-site-e2e-ahead-${Date.now()}`;
-    const page = await (await browser.newContext({ baseURL, userAgent, viewport: DESK })).newPage();
-    // The page as a browser renders it ahead: it says so until the visitor arrives.
-    await page.addInitScript(() => {
-      let ahead = true;
-      Object.defineProperty(Document.prototype, 'prerendering', {
-        configurable: true,
-        get: () => ahead,
-      });
-      document.addEventListener('merkur-e2e-visit', () => {
-        ahead = false;
-        document.dispatchEvent(new Event('prerenderingchange'));
-      });
-    });
-    const sent = async () =>
-      (await recorded()).filter((entry) => entry.headers['user-agent'] === userAgent);
-    // What moves is fetched in the same turn that would have fetched Rybbit's script.
-    const moving = page.waitForResponse((response) =>
-      AFTER_LOAD_RESOURCE.test(new URL(response.url()).pathname),
-    );
-    await page.goto('/');
-    await moving;
-
-    await expect(page.locator('script[src="/analytics/script.js"]')).toHaveCount(0);
-    expect(await sent()).toEqual([]);
-
-    await page.evaluate(() => document.dispatchEvent(new Event('merkur-e2e-visit')));
-    // The beacon whole, as the stand-in's script posts it from this page.
-    await expect
-      .poll(async () =>
-        (await sent()).filter((entry) => entry.path === '/api/track').map((entry) => entry.body),
-      )
-      .toEqual([
-        JSON.stringify({ site_id: SITE_ID, pathname: '/', querystring: '', type: 'pageview' }),
-      ]);
-    await page.context().close();
   });
 });
 
 test.describe('pricing', () => {
   test.use({ viewport: DESK });
 
-  test("states the server's plans, each with the click it names", async ({ page }) => {
+  test("states the server's plans, each leaving for the app through its own link", async ({
+    page,
+  }) => {
     await page.goto('/#pricing');
     const plans = page.locator('#pricing .plan');
     await expect(plans).toHaveCount(3);
@@ -662,17 +505,8 @@ test.describe('pricing', () => {
     expect(
       await plans
         .locator('.plan-cta')
-        .evaluateAll((links) =>
-          links.map((link) => [
-            link.getAttribute('data-rybbit-event'),
-            link.getAttribute('data-rybbit-prop-plan'),
-          ]),
-        ),
-    ).toEqual([
-      ['cta_plan', 'free'],
-      ['cta_plan', 'pro'],
-      ['cta_plan', 'ultra'],
-    ]);
+        .evaluateAll((links) => links.map((link) => link.getAttribute('href'))),
+    ).toEqual(['/go/app?from=plan-free', '/go/app?from=plan-pro', '/go/app?from=plan-ultra']);
     await expect(page.locator('header nav.top-links a[href="/#pricing"]')).toHaveText('Pricing');
   });
 });
@@ -726,7 +560,6 @@ for (const { name, viewport, device } of [
         };
       });
       expect(before.resources.filter((entry) => AFTER_LOAD_RESOURCE.test(entry.path))).toEqual([]);
-      expect(before.resources.filter((entry) => entry.path.startsWith('/analytics/'))).toEqual([]);
       const scripts = before.resources.filter((entry) => entry.path.endsWith('.js'));
       const firstPaint = before.document + scripts.reduce((sum, entry) => sum + entry.bytes, 0);
       expect(firstPaint).toBeGreaterThan(0);
@@ -977,7 +810,5 @@ test.describe('what moves', () => {
 
     const question = page.locator('#what-does-it-cost');
     await expect(question).toHaveAttribute('open', '');
-    // Opened by the address, not by a click, so it names no event to count.
-    await expect(question.locator('summary')).not.toHaveAttribute('data-rybbit-event', /./);
   });
 });

@@ -495,8 +495,8 @@ release deploys, never from the site, which deploys from `main` unsigned.
 run ends green, and can be dispatched by hand. The app is released only by a tag.
 
 Cloudflare reaches the host with the zone's Origin CA certificate. Caddy refuses the site's
-names to any other peer and extends `X-Forwarded-For` only for Cloudflare's ranges, so the
-site's `TRUSTED_PROXY_HOPS=2` reads the visitor's address.
+names to any other peer. The site reads no visitor's address: the edge Worker that counts
+visits takes it from Cloudflare's own `CF-Connecting-IP` (Analytics below).
 
 ### No signing, by design
 
@@ -525,7 +525,7 @@ Bazel builds the site on Linux x64 (`//tools/bazel/release:site`,
 quality-11 Brotli siblings and flagging them in `site-manifest.json`, then
 `apps/site/server/build.ts` compiling `apps/site/server/index.ts` into one executable, and it
 exports exactly the executable and the page build. The build refuses to start without
-`MERKUR_SITE_ORIGIN`, `MERKUR_SITE_API_ORIGIN` and `MERKUR_SITE_RYBBIT_SITE_ID`; the API origin
+`MERKUR_SITE_ORIGIN` and `MERKUR_SITE_API_ORIGIN`; the API origin
 is compiled into the server too, because the CSP must name the origin the page posts to. The build needs no Rust toolchain and no WebAssembly:
 the pages are static markup, and what moves on them is one script and one render worker.
 
@@ -541,9 +541,8 @@ SHA-512 of the executable it runs, which the workflow requires to be the one it 
 
 The server reads the manifest at startup, holds every listed file in memory, and answers exact
 paths only; nothing it does resolves a URL against the filesystem, and a manifest naming a
-missing file stops the start. It proxies Rybbit first-party under `/analytics/` (script,
-Web Vitals, track, tracking config), sets no cookie, and forwards no cookie either way.
-`PORT`, `RYBBIT_HOST` and `TRUSTED_PROXY_HOPS` are required; `/healthz` answers 204.
+missing file stops the start. It answers the site's links out (`/go/<target>`) with a 302
+that is never cached, and sets no cookie. `PORT` is required; `/healthz` answers 204.
 
 The build writes `sitemap.xml` and `robots.txt` for the site origin and puts the structured
 data (`Organization`, `WebSite`, `SoftwareApplication`, and a `FAQPage` read from the page's own
@@ -564,20 +563,12 @@ description and questions, then every other page under its `og:title` with its d
    `bash scripts/tofu.sh output -raw site_purge_token` goes into the `site` environment as
    `SITE_CLOUDFLARE_PURGE_TOKEN`, and the repository variable `CLOUDFLARE_ZONE_ID` names the
    zone.
-3. Add GitHub variables `MERKUR_SITE_ORIGIN` (`https://merkur.sh`) and
-   `MERKUR_SITE_RYBBIT_SITE_ID`. The workflow reuses `MERKUR_SERVER_ORIGIN` (the page's API
-   origin, `https://app.merkur.sh`).
-4. In Rybbit (Analytics below), register `merkur.sh` and turn on First-Party Proxy and User
-   ID Salting under the site's Privacy & Security settings, with IP tracking off. The first
-   makes it trust the visitor address the proxy sends in `X-Forwarded-For`; the second
-   salts visitor IDs with a value that changes daily, so one visitor's visits on different
-   days cannot be joined.
+3. Add the GitHub variable `MERKUR_SITE_ORIGIN` (`https://merkur.sh`). The workflow reuses
+   `MERKUR_SERVER_ORIGIN` (the page's API origin, `https://app.merkur.sh`).
+4. Set up the analytics (Analytics below).
 5. In the server's `/etc/merkur/server.env`, set `SITE_ORIGIN=https://merkur.sh`: checkouts open
    on its `/pay`, and its CORS answer names it (Billing below).
-6. After the first deploy, open the site from a known network and confirm Rybbit's realtime
-   view places the visit there. A wrong `TRUSTED_PROXY_HOPS` attributes every visitor to one
-   proxy's address.
-7. Verify `merkur.sh` in Google Search Console and Bing Webmaster Tools by DNS TXT record and
+6. Verify `merkur.sh` in Google Search Console and Bing Webmaster Tools by DNS TXT record and
    submit `https://merkur.sh/sitemap.xml` to each.
 
 ### Billing
@@ -608,11 +599,33 @@ key's prefix.
 ### Analytics
 
 Rybbit is self-hosted beside the app (`deploy/analytics/compose.yaml`), from upstream images
-at exact versions. Only the dashboard is public, at `https://analytics.merkur.sh` behind
+at exact versions. The dashboard is public at `https://analytics.merkur.sh` behind
 Cloudflare, where Caddy routes `/api/*` and the OAuth discovery paths to the backend and
-everything else to the client (`deploy/analytics/analytics.caddy`). The site and the app server
-reach the backend on loopback at `http://127.0.0.1:3001`, so a visit never crosses the
-internet twice; on a host of its own, Rybbit publishes the backend on its private address.
+everything else to the client (`deploy/analytics/analytics.caddy`).
+
+Nothing runs in the visitor's browser. Two reporters write to the site `merkur.sh` (number
+`1`) through Rybbit's trusted server-side ingestion, each with an API key of its own:
+
+- The site's edge Worker (`apps/site/edge`, `infra/site-edge.tf`) counts page views and
+  links out from the requests alone and posts them to `https://analytics.merkur.sh/api/track`
+  with the key `merkur-site-edge` (`ingest:write` only; Keychain `rybbit-edge-ingest-key`).
+- The app server (`apps/server/src/services/rybbit-reporter.ts`) reports sign-up, checkout,
+  purchase, a first machine and a first box, links a sign-up to that day's visits, writes
+  each account's plan daily, and erases an erased account's user. It reaches the backend on
+  loopback with the key `merkur-server` (`ingest:write`, `users:write`, `users:delete`), and
+  names an account only by the HMAC of its id under `RYBBIT_USER_KEY`.
+
+Set up once:
+
+1. Register `merkur.sh` in Rybbit and, under its Privacy & Security settings, turn on User ID
+   Salting with IP tracking off: visitor IDs are salted with a value that changes daily, so
+   one visitor's visits on different days cannot be joined, and no address is stored.
+2. Create the two keys in Rybbit's organization settings with the scopes above. The edge key
+   goes into the Keychain as `rybbit-edge-ingest-key`, then `bash scripts/tofu.sh apply`
+   deploys the Worker with it. The server key goes into `/etc/merkur/server.env` as
+   `RYBBIT_API_KEY`, with `RYBBIT_HOST=http://127.0.0.1:3001`, `RYBBIT_SITE_ID=1` and a fresh
+   `RYBBIT_USER_KEY` (32 random bytes, base64url).
+3. Open the site and confirm Rybbit's realtime view shows the visit, from your country.
 
 | Service | Image | Holds |
 | --- | --- | --- |
@@ -661,15 +674,14 @@ To build or package by hand:
 # On Linux x64:
 bazel build --config=release //tools/bazel/release:site \
   --//tools/bazel/release:site_origin=https://merkur.sh \
-  --//tools/bazel/release:site_api_origin=https://app.merkur.sh \
-  "--//tools/bazel/release:site_rybbit_site_id=$SITE_ID"
+  --//tools/bazel/release:site_api_origin=https://app.merkur.sh
 mkdir site-deployment
 tar -xzf "$(bazel info --config=release execution_root)/$(bazel cquery --config=release \
   --output=files //tools/bazel/release:site)" -C site-deployment
 ```
 
 `bun run test:e2e:site` builds the same pages and server locally and drives them in Chromium:
-headers, what a crawler reads without script, the pricing section, the analytics proxy, and that the
+headers, what a crawler reads without script, the pricing section, the links out, and that the
 page itself asks for no animation frames at rest.
 
 ### Deploy order

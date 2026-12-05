@@ -20,6 +20,7 @@ bash scripts/tofu.sh apply
 | `cloudflare-api-token` | Cloudflare API token |
 | `axiom-api-token` | Axiom advanced API token `merkur-opentofu`: create, read and update on datasets; create, read, update and delete on monitors, notifiers, dashboards, views, labels and API tokens; per dataset, ingest, query and virtual fields. Not delete on datasets, so no apply can drop data |
 | `axiom-alert-email` | The address every monitor alerts, kept out of this public repository |
+| `rybbit-edge-ingest-key` | Rybbit API key `merkur-site-edge`, which may only ingest: the site's edge Worker reports page views with it (`site-edge.tf`) |
 | `tofu-state-passphrase` | Encrypts the state and plans |
 
 State lives in the `merkur-infra-state` bucket in Cloudflare R2's EU jurisdiction, locked with

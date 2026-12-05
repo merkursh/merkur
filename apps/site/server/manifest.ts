@@ -52,7 +52,8 @@ export const CHECKOUT_ROUTE = '/pay';
 export const SPECULATION_RULES_PATH = '/speculation-rules.json';
 /** Paths the server answers itself; no manifest entry may shadow them. */
 const RESERVED_PATHS: ReadonlySet<string> = new Set(['/healthz', SPECULATION_RULES_PATH]);
-const RESERVED_PREFIX = '/analytics/';
+/** The site's links out (`site-server.ts`). */
+const RESERVED_PREFIX = '/go/';
 
 export async function readSiteManifest(distDirectory: string): Promise<SiteManifest> {
   const manifestPath = path.join(distDirectory, SITE_MANIFEST_FILE);

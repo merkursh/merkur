@@ -169,9 +169,7 @@ test.describe('a post', () => {
       url: 'https://merkur.sh/blog/every-block',
     });
     // The header's link to the blog is the current one here.
-    expect(html).toContain(
-      '<a href="/blog" data-rybbit-event="nav_click" data-rybbit-prop-to="blog" aria-current="page">Blog</a>',
-    );
+    expect(html).toContain('<a href="/blog" aria-current="page">Blog</a>');
   });
 
   test('a figure’s module is fetched only when the figure nears the viewport', async ({ page }) => {

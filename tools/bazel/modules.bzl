@@ -2794,6 +2794,15 @@ MODULES = {
         ],
     },
     "apps/site": {
+        "edge/count.test.ts": [
+            ":edge/count.ts.module",
+            ":package.json.module",
+            ":tsconfig.json.module",
+        ],
+        "edge/count.ts": [
+            ":package.json.module",
+            ":tsconfig.json.module",
+        ],
         "fixtures/blog/posts/every-block/figures/models.test.ts": [
             ":fixtures/blog/posts/every-block/figures/parity.model.ts.module",
             ":fixtures/blog/posts/every-block/figures/reconnect.model.ts.module",
@@ -2856,14 +2865,8 @@ MODULES = {
             ":package.json.module",
             ":tsconfig.json.module",
         ],
-        "server/rybbit-proxy.ts": [
-            "//packages/logger:src/index.ts.module",
-            ":package.json.module",
-            ":tsconfig.json.module",
-        ],
         "server/site-server.test.ts": [
             ":package.json.module",
-            ":server/rybbit-proxy.ts.module",
             ":server/site-server.ts.module",
             ":server/test-support.ts.module",
             ":tsconfig.json.module",
@@ -2872,7 +2875,6 @@ MODULES = {
             "//packages/logger:src/index.ts.module",
             ":package.json.module",
             ":server/manifest.ts.module",
-            ":server/rybbit-proxy.ts.module",
             ":tsconfig.json.module",
         ],
         "server/test-support.ts": [
@@ -10601,6 +10603,9 @@ TYPE_INPUTS = {
     },
     "apps/site": {
         "apps/site/tsconfig.json": [
+            "edge/count.test.ts",
+            "edge/count.ts",
+            "edge/worker.ts",
             "fixtures/blog/posts/every-block/cover.tsx",
             "fixtures/blog/posts/every-block/figures/models.test.ts",
             "fixtures/blog/posts/every-block/figures/parity.model.ts",
@@ -10622,7 +10627,6 @@ TYPE_INPUTS = {
             "server/index.ts",
             "server/manifest.test.ts",
             "server/manifest.ts",
-            "server/rybbit-proxy.ts",
             "server/site-server.test.ts",
             "server/site-server.ts",
             "server/test-support.ts",
@@ -12598,7 +12602,6 @@ TYPE_INPUTS = {
             "e2e/edge-sweep.e2e.ts",
             "e2e/edge-topology.e2e.ts",
             "e2e/edge-wt-probe.e2e.ts",
-            "e2e/fake-rybbit.ts",
             "e2e/fence-poll-cadence.e2e.ts",
             "e2e/fixtures/account.ts",
             "e2e/fixtures/daemon-perf-trace-capture.test.ts",

@@ -264,6 +264,18 @@ function titleName(slug: string): string {
   return `post-${slug}`;
 }
 
+/**
+ * A string as a literal of the generated islands module: quoted by `JSON.stringify`, which
+ * escapes quotes, backslashes and control characters, with what it leaves raw and a script
+ * would still read as markup or a line end (`<`, `>`, U+2028, U+2029) as a `\u` escape.
+ */
+function moduleString(value: string): string {
+  return JSON.stringify(value).replace(
+    /[<>\u2028\u2029]/g,
+    (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`,
+  );
+}
+
 /** A blog page's whole document, with the names `pageFacts` fills still in it. */
 function blogDocument(parts: DocumentParts): string {
   const title = escapeHtml(parts.title);
@@ -294,7 +306,7 @@ function blogDocument(parts: DocumentParts): string {
   const names = carried === '' ? '' : `\n<style>${carried}</style>`;
 
   return `<!doctype html>
-<html lang="en" data-rybbit-site="[[rybbit.siteId]]">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -615,7 +627,7 @@ export function blogPages(
     load(id) {
       if (id === `\0${ISLANDS_MODULE}`) {
         const entries = Object.entries(blog.islands).map(
-          ([name, file]) => `  ${JSON.stringify(name)}: () => import(${JSON.stringify(file)}),`,
+          ([name, file]) => `  ${moduleString(name)}: () => import(${moduleString(file)}),`,
         );
         return `export const islands = {\n${entries.join('\n')}\n};\n`;
       }

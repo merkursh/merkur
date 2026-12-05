@@ -12,9 +12,7 @@ Wants=network-online.target
 
 [Service]
 Type=exec
-# Rybbit's backend on this host (the analytics role); on a host of its own it is
-# that host's private address. Cloudflare, then Caddy.
-Environment=PORT=8080 RYBBIT_HOST=http://127.0.0.1:3001 TRUSTED_PROXY_HOPS=2 HOME=/nonexistent
+Environment=PORT=8080 HOME=/nonexistent
 ExecStart=/usr/local/lib/merkur/site/current/site-server /usr/local/lib/merkur/site/current/dist
 Restart=always
 RestartSec=2s

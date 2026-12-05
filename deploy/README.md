@@ -15,7 +15,7 @@ key each deploy pins, and the roles it runs.
 One host, nbg-1, runs every role. To move a role to a host of its own, add the host to
 `infra/hetzner.tf` and `service-hosts.json`, give it the role, install the role's files below
 on it, and point the role's DNS records in `infra/cloudflare.tf` at it. Rybbit on its own host
-publishes its backend on its private address (10.10.0.0/24), which becomes the site's
+publishes its backend on its private address (10.10.0.0/24), which becomes the app server's
 `RYBBIT_HOST`.
 
 ## Once per host

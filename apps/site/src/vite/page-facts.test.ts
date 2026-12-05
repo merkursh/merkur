@@ -16,17 +16,15 @@ const repo = (path: string): string =>
   fileURLToPath(new URL(`../../../../${path}`, import.meta.url));
 
 describe('the build environment', () => {
-  test('the Rybbit site id is required and the origins default to production', () => {
-    expect(() => readSiteEnvironment({})).toThrow('MERKUR_SITE_RYBBIT_SITE_ID is required');
-    expect(readSiteEnvironment({ MERKUR_SITE_RYBBIT_SITE_ID: 'abc123' })).toEqual({
+  test('the origins default to production', () => {
+    expect(readSiteEnvironment({})).toEqual({
       siteOrigin: 'https://merkur.sh',
       appOrigin: 'https://app.merkur.sh',
-      rybbitSiteId: 'abc123',
     });
   });
 
   test('an origin is a bare https origin, or plain http on loopback', () => {
-    const env = { MERKUR_SITE_RYBBIT_SITE_ID: 'x' };
+    const env = {};
     expect(() => readSiteEnvironment({ ...env, MERKUR_SITE_ORIGIN: 'https://merkur.sh/' })).toThrow(
       'bare https origin',
     );
@@ -38,7 +36,7 @@ describe('the build environment', () => {
     ).toBe('http://127.0.0.1:3100');
   });
 
-  test('the server build reads the API origin the pages were built against, with no site id', () => {
+  test('the server build reads the API origin the pages were built against', () => {
     expect(readSiteApiOrigin({})).toBe('https://app.merkur.sh');
     expect(readSiteApiOrigin({ MERKUR_SITE_API_ORIGIN: 'http://127.0.0.1:3100' })).toBe(
       'http://127.0.0.1:3100',

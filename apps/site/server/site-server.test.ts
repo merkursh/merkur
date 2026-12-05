@@ -1,8 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { rm } from 'node:fs/promises';
-import { brotliCompressSync, brotliDecompressSync } from 'node:zlib';
+import { brotliDecompressSync } from 'node:zlib';
 
-import { TRACKING_CONFIG } from './rybbit-proxy';
 import {
   checkoutContentSecurityPolicy,
   contentSecurityPolicy,
@@ -12,7 +11,6 @@ import {
   startSiteServer,
 } from './site-server';
 import {
-  closedPort,
   FIXTURE_PATHS,
   type FixtureSite,
   rawRequest,
@@ -21,90 +19,18 @@ import {
 } from './test-support';
 
 const API_ORIGIN = 'https://merkur.sh';
-const UPSTREAM_TIMEOUT_MS = 300;
-const SCRIPT_SOURCE = `window.rybbit = {${'/* track */'.repeat(40)}};`;
-const SCRIPT_BROTLI = brotliCompressSync(SCRIPT_SOURCE);
-
-interface UpstreamRequest {
-  readonly method: string;
-  readonly target: string;
-  readonly headers: Headers;
-  readonly body: Uint8Array;
-}
-
-const upstreamRequests: UpstreamRequest[] = [];
-let upstream: Bun.Server<undefined>;
+/** The app a `/go/app` link leads to. */
+const APP_ORIGIN = 'https://app.merkur.test';
 let fixture: FixtureSite;
 let site: LoadedSite;
 const servers: Bun.Server<undefined>[] = [];
 
-/** Rybbit as the proxy sees it, plus the failures a real upstream has. */
-function startFakeRybbit(): Bun.Server<undefined> {
-  return Bun.serve({
-    hostname: '127.0.0.1',
-    port: 0,
-    async fetch(request) {
-      const url = new URL(request.url);
-      upstreamRequests.push({
-        method: request.method,
-        target: `${url.pathname}${url.search}`,
-        headers: request.headers,
-        body: new Uint8Array(await request.arrayBuffer()),
-      });
-      const leaky = {
-        'set-cookie': 'rybbit=visitor; Path=/; HttpOnly',
-        'access-control-allow-origin': '*',
-        'strict-transport-security': 'max-age=1',
-        nel: '{"report_to":"rybbit","max_age":86400}',
-        'cache-control': 'private, max-age=9',
-      };
-      switch (`${url.pathname}${url.search}`) {
-        case '/api/script.js?encoded':
-          return new Response(SCRIPT_BROTLI, {
-            headers: {
-              'content-type': 'application/javascript',
-              'content-encoding': 'br',
-              'content-length': String(SCRIPT_BROTLI.byteLength),
-            },
-          });
-        case '/api/script.js?explode':
-          return new Response('upstream broke', { status: 500 });
-        case '/api/script.js?redirect':
-          return new Response(null, {
-            status: 302,
-            headers: { location: 'https://elsewhere.test/' },
-          });
-        case '/api/script.js?stall':
-          await Bun.sleep(UPSTREAM_TIMEOUT_MS * 4);
-          return new Response('late');
-        case '/api/script.js?missing':
-          return Response.json({ error: 'Site not found' }, { status: 404, headers: leaky });
-        case '/api/script.js':
-        case '/api/script.js?v=2':
-          if (request.headers.get('if-none-match') === '"script-v1"') {
-            return new Response(null, { status: 304, headers: { ...leaky, etag: '"script-v1"' } });
-          }
-          return new Response('window.rybbit = {};', {
-            headers: { ...leaky, 'content-type': 'application/javascript', etag: '"script-v1"' },
-          });
-        case '/api/track':
-          return Response.json({ success: true }, { headers: leaky });
-        default:
-          // Rybbit's own tracking config included: the site answers that itself.
-          return new Response('unexpected upstream path', { status: 500 });
-      }
-    },
-  });
-}
-
-function startSite(options: { trustedProxyHops?: number; rybbitHost?: string } = {}): number {
+function startSite(): number {
   const server = startSiteServer({
     site,
     hostname: '127.0.0.1',
     port: 0,
-    rybbitHost: options.rybbitHost ?? `http://127.0.0.1:${upstream.port}`,
-    trustedProxyHops: options.trustedProxyHops ?? 1,
-    upstreamTimeoutMs: UPSTREAM_TIMEOUT_MS,
+    apiOrigin: APP_ORIGIN,
     logger: silentLogger,
   });
   servers.push(server);
@@ -117,16 +43,7 @@ function startSite(options: { trustedProxyHops?: number; rybbitHost?: string } =
 let port: number;
 const url = (target: string) => `http://127.0.0.1:${port}${target}`;
 
-function lastUpstream(): UpstreamRequest {
-  const request = upstreamRequests.at(-1);
-  if (request === undefined) {
-    throw new Error('upstream saw no request');
-  }
-  return request;
-}
-
 beforeAll(async () => {
-  upstream = startFakeRybbit();
   fixture = await writeFixtureSite();
   site = await loadSite(fixture.distDirectory, API_ORIGIN);
   port = startSite();
@@ -136,7 +53,6 @@ afterAll(async () => {
   for (const server of servers) {
     server.stop(true);
   }
-  upstream.stop(true);
   await rm(fixture.distDirectory, { recursive: true, force: true });
 });
 
@@ -409,7 +325,7 @@ describe('speculation rules', () => {
     expectSecurityHeaders(response);
     expect(await response.json()).toEqual({
       // The checkout page is a route, and never rendered ahead.
-      prerender: [{ where: { href_matches: ['/', '/security'] }, eagerness: 'moderate' }],
+      prerender: [{ where: { href_matches: ['/', '/security'] }, eagerness: 'conservative' }],
     });
   });
 
@@ -418,7 +334,7 @@ describe('speculation rules', () => {
       prerender: [
         {
           where: { href_matches: ['/blog/what\\:now', '/a\\*b', '/\\(x\\)', '/\\{y\\}\\+'] },
-          eagerness: 'moderate',
+          eagerness: 'conservative',
         },
       ],
     });
@@ -452,9 +368,13 @@ describe('paths that name no manifest entry', () => {
       '//assets/main-Ab12Cd34.js',
       '/security/',
       '/SECURITY',
-      '/analytics/replay.js',
-      '/analytics/metrics.js',
-      '/analytics/site/tracking-config/..%2f..%2fapi',
+      '/analytics/script.js',
+      '/analytics/site/tracking-config/abc123',
+      '/go/',
+      '/go/elsewhere',
+      '/go/app/',
+      '/go/%61pp',
+      '/GO/app',
     ]) {
       const response = await rawRequest(
         port,
@@ -467,7 +387,7 @@ describe('paths that name no manifest entry', () => {
 });
 
 describe('methods', () => {
-  test('refuses every method but GET and HEAD outside the track beacon', async () => {
+  test('refuses every method but GET and HEAD', async () => {
     for (const [method, target, allow] of [
       ['POST', '/', 'GET, HEAD'],
       ['POST', '/nowhere', 'GET, HEAD'],
@@ -475,20 +395,15 @@ describe('methods', () => {
       ['DELETE', '/security', 'GET, HEAD'],
       ['OPTIONS', '/', 'GET, HEAD'],
       ['POST', '/healthz', 'GET, HEAD'],
-      ['POST', '/analytics/script.js', 'GET, HEAD'],
-      ['POST', '/analytics/site/tracking-config/abc123', 'GET, HEAD'],
-      ['POST', '/analytics/identify', 'GET, HEAD'],
-      ['GET', '/analytics/track', 'POST'],
-      ['PUT', '/analytics/track', 'POST'],
+      ['POST', '/analytics/track', 'GET, HEAD'],
+      ['POST', '/go/app', 'GET, HEAD'],
     ] as const) {
-      const before = upstreamRequests.length;
-      const response = await fetch(url(target), { method, body: method === 'GET' ? null : 'x' });
+      const response = await fetch(url(target), { method, body: 'x' });
       expect({ method, target, status: response.status }).toEqual({ method, target, status: 405 });
       expect(response.headers.get('allow')).toBe(allow);
       expect(response.headers.get('cache-control')).toBe('no-store');
       expectSecurityHeaders(response);
       expect((await response.arrayBuffer()).byteLength).toBe(0);
-      expect(upstreamRequests.length).toBe(before);
     }
   });
 
@@ -502,247 +417,27 @@ describe('methods', () => {
   });
 });
 
-describe('rybbit proxy', () => {
-  test('forwards each route to its exact upstream path and query', async () => {
-    const cases = [
-      ['GET', '/analytics/script.js', '/api/script.js'],
-      ['GET', '/analytics/script.js?v=2', '/api/script.js?v=2'],
-      ['POST', '/analytics/track', '/api/track'],
-    ] as const;
-    for (const [method, target, upstreamTarget] of cases) {
-      const response = await fetch(url(target), {
-        method,
-        body: method === 'POST' ? '{"type":"pageview"}' : null,
-      });
-      expect(response.status).toBe(200);
-      await response.arrayBuffer();
-      expect(lastUpstream().method).toBe(method);
-      expect(lastUpstream().target).toBe(upstreamTarget);
+describe('links out', () => {
+  test('each target leads where it names, never cached, whatever the link says of itself', async () => {
+    for (const [target, location] of [
+      ['/go/app?from=hero', `${APP_ORIGIN}/`],
+      ['/go/app', `${APP_ORIGIN}/`],
+      ['/go/github?from=footer', 'https://github.com/merkursh/merkur'],
+      ['/go/issues?from=contact&utm_source=x', 'https://github.com/merkursh/merkur/issues'],
+    ] as const) {
+      for (const method of ['GET', 'HEAD']) {
+        const response = await fetch(url(target), { method, redirect: 'manual' });
+        expect({ target, method, status: response.status }).toEqual({
+          target,
+          method,
+          status: 302,
+        });
+        expect(response.headers.get('location')).toBe(location);
+        // Every press reaches the edge that counts it.
+        expect(response.headers.get('cache-control')).toBe('no-store');
+        expectSecurityHeaders(response);
+        expect((await response.arrayBuffer()).byteLength).toBe(0);
+      }
     }
-  });
-
-  test('forwards the beacon body and the browser headers, without cookies or hop-by-hop fields', async () => {
-    const body = JSON.stringify({
-      site_id: 'abc123',
-      type: 'custom_event',
-      event_name: 'faq_open',
-    });
-    const response = await rawRequest(
-      port,
-      [
-        'POST /analytics/track HTTP/1.1',
-        'Host: merkur.sh',
-        'Connection: close, X-Nominated',
-        'Keep-Alive: timeout=5',
-        'TE: trailers',
-        'Trailer: X-Checksum',
-        'Proxy-Authorization: Basic c2VjcmV0',
-        'Proxy-Connection: keep-alive',
-        'X-Nominated: private',
-        'Cookie: session=abc',
-        'X-Forwarded-For: 203.0.113.9, 198.51.100.7',
-        'Origin: https://merkur.sh',
-        'Referer: https://merkur.sh/',
-        'User-Agent: Mozilla/5.0 (Macintosh) Test',
-        'Accept: */*',
-        'Accept-Language: en-GB,en;q=0.9',
-        'Sec-Fetch-Site: same-origin',
-        'Sec-Fetch-Mode: cors',
-        'Sec-Fetch-Dest: empty',
-        'Content-Type: text/plain;charset=UTF-8',
-        'Transfer-Encoding: chunked',
-        '',
-        `${Buffer.byteLength(body).toString(16)}\r\n${body}\r\n0\r\n\r\n`,
-      ].join('\r\n'),
-    );
-    expect(response.status).toBe(200);
-    expect(response.headers.get('set-cookie')).toBeUndefined();
-    expect(response.headers.get('cache-control')).toBe('no-cache');
-    expect(JSON.parse(response.body)).toEqual({ success: true });
-
-    const forwarded = lastUpstream();
-    expect(new TextDecoder().decode(forwarded.body)).toBe(body);
-    expect(forwarded.headers.get('content-length')).toBe(String(Buffer.byteLength(body)));
-    expect(forwarded.headers.get('transfer-encoding')).toBeNull();
-    for (const dropped of [
-      'cookie',
-      'keep-alive',
-      'te',
-      'trailer',
-      'proxy-authorization',
-      'proxy-connection',
-      'x-nominated',
-    ]) {
-      expect({ dropped, value: forwarded.headers.get(dropped) }).toEqual({ dropped, value: null });
-    }
-    expect(forwarded.headers.get('connection') ?? '').not.toContain('X-Nominated');
-    expect(forwarded.headers.get('host')).toBe(`127.0.0.1:${upstream.port}`);
-    expect(forwarded.headers.get('x-forwarded-for')).toBe('198.51.100.7');
-    expect(
-      Object.fromEntries(
-        [
-          'origin',
-          'referer',
-          'user-agent',
-          'accept',
-          'accept-language',
-          'sec-fetch-site',
-          'sec-fetch-mode',
-          'sec-fetch-dest',
-          'content-type',
-        ].map((name) => [name, forwarded.headers.get(name)]),
-      ),
-    ).toEqual({
-      origin: 'https://merkur.sh',
-      referer: 'https://merkur.sh/',
-      'user-agent': 'Mozilla/5.0 (Macintosh) Test',
-      accept: '*/*',
-      'accept-language': 'en-GB,en;q=0.9',
-      'sec-fetch-site': 'same-origin',
-      'sec-fetch-mode': 'cors',
-      'sec-fetch-dest': 'empty',
-      'content-type': 'text/plain;charset=UTF-8',
-    });
-  });
-
-  test('relays only the content fields of the upstream response, under the route cache policy', async () => {
-    const script = await fetch(url('/analytics/script.js'));
-    expect(script.status).toBe(200);
-    expect(await script.text()).toBe('window.rybbit = {};');
-    expect(script.headers.get('content-type')).toBe('application/javascript');
-    expect(script.headers.get('etag')).toBe('"script-v1"');
-    expect(script.headers.get('cache-control')).toBe('public, max-age=0, s-maxage=86400');
-    expect(script.headers.get('access-control-allow-origin')).toBeNull();
-    expect(script.headers.get('nel')).toBeNull();
-    expectSecurityHeaders(script);
-
-    const missing = await fetch(url('/analytics/script.js?missing'));
-    expect(missing.status).toBe(404);
-    expect(missing.headers.get('cache-control')).toBe('no-store');
-    expect(await missing.json()).toEqual({ error: 'Site not found' });
-    expectSecurityHeaders(missing);
-  });
-
-  test('passes a conditional request through and relays the 304', async () => {
-    const response = await fetch(url('/analytics/script.js'), {
-      headers: { 'if-none-match': '"script-v1"' },
-    });
-    expect(response.status).toBe(304);
-    expect(lastUpstream().headers.get('if-none-match')).toBe('"script-v1"');
-    expect(response.headers.get('cache-control')).toBe('public, max-age=0, s-maxage=86400');
-    expectSecurityHeaders(response);
-  });
-
-  test('relays the upstream encoding untouched', async () => {
-    const response = await fetch(url('/analytics/script.js?encoded'), {
-      headers: { 'accept-encoding': 'br' },
-      decompress: false,
-    });
-    expect(lastUpstream().headers.get('accept-encoding')).toBe('br');
-    expect(response.headers.get('content-encoding')).toBe('br');
-    expect(response.headers.get('vary')).toBe('Accept-Encoding');
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    expect(bytes).toEqual(new Uint8Array(SCRIPT_BROTLI));
-    expect(brotliDecompressSync(bytes).toString()).toBe(SCRIPT_SOURCE);
-  });
-
-  test('answers the tracking config itself, the same fixed policy for any site id, never from Rybbit', async () => {
-    const before = upstreamRequests.length;
-    for (const target of [
-      '/analytics/site/tracking-config/abc123',
-      '/analytics/site/tracking-config/e2e-site?x=1',
-    ]) {
-      const config = await fetch(url(target));
-      expect(config.status).toBe(200);
-      expect(config.headers.get('content-type')).toBe('application/json');
-      expect(config.headers.get('cache-control')).toBe('public, max-age=300');
-      expectSecurityHeaders(config);
-      expect(await config.json()).toEqual({
-        trackInitialPageView: true,
-        trackSpaNavigation: false,
-        trackUrlParams: false,
-        trackOutbound: false,
-        webVitals: true,
-        trackErrors: false,
-        sessionReplay: false,
-        trackButtonClicks: false,
-        trackCopy: false,
-        trackFormInteractions: false,
-        featureFlagsEnabled: false,
-      });
-    }
-    const head = await fetch(url('/analytics/site/tracking-config/abc123'), { method: 'HEAD' });
-    expect(head.status).toBe(200);
-    expect((await head.arrayBuffer()).byteLength).toBe(0);
-    expect(TRACKING_CONFIG.trackUrlParams).toBe(false);
-    expect(upstreamRequests.length).toBe(before);
-  });
-
-  test('answers HEAD on a script route without a body', async () => {
-    const response = await fetch(url('/analytics/script.js'), { method: 'HEAD' });
-    expect(response.status).toBe(200);
-    expect(lastUpstream().method).toBe('HEAD');
-    expect((await response.arrayBuffer()).byteLength).toBe(0);
-  });
-
-  test('takes the visitor address under the configured proxy hops', async () => {
-    const hops = [
-      [1, '203.0.113.9, 198.51.100.7', '198.51.100.7'],
-      [2, '203.0.113.9, 198.51.100.7', '203.0.113.9'],
-      [1, '2001:db8::7', '2001:db8::7'],
-      [3, '203.0.113.9, 198.51.100.7', '127.0.0.1'],
-      [1, 'not-an-address', '127.0.0.1'],
-      [0, '203.0.113.9', '127.0.0.1'],
-      [1, null, '127.0.0.1'],
-    ] as const;
-    for (const [trustedProxyHops, forwardedFor, expected] of hops) {
-      const hopsPort = startSite({ trustedProxyHops });
-      const response = await fetch(`http://127.0.0.1:${hopsPort}/analytics/script.js`, {
-        headers: forwardedFor === null ? {} : { 'x-forwarded-for': forwardedFor },
-      });
-      await response.arrayBuffer();
-      const seen = lastUpstream().headers.get('x-forwarded-for') ?? '';
-      expect({ trustedProxyHops, forwardedFor, seen: seen.replace(/^::ffff:/, '') }).toEqual({
-        trustedProxyHops,
-        forwardedFor,
-        seen: expected,
-      });
-    }
-  });
-
-  test('turns an upstream error, redirect, timeout or refusal into a bare 502', async () => {
-    const unreachable = startSite({ rybbitHost: `http://127.0.0.1:${closedPort()}` });
-    for (const target of [
-      url('/analytics/script.js?explode'),
-      url('/analytics/script.js?redirect'),
-      url('/analytics/script.js?stall'),
-      `http://127.0.0.1:${unreachable}/analytics/script.js`,
-    ]) {
-      const response = await fetch(target);
-      expect({ target, status: response.status }).toEqual({ target, status: 502 });
-      expect(response.headers.get('cache-control')).toBe('no-store');
-      expect(response.headers.get('location')).toBeNull();
-      expectSecurityHeaders(response);
-      expect((await response.arrayBuffer()).byteLength).toBe(0);
-    }
-  });
-
-  test('caps the beacon body at 64 KiB', async () => {
-    const limit = 64 * 1024;
-    const accepted = await fetch(url('/analytics/track'), {
-      method: 'POST',
-      body: new Uint8Array(limit).fill(0x61),
-    });
-    expect(accepted.status).toBe(200);
-    await accepted.arrayBuffer();
-    expect(lastUpstream().body.byteLength).toBe(limit);
-
-    const before = upstreamRequests.length;
-    const refused = await fetch(url('/analytics/track'), {
-      method: 'POST',
-      body: new Uint8Array(limit + 1).fill(0x61),
-    });
-    expect(refused.status).toBe(413);
-    expect(upstreamRequests.length).toBe(before);
   });
 });

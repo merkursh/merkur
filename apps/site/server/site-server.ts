@@ -10,14 +10,6 @@ import {
   type SiteManifestFile,
   SPECULATION_RULES_PATH,
 } from './manifest';
-import {
-  createRybbitProxy,
-  isTrackingConfigPath,
-  matchRybbitRoute,
-  type RybbitProxy,
-  TRACKING_CONFIG,
-  TRACKING_CONFIG_CACHE_CONTROL,
-} from './rybbit-proxy';
 
 /**
  * The site's static server.
@@ -29,9 +21,8 @@ import {
  * list. The response headers of every representation are built once, too.
  */
 
-/** `/analytics/track` is the only route with a body; Bun answers 413 past this. */
-const MAX_REQUEST_BODY_BYTES = 64 * 1024;
-export const UPSTREAM_TIMEOUT_MS = 5_000;
+/** No route takes a body; Bun answers 413 past this. */
+const MAX_REQUEST_BODY_BYTES = 1024;
 
 const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable';
 /**
@@ -65,25 +56,45 @@ const SPECULATION_RULES_HEADER = { 'speculation-rules': `"${SPECULATION_RULES_PA
 const SPECULATION_RULES_CONTENT_TYPE = 'application/speculationrules+json';
 /** Every character a URL pattern reads as syntax rather than as itself. */
 const URL_PATTERN_SYNTAX = /[\\:*?+(){}]/g;
+const STATUS_FOUND = 302;
+/** Where a `/go/<target>` link leads. */
+export const GO_PREFIX = '/go/';
+const GITHUB_REPOSITORY = 'https://github.com/merkursh/merkur';
+
+/**
+ * The site's links out: a call to action leaves through `/go/<target>?from=<where>`,
+ * and the edge in front of the site counts the leaving (`apps/site/edge`). The
+ * server reads nothing of `from`: it names the link for the count alone. A link
+ * out is never cached, so each one reaches the edge's count, and never rendered
+ * ahead, since the speculation rules list only the manifest's routes.
+ */
+export function goTargets(appOrigin: string): ReadonlyMap<string, string> {
+  return new Map([
+    ['app', `${appOrigin}/`],
+    ['github', GITHUB_REPOSITORY],
+    ['issues', `${GITHUB_REPOSITORY}/issues`],
+  ]);
+}
 
 /**
  * The rules every document names in its `Speculation-Rules` header: a browser
  * that reads them renders a page of this site ahead of the visit, once the
- * visitor has rested the pointer on a link to it or pressed it (`moderate`), so
- * the page is whole when the click lands and the passage between pages has
- * both of its ends. A browser that does not read the header fetches nothing.
+ * visitor presses a link to it (`conservative`), so the page is whole when the
+ * click lands and the passage between pages has both of its ends. A browser
+ * that does not read the header fetches nothing.
  *
- * The list is the manifest's routes and nothing else. The analytics paths record
- * a visit, so they may not be fetched on a guess; a route is a document this server holds in memory, and
- * rendering one early costs a response it would have sent anyway. A rendered
- * page records nothing until the visitor arrives (`src/main.ts`).
+ * The list is the manifest's routes and nothing else: a route is a document
+ * this server holds in memory, and rendering one early costs a response it
+ * would have sent anyway. A press is all but always followed by the visit, so
+ * the edge counts a page rendered ahead of this site's own link as visited
+ * (`apps/site/edge`); a hover, which `moderate` would render on, is not.
  */
 export function speculationRules(routes: readonly string[]): string {
   return JSON.stringify({
     prerender: [
       {
         where: { href_matches: routes.map((route) => route.replace(URL_PATTERN_SYNTAX, '\\$&')) },
-        eagerness: 'moderate',
+        eagerness: 'conservative',
       },
     ],
   });
@@ -124,9 +135,7 @@ export interface SiteServerOptions {
   readonly site: LoadedSite;
   readonly hostname: string;
   readonly port: number;
-  readonly rybbitHost: string;
-  readonly trustedProxyHops: number;
-  readonly upstreamTimeoutMs: number;
+  readonly apiOrigin: string;
   readonly logger: Logger;
 }
 
@@ -274,20 +283,13 @@ export async function loadSite(distDirectory: string, apiOrigin: string): Promis
 }
 
 export function startSiteServer(options: SiteServerOptions): Bun.Server<undefined> {
-  const proxy = createRybbitProxy({
-    host: options.rybbitHost,
-    trustedProxyHops: options.trustedProxyHops,
-    timeoutMs: options.upstreamTimeoutMs,
-    baseHeaders: options.site.baseHeaders,
-    logger: options.logger,
-  });
   const noStore = { ...options.site.baseHeaders, 'cache-control': NO_STORE };
   return Bun.serve({
     hostname: options.hostname,
     port: options.port,
     development: false,
     maxRequestBodySize: MAX_REQUEST_BODY_BYTES,
-    fetch: createSiteFetch(options.site, proxy),
+    fetch: createSiteFetch(options.site, goTargets(options.apiOrigin)),
     error(error) {
       options.logger.error('site_request_failed', errorLogContext(error));
       return new Response(null, { status: 500, headers: noStore });
@@ -297,17 +299,10 @@ export function startSiteServer(options: SiteServerOptions): Bun.Server<undefine
 
 function createSiteFetch(
   site: LoadedSite,
-  proxy: RybbitProxy,
-): (request: Request, server: Bun.Server<undefined>) => Response | Promise<Response> {
+  targets: ReadonlyMap<string, string>,
+): (request: Request) => Response {
   const noStore = { ...site.baseHeaders, 'cache-control': NO_STORE };
   const onlyGetHead = { ...noStore, allow: GET_HEAD };
-  const onlyPost = { ...noStore, allow: 'POST' };
-  const trackingConfig = new TextEncoder().encode(JSON.stringify(TRACKING_CONFIG));
-  const trackingConfigHeaders = {
-    ...site.baseHeaders,
-    'content-type': 'application/json',
-    'cache-control': TRACKING_CONFIG_CACHE_CONTROL,
-  };
 
   const redirect = (location: string): Response =>
     new Response(null, {
@@ -320,7 +315,7 @@ function createSiteFetch(
       },
     });
 
-  return (request, server) => {
+  return (request) => {
     const url = new URL(request.url);
     const method = request.method;
     const readOnly = method === 'GET' || method === 'HEAD';
@@ -338,25 +333,17 @@ function createSiteFetch(
       });
     }
 
-    if (isTrackingConfigPath(url.pathname)) {
-      if (!readOnly) return new Response(null, { status: 405, headers: onlyGetHead });
-      return new Response(trackingConfig, { status: 200, headers: trackingConfigHeaders });
-    }
-
-    const route = matchRybbitRoute(url.pathname);
-    if (route !== null) {
-      const admitted = route.method === 'POST' ? method === 'POST' : readOnly;
-      if (!admitted) {
-        return new Response(null, {
-          status: 405,
-          headers: route.method === 'POST' ? onlyPost : onlyGetHead,
-        });
-      }
-      return proxy(request, route, url.search, server);
-    }
-
     if (!readOnly) {
       return new Response(null, { status: 405, headers: onlyGetHead });
+    }
+    const target = url.pathname.startsWith(GO_PREFIX)
+      ? targets.get(url.pathname.slice(GO_PREFIX.length))
+      : undefined;
+    if (target !== undefined) {
+      return new Response(null, {
+        status: STATUS_FOUND,
+        headers: { ...noStore, location: target },
+      });
     }
     const resource = site.resources.get(url.pathname);
     return resource === undefined

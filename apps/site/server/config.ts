@@ -1,9 +1,8 @@
 /**
  * The static server's whole configuration, parsed once at startup.
  *
- * Nothing has a default. `PORT` comes from the platform, `RYBBIT_HOST` names
- * the analytics upstream, and `TRUSTED_PROXY_HOPS` states the proxy topology
- * the same way the application server does (`docs/security.md`). The API
+ * Nothing has a default. `PORT` comes from the platform. The server reads no
+ * visitor's address, so it needs no proxy topology. The API
  * origin is not runtime configuration at all: the page's CSP must name the
  * origin the page was built against, so `build.ts` defines it into the
  * executable from the same `MERKUR_SITE_API_ORIGIN` the page build reads.
@@ -11,8 +10,6 @@
 export interface SiteServerConfig {
   readonly distDirectory: string;
   readonly port: number;
-  readonly rybbitHost: string;
-  readonly trustedProxyHops: number;
   readonly apiOrigin: string;
 }
 
@@ -30,9 +27,6 @@ export class SiteConfigError extends Error {
 
 const MAX_PORT = 65_535;
 const PORT_PATTERN = /^[1-9]\d{0,4}$/;
-/** The application server's bound (`packages/config/src/server-config.ts`). */
-const MAX_TRUSTED_PROXY_HOPS = 8;
-const HOPS_PATTERN = /^\d$/;
 
 export function parseSiteServerConfig(input: SiteServerConfigInput): SiteServerConfig {
   const [distDirectory, ...extra] = input.args;
@@ -42,8 +36,6 @@ export function parseSiteServerConfig(input: SiteServerConfigInput): SiteServerC
   return {
     distDirectory,
     port: parsePort(input.environment.PORT),
-    rybbitHost: parseOrigin(input.environment.RYBBIT_HOST, 'RYBBIT_HOST'),
-    trustedProxyHops: parseTrustedProxyHops(input.environment.TRUSTED_PROXY_HOPS),
     apiOrigin: parseOrigin(input.apiOrigin, 'MERKUR_SITE_API_ORIGIN'),
   };
 }
@@ -70,15 +62,6 @@ export function parseOrigin(value: string | undefined, field: string): string {
 function parsePort(value: string | undefined): number {
   if (value === undefined || !PORT_PATTERN.test(value) || Number(value) > MAX_PORT) {
     throw new SiteConfigError(`PORT must be an integer from 1 to ${MAX_PORT}`);
-  }
-  return Number(value);
-}
-
-function parseTrustedProxyHops(value: string | undefined): number {
-  if (value === undefined || !HOPS_PATTERN.test(value) || Number(value) > MAX_TRUSTED_PROXY_HOPS) {
-    throw new SiteConfigError(
-      `TRUSTED_PROXY_HOPS must be an integer from 0 to ${MAX_TRUSTED_PROXY_HOPS}`,
-    );
   }
   return Number(value);
 }

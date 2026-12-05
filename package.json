@@ -18,7 +18,7 @@
     "infra:down": "docker compose -f docker-compose.dev.yaml down",
     "build:web": "bun run build:wasm && bun --bun --no-env-file run scripts/build-web.ts",
     "build:site": "bun run --cwd apps/site build && bun run scripts/compress-site.ts apps/site/dist && bun run apps/site/server/build.ts",
-    "build:site:e2e": "MERKUR_SITE_RYBBIT_SITE_ID=e2e-site MERKUR_SITE_BLOG_FIXTURES=1 bun run build:site",
+    "build:site:e2e": "MERKUR_SITE_BLOG_FIXTURES=1 bun run build:site",
     "build:server": "bun run --cwd apps/server build",
     "build:daemon": "bun run --cwd apps/daemon build",
     "build:native": "bazel run --config=remote-cache //tools/bazel/native:sync",

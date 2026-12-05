@@ -3,20 +3,17 @@
  * nothing a page does not carry: the narrow header's menu, the checkout page's
  * Paddle checkout (`pay.ts`),
  * the security section's tabs, the copy buttons, questions that open when a
- * link points at them, and, once the page has loaded and painted, Rybbit's
- * script and everything that moves (`motion.ts`). A control works from here,
- * before anything moves; `motion.ts` only animates what it does.
+ * link points at them, and, once the page has loaded and painted, everything
+ * that moves (`motion.ts`). A control works from here, before anything moves;
+ * `motion.ts` only animates what it does.
  *
- * Analytics are declarative (`data-rybbit-event`), so nothing here calls Rybbit
- * and the page works the same with it blocked.
+ * Nothing here measures the visitor: the edge in front of the site counts
+ * page views and links out from the requests alone (`apps/site/edge`).
  */
 import 'virtual:uno.css';
 import './styles/base.css';
 
 import { wireSecurityTabs } from './security-tabs';
-
-/** The Rybbit event a question's summary names while the question is closed. */
-const FAQ_OPEN_EVENT = 'faq_open';
 
 /**
  * Settles once the window has loaded and the page has painted its first
@@ -41,39 +38,6 @@ const firstPaint = new Promise<void>((resolve) => {
   void Promise.all([loaded, painted]).then(() => resolve());
 });
 
-/**
- * Settles once a visitor is looking at the page. A browser that reads the
- * site's speculation rules (`server/site-server.ts`) renders a page before the
- * visit and says so in `document.prerendering`; `prerenderingchange` is the
- * visit itself. Every other browser shows a page as it loads it.
- */
-const visited = new Promise<void>((resolve) => {
-  const page: Document & { readonly prerendering?: boolean } = document;
-  if (page.prerendering === true) {
-    document.addEventListener('prerenderingchange', () => resolve(), { once: true });
-  } else {
-    resolve();
-  }
-});
-
-/**
- * Rybbit's script, added once the page has loaded and painted, so it is never
- * part of the bytes a first paint waits on, and only once the page is visited:
- * a page rendered ahead of a click that never comes records no pageview. It
- * reads the site id from its own tag, and the page names it on
- * `<html data-rybbit-site>`. It keeps nothing in the browser while the site
- * uses no feature flags (`TRACKING_CONFIG`).
- */
-function loadAnalytics(): void {
-  const siteId = document.documentElement.dataset.rybbitSite;
-  if (siteId === undefined || siteId === '') {
-    throw new Error('site: <html> names no data-rybbit-site');
-  }
-  const script = document.createElement('script');
-  script.src = '/analytics/script.js';
-  script.dataset.siteId = siteId;
-  document.head.append(script);
-}
 /** The code points a face's `unicode-range` names, as `[first, last]` pairs. */
 function codeRanges(range: string): [number, number][] {
   return range.split(',').map((part) => {
@@ -138,7 +102,6 @@ function loadMonoFaces(): void {
 }
 void firstPaint.then(() => {
   loadMonoFaces();
-  void visited.then(loadAnalytics);
   void import('./motion').then(({ startMotion }) => startMotion());
 });
 
@@ -210,25 +173,6 @@ if (copyButtons.length > 0) {
   const status = document.querySelector<HTMLElement>('[data-copy-status]');
   if (status === null) throw new Error('site: a page with a copy button has no copy status');
   for (const button of copyButtons) wireCopy(button, status);
-}
-
-/**
- * Rybbit counts a click on any element that names an event. A summary is
- * clicked to close its question as well as to open it, so it names `faq_open`
- * only while its question is closed: `toggle` fires after the click, so the
- * click that opens is counted and the one that closes is not, and a question
- * the address opens sends nothing. The event says which question by its id.
- */
-for (const question of document.querySelectorAll<HTMLDetailsElement>('details[data-question]')) {
-  const summary = question.querySelector('summary');
-  if (summary === null) throw new Error(`site: question ${question.id} has no summary`);
-  summary.dataset.rybbitPropQuestion = question.id;
-  const sync = (): void => {
-    if (question.open) delete summary.dataset.rybbitEvent;
-    else summary.dataset.rybbitEvent = FAQ_OPEN_EVENT;
-  };
-  question.addEventListener('toggle', sync);
-  sync();
 }
 
 /** A question named by the address opens, so a link to it lands on its answer. */

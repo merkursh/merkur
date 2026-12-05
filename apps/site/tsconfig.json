@@ -17,6 +17,7 @@
     "fixtures/**/*.tsx",
     "scripts/**/*.ts",
     "server/**/*.ts",
+    "edge/**/*.ts",
     "vite.config.ts",
     "uno.config.ts"
   ]

@@ -3,9 +3,10 @@
 # /etc/merkur-analytics/secrets.env, which never leaves the host.
 #
 # The backend and the client listen on loopback: Caddy serves the dashboard
-# (analytics.merkur.sh) and the website, on the same host, proxies tracking
-# through its own origin. A Rybbit host of its own publishes the backend on its
-# private address (10.10.0.0/24) instead, for the website's RYBBIT_HOST.
+# and the ingestion API (analytics.merkur.sh), which the site's edge Worker
+# reports to, and the app server on the same host reports on loopback. A
+# Rybbit host of its own publishes the backend on its private address
+# (10.10.0.0/24) instead, for the app server's RYBBIT_HOST.
 name: analytics
 
 services:

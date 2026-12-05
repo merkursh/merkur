@@ -4,7 +4,7 @@
  *
  * - `release.fingerprint`: the release key's fingerprint from `SECURITY.md`.
  * - `limit.*`: the machine limit as the server enforces it.
- * - `site.origin`, `site.host`, `app.origin`, `app.host`, `rybbit.siteId`: the
+ * - `site.origin`, `site.host`, `app.origin`, `app.host`: the
  *   build's environment (`site-environment.ts`).
  * - `strip.*`: the still of a mock terminal's traffic strip (`link-strip.ts`).
  * - `sim.*`: the commands the "Feels local" terminal types (`sim-script.ts`).
@@ -193,8 +193,7 @@ const PARTS = {
  * The header's link to the blog, in its row of links and again in its narrow
  * menu; a build with no blog has nothing to link to.
  */
-const BLOG_LINK =
-  '<a href="/blog" data-rybbit-event="nav_click" data-rybbit-prop-to="blog">Blog</a>';
+const BLOG_LINK = '<a href="/blog">Blog</a>';
 /** The footer's link to the blog. */
 const BLOG_FOOT_LINK = '<a href="/blog">Blog</a>';
 
@@ -233,7 +232,6 @@ export function collectPageFacts(
     ['strip.phone', { html: stripStill('phone', 72, 22) }],
     ['sim.wide', { html: simScriptMarkup('wide') }],
     ['sim.narrow', { html: simScriptMarkup('narrow') }],
-    ['rybbit.siteId', { text: environment.rybbitSiteId }],
     ['color.ground', { text: COLORS.ground }],
     ['release.fingerprint', { text: fingerprint }],
     ['limit.line', { text: limit.line }],

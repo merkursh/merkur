@@ -26,8 +26,8 @@ import { NOT_FOUND, ROUTES, siteManifest } from './src/vite/site-manifest';
  * the site's own cuts of the faces, so of Quicksilver's `fonts/` only the
  * licences ship (`fontLicences`).
  *
- * Environment: `MERKUR_SITE_RYBBIT_SITE_ID` (required), `MERKUR_SITE_ORIGIN`
- * and `MERKUR_SITE_API_ORIGIN` (production unless set); see
+ * Environment: `MERKUR_SITE_ORIGIN` and `MERKUR_SITE_API_ORIGIN` (production
+ * unless set); see
  * `readSiteEnvironment`.
  */
 const environment = readSiteEnvironment(process.env);

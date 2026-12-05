@@ -686,10 +686,6 @@
     "no-unknown-parameters": 9,
     "no-unsafe-dictionary-type": 2
   },
-  "apps/site/server/rybbit-proxy.ts": {
-    "no-known-value-widening": 2,
-    "no-unsafe-dictionary-type": 1
-  },
   "apps/site/server/site-server.ts": {
     "no-conditional-empty-object-spread": 1,
     "no-known-value-widening": 3
@@ -2288,9 +2284,6 @@
     "no-runtime-typeof": 1,
     "require-safety-comment-for-type-assertion": 1
   },
-  "tests/e2e/fake-rybbit.ts": {
-    "no-known-value-widening": 1
-  },
   "tests/e2e/fence-poll-cadence.e2e.ts": {
     "no-literal-timer-delay": 1
   },
@@ -2507,8 +2500,8 @@
   "tests/e2e/site.e2e.ts": {
     "no-chained-type-assertions": 2,
     "no-known-value-widening": 1,
-    "no-unsafe-dictionary-type": 3,
-    "require-safety-comment-for-type-assertion": 13
+    "no-unsafe-dictionary-type": 2,
+    "require-safety-comment-for-type-assertion": 11
   },
   "tests/e2e/start-server.ts": {
     "no-known-value-widening": 3,

@@ -33,3 +33,9 @@ variable "cloudflare_account_id" {
   type        = string
   default     = "562c6d031f1a5828df411c499318392b"
 }
+
+variable "rybbit_edge_ingest_key" {
+  description = "Rybbit API key `merkur-site-edge`, ingest only, that the site's edge Worker reports with; Keychain service `rybbit-edge-ingest-key`."
+  type        = string
+  sensitive   = true
+}

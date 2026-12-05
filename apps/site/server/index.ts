@@ -1,11 +1,11 @@
 import { createLogger, errorLogContext } from '@merkur/logger';
 
 import { parseSiteServerConfig } from './config';
-import { loadSite, startSiteServer, UPSTREAM_TIMEOUT_MS } from './site-server';
+import { loadSite, startSiteServer } from './site-server';
 
 /**
  * `site-server <dist directory>`: serves merkur.sh from the build's
- * manifest and proxies Rybbit. A bad environment or a manifest that names a
+ * manifest, and its links out (`/go/`). A bad environment or a manifest that names a
  * missing file stops the start, so a broken build never passes the health
  * check that would put it in front of visitors.
  */
@@ -25,15 +25,12 @@ try {
     site,
     hostname: LISTEN_HOSTNAME,
     port: config.port,
-    rybbitHost: config.rybbitHost,
-    trustedProxyHops: config.trustedProxyHops,
-    upstreamTimeoutMs: UPSTREAM_TIMEOUT_MS,
+    apiOrigin: config.apiOrigin,
     logger,
   });
   logger.info('site_server_started', {
     port: server.port,
     paths: site.resources.size,
-    rybbitHost: config.rybbitHost,
   });
   // systemd stops the site with SIGTERM before it starts the next deployment.
   // Stop listening and let the requests in flight finish; the process exits when
