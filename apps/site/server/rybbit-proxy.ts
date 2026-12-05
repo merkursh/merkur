@@ -3,7 +3,7 @@ import { isIP } from 'node:net';
 import { errorLogContext, type Logger } from '@merkur/logger';
 
 /**
- * First-party proxy for Rybbit Cloud.
+ * First-party proxy for Merkur's own Rybbit (`deploy/analytics/compose.yaml`).
  *
  * The page loads `/analytics/script.js`, and the script derives its API host
  * from its own `src`, so every analytics request stays on the site's origin and
@@ -11,8 +11,8 @@ import { errorLogContext, type Logger } from '@merkur/logger';
  * the browser's own headers, so they are all forwarded except the ones that
  * describe this hop (`Host`, hop-by-hop fields, `Content-Length`), the cookie
  * jar, and `X-Forwarded-For`, which is replaced by the one address resolved
- * under the application server's trust rule. Rybbit Cloud's "First-Party
- * Proxy" site setting is what makes it trust that header.
+ * under the application server's trust rule. The site's "First-Party Proxy"
+ * setting in Rybbit is what makes it trust that header.
  *
  * Replay and identify are deliberately absent: the site records no sessions
  * and has no users to identify.

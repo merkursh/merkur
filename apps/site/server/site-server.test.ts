@@ -38,7 +38,7 @@ let fixture: FixtureSite;
 let site: LoadedSite;
 const servers: Bun.Server<undefined>[] = [];
 
-/** Rybbit Cloud as the proxy sees it, plus the failures a real upstream has. */
+/** Rybbit as the proxy sees it, plus the failures a real upstream has. */
 function startFakeRybbit(): Bun.Server<undefined> {
   return Bun.serve({
     hostname: '127.0.0.1',
