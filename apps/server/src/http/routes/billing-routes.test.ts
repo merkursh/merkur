@@ -2,7 +2,11 @@ import { describe, expect, test } from 'bun:test';
 import { createHmac } from 'node:crypto';
 import { Effect, Layer } from 'effect';
 import { Elysia } from 'elysia';
+import type { Kysely } from 'kysely';
 
+import { DatabaseService } from '../../db/client';
+import { createMigratedKyselyDatabase } from '../../db/migrate';
+import type { DatabaseSchema } from '../../db/types';
 import { createLogger } from '../../logger';
 import type { runServerProgram } from '../../runtime';
 import {
@@ -14,6 +18,11 @@ import { PaddleError } from '../../services/paddle-client';
 import type { PaddleNotification } from '../../services/paddle-webhook';
 import { verifyPaddleSignature } from '../../services/paddle-webhook';
 import { RateLimitServiceTag } from '../../services/rate-limit-service';
+import {
+  type AccountTraits,
+  type RybbitReporter,
+  RybbitReporterTag,
+} from '../../services/rybbit-reporter';
 import { apiErrorPlugin } from '../api-errors';
 import { billingRoutesPlugin } from './billing-routes';
 
@@ -31,7 +40,32 @@ const FREE = {
   refund: null,
 } as const;
 
-function makeApp(billing: Partial<BillingService>, allowed = true) {
+/** What the routes told Rybbit, in order. */
+type Reported =
+  | { readonly step: string; readonly userId: string; readonly properties: unknown }
+  | { readonly traits: AccountTraits; readonly userId: string };
+
+function recordingReporter(reported: Reported[]): RybbitReporter {
+  return {
+    enabled: true,
+    signedUp: () => Effect.die(new Error('unexpected sign-up')),
+    step: (step, userId, _visitor, properties) =>
+      Effect.sync(() => void reported.push({ step, userId, properties })),
+    setTraits: (userId, traits) =>
+      Effect.sync(() => {
+        reported.push({ userId, traits });
+        return true;
+      }),
+    erase: () => Effect.succeed(true),
+  };
+}
+
+function makeApp(
+  billing: Partial<BillingService>,
+  allowed = true,
+  reported: Reported[] = [],
+  db: Kysely<DatabaseSchema> | null = null,
+) {
   const unexpected = () => Effect.die(new Error('unexpected billing call'));
   const service: BillingService = {
     read: () => Effect.succeed(FREE),
@@ -50,12 +84,15 @@ function makeApp(billing: Partial<BillingService>, allowed = true) {
   };
   const layer = Layer.mergeAll(
     Layer.succeed(BillingServiceTag, service),
+    Layer.succeed(RybbitReporterTag, recordingReporter(reported)),
+    ...(db === null ? [] : [Layer.succeed(DatabaseService, db)]),
     Layer.succeed(RateLimitServiceTag, {
       consume: () =>
         Effect.succeed(allowed ? { allowed: true } : { allowed: false, retryAfterMs: 1_000 }),
     }),
   );
-  // SAFETY: the routes need only billing and the rate limiter, which `layer` provides.
+  // SAFETY: the routes need billing, the rate limiter and the reporter, and a
+  // purchase the database, which `layer` provides.
   const run = ((program) =>
     Effect.runPromise(
       Effect.provide(program as Effect.Effect<unknown, unknown, never>, layer),
@@ -68,6 +105,7 @@ function makeApp(billing: Partial<BillingService>, allowed = true) {
           ? { userId: 'user-1', delegationId: 'd-1', delegationExpiresAt: Date.now() + 60_000 }
           : null,
       logger: createLogger('billing-routes-test'),
+      trustedProxyHops: 0,
     }),
   );
 }
@@ -105,7 +143,13 @@ function call(
 describe('billing routes', () => {
   test('a notification signed over its exact bytes is handed on; anything else is not', async () => {
     const notified: PaddleNotification[] = [];
-    const app = makeApp({ notify: (n) => Effect.sync(() => void notified.push(n)) });
+    const app = makeApp({
+      notify: (n) =>
+        Effect.sync(() => {
+          notified.push(n);
+          return null;
+        }),
+    });
     const body = JSON.stringify({
       event_type: 'subscription.updated',
       data: { id: 'sub_01abc', status: 'active' },
@@ -121,6 +165,59 @@ describe('billing routes', () => {
     expect((await app.handle(webhook(body, null))).status).toBe(401);
     expect((await app.handle(webhook('{"x":1}', signed('{"x":1}')))).status).toBe(400);
     expect(notified).toHaveLength(1);
+  });
+
+  test('a purchase is reported with the account counted as paying at once', async () => {
+    const db = await createMigratedKyselyDatabase<DatabaseSchema>(':memory:');
+    try {
+      await db
+        .insertInto('users')
+        .values({
+          id: 'user-1',
+          username: 'user-1',
+          opaque_registration_record: 'record',
+          root_public_key: 'key',
+          root_key_commitment: 'commitment',
+          root_epoch: 1,
+          root_envelope_nonce: 'nonce',
+          root_envelope_ciphertext: 'ciphertext',
+          created_at: Date.UTC(2026, 10, 30),
+        })
+        .execute();
+      await db
+        .insertInto('subscriptions')
+        .values({
+          user_id: 'user-1',
+          subscription_id: 'sub_01abc',
+          customer_id: 'ctm_01abc',
+          status: 'active',
+          plan: 'ultra',
+          first_plan: 'ultra',
+          first_transaction_id: 'txn_01abc',
+          extra_pools: 0,
+          paddle_updated_at: 1,
+        })
+        .execute();
+      const reported: Reported[] = [];
+      const purchase = { userId: 'user-1', plan: 'ultra' } as const;
+      const app = makeApp({ notify: () => Effect.succeed(purchase) }, true, reported, db);
+      const body = JSON.stringify({
+        event_type: 'subscription.created',
+        data: { id: 'sub_01abc', transaction_id: 'txn_01abc' },
+      });
+      expect((await app.handle(webhook(body, signed(body)))).status).toBe(204);
+      expect(reported).toEqual([
+        { step: 'purchase', userId: 'user-1', properties: { plan: 'ultra' } },
+        { userId: 'user-1', traits: { plan: 'ultra', paying: true, registered: '2026-11' } },
+      ]);
+      // A repeat Paddle sends binds nothing, so it reports nothing.
+      reported.length = 0;
+      const repeat = makeApp({ notify: () => Effect.succeed(null) }, true, reported, db);
+      expect((await repeat.handle(webhook(body, signed(body)))).status).toBe(204);
+      expect(reported).toEqual([]);
+    } finally {
+      await db.destroy();
+    }
   });
 
   test('a notification the server could not apply is answered 503, for Paddle to send again', async () => {
@@ -170,10 +267,17 @@ describe('billing routes', () => {
       const answer = await refused(failure);
       expect([answer.status, await answer.json()]).toEqual([status, { error }]);
     }
-    const checkout = await makeApp({
-      checkout: () => Effect.succeed('https://merkur.test/pay?_ptxn=txn_1'),
-    }).handle(call('POST', '/api/billing/checkout', { plan: 'pro' }));
+    const reported: Reported[] = [];
+    const checkout = await makeApp(
+      { checkout: () => Effect.succeed('https://merkur.test/pay?_ptxn=txn_1') },
+      true,
+      reported,
+    ).handle(call('POST', '/api/billing/checkout', { plan: 'pro' }));
     expect(await checkout.json()).toEqual({ url: 'https://merkur.test/pay?_ptxn=txn_1' });
+    // Only a checkout that opened is a step of the funnel.
+    expect(reported).toEqual([
+      { step: 'checkout_started', userId: 'user-1', properties: { plan: 'pro' } },
+    ]);
     const limited = await makeApp({ setExtraPools: () => Effect.void }, false).handle(
       call('PUT', '/api/billing/pools', { extraPools: 2 }),
     );

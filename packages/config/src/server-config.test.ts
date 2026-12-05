@@ -75,6 +75,37 @@ describe('server config', () => {
     }
   });
 
+  test('Rybbit is configured as a group of four, with a site number and a 32-byte user key', async () => {
+    const rybbit = {
+      RYBBIT_HOST: 'http://127.0.0.1:3001',
+      RYBBIT_SITE_ID: '1',
+      RYBBIT_API_KEY: 'rb_org_test_key',
+      RYBBIT_USER_KEY: Buffer.alloc(32, 9).toString('base64url'),
+    };
+    expect((await loadConfig({})).rybbit).toBeUndefined();
+    const configured = (await loadConfig(rybbit)).rybbit;
+    expect(configured?.host).toBe('http://127.0.0.1:3001');
+    expect(configured?.siteId).toBe('1');
+    expect(configured === undefined ? null : Redacted.value(configured.apiKey)).toBe(
+      'rb_org_test_key',
+    );
+    expect(configured === undefined ? null : [...Redacted.value(configured.userKey)]).toEqual(
+      new Array(32).fill(9),
+    );
+    for (const name of Object.keys(rybbit)) {
+      await expect(loadConfig({ ...rybbit, [name]: undefined })).rejects.toThrow(name);
+    }
+    for (const [name, value] of [
+      ['RYBBIT_HOST', 'http://127.0.0.1:3001/'],
+      ['RYBBIT_SITE_ID', 'a9f880332b69'],
+      ['RYBBIT_SITE_ID', '01'],
+      ['RYBBIT_USER_KEY', Buffer.alloc(16, 9).toString('base64url')],
+      ['RYBBIT_USER_KEY', `${Buffer.alloc(32, 9).toString('base64url')}=`],
+    ] as const) {
+      await expect(loadConfig({ ...rybbit, [name]: value })).rejects.toThrow(name);
+    }
+  });
+
   test('box hosting is disabled or keyed by 64 canonical random bytes', async () => {
     const disabled = await loadConfig({});
     expect(disabled.boxHostTokenKey).toBeUndefined();

@@ -64,6 +64,12 @@ export type BillingErrorCode =
   /** The account is unlimited (`users.privileged_at`): there is nothing to buy. */
   | 'account_unlimited';
 
+/** An account that has just bought a plan through its own checkout. */
+export interface Purchase {
+  readonly userId: string;
+  readonly plan: PaidPlan;
+}
+
 export class BillingError extends Data.TaggedError('BillingError')<{
   readonly code: BillingErrorCode;
 }> {}
@@ -96,8 +102,14 @@ export interface BillingService {
   confirmEnded(userId: string): Effect.Effect<boolean, PaddleError | InfrastructureError>;
   /** Whether a notification body is Paddle's; false whenever billing is off. */
   verify(signature: string | null, body: string): boolean;
-  /** Brings the server's record in line with Paddle's after a notification. */
-  notify(notification: PaddleNotification): Effect.Effect<void, PaddleError | InfrastructureError>;
+  /**
+   * Brings the server's record in line with Paddle's after a notification, and
+   * says which account it made a customer: the one whose checkout's
+   * subscription it bound, once per checkout however often Paddle repeats it.
+   */
+  notify(
+    notification: PaddleNotification,
+  ): Effect.Effect<Purchase | null, PaddleError | InfrastructureError>;
   /**
    * Cancels, at once, every subscription an erased account left behind
    * (`subscription_cancellations`), forgetting each once Paddle has it
@@ -329,10 +341,10 @@ export function createBillingService({
         subscriptionId: subscription.id,
         transactionId,
       });
-      return;
+      return null;
     }
     const purchase = yield* purchaseOrLog(subscription);
-    if (purchase === null) return;
+    if (purchase === null) return null;
     const { ended, values: status } = statusColumns(subscription);
     const values = {
       ...status,
@@ -384,7 +396,10 @@ export function createBillingService({
               ),
           )
           .executeTakeFirst();
-        await trx.deleteFrom('billing_checkouts').where('user_id', '=', userId).execute();
+        const checkouts = await trx
+          .deleteFrom('billing_checkouts')
+          .where('user_id', '=', userId)
+          .executeTakeFirst();
         const isBound = Number(result.numInsertedOrUpdatedRows ?? 0n) === 1;
         // A notification handled beside this one may have found neither row
         // and owed this subscription a refund: it is bound, so it is owed none.
@@ -395,15 +410,20 @@ export function createBillingService({
             .where('refund_transaction_id', 'is not', null)
             .execute();
         }
-        return isBound;
+        // The checkout's own binding is the purchase: a notification bound
+        // beside it found the checkout gone, and a repeat finds no checkout.
+        return { isBound, purchased: isBound && Number(checkouts.numDeletedRows) > 0 };
       }),
     );
-    if (bound) return;
+    if (bound.isBound) {
+      return bound.purchased ? ({ userId, plan: purchase.plan } satisfies Purchase) : null;
+    }
     const held = yield* readSubscription(userId);
     if (held !== undefined && held.subscription_id !== subscription.id) {
       // A second live subscription for one account: refunded and cancelled.
       yield* refundAndCancel(subscription.id, transactionId, 'billing_second_subscription');
     }
+    return null;
   });
 
   /**
@@ -867,19 +887,19 @@ export function createBillingService({
       verifyPaddleSignature(signature, body, Redacted.value(config.webhookSecret)),
 
     notify: Effect.fn('BillingService.notify')(function* (notification: PaddleNotification) {
-      if (notification.kind === 'other' || paddle === null) return;
+      if (notification.kind === 'other' || paddle === null) return null;
       if (notification.kind === 'adjustment') {
         yield* settleAdjustments(paddle, notification.transactionId);
-        return;
+        return null;
       }
       const { subscriptionId, transactionId } = notification;
       const held = yield* readHolder(subscriptionId);
       if (held !== undefined) {
         yield* store(yield* paddle.getSubscription(subscriptionId));
-        return;
+        return null;
       }
       // Only its creation, or the payment that created it, names the checkout.
-      if (transactionId === null) return;
+      if (transactionId === null) return null;
       const checkout = yield* query('read-checkout', () =>
         db
           .selectFrom('billing_checkouts')
@@ -889,12 +909,12 @@ export function createBillingService({
       );
       if (checkout !== undefined) {
         const subscription = yield* paddle.getSubscription(subscriptionId);
-        yield* bind(paddle, checkout, subscription, transactionId);
-        return;
+        return yield* bind(paddle, checkout, subscription, transactionId);
       }
       // Paid on a checkout no account can claim: one opened with the public
       // token elsewhere, an account's second at once, or an erased account's.
       yield* refundAndCancel(subscriptionId, transactionId, 'billing_unbound_subscription');
+      return null;
     }),
 
     drainCancellations: Effect.fn('BillingService.drainCancellations')(function* () {

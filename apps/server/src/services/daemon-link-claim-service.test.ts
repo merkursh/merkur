@@ -259,9 +259,17 @@ describe('DaemonLinkClaimService', () => {
       await db.selectFrom('daemons').select('id').where('id', '=', 'daemon-new').execute(),
     ).toEqual([]);
     await sql`DROP TRIGGER refuse_resync`.execute(db);
-    await Effect.runPromise(
-      service.complete(publicClaim.linkClaimId, created.pollToken, approval.approvalMac),
-    );
+    // The claim adds a box once; a completion repeated after its answer was lost adds nothing.
+    expect(
+      await Effect.runPromise(
+        service.complete(publicClaim.linkClaimId, created.pollToken, approval.approvalMac),
+      ),
+    ).toEqual({ userId: 'user-1', daemonId: 'daemon-new', added: 'box' });
+    expect(
+      await Effect.runPromise(
+        service.complete(publicClaim.linkClaimId, created.pollToken, approval.approvalMac),
+      ),
+    ).toEqual({ userId: 'user-1', daemonId: 'daemon-new', added: null });
 
     // The box the token was minted for rides the claim onto the new daemon only.
     expect(

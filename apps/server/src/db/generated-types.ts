@@ -257,6 +257,11 @@ export interface RefreshTokens {
   user_id: string;
 }
 
+export interface RybbitErasures {
+  requested_at: number;
+  user_id: string;
+}
+
 export interface SecretDeliveryRefusals {
   daemon_id: string;
   delegation_id: string;
@@ -363,6 +368,7 @@ export interface DB {
   notification_outbox: NotificationOutbox;
   push_subscriptions: PushSubscriptions;
   refresh_tokens: RefreshTokens;
+  rybbit_erasures: RybbitErasures;
   secret_delivery_refusals: SecretDeliveryRefusals;
   secret_profiles: SecretProfiles;
   snapshot_bases: SnapshotBases;

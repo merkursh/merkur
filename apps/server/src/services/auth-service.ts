@@ -67,6 +67,7 @@ import {
 } from './notification-outbox-service';
 import { type RedisError, type RedisService, RedisServiceTag } from './redis-service';
 import { createRefreshTokenStore } from './refresh-token-store';
+import { queueRybbitErasure } from './rybbit-reporter';
 import { enqueueResetRevocation } from './session-revocation-outbox';
 
 const ROOT_ENVELOPE_NONCE_BYTES = 12;
@@ -1412,6 +1413,7 @@ export function createAuthService(
             await queueSnapshotRemovals(trx, await readAccountSnapshots(trx, userId), now, owner);
             await queueExportRemovals(trx, userId, now);
             await queueSubscriptionCancellation(trx, userId, now);
+            await queueRybbitErasure(trx, userId, now);
             await trx.deleteFrom('users').where('id', '=', userId).execute();
             return true;
           },

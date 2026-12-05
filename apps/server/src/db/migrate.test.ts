@@ -48,6 +48,7 @@ describe('schema migration', () => {
         'notification_outbox',
         'push_subscriptions',
         'refresh_tokens',
+        'rybbit_erasures',
         'secret_delivery_refusals',
         'secret_profiles',
         'snapshot_bases',

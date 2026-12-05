@@ -189,6 +189,7 @@ function testConfig(redisUrl: string): ServerConfig {
     redisUrl: Redacted.make(redisUrl),
     publicOrigin: 'https://localhost:3000',
     website: undefined,
+    rybbit: undefined,
     accessTokenHmacKey: new Uint8Array(64),
     jwtIssuer: 'merkur',
     jwtAudience: 'merkur-clients',

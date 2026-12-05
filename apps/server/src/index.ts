@@ -6,6 +6,7 @@ import { waitForProcessSignal } from '@merkur/shared/node-signals';
 import { Effect, Fiber, Schedule } from 'effect';
 
 import { ServerConfigService } from './config';
+import { DatabaseService } from './db/client';
 import { runMigrationsEffect } from './db/migrate';
 import { createServerApp } from './http/server-app';
 import { createDeviceEventsSseLifetime } from './http/sse';
@@ -35,6 +36,11 @@ import { DATA_RETENTION_INTERVAL, enforceDataRetentionEffect } from './services/
 import { HealthServiceTag, SERVER_HEALTH_COMPONENTS } from './services/health-service';
 import { NotificationOutboxServiceTag } from './services/notification-outbox-service';
 import { RealtimeCoordinationServiceTag } from './services/realtime-coordination-service';
+import {
+  RYBBIT_SYNC_INTERVAL,
+  RybbitReporterTag,
+  syncRybbitAccounts,
+} from './services/rybbit-reporter';
 import {
   refreshServerHealthEffect,
   runServerHealthMonitorEffect,
@@ -140,6 +146,18 @@ export async function startServer(webDistDirectory: string): Promise<void> {
             ...errorLogContext(error),
           }),
         ),
+        Effect.forkScoped,
+      );
+
+      // Rybbit's user count and plans follow the accounts: every account's
+      // traits are written again daily, and erased accounts' users erased.
+      yield* Effect.gen(function* () {
+        yield* syncRybbitAccounts(yield* DatabaseService, yield* RybbitReporterTag, logger);
+      }).pipe(
+        Effect.catch((error) =>
+          logEffect('error', 'server', 'rybbit_sync_failed', errorLogContext(error)),
+        ),
+        Effect.repeat(Schedule.spaced(RYBBIT_SYNC_INTERVAL)),
         Effect.forkScoped,
       );
 

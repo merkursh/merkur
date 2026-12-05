@@ -63,6 +63,7 @@ import {
   type RealtimeCoordinationServiceTag,
 } from './services/realtime-coordination-service';
 import { RedisServiceLive, RedisServiceTag } from './services/redis-service';
+import { RybbitReporterLive, type RybbitReporterTag } from './services/rybbit-reporter';
 import {
   SecretProfileServiceLive,
   type SecretProfileServiceTag,
@@ -137,6 +138,7 @@ const ApplicationServicesLive = Layer.mergeAll(
   KeyboardSettingsServiceLive,
   AccountTelemetryServiceResolvedLive,
   BillingServiceLive,
+  RybbitReporterLive,
   BoxSnapshotServiceLive.pipe(Layer.provideMerge(CoreServicesLive)),
   DataRequestServiceLive.pipe(
     Layer.provideMerge(BillingServiceLive),
@@ -204,6 +206,7 @@ export type ServerRuntimeContext =
   | RateLimitServiceTag
   | RealtimeCoordinationServiceTag
   | RedisServiceTag
+  | RybbitReporterTag
   | SessionIssuanceServiceTag
   | SessionServiceTag;
 

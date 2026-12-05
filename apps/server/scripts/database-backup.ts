@@ -50,6 +50,7 @@ const TABLES = [
   'billing_checkouts',
   'subscriptions',
   'subscription_cancellations',
+  'rybbit_erasures',
   'billing_refunds',
   'box_hosts',
   'boxes',

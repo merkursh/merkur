@@ -105,6 +105,7 @@ export function daemonAuthFixture(
     redisUrl: Redacted.make('redis://localhost:6379'),
     publicOrigin: origin,
     website: undefined,
+    rybbit: undefined,
     accessTokenHmacKey: new Uint8Array(64),
     jwtIssuer: 'merkur',
     jwtAudience: 'merkur-clients',

@@ -1,7 +1,8 @@
 import { Effect } from 'effect';
 import { Elysia, status } from 'elysia';
 
-import type { Logger } from '../../logger';
+import { DatabaseService } from '../../db/client';
+import { errorLogContext, type Logger, logWithLoggerEffect } from '../../logger';
 import type { runServerProgram } from '../../runtime';
 import type { AuthenticatedBrowser } from '../../services/auth-service';
 import {
@@ -17,8 +18,10 @@ import {
   RateLimitedError,
   RateLimitServiceTag,
 } from '../../services/rate-limit-service';
+import { RybbitReporterTag, reportPurchase } from '../../services/rybbit-reporter';
 import { ApiModels } from '../api-models';
 import { authenticatedApiPlugin } from '../authenticated-api';
+import { resolveVisitor } from '../client-ip';
 import { runRouteEffect } from '../effect-route';
 
 const STATUS_NO_CONTENT = 204;
@@ -39,6 +42,7 @@ interface BillingRoutesOptions {
   readonly runServerProgram: typeof runServerProgram;
   readonly authorizeRequest: (request: Request) => Promise<AuthenticatedBrowser | null>;
   readonly logger: Logger;
+  readonly trustedProxyHops: number;
 }
 
 type BillingFailure = BillingError | PaddleError | InfrastructureError | RateLimitedError;
@@ -81,11 +85,16 @@ export function billingRoutesPlugin({
   runServerProgram,
   authorizeRequest,
   logger,
+  trustedProxyHops,
 }: BillingRoutesOptions) {
   const run = <A>(
     request: Request,
     eventName: string,
-    program: Effect.Effect<A, BillingFailure, BillingServiceTag | RateLimitServiceTag>,
+    program: Effect.Effect<
+      A,
+      BillingFailure,
+      BillingServiceTag | RateLimitServiceTag | RybbitReporterTag
+    >,
   ) =>
     runRouteEffect(runServerProgram, program, {
       logger,
@@ -160,7 +169,21 @@ export function billingRoutesPlugin({
               return status(STATUS_BAD_REQUEST, { error: 'notification_invalid' as const });
             }
             // A failure is answered 503, and Paddle sends the notification again.
-            yield* billing.notify(notification);
+            const purchase = yield* billing.notify(notification);
+            // Analytics never fail the notification: Paddle would send it again.
+            if (purchase !== null) {
+              yield* reportPurchase(
+                yield* DatabaseService,
+                yield* RybbitReporterTag,
+                purchase,
+              ).pipe(
+                Effect.catch((error) =>
+                  logWithLoggerEffect(logger, 'warn', 'rybbit_purchase_failed', {
+                    ...errorLogContext(error),
+                  }),
+                ),
+              );
+            }
             return null;
           }),
           {
@@ -196,7 +219,7 @@ export function billingRoutesPlugin({
             body: ApiModels.BillingCheckoutBody,
             response: { 200: ApiModels.BillingUrlResponse, ...errors },
           },
-          async ({ body, request, userId }) =>
+          async ({ body, request, server, userId }) =>
             run(
               request,
               'billing_checkout_failed',
@@ -208,7 +231,14 @@ export function billingRoutesPlugin({
                     windowMs: CHANGE_WINDOW_MS,
                   },
                 ]);
-                return { url: yield* (yield* BillingServiceTag).checkout(userId, body.plan) };
+                const url = yield* (yield* BillingServiceTag).checkout(userId, body.plan);
+                yield* (yield* RybbitReporterTag).step(
+                  'checkout_started',
+                  userId,
+                  resolveVisitor(request, server, trustedProxyHops),
+                  { plan: body.plan },
+                );
+                return { url };
               }),
             ),
         )

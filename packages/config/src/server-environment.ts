@@ -160,6 +160,42 @@ export const serverEnvironment = {
       "Origin of the public website, whose `/pay` page opens Paddle's checkout. Paddle checkouts are sent there, and it is the one origin named in `Access-Control-Allow-Origin` for the checkout page's token read.",
     example: '',
   },
+  RYBBIT_HOST: {
+    config: Config.option(Config.NonEmptyString('RYBBIT_HOST')),
+    required: false,
+    secret: false,
+    requirement: 'With `RYBBIT_SITE_ID`, `RYBBIT_API_KEY` and `RYBBIT_USER_KEY`',
+    notes:
+      "Rybbit origin the server reports the product funnel and each account's plan to; `/api/track`, `/api/identify` and `/api/sites/…` are appended. The four Rybbit variables are set together or not at all; absent, nothing is reported.",
+    example: '',
+  },
+  RYBBIT_SITE_ID: {
+    config: Config.option(Config.NonEmptyString('RYBBIT_SITE_ID')),
+    required: false,
+    secret: false,
+    requirement: 'With the other `RYBBIT_*`',
+    notes:
+      "The number of the website's Rybbit site, whose page views the site's Cloudflare Worker reports, so a visit, a sign-up and a purchase are one funnel. The number, not the site's hex id: Rybbit's user API takes only the number.",
+    example: '',
+  },
+  RYBBIT_API_KEY: {
+    config: Config.option(Config.Redacted('RYBBIT_API_KEY')),
+    required: false,
+    secret: true,
+    requirement: 'With the other `RYBBIT_*`',
+    notes:
+      "Rybbit API key with `ingest:write`, `users:write` and `users:delete` on the site, sent as `Authorization: Bearer`. It lets an event carry the visitor's address and user agent.",
+    example: '',
+  },
+  RYBBIT_USER_KEY: {
+    config: Config.option(Config.Redacted('RYBBIT_USER_KEY')),
+    required: false,
+    secret: true,
+    requirement: 'With the other `RYBBIT_*`',
+    notes:
+      'HMAC-SHA-256 key, 32 bytes as unpadded base64url, that turns an account id into the user id Rybbit sees, so Rybbit never holds an account id. A new key starts every account over as a new Rybbit user.',
+    example: '',
+  },
   KEYD_SOCKET: {
     config: Config.NonEmptyString('KEYD_SOCKET'),
     required: true,

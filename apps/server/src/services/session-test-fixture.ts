@@ -196,6 +196,7 @@ export function createFakeConfig(): ServerConfig {
     redisUrl: Redacted.make('redis://localhost:6379'),
     publicOrigin: 'https://localhost:3000',
     website: undefined,
+    rybbit: undefined,
     accessTokenHmacKey: new Uint8Array(64),
     jwtIssuer: 'merkur',
     jwtAudience: 'merkur-clients',

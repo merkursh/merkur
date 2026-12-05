@@ -13,6 +13,7 @@ import { heldSql, queueExportRemovals } from './data-hold';
 import { readAccountBoxes } from './device-service';
 import { infrastructureError } from './errors';
 import { createResendMailSender, type MailSender } from './mail-sender';
+import { queueRybbitErasure } from './rybbit-reporter';
 
 export const DATA_RETENTION_INTERVAL = '1 day';
 const NOTICE_PERIOD_MS = 30 * 24 * 60 * 60 * 1_000;
@@ -138,6 +139,7 @@ export const enforceDataRetention = Effect.fn('DataRetention.enforce')(function*
           await queueSnapshotRemovals(trx, await readAccountSnapshots(trx, user.id), now, owner);
           await queueExportRemovals(trx, user.id, now);
           await queueSubscriptionCancellation(trx, user.id, now);
+          await queueRybbitErasure(trx, user.id, now);
           await trx.deleteFrom('users').where('id', '=', user.id).execute();
           accounts += 1;
           boxes += owned.owned.length;

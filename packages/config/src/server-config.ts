@@ -101,6 +101,22 @@ export interface WebsiteConfig {
   readonly origin: string;
 }
 
+/**
+ * Rybbit, the website's analytics, for what only the server sees: the product
+ * funnel (sign-up, checkout, purchase, first machine, first box) and each
+ * account's plan. Every account reaches Rybbit as `userKey`'s HMAC of its id.
+ */
+export interface RybbitConfig {
+  /** Rybbit origin; `/api/track`, `/api/identify` and `/api/sites/…` are appended. */
+  readonly host: string;
+  /** The website's site, so the funnel continues its page views. */
+  readonly siteId: string;
+  /** Rybbit API key, sent as `Authorization: Bearer`. */
+  readonly apiKey: Redacted.Redacted<string>;
+  /** 32-byte HMAC-SHA-256 key for the Rybbit user id. */
+  readonly userKey: Redacted.Redacted<Uint8Array>;
+}
+
 /** Immutable artifact pin, supplied only at the server composition boundary. */
 export const OpaqueWebBuildPin = Context.Reference<string | undefined>('OpaqueWebBuildPin', {
   defaultValue: () => undefined,
@@ -124,6 +140,8 @@ export interface ServerConfig {
    * then sells nothing: checkouts open on the website's `/pay`.
    */
   readonly website: WebsiteConfig | undefined;
+  /** Where the product funnel is reported, or `undefined` to report nothing. */
+  readonly rybbit: RybbitConfig | undefined;
   /** Fixed 64-byte HMAC-SHA-512 access-token authority. */
   readonly accessTokenHmacKey: Uint8Array;
   readonly jwtIssuer: string;
@@ -249,6 +267,18 @@ export const ServerConfigLive = Layer.effect(
     const website = yield* buildWebsiteConfig(
       Option.getOrUndefined(yield* serverEnvironment.SITE_ORIGIN.config),
     );
+    const rybbit = yield* buildRybbitConfig({
+      host: Option.getOrUndefined(yield* serverEnvironment.RYBBIT_HOST.config),
+      siteId: Option.getOrUndefined(yield* serverEnvironment.RYBBIT_SITE_ID.config),
+      apiKey: yield* revealOptionalSecret(
+        yield* serverEnvironment.RYBBIT_API_KEY.config,
+        'RYBBIT_API_KEY',
+      ),
+      userKey: yield* revealOptionalSecret(
+        yield* serverEnvironment.RYBBIT_USER_KEY.config,
+        'RYBBIT_USER_KEY',
+      ),
+    });
     const accessTokenHmacKeyRaw = yield* revealRequiredSecret(
       yield* serverEnvironment.ACCESS_TOKEN_HMAC_KEY.config,
       'ACCESS_TOKEN_HMAC_KEY',
@@ -381,6 +411,7 @@ export const ServerConfigLive = Layer.effect(
       redisUrl,
       publicOrigin,
       website,
+      rybbit,
       accessTokenHmacKey,
       jwtIssuer,
       jwtAudience,
@@ -782,6 +813,72 @@ function buildWebsiteConfig(
             'SITE_ORIGIN must be a canonical HTTP(S) origin without credentials, path, query, fragment, or trailing slash',
         }),
     ),
+  );
+}
+
+const RYBBIT_USER_KEY_BYTES = 32;
+const RYBBIT_SITE_NUMBER = /^[1-9][0-9]{0,9}$/;
+
+/**
+ * Rybbit is configured as a group of four or not at all: a funnel that counts
+ * sign-ups but cannot name the account, or names it without a key, is refused.
+ */
+function buildRybbitConfig(fields: {
+  readonly host: string | undefined;
+  readonly siteId: string | undefined;
+  readonly apiKey: string | undefined;
+  readonly userKey: string | undefined;
+}): Effect.Effect<RybbitConfig | undefined, ServerConfigError> {
+  const { host, siteId, apiKey, userKey } = fields;
+  if (host !== undefined && siteId !== undefined && apiKey !== undefined && userKey !== undefined) {
+    return Effect.gen(function* () {
+      const origin = yield* parsePublicOrigin(host).pipe(
+        Effect.mapError(
+          () =>
+            new ServerConfigError({
+              field: 'RYBBIT_HOST',
+              message:
+                'RYBBIT_HOST must be a canonical HTTP(S) origin without credentials, path, query, fragment, or trailing slash',
+            }),
+        ),
+      );
+      if (!RYBBIT_SITE_NUMBER.test(siteId)) {
+        return yield* new ServerConfigError({
+          field: 'RYBBIT_SITE_ID',
+          message: "RYBBIT_SITE_ID must be the site's number, which Rybbit's user API takes",
+        });
+      }
+      const key = Buffer.from(userKey, 'base64url');
+      if (key.byteLength !== RYBBIT_USER_KEY_BYTES || key.toString('base64url') !== userKey) {
+        return yield* new ServerConfigError({
+          field: 'RYBBIT_USER_KEY',
+          message: 'RYBBIT_USER_KEY must be canonical base64url for exactly 32 random bytes',
+        });
+      }
+      return {
+        host: origin,
+        siteId,
+        apiKey: Redacted.make(apiKey),
+        userKey: Redacted.make(new Uint8Array(key)),
+      };
+    });
+  }
+  const group = [
+    ['RYBBIT_HOST', host],
+    ['RYBBIT_SITE_ID', siteId],
+    ['RYBBIT_API_KEY', apiKey],
+    ['RYBBIT_USER_KEY', userKey],
+  ] as const;
+  const missing = group.find(([, value]) => value === undefined);
+  if (missing === undefined || group.every(([, value]) => value === undefined)) {
+    return Effect.succeed(undefined);
+  }
+  return Effect.fail(
+    new ServerConfigError({
+      field: missing[0],
+      message:
+        'RYBBIT_HOST, RYBBIT_SITE_ID, RYBBIT_API_KEY and RYBBIT_USER_KEY must be configured together',
+    }),
   );
 }
 

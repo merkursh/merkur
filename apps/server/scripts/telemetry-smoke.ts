@@ -197,6 +197,7 @@ const config: ServerConfig = {
   redisUrl: Redacted.make('redis://127.0.0.1:6379'),
   publicOrigin: 'https://merkur.test',
   website: undefined,
+  rybbit: undefined,
   billing: undefined,
   accessTokenHmacKey: new Uint8Array(64),
   jwtIssuer: 'merkur',

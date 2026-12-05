@@ -70,6 +70,27 @@ export function resolveRateLimitSource(
   return `${g0.toString(16)}:${g1.toString(16)}:${g2.toString(16)}:${g3.toString(16)}::/64`;
 }
 
+/**
+ * The person behind a request as the website's analytics name them: the
+ * address, an IPv4-mapped one as its IPv4 address (as Cloudflare reports the
+ * same person to the website), and the user agent as sent.
+ */
+export function resolveVisitor(
+  request: Request,
+  server: RequestIpSource | null,
+  trustedProxyHops: number,
+) {
+  const clientIp = resolveClientIp(request, server, trustedProxyHops);
+  const userAgent = request.headers.get('user-agent');
+  if (!clientIp.includes(':') || !isIpAddress(clientIp)) return { ip: clientIp, userAgent };
+  const [g0 = 0, g1 = 0, g2 = 0, g3 = 0, g4 = 0, g5 = 0, g6 = 0, g7 = 0] = ipv6Groups(clientIp);
+  const mapped = (g0 | g1 | g2 | g3 | g4) === 0 && g5 === IPV4_MAPPED_GROUP;
+  return {
+    ip: mapped ? `${g6 >> 8}.${g6 & 0xff}.${g7 >> 8}.${g7 & 0xff}` : clientIp,
+    userAgent,
+  };
+}
+
 /** The eight 16-bit groups of an address `isIpAddress` accepted as IPv6. */
 function ipv6Groups(address: string): number[] {
   const compression = address.indexOf('::');

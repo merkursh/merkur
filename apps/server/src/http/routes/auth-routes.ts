@@ -21,10 +21,16 @@ import {
   refundRateLimit,
 } from '../../services/rate-limit-service';
 import { RedisError } from '../../services/redis-service';
+import { cohortMonth, RybbitReporterTag } from '../../services/rybbit-reporter';
 import { ApiModels } from '../api-models';
 import { authenticatedApiPlugin } from '../authenticated-api';
 import { parseBrowserClient } from '../browser-client';
-import { type RequestIpSource, resolveClientIp, resolveRateLimitSource } from '../client-ip';
+import {
+  type RequestIpSource,
+  resolveClientIp,
+  resolveRateLimitSource,
+  resolveVisitor,
+} from '../client-ip';
 import { runRouteEffect } from '../effect-route';
 
 const STATUS_BAD_REQUEST = 400;
@@ -392,6 +398,15 @@ export function authRoutesPlugin({
             .pipe(Effect.tapError(() => refundRateLimitReservations(creation)));
           // A correct code was no guess, so it does not spend the address's budget.
           if (finished.admitted !== null) yield* refundRateLimitReservations(finished.admitted);
+          yield* (yield* RybbitReporterTag).signedUp(
+            finished.session.userId,
+            resolveVisitor(request, server, trustedProxyHops),
+            {
+              plan: 'free',
+              paying: false,
+              registered: cohortMonth(yield* Clock.currentTimeMillis),
+            },
+          );
           return finished.session;
         });
         const result = await runRouteEffect(

@@ -14,6 +14,7 @@ import {
   RateLimitedError,
   RateLimitServiceTag,
 } from '../../services/rate-limit-service';
+import { RybbitReporterTag } from '../../services/rybbit-reporter';
 import { ApiModels } from '../api-models';
 import { authenticatedApiPlugin } from '../authenticated-api';
 import { resolveRateLimitSource } from '../client-ip';
@@ -121,7 +122,19 @@ export function daemonLinkClaimRoutesPlugin({
           runServerProgram,
           Effect.gen(function* () {
             const service = yield* DaemonLinkClaimServiceTag;
-            yield* service.complete(params.linkClaimId, pollToken, body.approvalMac);
+            const completion = yield* service.complete(
+              params.linkClaimId,
+              pollToken,
+              body.approvalMac,
+            );
+            // The daemon's request, not the person's: the step names no visitor.
+            if (completion.added !== null) {
+              yield* (yield* RybbitReporterTag).step(
+                completion.added === 'machine' ? 'machine_linked' : 'box_ready',
+                completion.userId,
+                null,
+              );
+            }
           }),
           claimRouteOptions(logger, request),
         );

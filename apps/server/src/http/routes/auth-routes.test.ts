@@ -34,6 +34,12 @@ import {
   RateLimitServiceTag,
 } from '../../services/rate-limit-service';
 import { RedisError } from '../../services/redis-service';
+import {
+  type AccountTraits,
+  RybbitReporterTag,
+  SILENT_RYBBIT_REPORTER,
+  type Visitor,
+} from '../../services/rybbit-reporter';
 import { SessionServiceTag } from '../../services/session-service';
 import { apiErrorPlugin } from '../api-errors';
 import { authRoutesPlugin } from './auth-routes';
@@ -465,11 +471,26 @@ describe('auth routes', () => {
       ...unexpectedAuthService(),
       finishRegistration: () => Effect.succeed({ session: issuedSession(), admitted: null }),
     };
-    const success = await createApp(creating, countingRateLimit(created)).handle(
-      request('/api/auth/register/finish', registrationFinishBody()),
-    );
+    const signups: { userId: string; visitor: Visitor; traits: AccountTraits }[] = [];
+    const success = await createApp(
+      creating,
+      countingRateLimit(created),
+      null,
+      [],
+      'username',
+      undefined,
+      signups,
+    ).handle(request('/api/auth/register/finish', registrationFinishBody()));
     expect(success.status).toBe(200);
     expect(created).toEqual([]);
+    // The new account is reported as a free one, from the request that made it.
+    expect(signups).toEqual([
+      {
+        userId: 'user-1',
+        visitor: { ip: 'unknown', userAgent: null },
+        traits: { plan: 'free', paying: false, registered: expect.stringMatching(/^\d{4}-\d{2}$/) },
+      },
+    ]);
 
     // The browser lands on this route after a wrong password on an existing
     // account too, so a failed finish hands the creation slot back.
@@ -1124,8 +1145,14 @@ function createApp(
   flushed: unknown[] = [],
   identity: AuthIdentity = 'username',
   revokeAll?: Effect.Effect<void, RedisError>,
+  signups: { userId: string; visitor: Visitor; traits: AccountTraits }[] = [],
 ) {
   const layer = Layer.mergeAll(
+    Layer.succeed(RybbitReporterTag, {
+      ...SILENT_RYBBIT_REPORTER,
+      signedUp: (userId, visitor, traits) =>
+        Effect.sync(() => void signups.push({ userId, visitor, traits })),
+    }),
     Layer.succeed(AuthServiceTag, authService),
     Layer.succeed(RateLimitServiceTag, rateLimit),
     Layer.succeed(SessionServiceTag, {

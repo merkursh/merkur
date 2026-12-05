@@ -249,6 +249,24 @@ describe('billing', () => {
     expect(await db.selectFrom('billing_checkouts').selectAll().execute()).toEqual([]);
   });
 
+  test('the binding is the purchase, once however often Paddle repeats the notifications', async () => {
+    const url = await run(billing.checkout('alice', 'pro'));
+    const transactionId = new URL(url).searchParams.get('_ptxn') ?? '';
+    const subscription = paddle.pay(transactionId, [{ priceId: PRICES.pro, quantity: 1 }]);
+    const created = {
+      kind: 'subscription',
+      subscriptionId: subscription.id,
+      transactionId,
+    } as const;
+    expect(await run(billing.notify(created))).toEqual({ userId: 'alice', plan: 'pro' });
+    expect(await run(billing.notify(created))).toBeNull();
+    expect(
+      await run(
+        billing.notify({ kind: 'transaction', transactionId, subscriptionId: subscription.id }),
+      ),
+    ).toBeNull();
+  });
+
   test("a subscription no checkout of the server's created is bound to nobody", async () => {
     // A checkout opened with the public token and someone else's id in its custom data.
     paddle.transactions.set('txn_rogue', { status: 'ready', subscriptionId: null });

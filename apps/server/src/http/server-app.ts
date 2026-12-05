@@ -138,7 +138,14 @@ export function createServerApp({
         trustedProxyHops: config.trustedProxyHops,
       }),
     )
-    .use(billingRoutesPlugin({ runServerProgram, authorizeRequest, logger }))
+    .use(
+      billingRoutesPlugin({
+        runServerProgram,
+        authorizeRequest,
+        logger,
+        trustedProxyHops: config.trustedProxyHops,
+      }),
+    )
     .use(snapshotRoutesPlugin({ runServerProgram, authorizeRequest, logger }))
     .use(secretProfileRoutesPlugin({ runServerProgram, authorizeRequest, logger }))
     .use(connectionRoutesPlugin({ runServerProgram, authorizeRequest, logger }))

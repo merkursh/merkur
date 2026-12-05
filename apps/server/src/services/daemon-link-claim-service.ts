@@ -80,6 +80,12 @@ export type DaemonLinkPollResult =
 export interface DaemonLinkCompletion {
   readonly userId: string;
   readonly daemonId: string;
+  /**
+   * What this completion added to the account: a machine of the owner's, a
+   * box, or nothing, for a daemon the account already held (linked again) and
+   * for a completion repeated after its answer was lost.
+   */
+  readonly added: 'machine' | 'box' | null;
 }
 
 export interface DaemonLinkClaimService {
@@ -356,9 +362,14 @@ export function createDaemonLinkClaimService(
               }
               const claim = parseDaemonLinkPublicClaim(JSON.parse(row.public_claim_json));
               if (row.state === 'completed') {
-                return { userId: row.user_id, daemonId: claim.daemonId };
+                return { userId: row.user_id, daemonId: claim.daemonId, added: null };
               }
               if (row.state !== 'approved') throw claimError('claim_not_approved');
+              const known = await trx
+                .selectFrom('daemons')
+                .select('id')
+                .where('id', '=', claim.daemonId)
+                .executeTakeFirst();
               const linked = await trx
                 .insertInto('daemons')
                 .values({
@@ -409,7 +420,8 @@ export function createDaemonLinkClaimService(
                 .where('state', '=', 'approved')
                 .execute();
               await enqueueDeviceResync(trx, row.user_id);
-              return { userId: row.user_id, daemonId: claim.daemonId };
+              const added = known !== undefined ? null : row.box_id === null ? 'machine' : 'box';
+              return { userId: row.user_id, daemonId: claim.daemonId, added } as const;
             },
             catch: normalizeClaimError('complete-daemon-link-claim'),
           }),
