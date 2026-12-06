@@ -30,6 +30,9 @@ EM_JS(int, merkur_js_should_abort, (), { return Module.merkurShouldAbort() ? 1 :
 #ifndef MERKUR_AUDIO_CTX_MARGIN
 #define MERKUR_AUDIO_CTX_MARGIN 0
 #endif
+#ifndef MERKUR_AUDIO_CTX_MIN
+#define MERKUR_AUDIO_CTX_MIN 0
+#endif
 #ifndef MERKUR_TIMESTAMPS
 #define MERKUR_TIMESTAMPS 0
 #endif
@@ -138,6 +141,7 @@ EMSCRIPTEN_KEEPALIVE int merkur_whisper_transcribe(int samples, int threads, int
   params.beam_search.beam_size = beam_size > 1 ? beam_size : 1;
   params.initial_prompt = (prompt != NULL && prompt[0] != '\0') ? prompt : NULL;
   int covered = (samples + 319) / 320 + MERKUR_AUDIO_CTX_MARGIN;
+  if (covered < MERKUR_AUDIO_CTX_MIN) covered = MERKUR_AUDIO_CTX_MIN;
   int limit = whisper_model_n_audio_ctx(g_context);
   params.audio_ctx = audio_ctx > 0 ? audio_ctx : (covered < limit ? covered : limit);
   params.abort_callback = should_abort;
