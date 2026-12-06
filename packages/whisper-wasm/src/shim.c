@@ -30,6 +30,9 @@ EM_JS(int, merkur_js_should_abort, (), { return Module.merkurShouldAbort() ? 1 :
 #ifndef MERKUR_AUDIO_CTX_MARGIN
 #define MERKUR_AUDIO_CTX_MARGIN 0
 #endif
+#ifndef MERKUR_TIMESTAMPS
+#define MERKUR_TIMESTAMPS 0
+#endif
 
 static struct whisper_context *g_context = NULL;
 static float *g_pcm = NULL;
@@ -120,7 +123,7 @@ EMSCRIPTEN_KEEPALIVE int merkur_whisper_transcribe(int samples, int threads, int
   params.translate = false;
   params.detect_language = false;
   params.no_context = true;
-  params.no_timestamps = segmented == 0;
+  params.no_timestamps = MERKUR_TIMESTAMPS == 0 && segmented == 0;
   params.single_segment = partial != 0 && segmented == 0;
   params.print_special = false;
   params.print_progress = false;
