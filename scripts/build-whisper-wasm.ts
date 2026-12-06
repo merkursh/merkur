@@ -5,7 +5,7 @@
  *
  *   bun run scripts/build-whisper-wasm.ts [--source <whisper.cpp checkout>] [--webgpu]
  *
- * Needs `emcmake` and `emcc` on PATH (an activated emsdk). Without `--source`
+ * Needs `emcmake`, `emcc` and `em++` on PATH (an activated emsdk). Without `--source`
  * the pinned tag is cloned into the build cache; either way the checkout must
  * be exactly the pinned commit. `--webgpu` builds ggml's WebGPU backend in as
  * well, for the backend experiment; the shipped build is one or the other.
@@ -43,15 +43,12 @@ const EXPORTED_RUNTIME_METHODS = [
   'lengthBytesUTF8',
   'UTF8ToString',
 ];
-const INCOMING_MODULE_API = [
-  'instantiateWasm',
-  'print',
-  'printErr',
-  'merkurReadModel',
-  'merkurModelEof',
-  'merkurShouldAbort',
-  'merkurThreads',
-];
+/**
+ * The Emscripten options `src/index.ts` passes. Its own hooks (`merkurReadModel`
+ * and the rest) are not Emscripten options: the shim's EM_JS reads them off the
+ * factory's argument, which is `Module` on the thread that loads and decodes.
+ */
+const INCOMING_MODULE_API = ['instantiateWasm', 'print', 'printErr'];
 
 async function run(command: readonly string[], cwd: string): Promise<string> {
   const child = Bun.spawn([...command], { cwd, stdout: 'pipe', stderr: 'inherit' });
@@ -102,6 +99,11 @@ async function main(): Promise<void> {
       '-DWHISPER_WASM_SINGLE_FILE=OFF',
       '-DGGML_WASM_SINGLE_FILE=OFF',
       '-DGGML_NATIVE=OFF',
+      // Emscripten reports `x86` by default, which ggml does not recognise: it
+      // would build the generic kernels and drop its WASM SIMD quantised ones.
+      '-DEMSCRIPTEN_SYSTEM_PROCESSOR=wasm32',
+      // Emscripten has no OpenMP runtime; ggml's own threadpool runs on pthreads.
+      '-DGGML_OPENMP=OFF',
       `-DGGML_WEBGPU=${webgpu ? 'ON' : 'OFF'}`,
       `-DCMAKE_C_FLAGS=${flags}`,
       `-DCMAKE_CXX_FLAGS=${flags}`,
@@ -114,16 +116,30 @@ async function main(): Promise<void> {
     .split('\n')
     .filter((line) => line.length > 0)
     .sort();
-  mkdirSync(OUT, { recursive: true });
+  // The shim is C, compiled by the C driver so its exports keep unmangled names.
+  const shim = join(build, 'merkur-shim.o');
   await run(
     [
       'emcc',
       ...flags.split(' '),
+      '-c',
       join(PACKAGE, 'src/shim.c'),
       '-I',
       join(source, 'include'),
       '-I',
       join(source, 'ggml/include'),
+      '-o',
+      shim,
+    ],
+    ROOT,
+  );
+  mkdirSync(OUT, { recursive: true });
+  await run(
+    [
+      // whisper.cpp and ggml are C++: the C++ driver links libc++ and libc++abi.
+      'em++',
+      ...flags.split(' '),
+      shim,
       // The libraries reference each other; one group resolves every order.
       '-Wl,--start-group',
       ...libraries,
