@@ -12,6 +12,7 @@ import type {
   KeyboardBehaviorOptions,
   KeyboardCommit,
   KeyboardGeometryProfile,
+  KeyboardHoldOutcome,
   KeyboardKeyDefinition,
   KeyboardLabelResolver,
   KeyboardLayout,
@@ -55,6 +56,15 @@ export interface DomKeyboardOptions {
   readonly onProvisionalKey?: (
     key: KeyboardKeyDefinition | null,
     value: string | undefined,
+    pointerId: number,
+  ) => void;
+  /**
+   * How a contact on an `activation: 'hold'` key ended. Its `onKey` fired at
+   * touch-down; this follows exactly once per such commit.
+   */
+  readonly onKeyHoldEnd?: (
+    key: KeyboardKeyDefinition,
+    outcome: KeyboardHoldOutcome,
     pointerId: number,
   ) => void;
   /** Rich pointer metadata; creates one event object per committed key. */
@@ -378,6 +388,8 @@ export function createDomKeyboard(
             onKeyStateChange: updatePressedState,
             onRawCommit: handleEngineCommit,
             onRawProvisional: handleEngineProvisional,
+            onRawHoldEnd: (key, _layerId, pointerId, outcome) =>
+              options.onKeyHoldEnd?.(key.definition, outcome, pointerId),
             onTouchTrace: options.onTouchTrace,
           });
         } else {

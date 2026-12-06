@@ -37,6 +37,10 @@ export function shouldBypassServiceWorkerRequest(
     (pathname.startsWith('/fonts/') && !pathname.endsWith('.woff2')) ||
     pathname === '/health' ||
     pathname.startsWith('/health/') ||
+    // The voice model is tens of megabytes, fetched once by the download
+    // worker into OPFS, which is its only cache: through the worker it would
+    // be stored twice.
+    pathname.startsWith('/models/') ||
     // The legal pages are documents of their own, not the app: a navigation
     // to them must reach the server, never the cached shell.
     pathname === '/privacy' ||

@@ -377,6 +377,30 @@ describe('input controller native text', () => {
   });
 });
 
+describe('input controller dictation', () => {
+  test('a command is a paste the shell inserts literally', () => {
+    const sent: SentFrame[] = [];
+    const controller = createController(sent, { flushes: 0 });
+    controller.sendDictation('git status', 'command');
+    expect(sent.map(decoded)).toEqual([{ kind: 'paste', text: 'git status' }]);
+  });
+
+  test('prose is one text record, and a latched modifier does not make it a chord', () => {
+    const sent: SentFrame[] = [];
+    const state: FakeWorkerState = { flushes: 0, flushInputSeqs: [] };
+    const controller = createController(sent, state, undefined, {
+      shift: false,
+      ctrl: true,
+      alt: false,
+      meta: false,
+    });
+    controller.sendDictation('Refactor the parser, please.', 'prose');
+    expect(sent.map(decoded)).toEqual([{ kind: 'text', text: 'Refactor the parser, please.' }]);
+    expect(state.flushInputSeqs).toEqual([undefined, 1]);
+    expect(sent.every((frame) => !frame.shadowModelled)).toBe(true);
+  });
+});
+
 describe('input controller virtual keyboard', () => {
   test('stages and clears an unsent printable for immediate touch feedback', () => {
     const sent: SentFrame[] = [];

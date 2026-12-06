@@ -104,6 +104,7 @@ export type VirtualKeyId =
   | 'greater-than'
   | 'paste'
   | 'fit-window'
+  | 'voice'
   | 'expand-toolbar'
   | 'hide';
 
@@ -121,7 +122,7 @@ export interface VirtualKeyDefinition {
   readonly spokenLabel?: string;
   readonly inputKey?: string;
   readonly modifier?: 'ctrl' | 'shift' | 'alt' | 'meta';
-  readonly action?: 'paste' | 'fit-window' | 'expand-toolbar' | 'hide';
+  readonly action?: 'paste' | 'fit-window' | 'voice' | 'expand-toolbar' | 'hide';
   readonly wide?: boolean;
 }
 
@@ -260,6 +261,9 @@ export const VIRTUAL_KEY_DEFINITIONS: Record<VirtualKeyId, VirtualKeyDefinition>
   'greater-than': { id: 'greater-than', label: '>', inputKey: '>' },
   paste: { id: 'paste', label: 'Paste', action: 'paste', wide: true },
   'fit-window': { id: 'fit-window', label: 'Fit', spokenLabel: 'Fit window', action: 'fit-window' },
+  // The main keyboard's dictation key. Not offered for the quick-access row: it
+  // starts recording at touch-down, which a row that scrolls sideways cannot do.
+  voice: { id: 'voice', label: 'Mic', spokenLabel: 'Voice input', action: 'voice' },
   'expand-toolbar': { id: 'expand-toolbar', label: 'More', action: 'expand-toolbar', wide: true },
   hide: { id: 'hide', label: 'Hide', action: 'hide', wide: true },
 };

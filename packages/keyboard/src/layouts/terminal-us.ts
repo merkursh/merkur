@@ -126,6 +126,17 @@ for (const [id, label, modifier] of [
 }
 
 define({ id: 'paste', label: 'paste', action: 'paste', kind: 'action', variant: 'special' });
+// Dictation: recording starts at touch-down, and the lift says whether it was a
+// tap (hands-free) or a hold (release to insert). The glyph is the owner's CSS.
+define({
+  id: 'voice',
+  label: '',
+  ariaLabel: 'Voice input',
+  action: 'voice',
+  kind: 'action',
+  variant: 'special',
+  activation: 'hold',
+});
 define({
   id: 'fit-window',
   label: 'fit',
@@ -153,14 +164,17 @@ const alphaRowThree = [...'zxcvbnm'].map((letter, column) =>
 const digitRow = [...'1234567890'].map((digit, column) => placement(`key-${digit}`, column));
 
 /**
- * Apple's URL keyboard proportions at 402 pt / 3x. The PC layer selector
- * deliberately occupies the globe/emoji key's native slot.
+ * Apple's URL keyboard proportions at 402 pt / 3x, with the dictation key where
+ * iOS puts it on a device without a utility rail: beside the space bar, which
+ * gives it the column. The PC layer selector deliberately occupies the
+ * globe/emoji key's native slot.
  */
-const cupertinoBottomRow = (): KeyboardRow =>
+const bottomRow = (layerKey: string): KeyboardRow =>
   row(
-    placement('layer-alpha', 0, 1.25),
+    placement(layerKey, 0, 1.25),
     placement('layer-pc', 1.25, 1.25),
-    placement('space', 2.5, 4.75),
+    placement('voice', 2.5),
+    placement('space', 3.5, 3.75),
     placement('bottom-period', 7.25),
     placement('enter', 8.25, 1.75),
   );
@@ -181,13 +195,7 @@ export const TERMINAL_US_LAYOUT: KeyboardLayout = createKeyboardLayout({
         row(...alphaRowOne),
         row(...alphaRowTwo),
         row(placement('shift', 0, 1.3), ...alphaRowThree, placement('backspace', 8.7, 1.3)),
-        row(
-          placement('layer-numbers', 0, 1.25),
-          placement('layer-pc', 1.25, 1.25),
-          placement('space', 2.5, 4.75),
-          placement('bottom-period', 7.25),
-          placement('enter', 8.25, 1.75),
-        ),
+        bottomRow('layer-numbers'),
       ],
     },
     numbers: {
@@ -215,7 +223,7 @@ export const TERMINAL_US_LAYOUT: KeyboardLayout = createKeyboardLayout({
           placement('quote', 6.45),
           placement('backspace', 8.7, 1.3),
         ),
-        cupertinoBottomRow(),
+        bottomRow('layer-alpha'),
       ],
     },
     symbols: {
@@ -252,7 +260,7 @@ export const TERMINAL_US_LAYOUT: KeyboardLayout = createKeyboardLayout({
           placement('quote', 6.45),
           placement('backspace', 8.7, 1.3),
         ),
-        cupertinoBottomRow(),
+        bottomRow('layer-alpha'),
       ],
     },
     pc: {

@@ -1,0 +1,57 @@
+/**
+ * The main thread's handle on the voice model download worker. The worker is
+ * started per operation and closed after it: installing a model is rare, and a
+ * resident worker would hold nothing worth keeping.
+ */
+
+import type { MainToModelWorker, ModelFailure, ModelWorkerToMain } from './voice-model-protocol';
+
+export type ModelInstallResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly reason: ModelFailure };
+
+function run(
+  command: MainToModelWorker,
+  onProgress?: (received: number, total: number) => void,
+): Promise<ModelWorkerToMain> {
+  const worker = new Worker(new URL('../voice-model-worker.ts', import.meta.url), {
+    type: 'module',
+    name: 'voice-model',
+  });
+  return new Promise((resolve) => {
+    worker.onmessage = (event: MessageEvent<ModelWorkerToMain>) => {
+      const message = event.data;
+      if (message.kind === 'progress') {
+        onProgress?.(message.received, message.total);
+        return;
+      }
+      worker.terminate();
+      resolve(message);
+    };
+    worker.onerror = () => {
+      worker.terminate();
+      resolve({ kind: 'failed', reason: 'storage' });
+    };
+    worker.postMessage(command);
+  });
+}
+
+export async function voiceModelInstalled(): Promise<boolean> {
+  const answer = await run({ kind: 'status' });
+  return answer.kind === 'status' && answer.installed;
+}
+
+export async function installVoiceModel(
+  onProgress: (received: number, total: number) => void,
+): Promise<ModelInstallResult> {
+  // Without persistence the browser may evict the model under storage pressure,
+  // and the next press would offer the download again. Asked for, not required.
+  await navigator.storage.persist().catch(() => false);
+  const answer = await run({ kind: 'install' }, onProgress);
+  if (answer.kind === 'installed') return { ok: true };
+  return { ok: false, reason: answer.kind === 'failed' ? answer.reason : 'storage' };
+}
+
+export async function removeVoiceModel(): Promise<void> {
+  await run({ kind: 'remove' });
+}

@@ -40,6 +40,12 @@ export const DEFAULT_HOT_PATH_FILES = [
   'apps/web/src/terminal/presentation-cadence.ts',
   'apps/web/src/terminal/prediction-capture.ts',
   'apps/web/src/perf/client-session-observation.ts',
+  'apps/web/src/voice-worker.ts',
+  'apps/web/src/voice/voice-capture-worklet.ts',
+  'apps/web/src/voice/voice-decoder.ts',
+  'apps/web/src/voice/pcm-channel.ts',
+  'apps/web/src/voice/resampler.ts',
+  'apps/web/src/voice/voice-controller.ts',
 ] as const;
 const FORBIDDEN_DATA_PLANE_IMPORT = /^effect(?:\/|$)/;
 

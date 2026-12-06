@@ -1,0 +1,103 @@
+/**
+ * The voice worker: on-device speech recognition with whisper.cpp.
+ *
+ * This realm is served `connect-src 'none'`, as is the whisper module every one
+ * of its pthreads loads: it holds microphone audio, transcripts and the screen
+ * text used as a prompt, and nothing in it can open a connection. It is handed
+ * the compiled WebAssembly module and reads the verified model from OPFS.
+ *
+ * It lives while the virtual keyboard is visible and the model is installed,
+ * and is terminated when the keyboard hides or the page is hidden, which frees
+ * the model's memory before a phone evicts the app for it.
+ */
+
+import { createWhisperRuntime, type WhisperRuntime } from '@merkur/whisper-wasm';
+import { VOICE_MODEL } from '@merkur/whisper-wasm/model';
+import createWhisperModule from '@merkur/whisper-wasm/pkg';
+import { pcmChannelFrom } from './voice/pcm-channel';
+import { WHISPER_SAMPLE_RATE } from './voice/resampler';
+import { createVoiceDecoder, type VoiceDecoder } from './voice/voice-decoder';
+import type { MainToVoiceWorker, VoiceWorkerToMain } from './voice/voice-worker-protocol';
+
+let decoder: VoiceDecoder | null = null;
+/** Prompts that arrive while the model is still loading. */
+const earlyPrompts: Array<{ utterance: number; prompt: string }> = [];
+
+function post(message: VoiceWorkerToMain): void {
+  self.postMessage(message);
+}
+
+async function loadModel(runtime: WhisperRuntime): Promise<void> {
+  const root = await navigator.storage.getDirectory();
+  const file = await root.getFileHandle(VOICE_MODEL.file);
+  const access = await file.createSyncAccessHandle();
+  try {
+    runtime.load(
+      {
+        size: access.getSize(),
+        read: (into, at) => access.read(into, { at }),
+      },
+      { useGpu: false },
+    );
+  } finally {
+    access.close();
+  }
+}
+
+async function init(command: Extract<MainToVoiceWorker, { kind: 'init' }>): Promise<void> {
+  const { settings } = command;
+  let runtime: WhisperRuntime;
+  try {
+    runtime = await createWhisperRuntime(
+      createWhisperModule,
+      command.module,
+      settings.finalThreads,
+      () => {},
+    );
+    await loadModel(runtime);
+  } catch {
+    post({ kind: 'failed', reason: 'model' });
+    return;
+  }
+  // One decode before the first utterance: it compiles nothing (the module is
+  // compiled) but faults in the weights and sizes ggml's buffers, so the first
+  // real final is as fast as every later one.
+  const warm = runtime.pcm(WHISPER_SAMPLE_RATE);
+  warm.fill(0);
+  runtime.transcribe(
+    {
+      samples: WHISPER_SAMPLE_RATE,
+      threads: settings.finalThreads,
+      partial: true,
+      segmented: false,
+      beamSize: 1,
+      audioCtx: 0,
+      prompt: '',
+    },
+    () => false,
+  );
+
+  const active = createVoiceDecoder(
+    pcmChannelFrom(command.channel),
+    runtime,
+    {
+      partial: (utterance, text) => post({ kind: 'partial', utterance, text }),
+      final: (utterance, text) => post({ kind: 'final', utterance, text }),
+    },
+    settings,
+  );
+  decoder = active;
+  for (const early of earlyPrompts.splice(0)) active.setPrompt(early.utterance, early.prompt);
+  post({ kind: 'ready' });
+  active.run().catch(() => post({ kind: 'failed', reason: 'decode' }));
+}
+
+self.onmessage = (event: MessageEvent<MainToVoiceWorker>): void => {
+  const command = event.data;
+  if (command.kind === 'init') {
+    void init(command);
+    return;
+  }
+  if (decoder === null) earlyPrompts.push({ utterance: command.utterance, prompt: command.prompt });
+  else decoder.setPrompt(command.utterance, command.prompt);
+};

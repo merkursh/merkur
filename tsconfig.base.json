@@ -36,7 +36,10 @@
       "@merkur/shared/schema-check": ["./packages/shared/src/schema-check.ts"],
       "@merkur/shared/secret-entries": ["./packages/shared/src/secret-entries.ts"],
       "@merkur/shared/transport": ["./packages/shared/src/transport.ts"],
-      "@merkur/shared/user-authorization": ["./packages/shared/src/user-authorization.ts"]
+      "@merkur/shared/user-authorization": ["./packages/shared/src/user-authorization.ts"],
+      "@merkur/whisper-wasm": ["./packages/whisper-wasm/src/index.ts"],
+      "@merkur/whisper-wasm/model": ["./packages/whisper-wasm/src/model.ts"],
+      "@merkur/whisper-wasm/pkg": ["./packages/whisper-wasm/src/pkg.d.ts"]
     },
     "target": "ES2022",
     "module": "ESNext",

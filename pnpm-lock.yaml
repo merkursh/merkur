@@ -423,6 +423,12 @@ importers:
       '@merkur/shared':
         specifier: workspace:*
         version: link:../../packages/shared
+      '@merkur/whisper-wasm':
+        specifier: workspace:*
+        version: link:../../packages/whisper-wasm
+      '@noble/hashes':
+        specifier: 2.4.0
+        version: 2.4.0
       '@serenity-kit/opaque':
         specifier: 'catalog:'
         version: 1.1.0
@@ -549,6 +555,8 @@ importers:
         version: 1.4.7
 
   packages/user-agent: {}
+
+  packages/whisper-wasm: {}
 
 packages:
 

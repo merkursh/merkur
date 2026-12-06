@@ -29,9 +29,27 @@ export interface KeyboardKeyDefinition {
   readonly action?: string;
   readonly targetLayer?: string;
   readonly variant?: KeyboardKeyVariant;
-  readonly activation?: 'press' | 'release';
+  /**
+   * When the key commits. `press` and `release` commit once. `hold` commits at
+   * touch-down like `press` and then reports how the contact ended
+   * ({@link KeyboardHoldOutcome}), for a key whose action lasts as long as the
+   * finger stays on it.
+   */
+  readonly activation?: 'press' | 'release' | 'hold';
   readonly repeat?: KeyboardRepeatConfig;
 }
+
+/**
+ * How a contact on a `hold` key ended.
+ *
+ * - `tap`: lifted over the key before `ROLLOVER_HOLD_MS`, the boundary the
+ *   engine already draws between a tap and a resting finger.
+ * - `hold`: lifted over the key after it.
+ * - `cancel`: lifted off the key (the same hysteresis band that keeps every
+ *   other key selected), or the contact was cancelled: a `pointercancel`, a
+ *   hidden keyboard, a layer or geometry change.
+ */
+export type KeyboardHoldOutcome = 'tap' | 'hold' | 'cancel';
 
 export interface KeyboardKeyPlacement {
   readonly key: string;

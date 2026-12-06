@@ -722,6 +722,30 @@ export default defineConfig({
         }
 
         /*
+         * The keyboard's dictation key. Its glyph is a mask, so the key holds
+         * no text that could change, and its state is the keyboard root's
+         * data-voice attribute: while the terminal draws, an attribute is the
+         * only change the keyboard may make (docs/performance.md).
+         */
+        [data-terminal-custom-keyboard] .merkur-keyboard__key[data-key-id='voice']::before {
+          content: '';
+          width: 18px;
+          height: 18px;
+          background: currentColor;
+          mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Crect x='9' y='3' width='6' height='11' rx='3'/%3E%3Cpath d='M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21'/%3E%3C/svg%3E")
+            center / contain no-repeat;
+        }
+        [data-terminal-custom-keyboard][data-voice='opening'] .merkur-keyboard__key[data-key-id='voice'],
+        [data-terminal-custom-keyboard][data-voice='transcribing'] .merkur-keyboard__key[data-key-id='voice'] {
+          background: ${COLORS.accentsoft};
+          color: ${COLORS.accentink};
+        }
+        [data-terminal-custom-keyboard][data-voice='listening'] .merkur-keyboard__key[data-key-id='voice'] {
+          background: ${COLORS.accent};
+          color: #fff;
+        }
+
+        /*
          * The first and last rows of a settings group draw their inset focus
          * ring inside the group's corner, not across it: the group's 10px
          * corner less its 1px edge.

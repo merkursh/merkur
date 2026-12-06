@@ -50,6 +50,7 @@ import {
   type InputDelivery,
   type TerminalSession,
 } from '../transport-worker-client';
+import type { DictationMode } from '../voice/voice-text';
 import { getVirtualKeyDefinition, type VirtualKeyDefinition } from './virtual-keyboard';
 
 /** Paste body per record; the record adds its one-byte head. */
@@ -242,6 +243,13 @@ export interface TerminalInputController {
   previewVirtualKey(definition: VirtualKeyDefinition | null, pointerId: number): void;
   /** Send committed text (IME commit, emoji picker, soft-keyboard insert). */
   sendNativeText(text: string): void;
+  /**
+   * A finished dictation. At a shell prompt it is a paste, which the shell
+   * inserts literally; anywhere else it is typed text, so the application sees
+   * typing rather than a paste it may fold away. Latched modifiers never apply:
+   * a sentence is not a chord.
+   */
+  sendDictation(text: string, mode: DictationMode): void;
   /**
    * A mouse or wheel record. It queues behind pending keystrokes like every
    * other input, so a click can never overtake the text typed before it.
@@ -828,6 +836,29 @@ export function createTerminalInputController(
     inputRetry.cancel();
   }
 
+  function sendDictation(text: string, mode: DictationMode): void {
+    if (mode === 'command') {
+      sendPaste(text);
+      return;
+    }
+    const session = options.getSession();
+    if (!session || text.length === 0) return;
+    noteNonKeyboardInput();
+    options.getWorkerClient()?.flushPredictions();
+    sendOrQueue(
+      session,
+      encodeTextRecord(text),
+      terminalPerfNowMs(),
+      UNCLASSIFIED,
+      -1,
+      0,
+      true,
+      REPORTED_ALWAYS,
+      null,
+      false,
+    );
+  }
+
   function sendNativeText(text: string): void {
     const session = options.getSession();
     if (!session || text.length === 0) return;
@@ -1177,6 +1208,7 @@ export function createTerminalInputController(
     sendVirtualKey,
     previewVirtualKey,
     sendNativeText,
+    sendDictation,
     sendPointerRecord,
     notifyCompositionStart,
     notifyCompositionEnd,

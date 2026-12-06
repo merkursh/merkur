@@ -14,7 +14,7 @@ neither. Everything else in the design follows from keeping that boundary intact
 
 | Component | Where | What it owns |
 | --- | --- | --- |
-| Browser app | `apps/web` | The SolidJS interface. The main thread owns UI and input; dedicated workers own transport, the terminal, and telemetry. |
+| Browser app | `apps/web` | The SolidJS interface. The main thread owns UI and input; dedicated workers own transport, the terminal, telemetry, and on-device speech recognition (`docs/voice-input.md`). |
 | Terminal client | `apps/tui` | `merkur-tui`, opened by bare `merkur`. The UI reactor owns input, presentation and ANSI composition; each tab has a transport reactor for the shared Rust session, with a lazy graphics worker for host rasters. |
 | Application server | `apps/server` | OPAQUE authentication, device links, presence, session issuance, push, installer delivery, box hosts, Paddle billing, STUN tickets, and telemetry relay. Bun, Elysia, Effect, libSQL, Redis. |
 | Daemon CLI | `apps/daemon` | Dispatches terminal-client commands and daemon management. `merkur daemon` supervises the dataplane and keeps the control link to the server. |

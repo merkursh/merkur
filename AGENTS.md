@@ -32,7 +32,7 @@ transport, no auth path, no data plane.
 | `packages/shared` | API contracts, signaling, transport (`TRANSPORT_CHANNEL_ID`), crypto, IPC framing, domain types | rules `protocol`, `ipc` |
 | `packages/protocol` | TS encoders, input records; opcodes in `merkur-wire`, channel ids in `shared` | rule `protocol` |
 | `packages/daemon-control-protocol` | Message shapes for the daemon WSS control link | rule `effect` |
-| `packages/keyboard` | On-screen keyboard, layouts, touch model, offset learner | rule `keyboard` |
+| `packages/keyboard` | On-screen keyboard, layouts, touch model, offset learner | rules `keyboard`, `voice` |
 | `packages/term-wasm`, `merkur-codec`, `merkur-fec`, `merkur-graphics`, `merkur-image-worker` | Rust/WASM terminal, codec, FEC, graphics | rules `display`, `dataplane` |
 | `packages/merkur-e2e`, `e2e-wasm` | One implementation of ML-KEM/Noise bootstrap, native and WASM | rule `crypto-bootstrap` |
 | `packages/merkur-stun-protocol`, `merkur-traversal` | STUN wire, UDP checks and router mappings | rule `stun-ticket` |

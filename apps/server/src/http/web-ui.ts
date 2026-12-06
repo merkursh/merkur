@@ -2,7 +2,10 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 
 import { errorLogContext, type Logger } from '../logger';
-import { transportWorkerContentSecurityPolicy } from '../middleware/security-headers';
+import {
+  transportWorkerContentSecurityPolicy,
+  voiceRealmContentSecurityPolicy,
+} from '../middleware/security-headers';
 
 const API_PATH_PREFIX = '/api/';
 const API_PATH_ROOT = '/api';
@@ -38,13 +41,26 @@ const TRANSPORT_WORKER_CSP = transportWorkerContentSecurityPolicy(
   process.env.NODE_ENV === NODE_ENV_PRODUCTION,
 );
 
+// The voice worker and the whisper module, which is also every pthread worker's
+// script, hold audio and transcripts; their responses carry `connect-src 'none'`.
+const VOICE_REALM_ASSET_PATTERN = /^\/assets\/(?:voice-worker|whisper-wasm)-[A-Za-z0-9_-]+\.js$/;
+const VOICE_REALM_CSP = voiceRealmContentSecurityPolicy(
+  process.env.NODE_ENV === NODE_ENV_PRODUCTION,
+);
+
 export function isTransportWorkerAssetPath(requestPath: string): boolean {
   return TRANSPORT_WORKER_ASSET_PATTERN.test(requestPath);
+}
+
+export function isVoiceRealmAssetPath(requestPath: string): boolean {
+  return VOICE_REALM_ASSET_PATTERN.test(requestPath);
 }
 
 function cacheControlForPath(requestPath: string): string {
   if (
     requestPath.startsWith('/fonts/') ||
+    // The voice model's file name carries its digest.
+    requestPath.startsWith('/models/') ||
     requestPath.startsWith('/chunks/') ||
     requestPath.startsWith('/assets/') ||
     HASHED_ASSET_PATTERN.test(requestPath)
@@ -131,6 +147,8 @@ function serveWebFile(
   // the returned Response wins: Elysia's mergeHeaders only fills in absent keys.
   if (isTransportWorkerAssetPath(requestPath)) {
     headers[CONTENT_SECURITY_POLICY_HEADER] = TRANSPORT_WORKER_CSP;
+  } else if (isVoiceRealmAssetPath(requestPath)) {
+    headers[CONTENT_SECURITY_POLICY_HEADER] = VOICE_REALM_CSP;
   }
 
   if (serveBrotli) {

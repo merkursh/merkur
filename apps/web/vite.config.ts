@@ -1,11 +1,22 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { readdirSync, readFileSync } from 'node:fs';
+import {
+  createReadStream,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { inlineStylesheet, quicksilverFonts } from '@merkur/quicksilver/vite';
 import solid from '@solidjs/vite-plugin';
 import UnoCSS from 'unocss/vite';
 import { defineConfig, type Plugin } from 'vite';
 import { encodeBuildMarker } from '../../packages/shared/src/build-identity';
+import { VOICE_MODEL, VOICE_MODEL_PATH } from '../../packages/whisper-wasm/src/model';
 
 const APP_BUILD_ID = process.env.MERKUR_BUILD_ID ?? randomUUID();
 
@@ -84,6 +95,69 @@ function legalPageRoutes(): Plugin {
   };
 }
 
+/**
+ * The voice model, served by the app at `VOICE_MODEL_PATH` and never by a third
+ * party: the browser's download is same-origin and verified against the same
+ * digest. The build fetches the pinned upstream file once into a cache outside
+ * the repository, checks its SHA-256 every time it is used, and emits it under
+ * `models/` (outside the service-worker shell); the dev server streams it.
+ */
+async function verifiedVoiceModel(): Promise<string> {
+  const directory =
+    process.env.MERKUR_VOICE_MODEL_DIR ?? join(homedir(), '.cache', 'merkur-voice-models');
+  const target = join(directory, VOICE_MODEL.file);
+  if (existsSync(target)) {
+    const digest = createHash('sha256').update(readFileSync(target)).digest('hex');
+    if (digest === VOICE_MODEL.sha256) return target;
+    rmSync(target);
+  }
+  mkdirSync(directory, { recursive: true });
+  const response = await fetch(VOICE_MODEL.upstream);
+  if (!response.ok) {
+    throw new Error(`voice model download failed: ${response.status} ${VOICE_MODEL.upstream}`);
+  }
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  const digest = createHash('sha256').update(bytes).digest('hex');
+  if (bytes.byteLength !== VOICE_MODEL.bytes || digest !== VOICE_MODEL.sha256) {
+    throw new Error(`voice model digest mismatch: got ${digest}, pinned ${VOICE_MODEL.sha256}`);
+  }
+  const partial = `${target}.partial`;
+  writeFileSync(partial, bytes);
+  renameSync(partial, target);
+  return target;
+}
+
+function voiceModel(): Plugin {
+  return {
+    name: 'merkur-voice-model',
+    configureServer(server) {
+      server.middlewares.use((request, response, next) => {
+        if (request.url?.split('?')[0] !== VOICE_MODEL_PATH) {
+          next();
+          return;
+        }
+        verifiedVoiceModel().then(
+          (file) => {
+            response.setHeader('Content-Type', 'application/octet-stream');
+            response.setHeader('Content-Length', String(VOICE_MODEL.bytes));
+            response.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+            createReadStream(file).pipe(response);
+          },
+          (error: unknown) => next(error),
+        );
+      });
+    },
+    // Worker bundles take `worker.plugins`, not these, so this emits once.
+    async generateBundle() {
+      this.emitFile({
+        type: 'asset',
+        fileName: VOICE_MODEL_PATH.slice(1),
+        source: readFileSync(await verifiedVoiceModel()),
+      });
+    },
+  };
+}
+
 function swPrecacheManifest(): Plugin {
   return {
     name: 'merkur-sw-precache-manifest',
@@ -102,6 +176,8 @@ function swPrecacheManifest(): Plugin {
         if (fileName.startsWith('fonts/') && !fileName.endsWith('.woff2')) continue;
         // The legal pages' script, like the pages, bypasses the worker.
         if (fileName.startsWith('legal/')) continue;
+        // The voice model is downloaded on request into OPFS, its only cache.
+        if (fileName.startsWith('models/')) continue;
         shell.add(`/${fileName}`);
       }
       for (const { urlPath, absPath } of listPublicFiles(resolve(__dirname, 'public'))) {
@@ -168,6 +244,7 @@ export default defineConfig(({ command }) => {
       solid(),
       quicksilverFonts(),
       buildMarker(),
+      voiceModel(),
       inlineStylesheet(),
       swPrecacheManifest(),
       legalPageRoutes(),
@@ -243,6 +320,11 @@ export default defineConfig(({ command }) => {
         },
       },
     },
+    // Module workers, as every worker here is constructed (`type: 'module'`).
+    // whisper.cpp's Emscripten output starts each pthread with
+    // `new Worker(new URL(..., import.meta.url))` from inside the voice worker,
+    // which only an ES worker bundle can carry.
+    worker: { format: 'es' },
     build: {
       target: 'es2022',
       outDir: 'dist',

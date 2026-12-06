@@ -3,6 +3,7 @@ export type {
   KeyboardEngine,
   KeyboardEngineOptions,
   KeyboardEngineRawCommitHandler,
+  KeyboardEngineRawHoldEndHandler,
   KeyboardEngineRawProvisionalHandler,
   KeyboardTimerHost,
 } from './engine';
@@ -51,6 +52,7 @@ export type {
   KeyboardCommit,
   KeyboardEngineCommit,
   KeyboardGeometryProfile,
+  KeyboardHoldOutcome,
   KeyboardKeyDefinition,
   KeyboardKeyKind,
   KeyboardKeyPlacement,

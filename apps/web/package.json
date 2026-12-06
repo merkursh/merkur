@@ -14,6 +14,8 @@
     "@merkur/quicksilver": "workspace:*",
     "@merkur/server": "workspace:*",
     "@merkur/shared": "workspace:*",
+    "@merkur/whisper-wasm": "workspace:*",
+    "@noble/hashes": "2.4.0",
     "@serenity-kit/opaque": "catalog:",
     "@solidjs/web": "2.0.3",
     "effect": "catalog:",

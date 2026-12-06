@@ -22,6 +22,10 @@ describe('service worker routing', () => {
     expect(bypasses(`${APP_ORIGIN}/fonts/JetBrainsMono-latin.woff2`)).toBe(false);
   });
 
+  test('bypasses the voice model, whose only cache is OPFS', () => {
+    expect(bypasses(`${APP_ORIGIN}/models/whisper-base.en-q5_1-4baf70dd.bin`)).toBe(true);
+  });
+
   test('continues bypassing API, cross-origin, and non-GET requests', () => {
     expect(bypasses(`${APP_ORIGIN}/api/session`)).toBe(true);
     expect(bypasses('https://cdn.example/font.ttf')).toBe(true);

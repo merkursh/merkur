@@ -40,6 +40,7 @@ import {
 } from '../terminal/virtual-keyboard';
 import KeyboardKeyPicker from './KeyboardKeyPicker';
 import KeyboardMacrosEditor from './KeyboardMacrosEditor';
+import { VoiceModelRow } from './VoiceDictationPanel';
 
 interface Props {
   readonly preferences: VirtualKeyboardPreferences;
@@ -633,6 +634,7 @@ const KeyboardPreferencesEditor: Component<Props> = (props) => {
               ›
             </span>
           </button>
+          <VoiceModelRow />
         </Show>
 
         {/* Always here, so the row never vanishes from under the press that

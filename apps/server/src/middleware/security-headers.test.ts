@@ -1,11 +1,12 @@
 import { describe, expect, test } from 'bun:test';
 import { Elysia } from 'elysia';
 
-import { isTransportWorkerAssetPath } from '../http/web-ui';
+import { isTransportWorkerAssetPath, isVoiceRealmAssetPath } from '../http/web-ui';
 import {
   inlineStyleHashes,
   securityHeadersPlugin,
   transportWorkerContentSecurityPolicy,
+  voiceRealmContentSecurityPolicy,
 } from './security-headers';
 
 async function responseHeaders(styleHashes: readonly string[] = []): Promise<Headers> {
@@ -136,6 +137,35 @@ describe('security headers', () => {
     expect(isTransportWorkerAssetPath('/assets/transport-worker-DMToEl7V.js.map')).toBe(false);
   });
 
+  test('the voice realm can reach no host, its own origin included', async () => {
+    // Speech recognition is on-device by construction: the realms that hold
+    // audio and transcripts cannot open a connection anywhere.
+    const voicePolicy = voiceRealmContentSecurityPolicy(false);
+    expect(directive(voicePolicy, 'connect-src')).toBe("connect-src 'none'");
+
+    const documentPolicy = await contentSecurityPolicy();
+    for (const name of [
+      'default-src',
+      'base-uri',
+      'object-src',
+      'frame-ancestors',
+      'form-action',
+      'script-src',
+      'worker-src',
+    ]) {
+      expect(directive(voicePolicy, name)).toBe(directive(documentPolicy, name));
+    }
+  });
+
+  test('the voice worker and whisper module assets are matched by path, nothing else', () => {
+    expect(isVoiceRealmAssetPath('/assets/voice-worker-DMToEl7V.js')).toBe(true);
+    expect(isVoiceRealmAssetPath('/assets/whisper-wasm-B-Y03Ake.js')).toBe(true);
+    expect(isVoiceRealmAssetPath('/assets/voice-worker-DMToEl7V.js.map')).toBe(false);
+    expect(isVoiceRealmAssetPath('/assets/terminal-worker-B-Y03Ake.js')).toBe(false);
+    expect(isVoiceRealmAssetPath('/assets/transport-worker-DMToEl7V.js')).toBe(false);
+    expect(isTransportWorkerAssetPath('/assets/voice-worker-DMToEl7V.js')).toBe(false);
+  });
+
   test('refuses content-type sniffing', async () => {
     expect((await responseHeaders()).get('X-Content-Type-Options')).toBe('nosniff');
   });
@@ -149,8 +179,14 @@ describe('security headers', () => {
 
   test('denies powerful device permissions by default', async () => {
     const permissionsPolicy = (await responseHeaders()).get('Permissions-Policy') ?? '';
-    for (const feature of ['camera', 'microphone', 'geolocation', 'payment', 'usb']) {
+    for (const feature of ['camera', 'geolocation', 'payment', 'usb']) {
       expect(permissionsPolicy).toContain(`${feature}=()`);
     }
+  });
+
+  test('allows the microphone to the app origin only, for voice input', async () => {
+    const permissionsPolicy = (await responseHeaders()).get('Permissions-Policy') ?? '';
+    expect(permissionsPolicy).toContain('microphone=(self)');
+    expect(permissionsPolicy).not.toContain('microphone=()');
   });
 });

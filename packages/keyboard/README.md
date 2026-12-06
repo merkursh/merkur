@@ -86,6 +86,15 @@ Enter runs the command line and has no undo, so Enter, Tab, Escape and the navig
 wait for the release. Controls that declare `activation: 'press'` (Backspace, the
 modifiers, the layer switches) commit at touch-down.
 
+A control that declares `activation: 'hold'` (the microphone key) also commits at
+touch-down, and its release is reported separately through `onRawHoldEnd` (`onKeyHoldEnd` in
+the DOM adapter) as one `KeyboardHoldOutcome`: `'tap'` when it lifts over the key within
+250 ms, `'hold'` when it lifts over the key later, and `'cancel'` when it lifts off the key
+or the contact is lost (pointer cancel, `cancelAll`, a geometry change). "Over the key" is
+the key's rect widened by the profile's `hysteresis`, and the key shows as pressed only
+while the finger is over it. An activation without a contact (`activateKey`) reports
+`'tap'`.
+
 Everything else is decided at **release**, scoring the nearest four candidates in
 continuous coordinates against a Student-t spatial model.
 

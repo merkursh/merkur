@@ -1522,6 +1522,13 @@ the application's current keyboard modes. The passive offset learner and typing 
 a behavioural measurement of one person on one device, never leave that browser
 (`accountKeyboardSettings` in `apps/web/src/terminal/virtual-keyboard.ts`).
 
+Voice input recognises speech on the device (`docs/voice-input.md`). The Permissions-Policy
+allows the microphone to the app's own origin only, and the microphone is open only while an
+utterance records. The worker that holds audio, transcripts and the screen-text prompt, and the
+whisper module its pthread workers load, are served with `connect-src 'none'`; the model is
+downloaded by a separate worker that never sees audio, and verified against its pinned SHA-256
+before it is used. No speech, transcript or prompt reaches the server, the daemon or telemetry.
+
 Span attributes are constrained by a type. `packages/shared/src/span-attributes.ts` declares every
 key Merkur may set with its value type; an unknown or computed key, or one such as `client.address`,
 `url.full`, `user_agent.original`, or `merkur.user_id`, is a compile error, and

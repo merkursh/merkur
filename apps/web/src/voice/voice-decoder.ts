@@ -1,0 +1,274 @@
+/**
+ * The voice worker's decode loop: partials while the user speaks, one final
+ * decode when they commit.
+ *
+ * Event-driven, with no timer anywhere. A partial starts when the previous one
+ * has finished and the channel holds audio it has not decoded, so the cadence
+ * is the device's own decode speed. Commit and cancel reach a running decode
+ * through the abort check, which whisper.cpp polls between graph nodes: a
+ * partial stops as soon as the utterance is no longer open, and the final
+ * starts at once on every thread.
+ *
+ * A window longer than Whisper's 30 s slides on Whisper's own segment
+ * timestamps: the window is decoded with timestamps, every segment but the
+ * last becomes fixed text, and the window restarts where the last fixed
+ * segment ended. Fixed text is still only preedit; nothing reaches the PTY
+ * before the user commits.
+ */
+
+import type { TranscribeOptions, TranscribeResult } from '@merkur/whisper-wasm';
+import {
+  type PcmChannel,
+  readSamples,
+  snapshotUtterance,
+  UTTERANCE_CANCELLED,
+  UTTERANCE_ENDED,
+  UTTERANCE_OPEN,
+  type UtteranceSnapshot,
+  utteranceId,
+  utteranceState,
+  waitForChange,
+} from './pcm-channel';
+import { WHISPER_SAMPLE_RATE } from './resampler';
+
+/** Whisper's encoder window. */
+export const WHISPER_WINDOW_SAMPLES = 30 * WHISPER_SAMPLE_RATE;
+/**
+ * whisper.cpp decodes nothing shorter than 100 ms (`delta_min`, ten mel
+ * frames). A shorter window is padded with silence to exactly that.
+ */
+export const WHISPER_MIN_SAMPLES = WHISPER_SAMPLE_RATE / 10;
+
+export interface DecoderRuntime {
+  pcm(samples: number): Float32Array;
+  transcribe(options: TranscribeOptions, shouldAbort: () => boolean): TranscribeResult;
+}
+
+export interface DecoderSink {
+  partial(utterance: number, text: string): void;
+  final(utterance: number, text: string): void;
+}
+
+export interface DecoderSettings {
+  readonly partialThreads: number;
+  readonly finalThreads: number;
+  readonly finalBeamSize: number;
+}
+
+export interface VoiceDecoder {
+  /** The Whisper prompt for an utterance, sent by the main thread when it opens. */
+  setPrompt(utterance: number, prompt: string): void;
+  /** Runs until `stop`; decode failures reject it. */
+  run(): Promise<void>;
+  stop(): void;
+}
+
+interface UtteranceProgress {
+  readonly id: number;
+  fixedText: string;
+  /** Absolute sample where the decode window starts. */
+  windowStart: number;
+  /** `written` at the last completed partial. */
+  decodedWritten: number;
+  finished: boolean;
+}
+
+export function createVoiceDecoder(
+  channel: PcmChannel,
+  runtime: DecoderRuntime,
+  sink: DecoderSink,
+  settings: DecoderSettings,
+): VoiceDecoder {
+  const prompts = new Map<number, string>();
+  let stopped = false;
+  let promptArrived: (() => void) | null = null;
+  // A macrotask boundary, so the worker's messages are served between
+  // back-to-back partials; a microtask would not let them in.
+  const yieldPort = new MessageChannel();
+  let yielded: (() => void) | null = null;
+  yieldPort.port1.onmessage = () => {
+    const resume = yielded;
+    yielded = null;
+    resume?.();
+  };
+  function yieldToMessages(): Promise<void> {
+    return new Promise((resolve) => {
+      yielded = resolve;
+      yieldPort.port2.postMessage(0);
+    });
+  }
+  let progress: UtteranceProgress = {
+    id: 0,
+    fixedText: '',
+    windowStart: 0,
+    decodedWritten: 0,
+    finished: true,
+  };
+
+  function promptFor(id: number): string {
+    return prompts.get(id) ?? '';
+  }
+
+  /**
+   * Copy `[from, to)` into whisper's buffer, padded with silence up to the
+   * decoder's minimum, and decode it.
+   */
+  function decode(
+    from: number,
+    to: number,
+    options: Omit<TranscribeOptions, 'samples'>,
+    shouldAbort: () => boolean,
+  ): TranscribeResult {
+    const length = to - from;
+    const samples = Math.max(length, WHISPER_MIN_SAMPLES);
+    const pcm = runtime.pcm(samples);
+    readSamples(channel, from, to, pcm);
+    if (samples > length) pcm.fill(0, length, samples);
+    return runtime.transcribe({ ...options, samples }, shouldAbort);
+  }
+
+  /**
+   * Fix every segment of a full window but the last, and move the window to
+   * where the last fixed one ended. Returns false when aborted.
+   */
+  function slide(current: UtteranceProgress, threads: number, abort: () => boolean): boolean {
+    const result = decode(
+      current.windowStart,
+      current.windowStart + WHISPER_WINDOW_SAMPLES,
+      {
+        threads,
+        partial: true,
+        segmented: true,
+        beamSize: 1,
+        audioCtx: 0,
+        prompt: promptFor(current.id),
+      },
+      abort,
+    );
+    if (result.kind === 'aborted') return false;
+    const { segments } = result;
+    const fixedCount = segments.length > 1 ? segments.length - 1 : segments.length;
+    let advance = WHISPER_WINDOW_SAMPLES;
+    for (let index = 0; index < fixedCount; index += 1) {
+      const segment = segments[index];
+      if (segment === undefined) continue;
+      current.fixedText += segment.text;
+      if (segments.length > 1) advance = segment.endSample;
+    }
+    // A boundary at zero would never move the window; whisper cannot emit one
+    // for a segment with text, but the loop must not depend on that.
+    current.windowStart += advance > 0 ? advance : WHISPER_WINDOW_SAMPLES;
+    return true;
+  }
+
+  function decodePartial(current: UtteranceProgress, snapshot: UtteranceSnapshot): void {
+    const id = current.id;
+    const abort = (): boolean =>
+      utteranceId(channel) !== id || utteranceState(channel) !== UTTERANCE_OPEN;
+    while (snapshot.written - current.windowStart > WHISPER_WINDOW_SAMPLES) {
+      if (!slide(current, settings.partialThreads, abort)) return;
+    }
+    const result = decode(
+      current.windowStart,
+      snapshot.written,
+      {
+        threads: settings.partialThreads,
+        partial: true,
+        segmented: false,
+        beamSize: 1,
+        audioCtx: 0,
+        prompt: promptFor(id),
+      },
+      abort,
+    );
+    if (result.kind === 'aborted') return;
+    current.decodedWritten = snapshot.written;
+    sink.partial(id, current.fixedText + result.text);
+  }
+
+  function decodeFinal(current: UtteranceProgress, end: number): void {
+    const id = current.id;
+    const abort = (): boolean =>
+      utteranceId(channel) !== id || utteranceState(channel) === UTTERANCE_CANCELLED;
+    while (end - current.windowStart > WHISPER_WINDOW_SAMPLES) {
+      if (!slide(current, settings.finalThreads, abort)) return;
+    }
+    current.finished = true;
+    if (end <= current.windowStart) {
+      sink.final(id, current.fixedText);
+      return;
+    }
+    const result = decode(
+      current.windowStart,
+      end,
+      {
+        threads: settings.finalThreads,
+        partial: false,
+        segmented: false,
+        beamSize: settings.finalBeamSize,
+        audioCtx: 0,
+        prompt: promptFor(id),
+      },
+      abort,
+    );
+    if (result.kind === 'aborted') return;
+    prompts.delete(id);
+    sink.final(id, current.fixedText + result.text);
+  }
+
+  return {
+    setPrompt(utterance, prompt) {
+      prompts.set(utterance, prompt);
+      // Prompts of utterances that can no longer be decoded are dropped here,
+      // so the map holds at most the current and the next.
+      for (const id of prompts.keys()) if (id < utterance - 1) prompts.delete(id);
+      const resume = promptArrived;
+      promptArrived = null;
+      resume?.();
+    },
+    stop() {
+      stopped = true;
+      const resume = promptArrived;
+      promptArrived = null;
+      resume?.();
+    },
+    async run() {
+      while (!stopped) {
+        const snapshot = snapshotUtterance(channel);
+        if (snapshot.utterance !== progress.id) {
+          progress = {
+            id: snapshot.utterance,
+            fixedText: '',
+            windowStart: 0,
+            decodedWritten: 0,
+            finished: false,
+          };
+        }
+        if (snapshot.state === UTTERANCE_CANCELLED) progress.finished = true;
+        if (!progress.finished && !prompts.has(progress.id)) {
+          // The main thread sends every utterance's prompt as it opens it; no
+          // decode runs on a prompt it has not seen.
+          await new Promise<void>((resolve) => {
+            promptArrived = resolve;
+          });
+          continue;
+        }
+        if (!progress.finished && snapshot.state === UTTERANCE_ENDED) {
+          decodeFinal(progress, snapshot.endedAt);
+          continue;
+        }
+        if (
+          !progress.finished &&
+          snapshot.state === UTTERANCE_OPEN &&
+          snapshot.written > progress.decodedWritten
+        ) {
+          decodePartial(progress, snapshot);
+          await yieldToMessages();
+          continue;
+        }
+        await waitForChange(channel, snapshot);
+      }
+      yieldPort.port1.close();
+    },
+  };
+}

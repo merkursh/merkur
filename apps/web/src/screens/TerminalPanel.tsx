@@ -9,6 +9,7 @@ import {
   createSignal,
   For,
   getOwner,
+  onCleanup,
   onSettled,
   runWithOwner,
   Show,
@@ -53,6 +54,13 @@ import {
 } from '../terminal-worker-client';
 import type { TerminalWorkerDiagnostics } from '../terminal-worker-protocol';
 import type { TerminalSession } from '../transport-worker-client';
+import { BROWSER_VOICE_ENVIRONMENT } from '../voice/voice-browser';
+import { createVoiceController } from '../voice/voice-controller';
+import {
+  createDictation,
+  type DictationView,
+  INITIAL_DICTATION_VIEW,
+} from '../voice/voice-dictation';
 import TerminalStatusOverlay from './TerminalStatusOverlay';
 import VirtualTerminalKeyboard from './VirtualTerminalKeyboard';
 
@@ -154,6 +162,33 @@ const TerminalPanel: Component<Props> = (props) => {
   }
   const [virtualModifiers, setVirtualModifiers] =
     createSignal<TerminalModifierState>(EMPTY_VIRTUAL_MODIFIERS);
+
+  // Dictation from the on-screen keyboard's microphone key, recognised on this
+  // device. Created with the panel; the model loads only while the keyboard is
+  // up (`VirtualTerminalKeyboard` attaches and detaches it).
+  const [voiceView, setVoiceView] = createSignal<DictationView>(INITIAL_DICTATION_VIEW);
+  const dictation = touchKeyboardEligible
+    ? createDictation(
+        (callbacks) =>
+          createVoiceController({
+            environment: BROWSER_VOICE_ENVIRONMENT,
+            ...callbacks,
+            terminalMode: () => workerClient?.terminalMode() ?? 0,
+            screenText: () =>
+              new Promise<string>((resolve) => {
+                // No terminal to read is an empty screen: no vocabulary.
+                if (workerClient?.getViewportText(resolve) !== true) resolve('');
+              }),
+          }),
+        {
+          preedit: (text) => renderPreedit(text, text.length),
+          insert: (text, mode) => inputController?.sendDictation(text, mode),
+          enter: () => inputController?.sendVirtualKey(VIRTUAL_KEY_DEFINITIONS.enter),
+        },
+        setVoiceView,
+      )
+    : null;
+  if (dictation !== null) onCleanup(() => dictation.destroy());
 
   // Non-reactive char metrics — only affect col/row computation.
   let charW = 0;
@@ -997,8 +1032,10 @@ const TerminalPanel: Component<Props> = (props) => {
       <Show when={import.meta.env.DEV && props.diagnostics !== null}>
         <TerminalDiagnosticsPanel diagnostics={props.diagnostics} status={props.status} />
       </Show>
-      {touchKeyboardEligible ? (
+      {dictation !== null ? (
         <VirtualTerminalKeyboard
+          dictation={dictation}
+          voiceView={voiceView}
           visible={virtualKeyboardPreferences().visible}
           modifiers={virtualModifiers()}
           toolbarKeys={virtualKeyboardPreferences().toolbarKeys}

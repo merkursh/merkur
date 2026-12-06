@@ -161,7 +161,10 @@ describe('geometry and candidate atlas', () => {
     expect(physicalBounds(resolved, 'backspace', dpr)).toEqual([1050, 397, 1187, 526]);
     expect(physicalBounds(resolved, 'layer-numbers', dpr)).toEqual([20, 559, 150, 688]);
     expect(physicalBounds(resolved, 'layer-pc', dpr)).toEqual([168, 559, 298, 688]);
-    expect(physicalBounds(resolved, 'space', dpr)).toEqual([316, 559, 861, 688]);
+    // The dictation key takes the first column of the URL keyboard's space bar,
+    // as iOS's own does where there is no utility rail to hold it.
+    expect(physicalBounds(resolved, 'voice', dpr)).toEqual([316, 559, 416, 688]);
+    expect(physicalBounds(resolved, 'space', dpr)).toEqual([434, 559, 861, 688]);
     expect(physicalBounds(resolved, 'bottom-period', dpr)).toEqual([879, 559, 979, 688]);
     expect(physicalBounds(resolved, 'enter', dpr)).toEqual([997, 559, 1187, 688]);
     expect(Math.round(resolved.height * dpr)).toBe(688);
@@ -1360,5 +1363,102 @@ describe('engine reconfiguration', () => {
     engine.endPointerAt(1, at.x, at.y, 60);
 
     expect(traces[0]?.modelCenterX).toBe(centerX[key.index]);
+  });
+});
+
+describe('hold keys', () => {
+  function holdHarness(resolved = geometry()) {
+    const events: string[] = [];
+    const engine = createKeyboardEngine({
+      geometry: resolved,
+      profile: CUPERTINO_PORTRAIT_PROFILE,
+      onRawCommit: (key) => events.push(`commit:${key.definition.id}`),
+      onRawHoldEnd: (key, layerId, _pointerId, outcome) =>
+        events.push(`${outcome}:${key.definition.id}@${layerId}`),
+      onKeyStateChange: (index, active) =>
+        events.push(`${active ? 'down' : 'up'}:${resolved.keys[index]?.definition.id}`),
+      onTouchTrace: (trace) => events.push(`trace:${trace.predictedKey?.id}`),
+    });
+    return { engine, events, voice: centerOf(resolved, 'voice') };
+  }
+
+  test('commits at touch-down and reports a lift before the tap boundary as a tap', () => {
+    const { engine, events, voice } = holdHarness();
+    engine.beginPointerAt(1, voice.x, voice.y, 1000);
+    expect(events).toEqual(['down:voice', 'commit:voice']);
+    engine.endPointerAt(1, voice.x, voice.y, 1249);
+    // No touch trace: a hold key is not a character the offset learner models.
+    expect(events).toEqual(['down:voice', 'commit:voice', 'up:voice', 'tap:voice@alpha']);
+  });
+
+  test('a lift at or after the tap boundary is a hold', () => {
+    const { engine, events, voice } = holdHarness();
+    engine.beginPointerAt(1, voice.x, voice.y, 1000);
+    engine.endPointerAt(1, voice.x, voice.y, 1250);
+    expect(events.at(-1)).toBe('hold:voice@alpha');
+  });
+
+  test('sliding off un-presses the key, sliding back re-presses it, lifting off cancels', () => {
+    const resolved = geometry();
+    const { engine, events, voice } = holdHarness(resolved);
+    const q = centerOf(resolved, 'key-q');
+    engine.beginPointerAt(1, voice.x, voice.y, 0);
+    engine.movePointerAt(1, q.x, q.y, 100);
+    expect(events.at(-1)).toBe('up:voice');
+    engine.movePointerAt(1, voice.x, voice.y + 2, 200);
+    expect(events.at(-1)).toBe('down:voice');
+    engine.movePointerAt(1, q.x, q.y, 300);
+    engine.endPointerAt(1, q.x, q.y, 2000);
+    expect(events.slice(-2)).toEqual(['up:voice', 'cancel:voice@alpha']);
+    // Nothing else typed: the slide never selected the key under the finger.
+    expect(events.filter((event) => event.startsWith('commit:'))).toEqual(['commit:voice']);
+  });
+
+  test('a lift inside the hysteresis band still counts as over the key', () => {
+    const resolved = geometry();
+    const { engine, events, voice } = holdHarness(resolved);
+    const key = resolved.keys.find((candidate) => candidate.definition.id === 'voice');
+    if (key === undefined) throw new Error('Missing voice key');
+    const edge = key.rect.x + key.rect.width + CUPERTINO_PORTRAIT_PROFILE.hysteresis - 0.5;
+    engine.beginPointerAt(1, voice.x, voice.y, 0);
+    engine.movePointerAt(1, edge, voice.y, 100);
+    engine.endPointerAt(1, edge, voice.y, 900);
+    expect(events.at(-1)).toBe('hold:voice@alpha');
+  });
+
+  test('a pointercancel, a hidden keyboard or a layer swap cancels exactly once', () => {
+    const resolved = geometry();
+    const first = holdHarness(resolved);
+    first.engine.beginPointerAt(1, first.voice.x, first.voice.y, 0);
+    first.engine.cancelPointer(1);
+    first.engine.endPointerAt(1, first.voice.x, first.voice.y, 100);
+    expect(first.events.filter((event) => event.startsWith('cancel'))).toEqual([
+      'cancel:voice@alpha',
+    ]);
+
+    const second = holdHarness(resolved);
+    second.engine.beginPointerAt(1, second.voice.x, second.voice.y, 0);
+    second.engine.updateGeometry(geometry('numbers'));
+    second.engine.cancelAll();
+    // Reported against the layer the hold began on.
+    expect(second.events.filter((event) => event.startsWith('cancel'))).toEqual([
+      'cancel:voice@alpha',
+    ]);
+  });
+
+  test('a letter still undecided under the other thumb commits before the hold', () => {
+    const resolved = geometry();
+    const { engine, events, voice } = holdHarness(resolved);
+    const s = offAnchorOf(resolved, 'key-s');
+    engine.beginPointerAt(1, s.x, s.y, 0);
+    engine.beginPointerAt(2, voice.x, voice.y, 30);
+    const commits = events.filter((event) => event.startsWith('commit:'));
+    expect(commits).toEqual(['commit:key-s', 'commit:voice']);
+  });
+
+  test('a keyboard or screen-reader activation is a tap', () => {
+    const { engine, events } = holdHarness();
+    engine.activateKey('voice', 0);
+    expect(events).toEqual(['commit:voice', 'tap:voice@alpha']);
   });
 });

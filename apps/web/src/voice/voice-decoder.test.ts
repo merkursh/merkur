@@ -1,0 +1,220 @@
+import { describe, expect, test } from 'bun:test';
+import type { TranscribeOptions, TranscribeResult } from '@merkur/whisper-wasm';
+import {
+  appendSamples,
+  cancelUtterance,
+  createPcmChannel,
+  endUtterance,
+  openUtterance,
+  type PcmChannel,
+} from './pcm-channel';
+import { WHISPER_SAMPLE_RATE } from './resampler';
+import {
+  createVoiceDecoder,
+  type DecoderRuntime,
+  WHISPER_MIN_SAMPLES,
+  WHISPER_WINDOW_SAMPLES,
+} from './voice-decoder';
+
+interface Call {
+  readonly options: TranscribeOptions;
+  readonly first: number;
+  readonly last: number;
+}
+
+type Script = (
+  call: Call,
+  pcm: Float32Array,
+  shouldAbort: () => boolean,
+) => TranscribeResult | undefined;
+
+function fakeRuntime(script?: Script) {
+  let buffer = new Float32Array(0);
+  const calls: Call[] = [];
+  const runtime: DecoderRuntime = {
+    pcm(samples) {
+      if (buffer.length < samples) buffer = new Float32Array(samples);
+      return buffer.subarray(0, samples);
+    },
+    transcribe(options, shouldAbort) {
+      const call = {
+        options,
+        first: buffer[0] ?? Number.NaN,
+        last: buffer[options.samples - 1] ?? Number.NaN,
+      };
+      calls.push(call);
+      return (
+        script?.(call, buffer, shouldAbort) ?? {
+          kind: 'text',
+          text: ` ${options.partial ? 'partial' : 'final'}:${options.samples}`,
+          segments: [],
+        }
+      );
+    },
+  };
+  return { runtime, calls };
+}
+
+/** Sample values are their own absolute index, so a window is checkable by its ends. */
+function speak(channel: PcmChannel, from: number, count: number): void {
+  const chunk = new Float32Array(count);
+  for (let index = 0; index < count; index += 1) chunk[index] = from + index;
+  appendSamples(channel, chunk, count, 0.5);
+}
+
+function harness(script?: Script) {
+  const channel = createPcmChannel();
+  const { runtime, calls } = fakeRuntime(script);
+  const partials: string[] = [];
+  const finals: Array<{ utterance: number; text: string }> = [];
+  const decoder = createVoiceDecoder(
+    channel,
+    runtime,
+    {
+      partial: (_utterance, text) => partials.push(text),
+      final: (utterance, text) => finals.push({ utterance, text }),
+    },
+    { partialThreads: 3, finalThreads: 4, finalBeamSize: 5 },
+  );
+  const running = decoder.run();
+  async function settle(): Promise<void> {
+    for (let turn = 0; turn < 20; turn += 1) await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  async function stop(): Promise<void> {
+    decoder.stop();
+    openUtterance(channel);
+    await running;
+  }
+  return { channel, decoder, calls, partials, finals, settle, stop };
+}
+
+describe('voice decoder', () => {
+  test('decodes nothing until the utterance prompt arrives', async () => {
+    const h = harness();
+    const id = openUtterance(h.channel);
+    speak(h.channel, 0, 8_000);
+    await h.settle();
+    expect(h.calls).toHaveLength(0);
+    h.decoder.setPrompt(id, 'git status\n');
+    await h.settle();
+    expect(h.calls[0]?.options).toMatchObject({
+      partial: true,
+      threads: 3,
+      beamSize: 1,
+      prompt: 'git status\n',
+      samples: 8_000,
+    });
+    expect(h.partials).toEqual([' partial:8000']);
+    await h.stop();
+  });
+
+  test('a commit decodes the exact utterance on every thread with the final profile', async () => {
+    const h = harness();
+    const id = openUtterance(h.channel);
+    h.decoder.setPrompt(id, '');
+    speak(h.channel, 0, 16_000);
+    await h.settle();
+    speak(h.channel, 16_000, 4_000);
+    endUtterance(h.channel);
+    await h.settle();
+    const final = h.calls.at(-1);
+    expect(final?.options).toMatchObject({ partial: false, threads: 4, beamSize: 5 });
+    expect(final?.options.samples).toBe(20_000);
+    expect(final?.first).toBe(0);
+    expect(final?.last).toBe(19_999);
+    expect(h.finals).toEqual([{ utterance: id, text: ' final:20000' }]);
+    await h.stop();
+  });
+
+  test('a window shorter than 100 ms is padded with silence, never dropped', async () => {
+    const h = harness();
+    const id = openUtterance(h.channel);
+    h.decoder.setPrompt(id, '');
+    speak(h.channel, 1, 400);
+    endUtterance(h.channel);
+    await h.settle();
+    const final = h.calls.at(-1);
+    expect(final?.options.samples).toBe(WHISPER_MIN_SAMPLES);
+    expect(final?.last).toBe(0);
+    expect(h.finals).toHaveLength(1);
+    await h.stop();
+  });
+
+  test('a cancel yields no final', async () => {
+    const h = harness();
+    const id = openUtterance(h.channel);
+    h.decoder.setPrompt(id, '');
+    speak(h.channel, 0, 8_000);
+    await h.settle();
+    cancelUtterance(h.channel);
+    await h.settle();
+    expect(h.finals).toHaveLength(0);
+    await h.stop();
+  });
+
+  test('a commit aborts the running partial, and the final follows at once', async () => {
+    let channel: PcmChannel | undefined;
+    const h = harness((call, _pcm, shouldAbort) => {
+      if (!call.options.partial || channel === undefined) return undefined;
+      endUtterance(channel);
+      return shouldAbort() ? { kind: 'aborted' } : undefined;
+    });
+    channel = h.channel;
+    const id = openUtterance(h.channel);
+    h.decoder.setPrompt(id, '');
+    speak(h.channel, 0, 8_000);
+    await h.settle();
+    expect(h.partials).toHaveLength(0);
+    expect(h.finals).toEqual([{ utterance: id, text: ' final:8000' }]);
+    await h.stop();
+  });
+
+  test('a long dictation slides on segment timestamps and keeps the fixed text', async () => {
+    const boundary = 20 * WHISPER_SAMPLE_RATE;
+    const h = harness((call) =>
+      call.options.segmented
+        ? {
+            kind: 'text',
+            text: ' one two',
+            segments: [
+              { text: ' one', endSample: boundary },
+              { text: ' two', endSample: WHISPER_WINDOW_SAMPLES },
+            ],
+          }
+        : undefined,
+    );
+    const id = openUtterance(h.channel);
+    h.decoder.setPrompt(id, '');
+    const total = 45 * WHISPER_SAMPLE_RATE;
+    speak(h.channel, 0, total);
+    endUtterance(h.channel);
+    await h.settle();
+    const segmented = h.calls.filter((call) => call.options.segmented);
+    expect(segmented[0]?.first).toBe(0);
+    expect(segmented[0]?.options.samples).toBe(WHISPER_WINDOW_SAMPLES);
+    const final = h.calls.at(-1);
+    expect(final?.first).toBe(boundary);
+    expect(final?.options.samples).toBe(total - boundary);
+    expect(h.finals).toEqual([{ utterance: id, text: ` one final:${total - boundary}` }]);
+    await h.stop();
+  });
+
+  test('a new utterance starts from a clean slate', async () => {
+    const h = harness();
+    const first = openUtterance(h.channel);
+    h.decoder.setPrompt(first, '');
+    speak(h.channel, 0, 8_000);
+    endUtterance(h.channel);
+    await h.settle();
+    const second = openUtterance(h.channel);
+    h.decoder.setPrompt(second, '');
+    speak(h.channel, 0, 3_200);
+    endUtterance(h.channel);
+    await h.settle();
+    expect(h.finals).toEqual([
+      { utterance: first, text: ' final:8000' },
+      { utterance: second, text: ' final:3200' },
+    ]);
+    await h.stop();
+  });
+});

@@ -53,6 +53,14 @@ const CSP_IMG_SRC = "img-src 'self' data:;";
 const CSP_WORKER_SRC = "worker-src 'self';";
 const DOCUMENT_CONNECT_SRC = "connect-src 'self';";
 const TRANSPORT_WORKER_CONNECT_SRC = "connect-src 'self' https:;";
+/**
+ * The voice realm (the voice worker and the whisper module its pthreads load)
+ * holds microphone audio, transcripts and the screen text used as a prompt, so
+ * it may reach no host at all, its own origin included. It needs none: the
+ * main thread downloads the model into OPFS and compiles the WebAssembly module,
+ * and the worker receives the compiled module and reads the model file locally.
+ */
+const VOICE_REALM_CONNECT_SRC = "connect-src 'none';";
 
 /**
  * `style-src` allows the shell's own inlined stylesheet by hash, and nothing
@@ -112,6 +120,17 @@ export function transportWorkerContentSecurityPolicy(production: boolean): strin
   const value = contentSecurityPolicyValue(TRANSPORT_WORKER_CONNECT_SRC, []);
   return production ? `${value}${CSP_PRODUCTION_SUFFIX}` : value;
 }
+
+/**
+ * Policy for the voice realm's script responses: the document policy with
+ * `connect-src 'none'`, so speech recognition is on-device by construction
+ * rather than by convention. A dedicated worker takes its policy from its own
+ * script response, and so does each pthread worker the voice worker starts.
+ */
+export function voiceRealmContentSecurityPolicy(production: boolean): string {
+  const value = contentSecurityPolicyValue(VOICE_REALM_CONNECT_SRC, []);
+  return production ? `${value}${CSP_PRODUCTION_SUFFIX}` : value;
+}
 const COOP_VALUE = 'same-origin';
 const COEP_VALUE = 'require-corp';
 const REFERRER_POLICY_VALUE = 'no-referrer';
@@ -121,7 +140,8 @@ const PERMISSIONS_POLICY_VALUE = [
   'geolocation=()',
   'gyroscope=()',
   'magnetometer=()',
-  'microphone=()',
+  // Voice input on the virtual keyboard records from the app's own origin only.
+  'microphone=(self)',
   'payment=()',
   'usb=()',
 ].join(', ');

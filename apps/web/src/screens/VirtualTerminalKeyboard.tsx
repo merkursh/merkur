@@ -16,7 +16,15 @@ import type { KeyboardMacro } from '@merkur/shared';
 import '@merkur/keyboard/cupertino.css';
 import { createDomKeyboard, type DomKeyboardController } from '@merkur/keyboard/dom';
 import { TERMINAL_US_LAYOUT } from '@merkur/keyboard/layouts/terminal-us';
-import { type Component, createEffect, For, onCleanup, onSettled, Show } from 'solid-js';
+import {
+  type Accessor,
+  type Component,
+  createEffect,
+  For,
+  onCleanup,
+  onSettled,
+  Show,
+} from 'solid-js';
 import { ariaBool } from '../lib/aria';
 import type { TerminalModifierState } from '../lib/key-record';
 import { rovingFocus } from '../lib/roving-focus';
@@ -37,6 +45,8 @@ import {
   type ToolbarKeyId,
   type VirtualKeyDefinition,
 } from '../terminal/virtual-keyboard';
+import type { Dictation, DictationView } from '../voice/voice-dictation';
+import { VoiceHandsFreePanel, VoiceModelSheet } from './VoiceDictationPanel';
 
 interface Props {
   readonly visible: boolean;
@@ -56,6 +66,8 @@ interface Props {
   ) => void;
   readonly onProvisionalKey: (definition: VirtualKeyDefinition | null, pointerId: number) => void;
   readonly onModifierToggle: (modifier: keyof TerminalModifierState) => void;
+  readonly dictation: Dictation;
+  readonly voiceView: Accessor<DictationView>;
 }
 
 const INLINE_TOOLBAR_PROFILE: KeyboardProfileResolver = (context) => ({
@@ -111,6 +123,9 @@ const VirtualTerminalKeyboard: Component<Props> = (props) => {
       prewarmLayers: true,
       activeModifiers: activeModifierNames(props.modifiers),
       onKey: handleKey,
+      onKeyHoldEnd: (key, outcome) => {
+        if (key.action === 'voice') props.dictation.release(outcome);
+      },
       onProvisionalKey: handleProvisionalKey,
       onLayerChange: (layerId) => props.onLayerChange?.(layerId),
       // Every geometry swap clears the engine's prior, which is indexed by key:
@@ -137,7 +152,17 @@ const VirtualTerminalKeyboard: Component<Props> = (props) => {
     // A settings-screen reset must reach the live engine now, not on the 25th
     // accepted tap after it; so must corrections a finished line folded in.
     const unsubscribeOffsets = subscribeKeyboardOffsets(() => reapplyPersonalizedModel(mounted));
+    // The voice model lives in memory only while it can be used: the keyboard
+    // is up and the page is visible. A hidden page frees it before a phone
+    // evicts the app for it, and discards anything half said.
+    const syncVoice = (): void => {
+      if (props.visible && document.visibilityState === 'visible') {
+        props.dictation.controller.attach();
+      } else props.dictation.controller.detach();
+    };
+    document.addEventListener('visibilitychange', syncVoice);
     return () => {
+      document.removeEventListener('visibilitychange', syncVoice);
       unsubscribeOffsets();
       mounted.destroy();
       if (controller === mounted) controller = null;
@@ -151,7 +176,16 @@ const VirtualTerminalKeyboard: Component<Props> = (props) => {
       controller?.setVisible(visible);
       // Whatever is typed next arrives some other way, so the line ends here.
       if (!visible) recordKeyboardBreak();
+      if (visible && document.visibilityState === 'visible') props.dictation.controller.attach();
+      else props.dictation.controller.detach();
     },
+  );
+
+  // The dictation key's state is an attribute on the keyboard root, which the
+  // stylesheet turns into the key's look: no text or element changes.
+  createEffect(
+    () => props.voiceView().phase,
+    (phase) => rootEl.setAttribute('data-voice', phase),
   );
 
   createEffect(
@@ -196,6 +230,13 @@ const VirtualTerminalKeyboard: Component<Props> = (props) => {
     repeat: boolean,
   ): void {
     refreshPrior(key);
+    if (key.action === 'voice') {
+      // Dictated text arrives as one insertion, not keystrokes the correction
+      // analysis could compare, so the line it holds ends here.
+      recordKeyboardBreak();
+      props.dictation.press();
+      return;
+    }
     if (key.kind === 'modifier' && isTerminalModifier(key.modifier)) {
       props.onModifierToggle(key.modifier);
       return;
@@ -319,7 +360,11 @@ const VirtualTerminalKeyboard: Component<Props> = (props) => {
           onModifierToggle={props.onModifierToggle}
         />
       </Show>
-      <div ref={rootEl} data-terminal-custom-keyboard />
+      <div class="relative">
+        <div ref={rootEl} data-terminal-custom-keyboard />
+        <VoiceHandsFreePanel dictation={props.dictation} view={props.voiceView} />
+      </div>
+      <VoiceModelSheet dictation={props.dictation} view={props.voiceView} />
     </div>
   );
 };

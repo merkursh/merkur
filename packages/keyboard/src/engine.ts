@@ -9,6 +9,7 @@ import {
 import type {
   KeyboardEngineCommit,
   KeyboardGeometryProfile,
+  KeyboardHoldOutcome,
   KeyboardKeyDefinition,
   KeyboardPointerSample,
   KeyboardTouchModel,
@@ -47,6 +48,14 @@ export type KeyboardEngineRawProvisionalHandler = (
   pointerId: number,
 ) => void;
 
+/** How a contact on an `activation: 'hold'` key ended; it committed at touch-down. */
+export type KeyboardEngineRawHoldEndHandler = (
+  key: ResolvedKeyboardKey,
+  layerId: string,
+  pointerId: number,
+  outcome: KeyboardHoldOutcome,
+) => void;
+
 export interface KeyboardEngineOptions {
   readonly geometry: ResolvedKeyboardGeometry;
   readonly profile: KeyboardGeometryProfile;
@@ -54,6 +63,8 @@ export interface KeyboardEngineOptions {
   readonly onCommit?: (commit: KeyboardEngineCommit) => void;
   readonly onRawCommit?: KeyboardEngineRawCommitHandler;
   readonly onRawProvisional?: KeyboardEngineRawProvisionalHandler;
+  /** Required for a layout with `activation: 'hold'` keys to mean anything. */
+  readonly onRawHoldEnd?: KeyboardEngineRawHoldEndHandler;
   readonly onTouchTrace?: (trace: KeyboardTouchTrace) => void;
   readonly onKeyStateChange?: (keyIndex: number, active: boolean) => void;
   readonly timers?: KeyboardTimerHost;
@@ -162,6 +173,14 @@ const DECIDED_IN_ANCHOR = 2;
  * moment the next key was pressed.
  */
 const DECIDED_ON_OVERTAKE = 3;
+/**
+ * A contact on an `activation: 'hold'` key. It committed at touch-down, as a
+ * press key does, and its lift reports a second fact: whether it was a tap, a
+ * hold, or abandoned by sliding off. Where the finger is decides that, by the
+ * same hysteresis band that keeps every other key selected, so no timer or
+ * distance threshold of its own is involved.
+ */
+const DECIDED_HOLD = 4;
 /** No live ordinal. A slot that is free or decided at press never holds one. */
 const NO_ORDINAL = -1;
 /**
@@ -230,6 +249,9 @@ export function createKeyboardEngine(options: KeyboardEngineOptions): KeyboardEn
   const spatialKeys = new Int16Array(capacity);
   const spatialWinner = new Int16Array(1);
   const repeatKeyIndices = new Int16Array(capacity);
+  // The hold key a `DECIDED_HOLD` contact pressed, kept apart from
+  // `selectedKeys`, which follows whether the finger is still over it.
+  const holdKeys = new Int16Array(capacity);
   const repeatHandles: Array<unknown | null> = Array.from({ length: capacity }, () => null);
   const repeatCallbacks = Array.from({ length: capacity }, (_, slot) => () => repeatTick(slot));
   // Press order, which is the order bytes must reach the PTY in. A contact's key
@@ -248,6 +270,7 @@ export function createKeyboardEngine(options: KeyboardEngineOptions): KeyboardEn
   pointerIds.fill(NO_POINTER);
   selectedKeys.fill(NO_KEY);
   repeatKeyIndices.fill(NO_KEY);
+  holdKeys.fill(NO_KEY);
   pressOrdinals.fill(NO_ORDINAL);
 
   function beginPointer(sample: KeyboardPointerSample): boolean {
@@ -308,6 +331,16 @@ export function createKeyboardEngine(options: KeyboardEngineOptions): KeyboardEn
       if (pointerIds[slot] === pointerId && selectedKeys[slot] === keyIndex) {
         scheduleRepeat(slot, key);
       }
+      return true;
+    }
+
+    if (key?.definition.activation === 'hold') {
+      downDecision[slot] = DECIDED_HOLD;
+      holdKeys[slot] = keyIndex;
+      // As for a press key: whatever was typed before the hold began reaches
+      // the stream before the hold's own action does.
+      resolveOlderContacts(timeStamp, nextPressOrdinal);
+      emitCommit(key, pointerId, x, y, timeStamp, false);
       return true;
     }
 
@@ -429,6 +462,10 @@ export function createKeyboardEngine(options: KeyboardEngineOptions): KeyboardEn
     lastX[slot] = x;
     lastY[slot] = y;
     recordTrajectorySample(slot, x, y, timeStamp);
+    if (downDecision[slot] === DECIDED_HOLD) {
+      trackHold(slot, x, y);
+      return true;
+    }
     // A contact whose key was already decided at touch-down does not reclassify:
     // for a press key it never did, and for an anchored one the decision is
     // final by construction. This is where slide-to-correct is given up inside
@@ -466,6 +503,22 @@ export function createKeyboardEngine(options: KeyboardEngineOptions): KeyboardEn
     const decision = downDecision[slot];
     const contactAtMs = downAt[slot] ?? timeStamp;
     const durationMs = Math.max(0, timeStamp - contactAtMs);
+
+    if (decision === DECIDED_HOLD) {
+      const key = geometry.keys[holdKeys[slot] ?? NO_KEY];
+      // Taken off the slot first, so releasing it reports this outcome rather
+      // than a cancel.
+      holdKeys[slot] = NO_KEY;
+      releaseSlot(slot, true);
+      if (key === undefined) return true;
+      const over = rectContainsExpanded(key.rect, x, y, profile.hysteresis);
+      emitHoldEnd(
+        key,
+        pointerId,
+        !over ? 'cancel' : durationMs < ROLLOVER_HOLD_MS ? 'tap' : 'hold',
+      );
+      return true;
+    }
 
     // Anything already decided has already committed, so this lift must never
     // produce a second byte. Written as "not release-decided" rather than as a
@@ -609,6 +662,8 @@ export function createKeyboardEngine(options: KeyboardEngineOptions): KeyboardEn
       0,
       false,
     );
+    // A keyboard or screen-reader activation has no duration: it is a tap.
+    if (key.definition.activation === 'hold') emitHoldEnd(key, NO_POINTER, 'tap');
     return true;
   }
 
@@ -766,6 +821,8 @@ export function createKeyboardEngine(options: KeyboardEngineOptions): KeyboardEn
   function releaseSlot(slot: number, notifyProvisional: boolean): void {
     const pointerId = pointerIds[slot] ?? NO_POINTER;
     const selected = selectedKeys[slot] ?? NO_KEY;
+    const held = holdKeys[slot] ?? NO_KEY;
+    holdKeys[slot] = NO_KEY;
     if (selected !== NO_KEY) setKeyActive(selected, false);
     const repeatHandle = repeatHandles[slot];
     if (repeatHandle !== null) timers.clear(repeatHandle);
@@ -786,6 +843,31 @@ export function createKeyboardEngine(options: KeyboardEngineOptions): KeyboardEn
     trajectoryCounts[slot] = 0;
     trajectoryCursors[slot] = 0;
     contactSamples[slot] = 0;
+    // A hold still live here did not end by lifting over its key: a
+    // pointercancel, a hidden keyboard, a geometry swap or a reused pointer id.
+    // Reported last, with the slot already free, so an owner that reacts by
+    // changing the keyboard finds no half-released contact.
+    const heldKey = geometry.keys[held];
+    if (heldKey !== undefined) emitHoldEnd(heldKey, pointerId, 'cancel');
+  }
+
+  /** Follows whether a hold's finger is still over its key, for its pressed state. */
+  function trackHold(slot: number, x: number, y: number): void {
+    const keyIndex = holdKeys[slot] ?? NO_KEY;
+    const key = geometry.keys[keyIndex];
+    if (key === undefined) return;
+    const over = rectContainsExpanded(key.rect, x, y, profile.hysteresis);
+    if (over === (selectedKeys[slot] === keyIndex)) return;
+    setKeyActive(keyIndex, over);
+    selectedKeys[slot] = over ? keyIndex : NO_KEY;
+  }
+
+  function emitHoldEnd(
+    key: ResolvedKeyboardKey,
+    pointerId: number,
+    outcome: KeyboardHoldOutcome,
+  ): void {
+    options.onRawHoldEnd?.(key, geometry.layerId, pointerId, outcome);
   }
 
   function recordTrajectorySample(slot: number, x: number, y: number, timeStamp: number): void {
