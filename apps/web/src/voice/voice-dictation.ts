@@ -5,13 +5,13 @@
  * the gesture is still being told apart is lost:
  *
  * - a hold is hold-to-talk: the lift inserts, a lift off the key cancels;
- * - a tap latches hands-free dictation, ended by the panel's Insert, Insert ↵
- *   or Cancel, or by the key itself, which inserts.
+ * - a tap latches hands-free dictation, ended by the panel's Insert or Cancel,
+ *   or by the key itself, which inserts.
  *
  * The keyboard engine draws the tap/hold line (`ROLLOVER_HOLD_MS`) and the
  * slide-off test, so this module adds no threshold of its own. The running
  * hypothesis is the terminal's preedit; nothing reaches the PTY until a commit,
- * and only an explicit Insert ↵ presses Enter after it.
+ * and dictation never presses Return: that is the keyboard's own key.
  */
 
 import type { KeyboardHoldOutcome } from '@merkur/keyboard';
@@ -22,7 +22,6 @@ export interface DictationSink {
   /** Show the running hypothesis at the cursor; empty clears it. */
   preedit(text: string): void;
   insert(text: string, mode: DictationMode): void;
-  enter(): void;
 }
 
 export interface DictationView {
@@ -48,8 +47,8 @@ export interface Dictation {
   press(): void;
   /** The contact that pressed it ended. */
   release(outcome: KeyboardHoldOutcome): void;
-  /** Insert what was said; `enter` presses Return after it. */
-  insert(enter: boolean): void;
+  /** Insert what was said. */
+  insert(): void;
   cancel(): void;
   dismissOffer(): void;
   dismissFailure(): void;
@@ -74,7 +73,6 @@ export function createDictation(
   onView: (view: DictationView) => void,
 ): Dictation {
   let view = INITIAL_DICTATION_VIEW;
-  let enterAfter = false;
 
   function update(next: Partial<DictationView>): void {
     view = { ...view, ...next };
@@ -84,8 +82,6 @@ export function createDictation(
   const controller = createController({
     onPhase(phase) {
       // Back at rest, whatever ended the utterance: the panel goes with it.
-      // The controller rests before it delivers the final, so the pending
-      // Return is the final's to spend, not this transition's to drop.
       const resting = !recording(phase) && phase !== 'transcribing';
       update(resting ? { phase, handsFree: false } : { phase });
     },
@@ -93,23 +89,18 @@ export function createDictation(
       sink.preedit(sanitizeDictation(text));
     },
     onFinal(text, mode) {
-      const enter = enterAfter;
-      enterAfter = false;
       const clean = sanitizeDictation(text);
-      // Nothing heard is nothing inserted, and no Return either: a Return on
-      // its own would run whatever was already on the line.
+      // Nothing heard is nothing inserted.
       if (clean.length === 0) return;
       sink.insert(clean, mode);
-      if (enter) sink.enter();
     },
     onFailure(failure) {
       update({ failure });
     },
   });
 
-  function commit(enter: boolean): void {
+  function commit(): void {
     if (!recording(controller.phase())) return;
-    enterAfter = enter;
     controller.commit();
   }
 
@@ -125,24 +116,22 @@ export function createDictation(
       }
       // The key under a latched dictation inserts, as the panel's Insert does.
       if (view.handsFree) {
-        commit(false);
+        commit();
         return;
       }
-      enterAfter = false;
       controller.begin();
     },
 
     release(outcome) {
       if (view.handsFree || !recording(controller.phase())) return;
       if (outcome === 'tap') update({ handsFree: true });
-      else if (outcome === 'hold') commit(false);
+      else if (outcome === 'hold') commit();
       else controller.cancel();
     },
 
     insert: commit,
 
     cancel() {
-      enterAfter = false;
       controller.cancel();
     },
 

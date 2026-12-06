@@ -70,9 +70,6 @@ const symbolKeys = [
   ['double-quote', '"', '"'],
 ] as const;
 for (const [id, label, value] of symbolKeys) input(id, label, value);
-// A separately addressable physical slot lets every layer retain its own period
-// key while sharing the Cupertino URL-keyboard bottom row.
-input('bottom-period', '.', '.');
 
 input('escape', 'esc', 'Escape', { variant: 'special', ariaLabel: 'Escape' });
 input('tab', 'tab', 'Tab', { variant: 'special', ariaLabel: 'Tab' });
@@ -164,18 +161,17 @@ const alphaRowThree = [...'zxcvbnm'].map((letter, column) =>
 const digitRow = [...'1234567890'].map((digit, column) => placement(`key-${digit}`, column));
 
 /**
- * Apple's URL keyboard proportions at 402 pt / 3x, with the dictation key where
- * iOS puts it on a device without a utility rail: beside the space bar, which
- * gives it the column. The PC layer selector deliberately occupies the
- * globe/emoji key's native slot.
+ * Apple's URL keyboard proportions at 402 pt / 3x, with the dictation key in
+ * the URL keyboard's period slot beside return: the period is on the numbers
+ * and symbols layers' third row, as on iOS's own keyboard. The PC layer
+ * selector deliberately occupies the globe/emoji key's native slot.
  */
 const bottomRow = (layerKey: string): KeyboardRow =>
   row(
     placement(layerKey, 0, 1.25),
     placement('layer-pc', 1.25, 1.25),
-    placement('voice', 2.5),
-    placement('space', 3.5, 3.75),
-    placement('bottom-period', 7.25),
+    placement('space', 2.5, 4.75),
+    placement('voice', 7.25),
     placement('enter', 8.25, 1.75),
   );
 

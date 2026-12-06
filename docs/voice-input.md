@@ -6,8 +6,10 @@ the user. Audio, transcripts and the screen text used as a prompt never cross th
 
 ## Gesture
 
-One key, `voice` in the bottom row of the alpha, numbers and symbols layers
-(`packages/keyboard/src/layouts/terminal-us.ts`). It is a hold key (`activation: 'hold'`): it
+One key, `voice`, in the bottom row of the alpha, numbers and symbols layers between space
+and Return (`packages/keyboard/src/layouts/terminal-us.ts`): the slot iOS's URL keyboard gives
+its period, so the row keeps its native shape and the period lives on the numbers and symbols
+third row. It is a hold key (`activation: 'hold'`): it
 commits at touch-down, so capture starts before the gesture is classified, and its release is
 reported as one of three outcomes (`KeyboardHoldOutcome`, `packages/keyboard/README.md`).
 
@@ -15,10 +17,10 @@ reported as one of three outcomes (`KeyboardHoldOutcome`, `packages/keyboard/REA
   tap boundary) released over the key commits. Sliding off the key and releasing cancels.
   "Over the key" is the key's rect widened by the profile's hysteresis, the same test every
   key uses.
-- **Tap to dictate.** A shorter press latches hands-free recording. A panel over the keyboard
-  offers Cancel, a level meter, Insert, and Insert ↵. Pressing the mic key again inserts.
-- **Return is always a tap.** Speech never presses Enter; Insert ↵ is the one way, and an
-  empty transcript inserts nothing and presses nothing.
+- **Tap to dictate.** A shorter press latches hands-free recording. A panel rises over the
+  keyboard with a level meter, Cancel and Insert. Pressing the mic key again inserts.
+- **Return is always the keyboard's own key.** Dictation never presses Enter, and an
+  utterance with no speech inserts nothing.
 
 While the user speaks, the running hypothesis is drawn inline at the cursor as preedit, the
 path IME composition uses. Nothing reaches the PTY until the user commits; cancel clears the
@@ -27,7 +29,14 @@ preedit.
 The mic key's states (`no-model`, `loading`, `idle`, `opening`, `listening`,
 `transcribing`) are the keyboard root's `data-voice` attribute, and the meter is an
 OffscreenCanvas drawn on the main thread. Neither changes text or elements while the terminal
-draws.
+draws. The panel's arrival and exit are opacity and transform only.
+
+The meter is a scrolling waveform of the capture's peak level. The worklet keeps the loudest
+sample since the meter last read it, and the meter takes it once per frame
+(`takeCaptureLevel`), so no peak between frames is lost. Bars advance every 50 ms of time,
+not every frame, and slide between bars by sub-pixel amounts, so the meter moves at one speed
+on 60 Hz and 120 Hz screens. Heights are on a squared decibel scale from -45 to -3 dBFS:
+speech peaks sit within 20 dB of each other, and a linear scale draws them as a wall.
 
 ## Output
 
@@ -43,7 +52,7 @@ daemon grants only inside an authenticated `OSC 133;B` prompt boundary
 
 The style examples are last in the prompt because whisper.cpp keeps a prompt's tail when it
 exceeds `n_text_ctx / 2` tokens: screen vocabulary is what gets cut, never the style. The
-mode of an utterance is fixed when it opens and shown on the hands-free panel.
+mode of an utterance is fixed when it opens.
 
 ## Pipeline
 
@@ -72,21 +81,38 @@ inputController.sendDictation ◀───────────────�
   and use one thread fewer than the final. Commit or cancel aborts a running decode through
   whisper.cpp's abort callback, polled between graph nodes. Past 30 s the window slides on
   Whisper's segment timestamps; fixed segments stay preedit until commit.
+- **Speech gate** (`voice-decoder.ts`, `shim.c`). Nothing is decoded until Silero VAD finds
+  a speech segment (probability 0.5 for at least 250 ms, its defaults). Whisper turns silence
+  and breath into words ("you", "So"), and the shipped model's no-speech probability is near
+  zero for silence and speech alike, so it cannot flag them. An utterance with no speech
+  shows no partials and ends with no text. Until speech is heard the decode window trails the
+  live edge by one second, `VAD_OVERLAP_SAMPLES`, four times the minimum segment: speech cut
+  by one scan's end is whole in the next, its onset is inside the window Whisper decodes, and
+  leading silence is neither scanned twice nor encoded. A scan costs a few milliseconds.
 - **Encoder window** (`shim.c`). The encoder runs over the utterance plus 32 positions
   (0.64 s), and never fewer than 160 (3.2 s), instead of Whisper's fixed 30 s: one position is
   20 ms, and encoding dominates a decode's cost. This is sound only with the shipped model,
   which was fine-tuned for it (see Model).
-- **Lifetime.** The worker exists while the keyboard is visible and the model is installed.
-  It is terminated when the keyboard hides or the page is hidden, which frees the model's
-  memory before a phone evicts the app. The compiled module is cached per page. The model
-  loads from OPFS through a 4 MiB read-ahead buffer: whisper.cpp's loader issues about
+- **Lifetime.** The worker exists while the keyboard is visible and the models are
+  installed. It is terminated when the keyboard hides or the page is hidden, which frees the
+  models' memory before a phone evicts the app. The compiled module is cached per page. Each
+  model loads from OPFS through a 4 MiB read-ahead buffer: whisper.cpp's loader issues about
   100,000 small reads, and each read of an OPFS handle is a call into the browser's file
   backend.
 
-## Model
+## Models
 
-One English-only model, `VOICE_MODEL` in `packages/whisper-wasm/src/model.ts`: file name,
-SHA-256 and size. It is FUTO's base.en fine-tuned for a shortened encoder window
+Two models, each pinned by file name, SHA-256 and size in
+`packages/whisper-wasm/src/model.ts` and downloaded together as one offer (`VOICE_MODELS`):
+
+- `VOICE_MODEL`, the recogniser, about 82 MB.
+- `VOICE_VAD_MODEL`, the speech gate: Silero VAD v6.2.0 (MIT) in ggml-org's conversion for
+  whisper.cpp, at a pinned revision, under 1 MB. On native whisper.cpp it scored at most
+  0.09 on silence and noise and 1.0 on all 73 corpus utterances; replayed through the voice
+  pipeline, silence, pink noise and rumble end with no text within 30 ms of release, and the
+  speech clips' transcripts are unchanged.
+
+The recogniser is English-only. It is FUTO's base.en fine-tuned for a shortened encoder window
 ([whisper-acft](https://github.com/futo-org/whisper-acft), Apache-2.0, from OpenAI's Whisper,
 MIT), in FUTO's whisper.cpp `q8_0` build, and the encoder window rule is the one FUTO's own
 voice input runs it with.
@@ -113,17 +139,18 @@ The size is the lowest error rate whose release-to-text p95 stays within 250 ms 
 target phone; tiny.en is roughly twice as fast as base.en, small.en roughly three times
 slower.
 
-The web build fetches the model from upstream once into a local cache
+The web build fetches each model from upstream once into a local cache
 (`MERKUR_VOICE_MODEL_DIR`, else `~/.cache/merkur-voice-models`), verifies it, and emits it as
-`/models/<file>`; the dev server streams the same file. The server serves `/models/`
-immutable. The repository never holds the binary.
+`/models/<file>`; the dev server streams the same files. The server serves `/models/`
+immutable. The repository never holds the binaries.
 
-On the device, the first press with no model opens a sheet offering the download. The
-download worker (`voice-model-worker.ts`) streams the file into OPFS through a sync access
-handle while hashing it, and writes a `.verified` marker only when length and SHA-256 match;
-the marker is what "installed" means. `navigator.storage.persist()` is requested. The model
-bypasses the service worker and is not in the shell precache: OPFS is its only cache. Keyboard
-settings show the model's size and remove it.
+On the device, the first press with no models opens a sheet offering the download; its button
+is the progress bar while it runs. The download worker (`voice-model-worker.ts`) streams each
+file into OPFS through a sync access handle while hashing it, and writes one `.verified`
+marker, named for the set's digests, only when every length and SHA-256 matches; the marker
+is what "installed" means. `navigator.storage.persist()` is requested. The models bypass the
+service worker and are not in the shell precache: OPFS is their only cache. Keyboard settings
+show the download's size and remove it.
 
 ## On Device, Enforced
 
@@ -143,8 +170,10 @@ pre-spawned pool, LTO, ES module output, linked with `packages/whisper-wasm/src/
 output, the package's `pkg` directory, is untracked like the other WASM packages' and is what
 the web build imports.
 
-`bun run scripts/run-voice-replay.ts --corpus <dir> --model <ggml.bin>` replays a directory
+`bun run scripts/run-voice-replay.ts --corpus <dir> --vad-model <ggml-silero.bin> --model
+<ggml.bin>` replays a directory
 of recordings (`<id>.<audio>` beside `<id>.txt`) through the production controller, capture
 worklet and voice worker in Chromium, with a MediaStream playing each recording in real time
 in place of the microphone, and reports word error rate, model load time, partial cadence and
-release-to-text latency. Its latency is the machine it runs on.
+release-to-text latency. Every candidate recogniser runs behind the same speech gate. Its
+latency is the machine it runs on.

@@ -161,11 +161,10 @@ describe('geometry and candidate atlas', () => {
     expect(physicalBounds(resolved, 'backspace', dpr)).toEqual([1050, 397, 1187, 526]);
     expect(physicalBounds(resolved, 'layer-numbers', dpr)).toEqual([20, 559, 150, 688]);
     expect(physicalBounds(resolved, 'layer-pc', dpr)).toEqual([168, 559, 298, 688]);
-    // The dictation key takes the first column of the URL keyboard's space bar,
-    // as iOS's own does where there is no utility rail to hold it.
-    expect(physicalBounds(resolved, 'voice', dpr)).toEqual([316, 559, 416, 688]);
-    expect(physicalBounds(resolved, 'space', dpr)).toEqual([434, 559, 861, 688]);
-    expect(physicalBounds(resolved, 'bottom-period', dpr)).toEqual([879, 559, 979, 688]);
+    // The dictation key is in the URL keyboard's period slot, and the space bar
+    // keeps its full width.
+    expect(physicalBounds(resolved, 'space', dpr)).toEqual([316, 559, 861, 688]);
+    expect(physicalBounds(resolved, 'voice', dpr)).toEqual([879, 559, 979, 688]);
     expect(physicalBounds(resolved, 'enter', dpr)).toEqual([997, 559, 1187, 688]);
     expect(Math.round(resolved.height * dpr)).toBe(688);
     expect(CUPERTINO_PORTRAIT_PROFILE.bottomUtilityHeight).toBe(44);

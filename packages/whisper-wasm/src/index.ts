@@ -15,6 +15,8 @@ export interface WhisperModule {
   _malloc(size: number): number;
   _free(pointer: number): void;
   _merkur_whisper_load(useGpu: number, flashAttn: number): number;
+  _merkur_whisper_load_vad(): number;
+  _merkur_whisper_has_speech(samples: number): number;
   _merkur_whisper_pcm(samples: number): number;
   _merkur_whisper_transcribe(
     samples: number,
@@ -90,6 +92,10 @@ export type TranscribeResult =
 export interface WhisperRuntime {
   /** Stream the model in. Throws when whisper rejects it. */
   load(source: ModelSource, options: { readonly useGpu: boolean }): void;
+  /** Stream the Silero VAD model in. Throws when whisper rejects it. */
+  loadVad(source: ModelSource): void;
+  /** Whether the first `samples` of the PCM buffer hold speech, by the VAD. */
+  hasSpeech(samples: number): boolean;
   /** The PCM buffer the next decode reads, holding at least `samples`. */
   pcm(samples: number): Float32Array;
   transcribe(options: TranscribeOptions, shouldAbort: () => boolean): TranscribeResult;
@@ -140,16 +146,28 @@ export async function createWhisperRuntime(
     printErr: log,
   });
 
+  function streamIn(nextSource: ModelSource, load: () => number, what: string): void {
+    source = nextSource;
+    offset = 0;
+    try {
+      const status = load();
+      if (status !== 0) throw new WhisperError(`whisper rejected the ${what}`, status);
+    } finally {
+      source = null;
+    }
+  }
+
   return {
     load(nextSource, options) {
-      source = nextSource;
-      offset = 0;
-      try {
-        const status = module._merkur_whisper_load(options.useGpu ? 1 : 0, 1);
-        if (status !== 0) throw new WhisperError('whisper rejected the model', status);
-      } finally {
-        source = null;
-      }
+      streamIn(nextSource, () => module._merkur_whisper_load(options.useGpu ? 1 : 0, 1), 'model');
+    },
+    loadVad(nextSource) {
+      streamIn(nextSource, () => module._merkur_whisper_load_vad(), 'VAD model');
+    },
+    hasSpeech(samples) {
+      const status = module._merkur_whisper_has_speech(samples);
+      if (status < 0) throw new WhisperError('the VAD failed', status);
+      return status === 1;
     },
     pcm(samples) {
       const pointer = module._merkur_whisper_pcm(samples);

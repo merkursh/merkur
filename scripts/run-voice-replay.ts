@@ -2,7 +2,8 @@
  * Replays recorded speech through Merkur's voice input in Chromium and reports
  * word error rate and release-to-text latency per model.
  *
- *   bun run scripts/run-voice-replay.ts --corpus <dir> --model <ggml.bin> [--model <ggml.bin>…]
+ *   bun run scripts/run-voice-replay.ts --corpus <dir> --vad-model <ggml-silero.bin>
+ *     --model <ggml.bin> [--model <ggml.bin>…]
  *     [--final-threads N] [--partial-threads N] [--beam N] [--mode prose|command]
  *     [--vocabulary <file>] [--release-tail-ms N] [--limit N] [--out <results.json>]
  *     [--chromium <executable>]
@@ -13,6 +14,8 @@
  * MediaStream playing each recording in real time, so partials compete with
  * the final exactly as they do on a device; only the microphone is replaced.
  * Needs the whisper-wasm build (`bun run --cwd packages/whisper-wasm build`).
+ * The speech detector is the shipped one (`VOICE_VAD_MODEL`) for every
+ * candidate: only the recogniser is compared.
  *
  * The latency is this machine's; the model choice needs the same run on the
  * target device. Word error rate is scored after one normalisation applied to
@@ -34,6 +37,7 @@ const PLAYBACK_RATE = 48_000;
 interface Options {
   readonly corpus: string;
   readonly models: readonly string[];
+  readonly vadModel: string;
   readonly finalThreads: number;
   readonly partialThreads: number;
   readonly beam: number;
@@ -59,8 +63,9 @@ function parseOptions(argv: readonly string[]): Options {
   const one = (name: string): string | undefined => values.get(name)?.at(-1);
   const corpus = one('corpus');
   const models = values.get('model') ?? [];
-  if (corpus === undefined || models.length === 0) {
-    throw new Error('Usage: --corpus <dir> --model <ggml.bin> [--model …]');
+  const vadModel = one('vad-model');
+  if (corpus === undefined || vadModel === undefined || models.length === 0) {
+    throw new Error('Usage: --corpus <dir> --vad-model <ggml-silero.bin> --model <ggml.bin> […]');
   }
   // The app's rule (`voice-browser.ts`): every core but one, at most four.
   const finalThreads = Number(one('final-threads') ?? Math.max(1, Math.min(4, cpus().length - 1)));
@@ -70,6 +75,7 @@ function parseOptions(argv: readonly string[]): Options {
   return {
     corpus: resolve(corpus),
     models: models.map((model) => resolve(model)),
+    vadModel: resolve(vadModel),
     finalThreads,
     partialThreads: Number(one('partial-threads') ?? Math.max(1, finalThreads - 1)),
     beam: Number(one('beam') ?? 1),
@@ -275,6 +281,11 @@ async function main(): Promise<void> {
           return new Response(clip.pcm, { headers: headers('application/octet-stream') });
         }
       }
+      if (path === '/models/vad') {
+        return new Response(Bun.file(options.vadModel), {
+          headers: headers('application/octet-stream'),
+        });
+      }
       const model = /^\/models\/(\d+)$/.exec(path);
       const modelPath = model?.[1] === undefined ? undefined : options.models[Number(model[1])];
       if (modelPath !== undefined) {
@@ -297,6 +308,7 @@ async function main(): Promise<void> {
     for (const [index, model] of options.models.entries()) {
       const config: ReplayConfig = {
         modelUrl: `/models/${index}`,
+        vadModelUrl: '/models/vad',
         clips: [...corpus.keys()],
         settings: {
           finalThreads: options.finalThreads,

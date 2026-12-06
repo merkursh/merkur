@@ -11,6 +11,10 @@
 //   Whisper's fixed 30 s. That is sound only with a model fine-tuned for it
 //   (VOICE_MODEL): a stock Whisper decoder over a shortened window loses the
 //   end of the speech and repeats itself.
+// - Silero VAD, loaded through the same reader, says whether an utterance holds
+//   speech at all. Whisper turns silence into words ("you", "So"), and this
+//   fine-tuned model's no-speech probability does not flag it, so an utterance
+//   with no speech segment is never decoded.
 // - The abort callback reads the capture channel's control words through the
 //   worker's JS, which is what lets a commit or a cancel stop a partial decode
 //   within one graph node. ggml checks it on the calling thread, the voice
@@ -37,6 +41,7 @@ EM_JS(int, merkur_js_should_abort, (), { return Module.merkurShouldAbort() ? 1 :
 #define MERKUR_AUDIO_CTX_MIN 160
 
 static struct whisper_context *g_context = NULL;
+static struct whisper_vad_context *g_vad = NULL;
 static float *g_pcm = NULL;
 static int g_pcm_capacity = 0;
 static char *g_text = NULL;
@@ -76,6 +81,39 @@ EMSCRIPTEN_KEEPALIVE int merkur_whisper_load(int use_gpu, int flash_attn) {
   params.flash_attn = flash_attn != 0;
   g_context = whisper_init_with_params(&loader, params);
   return g_context == NULL ? -1 : 0;
+}
+
+// Loads the Silero VAD model through the JS reader. Returns 0 on success.
+EMSCRIPTEN_KEEPALIVE int merkur_whisper_load_vad(void) {
+  if (g_vad != NULL) {
+    whisper_vad_free(g_vad);
+    g_vad = NULL;
+  }
+  struct whisper_model_loader loader = {
+      .context = NULL,
+      .read = loader_read,
+      .eof = loader_eof,
+      .close = loader_close,
+  };
+  struct whisper_vad_context_params params = whisper_vad_default_context_params();
+  // A few milliseconds of LSTM over the utterance: one thread, on the caller.
+  params.n_threads = 1;
+  params.use_gpu = false;
+  g_vad = whisper_vad_init_with_params(&loader, params);
+  return g_vad == NULL ? -1 : 0;
+}
+
+// Whether the first `samples` of the PCM buffer hold speech: at least one
+// speech segment at Silero's own defaults (probability 0.5, 250 ms). Returns
+// 1 or 0, negative on failure.
+EMSCRIPTEN_KEEPALIVE int merkur_whisper_has_speech(int samples) {
+  if (g_vad == NULL || g_pcm == NULL || samples <= 0 || samples > g_pcm_capacity) return -2;
+  struct whisper_vad_segments *segments =
+      whisper_vad_segments_from_samples(g_vad, whisper_vad_default_params(), g_pcm, samples);
+  if (segments == NULL) return -1;
+  int count = whisper_vad_segments_n_segments(segments);
+  whisper_vad_free_segments(segments);
+  return count > 0 ? 1 : 0;
 }
 
 // The PCM buffer the next decode reads, grown to at least `samples`.
@@ -179,6 +217,8 @@ EMSCRIPTEN_KEEPALIVE int merkur_whisper_segment_end(int index) {
 EMSCRIPTEN_KEEPALIVE void merkur_whisper_free(void) {
   if (g_context != NULL) whisper_free(g_context);
   g_context = NULL;
+  if (g_vad != NULL) whisper_vad_free(g_vad);
+  g_vad = NULL;
   free(g_pcm);
   g_pcm = NULL;
   g_pcm_capacity = 0;

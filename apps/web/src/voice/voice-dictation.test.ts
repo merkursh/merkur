@@ -27,7 +27,6 @@ function harness(initial: VoicePhase = 'idle') {
       calls.push('cancel');
       set('idle');
     },
-    mode: () => 'prose',
     level: () => 0,
     destroy() {},
   };
@@ -45,7 +44,6 @@ function harness(initial: VoicePhase = 'idle') {
     {
       preedit: (text) => out.push(`preedit:${text}`),
       insert: (text, mode) => out.push(`${mode}:${text}`),
-      enter: () => out.push('enter'),
     },
     (view) => views.push(view),
   );
@@ -83,18 +81,18 @@ describe('dictation gesture', () => {
     expect(h.calls).toEqual(['begin', 'cancel']);
   });
 
-  test('a tap latches hands-free, which Insert ↵ ends with Return after the text', () => {
+  test('a tap latches hands-free, which Insert ends with the text and no Return', () => {
     const h = harness();
     h.dictation.press();
     h.dictation.release('tap');
     expect(h.view().handsFree).toBe(true);
     expect(h.calls).toEqual(['begin']);
     h.set('listening');
-    h.dictation.insert(true);
+    h.dictation.insert();
     // Still up while the final decode runs.
     expect(h.view().handsFree).toBe(true);
     h.final(' Rename the module, please.');
-    expect(h.out).toEqual(['prose:Rename the module, please.', 'enter']);
+    expect(h.out).toEqual(['prose:Rename the module, please.']);
     expect(h.view().handsFree).toBe(false);
   });
 
@@ -107,11 +105,11 @@ describe('dictation gesture', () => {
     expect(h.calls).toEqual(['begin', 'commit']);
   });
 
-  test('nothing heard inserts nothing and presses no Return', () => {
+  test('nothing heard inserts nothing', () => {
     const h = harness();
     h.dictation.press();
     h.dictation.release('tap');
-    h.dictation.insert(true);
+    h.dictation.insert();
     h.final('  \n ');
     expect(h.out).toEqual([]);
   });
@@ -134,7 +132,7 @@ describe('dictation gesture', () => {
     expect(h.view().offerModel).toBe(false);
   });
 
-  test('a cancelled latch drops the pending Return', () => {
+  test('a cancelled latch ends, and the next hold records afresh', () => {
     const h = harness();
     h.dictation.press();
     h.dictation.release('tap');

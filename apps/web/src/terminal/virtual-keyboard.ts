@@ -77,7 +77,6 @@ export type VirtualKeyId =
   | 'backslash'
   | 'tilde'
   | 'period'
-  | 'bottom-period'
   | 'comma'
   | 'colon'
   | 'semicolon'
@@ -234,7 +233,6 @@ export const VIRTUAL_KEY_DEFINITIONS: Record<VirtualKeyId, VirtualKeyDefinition>
   backslash: { id: 'backslash', label: '\\', inputKey: '\\' },
   tilde: { id: 'tilde', label: '~', inputKey: '~' },
   period: { id: 'period', label: '.', inputKey: '.' },
-  'bottom-period': { id: 'bottom-period', label: '.', inputKey: '.' },
   comma: { id: 'comma', label: ',', inputKey: ',' },
   colon: { id: 'colon', label: ':', inputKey: ':' },
   semicolon: { id: 'semicolon', label: ';', inputKey: ';' },
@@ -282,7 +280,7 @@ export const TOOLBAR_KEY_OPTIONS = (Object.keys(VIRTUAL_KEY_DEFINITIONS) as Virt
   (id) => {
     const definition = VIRTUAL_KEY_DEFINITIONS[id];
     return (
-      (definition.inputKey !== undefined && id !== 'bottom-period') ||
+      definition.inputKey !== undefined ||
       definition.modifier !== undefined ||
       definition.action === 'paste' ||
       definition.action === 'fit-window'

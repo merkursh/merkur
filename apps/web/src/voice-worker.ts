@@ -4,7 +4,8 @@
  * This realm is served `connect-src 'none'`, as is the whisper module every one
  * of its pthreads loads: it holds microphone audio, transcripts and the screen
  * text used as a prompt, and nothing in it can open a connection. It is handed
- * the compiled WebAssembly module and reads the verified model from OPFS.
+ * the compiled WebAssembly module and reads the verified models, the
+ * recogniser and the speech detector, from OPFS.
  *
  * It lives while the virtual keyboard is visible and the model is installed,
  * and is terminated when the keyboard hides or the page is hidden, which frees
@@ -12,7 +13,7 @@
  */
 
 import { createWhisperRuntime, type ModelSource, type WhisperRuntime } from '@merkur/whisper-wasm';
-import { VOICE_MODEL } from '@merkur/whisper-wasm/model';
+import { VOICE_MODEL, VOICE_VAD_MODEL, type VoiceModel } from '@merkur/whisper-wasm/model';
 import createWhisperModule from '@merkur/whisper-wasm/pkg';
 import { pcmChannelFrom } from './voice/pcm-channel';
 import { WHISPER_SAMPLE_RATE } from './voice/resampler';
@@ -57,15 +58,24 @@ function readAhead(access: FileSystemSyncAccessHandle): ModelSource {
   };
 }
 
-async function loadModel(runtime: WhisperRuntime): Promise<void> {
-  const root = await navigator.storage.getDirectory();
-  const file = await root.getFileHandle(VOICE_MODEL.file);
+async function openModel(
+  root: FileSystemDirectoryHandle,
+  model: VoiceModel,
+  load: (source: ModelSource) => void,
+): Promise<void> {
+  const file = await root.getFileHandle(model.file);
   const access = await file.createSyncAccessHandle();
   try {
-    runtime.load(readAhead(access), { useGpu: false });
+    load(readAhead(access));
   } finally {
     access.close();
   }
+}
+
+async function loadModels(runtime: WhisperRuntime): Promise<void> {
+  const root = await navigator.storage.getDirectory();
+  await openModel(root, VOICE_MODEL, (source) => runtime.load(source, { useGpu: false }));
+  await openModel(root, VOICE_VAD_MODEL, (source) => runtime.loadVad(source));
 }
 
 async function init(command: Extract<MainToVoiceWorker, { kind: 'init' }>): Promise<void> {
@@ -78,7 +88,7 @@ async function init(command: Extract<MainToVoiceWorker, { kind: 'init' }>): Prom
       settings.finalThreads,
       () => {},
     );
-    await loadModel(runtime);
+    await loadModels(runtime);
   } catch {
     post({ kind: 'failed', reason: 'model' });
     return;

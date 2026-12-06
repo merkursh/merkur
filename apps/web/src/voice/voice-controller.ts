@@ -18,10 +18,10 @@
 
 import {
   cancelUtterance,
-  captureLevel,
   createPcmChannel,
   openUtterance,
   type PcmChannel,
+  takeCaptureLevel,
 } from './pcm-channel';
 import {
   type CaptureToMain,
@@ -96,9 +96,7 @@ export interface VoiceController {
   begin(): void;
   commit(): void;
   cancel(): void;
-  /** Mode of the latest utterance, for the voice layer's label. */
-  mode(): DictationMode;
-  /** Peak level of the latest quantum in [0, 1], for the meter. */
+  /** The loudest peak in [0, 1] since the last call, for the meter; 0 unless listening. */
   level(): number;
   destroy(): void;
 }
@@ -259,8 +257,7 @@ export function createVoiceController(options: VoiceControllerOptions): VoiceCon
 
   return {
     phase: () => phase,
-    mode: () => utteranceMode,
-    level: () => (phase === 'listening' ? captureLevel(channel) : 0),
+    level: () => (phase === 'listening' ? takeCaptureLevel(channel) : 0),
 
     attach() {
       if (destroyed) return;

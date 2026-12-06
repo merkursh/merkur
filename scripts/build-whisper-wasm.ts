@@ -28,6 +28,8 @@ const EXPORTED_FUNCTIONS = [
   '_malloc',
   '_free',
   '_merkur_whisper_load',
+  '_merkur_whisper_load_vad',
+  '_merkur_whisper_has_speech',
   '_merkur_whisper_pcm',
   '_merkur_whisper_transcribe',
   '_merkur_whisper_text',

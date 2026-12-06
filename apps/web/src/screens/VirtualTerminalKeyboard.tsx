@@ -70,14 +70,21 @@ interface Props {
   readonly voiceView: Accessor<DictationView>;
 }
 
-const INLINE_TOOLBAR_PROFILE: KeyboardProfileResolver = (context) => ({
-  ...(context.orientation === 'landscape'
-    ? CUPERTINO_LANDSCAPE_PROFILE
-    : CUPERTINO_PORTRAIT_PROFILE),
-  // The quick-access row occupies the native keyboard's upper chrome, so only
-  // one key-gap is needed before the character row.
-  topPadding: 5,
-});
+/*
+ * Camel case on purpose: Solid's dev refresh wraps a capitalised function as a
+ * component, and a component called inside an effect halts the app under
+ * `vite dev`.
+ */
+function inlineToolbarProfile(context: KeyboardProfileContext): KeyboardGeometryProfile {
+  return {
+    ...(context.orientation === 'landscape'
+      ? CUPERTINO_LANDSCAPE_PROFILE
+      : CUPERTINO_PORTRAIT_PROFILE),
+    // The quick-access row occupies the native keyboard's upper chrome, so only
+    // one key-gap is needed before the character row.
+    topPadding: 5,
+  };
+}
 
 /**
  * Thin Solid adapter. Pointer recognition, geometry, layer rendering, repeats,
@@ -203,7 +210,7 @@ const VirtualTerminalKeyboard: Component<Props> = (props) => {
   );
 
   createEffect(
-    () => props.profile ?? INLINE_TOOLBAR_PROFILE,
+    () => props.profile ?? inlineToolbarProfile,
     (source) => controller?.setProfile((context) => resolveProfile(context, source)),
   );
 
@@ -278,7 +285,7 @@ const VirtualTerminalKeyboard: Component<Props> = (props) => {
   function resolveProfile(
     context: KeyboardProfileContext,
     source: KeyboardGeometryProfile | KeyboardProfileResolver = props.profile ??
-      INLINE_TOOLBAR_PROFILE,
+      inlineToolbarProfile,
   ): KeyboardGeometryProfile {
     return typeof source === 'function' ? source(context) : source;
   }

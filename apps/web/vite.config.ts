@@ -16,7 +16,11 @@ import solid from '@solidjs/vite-plugin';
 import UnoCSS from 'unocss/vite';
 import { defineConfig, type Plugin } from 'vite';
 import { encodeBuildMarker } from '../../packages/shared/src/build-identity';
-import { VOICE_MODEL, VOICE_MODEL_PATH } from '../../packages/whisper-wasm/src/model';
+import {
+  VOICE_MODELS,
+  type VoiceModel,
+  voiceModelPath,
+} from '../../packages/whisper-wasm/src/model';
 
 const APP_BUILD_ID = process.env.MERKUR_BUILD_ID ?? randomUUID();
 
@@ -96,30 +100,31 @@ function legalPageRoutes(): Plugin {
 }
 
 /**
- * The voice model, served by the app at `VOICE_MODEL_PATH` and never by a third
+ * The voice models, served by the app at `voiceModelPath` and never by a third
  * party: the browser's download is same-origin and verified against the same
- * digest. The build fetches the pinned upstream file once into a cache outside
- * the repository, checks its SHA-256 every time it is used, and emits it under
- * `models/` (outside the service-worker shell); the dev server streams it.
+ * digests. The build fetches each pinned upstream file once into a cache
+ * outside the repository, checks its SHA-256 every time it is used, and emits
+ * it under `models/` (outside the service-worker shell); the dev server
+ * streams it.
  */
-async function verifiedVoiceModel(): Promise<string> {
+async function verifiedVoiceModel(model: VoiceModel): Promise<string> {
   const directory =
     process.env.MERKUR_VOICE_MODEL_DIR ?? join(homedir(), '.cache', 'merkur-voice-models');
-  const target = join(directory, VOICE_MODEL.file);
+  const target = join(directory, model.file);
   if (existsSync(target)) {
     const digest = createHash('sha256').update(readFileSync(target)).digest('hex');
-    if (digest === VOICE_MODEL.sha256) return target;
+    if (digest === model.sha256) return target;
     rmSync(target);
   }
   mkdirSync(directory, { recursive: true });
-  const response = await fetch(VOICE_MODEL.upstream);
+  const response = await fetch(model.upstream);
   if (!response.ok) {
-    throw new Error(`voice model download failed: ${response.status} ${VOICE_MODEL.upstream}`);
+    throw new Error(`voice model download failed: ${response.status} ${model.upstream}`);
   }
   const bytes = new Uint8Array(await response.arrayBuffer());
   const digest = createHash('sha256').update(bytes).digest('hex');
-  if (bytes.byteLength !== VOICE_MODEL.bytes || digest !== VOICE_MODEL.sha256) {
-    throw new Error(`voice model digest mismatch: got ${digest}, pinned ${VOICE_MODEL.sha256}`);
+  if (bytes.byteLength !== model.bytes || digest !== model.sha256) {
+    throw new Error(`voice model digest mismatch: got ${digest}, pinned ${model.sha256}`);
   }
   const partial = `${target}.partial`;
   writeFileSync(partial, bytes);
@@ -128,18 +133,20 @@ async function verifiedVoiceModel(): Promise<string> {
 }
 
 function voiceModel(): Plugin {
+  const byPath = new Map(VOICE_MODELS.map((model) => [voiceModelPath(model), model]));
   return {
     name: 'merkur-voice-model',
     configureServer(server) {
       server.middlewares.use((request, response, next) => {
-        if (request.url?.split('?')[0] !== VOICE_MODEL_PATH) {
+        const model = byPath.get(request.url?.split('?')[0] ?? '');
+        if (model === undefined) {
           next();
           return;
         }
-        verifiedVoiceModel().then(
+        verifiedVoiceModel(model).then(
           (file) => {
             response.setHeader('Content-Type', 'application/octet-stream');
-            response.setHeader('Content-Length', String(VOICE_MODEL.bytes));
+            response.setHeader('Content-Length', String(model.bytes));
             response.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
             createReadStream(file).pipe(response);
           },
@@ -149,11 +156,13 @@ function voiceModel(): Plugin {
     },
     // Worker bundles take `worker.plugins`, not these, so this emits once.
     async generateBundle() {
-      this.emitFile({
-        type: 'asset',
-        fileName: VOICE_MODEL_PATH.slice(1),
-        source: readFileSync(await verifiedVoiceModel()),
-      });
+      for (const model of VOICE_MODELS) {
+        this.emitFile({
+          type: 'asset',
+          fileName: voiceModelPath(model).slice(1),
+          source: readFileSync(await verifiedVoiceModel(model)),
+        });
+      }
     },
   };
 }
@@ -176,7 +185,7 @@ function swPrecacheManifest(): Plugin {
         if (fileName.startsWith('fonts/') && !fileName.endsWith('.woff2')) continue;
         // The legal pages' script, like the pages, bypasses the worker.
         if (fileName.startsWith('legal/')) continue;
-        // The voice model is downloaded on request into OPFS, its only cache.
+        // The voice models are downloaded on request into OPFS, their only cache.
         if (fileName.startsWith('models/')) continue;
         shell.add(`/${fileName}`);
       }

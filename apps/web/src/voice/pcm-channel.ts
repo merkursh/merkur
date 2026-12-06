@@ -31,7 +31,7 @@ const WAKE = 1;
 const PARKED = 2;
 /** Absolute sample count at the end of a committed utterance; -1 while open. */
 const ENDED_AT = 3;
-/** Peak amplitude of the last quantum, in 1/65536 of full scale. */
+/** Peak amplitude since the meter last took it, in 1/65536 of full scale. */
 const LEVEL = 4;
 const STATE = 5;
 const UTTERANCE = 6;
@@ -117,7 +117,15 @@ export function appendSamples(
     samples[written % PCM_CAPACITY] = source[index] ?? 0;
     written += 1;
   }
-  Atomics.store(control, LEVEL, Math.min(65_536, Math.round(peak * 65_536)));
+  // The meter reads once a frame and a quantum is under 3 ms, so the slot holds
+  // the loudest peak since it was last taken: no syllable falls between frames.
+  const level = Math.min(65_536, Math.round(peak * 65_536));
+  let held = Atomics.load(control, LEVEL);
+  while (level > held) {
+    const seen = Atomics.compareExchange(control, LEVEL, held, level);
+    if (seen === held) break;
+    held = seen;
+  }
   Atomics.store(control, WRITTEN, written);
   wake(control);
   return true;
@@ -164,9 +172,9 @@ export function utteranceId(channel: PcmChannel): number {
   return Atomics.load(channel.control, UTTERANCE);
 }
 
-/** Peak level of the latest quantum in [0, 1], for the meter. */
-export function captureLevel(channel: PcmChannel): number {
-  return Atomics.load(channel.control, LEVEL) / 65_536;
+/** The loudest peak since the last call, in [0, 1], for the meter; resets it. */
+export function takeCaptureLevel(channel: PcmChannel): number {
+  return Atomics.exchange(channel.control, LEVEL, 0) / 65_536;
 }
 
 /**

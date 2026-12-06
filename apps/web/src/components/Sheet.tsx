@@ -9,6 +9,7 @@ import {
   type Element,
   onSettled,
   Show,
+  untrack,
 } from 'solid-js';
 
 import { suspendKeybinds } from '../hooks/createKeybinds';
@@ -59,12 +60,17 @@ interface Props {
   readonly onEscape?: () => boolean;
   /** Content entered from other content in the same sheet: the way back to it. */
   readonly back?: { readonly label: string; readonly onBack: () => void };
+  /**
+   * No Done button, for a sheet whose content is one decision: it is dismissed
+   * by the scrim, a drag down or Escape, and focus opens on the panel itself.
+   */
+  readonly withoutDone?: boolean;
   readonly children: Element;
 }
 
 const Sheet: Component<Props> = (props) => {
-  // On screen: open, or still leaving.
-  const [present, setPresent] = createSignal(props.open);
+  // On screen: open, or still leaving. Seeded once; the effect below follows.
+  const [present, setPresent] = createSignal(untrack(() => props.open));
   createEffect(
     () => props.open,
     (open) => {
@@ -85,6 +91,7 @@ const Sheet: Component<Props> = (props) => {
         onDismiss={props.onDismiss}
         onEscape={props.onEscape}
         back={props.back}
+        withoutDone={props.withoutDone}
         onExited={() => setPresent(false)}
       >
         {props.children}
@@ -102,7 +109,7 @@ const SheetLayer: Component<LayerProps> = (props) => {
   let headerEl!: HTMLElement;
   let scrimEl!: HTMLDivElement;
   let panelEl!: HTMLDivElement;
-  let doneEl!: HTMLButtonElement;
+  let doneEl: HTMLButtonElement | undefined;
   let modal: ModalHandle | null = null;
   /** A drag of the header, from the press that started it. */
   let drag: {
@@ -165,7 +172,7 @@ const SheetLayer: Component<LayerProps> = (props) => {
           springTransition(SHEET_SPRING),
         );
         hintMotion([panelEl], panelMotion, 'transform');
-        queueMicrotask(() => doneEl.focus({ preventScroll: true }));
+        queueMicrotask(() => (doneEl ?? panelEl).focus({ preventScroll: true }));
         return;
       }
 
@@ -293,7 +300,8 @@ const SheetLayer: Component<LayerProps> = (props) => {
           aria-modal="true"
           aria-labelledby={titleId}
           inert={!props.open}
-          class="relative flex max-h-[calc(100dvh-12px)] w-full max-w-[760px] flex-col overflow-hidden rounded-t-lg border border-b-0 border-solid border-line2 bg-panel text-body shadow-over"
+          tabindex={props.withoutDone ? -1 : undefined}
+          class="relative flex outline-none max-h-[calc(100dvh-12px)] w-full max-w-[760px] flex-col overflow-hidden rounded-t-lg border border-b-0 border-solid border-line2 bg-panel text-body shadow-over"
         >
           <header
             ref={headerEl}
@@ -322,14 +330,16 @@ const SheetLayer: Component<LayerProps> = (props) => {
               >
                 {props.title}
               </h2>
-              <button
-                ref={doneEl}
-                type="button"
-                onClick={() => props.onDismiss()}
-                class="focusable w-12 shrink-0 cursor-pointer rounded-xs border-none bg-transparent text-right text-[13px] font-medium text-accentink active:opacity-60"
-              >
-                Done
-              </button>
+              <Show when={!props.withoutDone} fallback={<span class="w-12 shrink-0" />}>
+                <button
+                  ref={doneEl}
+                  type="button"
+                  onClick={() => props.onDismiss()}
+                  class="focusable w-12 shrink-0 cursor-pointer rounded-xs border-none bg-transparent text-right text-[13px] font-medium text-accentink active:opacity-60"
+                >
+                  Done
+                </button>
+              </Show>
             </div>
           </header>
 

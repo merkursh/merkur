@@ -1,18 +1,25 @@
 /**
- * Downloads the voice model into OPFS and verifies it.
+ * Downloads the voice models into OPFS and verifies them.
  *
  * Its own realm on purpose: this worker is the one piece of voice input that
  * touches the network (the app's own `/models/`, under the document's
  * `connect-src 'self'`), and it never sees audio or text. The voice worker,
- * which does, is served `connect-src 'none'` and only reads the verified file.
+ * which does, is served `connect-src 'none'` and only reads the verified files.
  *
- * The file streams to a sync access handle as it arrives and is hashed
- * incrementally, so a download never holds the model in memory. It is
- * installed only once its length and SHA-256 match the pinned model, which is
- * recorded by a marker file beside it; the marker is what "installed" means.
+ * Each file streams to a sync access handle as it arrives and is hashed
+ * incrementally, so a download never holds a model in memory. The set is
+ * installed only once every length and SHA-256 matches its pin, which is
+ * recorded by one marker file beside them; the marker is what "installed"
+ * means, and its name carries every digest, so a build that changes any model
+ * installs afresh.
  */
 
-import { VOICE_MODEL, VOICE_MODEL_PATH } from '@merkur/whisper-wasm/model';
+import {
+  VOICE_MODELS,
+  VOICE_MODELS_BYTES,
+  type VoiceModel,
+  voiceModelPath,
+} from '@merkur/whisper-wasm/model';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import type {
@@ -21,7 +28,7 @@ import type {
   ModelWorkerToMain,
 } from './voice/voice-model-protocol';
 
-const MARKER = `${VOICE_MODEL.file}.verified`;
+const MARKER = `whisper-${VOICE_MODELS.map((model) => model.sha256.slice(0, 8)).join('-')}.verified`;
 
 class InstallError extends Error {
   constructor(readonly reason: ModelFailure) {
@@ -44,30 +51,39 @@ async function exists(directory: FileSystemDirectoryHandle, name: string): Promi
 
 async function installed(): Promise<boolean> {
   const root = await navigator.storage.getDirectory();
-  return (await exists(root, MARKER)) && (await exists(root, VOICE_MODEL.file));
+  if (!(await exists(root, MARKER))) return false;
+  for (const model of VOICE_MODELS) if (!(await exists(root, model.file))) return false;
+  return true;
 }
 
-/** Every voice model file but the pinned one's: a new build's model replaces the old. */
+/** Every voice model file but the pinned set's: a new build's models replace the old. */
 async function removeStale(root: FileSystemDirectoryHandle, keep: boolean): Promise<void> {
+  const kept = new Set([MARKER, ...VOICE_MODELS.map((model) => model.file)]);
   const names: string[] = [];
   for await (const name of root.keys()) {
     if (!name.startsWith('whisper-')) continue;
-    if (keep && (name === VOICE_MODEL.file || name === MARKER)) continue;
+    if (keep && kept.has(name)) continue;
     names.push(name);
   }
   for (const name of names) await root.removeEntry(name);
 }
 
-async function install(): Promise<void> {
-  const root = await navigator.storage.getDirectory();
-  await removeStale(root, false);
-  const response = await fetch(VOICE_MODEL_PATH).catch(() => {
+/**
+ * Streams one model into OPFS and verifies it. `before` is what the earlier
+ * models of the set already received, so progress runs over the whole set.
+ */
+async function installModel(
+  root: FileSystemDirectoryHandle,
+  model: VoiceModel,
+  before: number,
+): Promise<void> {
+  const response = await fetch(voiceModelPath(model)).catch(() => {
     throw new InstallError('network');
   });
   const body = response.body;
   if (!response.ok || body === null) throw new InstallError('network');
 
-  const file = await root.getFileHandle(VOICE_MODEL.file, { create: true });
+  const file = await root.getFileHandle(model.file, { create: true });
   const access = await file.createSyncAccessHandle().catch(() => {
     throw new InstallError('storage');
   });
@@ -82,25 +98,35 @@ async function install(): Promise<void> {
         throw new InstallError('network');
       });
       if (chunk.done) break;
-      if (received + chunk.value.length > VOICE_MODEL.bytes) throw new InstallError('integrity');
+      if (received + chunk.value.length > model.bytes) throw new InstallError('integrity');
       hash.update(chunk.value);
       if (access.write(chunk.value, { at: received }) !== chunk.value.length) {
         throw new InstallError('storage');
       }
       received += chunk.value.length;
-      const permille = Math.floor((received * 1000) / VOICE_MODEL.bytes);
+      const permille = Math.floor(((before + received) * 1000) / VOICE_MODELS_BYTES);
       if (permille !== reportedPermille) {
         reportedPermille = permille;
-        post({ kind: 'progress', received, total: VOICE_MODEL.bytes });
+        post({ kind: 'progress', received: before + received, total: VOICE_MODELS_BYTES });
       }
     }
     access.flush();
   } finally {
     access.close();
   }
-  if (received !== VOICE_MODEL.bytes || bytesToHex(hash.digest()) !== VOICE_MODEL.sha256) {
-    await root.removeEntry(VOICE_MODEL.file);
+  if (received !== model.bytes || bytesToHex(hash.digest()) !== model.sha256) {
+    await root.removeEntry(model.file);
     throw new InstallError('integrity');
+  }
+}
+
+async function install(): Promise<void> {
+  const root = await navigator.storage.getDirectory();
+  await removeStale(root, false);
+  let before = 0;
+  for (const model of VOICE_MODELS) {
+    await installModel(root, model, before);
+    before += model.bytes;
   }
   await root.getFileHandle(MARKER, { create: true });
 }

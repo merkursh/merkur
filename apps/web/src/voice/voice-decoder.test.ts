@@ -12,6 +12,7 @@ import { WHISPER_SAMPLE_RATE } from './resampler';
 import {
   createVoiceDecoder,
   type DecoderRuntime,
+  VAD_OVERLAP_SAMPLES,
   WHISPER_MIN_SAMPLES,
   WHISPER_WINDOW_SAMPLES,
 } from './voice-decoder';
@@ -28,13 +29,22 @@ type Script = (
   shouldAbort: () => boolean,
 ) => TranscribeResult | undefined;
 
-function fakeRuntime(script?: Script) {
+/**
+ * The fake VAD hears speech in a scan holding any sample at or past
+ * `speechFrom`; sample values are their own index (`speak`).
+ */
+function fakeRuntime(script?: Script, speechFrom = 0) {
   let buffer = new Float32Array(0);
   const calls: Call[] = [];
+  const scans: Array<{ readonly first: number; readonly samples: number }> = [];
   const runtime: DecoderRuntime = {
     pcm(samples) {
       if (buffer.length < samples) buffer = new Float32Array(samples);
       return buffer.subarray(0, samples);
+    },
+    hasSpeech(samples) {
+      scans.push({ first: buffer[0] ?? Number.NaN, samples });
+      return buffer.subarray(0, samples).some((sample) => sample >= speechFrom);
     },
     transcribe(options, shouldAbort) {
       const call = {
@@ -52,7 +62,7 @@ function fakeRuntime(script?: Script) {
       );
     },
   };
-  return { runtime, calls };
+  return { runtime, calls, scans };
 }
 
 /** Sample values are their own absolute index, so a window is checkable by its ends. */
@@ -62,9 +72,9 @@ function speak(channel: PcmChannel, from: number, count: number): void {
   appendSamples(channel, chunk, count, 0.5);
 }
 
-function harness(script?: Script) {
+function harness(script?: Script, speechFrom = 0) {
   const channel = createPcmChannel();
-  const { runtime, calls } = fakeRuntime(script);
+  const { runtime, calls, scans } = fakeRuntime(script, speechFrom);
   const partials: string[] = [];
   const finals: Array<{ utterance: number; text: string }> = [];
   const decoder = createVoiceDecoder(
@@ -85,7 +95,7 @@ function harness(script?: Script) {
     openUtterance(channel);
     await running;
   }
-  return { channel, decoder, calls, partials, finals, settle, stop };
+  return { channel, decoder, calls, scans, partials, finals, settle, stop };
 }
 
 describe('voice decoder', () => {
@@ -215,6 +225,56 @@ describe('voice decoder', () => {
       { utterance: first, text: ' final:8000' },
       { utterance: second, text: ' final:3200' },
     ]);
+    await h.stop();
+  });
+
+  test('an utterance with no speech decodes nothing and ends with no text', async () => {
+    const h = harness(undefined, Number.POSITIVE_INFINITY);
+    const id = openUtterance(h.channel);
+    h.decoder.setPrompt(id, '');
+    speak(h.channel, 0, 8_000);
+    await h.settle();
+    speak(h.channel, 8_000, 8_000);
+    endUtterance(h.channel);
+    await h.settle();
+    expect(h.calls).toHaveLength(0);
+    expect(h.partials).toHaveLength(0);
+    expect(h.finals).toEqual([{ utterance: id, text: '' }]);
+    await h.stop();
+  });
+
+  test('leading silence is scanned once and never encoded', async () => {
+    const onset = 40_000;
+    const h = harness(undefined, onset);
+    const id = openUtterance(h.channel);
+    h.decoder.setPrompt(id, '');
+    speak(h.channel, 0, 32_000);
+    await h.settle();
+    expect(h.calls).toHaveLength(0);
+    speak(h.channel, 32_000, 16_000);
+    endUtterance(h.channel);
+    await h.settle();
+    // The second scan reads one overlap of the silence again, then the new audio.
+    expect(h.scans).toEqual([
+      { first: 0, samples: 32_000 },
+      { first: 32_000 - VAD_OVERLAP_SAMPLES, samples: 16_000 + VAD_OVERLAP_SAMPLES },
+    ]);
+    const final = h.calls.at(-1);
+    expect(final?.first).toBe(32_000 - VAD_OVERLAP_SAMPLES);
+    expect(final?.options.samples).toBe(48_000 - (32_000 - VAD_OVERLAP_SAMPLES));
+    expect(h.finals).toHaveLength(1);
+    await h.stop();
+  });
+
+  test('a long silence never slides the window into invented text', async () => {
+    const h = harness(undefined, Number.POSITIVE_INFINITY);
+    const id = openUtterance(h.channel);
+    h.decoder.setPrompt(id, '');
+    speak(h.channel, 0, 45 * WHISPER_SAMPLE_RATE);
+    endUtterance(h.channel);
+    await h.settle();
+    expect(h.calls).toHaveLength(0);
+    expect(h.finals).toEqual([{ utterance: id, text: '' }]);
     await h.stop();
   });
 });

@@ -8,7 +8,7 @@
  */
 
 import { TERMINAL_MODE_PREDICTION_SAFE } from '@merkur/shared';
-import { VOICE_MODEL } from '@merkur/whisper-wasm/model';
+import { VOICE_MODEL, VOICE_VAD_MODEL, type VoiceModel } from '@merkur/whisper-wasm/model';
 import {
   createBrowserCaptureGraph,
   createVoiceController,
@@ -23,6 +23,8 @@ export const REPLAY_PLAYBACK_RATE = 48_000;
 export interface ReplayConfig {
   /** URL of the candidate model, written into OPFS under the shipped model's name. */
   readonly modelUrl: string;
+  /** URL of the speech detector, written under the shipped detector's name. */
+  readonly vadModelUrl: string;
   /** Clip ids; each is served at `/clips/<id>` as mono f32le at {@link REPLAY_PLAYBACK_RATE}. */
   readonly clips: readonly string[];
   readonly settings: VoiceWorkerSettings;
@@ -60,10 +62,10 @@ interface Waiter {
 
 let compiled: Promise<WebAssembly.Module> | null = null;
 
-async function installModel(url: string): Promise<void> {
+async function installModel(url: string, model: VoiceModel): Promise<void> {
   const bytes = await (await fetch(url)).arrayBuffer();
   const root = await navigator.storage.getDirectory();
-  const handle = await root.getFileHandle(VOICE_MODEL.file, { create: true });
+  const handle = await root.getFileHandle(model.file, { create: true });
   const writable = await handle.createWritable();
   await writable.write(bytes);
   await writable.close();
@@ -77,7 +79,8 @@ async function clipBuffer(context: AudioContext, id: string): Promise<AudioBuffe
 }
 
 async function runReplay(config: ReplayConfig): Promise<ReplayModelResult> {
-  await installModel(config.modelUrl);
+  await installModel(config.modelUrl, VOICE_MODEL);
+  await installModel(config.vadModelUrl, VOICE_VAD_MODEL);
   compiled ??= WebAssembly.compileStreaming(fetch('/whisper-wasm.wasm'));
   const playback = new AudioContext({ sampleRate: REPLAY_PLAYBACK_RATE });
   await playback.resume();
@@ -186,7 +189,9 @@ async function runReplay(config: ReplayConfig): Promise<ReplayModelResult> {
   controller.destroy();
   await playback.close();
   const root = await navigator.storage.getDirectory();
-  await root.removeEntry(VOICE_MODEL.file).catch(() => {});
+  for (const model of [VOICE_MODEL, VOICE_VAD_MODEL]) {
+    await root.removeEntry(model.file).catch(() => {});
+  }
   return { loadMs, clips, failure };
 }
 

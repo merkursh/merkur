@@ -1,4 +1,5 @@
-import { VOICE_MODEL } from '@merkur/whisper-wasm/model';
+import { VOICE_MODELS_BYTES } from '@merkur/whisper-wasm/model';
+import { animate } from 'motion';
 import {
   type Accessor,
   action,
@@ -13,6 +14,7 @@ import {
 } from 'solid-js';
 import Sheet from '../components/Sheet';
 import { ariaBool } from '../lib/aria';
+import { fadeTransition, hintMotion, NAV_SPRING, springTransition } from '../lib/motion';
 import { createOwnedAnimationFrame } from '../lib/owned-scheduled-callback';
 import type { VoiceFailure } from '../voice/voice-controller';
 import type { Dictation, DictationView } from '../voice/voice-dictation';
@@ -23,28 +25,53 @@ import {
   voiceModelInstalled,
 } from '../voice/voice-model-client';
 
-/** Level history the meter keeps, one bar per frame while listening. */
-const METER_BARS = 48;
-const METER_GAP_PX = 2;
+/**
+ * The meter moves at a fixed rate in time, not a bar per frame, so it runs at
+ * one speed on a 60 Hz and a 120 Hz screen, and it slides between bars by
+ * sub-pixel amounts, so it glides instead of stepping.
+ */
+const METER_SAMPLE_MS = 50;
+/** Bars across the meter: 1.8 s of speech at the rate above. */
+const METER_BARS = 36;
+/** A bar's width as a share of its pitch; the rest is the gap. */
+const METER_BAR_SHARE = 0.5;
+/** The tallest bar in CSS px: a waveform, not a wall. */
+const METER_MAX_PX = 64;
+/**
+ * dBFS drawn as the smallest and the tallest bar, on a squared scale: speech
+ * peaks sit within 20 dB of each other, and a linear scale draws them as a
+ * wall of near-equal bars.
+ */
+const METER_FLOOR_DB = -45;
+const METER_CEILING_DB = -3;
+/** Bars over which the older edge fades out, and the newer edge fades in. */
+const METER_FADE_OUT_BARS = 6;
+const METER_FADE_IN_BARS = 1.5;
 
 const PANEL_BUTTON =
   'focusable-inset flex h-11 min-w-0 flex-1 items-center justify-center rounded-sm border border-solid text-[14px] font-medium select-none active:scale-[0.97] transition-transform duration-tint motion-reduce:transition-none aria-disabled:opacity-50';
 
+/** How far the panel rises as it arrives over the keyboard, in CSS px. */
+const PANEL_RISE_PX = 8;
+
 /**
  * Hands-free dictation's controls, over the keyboard while a tapped dictation
- * runs: Cancel, the level meter, Insert, and Insert ↵, the one way speech is
- * followed by a Return. Mounted with the keyboard and shown by attribute; the
- * meter is an OffscreenCanvas drawn on the main thread, so nothing here changes
- * text or elements while the terminal draws (docs/performance.md).
+ * runs: the level meter, Cancel and Insert. Mounted with the keyboard and
+ * shown by attribute; the meter is an OffscreenCanvas drawn on the main
+ * thread, so nothing here changes text or elements while the terminal draws
+ * (docs/performance.md). It rises in on a spring and fades out, opacity and
+ * transform only; while it leaves it is inert, so the keys under it take the
+ * next press at once.
  */
 export const VoiceHandsFreePanel: Component<{
   readonly dictation: Dictation;
   readonly view: Accessor<DictationView>;
 }> = (props) => {
+  let panelEl!: HTMLFieldSetElement;
   let canvasEl!: HTMLCanvasElement;
+  let panelMotion: ReturnType<typeof animate> | null = null;
   const shown = (): boolean => props.view().handsFree;
   const transcribing = (): boolean => props.view().phase === 'transcribing';
-  const command = (): boolean => props.dictation.controller.mode() === 'command';
 
   const [mounted, setMounted] = createSignal(false);
   const frame = createOwnedAnimationFrame(
@@ -53,24 +80,33 @@ export const VoiceHandsFreePanel: Component<{
   );
   onSettled(() => {
     setMounted(true);
-    return () => frame.cancel();
+    return () => {
+      frame.cancel();
+      panelMotion?.stop();
+    };
   });
 
   /** The meter's surface, taken from the canvas the first time it shows. */
   let meter: { surface: OffscreenCanvas; ctx: OffscreenCanvasRenderingContext2D } | null = null;
-  const levels = new Float32Array(METER_BARS);
+  /** Committed bars, a ring; the newest is at `head - 1`. */
+  const bars = new Float32Array(METER_BARS);
   let head = 0;
+  /** The loudest level since the newest bar: the bar still listening. */
+  let pending = 0;
+  /** Frame time of the newest bar; -1 before the first frame. */
+  let sampledAt = -1;
   let cssWidth = 0;
   let cssHeight = 0;
-  let color = '';
 
   createEffect(
     () => mounted() && shown(),
     (visible) => {
       if (!visible) {
         frame.cancel();
+        if (!panelEl.hidden) leave();
         return;
       }
+      enter();
       if (meter === null) {
         const surface = canvasEl.transferControlToOffscreen();
         const ctx = surface.getContext('2d');
@@ -78,11 +114,43 @@ export const VoiceHandsFreePanel: Component<{
         meter = { surface, ctx };
       }
       const { surface, ctx } = meter;
-      levels.fill(0);
+      bars.fill(0);
+      head = 0;
+      pending = 0;
+      sampledAt = -1;
       size(surface, ctx);
-      frame.arm(() => paint(ctx));
+      frame.arm((now) => paint(ctx, now));
     },
   );
+
+  function enter(): void {
+    panelMotion?.stop();
+    panelEl.inert = false;
+    panelEl.hidden = false;
+    // The rise is a spring, so a panel turned back mid-exit carries on from
+    // where it is; opacity is a short fade that lands before the rise does.
+    const arrival = animate(
+      panelEl,
+      { opacity: [0, 1], y: [PANEL_RISE_PX, 0] },
+      { ...springTransition(NAV_SPRING), opacity: fadeTransition(0.12) },
+    );
+    panelMotion = arrival;
+    hintMotion([panelEl], arrival);
+  }
+
+  function leave(): void {
+    panelMotion?.stop();
+    panelEl.inert = true;
+    const exit = animate(panelEl, { opacity: 0, y: PANEL_RISE_PX / 2 }, fadeTransition(0.1));
+    panelMotion = exit;
+    hintMotion([panelEl], exit);
+    const done = (): void => {
+      if (panelMotion !== exit) return;
+      panelEl.hidden = true;
+      panelEl.inert = false;
+    };
+    exit.finished.then(done, done);
+  }
 
   function size(surface: OffscreenCanvas, ctx: OffscreenCanvasRenderingContext2D): void {
     // Read once per showing: the panel only appears over a keyboard whose
@@ -93,45 +161,78 @@ export const VoiceHandsFreePanel: Component<{
     surface.width = Math.max(1, Math.round(cssWidth * ratio));
     surface.height = Math.max(1, Math.round(cssHeight * ratio));
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-    color = getComputedStyle(canvasEl).color;
+    ctx.fillStyle = getComputedStyle(canvasEl).color;
   }
 
-  function paint(ctx: OffscreenCanvasRenderingContext2D): void {
-    levels[head] = props.dictation.controller.level();
-    head = (head + 1) % METER_BARS;
-    ctx.clearRect(0, 0, cssWidth, cssHeight);
-    ctx.fillStyle = color;
-    const pitch = cssWidth / METER_BARS;
-    const width = Math.max(1, pitch - METER_GAP_PX);
-    const middle = cssHeight / 2;
-    for (let bar = 0; bar < METER_BARS; bar += 1) {
-      const level = levels[(head + bar) % METER_BARS] ?? 0;
-      // Perceived loudness is logarithmic: -48 dBFS to full scale fills it.
-      const db = level > 0 ? 20 * Math.log10(level) : -96;
-      const fraction = Math.min(1, Math.max(0.04, (db + 48) / 48));
-      const height = fraction * cssHeight;
-      ctx.fillRect(bar * pitch, middle - height / 2, width, height);
+  function paint(ctx: OffscreenCanvasRenderingContext2D, now: number): void {
+    if (sampledAt < 0) sampledAt = now;
+    // The controller hands over the loudest quantum since the last frame, so
+    // the bar still listening grows into its level over its 50 ms.
+    pending = Math.max(pending, props.dictation.controller.level());
+    // A stalled page catches up by at most a meter's width.
+    sampledAt = Math.max(sampledAt, now - METER_SAMPLE_MS * METER_BARS);
+    while (now - sampledAt >= METER_SAMPLE_MS) {
+      bars[head] = pending;
+      head = (head + 1) % METER_BARS;
+      pending = 0;
+      sampledAt += METER_SAMPLE_MS;
     }
-    if (shown()) frame.arm(() => paint(ctx));
+
+    ctx.clearRect(0, 0, cssWidth, cssHeight);
+    const pitch = cssWidth / METER_BARS;
+    const slide = ((now - sampledAt) / METER_SAMPLE_MS) * pitch;
+    const right = cssWidth - pitch / 2;
+    // The bar still listening enters at the right edge and becomes the newest.
+    drawBar(ctx, right + pitch - slide, pending, pitch);
+    for (let age = 0; age < METER_BARS; age += 1) {
+      const level = bars[(head - 1 - age + METER_BARS) % METER_BARS] ?? 0;
+      drawBar(ctx, right - age * pitch - slide, level, pitch);
+    }
+    ctx.globalAlpha = 1;
+    if (shown()) frame.arm((next) => paint(ctx, next));
+  }
+
+  function drawBar(
+    ctx: OffscreenCanvasRenderingContext2D,
+    center: number,
+    level: number,
+    pitch: number,
+  ): void {
+    const fade = Math.min(
+      center / (METER_FADE_OUT_BARS * pitch),
+      (cssWidth - center) / (METER_FADE_IN_BARS * pitch),
+      1,
+    );
+    if (fade <= 0) return;
+    // Loudness is heard logarithmically, so the scale is decibels; silence is
+    // a dot, as wide as a bar.
+    const db = level > 0 ? 20 * Math.log10(level) : METER_FLOOR_DB;
+    const linear = Math.min(
+      1,
+      Math.max(0, (db - METER_FLOOR_DB) / (METER_CEILING_DB - METER_FLOOR_DB)),
+    );
+    const fraction = linear * linear;
+    const width = pitch * METER_BAR_SHARE;
+    const tallest = Math.min(cssHeight, METER_MAX_PX);
+    const height = width + fraction * (tallest - width);
+    ctx.globalAlpha = fade;
+    ctx.beginPath();
+    ctx.roundRect(center - width / 2, (cssHeight - height) / 2, width, height, width / 2);
+    ctx.fill();
   }
 
   return (
     // `hidden` on an element with no display class of its own, so the UA rule
-    // that hides it is not overridden by a utility.
+    // that hides it is not overridden by a utility. Enter and leave set it, so
+    // the panel stays on screen while it fades out.
     <fieldset
-      hidden={!shown()}
+      ref={panelEl}
+      hidden
       aria-label="Dictation"
       data-voice-panel
       class="absolute inset-0 z-1 m-0 min-w-0 border-0 p-0"
     >
-      <div class="flex h-full flex-col gap-2 bg-sunken px-3 pt-3 pb-[max(12px,env(safe-area-inset-bottom))]">
-        <div class="flex h-5 items-center justify-between text-[12px] text-meta">
-          {/* Both labels stay mounted and one is shown: an attribute flip, not a
-            text change, while the terminal draws. */}
-          <span hidden={!command()}>Command · inserted as a paste</span>
-          <span hidden={command()}>Text · typed where the cursor is</span>
-          <span hidden={!transcribing()}>Transcribing…</span>
-        </div>
+      <div class="flex h-full flex-col gap-3 bg-sunken px-3 pt-3 pb-[max(12px,env(safe-area-inset-bottom))]">
         <canvas ref={canvasEl} class="min-h-0 w-full flex-1 text-accentink" />
         <div class="flex gap-2">
           <button
@@ -149,23 +250,10 @@ export const VoiceHandsFreePanel: Component<{
             class={`${PANEL_BUTTON} border-accentline bg-accent text-white`}
             onPointerDown={(event) => event.preventDefault()}
             onClick={() => {
-              if (!transcribing()) props.dictation.insert(false);
+              if (!transcribing()) props.dictation.insert();
             }}
           >
             Insert
-          </button>
-          <button
-            type="button"
-            aria-label="Insert and press Return"
-            aria-disabled={ariaBool(transcribing())}
-            aria-busy={ariaBool(transcribing())}
-            class={`${PANEL_BUTTON} border-line2 bg-raised text-ink`}
-            onPointerDown={(event) => event.preventDefault()}
-            onClick={() => {
-              if (!transcribing()) props.dictation.insert(true);
-            }}
-          >
-            Insert ↵
           </button>
         </div>
       </div>
@@ -188,7 +276,7 @@ const INSTALL_FAILURE_TEXT: Record<Extract<ModelInstallResult, { ok: false }>['r
   storage: 'There is not enough storage on this device for the voice model.',
 };
 
-const MODEL_MEGABYTES = Math.round(VOICE_MODEL.bytes / 1_000_000);
+const MODEL_MEGABYTES = Math.round(VOICE_MODELS_BYTES / 1_000_000);
 
 type InstallState =
   | { readonly kind: 'offer' }
@@ -211,6 +299,10 @@ export const VoiceModelSheet: Component<{
   const open = (): boolean => props.view().offerModel || props.view().failure !== null;
   const failure = (): VoiceFailure | null => props.view().failure;
   const downloading = (): boolean => install().kind === 'downloading';
+  const fraction = (): number => {
+    const state = install();
+    return state.kind === 'downloading' ? state.fraction : 0;
+  };
 
   function dismiss(): void {
     // A download carries on behind a dismissed sheet; it finishes or fails
@@ -236,19 +328,12 @@ export const VoiceModelSheet: Component<{
   }
 
   return (
-    <Sheet open={open()} title="Voice input" onDismiss={dismiss}>
+    <Sheet open={open()} title="Voice input" onDismiss={dismiss} withoutDone>
       <Show
         when={failure()}
         fallback={
           <div class="flex flex-col gap-3 text-[13px] leading-relaxed">
-            <p>
-              Speak instead of typing. Recognition runs entirely on this device: your voice and what
-              you say never leave it.
-            </p>
-            <p class="text-meta">
-              It needs a one-time {MODEL_MEGABYTES} MB download of the speech model, kept on this
-              device until you remove it in Keyboard settings.
-            </p>
+            <p>Dictate instead of typing. It runs on this device; your voice never leaves it.</p>
             <Show when={install().kind === 'failed'}>
               <p role="alert" class="text-badink">
                 {(() => {
@@ -257,19 +342,28 @@ export const VoiceModelSheet: Component<{
                 })()}
               </p>
             </Show>
+            {/* While the model downloads the button is its progress bar: the
+              track covers the button's own fill, and the bar is a transform,
+              so it glides from one reported step to the next without layout. */}
             <button
               type="button"
-              class="btn-primary h-11"
+              class="btn-primary h-11 overflow-hidden"
               aria-disabled={ariaBool(downloading())}
               aria-busy={ariaBool(downloading())}
               onClick={startInstall}
             >
-              {(() => {
-                const state = install();
-                return state.kind === 'downloading'
-                  ? `Downloading… ${Math.round(state.fraction * 100)}%`
-                  : `Download ${MODEL_MEGABYTES} MB`;
-              })()}
+              <span aria-hidden="true" hidden={!downloading()} class="absolute inset-0 bg-raised" />
+              <span
+                aria-hidden="true"
+                hidden={!downloading()}
+                class="absolute inset-0 origin-left bg-accent transition-transform duration-200 ease-linear motion-reduce:transition-none"
+                style={{ transform: `scaleX(${fraction()})` }}
+              />
+              <span class="relative tabular-nums">
+                {downloading()
+                  ? `${Math.round(fraction() * MODEL_MEGABYTES)} of ${MODEL_MEGABYTES} MB`
+                  : `Download ${MODEL_MEGABYTES} MB`}
+              </span>
             </button>
           </div>
         }

@@ -182,7 +182,6 @@ describe('voice controller', () => {
     await flush();
     const prompt = worker.sent.at(-1);
     expect(prompt?.kind === 'prompt' && prompt.prompt.startsWith('README.md\n')).toBe(true);
-    expect(h.controller.mode()).toBe('command');
   });
 
   test('prose asks for no screen text and sends its prompt at once', async () => {

@@ -19,7 +19,10 @@ the device, and that is enforced, not intended.
   (`VOICE_REALM_ASSET_PATTERN` in `apps/server/src/http/web-ui.ts`). A renamed entry or a
   new realm that holds audio must match it; only `voice-model-worker.ts` touches the
   network, and it never sees audio.
-- Speech never presses Enter. Insert ↵ is an explicit tap.
+- Dictation never presses Enter; Return is the keyboard's own key.
+- Nothing is decoded before Silero VAD hears speech, and an utterance without speech ends
+  empty: Whisper invents words from silence, and its no-speech probability does not flag it.
+  No logprob or energy threshold stands in for the VAD.
 - The output mode comes from `TERMINAL_MODE_PREDICTION_SAFE` alone; no guessing from text.
 - No timers in capture or decoding: utterance end is the committed sample index, partial
   cadence is decode completion, and an abort goes through whisper.cpp's abort callback.
@@ -28,6 +31,7 @@ the device, and that is enforced, not intended.
 - The shim's shortened encoder window is sound only with a model fine-tuned for it (FUTO's
   whisper-acft); a stock Whisper model there repeats itself. Change the model and the window
   together, and measure both with `scripts/run-voice-replay.ts`.
-- The model is pinned by SHA-256 in `packages/whisper-wasm/src/model.ts`; the build, the dev
-  server and the browser all verify it. It stays out of the repository and out of the
-  service worker's caches.
+- The models (recogniser and VAD, `VOICE_MODELS`) are pinned by SHA-256 in
+  `packages/whisper-wasm/src/model.ts`; the build, the dev server and the browser all verify
+  them, and they install as one set behind one marker. They stay out of the repository and
+  out of the service worker's caches.

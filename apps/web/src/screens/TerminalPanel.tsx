@@ -183,7 +183,6 @@ const TerminalPanel: Component<Props> = (props) => {
         {
           preedit: (text) => renderPreedit(text, text.length),
           insert: (text, mode) => inputController?.sendDictation(text, mode),
-          enter: () => inputController?.sendVirtualKey(VIRTUAL_KEY_DEFINITIONS.enter),
         },
         setVoiceView,
       )

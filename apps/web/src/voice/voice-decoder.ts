@@ -14,6 +14,12 @@
  * last becomes fixed text, and the window restarts where the last fixed
  * segment ended. Fixed text is still only preedit; nothing reaches the PTY
  * before the user commits.
+ *
+ * Nothing is decoded before Silero VAD has heard speech. Whisper turns silence
+ * and breath into words, so an utterance with no speech segment ends with no
+ * text and shows no partials. Until speech is heard the window trails the live
+ * edge by one scan overlap, so leading silence is neither scanned again nor
+ * encoded.
  */
 
 import type { TranscribeOptions, TranscribeResult } from '@merkur/whisper-wasm';
@@ -38,9 +44,17 @@ export const WHISPER_WINDOW_SAMPLES = 30 * WHISPER_SAMPLE_RATE;
  * frames). A shorter window is padded with silence to exactly that.
  */
 export const WHISPER_MIN_SAMPLES = WHISPER_SAMPLE_RATE / 10;
+/**
+ * How much already-scanned audio a speech scan reads again. Four times Silero's
+ * 250 ms minimum segment, so speech cut by a scan boundary is whole in the next
+ * scan, and the speech's onset is in the window Whisper decodes.
+ */
+export const VAD_OVERLAP_SAMPLES = WHISPER_SAMPLE_RATE;
 
 export interface DecoderRuntime {
   pcm(samples: number): Float32Array;
+  /** Whether the first `samples` of the PCM buffer hold a speech segment. */
+  hasSpeech(samples: number): boolean;
   transcribe(options: TranscribeOptions, shouldAbort: () => boolean): TranscribeResult;
 }
 
@@ -70,6 +84,8 @@ interface UtteranceProgress {
   windowStart: number;
   /** `written` at the last completed partial. */
   decodedWritten: number;
+  /** Silero VAD has found a speech segment in this utterance. */
+  speechSeen: boolean;
   finished: boolean;
 }
 
@@ -102,6 +118,7 @@ export function createVoiceDecoder(
     fixedText: '',
     windowStart: 0,
     decodedWritten: 0,
+    speechSeen: false,
     finished: true,
   };
 
@@ -125,6 +142,23 @@ export function createVoiceDecoder(
     readSamples(channel, from, to, pcm);
     if (samples > length) pcm.fill(0, length, samples);
     return runtime.transcribe({ ...options, samples }, shouldAbort);
+  }
+
+  /**
+   * Whether `[windowStart, to)` holds speech. Until it does, the window moves
+   * up to one overlap before `to`, so the next scan reads only new audio and
+   * the silence is never encoded.
+   */
+  function heardSpeech(current: UtteranceProgress, to: number): boolean {
+    if (current.speechSeen) return true;
+    const length = to - current.windowStart;
+    if (length <= 0) return false;
+    readSamples(channel, current.windowStart, to, runtime.pcm(length));
+    current.speechSeen = runtime.hasSpeech(length);
+    if (!current.speechSeen) {
+      current.windowStart = Math.max(current.windowStart, to - VAD_OVERLAP_SAMPLES);
+    }
+    return current.speechSeen;
   }
 
   /**
@@ -164,6 +198,10 @@ export function createVoiceDecoder(
     const id = current.id;
     const abort = (): boolean =>
       utteranceId(channel) !== id || utteranceState(channel) !== UTTERANCE_OPEN;
+    if (!heardSpeech(current, snapshot.written)) {
+      current.decodedWritten = snapshot.written;
+      return;
+    }
     while (snapshot.written - current.windowStart > WHISPER_WINDOW_SAMPLES) {
       if (!slide(current, settings.partialThreads, abort)) return;
     }
@@ -188,6 +226,12 @@ export function createVoiceDecoder(
     const id = current.id;
     const abort = (): boolean =>
       utteranceId(channel) !== id || utteranceState(channel) === UTTERANCE_CANCELLED;
+    if (!heardSpeech(current, end)) {
+      current.finished = true;
+      prompts.delete(id);
+      sink.final(id, '');
+      return;
+    }
     while (end - current.windowStart > WHISPER_WINDOW_SAMPLES) {
       if (!slide(current, settings.finalThreads, abort)) return;
     }
@@ -238,6 +282,7 @@ export function createVoiceDecoder(
             fixedText: '',
             windowStart: 0,
             decodedWritten: 0,
+            speechSeen: false,
             finished: false,
           };
         }

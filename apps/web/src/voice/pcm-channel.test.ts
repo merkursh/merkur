@@ -2,7 +2,6 @@ import { describe, expect, test } from 'bun:test';
 import {
   appendSamples,
   cancelUtterance,
-  captureLevel,
   createPcmChannel,
   endUtterance,
   openUtterance,
@@ -10,6 +9,7 @@ import {
   pcmChannelFrom,
   readSamples,
   snapshotUtterance,
+  takeCaptureLevel,
   UTTERANCE_CANCELLED,
   UTTERANCE_ENDED,
   UTTERANCE_IDLE,
@@ -35,15 +35,17 @@ describe('pcm channel', () => {
     const producer = createPcmChannel();
     const reader = pcmChannelFrom(producer.buffer);
     const id = openUtterance(producer);
-    expect(appendSamples(producer, ramp(0, 43), 43, 0.25)).toBe(true);
-    expect(appendSamples(producer, ramp(43, 43), 40, 0.5)).toBe(true);
+    expect(appendSamples(producer, ramp(0, 43), 43, 0.5)).toBe(true);
+    expect(appendSamples(producer, ramp(43, 43), 40, 0.25)).toBe(true);
     endUtterance(producer);
     // Ended means closed: a quantum that arrives after the stop is not appended.
     expect(appendSamples(producer, ramp(0, 8), 8, 1)).toBe(false);
 
     const snapshot = snapshotUtterance(reader);
     expect(snapshot).toEqual({ utterance: id, state: UTTERANCE_ENDED, written: 83, endedAt: 83 });
-    expect(captureLevel(reader)).toBe(0.5);
+    // The loudest quantum since the meter last looked, and taking it resets it.
+    expect(takeCaptureLevel(reader)).toBe(0.5);
+    expect(takeCaptureLevel(reader)).toBe(0);
     const out = new Float32Array(83);
     readSamples(reader, 0, 83, out);
     expect(Array.from(out.subarray(80))).toEqual([80, 81, 82]);
