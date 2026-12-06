@@ -70,17 +70,50 @@ inputController.sendDictation ◀───────────────�
   the last one finished and the channel holds undecoded audio, so the cadence is the device's
   own speed. Partials are greedy, single-segment, without timestamps or temperature fallback,
   and use one thread fewer than the final. Commit or cancel aborts a running decode through
-  whisper.cpp's abort callback, polled between graph nodes. The encoder runs over the
-  utterance's own length (`audio_ctx`), not the fixed 30 s window. Past 30 s the window
-  slides on Whisper's segment timestamps; fixed segments stay preedit until commit.
+  whisper.cpp's abort callback, polled between graph nodes. Past 30 s the window slides on
+  Whisper's segment timestamps; fixed segments stay preedit until commit.
+- **Encoder window** (`shim.c`). The encoder runs over the utterance plus 32 positions
+  (0.64 s), and never fewer than 160 (3.2 s), instead of Whisper's fixed 30 s: one position is
+  20 ms, and encoding dominates a decode's cost. This is sound only with the shipped model,
+  which was fine-tuned for it (see Model).
 - **Lifetime.** The worker exists while the keyboard is visible and the model is installed.
   It is terminated when the keyboard hides or the page is hidden, which frees the model's
-  memory before a phone evicts the app. The compiled module is cached per page.
+  memory before a phone evicts the app. The compiled module is cached per page. The model
+  loads from OPFS through a 4 MiB read-ahead buffer: whisper.cpp's loader issues about
+  100,000 small reads, and each read of an OPFS handle is a call into the browser's file
+  backend.
 
 ## Model
 
 One English-only model, `VOICE_MODEL` in `packages/whisper-wasm/src/model.ts`: file name,
-SHA-256 and size. The web build fetches it from upstream once into a local cache
+SHA-256 and size. It is FUTO's base.en fine-tuned for a shortened encoder window
+([whisper-acft](https://github.com/futo-org/whisper-acft), Apache-2.0, from OpenAI's Whisper,
+MIT), in FUTO's whisper.cpp `q8_0` build, and the encoder window rule is the one FUTO's own
+voice input runs it with.
+
+Stock Whisper over a shortened window loses the end of the speech and repeats a sentence
+until its token limit; decoding with timestamps, whose end-of-audio stop would end the loop,
+makes it rarer but does not remove it. Replayed through the voice pipeline on the 73
+utterances of LibriSpeech's clean sample set (`scripts/run-voice-replay.ts`, word error rate
+after one shared normalisation):
+
+| Model and encoder window | Word error rate | Runaway repetitions |
+| --- | --- | --- |
+| base.en, full 30 s window | 8.4% | none |
+| base.en, utterance + 200 positions, timestamps | 11.3% | several |
+| base.en fine-tuned, utterance + 32, at least 160 | 8.4% | none |
+| base.en fine-tuned, utterance only | 18.4% | one, a 1.6 s utterance |
+| tiny.en fine-tuned, utterance + 32, at least 160 | 9.9% | none |
+| small.en fine-tuned, utterance + 32, at least 160 | 5.4% | none |
+
+The full-window and small.en rows ran on native whisper.cpp with the same settings, which
+agrees with the browser pipeline within 0.3 points on the fine-tuned base.en.
+
+The size is the lowest error rate whose release-to-text p95 stays within 250 ms on the
+target phone; tiny.en is roughly twice as fast as base.en, small.en roughly three times
+slower.
+
+The web build fetches the model from upstream once into a local cache
 (`MERKUR_VOICE_MODEL_DIR`, else `~/.cache/merkur-voice-models`), verifies it, and emits it as
 `/models/<file>`; the dev server streams the same file. The server serves `/models/`
 immutable. The repository never holds the binary.
@@ -109,3 +142,9 @@ settings show the model's size and remove it.
 pre-spawned pool, LTO, ES module output, linked with `packages/whisper-wasm/src/shim.c`. Its
 output, the package's `pkg` directory, is untracked like the other WASM packages' and is what
 the web build imports.
+
+`bun run scripts/run-voice-replay.ts --corpus <dir> --model <ggml.bin>` replays a directory
+of recordings (`<id>.<audio>` beside `<id>.txt`) through the production controller, capture
+worklet and voice worker in Chromium, with a MediaStream playing each recording in real time
+in place of the microphone, and reports word error rate, model load time, partial cadence and
+release-to-text latency. Its latency is the machine it runs on.

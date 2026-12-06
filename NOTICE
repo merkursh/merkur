@@ -29,6 +29,14 @@ development tools; no shipped artifact contains them.
 The daemon carries the attribution and license text for every dependency
 compiled into it; `merkur licenses` prints it.
 
+The web app's voice input compiles whisper.cpp (https://github.com/ggml-org/whisper.cpp,
+MIT, by the ggml authors) into packages/whisper-wasm and serves the speech
+model it downloads to the device: FUTO's whisper-acft base.en
+(https://github.com/futo-org/whisper-acft, Apache-2.0), fine-tuned from
+OpenAI's Whisper (https://github.com/openai/whisper, MIT). Their licenses are
+packages/whisper-wasm/LICENSE-whisper.cpp, LICENSE-whisper-acft and
+LICENSE-whisper.
+
 Rights beyond those the public licenses grant are available only under a
 separate written agreement; see COMMERCIAL-LICENSING.md. These licenses grant
 no right to the Merkur name or logo; see TRADEMARK.md.

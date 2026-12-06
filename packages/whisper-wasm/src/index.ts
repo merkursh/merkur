@@ -22,7 +22,6 @@ export interface WhisperModule {
     partial: number,
     segmented: number,
     beamSize: number,
-    audioCtx: number,
     prompt: number,
   ): number;
   _merkur_whisper_text(): number;
@@ -70,8 +69,6 @@ export interface TranscribeOptions {
   /** Keep segment timestamps, to slide a window longer than Whisper's 30 s. */
   readonly segmented: boolean;
   readonly beamSize: number;
-  /** Encoder positions; 0 is exactly what the samples cover. */
-  readonly audioCtx: number;
   readonly prompt: string;
 }
 
@@ -171,7 +168,6 @@ export async function createWhisperRuntime(
           options.partial ? 1 : 0,
           options.segmented ? 1 : 0,
           options.beamSize,
-          options.audioCtx,
           prompt,
         );
         if (status === 1) return { kind: 'aborted' };

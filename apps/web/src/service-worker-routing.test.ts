@@ -23,7 +23,7 @@ describe('service worker routing', () => {
   });
 
   test('bypasses the voice model, whose only cache is OPFS', () => {
-    expect(bypasses(`${APP_ORIGIN}/models/whisper-base.en-q5_1-4baf70dd.bin`)).toBe(true);
+    expect(bypasses(`${APP_ORIGIN}/models/whisper-base.en-acft-q8_0-e9b4b7b8.bin`)).toBe(true);
   });
 
   test('continues bypassing API, cross-origin, and non-GET requests', () => {

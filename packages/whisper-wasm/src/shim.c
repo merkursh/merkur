@@ -6,9 +6,11 @@
 // - The model streams in through a whisper_model_loader whose read callback
 //   pulls straight from the worker's OPFS sync access handle into the memory
 //   ggml hands it, so loading needs no staging copy of the file.
-// - Every decode takes the exact utterance length and sets audio_ctx to the
-//   encoder positions that length covers (one per 320 samples, 20 ms), instead
-//   of encoding Whisper's fixed 30 s window.
+// - Every decode takes the exact utterance length and encodes only the window
+//   it needs (audio_ctx, one position per 320 samples, 20 ms) instead of
+//   Whisper's fixed 30 s. That is sound only with a model fine-tuned for it
+//   (VOICE_MODEL): a stock Whisper decoder over a shortened window loses the
+//   end of the speech and repeats itself.
 // - The abort callback reads the capture channel's control words through the
 //   worker's JS, which is what lets a commit or a cancel stop a partial decode
 //   within one graph node. ggml checks it on the calling thread, the voice
@@ -27,15 +29,12 @@ EM_JS(size_t, merkur_js_read, (void *output, size_t size), {
 EM_JS(int, merkur_js_eof, (), { return Module.merkurModelEof() ? 1 : 0; });
 EM_JS(int, merkur_js_should_abort, (), { return Module.merkurShouldAbort() ? 1 : 0; });
 
-#ifndef MERKUR_AUDIO_CTX_MARGIN
-#define MERKUR_AUDIO_CTX_MARGIN 0
-#endif
-#ifndef MERKUR_AUDIO_CTX_MIN
-#define MERKUR_AUDIO_CTX_MIN 0
-#endif
-#ifndef MERKUR_TIMESTAMPS
-#define MERKUR_TIMESTAMPS 0
-#endif
+// The encoder window the fine-tuned model was built to run with, as its
+// authors' own voice input sets it: the speech plus 32 positions (0.64 s), and
+// never fewer than 160 (3.2 s). Below that minimum even the fine-tuned model
+// repeated itself on a 1.6 s utterance (docs/voice-input.md).
+#define MERKUR_AUDIO_CTX_MARGIN 32
+#define MERKUR_AUDIO_CTX_MIN 160
 
 static struct whisper_context *g_context = NULL;
 static float *g_pcm = NULL;
@@ -111,10 +110,10 @@ static int append_text(size_t *length, const char *segment) {
 // pass. A final decode uses `beam_size` (1 = greedy). `segmented` keeps
 // Whisper's segment timestamps, which is how a window longer than 30 s slides:
 // every segment but the last is fixed and the window restarts at its end.
-// `audio_ctx` of 0 means the exact positions the samples cover. Returns 0 with
-// the text in merkur_whisper_text(), 1 when aborted, negative on failure.
+// Returns 0 with the text in merkur_whisper_text(), 1 when aborted, negative
+// on failure.
 EMSCRIPTEN_KEEPALIVE int merkur_whisper_transcribe(int samples, int threads, int partial,
-                                                   int segmented, int beam_size, int audio_ctx,
+                                                   int segmented, int beam_size,
                                                    const char *prompt) {
   if (g_context == NULL || g_pcm == NULL || samples <= 0 || samples > g_pcm_capacity) return -2;
 
@@ -126,7 +125,7 @@ EMSCRIPTEN_KEEPALIVE int merkur_whisper_transcribe(int samples, int threads, int
   params.translate = false;
   params.detect_language = false;
   params.no_context = true;
-  params.no_timestamps = MERKUR_TIMESTAMPS == 0 && segmented == 0;
+  params.no_timestamps = segmented == 0;
   params.single_segment = partial != 0 && segmented == 0;
   params.print_special = false;
   params.print_progress = false;
@@ -140,10 +139,10 @@ EMSCRIPTEN_KEEPALIVE int merkur_whisper_transcribe(int samples, int threads, int
   params.greedy.best_of = 1;
   params.beam_search.beam_size = beam_size > 1 ? beam_size : 1;
   params.initial_prompt = (prompt != NULL && prompt[0] != '\0') ? prompt : NULL;
-  int covered = (samples + 319) / 320 + MERKUR_AUDIO_CTX_MARGIN;
-  if (covered < MERKUR_AUDIO_CTX_MIN) covered = MERKUR_AUDIO_CTX_MIN;
+  int window = (samples + 319) / 320 + MERKUR_AUDIO_CTX_MARGIN;
+  if (window < MERKUR_AUDIO_CTX_MIN) window = MERKUR_AUDIO_CTX_MIN;
   int limit = whisper_model_n_audio_ctx(g_context);
-  params.audio_ctx = audio_ctx > 0 ? audio_ctx : (covered < limit ? covered : limit);
+  params.audio_ctx = window < limit ? window : limit;
   params.abort_callback = should_abort;
   params.abort_callback_user_data = NULL;
 

@@ -11,7 +11,7 @@
  * the model's memory before a phone evicts the app for it.
  */
 
-import { createWhisperRuntime, type WhisperRuntime } from '@merkur/whisper-wasm';
+import { createWhisperRuntime, type ModelSource, type WhisperRuntime } from '@merkur/whisper-wasm';
 import { VOICE_MODEL } from '@merkur/whisper-wasm/model';
 import createWhisperModule from '@merkur/whisper-wasm/pkg';
 import { pcmChannelFrom } from './voice/pcm-channel';
@@ -27,18 +27,42 @@ function post(message: VoiceWorkerToMain): void {
   self.postMessage(message);
 }
 
+/**
+ * whisper.cpp's loader asks for every header field and tensor separately,
+ * about 100,000 reads for a base model, and each read of an OPFS handle is a
+ * call into the browser's file backend: read one by one, loading took 30 s.
+ * Small reads are served from one sequential read-ahead buffer instead; a
+ * read as large as the buffer (the big tensors) still goes from the file
+ * straight into the WebAssembly heap.
+ */
+const READ_AHEAD_BYTES = 4 * 1024 * 1024;
+
+function readAhead(access: FileSystemSyncAccessHandle): ModelSource {
+  const buffer = new Uint8Array(READ_AHEAD_BYTES);
+  /** The file range `buffer` holds. */
+  let start = 0;
+  let end = 0;
+  return {
+    size: access.getSize(),
+    read(into, at) {
+      if (into.length >= READ_AHEAD_BYTES) return access.read(into, { at });
+      if (at < start || at + into.length > end) {
+        start = at;
+        end = at + access.read(buffer, { at });
+      }
+      const count = Math.min(into.length, end - at);
+      into.set(buffer.subarray(at - start, at - start + count));
+      return count;
+    },
+  };
+}
+
 async function loadModel(runtime: WhisperRuntime): Promise<void> {
   const root = await navigator.storage.getDirectory();
   const file = await root.getFileHandle(VOICE_MODEL.file);
   const access = await file.createSyncAccessHandle();
   try {
-    runtime.load(
-      {
-        size: access.getSize(),
-        read: (into, at) => access.read(into, { at }),
-      },
-      { useGpu: false },
-    );
+    runtime.load(readAhead(access), { useGpu: false });
   } finally {
     access.close();
   }
@@ -71,7 +95,6 @@ async function init(command: Extract<MainToVoiceWorker, { kind: 'init' }>): Prom
       partial: true,
       segmented: false,
       beamSize: 1,
-      audioCtx: 0,
       prompt: '',
     },
     () => false,

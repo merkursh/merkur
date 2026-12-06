@@ -25,6 +25,9 @@ the device, and that is enforced, not intended.
   cadence is decode completion, and an abort goes through whisper.cpp's abort callback.
 - The worklet, the PCM channel, the decoder, the worker and the controller are on the
   latency-boundary list: no Effect.
+- The shim's shortened encoder window is sound only with a model fine-tuned for it (FUTO's
+  whisper-acft); a stock Whisper model there repeats itself. Change the model and the window
+  together, and measure both with `scripts/run-voice-replay.ts`.
 - The model is pinned by SHA-256 in `packages/whisper-wasm/src/model.ts`; the build, the dev
   server and the browser all verify it. It stays out of the repository and out of the
   service worker's caches.
