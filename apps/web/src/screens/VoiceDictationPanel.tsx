@@ -46,64 +46,74 @@ export const VoiceHandsFreePanel: Component<{
   const transcribing = (): boolean => props.view().phase === 'transcribing';
   const command = (): boolean => props.dictation.controller.mode() === 'command';
 
+  const [mounted, setMounted] = createSignal(false);
+  const frame = createOwnedAnimationFrame(
+    (callback) => requestAnimationFrame(callback),
+    (handle) => cancelAnimationFrame(handle),
+  );
   onSettled(() => {
-    const surface = canvasEl.transferControlToOffscreen();
-    const context = surface.getContext('2d');
-    if (context === null) return;
-    const ctx = context;
-    const levels = new Float32Array(METER_BARS);
-    let head = 0;
-    let cssWidth = 0;
-    let cssHeight = 0;
-    let color = '';
-    const frame = createOwnedAnimationFrame(
-      (callback) => requestAnimationFrame(callback),
-      (handle) => cancelAnimationFrame(handle),
-    );
+    setMounted(true);
+    return () => frame.cancel();
+  });
 
-    function size(): void {
-      // Read once per showing: the panel only appears over a keyboard whose
-      // size is already settled, and a read per frame would force layout.
-      const ratio = window.devicePixelRatio || 1;
-      cssWidth = canvasEl.clientWidth;
-      cssHeight = canvasEl.clientHeight;
-      surface.width = Math.max(1, Math.round(cssWidth * ratio));
-      surface.height = Math.max(1, Math.round(cssHeight * ratio));
-      ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-      color = getComputedStyle(canvasEl).color;
-    }
+  /** The meter's surface, taken from the canvas the first time it shows. */
+  let meter: { surface: OffscreenCanvas; ctx: OffscreenCanvasRenderingContext2D } | null = null;
+  const levels = new Float32Array(METER_BARS);
+  let head = 0;
+  let cssWidth = 0;
+  let cssHeight = 0;
+  let color = '';
 
-    function paint(): void {
-      levels[head] = props.dictation.controller.level();
-      head = (head + 1) % METER_BARS;
-      ctx.clearRect(0, 0, cssWidth, cssHeight);
-      ctx.fillStyle = color;
-      const pitch = cssWidth / METER_BARS;
-      const width = Math.max(1, pitch - METER_GAP_PX);
-      const middle = cssHeight / 2;
-      for (let bar = 0; bar < METER_BARS; bar += 1) {
-        const level = levels[(head + bar) % METER_BARS] ?? 0;
-        // Perceived loudness is logarithmic: -48 dBFS to full scale fills it.
-        const db = level > 0 ? 20 * Math.log10(level) : -96;
-        const fraction = Math.min(1, Math.max(0.04, (db + 48) / 48));
-        const height = fraction * cssHeight;
-        ctx.fillRect(bar * pitch, middle - height / 2, width, height);
-      }
-      if (shown()) frame.arm(paint);
-    }
-
-    createEffect(shown, (visible) => {
+  createEffect(
+    () => mounted() && shown(),
+    (visible) => {
       if (!visible) {
         frame.cancel();
         return;
       }
+      if (meter === null) {
+        const surface = canvasEl.transferControlToOffscreen();
+        const ctx = surface.getContext('2d');
+        if (ctx === null) return;
+        meter = { surface, ctx };
+      }
+      const { surface, ctx } = meter;
       levels.fill(0);
-      size();
-      frame.arm(paint);
-    });
+      size(surface, ctx);
+      frame.arm(() => paint(ctx));
+    },
+  );
 
-    return () => frame.cancel();
-  });
+  function size(surface: OffscreenCanvas, ctx: OffscreenCanvasRenderingContext2D): void {
+    // Read once per showing: the panel only appears over a keyboard whose
+    // size is already settled, and a read per frame would force layout.
+    const ratio = window.devicePixelRatio || 1;
+    cssWidth = canvasEl.clientWidth;
+    cssHeight = canvasEl.clientHeight;
+    surface.width = Math.max(1, Math.round(cssWidth * ratio));
+    surface.height = Math.max(1, Math.round(cssHeight * ratio));
+    ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+    color = getComputedStyle(canvasEl).color;
+  }
+
+  function paint(ctx: OffscreenCanvasRenderingContext2D): void {
+    levels[head] = props.dictation.controller.level();
+    head = (head + 1) % METER_BARS;
+    ctx.clearRect(0, 0, cssWidth, cssHeight);
+    ctx.fillStyle = color;
+    const pitch = cssWidth / METER_BARS;
+    const width = Math.max(1, pitch - METER_GAP_PX);
+    const middle = cssHeight / 2;
+    for (let bar = 0; bar < METER_BARS; bar += 1) {
+      const level = levels[(head + bar) % METER_BARS] ?? 0;
+      // Perceived loudness is logarithmic: -48 dBFS to full scale fills it.
+      const db = level > 0 ? 20 * Math.log10(level) : -96;
+      const fraction = Math.min(1, Math.max(0.04, (db + 48) / 48));
+      const height = fraction * cssHeight;
+      ctx.fillRect(bar * pitch, middle - height / 2, width, height);
+    }
+    if (shown()) frame.arm(() => paint(ctx));
+  }
 
   return (
     // `hidden` on an element with no display class of its own, so the UA rule
