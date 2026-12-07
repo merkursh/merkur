@@ -32,9 +32,9 @@ While the user speaks, the running hypothesis is drawn in the dictation's own tr
 never in the terminal: a program that owns its input line (Claude Code, an editor) neither
 moves nor makes room for text that is not input yet, so text drawn at the cursor would cover
 what is there. In hands-free dictation the transcript fills the top of the panel and grows
-down; during a hold it is a card on the keyboard's top edge, over the quick-access row, growing
-up. Agreed words are drawn in `ink`, the words still free to change in `meta`, and when the
-text outgrows its space the newest lines stay (`transcript-layout.ts`). Nothing reaches the PTY
+down; during a hold it takes the quick-access row's place, in the row's own box, and shows
+its newest line. Agreed words are drawn in `ink`, the words still free to change in `meta`,
+and when the text outgrows its space the newest lines stay (`transcript-layout.ts`). Nothing reaches the PTY
 until the user commits; cancel discards it.
 
 Insert puts in at once the text the partials have fixed (Decoding, below), and the rest when

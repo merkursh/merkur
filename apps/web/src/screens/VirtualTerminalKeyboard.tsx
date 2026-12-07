@@ -46,7 +46,12 @@ import {
   type VirtualKeyDefinition,
 } from '../terminal/virtual-keyboard';
 import type { Dictation, DictationView } from '../voice/voice-dictation';
-import { VoiceHandsFreePanel, VoiceHoldTranscript, VoiceModelSheet } from './VoiceDictationPanel';
+import {
+  holdTranscriptShown,
+  VoiceHandsFreePanel,
+  VoiceHoldTranscript,
+  VoiceModelSheet,
+} from './VoiceDictationPanel';
 
 interface Props {
   readonly visible: boolean;
@@ -358,19 +363,24 @@ const VirtualTerminalKeyboard: Component<Props> = (props) => {
 
   return (
     <div hidden={!props.visible} class="shrink-0" data-terminal-keyboard-shell>
-      <Show when={props.visible}>
-        <QuickAccessToolbar
-          keys={props.toolbarKeys}
-          macros={props.macros}
-          modifiers={props.modifiers}
-          onKeyPress={props.onKeyPress}
-          onModifierToggle={props.onModifierToggle}
-        />
-      </Show>
+      {/* A hold's transcript takes the quick-access row's place while it lasts. */}
+      <div class="relative">
+        <div inert={holdTranscriptShown(props.voiceView())}>
+          <Show when={props.visible}>
+            <QuickAccessToolbar
+              keys={props.toolbarKeys}
+              macros={props.macros}
+              modifiers={props.modifiers}
+              onKeyPress={props.onKeyPress}
+              onModifierToggle={props.onModifierToggle}
+            />
+          </Show>
+        </div>
+        <VoiceHoldTranscript dictation={props.dictation} view={props.voiceView} />
+      </div>
       <div class="relative">
         <div ref={rootEl} data-terminal-custom-keyboard />
         <VoiceHandsFreePanel dictation={props.dictation} view={props.voiceView} />
-        <VoiceHoldTranscript dictation={props.dictation} view={props.voiceView} />
       </div>
       <VoiceModelSheet dictation={props.dictation} view={props.voiceView} />
     </div>

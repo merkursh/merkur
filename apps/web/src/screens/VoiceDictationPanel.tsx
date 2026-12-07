@@ -117,14 +117,14 @@ function fitSurface(
  * hears.
  *
  * `top` fills the canvas from its top edge and grows down (the hands-free
- * panel); `bottom` is a card on the canvas's bottom edge that grows up (the
- * strip over the keyboard while a hold lasts). Either keeps the newest lines
- * when the text outgrows it.
+ * panel); `center` centres its lines in the canvas (the quick-access row's
+ * place while a hold lasts). Either keeps the newest lines when the text
+ * outgrows it.
  */
 const VoiceTranscript: Component<{
   readonly dictation: Dictation;
   readonly shown: Accessor<boolean>;
-  readonly anchor: 'top' | 'bottom';
+  readonly anchor: 'top' | 'center';
   readonly class: string;
 }> = (props) => {
   let canvasEl!: HTMLCanvasElement;
@@ -185,19 +185,12 @@ const VoiceTranscript: Component<{
     );
     const rows = Math.max(1, Math.floor((cssHeight - 2 * TRANSCRIPT_PAD_PX) / TRANSCRIPT_LINE_PX));
     const visible = lines.slice(-rows);
-    let top = 0;
-    if (props.anchor === 'bottom') {
-      const card = visible.length * TRANSCRIPT_LINE_PX + 2 * TRANSCRIPT_PAD_PX;
-      top = cssHeight - card;
-      ctx.beginPath();
-      ctx.roundRect(0, top, cssWidth, card + TRANSCRIPT_PAD_PX, TRANSCRIPT_PAD_PX);
-      ctx.fillStyle = COLORS.panel;
-      ctx.fill();
-      ctx.strokeStyle = COLORS.line2;
-      ctx.stroke();
-    }
+    const top =
+      props.anchor === 'center'
+        ? (cssHeight - visible.length * TRANSCRIPT_LINE_PX) / 2
+        : TRANSCRIPT_PAD_PX;
     for (const [index, line] of visible.entries()) {
-      const y = top + TRANSCRIPT_PAD_PX + (index + 0.5) * TRANSCRIPT_LINE_PX;
+      const y = top + (index + 0.5) * TRANSCRIPT_LINE_PX;
       for (const run of line) {
         ctx.fillStyle = run.tentative ? COLORS.meta : COLORS.ink;
         ctx.fillText(run.text, TRANSCRIPT_PAD_PX + run.x, y);
@@ -208,30 +201,33 @@ const VoiceTranscript: Component<{
   return <canvas ref={canvasEl} class={props.class} />;
 };
 
+/** Whether a hold's transcript has the quick-access row's place. */
+export function holdTranscriptShown(view: DictationView): boolean {
+  if (view.handsFree) return false;
+  return view.phase === 'opening' || view.phase === 'listening' || view.phase === 'transcribing';
+}
+
 /**
  * The transcript while a hold lasts, and after the lift until the rest is
- * inserted: a card on the keyboard's top edge, over the quick-access row and
- * the terminal, taking no pointer. Shown by attribute.
+ * inserted: it takes the quick-access row's place, the row's own box, so
+ * nothing over the terminal moves or covers it. Its newest line shows. Shown
+ * by attribute; the row under it is inert meanwhile.
  */
 export const VoiceHoldTranscript: Component<{
   readonly dictation: Dictation;
   readonly view: Accessor<DictationView>;
 }> = (props) => {
-  const shown = (): boolean => {
-    const { phase, handsFree } = props.view();
-    if (handsFree) return false;
-    return phase === 'opening' || phase === 'listening' || phase === 'transcribing';
-  };
+  const shown = (): boolean => holdTranscriptShown(props.view());
   return (
     <div
       hidden={!shown()}
       data-voice-hold-transcript
-      class="pointer-events-none absolute inset-x-0 bottom-full z-1 h-[112px]"
+      class="absolute inset-0 z-1 border-t border-solid border-line1 bg-sunken"
     >
       <VoiceTranscript
         dictation={props.dictation}
         shown={shown}
-        anchor="bottom"
+        anchor="center"
         class="block h-full w-full"
       />
     </div>
