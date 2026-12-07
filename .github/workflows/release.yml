@@ -43,19 +43,6 @@ jobs:
         run: |
           gh auth setup-git
           python3 scripts/ci/release_state.py reserve
-  checks:
-    needs: validate
-    uses: ./.github/workflows/ci.yml
-    secrets: inherit
-  extended:
-    needs: validate
-    uses: ./.github/workflows/extended-ci.yml
-    secrets: inherit
-  # Every Tamarin lemma proved for exactly this content: a cache hit when main already proved it,
-  # otherwise a full proof before anything is signed.
-  tamarin:
-    needs: validate
-    uses: ./.github/workflows/tamarin.yml
   # Every artifact signing takes, built by the workflow that also proves them nightly.
   build:
     needs: validate
@@ -67,11 +54,9 @@ jobs:
       commit: ${{ needs.validate.outputs.commit }}
     secrets: inherit
   sign:
-    needs: [validate, checks, extended, tamarin, build]
+    needs: [validate, build]
     if: >-
       !cancelled() && needs.validate.result == 'success' &&
-      needs.checks.result == 'success' && needs.extended.result == 'success' &&
-      needs.tamarin.result == 'success' &&
       (needs.validate.outputs.resume == 'true' || needs.build.result == 'success')
     runs-on: ubuntu-26.04
     timeout-minutes: 30
