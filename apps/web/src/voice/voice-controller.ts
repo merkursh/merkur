@@ -13,6 +13,10 @@
  * - The end of an utterance is exact: the worklet ends it after the quantum it
  *   is rendering when the commit arrives. The stop names its utterance, so a
  *   stop still queued for one that was cancelled cannot end the next.
+ * - A commit inserts at once the text the partials have fixed (the decoder's
+ *   local agreement), and the final then inserts the rest: the fixed text
+ *   only grows, so the rest is the final's fixed text past what was inserted,
+ *   and the tail decoded after it. Nothing is inserted before the commit.
  * - Whether the models are installed is checked on every attach. Until that
  *   check answers the phase is `checking`, and neither the download offer nor
  *   the microphone is right for a press, so the dictation holds it.
@@ -36,9 +40,15 @@ import {
   type MainToCapture,
   VOICE_CAPTURE_PROCESSOR,
 } from './voice-capture-protocol';
-import { type DictationMode, dictationMode, dictationPrompt } from './voice-text';
+import {
+  type DictationMode,
+  dictationMode,
+  dictationPrompt,
+  sanitizeDictation,
+} from './voice-text';
 import type {
   MainToVoiceWorker,
+  PartialTranscript,
   VoiceWorkerSettings,
   VoiceWorkerToMain,
 } from './voice-worker-protocol';
@@ -102,10 +112,14 @@ export interface VoiceEnvironment<Stream extends MicrophoneStream = MediaStream>
 export interface VoiceControllerOptions<Stream extends MicrophoneStream = MediaStream> {
   readonly environment: VoiceEnvironment<Stream>;
   onPhase(phase: VoicePhase): void;
-  /** The running hypothesis, for the preedit; empty clears it. */
-  onPartial(text: string): void;
-  /** The committed transcript, in the mode chosen when the utterance opened. */
-  onFinal(text: string, mode: DictationMode): void;
+  /** The running hypothesis; null when no utterance shows one. */
+  onTranscript(transcript: PartialTranscript | null): void;
+  /**
+   * Committed text, sanitised, in the mode chosen when the utterance opened.
+   * An utterance inserts in up to two pieces, at the commit and at the final;
+   * the second starts with the space that joins it to the first.
+   */
+  onInsert(text: string, mode: DictationMode): void;
   onFailure(failure: VoiceFailure): void;
   /** The daemon's terminal mode bits, read when an utterance opens. */
   terminalMode(): number;
@@ -172,6 +186,12 @@ export function createVoiceController<Stream extends MicrophoneStream>(
   let utterance = 0;
   let utteranceMode: DictationMode = 'prose';
   let commitRequested = false;
+  /** The latest partial's fixed text, raw. */
+  let fixedSeen = '';
+  /** How much of the fixed text the commit inserted, in UTF-16 units of the raw text. */
+  let fixedInserted = 0;
+  /** Something of this utterance has been inserted: the next piece is joined by a space. */
+  let inserted = false;
   /** The open utterance's prompt, while the worker that will decode it is still being created. */
   let heldPrompt: MainToVoiceWorker | null = null;
 
@@ -199,7 +219,11 @@ export function createVoiceController<Stream extends MicrophoneStream>(
   function finishUtterance(): void {
     utterance = 0;
     commitRequested = false;
+    fixedSeen = '';
+    fixedInserted = 0;
+    inserted = false;
     heldPrompt = null;
+    options.onTranscript(null);
     releaseMicrophone();
     setPhase(restingPhase());
   }
@@ -207,8 +231,23 @@ export function createVoiceController<Stream extends MicrophoneStream>(
   function cancel(): void {
     if (utterance === 0) return;
     cancelUtterance(channel);
-    options.onPartial('');
     finishUtterance();
+  }
+
+  function insert(raw: string): void {
+    const clean = sanitizeDictation(raw);
+    // Nothing heard is nothing inserted.
+    if (clean.length === 0) return;
+    options.onInsert(inserted ? ` ${clean}` : clean, utteranceMode);
+    inserted = true;
+  }
+
+  /** The utterance is committed: what the partials fixed goes in now, the rest with the final. */
+  function committed(): void {
+    commitRequested = true;
+    setPhase('transcribing');
+    insert(fixedSeen);
+    fixedInserted = fixedSeen.length;
   }
 
   /** The utterance cannot go on: it is discarded and the reason reported. */
@@ -246,13 +285,9 @@ export function createVoiceController<Stream extends MicrophoneStream>(
       if (phase === 'opening') setPhase('listening');
       return;
     }
-    if (!commitRequested) {
-      // The ring filled a whole ring ahead of the decoder and ended the
-      // utterance itself (`appendSamples`): from here it is a commit.
-      commitRequested = true;
-      options.onPartial('');
-      setPhase('transcribing');
-    }
+    // The ring filled a whole ring ahead of the decoder and ended the
+    // utterance itself (`appendSamples`): from here it is a commit.
+    if (!commitRequested) committed();
     // Every sample is in the channel; the microphone can go.
     releaseMicrophone();
   }
@@ -269,13 +304,16 @@ export function createVoiceController<Stream extends MicrophoneStream>(
     }
     if (message.utterance !== utterance) return;
     if (message.kind === 'partial') {
-      if (!commitRequested) options.onPartial(message.text);
+      // After the commit the inserted text is settled; a partial that finished
+      // meanwhile changes nothing the final will not.
+      if (commitRequested) return;
+      fixedSeen = message.transcript.fixed;
+      options.onTranscript(message.transcript);
       return;
     }
-    options.onPartial('');
-    const mode = utteranceMode;
+    // The final's fixed text extends the one inserted at the commit.
+    insert(message.fixed.slice(fixedInserted) + message.tail);
     finishUtterance();
-    options.onFinal(message.text, mode);
   }
 
   function stopWorker(): void {
@@ -449,12 +487,11 @@ export function createVoiceController<Stream extends MicrophoneStream>(
 
     commit() {
       if (utterance === 0 || commitRequested) return;
-      commitRequested = true;
-      options.onPartial('');
-      setPhase('transcribing');
-      // Before the microphone connected there is nothing to end yet; the
-      // connection step sends the stop itself.
+      // The stop goes first, so the utterance ends at the quantum being
+      // rendered now. Before the microphone connected there is nothing to end
+      // yet; the connection step sends the stop itself.
       if (disconnect !== null) resolvedGraph?.send({ kind: 'stop', utterance });
+      committed();
     },
 
     cancel,

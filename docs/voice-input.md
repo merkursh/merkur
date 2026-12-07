@@ -20,29 +20,41 @@ reported as one of three outcomes (`KeyboardHoldOutcome`, `packages/keyboard/REA
   "Over the key" is the key's rect widened by the profile's hysteresis, the same test every
   key uses.
 - **Tap to dictate.** A shorter press latches hands-free recording. A panel rises over the
-  keyboard with a level meter, Cancel and Insert; the panel ends it, and a press on the mic
-  key under it starts nothing.
+  keyboard with the live transcript, a level meter, Cancel and Insert; the panel ends it, and
+  a press on the mic key under it starts nothing.
 - **One finger owns it.** The press is the finger that touched the key; a second finger on
   the key neither latches nor ends it. A touch that slides onto the key from another, or is
   overtaken while over it, commits nothing: a hold key commits only at its own touch-down.
 - **Return is always the keyboard's own key.** Dictation never presses Enter, and an
   utterance with no speech inserts nothing.
 
-While the user speaks, the running hypothesis is drawn inline at the cursor as preedit, the
-path IME composition uses. Nothing reaches the PTY until the user commits; cancel clears the
-preedit.
+While the user speaks, the running hypothesis is drawn in the dictation's own transcript,
+never in the terminal: a program that owns its input line (Claude Code, an editor) neither
+moves nor makes room for text that is not input yet, so text drawn at the cursor would cover
+what is there. In hands-free dictation the transcript fills the top of the panel and grows
+down; during a hold it is a card on the keyboard's top edge, over the quick-access row, growing
+up. Agreed words are drawn in `ink`, the words still free to change in `meta`, and when the
+text outgrows its space the newest lines stay (`transcript-layout.ts`). Nothing reaches the PTY
+until the user commits; cancel discards it.
+
+Insert puts in at once the text the partials have fixed (Decoding, below), and the rest when
+the final decode of the audio after it finishes. Until then the panel, or the card, stays up
+with its buttons busy, so a Return pressed after it leaves follows the whole dictation.
 
 The mic key's states (`checking`, `no-model`, `failed`, `loading`, `idle`, `opening`,
-`listening`, `transcribing`) are the keyboard root's `data-voice` attribute, and the meter is an
-OffscreenCanvas drawn on the main thread. Neither changes text or elements while the terminal
-draws. The panel's arrival and exit are opacity and transform only.
+`listening`, `transcribing`) are the keyboard root's `data-voice` attribute, and the transcript
+and the meter are OffscreenCanvases drawn on the main thread. None of them changes text or
+elements while the terminal draws. The panel's arrival and exit are opacity and transform
+only.
 
 The meter is a scrolling waveform of the capture's peak level. The worklet keeps the loudest
 sample since the meter last read it, and the meter takes it once per frame
 (`takeCaptureLevel`), so no peak between frames is lost. Bars advance every 50 ms of time,
 not every frame, and slide between bars by sub-pixel amounts, so the meter moves at one speed
-on 60 Hz and 120 Hz screens. Heights are on a squared decibel scale from -45 to -3 dBFS:
-speech peaks sit within 20 dB of each other, and a linear scale draws them as a wall.
+on 60 Hz and 120 Hz screens. Heights are on a decibel scale from -54 to -12 dBFS, raised to
+the power 1.5: the microphone is unprocessed, so speech at arm's length peaks around -30 to
+-12 dBFS and a quiet room near -55, and the curve keeps speech peaks, which sit within 20 dB
+of each other, from drawing as a wall of equal bars.
 
 A press before the device has answered whether the models are installed (`checking`) waits
 for the answer with the finger down: models found, it records, latching if the tap already
@@ -53,15 +65,16 @@ channel and the final arrives.
 
 ## Output
 
-A finished dictation is sanitised (C0 and C1 controls stripped, newlines folded to spaces,
-trimmed) and sent one of two ways, chosen by `TERMINAL_MODE_PREDICTION_SAFE`, which the
-daemon grants only inside an authenticated `OSC 133;B` prompt boundary
-(`apps/web/src/voice/voice-text.ts`):
+A dictation is inserted in at most two pieces, the fixed text at the commit and the rest at
+the final; the second starts with the space that joins them. Each piece is sanitised (C0 and
+C1 controls stripped, newlines folded to spaces, trimmed) and sent one of two ways, chosen by
+`TERMINAL_MODE_PREDICTION_SAFE`, which the daemon grants only inside an authenticated
+`OSC 133;B` prompt boundary (`apps/web/src/voice/voice-text.ts`):
 
 | Mode | When | Whisper prompt | Sent as |
 | --- | --- | --- | --- |
-| Command | A shell's line editor is at the cursor | Visible screen text as vocabulary, then shell-style examples | One bracketed `PASTE` record |
-| Prose | Anything else (Claude Code, an editor, a REPL) | None | One `TEXT` record, latched modifiers ignored |
+| Command | A shell's line editor is at the cursor | Visible screen text as vocabulary, then shell-style examples | A bracketed `PASTE` record per piece |
+| Prose | Anything else (Claude Code, an editor, a REPL) | None | A `TEXT` record per piece, latched modifiers ignored |
 
 The style examples are last in the prompt because whisper.cpp keeps a prompt's tail when it
 exceeds `n_text_ctx / 2` tokens: screen vocabulary is what gets cut, never the style. The
@@ -73,8 +86,8 @@ mode of an utterance is fixed when it opens.
 main thread                    AudioWorklet                    voice worker (+ pthreads)
 getUserMedia on press ───────▶ resample to 16 kHz ───────────▶ partial decodes, back to back
                                write PCM channel (SAB)         final decode on commit
-preedit ◀─────────────────────────────────────────── partial ─┤
-inputController.sendDictation ◀───────────────────── final ───┘
+transcript canvas ◀───────────────────────────────── partial ─┤
+inputController.sendDictation ◀── fixed text at commit, rest ─┘
 ```
 
 - **Capture** (`voice-capture-worklet.ts`, `resampler.ts`). A fixed polyphase windowed-sinc
@@ -94,12 +107,21 @@ inputController.sendDictation ◀───────────────�
   and the final decodes all of it.
 - **Decoding** (`voice-decoder.ts`, `voice-worker.ts`). Event-driven: a partial starts when
   the last one finished and the channel holds undecoded audio, so the cadence is the device's
-  own speed. Partials are greedy, single-segment, without timestamps or temperature fallback,
-  and use one thread fewer than the final. Commit or cancel aborts a running decode through
-  whisper.cpp's abort callback, polled between graph nodes. Past 30 s the window slides on
-  Whisper's segment timestamps: every segment but the last is fixed and the window restarts
-  at the end of the last one fixed; a window of one segment fixes it and restarts at its end,
-  as whisper.cpp's own seek does. Fixed segments stay preedit until commit.
+  own speed. Partials are greedy, keep Whisper's segments and their timestamps, have no
+  temperature fallback, and use one thread fewer than the final. Commit or cancel aborts a
+  running decode through whisper.cpp's abort callback, polled between graph nodes.
+- **Local agreement** (`voice-decoder.ts`). The words two consecutive partials agree on, from
+  the start of the window, are agreed (LocalAgreement-2). The leading segments of a partial
+  whose words are all agreed, never its last, become fixed text, and the window restarts
+  where the last of them ends: a segment boundary is where whisper.cpp itself starts its next
+  window. Each later decode reads only the audio after the cut, prompted with the fixed text
+  as Whisper prompts each 30 s window with the last, so a partial costs the phrase being
+  spoken. The final decodes only that tail: a commit waits on the last phrase, and inserts the
+  fixed text before the tail is decoded. Fixed text only grows and is never decoded again.
+  Past 30 s with no agreed segment to cut at, the window slides on the same timestamps:
+  every segment but the last is fixed and the window restarts at the end of the last one
+  fixed; a window of one segment fixes it and restarts at its end, as whisper.cpp's own seek
+  does.
 - **Speech gate** (`voice-decoder.ts`, `shim.c`). Nothing is decoded until Silero VAD finds
   a speech segment (probability 0.5 for at least 250 ms, its defaults). Whisper turns silence
   and breath into words ("you", "So"), and the shipped model's no-speech probability is near
@@ -208,3 +230,18 @@ worklet and voice worker in Chromium, with a MediaStream playing each recording 
 in place of the microphone, and reports word error rate, model load time, partial cadence and
 release-to-text latency. Every candidate recogniser runs behind the same speech gate. Its
 latency is the machine it runs on.
+
+Local agreement against decoding the whole utterance at the commit, on the same 73 utterances
+and the same machine (Insert to the last piece of text, in ms):
+
+| Decoding | Word error rate | p50 | p95 | Max | Utterances 10 s and over, p50 |
+| --- | --- | --- | --- | --- | --- |
+| Whole utterance at the commit | 9.04% | 836 | 2713 | 5634 | 2187 |
+| Segments fixed by agreement | 9.13% | 837 | 1741 | 3095 | 1444 |
+| Words fixed at Silero pauses | 9.57% | 677 | 1795 | 3172 | 1213 |
+
+The error rates differ by about 0.3 points between identical runs. Cutting at Silero's pauses
+by Whisper's word timestamps repeats or drops the word at the cut ("sliding along sliding
+along"), because those timestamps miss the audio by up to a word; cutting at Whisper's own
+segment boundaries does not, and short utterances, which rarely hold two segments, are
+decoded whole as before.

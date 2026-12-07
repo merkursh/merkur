@@ -237,6 +237,10 @@ function report(
   }
   worst.sort((left, right) => right.wer - left.wer);
   const latency = result.clips.map((clip: ReplayClipResult) => clip.releaseToFinalMs);
+  const firstText = result.clips.flatMap((clip) =>
+    clip.releaseToFirstTextMs === null ? [] : [clip.releaseToFirstTextMs],
+  );
+  const shares = result.clips.map((clip) => clip.fixedShare);
   const gaps = result.clips.flatMap((clip) => clip.partialGapsMs);
   const first = result.clips.flatMap((clip) =>
     clip.firstPartialMs === null ? [] : [clip.firstPartialMs],
@@ -252,6 +256,12 @@ function report(
       p95: Math.round(percentile(latency, 0.95)),
       max: Math.round(Math.max(...latency)),
     },
+    releaseToFirstTextMs: {
+      p50: Math.round(percentile(firstText, 0.5)),
+      p95: Math.round(percentile(firstText, 0.95)),
+    },
+    /** Mean share of each transcript inserted by the commit itself. */
+    fixedShare: shares.reduce((sum, share) => sum + share, 0) / Math.max(1, shares.length),
     partialGapMs: {
       p50: Math.round(percentile(gaps, 0.5)),
       p95: Math.round(percentile(gaps, 0.95)),

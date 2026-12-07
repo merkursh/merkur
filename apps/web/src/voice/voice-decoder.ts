@@ -1,6 +1,6 @@
 /**
- * The voice worker's decode loop: partials while the user speaks, one final
- * decode when they commit.
+ * The voice worker's decode loop: partials while the user speaks, and at the
+ * commit one final decode of only the audio no partial has fixed.
  *
  * Event-driven, with no timer anywhere. A partial starts when the previous one
  * has finished and the channel holds audio it has not decoded, so the cadence
@@ -9,13 +9,23 @@
  * partial stops as soon as the utterance is no longer open, and the final
  * starts at once on every thread.
  *
- * A window longer than Whisper's 30 s slides on Whisper's own segment
- * timestamps: the window is decoded with timestamps, every segment but the
- * last becomes fixed text, and the window restarts where the last fixed
- * segment ended. A window of one segment fixes it and restarts at its end, as
+ * Partials settle text by local agreement (LocalAgreement-2): the words two
+ * consecutive passes agree on, from the start of the window, are `agreed`.
+ * Partials keep Whisper's segments, and a segment that is not the pass's last
+ * and whose words are all agreed becomes fixed, its text final, and the window
+ * restarts where it ends: a segment boundary is where Whisper itself would
+ * start its next window, so the audio is cut where the model cuts it. Each
+ * later pass decodes only the audio after the fixed text, conditioned on
+ * it as Whisper conditions a window on the one before, so a partial costs the
+ * phrase being spoken, not the whole dictation; and the final decodes only that
+ * tail, so the commit waits on the last phrase, not on everything said. Fixed
+ * text is still not input: nothing reaches the PTY before the user commits.
+ *
+ * A window longer than Whisper's 30 s, with no agreed segment to cut at, slides
+ * on Whisper's own segment timestamps: every segment but the last becomes
+ * fixed. A window of one segment fixes it and restarts at its end, as
  * whisper.cpp's own seek does, so audio after it is decoded again rather than
- * skipped. Fixed text is still only preedit; nothing reaches the PTY before
- * the user commits.
+ * skipped.
  *
  * Nothing is decoded before Silero VAD has heard speech. Whisper turns silence
  * and breath into words, so an utterance with no speech segment ends with no
@@ -27,7 +37,7 @@
  * the channel (`retainFrom`): the producer never records over it.
  */
 
-import type { TranscribeOptions, TranscribeResult } from '@merkur/whisper-wasm';
+import type { TranscribedSegment, TranscribeOptions, TranscribeResult } from '@merkur/whisper-wasm';
 import {
   type PcmChannel,
   readSamples,
@@ -43,6 +53,7 @@ import {
   waitForChange,
 } from './pcm-channel';
 import { WHISPER_SAMPLE_RATE } from './resampler';
+import type { PartialTranscript } from './voice-worker-protocol';
 
 /** Whisper's encoder window. */
 export const WHISPER_WINDOW_SAMPLES = 30 * WHISPER_SAMPLE_RATE;
@@ -69,8 +80,13 @@ export interface DecoderRuntime {
 }
 
 export interface DecoderSink {
-  partial(utterance: number, text: string): void;
-  final(utterance: number, text: string): void;
+  partial(utterance: number, transcript: PartialTranscript): void;
+  /**
+   * The utterance's transcript is `fixed + tail`. `fixed` extends every
+   * `fixed` the partials reported; `tail` is the final decode of the audio
+   * after it.
+   */
+  final(utterance: number, fixed: string, tail: string): void;
 }
 
 export interface DecoderSettings {
@@ -90,6 +106,8 @@ export interface VoiceDecoder {
 interface UtteranceProgress {
   readonly id: number;
   fixedText: string;
+  /** The last partial's words after the fixed text, for the next pass to agree with. */
+  previousWords: readonly string[];
   /** Absolute sample where the decode window starts. */
   windowStart: number;
   /** What the decoder last published as retained (`retainFrom`). */
@@ -101,6 +119,30 @@ interface UtteranceProgress {
   /** Silero VAD has found a speech segment in this utterance. */
   speechSeen: boolean;
   finished: boolean;
+}
+
+function freshProgress(id: number): UtteranceProgress {
+  return {
+    id,
+    fixedText: '',
+    previousWords: [],
+    windowStart: 0,
+    retained: retainedAtOpen(id),
+    scanned: 0,
+    decodedWritten: 0,
+    speechSeen: false,
+    finished: id === 0,
+  };
+}
+
+/** How many leading words two passes share. */
+function agreedLength(current: readonly string[], previous: readonly string[]): number {
+  let count = 0;
+  while (count < current.length && count < previous.length) {
+    if (current[count] !== previous[count]) break;
+    count += 1;
+  }
+  return count;
 }
 
 export function createVoiceDecoder(
@@ -127,19 +169,15 @@ export function createVoiceDecoder(
       yieldPort.port2.postMessage(0);
     });
   }
-  let progress: UtteranceProgress = {
-    id: 0,
-    fixedText: '',
-    windowStart: 0,
-    retained: retainedAtOpen(0),
-    scanned: 0,
-    decodedWritten: 0,
-    speechSeen: false,
-    finished: true,
-  };
+  let progress = freshProgress(0);
 
-  function promptFor(id: number): string {
-    return prompts.get(id) ?? '';
+  /**
+   * The utterance's prompt, then the text fixed so far: a window after a cut is
+   * conditioned on what was said before it, as Whisper conditions each 30 s
+   * window on the last. whisper.cpp keeps a long prompt's tail, the fixed text.
+   */
+  function promptFor(current: UtteranceProgress): string {
+    return (prompts.get(current.id) ?? '') + current.fixedText;
   }
 
   /**
@@ -207,11 +245,12 @@ export function createVoiceDecoder(
         partial: true,
         segmented: true,
         beamSize: 1,
-        prompt: promptFor(current.id),
+        prompt: promptFor(current),
       },
       abort,
     );
     if (result.kind === 'aborted') return false;
+    current.previousWords = [];
     const { segments } = result;
     const fixedCount = segments.length > 1 ? segments.length - 1 : segments.length;
     let advance = 0;
@@ -246,15 +285,56 @@ export function createVoiceDecoder(
       {
         threads: settings.partialThreads,
         partial: true,
-        segmented: false,
+        segmented: true,
         beamSize: 1,
-        prompt: promptFor(id),
+        prompt: promptFor(current),
       },
       abort,
     );
     if (result.kind === 'aborted') return;
     current.decodedWritten = snapshot.written;
-    sink.partial(id, current.fixedText + result.text);
+    sink.partial(id, agree(current, result.segments, snapshot.written - current.windowStart));
+  }
+
+  /**
+   * LocalAgreement-2 over one pass: the words it shares with the pass before
+   * are agreed. The leading segments whose words are all agreed are fixed, all
+   * but the pass's last segment, and the window restarts where the last of them
+   * ends. A boundary at zero or past the decoded audio cuts nowhere.
+   */
+  function agree(
+    current: UtteranceProgress,
+    segments: readonly TranscribedSegment[],
+    decoded: number,
+  ): PartialTranscript {
+    const texts: string[] = [];
+    const ends: number[] = [];
+    for (const segment of segments) {
+      for (const word of segment.text.split(' ')) if (word.length > 0) texts.push(word);
+      ends.push(texts.length);
+    }
+    const agreed = agreedLength(texts, current.previousWords);
+    let fixedCount = 0;
+    let cut = 0;
+    for (let index = 0; index < segments.length - 1; index += 1) {
+      const end = ends[index] ?? 0;
+      const boundary = segments[index]?.endSample ?? 0;
+      if (end > agreed) break;
+      if (end > fixedCount && boundary > 0 && boundary <= decoded) {
+        fixedCount = end;
+        cut = boundary;
+      }
+    }
+    if (fixedCount > 0) {
+      for (const text of texts.slice(0, fixedCount)) current.fixedText += ` ${text}`;
+      startWindowAt(current, current.windowStart + cut);
+    }
+    current.previousWords = texts.slice(fixedCount);
+    return {
+      fixed: current.fixedText,
+      agreed: texts.slice(fixedCount, agreed).join(' '),
+      tentative: texts.slice(agreed).join(' '),
+    };
   }
 
   function decodeFinal(current: UtteranceProgress, end: number): void {
@@ -264,7 +344,7 @@ export function createVoiceDecoder(
     if (!heardSpeech(current, end, true)) {
       current.finished = true;
       prompts.delete(id);
-      sink.final(id, '');
+      sink.final(id, current.fixedText, '');
       return;
     }
     while (end - current.windowStart > WHISPER_WINDOW_SAMPLES) {
@@ -272,7 +352,8 @@ export function createVoiceDecoder(
     }
     current.finished = true;
     if (end <= current.windowStart) {
-      sink.final(id, current.fixedText);
+      prompts.delete(id);
+      sink.final(id, current.fixedText, '');
       return;
     }
     const result = decode(
@@ -283,13 +364,13 @@ export function createVoiceDecoder(
         partial: false,
         segmented: false,
         beamSize: settings.finalBeamSize,
-        prompt: promptFor(id),
+        prompt: promptFor(current),
       },
       abort,
     );
     if (result.kind === 'aborted') return;
     prompts.delete(id);
-    sink.final(id, current.fixedText + result.text);
+    sink.final(id, current.fixedText, result.text);
   }
 
   return {
@@ -312,16 +393,7 @@ export function createVoiceDecoder(
       while (!stopped) {
         const snapshot = snapshotUtterance(channel);
         if (snapshot.utterance !== progress.id) {
-          progress = {
-            id: snapshot.utterance,
-            fixedText: '',
-            windowStart: 0,
-            retained: retainedAtOpen(snapshot.utterance),
-            scanned: 0,
-            decodedWritten: 0,
-            speechSeen: false,
-            finished: false,
-          };
+          progress = freshProgress(snapshot.utterance);
           runtime.resetSpeech();
         }
         if (snapshot.state === UTTERANCE_CANCELLED) progress.finished = true;

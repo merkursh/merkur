@@ -11,7 +11,11 @@ import {
   type VoiceWorkerPort,
 } from './voice-controller';
 import type { DictationMode } from './voice-text';
-import type { MainToVoiceWorker, VoiceWorkerToMain } from './voice-worker-protocol';
+import type {
+  MainToVoiceWorker,
+  PartialTranscript,
+  VoiceWorkerToMain,
+} from './voice-worker-protocol';
 
 class FakeWorker implements VoiceWorkerPort {
   readonly sent: MainToVoiceWorker[] = [];
@@ -72,7 +76,7 @@ function harness(options: HarnessOptions = {}) {
   const workers: FakeWorker[] = [];
   const graphSent: MainToCapture[] = [];
   const phases: VoicePhase[] = [];
-  const partials: string[] = [];
+  const transcripts: Array<PartialTranscript | null> = [];
   const finals: Array<{ text: string; mode: DictationMode }> = [];
   const failures: VoiceFailure[] = [];
   const media: ReturnType<typeof fakeStream>[] = [];
@@ -125,8 +129,8 @@ function harness(options: HarnessOptions = {}) {
       settings: () => ({ partialThreads: 2, finalThreads: 3, finalBeamSize: 1 }),
     },
     onPhase: (phase) => phases.push(phase),
-    onPartial: (text) => partials.push(text),
-    onFinal: (text, mode) => finals.push({ text, mode }),
+    onTranscript: (transcript) => transcripts.push(transcript),
+    onInsert: (text, mode) => finals.push({ text, mode }),
     onFailure: (failure) => failures.push(failure),
     terminalMode: () => options.mode ?? 0,
     screenText: () => Promise.resolve('README.md'),
@@ -138,7 +142,7 @@ function harness(options: HarnessOptions = {}) {
     workers,
     graphSent,
     phases,
-    partials,
+    transcripts,
     finals,
     failures,
     media,
@@ -266,25 +270,83 @@ describe('voice controller', () => {
     });
   });
 
-  test('partials feed the preedit; a commit stops its own utterance and the final lands once', async () => {
+  test('partials feed the transcript; a commit stops its own utterance and the final lands once', async () => {
     const h = harness();
     const worker = await attachedAndReady(h);
     h.controller.begin();
     await flush();
     const id = lastUtterance(worker);
-    worker.emit({ kind: 'partial', utterance: id, text: ' git sta' });
-    expect(h.partials).toEqual([' git sta']);
+    const partial = { fixed: '', agreed: 'git', tentative: 'sta' };
+    worker.emit({ kind: 'partial', utterance: id, transcript: partial });
+    expect(h.transcripts).toEqual([partial]);
     h.controller.commit();
     expect(h.graphSent.at(-1)).toEqual({ kind: 'stop', utterance: id });
     expect(h.controller.phase()).toBe('transcribing');
-    // A partial that raced the commit no longer reaches the preedit.
-    worker.emit({ kind: 'partial', utterance: id, text: ' git stat' });
+    // Nothing was fixed, so the commit inserts nothing yet.
+    expect(h.finals).toEqual([]);
+    // A partial that raced the commit no longer reaches the transcript.
+    worker.emit({ kind: 'partial', utterance: id, transcript: { ...partial, tentative: 'stat' } });
     h.capture({ kind: 'ended', utterance: id });
     expect(h.media[0]?.track.stopped).toBe(true);
-    worker.emit({ kind: 'final', utterance: id, text: ' git status' });
-    expect(h.finals).toEqual([{ text: ' git status', mode: 'prose' }]);
-    expect(h.partials).toEqual([' git sta', '', '']);
+    worker.emit({ kind: 'final', utterance: id, fixed: '', tail: ' git status' });
+    expect(h.finals).toEqual([{ text: 'git status', mode: 'prose' }]);
+    expect(h.transcripts).toEqual([partial, null]);
     expect(h.controller.phase()).toBe('idle');
+  });
+
+  test('a commit inserts the fixed text at once, and the final only what follows it', async () => {
+    const h = harness();
+    const worker = await attachedAndReady(h);
+    h.controller.begin();
+    await flush();
+    const id = lastUtterance(worker);
+    worker.emit({
+      kind: 'partial',
+      utterance: id,
+      transcript: { fixed: ' Hello there.', agreed: 'How', tentative: 'are' },
+    });
+    h.controller.commit();
+    expect(h.finals).toEqual([{ text: 'Hello there.', mode: 'prose' }]);
+    // The decoder fixed one more sentence before it saw the end; the final
+    // carries it, and nothing is inserted twice.
+    worker.emit({
+      kind: 'final',
+      utterance: id,
+      fixed: ' Hello there. How are you?',
+      tail: ' Fine.',
+    });
+    expect(h.finals).toEqual([
+      { text: 'Hello there.', mode: 'prose' },
+      { text: ' How are you? Fine.', mode: 'prose' },
+    ]);
+    expect(h.controller.phase()).toBe('idle');
+  });
+
+  test('inserted text is sanitized, and nothing heard inserts nothing', async () => {
+    const h = harness({ mode: TERMINAL_MODE_PREDICTION_SAFE });
+    const worker = await attachedAndReady(h);
+    h.controller.begin();
+    await flush();
+    let id = lastUtterance(worker);
+    worker.emit({
+      kind: 'partial',
+      utterance: id,
+      transcript: { fixed: '  \n ', agreed: '', tentative: '' },
+    });
+    h.controller.commit();
+    worker.emit({ kind: 'final', utterance: id, fixed: '  \n ', tail: ' \t' });
+    expect(h.finals).toEqual([]);
+    h.controller.begin();
+    await flush();
+    id = lastUtterance(worker);
+    h.controller.commit();
+    worker.emit({
+      kind: 'final',
+      utterance: id,
+      fixed: '',
+      tail: 'echo hi\r\nrm\u001b[201~ -rf /',
+    });
+    expect(h.finals).toEqual([{ text: 'echo hi rm[201~ -rf /', mode: 'command' }]);
   });
 
   test('a ring that fills ahead of the decoder ends the utterance as a commit would', async () => {
@@ -300,8 +362,8 @@ describe('voice controller', () => {
     // The release that follows changes nothing, and the final lands.
     h.controller.commit();
     expect(h.graphSent.some((message) => message.kind === 'stop')).toBe(false);
-    worker.emit({ kind: 'final', utterance: id, text: ' a long one' });
-    expect(h.finals).toEqual([{ text: ' a long one', mode: 'prose' }]);
+    worker.emit({ kind: 'final', utterance: id, fixed: '', tail: ' a long one' });
+    expect(h.finals).toEqual([{ text: 'a long one', mode: 'prose' }]);
   });
 
   test('a commit before the microphone connects ends the utterance once it does', async () => {
@@ -317,17 +379,17 @@ describe('voice controller', () => {
     expect(h.graphSent.at(-1)).toEqual({ kind: 'stop', utterance: lastUtterance(worker) });
   });
 
-  test('cancel discards the utterance, clears the preedit and closes the microphone', async () => {
+  test('cancel discards the utterance, clears the transcript and closes the microphone', async () => {
     const h = harness();
     const worker = await attachedAndReady(h);
     h.controller.begin();
     await flush();
     const id = lastUtterance(worker);
     h.controller.cancel();
-    expect(h.partials.at(-1)).toBe('');
+    expect(h.transcripts.at(-1)).toBe(null);
     expect(h.media[0]?.track.stopped).toBe(true);
     expect(h.counts.disconnected).toBe(1);
-    worker.emit({ kind: 'final', utterance: id, text: ' too late' });
+    worker.emit({ kind: 'final', utterance: id, fixed: '', tail: ' too late' });
     expect(h.finals).toHaveLength(0);
     expect(h.controller.phase()).toBe('idle');
   });
@@ -390,8 +452,8 @@ describe('voice controller', () => {
     h.loseMicrophone();
     expect(h.failures).toEqual([]);
     expect(h.controller.phase()).toBe('transcribing');
-    worker.emit({ kind: 'final', utterance: lastUtterance(worker), text: ' ls' });
-    expect(h.finals).toEqual([{ text: ' ls', mode: 'prose' }]);
+    worker.emit({ kind: 'final', utterance: lastUtterance(worker), fixed: '', tail: ' ls' });
+    expect(h.finals).toEqual([{ text: 'ls', mode: 'prose' }]);
   });
 
   test('detach cancels, terminates the worker and frees the model', async () => {

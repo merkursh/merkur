@@ -3,6 +3,16 @@
  * here: it is in the shared PCM channel, and text leaves only as these events.
  */
 
+/** A partial hypothesis, split by how settled each part is. */
+export interface PartialTranscript {
+  /** Final text: never decoded again, and inserted as soon as the user commits. */
+  readonly fixed: string;
+  /** Words the last two passes agreed on after the fixed text. */
+  readonly agreed: string;
+  /** The rest of the latest pass, still free to change. */
+  readonly tentative: string;
+}
+
 export interface VoiceWorkerSettings {
   /** Threads for partials; one fewer than the final, so a core stays free for the terminal. */
   readonly partialThreads: number;
@@ -24,6 +34,16 @@ export type MainToVoiceWorker =
 export type VoiceWorkerToMain =
   /** The model is resident and warm. */
   | { readonly kind: 'ready' }
-  | { readonly kind: 'partial'; readonly utterance: number; readonly text: string }
-  | { readonly kind: 'final'; readonly utterance: number; readonly text: string }
+  | {
+      readonly kind: 'partial';
+      readonly utterance: number;
+      readonly transcript: PartialTranscript;
+    }
+  /** The transcript is `fixed + tail`; `fixed` extends every partial's (`DecoderSink`). */
+  | {
+      readonly kind: 'final';
+      readonly utterance: number;
+      readonly fixed: string;
+      readonly tail: string;
+    }
   | { readonly kind: 'failed'; readonly reason: 'model' | 'decode' };

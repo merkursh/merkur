@@ -180,10 +180,7 @@ const TerminalPanel: Component<Props> = (props) => {
                 if (workerClient?.getViewportText(resolve) !== true) resolve('');
               }),
           }),
-        {
-          preedit: (text) => renderPreedit(text, text.length),
-          insert: (text, mode) => inputController?.sendDictation(text, mode),
-        },
+        { insert: (text, mode) => inputController?.sendDictation(text, mode) },
         setVoiceView,
       )
     : null;

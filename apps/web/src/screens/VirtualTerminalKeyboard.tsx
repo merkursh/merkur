@@ -46,7 +46,7 @@ import {
   type VirtualKeyDefinition,
 } from '../terminal/virtual-keyboard';
 import type { Dictation, DictationView } from '../voice/voice-dictation';
-import { VoiceHandsFreePanel, VoiceModelSheet } from './VoiceDictationPanel';
+import { VoiceHandsFreePanel, VoiceHoldTranscript, VoiceModelSheet } from './VoiceDictationPanel';
 
 interface Props {
   readonly visible: boolean;
@@ -370,6 +370,7 @@ const VirtualTerminalKeyboard: Component<Props> = (props) => {
       <div class="relative">
         <div ref={rootEl} data-terminal-custom-keyboard />
         <VoiceHandsFreePanel dictation={props.dictation} view={props.voiceView} />
+        <VoiceHoldTranscript dictation={props.dictation} view={props.voiceView} />
       </div>
       <VoiceModelSheet dictation={props.dictation} view={props.voiceView} />
     </div>

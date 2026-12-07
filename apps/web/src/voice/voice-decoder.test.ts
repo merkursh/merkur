@@ -18,6 +18,7 @@ import {
   WHISPER_MIN_SAMPLES,
   WHISPER_WINDOW_SAMPLES,
 } from './voice-decoder';
+import type { PartialTranscript } from './voice-worker-protocol';
 
 interface Call {
   readonly options: TranscribeOptions;
@@ -71,11 +72,12 @@ function fakeRuntime(script?: Script, speechFrom = 0) {
         last: buffer[options.samples - 1] ?? Number.NaN,
       };
       calls.push(call);
+      const text = ` ${options.partial ? 'partial' : 'final'}:${options.samples}`;
       return (
         script?.(call, buffer, shouldAbort) ?? {
           kind: 'text',
-          text: ` ${options.partial ? 'partial' : 'final'}:${options.samples}`,
-          segments: [],
+          text,
+          segments: options.segmented ? [{ text, endSample: options.samples }] : [],
         }
       );
     },
@@ -90,17 +92,34 @@ function speak(channel: PcmChannel, from: number, count: number): void {
   appendSamples(channel, chunk, count, 0.5);
 }
 
+/** A partial pass's result from its segments, each `[text, endSample]`. */
+function pass(...segments: Array<readonly [string, number]>): TranscribeResult {
+  return {
+    kind: 'text',
+    text: segments.map(([text]) => text).join(''),
+    segments: segments.map(([text, endSample]) => ({ text, endSample })),
+  };
+}
+
 function harness(script?: Script, speechFrom = 0) {
   const channel = createPcmChannel();
   const { runtime, calls, scans } = fakeRuntime(script, speechFrom);
+  const transcripts: PartialTranscript[] = [];
   const partials: string[] = [];
   const finals: Array<{ utterance: number; text: string }> = [];
+  const fixedFinals: string[] = [];
   const decoder = createVoiceDecoder(
     channel,
     runtime,
     {
-      partial: (_utterance, text) => partials.push(text),
-      final: (utterance, text) => finals.push({ utterance, text }),
+      partial: (_utterance, transcript) => {
+        transcripts.push(transcript);
+        partials.push(transcript.tentative);
+      },
+      final: (utterance, fixed, tail) => {
+        fixedFinals.push(fixed);
+        finals.push({ utterance, text: fixed + tail });
+      },
     },
     { partialThreads: 3, finalThreads: 4, finalBeamSize: 5 },
   );
@@ -113,7 +132,18 @@ function harness(script?: Script, speechFrom = 0) {
     openUtterance(channel);
     await running;
   }
-  return { channel, decoder, calls, scans, partials, finals, settle, stop };
+  return {
+    channel,
+    decoder,
+    calls,
+    scans,
+    transcripts,
+    partials,
+    finals,
+    fixedFinals,
+    settle,
+    stop,
+  };
 }
 
 describe('voice decoder', () => {
@@ -127,12 +157,13 @@ describe('voice decoder', () => {
     await h.settle();
     expect(h.calls[0]?.options).toMatchObject({
       partial: true,
+      segmented: true,
       threads: 3,
       beamSize: 1,
       prompt: 'git status\n',
       samples: 8_000,
     });
-    expect(h.partials).toEqual([' partial:8000']);
+    expect(h.partials).toEqual(['partial:8000']);
     await h.stop();
   });
 
@@ -289,7 +320,11 @@ describe('voice decoder', () => {
     const boundary = 12 * WHISPER_SAMPLE_RATE;
     const h = harness((call) =>
       call.options.segmented
-        ? { kind: 'text', text: ' one', segments: [{ text: ' one', endSample: boundary }] }
+        ? {
+            kind: 'text',
+            text: ' one',
+            segments: [{ text: ' one', endSample: boundary }],
+          }
         : undefined,
     );
     const id = openUtterance(h.channel);
@@ -327,6 +362,94 @@ describe('voice decoder', () => {
     // than the 40 s written would not fit a ring counted from the start.
     const more = new Float32Array(35 * WHISPER_SAMPLE_RATE);
     expect(appendSamples(h.channel, more, more.length, 0)).toBe(APPEND_OPEN);
+    await h.stop();
+  });
+
+  test('agreed segments before the last are fixed, and later decodes start where they end', async () => {
+    const passes: TranscribeResult[] = [
+      pass([' Hello there.', 25_000], [' How', 48_000]),
+      pass([' Hello there.', 26_000], [' How are', 64_000]),
+    ];
+    const h = harness((call) => (call.options.partial ? passes.shift() : undefined));
+    const id = openUtterance(h.channel);
+    h.decoder.setPrompt(id, 'style\n');
+    speak(h.channel, 0, 48_000);
+    await h.settle();
+    expect(h.transcripts.at(-1)).toEqual({
+      fixed: '',
+      agreed: '',
+      tentative: 'Hello there. How',
+    });
+    speak(h.channel, 48_000, 16_000);
+    await h.settle();
+    expect(h.transcripts.at(-1)).toEqual({
+      fixed: ' Hello there.',
+      agreed: 'How',
+      tentative: 'are',
+    });
+    speak(h.channel, 64_000, 8_000);
+    await h.settle();
+    // The next pass reads only the audio after the cut, conditioned on the fixed text.
+    const third = h.calls[2];
+    expect(third?.first).toBe(26_000);
+    expect(third?.options.prompt).toBe('style\n Hello there.');
+    endUtterance(h.channel, utteranceId(h.channel));
+    await h.settle();
+    const final = h.calls.at(-1);
+    expect(final?.options).toMatchObject({ partial: false, prompt: 'style\n Hello there.' });
+    expect(final?.first).toBe(26_000);
+    expect(final?.options.samples).toBe(72_000 - 26_000);
+    expect(h.fixedFinals).toEqual([' Hello there.']);
+    expect(h.finals).toEqual([{ utterance: id, text: ` Hello there. final:${72_000 - 26_000}` }]);
+    await h.stop();
+  });
+
+  test('agreement on the last segment alone fixes nothing', async () => {
+    const h = harness((call) => (call.options.partial ? pass([' Hello', 8_000]) : undefined));
+    const id = openUtterance(h.channel);
+    h.decoder.setPrompt(id, '');
+    speak(h.channel, 0, 16_000);
+    await h.settle();
+    speak(h.channel, 16_000, 16_000);
+    await h.settle();
+    expect(h.transcripts.at(-1)).toEqual({ fixed: '', agreed: 'Hello', tentative: '' });
+    endUtterance(h.channel, utteranceId(h.channel));
+    await h.settle();
+    expect(h.calls.at(-1)?.first).toBe(0);
+    expect(h.fixedFinals).toEqual(['']);
+    await h.stop();
+  });
+
+  test('a segment boundary past the decoded audio cuts nowhere', async () => {
+    const beyond = pass([' Hello there.', 50_000], [' How', 60_000]);
+    const h = harness((call) => (call.options.partial ? beyond : undefined));
+    const id = openUtterance(h.channel);
+    h.decoder.setPrompt(id, '');
+    speak(h.channel, 0, 40_000);
+    await h.settle();
+    speak(h.channel, 40_000, 8_000);
+    await h.settle();
+    expect(h.transcripts.at(-1)).toEqual({ fixed: '', agreed: 'Hello there. How', tentative: '' });
+    expect(h.calls.at(-1)?.first).toBe(0);
+    await h.stop();
+  });
+
+  test('a segment the passes disagree on stays in the window', async () => {
+    const passes: TranscribeResult[] = [
+      pass([' A b.', 16_000], [' c', 32_000]),
+      pass([' A x.', 16_000], [' c d', 48_000]),
+    ];
+    const h = harness((call) => (call.options.partial ? passes.shift() : undefined));
+    const id = openUtterance(h.channel);
+    h.decoder.setPrompt(id, '');
+    speak(h.channel, 0, 32_000);
+    await h.settle();
+    speak(h.channel, 32_000, 16_000);
+    await h.settle();
+    expect(h.transcripts.at(-1)).toEqual({ fixed: '', agreed: 'A', tentative: 'x. c d' });
+    endUtterance(h.channel, utteranceId(h.channel));
+    await h.settle();
+    expect(h.calls.at(-1)?.first).toBe(0);
     await h.stop();
   });
 

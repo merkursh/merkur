@@ -24,6 +24,13 @@ the device, and that is enforced, not intended.
   empty: Whisper invents words from silence, and its no-speech probability does not flag it.
   No logprob or energy threshold stands in for the VAD.
 - The output mode comes from `TERMINAL_MODE_PREDICTION_SAFE` alone; no guessing from text.
+- Text is fixed only by local agreement (LocalAgreement-2) on Whisper's own segment
+  boundaries: a segment, not the last of its pass, whose words two consecutive partials agree
+  on. Fixed text only grows; the commit inserts it at once and the final decodes only the
+  audio after it. Re-measure word error rate with `scripts/run-voice-replay.ts` before
+  changing the agreement or the cut.
+- The live transcript is drawn on an OffscreenCanvas in the dictation's own panel or strip,
+  never as terminal preedit and never as DOM text over the terminal.
 - No timers in capture or decoding: utterance end is the committed sample index, partial
   cadence is decode completion, and an abort goes through whisper.cpp's abort callback.
 - The worklet, the PCM channel, the decoder, the worker and the controller are on the

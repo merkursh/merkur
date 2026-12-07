@@ -3,8 +3,9 @@
  * serves it). It runs Merkur's own voice controller, capture worklet and voice
  * worker, with one substitution: the microphone is a MediaStream playing a
  * recorded utterance. The press is `begin()`, the release is `commit()` when
- * the recording ends, and the latency reported is release to final text,
- * through every production piece in between.
+ * the recording ends, and the latencies reported are release to the first
+ * inserted text (what the partials fixed, inserted by the commit itself) and
+ * release to the whole transcript, through every production piece in between.
  */
 
 import { TERMINAL_MODE_PREDICTION_SAFE } from '@merkur/shared';
@@ -39,8 +40,12 @@ export interface ReplayClipResult {
   readonly id: string;
   readonly text: string;
   readonly audioMs: number;
-  /** Release to the final transcript. */
+  /** Release to the first inserted text; null when nothing was inserted. */
+  readonly releaseToFirstTextMs: number | null;
+  /** Release to the whole transcript inserted. */
   readonly releaseToFinalMs: number;
+  /** Share of the transcript's characters inserted by the commit itself. */
+  readonly fixedShare: number;
   readonly partials: number;
   /** Start of the recording to the first non-empty partial; null when none came. */
   readonly firstPartialMs: number | null;
@@ -89,7 +94,7 @@ async function runReplay(config: ReplayConfig): Promise<ReplayModelResult> {
   let failure: string | null = null;
   const waiters: Waiter[] = [];
   let destination: MediaStreamAudioDestinationNode | null = null;
-  let onFinal: ((text: string) => void) | null = null;
+  let inserts: Array<{ readonly at: number; readonly text: string }> = [];
   let partialTimes: number[] = [];
 
   function settle(): void {
@@ -123,11 +128,11 @@ async function runReplay(config: ReplayConfig): Promise<ReplayModelResult> {
       phase = next;
       settle();
     },
-    onPartial(text) {
-      if (text.length > 0) partialTimes.push(performance.now());
+    onTranscript(transcript) {
+      if (transcript !== null) partialTimes.push(performance.now());
     },
-    onFinal(text) {
-      onFinal?.(text);
+    onInsert(text) {
+      inserts.push({ at: performance.now(), text });
     },
     onFailure(reason) {
       failure = reason;
@@ -147,9 +152,7 @@ async function runReplay(config: ReplayConfig): Promise<ReplayModelResult> {
     if (failure !== null) break;
     const buffer = await clipBuffer(playback, id);
     partialTimes = [];
-    const final = new Promise<string>((resolve) => {
-      onFinal = resolve;
-    });
+    inserts = [];
     controller.begin();
     // The stream is silent until the recording starts, as a microphone is
     // before the user speaks; speech starts once audio is arriving.
@@ -168,8 +171,12 @@ async function runReplay(config: ReplayConfig): Promise<ReplayModelResult> {
     }
     const releasedAt = performance.now();
     controller.commit();
-    const text = await Promise.race([final, reach(() => false).then(() => '')]);
+    const atCommit = inserts.map((insert) => insert.text).join('');
+    // Every piece is inserted before the controller rests.
+    await reach((next) => next !== 'transcribing');
     const finalAt = performance.now();
+    const text = inserts.map((insert) => insert.text).join('');
+    const first = inserts[0];
     const gaps: number[] = [];
     for (let index = 1; index < partialTimes.length; index += 1) {
       gaps.push((partialTimes[index] ?? 0) - (partialTimes[index - 1] ?? 0));
@@ -178,7 +185,9 @@ async function runReplay(config: ReplayConfig): Promise<ReplayModelResult> {
       id,
       text,
       audioMs: buffer.duration * 1000,
+      releaseToFirstTextMs: first === undefined ? null : first.at - releasedAt,
       releaseToFinalMs: finalAt - releasedAt,
+      fixedShare: text.length === 0 ? 0 : atCommit.length / text.length,
       partials: partialTimes.length,
       firstPartialMs: partialTimes[0] === undefined ? null : partialTimes[0] - audioStart,
       partialGapsMs: gaps,

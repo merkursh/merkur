@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import type { VoiceController, VoicePhase } from './voice-controller';
 import { type ControllerCallbacks, createDictation, type DictationView } from './voice-dictation';
 import type { DictationMode } from './voice-text';
+import type { PartialTranscript } from './voice-worker-protocol';
 
 /** The finger that presses the key in most tests, and a second one. */
 const FINGER = 1;
@@ -55,10 +56,7 @@ function harness(initial: VoicePhase = 'idle') {
       callbacks = provided;
       return controller;
     },
-    {
-      preedit: (text) => out.push(`preedit:${text}`),
-      insert: (text, mode) => out.push(`${mode}:${text}`),
-    },
+    { insert: (text, mode) => out.push(`${mode}:${text}`) },
     (view) => views.push(view),
   );
 
@@ -68,11 +66,12 @@ function harness(initial: VoicePhase = 'idle') {
     out,
     view: () => dictation.view(),
     set,
+    /** The controller inserts, already clean, then rests. */
     final(text: string, mode: DictationMode = 'prose') {
+      callbacks?.onInsert(text, mode);
       set('idle');
-      callbacks?.onFinal(text, mode);
     },
-    partial: (text: string) => callbacks?.onPartial(text),
+    partial: (transcript: PartialTranscript | null) => callbacks?.onTranscript(transcript),
   };
 }
 
@@ -83,7 +82,7 @@ describe('dictation gesture', () => {
     h.set('listening');
     h.dictation.release(FINGER, 'hold');
     expect(h.calls).toEqual(['begin', 'commit']);
-    h.final(' git status', 'command');
+    h.final('git status', 'command');
     expect(h.out).toEqual(['command:git status']);
     expect(h.view().handsFree).toBe(false);
   });
@@ -105,7 +104,7 @@ describe('dictation gesture', () => {
     h.dictation.insert();
     // Still up while the final decode runs.
     expect(h.view().handsFree).toBe(true);
-    h.final(' Rename the module, please.');
+    h.final('Rename the module, please.');
     expect(h.out).toEqual(['prose:Rename the module, please.']);
     expect(h.view().handsFree).toBe(false);
   });
@@ -132,22 +131,22 @@ describe('dictation gesture', () => {
     expect(h.calls).toEqual(['begin', 'commit']);
   });
 
-  test('nothing heard inserts nothing', () => {
+  test('the transcript is cleaned as the inserted text will be, and its observers hear each change', () => {
     const h = harness();
+    let changes = 0;
+    const stop = h.dictation.observeTranscript(() => {
+      changes += 1;
+    });
     h.dictation.press(FINGER);
-    h.dictation.release(FINGER, 'tap');
-    h.dictation.insert();
-    h.final('  \n ');
-    expect(h.out).toEqual([]);
-  });
-
-  test('the preedit and the insert are sanitized: speech never presses a key', () => {
-    const h = harness();
-    h.dictation.press(FINGER);
-    h.partial(' rm\u001b[201~ -rf');
-    h.dictation.release(FINGER, 'hold');
-    h.final('echo hi\r\nrm -rf /', 'command');
-    expect(h.out).toEqual(['preedit:rm[201~ -rf', 'command:echo hi rm -rf /']);
+    h.partial({ fixed: ' rm\u001b[201~', agreed: '-rf', tentative: '/\r\n' });
+    expect(h.dictation.transcript()).toEqual({ settled: 'rm[201~ -rf', tentative: '/' });
+    h.partial({ fixed: '', agreed: '', tentative: 'ls' });
+    expect(h.dictation.transcript()).toEqual({ settled: '', tentative: 'ls' });
+    h.partial(null);
+    expect(h.dictation.transcript()).toBe(null);
+    stop();
+    h.partial({ fixed: '', agreed: '', tentative: 'cd' });
+    expect(changes).toBe(3);
   });
 
   test('no model on the device: a press offers the download and records nothing', () => {

@@ -124,8 +124,8 @@ async function init(command: Extract<MainToVoiceWorker, { kind: 'init' }>): Prom
       pcmChannelFrom(command.channel),
       runtime,
       {
-        partial: (utterance, text) => post({ kind: 'partial', utterance, text }),
-        final: (utterance, text) => post({ kind: 'final', utterance, text }),
+        partial: (utterance, transcript) => post({ kind: 'partial', utterance, transcript }),
+        final: (utterance, fixed, tail) => post({ kind: 'final', utterance, fixed, tail }),
       },
       settings,
     );

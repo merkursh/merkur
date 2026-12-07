@@ -18,19 +18,28 @@
  * guessing it: with no models it becomes the download offer, with them it
  * starts recording, and a contact that has ended as a tap by then latches.
  *
- * The running hypothesis is the terminal's preedit; nothing reaches the PTY
- * until a commit, and dictation never presses Return: that is the keyboard's
- * own key.
+ * The running hypothesis is shown in the dictation's own transcript (the
+ * hands-free panel, or the strip over the keyboard while a hold lasts), never
+ * in the terminal: a program in the terminal owns its input line and does not
+ * make room for text that is not input yet. Nothing reaches the PTY until a
+ * commit, and dictation never presses Return: that is the keyboard's own key.
  */
 
 import type { KeyboardHoldOutcome } from '@merkur/keyboard';
 import type { VoiceController, VoiceFailure, VoicePhase } from './voice-controller';
 import { type DictationMode, sanitizeDictation } from './voice-text';
+import type { PartialTranscript } from './voice-worker-protocol';
 
 export interface DictationSink {
-  /** Show the running hypothesis at the cursor; empty clears it. */
-  preedit(text: string): void;
   insert(text: string, mode: DictationMode): void;
+}
+
+/** The running hypothesis as the transcript draws it. */
+export interface LiveTranscript {
+  /** Agreed text: the fixed text and the words two passes agreed on. */
+  readonly settled: string;
+  /** The rest of the latest pass, drawn dimmer: it may still change. */
+  readonly tentative: string;
 }
 
 export interface DictationView {
@@ -44,14 +53,18 @@ export interface DictationView {
 
 export interface ControllerCallbacks {
   onPhase(phase: VoicePhase): void;
-  onPartial(text: string): void;
-  onFinal(text: string, mode: DictationMode): void;
+  onTranscript(transcript: PartialTranscript | null): void;
+  onInsert(text: string, mode: DictationMode): void;
   onFailure(failure: VoiceFailure): void;
 }
 
 export interface Dictation {
   readonly controller: VoiceController;
   view(): DictationView;
+  /** The utterance's running hypothesis; null when none is shown. */
+  transcript(): LiveTranscript | null;
+  /** Calls `listener` whenever the transcript changes; returns the unsubscribe. */
+  observeTranscript(listener: () => void): () => void;
   /** The keyboard is visible. */
   attach(): void;
   /** The keyboard hid or the page was hidden: a press still waiting is dropped with the rest. */
@@ -90,6 +103,19 @@ function startable(phase: VoicePhase): boolean {
   return phase === 'loading' || phase === 'idle';
 }
 
+function joinText(head: string, rest: string): string {
+  if (head.length === 0) return rest;
+  return rest.length === 0 ? head : `${head} ${rest}`;
+}
+
+/** What the transcript shows of a partial, cleaned as the inserted text will be. */
+export function liveTranscript(partial: PartialTranscript): LiveTranscript {
+  return {
+    settled: joinText(sanitizeDictation(partial.fixed), sanitizeDictation(partial.agreed)),
+    tentative: sanitizeDictation(partial.tentative),
+  };
+}
+
 /** No contact owns a gesture. */
 const NO_CONTACT = Number.NaN;
 
@@ -105,6 +131,8 @@ export function createDictation(
   let waiting = false;
   /** The waiting press's contact ended as a tap: the recording it starts latches. */
   let latchOnStart = false;
+  let transcript: LiveTranscript | null = null;
+  const transcriptListeners = new Set<() => void>();
 
   function update(next: Partial<DictationView>): void {
     view = { ...view, ...next };
@@ -141,14 +169,12 @@ export function createDictation(
       update(resting ? { phase, handsFree: false } : { phase });
       if (waiting && !undecided(phase)) settleWaiting(phase);
     },
-    onPartial(text) {
-      sink.preedit(sanitizeDictation(text));
+    onTranscript(partial) {
+      transcript = partial === null ? null : liveTranscript(partial);
+      for (const listener of transcriptListeners) listener();
     },
-    onFinal(text, mode) {
-      const clean = sanitizeDictation(text);
-      // Nothing heard is nothing inserted.
-      if (clean.length === 0) return;
-      sink.insert(clean, mode);
+    onInsert(text, mode) {
+      sink.insert(text, mode);
     },
     onFailure(failure) {
       update({ failure });
@@ -169,6 +195,11 @@ export function createDictation(
   return {
     controller,
     view: () => view,
+    transcript: () => transcript,
+    observeTranscript(listener) {
+      transcriptListeners.add(listener);
+      return () => transcriptListeners.delete(listener);
+    },
 
     attach() {
       controller.attach();
@@ -232,6 +263,7 @@ export function createDictation(
     destroy() {
       forgetPress();
       controller.destroy();
+      transcriptListeners.clear();
     },
   };
 }

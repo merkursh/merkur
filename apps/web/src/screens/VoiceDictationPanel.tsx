@@ -1,3 +1,4 @@
+import { COLORS, UI_STACK } from '@merkur/quicksilver/tokens';
 import { VOICE_MODELS_BYTES } from '@merkur/whisper-wasm/model';
 import { animate } from 'motion';
 import {
@@ -18,6 +19,7 @@ import { ariaBool } from '../lib/aria';
 import { fadeTransition, hintMotion, NAV_SPRING, springTransition } from '../lib/motion';
 import { createOwnedAnimationFrame } from '../lib/owned-scheduled-callback';
 import { type Answer, createSubmission, DONE, refused } from '../lib/submission';
+import { layoutTranscript } from '../voice/transcript-layout';
 import type { VoiceFailure } from '../voice/voice-controller';
 import type { Dictation, DictationView } from '../voice/voice-dictation';
 import {
@@ -40,12 +42,18 @@ const METER_BAR_SHARE = 0.5;
 /** The tallest bar in CSS px: a waveform, not a wall. */
 const METER_MAX_PX = 64;
 /**
- * dBFS drawn as the smallest and the tallest bar, on a squared scale: speech
- * peaks sit within 20 dB of each other, and a linear scale draws them as a
- * wall of near-equal bars.
+ * dBFS drawn as the smallest and the tallest bar. The microphone is
+ * unprocessed (no automatic gain), so speech at arm's length peaks around
+ * -30 to -12 dBFS and a quiet room near -55: the ceiling is where speaking up
+ * fills the meter, the floor just above the room.
  */
-const METER_FLOOR_DB = -45;
-const METER_CEILING_DB = -3;
+const METER_FLOOR_DB = -54;
+const METER_CEILING_DB = -12;
+/**
+ * The scale's curve over that range: above 1 it keeps speech peaks, which sit
+ * within 20 dB of each other, from drawing as a wall of near-equal bars.
+ */
+const METER_CURVE = 1.5;
 /** Bars over which the older edge fades out, and the newer edge fades in. */
 const METER_FADE_OUT_BARS = 6;
 const METER_FADE_IN_BARS = 1.5;
@@ -56,14 +64,169 @@ const PANEL_BUTTON =
 /** How far the panel rises as it arrives over the keyboard, in CSS px. */
 const PANEL_RISE_PX = 8;
 
+const TRANSCRIPT_FONT = `400 16px ${UI_STACK}`;
+const TRANSCRIPT_LINE_PX = 22;
+const TRANSCRIPT_PAD_PX = 12;
+/** What the transcript shows before the first words. */
+const TRANSCRIPT_WAITING = 'Listening…';
+
 /**
- * Hands-free dictation's controls, over the keyboard while a tapped dictation
- * runs: the level meter, Cancel and Insert. Mounted with the keyboard and
- * shown by attribute; the meter is an OffscreenCanvas drawn on the main
- * thread, so nothing here changes text or elements while the terminal draws
- * (docs/performance.md). It rises in on a spring and fades out, opacity and
- * transform only; while it leaves it is inert, so the keys under it take the
- * next press at once.
+ * The live transcript of the utterance: settled words in ink, the words still
+ * free to change in `meta`. Drawn on an OffscreenCanvas on the main thread, a
+ * frame per change at most, so nothing over the terminal changes text while it
+ * draws (docs/performance.md); the inserted text is what a screen reader
+ * hears.
+ *
+ * `top` fills the canvas from its top edge and grows down (the hands-free
+ * panel); `bottom` is a card on the canvas's bottom edge that grows up (the
+ * strip over the keyboard while a hold lasts). Either keeps the newest lines
+ * when the text outgrows it.
+ */
+const VoiceTranscript: Component<{
+  readonly dictation: Dictation;
+  readonly shown: Accessor<boolean>;
+  readonly anchor: 'top' | 'bottom';
+  readonly class: string;
+}> = (props) => {
+  let canvasEl!: HTMLCanvasElement;
+  let target: { surface: OffscreenCanvas; ctx: OffscreenCanvasRenderingContext2D } | null = null;
+  let unobserve: (() => void) | null = null;
+  /** The canvas is measured on the first frame after it shows, once its layout has settled. */
+  let measured = false;
+  let cssWidth = 0;
+  let cssHeight = 0;
+  const [mounted, setMounted] = createSignal(false);
+  const frame = createOwnedAnimationFrame(
+    (callback) => requestAnimationFrame(callback),
+    (handle) => cancelAnimationFrame(handle),
+  );
+  onSettled(() => {
+    setMounted(true);
+    return () => {
+      frame.cancel();
+      unobserve?.();
+    };
+  });
+
+  function schedule(): void {
+    if (!frame.isArmed()) frame.arm(paint);
+  }
+
+  createEffect(
+    () => mounted() && props.shown(),
+    (visible) => {
+      unobserve?.();
+      unobserve = null;
+      if (!visible) {
+        frame.cancel();
+        return;
+      }
+      if (target === null) {
+        const surface = canvasEl.transferControlToOffscreen();
+        const ctx = surface.getContext('2d');
+        if (ctx === null) return;
+        target = { surface, ctx };
+        // A canvas never asks for a font to load; draw again once it has.
+        void document.fonts.load(TRANSCRIPT_FONT).then(schedule, schedule);
+      }
+      measured = false;
+      unobserve = props.dictation.observeTranscript(schedule);
+      schedule();
+    },
+  );
+
+  function paint(): void {
+    if (target === null) return;
+    const { surface, ctx } = target;
+    if (!measured) {
+      const ratio = window.devicePixelRatio || 1;
+      cssWidth = canvasEl.clientWidth;
+      cssHeight = canvasEl.clientHeight;
+      surface.width = Math.max(1, Math.round(cssWidth * ratio));
+      surface.height = Math.max(1, Math.round(cssHeight * ratio));
+      ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+      measured = true;
+    }
+    ctx.clearRect(0, 0, cssWidth, cssHeight);
+    ctx.font = TRANSCRIPT_FONT;
+    ctx.textBaseline = 'middle';
+    const transcript = props.dictation.transcript();
+    const settled = transcript?.settled ?? '';
+    const tentative = transcript?.tentative ?? '';
+    const waiting = settled.length === 0 && tentative.length === 0;
+    const lines = layoutTranscript(
+      settled,
+      waiting ? TRANSCRIPT_WAITING : tentative,
+      cssWidth - 2 * TRANSCRIPT_PAD_PX,
+      (text) => ctx.measureText(text).width,
+    );
+    const rows = Math.max(1, Math.floor((cssHeight - 2 * TRANSCRIPT_PAD_PX) / TRANSCRIPT_LINE_PX));
+    const visible = lines.slice(-rows);
+    let top = 0;
+    if (props.anchor === 'bottom') {
+      const card = visible.length * TRANSCRIPT_LINE_PX + 2 * TRANSCRIPT_PAD_PX;
+      top = cssHeight - card;
+      ctx.beginPath();
+      ctx.roundRect(0, top, cssWidth, card + TRANSCRIPT_PAD_PX, TRANSCRIPT_PAD_PX);
+      ctx.fillStyle = COLORS.panel;
+      ctx.fill();
+      ctx.strokeStyle = COLORS.line2;
+      ctx.stroke();
+    }
+    for (const [index, line] of visible.entries()) {
+      const y = top + TRANSCRIPT_PAD_PX + (index + 0.5) * TRANSCRIPT_LINE_PX;
+      for (const run of line) {
+        ctx.fillStyle = run.tentative ? COLORS.meta : COLORS.ink;
+        ctx.fillText(run.text, TRANSCRIPT_PAD_PX + run.x, y);
+      }
+    }
+  }
+
+  return <canvas ref={canvasEl} class={props.class} />;
+};
+
+/**
+ * The transcript while a hold lasts, and after the lift until the rest is
+ * inserted: a card on the keyboard's top edge, over the quick-access row and
+ * the terminal, taking no pointer. Shown by attribute.
+ */
+export const VoiceHoldTranscript: Component<{
+  readonly dictation: Dictation;
+  readonly view: Accessor<DictationView>;
+}> = (props) => {
+  const shown = (): boolean => {
+    const { phase, handsFree } = props.view();
+    if (handsFree) return false;
+    return phase === 'opening' || phase === 'listening' || phase === 'transcribing';
+  };
+  return (
+    <div
+      hidden={!shown()}
+      data-voice-hold-transcript
+      class="pointer-events-none absolute inset-x-0 bottom-full z-1 h-[112px]"
+    >
+      <VoiceTranscript
+        dictation={props.dictation}
+        shown={shown}
+        anchor="bottom"
+        class="block h-full w-full"
+      />
+    </div>
+  );
+};
+
+/**
+ * Hands-free dictation, over the keyboard while a tapped dictation runs: the
+ * live transcript, the level meter, Cancel and Insert. Mounted with the
+ * keyboard and shown by attribute; the transcript and the meter are
+ * OffscreenCanvases drawn on the main thread, so nothing here changes text or
+ * elements while the terminal draws (docs/performance.md). It rises in on a
+ * spring and fades out, opacity and transform only; while it leaves it is
+ * inert, so the keys under it take the next press at once.
+ *
+ * Insert puts the fixed text in at once and the panel stays up, Cancel and
+ * Insert busy, until the rest has been decoded and inserted: a Return pressed
+ * after the panel leaves always follows the whole dictation.
  */
 export const VoiceHandsFreePanel: Component<{
   readonly dictation: Dictation;
@@ -213,7 +376,7 @@ export const VoiceHandsFreePanel: Component<{
       1,
       Math.max(0, (db - METER_FLOOR_DB) / (METER_CEILING_DB - METER_FLOOR_DB)),
     );
-    const fraction = linear * linear;
+    const fraction = linear ** METER_CURVE;
     const width = pitch * METER_BAR_SHARE;
     const tallest = Math.min(cssHeight, METER_MAX_PX);
     const height = width + fraction * (tallest - width);
@@ -234,14 +397,26 @@ export const VoiceHandsFreePanel: Component<{
       data-voice-panel
       class="absolute inset-0 z-1 m-0 min-w-0 border-0 p-0"
     >
-      <div class="flex h-full flex-col gap-3 bg-sunken px-3 pt-3 pb-[max(12px,env(safe-area-inset-bottom))]">
-        <canvas ref={canvasEl} class="min-h-0 w-full flex-1 text-accentink" />
+      <div class="flex h-full flex-col gap-2 bg-sunken px-3 pb-[max(12px,env(safe-area-inset-bottom))]">
+        {/* Full bleed: the transcript's own padding lines its text up with the buttons. */}
+        <VoiceTranscript
+          dictation={props.dictation}
+          shown={shown}
+          anchor="top"
+          class="-mx-3 block min-h-0 flex-1"
+        />
+        <canvas ref={canvasEl} class="h-12 w-full shrink-0 text-accentink" />
         <div class="flex gap-2">
           <button
             type="button"
+            aria-disabled={ariaBool(transcribing())}
+            aria-busy={ariaBool(transcribing())}
             class={`${PANEL_BUTTON} border-line2 bg-raised text-ink`}
             onPointerDown={(event) => event.preventDefault()}
-            onClick={() => props.dictation.cancel()}
+            onClick={() => {
+              // The fixed text is already in: the rest follows it.
+              if (!transcribing()) props.dictation.cancel();
+            }}
           >
             Cancel
           </button>
