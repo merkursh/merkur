@@ -18,11 +18,17 @@ filtering.
 
 | Job | What it proves |
 | --- | --- |
-| `artifacts`, `artifacts-macos` | Build the WebAssembly packages (`//tools/bazel/wasm:sync`) and the native programs the browser suites run (`//tools/bazel/native:sync`, release profile) into the remote cache on Linux and Apple Silicon macOS, with the commands every consumer runs, so each consumer's build, a workstation's included, is a cache hit. |
+| `artifacts` | Build the WebAssembly packages (`//tools/bazel/wasm:sync`) and the native programs the browser suites run (`//tools/bazel/native:sync`, release profile) into the remote cache on Linux, with the commands every consumer runs, so each consumer's build is a cache hit. |
 | `test` | [`ci-test.yml`](../.github/workflows/ci-test.yml), which Extended CI also runs nightly: `bazel test //...` on Linux and Apple Silicon macOS, where it runs as two jobs on complementary halves (`macos-dataplane`: the dataplane's and the simulator's tests, tagged `dataplane`, `--test_tag_filters=dataplane`; `macos`: `--test_tag_filters=-dataplane`), since a dataplane commit's macOS tests wait on one runner's three cores: every Rust, WebAssembly and Bun test, Clippy's ratchet (`//:rust_lint`), and the static gates (`//:static_gates`: `check:types`, `check:lint`, `check:latency-boundaries`, `check:ui`, `check:span-lifetimes`, `check:span-attributes`, `check:dead`, `check:ratchet` against `fallow-baselines/`, `check:slop` against its baseline, `check:docs`, and `check:bazel-sources`). The dataplane's real-helper tests take the image helper their test target builds; the browser tests launch Bazel's pinned Chromium, Firefox and WebKit, whose Linux system libraries the job installs. Each job keeps Bazel's profile of the run as an artifact (`bazel-profile-<job>-<run id>`), which the `bazel-*` profile queries read. |
 | `workflow` | The Python CI tests, ShellCheck over `scripts/ci/*.sh`, and Actionlint over the workflows. |
 | `integration` | Three runners: Dragonfly compatibility with the hermetic account flows, calibrated carrier rebind, and handshake reorder, each against a real edge and daemon. |
 | `transport` | Six isolated runners partition the complete functional transport inventory at test level, each using one browser worker. |
+
+The same artifacts for Apple Silicon macOS, which a workstation's `bun run build:native` and
+`bun run build:wasm` read from the remote cache, are built by their own workflow on every push
+to `main` ([`artifacts-macos.yml`](../.github/workflows/artifacts-macos.yml)). Nothing in CI or a
+release consumes them, so a macOS runner GitHub cannot provide delays only the cache, never
+`CI required` or a release.
 
 Browser checks on Linux run under a virtual X display with SwiftShader, so WebGPU rendering
 and pixel assertions are real. Hardware latency benchmarks are not part of CI: shared

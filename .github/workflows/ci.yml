@@ -18,13 +18,6 @@ jobs:
   artifacts:
     uses: ./.github/workflows/ci-artifacts.yml
     secrets: inherit
-  # The same artifacts for Apple Silicon, beside the macOS tests rather than inside them: a
-  # workstation's `bun run build:native` and `bun run build:wasm` read them from the remote cache.
-  artifacts-macos:
-    uses: ./.github/workflows/ci-artifacts.yml
-    with:
-      runs-on: macos-26
-    secrets: inherit
   # Every unit test and static gate, on Linux and on macOS's two halves (`ci-test.yml`).
   test:
     uses: ./.github/workflows/ci-test.yml
@@ -190,7 +183,7 @@ jobs:
   required:
     name: CI required
     if: always()
-    needs: [artifacts, artifacts-macos, test, workflow, tamarin, integration, transport]
+    needs: [artifacts, test, workflow, tamarin, integration, transport]
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:

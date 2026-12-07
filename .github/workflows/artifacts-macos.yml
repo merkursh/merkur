@@ -1,0 +1,23 @@
+name: Apple Silicon artifacts
+
+# CI's artifacts for Apple Silicon, in the remote cache a workstation's `bun run build:native`
+# and `bun run build:wasm` read. No release or CI result consumes them, so a macOS runner GitHub
+# cannot provide holds up nothing but the cache.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: artifacts-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  artifacts-macos:
+    uses: ./.github/workflows/ci-artifacts.yml
+    with:
+      runs-on: macos-26
+    secrets: inherit
