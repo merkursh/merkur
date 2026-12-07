@@ -11,7 +11,6 @@ import {
   readFileSync,
   renameSync,
   rmSync,
-  symlinkSync,
   writeFileSync,
   writeSync,
 } from 'node:fs';
@@ -85,45 +84,6 @@ export function publishWebArtifact(staging: string, directory: string, input: st
   return verifyWebArtifact(directory, input);
 }
 
-/**
- * Voice input's pinned models, as the release build takes them (`deployment_files` in
- * `tools/bazel/release/BUILD.bazel`): Bazel's `http_file` pins, which CI fetches once through
- * the remote downloader and Bazel checks against their SHA-256. Without them the web build would
- * fetch each model from its upstream host on every build.
- */
-const VOICE_MODEL_LABELS = ['@voice_model//file', '@voice_vad_model//file'];
-
-/** One directory holding every voice model, for the web build's `MERKUR_VOICE_MODEL_DIR`. */
-async function voiceModelDirectory(
-  root: string,
-  directory: string,
-  signal?: AbortSignal,
-): Promise<string> {
-  const log = path.join(path.dirname(directory), 'voice-models.log');
-  const built = await runLoggedCommand(
-    root,
-    ['bazel', 'build', ...VOICE_MODEL_LABELS],
-    log,
-    process.env,
-    signal,
-  );
-  if (built !== 0) throw new Error(`Voice models failed to build: ${log}`);
-  const executionRoot = (await bazelOutput(root, ['info', 'execution_root'], signal)).trim();
-  // One query expression: cquery takes a single one, so the labels are its union.
-  const files = (
-    await bazelOutput(root, ['cquery', '--output=files', VOICE_MODEL_LABELS.join(' + ')], signal)
-  )
-    .split('\n')
-    .filter((line) => line !== '');
-  if (files.length !== VOICE_MODEL_LABELS.length)
-    throw new Error(`Voice models resolved to ${files.length} files`);
-  mkdirSync(directory);
-  for (const file of files) {
-    symlinkSync(path.join(executionRoot, file), path.join(directory, path.basename(file)));
-  }
-  return directory;
-}
-
 /** Builds persist across plans; every server still owns fresh mutable state. */
 export async function prepareE2EWebArtifact(
   root: string,
@@ -147,8 +107,6 @@ export async function prepareE2EWebArtifact(
     environment[key] = process.env[key];
   environment.VITE_MERKUR_OPAQUE_SERVER_PUBLIC_KEY = E2E_OPAQUE_PUBLIC_KEY;
   environment.VITE_FORCE_EDGE = forceEdge ? '1' : '0';
-  const voiceModels = await voiceModelDirectory(root, path.join(staging, 'voice-models'), signal);
-  environment.MERKUR_VOICE_MODEL_DIR = voiceModels;
   const code = await runLoggedCommand(
     root,
     ['bun', 'run', '--cwd', 'apps/web', 'build', '--outDir', dist],
@@ -157,7 +115,6 @@ export async function prepareE2EWebArtifact(
     signal,
   );
   if (code !== 0) throw new Error(`E2E web build failed: ${staging}`);
-  rmSync(voiceModels, { recursive: true });
   if (webArtifactInput(root, forceEdge) !== input)
     throw new Error('Web build inputs changed during compilation');
   const files = treeFiles(dist, '.');
@@ -170,30 +127,6 @@ export async function prepareE2EWebArtifact(
   const published = publishWebArtifact(staging, directory, input);
   process.stdout.write(`[artifact built] ${directory}/web\n`);
   return published;
-}
-
-/** Runs Bazel in `root` and returns its standard output. */
-async function bazelOutput(
-  root: string,
-  args: readonly string[],
-  signal?: AbortSignal,
-): Promise<string> {
-  signal?.throwIfAborted();
-  const child = spawn('bazel', args, {
-    cwd: root,
-    stdio: ['ignore', 'pipe', 'inherit'],
-    signal,
-  });
-  let output = '';
-  child.stdout.on('data', (data: Buffer) => {
-    output += data.toString('utf8');
-  });
-  const code = await new Promise<number>((resolve, reject) => {
-    child.once('error', reject);
-    child.once('close', (exitCode) => resolve(exitCode ?? 1));
-  });
-  if (code !== 0) throw new Error(`bazel ${args.join(' ')} exited with ${code}`);
-  return output;
 }
 
 /**

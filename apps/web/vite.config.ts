@@ -1,15 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import {
-  createReadStream,
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
-import { homedir } from 'node:os';
+import { createReadStream, existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { inlineStylesheet, quicksilverFonts } from '@merkur/quicksilver/vite';
 import solid from '@solidjs/vite-plugin';
@@ -102,35 +92,23 @@ function legalPageRoutes(): Plugin {
 /**
  * The voice models, served by the app at `voiceModelPath` and never by a third
  * party: the browser's download is same-origin and verified against the same
- * digests. The build fetches each pinned upstream file once into a cache
- * outside the repository, checks its SHA-256 every time it is used, and emits
- * it under `models/` (outside the service-worker shell); the dev server
- * streams it.
+ * digests. The build reads each from Bazel's `http_file` pin, which
+ * `bun run build:wasm` installs in `packages/whisper-wasm/models` and the
+ * release build hands over as `MERKUR_VOICE_MODEL_DIR`. It checks the SHA-256
+ * every time and emits the file under `models/` (outside the service-worker
+ * shell); the dev server streams it. Nothing here downloads.
  */
-async function verifiedVoiceModel(model: VoiceModel): Promise<string> {
+function verifiedVoiceModel(model: VoiceModel): string {
   const directory =
-    process.env.MERKUR_VOICE_MODEL_DIR ?? join(homedir(), '.cache', 'merkur-voice-models');
+    process.env.MERKUR_VOICE_MODEL_DIR ?? resolve(__dirname, '../../packages/whisper-wasm/models');
   const target = join(directory, model.file);
-  if (existsSync(target)) {
-    const digest = createHash('sha256').update(readFileSync(target)).digest('hex');
-    if (digest === model.sha256) return target;
-    rmSync(target);
+  if (!existsSync(target)) {
+    throw new Error(`voice model ${model.file} is not in ${directory}: run bun run build:wasm`);
   }
-  mkdirSync(directory, { recursive: true });
-  const response = await fetch(model.upstream);
-  if (!response.ok) {
-    throw new Error(`voice model download failed: ${response.status} ${model.upstream}`);
-  }
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  const digest = createHash('sha256').update(bytes).digest('hex');
-  if (bytes.byteLength !== model.bytes || digest !== model.sha256) {
+  const digest = createHash('sha256').update(readFileSync(target)).digest('hex');
+  if (digest !== model.sha256) {
     throw new Error(`voice model digest mismatch: got ${digest}, pinned ${model.sha256}`);
   }
-  const partial = `${target}.partial`;
-  // Only the pinned file reaches the disk: its length and SHA-256 matched above.
-  // codeql[js/http-to-file-access]
-  writeFileSync(partial, bytes);
-  renameSync(partial, target);
   return target;
 }
 
@@ -168,21 +146,26 @@ function voiceModel(): Plugin {
           next();
           return;
         }
-        verifiedVoiceModel(model).then((file) => {
-          response.setHeader('Content-Type', 'application/octet-stream');
-          response.setHeader('Content-Length', String(model.bytes));
-          response.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
-          createReadStream(file).pipe(response);
-        }, next);
+        let file: string;
+        try {
+          file = verifiedVoiceModel(model);
+        } catch (error) {
+          next(error);
+          return;
+        }
+        response.setHeader('Content-Type', 'application/octet-stream');
+        response.setHeader('Content-Length', String(model.bytes));
+        response.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+        createReadStream(file).pipe(response);
       });
     },
     // Worker bundles take `worker.plugins`, not these, so this emits once.
-    async generateBundle() {
+    generateBundle() {
       for (const model of VOICE_MODELS) {
         this.emitFile({
           type: 'asset',
           fileName: voiceModelPath(model).slice(1),
-          source: readFileSync(await verifiedVoiceModel(model)),
+          source: readFileSync(verifiedVoiceModel(model)),
         });
       }
     },

@@ -17,7 +17,9 @@
  *   Merkur's own modules as Bun resolves them, and from there each package's installed
  *   dependencies. A package the bundler then drops as unused is still listed.
  * - A WebAssembly package a bundle imports brings the crates its own workspace
- *   (`tools/bazel/wasm/<package>`) resolves for `wasm32-unknown-unknown`.
+ *   (`tools/bazel/wasm/<package>`) resolves for `wasm32-unknown-unknown`. One built from C, with
+ *   no Cargo workspace there, brings the `http_archive` sources its `BUILD.bazel` names, at the
+ *   commit and SHA-256 `MODULE.bazel` pins, and the Emscripten release it pins as `emsdk`.
  * - Bun, which a compiled executable embeds, and the Rust standard library are components at
  *   the releases `.bun-version` and `rust-toolchain.toml` pin.
  *
@@ -339,6 +341,32 @@ function readManifest(directory: string) {
   );
 }
 
+const Exports = Schema.Struct({ exports: Schema.Record(Schema.String, Schema.String) });
+
+/**
+ * Where a workspace package exports `specifier` to, for one Bun cannot resolve because its target
+ * is a generated WebAssembly package not built here: its manifest's `exports`, read directly.
+ */
+function exportedPath(specifier: string, directory: string): string | undefined {
+  const match = /^(@[a-z0-9-]+\/[a-z0-9-]+)(\/[^?]+)?$/.exec(specifier);
+  if (match === null) return undefined;
+  const [, name = '', subpath = ''] = match;
+  let main: string;
+  try {
+    main = Bun.resolveSync(name, directory);
+  } catch (error) {
+    if (!(error instanceof ResolveMessage)) throw error;
+    return undefined;
+  }
+  const owner = packageDirectory(realpathSync(main));
+  const { exports } = Schema.decodeUnknownSync(Exports)(
+    JSON.parse(readFileSync(path.join(owner, 'package.json'), 'utf8')),
+    { onExcessProperty: 'ignore' },
+  );
+  const target = exports[`.${subpath}`];
+  return target === undefined ? undefined : path.join(owner, target);
+}
+
 /** The installed package that owns `file`: the nearest manifest above it that names a release. */
 function packageDirectory(file: string): string {
   for (let directory = path.dirname(file); ; directory = path.dirname(directory)) {
@@ -448,6 +476,11 @@ function importedPackages(entries: readonly string[], root: string): Imports {
         if (path.isAbsolute(target)) pending.push(...place(target));
       } catch (error) {
         if (!(error instanceof ResolveMessage)) throw error;
+        const exported = exportedPath(specifier, directory);
+        if (exported !== undefined && WASM_PACKAGE.test(within(exported))) {
+          pending.push(...place(exported));
+          continue;
+        }
         errors.push(`${within(file)}: ${named} names nothing`);
       }
     }
@@ -628,6 +661,72 @@ function rustStandardLibrary(): Closure {
   );
 }
 
+/** `MODULE.bazel`'s `http_archive` pins, by repository name. */
+function httpArchives(): Map<string, { url: string; sha256: string; buildFile: string }> {
+  const module = readFileSync(path.join(ROOT, 'MODULE.bazel'), 'utf8');
+  const archives = new Map<string, { url: string; sha256: string; buildFile: string }>();
+  for (const [, body = ''] of module.matchAll(/^http_archive\(\n([\s\S]*?)^\)/gm)) {
+    const field = (key: string) => new RegExp(`^\\s*${key} = \\[?"([^"]+)"`, 'm').exec(body)?.[1];
+    const name = field('name');
+    const url = field('urls');
+    const sha256 = field('sha256');
+    const buildFile = field('build_file');
+    if (name === undefined || url === undefined || sha256 === undefined || buildFile === undefined)
+      continue;
+    archives.set(name, { url, sha256, buildFile });
+  }
+  return archives;
+}
+
+const GITHUB_ARCHIVE =
+  /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/archive\/([0-9a-f]{40})\.tar\.gz$/;
+/** The line an archive's build file states its upstream licence on, as an SPDX expression. */
+const UPSTREAM_LICENCE = /^# Upstream licence \(scripts\/generate-sbom\.ts\): (.+)$/m;
+
+/**
+ * A WebAssembly package Emscripten compiles from C: the source archives its `BUILD.bazel` names,
+ * as `MODULE.bazel` pins them, and the Emscripten release, whose runtime the module links.
+ */
+function emscriptenPackage(workspace: string): Closure {
+  const build = readFileSync(path.join(ROOT, workspace, 'BUILD.bazel'), 'utf8');
+  const archives = httpArchives();
+  const libraries: Library[] = [];
+  for (const repository of new Set([...build.matchAll(/@([a-z0-9_]+)\/\//g)].map((m) => m[1]))) {
+    const archive = repository === undefined ? undefined : archives.get(repository);
+    if (archive === undefined) continue;
+    const github = GITHUB_ARCHIVE.exec(archive.url);
+    if (github === null) throw new Error(`${repository} is not a GitHub commit archive`);
+    const [, owner = '', name = '', commit = ''] = github;
+    const buildFile = archive.buildFile.replace(/^\/\//, '').replace(':', '/');
+    const license = UPSTREAM_LICENCE.exec(readFileSync(path.join(ROOT, buildFile), 'utf8'))?.[1];
+    if (license === undefined) throw new Error(`${buildFile} states no upstream licence`);
+    libraries.push({
+      purl: `pkg:github/${owner}/${name}@${commit}`,
+      name,
+      version: commit,
+      license,
+      hash: { alg: 'SHA-256', content: archive.sha256 },
+      vendored: null,
+      buildOnly: false,
+      dependsOn: [],
+    });
+  }
+  if (libraries.length === 0) throw new Error(`${workspace} names no pinned source archive`);
+  const version = /^bazel_dep\(name = "emsdk", version = "([^"]+)"\)$/m.exec(
+    readFileSync(path.join(ROOT, 'MODULE.bazel'), 'utf8'),
+  )?.[1];
+  if (version === undefined) throw new Error('MODULE.bazel pins no Emscripten');
+  return merge([
+    { direct: libraries.map((library) => library.purl), libraries },
+    runtime(
+      `pkg:github/emscripten-core/emscripten@${version}`,
+      'emscripten',
+      version,
+      'MIT OR NCSA',
+    ),
+  ]);
+}
+
 // ---------------------------------------------------------------------------------------------
 // Assets
 // ---------------------------------------------------------------------------------------------
@@ -640,15 +739,22 @@ function rustProgram(root: string, triple: string): Closure {
   return merge([rustClosure(metadata, checksums, [root]), rustStandardLibrary()]);
 }
 
-/** A bundle's packages, and the crates of every WebAssembly package it imports. */
+/** A bundle's packages, and what every WebAssembly package it imports is built from. */
 function javascriptBundle(entries: readonly string[]): Closure {
   const { installed, wasm } = importedPackages(entries, ROOT);
   const closures = [javascriptClosure([...installed].sort(), pnpmIntegrity())];
+  let rust = false;
   for (const name of [...wasm].sort()) {
-    const { metadata, checksums } = cargoGraph(`tools/bazel/wasm/${name}`, WASM_TRIPLE);
+    const workspace = `tools/bazel/wasm/${name}`;
+    if (!existsSync(path.join(ROOT, workspace, 'Cargo.toml'))) {
+      closures.push(emscriptenPackage(workspace));
+      continue;
+    }
+    const { metadata, checksums } = cargoGraph(workspace, WASM_TRIPLE);
     closures.push(rustClosure(metadata, checksums, [`${name}-artifact`]));
+    rust = true;
   }
-  if (wasm.size > 0) closures.push(rustStandardLibrary());
+  if (rust) closures.push(rustStandardLibrary());
   return merge(closures);
 }
 

@@ -2,6 +2,8 @@
 # defines and flags its own CMake build uses for Emscripten with ggml's CPU backend alone
 # (`-DGGML_NATIVE=OFF -DGGML_OPENMP=OFF`, `EMSCRIPTEN_SYSTEM_PROCESSOR=wasm32`): SIMD, pthreads
 # and LTO. `//tools/bazel/wasm/whisper-wasm` links it with Merkur's shim.
+#
+# Upstream licence (scripts/generate-sbom.ts): MIT
 
 load("@//tools/bazel/wasm/whisper-wasm:flags.bzl", "COPTS", "CXXOPTS")
 load("@rules_cc//cc:defs.bzl", "cc_library")

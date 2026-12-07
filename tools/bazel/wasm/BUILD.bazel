@@ -62,10 +62,13 @@ alias(
     }),
 )
 
-# `bazel run //tools/bazel/wasm:sync` puts every package where the checkout imports it.
+# `bazel run //tools/bazel/wasm:sync` puts every package where the checkout imports it, and voice
+# input's pinned models where the web build reads them (`apps/web/vite.config.ts`).
 checkout_sync(
     name = "sync",
     sources = {
+        "@voice_model//file": "packages/whisper-wasm/models",
+        "@voice_vad_model//file": "packages/whisper-wasm/models",
         "//tools/bazel/wasm/e2e-wasm:pkg": "packages/e2e-wasm/pkg",
         "//tools/bazel/wasm/graphics-codec-probe:pkg": "packages/graphics-codec-probe/pkg",
         "//tools/bazel/wasm/graphics-wasm:pkg": "packages/graphics-wasm/pkg",

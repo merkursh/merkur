@@ -23,6 +23,7 @@ packages/e2e-wasm/pkg/
 packages/graphics-wasm/pkg/
 packages/graphics-codec-probe/pkg/
 packages/whisper-wasm/pkg/
+packages/whisper-wasm/models/
 packages/term-wasm/target/
 packages/alacritty-terminal-patch/target/
 # A vendored crate resolves in the workspace lock, or in the generated workspaces' locks; a lock

@@ -160,13 +160,12 @@ The size is the lowest error rate whose release-to-text p95 stays within 250 ms 
 target phone; tiny.en is roughly twice as fast as base.en, small.en roughly three times
 slower.
 
-The web build takes each model from `MERKUR_VOICE_MODEL_DIR` (else
-`~/.cache/merkur-voice-models`), fetching it from upstream into that directory when it is not
-there, verifies it, and emits it as `/models/<file>`; the
-dev server streams the same files. The release build and the e2e harness's web build
-(`scripts/e2e-web-artifacts.ts`) hand it Bazel's pinned downloads (Building, below), which CI
-fetches through its remote downloader, never from upstream on every build. The server serves `/models/`
-immutable. The repository never holds the binaries.
+The web build never downloads a model. It reads each from Bazel's pinned download (Building,
+below): `packages/whisper-wasm/models`, which `bun run build:wasm` installs there, untracked,
+for the dev server, the e2e harness and the NAT lab, or `MERKUR_VOICE_MODEL_DIR`, which the
+release build sets. It verifies each file's SHA-256 and emits it as `/models/<file>`; the dev
+server streams the same files. CI fetches the pins through its remote downloader. The server
+serves `/models/` immutable. The repository never holds the binaries.
 
 On the device, the first press with no models opens a sheet offering the download; its button
 is the progress bar while it runs. The download worker (`voice-model-worker.ts`) streams each
@@ -196,8 +195,11 @@ build:wasm` syncs it into the package's untracked `pkg` directory with the other
 packages, and tests and the release read it from Bazel.
 
 The models are `http_file` pins in `MODULE.bazel`, which `scripts/toolchain-pins.test.ts`
-holds equal to `packages/whisper-wasm/src/model.ts`; the deployment's web build reads them from
-there (`MERKUR_VOICE_MODEL_DIR`, set by `bun_compile`'s `directories`).
+holds equal to `packages/whisper-wasm/src/model.ts`. `//tools/bazel/wasm:sync` installs them
+in `packages/whisper-wasm/models`, and the deployment's web build reads them from Bazel directly
+(`MERKUR_VOICE_MODEL_DIR`, set by `bun_compile`'s `directories`). The release SBOM describes the
+whisper module by the same pins: whisper.cpp at its archive's commit and SHA-256, and the
+Emscripten release `emsdk` names.
 
 `bun run scripts/run-voice-replay.ts --corpus <dir> --vad-model <ggml-silero.bin> --model
 <ggml.bin>` replays a directory
