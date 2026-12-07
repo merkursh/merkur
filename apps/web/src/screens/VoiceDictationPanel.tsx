@@ -71,6 +71,45 @@ const TRANSCRIPT_PAD_PX = 12;
 const TRANSCRIPT_WAITING = 'Listening…';
 
 /**
+ * A frame loop owned by the component, and whether it has mounted. At unmount
+ * the frame is cancelled, then `cleanup` runs.
+ */
+function createCanvasFrame(cleanup: () => void) {
+  const [mounted, setMounted] = createSignal(false);
+  const frame = createOwnedAnimationFrame(
+    (callback) => requestAnimationFrame(callback),
+    (handle) => cancelAnimationFrame(handle),
+  );
+  onSettled(() => {
+    setMounted(true);
+    return () => {
+      frame.cancel();
+      cleanup();
+    };
+  });
+  return { mounted, frame };
+}
+
+/**
+ * Size `surface` to its canvas's laid-out box at the device's pixel ratio, and
+ * return the box in CSS pixels. Read once per showing: a read per frame would
+ * force layout.
+ */
+function fitSurface(
+  canvas: HTMLCanvasElement,
+  surface: OffscreenCanvas,
+  ctx: OffscreenCanvasRenderingContext2D,
+): { readonly width: number; readonly height: number } {
+  const ratio = window.devicePixelRatio || 1;
+  const width = canvas.clientWidth;
+  const height = canvas.clientHeight;
+  surface.width = Math.max(1, Math.round(width * ratio));
+  surface.height = Math.max(1, Math.round(height * ratio));
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  return { width, height };
+}
+
+/**
  * The live transcript of the utterance: settled words in ink, the words still
  * free to change in `meta`. Drawn on an OffscreenCanvas on the main thread, a
  * frame per change at most, so nothing over the terminal changes text while it
@@ -95,18 +134,7 @@ const VoiceTranscript: Component<{
   let measured = false;
   let cssWidth = 0;
   let cssHeight = 0;
-  const [mounted, setMounted] = createSignal(false);
-  const frame = createOwnedAnimationFrame(
-    (callback) => requestAnimationFrame(callback),
-    (handle) => cancelAnimationFrame(handle),
-  );
-  onSettled(() => {
-    setMounted(true);
-    return () => {
-      frame.cancel();
-      unobserve?.();
-    };
-  });
+  const { mounted, frame } = createCanvasFrame(() => unobserve?.());
 
   function schedule(): void {
     if (!frame.isArmed()) frame.arm(paint);
@@ -139,12 +167,7 @@ const VoiceTranscript: Component<{
     if (target === null) return;
     const { surface, ctx } = target;
     if (!measured) {
-      const ratio = window.devicePixelRatio || 1;
-      cssWidth = canvasEl.clientWidth;
-      cssHeight = canvasEl.clientHeight;
-      surface.width = Math.max(1, Math.round(cssWidth * ratio));
-      surface.height = Math.max(1, Math.round(cssHeight * ratio));
-      ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+      ({ width: cssWidth, height: cssHeight } = fitSurface(canvasEl, surface, ctx));
       measured = true;
     }
     ctx.clearRect(0, 0, cssWidth, cssHeight);
@@ -238,18 +261,7 @@ export const VoiceHandsFreePanel: Component<{
   const shown = (): boolean => props.view().handsFree;
   const transcribing = (): boolean => props.view().phase === 'transcribing';
 
-  const [mounted, setMounted] = createSignal(false);
-  const frame = createOwnedAnimationFrame(
-    (callback) => requestAnimationFrame(callback),
-    (handle) => cancelAnimationFrame(handle),
-  );
-  onSettled(() => {
-    setMounted(true);
-    return () => {
-      frame.cancel();
-      panelMotion?.stop();
-    };
-  });
+  const { mounted, frame } = createCanvasFrame(() => panelMotion?.stop());
 
   /** The meter's surface, taken from the canvas the first time it shows. */
   let meter: { surface: OffscreenCanvas; ctx: OffscreenCanvasRenderingContext2D } | null = null;
@@ -318,14 +330,8 @@ export const VoiceHandsFreePanel: Component<{
   }
 
   function size(surface: OffscreenCanvas, ctx: OffscreenCanvasRenderingContext2D): void {
-    // Read once per showing: the panel only appears over a keyboard whose
-    // size is already settled, and a read per frame would force layout.
-    const ratio = window.devicePixelRatio || 1;
-    cssWidth = canvasEl.clientWidth;
-    cssHeight = canvasEl.clientHeight;
-    surface.width = Math.max(1, Math.round(cssWidth * ratio));
-    surface.height = Math.max(1, Math.round(cssHeight * ratio));
-    ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+    // The panel only appears over a keyboard whose size is already settled.
+    ({ width: cssWidth, height: cssHeight } = fitSurface(canvasEl, surface, ctx));
     ctx.fillStyle = getComputedStyle(canvasEl).color;
   }
 
