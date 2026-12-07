@@ -405,7 +405,7 @@ export const VoiceHandsFreePanel: Component<{
           anchor="top"
           class="-mx-3 block min-h-0 flex-1"
         />
-        <canvas ref={canvasEl} class="h-12 w-full shrink-0 text-accentink" />
+        <canvas ref={canvasEl} class="mb-2 h-12 w-full shrink-0 text-accentink" />
         <div class="flex gap-2">
           <button
             type="button"
