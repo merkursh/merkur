@@ -1,18 +1,20 @@
 import { describe, expect, test } from 'bun:test';
 import type { TranscribeOptions, TranscribeResult } from '@merkur/whisper-wasm';
 import {
+  APPEND_OPEN,
   appendSamples,
   cancelUtterance,
   createPcmChannel,
   endUtterance,
   openUtterance,
   type PcmChannel,
+  utteranceId,
 } from './pcm-channel';
 import { WHISPER_SAMPLE_RATE } from './resampler';
 import {
   createVoiceDecoder,
   type DecoderRuntime,
-  VAD_OVERLAP_SAMPLES,
+  SPEECH_LEAD_SAMPLES,
   WHISPER_MIN_SAMPLES,
   WHISPER_WINDOW_SAMPLES,
 } from './voice-decoder';
@@ -29,23 +31,39 @@ type Script = (
   shouldAbort: () => boolean,
 ) => TranscribeResult | undefined;
 
+/** Silero's chunk, as the shim reports it. */
+const CHUNK = 512;
+
 /**
- * The fake VAD hears speech in a scan holding any sample at or past
- * `speechFrom`; sample values are their own index (`speak`).
+ * The fake VAD hears speech from the first sample at or past `speechFrom`,
+ * and names that sample as the onset; sample values are their own index
+ * (`speak`).
  */
 function fakeRuntime(script?: Script, speechFrom = 0) {
   let buffer = new Float32Array(0);
+  let onset = -1;
   const calls: Call[] = [];
-  const scans: Array<{ readonly first: number; readonly samples: number }> = [];
+  const scans: Array<{ readonly first: number; readonly samples: number; readonly last: boolean }> =
+    [];
   const runtime: DecoderRuntime = {
     pcm(samples) {
       if (buffer.length < samples) buffer = new Float32Array(samples);
       return buffer.subarray(0, samples);
     },
-    hasSpeech(samples) {
-      scans.push({ first: buffer[0] ?? Number.NaN, samples });
-      return buffer.subarray(0, samples).some((sample) => sample >= speechFrom);
+    speechChunk: CHUNK,
+    resetSpeech() {
+      onset = -1;
     },
+    feedSpeech(samples, last) {
+      if (!last && samples % CHUNK !== 0) throw new Error('a partial chunk before the end');
+      scans.push({ first: buffer[0] ?? Number.NaN, samples, last });
+      if (onset < 0) {
+        const heard = buffer.subarray(0, samples).find((sample) => sample >= speechFrom);
+        if (heard !== undefined) onset = heard;
+      }
+      return onset;
+    },
+    speechRunStart: () => -1,
     transcribe(options, shouldAbort) {
       const call = {
         options,
@@ -125,7 +143,7 @@ describe('voice decoder', () => {
     speak(h.channel, 0, 16_000);
     await h.settle();
     speak(h.channel, 16_000, 4_000);
-    endUtterance(h.channel);
+    endUtterance(h.channel, utteranceId(h.channel));
     await h.settle();
     const final = h.calls.at(-1);
     expect(final?.options).toMatchObject({ partial: false, threads: 4, beamSize: 5 });
@@ -141,7 +159,7 @@ describe('voice decoder', () => {
     const id = openUtterance(h.channel);
     h.decoder.setPrompt(id, '');
     speak(h.channel, 1, 400);
-    endUtterance(h.channel);
+    endUtterance(h.channel, utteranceId(h.channel));
     await h.settle();
     const final = h.calls.at(-1);
     expect(final?.options.samples).toBe(WHISPER_MIN_SAMPLES);
@@ -166,7 +184,7 @@ describe('voice decoder', () => {
     let channel: PcmChannel | undefined;
     const h = harness((call, _pcm, shouldAbort) => {
       if (!call.options.partial || channel === undefined) return undefined;
-      endUtterance(channel);
+      endUtterance(channel, utteranceId(channel));
       return shouldAbort() ? { kind: 'aborted' } : undefined;
     });
     channel = h.channel;
@@ -197,7 +215,7 @@ describe('voice decoder', () => {
     h.decoder.setPrompt(id, '');
     const total = 45 * WHISPER_SAMPLE_RATE;
     speak(h.channel, 0, total);
-    endUtterance(h.channel);
+    endUtterance(h.channel, utteranceId(h.channel));
     await h.settle();
     const segmented = h.calls.filter((call) => call.options.segmented);
     expect(segmented[0]?.first).toBe(0);
@@ -214,12 +232,12 @@ describe('voice decoder', () => {
     const first = openUtterance(h.channel);
     h.decoder.setPrompt(first, '');
     speak(h.channel, 0, 8_000);
-    endUtterance(h.channel);
+    endUtterance(h.channel, utteranceId(h.channel));
     await h.settle();
     const second = openUtterance(h.channel);
     h.decoder.setPrompt(second, '');
     speak(h.channel, 0, 3_200);
-    endUtterance(h.channel);
+    endUtterance(h.channel, utteranceId(h.channel));
     await h.settle();
     expect(h.finals).toEqual([
       { utterance: first, text: ' final:8000' },
@@ -235,7 +253,7 @@ describe('voice decoder', () => {
     speak(h.channel, 0, 8_000);
     await h.settle();
     speak(h.channel, 8_000, 8_000);
-    endUtterance(h.channel);
+    endUtterance(h.channel, utteranceId(h.channel));
     await h.settle();
     expect(h.calls).toHaveLength(0);
     expect(h.partials).toHaveLength(0);
@@ -243,7 +261,7 @@ describe('voice decoder', () => {
     await h.stop();
   });
 
-  test('leading silence is scanned once and never encoded', async () => {
+  test('every sample is scanned once, in whole chunks until the end, and silence is never encoded', async () => {
     const onset = 40_000;
     const h = harness(undefined, onset);
     const id = openUtterance(h.channel);
@@ -252,17 +270,63 @@ describe('voice decoder', () => {
     await h.settle();
     expect(h.calls).toHaveLength(0);
     speak(h.channel, 32_000, 16_000);
-    endUtterance(h.channel);
+    endUtterance(h.channel, utteranceId(h.channel));
     await h.settle();
-    // The second scan reads one overlap of the silence again, then the new audio.
+    const whole = Math.floor(32_000 / CHUNK) * CHUNK;
     expect(h.scans).toEqual([
-      { first: 0, samples: 32_000 },
-      { first: 32_000 - VAD_OVERLAP_SAMPLES, samples: 16_000 + VAD_OVERLAP_SAMPLES },
+      { first: 0, samples: whole, last: false },
+      { first: whole, samples: 48_000 - whole, last: true },
     ]);
+    // Whisper reads one lead before the onset, and nothing earlier.
     const final = h.calls.at(-1);
-    expect(final?.first).toBe(32_000 - VAD_OVERLAP_SAMPLES);
-    expect(final?.options.samples).toBe(48_000 - (32_000 - VAD_OVERLAP_SAMPLES));
+    expect(final?.first).toBe(onset - SPEECH_LEAD_SAMPLES);
+    expect(final?.options.samples).toBe(48_000 - (onset - SPEECH_LEAD_SAMPLES));
     expect(h.finals).toHaveLength(1);
+    await h.stop();
+  });
+
+  test('a window of one segment restarts where it ended, so nothing after it is skipped', async () => {
+    const boundary = 12 * WHISPER_SAMPLE_RATE;
+    const h = harness((call) =>
+      call.options.segmented
+        ? { kind: 'text', text: ' one', segments: [{ text: ' one', endSample: boundary }] }
+        : undefined,
+    );
+    const id = openUtterance(h.channel);
+    h.decoder.setPrompt(id, '');
+    const total = 35 * WHISPER_SAMPLE_RATE;
+    speak(h.channel, 0, total);
+    endUtterance(h.channel, utteranceId(h.channel));
+    await h.settle();
+    const final = h.calls.at(-1);
+    expect(final?.first).toBe(boundary);
+    expect(final?.options.samples).toBe(total - boundary);
+    expect(h.finals).toEqual([{ utterance: id, text: ` one final:${total - boundary}` }]);
+    await h.stop();
+  });
+
+  test('the window the decoder moved past is free for the microphone to record over', async () => {
+    const boundary = 20 * WHISPER_SAMPLE_RATE;
+    const h = harness((call) =>
+      call.options.segmented
+        ? {
+            kind: 'text',
+            text: ' one two',
+            segments: [
+              { text: ' one', endSample: boundary },
+              { text: ' two', endSample: WHISPER_WINDOW_SAMPLES },
+            ],
+          }
+        : undefined,
+    );
+    const id = openUtterance(h.channel);
+    h.decoder.setPrompt(id, '');
+    speak(h.channel, 0, 40 * WHISPER_SAMPLE_RATE);
+    await h.settle();
+    // The partial slid the window to 20 s, so 60 s past it fits; 35 s more
+    // than the 40 s written would not fit a ring counted from the start.
+    const more = new Float32Array(35 * WHISPER_SAMPLE_RATE);
+    expect(appendSamples(h.channel, more, more.length, 0)).toBe(APPEND_OPEN);
     await h.stop();
   });
 
@@ -271,7 +335,7 @@ describe('voice decoder', () => {
     const id = openUtterance(h.channel);
     h.decoder.setPrompt(id, '');
     speak(h.channel, 0, 45 * WHISPER_SAMPLE_RATE);
-    endUtterance(h.channel);
+    endUtterance(h.channel, utteranceId(h.channel));
     await h.settle();
     expect(h.calls).toHaveLength(0);
     expect(h.finals).toEqual([{ utterance: id, text: '' }]);

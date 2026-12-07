@@ -5,15 +5,23 @@
  * - The microphone is open only while recording. `getUserMedia` runs on the
  *   press and its tracks stop when the utterance ends or is cancelled, so the
  *   operating system's microphone indicator means exactly "Merkur is
- *   listening". The AudioContext and the worklet module stay loaded,
- *   suspended between utterances.
+ *   listening". The stream is the controller's from the moment it is granted,
+ *   so whatever ends the utterance stops it. The AudioContext and the worklet
+ *   module stay loaded, suspended between utterances.
  * - "Listening" is shown on the worklet's first quantum, the real signal that
  *   audio is arriving, not when permission resolves.
  * - The end of an utterance is exact: the worklet ends it after the quantum it
- *   is rendering when the commit arrives.
- * - The voice worker exists while the keyboard is visible and the model is
+ *   is rendering when the commit arrives. The stop names its utterance, so a
+ *   stop still queued for one that was cancelled cannot end the next.
+ * - Whether the models are installed is checked on every attach. Until that
+ *   check answers the phase is `checking`, and neither the download offer nor
+ *   the microphone is right for a press, so the dictation holds it.
+ * - The voice worker exists while the keyboard is visible and the models are
  *   installed (`attach` / `detach`); capture never waits for it, because the
- *   samples are in a channel neither of them owns.
+ *   samples are in a channel neither of them owns. An utterance's prompt is
+ *   held until the worker that will decode it exists. Replacing or losing the
+ *   worker cancels the utterance it was decoding, so no utterance ever waits
+ *   on a worker that will not answer it.
  */
 
 import {
@@ -36,9 +44,13 @@ import type {
 } from './voice-worker-protocol';
 
 export type VoicePhase =
+  /** Whether the models are on this device is not known yet: before attach, and until the check answers. */
+  | 'checking'
   /** No model on this device: a press offers the download. */
   | 'no-model'
-  /** The model is loading into the voice worker; a press still records. */
+  /** The voice worker failed or could not start; a press starts it again. */
+  | 'failed'
+  /** The models are installed and loading into the voice worker; a press records. */
   | 'loading'
   | 'idle'
   /** Pressed; the microphone is opening. */
@@ -47,18 +59,22 @@ export type VoicePhase =
   /** Committed; the final decode is running. */
   | 'transcribing';
 
-export type VoiceFailure = 'permission' | 'device' | 'model' | 'decode';
+export type VoiceFailure = 'permission' | 'device' | 'lost' | 'model' | 'decode';
 
-/** The Web Audio half, behind the one surface the controller uses. */
 /** A microphone stream as the controller holds it: it stops the tracks when it lets go. */
 export interface MicrophoneStream {
   getTracks(): readonly { stop(): void }[];
 }
 
+/** The Web Audio half, behind the one surface the controller uses. */
 export interface CaptureGraph<Stream extends MicrophoneStream = MediaStream> {
   send(message: MainToCapture): void;
-  /** Connect a microphone stream to the worklet; returns its disconnect. */
-  connect(stream: Stream): () => void;
+  /**
+   * Connect a microphone stream to the worklet; returns its disconnect.
+   * `onLost` runs if the stream ends on its own: the microphone was unplugged
+   * or its permission revoked.
+   */
+  connect(stream: Stream, onLost: () => void): () => void;
   resume(): Promise<void>;
   suspend(): Promise<void>;
   close(): Promise<void>;
@@ -74,9 +90,11 @@ export interface VoiceWorkerPort {
 
 export interface VoiceEnvironment<Stream extends MicrophoneStream = MediaStream> {
   getUserMedia(constraints: MediaStreamConstraints): Promise<Stream>;
+  /** Built running: it is asked for inside the press that needs it. */
   createCaptureGraph(onMessage: (message: CaptureToMain) => void): Promise<CaptureGraph<Stream>>;
   createWorker(): VoiceWorkerPort;
   compileWhisper(): Promise<WebAssembly.Module>;
+  /** Always answers; a device that cannot hold the models has none. */
   modelInstalled(): Promise<boolean>;
   settings(): VoiceWorkerSettings;
 }
@@ -100,11 +118,11 @@ export interface VoiceControllerOptions<Stream extends MicrophoneStream = MediaS
 
 export interface VoiceController {
   phase(): VoicePhase;
-  /** The keyboard is visible: load the model if it is installed. */
+  /** The keyboard is visible: check the models, and load them if they are installed. */
   attach(): void;
   /** The keyboard hid or the page was hidden: discard any utterance, free the model. */
   detach(): void;
-  /** Recheck the model after a download or a removal. */
+  /** Check the models again, after a download or a failure; discards any utterance. */
   refreshModel(): void;
   begin(): void;
   commit(): void;
@@ -124,17 +142,25 @@ export const VOICE_MICROPHONE_CONSTRAINTS: MediaStreamConstraints = {
   },
 };
 
+/** What the last check found about the models; `checking` until it answers. */
+type ModelState = 'checking' | 'absent' | 'present' | 'failed';
+
+function stopTracks(stream: MicrophoneStream): void {
+  for (const track of stream.getTracks()) track.stop();
+}
+
 export function createVoiceController<Stream extends MicrophoneStream>(
   options: VoiceControllerOptions<Stream>,
 ): VoiceController {
   const { environment } = options;
   const channel: PcmChannel = createPcmChannel();
-  let phase: VoicePhase = 'no-model';
+  let phase: VoicePhase = 'checking';
+  let model: ModelState = 'checking';
   let attached = false;
   let destroyed = false;
   let worker: VoiceWorkerPort | null = null;
   let workerReady = false;
-  /** Bumped on every attach/detach, so a late async step of an old one does nothing. */
+  /** Bumped on every check, detach and destroy, so a late async step of an old one does nothing. */
   let generation = 0;
 
   let graph: Promise<CaptureGraph<Stream>> | null = null;
@@ -146,6 +172,8 @@ export function createVoiceController<Stream extends MicrophoneStream>(
   let utterance = 0;
   let utteranceMode: DictationMode = 'prose';
   let commitRequested = false;
+  /** The open utterance's prompt, while the worker that will decode it is still being created. */
+  let heldPrompt: MainToVoiceWorker | null = null;
 
   function setPhase(next: VoicePhase): void {
     if (phase === next) return;
@@ -154,14 +182,15 @@ export function createVoiceController<Stream extends MicrophoneStream>(
   }
 
   function restingPhase(): VoicePhase {
-    if (worker === null) return 'no-model';
-    return workerReady ? 'idle' : 'loading';
+    if (model === 'present') return workerReady ? 'idle' : 'loading';
+    if (model === 'absent') return 'no-model';
+    return model;
   }
 
   function releaseMicrophone(): void {
     disconnect?.();
     disconnect = null;
-    for (const track of stream?.getTracks() ?? []) track.stop();
+    if (stream !== null) stopTracks(stream);
     stream = null;
     // Only `destroy` closes the graph, and it lets go of it first.
     void resolvedGraph?.suspend();
@@ -170,15 +199,38 @@ export function createVoiceController<Stream extends MicrophoneStream>(
   function finishUtterance(): void {
     utterance = 0;
     commitRequested = false;
+    heldPrompt = null;
     releaseMicrophone();
     setPhase(restingPhase());
+  }
+
+  function cancel(): void {
+    if (utterance === 0) return;
+    cancelUtterance(channel);
+    options.onPartial('');
+    finishUtterance();
+  }
+
+  /** The utterance cannot go on: it is discarded and the reason reported. */
+  function lose(id: number, failure: VoiceFailure): void {
+    if (utterance !== id) return;
+    cancel();
+    options.onFailure(failure);
   }
 
   function ensureGraph(): Promise<CaptureGraph<Stream>> {
     if (graph !== null) return graph;
     const created = environment.createCaptureGraph(onCapture).then((ready) => {
+      if (destroyed) {
+        // Torn down while it was being built: nothing will ever close it but this.
+        void ready.close();
+        throw new Error('The voice controller was destroyed while its capture graph was built');
+      }
       resolvedGraph = ready;
       ready.send({ kind: 'channel', buffer: channel.buffer });
+      // Built running for the press that asked for it; if that utterance has
+      // already ended, there is nothing to hear.
+      if (utterance === 0) void ready.suspend();
       return ready;
     });
     graph = created;
@@ -194,6 +246,13 @@ export function createVoiceController<Stream extends MicrophoneStream>(
       if (phase === 'opening') setPhase('listening');
       return;
     }
+    if (!commitRequested) {
+      // The ring filled a whole ring ahead of the decoder and ended the
+      // utterance itself (`appendSamples`): from here it is a commit.
+      commitRequested = true;
+      options.onPartial('');
+      setPhase('transcribing');
+    }
     // Every sample is in the channel; the microphone can go.
     releaseMicrophone();
   }
@@ -205,13 +264,7 @@ export function createVoiceController<Stream extends MicrophoneStream>(
       return;
     }
     if (message.kind === 'failed') {
-      stopWorker();
-      if (utterance !== 0) {
-        cancelUtterance(channel);
-        options.onPartial('');
-        finishUtterance();
-      } else setPhase(restingPhase());
-      options.onFailure(message.reason);
+      fail(message.reason);
       return;
     }
     if (message.utterance !== utterance) return;
@@ -231,72 +284,108 @@ export function createVoiceController<Stream extends MicrophoneStream>(
     workerReady = false;
   }
 
-  function startWorker(): void {
+  /** The worker is gone: whatever was being said is discarded, and a press starts it again. */
+  function fail(reason: VoiceFailure): void {
+    stopWorker();
+    model = 'failed';
+    cancel();
+    setPhase('failed');
+    options.onFailure(reason);
+  }
+
+  function startWorker(module: WebAssembly.Module): void {
+    const created = environment.createWorker();
+    // A worker replaced since speaks for nothing: its utterance was cancelled with it.
+    created.onmessage = (event: MessageEvent<VoiceWorkerToMain>) => {
+      if (worker === created) onWorker(event.data);
+    };
+    created.onerror = () => {
+      if (worker === created) fail('model');
+    };
+    worker = created;
+    workerReady = false;
+    const init: MainToVoiceWorker = {
+      kind: 'init',
+      channel: channel.buffer,
+      module,
+      settings: environment.settings(),
+    };
+    created.postMessage(init);
+    if (heldPrompt !== null) created.postMessage(heldPrompt);
+    heldPrompt = null;
+  }
+
+  async function checkModel(): Promise<void> {
     const owner = ++generation;
-    void environment
-      .modelInstalled()
-      .then(async (installed) => {
-        if (owner !== generation || destroyed) return;
-        if (!installed) {
-          stopWorker();
-          if (utterance === 0) setPhase('no-model');
-          return;
-        }
-        if (worker !== null) return;
-        const module = await environment.compileWhisper();
-        if (owner !== generation || destroyed || worker !== null) return;
-        const created = environment.createWorker();
-        created.onmessage = (event: MessageEvent<VoiceWorkerToMain>) => onWorker(event.data);
-        created.onerror = () => onWorker({ kind: 'failed', reason: 'model' });
-        worker = created;
-        workerReady = false;
-        const init: MainToVoiceWorker = {
-          kind: 'init',
-          channel: channel.buffer,
-          module,
-          settings: environment.settings(),
-        };
-        created.postMessage(init);
-        if (utterance === 0) setPhase('loading');
-      })
-      .catch(() => {
-        if (owner === generation) options.onFailure('model');
-      });
+    const current = (): boolean => owner === generation && !destroyed;
+    model = 'checking';
+    setPhase('checking');
+    try {
+      const installed = await environment.modelInstalled();
+      if (!current()) return;
+      if (!installed) {
+        model = 'absent';
+        setPhase('no-model');
+        return;
+      }
+      model = 'present';
+      // A press records from here: capture does not wait for the worker.
+      setPhase('loading');
+      const module = await environment.compileWhisper();
+      if (!current()) return;
+      startWorker(module);
+    } catch {
+      if (current()) fail('model');
+    }
   }
 
   /**
-   * Feeds the microphone to the running graph. Both are awaited together, so a refusal of either
-   * is the utterance's failure and neither rejection goes unhandled.
+   * Feeds the microphone to the running graph. The stream is held from the
+   * grant, so a cancel while the graph is still resuming stops its tracks; a
+   * graph that failed is settled into a value first, so neither rejection goes
+   * unhandled while the other is awaited.
    */
   async function connectMicrophone(
     id: number,
     resumed: Promise<CaptureGraph<Stream>>,
     media: Promise<Stream>,
   ): Promise<void> {
+    const ready = resumed.then(
+      (capture) => capture,
+      () => null,
+    );
+    let granted: Stream;
     try {
-      const [capture, opened] = await Promise.all([resumed, media]);
-      if (utterance !== id) {
-        for (const track of opened.getTracks()) track.stop();
-        return;
-      }
-      stream = opened;
-      disconnect = capture.connect(opened);
-      if (commitRequested) capture.send({ kind: 'stop' });
+      granted = await media;
     } catch (error) {
-      if (utterance !== id) return;
-      cancelUtterance(channel);
-      finishUtterance();
-      options.onFailure(
-        error instanceof DOMException && error.name === 'NotAllowedError' ? 'permission' : 'device',
-      );
+      // getUserMedia refuses with a DOMException, a denial as `NotAllowedError`.
+      const denied = error instanceof DOMException && error.name === 'NotAllowedError';
+      lose(id, denied ? 'permission' : 'device');
+      return;
     }
-  }
-
-  function cancel(): void {
-    if (utterance === 0) return;
-    cancelUtterance(channel);
-    options.onPartial('');
-    finishUtterance();
+    if (utterance !== id) {
+      stopTracks(granted);
+      return;
+    }
+    stream = granted;
+    const capture = await ready;
+    // Whatever ended the utterance meanwhile has already stopped the stream.
+    if (utterance !== id) return;
+    if (capture === null) {
+      lose(id, 'device');
+      return;
+    }
+    try {
+      disconnect = capture.connect(granted, () => {
+        // After a commit the worklet ends the utterance on its own; before it,
+        // the rest of what was said is gone.
+        if (!commitRequested) lose(id, 'lost');
+      });
+    } catch {
+      lose(id, 'device');
+      return;
+    }
+    if (commitRequested) capture.send({ kind: 'stop', utterance: id });
   }
 
   return {
@@ -304,9 +393,9 @@ export function createVoiceController<Stream extends MicrophoneStream>(
     level: () => (phase === 'listening' ? takeCaptureLevel(channel) : 0),
 
     attach() {
-      if (destroyed) return;
+      if (destroyed || attached) return;
       attached = true;
-      startWorker();
+      void checkModel();
     },
 
     detach() {
@@ -314,45 +403,47 @@ export function createVoiceController<Stream extends MicrophoneStream>(
       generation += 1;
       cancel();
       stopWorker();
-      setPhase('no-model');
+      model = 'checking';
+      setPhase('checking');
     },
 
     refreshModel() {
       if (!attached || destroyed) return;
+      cancel();
       stopWorker();
-      startWorker();
+      void checkModel();
     },
 
     begin() {
-      if (destroyed || utterance !== 0 || worker === null) return;
+      if (destroyed || !attached || utterance !== 0 || model !== 'present') return;
       const id = openUtterance(channel);
       utterance = id;
       commitRequested = false;
+      heldPrompt = null;
       const mode = dictationMode(options.terminalMode());
       utteranceMode = mode;
-      const target = worker;
       const sendPrompt = (screen: string): void => {
-        // A worker replaced since is told nothing: it never saw this utterance.
-        if (worker !== target) return;
+        // An utterance that has ended since is owed nothing.
+        if (utterance !== id) return;
         const prompt: MainToVoiceWorker = {
           kind: 'prompt',
           utterance: id,
           prompt: dictationPrompt(mode, screen),
         };
-        target.postMessage(prompt);
+        if (worker === null) heldPrompt = prompt;
+        else worker.postMessage(prompt);
       };
       if (mode === 'command') {
         void options.screenText().then(sendPrompt, () => sendPrompt(''));
       } else sendPrompt('');
       setPhase('opening');
 
-      // The microphone request starts inside the press's activation, alongside
-      // the graph (usually already built) and its resume.
+      // The microphone request and the graph's resume both start inside the
+      // press's activation: WebKit resumes a suspended AudioContext only from
+      // user activation, and a first graph is built running for the same reason.
       const media = environment.getUserMedia(VOICE_MICROPHONE_CONSTRAINTS);
-      const resumed = ensureGraph().then(async (capture) => {
-        await capture.resume();
-        return capture;
-      });
+      const built = resolvedGraph;
+      const resumed = built !== null ? built.resume().then(() => built) : ensureGraph();
       void connectMicrophone(id, resumed, media);
     },
 
@@ -363,7 +454,7 @@ export function createVoiceController<Stream extends MicrophoneStream>(
       setPhase('transcribing');
       // Before the microphone connected there is nothing to end yet; the
       // connection step sends the stop itself.
-      if (disconnect !== null) resolvedGraph?.send({ kind: 'stop' });
+      if (disconnect !== null) resolvedGraph?.send({ kind: 'stop', utterance });
     },
 
     cancel,
@@ -373,6 +464,7 @@ export function createVoiceController<Stream extends MicrophoneStream>(
       generation += 1;
       cancel();
       stopWorker();
+      // A graph still being built closes itself when it resolves (`ensureGraph`).
       void resolvedGraph?.close();
       resolvedGraph = null;
       graph = null;
@@ -380,37 +472,48 @@ export function createVoiceController<Stream extends MicrophoneStream>(
   };
 }
 
-/** The browser's capture graph: one AudioContext and the capture worklet. */
+/**
+ * The browser's capture graph: one AudioContext and the capture worklet. The
+ * context is created and resumed before the module load, which ends the task
+ * of the press that asked for it: WebKit lets an AudioContext start only from
+ * user activation.
+ */
 export async function createBrowserCaptureGraph(
   workletModuleUrl: string,
   onMessage: (message: CaptureToMain) => void,
 ): Promise<CaptureGraph> {
   const context = new AudioContext({ latencyHint: 'interactive' });
+  void context.resume();
   try {
     await context.audioWorklet.addModule(workletModuleUrl);
+    // One output connected to the destination, silent, so every engine pulls the
+    // node: a node with no outputs is not rendered everywhere.
+    const node = new AudioWorkletNode(context, VOICE_CAPTURE_PROCESSOR, {
+      numberOfInputs: 1,
+      numberOfOutputs: 1,
+      channelCount: 1,
+      channelCountMode: 'explicit',
+    });
+    node.connect(context.destination);
+    node.port.onmessage = (event: MessageEvent<CaptureToMain>) => onMessage(event.data);
+    return {
+      send: (message) => node.port.postMessage(message),
+      connect(stream, onLost) {
+        const source = context.createMediaStreamSource(stream);
+        source.connect(node);
+        const tracks = stream.getAudioTracks();
+        for (const track of tracks) track.addEventListener('ended', onLost);
+        return () => {
+          for (const track of tracks) track.removeEventListener('ended', onLost);
+          source.disconnect();
+        };
+      },
+      resume: () => context.resume(),
+      suspend: () => context.suspend(),
+      close: () => context.close(),
+    };
   } catch (error) {
     await context.close();
     throw error;
   }
-  // One output connected to the destination, silent, so every engine pulls the
-  // node: a node with no outputs is not rendered everywhere.
-  const node = new AudioWorkletNode(context, VOICE_CAPTURE_PROCESSOR, {
-    numberOfInputs: 1,
-    numberOfOutputs: 1,
-    channelCount: 1,
-    channelCountMode: 'explicit',
-  });
-  node.connect(context.destination);
-  node.port.onmessage = (event: MessageEvent<CaptureToMain>) => onMessage(event.data);
-  return {
-    send: (message) => node.port.postMessage(message),
-    connect(stream) {
-      const source = context.createMediaStreamSource(stream);
-      source.connect(node);
-      return () => source.disconnect();
-    },
-    resume: () => context.resume(),
-    suspend: () => context.suspend(),
-    close: () => context.close(),
-  };
 }

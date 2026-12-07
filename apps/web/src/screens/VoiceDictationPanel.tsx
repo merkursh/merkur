@@ -12,18 +12,20 @@ import {
   refresh,
   Show,
 } from 'solid-js';
+import MessageSlot from '../components/MessageSlot';
 import Sheet from '../components/Sheet';
 import { ariaBool } from '../lib/aria';
 import { fadeTransition, hintMotion, NAV_SPRING, springTransition } from '../lib/motion';
 import { createOwnedAnimationFrame } from '../lib/owned-scheduled-callback';
+import { type Answer, createSubmission, DONE, refused } from '../lib/submission';
 import type { VoiceFailure } from '../voice/voice-controller';
 import type { Dictation, DictationView } from '../voice/voice-dictation';
 import {
   installVoiceModel,
-  type ModelInstallResult,
   removeVoiceModel,
   voiceModelInstalled,
 } from '../voice/voice-model-client';
+import type { ModelFailure } from '../voice/voice-model-protocol';
 
 /**
  * The meter moves at a fixed rate in time, not a bar per frame, so it runs at
@@ -265,26 +267,20 @@ const FAILURE_TEXT: Record<VoiceFailure, string> = {
   permission:
     'Merkur needs the microphone to hear you. Allow it in your browser’s site settings, then try again.',
   device: 'No microphone could be opened. Check that one is connected and not in use.',
+  lost: 'The microphone stopped while you were speaking, so nothing was inserted. Check it, then press the microphone key again.',
   model:
     'The voice model could not be loaded. Removing it in Keyboard settings and downloading it again repairs it.',
   decode: 'Speech recognition stopped unexpectedly. Press the microphone key to start it again.',
 };
 
-const INSTALL_FAILURE_TEXT: Record<Extract<ModelInstallResult, { ok: false }>['reason'], string> = {
+const INSTALL_FAILURE_TEXT: Record<ModelFailure, string> = {
   network: 'The download was interrupted. Check the connection and try again.',
   integrity: 'The downloaded model did not match its checksum and was discarded.',
   storage: 'There is not enough storage on this device for the voice model.',
 };
+const INSTALL_FAILURES = Object.values(INSTALL_FAILURE_TEXT);
 
 const MODEL_MEGABYTES = Math.round(VOICE_MODELS_BYTES / 1_000_000);
-
-type InstallState =
-  | { readonly kind: 'offer' }
-  | { readonly kind: 'downloading'; readonly fraction: number }
-  | {
-      readonly kind: 'failed';
-      readonly reason: Extract<ModelInstallResult, { ok: false }>['reason'];
-    };
 
 /**
  * The first press on a device with no model offers it, and a failure that
@@ -295,14 +291,17 @@ export const VoiceModelSheet: Component<{
   readonly dictation: Dictation;
   readonly view: Accessor<DictationView>;
 }> = (props) => {
-  const [install, setInstall] = createSignal<InstallState>({ kind: 'offer' });
+  /** The running download's share received, for its progress bar. */
+  const [fraction, setFraction] = createSignal(0);
+  const download = createSubmission(async (): Promise<Answer<ModelFailure>> => {
+    const result = await installVoiceModel((received, total) => {
+      setFraction(total > 0 ? received / total : 0);
+    });
+    return result.ok ? DONE : refused(result.reason);
+  });
   const open = (): boolean => props.view().offerModel || props.view().failure !== null;
   const failure = (): VoiceFailure | null => props.view().failure;
-  const downloading = (): boolean => install().kind === 'downloading';
-  const fraction = (): number => {
-    const state = install();
-    return state.kind === 'downloading' ? state.fraction : 0;
-  };
+  const downloading = download.pending;
 
   function dismiss(): void {
     // A download carries on behind a dismissed sheet; it finishes or fails
@@ -311,20 +310,14 @@ export const VoiceModelSheet: Component<{
     props.dictation.dismissFailure();
   }
 
-  function startInstall(): void {
+  async function startInstall(): Promise<void> {
     if (downloading()) return;
-    setInstall({ kind: 'downloading', fraction: 0 });
-    void installVoiceModel((received, total) => {
-      setInstall({ kind: 'downloading', fraction: total > 0 ? received / total : 0 });
-    }).then((result) => {
-      if (!result.ok) {
-        setInstall({ kind: 'failed', reason: result.reason });
-        return;
-      }
-      setInstall({ kind: 'offer' });
-      props.dictation.dismissOffer();
-      props.dictation.controller.refreshModel();
-    });
+    const answer = await download.submit();
+    // The next attempt's bar starts empty.
+    setFraction(0);
+    if (answer.kind !== 'done') return;
+    props.dictation.dismissOffer();
+    props.dictation.controller.refreshModel();
   }
 
   return (
@@ -333,15 +326,18 @@ export const VoiceModelSheet: Component<{
         when={failure()}
         fallback={
           <div class="flex flex-col gap-3 text-[13px] leading-relaxed">
-            <p>Dictate instead of typing. It runs on this device; your voice never leaves it.</p>
-            <Show when={install().kind === 'failed'}>
-              <p role="alert" class="text-badink">
-                {(() => {
-                  const state = install();
-                  return state.kind === 'failed' ? INSTALL_FAILURE_TEXT[state.reason] : '';
-                })()}
-              </p>
-            </Show>
+            {/* A download's failure takes the description's place, announced
+              by the slot's live region, which was mounted with the sheet. */}
+            <MessageSlot
+              error={(() => {
+                const reason = download.failure();
+                return reason === null ? '' : INSTALL_FAILURE_TEXT[reason];
+              })()}
+              reserve={INSTALL_FAILURES}
+              attempt={download.attempt()}
+            >
+              Dictate instead of typing. It runs on this device; your voice never leaves it.
+            </MessageSlot>
             {/* While the model downloads the button is its progress bar: the
               track covers the button's own fill, and the bar is a transform,
               so it glides from one reported step to the next without layout. */}
@@ -350,7 +346,7 @@ export const VoiceModelSheet: Component<{
               class="btn-primary h-11 overflow-hidden"
               aria-disabled={ariaBool(downloading())}
               aria-busy={ariaBool(downloading())}
-              onClick={startInstall}
+              onClick={() => void startInstall()}
             >
               <span aria-hidden="true" hidden={!downloading()} class="absolute inset-0 bg-raised" />
               <span
@@ -375,6 +371,7 @@ export const VoiceModelSheet: Component<{
 };
 
 const VOICE_MODEL_STATE_ID = 'voice-model-state';
+const REMOVE_FAILURE_TEXT = 'The voice model could not be removed from this device’s storage.';
 
 /**
  * Keyboard settings' voice model row: whether the model is on this device, and
@@ -383,24 +380,35 @@ const VOICE_MODEL_STATE_ID = 'voice-model-state';
  */
 export const VoiceModelRow: Component = () => {
   const [installed, setInstalled] = createOptimistic(() => voiceModelInstalled());
+  const removal = createSubmission(
+    async (): Promise<Answer<'storage'>> =>
+      (await removeVoiceModel()) ? DONE : refused('storage'),
+  );
   const remove = action(function* () {
     setInstalled(false);
-    yield removeVoiceModel();
+    yield removal.submit();
+    // What is on the device now, whether or not the removal went through.
     refresh(installed);
   });
 
   return (
     <div class="pref-row">
-      <span class="min-w-0 flex-1">
+      <div class="min-w-0 flex-1">
         <span class="pref-name">Voice model</span>
-        <span id={VOICE_MODEL_STATE_ID} class="pref-sub">
+        <MessageSlot
+          id={VOICE_MODEL_STATE_ID}
+          class="pref-sub"
+          error={removal.failure() === null ? '' : REMOVE_FAILURE_TEXT}
+          reserve={[REMOVE_FAILURE_TEXT]}
+          attempt={removal.attempt()}
+        >
           <Loading fallback="Checking this device…">
             {installed()
               ? `${MODEL_MEGABYTES} MB · on this device`
               : 'Not downloaded · the microphone key offers it'}
           </Loading>
-        </span>
-      </span>
+        </MessageSlot>
+      </div>
       {/* Stays in place once removed, so focus never drops from under the
           press: with nothing to remove it says why and takes no press. */}
       <Loading fallback={null}>

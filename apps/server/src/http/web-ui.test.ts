@@ -5,6 +5,8 @@ import path from 'node:path';
 
 import { serveStaticAsset } from './web-ui';
 
+const NO_POLICY = (): null => null;
+
 describe('web ui content-hashed assets', () => {
   test.each([
     '/assets/account-opaque-worker-wWE-Tljz.js',
@@ -19,6 +21,7 @@ describe('web ui content-hashed assets', () => {
     const response = serveStaticAsset(
       new Request(`https://merkur.example${assetPath}`),
       sourceFile,
+      NO_POLICY,
     );
 
     expect(response.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
@@ -35,7 +38,7 @@ describe('web ui brotli assets', () => {
       headers: { 'accept-encoding': 'gzip, br' },
     });
 
-    const response = serveStaticAsset(request, sourceFile);
+    const response = serveStaticAsset(request, sourceFile, NO_POLICY);
 
     expect(response.headers.get('content-encoding')).toBe('br');
     expect(response.headers.get('vary')).toBe('Accept-Encoding');
@@ -59,7 +62,7 @@ function expectSourceFallbackForAcceptEncoding(acceptEncoding: string): void {
     headers: { 'accept-encoding': acceptEncoding },
   });
 
-  const response = serveStaticAsset(request, sourceFile);
+  const response = serveStaticAsset(request, sourceFile, NO_POLICY);
 
   expect(response.headers.get('content-encoding')).toBeNull();
   expect(response.headers.get('vary')).toBe('Accept-Encoding');

@@ -16,7 +16,10 @@ export interface WhisperModule {
   _free(pointer: number): void;
   _merkur_whisper_load(useGpu: number, flashAttn: number): number;
   _merkur_whisper_load_vad(): number;
-  _merkur_whisper_has_speech(samples: number): number;
+  _merkur_whisper_vad_chunk(): number;
+  _merkur_whisper_vad_reset(): void;
+  _merkur_whisper_vad_feed(samples: number, last: number): number;
+  _merkur_whisper_vad_run_start(): number;
   _merkur_whisper_pcm(samples: number): number;
   _merkur_whisper_transcribe(
     samples: number,
@@ -94,8 +97,20 @@ export interface WhisperRuntime {
   load(source: ModelSource, options: { readonly useGpu: boolean }): void;
   /** Stream the Silero VAD model in. Throws when whisper rejects it. */
   loadVad(source: ModelSource): void;
-  /** Whether the first `samples` of the PCM buffer hold speech, by the VAD. */
-  hasSpeech(samples: number): boolean;
+  /** Silero's chunk: every `feedSpeech` but an utterance's last takes whole chunks. */
+  readonly speechChunk: number;
+  /** Start detecting speech in a new utterance. */
+  resetSpeech(): void;
+  /**
+   * Run Silero over the first `samples` of the PCM buffer, the utterance's
+   * audio after what it was fed before; `last` for its end, which may be a
+   * partial chunk. Returns where the first speech segment starts, in samples
+   * since `resetSpeech`, or -1 while none has: whisper.cpp's segment rules at
+   * its defaults, applied to the utterance so far.
+   */
+  feedSpeech(samples: number, last: boolean): number;
+  /** Where the run of speech being heard started, -1 outside one. */
+  speechRunStart(): number;
   /** The PCM buffer the next decode reads, holding at least `samples`. */
   pcm(samples: number): Float32Array;
   transcribe(options: TranscribeOptions, shouldAbort: () => boolean): TranscribeResult;
@@ -122,11 +137,19 @@ export async function createWhisperRuntime(
   let offset = 0;
   let abortCheck: () => boolean = () => false;
 
-  const module = await factory({
+  // Emscripten's `instantiateWasm` contract has a success callback and no
+  // failure one: a refused instantiation would leave the factory pending
+  // forever. The refusal settles this race instead.
+  let refuseInstance: () => void = () => {};
+  const refused = new Promise<never>((_, reject) => {
+    refuseInstance = () => reject(new WhisperError('WebAssembly refused the module', -5));
+  });
+  const created = factory({
     merkurThreads: threads,
     instantiateWasm(imports, success) {
-      void WebAssembly.instantiate(compiled, imports).then((instance) =>
-        success(instance, compiled),
+      WebAssembly.instantiate(compiled, imports).then(
+        (instance) => success(instance, compiled),
+        () => refuseInstance(),
       );
       return {};
     },
@@ -145,6 +168,7 @@ export async function createWhisperRuntime(
     print: log,
     printErr: log,
   });
+  const module = await Promise.race([created, refused]);
 
   function streamIn(nextSource: ModelSource, load: () => number, what: string): void {
     source = nextSource;
@@ -164,10 +188,17 @@ export async function createWhisperRuntime(
     loadVad(nextSource) {
       streamIn(nextSource, () => module._merkur_whisper_load_vad(), 'VAD model');
     },
-    hasSpeech(samples) {
-      const status = module._merkur_whisper_has_speech(samples);
-      if (status < 0) throw new WhisperError('the VAD failed', status);
-      return status === 1;
+    speechChunk: module._merkur_whisper_vad_chunk(),
+    resetSpeech() {
+      module._merkur_whisper_vad_reset();
+    },
+    feedSpeech(samples, last) {
+      const onset = module._merkur_whisper_vad_feed(samples, last ? 1 : 0);
+      if (onset < -1) throw new WhisperError('the VAD failed', onset);
+      return onset;
+    },
+    speechRunStart() {
+      return module._merkur_whisper_vad_run_start();
     },
     pcm(samples) {
       const pointer = module._merkur_whisper_pcm(samples);
@@ -194,9 +225,11 @@ export async function createWhisperRuntime(
         if (options.segmented) {
           const count = module._merkur_whisper_segments();
           for (let index = 0; index < count; index += 1) {
+            const endSample = module._merkur_whisper_segment_end(index);
+            if (endSample < 0) throw new WhisperError('whisper lost a segment', endSample);
             segments.push({
               text: module.UTF8ToString(module._merkur_whisper_segment_text(index)),
-              endSample: module._merkur_whisper_segment_end(index),
+              endSample,
             });
           }
         }

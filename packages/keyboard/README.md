@@ -93,7 +93,8 @@ the DOM adapter) as one `KeyboardHoldOutcome`: `'tap'` when it lifts over the ke
 or the contact is lost (pointer cancel, `cancelAll`, a geometry change). "Over the key" is
 the key's rect widened by the profile's `hysteresis`, and the key shows as pressed only
 while the finger is over it. An activation without a contact (`activateKey`) reports
-`'tap'`.
+`'tap'`. A hold key commits only at its own touch-down: a contact that started on another
+key and is classified onto it at release, or is overtaken while over it, commits nothing.
 
 Everything else is decided at **release**, scoring the nearest four candidates in
 continuous coordinates against a Student-t spatial model.

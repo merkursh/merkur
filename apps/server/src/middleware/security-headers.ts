@@ -77,8 +77,12 @@ function styleSrc(hashes: readonly string[]): string {
   return `style-src 'self'${hashes.map((hash) => ` '${hash}'`).join('')};`;
 }
 
-function contentSecurityPolicyValue(connectSrc: string, styleHashes: readonly string[]): string {
-  return `${CSP_DIRECTIVES_BEFORE_CONNECT} ${connectSrc} ${CSP_SCRIPT_SRC} ${CSP_IMG_SRC} ${styleSrc(styleHashes)} ${CSP_WORKER_SRC}`;
+function contentSecurityPolicyValue(
+  connectSrc: string,
+  styleHashes: readonly string[],
+  workerSrc = CSP_WORKER_SRC,
+): string {
+  return `${CSP_DIRECTIVES_BEFORE_CONNECT} ${connectSrc} ${CSP_SCRIPT_SRC} ${CSP_IMG_SRC} ${styleSrc(styleHashes)} ${workerSrc}`;
 }
 
 const CSP_PRODUCTION_SUFFIX = ' upgrade-insecure-requests;';
@@ -126,9 +130,19 @@ export function transportWorkerContentSecurityPolicy(production: boolean): strin
  * `connect-src 'none'`, so speech recognition is on-device by construction
  * rather than by convention. A dedicated worker takes its policy from its own
  * script response, and so does each pthread worker the voice worker starts.
+ *
+ * `worker-src` names exactly the scripts the realm may start, `workerScripts`
+ * (absolute URLs), and none when it is empty. `'self'` would let the voice
+ * worker start any of the app's workers, the transport worker among them,
+ * whose policy allows `connect-src https:`.
  */
-export function voiceRealmContentSecurityPolicy(production: boolean): string {
-  const value = contentSecurityPolicyValue(VOICE_REALM_CONNECT_SRC, []);
+export function voiceRealmContentSecurityPolicy(
+  production: boolean,
+  workerScripts: readonly string[],
+): string {
+  const workerSrc =
+    workerScripts.length === 0 ? "worker-src 'none';" : `worker-src ${workerScripts.join(' ')};`;
+  const value = contentSecurityPolicyValue(VOICE_REALM_CONNECT_SRC, [], workerSrc);
   return production ? `${value}${CSP_PRODUCTION_SUFFIX}` : value;
 }
 const COOP_VALUE = 'same-origin';

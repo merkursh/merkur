@@ -4,21 +4,38 @@
  * One SharedArrayBuffer, created once by the main thread and handed to both
  * realms: a ring of 16 kHz float samples and a few control words. The ring is
  * addressed by *absolute* sample index within the utterance, so the reader
- * names a window `[from, to)` and copies it out whatever has wrapped; the
- * capacity is twice Whisper's 30 s window, so the window the reader decodes is
- * never overwritten while it reads.
+ * names a window `[from, to)` and copies it out whatever has wrapped.
+ *
+ * Nothing the reader may still read is ever overwritten. The reader publishes
+ * `RETAINED`, the oldest sample it will read again (its decode window's
+ * start), and the producer writes no further than one ring past it. A reader a
+ * whole ring behind the microphone ends the utterance where the ring is full,
+ * exactly as a commit there would: what was said is decoded whole, and nothing
+ * after it is recorded over it.
  *
  * The buffer is owned by neither realm: capture does not wait for the worker
  * to exist, and a press while the model is still loading loses nothing.
  *
- * Wake proof (one reader, the voice worker). A producer edge stores its state
- * (`WRITTEN`, `ENDED_AT`, `STATE`), then bumps `WAKE`, then notifies only when
- * the reader has declared itself parked. The reader snapshots `WAKE`, declares
- * `PARKED`, re-reads the state it waits on, and parks on the snapshot. In the
- * sequentially consistent order of these atomics an edge either lands before
- * the re-read (the reader sees the state and does not park), between the
- * re-read and the park (`waitAsync` sees `WAKE` moved and returns at once), or
- * after the park (the producer's `PARKED` load sees 1 and notifies).
+ * Wake proof (one reader, the voice worker; producers on the audio thread and
+ * the main thread). A producer edge stores its state (`WRITTEN`, `ENDED_AT`,
+ * `STATE`), takes `PARKED` with one exchange, bumps `WAKE`, and notifies when
+ * the exchange took 1. The reader snapshots `WAKE`, sets `PARKED`, re-reads the
+ * state it waits on, and parks on the snapshot. In the sequentially consistent
+ * order of these atomics, take an edge whose state the re-read missed: its
+ * stores follow the re-read, so its exchange follows the `PARKED` store and its
+ * bump follows the snapshot.
+ *
+ * - The park starts after the bump: `waitAsync` sees `WAKE` moved and returns.
+ * - The park starts before it, and the exchange took the 1: the notify follows
+ *   the bump and wakes the parked reader.
+ * - The park starts before it, and the exchange took 0: another edge's exchange
+ *   took the 1 after the `PARKED` store, so its bump follows the snapshot too,
+ *   and one of the two cases above holds for that edge.
+ *
+ * Both orders matter. A load then a store of `PARKED` lets a producer that read
+ * 1 for an earlier park clear this park's flag, and a bump before the exchange
+ * lets an edge take this park's flag with a bump the snapshot already counted;
+ * either way every later edge skips its notify and the reader never wakes.
  */
 
 import { WHISPER_SAMPLE_RATE } from './resampler';
@@ -35,6 +52,8 @@ const ENDED_AT = 3;
 const LEVEL = 4;
 const STATE = 5;
 const UTTERANCE = 6;
+/** The oldest sample of the utterance the reader will still read (`retainFrom`). */
+const RETAINED = 7;
 const CONTROL_WORDS = 8;
 const CONTROL_BYTES = CONTROL_WORDS * Int32Array.BYTES_PER_ELEMENT;
 
@@ -71,11 +90,9 @@ export function pcmChannelFrom(buffer: SharedArrayBuffer): PcmChannel {
 }
 
 function wake(control: Int32Array): void {
+  const parked = Atomics.exchange(control, PARKED, 0) === 1;
   Atomics.add(control, WAKE, 1);
-  if (Atomics.load(control, PARKED) === 1) {
-    Atomics.store(control, PARKED, 0);
-    Atomics.notify(control, WAKE);
-  }
+  if (parked) Atomics.notify(control, WAKE);
 }
 
 // ── Main thread: utterance lifetime ─────────────────────────────────────────
@@ -90,6 +107,7 @@ export function openUtterance(channel: PcmChannel): number {
   Atomics.store(control, ENDED_AT, -1);
   Atomics.store(control, LEVEL, 0);
   const id = Atomics.add(control, UTTERANCE, 1) + 1;
+  Atomics.store(control, RETAINED, retainedAtOpen(id));
   Atomics.store(control, STATE, UTTERANCE_OPEN);
   wake(control);
   return id;
@@ -103,17 +121,33 @@ export function cancelUtterance(channel: PcmChannel): void {
 
 // ── Audio thread: producer ──────────────────────────────────────────────────
 
-/** Append one quantum's resampled samples. Returns false once the utterance is not open. */
+/** The utterance is not open: nothing was appended. */
+export const APPEND_CLOSED = 0;
+export const APPEND_OPEN = 1;
+/**
+ * The ring is a whole ring ahead of the reader: the utterance ended where it
+ * filled, and the samples that did not fit were dropped.
+ */
+export const APPEND_FULL = 2;
+export type AppendResult = typeof APPEND_CLOSED | typeof APPEND_OPEN | typeof APPEND_FULL;
+
+/** Append one quantum's resampled samples. */
 export function appendSamples(
   channel: PcmChannel,
   source: Float32Array,
   count: number,
   peak: number,
-): boolean {
+): AppendResult {
   const { control, samples } = channel;
-  if (Atomics.load(control, STATE) !== UTTERANCE_OPEN) return false;
-  let written = Atomics.load(control, WRITTEN);
-  for (let index = 0; index < count; index += 1) {
+  if (Atomics.load(control, STATE) !== UTTERANCE_OPEN) return APPEND_CLOSED;
+  const start = Atomics.load(control, WRITTEN);
+  // The reader only ever moves `RETAINED` forward within an utterance, so a
+  // stale read of it leaves less room, never more; below zero is the marker
+  // `openUtterance` leaves, the first sample.
+  const room = Math.max(0, Atomics.load(control, RETAINED)) + PCM_CAPACITY - start;
+  const accepted = Math.min(count, room);
+  let written = start;
+  for (let index = 0; index < accepted; index += 1) {
     samples[written % PCM_CAPACITY] = source[index] ?? 0;
     written += 1;
   }
@@ -127,20 +161,54 @@ export function appendSamples(
     held = seen;
   }
   Atomics.store(control, WRITTEN, written);
+  if (accepted < count) {
+    // Ended as a commit at the last sample that fits would end it, so the
+    // reader decodes all of it; a cancel that raced this wins.
+    return closeOpen(control) ? APPEND_FULL : APPEND_CLOSED;
+  }
   wake(control);
-  return true;
+  return APPEND_OPEN;
+}
+
+/** Ends the open utterance at `WRITTEN`; a cancel that landed first stands. */
+function closeOpen(control: Int32Array): boolean {
+  Atomics.store(control, ENDED_AT, Atomics.load(control, WRITTEN));
+  const ended =
+    Atomics.compareExchange(control, STATE, UTTERANCE_OPEN, UTTERANCE_ENDED) === UTTERANCE_OPEN;
+  wake(control);
+  return ended;
 }
 
 /**
- * The exact end of the utterance: everything captured up to the quantum the
- * stop request reached is in the ring. No tail timer.
+ * The exact end of utterance `id`: everything captured up to the quantum the
+ * stop request reached is in the ring. No tail timer. Returns false, changing
+ * nothing, when `id` is not the open utterance: it was cancelled, and another
+ * may have opened since.
  */
-export function endUtterance(channel: PcmChannel): void {
+export function endUtterance(channel: PcmChannel, id: number): boolean {
   const { control } = channel;
-  if (Atomics.load(control, STATE) !== UTTERANCE_OPEN) return;
-  Atomics.store(control, ENDED_AT, Atomics.load(control, WRITTEN));
-  Atomics.store(control, STATE, UTTERANCE_ENDED);
-  wake(control);
+  if (Atomics.load(control, UTTERANCE) !== id) return false;
+  if (Atomics.load(control, STATE) !== UTTERANCE_OPEN) return false;
+  return closeOpen(control);
+}
+
+/**
+ * What `openUtterance` publishes as utterance `id`'s retained sample: its first,
+ * in a form no other utterance's reader can hold.
+ */
+export function retainedAtOpen(id: number): number {
+  return -id;
+}
+
+/**
+ * The reader will read its utterance from `sample` on, so the producer may
+ * reuse the ring behind it. `held` is what the reader last published for this
+ * utterance (`retainedAtOpen(id)` at first). A compare-and-exchange, so a
+ * reader still finishing an utterance the main thread has since replaced
+ * writes nothing over the new one's. Returns what the reader now holds.
+ */
+export function retainFrom(channel: PcmChannel, held: number, sample: number): number {
+  return Atomics.compareExchange(channel.control, RETAINED, held, sample) === held ? sample : held;
 }
 
 // ── Readers ─────────────────────────────────────────────────────────────────

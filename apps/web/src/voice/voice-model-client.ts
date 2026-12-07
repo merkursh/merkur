@@ -1,12 +1,13 @@
 /**
  * The main thread's handle on the voice model download worker. The worker is
  * started per operation and closed after it: installing a model is rare, and a
- * resident worker would hold nothing worth keeping.
+ * resident worker would hold nothing worth keeping. It answers every command,
+ * so each call here settles.
  */
 
 import type { MainToModelWorker, ModelFailure, ModelWorkerToMain } from './voice-model-protocol';
 
-export type ModelInstallResult =
+type ModelInstallResult =
   | { readonly ok: true }
   | { readonly ok: false; readonly reason: ModelFailure };
 
@@ -52,6 +53,7 @@ export async function installVoiceModel(
   return { ok: false, reason: answer.kind === 'failed' ? answer.reason : 'storage' };
 }
 
-export async function removeVoiceModel(): Promise<void> {
-  await run({ kind: 'remove' });
+/** Whether the models are gone from this device. */
+export async function removeVoiceModel(): Promise<boolean> {
+  return (await run({ kind: 'remove' })).kind === 'removed';
 }

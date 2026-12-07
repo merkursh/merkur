@@ -22,6 +22,7 @@
 
 #include <emscripten.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -103,21 +104,100 @@ EMSCRIPTEN_KEEPALIVE int merkur_whisper_load_vad(void) {
   return g_vad == NULL ? -1 : 0;
 }
 
-// Whether the first `samples` of the PCM buffer hold speech: at least one
-// speech segment at Silero's own defaults (probability 0.5, 250 ms). Returns
-// 1 or 0, negative on failure.
-EMSCRIPTEN_KEEPALIVE int merkur_whisper_has_speech(int samples) {
-  if (g_vad == NULL || g_pcm == NULL || samples <= 0 || samples > g_pcm_capacity) return -2;
-  struct whisper_vad_segments *segments =
-      whisper_vad_segments_from_samples(g_vad, whisper_vad_default_params(), g_pcm, samples);
-  if (segments == NULL) return -1;
-  int count = whisper_vad_segments_n_segments(segments);
-  whisper_vad_free_segments(segments);
-  return count > 0 ? 1 : 0;
+// ── Streaming speech detection ──────────────────────────────────────────────
+//
+// Silero runs once over each utterance, as audio arrives: its LSTM state is
+// carried from chunk to chunk (whisper_vad_detect_speech_no_reset), and each
+// chunk's probability steps the segment rules of whisper.cpp's
+// whisper_vad_segments_from_probs at whisper_vad_default_params(). Every sample
+// is scanned once. Speech is heard at the first prefix of the utterance, in
+// whole chunks, in which whisper.cpp would find a speech segment, so the answer
+// does not depend on how the audio was split into calls.
+
+// Silero's chunk at 16 kHz. merkur_whisper_vad_feed checks it against the
+// model's own window through the probability count whisper returns.
+#define MERKUR_VAD_CHUNK 512
+
+static int g_vad_fed = 0;       // samples fed since the reset
+static bool g_vad_in_speech = false;
+static int g_vad_run_start = 0; // first sample of the current run
+static int g_vad_silence = -1;  // first sample of the silence ending it, -1 while none
+static int g_vad_onset = -1;    // first sample of the first segment, -1 until one
+
+EMSCRIPTEN_KEEPALIVE int merkur_whisper_vad_chunk(void) { return MERKUR_VAD_CHUNK; }
+
+EMSCRIPTEN_KEEPALIVE void merkur_whisper_vad_reset(void) {
+  if (g_vad != NULL) whisper_vad_reset_state(g_vad);
+  g_vad_fed = 0;
+  g_vad_in_speech = false;
+  g_vad_run_start = 0;
+  g_vad_silence = -1;
+  g_vad_onset = -1;
 }
 
-// The PCM buffer the next decode reads, grown to at least `samples`.
+// One chunk's probability, the chunk starting at sample `at`. The segment rules
+// with no maximum speech duration (the default), and before the padding and
+// merging, neither of which changes whether a segment exists: a run closed by
+// the minimum silence is a segment when longer than the minimum speech, and so
+// is one still open where the prefix ends.
+static void vad_step(float probability, int at, const struct whisper_vad_params *params) {
+  const int min_speech = WHISPER_SAMPLE_RATE * params->min_speech_duration_ms / 1000;
+  const int min_silence = WHISPER_SAMPLE_RATE * params->min_silence_duration_ms / 1000;
+  float low = params->threshold - 0.15f;
+  if (low < 0.01f) low = 0.01f;
+  if (probability >= params->threshold) {
+    g_vad_silence = -1;
+    if (!g_vad_in_speech) {
+      g_vad_in_speech = true;
+      g_vad_run_start = at;
+      return;
+    }
+  } else if (g_vad_in_speech && probability < low) {
+    if (g_vad_silence < 0) g_vad_silence = at;
+    if (at - g_vad_silence >= min_silence) {
+      if (g_vad_silence - g_vad_run_start > min_speech) g_vad_onset = g_vad_run_start;
+      g_vad_in_speech = false;
+      g_vad_silence = -1;
+      return;
+    }
+  }
+  if (g_vad_in_speech && at + MERKUR_VAD_CHUNK - g_vad_run_start > min_speech) {
+    g_vad_onset = g_vad_run_start;
+  }
+}
+
+// Feeds the first `samples` of the PCM buffer, the utterance's next audio: a
+// whole number of chunks, or, with `last`, the end of the utterance, whose
+// short tail Silero reads padded with silence. Returns the onset of the first
+// speech segment, in samples since the reset; -1 while there is none, and
+// below -1 on failure.
+EMSCRIPTEN_KEEPALIVE int merkur_whisper_vad_feed(int samples, int last) {
+  if (g_vad == NULL || samples < 0) return -2;
+  if (samples > 0 && (g_pcm == NULL || samples > g_pcm_capacity)) return -2;
+  if (!last && samples % MERKUR_VAD_CHUNK != 0) return -2;
+  if (g_vad_onset >= 0 || samples == 0) return g_vad_onset;
+  if (!whisper_vad_detect_speech_no_reset(g_vad, g_pcm, samples)) return -3;
+  const int chunks = (samples + MERKUR_VAD_CHUNK - 1) / MERKUR_VAD_CHUNK;
+  if (whisper_vad_n_probs(g_vad) != chunks) return -4;
+  const float *probabilities = whisper_vad_probs(g_vad);
+  const struct whisper_vad_params params = whisper_vad_default_params();
+  for (int index = 0; index < chunks && g_vad_onset < 0; index += 1) {
+    vad_step(probabilities[index], g_vad_fed + index * MERKUR_VAD_CHUNK, &params);
+  }
+  g_vad_fed += chunks * MERKUR_VAD_CHUNK;
+  return g_vad_onset;
+}
+
+// Where the run being heard started, -1 outside one: the earliest sample a
+// detection still to come can name as its onset.
+EMSCRIPTEN_KEEPALIVE int merkur_whisper_vad_run_start(void) {
+  return g_vad_in_speech ? g_vad_run_start : -1;
+}
+
+// The PCM buffer the next decode reads, grown to at least `samples`. NULL when
+// `samples` is not positive or the buffer cannot hold it.
 EMSCRIPTEN_KEEPALIVE float *merkur_whisper_pcm(int samples) {
+  if (samples <= 0 || (size_t)samples > SIZE_MAX / sizeof(float)) return NULL;
   if (samples > g_pcm_capacity) {
     float *grown = (float *)realloc(g_pcm, (size_t)samples * sizeof(float));
     if (grown == NULL) return NULL;
@@ -129,6 +209,7 @@ EMSCRIPTEN_KEEPALIVE float *merkur_whisper_pcm(int samples) {
 
 static int append_text(size_t *length, const char *segment) {
   size_t add = strlen(segment);
+  if (add > SIZE_MAX / 2 - 1 - *length) return -1;
   if (*length + add + 1 > g_text_capacity) {
     size_t capacity = (*length + add + 1) * 2;
     char *grown = (char *)realloc(g_text, capacity);
@@ -205,13 +286,26 @@ EMSCRIPTEN_KEEPALIVE int merkur_whisper_segments(void) {
   return g_context == NULL ? 0 : whisper_full_n_segments(g_context);
 }
 
-EMSCRIPTEN_KEEPALIVE const char *merkur_whisper_segment_text(int index) {
-  return whisper_full_get_segment_text(g_context, index);
+static bool is_segment(int index) {
+  return g_context != NULL && index >= 0 && index < whisper_full_n_segments(g_context);
 }
 
-// End of a segment in samples (Whisper's timestamps are 10 ms units).
+// A segment's text; "" for an index the last decode did not produce.
+EMSCRIPTEN_KEEPALIVE const char *merkur_whisper_segment_text(int index) {
+  if (!is_segment(index)) return "";
+  const char *text = whisper_full_get_segment_text(g_context, index);
+  return text == NULL ? "" : text;
+}
+
+// End of a segment in samples from the start of the decoded window (Whisper's
+// timestamps are 10 ms units, 160 samples); -1 for an index the last decode
+// did not produce.
 EMSCRIPTEN_KEEPALIVE int merkur_whisper_segment_end(int index) {
-  return (int)whisper_full_get_segment_t1(g_context, index) * 160;
+  if (!is_segment(index)) return -1;
+  int64_t end = whisper_full_get_segment_t1(g_context, index);
+  if (end < 0) return 0;
+  if (end > INT32_MAX / 160) return INT32_MAX;
+  return (int)(end * 160);
 }
 
 EMSCRIPTEN_KEEPALIVE void merkur_whisper_free(void) {

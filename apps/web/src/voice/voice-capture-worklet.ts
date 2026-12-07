@@ -8,18 +8,22 @@
  *
  * Two edges cross the port, both rare: `first-sample` once per utterance, the
  * real "speak now" signal (the microphone is delivering audio, not merely
- * granted), and `ended` once the stop request has been applied. A stop is
+ * granted), and `ended` once the utterance has ended here: the stop request
+ * applied, or the ring full a whole ring ahead of the decoder. A stop is
  * handled between quanta, so the utterance ends exactly after the last quantum
  * the audio thread rendered before the user let go.
  */
 
 import {
+  APPEND_CLOSED,
+  APPEND_FULL,
   appendSamples,
   endUtterance,
   type PcmChannel,
   pcmChannelFrom,
-  snapshotUtterance,
   UTTERANCE_OPEN,
+  utteranceId,
+  utteranceState,
 } from './pcm-channel';
 import { createResampler } from './resampler';
 import {
@@ -58,8 +62,9 @@ class VoiceCaptureProcessor extends AudioWorkletProcessor {
         return;
       }
       if (this.channel === null) return;
-      endUtterance(this.channel);
-      this.post({ kind: 'ended', utterance: snapshotUtterance(this.channel).utterance });
+      if (endUtterance(this.channel, message.utterance)) {
+        this.post({ kind: 'ended', utterance: message.utterance });
+      }
     };
   }
 
@@ -67,10 +72,10 @@ class VoiceCaptureProcessor extends AudioWorkletProcessor {
     const channel = this.channel;
     const input = inputs[0];
     if (channel === null || input === undefined || input.length === 0) return true;
-    const snapshot = snapshotUtterance(channel);
-    if (snapshot.state !== UTTERANCE_OPEN) return true;
-    if (snapshot.utterance !== this.utterance) {
-      this.utterance = snapshot.utterance;
+    const id = utteranceId(channel);
+    if (utteranceState(channel) !== UTTERANCE_OPEN) return true;
+    if (id !== this.utterance) {
+      this.utterance = id;
       resampler.reset();
     }
 
@@ -88,10 +93,13 @@ class VoiceCaptureProcessor extends AudioWorkletProcessor {
       0,
       resampled.length,
     );
-    if (appendSamples(channel, resampled, count, peak) && this.announced !== snapshot.utterance) {
-      this.announced = snapshot.utterance;
-      this.post({ kind: 'first-sample', utterance: snapshot.utterance });
+    const appended = appendSamples(channel, resampled, count, peak);
+    if (appended === APPEND_CLOSED) return true;
+    if (this.announced !== id) {
+      this.announced = id;
+      this.post({ kind: 'first-sample', utterance: id });
     }
+    if (appended === APPEND_FULL) this.post({ kind: 'ended', utterance: id });
     return true;
   }
 

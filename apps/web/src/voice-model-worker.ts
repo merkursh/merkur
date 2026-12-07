@@ -22,10 +22,11 @@ import {
 } from '@merkur/whisper-wasm/model';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
-import type {
-  MainToModelWorker,
-  ModelFailure,
-  ModelWorkerToMain,
+import {
+  type MainToModelWorker,
+  type ModelFailure,
+  type ModelWorkerToMain,
+  VOICE_MODEL_LOCK,
 } from './voice/voice-model-protocol';
 
 const MARKER = `whisper-${VOICE_MODELS.map((model) => model.sha256.slice(0, 8)).join('-')}.verified`;
@@ -50,7 +51,14 @@ async function exists(directory: FileSystemDirectoryHandle, name: string): Promi
 }
 
 async function installed(): Promise<boolean> {
-  const root = await navigator.storage.getDirectory();
+  let root: FileSystemDirectoryHandle;
+  try {
+    root = await navigator.storage.getDirectory();
+  } catch {
+    // No origin storage at all (Gecko's private windows refuse OPFS): nothing
+    // can be installed here, and an install says why.
+    return false;
+  }
   if (!(await exists(root, MARKER))) return false;
   for (const model of VOICE_MODELS) if (!(await exists(root, model.file))) return false;
   return true;
@@ -77,7 +85,9 @@ async function installModel(
   model: VoiceModel,
   before: number,
 ): Promise<void> {
-  const response = await fetch(voiceModelPath(model)).catch(() => {
+  // OPFS is the model's only cache: the HTTP cache would hold a second copy of
+  // it, and could serve a damaged one again to every retry.
+  const response = await fetch(voiceModelPath(model), { cache: 'no-store' }).catch(() => {
     throw new InstallError('network');
   });
   const body = response.body;
@@ -131,26 +141,34 @@ async function install(): Promise<void> {
   await root.getFileHandle(MARKER, { create: true });
 }
 
+/**
+ * Every command is answered, however it ends: the main thread waits for the
+ * answer, and a rejection in a worker reaches no handler there.
+ */
+async function answer(command: MainToModelWorker): Promise<ModelWorkerToMain> {
+  // The marker is written last and removed first, so a status needs no lock: a
+  // set being installed or removed reads as not installed.
+  if (command.kind === 'status') return { kind: 'status', installed: await installed() };
+  try {
+    return await navigator.locks.request(VOICE_MODEL_LOCK, async (): Promise<ModelWorkerToMain> => {
+      if (command.kind === 'remove') {
+        await removeStale(await navigator.storage.getDirectory(), false);
+        return { kind: 'removed' };
+      }
+      if (!(await installed())) await install();
+      return { kind: 'installed' };
+    });
+  } catch (error) {
+    return { kind: 'failed', reason: error instanceof InstallError ? error.reason : 'storage' };
+  }
+}
+
 let busy: Promise<void> = Promise.resolve();
 
+// A dedicated worker: only the same-origin document that created it can post to it.
+// codeql[js/missing-origin-check]
 self.onmessage = (event: MessageEvent<MainToModelWorker>): void => {
   const command = event.data;
   // One operation at a time, in the order asked.
-  busy = busy.then(async () => {
-    if (command.kind === 'status') {
-      post({ kind: 'status', installed: await installed() });
-      return;
-    }
-    if (command.kind === 'remove') {
-      await removeStale(await navigator.storage.getDirectory(), false);
-      post({ kind: 'removed' });
-      return;
-    }
-    try {
-      if (!(await installed())) await install();
-      post({ kind: 'installed' });
-    } catch (error) {
-      post({ kind: 'failed', reason: error instanceof InstallError ? error.reason : 'storage' });
-    }
-  });
+  busy = busy.then(async () => post(await answer(command)));
 };

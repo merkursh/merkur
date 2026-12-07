@@ -127,9 +127,34 @@ async function verifiedVoiceModel(model: VoiceModel): Promise<string> {
     throw new Error(`voice model digest mismatch: got ${digest}, pinned ${model.sha256}`);
   }
   const partial = `${target}.partial`;
+  // Only the pinned file reaches the disk: its length and SHA-256 matched above.
+  // codeql[js/http-to-file-access]
   writeFileSync(partial, bytes);
   renameSync(partial, target);
   return target;
+}
+
+/**
+ * The voice realm's `connect-src 'none'` in development, as the server sends it
+ * in production (`assetContentSecurityPolicies`): the voice worker's and the
+ * whisper module's script responses, so a connection from them fails in dev
+ * exactly as it would in production. Vite serves no other policy in dev.
+ */
+const VOICE_REALM_DEV_SCRIPTS = ['/src/voice-worker.ts', '/whisper-wasm.js'];
+
+function voiceRealmPolicy(): Plugin {
+  return {
+    name: 'merkur-voice-realm-policy',
+    configureServer(server) {
+      server.middlewares.use((request, response, next) => {
+        const pathname = request.url?.split('?')[0] ?? '';
+        if (VOICE_REALM_DEV_SCRIPTS.some((script) => pathname.endsWith(script))) {
+          response.setHeader('Content-Security-Policy', "connect-src 'none'");
+        }
+        next();
+      });
+    },
+  };
 }
 
 function voiceModel(): Plugin {
@@ -251,6 +276,7 @@ export default defineConfig(({ command }) => {
       quicksilverFonts(),
       buildMarker(),
       voiceModel(),
+      voiceRealmPolicy(),
       inlineStylesheet(),
       swPrecacheManifest(),
       legalPageRoutes(),

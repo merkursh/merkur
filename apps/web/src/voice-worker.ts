@@ -18,6 +18,7 @@ import createWhisperModule from '@merkur/whisper-wasm/pkg';
 import { pcmChannelFrom } from './voice/pcm-channel';
 import { WHISPER_SAMPLE_RATE } from './voice/resampler';
 import { createVoiceDecoder, type VoiceDecoder } from './voice/voice-decoder';
+import { VOICE_MODEL_LOCK } from './voice/voice-model-protocol';
 import type { MainToVoiceWorker, VoiceWorkerToMain } from './voice/voice-worker-protocol';
 
 let decoder: VoiceDecoder | null = null;
@@ -72,36 +73,30 @@ async function openModel(
   }
 }
 
+/**
+ * Shared with every other load, exclusive with an install or a removal (in any
+ * tab): OPFS refuses to remove a file an open sync access handle holds, and a
+ * load must never read a file an install is rewriting.
+ */
 async function loadModels(runtime: WhisperRuntime): Promise<void> {
-  const root = await navigator.storage.getDirectory();
-  await openModel(root, VOICE_MODEL, (source) => runtime.load(source, { useGpu: false }));
-  await openModel(root, VOICE_VAD_MODEL, (source) => runtime.loadVad(source));
+  await navigator.locks.request(VOICE_MODEL_LOCK, { mode: 'shared' }, async () => {
+    const root = await navigator.storage.getDirectory();
+    await openModel(root, VOICE_MODEL, (source) => runtime.load(source, { useGpu: false }));
+    await openModel(root, VOICE_VAD_MODEL, (source) => runtime.loadVad(source));
+  });
 }
 
-async function init(command: Extract<MainToVoiceWorker, { kind: 'init' }>): Promise<void> {
-  const { settings } = command;
-  let runtime: WhisperRuntime;
-  try {
-    runtime = await createWhisperRuntime(
-      createWhisperModule,
-      command.module,
-      settings.finalThreads,
-      () => {},
-    );
-    await loadModels(runtime);
-  } catch {
-    post({ kind: 'failed', reason: 'model' });
-    return;
-  }
-  // One decode before the first utterance: it compiles nothing (the module is
-  // compiled) but faults in the weights and sizes ggml's buffers, so the first
-  // real final is as fast as every later one.
-  const warm = runtime.pcm(WHISPER_SAMPLE_RATE);
-  warm.fill(0);
+/**
+ * One decode before the first utterance: it compiles nothing (the module is
+ * compiled) but faults in the weights and sizes ggml's buffers, so the first
+ * real final is as fast as every later one.
+ */
+function warm(runtime: WhisperRuntime, threads: number): void {
+  runtime.pcm(WHISPER_SAMPLE_RATE).fill(0);
   runtime.transcribe(
     {
       samples: WHISPER_SAMPLE_RATE,
-      threads: settings.finalThreads,
+      threads,
       partial: true,
       segmented: false,
       beamSize: 1,
@@ -109,22 +104,43 @@ async function init(command: Extract<MainToVoiceWorker, { kind: 'init' }>): Prom
     },
     () => false,
   );
+}
 
-  const active = createVoiceDecoder(
-    pcmChannelFrom(command.channel),
-    runtime,
-    {
-      partial: (utterance, text) => post({ kind: 'partial', utterance, text }),
-      final: (utterance, text) => post({ kind: 'final', utterance, text }),
-    },
-    settings,
-  );
+async function init(command: Extract<MainToVoiceWorker, { kind: 'init' }>): Promise<void> {
+  const { settings } = command;
+  let active: VoiceDecoder;
+  // Every step up to `ready` reports its failure: the main thread has no other
+  // way to learn that this worker will never decode.
+  try {
+    const runtime = await createWhisperRuntime(
+      createWhisperModule,
+      command.module,
+      settings.finalThreads,
+      () => {},
+    );
+    await loadModels(runtime);
+    warm(runtime, settings.finalThreads);
+    active = createVoiceDecoder(
+      pcmChannelFrom(command.channel),
+      runtime,
+      {
+        partial: (utterance, text) => post({ kind: 'partial', utterance, text }),
+        final: (utterance, text) => post({ kind: 'final', utterance, text }),
+      },
+      settings,
+    );
+  } catch {
+    post({ kind: 'failed', reason: 'model' });
+    return;
+  }
   decoder = active;
   for (const early of earlyPrompts.splice(0)) active.setPrompt(early.utterance, early.prompt);
   post({ kind: 'ready' });
   active.run().catch(() => post({ kind: 'failed', reason: 'decode' }));
 }
 
+// A dedicated worker: only the same-origin document that created it can post to it.
+// codeql[js/missing-origin-check]
 self.onmessage = (event: MessageEvent<MainToVoiceWorker>): void => {
   const command = event.data;
   if (command.kind === 'init') {

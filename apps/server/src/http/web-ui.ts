@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 
 import { errorLogContext, type Logger } from '../logger';
@@ -44,9 +44,40 @@ const TRANSPORT_WORKER_CSP = transportWorkerContentSecurityPolicy(
 // The voice worker and the whisper module, which is also every pthread worker's
 // script, hold audio and transcripts; their responses carry `connect-src 'none'`.
 const VOICE_REALM_ASSET_PATTERN = /^\/assets\/(?:voice-worker|whisper-wasm)-[A-Za-z0-9_-]+\.js$/;
-const VOICE_REALM_CSP = voiceRealmContentSecurityPolicy(
-  process.env.NODE_ENV === NODE_ENV_PRODUCTION,
-);
+const WHISPER_MODULE_FILE_PATTERN = /^whisper-wasm-[A-Za-z0-9_-]+\.js$/;
+const ASSETS_DIRECTORY = 'assets';
+
+/** The Content-Security-Policy a static asset's response carries, or null for the global one. */
+export type AssetPolicy = (requestPath: string) => string | null;
+
+/**
+ * The per-response policies for one build. The voice worker may start only the
+ * whisper module's pthread workers, so its `worker-src` names the module's
+ * exact URLs under `publicOrigin`, read from the build once; a pthread worker
+ * starts none (Emscripten creates every pthread from the voice worker).
+ */
+export function assetContentSecurityPolicies(
+  webDistDirectory: string,
+  publicOrigin: string,
+): AssetPolicy {
+  const production = process.env.NODE_ENV === NODE_ENV_PRODUCTION;
+  const assets = path.join(webDistDirectory, ASSETS_DIRECTORY);
+  // No build is the dev case: Vite serves the app.
+  const whisperModules = existsSync(assets)
+    ? readdirSync(assets)
+        .filter((name) => WHISPER_MODULE_FILE_PATTERN.test(name))
+        .map((name) => `${publicOrigin}/${ASSETS_DIRECTORY}/${name}`)
+    : [];
+  const voiceWorker = voiceRealmContentSecurityPolicy(production, whisperModules);
+  const pthreadWorker = voiceRealmContentSecurityPolicy(production, []);
+  return (requestPath) => {
+    if (isTransportWorkerAssetPath(requestPath)) return TRANSPORT_WORKER_CSP;
+    if (!isVoiceRealmAssetPath(requestPath)) return null;
+    return WHISPER_MODULE_FILE_PATTERN.test(path.posix.basename(requestPath))
+      ? pthreadWorker
+      : voiceWorker;
+  };
+}
 
 export function isTransportWorkerAssetPath(requestPath: string): boolean {
   return TRANSPORT_WORKER_ASSET_PATTERN.test(requestPath);
@@ -106,13 +137,23 @@ export function resolveStaticAssetPath(
   return resolvedAssetPath;
 }
 
-export function serveStaticAsset(request: Request, sourceFile: string): Response {
-  return serveWebFile(request, sourceFile);
+export function serveStaticAsset(
+  request: Request,
+  sourceFile: string,
+  policy: AssetPolicy,
+): Response {
+  return serveWebFile(request, sourceFile, policy);
 }
 
 export function serveWebIndex(webIndexFile: string, logger: Logger, request: Request): Response {
   try {
-    return serveWebFile(request, webIndexFile, 'text/html; charset=utf-8', NO_CACHE_CONTROL);
+    return serveWebFile(
+      request,
+      webIndexFile,
+      () => null,
+      'text/html; charset=utf-8',
+      NO_CACHE_CONTROL,
+    );
   } catch (error) {
     logger.error('web_index_unavailable', {
       path: webIndexFile,
@@ -130,6 +171,7 @@ export function serveWebIndex(webIndexFile: string, logger: Logger, request: Req
 function serveWebFile(
   request: Request,
   sourceFile: string,
+  policy: AssetPolicy,
   contentTypeOverride?: string,
   cacheControlOverride?: string,
 ): Response {
@@ -145,10 +187,9 @@ function serveWebFile(
 
   // Set here rather than in the global middleware because a header already on
   // the returned Response wins: Elysia's mergeHeaders only fills in absent keys.
-  if (isTransportWorkerAssetPath(requestPath)) {
-    headers[CONTENT_SECURITY_POLICY_HEADER] = TRANSPORT_WORKER_CSP;
-  } else if (isVoiceRealmAssetPath(requestPath)) {
-    headers[CONTENT_SECURITY_POLICY_HEADER] = VOICE_REALM_CSP;
+  const contentSecurityPolicy = policy(requestPath);
+  if (contentSecurityPolicy !== null) {
+    headers[CONTENT_SECURITY_POLICY_HEADER] = contentSecurityPolicy;
   }
 
   if (serveBrotli) {

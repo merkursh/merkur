@@ -1,7 +1,14 @@
 import { describe, expect, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { Elysia } from 'elysia';
 
-import { isTransportWorkerAssetPath, isVoiceRealmAssetPath } from '../http/web-ui';
+import {
+  assetContentSecurityPolicies,
+  isTransportWorkerAssetPath,
+  isVoiceRealmAssetPath,
+} from '../http/web-ui';
 import {
   inlineStyleHashes,
   securityHeadersPlugin,
@@ -140,7 +147,7 @@ describe('security headers', () => {
   test('the voice realm can reach no host, its own origin included', async () => {
     // Speech recognition is on-device by construction: the realms that hold
     // audio and transcripts cannot open a connection anywhere.
-    const voicePolicy = voiceRealmContentSecurityPolicy(false);
+    const voicePolicy = voiceRealmContentSecurityPolicy(false, []);
     expect(directive(voicePolicy, 'connect-src')).toBe("connect-src 'none'");
 
     const documentPolicy = await contentSecurityPolicy();
@@ -151,10 +158,39 @@ describe('security headers', () => {
       'frame-ancestors',
       'form-action',
       'script-src',
-      'worker-src',
     ]) {
       expect(directive(voicePolicy, name)).toBe(directive(documentPolicy, name));
     }
+  });
+
+  test('the voice realm starts only the workers it names, never another realm', () => {
+    const whisper = 'https://merkur.test/assets/whisper-wasm-B-Y03Ake.js';
+    expect(directive(voiceRealmContentSecurityPolicy(false, [whisper]), 'worker-src')).toBe(
+      `worker-src ${whisper}`,
+    );
+    expect(directive(voiceRealmContentSecurityPolicy(false, []), 'worker-src')).toBe(
+      "worker-src 'none'",
+    );
+  });
+
+  test('a build pins the voice worker to its whisper module and a pthread to nothing', () => {
+    const dist = mkdtempSync(path.join(tmpdir(), 'merkur-voice-csp-'));
+    mkdirSync(path.join(dist, 'assets'));
+    writeFileSync(path.join(dist, 'assets', 'whisper-wasm-B-Y03Ake.js'), '');
+    writeFileSync(path.join(dist, 'assets', 'transport-worker-DMToEl7V.js'), '');
+    const policy = assetContentSecurityPolicies(dist, 'https://merkur.test');
+    const worker = policy('/assets/voice-worker-DMToEl7V.js') ?? '';
+    expect(directive(worker, 'connect-src')).toBe("connect-src 'none'");
+    expect(directive(worker, 'worker-src')).toBe(
+      'worker-src https://merkur.test/assets/whisper-wasm-B-Y03Ake.js',
+    );
+    const pthread = policy('/assets/whisper-wasm-B-Y03Ake.js') ?? '';
+    expect(directive(pthread, 'connect-src')).toBe("connect-src 'none'");
+    expect(directive(pthread, 'worker-src')).toBe("worker-src 'none'");
+    expect(directive(policy('/assets/transport-worker-DMToEl7V.js') ?? '', 'connect-src')).toBe(
+      "connect-src 'self' https:",
+    );
+    expect(policy('/assets/terminal-worker-B-Y03Ake.js')).toBeNull();
   });
 
   test('the voice worker and whisper module assets are matched by path, nothing else', () => {

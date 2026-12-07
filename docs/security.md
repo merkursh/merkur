@@ -1525,9 +1525,14 @@ a behavioural measurement of one person on one device, never leave that browser
 Voice input recognises speech on the device (`docs/voice-input.md`). The Permissions-Policy
 allows the microphone to the app's own origin only, and the microphone is open only while an
 utterance records. The worker that holds audio, transcripts and the screen-text prompt, and the
-whisper module its pthread workers load, are served with `connect-src 'none'`; the model is
+whisper module its pthread workers load, are served with `connect-src 'none'` and a
+`worker-src` that names only the build's whisper module, so neither can start a realm with a
+wider policy; the model is
 downloaded by a separate worker that never sees audio, and verified against its pinned SHA-256
-before it is used. No speech, transcript or prompt reaches the server, the daemon or telemetry.
+before it is used. No speech, partial hypothesis or prompt text reaches the server, the daemon
+or telemetry. A committed transcript is terminal input: it reaches the daemon end to end
+encrypted in the session, as one `TEXT` or bracketed `PASTE` record, exactly as typed keys or a
+paste would, and never the server.
 
 Span attributes are constrained by a type. `packages/shared/src/span-attributes.ts` declares every
 key Merkur may set with its value type; an unknown or computed key, or one such as `client.address`,

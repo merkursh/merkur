@@ -4876,10 +4876,12 @@ MODULES = {
             "//apps/web:node_modules/solid-js",
             "//packages/whisper-wasm:src/model.ts.module",
             ":package.json.module",
+            ":src/components/MessageSlot.tsx.module",
             ":src/components/Sheet.tsx.module",
             ":src/lib/aria.ts.module",
             ":src/lib/motion.ts.module",
             ":src/lib/owned-scheduled-callback.ts.module",
+            ":src/lib/submission.ts.module",
             ":src/voice/voice-model-client.ts.module",
             ":tsconfig.json.module",
         ],
@@ -6044,6 +6046,7 @@ MODULES = {
             "//apps/web:node_modules/@noble/hashes",
             "//packages/whisper-wasm:src/model.ts.module",
             ":package.json.module",
+            ":src/voice/voice-model-protocol.ts.module",
             ":tsconfig.json.module",
         ],
         "src/voice-worker.ts": [
@@ -6054,6 +6057,7 @@ MODULES = {
             ":src/voice/pcm-channel.ts.module",
             ":src/voice/resampler.ts.module",
             ":src/voice/voice-decoder.ts.module",
+            ":src/voice/voice-model-protocol.ts.module",
             ":tsconfig.json.module",
         ],
         "src/voice/pcm-channel.test.ts": [

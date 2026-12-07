@@ -2,7 +2,9 @@
 
 The on-screen keyboard's microphone key turns speech into terminal input. Recognition is
 whisper.cpp compiled to WebAssembly, running in a browser worker on the device in front of
-the user. Audio, transcripts and the screen text used as a prompt never cross the network.
+the user. Audio, partial hypotheses and the screen text used as a prompt never cross the
+network; a committed transcript is terminal input, and goes to the daemon in the session as
+typed keys would.
 
 ## Gesture
 
@@ -18,7 +20,11 @@ reported as one of three outcomes (`KeyboardHoldOutcome`, `packages/keyboard/REA
   "Over the key" is the key's rect widened by the profile's hysteresis, the same test every
   key uses.
 - **Tap to dictate.** A shorter press latches hands-free recording. A panel rises over the
-  keyboard with a level meter, Cancel and Insert. Pressing the mic key again inserts.
+  keyboard with a level meter, Cancel and Insert; the panel ends it, and a press on the mic
+  key under it starts nothing.
+- **One finger owns it.** The press is the finger that touched the key; a second finger on
+  the key neither latches nor ends it. A touch that slides onto the key from another, or is
+  overtaken while over it, commits nothing: a hold key commits only at its own touch-down.
 - **Return is always the keyboard's own key.** Dictation never presses Enter, and an
   utterance with no speech inserts nothing.
 
@@ -26,8 +32,8 @@ While the user speaks, the running hypothesis is drawn inline at the cursor as p
 path IME composition uses. Nothing reaches the PTY until the user commits; cancel clears the
 preedit.
 
-The mic key's states (`no-model`, `loading`, `idle`, `opening`, `listening`,
-`transcribing`) are the keyboard root's `data-voice` attribute, and the meter is an
+The mic key's states (`checking`, `no-model`, `failed`, `loading`, `idle`, `opening`,
+`listening`, `transcribing`) are the keyboard root's `data-voice` attribute, and the meter is an
 OffscreenCanvas drawn on the main thread. Neither changes text or elements while the terminal
 draws. The panel's arrival and exit are opacity and transform only.
 
@@ -37,6 +43,13 @@ sample since the meter last read it, and the meter takes it once per frame
 not every frame, and slide between bars by sub-pixel amounts, so the meter moves at one speed
 on 60 Hz and 120 Hz screens. Heights are on a squared decibel scale from -45 to -3 dBFS:
 speech peaks sit within 20 dB of each other, and a linear scale draws them as a wall.
+
+A press before the device has answered whether the models are installed (`checking`) waits
+for the answer with the finger down: models found, it records, latching if the tap already
+ended; none, it offers the download. After the worker fails (`failed`), a press starts it
+again rather than offering a download. A microphone that ends mid-utterance (unplugged,
+revoked, taken by a call) cancels it and says so; after a commit the rest is already in the
+channel and the final arrives.
 
 ## Output
 
@@ -74,21 +87,29 @@ inputController.sendDictation ◀───────────────�
   of 60 s of 16 kHz samples addressed by absolute sample index, plus control words. Neither
   realm owns it, so a press while the model loads loses nothing. The wake protocol is proven
   in the module's header; the reader parks on `Atomics.waitAsync`. Commit writes the exact
-  end sample; there is no tail timer.
+  end sample; there is no tail timer. A stop names its utterance, so a late stop for a
+  cancelled one cannot end the next. The decoder publishes the oldest sample it still needs
+  (its window's start), and the worklet never writes a ring past it: a decoder a whole ring
+  behind the microphone ends the utterance where the ring filled, as a commit there would,
+  and the final decodes all of it.
 - **Decoding** (`voice-decoder.ts`, `voice-worker.ts`). Event-driven: a partial starts when
   the last one finished and the channel holds undecoded audio, so the cadence is the device's
   own speed. Partials are greedy, single-segment, without timestamps or temperature fallback,
   and use one thread fewer than the final. Commit or cancel aborts a running decode through
   whisper.cpp's abort callback, polled between graph nodes. Past 30 s the window slides on
-  Whisper's segment timestamps; fixed segments stay preedit until commit.
+  Whisper's segment timestamps: every segment but the last is fixed and the window restarts
+  at the end of the last one fixed; a window of one segment fixes it and restarts at its end,
+  as whisper.cpp's own seek does. Fixed segments stay preedit until commit.
 - **Speech gate** (`voice-decoder.ts`, `shim.c`). Nothing is decoded until Silero VAD finds
   a speech segment (probability 0.5 for at least 250 ms, its defaults). Whisper turns silence
   and breath into words ("you", "So"), and the shipped model's no-speech probability is near
   zero for silence and speech alike, so it cannot flag them. An utterance with no speech
-  shows no partials and ends with no text. Until speech is heard the decode window trails the
-  live edge by one second, `VAD_OVERLAP_SAMPLES`, four times the minimum segment: speech cut
-  by one scan's end is whole in the next, its onset is inside the window Whisper decodes, and
-  leading silence is neither scanned twice nor encoded. A scan costs a few milliseconds.
+  shows no partials and ends with no text. Silero streams over the utterance: each 32 ms chunk
+  is read once, its LSTM state carried to the next, and its probability steps whisper.cpp's
+  own segment rules, so speech is heard at the first prefix of the utterance in which
+  whisper.cpp would find a segment, however the audio arrived. The decode window starts one
+  second, `SPEECH_LEAD_SAMPLES`, before the onset, and until speech is heard it trails the
+  earliest onset still possible by the same lead, so leading silence is never encoded.
 - **Encoder window** (`shim.c`). The encoder runs over the utterance plus 32 positions
   (0.64 s), and never fewer than 160 (3.2 s), instead of Whisper's fixed 30 s: one position is
   20 ms, and encoding dominates a decode's cost. This is sound only with the shipped model,
@@ -159,9 +180,9 @@ show the download's size and remove it.
 | Guarantee | Mechanism |
 | --- | --- |
 | No platform or remote recognizer | The Web Speech API is never used; neither the server nor the daemon recognises speech. With no model the key offers the download and nothing else. |
-| The realms holding audio cannot connect | The voice worker and the whisper module, which every pthread worker loads, are served with `connect-src 'none'` (`apps/server/src/http/web-ui.ts`). The AudioWorklet scope has no network API. |
-| The download never sees audio | The model is fetched by its own worker under the document's `connect-src 'self'`; the voice worker only opens the verified file. |
-| Nothing about content is reported | No audio, transcript or prompt text reaches telemetry or logs. |
+| The realms holding audio cannot connect | The voice worker and the whisper module, which every pthread worker loads, are served with `connect-src 'none'` (`assetContentSecurityPolicies` in `apps/server/src/http/web-ui.ts`; the dev server sends the same `connect-src`). The voice worker's `worker-src` names only the build's whisper module, and a pthread's names nothing, so neither can start a realm with a wider policy. The AudioWorklet scope has no network API. |
+| The download never sees audio | The model is fetched by its own worker under the document's `connect-src 'self'`, past the HTTP cache (OPFS is its only copy); the voice worker only opens the verified file. Installing and removing hold the `merkur-voice-models` Web Lock exclusively and a load holds it shared, so no tab reads a set another is rewriting. |
+| Nothing about content is reported | No audio, transcript or prompt text reaches telemetry or logs, and none of it reaches the server. A committed transcript reaches the daemon as terminal input, the same `TEXT` or `PASTE` record typing or a paste produces. |
 | Microphone scoped to the app | `Permissions-Policy: microphone=(self)`. |
 
 ## Building

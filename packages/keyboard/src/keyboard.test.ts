@@ -1455,6 +1455,31 @@ describe('hold keys', () => {
     expect(commits).toEqual(['commit:key-s', 'commit:voice']);
   });
 
+  test('a contact that slides onto a hold key commits nothing', () => {
+    const resolved = geometry();
+    const { engine, events, voice } = holdHarness(resolved);
+    const m = offAnchorOf(resolved, 'key-m');
+    engine.beginPointerAt(1, m.x, m.y, 0);
+    engine.movePointerAt(1, (m.x + voice.x) / 2, (m.y + voice.y) / 2, 60);
+    engine.movePointerAt(1, voice.x, voice.y, 120);
+    engine.endPointerAt(1, voice.x, voice.y, 180);
+    expect(events.filter((event) => event.startsWith('commit:'))).toEqual([]);
+    expect(events.some((event) => /^(tap|hold|cancel):/u.test(event))).toBe(false);
+  });
+
+  test('an overtaken contact over a hold key yields instead of committing it', () => {
+    const resolved = geometry();
+    const { engine, events, voice } = holdHarness(resolved);
+    const m = offAnchorOf(resolved, 'key-m');
+    const s = offAnchorOf(resolved, 'key-s');
+    engine.beginPointerAt(1, m.x, m.y, 0);
+    engine.movePointerAt(1, voice.x, voice.y, 40);
+    engine.beginPointerAt(2, s.x, s.y, 60);
+    engine.endPointerAt(2, s.x, s.y, 90);
+    engine.endPointerAt(1, voice.x, voice.y, 120);
+    expect(events.filter((event) => event.startsWith('commit:'))).toEqual(['commit:key-s']);
+  });
+
   test('a keyboard or screen-reader activation is a tap', () => {
     const { engine, events } = holdHarness();
     engine.activateKey('voice', 0);

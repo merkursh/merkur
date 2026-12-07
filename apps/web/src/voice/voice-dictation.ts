@@ -5,13 +5,22 @@
  * the gesture is still being told apart is lost:
  *
  * - a hold is hold-to-talk: the lift inserts, a lift off the key cancels;
- * - a tap latches hands-free dictation, ended by the panel's Insert or Cancel,
- *   or by the key itself, which inserts.
+ * - a tap latches hands-free dictation, ended by the panel's Insert or Cancel.
+ *   The panel covers the keyboard, the key included.
  *
  * The keyboard engine draws the tap/hold line (`ROLLOVER_HOLD_MS`) and the
- * slide-off test, so this module adds no threshold of its own. The running
- * hypothesis is the terminal's preedit; nothing reaches the PTY until a commit,
- * and dictation never presses Return: that is the keyboard's own key.
+ * slide-off test, so this module adds no threshold of its own. One contact owns
+ * a gesture: another finger on the key while it is down neither starts a second
+ * dictation nor ends this one.
+ *
+ * A press while the controller is still checking for the models, or after the
+ * worker failed (which starts it again), waits for the answer instead of
+ * guessing it: with no models it becomes the download offer, with them it
+ * starts recording, and a contact that has ended as a tap by then latches.
+ *
+ * The running hypothesis is the terminal's preedit; nothing reaches the PTY
+ * until a commit, and dictation never presses Return: that is the keyboard's
+ * own key.
  */
 
 import type { KeyboardHoldOutcome } from '@merkur/keyboard';
@@ -43,10 +52,14 @@ export interface ControllerCallbacks {
 export interface Dictation {
   readonly controller: VoiceController;
   view(): DictationView;
-  /** The dictation key went down. */
-  press(): void;
+  /** The keyboard is visible. */
+  attach(): void;
+  /** The keyboard hid or the page was hidden: a press still waiting is dropped with the rest. */
+  detach(): void;
+  /** The dictation key went down under `contact` (a pointer id). */
+  press(contact: number): void;
   /** The contact that pressed it ended. */
-  release(outcome: KeyboardHoldOutcome): void;
+  release(contact: number, outcome: KeyboardHoldOutcome): void;
   /** Insert what was said. */
   insert(): void;
   cancel(): void;
@@ -55,9 +68,9 @@ export interface Dictation {
   destroy(): void;
 }
 
-/** Before the controller has said anything: no model is known to be loaded. */
+/** Before the controller has said anything: whether the models are here is not known. */
 export const INITIAL_DICTATION_VIEW: DictationView = {
-  phase: 'no-model',
+  phase: 'checking',
   handsFree: false,
   offerModel: false,
   failure: null,
@@ -67,16 +80,58 @@ function recording(phase: VoicePhase): boolean {
   return phase === 'opening' || phase === 'listening';
 }
 
+/** A press waits on these: the controller cannot yet say what the press means. */
+function undecided(phase: VoicePhase): boolean {
+  return phase === 'checking' || phase === 'failed';
+}
+
+/** A press records from these. */
+function startable(phase: VoicePhase): boolean {
+  return phase === 'loading' || phase === 'idle';
+}
+
+/** No contact owns a gesture. */
+const NO_CONTACT = Number.NaN;
+
 export function createDictation(
   createController: (callbacks: ControllerCallbacks) => VoiceController,
   sink: DictationSink,
   onView: (view: DictationView) => void,
 ): Dictation {
   let view = INITIAL_DICTATION_VIEW;
+  /** The contact whose press started, or is waiting to start, the gesture. */
+  let owner = NO_CONTACT;
+  /** A press is waiting for the controller to say whether it can record. */
+  let waiting = false;
+  /** The waiting press's contact ended as a tap: the recording it starts latches. */
+  let latchOnStart = false;
 
   function update(next: Partial<DictationView>): void {
     view = { ...view, ...next };
     onView(view);
+  }
+
+  /** The controller has answered a waiting press: offer the model, or record. */
+  function settleWaiting(phase: VoicePhase): void {
+    waiting = false;
+    const latch = latchOnStart;
+    latchOnStart = false;
+    if (phase === 'no-model') {
+      owner = NO_CONTACT;
+      update({ offerModel: true });
+      return;
+    }
+    // A failure is reported on its own; the press ends with it.
+    if (!startable(phase)) {
+      owner = NO_CONTACT;
+      return;
+    }
+    controller.begin();
+    if (!recording(controller.phase())) {
+      owner = NO_CONTACT;
+      return;
+    }
+    if (latch) update({ handsFree: true });
   }
 
   const controller = createController({
@@ -84,6 +139,7 @@ export function createDictation(
       // Back at rest, whatever ended the utterance: the panel goes with it.
       const resting = !recording(phase) && phase !== 'transcribing';
       update(resting ? { phase, handsFree: false } : { phase });
+      if (waiting && !undecided(phase)) settleWaiting(phase);
     },
     onPartial(text) {
       sink.preedit(sanitizeDictation(text));
@@ -104,26 +160,56 @@ export function createDictation(
     controller.commit();
   }
 
+  function forgetPress(): void {
+    waiting = false;
+    latchOnStart = false;
+    owner = NO_CONTACT;
+  }
+
   return {
     controller,
     view: () => view,
 
-    press() {
+    attach() {
+      controller.attach();
+    },
+
+    detach() {
+      forgetPress();
+      controller.detach();
+    },
+
+    press(contact) {
+      // One gesture at a time: a second finger on the key, or a press while a
+      // latched dictation or an earlier press is still pending, is not a new one.
+      if (!Number.isNaN(owner) || waiting || view.handsFree) return;
       const phase = controller.phase();
       if (phase === 'no-model') {
         update({ offerModel: true });
         return;
       }
-      // The key under a latched dictation inserts, as the panel's Insert does.
-      if (view.handsFree) {
-        commit();
+      if (undecided(phase)) {
+        owner = contact;
+        waiting = true;
+        if (phase === 'failed') controller.refreshModel();
         return;
       }
+      if (!startable(phase)) return;
       controller.begin();
+      if (recording(controller.phase())) owner = contact;
     },
 
-    release(outcome) {
-      if (view.handsFree || !recording(controller.phase())) return;
+    release(contact, outcome) {
+      if (contact !== owner) return;
+      owner = NO_CONTACT;
+      if (waiting) {
+        // A hold or a slide-off that ended before anything could be recorded
+        // has nothing to insert; a tap still latches once recording starts.
+        if (outcome === 'tap') latchOnStart = true;
+        else waiting = false;
+        return;
+      }
+      if (!recording(controller.phase())) return;
       if (outcome === 'tap') update({ handsFree: true });
       else if (outcome === 'hold') commit();
       else controller.cancel();
@@ -144,6 +230,7 @@ export function createDictation(
     },
 
     destroy() {
+      forgetPress();
       controller.destroy();
     },
   };

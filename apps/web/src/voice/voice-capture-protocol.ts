@@ -4,8 +4,11 @@ export const VOICE_CAPTURE_PROCESSOR = 'merkur-voice-capture';
 
 export type MainToCapture =
   | { readonly kind: 'channel'; readonly buffer: SharedArrayBuffer }
-  /** End the open utterance after the quantum being rendered now. */
-  | { readonly kind: 'stop' };
+  /**
+   * End this utterance after the quantum being rendered now. Named, so a stop
+   * still queued when its utterance was cancelled cannot end the next one.
+   */
+  | { readonly kind: 'stop'; readonly utterance: number };
 
 export type CaptureToMain =
   /** The microphone delivered the utterance's first audio: the real "speak now". */

@@ -85,7 +85,7 @@ async function runReplay(config: ReplayConfig): Promise<ReplayModelResult> {
   const playback = new AudioContext({ sampleRate: REPLAY_PLAYBACK_RATE });
   await playback.resume();
 
-  let phase: VoicePhase = 'no-model';
+  let phase: VoicePhase = 'checking';
   let failure: string | null = null;
   const waiters: Waiter[] = [];
   let destination: MediaStreamAudioDestinationNode | null = null;

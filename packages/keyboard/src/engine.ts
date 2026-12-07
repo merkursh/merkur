@@ -423,8 +423,7 @@ export function createKeyboardEngine(options: KeyboardEngineOptions): KeyboardEn
     }
     const x = lastX[slot] ?? 0;
     const y = lastY[slot] ?? 0;
-    const keyIndex = classifyCurrentTouch(slot, x, y, now);
-    const key = keyIndex === null ? undefined : geometry.keys[keyIndex];
+    const key = classifiedCommit(classifyCurrentTouch(slot, x, y, now));
     if (key === undefined) {
       // The finger is currently off every key, so there is no byte to emit and
       // nothing for the stream to wait on. Its own release still decides it.
@@ -597,7 +596,7 @@ export function createKeyboardEngine(options: KeyboardEngineOptions): KeyboardEn
       spatialWinner,
     );
     keepSpatialWinner(slot);
-    const commitKey = commitIndex === null ? undefined : geometry.keys[commitIndex];
+    const commitKey = classifiedCommit(commitIndex);
     // The trace describes this contact as it was decided, so its fields are
     // read now, before the slot is released and before the commit can reach an
     // owner that swaps the touch model. It is emitted only after the commit:
@@ -756,14 +755,13 @@ export function createKeyboardEngine(options: KeyboardEngineOptions): KeyboardEn
     const pointerId = pointerIds[slot] ?? NO_POINTER;
     const x = lastX[slot] ?? 0;
     const y = lastY[slot] ?? 0;
-    const keyIndex = classifyCurrentTouch(slot, x, y, downAt[slot] ?? 0);
+    const key = classifiedCommit(classifyCurrentTouch(slot, x, y, downAt[slot] ?? 0));
     keepSpatialWinner(slot);
     // Marked decided before emitting, both so the caller's loop advances and so
     // a reentrant layer commit cannot see it as still owing a byte.
     downDecision[slot] = DECIDED_ON_OVERTAKE;
     undecidedContacts -= 1;
     pressOrdinals[slot] = NO_ORDINAL;
-    const key = keyIndex === null ? undefined : geometry.keys[keyIndex];
     if (key === undefined) return;
     if (pointerId !== NO_POINTER) options.onRawProvisional?.(null, geometry.layerId, pointerId);
     emitCommit(key, pointerId, x, y, downAt[slot] ?? 0, false);
@@ -911,6 +909,17 @@ export function createKeyboardEngine(options: KeyboardEngineOptions): KeyboardEn
     }
     centroidX[slot] = totalWeight > 0 ? weightedX / totalWeight : fallbackX;
     centroidY[slot] = totalWeight > 0 ? weightedY / totalWeight : fallbackY;
+  }
+
+  /**
+   * The key a contact classified away from touch-down commits, if any. A hold
+   * key commits only at its own touch-down, which is what gives its contact a
+   * lift to report: a contact that reaches one by sliding commits nothing, as
+   * one lifted off every key does.
+   */
+  function classifiedCommit(keyIndex: number | null): ResolvedKeyboardKey | undefined {
+    const key = keyIndex === null ? undefined : geometry.keys[keyIndex];
+    return key?.definition.activation === 'hold' ? undefined : key;
   }
 
   function classifyCurrentTouch(

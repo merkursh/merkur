@@ -50,9 +50,25 @@ async function flush(): Promise<void> {
   for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
 }
 
-function harness(
-  options: { installed?: boolean; mode?: number; media?: () => Promise<FakeStream> } = {},
-) {
+function deferred<T>() {
+  let resolve: (value: T) => void = () => {};
+  const promise = new Promise<T>((settle) => {
+    resolve = settle;
+  });
+  return { promise, resolve };
+}
+
+interface HarnessOptions {
+  installed?: boolean;
+  /** Answers the model check in place of `installed`. */
+  modelCheck?: () => Promise<boolean>;
+  mode?: number;
+  media?: () => Promise<FakeStream>;
+  graph?: () => Promise<CaptureGraph<FakeStream>>;
+  compile?: () => Promise<WebAssembly.Module>;
+}
+
+function harness(options: HarnessOptions = {}) {
   const workers: FakeWorker[] = [];
   const graphSent: MainToCapture[] = [];
   const phases: VoicePhase[] = [];
@@ -61,25 +77,29 @@ function harness(
   const failures: VoiceFailure[] = [];
   const media: ReturnType<typeof fakeStream>[] = [];
   const constraints: MediaStreamConstraints[] = [];
-  let connected = 0;
-  let disconnected = 0;
-  let suspended = 0;
+  const counts = { connected: 0, disconnected: 0, suspended: 0, resumed: 0, closed: 0 };
   let toMain: ((message: CaptureToMain) => void) | null = null;
+  let lost: (() => void) | null = null;
   let installed = options.installed ?? true;
 
   const graph: CaptureGraph<FakeStream> = {
     send: (message) => graphSent.push(message),
-    connect() {
-      connected += 1;
+    connect(_stream, onLost) {
+      counts.connected += 1;
+      lost = onLost;
       return () => {
-        disconnected += 1;
+        counts.disconnected += 1;
       };
     },
-    resume: async () => {},
-    suspend: async () => {
-      suspended += 1;
+    resume: async () => {
+      counts.resumed += 1;
     },
-    close: async () => {},
+    suspend: async () => {
+      counts.suspended += 1;
+    },
+    close: async () => {
+      counts.closed += 1;
+    },
   };
 
   const controller = createVoiceController({
@@ -91,17 +111,17 @@ function harness(
         media.push(created);
         return Promise.resolve(created.stream);
       },
-      async createCaptureGraph(onMessage) {
+      createCaptureGraph(onMessage) {
         toMain = onMessage;
-        return graph;
+        return options.graph?.() ?? Promise.resolve(graph);
       },
       createWorker() {
         const worker = new FakeWorker();
         workers.push(worker);
         return worker;
       },
-      compileWhisper: async () => new WebAssembly.Module(EMPTY_MODULE),
-      modelInstalled: async () => installed,
+      compileWhisper: options.compile ?? (async () => new WebAssembly.Module(EMPTY_MODULE)),
+      modelInstalled: options.modelCheck ?? (() => Promise.resolve(installed)),
       settings: () => ({ partialThreads: 2, finalThreads: 3, finalBeamSize: 1 }),
     },
     onPhase: (phase) => phases.push(phase),
@@ -114,6 +134,7 @@ function harness(
 
   return {
     controller,
+    graph,
     workers,
     graphSent,
     phases,
@@ -122,8 +143,9 @@ function harness(
     failures,
     media,
     constraints,
-    counts: () => ({ connected, disconnected, suspended }),
+    counts,
     capture: (message: CaptureToMain) => toMain?.(message),
+    loseMicrophone: () => lost?.(),
     setInstalled: (value: boolean) => {
       installed = value;
     },
@@ -133,7 +155,7 @@ function harness(
 async function attachedAndReady(h: ReturnType<typeof harness>): Promise<FakeWorker> {
   h.controller.attach();
   await flush();
-  const worker = h.workers[0];
+  const worker = h.workers.at(-1);
   if (worker === undefined) throw new Error('no worker');
   worker.emit({ kind: 'ready' });
   return worker;
@@ -145,7 +167,25 @@ function lastUtterance(worker: FakeWorker): number {
   return prompt.utterance;
 }
 
+function channelOf(worker: FakeWorker) {
+  const init = worker.sent[0];
+  if (init?.kind !== 'init') throw new Error('no init');
+  return pcmChannelFrom(init.channel);
+}
+
 describe('voice controller', () => {
+  test('until the model check answers it is checking, and a press records nothing', async () => {
+    const check = deferred<boolean>();
+    const h = harness({ modelCheck: () => check.promise });
+    h.controller.attach();
+    expect(h.controller.phase()).toBe('checking');
+    h.controller.begin();
+    expect(h.constraints).toHaveLength(0);
+    check.resolve(true);
+    await flush();
+    expect(h.controller.phase()).toBe('loading');
+  });
+
   test('no model: no worker, and a press does nothing', async () => {
     const h = harness({ installed: false });
     h.controller.attach();
@@ -164,6 +204,21 @@ describe('voice controller', () => {
     expect(h.phases).toEqual(['loading', 'idle']);
   });
 
+  test('a press while the module still compiles records, and its prompt follows the init', async () => {
+    const compiled = deferred<WebAssembly.Module>();
+    const h = harness({ compile: () => compiled.promise });
+    h.controller.attach();
+    await flush();
+    expect(h.controller.phase()).toBe('loading');
+    expect(h.workers).toHaveLength(0);
+    h.controller.begin();
+    expect(h.constraints).toHaveLength(1);
+    compiled.resolve(new WebAssembly.Module(EMPTY_MODULE));
+    await flush();
+    const worker = h.workers[0];
+    expect(worker?.sent.map((message) => message.kind)).toEqual(['init', 'prompt']);
+  });
+
   test('a press opens the microphone unprocessed and listens on the first sample', async () => {
     const h = harness();
     const worker = await attachedAndReady(h);
@@ -171,10 +226,21 @@ describe('voice controller', () => {
     await flush();
     expect(h.constraints).toEqual([VOICE_MICROPHONE_CONSTRAINTS]);
     expect(h.graphSent[0]?.kind).toBe('channel');
-    expect(h.counts().connected).toBe(1);
+    expect(h.counts.connected).toBe(1);
     expect(h.controller.phase()).toBe('opening');
     h.capture({ kind: 'first-sample', utterance: lastUtterance(worker) });
     expect(h.controller.phase()).toBe('listening');
+  });
+
+  test('a built graph is resumed inside the press, before anything is awaited', async () => {
+    const h = harness();
+    await attachedAndReady(h);
+    h.controller.begin();
+    await flush();
+    h.controller.cancel();
+    const resumedBefore = h.counts.resumed;
+    h.controller.begin();
+    expect(h.counts.resumed).toBe(resumedBefore + 1);
   });
 
   test('at a shell prompt the utterance is a command with screen vocabulary', async () => {
@@ -200,7 +266,7 @@ describe('voice controller', () => {
     });
   });
 
-  test('partials feed the preedit; a commit stops capture and the final lands once', async () => {
+  test('partials feed the preedit; a commit stops its own utterance and the final lands once', async () => {
     const h = harness();
     const worker = await attachedAndReady(h);
     h.controller.begin();
@@ -209,7 +275,7 @@ describe('voice controller', () => {
     worker.emit({ kind: 'partial', utterance: id, text: ' git sta' });
     expect(h.partials).toEqual([' git sta']);
     h.controller.commit();
-    expect(h.graphSent.at(-1)).toEqual({ kind: 'stop' });
+    expect(h.graphSent.at(-1)).toEqual({ kind: 'stop', utterance: id });
     expect(h.controller.phase()).toBe('transcribing');
     // A partial that raced the commit no longer reaches the preedit.
     worker.emit({ kind: 'partial', utterance: id, text: ' git stat' });
@@ -221,20 +287,34 @@ describe('voice controller', () => {
     expect(h.controller.phase()).toBe('idle');
   });
 
+  test('a ring that fills ahead of the decoder ends the utterance as a commit would', async () => {
+    const h = harness();
+    const worker = await attachedAndReady(h);
+    h.controller.begin();
+    await flush();
+    const id = lastUtterance(worker);
+    h.capture({ kind: 'first-sample', utterance: id });
+    h.capture({ kind: 'ended', utterance: id });
+    expect(h.controller.phase()).toBe('transcribing');
+    expect(h.media[0]?.track.stopped).toBe(true);
+    // The release that follows changes nothing, and the final lands.
+    h.controller.commit();
+    expect(h.graphSent.some((message) => message.kind === 'stop')).toBe(false);
+    worker.emit({ kind: 'final', utterance: id, text: ' a long one' });
+    expect(h.finals).toEqual([{ text: ' a long one', mode: 'prose' }]);
+  });
+
   test('a commit before the microphone connects ends the utterance once it does', async () => {
-    let release: (stream: FakeStream) => void = () => {};
-    const pending = new Promise<FakeStream>((resolve) => {
-      release = resolve;
-    });
-    const h = harness({ media: () => pending });
-    await attachedAndReady(h);
+    const pending = deferred<FakeStream>();
+    const h = harness({ media: () => pending.promise });
+    const worker = await attachedAndReady(h);
     h.controller.begin();
     h.controller.commit();
     await flush();
     expect(h.graphSent.some((message) => message.kind === 'stop')).toBe(false);
-    release(fakeStream().stream);
+    pending.resolve(fakeStream().stream);
     await flush();
-    expect(h.graphSent.at(-1)).toEqual({ kind: 'stop' });
+    expect(h.graphSent.at(-1)).toEqual({ kind: 'stop', utterance: lastUtterance(worker) });
   });
 
   test('cancel discards the utterance, clears the preedit and closes the microphone', async () => {
@@ -246,9 +326,35 @@ describe('voice controller', () => {
     h.controller.cancel();
     expect(h.partials.at(-1)).toBe('');
     expect(h.media[0]?.track.stopped).toBe(true);
-    expect(h.counts().disconnected).toBe(1);
+    expect(h.counts.disconnected).toBe(1);
     worker.emit({ kind: 'final', utterance: id, text: ' too late' });
     expect(h.finals).toHaveLength(0);
+    expect(h.controller.phase()).toBe('idle');
+  });
+
+  test('a microphone granted while the graph still resumes is stopped by a cancel', async () => {
+    const built = deferred<CaptureGraph<FakeStream>>();
+    const h = harness({ graph: () => built.promise });
+    await attachedAndReady(h);
+    h.controller.begin();
+    await flush();
+    expect(h.media).toHaveLength(1);
+    h.controller.cancel();
+    expect(h.media[0]?.track.stopped).toBe(true);
+    built.resolve(h.graph);
+    await flush();
+    expect(h.counts.connected).toBe(0);
+    // Built for a press that has ended: suspended, not left running.
+    expect(h.counts.suspended).toBeGreaterThan(0);
+  });
+
+  test('a granted microphone is stopped when the graph cannot be built', async () => {
+    const h = harness({ graph: () => Promise.reject(new Error('addModule failed')) });
+    await attachedAndReady(h);
+    h.controller.begin();
+    await flush();
+    expect(h.media[0]?.track.stopped).toBe(true);
+    expect(h.failures).toEqual(['device']);
     expect(h.controller.phase()).toBe('idle');
   });
 
@@ -261,9 +367,31 @@ describe('voice controller', () => {
     await flush();
     expect(h.failures).toEqual(['permission']);
     expect(h.controller.phase()).toBe('idle');
-    const init = worker.sent[0];
-    if (init?.kind !== 'init') throw new Error('no init');
-    expect(snapshotUtterance(pcmChannelFrom(init.channel)).state).toBe(UTTERANCE_CANCELLED);
+    expect(snapshotUtterance(channelOf(worker)).state).toBe(UTTERANCE_CANCELLED);
+  });
+
+  test('a microphone lost mid-utterance cancels it and says so', async () => {
+    const h = harness();
+    const worker = await attachedAndReady(h);
+    h.controller.begin();
+    await flush();
+    h.loseMicrophone();
+    expect(h.failures).toEqual(['lost']);
+    expect(h.controller.phase()).toBe('idle');
+    expect(snapshotUtterance(channelOf(worker)).state).toBe(UTTERANCE_CANCELLED);
+  });
+
+  test('a microphone lost after the commit leaves the final to arrive', async () => {
+    const h = harness();
+    const worker = await attachedAndReady(h);
+    h.controller.begin();
+    await flush();
+    h.controller.commit();
+    h.loseMicrophone();
+    expect(h.failures).toEqual([]);
+    expect(h.controller.phase()).toBe('transcribing');
+    worker.emit({ kind: 'final', utterance: lastUtterance(worker), text: ' ls' });
+    expect(h.finals).toEqual([{ text: ' ls', mode: 'prose' }]);
   });
 
   test('detach cancels, terminates the worker and frees the model', async () => {
@@ -274,10 +402,10 @@ describe('voice controller', () => {
     h.controller.detach();
     expect(worker.terminated).toBe(true);
     expect(h.media[0]?.track.stopped).toBe(true);
-    expect(h.controller.phase()).toBe('no-model');
+    expect(h.controller.phase()).toBe('checking');
   });
 
-  test('a worker failure mid-utterance cancels it and reports', async () => {
+  test('a worker failure mid-utterance cancels it, reports, and leaves it failed', async () => {
     const h = harness();
     const worker = await attachedAndReady(h);
     h.controller.begin();
@@ -285,7 +413,42 @@ describe('voice controller', () => {
     worker.emit({ kind: 'failed', reason: 'decode' });
     expect(h.failures).toEqual(['decode']);
     expect(worker.terminated).toBe(true);
-    expect(h.controller.phase()).toBe('no-model');
+    expect(h.controller.phase()).toBe('failed');
+    // A press starts it again rather than offering a download.
+    h.controller.refreshModel();
+    await flush();
+    expect(h.workers).toHaveLength(2);
+    expect(h.controller.phase()).toBe('loading');
+  });
+
+  test('a module that will not compile is a model failure', async () => {
+    const h = harness({ compile: () => Promise.reject(new Error('offline')) });
+    h.controller.attach();
+    await flush();
+    expect(h.failures).toEqual(['model']);
+    expect(h.controller.phase()).toBe('failed');
+  });
+
+  test('a replaced worker speaks for nothing', async () => {
+    const h = harness();
+    const first = await attachedAndReady(h);
+    h.controller.refreshModel();
+    await flush();
+    first.emit({ kind: 'failed', reason: 'decode' });
+    expect(h.failures).toEqual([]);
+    expect(h.workers).toHaveLength(2);
+  });
+
+  test('refreshModel cancels the utterance it would strand', async () => {
+    const h = harness();
+    const worker = await attachedAndReady(h);
+    h.controller.begin();
+    await flush();
+    h.controller.refreshModel();
+    expect(snapshotUtterance(channelOf(worker)).state).toBe(UTTERANCE_CANCELLED);
+    expect(h.media[0]?.track.stopped).toBe(true);
+    await flush();
+    expect(h.controller.phase()).toBe('loading');
   });
 
   test('refreshModel picks up a model installed after attach', async () => {
@@ -297,5 +460,17 @@ describe('voice controller', () => {
     h.controller.refreshModel();
     await flush();
     expect(h.workers).toHaveLength(1);
+  });
+
+  test('a graph still being built when the controller is destroyed is closed', async () => {
+    const built = deferred<CaptureGraph<FakeStream>>();
+    const h = harness({ graph: () => built.promise });
+    await attachedAndReady(h);
+    h.controller.begin();
+    h.controller.destroy();
+    built.resolve(h.graph);
+    await flush();
+    expect(h.counts.closed).toBe(1);
+    expect(h.counts.connected).toBe(0);
   });
 });

@@ -130,8 +130,8 @@ const VirtualTerminalKeyboard: Component<Props> = (props) => {
       prewarmLayers: true,
       activeModifiers: activeModifierNames(props.modifiers),
       onKey: handleKey,
-      onKeyHoldEnd: (key, outcome) => {
-        if (key.action === 'voice') props.dictation.release(outcome);
+      onKeyHoldEnd: (key, outcome, pointerId) => {
+        if (key.action === 'voice') props.dictation.release(pointerId, outcome);
       },
       onProvisionalKey: handleProvisionalKey,
       onLayerChange: (layerId) => props.onLayerChange?.(layerId),
@@ -164,8 +164,8 @@ const VirtualTerminalKeyboard: Component<Props> = (props) => {
     // evicts the app for it, and discards anything half said.
     const syncVoice = (): void => {
       if (props.visible && document.visibilityState === 'visible') {
-        props.dictation.controller.attach();
-      } else props.dictation.controller.detach();
+        props.dictation.attach();
+      } else props.dictation.detach();
     };
     document.addEventListener('visibilitychange', syncVoice);
     return () => {
@@ -183,8 +183,8 @@ const VirtualTerminalKeyboard: Component<Props> = (props) => {
       controller?.setVisible(visible);
       // Whatever is typed next arrives some other way, so the line ends here.
       if (!visible) recordKeyboardBreak();
-      if (visible && document.visibilityState === 'visible') props.dictation.controller.attach();
-      else props.dictation.controller.detach();
+      if (visible && document.visibilityState === 'visible') props.dictation.attach();
+      else props.dictation.detach();
     },
   );
 
@@ -241,7 +241,7 @@ const VirtualTerminalKeyboard: Component<Props> = (props) => {
       // Dictated text arrives as one insertion, not keystrokes the correction
       // analysis could compare, so the line it holds ends here.
       recordKeyboardBreak();
-      props.dictation.press();
+      props.dictation.press(pointerId);
       return;
     }
     if (key.kind === 'modifier' && isTerminalModifier(key.modifier)) {

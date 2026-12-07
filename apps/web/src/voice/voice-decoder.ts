@@ -12,20 +12,27 @@
  * A window longer than Whisper's 30 s slides on Whisper's own segment
  * timestamps: the window is decoded with timestamps, every segment but the
  * last becomes fixed text, and the window restarts where the last fixed
- * segment ended. Fixed text is still only preedit; nothing reaches the PTY
- * before the user commits.
+ * segment ended. A window of one segment fixes it and restarts at its end, as
+ * whisper.cpp's own seek does, so audio after it is decoded again rather than
+ * skipped. Fixed text is still only preedit; nothing reaches the PTY before
+ * the user commits.
  *
  * Nothing is decoded before Silero VAD has heard speech. Whisper turns silence
  * and breath into words, so an utterance with no speech segment ends with no
- * text and shows no partials. Until speech is heard the window trails the live
- * edge by one scan overlap, so leading silence is neither scanned again nor
- * encoded.
+ * text and shows no partials. Silero streams over the utterance, each sample
+ * once; until it hears speech the window holds `SPEECH_LEAD_SAMPLES` before
+ * the earliest onset still possible, so leading silence is never encoded.
+ *
+ * The window's start is what the decoder still needs, and it publishes it to
+ * the channel (`retainFrom`): the producer never records over it.
  */
 
 import type { TranscribeOptions, TranscribeResult } from '@merkur/whisper-wasm';
 import {
   type PcmChannel,
   readSamples,
+  retainedAtOpen,
+  retainFrom,
   snapshotUtterance,
   UTTERANCE_CANCELLED,
   UTTERANCE_ENDED,
@@ -45,16 +52,19 @@ export const WHISPER_WINDOW_SAMPLES = 30 * WHISPER_SAMPLE_RATE;
  */
 export const WHISPER_MIN_SAMPLES = WHISPER_SAMPLE_RATE / 10;
 /**
- * How much already-scanned audio a speech scan reads again. Four times Silero's
- * 250 ms minimum segment, so speech cut by a scan boundary is whole in the next
- * scan, and the speech's onset is in the window Whisper decodes.
+ * Audio before the speech's onset that Whisper decodes with it. Silero's onset
+ * is a 32 ms chunk, named once its probability has risen, so a soft first
+ * syllable can start before it; four times Silero's 250 ms minimum segment.
  */
-export const VAD_OVERLAP_SAMPLES = WHISPER_SAMPLE_RATE;
+export const SPEECH_LEAD_SAMPLES = WHISPER_SAMPLE_RATE;
 
+/** The whisper-wasm runtime surface the decoder uses (`WhisperRuntime`). */
 export interface DecoderRuntime {
   pcm(samples: number): Float32Array;
-  /** Whether the first `samples` of the PCM buffer hold a speech segment. */
-  hasSpeech(samples: number): boolean;
+  readonly speechChunk: number;
+  resetSpeech(): void;
+  feedSpeech(samples: number, last: boolean): number;
+  speechRunStart(): number;
   transcribe(options: TranscribeOptions, shouldAbort: () => boolean): TranscribeResult;
 }
 
@@ -82,6 +92,10 @@ interface UtteranceProgress {
   fixedText: string;
   /** Absolute sample where the decode window starts. */
   windowStart: number;
+  /** What the decoder last published as retained (`retainFrom`). */
+  retained: number;
+  /** Samples Silero has been fed. */
+  scanned: number;
   /** `written` at the last completed partial. */
   decodedWritten: number;
   /** Silero VAD has found a speech segment in this utterance. */
@@ -117,6 +131,8 @@ export function createVoiceDecoder(
     id: 0,
     fixedText: '',
     windowStart: 0,
+    retained: retainedAtOpen(0),
+    scanned: 0,
     decodedWritten: 0,
     speechSeen: false,
     finished: true,
@@ -144,21 +160,38 @@ export function createVoiceDecoder(
     return runtime.transcribe({ ...options, samples }, shouldAbort);
   }
 
+  /** Move the window's start to `sample` and let the producer reuse what is behind it. */
+  function startWindowAt(current: UtteranceProgress, sample: number): void {
+    if (sample <= current.windowStart) return;
+    current.windowStart = sample;
+    current.retained = retainFrom(channel, current.retained, sample);
+  }
+
   /**
-   * Whether `[windowStart, to)` holds speech. Until it does, the window moves
-   * up to one overlap before `to`, so the next scan reads only new audio and
-   * the silence is never encoded.
+   * Whether the utterance up to `to` holds speech. Silero is fed the audio it
+   * has not seen, in whole chunks until the utterance's `last` call; until it
+   * hears speech the window moves up to one lead before the earliest onset
+   * still possible, and when it does, to one lead before the onset.
    */
-  function heardSpeech(current: UtteranceProgress, to: number): boolean {
+  function heardSpeech(current: UtteranceProgress, to: number, last: boolean): boolean {
     if (current.speechSeen) return true;
-    const length = to - current.windowStart;
-    if (length <= 0) return false;
-    readSamples(channel, current.windowStart, to, runtime.pcm(length));
-    current.speechSeen = runtime.hasSpeech(length);
-    if (!current.speechSeen) {
-      current.windowStart = Math.max(current.windowStart, to - VAD_OVERLAP_SAMPLES);
+    const chunk = runtime.speechChunk;
+    const end = last ? to : current.scanned + Math.floor((to - current.scanned) / chunk) * chunk;
+    let onset = -1;
+    if (end > current.scanned) {
+      const length = end - current.scanned;
+      readSamples(channel, current.scanned, end, runtime.pcm(length));
+      onset = runtime.feedSpeech(length, last);
+      current.scanned = end;
     }
-    return current.speechSeen;
+    if (onset >= 0) {
+      current.speechSeen = true;
+      startWindowAt(current, onset - SPEECH_LEAD_SAMPLES);
+      return true;
+    }
+    const run = runtime.speechRunStart();
+    startWindowAt(current, (run >= 0 ? run : current.scanned) - SPEECH_LEAD_SAMPLES);
+    return false;
   }
 
   /**
@@ -181,16 +214,18 @@ export function createVoiceDecoder(
     if (result.kind === 'aborted') return false;
     const { segments } = result;
     const fixedCount = segments.length > 1 ? segments.length - 1 : segments.length;
-    let advance = WHISPER_WINDOW_SAMPLES;
+    let advance = 0;
     for (let index = 0; index < fixedCount; index += 1) {
       const segment = segments[index];
       if (segment === undefined) continue;
       current.fixedText += segment.text;
-      if (segments.length > 1) advance = segment.endSample;
+      advance = segment.endSample;
     }
-    // A boundary at zero would never move the window; whisper cannot emit one
-    // for a segment with text, but the loop must not depend on that.
-    current.windowStart += advance > 0 ? advance : WHISPER_WINDOW_SAMPLES;
+    // No segment, or a boundary at zero, would never move the window: whisper
+    // heard nothing in it, or cannot emit such a boundary for a segment with
+    // text, and the loop must not depend on that.
+    if (advance <= 0 || advance > WHISPER_WINDOW_SAMPLES) advance = WHISPER_WINDOW_SAMPLES;
+    startWindowAt(current, current.windowStart + advance);
     return true;
   }
 
@@ -198,7 +233,7 @@ export function createVoiceDecoder(
     const id = current.id;
     const abort = (): boolean =>
       utteranceId(channel) !== id || utteranceState(channel) !== UTTERANCE_OPEN;
-    if (!heardSpeech(current, snapshot.written)) {
+    if (!heardSpeech(current, snapshot.written, false)) {
       current.decodedWritten = snapshot.written;
       return;
     }
@@ -226,7 +261,7 @@ export function createVoiceDecoder(
     const id = current.id;
     const abort = (): boolean =>
       utteranceId(channel) !== id || utteranceState(channel) === UTTERANCE_CANCELLED;
-    if (!heardSpeech(current, end)) {
+    if (!heardSpeech(current, end, true)) {
       current.finished = true;
       prompts.delete(id);
       sink.final(id, '');
@@ -281,10 +316,13 @@ export function createVoiceDecoder(
             id: snapshot.utterance,
             fixedText: '',
             windowStart: 0,
+            retained: retainedAtOpen(snapshot.utterance),
+            scanned: 0,
             decodedWritten: 0,
             speechSeen: false,
             finished: false,
           };
+          runtime.resetSpeech();
         }
         if (snapshot.state === UTTERANCE_CANCELLED) progress.finished = true;
         if (!progress.finished && !prompts.has(progress.id)) {
