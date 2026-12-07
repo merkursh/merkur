@@ -29,6 +29,10 @@ the device, and that is enforced, not intended.
   on. Fixed text only grows; the commit inserts it at once and the final decodes only the
   audio after it. Re-measure word error rate with `scripts/run-voice-replay.ts` before
   changing the agreement or the cut.
+- Every prompt token costs every partial and the final a decoder step: command mode's
+  vocabulary is the screen's distinct words (`screenVocabulary`), never its raw text. Keep
+  `whisper-logits.patch` across a whisper.cpp bump, or measure its replacement with
+  `scripts/run-voice-replay.ts --mode command`.
 - The live transcript is drawn on an OffscreenCanvas in the dictation's own panel or strip,
   never as terminal preedit and never as DOM text over the terminal.
 - No timers in capture or decoding: utterance end is the committed sample index, partial

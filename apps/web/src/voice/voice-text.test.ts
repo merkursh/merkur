@@ -5,6 +5,7 @@ import {
   dictationMode,
   dictationPrompt,
   sanitizeDictation,
+  screenVocabulary,
 } from './voice-text';
 
 describe('dictationMode', () => {
@@ -54,7 +55,26 @@ describe('dictationPrompt', () => {
   test('a command ends with the style examples, screen vocabulary ahead of them', () => {
     expect(dictationPrompt('command', '')).toBe(COMMAND_STYLE_PROMPT);
     const prompt = dictationPrompt('command', '~/src $ ls\nREADME.md\tCargo.toml\u001b[0m');
-    expect(prompt.endsWith(COMMAND_STYLE_PROMPT)).toBe(true);
-    expect(prompt.startsWith('~/src $ ls README.md Cargo.toml[0m\n')).toBe(true);
+    expect(prompt).toBe(`src ls README md Cargo toml 0m\n${COMMAND_STYLE_PROMPT}`);
+  });
+});
+
+describe('screenVocabulary', () => {
+  test('each word once, where it last appears, newest last', () => {
+    expect(screenVocabulary('git status\n M apps/web/src\n?? apps/web/voice\ngit log')).toBe(
+      'status M src apps web voice git log',
+    );
+  });
+
+  test('a word needs a letter; numbers and punctuation are no vocabulary', () => {
+    expect(screenVocabulary('1/1 Running 0 3d 12:04 -- e2e')).toBe('Running 3d e2e');
+  });
+
+  test('keeps non-ASCII words whole', () => {
+    expect(screenVocabulary('café — naïve, café')).toBe('naïve café');
+  });
+
+  test('a blank screen is no vocabulary', () => {
+    expect(screenVocabulary(' \n\t ')).toBe('');
   });
 });

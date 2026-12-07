@@ -299,10 +299,13 @@ emscripten_cache.targets(targets = [
 ])
 
 # whisper.cpp at the commit voice input is measured on (docs/voice-input.md): GitHub's archive of
-# that commit, which is `git archive` of it through `gzip -cn`.
+# that commit, which is `git archive` of it through `gzip -cn`. The patch projects only the logits
+# a decode reads (the patch file says why).
 http_archive(
     name = "whisper_cpp",
     build_file = "//tools/bazel/wasm/whisper-wasm:whisper_cpp.BUILD.bazel",
+    patch_args = ["-p1"],
+    patches = ["//tools/bazel/wasm/whisper-wasm:whisper-logits.patch"],
     sha256 = "4d46e659151f31535b3947e322a58b0c604d3cbe93dfb284294e989a19d25ad7",
     strip_prefix = "whisper.cpp-96ec4d9823e9d0211944172da35f9f29134af990",
     urls = ["https://github.com/ggml-org/whisper.cpp/archive/96ec4d9823e9d0211944172da35f9f29134af990.tar.gz"],

@@ -1,0 +1,67 @@
+whisper.cpp projects every token of a decoder batch onto the vocabulary, though only
+the last token of a prompt batch is read: for a 200-token prompt that is the decoder's
+largest matrix 200 times over, and a logits buffer that is zeroed again each time a
+prompt regrows it. Project only the row that is read, and never shrink the buffer.
+
+diff --git a/src/whisper.cpp b/src/whisper.cpp
+index 0336bf7..2176d35 100644
+--- a/src/whisper.cpp
++++ b/src/whisper.cpp
+@@ -490,6 +490,19 @@ static void whisper_batch_free(struct whisper_batch batch) {
+     if (batch.logits)   free(batch.logits);
+ }
+ 
++// Whether the batch asks for logits for its last token only.
++static bool whisper_batch_last_logits_only(const whisper_batch & batch) {
++    if (batch.n_tokens < 2 || batch.logits[batch.n_tokens - 1] == 0) {
++        return false;
++    }
++    for (int i = 0; i < batch.n_tokens - 1; ++i) {
++        if (batch.logits[i] != 0) {
++            return false;
++        }
++    }
++    return true;
++}
++
+ static void whisper_batch_prep_legacy(whisper_batch & batch, const whisper_token * tokens, int n_tokens, int n_past, int seq_id) {
+     batch.n_tokens = n_tokens;
+     for (int i = 0; i < n_tokens; ++i) {
+@@ -2875,10 +2888,12 @@ static struct ggml_cgraph * whisper_build_graph_decoder(
+                 model.d_ln_b);
+     }
+ 
+-    // compute logits only for the last token
+-    // comment this line to compute logits for all n_tokens
+-    // might be useful in the future
+-    //cur = ggml_view_2d(ctx0, cur, cur->ne[0], 1, cur->nb[1], (cur->ne[1] - 1)*cur->nb[1]);
++    // A batch whose only token with logits is its last (a prompt) projects
++    // only that row onto the vocabulary: every other row's logits are never
++    // read, and the projection is the decoder's largest matrix.
++    if (whisper_batch_last_logits_only(batch)) {
++        cur = ggml_view_2d(ctx0, cur, cur->ne[0], 1, cur->nb[1], (cur->ne[1] - 1)*cur->nb[1]);
++    }
+ 
+     struct ggml_tensor * logits = ggml_mul_mat(ctx0, model.d_te, cur);
+ 
+@@ -3010,12 +3025,18 @@ static bool whisper_decode_internal(
+         }
+     }
+ 
+-    logits_out.resize(n_tokens*n_vocab);
++    // Only grown, never shrunk: rows without logits are never read, and
++    // growing again would zero every row a prompt batch spans.
++    if (logits_out.size() < (size_t) n_tokens*n_vocab) {
++        logits_out.resize(n_tokens*n_vocab);
++    }
++    const bool last_only = whisper_batch_last_logits_only(batch);
+     for (int i = 0; i < n_tokens; i++) {
+         if (batch.logits[i] == 0) {
+             continue;
+         }
+-        ggml_backend_tensor_get(logits, logits_out.data() + (n_vocab*i), sizeof(float)*(n_vocab*i), sizeof(float)*n_vocab);
++        const int row = last_only ? 0 : i;
++        ggml_backend_tensor_get(logits, logits_out.data() + (n_vocab*i), sizeof(float)*(n_vocab*row), sizeof(float)*n_vocab);
+     }
+ 
+     if (batch.n_tokens > 1) {

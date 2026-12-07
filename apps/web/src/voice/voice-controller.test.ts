@@ -256,7 +256,7 @@ describe('voice controller', () => {
     expect(worker.sent.some((message) => message.kind === 'prompt')).toBe(false);
     await flush();
     const prompt = worker.sent.at(-1);
-    expect(prompt?.kind === 'prompt' && prompt.prompt.startsWith('README.md\n')).toBe(true);
+    expect(prompt?.kind === 'prompt' && prompt.prompt.startsWith('README md\n')).toBe(true);
   });
 
   test('prose asks for no screen text and sends its prompt at once', async () => {

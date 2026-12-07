@@ -31,16 +31,36 @@ export const COMMAND_STYLE_PROMPT =
   'git status\ncd ~/src/merkur\nls -la\ngit commit -m "fix the build"\nnpm run dev\nssh devbox\n';
 
 /**
- * The prompt for one utterance. Command mode adds the visible screen as
- * vocabulary (file names, branches, hosts the user is about to say) ahead of
- * the style examples. Prose mode is conditioned on nothing: Whisper's default
- * sentence style is what prose wants. Nothing here leaves the device; the
- * voice realm cannot open a connection.
+ * The prompt for one utterance. Command mode adds the visible screen's words
+ * as vocabulary (file names, branches, hosts the user is about to say) ahead
+ * of the style examples. Prose mode is conditioned on nothing: Whisper's
+ * default sentence style is what prose wants. Nothing here leaves the device;
+ * the voice realm cannot open a connection.
  */
 export function dictationPrompt(mode: DictationMode, screenText: string): string {
   if (mode === 'prose') return '';
-  const vocabulary = sanitizeDictation(screenText);
+  const vocabulary = screenVocabulary(screenText);
   return vocabulary.length === 0 ? COMMAND_STYLE_PROMPT : `${vocabulary}\n${COMMAND_STYLE_PROMPT}`;
+}
+
+const WORD_SEPARATORS = /[^\p{L}\p{N}]+/u;
+const LETTER = /\p{L}/u;
+
+/**
+ * The screen's words, each once, in the order of their last appearance: a
+ * word is a run of letters and digits with a letter in it. Every prompt token
+ * costs every partial and the final a decoder step over the whole window, and
+ * a screen repeats itself (paths, columns, prompts); once is all the spelling
+ * Whisper needs. Newest last, because whisper.cpp keeps a long prompt's tail.
+ */
+export function screenVocabulary(screenText: string): string {
+  const words = new Set<string>();
+  for (const word of screenText.split(WORD_SEPARATORS)) {
+    if (!LETTER.test(word)) continue;
+    words.delete(word);
+    words.add(word);
+  }
+  return [...words].join(' ');
 }
 
 /**

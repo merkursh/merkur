@@ -73,9 +73,13 @@ C1 controls stripped, newlines folded to spaces, trimmed) and sent one of two wa
 
 | Mode | When | Whisper prompt | Sent as |
 | --- | --- | --- | --- |
-| Command | A shell's line editor is at the cursor | Visible screen text as vocabulary, then shell-style examples | A bracketed `PASTE` record per piece |
+| Command | A shell's line editor is at the cursor | The visible screen's words as vocabulary, then shell-style examples | A bracketed `PASTE` record per piece |
 | Prose | Anything else (Claude Code, an editor, a REPL) | None | A `TEXT` record per piece, latched modifiers ignored |
 
+The vocabulary is each word on the screen once, in the order of its last appearance (a word is
+a run of letters and digits with a letter in it; `screenVocabulary`). Every prompt token costs
+every partial and the final a decoder step, and a screen repeats itself; once is all the
+spelling Whisper needs, and the raw screen also drowns the style examples ("get" for "git").
 The style examples are last in the prompt because whisper.cpp keeps a prompt's tail when it
 exceeds `n_text_ctx / 2` tokens: screen vocabulary is what gets cut, never the style. The
 mode of an utterance is fixed when it opens.
@@ -212,7 +216,10 @@ show the download's size and remove it.
 Bazel compiles whisper.cpp, an `http_archive` of the pinned commit, with the Bazel Central
 Registry's Emscripten (`emsdk`) and the flags and sources of whisper.cpp's own CMake build for
 ggml's CPU backend: SIMD, pthreads with a pre-spawned pool, LTO, ES module output, linked with
-`packages/whisper-wasm/src/shim.c` (`//tools/bazel/wasm/whisper-wasm:pkg`). `bun run
+`packages/whisper-wasm/src/shim.c` (`//tools/bazel/wasm/whisper-wasm:pkg`). One patch
+(`whisper-logits.patch`) has the decoder project onto the vocabulary only the batch rows whose
+logits are read: upstream projects every token of a prompt, the decoder's largest matrix once
+per prompt token, though a decode reads only the last. `bun run
 build:wasm` syncs it into the package's untracked `pkg` directory with the other WASM
 packages, and tests and the release read it from Bazel.
 
@@ -245,3 +252,16 @@ by Whisper's word timestamps repeats or drops the word at the cut ("sliding alon
 along"), because those timestamps miss the audio by up to a word; cutting at Whisper's own
 segment boundaries does not, and short utterances, which rarely hold two segments, are
 decoded whole as before.
+
+Command mode's prompt, on 24 spoken commands (synthesised speech; the screen a `git status`,
+`ls packages`, `git log` and `kubectl get pods` leave), Insert to the last text in ms:
+
+| Prompt | whisper.cpp | Word error rate | p50 | p95 |
+| --- | --- | --- | --- | --- |
+| The raw screen | upstream | 25.5% | 1062 | 1648 |
+| The raw screen | with `whisper-logits.patch` | 26.6% | 741 | 907 |
+| The screen's distinct words | with `whisper-logits.patch` | 12.8% | 720 | 903 |
+| The style examples alone | with `whisper-logits.patch` | 34.0% | 387 | 643 |
+
+Twenty-four commands are 94 words, so one word is a point. The patch changes no output; on the
+prose set it moved the p50 from 837 to 672 ms, the text already fixed being prose's prompt.
