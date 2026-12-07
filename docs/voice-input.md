@@ -161,8 +161,8 @@ target phone; tiny.en is roughly twice as fast as base.en, small.en roughly thre
 slower.
 
 The web build never downloads a model. It reads each from Bazel's pinned download (Building,
-below): `packages/whisper-wasm/models`, which `bun run build:wasm` installs there, untracked,
-for the dev server, the e2e harness and the NAT lab, or `MERKUR_VOICE_MODEL_DIR`, which the
+below): the whisper package's untracked `models` directory, which `bun run build:wasm`
+installs for the dev server, the e2e harness and the NAT lab, or `MERKUR_VOICE_MODEL_DIR`, which the
 release build sets. It verifies each file's SHA-256 and emits it as `/models/<file>`; the dev
 server streams the same files. CI fetches the pins through its remote downloader. The server
 serves `/models/` immutable. The repository never holds the binaries.
@@ -196,7 +196,7 @@ packages, and tests and the release read it from Bazel.
 
 The models are `http_file` pins in `MODULE.bazel`, which `scripts/toolchain-pins.test.ts`
 holds equal to `packages/whisper-wasm/src/model.ts`. `//tools/bazel/wasm:sync` installs them
-in `packages/whisper-wasm/models`, and the deployment's web build reads them from Bazel directly
+in the whisper package's untracked `models` directory, and the deployment's web build reads them from Bazel directly
 (`MERKUR_VOICE_MODEL_DIR`, set by `bun_compile`'s `directories`). The release SBOM describes the
 whisper module by the same pins: whisper.cpp at its archive's commit and SHA-256, and the
 Emscripten release `emsdk` names.
