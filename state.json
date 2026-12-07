@@ -5719,7 +5719,7 @@
       "run": "47943834922",
       "attempt": 1,
       "sequence": 178,
-      "phase": "services",
+      "phase": "published",
       "events": [
         {
           "phase": "signing",
@@ -5770,6 +5770,10 @@
             "merkur-keyd": "4274ed0c8bb80c8acebaca958ed2747be574d44f17b89273fcc95827e3262f8a13f91d426dad8e928ecb4d3ef157d1cfd8a05c11375690da2f0aa6f9ed4e481e",
             "server": "98d72cad3bc4842741f01488dd7562849f0498f8e641876ab4bcf306fb64e50fb15c881f6159163559108f20f82faa1d27bdc67b1145c30253ed2852d08b70e3"
           }
+        },
+        {
+          "phase": "published",
+          "evidence": {}
         }
       ],
       "configuration": {
