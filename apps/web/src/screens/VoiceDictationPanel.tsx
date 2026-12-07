@@ -99,7 +99,7 @@ function fitSurface(
   canvas: HTMLCanvasElement,
   surface: OffscreenCanvas,
   ctx: OffscreenCanvasRenderingContext2D,
-): { readonly width: number; readonly height: number } {
+) {
   const ratio = window.devicePixelRatio || 1;
   const width = canvas.clientWidth;
   const height = canvas.clientHeight;
