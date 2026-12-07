@@ -1054,6 +1054,18 @@ always-unsized type is still rejected; comment and expansion-test updates. No un
 change in generated code, no build script, process or network use.
 """
 
+[[audits.pin-project-lite]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.2.18 -> 0.2.19"
+notes = """
+The Drop-conflict check is reworked: a hidden DetectDrop index trick and an unsafe
+marker trait without methods (GeneratedDrop), implemented only by the generated
+pinned destructor, reject a handwritten Drop beside PinnedDrop, and project_replace
+is refused with PinnedDrop. The destructor's existing Pin::new_unchecked is
+unchanged. No build script, process or network use.
+"""
+
 [[audits.pkcs5]]
 who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
 criteria = "safe-to-deploy"
@@ -1306,6 +1318,19 @@ offsets bounded by the chunk index arithmetic. Every caller passes r*128-byte sl
 `Params::new`, which requires r, p > 0 and checked n*r*128 / p*r*128 sizes. No build script, I/O or
 network. `Params::new` computes `r * p` unchecked in u32, which can wrap for r, p >= 2^16. That only
 loosens the RFC bound and cannot cause memory unsafety.
+"""
+
+[[audits.serde_json]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "1.0.154 -> 1.0.157"
+notes = """
+Fixes RUSTSEC-2026-0649 and RUSTSEC-2026-0650. RawValue construction now validates
+its text with an iterative parser over an explicit frame stack before the existing
+transmutes, and ignoring a value no longer recurses. New token matching reads with
+bounds-checked slice access. The build script now also writes two generated
+re-export modules into OUT_DIR. The only unsafe in the diff is an existing
+from_utf8_unchecked moved by a re-indent. No process or network use.
 """
 
 [[audits.serdect]]
