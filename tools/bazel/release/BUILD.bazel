@@ -143,6 +143,11 @@ daemon_archive(
 bun_compile(
     name = "deployment_files",
     entry = "//scripts:build-deployment.ts",
+    directories = {
+        # Voice input's pinned models, which the web build verifies and serves at `/models/`.
+        "@voice_model//file": "MERKUR_VOICE_MODEL_DIR",
+        "@voice_vad_model//file": "MERKUR_VOICE_MODEL_DIR",
+    },
     directory = True,
     out = "deployment",
     settings = {

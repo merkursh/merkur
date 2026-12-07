@@ -1,0 +1,83 @@
+load("@emsdk//emscripten_toolchain:wasm_rules.bzl", "wasm_cc_binary")
+load("@rules_cc//cc:defs.bzl", "cc_binary")
+load("//tools/bazel:files.bzl", "package_files")
+load(":flags.bzl", "COPTS", "OPTIMIZATION")
+
+package(default_visibility = ["//visibility:public"])
+
+package_files()
+
+# Exactly what `packages/whisper-wasm/src/index.ts` calls.
+_EXPORTED_FUNCTIONS = [
+    "_malloc",
+    "_free",
+    "_merkur_whisper_load",
+    "_merkur_whisper_load_vad",
+    "_merkur_whisper_has_speech",
+    "_merkur_whisper_pcm",
+    "_merkur_whisper_transcribe",
+    "_merkur_whisper_text",
+    "_merkur_whisper_segments",
+    "_merkur_whisper_segment_text",
+    "_merkur_whisper_segment_end",
+    "_merkur_whisper_free",
+]
+
+_EXPORTED_RUNTIME_METHODS = [
+    "HEAPU8",
+    "HEAPF32",
+    "stringToUTF8",
+    "lengthBytesUTF8",
+    "UTF8ToString",
+]
+
+# The Emscripten options `src/index.ts` passes. Its own hooks (`merkurReadModel` and the rest) are
+# not Emscripten options: the shim's EM_JS reads them off the factory's argument, which is `Module`
+# on the thread that loads and decodes.
+_INCOMING_MODULE_JS_API = [
+    "instantiateWasm",
+    "print",
+    "printErr",
+]
+
+# The voice worker's module: whisper.cpp and Merkur's shim (`packages/whisper-wasm/src/shim.c`),
+# an ES module factory and its WebAssembly, for a worker. The factory starts each pthread from its
+# own file, by the name it is linked as.
+cc_binary(
+    name = "whisper-wasm.js",
+    srcs = ["//packages/whisper-wasm:src/shim.c"],
+    copts = COPTS + ["-std=gnu11"],
+    # The toolchain links `printf`'s `long double` support by default; nothing here prints one.
+    features = ["-precise_long_double_printf"],
+    linkopts = OPTIMIZATION + [
+        "-sMODULARIZE=1",
+        "-sEXPORT_ES6=1",
+        "-sEXPORT_NAME=createWhisperModule",
+        "-sENVIRONMENT=worker",
+        # The voice realm's CSP has no 'unsafe-eval' and no connect-src.
+        "-sDYNAMIC_EXECUTION=0",
+        "-sFILESYSTEM=0",
+        "-sALLOW_MEMORY_GROWTH=1",
+        "-sMAXIMUM_MEMORY=2GB",
+        "-sSTACK_SIZE=5MB",
+        # Pre-spawned at instantiation, so no decode ever waits for a thread. Bazel and emcc's
+        # response file each strip a level of quotes, so the property is no quoted subscript.
+        "-sPTHREAD_POOL_SIZE=Module.merkurThreads",
+        "-sEXPORTED_FUNCTIONS=" + ",".join(_EXPORTED_FUNCTIONS),
+        "-sEXPORTED_RUNTIME_METHODS=" + ",".join(_EXPORTED_RUNTIME_METHODS),
+        "-sINCOMING_MODULE_JS_API=" + ",".join(_INCOMING_MODULE_JS_API),
+    ],
+    deps = ["@whisper_cpp//:whisper"],
+)
+
+# The package as `packages/whisper-wasm/package.json` exports it, `pkg/`.
+wasm_cc_binary(
+    name = "pkg",
+    cc_target = ":whisper-wasm.js",
+    outputs = [
+        "pkg/whisper-wasm.js",
+        "pkg/whisper-wasm.wasm",
+    ],
+    simd = "simd128",
+    threads = "emscripten",
+)

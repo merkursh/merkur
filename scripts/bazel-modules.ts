@@ -36,6 +36,7 @@ export const WASM_PACKAGES: readonly (readonly [string, string])[] = [
   ['packages/graphics-codec-probe/pkg', '//packages/graphics-codec-probe:pkg_files'],
   ['packages/graphics-wasm/pkg', '//packages/graphics-wasm:pkg_files'],
   ['packages/term-wasm/pkg', '//packages/term-wasm:pkg_files'],
+  ['packages/whisper-wasm/pkg', '//packages/whisper-wasm:pkg_files'],
 ];
 
 /**
@@ -54,6 +55,9 @@ const TSCONFIG = /(?:^|\/)tsconfig[^/]*\.json$/;
  * is the one scheme that names a file.
  */
 const NOT_FILES = /^(?!file:)[a-z][a-z0-9+.-]*:/;
+
+/** Vite's query on a specifier (`?url`, `?worker&url`) says how it loads the file it names. */
+const VITE_QUERY = /\?[^/]*$/;
 
 const Bunfig = Schema.Struct({
   test: Schema.optional(Schema.Struct({ preload: Schema.optional(Schema.Array(Schema.String)) })),
@@ -311,7 +315,10 @@ class Graph {
         targets.add(link);
         return [];
       }
-      const target = this.#resolve(reference.specifier, path.dirname(absolute));
+      const target = this.#resolve(
+        reference.specifier.replace(VITE_QUERY, ''),
+        path.dirname(absolute),
+      );
       // A builtin resolves to its bare name.
       return target !== undefined && !path.isAbsolute(target)
         ? []

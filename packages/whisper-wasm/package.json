@@ -9,8 +9,5 @@
     "./model": "./src/model.ts",
     "./pkg": "./pkg/whisper-wasm.js",
     "./pkg/wasm": "./pkg/whisper-wasm.wasm"
-  },
-  "scripts": {
-    "build": "bun run ../../scripts/build-whisper-wasm.ts"
   }
 }

@@ -79,6 +79,7 @@ filegroup(
         "//packages/graphics-codec-probe:pkg_files",
         "//packages/graphics-wasm:pkg_files",
         "//packages/term-wasm:pkg_files",
+        "//packages/whisper-wasm:pkg_files",
     ],
     visibility = ["//visibility:public"],
 )

@@ -1,0 +1,32 @@
+load("@aspect_rules_js//js:defs.bzl", "js_library")
+load("@npm//:defs.bzl", "npm_link_all_packages")
+load("//tools/bazel:files.bzl", "IGNORED", "package_files")
+load("//tools/bazel/wasm:defs.bzl", "wasm_package_files")
+
+package(default_visibility = ["//visibility:public"])
+
+package_files()
+
+npm_link_all_packages(name = "node_modules")
+
+# The workspace package as pnpm links it into its dependents: every file it ships beside its
+# `package.json`, with its own dependencies. The module itself, `pkg/`, reaches a test through its
+# module targets, as every WebAssembly package does.
+js_library(
+    name = "pkg",
+    srcs = glob(
+        ["**"],
+        exclude = IGNORED + ["BUILD.bazel"],
+    ),
+    visibility = ["//visibility:public"],
+    deps = [":node_modules"],
+)
+
+# Merkur's C side of the module, which `//tools/bazel/wasm/whisper-wasm` links with whisper.cpp.
+exports_files(["src/shim.c"])
+
+# The browser module where the TypeScript that loads it imports it from, `pkg/`.
+wasm_package_files(
+    name = "pkg_files",
+    package = "//tools/bazel/wasm/whisper-wasm:pkg",
+)

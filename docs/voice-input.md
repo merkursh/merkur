@@ -139,9 +139,11 @@ The size is the lowest error rate whose release-to-text p95 stays within 250 ms 
 target phone; tiny.en is roughly twice as fast as base.en, small.en roughly three times
 slower.
 
-The web build fetches each model from upstream once into a local cache
-(`MERKUR_VOICE_MODEL_DIR`, else `~/.cache/merkur-voice-models`), verifies it, and emits it as
-`/models/<file>`; the dev server streams the same files. The server serves `/models/`
+The web build takes each model from `MERKUR_VOICE_MODEL_DIR` (else
+`~/.cache/merkur-voice-models`), fetching it from upstream into that directory when it is not
+there, verifies it, and emits it as `/models/<file>`; the
+dev server streams the same files. The release build hands it Bazel's pinned downloads
+(Building, below). The server serves `/models/`
 immutable. The repository never holds the binaries.
 
 On the device, the first press with no models opens a sheet offering the download; its button
@@ -164,11 +166,16 @@ show the download's size and remove it.
 
 ## Building
 
-`bun run --cwd packages/whisper-wasm build` compiles whisper.cpp at the pinned commit
-(`scripts/build-whisper-wasm.ts`) with an activated emsdk: SIMD, pthreads with a
-pre-spawned pool, LTO, ES module output, linked with `packages/whisper-wasm/src/shim.c`. Its
-output, the package's `pkg` directory, is untracked like the other WASM packages' and is what
-the web build imports.
+Bazel compiles whisper.cpp, an `http_archive` of the pinned commit, with the Bazel Central
+Registry's Emscripten (`emsdk`) and the flags and sources of whisper.cpp's own CMake build for
+ggml's CPU backend: SIMD, pthreads with a pre-spawned pool, LTO, ES module output, linked with
+`packages/whisper-wasm/src/shim.c` (`//tools/bazel/wasm/whisper-wasm:pkg`). `bun run
+build:wasm` syncs it into the package's untracked `pkg` directory with the other WASM
+packages, and tests and the release read it from Bazel.
+
+The models are `http_file` pins in `MODULE.bazel`, which `scripts/toolchain-pins.test.ts`
+holds equal to `packages/whisper-wasm/src/model.ts`; the deployment's web build reads them from
+there (`MERKUR_VOICE_MODEL_DIR`, set by `bun_compile`'s `directories`).
 
 `bun run scripts/run-voice-replay.ts --corpus <dir> --vad-model <ggml-silero.bin> --model
 <ggml.bin>` replays a directory

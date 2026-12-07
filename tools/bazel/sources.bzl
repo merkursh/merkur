@@ -47,6 +47,7 @@ PACKAGES = [
     "//packages/term-wasm",
     "//packages/user-agent",
     "//packages/vte-patch",
+    "//packages/whisper-wasm",
     "//scripts",
     "//tests",
     "//tools/bazel",
@@ -67,6 +68,7 @@ PACKAGES = [
     "//tools/bazel/wasm/merkur-e2e-cipher",
     "//tools/bazel/wasm/sysroot",
     "//tools/bazel/wasm/term-wasm",
+    "//tools/bazel/wasm/whisper-wasm",
     "//tools/edge-kernel-profile",
     "//tools/ownership-proofs",
     "//tools/sim",
@@ -98,6 +100,7 @@ WORKSPACE_LINKS = {
     "@merkur/site": "apps/site",
     "@merkur/user-agent": "packages/user-agent",
     "@merkur/web": "apps/web",
+    "@merkur/whisper-wasm": "packages/whisper-wasm",
 }
 
 # Each pnpm importer's third-party dependencies, by its directory, which its `:node_modules`
@@ -150,6 +153,7 @@ THIRD_PARTY_DEPENDENCIES = {
     ],
     "apps/web": [
         "@elysia/eden",
+        "@noble/hashes",
         "@serenity-kit/opaque",
         "@solidjs/vite-plugin",
         "@solidjs/web",
@@ -228,6 +232,7 @@ WORKSPACE_DEPENDENCIES = {
         "@merkur/quicksilver",
         "@merkur/server",
         "@merkur/shared",
+        "@merkur/whisper-wasm",
     ],
     "packages/auth": [
         "@merkur/shared",

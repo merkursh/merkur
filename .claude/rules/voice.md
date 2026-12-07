@@ -5,7 +5,7 @@ paths:
   - "apps/web/src/voice-model-worker.ts"
   - "apps/web/src/screens/VoiceDictationPanel.tsx"
   - "packages/whisper-wasm/**"
-  - "scripts/build-whisper-wasm.ts"
+  - "tools/bazel/wasm/whisper-wasm/**"
 ---
 
 # Voice input

@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { VOICE_MODELS } from '@merkur/whisper-wasm/model';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 
@@ -84,6 +85,17 @@ test('Bazel installs the browser revisions playwright-core launches', () => {
     expect(browser?.revision, name).toBe(revision);
     expect(browser?.browserVersion, name).toBe(version);
   }
+});
+
+test('Bazel downloads the voice models model.ts pins', () => {
+  const downloads = [
+    ...read('MODULE.bazel').matchAll(
+      /^http_file\(\n {4}name = "voice_[a-z_]+",\n {4}downloaded_file_path = "([^"]+)",\n {4}sha256 = "([^"]+)",\n {4}urls = \["([^"]+)"\],\n\)$/gm,
+    ),
+  ].map(([, file, sha256, upstream]) => ({ file, sha256, upstream }));
+  expect(downloads).toEqual(
+    VOICE_MODELS.map(({ file, sha256, upstream }) => ({ file, sha256, upstream })),
+  );
 });
 
 test('Bazel runs the Node release .node-version names', () => {

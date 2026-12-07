@@ -70,5 +70,6 @@ checkout_sync(
         "//tools/bazel/wasm/graphics-codec-probe:pkg": "packages/graphics-codec-probe/pkg",
         "//tools/bazel/wasm/graphics-wasm:pkg": "packages/graphics-wasm/pkg",
         "//tools/bazel/wasm/term-wasm:pkg": "packages/term-wasm/pkg apps/web/src/term-wasm/pkg",
+        "//tools/bazel/wasm/whisper-wasm:pkg": "packages/whisper-wasm/pkg",
     },
 )

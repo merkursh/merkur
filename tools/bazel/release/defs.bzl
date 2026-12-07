@@ -136,8 +136,18 @@ _profiled_transition = transition(
 def _bun_compile_impl(ctx):
     output = ctx.actions.declare_directory(ctx.attr.out) if ctx.attr.directory else ctx.actions.declare_file(ctx.attr.out)
     tool = ctx.attr._checkout[0][DefaultInfo].files_to_run
+    inputs = []
+    directories = {}
+    for target, name in ctx.attr.directories.items():
+        directory = "{}.{}".format(ctx.label.name, name)
+        for source in target[DefaultInfo].files.to_list():
+            link = ctx.actions.declare_file(directory + "/" + source.basename)
+            ctx.actions.symlink(output = link, target_file = source)
+            inputs.append(link)
+            directories[name] = link.dirname
     ctx.actions.run_shell(
-        command = 'TEST_TMPDIR="$(mktemp -d)" "$PWD/{tool}" {arguments} "$PWD/{out}"'.format(
+        command = '{directories} TEST_TMPDIR="$(mktemp -d)" "$PWD/{tool}" {arguments} "$PWD/{out}"'.format(
+            directories = " ".join(['{}="$PWD/{}"'.format(name, path) for name, path in sorted(directories.items())]),
             arguments = " ".join(['"%s"' % arg for arg in (
                 ["run", "--no-env-file", ctx.file.entry.short_path] if ctx.file.entry else []
             ) + ctx.attr.arguments]),
@@ -148,6 +158,7 @@ def _bun_compile_impl(ctx):
             name: setting[BuildSettingInfo].value
             for setting, name in ctx.attr.settings.items()
         },
+        inputs = inputs,
         outputs = [output],
         tools = [tool],
         mnemonic = "BunCompile",
@@ -162,6 +173,10 @@ bun_compile = rule(
 With an `entry`, the arguments follow `bun run <entry>`.""",
     attrs = {
         "arguments": attr.string_list(),
+        "directories": attr.label_keyed_string_dict(
+            allow_files = True,
+            doc = "Files gathered into one directory, by the environment variable that names it.",
+        ),
         "entry": attr.label(allow_single_file = [".ts"], doc = "The script Bun runs."),
         "directory": attr.bool(doc = "The output is a directory."),
         "out": attr.string(mandatory = True),

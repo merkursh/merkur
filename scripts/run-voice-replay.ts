@@ -13,7 +13,7 @@
  * the production controller, capture worklet and voice worker against a
  * MediaStream playing each recording in real time, so partials compete with
  * the final exactly as they do on a device; only the microphone is replaced.
- * Needs the whisper-wasm build (`bun run --cwd packages/whisper-wasm build`).
+ * Needs the whisper-wasm build (`bun run build:wasm`).
  * The speech detector is the shipped one (`VOICE_VAD_MODEL`) for every
  * candidate: only the recogniser is compared.
  *
@@ -258,7 +258,7 @@ function report(
 async function main(): Promise<void> {
   const options = parseOptions(process.argv.slice(2));
   if (!existsSync(join(PKG, 'whisper-wasm.wasm'))) {
-    throw new Error('whisper-wasm is not built: bun run --cwd packages/whisper-wasm build');
+    throw new Error('whisper-wasm is not built: bun run build:wasm');
   }
   const corpus = await loadCorpus(options.corpus, options.limit);
   const bundles = await bundle();

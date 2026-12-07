@@ -275,6 +275,57 @@ http_archive(
     type = "tar.xz",
 )
 
+# Emscripten, which compiles whisper.cpp for the voice worker (`//tools/bazel/wasm/whisper-wasm`).
+# Its shipped library cache has no LTO builds, so the cache is built with exactly the system
+# libraries a pthreads, LTO link of the module pulls in.
+bazel_dep(name = "emsdk", version = "7.0.1")
+
+emscripten_cache = use_extension("@emsdk//:emscripten_cache.bzl", "emscripten_cache")
+emscripten_cache.configuration(flags = ["--lto"])
+emscripten_cache.targets(targets = [
+    "crtbegin-mt",
+    "libGL-mt-getprocaddr",
+    "libal",
+    "libc-mt",
+    "libc++-mt-noexcept",
+    "libc++abi-mt-noexcept",
+    "libclang_rt.builtins-mt",
+    "libdlmalloc-mt",
+    "libemcc-mt",
+    "libhtml5",
+    "libnoexit",
+    "libsockets-mt",
+    "libstubs",
+])
+
+# whisper.cpp at the commit voice input is measured on (docs/voice-input.md): GitHub's archive of
+# that commit, which is `git archive` of it through `gzip -cn`.
+http_archive(
+    name = "whisper_cpp",
+    build_file = "//tools/bazel/wasm/whisper-wasm:whisper_cpp.BUILD.bazel",
+    sha256 = "4d46e659151f31535b3947e322a58b0c604d3cbe93dfb284294e989a19d25ad7",
+    strip_prefix = "whisper.cpp-96ec4d9823e9d0211944172da35f9f29134af990",
+    urls = ["https://github.com/ggml-org/whisper.cpp/archive/96ec4d9823e9d0211944172da35f9f29134af990.tar.gz"],
+)
+
+# Voice input's models, which the deployment's web build serves at `/models/`: the pins of
+# `packages/whisper-wasm/src/model.ts` (`scripts/toolchain-pins.test.ts` holds the two equal).
+http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
+
+http_file(
+    name = "voice_model",
+    downloaded_file_path = "whisper-base.en-acft-q8_0-e9b4b7b8.bin",
+    sha256 = "e9b4b7b81b8a28769e8aa9962aa39bb9f21b622cf6a63982e93f065ed5caf1c8",
+    urls = ["https://voiceinput.futo.org/VoiceInput/base_en_acft_q8_0.bin"],
+)
+
+http_file(
+    name = "voice_vad_model",
+    downloaded_file_path = "whisper-vad-silero-v6.2.0-2aa269b7.bin",
+    sha256 = "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987",
+    urls = ["https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/ggml-silero-v6.2.0.bin"],
+)
+
 # JavaScript: every package `pnpm-lock.yaml` resolves, linked per workspace project as pnpm links
 # it. Nothing runs a package's install script, as nothing does in a `pnpm install` here
 # (`onlyBuiltDependencies` is empty).
