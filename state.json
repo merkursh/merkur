@@ -5513,7 +5513,7 @@
       "run": "manual-20261207-v01014",
       "attempt": 1,
       "sequence": 175,
-      "phase": "reserved",
+      "phase": "signing",
       "events": [
         {
           "phase": "reserved",
@@ -5521,6 +5521,10 @@
             "manual": true,
             "reason": "Owner requested a workstation release: GitHub hosted macos-26 runners were never acquired for the v0.101.1-v0.101.3 release runs"
           }
+        },
+        {
+          "phase": "signing",
+          "evidence": {}
         }
       ],
       "configuration": {
