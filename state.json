@@ -5513,7 +5513,7 @@
       "run": "manual-20261207-v01014",
       "attempt": 1,
       "sequence": 175,
-      "phase": "signing",
+      "phase": "retained",
       "events": [
         {
           "phase": "reserved",
@@ -5525,6 +5525,34 @@
         {
           "phase": "signing",
           "evidence": {}
+        },
+        {
+          "phase": "retained",
+          "evidence": {
+            "NOTICES.txt": "7f0a954500b1ca4dce2b3cf63affad638dca383ae6d81b2a7bce9b343a7b9db03dfb91a480a602f5704947378279145eef6384de77816eec0786199c37184c83",
+            "deployment.tar.gz": "64634d5bc00788de951960599b24a54cee9b3741c13387bbc7f916eb2c772780204dbd62c118f569c39af2d8af03047e7ee512179c6579a89b63fe4e8131d0ee",
+            "merkur-daemon-darwin-arm64.cdx.json": "e0ce6f06b4693f025cf3fb2b28674bc4ff5759d16ea2f29ebc79f3a75c45773abac5874eb5400ac9eb4e19c9b7988a787c336bd2c43f8b04a10a6081427d5a11",
+            "merkur-daemon-darwin-arm64.tar.gz": "f7e10591a9322022c39c3a34ea3989d358a419357d1aaf29e3fa26ddd516b52ffd384c0f492a2a0f1dab173a50282cd6219a69e54df081da702a283776a5e126",
+            "merkur-daemon-darwin-x64.cdx.json": "2fb9628bd5c232775bf3b8e203a2b1f041b67765811a44015df4533e2d031d9d5a1abb3c7853e2899626f6daa14d98a9d843f24ea6a98fcf7c022143dd2ca794",
+            "merkur-daemon-darwin-x64.tar.gz": "1748bc8cab95397a308b90b557e205f0d48f4a53bf7b7deaa31e6968c28d4ca43dccca2cbb50783c56097e1fb852811e209c948fc3aae6d5f90d46828392582b",
+            "merkur-daemon-linux-arm64.cdx.json": "6b6ebab2f4486b1b545ad15d42124358706ba803c3c3ab9ecfdc772c12f3e300014a7b4333198166e6dc3c20d7004a0ca155c539f17c8f64a82c63e2e8c84176",
+            "merkur-daemon-linux-arm64.tar.gz": "c3acf550e0254e2bcbbcf52a45428431b41aa838c52822695e7777b35f6c0e08f18078f80dc63dfcbdfed48dfa2d8a344173194ff86730358fb5b141cad182cd",
+            "merkur-daemon-linux-x64.cdx.json": "1c0e1b4b77e9af45bca553cc7716738ab67a078a2d01b6be2ca4925dbc2af6c71697a37ef7e4317ae5ae12e638854d2952ef8f798735fc818cfb17c3564f9f44",
+            "merkur-daemon-linux-x64.tar.gz": "bd7e51ff7c1aa2afc59a6ee014a3a2da3c5f086ed34cf0a71e719d66c109f4eeb5f7ad1b54bedfa2dcda2e9537281f7fecdea18d1d3b795a2c281f07356ce9cb",
+            "merkur-deployment.cdx.json": "f638eeddef0d507eb697a5f3c764f2b06996ff097070f17b83ad872cc1f04450d9af45078ffe9fbcac73549cbc1f7c004a9a8bd76df7ebc7d2c4976cc954073a",
+            "merkur-edge": "8c7ea680d2d304053be20a457870bcd02e1d57767d23c3c60fdb2cd15dfd95329e25189803ec6bd314f012f1d84763a78388f15aa0f695c418c88e67aa6e1bf9",
+            "merkur-edge.cdx.json": "a7979afe22b3260b4274ce711e763adfa05f77ba423e6f71921159dc1c215caefd5fd2d94a8dbd3cd89b93c1066a00f16264e123d999c7f9127827fd70289539",
+            "merkur-keyd": "4274ed0c8bb80c8acebaca958ed2747be574d44f17b89273fcc95827e3262f8a13f91d426dad8e928ecb4d3ef157d1cfd8a05c11375690da2f0aa6f9ed4e481e",
+            "merkur-keyd.cdx.json": "ab0e0eccb5e6093ecbf0f3a615ab8ac32cc85bebe8c5039ed8996623e16fc3091e488315678c4b07d04e03d5bdd6b6792e0e4c68152b6e6c996749f80c2c2c9a",
+            "merkur-release.json": "16bcb55ed5b98b66b7ebaf141c5e29dbbe01a06be85be0f60c52adebf9759dcdb89ce3ba863d48d51ff5f3660316f4c4588278795296b3cd449aa884cf32bab8",
+            "merkur-release.sig": "cb9894007db3ceb5cceaf0dc54b34491c58067857bfba3eb891b97817a3811c073ed8130ec5a35870f770f9c5107d17d756b63442406f9334383b7ceabfd730b",
+            "merkur-stun": "5440da0f9135acc781e3e0db9608e6e93173badb845680a1dfed72859cee173c0548c74347130b99195249bf90ca2f00564d6e78fe92a31bc1418477aef8d488",
+            "merkur-stun.cdx.json": "a7419a89741299b5f86986a1473e9da8abfee96ac3f5266e30233431b6c92d6e7449775ec099d18ca438e3dc10a7692808de20e1d28c1157bb9e6c3498b06a1e",
+            "merkur-verify-linux-arm64.cdx.json": "ed336b16383eefd4c515414547d69f812c90136e54da42f727ebc0d6475948cb9331e2b9446771a043a2657815859b2132e157ec03439b712670f9491eaa1046",
+            "merkur-verify-linux-x64.cdx.json": "3b493b66c7b240125c347d9e039f6dcf9144952ef690161d07d2dd7c1d6a9cd08a7c7c60ad9169e6160248f3ff841fe08ade05c033690afe8dc9a69b7e1a7117",
+            "verify-linux-arm64": "7b0853b502ce9de48b9bfbd13ae4134e11f376c5b376b0fc95dcb9f862b033b60e3cab7e5cfe080312eb076586b4509c6200114d03e3e78a7cb6d3aa2a6a20b5",
+            "verify-linux-x64": "f988a8120d2dcbb467dee4c921ca21c4ca8403d14b1c61f4ebda0259d41a53d0a244dc85540a4761e2d0146768ff952dfd214cd5ee284950b57eb8e8687c94b3"
+          }
         }
       ],
       "configuration": {
