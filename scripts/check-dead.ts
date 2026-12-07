@@ -149,7 +149,11 @@ function resolveImport(
   sourceFileSet: ReadonlySet<string>,
 ): string | null {
   if (specifier.startsWith('.')) {
-    return resolveCandidate(path.join(path.dirname(importer), specifier), sourceFileSet);
+    // Vite's query (`?url`, `?worker&url`) says how the file loads, not which file.
+    return resolveCandidate(
+      path.join(path.dirname(importer), specifier.replace(/\?[^/]*$/, '')),
+      sourceFileSet,
+    );
   }
 
   if (specifier.startsWith('scripts/') || specifier.startsWith('spikes/')) {

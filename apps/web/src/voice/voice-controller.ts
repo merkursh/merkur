@@ -50,26 +50,39 @@ export type VoicePhase =
 export type VoiceFailure = 'permission' | 'device' | 'model' | 'decode';
 
 /** The Web Audio half, behind the one surface the controller uses. */
-export interface CaptureGraph {
+/** A microphone stream as the controller holds it: it stops the tracks when it lets go. */
+export interface MicrophoneStream {
+  getTracks(): readonly { stop(): void }[];
+}
+
+export interface CaptureGraph<Stream extends MicrophoneStream = MediaStream> {
   send(message: MainToCapture): void;
   /** Connect a microphone stream to the worklet; returns its disconnect. */
-  connect(stream: MediaStream): () => void;
+  connect(stream: Stream): () => void;
   resume(): Promise<void>;
   suspend(): Promise<void>;
   close(): Promise<void>;
 }
 
-export interface VoiceEnvironment {
-  getUserMedia(constraints: MediaStreamConstraints): Promise<MediaStream>;
-  createCaptureGraph(onMessage: (message: CaptureToMain) => void): Promise<CaptureGraph>;
-  createWorker(): Worker;
+/** The voice worker as the controller drives it. */
+export interface VoiceWorkerPort {
+  onmessage: ((event: MessageEvent<VoiceWorkerToMain>) => void) | null;
+  onerror: ((event: ErrorEvent) => void) | null;
+  postMessage(message: MainToVoiceWorker): void;
+  terminate(): void;
+}
+
+export interface VoiceEnvironment<Stream extends MicrophoneStream = MediaStream> {
+  getUserMedia(constraints: MediaStreamConstraints): Promise<Stream>;
+  createCaptureGraph(onMessage: (message: CaptureToMain) => void): Promise<CaptureGraph<Stream>>;
+  createWorker(): VoiceWorkerPort;
   compileWhisper(): Promise<WebAssembly.Module>;
   modelInstalled(): Promise<boolean>;
   settings(): VoiceWorkerSettings;
 }
 
-export interface VoiceControllerOptions {
-  readonly environment: VoiceEnvironment;
+export interface VoiceControllerOptions<Stream extends MicrophoneStream = MediaStream> {
+  readonly environment: VoiceEnvironment<Stream>;
   onPhase(phase: VoicePhase): void;
   /** The running hypothesis, for the preedit; empty clears it. */
   onPartial(text: string): void;
@@ -111,20 +124,22 @@ export const VOICE_MICROPHONE_CONSTRAINTS: MediaStreamConstraints = {
   },
 };
 
-export function createVoiceController(options: VoiceControllerOptions): VoiceController {
+export function createVoiceController<Stream extends MicrophoneStream>(
+  options: VoiceControllerOptions<Stream>,
+): VoiceController {
   const { environment } = options;
   const channel: PcmChannel = createPcmChannel();
   let phase: VoicePhase = 'no-model';
   let attached = false;
   let destroyed = false;
-  let worker: Worker | null = null;
+  let worker: VoiceWorkerPort | null = null;
   let workerReady = false;
   /** Bumped on every attach/detach, so a late async step of an old one does nothing. */
   let generation = 0;
 
-  let graph: Promise<CaptureGraph> | null = null;
-  let resolvedGraph: CaptureGraph | null = null;
-  let stream: MediaStream | null = null;
+  let graph: Promise<CaptureGraph<Stream>> | null = null;
+  let resolvedGraph: CaptureGraph<Stream> | null = null;
+  let stream: Stream | null = null;
   let disconnect: (() => void) | null = null;
 
   /** The utterance being recorded or transcribed; 0 when none. */
@@ -148,7 +163,8 @@ export function createVoiceController(options: VoiceControllerOptions): VoiceCon
     disconnect = null;
     for (const track of stream?.getTracks() ?? []) track.stop();
     stream = null;
-    void resolvedGraph?.suspend().catch(() => {});
+    // Only `destroy` closes the graph, and it lets go of it first.
+    void resolvedGraph?.suspend();
   }
 
   function finishUtterance(): void {
@@ -158,7 +174,7 @@ export function createVoiceController(options: VoiceControllerOptions): VoiceCon
     setPhase(restingPhase());
   }
 
-  function ensureGraph(): Promise<CaptureGraph> {
+  function ensureGraph(): Promise<CaptureGraph<Stream>> {
     if (graph !== null) return graph;
     const created = environment.createCaptureGraph(onCapture).then((ready) => {
       resolvedGraph = ready;
@@ -248,6 +264,34 @@ export function createVoiceController(options: VoiceControllerOptions): VoiceCon
       });
   }
 
+  /**
+   * Feeds the microphone to the running graph. Both are awaited together, so a refusal of either
+   * is the utterance's failure and neither rejection goes unhandled.
+   */
+  async function connectMicrophone(
+    id: number,
+    resumed: Promise<CaptureGraph<Stream>>,
+    media: Promise<Stream>,
+  ): Promise<void> {
+    try {
+      const [capture, opened] = await Promise.all([resumed, media]);
+      if (utterance !== id) {
+        for (const track of opened.getTracks()) track.stop();
+        return;
+      }
+      stream = opened;
+      disconnect = capture.connect(opened);
+      if (commitRequested) capture.send({ kind: 'stop' });
+    } catch (error) {
+      if (utterance !== id) return;
+      cancelUtterance(channel);
+      finishUtterance();
+      options.onFailure(
+        error instanceof DOMException && error.name === 'NotAllowedError' ? 'permission' : 'device',
+      );
+    }
+  }
+
   function cancel(): void {
     if (utterance === 0) return;
     cancelUtterance(channel);
@@ -305,29 +349,11 @@ export function createVoiceController(options: VoiceControllerOptions): VoiceCon
       // The microphone request starts inside the press's activation, alongside
       // the graph (usually already built) and its resume.
       const media = environment.getUserMedia(VOICE_MICROPHONE_CONSTRAINTS);
-      media.catch(() => {});
-      void ensureGraph()
-        .then(async (capture) => {
-          await capture.resume();
-          const opened = await media;
-          if (utterance !== id) {
-            for (const track of opened.getTracks()) track.stop();
-            return;
-          }
-          stream = opened;
-          disconnect = capture.connect(opened);
-          if (commitRequested) capture.send({ kind: 'stop' });
-        })
-        .catch((error: unknown) => {
-          if (utterance !== id) return;
-          cancelUtterance(channel);
-          finishUtterance();
-          options.onFailure(
-            error instanceof DOMException && error.name === 'NotAllowedError'
-              ? 'permission'
-              : 'device',
-          );
-        });
+      const resumed = ensureGraph().then(async (capture) => {
+        await capture.resume();
+        return capture;
+      });
+      void connectMicrophone(id, resumed, media);
     },
 
     commit() {
@@ -347,7 +373,7 @@ export function createVoiceController(options: VoiceControllerOptions): VoiceCon
       generation += 1;
       cancel();
       stopWorker();
-      void resolvedGraph?.close().catch(() => {});
+      void resolvedGraph?.close();
       resolvedGraph = null;
       graph = null;
     },
@@ -363,7 +389,7 @@ export async function createBrowserCaptureGraph(
   try {
     await context.audioWorklet.addModule(workletModuleUrl);
   } catch (error) {
-    await context.close().catch(() => {});
+    await context.close();
     throw error;
   }
   // One output connected to the destination, silent, so every engine pulls the

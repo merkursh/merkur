@@ -115,6 +115,7 @@
     "simulate:keyboard-accuracy": "bun run scripts/simulate-keyboard-accuracy.ts",
     "simulate:keyboard-decoders": "bun run scripts/run-keyboard-decoder-lab.ts",
     "simulate:keyboard-replay": "bun run scripts/run-keyboard-replay.ts",
+    "simulate:voice-replay": "bun run scripts/run-voice-replay.ts",
     "extract:touch-residuals": "bun run scripts/extract-touch-residuals.ts",
     "extract:contact-paths": "bun run scripts/extract-contact-paths.ts",
     "build:keyboard-bigram": "bun run scripts/build-keyboard-bigram.ts",

@@ -190,9 +190,16 @@ async function runReplay(config: ReplayConfig): Promise<ReplayModelResult> {
   await playback.close();
   const root = await navigator.storage.getDirectory();
   for (const model of [VOICE_MODEL, VOICE_VAD_MODEL]) {
-    await root.removeEntry(model.file).catch(() => {});
+    // `runReplay` installed it first.
+    await root.removeEntry(model.file);
   }
   return { loadMs, clips, failure };
 }
 
-Object.assign(globalThis, { runReplay });
+declare global {
+  interface Window {
+    runReplay(config: ReplayConfig): Promise<ReplayModelResult>;
+  }
+}
+
+window.runReplay = runReplay;

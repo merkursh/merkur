@@ -157,13 +157,15 @@ export function snapshotUtterance(channel: PcmChannel): UtteranceSnapshot {
   const { control } = channel;
   return {
     utterance: Atomics.load(control, UTTERANCE),
-    state: Atomics.load(control, STATE) as UtteranceState,
+    state: utteranceState(channel),
     written: Atomics.load(control, WRITTEN),
     endedAt: Atomics.load(control, ENDED_AT),
   };
 }
 
 export function utteranceState(channel: PcmChannel): UtteranceState {
+  // SAFETY: the slot holds only what this module stores there, each an `UtteranceState`, and
+  // starts at `UTTERANCE_IDLE`, the zero a new `SharedArrayBuffer` holds.
   return Atomics.load(channel.control, STATE) as UtteranceState;
 }
 

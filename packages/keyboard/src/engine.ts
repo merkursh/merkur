@@ -199,6 +199,11 @@ const NO_ORDINAL = -1;
  * single character has no bigram statistics either. One property, two uses, no
  * layout flag to keep in sync.
  */
+/** The touch model's centre for `key` on one axis, for a trace; NaN with no key. */
+function priorCenter(centers: Float64Array, key: ResolvedKeyboardKey | undefined): number {
+  return key === undefined ? Number.NaN : (centers[key.index] ?? Number.NaN);
+}
+
 function isRecoverable(key: ResolvedKeyboardKey): boolean {
   const value = key.definition.value;
   return value !== undefined && value.length === 1;
@@ -493,6 +498,21 @@ export function createKeyboardEngine(options: KeyboardEngineOptions): KeyboardEn
     return endPointerAt(sample.pointerId, sample.x, sample.y, sample.timeStamp);
   }
 
+  /** A hold key's lift: a tap, a hold, or a cancel when the finger left the key. */
+  function endHold(slot: number, pointerId: number, x: number, y: number, durationMs: number) {
+    const key = geometry.keys[holdKeys[slot] ?? NO_KEY];
+    // Taken off the slot first, so releasing it reports this outcome rather
+    // than a cancel.
+    holdKeys[slot] = NO_KEY;
+    releaseSlot(slot, true);
+    if (key === undefined) return;
+    if (!rectContainsExpanded(key.rect, x, y, profile.hysteresis)) {
+      emitHoldEnd(key, pointerId, 'cancel');
+      return;
+    }
+    emitHoldEnd(key, pointerId, durationMs < ROLLOVER_HOLD_MS ? 'tap' : 'hold');
+  }
+
   function endPointerAt(pointerId: number, x: number, y: number, timeStamp: number): boolean {
     if (destroyed) return false;
     const slot = findSlot(pointerId);
@@ -505,18 +525,7 @@ export function createKeyboardEngine(options: KeyboardEngineOptions): KeyboardEn
     const durationMs = Math.max(0, timeStamp - contactAtMs);
 
     if (decision === DECIDED_HOLD) {
-      const key = geometry.keys[holdKeys[slot] ?? NO_KEY];
-      // Taken off the slot first, so releasing it reports this outcome rather
-      // than a cancel.
-      holdKeys[slot] = NO_KEY;
-      releaseSlot(slot, true);
-      if (key === undefined) return true;
-      const over = rectContainsExpanded(key.rect, x, y, profile.hysteresis);
-      emitHoldEnd(
-        key,
-        pointerId,
-        !over ? 'cancel' : durationMs < ROLLOVER_HOLD_MS ? 'tap' : 'hold',
-      );
+      endHold(slot, pointerId, x, y, durationMs);
       return true;
     }
 
@@ -553,14 +562,8 @@ export function createKeyboardEngine(options: KeyboardEngineOptions): KeyboardEn
           durationMs,
           sampleCount: contactSamples[slot] ?? 0,
           contactAtMs,
-          modelCenterX:
-            committed === undefined
-              ? Number.NaN
-              : (spatialPrior.centerX[committed.index] ?? Number.NaN),
-          modelCenterY:
-            committed === undefined
-              ? Number.NaN
-              : (spatialPrior.centerY[committed.index] ?? Number.NaN),
+          modelCenterX: priorCenter(spatialPrior.centerX, committed),
+          modelCenterY: priorCenter(spatialPrior.centerY, committed),
           spatialKey: spatialKeyOf(slot),
         });
       }
@@ -605,10 +608,8 @@ export function createKeyboardEngine(options: KeyboardEngineOptions): KeyboardEn
     const traceY = centroidY[slot] ?? y;
     const traceSamples = contactSamples[slot] ?? 0;
     const traceSpatialKey = spatialKeyOf(slot);
-    const traceCenterX =
-      commitKey === undefined ? Number.NaN : (spatialPrior.centerX[commitKey.index] ?? Number.NaN);
-    const traceCenterY =
-      commitKey === undefined ? Number.NaN : (spatialPrior.centerY[commitKey.index] ?? Number.NaN);
+    const traceCenterX = priorCenter(spatialPrior.centerX, commitKey);
+    const traceCenterY = priorCenter(spatialPrior.centerY, commitKey);
 
     // Anything that pressed earlier and is still undecided commits first, from
     // where its finger currently sits. It is not waited on, so this contact's

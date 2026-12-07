@@ -75,10 +75,6 @@
     "cyclomatic": 72,
     "cognitive": 77
   },
-  "packages/keyboard/src/engine.ts::endPointerAt": {
-    "cyclomatic": 37,
-    "cognitive": 38
-  },
   "packages/keyboard/src/geometry.ts::buildCandidateAtlas": {
     "cyclomatic": 52,
     "cognitive": 92

@@ -51,14 +51,16 @@ interface Options {
 }
 
 function parseOptions(argv: readonly string[]): Options {
+  // A name may repeat (`--model`): each keeps every value, in order.
   const values = new Map<string, string[]>();
-  for (let index = 0; index < argv.length; index += 2) {
-    const key = argv[index];
+  for (const [index, key] of argv.entries()) {
+    if (index % 2 === 1) continue;
+    const name = key.startsWith('--') ? key.slice(2) : undefined;
     const value = argv[index + 1];
-    if (key === undefined || !key.startsWith('--') || value === undefined) {
-      throw new Error(`Expected --name value pairs, got ${key ?? '(nothing)'}`);
+    if (name === undefined || value === undefined) {
+      throw new Error(`Expected --name value pairs, got ${key}`);
     }
-    values.set(key.slice(2), [...(values.get(key.slice(2)) ?? []), value]);
+    values.set(name, [...(values.get(name) ?? []), value]);
   }
   const one = (name: string): string | undefined => values.get(name)?.at(-1);
   const corpus = one('corpus');
@@ -173,8 +175,14 @@ const ISOLATION_HEADERS = {
 const PAGE =
   '<!doctype html><meta charset="utf-8"><script type="module" src="/voice-replay-page.js"></script>';
 
+/** Abbreviations scored as the words they are spoken as. */
+const SPOKEN = new Map([
+  ['mr', 'mister'],
+  ['mrs', 'missus'],
+  ['dr', 'doctor'],
+]);
+
 function normalise(text: string): string[] {
-  const spoken: Record<string, string> = { mr: 'mister', mrs: 'missus', dr: 'doctor' };
   return text
     .toLowerCase()
     .replace(/[-–—]/g, ' ')
@@ -182,7 +190,7 @@ function normalise(text: string): string[] {
     .split(/\s+/)
     .map((word) => word.replace(/^'+|'+$/g, ''))
     .filter((word) => word.length > 0)
-    .map((word) => spoken[word] ?? word);
+    .map((word) => SPOKEN.get(word) ?? word);
 }
 
 function editDistance(reference: readonly string[], hypothesis: readonly string[]): number {
@@ -211,7 +219,7 @@ function report(
   model: string,
   result: ReplayModelResult,
   references: ReadonlyMap<string, { readonly reference: string }>,
-): object {
+) {
   let errors = 0;
   let words = 0;
   const worst: { id: string; wer: number; text: string; reference: string }[] = [];
@@ -299,7 +307,7 @@ async function main(): Promise<void> {
     args: ['--autoplay-policy=no-user-gesture-required'],
     executablePath: options.chromium,
   });
-  const reports: object[] = [];
+  const reports: ReturnType<typeof report>[] = [];
   try {
     const page = await browser.newPage();
     page.on('pageerror', (error) => process.stderr.write(`page error: ${error.message}\n`));
@@ -319,15 +327,7 @@ async function main(): Promise<void> {
         vocabulary: options.vocabulary,
         releaseTailMs: options.releaseTailMs,
       };
-      const result = await page.evaluate(
-        (replay) =>
-          (
-            globalThis as unknown as {
-              runReplay(config: ReplayConfig): Promise<ReplayModelResult>;
-            }
-          ).runReplay(replay),
-        config,
-      );
+      const result = await page.evaluate((replay) => window.runReplay(replay), config);
       reports.push(report(model, result, corpus));
     }
   } finally {

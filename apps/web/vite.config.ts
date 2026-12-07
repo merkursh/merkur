@@ -143,15 +143,12 @@ function voiceModel(): Plugin {
           next();
           return;
         }
-        verifiedVoiceModel(model).then(
-          (file) => {
-            response.setHeader('Content-Type', 'application/octet-stream');
-            response.setHeader('Content-Length', String(model.bytes));
-            response.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
-            createReadStream(file).pipe(response);
-          },
-          (error: unknown) => next(error),
-        );
+        verifiedVoiceModel(model).then((file) => {
+          response.setHeader('Content-Type', 'application/octet-stream');
+          response.setHeader('Content-Length', String(model.bytes));
+          response.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+          createReadStream(file).pipe(response);
+        }, next);
       });
     },
     // Worker bundles take `worker.plugins`, not these, so this emits once.

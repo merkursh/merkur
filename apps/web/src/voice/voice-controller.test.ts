@@ -8,15 +8,16 @@ import {
   VOICE_MICROPHONE_CONSTRAINTS,
   type VoiceFailure,
   type VoicePhase,
+  type VoiceWorkerPort,
 } from './voice-controller';
 import type { DictationMode } from './voice-text';
 import type { MainToVoiceWorker, VoiceWorkerToMain } from './voice-worker-protocol';
 
-class FakeWorker {
+class FakeWorker implements VoiceWorkerPort {
   readonly sent: MainToVoiceWorker[] = [];
   terminated = false;
   onmessage: ((event: MessageEvent<VoiceWorkerToMain>) => void) | null = null;
-  onerror: (() => void) | null = null;
+  onerror: ((event: ErrorEvent) => void) | null = null;
   postMessage(message: MainToVoiceWorker): void {
     this.sent.push(message);
   }
@@ -24,7 +25,7 @@ class FakeWorker {
     this.terminated = true;
   }
   emit(message: VoiceWorkerToMain): void {
-    this.onmessage?.({ data: message } as MessageEvent<VoiceWorkerToMain>);
+    this.onmessage?.(new MessageEvent('message', { data: message }));
   }
 }
 
@@ -35,17 +36,22 @@ class FakeTrack {
   }
 }
 
-function fakeStream(): { stream: MediaStream; track: FakeTrack } {
+function fakeStream() {
   const track = new FakeTrack();
-  return { stream: { getTracks: () => [track] } as unknown as MediaStream, track };
+  return { stream: { getTracks: () => [track] }, track };
 }
+
+type FakeStream = ReturnType<typeof fakeStream>['stream'];
+
+/** The smallest valid module: the magic number and the version. */
+const EMPTY_MODULE = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
 
 async function flush(): Promise<void> {
   for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
 }
 
 function harness(
-  options: { installed?: boolean; mode?: number; media?: () => Promise<MediaStream> } = {},
+  options: { installed?: boolean; mode?: number; media?: () => Promise<FakeStream> } = {},
 ) {
   const workers: FakeWorker[] = [];
   const graphSent: MainToCapture[] = [];
@@ -53,7 +59,7 @@ function harness(
   const partials: string[] = [];
   const finals: Array<{ text: string; mode: DictationMode }> = [];
   const failures: VoiceFailure[] = [];
-  const media: Array<{ stream: MediaStream; track: FakeTrack }> = [];
+  const media: ReturnType<typeof fakeStream>[] = [];
   const constraints: MediaStreamConstraints[] = [];
   let connected = 0;
   let disconnected = 0;
@@ -61,7 +67,7 @@ function harness(
   let toMain: ((message: CaptureToMain) => void) | null = null;
   let installed = options.installed ?? true;
 
-  const graph: CaptureGraph = {
+  const graph: CaptureGraph<FakeStream> = {
     send: (message) => graphSent.push(message),
     connect() {
       connected += 1;
@@ -92,9 +98,9 @@ function harness(
       createWorker() {
         const worker = new FakeWorker();
         workers.push(worker);
-        return worker as unknown as Worker;
+        return worker;
       },
-      compileWhisper: async () => ({}) as WebAssembly.Module,
+      compileWhisper: async () => new WebAssembly.Module(EMPTY_MODULE),
       modelInstalled: async () => installed,
       settings: () => ({ partialThreads: 2, finalThreads: 3, finalBeamSize: 1 }),
     },
@@ -160,14 +166,13 @@ describe('voice controller', () => {
 
   test('a press opens the microphone unprocessed and listens on the first sample', async () => {
     const h = harness();
-    await attachedAndReady(h);
+    const worker = await attachedAndReady(h);
     h.controller.begin();
     await flush();
     expect(h.constraints).toEqual([VOICE_MICROPHONE_CONSTRAINTS]);
     expect(h.graphSent[0]?.kind).toBe('channel');
     expect(h.counts().connected).toBe(1);
     expect(h.controller.phase()).toBe('opening');
-    const worker = h.workers[0] as FakeWorker;
     h.capture({ kind: 'first-sample', utterance: lastUtterance(worker) });
     expect(h.controller.phase()).toBe('listening');
   });
@@ -217,8 +222,8 @@ describe('voice controller', () => {
   });
 
   test('a commit before the microphone connects ends the utterance once it does', async () => {
-    let release: (stream: MediaStream) => void = () => {};
-    const pending = new Promise<MediaStream>((resolve) => {
+    let release: (stream: FakeStream) => void = () => {};
+    const pending = new Promise<FakeStream>((resolve) => {
       release = resolve;
     });
     const h = harness({ media: () => pending });
