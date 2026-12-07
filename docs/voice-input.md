@@ -163,8 +163,9 @@ slower.
 The web build takes each model from `MERKUR_VOICE_MODEL_DIR` (else
 `~/.cache/merkur-voice-models`), fetching it from upstream into that directory when it is not
 there, verifies it, and emits it as `/models/<file>`; the
-dev server streams the same files. The release build hands it Bazel's pinned downloads
-(Building, below). The server serves `/models/`
+dev server streams the same files. The release build and the e2e harness's web build
+(`scripts/e2e-web-artifacts.ts`) hand it Bazel's pinned downloads (Building, below), which CI
+fetches through its remote downloader, never from upstream on every build. The server serves `/models/`
 immutable. The repository never holds the binaries.
 
 On the device, the first press with no models opens a sheet offering the download; its button
