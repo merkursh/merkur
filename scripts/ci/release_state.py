@@ -98,6 +98,11 @@ def main():
         subprocess.run(['git', 'merge-base', '--is-ancestor', commit, 'FETCH_HEAD'], check=True)
         previous_commit = state['releases'][-1]['commit'] if state['releases'] else state['baselineCommit']
         subprocess.run(['git', 'merge-base', '--is-ancestor', previous_commit, commit], check=True)
+        # Require the actual CI workflow's successful main-push run on these bytes.
+        runs = gh(f'actions/workflows/ci.yml/runs?head_sha={commit}&event=push&status=success&per_page=100')['workflow_runs']
+        if not any(r['head_sha'] == commit and r['head_branch'] == 'main'
+                   and r['path'] == '.github/workflows/ci.yml' for r in runs):
+            raise ValueError('tag commit has no successful main-push CI run')
         entry = reserve(state, version, commit, run_id, int(os.environ['GITHUB_RUN_ATTEMPT']))
         if 'configuration' in entry: assert_configuration(entry)
         else: entry['configuration'] = configuration()
