@@ -299,6 +299,11 @@ export const VoiceHandsFreePanel: Component<{
   function enter(): void {
     panelMotion?.stop();
     panelEl.inert = false;
+    // The base style is the arrival's first keyframe before the panel shows.
+    // WebKit paints a newly shown, newly composited element at its base style
+    // until the animation reaches the compositor: left at opacity 1, the
+    // panel drew whole for a frame, vanished, then faded in.
+    panelEl.style.opacity = '0';
     panelEl.hidden = false;
     // The rise is a spring, so a panel turned back mid-exit carries on from
     // where it is; opacity is a short fade that lands before the rise does.
@@ -547,58 +552,102 @@ export const VoiceModelSheet: Component<{
   );
 };
 
-const VOICE_MODEL_STATE_ID = 'voice-model-state';
-const REMOVE_FAILURE_TEXT = 'The voice model could not be removed from this device’s storage.';
+/** The row's failures, each one line beside its button. */
+const ROW_REMOVE_FAILURE = 'Could not remove it from storage.';
+const ROW_INSTALL_FAILURE: Record<ModelFailure, string> = {
+  network: 'Download interrupted. Try again.',
+  integrity: 'Checksum mismatch; discarded.',
+  storage: 'Not enough storage.',
+};
+const ROW_FAILURES = [ROW_REMOVE_FAILURE, ...Object.values(ROW_INSTALL_FAILURE)];
 
 /**
- * Keyboard settings' voice model row: whether the model is on this device, and
- * the one way to take it off. Device state, outside the account's keyboard
- * settings; the terminal's keyboard rechecks it each time it is shown.
+ * Keyboard settings' voice model row: whether the model is on this device,
+ * and the way to put it there or take it off. Device state, outside the
+ * account's keyboard settings; the terminal's keyboard rechecks it each time
+ * it is shown. A download the keyboard's offer started is joined, not doubled.
  */
 export const VoiceModelRow: Component = () => {
   const [installed, setInstalled] = createOptimistic(() => voiceModelInstalled());
+  /** The running download's share received. */
+  const [fraction, setFraction] = createSignal(0);
+  const download = createSubmission(async (): Promise<Answer<ModelFailure>> => {
+    const result = await installVoiceModel((received, total) => {
+      setFraction(total > 0 ? received / total : 0);
+    });
+    return result.ok ? DONE : refused(result.reason);
+  });
   const removal = createSubmission(
     async (): Promise<Answer<'storage'>> =>
       (await removeVoiceModel()) ? DONE : refused('storage'),
   );
+  const busy = (): boolean => download.pending() || removal.pending();
   const remove = action(function* () {
+    // The row shows one failure: the attempt that runs now replaces the other's.
+    download.clear();
     setInstalled(false);
     yield removal.submit();
     // What is on the device now, whether or not the removal went through.
     refresh(installed);
   });
 
+  async function startInstall(): Promise<void> {
+    removal.clear();
+    await download.submit();
+    // The next attempt's progress starts empty.
+    setFraction(0);
+    refresh(installed);
+  }
+
+  const failure = (): string => {
+    const installFailure = download.failure();
+    if (installFailure !== null) return ROW_INSTALL_FAILURE[installFailure];
+    return removal.failure() === null ? '' : ROW_REMOVE_FAILURE;
+  };
+
   return (
     <div class="pref-row">
       <div class="min-w-0 flex-1">
         <span class="pref-name">Voice model</span>
+        {/* `pref-sub`'s type without its `block`: a display utility outranks
+            the slot's grid, and its messages would stack instead of sharing
+            one line. */}
         <MessageSlot
-          id={VOICE_MODEL_STATE_ID}
-          class="pref-sub"
-          error={removal.failure() === null ? '' : REMOVE_FAILURE_TEXT}
-          reserve={[REMOVE_FAILURE_TEXT]}
-          attempt={removal.attempt()}
+          class="mt-px text-[12px] text-meta frame:text-[14px] tabular-nums"
+          error={failure()}
+          reserve={ROW_FAILURES}
+          attempt={download.attempt() + removal.attempt()}
         >
           <Loading fallback="Checking this device…">
-            {installed()
-              ? `${MODEL_MEGABYTES} MB · on this device`
-              : 'Not downloaded · the microphone key offers it'}
+            {download.pending()
+              ? `Downloading · ${Math.round(fraction() * MODEL_MEGABYTES)} of ${MODEL_MEGABYTES} MB`
+              : installed()
+                ? `${MODEL_MEGABYTES} MB · on this device`
+                : `${MODEL_MEGABYTES} MB · not downloaded`}
           </Loading>
         </MessageSlot>
       </div>
-      {/* Stays in place once removed, so focus never drops from under the
-          press: with nothing to remove it says why and takes no press. */}
+      {/* One button whose two labels share a cell, so the press that removes
+          the model leaves focus on the control that downloads it again. */}
       <Loading fallback={null}>
         <button
           type="button"
-          aria-disabled={ariaBool(!installed())}
-          aria-describedby={installed() ? undefined : VOICE_MODEL_STATE_ID}
-          class="focusable shrink-0 min-h-[44px] cursor-pointer rounded-sm border-none bg-transparent px-[10px] text-[13px] font-medium text-badink active:bg-lifted aria-disabled:(cursor-default text-meta active:bg-transparent)"
+          aria-disabled={ariaBool(busy())}
+          aria-busy={ariaBool(busy())}
+          class={[
+            'focusable shrink-0 min-h-[44px] cursor-pointer rounded-sm border-none bg-transparent px-[10px] text-[13px] font-medium active:bg-lifted aria-disabled:(cursor-default text-meta active:bg-transparent)',
+            installed() ? 'text-badink' : 'text-accentink',
+          ]}
           onClick={() => {
+            if (busy()) return;
             if (installed()) void remove();
+            else void startInstall();
           }}
         >
-          Remove
+          <span class="swap-inline">
+            <span data-on={installed()}>Remove</span>
+            <span data-on={!installed()}>Download</span>
+          </span>
         </button>
       </Loading>
     </div>

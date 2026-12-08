@@ -740,11 +740,11 @@ describe('connection maintenance', () => {
     });
     expect(connectionRenewalCopy({ ...notice, provider: 'claude', state: 'due' })).toEqual({
       title: 'Claude Code expires soon',
-      body: 'Its sign-in stops working on 7 November 2027. Renew it in Settings, Connections.',
+      body: 'Its sign-in stops working on 7 November 2027. Renew it in Settings, Boxes.',
     });
     expect(connectionRenewalCopy({ ...notice, provider: 'claude', state: 'expired' })).toEqual({
       title: 'Claude Code sign-in expired',
-      body: 'Your boxes can no longer use Claude Code. Renew it in Settings, Connections.',
+      body: 'Your boxes can no longer use Claude Code. Renew it in Settings, Boxes.',
     });
     expect(CONNECTIONS_NOTIFICATION_PATH).toBe('/#settings=connections');
   });

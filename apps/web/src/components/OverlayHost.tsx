@@ -209,7 +209,7 @@ interface Props {
   readonly connections: ConnectionsSource;
   /** Leaves for Settings → Billing. */
   onOpenBilling(): void;
-  /** Leaves for Settings → Connections. */
+  /** Leaves for Settings → Boxes, whose subscriptions lead it. */
   onOpenConnections(): void;
   onRename(device: Device, name: string): Promise<boolean>;
   /** The consent answer being saved, or null. */

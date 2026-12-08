@@ -37,7 +37,7 @@ describe('notification destination', () => {
     );
   });
 
-  test('admits Settings, Connections and no other settings place', () => {
+  test('admits the subscriptions destination and no other settings place', () => {
     const url = notificationTarget('/#settings=connections', 'https://app.merkur.test');
     expect(url?.hash).toBe('#settings=connections');
     expect(isConnectionsNotification('#settings=connections')).toBe(true);

@@ -61,7 +61,7 @@ interface Props {
   ): Promise<boolean>;
   /** Leaves the dialog for Settings → Billing. */
   onOpenBilling(): void;
-  /** Leaves the dialog for Settings → Connections. */
+  /** Leaves the dialog for Settings → Boxes, whose subscriptions lead it. */
   onOpenConnections(): void;
   snapshots: BoxSnapshotsSource;
   secrets: SecretProfilesSource;

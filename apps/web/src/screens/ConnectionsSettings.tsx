@@ -303,8 +303,8 @@ interface Props {
 }
 
 /**
- * Settings → Connections: the AI subscriptions every box of the account runs
- * on. Signing in happens in a throwaway container on a box host, over a
+ * Settings → Boxes, its Subscriptions section: the AI subscriptions every box
+ * of the account runs on. Signing in happens in a throwaway container on a box host, over a
  * channel only this browser and that host can read; what comes back is sealed
  * here before Merkur stores it.
  */

@@ -260,7 +260,7 @@ const App: Component = () => {
         secretProfiles={controller.secretProfiles}
         connections={controller.connections}
         onOpenBilling={() => controller.onOpenSettings('billing')}
-        onOpenConnections={() => controller.onOpenSettings('connections')}
+        onOpenConnections={() => controller.onOpenSettings('boxes')}
         onRename={controller.onDeviceRename}
         telemetryChoicePending={controller.telemetryChoicePending()}
         telemetryChoiceFailed={controller.telemetryChoiceFailed()}

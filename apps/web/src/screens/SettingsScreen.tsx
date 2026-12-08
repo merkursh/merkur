@@ -48,7 +48,6 @@ const TAB_LABEL: Record<SettingsTab, string> = {
   keyboard: 'Keyboard',
   sessions: 'Sessions',
   boxes: 'Boxes',
-  connections: 'Connections',
   billing: 'Billing',
   account: 'Account',
 };
@@ -345,16 +344,15 @@ const SettingsScreen: Component<Props> = (props) => {
             />
           </Match>
 
+          {/* The subscriptions every box runs on lead the tab: a link to them
+              (a box dialog, a sign-in notification) lands with them in view. */}
           <Match when={props.tab === 'boxes'}>
-            <SecretSettings source={props.secretProfiles} />
-            <BoxSettings source={props.boxSnapshots} />
-          </Match>
-
-          <Match when={props.tab === 'connections'}>
             <ConnectionsSettings
               source={props.connections}
               onOpenBilling={() => props.onTabChange('billing')}
             />
+            <SecretSettings source={props.secretProfiles} />
+            <BoxSettings source={props.boxSnapshots} />
           </Match>
 
           <Match when={props.tab === 'billing'}>

@@ -199,7 +199,9 @@ file into OPFS through a sync access handle while hashing it, and writes one `.v
 marker, named for the set's digests, only when every length and SHA-256 matches; the marker
 is what "installed" means. `navigator.storage.persist()` is requested. The models bypass the
 service worker and are not in the shell precache: OPFS is their only cache. Keyboard settings
-show the download's size and remove it.
+show the download's size, remove it, and download it again, the row's line counting the
+megabytes as they arrive. An install asked for while one runs, from the sheet or the row, joins
+it (`installVoiceModel`), so the set is fetched once.
 
 ## On Device, Enforced
 

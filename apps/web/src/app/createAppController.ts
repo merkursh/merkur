@@ -699,7 +699,7 @@ export function createAppController(): AppController {
     openConnections() {
       // Within Settings the tab is swapped, as the tab bar does; from anywhere
       // else Settings opens over what was showing.
-      const route: Route = { k: 'settings', tab: 'connections' };
+      const route: Route = { k: 'settings', tab: 'boxes' };
       if (nav.route().k === 'settings') nav.replace(route);
       else nav.push(route);
     },

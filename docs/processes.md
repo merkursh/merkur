@@ -694,7 +694,7 @@ ends (cancelled, refused by its host, or done) or ten minutes pass, when its hos
 billing maintenance loop (`BILLING_MAINTENANCE_INTERVAL`, five minutes) also sends at most two
 pushes per renewal cycle for each active connection: one when its renewal comes due, and one when
 it expires unrenewed (only the second, if both are owed at once). Each is claimed in the row
-(`nudged_at`) and opens Settings, Connections (`/#settings=connections`). The loop also deletes
+(`nudged_at`) and opens Settings, Boxes, at its subscriptions (`/#settings=connections`). The loop also deletes
 connector job rows older than a day.
 
 The server destroys a box when its device is unlinked, its account is erased, a password is

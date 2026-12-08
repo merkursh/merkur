@@ -17,7 +17,7 @@ interface NotificationDestinationOptions {
   readonly requested: (deviceId: string) => void;
   readonly open: (device: Device) => void;
   readonly unavailable: (device: Device | null) => void;
-  /** Opens Settings, Connections: a connection's renewal came due or it expired. */
+  /** Opens Settings, Boxes, at its subscriptions: a connection's renewal came due or it expired. */
   readonly openConnections: () => void;
   readonly location: Pick<Location, 'origin' | 'pathname' | 'search' | 'hash'>;
   readonly history: Pick<History, 'replaceState' | 'state'>;

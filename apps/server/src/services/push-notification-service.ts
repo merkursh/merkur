@@ -119,7 +119,7 @@ export interface ConnectionNoticeCopy {
 }
 
 /**
- * Where a connection notice opens: Settings, Connections. The web app's
+ * Where a connection notice opens: Settings, Boxes, whose subscriptions lead it. The web app's
  * notification route admits exactly this fragment (`notification-route.ts`).
  */
 export const CONNECTIONS_NOTIFICATION_PATH = '/#settings=connections';
@@ -134,7 +134,7 @@ export function connectionRenewalCopy(notice: ConnectionRenewalNotice): Connecti
   if (notice.state === 'expired') {
     return {
       title: `${name} sign-in expired`,
-      body: `Your boxes can no longer use ${name}. Renew it in Settings, Connections.`,
+      body: `Your boxes can no longer use ${name}. Renew it in Settings, Boxes.`,
     };
   }
   if (notice.provider === 'codex') {
@@ -151,7 +151,7 @@ export function connectionRenewalCopy(notice: ConnectionRenewalNotice): Connecti
   });
   return {
     title: `${name} expires soon`,
-    body: `Its sign-in stops working on ${day}. Renew it in Settings, Connections.`,
+    body: `Its sign-in stops working on ${day}. Renew it in Settings, Boxes.`,
   };
 }
 

@@ -16,9 +16,9 @@ export function notificationMachineId(hash: string): string | null {
 }
 
 /**
- * The one Settings place a notification opens: Connections, for an AI
- * subscription whose renewal came due or that expired. The server writes the
- * same fragment (`CONNECTIONS_NOTIFICATION_PATH`).
+ * The one Settings place a notification opens: the subscriptions leading
+ * Settings → Boxes, for an AI subscription whose renewal came due or that
+ * expired. The server writes the same fragment (`CONNECTIONS_NOTIFICATION_PATH`).
  */
 const CONNECTIONS_FRAGMENT = '#settings=connections';
 

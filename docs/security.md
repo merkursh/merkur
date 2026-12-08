@@ -1249,7 +1249,7 @@ signature, and the daemon's checks (see [Protocol Assurance](#protocol-assurance
 
 ## Connections
 
-Settings → Connections signs an account's boxes in to its AI subscriptions, Claude Code and Codex:
+Settings → Boxes, in its Subscriptions section, signs an account's boxes in to its AI subscriptions, Claude Code and Codex:
 one active sign-in per provider, shared by every box. Only an account whose plan holds pools, or an
 operator account, connects (`connections_need_boxes`).
 
@@ -1272,7 +1272,7 @@ operator account, connects (`connections_need_boxes`).
   version, so one browser at a time), and the renewed record's write clears it. Boxes never
   renew, for the same reason. A connection whose renewal came due gets one push to the account,
   and one more if it then expires unrenewed; both carry only the provider and the expiry date,
-  and open Settings, Connections. That is all the server learns
+  and open Settings, Boxes, at its subscriptions. That is all the server learns
   or does about it.
 - **Jobs are sealed between the browser and the box host.** Every provider exchange (a sign-in,
   a Codex renewal) runs as a connector job in a throwaway container on a box host, with no route

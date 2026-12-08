@@ -31,21 +31,13 @@ export type AppPhase = 'bootstrapping' | 'auth' | 'shell';
  * switching tabs must replace the route rather than push one — Escape belongs
  * to Settings as a whole, not to the tab that happens to be showing.
  */
-export type SettingsTab =
-  | 'terminal'
-  | 'keyboard'
-  | 'sessions'
-  | 'boxes'
-  | 'connections'
-  | 'billing'
-  | 'account';
+export type SettingsTab = 'terminal' | 'keyboard' | 'sessions' | 'boxes' | 'billing' | 'account';
 
 export const SETTINGS_TABS: readonly SettingsTab[] = [
   'terminal',
   'keyboard',
   'sessions',
   'boxes',
-  'connections',
   'billing',
   'account',
 ];

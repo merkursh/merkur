@@ -42,15 +42,47 @@ export async function voiceModelInstalled(): Promise<boolean> {
   return answer.kind === 'status' && answer.installed;
 }
 
-export async function installVoiceModel(
-  onProgress: (received: number, total: number) => void,
-): Promise<ModelInstallResult> {
+type InstallProgress = (received: number, total: number) => void;
+
+/**
+ * The install running now. The keyboard's offer and the settings row can both
+ * ask for the models; a second ask joins the running install and hears its
+ * progress, so two workers never write the same files.
+ */
+let running: {
+  readonly result: Promise<ModelInstallResult>;
+  readonly listeners: Set<InstallProgress>;
+} | null = null;
+
+async function install(listeners: ReadonlySet<InstallProgress>): Promise<ModelInstallResult> {
   // Without persistence the browser may evict the model under storage pressure,
   // and the next press would offer the download again. Asked for, not required.
   await navigator.storage.persist().catch(() => false);
-  const answer = await run({ kind: 'install' }, onProgress);
+  const answer = await run({ kind: 'install' }, (received, total) => {
+    for (const listener of listeners) listener(received, total);
+  });
   if (answer.kind === 'installed') return { ok: true };
   return { ok: false, reason: answer.kind === 'failed' ? answer.reason : 'storage' };
+}
+
+export function installVoiceModel(onProgress: InstallProgress): Promise<ModelInstallResult> {
+  if (running === null) {
+    const listeners = new Set<InstallProgress>();
+    const result = install(listeners);
+    const current = { result, listeners };
+    running = current;
+    const settle = (): void => {
+      if (running === current) running = null;
+    };
+    result.then(settle, settle);
+  }
+  const { result, listeners } = running;
+  listeners.add(onProgress);
+  const leave = (): void => {
+    listeners.delete(onProgress);
+  };
+  result.then(leave, leave);
+  return result;
 }
 
 /** Whether the models are gone from this device. */
