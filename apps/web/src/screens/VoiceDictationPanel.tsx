@@ -465,6 +465,27 @@ const INSTALL_FAILURES = Object.values(INSTALL_FAILURE_TEXT);
 const MODEL_MEGABYTES = Math.round(VOICE_MODELS_BYTES / 1_000_000);
 
 /**
+ * The models' download as a submission, with the share received for its
+ * progress. `install` resolves how the attempt ended, and the next attempt's
+ * progress starts empty.
+ */
+function createModelDownload() {
+  const [fraction, setFraction] = createSignal(0);
+  const submission = createSubmission(async (): Promise<Answer<ModelFailure>> => {
+    const result = await installVoiceModel((received, total) => {
+      setFraction(total > 0 ? received / total : 0);
+    });
+    return result.ok ? DONE : refused(result.reason);
+  });
+  async function install(): Promise<Answer<ModelFailure>> {
+    const answer = await submission.submit();
+    setFraction(0);
+    return answer;
+  }
+  return { fraction, submission, install };
+}
+
+/**
  * The first press on a device with no model offers it, and a failure that
  * needs the user's hand explains itself. Recognition runs on this device: the
  * model is the only thing ever downloaded, and audio never leaves.
@@ -473,14 +494,7 @@ export const VoiceModelSheet: Component<{
   readonly dictation: Dictation;
   readonly view: Accessor<DictationView>;
 }> = (props) => {
-  /** The running download's share received, for its progress bar. */
-  const [fraction, setFraction] = createSignal(0);
-  const download = createSubmission(async (): Promise<Answer<ModelFailure>> => {
-    const result = await installVoiceModel((received, total) => {
-      setFraction(total > 0 ? received / total : 0);
-    });
-    return result.ok ? DONE : refused(result.reason);
-  });
+  const { fraction, submission: download, install } = createModelDownload();
   const open = (): boolean => props.view().offerModel || props.view().failure !== null;
   const failure = (): VoiceFailure | null => props.view().failure;
   const downloading = download.pending;
@@ -494,9 +508,7 @@ export const VoiceModelSheet: Component<{
 
   async function startInstall(): Promise<void> {
     if (downloading()) return;
-    const answer = await download.submit();
-    // The next attempt's bar starts empty.
-    setFraction(0);
+    const answer = await install();
     if (answer.kind !== 'done') return;
     props.dictation.dismissOffer();
     props.dictation.controller.refreshModel();
@@ -569,14 +581,7 @@ const ROW_FAILURES = [ROW_REMOVE_FAILURE, ...Object.values(ROW_INSTALL_FAILURE)]
  */
 export const VoiceModelRow: Component = () => {
   const [installed, setInstalled] = createOptimistic(() => voiceModelInstalled());
-  /** The running download's share received. */
-  const [fraction, setFraction] = createSignal(0);
-  const download = createSubmission(async (): Promise<Answer<ModelFailure>> => {
-    const result = await installVoiceModel((received, total) => {
-      setFraction(total > 0 ? received / total : 0);
-    });
-    return result.ok ? DONE : refused(result.reason);
-  });
+  const { fraction, submission: download, install } = createModelDownload();
   const removal = createSubmission(
     async (): Promise<Answer<'storage'>> =>
       (await removeVoiceModel()) ? DONE : refused('storage'),
@@ -593,9 +598,7 @@ export const VoiceModelRow: Component = () => {
 
   async function startInstall(): Promise<void> {
     removal.clear();
-    await download.submit();
-    // The next attempt's progress starts empty.
-    setFraction(0);
+    await install();
     refresh(installed);
   }
 
