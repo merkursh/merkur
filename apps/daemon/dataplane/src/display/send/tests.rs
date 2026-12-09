@@ -3354,6 +3354,107 @@ fn k1_probe_is_noncausal_nonmember_and_never_closes_its_protected_presentation()
     }
 }
 
+#[test]
+fn a_probe_keeps_a_synchronized_redraw_offscreen_until_its_delayed_row_arrives() {
+    use merkur_client::{input_sequence::InputMapping, viewer::Viewer};
+    use term_wasm::client_grid::ClientGrid;
+
+    let mut peer = PeerDisplayState::new("browser-1".into(), PeerTransport::Edge);
+    peer.display_cache.resize(2, 2);
+    let mut first = row_predecessor_original_for_test(&mut peer, &[(0, b'a')]);
+    let mut last = row_predecessor_original_for_test(&mut peer, &[(1, b'c')]);
+    let hashes = [
+        first.rows.iter().next().unwrap().hash,
+        last.rows.iter().next().unwrap().hash,
+    ];
+    let digest = merkur_codec::viewport_closure_digest(2, 2, 0, 0, 0, 1, &hashes);
+    for (index, original) in [(0, &mut first), (1, &mut last)] {
+        let offset = merkur_codec::DISPLAY_CLOSURE_DIGEST_OFFSET;
+        original.frame[offset..offset + 8].copy_from_slice(&digest.to_be_bytes());
+        patch_stream_header(
+            original.frame.bytes_mut(),
+            original.seq,
+            peer.generation,
+            0,
+            original.seq,
+            1,
+            true,
+            index == 1,
+            0,
+            1,
+            index,
+            2,
+        )
+        .unwrap();
+    }
+
+    let mut frames = frame_pool_for_test();
+    let (_, mut probe) = build_k1_probe_frame(&mut peer, &first, &mut frames).unwrap();
+    let mut snapshot = merkur_codec::parse_frame_header(first.frame.bytes()).unwrap();
+    snapshot.kind = merkur_codec::FrameKind::Snapshot;
+    snapshot.row_count = 2;
+    snapshot.closure_digest = 0;
+    let mut base = Vec::new();
+    let old_cells = [CellRepr {
+        codepoint: u32::from(b'x'),
+        ..CellRepr::BLANK
+    }; 2];
+    encode_frame_into(
+        &mut base,
+        &snapshot,
+        (0..2).map(|row_index| RowRef {
+            graphics: &[],
+            row_index,
+            left: 0,
+            cells: &old_cells,
+        }),
+    );
+    patch_stream_header(
+        &mut base,
+        0,
+        peer.generation,
+        0,
+        0,
+        0,
+        false,
+        false,
+        0,
+        1,
+        0,
+        0,
+    )
+    .unwrap();
+    let base = wire_frame(&mut base);
+    let first = first.frame.wire_frame();
+    let last = last.frame.wire_frame();
+    let probe = wire_frame(&mut probe);
+
+    let input = InputMapping::default();
+    for frames in [[first, probe], [probe, first]] {
+        let mut viewer = Viewer::new(ClientGrid::new(2, 2));
+        viewer.receive(0.0, CHANNEL_DISPLAY_COMMIT, base, input);
+        assert!(viewer.present_now(0.0).is_some());
+
+        for bytes in frames {
+            viewer.receive(75.0, CHANNEL_DISPLAY_DATAGRAM, bytes, input);
+            assert_eq!(viewer.present_now(75.0), None);
+        }
+        for at_ms in [80.0, 96.0, 112.0, 208.0] {
+            assert_eq!(
+                viewer.frame(at_ms, 16.0, true, Some(150.0)),
+                None,
+                "an incomplete redraw reached the screen at {at_ms} ms",
+            );
+        }
+        assert_eq!(viewer.grid().screen(), ["xx", "xx"]);
+
+        // The second row arrives a full round trip behind the first.
+        viewer.receive(225.0, CHANNEL_DISPLAY_DATAGRAM, last, input);
+        assert!(viewer.frame(240.0, 16.0, true, Some(150.0)).is_some());
+        assert_eq!(viewer.grid().screen(), ["ab", "cd"]);
+    }
+}
+
 /// A frame pool for the burst sends the tests drive directly.
 fn frame_pool_for_test() -> BufferPool {
     BufferPool::new(DISPLAY_FRAME_POOL_DEPTH)

@@ -161,11 +161,13 @@ splits one redraw across the wire: physical clipping into a later turn, FEC loss
 re-diffed repair under a new presentation id and new sequences, reordering, duplication, and a
 clipped continuation. Each capture of the same terminal state names the same digest.
 
-The terminal worker adopts the claim of the newest applied sequence only; term-wasm applies rows
-and headers only from newer sequences, so a late older frame can neither regress the grid nor
-revive an older claim. The claim is fenced to the terminal instance, carrier session and local
-canonical mutation epoch it was noted against; a local resize or reset retires it and the
-ordinary rules below own the transaction again. While a claim is current and the authoritative
+The terminal worker adopts the claim of the newest applied sequence only. A rowless K1 evidence
+probe repeats its capture's claim because it repeats the header at a newer sequence. The hold
+stays in place if the probe arrives before all the rows of a synchronized redraw.
+Term-wasm applies rows and headers only from newer sequences, so a late older frame can neither
+regress the grid nor revive an older claim. The claim is fenced to the terminal instance, carrier
+session and local canonical mutation epoch it was noted against. A local resize or reset retires
+it and the ordinary rules below own the transaction again. While a claim is current and the authoritative
 grid does not digest to it, no authoritative commit happens at all: no deadline, END, pump or
 urgent release, and `executeRender` cannot commit authority. Local renders (prediction
 retraction, cursor) keep drawing the previous committed scene. When the grid digests to the

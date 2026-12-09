@@ -6832,7 +6832,9 @@ fn build_k1_probe_frame(
         demand_limited: false,
         demand_prompt: false,
         demand_awaits_grant: false,
-        closure_digest: 0,
+        // The probe repeats the capture's header at a newer sequence. Keep
+        // its closure claim so a delayed row still holds the whole redraw.
+        closure_digest: template_header.closure_digest,
         scroll_serial: template_header.scroll_serial,
         echo_horizon: template_header.echo_horizon,
     };
