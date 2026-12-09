@@ -4874,6 +4874,7 @@ MODULES = {
         "src/screens/VoiceDictationPanel.tsx": [
             "//apps/web:node_modules/motion",
             "//apps/web:node_modules/solid-js",
+            "//packages/quicksilver:src/motion.ts.module",
             "//packages/quicksilver:src/tokens.ts.module",
             "//packages/whisper-wasm:src/model.ts.module",
             ":package.json.module",

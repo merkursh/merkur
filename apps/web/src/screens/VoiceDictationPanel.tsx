@@ -1,3 +1,4 @@
+import { OUT_EASE } from '@merkur/quicksilver/motion';
 import { COLORS, UI_STACK } from '@merkur/quicksilver/tokens';
 import { VOICE_MODELS_BYTES } from '@merkur/whisper-wasm/model';
 import { animate } from 'motion';
@@ -16,7 +17,7 @@ import {
 import MessageSlot from '../components/MessageSlot';
 import Sheet from '../components/Sheet';
 import { ariaBool } from '../lib/aria';
-import { fadeTransition, hintMotion, NAV_SPRING, springTransition } from '../lib/motion';
+import { fadeTransition, hintMotion, motionDuration } from '../lib/motion';
 import { createOwnedAnimationFrame } from '../lib/owned-scheduled-callback';
 import { type Answer, createSubmission, DONE, refused } from '../lib/submission';
 import { layoutTranscript } from '../voice/transcript-layout';
@@ -61,8 +62,9 @@ const METER_FADE_IN_BARS = 1.5;
 const PANEL_BUTTON =
   'focusable-inset flex h-11 min-w-0 flex-1 items-center justify-center rounded-sm border border-solid text-[14px] font-medium select-none active:scale-[0.97] transition-transform duration-tint motion-reduce:transition-none aria-disabled:opacity-50';
 
-/** How far the panel rises as it arrives over the keyboard, in CSS px. */
+/** How far the panel rises as it arrives over the keyboard, in CSS px, and for how long. */
 const PANEL_RISE_PX = 8;
+const PANEL_RISE_SECONDS = 0.22;
 
 const TRANSCRIPT_FONT = `400 16px ${UI_STACK}`;
 const TRANSCRIPT_LINE_PX = 22;
@@ -88,6 +90,19 @@ function createCanvasFrame(cleanup: () => void) {
     };
   });
   return { mounted, frame };
+}
+
+/**
+ * Take `canvas` over as an OffscreenCanvas. Done as the component mounts, so the
+ * task that shows a panel does nothing but start its arrival; null only if the
+ * engine refuses a 2D context, and the canvas is then left blank.
+ */
+function takeSurface(
+  canvas: HTMLCanvasElement,
+): { surface: OffscreenCanvas; ctx: OffscreenCanvasRenderingContext2D } | null {
+  const surface = canvas.transferControlToOffscreen();
+  const ctx = surface.getContext('2d');
+  return ctx === null ? null : { surface, ctx };
 }
 
 /**
@@ -128,7 +143,8 @@ const VoiceTranscript: Component<{
   readonly class: string;
 }> = (props) => {
   let canvasEl!: HTMLCanvasElement;
-  let target: { surface: OffscreenCanvas; ctx: OffscreenCanvasRenderingContext2D } | null = null;
+  /** Taken at mount; undefined until then. */
+  let target: ReturnType<typeof takeSurface> | undefined;
   let unobserve: (() => void) | null = null;
   /** The canvas is measured on the first frame after it shows, once its layout has settled. */
   let measured = false;
@@ -140,22 +156,24 @@ const VoiceTranscript: Component<{
     if (!frame.isArmed()) frame.arm(paint);
   }
 
+  /** A canvas never asks for a font to load; a shown transcript draws again once it has. */
+  function fontLoaded(): void {
+    if (props.shown()) schedule();
+  }
+
   createEffect(
-    () => mounted() && props.shown(),
+    () => (mounted() ? props.shown() : null),
     (visible) => {
+      if (visible === null) return;
+      if (target === undefined) {
+        target = takeSurface(canvasEl);
+        if (target !== null) void document.fonts.load(TRANSCRIPT_FONT).then(fontLoaded, fontLoaded);
+      }
       unobserve?.();
       unobserve = null;
       if (!visible) {
         frame.cancel();
         return;
-      }
-      if (target === null) {
-        const surface = canvasEl.transferControlToOffscreen();
-        const ctx = surface.getContext('2d');
-        if (ctx === null) return;
-        target = { surface, ctx };
-        // A canvas never asks for a font to load; draw again once it has.
-        void document.fonts.load(TRANSCRIPT_FONT).then(schedule, schedule);
       }
       measured = false;
       unobserve = props.dictation.observeTranscript(schedule);
@@ -164,7 +182,7 @@ const VoiceTranscript: Component<{
   );
 
   function paint(): void {
-    if (target === null) return;
+    if (!target) return;
     const { surface, ctx } = target;
     if (!measured) {
       ({ width: cssWidth, height: cssHeight } = fitSurface(canvasEl, surface, ctx));
@@ -239,9 +257,10 @@ export const VoiceHoldTranscript: Component<{
  * live transcript, the level meter, Cancel and Insert. Mounted with the
  * keyboard and shown by attribute; the transcript and the meter are
  * OffscreenCanvases drawn on the main thread, so nothing here changes text or
- * elements while the terminal draws (docs/performance.md). It rises in on a
- * spring and fades out, opacity and transform only; while it leaves it is
- * inert, so the keys under it take the next press at once.
+ * elements while the terminal draws (docs/performance.md). It rises and fades
+ * in and fades out, opacity and transform only, on the compositor in every
+ * engine; while it leaves it is inert, so the keys under it take the next
+ * press at once.
  *
  * Insert puts the fixed text in at once and the panel stays up, Cancel and
  * Insert busy, until the rest has been decoded and inserted: a Return pressed
@@ -259,8 +278,8 @@ export const VoiceHandsFreePanel: Component<{
 
   const { mounted, frame } = createCanvasFrame(() => panelMotion?.stop());
 
-  /** The meter's surface, taken from the canvas the first time it shows. */
-  let meter: { surface: OffscreenCanvas; ctx: OffscreenCanvasRenderingContext2D } | null = null;
+  /** The meter's surface, taken at mount; undefined until then. */
+  let meter: ReturnType<typeof takeSurface> | undefined;
   /** Committed bars, a ring; the newest is at `head - 1`. */
   const bars = new Float32Array(METER_BARS);
   let head = 0;
@@ -268,49 +287,58 @@ export const VoiceHandsFreePanel: Component<{
   let pending = 0;
   /** Frame time of the newest bar; -1 before the first frame. */
   let sampledAt = -1;
+  /** The meter is measured on the first frame after the panel shows. */
+  let measured = false;
   let cssWidth = 0;
   let cssHeight = 0;
 
   createEffect(
-    () => mounted() && shown(),
+    () => (mounted() ? shown() : null),
     (visible) => {
+      if (visible === null) return;
+      if (meter === undefined) meter = takeSurface(canvasEl);
       if (!visible) {
         frame.cancel();
         if (!panelEl.hidden) leave();
         return;
       }
       enter();
-      if (meter === null) {
-        const surface = canvasEl.transferControlToOffscreen();
-        const ctx = surface.getContext('2d');
-        if (ctx === null) return;
-        meter = { surface, ctx };
-      }
+      if (meter === null) return;
       const { surface, ctx } = meter;
       bars.fill(0);
       head = 0;
       pending = 0;
       sampledAt = -1;
-      size(surface, ctx);
-      frame.arm((now) => paint(ctx, now));
+      measured = false;
+      frame.arm((now) => paint(surface, ctx, now));
     },
   );
 
   function enter(): void {
     panelMotion?.stop();
     panelEl.inert = false;
+    // A panel turned back mid-exit carries on from where it is.
+    const fresh = panelEl.hidden;
     // The base style is the arrival's first keyframe before the panel shows.
     // WebKit paints a newly shown, newly composited element at its base style
     // until the animation reaches the compositor: left at opacity 1, the
     // panel drew whole for a frame, vanished, then faded in.
-    panelEl.style.opacity = '0';
+    if (fresh) panelEl.style.opacity = '0';
     panelEl.hidden = false;
-    // The rise is a spring, so a panel turned back mid-exit carries on from
-    // where it is; opacity is a short fade that lands before the rise does.
+    // A cubic Bézier, not a spring: Motion hands a spring to WAAPI as a
+    // `linear()` easing, and WebKit before threaded time-based animations runs
+    // a `linear()` effect on the main thread, and with it every other effect on
+    // the element, the fade included. The arrival lands while the microphone
+    // opens, the main thread's busiest moment, and stuttered there. Opacity is
+    // a short fade that lands before the rise does.
     const arrival = animate(
       panelEl,
-      { opacity: [0, 1], y: [PANEL_RISE_PX, 0] },
-      { ...springTransition(NAV_SPRING), opacity: fadeTransition(0.12) },
+      fresh ? { opacity: [0, 1], y: [PANEL_RISE_PX, 0] } : { opacity: 1, y: 0 },
+      {
+        duration: motionDuration(PANEL_RISE_SECONDS),
+        ease: OUT_EASE,
+        opacity: fadeTransition(0.12),
+      },
     );
     panelMotion = arrival;
     hintMotion([panelEl], arrival);
@@ -330,13 +358,17 @@ export const VoiceHandsFreePanel: Component<{
     exit.finished.then(done, done);
   }
 
-  function size(surface: OffscreenCanvas, ctx: OffscreenCanvasRenderingContext2D): void {
-    // The panel only appears over a keyboard whose size is already settled.
-    ({ width: cssWidth, height: cssHeight } = fitSurface(canvasEl, surface, ctx));
-    ctx.fillStyle = getComputedStyle(canvasEl).color;
-  }
-
-  function paint(ctx: OffscreenCanvasRenderingContext2D, now: number): void {
+  function paint(
+    surface: OffscreenCanvas,
+    ctx: OffscreenCanvasRenderingContext2D,
+    now: number,
+  ): void {
+    if (!measured) {
+      // Sizing the surface resets its context, the fill included.
+      ({ width: cssWidth, height: cssHeight } = fitSurface(canvasEl, surface, ctx));
+      ctx.fillStyle = COLORS.accentink;
+      measured = true;
+    }
     if (sampledAt < 0) sampledAt = now;
     // The controller hands over the loudest quantum since the last frame, so
     // the bar still listening grows into its level over its 50 ms.
@@ -361,7 +393,7 @@ export const VoiceHandsFreePanel: Component<{
       drawBar(ctx, right - age * pitch - slide, level, pitch);
     }
     ctx.globalAlpha = 1;
-    if (shown()) frame.arm((next) => paint(ctx, next));
+    if (shown()) frame.arm((next) => paint(surface, ctx, next));
   }
 
   function drawBar(
@@ -412,7 +444,7 @@ export const VoiceHandsFreePanel: Component<{
           anchor="top"
           class="-mx-3 block min-h-0 flex-1"
         />
-        <canvas ref={canvasEl} class="mb-2 h-12 w-full shrink-0 text-accentink" />
+        <canvas ref={canvasEl} class="mb-2 h-12 w-full shrink-0" />
         <div class="flex gap-2">
           <button
             type="button"
