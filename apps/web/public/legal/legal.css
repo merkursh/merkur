@@ -240,6 +240,14 @@ h2 {
   text-wrap: balance;
 }
 
+h3 {
+  margin: 28px 0 8px;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+}
+
 p,
 ul {
   margin: 0 0 12px;

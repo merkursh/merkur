@@ -1,5 +1,5 @@
 import { Clock, DateTime, Effect } from 'effect';
-import type { Kysely } from 'kysely';
+import { type Expression, type Kysely, type RawBuilder, sql } from 'kysely';
 
 import { ServerConfigService } from '../config';
 import { DatabaseService } from '../db/client';
@@ -22,6 +22,19 @@ const NOTICE_PERIOD_MS = 30 * 24 * 60 * 60 * 1_000;
 /** `months` calendar months before `now`: a leap day counts, so a year is not 365 days. */
 export function monthsAgo(now: number, months: number): number {
   return DateTime.toEpochMillis(DateTime.subtract(DateTime.makeUnsafe(now), { months }));
+}
+
+/**
+ * True while the account's plan runs (`subscriptions.ended_at` unset, as for
+ * `active` and `past_due`). A customer is never inactive: the account is not
+ * sent an inactivity notice or deleted for inactivity until its plan has ended.
+ */
+function planRunsSql(userId: Expression<string | null>): RawBuilder<boolean> {
+  return sql<boolean>`EXISTS (
+    SELECT 1 FROM subscriptions AS running
+    WHERE running.user_id = ${userId}
+      AND running.ended_at IS NULL
+  )`;
 }
 
 export const enforceDataRetentionEffect = Effect.fn('DataRetention.sweep')(function* (
@@ -64,6 +77,7 @@ export const enforceDataRetention = Effect.fn('DataRetention.enforce')(function*
           .where('suspended_at', 'is', null)
           .where('deletion_scheduled_at', 'is', null)
           .where('inactivity_notice_sent_at', 'is', null)
+          .where((eb) => eb.not(planRunsSql(eb.ref('users.id'))))
           .execute(),
       catch: infrastructureError('data-retention', 'list-inactive-notices'),
     });
@@ -121,6 +135,7 @@ export const enforceDataRetention = Effect.fn('DataRetention.enforce')(function*
                       eb('suspended_at', 'is', null),
                       eb('last_sign_in_at', '<=', inactiveBefore),
                       eb('inactivity_notice_sent_at', '<=', now - NOTICE_PERIOD_MS),
+                      eb.not(planRunsSql(eb.ref('users.id'))),
                     ]),
                   ]),
             ]),

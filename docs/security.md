@@ -1004,7 +1004,9 @@ A refund record (`billing_refunds`) expires 24 UTC calendar months after the ref
 including their identifiers and account-owned rows, after 24 months from `suspended_at`.
 Every successful authentication that issues a browser session records `users.last_sign_in_at`
 and clears `inactivity_notice_sent_at`; refreshes do neither. Under email identity, 12 months
-without sign-in sends an inactivity notice. The database records provider acceptance before
+without sign-in sends an inactivity notice, unless the account's plan still runs
+(`subscriptions.ended_at` unset): a paying account is neither noticed nor deleted for
+inactivity until its plan has ended. The database records provider acceptance before
 starting the 30-day notice period; a failed send leaves the account unscheduled. A sign-in
 during delivery prevents that notice from starting a countdown. Username identity has no
 verified mailbox, so it never deletes accounts for inactivity.

@@ -2177,6 +2177,7 @@ MODULES = {
         ],
         "src/services/data-retention.ts": [
             "//apps/server:node_modules/effect",
+            "//apps/server:node_modules/kysely",
             ":package.json.module",
             ":src/config.ts.module",
             ":src/db/client.ts.module",

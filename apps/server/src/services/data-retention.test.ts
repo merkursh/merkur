@@ -125,6 +125,35 @@ describe('database retention', () => {
     expect(sent).toHaveLength(1);
   });
 
+  test('a running plan keeps an inactive account; once it ends, the notice and countdown follow', async () => {
+    await account('paying');
+    // A notice sent before the plan began must not delete the account while it runs.
+    await account('noticed', { inactivity_notice_sent_at: NOW - 30 * DAY });
+    const plan = (userId: string) => ({
+      subscription_id: `sub_${userId}`,
+      user_id: userId,
+      customer_id: `ctm_${userId}`,
+      status: 'past_due',
+      plan: 'ultra',
+      extra_pools: 0,
+      first_plan: 'ultra',
+      first_transaction_id: `txn_${userId}`,
+      paddle_updated_at: YEAR_AGO,
+    });
+    await db
+      .insertInto('subscriptions')
+      .values([plan('paying'), plan('noticed')])
+      .execute();
+    await sweep();
+    expect(sent).toHaveLength(0);
+    expect((await users()).map((user) => user.id)).toEqual(['noticed', 'paying']);
+
+    await db.updateTable('subscriptions').set({ status: 'canceled', ended_at: NOW }).execute();
+    await sweep();
+    expect(sent.map((mail) => mail.to)).toEqual(['paying@example.com']);
+    expect((await users()).map((user) => user.id)).toEqual(['paying']);
+  });
+
   test('a sign-in during delivery prevents a stale notice from scheduling deletion', async () => {
     await account('returning');
     const mail = {
