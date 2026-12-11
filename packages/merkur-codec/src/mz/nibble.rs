@@ -34,9 +34,9 @@ pub struct Cdf {
 
 /// A blend's weight on its first context, in sixteenths: where every frame
 /// starts, and the bounds that leave the second context a share.
-const MIX_START: i32 = 8;
-const MIX_MIN: i32 = 2;
-const MIX_MAX: i32 = 14;
+const MIX_START: i16 = 8;
+const MIX_MIN: i16 = 2;
+const MIX_MAX: i16 = 14;
 
 /// A trace entry's flag: the entry begins a mixed byte, four entries of the
 /// first context's high nibble, the second's, the first's low nibble and the
@@ -73,9 +73,7 @@ impl Cdf {
     /// both gaps' sixteenths, at least sixteen of them, so every symbol keeps a
     /// frequency of at least 1, and lane 0 stays zero.
     #[inline(always)]
-    pub(super) fn mix(first: &Self, second: &Self, weight: i32) -> Self {
-        // A weight is within `MIX_MIN..=MIX_MAX`, so an `i16`.
-        let weight = i16::try_from(weight).unwrap_or(MIX_START as i16);
+    pub(super) fn mix(first: &Self, second: &Self, weight: i16) -> Self {
         #[cfg(any(target_arch = "wasm32", target_arch = "aarch64", target_arch = "x86_64"))]
         // SAFETY: as in `find`.
         let c = unsafe { simd::mix(&first.c, &second.c, weight) };
@@ -86,8 +84,8 @@ impl Cdf {
 
     /// The portable statement of `mix`.
     #[cfg(test)]
-    fn mix_scalar(first: &Self, second: &Self, weight: i32) -> Self {
-        Self { c: mix_lanes(&first.c, &second.c, i16::try_from(weight).unwrap_or(8)) }
+    fn mix_scalar(first: &Self, second: &Self, weight: i16) -> Self {
+        Self { c: mix_lanes(&first.c, &second.c, weight) }
     }
 
     /// The frequency of each symbol.
@@ -164,11 +162,13 @@ fn update_lanes(c: &mut [i16; 16], s: i16, rate: i16) {
 /// Every lane `b + floor((a - b) * weight / 16)`.
 #[cfg(any(test, not(any(target_arch = "wasm32", target_arch = "aarch64", target_arch = "x86_64"))))]
 fn mix_lanes(first: &[i16; 16], second: &[i16; 16], weight: i16) -> [i16; 16] {
-    core::array::from_fn(|lane| {
-        let (a, b) = (i32::from(first[lane]), i32::from(second[lane]));
+    let mut out = [0i16; 16];
+    for ((lane, &a), &b) in out.iter_mut().zip(first).zip(second) {
+        let (a, b) = (i32::from(a), i32::from(b));
         // Between two lanes in `0..PROB_SCALE`, so an `i16`.
-        i16::try_from(b + (((a - b) * i32::from(weight)) >> 4)).unwrap_or(i16::MAX)
-    })
+        *lane = i16::try_from(b + (((a - b) * i32::from(weight)) >> 4)).unwrap_or(i16::MAX);
+    }
+    out
 }
 
 /// The CDF's vector operations, in the extension each target builds with.
@@ -225,15 +225,17 @@ mod simd {
     pub(super) fn mix(first: &[i16; 16], second: &[i16; 16], weight: i16) -> [i16; 16] {
         let mut out = [0i16; 16];
         let w = vdup_n_s16(weight);
-        for half in 0..2 {
-            let a = load(&first[half * 8..]);
-            let b = load(&second[half * 8..]);
+        let (first_low, first_high) = first.split_at(8);
+        let (second_low, second_high) = second.split_at(8);
+        let (out_low, out_high) = out.split_at_mut(8);
+        for (a, b, lanes) in [(first_low, second_low, out_low), (first_high, second_high, out_high)] {
+            let (a, b) = (load(a), load(b));
             let d = vsubq_s16(a, b);
             let low = vmovn_s32(vshrq_n_s32::<4>(vmull_s16(vget_low_s16(d), w)));
             let high = vmovn_s32(vshrq_n_s32::<4>(vmull_s16(vget_high_s16(d), w)));
             let next = vaddq_s16(b, vcombine_s16(low, high));
             // SAFETY: a half of the 16-lane array: eight lanes.
-            unsafe { vst1q_s16(out[half * 8..].as_mut_ptr(), next) };
+            unsafe { vst1q_s16(lanes.as_mut_ptr(), next) };
         }
         out
     }
@@ -294,9 +296,11 @@ mod simd {
     pub(super) fn mix(first: &[i16; 16], second: &[i16; 16], weight: i16) -> [i16; 16] {
         let mut out = [0i16; 16];
         let w = _mm_set1_epi16(weight);
-        for half in 0..2 {
-            let a = load(&first[half * 8..]);
-            let b = load(&second[half * 8..]);
+        let (first_low, first_high) = first.split_at(8);
+        let (second_low, second_high) = second.split_at(8);
+        let (out_low, out_high) = out.split_at_mut(8);
+        for (a, b, lanes) in [(first_low, second_low, out_low), (first_high, second_high, out_high)] {
+            let (a, b) = (load(a), load(b));
             let d = _mm_sub_epi16(a, b);
             let quotient = _mm_or_si128(
                 _mm_srli_epi16::<4>(_mm_mullo_epi16(d, w)),
@@ -304,7 +308,7 @@ mod simd {
             );
             let next = _mm_add_epi16(b, quotient);
             // SAFETY: a half of the 16-lane array: eight lanes.
-            unsafe { _mm_storeu_si128(out[half * 8..].as_mut_ptr().cast(), next) };
+            unsafe { _mm_storeu_si128(lanes.as_mut_ptr().cast(), next) };
         }
         out
     }
@@ -362,9 +366,11 @@ mod simd {
     pub(super) fn mix(first: &[i16; 16], second: &[i16; 16], weight: i16) -> [i16; 16] {
         let mut out = [0i16; 16];
         let w = i16x8_splat(weight);
-        for half in 0..2 {
-            let a = load(&first[half * 8..]);
-            let b = load(&second[half * 8..]);
+        let (first_low, first_high) = first.split_at(8);
+        let (second_low, second_high) = second.split_at(8);
+        let (out_low, out_high) = out.split_at_mut(8);
+        for (a, b, lanes) in [(first_low, second_low, out_low), (first_high, second_high, out_high)] {
+            let (a, b) = (load(a), load(b));
             let d = i16x8_sub(a, b);
             // Each quotient is an `i16`, so narrowing never saturates.
             let quotient = i16x8_narrow_i32x4(
@@ -374,7 +380,7 @@ mod simd {
             let next = i16x8_add(b, quotient);
             // SAFETY: a half of the 16-lane array: eight lanes, and
             // `v128_store` takes any alignment.
-            unsafe { v128_store(out[half * 8..].as_mut_ptr().cast(), next) };
+            unsafe { v128_store(lanes.as_mut_ptr().cast(), next) };
         }
         out
     }
@@ -475,7 +481,7 @@ pub(super) struct Tables {
     lo: Vec<Cdf>,
     generation: u32,
     /// The weight of the next mixed byte's first context.
-    mix_weight: i32,
+    mix_weight: i16,
 }
 
 impl Default for Tables {
