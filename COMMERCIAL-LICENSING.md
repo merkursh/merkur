@@ -29,4 +29,4 @@ governed separately by the [trademark policy](TRADEMARK.md).
 For commercial licensing inquiries, contact:
 
 Dmytro Pletenskyi
-<dmitriy.pletenskoy@gmail.com>
+<contact@merkur.sh>

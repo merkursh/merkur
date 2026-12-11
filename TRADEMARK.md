@@ -57,6 +57,6 @@ permission.
 Questions regarding use of the Merkur name or branding may be directed to:
 
 Dmytro Pletenskyi
-<dmitriy.pletenskoy@gmail.com>
+<contact@merkur.sh>
 
 Nothing in this policy is intended to restrict uses permitted by applicable trademark law.

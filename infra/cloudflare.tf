@@ -79,6 +79,36 @@ resource "cloudflare_dns_record" "dkim" {
   ttl     = 1
 }
 
+# The contact@merkur.sh mailbox, at Namecheap Private Email.
+resource "cloudflare_dns_record" "mx" {
+  for_each = toset(["mx1.privateemail.com", "mx2.privateemail.com"])
+
+  zone_id  = local.zone_id
+  name     = "merkur.sh"
+  type     = "MX"
+  content  = each.key
+  priority = 10
+  ttl      = 1
+}
+
+resource "cloudflare_dns_record" "spf" {
+  zone_id = local.zone_id
+  name    = "merkur.sh"
+  type    = "TXT"
+  content = "\"v=spf1 include:spf.privateemail.com ~all\""
+  ttl     = 1
+}
+
+# A 2048-bit key is longer than one 255-byte TXT string, so it is two; a
+# verifier joins them.
+resource "cloudflare_dns_record" "privateemail_dkim" {
+  zone_id = local.zone_id
+  name    = "privateemail._domainkey.merkur.sh"
+  type    = "TXT"
+  content = "\"v=DKIM1;k=rsa;p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA3CmSU2IxZxwSAVoG1HE1xSqSvyXX9Ag6zBH/TxYPw+PLrfasfw9u2Rcv03BpmeY2hA0p0c+ihMc3U+hYcgvgnRYLO6B7xn3J+yELxDkGPsQOsHqDvgY5qVfeEdJTCDnjnOxDq5W6jrghkZQWAJKmuTLQEMkuVQTdwV7XY3/LXGuqPoNTOMPT78PUUp/Wme\" \"BtD/LdWBYK+MZ6GacrIoOJikQHHX73S9aDrkQCBrIvKFX53hXQomRLCiv21A//E/oQMjxcHoqYXfzHHnDDDzmC0S0IyVq21I6EqhnUHvCL0A6dGXIrkyH8sp64RcOTWHsVIcrqowOj+yxjl4tHcyXoPwIDAQAB\""
+  ttl     = 1
+}
+
 resource "cloudflare_dns_record" "dmarc" {
   zone_id = local.zone_id
   name    = "_dmarc.merkur.sh"
