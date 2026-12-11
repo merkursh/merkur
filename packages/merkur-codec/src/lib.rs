@@ -275,8 +275,10 @@ pub fn snapshot_graphics_budget(columns: u16, rows: u16) -> Option<usize> {
 /// payload against the wrong model. Version 38 keeps MZ rows and epochs across
 /// display generations and resizes, names the previous generation's rows by
 /// sequence (a snapshot is datagram 0), codes snapshots for their peer, and
-/// adds the MZ refusal count to the display ACK.
-pub const VERSION: u8 = 38;
+/// adds the MZ refusal count to the display ACK. Version 39 codes a
+/// character's low seven bits in the blend of its one-character context and
+/// a two-character context, the blend's weight adapting within the frame.
+pub const VERSION: u8 = 39;
 pub const PATCH_FLAG_RESET: u8 = 1 << 0;
 pub const PATCH_FLAG_PRESENTATION_COHERENT: u8 = 1 << 1;
 pub const PATCH_FLAG_PRESENTATION_END: u8 = 1 << 2;

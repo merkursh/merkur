@@ -1392,7 +1392,7 @@ This section is a summary. The normative rules (idempotent datagrams, advisory p
 selective ACK, the no-coalescing owner loop, compression, the wrap bit) are in
 [`docs/display-invariants.md`](display-invariants.md).
 
-The codec version is 38; `merkur-codec` (`packages/merkur-codec/src/lib.rs`) has exactly one integrated version and every side of the wire moves with it.
+The codec version is 39; `merkur-codec` (`packages/merkur-codec/src/lib.rs`) has exactly one integrated version and every side of the wire moves with it.
 
 Display frames use `merkur-codec` with a 1100-byte application datagram ceiling. A frame has two
 forms. Staged, in memory on both ends, it has an 18-byte stream envelope (type and flags, a
@@ -1470,7 +1470,8 @@ having rewritten the row. Generation and carrier
 boundaries reopen the free delivery window until the replacement flight is acknowledged.
 
 A frame that MZ (`merkur_codec::mz`) shrinks travels compressed, any other raw. MZ is one rANS
-stream over the row layout, every field coded in its own context, each context adapting within
+stream over the row layout, every field coded in its own context (a character in the blend of
+its one- and two-character contexts), each context adapting within
 the frame from a prior: the static model compiled into both ends and trained on recorded sessions
 through this pipeline, or a session epoch both ends fold from the symbols of acknowledged frames.
 An epoch is declared inside a payload and used only once a datagram carrying the declaration is

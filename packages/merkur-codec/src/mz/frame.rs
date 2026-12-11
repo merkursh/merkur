@@ -7,11 +7,11 @@
 //! the two ends cannot disagree on what a field is or where it is coded.
 
 use super::model::{
-    F_BACK, F_BLOCK, F_BLOCK_MTF, F_COLOR_MTF, F_COUNT, F_DCOLOR, F_GRAPHICS, F_ITEMS, F_LEFT,
-    F_LINK, F_LOW7, F_MODE, F_PALETTE, F_ROW, F_RUN, F_SAME_BLOCK, F_SEG, F_SEQ, F_SRC_ITEM,
-    F_SRC_KIND, F_SRC_ROW, F_TAG, Prior, key, static_model,
+    AUX_BITS, F_BACK, F_BLOCK, F_BLOCK_MTF, F_COLOR_MTF, F_COUNT, F_DCOLOR, F_GRAPHICS, F_ITEMS,
+    F_LEFT, F_LINK, F_LOW7, F_MODE, F_PAIR, F_PALETTE, F_ROW, F_RUN, F_SAME_BLOCK, F_SEG, F_SEQ,
+    F_SRC_ITEM, F_SRC_KIND, F_SRC_ROW, F_TAG, Prior, key, static_model,
 };
-use super::nibble::{self, Coder, Decoder, Tables};
+use super::nibble::{self, Coder, Decoder, TRACE_MIXED, Tables};
 use super::session::{Layered, MzEpochDeclaration, SessionModel};
 use crate::varint::{decode_varint_u32, encode_varint_u32};
 use crate::{
@@ -275,6 +275,14 @@ fn unzigzag8(value: u8) -> i8 {
     (value >> 1).cast_signed() ^ -(value & 1).cast_signed()
 }
 
+/// The `F_PAIR` key of a character after `before` then `last`: their low
+/// seven bits hashed to twelve, the top two naming one of the four fields.
+#[inline]
+fn pair_key(before: u32, last: u32) -> u32 {
+    let hash = (((before & 0x7f) * 0x9e37) ^ ((last & 0x7f) * 0x1f3)) & 0xfff;
+    key(F_PAIR + (hash >> AUX_BITS), hash & ((1 << AUX_BITS) - 1))
+}
+
 /// The class of a 128-character block: ASCII, alphabets, CJK and Hangul,
 /// and symbols (punctuation, box drawing, braille, emoji).
 #[inline]
@@ -357,6 +365,8 @@ struct Walk {
     prev_mode: u32,
     prev_tag: u32,
     prev_cp: u32,
+    /// The character before `prev_cp`.
+    prev2_cp: u32,
     prev_same: u32,
     blocks: [u32; BLOCKS_RECENT],
     blocks_len: u8,
@@ -373,6 +383,7 @@ impl Walk {
             prev_mode: 2,
             prev_tag: 0x100,
             prev_cp: u32::from(b' '),
+            prev2_cp: u32::from(b' '),
             prev_same: 2,
             blocks: [0; BLOCKS_RECENT],
             blocks_len: 1,
@@ -391,6 +402,20 @@ trait Io {
     const ENCODE: bool;
     fn nibble(&mut self, key: u32, v: u8) -> u8;
     fn byte(&mut self, key: u32, v: u8) -> u8;
+    /// Code byte `v` in the blend of `key`'s and `pair`'s tables.
+    fn byte_mixed(&mut self, key: u32, pair: u32, v: u8) -> u8;
+}
+
+/// A mixed byte's four trace entries: each context's high nibble, then each
+/// one's low nibble, the first flagged.
+#[inline]
+fn mixed_trace(key: u32, pair: u32, v: u8) -> [u32; 4] {
+    [
+        trace_entry(key, false, 0, v >> 4) | TRACE_MIXED,
+        trace_entry(pair, false, 0, v >> 4),
+        trace_entry(key, true, v >> 4, v & 15),
+        trace_entry(pair, true, v >> 4, v & 15),
+    ]
 }
 
 /// Pack a coded symbol for a session fold: `key << 9 | low << 8 | h << 4 | s`.
@@ -427,6 +452,15 @@ impl<P: Prior> Io for EncodeIo<'_, '_, P> {
         }
         v
     }
+
+    #[inline]
+    fn byte_mixed(&mut self, key: u32, pair: u32, v: u8) -> u8 {
+        self.coder.byte_mixed(key, pair, v);
+        if let Some(trace) = self.trace.as_deref_mut() {
+            trace.extend_from_slice(&mixed_trace(key, pair, v));
+        }
+        v
+    }
 }
 
 /// Prices values against the tables as they stand, changing nothing.
@@ -447,6 +481,12 @@ impl<P: Prior> Io for EstimateIo<'_, '_, P> {
     #[inline]
     fn byte(&mut self, key: u32, v: u8) -> u8 {
         self.bits += u64::from(self.coder.byte_cost(key, v));
+        v
+    }
+
+    #[inline]
+    fn byte_mixed(&mut self, key: u32, pair: u32, v: u8) -> u8 {
+        self.bits += u64::from(self.coder.byte_mixed_cost(key, pair, v));
         v
     }
 }
@@ -474,6 +514,15 @@ impl<P: Prior> Io for DecodeIo<'_, '_, '_, P> {
         if let Some(trace) = self.trace.as_deref_mut() {
             trace.push(trace_entry(key, false, 0, v >> 4));
             trace.push(trace_entry(key, true, v >> 4, v & 15));
+        }
+        v
+    }
+
+    #[inline]
+    fn byte_mixed(&mut self, key: u32, pair: u32, _: u8) -> u8 {
+        let v = self.decoder.byte_mixed(key, pair);
+        if let Some(trace) = self.trace.as_deref_mut() {
+            trace.extend_from_slice(&mixed_trace(key, pair, v));
         }
         v
     }
@@ -565,8 +614,9 @@ fn item<I: Io>(io: &mut I, walk: &mut Walk, mode: u8, cur: &mut Cursor<'_>, out:
             *recent.get(usize::from(position)).ok_or(MzError::Corrupt)?
         }
     };
-    let low7 = io.byte(
+    let low7 = io.byte_mixed(
         key(F_LOW7, block_class(block) << 8 | u32::from(same) << 7 | (walk.prev_cp & 0x7f)),
+        pair_key(walk.prev2_cp, walk.prev_cp),
         low7,
     );
     if low7 > 0x7f || block > 0x10ffff >> 7 {
@@ -589,6 +639,7 @@ fn item<I: Io>(io: &mut I, walk: &mut Walk, mode: u8, cur: &mut Cursor<'_>, out:
     walk.blocks.copy_within(0..end, 1);
     walk.blocks[0] = block;
     walk.prev_same = u32::from(same);
+    walk.prev2_cp = walk.prev_cp;
     walk.prev_cp = cp;
     // Colours.
     for (slot_index, flag) in [(0u32, HAS_FG), (1, HAS_BG)] {

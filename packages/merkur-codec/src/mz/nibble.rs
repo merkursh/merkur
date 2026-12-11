@@ -5,6 +5,10 @@
 //! the frame, so nothing the coder learns has to be kept in step between the
 //! ends.
 //!
+//! A mixed byte is coded in the lane-wise blend of two contexts' tables, the
+//! blend's weight moving each byte toward the context that gave the byte the
+//! larger probability; both contexts then adapt as if each had coded it alone.
+//!
 //! The encoder runs the model forward, recording each symbol's range, then
 //! codes the ranges into rANS in reverse; the decoder runs the model forward
 //! with the stream.
@@ -28,6 +32,23 @@ pub struct Cdf {
     c: [i16; 16],
 }
 
+/// A blend's weight on its first context, in sixteenths: where every frame
+/// starts, and the bounds that leave the second context a share.
+const MIX_START: i32 = 8;
+const MIX_MIN: i32 = 2;
+const MIX_MAX: i32 = 14;
+
+/// A trace entry's flag: the entry begins a mixed byte, four entries of the
+/// first context's high nibble, the second's, the first's low nibble and the
+/// second's.
+pub(super) const TRACE_MIXED: u32 = 1 << 31;
+
+/// The key a trace entry codes in.
+#[inline]
+pub(super) const fn trace_key(entry: u32) -> u32 {
+    entry >> 9 & 0x7fff
+}
+
 /// The update target of lanes above the coded symbol: `PROB_SCALE - 16 + lane`,
 /// which is `i16::MAX - 15 + lane`.
 const HIGH_TARGET: i16 = i16::MAX - 15;
@@ -45,6 +66,28 @@ impl Cdf {
             *lane = cum;
         }
         Self { c }
+    }
+
+    /// `first` weighted by `weight` sixteenths and `second` by the rest, lane by
+    /// lane with a flooring shift. Each blended gap is the floor of a sum of
+    /// both gaps' sixteenths, at least sixteen of them, so every symbol keeps a
+    /// frequency of at least 1, and lane 0 stays zero.
+    #[inline(always)]
+    pub(super) fn mix(first: &Self, second: &Self, weight: i32) -> Self {
+        // A weight is within `MIX_MIN..=MIX_MAX`, so an `i16`.
+        let weight = i16::try_from(weight).unwrap_or(MIX_START as i16);
+        #[cfg(any(target_arch = "wasm32", target_arch = "aarch64", target_arch = "x86_64"))]
+        // SAFETY: as in `find`.
+        let c = unsafe { simd::mix(&first.c, &second.c, weight) };
+        #[cfg(not(any(target_arch = "wasm32", target_arch = "aarch64", target_arch = "x86_64")))]
+        let c = mix_lanes(&first.c, &second.c, weight);
+        Self { c }
+    }
+
+    /// The portable statement of `mix`.
+    #[cfg(test)]
+    fn mix_scalar(first: &Self, second: &Self, weight: i32) -> Self {
+        Self { c: mix_lanes(&first.c, &second.c, i16::try_from(weight).unwrap_or(8)) }
     }
 
     /// The frequency of each symbol.
@@ -118,13 +161,24 @@ fn update_lanes(c: &mut [i16; 16], s: i16, rate: i16) {
     }
 }
 
-/// The CDF's two vector operations, in the extension each target builds with.
+/// Every lane `b + floor((a - b) * weight / 16)`.
+#[cfg(any(test, not(any(target_arch = "wasm32", target_arch = "aarch64", target_arch = "x86_64"))))]
+fn mix_lanes(first: &[i16; 16], second: &[i16; 16], weight: i16) -> [i16; 16] {
+    core::array::from_fn(|lane| {
+        let (a, b) = (i32::from(first[lane]), i32::from(second[lane]));
+        // Between two lanes in `0..PROB_SCALE`, so an `i16`.
+        i16::try_from(b + (((a - b) * i32::from(weight)) >> 4)).unwrap_or(i16::MAX)
+    })
+}
+
+/// The CDF's vector operations, in the extension each target builds with.
 #[cfg(target_arch = "aarch64")]
 mod simd {
     use super::HIGH_TARGET;
     use core::arch::aarch64::{
-        int16x8_t, vaddq_s16, vaddq_u16, vaddvq_u16, vandq_s16, vcgtq_s16, vcleq_s16, vdupq_n_s16, vld1q_s16,
-        vreinterpretq_s16_u16, vshlq_s16, vshrq_n_u16, vst1q_s16, vsubq_s16,
+        int16x8_t, vaddq_s16, vaddq_u16, vaddvq_u16, vandq_s16, vcgtq_s16, vcleq_s16, vcombine_s16, vdupq_n_s16,
+        vget_high_s16, vget_low_s16, vld1q_s16, vmovn_s32, vmull_s16, vdup_n_s16, vreinterpretq_s16_u16, vshlq_s16,
+        vshrq_n_s32, vshrq_n_u16, vst1q_s16, vsubq_s16,
     };
 
     const INDEX: [i16; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
@@ -165,6 +219,24 @@ mod simd {
             unsafe { vst1q_s16(lanes.as_mut_ptr(), next) };
         }
     }
+
+    #[inline]
+    #[target_feature(enable = "neon")]
+    pub(super) fn mix(first: &[i16; 16], second: &[i16; 16], weight: i16) -> [i16; 16] {
+        let mut out = [0i16; 16];
+        let w = vdup_n_s16(weight);
+        for half in 0..2 {
+            let a = load(&first[half * 8..]);
+            let b = load(&second[half * 8..]);
+            let d = vsubq_s16(a, b);
+            let low = vmovn_s32(vshrq_n_s32::<4>(vmull_s16(vget_low_s16(d), w)));
+            let high = vmovn_s32(vshrq_n_s32::<4>(vmull_s16(vget_high_s16(d), w)));
+            let next = vaddq_s16(b, vcombine_s16(low, high));
+            // SAFETY: a half of the 16-lane array: eight lanes.
+            unsafe { vst1q_s16(out[half * 8..].as_mut_ptr(), next) };
+        }
+        out
+    }
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -172,7 +244,8 @@ mod simd {
     use super::HIGH_TARGET;
     use core::arch::x86_64::{
         __m128i, _mm_add_epi16, _mm_and_si128, _mm_cmpgt_epi16, _mm_cvtsi32_si128, _mm_loadu_si128,
-        _mm_movemask_epi8, _mm_set1_epi16, _mm_setr_epi16, _mm_sra_epi16, _mm_storeu_si128, _mm_sub_epi16,
+        _mm_movemask_epi8, _mm_mulhi_epi16, _mm_mullo_epi16, _mm_or_si128, _mm_set1_epi16, _mm_setr_epi16,
+        _mm_slli_epi16, _mm_sra_epi16, _mm_srli_epi16, _mm_storeu_si128, _mm_sub_epi16,
     };
 
     #[inline]
@@ -212,14 +285,37 @@ mod simd {
             unsafe { _mm_storeu_si128(lanes.as_mut_ptr().cast(), next) };
         }
     }
+
+    /// The 32-bit product `(a - b) * weight` from its two 16-bit halves,
+    /// shifted right by four: its low 16 bits, which hold the exact quotient
+    /// since it is an `i16`.
+    #[inline]
+    #[target_feature(enable = "sse2")]
+    pub(super) fn mix(first: &[i16; 16], second: &[i16; 16], weight: i16) -> [i16; 16] {
+        let mut out = [0i16; 16];
+        let w = _mm_set1_epi16(weight);
+        for half in 0..2 {
+            let a = load(&first[half * 8..]);
+            let b = load(&second[half * 8..]);
+            let d = _mm_sub_epi16(a, b);
+            let quotient = _mm_or_si128(
+                _mm_srli_epi16::<4>(_mm_mullo_epi16(d, w)),
+                _mm_slli_epi16::<12>(_mm_mulhi_epi16(d, w)),
+            );
+            let next = _mm_add_epi16(b, quotient);
+            // SAFETY: a half of the 16-lane array: eight lanes.
+            unsafe { _mm_storeu_si128(out[half * 8..].as_mut_ptr().cast(), next) };
+        }
+        out
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
 mod simd {
     use super::HIGH_TARGET;
     use core::arch::wasm32::{
-        i16x8, i16x8_add, i16x8_bitmask, i16x8_gt, i16x8_le, i16x8_shr, i16x8_splat, i16x8_sub, v128, v128_and,
-        v128_load, v128_store,
+        i16x8, i16x8_add, i16x8_bitmask, i16x8_gt, i16x8_le, i16x8_narrow_i32x4, i16x8_shr, i16x8_splat, i16x8_sub,
+        i32x4_extmul_high_i16x8, i32x4_extmul_low_i16x8, i32x4_shr, v128, v128_and, v128_load, v128_store,
     };
 
     #[inline]
@@ -259,6 +355,28 @@ mod simd {
             // `v128_store` takes any alignment.
             unsafe { v128_store(lanes.as_mut_ptr().cast(), next) };
         }
+    }
+
+    #[inline]
+    #[target_feature(enable = "simd128")]
+    pub(super) fn mix(first: &[i16; 16], second: &[i16; 16], weight: i16) -> [i16; 16] {
+        let mut out = [0i16; 16];
+        let w = i16x8_splat(weight);
+        for half in 0..2 {
+            let a = load(&first[half * 8..]);
+            let b = load(&second[half * 8..]);
+            let d = i16x8_sub(a, b);
+            // Each quotient is an `i16`, so narrowing never saturates.
+            let quotient = i16x8_narrow_i32x4(
+                i32x4_shr(i32x4_extmul_low_i16x8(d, w), 4),
+                i32x4_shr(i32x4_extmul_high_i16x8(d, w), 4),
+            );
+            let next = i16x8_add(b, quotient);
+            // SAFETY: a half of the 16-lane array: eight lanes, and
+            // `v128_store` takes any alignment.
+            unsafe { v128_store(out[half * 8..].as_mut_ptr().cast(), next) };
+        }
+        out
     }
 }
 
@@ -356,6 +474,8 @@ pub(super) struct Tables {
     work: Vec<Work>,
     lo: Vec<Cdf>,
     generation: u32,
+    /// The weight of the next mixed byte's first context.
+    mix_weight: i32,
 }
 
 impl Default for Tables {
@@ -365,6 +485,7 @@ impl Default for Tables {
             work: Vec::new(),
             lo: Vec::new(),
             generation: 0,
+            mix_weight: MIX_START,
         }
     }
 }
@@ -386,6 +507,19 @@ impl Tables {
         }
         self.work.clear();
         self.lo.clear();
+        self.mix_weight = MIX_START;
+    }
+
+    /// Move the blend toward the context whose tables gave the byte coded the
+    /// larger probability: high frequency times low frequency, each before
+    /// its update.
+    #[inline(always)]
+    fn adapt_mix(&mut self, first: (u32, u32), second: (u32, u32)) {
+        self.mix_weight = if u64::from(first.0) * u64::from(first.1) > u64::from(second.0) * u64::from(second.1) {
+            (self.mix_weight + 1).min(MIX_MAX)
+        } else {
+            (self.mix_weight - 1).max(MIX_MIN)
+        };
     }
 
     #[inline(always)]
@@ -484,6 +618,53 @@ impl<P: Prior> Coder<'_, P> {
         self.coded.extend_from_slice(&[high, low]);
     }
 
+    /// Code byte `v` in the blend of `key`'s and `pair`'s tables.
+    #[inline]
+    pub(super) fn byte_mixed(&mut self, key: u32, pair: u32, v: u8) {
+        let (h, l) = (usize::from(v >> 4), usize::from(v & 15));
+        let first = self.tables.work(self.prior, key);
+        let second = self.tables.work(self.prior, pair);
+        let weight = self.tables.mix_weight;
+        let (first_rate, second_rate) = (
+            u32::from(self.tables.work[first].rate),
+            u32::from(self.tables.work[second].rate),
+        );
+        let (start, freq) = Cdf::mix(&self.tables.work[first].hi, &self.tables.work[second].hi, weight).start_freq(h);
+        let high = start | freq << 16;
+        let first_high = self.tables.work[first].hi.start_freq(h).1;
+        let second_high = self.tables.work[second].hi.start_freq(h).1;
+        self.tables.work[first].hi.update(h, first_rate);
+        self.tables.work[second].hi.update(h, second_rate);
+        let first_lo = self.tables.lo(self.prior, first, h);
+        let second_lo = self.tables.lo(self.prior, second, h);
+        let (start, low_freq) = Cdf::mix(&self.tables.lo[first_lo], &self.tables.lo[second_lo], weight).start_freq(l);
+        let low = start | low_freq << 16;
+        let first_low = self.tables.lo[first_lo].start_freq(l).1;
+        let second_low = self.tables.lo[second_lo].start_freq(l).1;
+        self.tables.lo[first_lo].update(l, first_rate);
+        self.tables.lo[second_lo].update(l, second_rate);
+        self.tables.adapt_mix((first_high, first_low), (second_high, second_low));
+        if P::PRICE_ENCODE {
+            self.bits += u64::from(cost(freq)) + u64::from(cost(low_freq));
+        }
+        self.coded.extend_from_slice(&[high, low]);
+    }
+
+    /// What coding byte `v` in the blend of `key`'s and `pair`'s tables would
+    /// cost now.
+    #[inline]
+    pub(super) fn byte_mixed_cost(&mut self, key: u32, pair: u32, v: u8) -> u32 {
+        let (h, l) = (usize::from(v >> 4), usize::from(v & 15));
+        let first = self.tables.work(self.prior, key);
+        let second = self.tables.work(self.prior, pair);
+        let weight = self.tables.mix_weight;
+        let high = Cdf::mix(&self.tables.work[first].hi, &self.tables.work[second].hi, weight).start_freq(h).1;
+        let first_lo = self.tables.lo(self.prior, first, h);
+        let second_lo = self.tables.lo(self.prior, second, h);
+        let low = Cdf::mix(&self.tables.lo[first_lo], &self.tables.lo[second_lo], weight).start_freq(l).1;
+        cost(high) + cost(low)
+    }
+
     /// What coding `v` in `key`'s high table would cost now, without coding it.
     #[inline]
     pub(super) fn nibble_cost(&mut self, key: u32, v: u8) -> u32 {
@@ -512,8 +693,33 @@ impl<P: Prior> Coder<'_, P> {
 pub(super) fn price(prior: &impl Prior, tables: &mut Tables, trace: &[u32]) -> u64 {
     tables.begin();
     let mut bits = 0u64;
-    for &entry in trace {
-        let key = entry >> 9;
+    let mut entries = trace.iter();
+    while let Some(&entry) = entries.next() {
+        if entry & TRACE_MIXED != 0 {
+            let (Some(&pair), Some(&low)) = (entries.next(), entries.nth(1)) else {
+                break;
+            };
+            let (h, l) = ((entry & 15) as usize, (low & 15) as usize);
+            let first = tables.work(prior, trace_key(entry));
+            let second = tables.work(prior, trace_key(pair));
+            let weight = tables.mix_weight;
+            let (first_rate, second_rate) = (u32::from(tables.work[first].rate), u32::from(tables.work[second].rate));
+            bits += u64::from(cost(Cdf::mix(&tables.work[first].hi, &tables.work[second].hi, weight).start_freq(h).1));
+            let first_high = tables.work[first].hi.start_freq(h).1;
+            let second_high = tables.work[second].hi.start_freq(h).1;
+            tables.work[first].hi.update(h, first_rate);
+            tables.work[second].hi.update(h, second_rate);
+            let first_lo = tables.lo(prior, first, h);
+            let second_lo = tables.lo(prior, second, h);
+            bits += u64::from(cost(Cdf::mix(&tables.lo[first_lo], &tables.lo[second_lo], weight).start_freq(l).1));
+            let first_low = tables.lo[first_lo].start_freq(l).1;
+            let second_low = tables.lo[second_lo].start_freq(l).1;
+            tables.lo[first_lo].update(l, first_rate);
+            tables.lo[second_lo].update(l, second_rate);
+            tables.adapt_mix((first_high, first_low), (second_high, second_low));
+            continue;
+        }
+        let key = trace_key(entry);
         let (low, h, s) = (entry >> 8 & 1 == 1, (entry >> 4 & 15) as usize, (entry & 15) as usize);
         let at = tables.work(prior, key);
         let rate = u32::from(tables.work[at].rate);
@@ -628,6 +834,56 @@ impl<'p, 'b, P: Prior> Decoder<'p, 'b, P> {
         s
     }
 
+    /// Decode one symbol from `cdf`, which the caller adapts.
+    #[inline(always)]
+    fn symbol(&mut self, cdf: &Cdf) -> usize {
+        let way = self.next & self.way_mask;
+        self.next += 1;
+        let [first, second] = &mut self.states;
+        let state = if way == 0 { first } else { second };
+        let slot = *state & (PROB_SCALE - 1);
+        let s = cdf.find(slot);
+        let (start, freq) = cdf.start_freq(s);
+        *state = freq * (*state >> PROB_BITS) + slot - start;
+        // As in `step`.
+        if *state < RANS_L {
+            let byte = |at: usize| u32::from(self.buf.get(at).copied().unwrap_or(0));
+            *state = (*state << 8) | byte(self.at);
+            self.at += 1;
+            if *state < RANS_L {
+                *state = (*state << 8) | byte(self.at);
+                self.at += 1;
+            }
+        }
+        s
+    }
+
+    /// Decode a byte from the blend of `key`'s and `pair`'s tables.
+    #[inline]
+    pub(super) fn byte_mixed(&mut self, key: u32, pair: u32) -> u8 {
+        let first = self.tables.work(self.prior, key);
+        let second = self.tables.work(self.prior, pair);
+        let weight = self.tables.mix_weight;
+        let (first_rate, second_rate) = (
+            u32::from(self.tables.work[first].rate),
+            u32::from(self.tables.work[second].rate),
+        );
+        let h = self.symbol(&Cdf::mix(&self.tables.work[first].hi, &self.tables.work[second].hi, weight));
+        let first_high = self.tables.work[first].hi.start_freq(h).1;
+        let second_high = self.tables.work[second].hi.start_freq(h).1;
+        self.tables.work[first].hi.update(h, first_rate);
+        self.tables.work[second].hi.update(h, second_rate);
+        let first_lo = self.tables.lo(self.prior, first, h);
+        let second_lo = self.tables.lo(self.prior, second, h);
+        let l = self.symbol(&Cdf::mix(&self.tables.lo[first_lo], &self.tables.lo[second_lo], weight));
+        let first_low = self.tables.lo[first_lo].start_freq(l).1;
+        let second_low = self.tables.lo[second_lo].start_freq(l).1;
+        self.tables.lo[first_lo].update(l, first_rate);
+        self.tables.lo[second_lo].update(l, second_rate);
+        self.tables.adapt_mix((first_high, first_low), (second_high, second_low));
+        (h << 4 | l) as u8
+    }
+
     /// Decode a value below 16 from `key`'s high table.
     #[inline]
     pub(super) fn nibble(&mut self, key: u32) -> u8 {
@@ -675,6 +931,28 @@ mod tests {
             vector.update(s, rate);
             scalar.update_scalar(s, rate);
             assert_eq!(vector, scalar);
+        }
+    }
+
+    #[test]
+    fn vector_mix_equals_the_portable_statement_and_keeps_every_symbol() {
+        let mut rng = 0x5851_f42d_4c95_7f2du64;
+        let mut first = Cdf::from_freqs(&[2048; 16]);
+        let mut second = first;
+        let steps = if cfg!(miri) { 2_000 } else { 100_000 };
+        for _ in 0..steps {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            first.update((rng % 16) as usize, 1 + (rng >> 32) as u32 % 7);
+            second.update((rng >> 8) as usize % 3, 1 + (rng >> 40) as u32 % 7);
+            for weight in MIX_MIN..=MIX_MAX {
+                let mixed = Cdf::mix(&first, &second, weight);
+                assert_eq!(mixed, Cdf::mix_scalar(&first, &second, weight));
+                let freqs = mixed.freqs();
+                assert!(freqs.iter().all(|&f| f >= 1), "{freqs:?}");
+                assert_eq!(freqs.iter().map(|&f| u32::from(f)).sum::<u32>(), PROB_SCALE);
+            }
         }
     }
 

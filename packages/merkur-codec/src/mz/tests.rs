@@ -998,10 +998,10 @@ fn logical_trace(trace: &[u32]) -> Vec<u8> {
     trace
         .iter()
         .flat_map(|&entry| {
-            let key = entry >> 9;
+            let key = super::nibble::trace_key(entry);
             let logical = (u32::try_from(field_of(key)).expect("field") << 10)
                 | (key & u32::try_from(AUX - 1).expect("context mask"));
-            (logical << 9 | (entry & 511)).to_le_bytes()
+            (logical << 9 | (entry & (511 | super::nibble::TRACE_MIXED))).to_le_bytes()
         })
         .collect()
 }
@@ -1346,7 +1346,7 @@ fn copy_item_count(trace: &[u32]) -> usize {
     let mut value = 0usize;
     let mut total = 0usize;
     for &entry in trace {
-        let key = entry >> 9;
+        let key = super::nibble::trace_key(entry);
         if field_of(key) != F_ITEMS as usize || entry & 256 == 0 {
             continue;
         }
