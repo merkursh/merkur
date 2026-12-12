@@ -61,17 +61,33 @@ export type BillingResult =
  * handle back to this one: its opener is cut before it navigates.
  */
 export interface PaddleTab {
+  /** Shows Paddle's customer portal. */
   go(url: string): void;
+  /**
+   * Shows a checkout on the website's `/pay`, and tells it in the address's
+   * fragment how to bring the account back once it is paid: `#tab` closes the
+   * tab opened for it, `#app` (no tab could be opened, so it is shown in this
+   * one's place) loads the app again.
+   */
+  pay(url: string): void;
   close(): void;
 }
 
 export function openPaddleTab(): PaddleTab {
   const opened = window.open('about:blank', '_blank');
   if (opened !== null) opened.opener = null;
+  /** The tab opened for the page, or null when the browser refused one or it was closed. */
+  const tab = () => (opened === null || opened.closed ? null : opened);
   return {
     go(url) {
-      if (opened === null || opened.closed) window.location.assign(url);
-      else opened.location.replace(url);
+      const target = tab();
+      if (target === null) window.location.assign(url);
+      else target.location.replace(url);
+    },
+    pay(url) {
+      const target = tab();
+      if (target === null) window.location.assign(`${url}#app`);
+      else target.location.replace(`${url}#tab`);
     },
     close() {
       opened?.close();
@@ -100,9 +116,9 @@ export interface Billing {
  * it is mounted, released with it. Every change waits for the server, which
  * waits for Paddle: nothing is shown as bought before it is paid.
  *
- * A checkout or the portal opens in its own tab. Returning to this one reads
- * the plan again, which is when a payment made there shows here: by then
- * Paddle has told the server, or tells it within moments.
+ * A checkout or the portal opens in its own tab. What is paid or changed there
+ * shows here once Paddle has told the server: the server announces it on the
+ * account's event stream (`billing-changed`), and the plan is read again.
  */
 export function createBilling(source: () => BillingSource): Billing {
   const [view] = createSignal<BillingResponse | null>(
@@ -133,14 +149,6 @@ export function createBilling(source: () => BillingSource): Billing {
     ),
   };
 
-  /** Reads the plan again once this tab is back in front, after a Paddle page. */
-  const readOnReturn = () => {
-    window.addEventListener('focus', () => source().changed(), {
-      once: true,
-      signal: lifetime.signal,
-    });
-  };
-
   async function run<T>(
     operation: string,
     request: (token: string) => Promise<BillingOutcome<T>>,
@@ -165,12 +173,10 @@ export function createBilling(source: () => BillingSource): Billing {
   const inTab = async (
     operation: string,
     tab: PaddleTab,
+    show: (url: string) => void,
     request: (token: string) => Promise<BillingOutcome<string>>,
   ): Promise<BillingResult> => {
-    const result = await run(operation, request, (url) => {
-      tab.go(url);
-      readOnReturn();
-    });
+    const result = await run(operation, request, show);
     if (result.kind !== 'done') tab.close();
     return result;
   };
@@ -179,8 +185,19 @@ export function createBilling(source: () => BillingSource): Billing {
     view,
     refresh: () => refresh(view),
     checkout: (plan, tab) =>
-      inTab('checkout', tab, (token) => startCheckout(token, plan, lifetime.signal)),
-    portal: (tab) => inTab('portal', tab, (token) => openBillingPortal(token, lifetime.signal)),
+      inTab(
+        'checkout',
+        tab,
+        (url) => tab.pay(url),
+        (token) => startCheckout(token, plan, lifetime.signal),
+      ),
+    portal: (tab) =>
+      inTab(
+        'portal',
+        tab,
+        (url) => tab.go(url),
+        (token) => openBillingPortal(token, lifetime.signal),
+      ),
     changePlan: (plan) => run('plan', (token) => changePlan(token, plan, lifetime.signal), changed),
     setExtraPools: (extraPools) =>
       run('pools', (token) => setExtraPools(token, extraPools, lifetime.signal), changed),

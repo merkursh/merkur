@@ -214,6 +214,8 @@ function fakePaddle(): FakePaddle {
 let db: Kysely<DatabaseSchema>;
 let paddle: FakePaddle;
 let billing: BillingService;
+/** The accounts told to read their plan again, in order. */
+let announced: string[];
 
 async function addUser(id: string): Promise<void> {
   await db
@@ -238,11 +240,13 @@ beforeEach(async () => {
   await addUser('alice');
   await addUser('bob');
   paddle = fakePaddle();
+  announced = [];
   billing = createBillingService({
     db,
     config: CONFIG,
     paddle: paddle.client,
     logger: createLogger('billing-test'),
+    announce: (userId) => Effect.sync(() => announced.push(userId)),
   });
 });
 
@@ -310,6 +314,39 @@ describe('billing', () => {
         billing.notify({ kind: 'transaction', transactionId, subscriptionId: subscription.id }),
       ),
     ).toBeNull();
+  });
+
+  test('every notification an account holds is announced to it, once stored', async () => {
+    const { transactionId, subscription } = await subscribe('pro');
+    expect(announced).toEqual(['alice']);
+    // A change made in Paddle's portal, or by Paddle itself.
+    await run(
+      billing.notify({
+        kind: 'subscription',
+        subscriptionId: subscription.id,
+        transactionId: null,
+      }),
+    );
+    expect(announced).toEqual(['alice', 'alice']);
+    // A refund Paddle approves ends the plan, and says so.
+    paddle.adjustments.set(transactionId, [
+      { id: 'adj_aaa', action: 'refund', status: 'approved', type: 'full' },
+    ]);
+    await run(billing.notify({ kind: 'adjustment', transactionId }));
+    expect(announced).toEqual(['alice', 'alice', 'alice']);
+    // A payment nobody holds, and an event billing does not read, concern no account.
+    paddle.transactions.set('txn_rogue', { status: 'ready', subscriptionId: null });
+    const rogue = paddle.pay('txn_rogue', [{ priceId: PRICES.pro, quantity: 1 }]);
+    await run(
+      billing.notify({
+        kind: 'subscription',
+        subscriptionId: rogue.id,
+        transactionId: 'txn_rogue',
+      }),
+    );
+    await run(billing.notify({ kind: 'adjustment', transactionId: 'txn_rogue' }));
+    await run(billing.notify({ kind: 'other' }));
+    expect(announced).toEqual(['alice', 'alice', 'alice']);
   });
 
   test("a subscription no checkout of the server's created is bound to nobody", async () => {
@@ -888,6 +925,7 @@ describe('billing', () => {
       config: undefined,
       paddle: null,
       logger: createLogger('billing-test'),
+      announce: (userId) => Effect.sync(() => announced.push(userId)),
     });
     const read = await run(off.read('alice'));
     expect([read.available, read.plan, read.machines.limit]).toEqual([false, 'free', 3]);

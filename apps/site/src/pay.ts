@@ -8,9 +8,11 @@
  * on this route (`server/site-server.ts`). The client token Paddle.js starts
  * with is public; the app server hands it out (`GET /api/billing/paddle`), so
  * a sandbox or live deployment needs nothing of this build. With the
- * transaction in the address, Paddle.js opens its checkout as it starts.
+ * transaction in the address, Paddle.js opens its checkout as it starts, and
+ * once it is paid the page takes the account back to the app (`returnFrom`).
  *
- * Every state the page can be in is in its markup; this only sets `data-s`.
+ * Every state the page can be in is in its markup; this only sets `data-s`,
+ * and leaves the page once it is paid.
  */
 
 const PADDLE_JS = 'https://cdn.paddle.com/paddle/v2/paddle.js';
@@ -57,6 +59,21 @@ export function transactionFrom(search: string): string | null {
   return id !== null && TRANSACTION_ID.test(id) ? id : null;
 }
 
+/**
+ * How the page brings the account back to Merkur once the checkout is paid,
+ * from the address's fragment, which the app writes (`openPaddleTab`):
+ * `close` the tab the app opened for it, or `app`, load the app in place of
+ * this page, which the app was showing before. A checkout reached any other
+ * way (a link in one of Paddle's emails) stays here and says it is paid.
+ */
+export type PayReturn = 'close' | 'app' | null;
+
+export function returnFrom(hash: string): PayReturn {
+  if (hash === '#tab') return 'close';
+  if (hash === '#app') return 'app';
+  return null;
+}
+
 /** What a Paddle.js event means for the page, or null for one that changes nothing. */
 export function stateAfter(event: PaddleEvent, current: PayState): PayState | null {
   if (event.name === 'checkout.completed') return 'done';
@@ -89,6 +106,16 @@ function loadPaddleJs(): Promise<PaddleJs> {
   });
 }
 
+/**
+ * Takes the account back to the app, where the plan shows as soon as Paddle
+ * has told the server. A browser that keeps a tab open after it was asked to
+ * close (a phone's in-app browser can) leaves this page up, saying it is paid.
+ */
+function returnToMerkur(how: PayReturn, appOrigin: string): void {
+  if (how === 'close') window.close();
+  else if (how === 'app') window.location.replace(new URL('/', appOrigin));
+}
+
 export async function openCheckout(root: HTMLElement): Promise<void> {
   let state: PayState = 'opening';
   const show = (next: PayState) => {
@@ -111,7 +138,9 @@ export async function openCheckout(root: HTMLElement): Promise<void> {
       checkout: { settings: { displayMode: 'overlay', theme: 'dark', allowLogout: false } },
       eventCallback(event) {
         const next = stateAfter(event, state);
-        if (next !== null) show(next);
+        if (next === null) return;
+        show(next);
+        if (next === 'done') returnToMerkur(returnFrom(window.location.hash), apiOrigin);
       },
     });
     for (const button of root.querySelectorAll<HTMLButtonElement>('[data-pay-reopen]')) {

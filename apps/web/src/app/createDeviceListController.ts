@@ -17,6 +17,7 @@ import type { DeviceListStatus } from '../hooks/device-events-atoms';
 import {
   accountTelemetryAtom,
   applyLocalDeviceChange,
+  billingChangedAtom,
   browserPresenceAtom,
   browserSessionsChangedAtom,
   type DeviceEventsStreamFailure,
@@ -61,6 +62,8 @@ interface DeviceListControllerOptions {
   onBrowserSessionsChanged(): void;
   /** The account's secret profiles or a box's delivery changed. */
   onSecretsChanged(): void;
+  /** The account's plan may have changed: Paddle said so, or the stream came back. */
+  onBillingChanged(): void;
   onAccountTelemetryChanged(enabled: boolean | null | undefined): void;
   /**
    * A device-events attempt ended owing the screen a frame.
@@ -139,6 +142,7 @@ export function createDeviceListController(
     registry.subscribe(browserSessionsChangedAtom, () => options.onBrowserSessionsChanged()),
   );
   onCleanup(registry.subscribe(secretsChangedAtom, () => options.onSecretsChanged()));
+  onCleanup(registry.subscribe(billingChangedAtom, () => options.onBillingChanged()));
 
   onCleanup(
     registry.subscribe(accountTelemetryAtom, (next) => options.onAccountTelemetryChanged(next)),

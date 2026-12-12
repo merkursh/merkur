@@ -680,6 +680,7 @@ export function createAppController(): AppController {
     onSessionRejected,
     onBrowserSessionsChanged,
     onSecretsChanged,
+    onBillingChanged: () => billing.changed(),
     onAccountTelemetryChanged: telemetryConsentController.receive,
     // Read lazily: the reporter comes and goes with the performance-reporting
     // preference, and a device-events lifetime outlives both.

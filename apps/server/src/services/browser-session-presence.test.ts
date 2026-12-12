@@ -4,6 +4,7 @@ import { Effect } from 'effect';
 import {
   type BrowserPresenceSignal,
   createBrowserPresenceService,
+  publishBillingChanged,
   publishBrowserSessionChange,
 } from './browser-session-presence';
 import type { RedisCommandClient, RedisService } from './redis-service';
@@ -87,6 +88,9 @@ test("a session change ends exact targets, tells the account's other browsers, a
           revokedDelegationIds: [],
         });
         expect(seen.map((frames) => count(frames, 'sessions-changed'))).toEqual([1, 2, 0]);
+        // A plan Paddle changed is news to every browser of the account.
+        yield* publishBillingChanged(redis, 'account');
+        expect(seen.map((frames) => count(frames, 'billing-changed'))).toEqual([1, 1, 0]);
         yield* Effect.all(releases, { discard: true });
         yield* publishBrowserSessionChange(redis, 'account', {
           issuedDelegationIds: [],

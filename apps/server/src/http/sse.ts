@@ -1,5 +1,6 @@
 import {
   BROWSER_EVENT_ACCOUNT_TELEMETRY,
+  BROWSER_EVENT_BILLING_CHANGED,
   BROWSER_EVENT_PRESENCE,
   BROWSER_EVENT_SECRETS_CHANGED,
   BROWSER_EVENT_SESSION_ENDED,
@@ -304,6 +305,8 @@ export function createDeviceEventsSseResponse<E, R = ServerRuntimeContext>(
                   endSession();
                 } else if (signal._tag === 'sessions-changed') {
                   write(`event: ${BROWSER_EVENT_SESSIONS_CHANGED}\ndata: null\n\n`);
+                } else if (Predicate.isTagged(signal, 'billing-changed')) {
+                  write(`event: ${BROWSER_EVENT_BILLING_CHANGED}\ndata: null\n\n`);
                 } else if (signal._tag === 'resync') close('resync');
                 else if (Predicate.isTagged(signal, 'presence'))
                   write(

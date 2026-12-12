@@ -17,6 +17,13 @@ export const BROWSER_EVENT_SESSIONS_CHANGED = 'browser-sessions-changed';
 export const BROWSER_EVENT_SECRETS_CHANGED = 'secrets-changed';
 /** The message on a browser's presence channel that becomes `secrets-changed`. */
 export const SECRETS_CHANGED_SIGNAL = '{"secretsChanged":true}';
+/**
+ * Paddle reported something of the account's subscription (a payment, a
+ * change, its end); payload is JSON null. The plan is fetched, not carried.
+ */
+export const BROWSER_EVENT_BILLING_CHANGED = 'billing-changed';
+/** The message on a browser's presence channel that becomes `billing-changed`. */
+export const BILLING_CHANGED_SIGNAL = '{"billingChanged":true}';
 /** Account telemetry consent; payload is JSON true, false or null (not yet chosen). */
 export const BROWSER_EVENT_ACCOUNT_TELEMETRY = 'account-telemetry';
 

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 
-import { stateAfter, transactionFrom } from './pay';
+import { returnFrom, stateAfter, transactionFrom } from './pay';
 
 describe('the checkout page', () => {
   test('opens only the transaction its address names in Paddle’s shape', () => {
@@ -22,5 +22,13 @@ describe('the checkout page', () => {
     expect(stateAfter({ name: 'checkout.closed' }, 'done')).toBeNull();
     expect(stateAfter({ name: 'checkout.loaded' }, 'opening')).toBeNull();
     expect(stateAfter({}, 'opening')).toBeNull();
+  });
+
+  test('returns to Merkur only the way the app sent it', () => {
+    expect(returnFrom('#tab')).toBe('close');
+    expect(returnFrom('#app')).toBe('app');
+    for (const hash of ['', '#', '#tabs', '#App', '#tab#app']) {
+      expect([hash, returnFrom(hash)]).toEqual([hash, null]);
+    }
   });
 });

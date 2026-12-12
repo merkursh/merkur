@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import {
+  BILLING_CHANGED_SIGNAL,
   type BrowserPresenceFrame,
   isBrowserPresenceFrame,
   SECRETS_CHANGED_SIGNAL,
@@ -23,7 +24,9 @@ export type BrowserPresenceSignal =
   /** The account's set of browser sessions changed; this one is still in it. */
   | { readonly _tag: 'sessions-changed' }
   /** The account's secret profiles or a box's delivery changed. */
-  | { readonly _tag: 'secrets-changed' };
+  | { readonly _tag: 'secrets-changed' }
+  /** Paddle reported something of the account's subscription. */
+  | { readonly _tag: 'billing-changed' };
 
 export const BrowserPresenceSignal = Data.taggedEnum<BrowserPresenceSignal>();
 
@@ -279,6 +282,10 @@ export const createBrowserPresenceService = Effect.fn('browserPresence.create')(
         notify(BrowserPresenceSignal['secrets-changed']());
         return;
       }
+      if (raw === BILLING_CHANGED_SIGNAL) {
+        notify(BrowserPresenceSignal['billing-changed']());
+        return;
+      }
       try {
         const value: unknown = JSON.parse(raw);
         if (isBrowserSessionChange(value)) {
@@ -353,4 +360,16 @@ export function publishSecretsChanged(redis: RedisService, userId: string): Effe
   return redis
     .publish(`browser:presence:events:${userId}`, SECRETS_CHANGED_SIGNAL)
     .pipe(Effect.ignore({ log: 'Warn', message: 'secrets_changed_publish_failed' }));
+}
+
+/**
+ * Tells every browser of `userId` that Paddle reported something of its
+ * subscription, so a plan paid in another tab shows where it was bought. A
+ * failure fails the notification, and Paddle sends it again.
+ */
+export function publishBillingChanged(
+  redis: RedisService,
+  userId: string,
+): Effect.Effect<void, RedisError> {
+  return redis.publish(`browser:presence:events:${userId}`, BILLING_CHANGED_SIGNAL);
 }

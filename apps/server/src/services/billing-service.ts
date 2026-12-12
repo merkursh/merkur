@@ -13,6 +13,7 @@ import { type PaddleConfig, ServerConfigService } from '../config';
 import { DatabaseService } from '../db/client';
 import type { DatabaseSchema } from '../db/types';
 import { createLogger, type Logger, logWithLoggerEffect } from '../logger';
+import { publishBillingChanged } from './browser-session-presence';
 import { poolHalvesSql, privilegedSql, usedHalvesSql } from './entitlement';
 import { type InfrastructureError, infrastructureError } from './errors';
 import { readMachineUsage } from './machine-usage';
@@ -24,6 +25,7 @@ import {
   type PaddleSubscription,
 } from './paddle-client';
 import { type PaddleNotification, verifyPaddleSignature } from './paddle-webhook';
+import { type RedisError, RedisServiceTag } from './redis-service';
 
 /**
  * Plans and their Paddle subscriptions.
@@ -103,13 +105,14 @@ export interface BillingService {
   /** Whether a notification body is Paddle's; false whenever billing is off. */
   verify(signature: string | null, body: string): boolean;
   /**
-   * Brings the server's record in line with Paddle's after a notification, and
-   * says which account it made a customer: the one whose checkout's
-   * subscription it bound, once per checkout however often Paddle repeats it.
+   * Brings the server's record in line with Paddle's after a notification,
+   * announces it to the account it concerns, and says which account it made a
+   * customer: the one whose checkout's subscription it bound, once per checkout
+   * however often Paddle repeats it.
    */
   notify(
     notification: PaddleNotification,
-  ): Effect.Effect<Purchase | null, PaddleError | InfrastructureError>;
+  ): Effect.Effect<Purchase | null, PaddleError | InfrastructureError | RedisError>;
   /**
    * Cancels, at once, every subscription an erased account left behind
    * (`subscription_cancellations`), forgetting each once Paddle has it
@@ -151,11 +154,13 @@ export const BillingServiceLive = Layer.effect(
   BillingServiceTag,
   Effect.gen(function* () {
     const config = yield* ServerConfigService;
+    const redis = yield* RedisServiceTag;
     return createBillingService({
       db: yield* DatabaseService,
       config: config.billing,
       paddle: config.billing === undefined ? null : createPaddleClient(config.billing),
       logger: createLogger('billing'),
+      announce: (userId) => publishBillingChanged(redis, userId),
     });
   }),
 );
@@ -165,6 +170,12 @@ export interface BillingOptions {
   readonly config: PaddleConfig | undefined;
   readonly paddle: PaddleClient | null;
   readonly logger: Logger;
+  /**
+   * Tells the account's browsers to read their plan again, once a notification
+   * has been stored: what Paddle changed (a checkout paid in another tab, a
+   * change in its portal) shows without anyone asking.
+   */
+  readonly announce: (userId: string) => Effect.Effect<void, RedisError>;
 }
 
 const ENTITLED: ReadonlySet<string> = new Set<SubscriptionStatus>(['active', 'past_due']);
@@ -214,6 +225,7 @@ export function createBillingService({
   config,
   paddle,
   logger,
+  announce,
 }: BillingOptions): BillingService {
   /** Accounts with a billing change in flight (`exclusive`). */
   const changing = new Set<string>();
@@ -476,7 +488,8 @@ export function createBillingService({
    * settled: Paddle notifies again when that adjustment is approved. A credit
    * is how an operator gives money back without ending a plan, and a reversed
    * chargeback leaves the plan ended. A subscription no account holds is left
-   * to the path that refunds it.
+   * to the path that refunds it. The answer is the account it settled for, or
+   * null when nothing was.
    */
   const settleAdjustments = Effect.fnUntraced(function* (
     client: PaddleClient,
@@ -491,7 +504,7 @@ export function createBillingService({
         .where('transaction_id', '=', transactionId)
         .execute(),
     );
-    if (reductions.some((reduction) => reduction.adjustment_id === null)) return;
+    if (reductions.some((reduction) => reduction.adjustment_id === null)) return null;
     const reduced = new Set(reductions.map((reduction) => reduction.adjustment_id));
     const returned = adjustments.some(
       (adjustment) =>
@@ -501,7 +514,7 @@ export function createBillingService({
             adjustment.type === 'full' &&
             !reduced.has(adjustment.id))),
     );
-    if (!returned || subscriptionId === null) return;
+    if (!returned || subscriptionId === null) return null;
     const held = yield* query('read-returned', () =>
       db
         .selectFrom('subscriptions')
@@ -509,7 +522,7 @@ export function createBillingService({
         .where('subscription_id', '=', subscriptionId)
         .executeTakeFirst(),
     );
-    if (held === undefined) return;
+    if (held === undefined) return null;
     const now = yield* Clock.currentTimeMillis;
     // An account, customer or card that already spent its refund keeps the first record.
     yield* query('record-returned', () =>
@@ -525,19 +538,21 @@ export function createBillingService({
         .onConflict((conflict) => conflict.doNothing())
         .execute(),
     );
-    if (held.status === 'canceled') return;
-    const cancelled = yield* Effect.result(
-      client.cancelSubscription(subscriptionId, 'immediately'),
-    );
-    if (Result.isSuccess(cancelled)) {
-      yield* store(cancelled.success);
-    } else {
-      yield* refundAndCancel(subscriptionId, null, 'billing_returned_cancel_failed');
+    if (held.status !== 'canceled') {
+      const cancelled = yield* Effect.result(
+        client.cancelSubscription(subscriptionId, 'immediately'),
+      );
+      if (Result.isSuccess(cancelled)) {
+        yield* store(cancelled.success);
+      } else {
+        yield* refundAndCancel(subscriptionId, null, 'billing_returned_cancel_failed');
+      }
+      yield* logWithLoggerEffect(logger, 'info', 'billing_payment_returned', {
+        subscriptionId,
+        transactionId,
+      });
     }
-    yield* logWithLoggerEffect(logger, 'info', 'billing_payment_returned', {
-      subscriptionId,
-      transactionId,
-    });
+    return held.user_id;
   });
 
   /** Reads a subscription the server holds from Paddle again and stores it. */
@@ -908,13 +923,15 @@ export function createBillingService({
     notify: Effect.fn('BillingService.notify')(function* (notification: PaddleNotification) {
       if (notification.kind === 'other' || paddle === null) return null;
       if (notification.kind === 'adjustment') {
-        yield* settleAdjustments(paddle, notification.transactionId);
+        const settled = yield* settleAdjustments(paddle, notification.transactionId);
+        if (settled !== null) yield* announce(settled);
         return null;
       }
       const { subscriptionId, transactionId } = notification;
       const held = yield* readHolder(subscriptionId);
       if (held !== undefined) {
         yield* store(yield* paddle.getSubscription(subscriptionId));
+        yield* announce(held.user_id);
         return null;
       }
       // Only its creation, or the payment that created it, names the checkout.
@@ -928,7 +945,9 @@ export function createBillingService({
       );
       if (checkout !== undefined) {
         const subscription = yield* paddle.getSubscription(subscriptionId);
-        return yield* bind(paddle, checkout, subscription, transactionId);
+        const purchase = yield* bind(paddle, checkout, subscription, transactionId);
+        yield* announce(checkout.user_id);
+        return purchase;
       }
       // Paid on a checkout no account can claim: one opened with the public
       // token elsewhere, an account's second at once, or an erased account's.

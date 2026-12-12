@@ -1823,11 +1823,13 @@ MODULES = {
             ":src/config.ts.module",
             ":src/db/client.ts.module",
             ":src/logger.ts.module",
+            ":src/services/browser-session-presence.ts.module",
             ":src/services/entitlement.ts.module",
             ":src/services/errors.ts.module",
             ":src/services/machine-usage.ts.module",
             ":src/services/paddle-client.ts.module",
             ":src/services/paddle-webhook.ts.module",
+            ":src/services/redis-service.ts.module",
             ":tsconfig.json.module",
         ],
         "src/services/billing-test-fixture.ts": [

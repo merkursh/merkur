@@ -712,9 +712,13 @@ Plans are sold through Paddle (`docs/security.md`, Billing). The server calls Pa
 `PADDLE_API_KEY` (sandbox or live, by the key's prefix) to open checkouts, change a subscription's
 items and refund, and Paddle posts its notifications to `POST /api/paddle/webhook`; each one makes
 the server read the subscription back from the API, so a notification lost for a while only delays
-what the Billing tab shows. A checkout opens on the website's `/pay` page, which reads Paddle.js's
-public token from `GET /api/billing/paddle`. Without the Paddle variables every account is on the
-free plan and only an operator account creates boxes.
+what the Billing tab shows. Once stored, it publishes `billing-changed` on the account's browser
+event stream, and a browser showing the plan reads it again, as it does each time its stream
+opens. A checkout opens in a tab of its own on the website's `/pay` page, which reads Paddle.js's
+public token from `GET /api/billing/paddle` and, once the checkout is paid, closes that tab
+(`#tab` in its address) or loads the app in its place (`#app`, when no tab could be opened).
+Without the Paddle variables every account is on the free plan and only an operator account
+creates boxes.
 
 Starting or unlinking a box requires its box ID to identify exactly one linked daemon globally;
 sharing that ID within or across accounts makes it unsafe for either account to act on.

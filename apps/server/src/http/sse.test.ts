@@ -353,6 +353,17 @@ describe('createDeviceEventsSseResponse', () => {
     await harness.reader.cancel();
   });
 
+  test('forwards billing-changed and keeps the stream open', async () => {
+    const harness = createHarness({ since: { epoch: EPOCH, seq: 9 }, seq: 9 });
+    await readUntil(harness.reader, (text) => text.includes('event: resume'));
+    await harness.presenceReady;
+    harness.presence(BrowserPresenceSignal['billing-changed']());
+    const body = await readUntil(harness.reader, (text) => text.includes('event: billing-changed'));
+    expect(body).toContain('event: billing-changed\ndata: null\n\n');
+    expect(harness.closes).toHaveLength(0);
+    await harness.reader.cancel();
+  });
+
   test('opens with padding and declares the body already encoded', async () => {
     const harness = createHarness({ since: { epoch: EPOCH, seq: 9 }, seq: 9 });
 

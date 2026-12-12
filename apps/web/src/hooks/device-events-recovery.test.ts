@@ -86,6 +86,7 @@ Object.defineProperty(globalThis, 'window', {
 
 const {
   accountTelemetryAtom,
+  billingChangedAtom,
   browserPresenceAtom,
   browserSessionsChangedAtom,
   deviceEventsAttemptsAtom,
@@ -173,6 +174,7 @@ function createHarness(overrides: Partial<DeviceEventsIo> = {}): AtomRegistry.At
   const unsubscribe = [
     registry.subscribe(browserPresenceAtom, publishProgress),
     registry.subscribe(browserSessionsChangedAtom, publishProgress),
+    registry.subscribe(billingChangedAtom, publishProgress),
     registry.subscribe(deviceListStatusAtom, publishProgress),
     registry.subscribe(deviceEventsErrorAtom, publishProgress),
     registry.subscribe(deviceEventsRejectedTokenAtom, publishProgress),
@@ -497,6 +499,24 @@ describe('device events recovery loop', () => {
     await waitForCondition(() => registry.get(browserSessionsChangedAtom) === 2);
     expect(streams[0]?.signal.aborted).toBe(false);
     expect(registry.get(deviceEventsRejectedTokenAtom)).toBeNull();
+  });
+
+  test('a billing-changed event, and every frame that opens a stream, count up', async () => {
+    const streams: MockStreamOptions[] = [];
+    openAuthenticatedEventStreamMock.mockImplementation(capturingStream(streams));
+    const registry = createHarness();
+    void start(registry, 'token');
+    await waitForCalls(1);
+    streams[0]?.onEvent({ event: 'billing-changed', data: '{}' });
+    await sleep(5);
+    expect(registry.get(billingChangedAtom)).toBe(0);
+    // The plan may have changed while no stream was open to say so.
+    streams[0]?.onOpen?.();
+    streams[0]?.onEvent(snapshotEvent([validDevice]));
+    await waitForCondition(() => registry.get(billingChangedAtom) === 1);
+    streams[0]?.onEvent({ event: 'billing-changed', data: 'null' });
+    await waitForCondition(() => registry.get(billingChangedAtom) === 2);
+    expect(streams[0]?.signal.aborted).toBe(false);
   });
 
   test('a definitive 401 refreshes exactly once and reconnects with the replacement token', async () => {

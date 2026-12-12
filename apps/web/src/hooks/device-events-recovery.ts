@@ -21,6 +21,7 @@ import {
   applyDeviceDelta,
   applyDeviceResume,
   applyDeviceSnapshot,
+  billingChangedAtom,
   browserPresenceAtom,
   browserSessionsChangedAtom,
   type DeviceEventsIo,
@@ -273,6 +274,10 @@ export const runDeviceEventsRecovery = Effect.fnUntraced(function* (
       registry.set(secretsChangedAtom, registry.get(secretsChangedAtom) + 1);
       return;
     }
+    if (DeviceStreamEvent.$is('billing-changed')(event)) {
+      registry.set(billingChangedAtom, registry.get(billingChangedAtom) + 1);
+      return;
+    }
     if (event._tag === 'open') {
       yield* Ref.set(attemptOpened, true);
       // HTTP 200 proves this credential is accepted. A future 401 may
@@ -323,6 +328,8 @@ export const runDeviceEventsRecovery = Effect.fnUntraced(function* (
       applyDeviceResume(registry, event.cursor);
     }
     publishDeviceEventsError(registry, '');
+    // Billing is not on the device cursor, so a resume says nothing of it.
+    registry.set(billingChangedAtom, registry.get(billingChangedAtom) + 1);
     yield* Ref.set(failuresSinceDelivery, 0);
     // Either frame satisfies the boot wait — the active token can legitimately
     // differ from the boot token after a reconnect rotated it. A resume must

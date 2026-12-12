@@ -210,6 +210,13 @@ export const browserSessionsChangedAtom: Atom.Writable<number> = Atom.keepAlive(
 export const secretsChangedAtom: Atom.Writable<number> = Atom.keepAlive(Atom.make(0));
 
 /**
+ * Bumped once per `billing-changed` frame, and once per frame that opens a
+ * stream: the stream before it may have ended with one unsent, so a plan on
+ * screen is read again whenever the stream comes back.
+ */
+export const billingChangedAtom: Atom.Writable<number> = Atom.keepAlive(Atom.make(0));
+
+/**
  * How many stream attempts this page's recovery loop has begun.
  *
  * Published for the app-state contract, and it exists because the two ways a
