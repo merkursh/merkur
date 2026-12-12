@@ -124,10 +124,11 @@ describe('schema migration', () => {
         'cancel_at',
         'ended_at',
         'boxes_stopped_at',
-        'boxes_since',
         'paddle_updated_at',
         'ending_notice_for',
         'payment_notice_for',
+        'pool_use',
+        'pool_use_at',
       ]);
       expect(await tableColumns(db, 'box_hosts')).toEqual([
         'id',

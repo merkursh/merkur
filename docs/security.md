@@ -1068,11 +1068,13 @@ insert. A subscription entitles while Paddle reports it `active` or `past_due`.
   to settle; the loop does not sweep it.
 - **Refund.** Within 14 days of the first payment an account can refund that payment and end
   the subscription at once, once per account, Paddle customer (which Paddle keys by email) and
-  card. It refunds the Merkur service, not server resources used: an Ultra first payment keeps a
-  daily share of its first period for each started day since the account's first box under the
-  subscription (`boxes_since`, stamped by a trigger on the `boxes` insert), sent to Paddle as a
-  partial refund of the one line item; a Pro first payment, or Ultra with no box yet, is refunded
-  in full. Pools bought later in the window are not refunded: they were used. The claim in
+  card. It refunds the Merkur service, not server resources used: an Ultra first payment keeps
+  what the account's boxes held of the one pool it bought, for as long as they held it, over
+  that pool for its whole first period. `subscriptions.pool_use` counts it in half-pool
+  milliseconds, brought up to date (`settlePoolUse`) in the transaction of every box insert and
+  delete and counted only inside the refund window; the refund is sent to Paddle as a partial
+  refund of the one line item. A Pro first payment, or Ultra whose boxes never held room, is
+  refunded in full. Pools bought later in the window are not refunded: they were used. The claim in
   `billing_refunds` is written first, so its unique keys hold the limit against two requests at
   once; it outlives the account by up to 24 months. The card is kept as a SHA-256 over Paddle's brand, last four
   digits and expiry, not those values. A cancellation Paddle refuses after the refund is queued and

@@ -6,6 +6,7 @@ import type { DatabaseSchema } from '../db/types';
 import { type Logger, logWithLoggerEffect } from '../logger';
 import { BoxHostServiceTag } from './box-host-service';
 import { HELD_REASONS, type RemovalOwner, sourcesHeldSql } from './data-hold';
+import { deleteBoxRow } from './entitlement';
 import { type InfrastructureError, infrastructureError } from './errors';
 
 /**
@@ -143,7 +144,7 @@ export function drainBoxRemovalsEffect(
       yield* Effect.tryPromise({
         try: () =>
           db.transaction().execute(async (trx) => {
-            await trx.deleteFrom('boxes').where('id', '=', box).execute();
+            await deleteBoxRow(trx, box, now);
             await trx.deleteFrom('box_removals').where('box_id', '=', box).execute();
           }),
         catch: infrastructureError('box-removal', 'complete'),

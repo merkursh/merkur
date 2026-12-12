@@ -316,7 +316,6 @@ export interface SubscriptionCancellations {
 }
 
 export interface Subscriptions {
-  boxes_since: number | null;
   boxes_stopped_at: number | null;
   cancel_at: number | null;
   customer_id: string;
@@ -330,6 +329,8 @@ export interface Subscriptions {
   payment_notice_for: number | null;
   period_ends_at: number | null;
   plan: string;
+  pool_use: Generated<number>;
+  pool_use_at: Generated<number>;
   status: string;
   subscription_id: string;
   user_id: string;

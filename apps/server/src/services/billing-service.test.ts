@@ -14,6 +14,7 @@ import {
   queueSubscriptionCancellation,
 } from './billing-service';
 import { insertTestBoxHosts } from './box-host-test-fixture';
+import { deleteBoxRow, settlePoolUse } from './entitlement';
 import {
   type PaddleAdjustment,
   type PaddleClient,
@@ -290,11 +291,7 @@ describe('billing', () => {
     expect(read.plan).toBe('ultra');
     expect(read.pools).toEqual({ total: 1, used: 0 });
     expect(read.machines.limit).toBe(25);
-    expect(read.refund).toEqual({
-      until: expect.any(Number),
-      boxDays: 0,
-      periodDays: 30,
-    });
+    expect(read.refund).toEqual({ until: expect.any(Number), used: 0 });
     expect(
       await db.selectFrom('subscriptions').select('first_transaction_id').executeTakeFirst(),
     ).toEqual({ first_transaction_id: transactionId });
@@ -672,60 +669,98 @@ describe('billing', () => {
     expect(again.subscription.id).not.toBe(subscription.id);
   });
 
-  test('an Ultra refund keeps a daily share from the first box on', async () => {
+  test('an Ultra refund keeps what the boxes used of the pool it bought', async () => {
     const { transactionId } = await subscribe('ultra');
-    await addBox('box-1', 'small');
-    // Removing the box does not give the days back: the room was the account's.
-    await db.deleteFrom('boxes').where('id', '=', 'box-1').execute();
-    expect((await run(billing.read('alice'))).refund).toEqual({
-      until: expect.any(Number),
-      boxDays: 1,
-      periodDays: 30,
-    });
-    // Paid two days ago, first box a day and a bit ago: two started days are kept.
     const day = 86_400_000;
+    const now = Date.now();
+    // Paid four days ago into a 30-day period. A Small box held half the pool
+    // for two days (one pool-day, less half a cent of it, so the milliseconds
+    // this test runs for never cross a cent), and a Standard the whole pool
+    // since yesterday: 1/30 + 1/30 of the payment is kept.
     await db
       .updateTable('subscriptions')
-      .set((eb) => ({
-        first_billed_at: eb('first_billed_at', '-', 2 * day),
-        period_ends_at: eb('period_ends_at', '-', 2 * day),
-        boxes_since: Date.now() - day - 1,
-      }))
+      .set({
+        first_billed_at: now - 4 * day,
+        period_ends_at: now + 26 * day,
+        pool_use: 2 * day - 864_000,
+        pool_use_at: now - day,
+      })
       .where('user_id', '=', 'alice')
       .execute();
+    await addBox('box-1', 'standard');
+    expect((await run(billing.read('alice'))).refund?.used).toBeCloseTo(2 / 30, 3);
     await run(billing.refund('alice'));
     expect(paddle.refunded).toEqual([transactionId]);
-    expect(paddle.refundParts).toEqual([
-      { itemId: `txnitm_${transactionId}`, amount: Math.floor((3000 * 28) / 30) },
-    ]);
+    expect(paddle.refundParts).toEqual([{ itemId: `txnitm_${transactionId}`, amount: 2800 }]);
+  });
+
+  test('placing and deleting boxes counts what they held of the first pool, in the window', async () => {
+    await subscribe('ultra');
+    const hour = 3_600_000;
+    const now = Date.now();
+    await db
+      .updateTable('subscriptions')
+      .set({ first_billed_at: now - 4 * hour, pool_use_at: now - 5 * hour })
+      .where('user_id', '=', 'alice')
+      .execute();
+    const poolUse = () =>
+      db
+        .selectFrom('subscriptions')
+        .select(['pool_use', 'pool_use_at'])
+        .where('user_id', '=', 'alice')
+        .executeTakeFirstOrThrow();
+    // A Large takes two pools, but the first payment bought one: two half pools
+    // for the three hours from the payment until it goes.
+    await addBox('box-1', 'large');
+    await db.transaction().execute((trx) => deleteBoxRow(trx, 'box-1', now - hour));
+    expect(await poolUse()).toEqual({ pool_use: 2 * 3 * hour, pool_use_at: now - hour });
+    // Nothing held since: nothing added.
+    await db.transaction().execute((trx) => settlePoolUse(trx, 'alice', now));
+    expect(await poolUse()).toEqual({ pool_use: 2 * 3 * hour, pool_use_at: now });
+    // Past the refund window, holding counts for nothing a refund could keep.
+    await addBox('box-2', 'small');
+    await db
+      .updateTable('subscriptions')
+      .set({ first_billed_at: now - REFUND_WINDOW_MS - hour, pool_use_at: now - hour / 2 })
+      .where('user_id', '=', 'alice')
+      .execute();
+    await db.transaction().execute((trx) => settlePoolUse(trx, 'alice', now));
+    expect((await poolUse()).pool_use).toBe(2 * 3 * hour);
   });
 
   test('a Pro first payment refunds in full, even after an upgrade that brought a box', async () => {
     await subscribe('pro');
     await run(billing.changePlan('alice', 'ultra'));
     await addBox('box-1', 'small');
-    expect((await run(billing.read('alice'))).refund?.boxDays).toBe(0);
+    await db
+      .updateTable('subscriptions')
+      .set({ pool_use: 3_600_000 })
+      .where('user_id', '=', 'alice')
+      .execute();
+    expect((await run(billing.read('alice'))).refund?.used).toBe(0);
     await run(billing.refund('alice'));
     expect(paddle.refundParts).toEqual([null]);
   });
 
-  test('a new subscription for an account still holding boxes counts them from the start', async () => {
+  test('a new subscription counts pool use from its own start', async () => {
     const first = await subscribe('ultra');
     await addBox('box-1', 'small');
     // The plan ended, and the boxes are not deleted yet when Ultra is taken again.
     await db
       .updateTable('subscriptions')
-      .set({ status: 'canceled', boxes_since: null })
+      .set({ status: 'canceled', pool_use: 3_600_000, pool_use_at: 0 })
       .where('user_id', '=', 'alice')
       .execute();
+    const before = Date.now();
     const again = await subscribe('ultra');
     expect(again.subscription.id).not.toBe(first.subscription.id);
     const row = await db
       .selectFrom('subscriptions')
-      .select(['subscription_id', 'boxes_since'])
+      .select(['subscription_id', 'pool_use', 'pool_use_at'])
       .executeTakeFirstOrThrow();
     expect(row.subscription_id).toBe(again.subscription.id);
-    expect(row.boxes_since).not.toBeNull();
+    expect(row.pool_use).toBe(0);
+    expect(row.pool_use_at).toBeGreaterThanOrEqual(before);
   });
 
   test('the same card refunds once across accounts, and nothing past the window', async () => {

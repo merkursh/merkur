@@ -393,15 +393,15 @@ export const BillingResponse = Type.Object(
     cancelAt: Type.Union([Timestamp, Type.Null()]),
     /**
      * The refund of the first payment the account can still ask for, or
-     * `null` when it cannot: until when, and the share it keeps for box use,
-     * `boxDays` of the first period's `periodDays` (0 for a full refund).
+     * `null` when it cannot: until when, and the share of that payment it
+     * keeps, `used`, for what the account's boxes held of the pool it bought
+     * over its first period (0 for a full refund).
      */
     refund: Type.Union([
       Type.Object(
         {
           until: Timestamp,
-          boxDays: Type.Integer({ minimum: 0 }),
-          periodDays: Type.Integer({ minimum: 1 }),
+          used: Type.Number({ minimum: 0, maximum: 1 }),
         },
         { additionalProperties: false },
       ),

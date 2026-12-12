@@ -1,4 +1,9 @@
-import { BOX_SIZE_HALF_POOLS, type BoxSize, PLAN_MACHINES } from '@merkur/shared/api-schema';
+import {
+  BOX_SIZE_HALF_POOLS,
+  type BoxSize,
+  PLAN_MACHINES,
+  REFUND_WINDOW_MS,
+} from '@merkur/shared/api-schema';
 import { Data, Effect } from 'effect';
 import { type Expression, type Kysely, sql } from 'kysely';
 
@@ -59,6 +64,55 @@ export function usedHalvesSql(userId: Account) {
       WHEN 'standard' THEN ${BOX_SIZE_HALF_POOLS.standard}
       ELSE ${BOX_SIZE_HALF_POOLS.large} END)
     FROM boxes AS own_box WHERE own_box.user_id = ${userId}), 0)`;
+}
+
+/** Half pools an Ultra first payment bought: the one pool Ultra includes. */
+export const FIRST_PAYMENT_HALVES = 2;
+
+/**
+ * `pool_use` of the subscription row a statement is on, brought up to `now`:
+ * what of the first payment's pool its account's boxes hold, times how long
+ * they have held it since `pool_use_at`, counted inside the refund window
+ * only. A Pro first payment bought no pool and counts none; neither does a
+ * row Paddle has not yet reported a first payment for.
+ */
+export function poolUseSql(now: number) {
+  return sql<number>`(subscriptions.pool_use + coalesce(CASE subscriptions.first_plan
+    WHEN 'ultra' THEN min(${FIRST_PAYMENT_HALVES}, ${usedHalvesSql(sql.ref('subscriptions.user_id'))})
+      * max(0, min(${now}, subscriptions.first_billed_at + ${REFUND_WINDOW_MS})
+        - max(subscriptions.pool_use_at, subscriptions.first_billed_at))
+    ELSE 0 END, 0))`;
+}
+
+/**
+ * Brings the account's `pool_use` up to `now`, inside the transaction that
+ * next inserts or deletes one of its boxes, so the time until now is counted
+ * at what the boxes held before that write.
+ */
+export async function settlePoolUse(
+  db: Kysely<DatabaseSchema>,
+  userId: Account,
+  now: number,
+): Promise<void> {
+  await db
+    .updateTable('subscriptions')
+    .set({ pool_use: poolUseSql(now), pool_use_at: now })
+    .where('user_id', '=', userId)
+    .execute();
+}
+
+/** Deletes a box's row, which frees its room; run inside a transaction. */
+export async function deleteBoxRow(
+  db: Kysely<DatabaseSchema>,
+  boxId: string,
+  now: number,
+): Promise<void> {
+  await settlePoolUse(
+    db,
+    sql<string>`(SELECT gone.user_id FROM boxes AS gone WHERE gone.id = ${boxId})`,
+    now,
+  );
+  await db.deleteFrom('boxes').where('id', '=', boxId).execute();
 }
 
 export function privilegedSql(userId: Account) {

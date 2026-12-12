@@ -15,7 +15,13 @@ import type { DatabaseSchema } from '../db/types';
 import { createLogger, type Logger, logWithLoggerEffect } from '../logger';
 import { type BrowserNotice, recordBrowserNotice } from './browser-notices';
 import { publishBillingChanged } from './browser-session-presence';
-import { poolHalvesSql, privilegedSql, usedHalvesSql } from './entitlement';
+import {
+  FIRST_PAYMENT_HALVES,
+  poolHalvesSql,
+  poolUseSql,
+  privilegedSql,
+  usedHalvesSql,
+} from './entitlement';
 import { type InfrastructureError, infrastructureError } from './errors';
 import { readMachineUsage } from './machine-usage';
 import {
@@ -195,34 +201,24 @@ function cardFingerprint(card: string): string {
   return createHash('sha256').update(`merkur-refund-card\0${card}`, 'utf8').digest('hex');
 }
 
-const DAY_MS = 24 * 60 * 60 * 1000;
-
 /**
- * What a refund of the first payment keeps: the server resources it paid for
- * and the account used. A Pro payment bought none, and an Ultra one keeps a
- * daily share for each started day of its first period since the account's
- * first box; with no box yet it keeps nothing. `periodDays` is that period's
- * length, so the refund is the payment's `(periodDays - boxDays) / periodDays`.
+ * What a refund of the first payment keeps: what of the pool it bought the
+ * account's boxes used (`poolUse`, half-pool milliseconds) out of that pool
+ * over its whole first period, `of`. A Pro payment bought no pool and keeps
+ * nothing; so does an Ultra one whose account never placed a box. The refund
+ * is the payment's `(of - use) / of`.
  */
-export function refundShare(
+export function refundKeeps(
   subscription: {
     readonly first_plan: string;
     readonly first_billed_at: number;
     readonly period_ends_at: number;
-    readonly boxes_since: number | null;
   },
-  now: number,
+  poolUse: number,
 ) {
-  const periodDays = Math.max(
-    1,
-    Math.round((subscription.period_ends_at - subscription.first_billed_at) / DAY_MS),
-  );
-  if (subscription.first_plan !== 'ultra' || subscription.boxes_since === null) {
-    return { boxDays: 0, periodDays };
-  }
-  const from = Math.max(subscription.boxes_since, subscription.first_billed_at);
-  const boxDays = Math.min(periodDays, Math.max(1, Math.ceil((now - from) / DAY_MS)));
-  return { boxDays, periodDays };
+  const of =
+    FIRST_PAYMENT_HALVES * Math.max(1, subscription.period_ends_at - subscription.first_billed_at);
+  return { use: subscription.first_plan === 'ultra' ? Math.min(of, poolUse) : 0, of };
 }
 
 export function createBillingService({
@@ -370,10 +366,6 @@ export function createBillingService({
       ended_at: ended,
       boxes_stopped_at: null,
     };
-    // A new subscription's box use starts now if the account still holds boxes
-    // (an Ultra plan taken again before they were deleted), or at its first box.
-    const boxesSince = sql<number | null>`CASE WHEN EXISTS
-      (SELECT 1 FROM boxes WHERE boxes.user_id = ${userId}) THEN ${now} END`;
     const bound = yield* query('bind', () =>
       db.transaction().execute(async (trx) => {
         const result = await trx
@@ -383,7 +375,10 @@ export function createBillingService({
             subscription_id: subscription.id,
             first_transaction_id: transactionId,
             first_plan: checkout.plan,
-            boxes_since: boxesSince,
+            // A new subscription counts its pool use from now: boxes still held
+            // (an Ultra plan taken again before they were deleted) from here on.
+            pool_use: 0,
+            pool_use_at: now,
             ...values,
           })
           .onConflict((conflict) =>
@@ -396,8 +391,10 @@ export function createBillingService({
                   THEN subscriptions.first_transaction_id ELSE ${transactionId} END`,
                 first_plan: sql`CASE WHEN subscriptions.subscription_id = ${subscription.id}
                   THEN subscriptions.first_plan ELSE ${checkout.plan} END`,
-                boxes_since: sql`CASE WHEN subscriptions.subscription_id = ${subscription.id}
-                  THEN subscriptions.boxes_since ELSE ${boxesSince} END`,
+                pool_use: sql`CASE WHEN subscriptions.subscription_id = ${subscription.id}
+                  THEN subscriptions.pool_use ELSE 0 END`,
+                pool_use_at: sql`CASE WHEN subscriptions.subscription_id = ${subscription.id}
+                  THEN subscriptions.pool_use_at ELSE ${now} END`,
                 ended_at: sql`CASE WHEN subscriptions.subscription_id = ${subscription.id}
                   AND ${ended} IS NOT NULL
                   THEN coalesce(subscriptions.ended_at, ${ended}) ELSE ${ended} END`,
@@ -703,15 +700,22 @@ export function createBillingService({
   });
 
   /**
-   * Refunds the first payment, less the box use it paid for (`refundShare`),
-   * and ends the subscription at once. Only the first: pools bought later in
+   * Refunds the first payment, less what the account's boxes used of the pool
+   * it bought (`refundKeeps`), and ends the subscription at once. Only the first: pools bought later in
    * the window are server resources, and refunding them would let an account
    * run a hundred pools for two weeks and pay nothing.
    */
   const refund = Effect.fn('BillingService.refund')(function* (userId: string) {
     const { client } = yield* requirePaddle();
     const now = yield* Clock.currentTimeMillis;
-    const row = yield* readSubscription(userId);
+    const row = yield* query('read-pool-use', () =>
+      db
+        .selectFrom('subscriptions')
+        .selectAll()
+        .select(poolUseSql(now).as('poolUse'))
+        .where('user_id', '=', userId)
+        .executeTakeFirst(),
+    );
     if (
       row === undefined ||
       !ENTITLED.has(row.status) ||
@@ -721,18 +725,15 @@ export function createBillingService({
     ) {
       return yield* new BillingError({ code: 'refund_unavailable' });
     }
-    const { boxDays, periodDays } = refundShare(
+    const { use, of } = refundKeeps(
       { ...row, first_billed_at: row.first_billed_at, period_ends_at: row.period_ends_at },
-      now,
+      Number(row.poolUse),
     );
     const first = yield* client.getPayment(row.first_transaction_id);
     const part =
-      boxDays === 0
+      use === 0
         ? null
-        : {
-            itemId: first.itemId,
-            amount: Math.floor((first.refundable * (periodDays - boxDays)) / periodDays),
-          };
+        : { itemId: first.itemId, amount: Math.floor((first.refundable * (of - use)) / of) };
     if (part !== null && part.amount <= 0) {
       return yield* new BillingError({ code: 'refund_unavailable' });
     }
@@ -797,8 +798,8 @@ export function createBillingService({
     }
     yield* logWithLoggerEffect(logger, 'info', 'billing_refunded', {
       subscriptionId: row.subscription_id,
-      boxDays,
-      periodDays,
+      poolUse: use,
+      poolOf: of,
     });
   });
 
@@ -844,7 +845,7 @@ export function createBillingService({
             'subscriptions.period_ends_at',
             'subscriptions.cancel_at',
             'subscriptions.first_plan',
-            'subscriptions.boxes_since',
+            poolUseSql(now).as('poolUse'),
             poolHalvesSql(userId).as('poolHalves'),
             usedHalvesSql(userId).as('usedHalves'),
             sql<number>`EXISTS (SELECT 1 FROM billing_refunds
@@ -863,7 +864,7 @@ export function createBillingService({
       const firstBilledAt = row.first_billed_at;
       const periodEndsAt = row.period_ends_at;
       const firstPlan = row.first_plan;
-      const refund =
+      const offer =
         entitled &&
         firstBilledAt !== null &&
         periodEndsAt !== null &&
@@ -872,14 +873,13 @@ export function createBillingService({
         now < firstBilledAt + REFUND_WINDOW_MS
           ? {
               until: firstBilledAt + REFUND_WINDOW_MS,
-              ...refundShare(
+              ...refundKeeps(
                 {
                   first_plan: firstPlan,
                   first_billed_at: firstBilledAt,
                   period_ends_at: periodEndsAt,
-                  boxes_since: row.boxes_since,
                 },
-                now,
+                Number(row.poolUse),
               ),
             }
           : null;
@@ -896,7 +896,7 @@ export function createBillingService({
         machines: machineUsage,
         periodEndsAt: row.period_ends_at ?? null,
         cancelAt: row.cancel_at ?? null,
-        refund,
+        refund: offer === null ? null : { until: offer.until, used: offer.use / offer.of },
       } satisfies BillingResponse;
     }),
 

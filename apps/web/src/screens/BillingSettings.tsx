@@ -97,6 +97,9 @@ function day(at: number): string {
   });
 }
 
+/** A share of a payment, to two significant digits: `7%`, `0.42%`. */
+const SHARE = new Intl.NumberFormat(undefined, { style: 'percent', maximumSignificantDigits: 2 });
+
 interface Props {
   readonly source: BillingSource;
 }
@@ -264,9 +267,9 @@ const BillingSettings: Component<Props> = (props) => {
                           Refund the first payment
                         </p>
                         <p id="billing-refund-reason" class="text-[11.5px] leading-[1.5] text-meta">
-                          {refund().boxDays === 0
+                          {refund().used === 0
                             ? 'Refunds the first payment in full'
-                            : `Refunds the first payment less ${refund().boxDays} of ${refund().periodDays} days of box use`}{' '}
+                            : `Refunds the first payment less the ${SHARE.format(refund().used)} your boxes used of its pool,`}{' '}
                           and ends the plan now: your boxes and snapshots are deleted at once and
                           cannot be brought back. Once per account, email and card, until{' '}
                           {day(refund().until)}.

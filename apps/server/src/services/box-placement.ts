@@ -11,7 +11,7 @@ import {
   type CreatedBox,
 } from './box-host-service';
 import { BoxNameHeldError, queueBoxRemovals } from './box-removal';
-import { BoxPoolsError, boxFitsSql } from './entitlement';
+import { BoxPoolsError, boxFitsSql, deleteBoxRow, settlePoolUse } from './entitlement';
 import { type InfrastructureError, infrastructureError } from './errors';
 
 /**
@@ -75,11 +75,11 @@ export function boxHostLinks(
 }
 
 /** Forgets a box its host confirmed is gone. */
-export function forgetBox(db: Kysely<DatabaseSchema>, boxId: string) {
+export function forgetBox(db: Kysely<DatabaseSchema>, boxId: string, now: number) {
   return Effect.tryPromise({
-    try: () => db.deleteFrom('boxes').where('id', '=', boxId).execute(),
+    try: () => db.transaction().execute((trx) => deleteBoxRow(trx, boxId, now)),
     catch: infrastructureError('box-placement', 'forget'),
-  }).pipe(Effect.asVoid);
+  });
 }
 
 /**
@@ -98,7 +98,7 @@ export function destroyBox(
     if (hostId === null) return;
     const boxHosts = yield* BoxHostServiceTag;
     yield* boxHosts.remove(hostId, boxId);
-    yield* forgetBox(yield* DatabaseService, boxId);
+    yield* forgetBox(yield* DatabaseService, boxId, yield* Clock.currentTimeMillis);
   });
 }
 
@@ -189,9 +189,12 @@ export function createPlacedBox(
     // room cannot both pass a count taken before either wrote.
     const placed = yield* Effect.tryPromise({
       try: () =>
-        sql`INSERT INTO boxes (id, host_id, user_id, size, created_at)
-          SELECT ${box.boxId}, ${first.hostId}, ${box.userId}, ${box.size}, ${now}
-          WHERE ${boxFitsSql(box.userId, box.size)}`.execute(db),
+        db.transaction().execute(async (trx) => {
+          await settlePoolUse(trx, box.userId, now);
+          return sql`INSERT INTO boxes (id, host_id, user_id, size, created_at)
+            SELECT ${box.boxId}, ${first.hostId}, ${box.userId}, ${box.size}, ${now}
+            WHERE ${boxFitsSql(box.userId, box.size)}`.execute(trx);
+        }),
       catch: (cause) =>
         cause instanceof Error && /UNIQUE constraint failed/.test(cause.message)
           ? new BoxNameHeldError({ boxId: box.boxId })
@@ -232,7 +235,7 @@ export function createPlacedBox(
       });
       return yield* Effect.fail(error);
     }
-    yield* forgetBox(db, box.boxId);
+    yield* forgetBox(db, box.boxId, now);
     return yield* new BoxCapacityError({ size: box.size });
   });
 }
