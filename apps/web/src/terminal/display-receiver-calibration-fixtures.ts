@@ -9,31 +9,31 @@ export const CALIBRATION_FIXTURES: readonly {
   {
     rows: 1,
     block:
-      'AACAhqYAsFcy7jtxKx45TSrlkKPOS2o5PQg0y6lS+pdhQKUWCIi0IwwiBSzbb0lXFkJlJ0SoK1BurRwzplfa5mPeUK9LBDgrZhdNAOtB2o+y7dGunaG+W2TVbTwKDFGGBQ==',
+      'AAGNgasA5asYXqh3gaNWR4ivuPpnXfgiqZbDJ+mg42VM07uEoLpJEdQW0U3xy3YH/dxDpvpo/BBLz7I8jJXdUsD+PkjvPzULgNLXo+CpqFd1Zp2Dhq5K+2Lepg==',
   },
   {
     rows: 2,
     block:
-      'AAOIRDdQh+5Z7MEECLMJFV8r6YMdSPLxIHxURx0Nr9ECHlOYJq3WLNecHNyVMDaq2LYUwQwNma3r5eJFSNEtN7y7xsQLcNrkt9vl6iOQH/fhlOY9S5Q44QOE+TTLaH5lFgYxeA==',
+      'AAsZS+JN9J//H8QFGMPBo2F/kDNydYsURh8BqusBfhTRwj2EQbrpiOv3XJWtYXEtdA3rNDNqZZ8iAaVYX7ELTTGCLJBPcT1rnZy4qfTWIyvmvb/PJpGqXDz294XjaA==',
   },
   {
     rows: 4,
     block:
-      'AAREkh4Pc9g7f991pvo6IWdQsrv5n3hQ3B+lg8yOIdnywbgoRtXXoFTxx6s3NRU6aF5wxzWb7MMNT+CtFUNRJAMndeqEHAYRdNfRtSeqcj7Z1Fm0xoVF/Yao1VMXJUsRuO1rkSH66Wul',
+      'AAwTCU8MNe0YCptaVw6nwzcnVdflt92EgaONr5z+jvcTCYvxkx06uyzPAkfF2S5OcnhmrM49HWBCEa/yxquMVs+7QtB9NTMX4zxMzFDfRgXtFLXnaZYMrlh1KNUp7xZK9JNr',
   },
   {
     rows: 8,
     block:
-      'AAfVil0IgQq5BJBfIgQGjaDXTUkFkLs+AiYwyDMkaNUeqvbSkMjOcTlk9ayiPEeRVUoDbFGfkJZo4KnK08+SlZw/go7scrTI4SDUu8j6wvk7QQQfUwkAqK4s+JOOJDplfrnOBqCOP/ny+nT3Mg==',
+      'AArFhRYFFTXjFTFarSg0Qru+eEHTfoXqRrGxhGuGZgzMR5N/hSq7JLZ0a4xs6aiigxeAEHG/c6i+GhC3n+aJ4pu18ARDXe2mzj2mqy4Kyg1icY08s2GgCKRcniy5w0jSncmOJy7BVg==',
   },
   {
     rows: 16,
     block:
-      'ACDKMJkCaIuMZ41ErtywRA5+8ni2lwVXkWVuAT0yjM/tK1crI60xsrQznZGZc9VI+lVv59OzAyE+phpqBV8zHYb/618hFvwAOuj7y/Mb18ZVQn7HpJo9r3EGEu20kAkBqUC1KBaPV3yAECr7oUkhIg4=',
+      'AAZCElQAzrEM4/3BfeP0FDPQhxr/hAVldqjDW3BzSe3z1yAGigfqfmS3xwfkOlyRTL8bNApH3+oqlwksItxu2F+Sb16jiNnF7BM+zjZtNy8mfUJWiy4Wrqg7V4f4MHF3bjrKzQdgtbDXKCU=',
   },
   {
     rows: 29,
     block:
-      'AAIEm7YTcmgX2UXPyuJJtGhCo861YEuhNP+wOT0gsAGzVfgcb/fQPpiZ8vc4NIW2LLTO5YIXSJ+xYhe6xdnmo7QD4xOCgz0h0DqmNKMGV9O1MDCzisIY0GtwojJdF2DHWWjXs9lobHEY+F0rTaR0n3MOBAh50Q==',
+      'AAWPNAMAlqtdViFFk35hLqt/nb4NYzCqu5nvOmdDsb5XuBVS6pqEzFGOrQYf+XySFauKF7h9UOR0UQ0M/pVjZmo5/fwzER4CvyLbVjXdFmb7uk/g3b7dRFYLqHDqhyVlPXMUrOjkxF945TUX6B7m',
   },
 ];

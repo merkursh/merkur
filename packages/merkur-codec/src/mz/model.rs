@@ -7,7 +7,7 @@ use super::nibble::Cdf;
 use std::sync::OnceLock;
 
 /// Bits of context per field. Every context a field takes fits ten bits.
-const AUX_BITS: u32 = 10;
+pub(super) const AUX_BITS: u32 = 10;
 /// Context values per field.
 pub(super) const AUX: usize = 1 << AUX_BITS;
 
@@ -41,7 +41,10 @@ pub(super) const F_DCOLOR: u32 = 19;
 pub(super) const F_RUN: u32 = 20;
 /// A graphics row's section: its four length bytes, then its bytes.
 pub(super) const F_GRAPHICS: u32 = 21;
-pub(super) const FIELDS: usize = 22;
+/// A character's low seven bits by its two predecessors' low seven bits,
+/// hashed to twelve bits: four fields of ten, blended with `F_LOW7`.
+pub(super) const F_PAIR: u32 = 22;
+pub(super) const FIELDS: usize = 26;
 /// Every key a walk codes in.
 pub(super) const KEYS: usize = FIELDS * AUX;
 

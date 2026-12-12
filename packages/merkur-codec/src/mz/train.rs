@@ -183,7 +183,7 @@ impl MzTrainer {
         let mut per_key: BTreeMap<u32, Samples> = BTreeMap::new();
         for (frame_index, frame) in self.frames.iter().enumerate() {
             for &entry in frame {
-                let key = entry >> 9;
+                let key = super::nibble::trace_key(entry);
                 if key as usize >= KEYS {
                     continue;
                 }
