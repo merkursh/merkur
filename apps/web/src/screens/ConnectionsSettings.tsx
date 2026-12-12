@@ -2,7 +2,6 @@ import type { ConnectionProvider } from '@merkur/shared/api-schema';
 import {
   type Accessor,
   type Component,
-  createEffect,
   createSignal,
   Errored,
   For,
@@ -20,20 +19,16 @@ import {
   type ConnectionProblem,
   type ConnectionSummary,
   type Connections,
-  type ConnectionsSource,
   type ConnectorJobControl,
   type ConnectPrompt,
-  createConnections,
   PROVIDER_NAME,
   trustedProviderUrl,
 } from '../app/connections';
 import BusyLabel from '../components/BusyLabel';
 import HoldButton from '../components/HoldButton';
 import MessageSlot from '../components/MessageSlot';
-import PrefActionRow from '../components/PrefActionRow';
 import { SkeletonSection } from '../components/SettingsSkeleton';
 import StatusGlyph, { type MachineStatus } from '../components/StatusGlyph';
-import { useViewShown } from '../components/view-visibility';
 import { ariaBool } from '../lib/aria';
 import { ABANDONED, createSubmission, DONE, refused } from '../lib/submission';
 
@@ -297,23 +292,18 @@ function createProviderFlow(
 }
 
 interface Props {
-  readonly source: ConnectionsSource;
-  /** Leaves for Settings → Billing. */
-  onOpenBilling(): void;
+  readonly connections: Connections;
 }
 
 /**
- * Settings → Boxes, its Subscriptions section: the AI subscriptions every box
- * of the account runs on. Signing in happens in a throwaway container on a box host, over a
- * channel only this browser and that host can read; what comes back is sealed
- * here before Merkur stores it.
+ * Settings → Boxes, its Subscriptions sheet: the AI subscriptions every box of
+ * the account runs on. Signing in happens in a throwaway container on a box
+ * host, over a channel only this browser and that host can read; what comes
+ * back is sealed here before Merkur stores it. Closing the sheet abandons a
+ * sign-in still under way.
  */
 const ConnectionsSettings: Component<Props> = (props) => {
-  const connections = createConnections(() => props.source);
-  const shown = useViewShown();
-  createEffect(shown, (now, before) => {
-    if (now && before === false) connections.refresh();
-  });
+  const connections = props.connections;
   const [announcement, setAnnouncement] = createSignal('');
   const flows = CONNECTION_PROVIDERS.map((provider) =>
     createProviderFlow(provider, connections, setAnnouncement),
@@ -336,7 +326,6 @@ const ConnectionsSettings: Component<Props> = (props) => {
         <Loading
           fallback={
             <SkeletonSection
-              title="Subscriptions"
               description={DESCRIPTION}
               rows={2}
               glyph
@@ -347,14 +336,15 @@ const ConnectionsSettings: Component<Props> = (props) => {
         >
           <Switch>
             <Match when={!connections.view().available}>
-              <ComesWithUltra onOpenBilling={props.onOpenBilling} />
+              <p class="text-[12.5px] leading-[1.55] text-meta">
+                {PROBLEM_COPY.connections_need_boxes}
+              </p>
             </Match>
             <Match when={connections.view().locked}>
               <p class="text-[12.5px] leading-[1.55] text-meta">{PROBLEM_COPY.locked}</p>
             </Match>
             <Match when={true}>
               <section class="flex flex-col gap-[10px]">
-                <h2 class="eyebrow">Subscriptions</h2>
                 <MessageSlot
                   id="connections-description"
                   errorId={ERROR_ID}
@@ -376,26 +366,6 @@ const ConnectionsSettings: Component<Props> = (props) => {
     </>
   );
 };
-
-const ComesWithUltra: Component<{ onOpenBilling(): void }> = (props) => (
-  <section class="flex flex-col gap-[10px]">
-    <h2 class="eyebrow">Subscriptions</h2>
-    <div class="pref-group">
-      <PrefActionRow
-        title="Comes with Ultra"
-        detail="Run Claude Code and Codex in every box on your own plan."
-      >
-        <button
-          type="button"
-          class="btn-ghost btn-sm shrink-0"
-          onClick={() => props.onOpenBilling()}
-        >
-          See plans
-        </button>
-      </PrefActionRow>
-    </div>
-  </section>
-);
 
 /** How the connection stands in time, in a few words. */
 function standingText(connection: ConnectionSummary, standing: Standing): string {
@@ -691,8 +661,10 @@ const ConnectedRows: Component<{
   readonly boxes: number;
   readonly flow: ProviderFlow;
 }> = (props) => {
-  const name = PROVIDER_NAME[props.connection.provider];
-  const reasonId = `connection-${props.connection.provider}-disconnect-reason`;
+  // The card's provider, which its connection always is: read from the flow, a
+  // plain value, not from the connection, which changes under the row.
+  const name = PROVIDER_NAME[props.flow.provider];
+  const reasonId = `connection-${props.flow.provider}-disconnect-reason`;
   const claim = createFocusClaim();
   const standing = (): Standing => standingOf(props.connection, Date.now());
   /** Due or expired, and this browser can open it: Renew is the next step. */

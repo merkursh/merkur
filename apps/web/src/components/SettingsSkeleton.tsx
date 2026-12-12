@@ -37,8 +37,8 @@ export const SkeletonRow: Component<RowProps> = (props) => (
 );
 
 interface SectionProps extends Omit<RowProps, 'dim'> {
-  /** The section's heading, which is known before its rows are. */
-  readonly title: string;
+  /** The section's heading, which is known before its rows are; a sheet's title stands for it. */
+  readonly title?: string;
   /** The line under the heading, when the loaded section has one: it is known before the rows are. */
   readonly description?: string;
   readonly rows: number;
@@ -54,9 +54,13 @@ export const SkeletonSection: Component<SectionProps> = (props) => (
     aria-label={props.label}
     aria-hidden={props.label === undefined ? 'true' : undefined}
   >
-    <span class="eyebrow" aria-hidden="true">
-      {props.title}
-    </span>
+    <Show when={props.title}>
+      {(title) => (
+        <span class="eyebrow" aria-hidden="true">
+          {title()}
+        </span>
+      )}
+    </Show>
     <Show when={props.description}>
       {(description) => (
         <p class="text-[12.5px] leading-[1.55] text-meta" aria-hidden="true">

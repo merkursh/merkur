@@ -1263,7 +1263,7 @@ signature, and the daemon's checks (see [Protocol Assurance](#protocol-assurance
 
 ## Connections
 
-Settings → Boxes, in its Subscriptions section, signs an account's boxes in to its AI subscriptions, Claude Code and Codex:
+Settings → Boxes, in its Subscriptions sheet, signs an account's boxes in to its AI subscriptions, Claude Code and Codex:
 one active sign-in per provider, shared by every box. Only an account whose plan holds pools, or an
 operator account, connects (`connections_need_boxes`).
 

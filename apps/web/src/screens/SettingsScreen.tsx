@@ -4,6 +4,7 @@ import { animate } from 'motion';
 import {
   type Component,
   createEffect,
+  createMemo,
   createSignal,
   For,
   Match,
@@ -15,7 +16,7 @@ import type { BoxSnapshotsSource } from '../app/box-snapshots';
 import type { BrowserSessionsSource } from '../app/browser-sessions';
 import type { ConnectionsSource } from '../app/connections';
 import type { TelemetryConsentState } from '../app/createAppController';
-import type { SettingsTab } from '../app/navigation';
+import type { BoxesSheet, SettingsTab } from '../app/navigation';
 import type { SecretProfilesSource } from '../app/secret-profiles';
 import { createKeybinds } from '../hooks/createKeybinds';
 import { ariaBool } from '../lib/aria';
@@ -36,10 +37,8 @@ import {
 } from '../terminal/virtual-keyboard';
 import AccountSettings from './AccountSettings';
 import BillingSettings from './BillingSettings';
-import BoxSettings from './BoxSettings';
-import ConnectionsSettings from './ConnectionsSettings';
+import BoxesSettings, { type Box, isBox } from './BoxesSettings';
 import KeyboardPreferencesEditor from './KeyboardPreferencesEditor';
-import SecretSettings from './SecretSettings';
 import SessionSettings from './SessionSettings';
 import TerminalSettings from './TerminalSettings';
 
@@ -61,6 +60,17 @@ interface Props {
   readonly billing: BillingSource;
   /** The account's machines, live: Billing and Boxes draw the boxes from it. */
   readonly devices: readonly Device[];
+  /** The machine this browser is connecting to, if any. */
+  readonly connectingDeviceId: string | null;
+  /** The machine this browser is removing, if any. */
+  readonly removingDeviceId: string | null;
+  /** A sheet asked of the Boxes tab, until it has opened it. */
+  readonly boxesSheet: BoxesSheet | null;
+  onBoxesSheetHandled(): void;
+  onConnectDevice(device: Device): void;
+  onStartDevice(deviceId: string): Promise<boolean>;
+  onRemoveDevice(device: Device): Promise<void>;
+  onOpenCreateBox(): void;
   /** Whether this screen's route is the one on show, so its keys are live. */
   readonly keysActive: boolean;
   readonly tab: SettingsTab;
@@ -103,6 +113,7 @@ interface Props {
 const SettingsScreen: Component<Props> = (props) => {
   let sectionEl!: HTMLElement;
   let panelEl!: HTMLDivElement;
+  const boxes = createMemo(() => props.devices.filter(isBox));
   const [keyboardPreferences, setKeyboardPreferences] = createSignal(
     loadVirtualKeyboardPreferences(),
   );
@@ -346,21 +357,29 @@ const SettingsScreen: Component<Props> = (props) => {
             />
           </Match>
 
-          {/* The subscriptions every box runs on lead the tab: a link to them
-              (a box dialog, a sign-in notification) lands with them in view. */}
           <Match when={props.tab === 'boxes'}>
-            <ConnectionsSettings
-              source={props.connections}
+            <BoxesSettings
+              billing={props.billing}
+              snapshots={props.boxSnapshots}
+              secrets={props.secretProfiles}
+              connections={props.connections}
+              boxes={boxes()}
+              connectingId={props.connectingDeviceId}
+              removingId={props.removingDeviceId}
+              requested={props.boxesSheet}
+              onRequestHandled={props.onBoxesSheetHandled}
               onOpenBilling={() => props.onTabChange('billing')}
+              onCreateBox={props.onOpenCreateBox}
+              onConnect={(box: Box) => props.onConnectDevice(box)}
+              onStart={props.onStartDevice}
+              onRemove={(box: Box) => props.onRemoveDevice(box)}
             />
-            <SecretSettings source={props.secretProfiles} />
-            <BoxSettings source={props.boxSnapshots} />
           </Match>
 
           <Match when={props.tab === 'billing'}>
             <BillingSettings
               source={props.billing}
-              boxes={props.devices.filter((device) => device.box !== null)}
+              boxes={boxes()}
               onOpenBoxes={() => props.onTabChange('boxes')}
             />
           </Match>

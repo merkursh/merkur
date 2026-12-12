@@ -34,6 +34,13 @@ export type AppPhase = 'bootstrapping' | 'auth' | 'shell';
  */
 export type SettingsTab = 'terminal' | 'keyboard' | 'sessions' | 'boxes' | 'billing' | 'account';
 
+/**
+ * What every box shares, each in a sheet on Settings → Boxes. A sheet is a
+ * dialog, so it is never part of a route: another screen asks for one, and
+ * the tab opens it once.
+ */
+export type BoxesSheet = 'subscriptions' | 'profiles' | 'snapshots';
+
 export const SETTINGS_TABS: readonly SettingsTab[] = [
   'terminal',
   'keyboard',

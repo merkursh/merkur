@@ -138,6 +138,7 @@ import { documentTitle } from './document-title';
 import { takeDaemonLinkCode } from './link-url';
 import {
   type AppPhase,
+  type BoxesSheet,
   createNavigation,
   type Overlay,
   type Route,
@@ -187,9 +188,9 @@ export interface AppController {
   /** What the Sessions tab reads and revokes the account's browsers through. */
   readonly browserSessions: BrowserSessionsSource;
   readonly boxSnapshots: BoxSnapshotsSource;
-  /** What the Secrets tab and the box dialog read and change secret profiles through. */
+  /** What Settings → Boxes and the box dialog read and change secret profiles through. */
   readonly secretProfiles: SecretProfilesSource;
-  /** What the Connections tab and the box dialog read and change AI subscriptions through. */
+  /** What Settings → Boxes and the box dialog read and change AI subscriptions through. */
   readonly connections: ConnectionsSource;
   readonly deviceError: Accessor<string>;
   readonly deviceListStatus: Accessor<DeviceListStatus>;
@@ -202,6 +203,8 @@ export interface AppController {
   readonly isTerminal: Accessor<boolean>;
   /** Which of the four settings tabs the route is on. */
   readonly settingsTab: Accessor<SettingsTab>;
+  /** A sheet asked of Settings → Boxes, until the tab has opened it. */
+  readonly boxesSheet: Accessor<BoxesSheet | null>;
   /** The signed-in username, for the account tab. Null before sign-in. */
   readonly username: Accessor<string | null>;
   /** True when the sign-in that opened this session called off a scheduled erasure. */
@@ -308,6 +311,10 @@ export interface AppController {
   onOpenLinkApproval(): void;
   /** Opens Settings on `tab`, loading whatever that tab needs. */
   onOpenSettings(tab: SettingsTab): void;
+  /** Opens Settings → Boxes with its Subscriptions sheet up. */
+  onOpenConnections(): void;
+  /** Settings → Boxes has opened the sheet it was asked for. */
+  onBoxesSheetHandled(): void;
   onSettingsBack(): void;
   onSettingsTabChange(tab: SettingsTab): void;
   /** Closes the topmost overlay. The host animates the departing node. */
@@ -717,6 +724,15 @@ export function createAppController(): AppController {
     // preference, and a device-events lifetime outlives both.
     reportStreamFailure: (kind) => errorReporter?.count('device_events', kind),
   });
+  const [boxesSheet, setBoxesSheet] = createSignal<BoxesSheet | null>(null);
+  function openConnections(): void {
+    setBoxesSheet('subscriptions');
+    // Within Settings the tab is swapped, as the tab bar does; from anywhere
+    // else Settings opens over what was showing.
+    const route: Route = { k: 'settings', tab: 'boxes' };
+    if (nav.route().k === 'settings') nav.replace(route);
+    else nav.push(route);
+  }
   const notificationDestination = createNotificationDestination({
     location: window.location,
     history: window.history,
@@ -728,13 +744,7 @@ export function createAppController(): AppController {
         ? deviceList.devices()
         : null,
     open: openNotifiedDevice,
-    openConnections() {
-      // Within Settings the tab is swapped, as the tab bar does; from anywhere
-      // else Settings opens over what was showing.
-      const route: Route = { k: 'settings', tab: 'boxes' };
-      if (nav.route().k === 'settings') nav.replace(route);
-      else nav.push(route);
-    },
+    openConnections,
     unavailable(device) {
       lastOpenedDevice.remove();
       teardown();
@@ -973,6 +983,7 @@ export function createAppController(): AppController {
     isShell,
     isTerminal,
     settingsTab,
+    boxesSheet,
     username: () => account()?.username ?? null,
     deletionCancelled: () => account()?.session.deletionCancelled ?? false,
     billing,
@@ -1168,6 +1179,10 @@ export function createAppController(): AppController {
     },
     onOpenSettings(tab) {
       nav.push({ k: 'settings', tab });
+    },
+    onOpenConnections: openConnections,
+    onBoxesSheetHandled() {
+      setBoxesSheet(null);
     },
     onSettingsBack() {
       nav.pop();

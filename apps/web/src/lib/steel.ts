@@ -46,11 +46,17 @@ export interface SteelSurface {
   destroy(): void;
 }
 
+/** One triangle over the whole canvas, placed from the vertex index: no buffer to bind. */
 const VERTEX_SHADER = `#version 300 es
-in vec2 p; void main(){ gl_Position = vec4(p, 0.0, 1.0); }`;
+void main(){
+  gl_Position = vec4(float((gl_VertexID & 1) << 2) - 1.0, float((gl_VertexID & 2) << 1) - 1.0, 0.0, 1.0);
+}`;
 
-/** Marks one surface can draw from its DOM: a recess, a raised plate, a ghost outline, a lamp. */
-const MAX_MARKS = 24;
+/**
+ * Marks one surface can draw from its DOM: a recess, a raised plate, a ghost
+ * outline, a lamp. A rack of ten pools of Small boxes, each lit, is fifty.
+ */
+const MAX_MARKS = 64;
 
 const FRAGMENT_SHADER = `#version 300 es
 precision highp float;
@@ -373,18 +379,12 @@ function buildRenderer(gl: WebGL2RenderingContext, canvas: HTMLCanvasElement): R
   if (vertex === null || fragment === null) return null;
   gl.attachShader(program, vertex);
   gl.attachShader(program, fragment);
-  gl.bindAttribLocation(program, 0, 'p');
   gl.linkProgram(program);
   if (gl.getProgramParameter(program, gl.LINK_STATUS) !== true) {
     logger.warn('steel_link_failed', { log: gl.getProgramInfoLog(program) ?? '' });
     return null;
   }
   gl.useProgram(program);
-  gl.bindVertexArray(gl.createVertexArray());
-  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
-  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
-  gl.enableVertexAttribArray(0);
-  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
   gl.enable(gl.SCISSOR_TEST);
   gl.clearColor(0, 0, 0, 0);
   // SAFETY: the entries are built from `UNIFORMS`, one per name, so every key is present.
@@ -412,7 +412,7 @@ function measure(surface: Surface): void {
         : element.dataset.dim !== undefined
           ? 1
           : 0;
-    const chosen = element.getAttribute('aria-checked') === 'true' ? 1 : 0;
+    const chosen = element.dataset.on === undefined ? 0 : 1;
     const radius = Number.parseFloat(getComputedStyle(element).borderTopLeftRadius) || 0;
     marks.push([
       kind,
@@ -627,7 +627,7 @@ export function attachSteel(
     subtree: true,
     childList: true,
     attributes: true,
-    attributeFilter: ['data-sk', 'data-c', 'data-dim', 'aria-checked', 'class', 'style'],
+    attributeFilter: ['data-sk', 'data-c', 'data-dim', 'data-on', 'class', 'style'],
   });
   const seen = new IntersectionObserver((entries) => {
     for (const entry of entries) surface.visible = entry.isIntersecting;

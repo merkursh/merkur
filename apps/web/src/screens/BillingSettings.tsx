@@ -35,6 +35,7 @@ import BusyLabel from '../components/BusyLabel';
 import HoldButton from '../components/HoldButton';
 import MessageSlot from '../components/MessageSlot';
 import RowChevron from '../components/RowChevron';
+import StandingNotice from '../components/StandingNotice';
 import { createSteel } from '../components/steel';
 import { truncatedTooltip } from '../components/truncated';
 import { useViewShown } from '../components/view-visibility';
@@ -123,7 +124,7 @@ const REFUSALS = [
   ].map(refusal),
 ];
 
-function day(at: number): string {
+export function day(at: number): string {
   return new Date(at).toLocaleDateString(undefined, {
     day: 'numeric',
     month: 'long',
@@ -745,23 +746,19 @@ const Standing: Component<{
 }> = (props) => (
   <Switch>
     <Match when={props.view.status === 'past_due'}>
-      <div
-        role="status"
-        class="flex flex-wrap items-center justify-between gap-x-3 gap-y-[10px] rounded-[12px] border border-solid border-warnline bg-warnsoft px-[14px] py-3 text-[13px] leading-[1.5] text-body frame:text-[14px]"
+      <StandingNotice
+        tone="warn"
+        announce
+        action={{ label: 'Update payment method', onPress: () => props.onPortal() }}
       >
-        <p class="min-w-0 flex-[1_1_260px]">
-          <b class="font-medium text-warnink">Paddle couldn't take the last payment.</b> It is
-          trying again; your boxes stay stopped until it succeeds. If it ends the plan, your boxes
-          and snapshots are deleted.
-        </p>
-        <button type="button" class="btn-secondary" onClick={() => props.onPortal()}>
-          Update payment method
-        </button>
-      </div>
+        <b class="font-medium text-warnink">Paddle couldn't take the last payment.</b> It is trying
+        again; your boxes stay stopped until it succeeds. If it ends the plan, your boxes and
+        snapshots are deleted.
+      </StandingNotice>
     </Match>
     <Match when={props.view.cancelAt}>
       {(ends) => (
-        <div class="rounded-[12px] border border-solid border-line2 bg-panel px-[14px] py-3 text-[13px] leading-[1.5] text-body frame:text-[14px]">
+        <StandingNotice tone="plain">
           <b class="font-medium text-ink">
             {PLAN_LABEL[props.view.plan]} ends on {day(ends())}.
           </b>{' '}
@@ -769,18 +766,15 @@ const Standing: Component<{
             Your boxes and snapshots are deleted then and can't be brought back. To keep their
             files, request a data transfer before then.
           </Show>
-        </div>
+        </StandingNotice>
       )}
     </Match>
     <Match when={props.confirmed}>
-      <div
-        role="status"
-        class="rounded-[12px] border border-solid border-okline bg-oksoft px-[14px] py-3 text-[13px] leading-[1.5] text-body frame:text-[14px]"
-      >
+      <StandingNotice tone="ok" announce>
         <b class="font-medium text-okink">{PLAN_LABEL[props.view.plan]} is active.</b> Paddle
         confirmed the payment
         {props.view.plan === 'ultra' ? '; your pool is ready for a box.' : '.'}
-      </div>
+      </StandingNotice>
     </Match>
   </Switch>
 );

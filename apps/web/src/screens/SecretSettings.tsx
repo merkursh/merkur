@@ -2,27 +2,22 @@ import { SECRET_KEY_PATTERN, type SecretEntry } from '@merkur/shared/secret-entr
 import {
   type Accessor,
   type Component,
-  createEffect,
   createSignal,
   Errored,
   For,
   flush,
   Loading,
-  onCleanup,
   type Setter,
   Show,
 } from 'solid-js';
 
 import {
-  type AddableBox,
-  createSecretProfiles,
   importEntries,
   SECRET_PROFILE_NAME_MAX,
   type SecretBoxStatus,
   type SecretBoxView,
   type SecretProfile,
   type SecretProfiles,
-  type SecretProfilesSource,
   type SecretWriteOutcome,
 } from '../app/secret-profiles';
 import BusyLabel from '../components/BusyLabel';
@@ -31,7 +26,6 @@ import MessageSlot from '../components/MessageSlot';
 import RowChevron from '../components/RowChevron';
 import { SkeletonSection } from '../components/SettingsSkeleton';
 import { truncatedTooltip } from '../components/truncated';
-import { useViewShown } from '../components/view-visibility';
 import { ariaBool } from '../lib/aria';
 import { createSubmission, DONE, refused } from '../lib/submission';
 
@@ -40,7 +34,7 @@ import { createSubmission, DONE, refused } from '../lib/submission';
  * longest message, and that height stands above the list whether or not
  * anything went wrong.
  */
-const OUTCOME_ERROR: Readonly<Record<Exclude<SecretWriteOutcome, 'saved'>, string>> = {
+export const OUTCOME_ERROR: Readonly<Record<Exclude<SecretWriteOutcome, 'saved'>, string>> = {
   stale: 'Changed in another browser. Try again.',
   unverified: 'A box did not prove its key. Nothing was sent.',
   untrusted: 'The server sent an outdated copy. Nothing changed.',
@@ -55,10 +49,11 @@ const OUTCOME_ERROR: Readonly<Record<Exclude<SecretWriteOutcome, 'saved'>, strin
   failed: 'Unable to save. Try again.',
 };
 const NAME_ERROR = `Name the profile, in at most ${SECRET_PROFILE_NAME_MAX} characters.`;
-const ROW_ERROR = 'Unable to change what that box receives.';
-const ADD_ERROR = 'Unable to add that box.';
-const BOX_ERRORS = [
-  ROW_ERROR,
+export const ASSIGN_ERROR = 'Unable to change what this box receives.';
+export const ADD_ERROR = 'Unable to add this box.';
+/** Every refusal a box's profile choice can meet, for the slot that shows one. */
+export const BOX_ERRORS = [
+  ASSIGN_ERROR,
   ADD_ERROR,
   OUTCOME_ERROR.stale,
   OUTCOME_ERROR.unverified,
@@ -66,9 +61,9 @@ const BOX_ERRORS = [
   OUTCOME_ERROR.locked,
 ];
 
-const BOXES_DESCRIPTION = 'Each box gets one profile as environment variables.';
+const DESCRIPTION = 'Variables a box gets, sealed in this browser.';
 
-const STATUS_LABEL: Readonly<Record<SecretBoxStatus, string>> = {
+export const STATUS_LABEL: Readonly<Record<SecretBoxStatus, string>> = {
   none: 'No secrets',
   'waiting-for-box': 'Waiting for the box',
   sending: 'Sending…',
@@ -84,227 +79,38 @@ function plural(count: number, one: string, many = `${one}s`): string {
 }
 
 interface Props {
-  readonly source: SecretProfilesSource;
+  readonly secrets: SecretProfiles;
 }
 
 /**
- * Settings → Boxes, its secrets half: which profile each box receives, and the
- * account's profiles. Values are sealed in this browser before they leave it;
- * the server keeps only ciphertext. Read when the tab first opens and on every
- * change.
+ * Settings → Boxes, its Secret profiles sheet: the account's profiles, each
+ * edited in place. Values are sealed in this browser before they leave it; the
+ * server keeps only ciphertext. Which profile a box gets is chosen in the
+ * box's own panel.
  */
-const SecretSettings: Component<Props> = (props) => {
-  const secrets = createSecretProfiles(() => props.source);
-  const shown = useViewShown();
-  createEffect(shown, (now, before) => {
-    if (now && before === false) secrets.refresh();
-  });
-
-  return (
-    <Errored
-      fallback={
-        <p class="text-[12.5px] leading-[1.55] text-meta">
-          Secrets are unavailable. Merkur will show them when the connection returns.
-        </p>
-      }
-    >
-      <Loading
-        fallback={
-          <>
-            <SkeletonSection
-              title="Boxes"
-              description={BOXES_DESCRIPTION}
-              rows={2}
-              control="w-[40%] max-w-[176px] !h-8"
-              label="Loading boxes"
-            />
-            <SkeletonSection title="Secret profiles" rows={1} />
-          </>
-        }
+const SecretSettings: Component<Props> = (props) => (
+  <Errored
+    fallback={
+      <p class="text-[12.5px] leading-[1.55] text-meta">
+        Secrets are unavailable. Merkur will show them when the connection returns.
+      </p>
+    }
+  >
+    <Loading fallback={<SkeletonSection description={DESCRIPTION} rows={2} />}>
+      <Show
+        when={!props.secrets.view().locked}
+        fallback={<p class="text-[12.5px] leading-[1.55] text-meta">{OUTCOME_ERROR.locked}</p>}
       >
-        <Show
-          when={!secrets.view().locked}
-          fallback={<p class="text-[12.5px] leading-[1.55] text-meta">{OUTCOME_ERROR.locked}</p>}
-        >
-          <Show when={!secrets.view().intact}>
-            <p class="text-[12.5px] leading-[1.55] text-badink" role="status">
-              {OUTCOME_ERROR.untrusted} Nothing will be sealed from this copy.
-            </p>
-          </Show>
-          <Show when={secrets.view().boxes.length + secrets.view().addable.length > 0}>
-            <BoxList secrets={secrets} />
-          </Show>
-          <ProfileList secrets={secrets} />
+        <Show when={!props.secrets.view().intact}>
+          <p class="text-[12.5px] leading-[1.55] text-badink" role="status">
+            {OUTCOME_ERROR.untrusted} Nothing will be sealed from this copy.
+          </p>
         </Show>
-      </Loading>
-    </Errored>
-  );
-};
-
-/**
- * Every box of the account: the ones on the secrets index with the profile
- * each receives, then any it does not know yet, each added only when the user
- * says it is theirs.
- */
-const BoxList: Component<{ readonly secrets: SecretProfiles }> = (props) => {
-  const [error, setError] = createSignal('');
-  return (
-    <section class="flex flex-col gap-[10px]">
-      <h2 class="eyebrow">Boxes</h2>
-      <MessageSlot
-        id="secret-boxes-description"
-        errorId="secret-boxes-error"
-        attempt={0}
-        error={error()}
-        reserve={BOX_ERRORS}
-        class="text-[12.5px] leading-[1.55] text-meta"
-      >
-        {BOXES_DESCRIPTION}
-      </MessageSlot>
-      <div class="pref-group">
-        <For each={props.secrets.view().boxes}>
-          {(box) => (
-            <BoxProfileRow
-              box={box}
-              profiles={props.secrets.view().profiles}
-              onAssign={async (profileId) => {
-                setError('');
-                const outcome = await props.secrets.assign(box.deviceId, profileId);
-                if (outcome === 'stale' || outcome === 'unverified') {
-                  setError(OUTCOME_ERROR[outcome]);
-                } else if (outcome !== 'saved') {
-                  setError(ROW_ERROR);
-                }
-              }}
-            />
-          )}
-        </For>
-        <For each={props.secrets.view().addable}>
-          {(box) => (
-            <AddableBoxRow
-              box={box}
-              onAdd={async () => {
-                setError('');
-                const outcome = await props.secrets.addBox(box.deviceId);
-                if (outcome === 'untrusted' || outcome === 'locked') {
-                  setError(OUTCOME_ERROR[outcome]);
-                } else if (outcome !== 'saved') {
-                  setError(ADD_ERROR);
-                }
-              }}
-            />
-          )}
-        </For>
-      </div>
-    </section>
-  );
-};
-
-const BoxProfileRow: Component<{
-  readonly box: SecretBoxView;
-  readonly profiles: readonly SecretProfile[];
-  onAssign(profileId: string | null): Promise<void>;
-}> = (props) => {
-  const [pending, setPending] = createSignal(false);
-  const selectId = `secret-box-${props.box.deviceId}`;
-  return (
-    <div class="pref-row">
-      <div class="min-w-0 flex-1">
-        <label
-          for={selectId}
-          ref={truncatedTooltip(() => props.box.name)}
-          class="pref-name truncate"
-        >
-          {props.box.name}
-        </label>
-        <p class="pref-sub" aria-live="polite">
-          {pending() ? 'Sealing…' : STATUS_LABEL[props.box.status]}
-        </p>
-      </div>
-      <select
-        id={selectId}
-        class="field w-[40%] max-w-[176px] shrink-0"
-        aria-disabled={ariaBool(pending())}
-        aria-busy={ariaBool(pending())}
-        value={props.box.profileId ?? ''}
-        onChange={(event) => {
-          const element = event.currentTarget;
-          const chosen = element.value === '' ? null : element.value;
-          if (pending()) {
-            element.value = props.box.profileId ?? '';
-            return;
-          }
-          setPending(true);
-          void props.onAssign(chosen).finally(() => {
-            setPending(false);
-            element.value = props.box.profileId ?? '';
-          });
-        }}
-      >
-        <option value="">No secrets</option>
-        <For each={props.profiles}>
-          {(profile) => <option value={profile.id}>{profile.name}</option>}
-        </For>
-      </select>
-    </div>
-  );
-};
-
-const AddableBoxRow: Component<{
-  readonly box: AddableBox;
-  onAdd(): Promise<void>;
-}> = (props) => {
-  const [pending, setPending] = createSignal(false);
-  const reasonId = `secret-add-${props.box.deviceId}-reason`;
-  // Whether the button holds focus: a removed node fires no blur in Chromium.
-  let focused = false;
-  let group: HTMLElement | null = null;
-  onCleanup(() => {
-    if (!focused) return;
-    // Added, the row leaves this list: focus goes to the box's profile choice,
-    // its next step. A row rebuilt by a refresh hands focus to its own new
-    // button, never to another box's, where Enter would add the wrong box.
-    const deviceId = props.box.deviceId;
-    const next = group;
-    queueMicrotask(() => {
-      const target =
-        document.getElementById(`secret-box-${deviceId}`) ??
-        document.getElementById(`secret-add-${deviceId}`) ??
-        next?.querySelector<HTMLButtonElement>('button');
-      target?.focus();
-    });
-  });
-  return (
-    <div ref={(element) => (group = element.parentElement)} class="pref-row">
-      <div class="min-w-0 flex-1">
-        <p ref={truncatedTooltip(() => props.box.name)} class="pref-name truncate">
-          {props.box.name}
-        </p>
-        <p id={reasonId} class="pref-sub">
-          Not receiving secrets<span class="sr-only">. Add it only if it is yours.</span>
-        </p>
-      </div>
-      <button
-        id={`secret-add-${props.box.deviceId}`}
-        type="button"
-        class="btn-ghost btn-sm shrink-0"
-        onFocus={() => (focused = true)}
-        onBlur={() => (focused = false)}
-        aria-label={`Add ${props.box.name} to receive secrets`}
-        aria-describedby={reasonId}
-        aria-disabled={ariaBool(pending())}
-        aria-busy={ariaBool(pending())}
-        onClick={() => {
-          if (pending()) return;
-          setPending(true);
-          void props.onAdd().finally(() => setPending(false));
-        }}
-      >
-        <BusyLabel busy={pending()} idle="Add" pending="Adding…" spinnerClass="h-3 w-3" onFill />
-      </button>
-    </div>
-  );
-};
+        <ProfileList secrets={props.secrets} />
+      </Show>
+    </Loading>
+  </Errored>
+);
 
 /** The account's profiles; a row opens its editor in place. */
 const ProfileList: Component<{ readonly secrets: SecretProfiles }> = (props) => {
@@ -327,12 +133,12 @@ const ProfileList: Component<{ readonly secrets: SecretProfiles }> = (props) => 
   }
   return (
     <section class="flex flex-col gap-[10px]">
-      <div class="flex items-center justify-between gap-2">
-        <h2 class="eyebrow">Secret profiles</h2>
+      <div class="flex items-center justify-between gap-3">
+        <p class="min-w-0 text-[12.5px] leading-[1.55] text-meta">{DESCRIPTION}</p>
         <button
           ref={newButton}
           type="button"
-          class="btn-ghost btn-sm"
+          class="btn-ghost btn-sm shrink-0"
           aria-disabled={ariaBool(editing() !== null)}
           onClick={() => {
             if (editing() === null) setEditing('new');

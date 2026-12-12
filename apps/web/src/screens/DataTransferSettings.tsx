@@ -15,7 +15,7 @@ import { truncatedTooltip } from '../components/truncated';
 import { useViewShown } from '../components/view-visibility';
 import { ariaBool } from '../lib/aria';
 import { createSubmission, DONE, refused } from '../lib/submission';
-import { formatGigabytes } from './BoxSettings';
+import { formatGigabytes } from './SnapshotSettings';
 
 const DESCRIPTION =
   'Download every box and snapshot as a disk image, and your account as a file, to move them anywhere. Start it while your plan runs: when a plan ends, its boxes and snapshots are deleted.';

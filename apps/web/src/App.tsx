@@ -181,6 +181,20 @@ const App: Component = () => {
                 secretProfiles={controller.secretProfiles}
                 billing={controller.billing}
                 devices={controller.devices()}
+                connectingDeviceId={
+                  controller.isConnecting() ? controller.selectedDeviceId() : null
+                }
+                removingDeviceId={
+                  controller.deviceOperation()?.kind === 'remove'
+                    ? (controller.deviceOperation()?.deviceId ?? null)
+                    : null
+                }
+                boxesSheet={controller.boxesSheet()}
+                onBoxesSheetHandled={controller.onBoxesSheetHandled}
+                onConnectDevice={(device) => void controller.onDeviceSelected(device)}
+                onStartDevice={controller.onStartDevice}
+                onRemoveDevice={controller.onDeviceRemove}
+                onOpenCreateBox={controller.onOpenCreateBox}
                 keysActive={controller.isSettings()}
                 tab={controller.settingsTab()}
                 tabs={SETTINGS_TABS}
@@ -262,7 +276,7 @@ const App: Component = () => {
         secretProfiles={controller.secretProfiles}
         connections={controller.connections}
         onOpenBilling={() => controller.onOpenSettings('billing')}
-        onOpenConnections={() => controller.onOpenSettings('boxes')}
+        onOpenConnections={controller.onOpenConnections}
         onRename={controller.onDeviceRename}
         telemetryChoicePending={controller.telemetryChoicePending()}
         telemetryChoiceFailed={controller.telemetryChoiceFailed()}

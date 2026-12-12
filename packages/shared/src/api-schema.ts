@@ -581,7 +581,7 @@ export const BoxSnapshot = Type.Object(
     size: BoxSize,
     /** Its stored stream's length, measured at save and counted against the allowance. */
     bytes: Timestamp,
-    /** The name of the box it was taken from, as it was then. */
+    /** The id of the box it was taken from: its name when it was made. */
     sourceBox: Text(1, 63),
     createdAt: Timestamp,
     /** Whether the box host has copied it off the host yet. */
@@ -609,9 +609,12 @@ export const SnapshotAllowance = Type.Object(
 
 export type SnapshotAllowance = Static<typeof SnapshotAllowance>;
 
-/** One of the account's boxes, which a snapshot can be saved from. */
+/**
+ * One of the account's boxes, which a snapshot can be saved from: the device
+ * it appears as, and the id its snapshots name as their source.
+ */
 export const SnapshotSourceBox = Type.Object(
-  { deviceId: Id, name: Text(1, 64) },
+  { deviceId: Id, boxId: Text(1, 63) },
   { additionalProperties: false },
 );
 

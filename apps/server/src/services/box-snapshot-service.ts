@@ -268,10 +268,10 @@ export function createBoxSnapshotService(
         try: () =>
           db
             .selectFrom('daemons')
-            .select(['id', 'name'])
+            .select(['id', 'box_id'])
             .where('user_id', '=', userId)
             .where('box_id', 'is not', null)
-            .orderBy('name', 'asc')
+            .orderBy('box_id', 'asc')
             .execute(),
         catch: infrastructureError('box-snapshots', 'list-boxes'),
       });
@@ -282,7 +282,7 @@ export function createBoxSnapshotService(
         allowance: yield* allowanceOf(userId, counted(held)),
         // `daemons.id` is the primary key; the generated type leaves it nullable.
         boxes: boxes.flatMap((box) =>
-          box.id === null ? [] : [{ deviceId: box.id, name: box.name }],
+          box.id === null || box.box_id === null ? [] : [{ deviceId: box.id, boxId: box.box_id }],
         ),
       };
     }),
