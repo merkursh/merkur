@@ -152,7 +152,7 @@ const TerminalSettings: Component<Props> = (props) => {
                 name="terminal-font-family"
                 selected={props.terminalAppearance.fontFamilyId === id}
                 onSelect={() => props.onTerminalFontFamilyChange(id as TerminalFontFamilyId)}
-                padded
+                layout="padded"
               >
                 <span
                   class={[

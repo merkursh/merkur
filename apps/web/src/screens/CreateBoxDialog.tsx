@@ -1,5 +1,6 @@
 import {
   type BillingResponse,
+  BOX_SIZE_HALF_POOLS,
   BOX_SIZE_ORDER,
   BOX_SIZE_SPECS,
   type BoxSize,
@@ -9,6 +10,7 @@ import {
 import {
   type Component,
   createEffect,
+  createMemo,
   createSignal,
   For,
   Loading,
@@ -25,13 +27,18 @@ import {
   createConnectedProviders,
   PROVIDER_NAME,
 } from '../app/connections';
+import type { SnapshotStart } from '../app/navigation';
 import { createSecretProfiles, type SecretProfilesSource } from '../app/secret-profiles';
 import BusyLabel from '../components/BusyLabel';
 import ChoiceTile from '../components/ChoiceTile';
 import MessageSlot from '../components/MessageSlot';
 import { OVERLAY_AUTOFOCUS_ATTRIBUTE, type OverlayControls } from '../components/overlay-controls';
+import { createSteel } from '../components/steel';
+import { tooltip } from '../components/tooltip';
+import { truncatedTooltip } from '../components/truncated';
 import { ariaBool } from '../lib/aria';
 import { createSubmission, DONE, refused } from '../lib/submission';
+import { area, type Box, inRackOrder, laidOut } from './box-rack';
 
 /**
  * Creates a box, which becomes its own machine in the device list.
@@ -40,8 +47,10 @@ import { createSubmission, DONE, refused } from '../lib/submission';
  * plan the dialog says so and points at the plans instead of the form. The
  * plan is null while its answer is on its way; the form is up from the first
  * frame, read-only and saying it is checking, rather than a smaller notice the
- * form then replaced at a different size. A box bigger than the room left is
- * offered with the pools it needs, priced on the button that buys them.
+ * form then replaced at a different size. Under the sizes a small titanium rack
+ * shows the account's boxes and where the new one goes; a box bigger than the
+ * room left adds the pools it needs, ringed in the rack and priced on the
+ * button that buys them.
  *
  * The password is required because a box runs its own Merkur daemon, and a
  * daemon can only be authorized by the user root key — which is derived from
@@ -50,6 +59,10 @@ import { createSubmission, DONE, refused } from '../lib/submission';
  */
 
 interface Props {
+  /** The snapshot chosen before the dialog opened, or null for the clean image. */
+  readonly from: SnapshotStart | null;
+  /** The account's boxes, which the rack lays out beside the new one. */
+  readonly boxes: readonly Box[];
   billing: BillingSource;
   controls: OverlayControls;
   onCreate(
@@ -78,8 +91,7 @@ const BOX_SIZE_LABEL: Readonly<Record<BoxSize, string>> = {
 const BOX_NAME_PATTERN = /^[a-z][a-z0-9-]{0,62}$/;
 
 const DESCRIPTION_ID = 'create-box-description';
-const SIZE_REASON_ID = 'create-box-size-reason';
-const POOL_ROOM_ID = 'create-box-pool-room';
+const NAME_ID = 'create-box-name';
 const ERROR_ID = 'create-box-error';
 
 const FORM_DESCRIPTION =
@@ -91,6 +103,32 @@ const CREATE_FAILED_ERROR =
   'Could not create the box. The name may be taken, the host at capacity, or the password wrong.';
 const POOLS_REFUSED_ERROR = 'The payment for the pools did not go through, so no box was made.';
 const POOLS_FAILED_ERROR = 'Could not add the pools. Nothing was charged; try again.';
+
+const FITS = 'Fits in the room your pools have.';
+const NO_LIMIT = 'This account has no pool limit.';
+const BILLED_NOW = 'a month incl. VAT, charged now for what is left of this billing period.';
+/** The cost line's longest sentences, whose height it keeps whichever one it says. */
+const COST_RESERVE = [1, 2].map(
+  (count) => `Needs ${morePools(count)}: $${MONTHLY_USD.pool * count} ${BILLED_NOW}`,
+);
+
+function morePools(count: number): string {
+  return count === 1 ? 'one more pool' : `${count} more pools`;
+}
+
+const rank = (size: BoxSize): number => BOX_SIZE_ORDER.indexOf(size);
+
+/**
+ * The size the dialog offers first: Standard, the size most boxes are, unless
+ * the start needs a Large, or the room left holds a Small and not a Standard.
+ * It never starts on a size that costs a pool when one that does not is there
+ * to choose.
+ */
+function defaultSize(view: BillingResponse | null, smallest: BoxSize): BoxSize {
+  if (smallest === 'large') return 'large';
+  const onlySmallFits = poolsToAdd(view, 'standard') > 0 && poolsToAdd(view, 'small') === 0;
+  return smallest === 'small' && onlySmallFits ? 'small' : 'standard';
+}
 
 const ADJECTIVES = [
   'amber',
@@ -166,6 +204,8 @@ const CreateBoxDialog: Component<Props> = (props) => {
       <Match when={holdsPools(billing.view())}>
         <CreateBoxForm
           checking={billing.view() === null}
+          from={props.from}
+          boxes={props.boxes}
           billing={billing}
           controls={props.controls}
           onCreate={props.onCreate}
@@ -249,6 +289,8 @@ const UltraNotice: Component<{
 const CreateBoxForm: Component<{
   /** The plan's answer is still on its way: read-only, and the description says so. */
   readonly checking: boolean;
+  readonly from: SnapshotStart | null;
+  readonly boxes: readonly Box[];
   readonly billing: Billing;
   readonly controls: OverlayControls;
   onCreate(
@@ -265,22 +307,27 @@ const CreateBoxForm: Component<{
 }> = (props) => {
   let nameInputEl!: HTMLInputElement;
   let passwordInputEl!: HTMLInputElement;
-  // Standard is one pool, the size most boxes are.
-  const [size, setSize] = createSignal<BoxSize>('standard');
+  /** Prefilled so creating a box is one field plus the password. */
+  const [name, setName] = createSignal(suggestBoxName());
   const snapshots = createBoxSnapshots(() => props.snapshots);
+  /** Only a snapshot copied off its host can start a box. */
+  const stored = () => snapshots.list().snapshots.filter((snapshot) => snapshot.stored);
   /** The snapshot to start from, or null for the clean image. */
-  const [startFrom, setStartFrom] = createSignal<string | null>(null);
+  const [startFrom, setStartFrom] = createSignal<SnapshotStart | null>(() => props.from);
   const secrets = createSecretProfiles(() => props.secrets);
   /** The secret profile the box receives once it links, or null for none. */
   const [secretProfile, setSecretProfile] = createSignal<string | null>(null);
-  /** The smallest size the chosen start allows: a snapshot needs its own size or larger. */
-  const smallest = (): BoxSize => {
-    const chosen = startFrom();
-    if (chosen === null) return 'small';
-    return snapshots.list().snapshots.find((snapshot) => snapshot.id === chosen)?.size ?? 'small';
+  /** The size picked, or null until one is: the offered size follows the room until then. */
+  const [picked, setPicked] = createSignal<BoxSize | null>(null);
+  /** A snapshot restores only into its own size or a larger one. */
+  const smallest = (): BoxSize => startFrom()?.size ?? 'small';
+  const tooSmall = (choice: BoxSize): boolean => rank(choice) < rank(smallest());
+  const size = (): BoxSize => {
+    const choice = picked();
+    return choice !== null && !tooSmall(choice)
+      ? choice
+      : defaultSize(props.billing.view(), smallest());
   };
-  const tooSmall = (choice: BoxSize): boolean =>
-    BOX_SIZE_ORDER.indexOf(choice) < BOX_SIZE_ORDER.indexOf(smallest());
   const poolsNeeded = (): number => poolsToAdd(props.billing.view(), size());
   const create = createSubmission(
     async (
@@ -310,11 +357,7 @@ const CreateBoxForm: Component<{
   const nameInvalid = (): boolean => error() === BOX_NAME_ERROR;
   const passwordInvalid = (): boolean => error() === PASSWORD_REQUIRED_ERROR;
 
-  onSettled(() => {
-    // Prefilled so creating a box is one field plus the password.
-    nameInputEl.value = suggestBoxName();
-    claimFocus(passwordInputEl);
-  });
+  onSettled(() => claimFocus(passwordInputEl));
 
   // A dialog busy with its request holds off being dismissed.
   createEffect(pending, (busy) => {
@@ -329,7 +372,7 @@ const CreateBoxForm: Component<{
   function submit(event: SubmitEvent): void {
     event.preventDefault();
     if (locked()) return;
-    const boxId = nameInputEl.value.trim();
+    const boxId = name().trim();
     const password = passwordInputEl.value;
     if (!BOX_NAME_PATTERN.test(boxId)) {
       refuse(BOX_NAME_ERROR, nameInputEl);
@@ -343,7 +386,7 @@ const CreateBoxForm: Component<{
     // wipes the derived root bytes on every exit.
     passwordInputEl.value = '';
     void create
-      .submit(boxId, size(), startFrom(), secretProfile(), password, poolsNeeded())
+      .submit(boxId, size(), startFrom()?.id ?? null, secretProfile(), password, poolsNeeded())
       .then((answer) => {
         if (answer.kind === 'done') props.controls.dismiss();
         else passwordInputEl.focus();
@@ -351,7 +394,7 @@ const CreateBoxForm: Component<{
   }
 
   return (
-    <form class="dialog" aria-busy={ariaBool(props.checking)} onSubmit={submit}>
+    <form class="dialog gap-4" aria-busy={ariaBool(props.checking)} onSubmit={submit}>
       <div class="flex flex-col gap-[5px]">
         <h2
           id="create-box-title"
@@ -379,49 +422,160 @@ const CreateBoxForm: Component<{
         </MessageSlot>
       </div>
 
-      <label class="field-label">
-        <span class="field-cap">Name</span>
-        <input
-          ref={nameInputEl}
-          readonly={locked()}
-          aria-disabled={ariaBool(pending())}
-          aria-invalid={nameInvalid() ? 'true' : undefined}
-          aria-describedby={nameInvalid() ? ERROR_ID : undefined}
-          autocomplete="off"
-          autocapitalize="off"
-          spellcheck={false}
-          class="field font-mono"
-          placeholder="quiet-harbor"
-        />
-      </label>
-      <Loading fallback={null}>
-        <Show when={snapshots.list().snapshots.length > 0}>
-          <OptionalChoice
-            label="Start from"
-            none="Clean image"
-            busy={pending()}
-            options={snapshots.list().snapshots.map((snapshot) => ({
-              value: snapshot.id,
-              label: `${snapshot.name} (${BOX_SIZE_LABEL[snapshot.size]})`,
-            }))}
-            onChoose={(value) => {
-              if (locked()) return;
-              setStartFrom(value);
-              // A snapshot restores only into its own size or a larger one.
-              // Read from the pick itself: Solid 2 batches the write above.
-              const needed = snapshots
-                .list()
-                .snapshots.find((snapshot) => snapshot.id === value)?.size;
-              if (
-                needed !== undefined &&
-                BOX_SIZE_ORDER.indexOf(size()) < BOX_SIZE_ORDER.indexOf(needed)
-              ) {
-                setSize(needed);
-              }
-            }}
+      <div class="field-label">
+        <label for={NAME_ID} class="field-cap">
+          Name
+        </label>
+        <span class="relative block">
+          <input
+            ref={nameInputEl}
+            id={NAME_ID}
+            value={name()}
+            onInput={(event) => setName(event.currentTarget.value)}
+            readonly={locked()}
+            aria-disabled={ariaBool(pending())}
+            aria-invalid={nameInvalid() ? 'true' : undefined}
+            aria-describedby={nameInvalid() ? ERROR_ID : undefined}
+            autocomplete="off"
+            autocapitalize="off"
+            spellcheck={false}
+            maxlength={63}
+            class="field pr-10 font-mono"
           />
+          <span class="absolute inset-y-0 right-0 grid w-9 place-items-center">
+            <button
+              ref={tooltip(() => 'Suggest another name')}
+              type="button"
+              class="btn-icon h-7 w-7 border-transparent"
+              aria-label="Suggest another name"
+              aria-disabled={ariaBool(locked())}
+              onClick={() => {
+                if (!locked()) setName(suggestBoxName());
+              }}
+            >
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 16 16"
+                class="h-[15px] w-[15px]"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.5"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.5v3h-3" />
+              </svg>
+            </button>
+          </span>
+        </span>
+      </div>
+
+      <Loading fallback={null}>
+        <Show when={stored().length > 0}>
+          <fieldset class="m-0 flex min-w-0 flex-col gap-[6px] border-0 p-0">
+            <legend id="create-box-from" class="field-cap p-0 pb-[6px]">
+              Start from
+            </legend>
+            {/* ui-allow composite: native radios sharing a name rove by themselves. */}
+            <div
+              role="radiogroup"
+              aria-labelledby="create-box-from"
+              class="flex flex-wrap gap-x-[6px] gap-y-2"
+            >
+              <ChoiceTile
+                name="create-box-from"
+                layout="chip"
+                selected={startFrom() === null}
+                onSelect={() => {
+                  if (!locked()) setStartFrom(null);
+                }}
+              >
+                <span class={startFrom() === null ? 'text-ink' : 'text-body'}>Clean image</span>
+              </ChoiceTile>
+              <For each={stored()}>
+                {(snapshot) => (
+                  <ChoiceTile
+                    name="create-box-from"
+                    layout="chip"
+                    selected={startFrom()?.id === snapshot.id}
+                    onSelect={() => {
+                      if (!locked()) setStartFrom({ id: snapshot.id, size: snapshot.size });
+                    }}
+                  >
+                    <span
+                      ref={truncatedTooltip(() => snapshot.name)}
+                      class={[
+                        'max-w-[168px] truncate',
+                        startFrom()?.id === snapshot.id ? 'text-ink' : 'text-body',
+                      ]}
+                    >
+                      {snapshot.name}
+                    </span>
+                    <span class="font-mono text-[11px] text-meta">
+                      {BOX_SIZE_LABEL[snapshot.size]}
+                    </span>
+                  </ChoiceTile>
+                )}
+              </For>
+            </div>
+          </fieldset>
         </Show>
       </Loading>
+
+      <fieldset class="m-0 flex min-w-0 flex-col gap-2 border-0 p-0">
+        <legend id="create-box-size" class="field-cap p-0 pb-[6px]">
+          Size
+        </legend>
+        {/* ui-allow composite: native radios sharing a name rove by themselves. */}
+        <div role="radiogroup" aria-labelledby="create-box-size" class="grid grid-cols-3 gap-2">
+          <For each={BOX_SIZE_ORDER}>
+            {(choice) => (
+              <ChoiceTile
+                name="create-box-size"
+                layout="padded"
+                selected={size() === choice}
+                unavailable={tooSmall(choice)}
+                describedBy={tooSmall(choice) ? `create-box-size-${choice}-reason` : undefined}
+                onSelect={() => {
+                  if (!locked() && !tooSmall(choice)) setPicked(choice);
+                }}
+              >
+                <Footprint halves={BOX_SIZE_HALF_POOLS[choice]} lit={size() === choice} />
+                <span
+                  class={[
+                    'block pt-[9px] text-[13px] font-medium leading-5',
+                    { 'text-ink': size() === choice, 'text-meta': size() !== choice },
+                  ]}
+                >
+                  {BOX_SIZE_LABEL[choice]}
+                </span>
+                {/* A size too small for the snapshot says so where its spec was. */}
+                <span class="swap pt-[2px] text-[11px] leading-[1.45] text-meta">
+                  <span data-on={!tooSmall(choice)} class="font-mono tabular-nums">
+                    {BOX_SIZE_SPECS[choice].vcpus} vCPU
+                    <br />
+                    {BOX_SIZE_SPECS[choice].memoryGiB} GB
+                  </span>
+                  <span id={`create-box-size-${choice}-reason`} data-on={tooSmall(choice)}>
+                    Too small for
+                    <br />
+                    the snapshot
+                  </span>
+                </span>
+              </ChoiceTile>
+            )}
+          </For>
+        </div>
+        <RoomPreview
+          pools={props.billing.view()?.pools.total ?? null}
+          adding={poolsNeeded()}
+          boxes={props.boxes}
+          size={size()}
+          name={name().trim()}
+        />
+        <CostLine view={props.billing.view()} needed={poolsNeeded()} />
+      </fieldset>
+
       <Loading fallback={null}>
         <Show when={secrets.view().profiles.length > 0}>
           <OptionalChoice
@@ -447,48 +601,6 @@ const CreateBoxForm: Component<{
           }}
         />
       </Loading>
-
-      <fieldset class="m-0 flex min-w-0 flex-col gap-[6px] border-0 p-0">
-        <legend id="create-box-size" class="field-cap p-0">
-          Size
-        </legend>
-        {/* ui-allow composite: native radios sharing a name rove by themselves. */}
-        <div role="radiogroup" aria-labelledby="create-box-size" class="grid grid-cols-3 gap-2">
-          <For each={BOX_SIZE_ORDER}>
-            {(choice) => (
-              <ChoiceTile
-                name="create-box-size"
-                selected={size() === choice}
-                unavailable={tooSmall(choice)}
-                describedBy={tooSmall(choice) ? SIZE_REASON_ID : undefined}
-                onSelect={() => {
-                  if (!locked() && !tooSmall(choice)) setSize(choice);
-                }}
-                padded
-              >
-                <span
-                  class={[
-                    'block text-[13px] font-medium leading-5',
-                    { 'text-ink': size() === choice, 'text-meta': size() !== choice },
-                  ]}
-                >
-                  {BOX_SIZE_LABEL[choice]}
-                </span>
-                <span class="block pt-[2px] font-mono text-[11px] tabular-nums text-meta">
-                  {BOX_SIZE_SPECS[choice].vcpus} vCPU · {BOX_SIZE_SPECS[choice].memoryGiB} GB
-                </span>
-              </ChoiceTile>
-            )}
-          </For>
-        </div>
-        <Show when={smallest() !== 'small'}>
-          <p id={SIZE_REASON_ID} class="text-[11.5px] leading-[1.5] text-meta">
-            This snapshot was taken from a {BOX_SIZE_LABEL[smallest()]} box, so it starts a{' '}
-            {BOX_SIZE_LABEL[smallest()]} box or larger.
-          </p>
-        </Show>
-        <PoolRoom view={props.billing.view()} size={size()} needed={poolsNeeded()} />
-      </fieldset>
 
       <label class="field-label">
         <span class="field-cap">Merkur password</span>
@@ -527,7 +639,7 @@ const CreateBoxForm: Component<{
         >
           <BusyLabel
             busy={pending()}
-            idle={poolsNeeded() > 0 ? `Add ${pools(poolsNeeded())} and create` : 'Create box'}
+            idle={createLabel(poolsNeeded())}
             pending="Creating…"
             spinnerClass="h-3 w-3"
             onFill
@@ -540,41 +652,134 @@ const CreateBoxForm: Component<{
 
 export default CreateBoxDialog;
 
-function pools(count: number): string {
-  return count === 1 ? '1 pool' : `${count} pools`;
+function createLabel(poolsNeeded: number): string {
+  if (poolsNeeded === 0) return 'Create box';
+  return poolsNeeded === 1 ? 'Add a pool and create' : `Add ${poolsNeeded} pools and create`;
 }
 
+/** A size's footprint: one pip per half pool it takes, lit in the accent when chosen. */
+const Footprint: Component<{ readonly halves: number; readonly lit: boolean }> = (props) => (
+  <span aria-hidden="true" class="flex gap-[2px]">
+    <For each={Array.from({ length: props.halves }, (_, index) => index)}>
+      {() => (
+        <i
+          class={[
+            'block h-[6px] w-[9px] rounded-[1.5px] transition-[background-color] duration-tint motion-reduce:transition-none',
+            props.lit ? 'bg-ringaccent' : 'bg-line3',
+          ]}
+        />
+      )}
+    </For>
+  </span>
+);
+
+/** The id the new box carries in the rack, which no box has. */
+const NEW_BOX_ID = '';
+
 /**
- * The room the account's pools have, under the sizes: how much is used, or
- * what a size that does not fit adds to the bill. Nothing for an operator, or
- * before the plan's answer lands.
+ * The rack once the new box is in it: the account's boxes dimmed where
+ * Settings → Boxes lays them, the new one a ghost after them wearing the
+ * typed name, in the room left or the pool it adds. An added pool is ringed
+ * in the accent: the whole recess of a Large box that reaches into one,
+ * since a seam through the box would read as two. An operator account's rack
+ * is as long as its boxes.
  */
-const PoolRoom: Component<{
-  readonly view: BillingResponse | null;
+function roomLayout(pools: number | null, adding: number, boxes: readonly Box[], size: BoxSize) {
+  const newBox = { id: NEW_BOX_ID, name: '', box: size };
+  const { plates, trays } = laidOut([...inRackOrder(boxes), newBox], (filled) =>
+    Math.max(pools === null ? 0 : pools + adding, Math.ceil(filled / 2)),
+  );
+  return {
+    plates,
+    trays: trays.map((tray) => ({
+      ...tray,
+      added: pools !== null && tray.row + tray.rows > pools,
+    })),
+  };
+}
+
+/** Where the new box goes: decoration beside the cost line, which says the same in words. */
+const RoomPreview: Component<{
+  readonly pools: number | null;
+  readonly adding: number;
+  readonly boxes: readonly Box[];
   readonly size: BoxSize;
-  readonly needed: number;
-}> = (props) => (
-  <Show when={props.view !== null && props.view.pools.total !== null ? props.view : undefined}>
-    {(view) => (
-      <p id={POOL_ROOM_ID} class="text-[11.5px] leading-[1.5] text-meta">
-        <Show
-          when={props.needed > 0}
-          fallback={
-            <>
-              {view().pools.used} of {view().pools.total}{' '}
-              {view().pools.total === 1 ? 'pool' : 'pools'} in use.
-            </>
-          }
-        >
-          A {BOX_SIZE_LABEL[props.size]} box needs{' '}
-          {props.needed === 1 ? 'one more pool' : `${props.needed} more pools`}: $
-          {MONTHLY_USD.pool * props.needed} a month incl. VAT, charged now for what is left of this
-          billing period.
+  readonly name: string;
+}> = (props) => {
+  const steel = createSteel(() => ({ material: 'titanium', radius: 12 }));
+  const layout = createMemo(() => roomLayout(props.pools, props.adding, props.boxes, props.size));
+  return (
+    <div
+      ref={steel.host}
+      aria-hidden="true"
+      class="steel steel-titanium mt-1 rounded-[12px] px-[10px] py-[10px]"
+    >
+      <canvas ref={steel.canvas} class="steel-canvas" />
+      <div class="grid grid-cols-2 gap-[5px] [grid-auto-rows:34px]">
+        <For each={layout().trays} keyed={false}>
+          {(tray) => (
+            <i
+              data-sk="well"
+              data-c={tray().added ? 'acc' : undefined}
+              class="block rounded-[7px]"
+              style={area(tray())}
+            />
+          )}
+        </For>
+        <For each={layout().plates} keyed={(plate) => plate.item.id}>
+          {(plate) => {
+            const isNew = () => plate().item.id === NEW_BOX_ID;
+            const label = () => (isNew() ? props.name || 'new box' : plate().item.name);
+            return (
+              <span
+                data-sk={isNew() ? 'ghost' : 'plate'}
+                data-dim={isNew() ? undefined : ''}
+                class="m-[3px] flex min-w-0 items-center rounded-[5px] px-2"
+                style={area(plate())}
+              >
+                <span
+                  ref={truncatedTooltip(label)}
+                  class={[
+                    'truncate font-mono text-[11px]',
+                    isNew() ? 'text-accentink' : 'steel-meta',
+                  ]}
+                >
+                  {label()}
+                </span>
+              </span>
+            );
+          }}
+        </For>
+      </div>
+    </div>
+  );
+};
+
+/**
+ * What the chosen size costs: nothing when it fits the room the pools have,
+ * or the pools it adds and what they are billed. It keeps the height of its
+ * longest sentence, so the fields under it never move.
+ */
+const CostLine: Component<{ readonly view: BillingResponse | null; readonly needed: number }> = (
+  props,
+) => {
+  const text = () => {
+    if (props.view === null) return '';
+    if (props.view.pools.total === null) return NO_LIMIT;
+    return props.needed === 0 ? FITS : null;
+  };
+  return (
+    <div class="swap text-[12px] leading-[1.5] text-meta">
+      <p data-on aria-live="polite">
+        <Show when={text() === null} fallback={text()}>
+          Needs <b class="font-medium text-accentink">{morePools(props.needed)}</b>: $
+          {MONTHLY_USD.pool * props.needed} {BILLED_NOW}
         </Show>
       </p>
-    )}
-  </Show>
-);
+      <For each={COST_RESERVE}>{(sentence) => <p aria-hidden="true">{sentence}</p>}</For>
+    </div>
+  );
+};
 
 /**
  * The AI subscriptions the new box runs on, once it links: one quiet line

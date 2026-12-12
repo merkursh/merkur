@@ -2,11 +2,13 @@ import type { BoxSize, BoxSnapshot } from '@merkur/shared/api-schema';
 import { type Component, createSignal, Errored, For, flush, Loading, Show } from 'solid-js';
 
 import type { BoxSnapshots } from '../app/box-snapshots';
+import type { SnapshotStart } from '../app/navigation';
 import HoldButton from '../components/HoldButton';
 import MessageSlot from '../components/MessageSlot';
 import RowChevron from '../components/RowChevron';
 import { SkeletonSection } from '../components/SettingsSkeleton';
 import { truncatedTooltip } from '../components/truncated';
+import { ariaBool } from '../lib/aria';
 import { DONE, refused } from '../lib/submission';
 
 /** The name rule the server enforces: letters, digits, spaces, `.`, `_`, `-`; no edge spaces. */
@@ -81,12 +83,14 @@ export function allowanceText(allowance: Allowance): string {
 
 interface Props {
   readonly snapshots: BoxSnapshots;
+  /** Opens New box starting from a snapshot. */
+  onNewBox(snapshot: SnapshotStart): void;
 }
 
 /**
  * Settings → Boxes, its Snapshots sheet: what the pools allow and every
- * snapshot kept, each renamed or deleted in place. A box saves one from its
- * own panel.
+ * snapshot kept, each started as a new box, or renamed or deleted in place. A
+ * box saves one from its own panel.
  */
 const SnapshotSettings: Component<Props> = (props) => {
   const [error, setError] = createSignal('');
@@ -134,6 +138,7 @@ const SnapshotSettings: Component<Props> = (props) => {
                 {(snapshot) => (
                   <SnapshotRow
                     snapshot={snapshot}
+                    onNewBox={() => props.onNewBox(snapshot)}
                     onRename={async (name) => {
                       setError('');
                       if (!(await props.snapshots.rename(snapshot.id, name))) {
@@ -159,6 +164,7 @@ const SnapshotSettings: Component<Props> = (props) => {
 
 const SnapshotRow: Component<{
   readonly snapshot: BoxSnapshot;
+  onNewBox(): void;
   onRename(name: string): void;
   onRemove(): void;
 }> = (props) => {
@@ -190,6 +196,7 @@ const SnapshotRow: Component<{
     const { expiresAt } = props.snapshot;
     return expiresAt === null ? '' : ` · removed ${shortDay(expiresAt)}`;
   };
+  const captionId = (): string => `box-snapshot-${props.snapshot.id}-caption`;
   const caption = (): string =>
     props.snapshot.stored
       ? `${formatGigabytes(props.snapshot.bytes)} · ${SIZE_LABEL[props.snapshot.size]} · ${props.snapshot.sourceBox} · ${shortDay(props.snapshot.createdAt)}${removal()}`
@@ -199,26 +206,42 @@ const SnapshotRow: Component<{
     <Show
       when={editing()}
       fallback={
-        <button
-          ref={rowEl}
-          type="button"
-          class="pref-row pref-press"
-          aria-label={`Rename or delete ${props.snapshot.name}`}
-          onClick={() => setEditing(true)}
-        >
+        <div class="pref-row gap-1">
           <span class="min-w-0 flex-1">
             <span ref={truncatedTooltip(() => props.snapshot.name)} class="pref-name truncate">
               {props.snapshot.name}
             </span>
             <span
+              id={captionId()}
               ref={truncatedTooltip(caption)}
               class="pref-sub truncate font-mono text-[11.5px] tabular-nums"
             >
               {caption()}
             </span>
           </span>
-          <RowChevron />
-        </button>
+          {/* A snapshot still copying off its host cannot start a box yet; its caption says so. */}
+          <button
+            type="button"
+            class="btn-ghost btn-sm shrink-0"
+            aria-label={`New box from ${props.snapshot.name}`}
+            aria-disabled={ariaBool(!props.snapshot.stored)}
+            aria-describedby={props.snapshot.stored ? undefined : captionId()}
+            onClick={() => {
+              if (props.snapshot.stored) props.onNewBox();
+            }}
+          >
+            New box
+          </button>
+          <button
+            ref={rowEl}
+            type="button"
+            class="btn-icon border-transparent"
+            aria-label={`Rename or delete ${props.snapshot.name}`}
+            onClick={() => setEditing(true)}
+          >
+            <RowChevron />
+          </button>
+        </div>
       }
     >
       <form

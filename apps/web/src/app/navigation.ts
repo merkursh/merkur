@@ -1,4 +1,4 @@
-import type { SessionFeature } from '@merkur/shared/api-schema';
+import type { BoxSize, SessionFeature } from '@merkur/shared/api-schema';
 import { type Accessor, createSignal } from 'solid-js';
 
 /**
@@ -57,6 +57,12 @@ export type Route =
 
 export type ConnectionStatus = 'idle' | 'connecting' | 'signaling' | 'connected' | 'disconnected';
 
+/** The snapshot a new box starts from: its size is the smallest the box can be. */
+export interface SnapshotStart {
+  readonly id: string;
+  readonly size: BoxSize;
+}
+
 /**
  * Modal surfaces, stacked over whatever route is showing.
  *
@@ -67,7 +73,8 @@ export type ConnectionStatus = 'idle' | 'connecting' | 'signaling' | 'connected'
  */
 export type Overlay =
   | { readonly k: 'rename-device'; readonly deviceId: string }
-  | { readonly k: 'create-box' }
+  /** `from`: the snapshot the box starts from, when one was chosen before the dialog. */
+  | { readonly k: 'create-box'; readonly from: SnapshotStart | null }
   /** `code` is set when the dialog was opened from a `/link#<code>` address. */
   | { readonly k: 'link-approval'; readonly code: string | null }
   | { readonly k: 'command-palette' }

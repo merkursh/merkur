@@ -1,4 +1,3 @@
-import { TRAVEL_EASE } from '@merkur/quicksilver/motion';
 import { Portal } from '@solidjs/web';
 import { animate } from 'motion';
 import {
@@ -18,8 +17,8 @@ import { isTopModal, type ModalHandle, openModal } from '../lib/modal-stack';
 import {
   fadeTransition,
   hintMotion,
-  motionDuration,
   SHEET_SPRING,
+  sheetExit,
   springTransition,
 } from '../lib/motion';
 import { claimPress } from '../lib/press-claim';
@@ -36,14 +35,6 @@ import { claimPress } from '../lib/press-claim';
 
 /** The scrim is solid well before the sheet has landed. */
 const SCRIM_FADE_S = 0.2;
-
-/**
- * The way out is a tween, not the spring. A bounce-free spring spends as long
- * again settling as it took to look finished, and this exit is what hands the
- * screen back: the sheet unmounts when it ends, and until then its scrim still
- * takes every press. It has to end when it looks finished.
- */
-const EXIT_S = 0.3;
 
 /** A release moving down faster than this dismisses, however short the drag. */
 const FLICK_PX_PER_MS = 0.5;
@@ -193,7 +184,7 @@ const SheetLayer: Component<LayerProps> = (props) => {
       ) {
         previouslyFocused.focus();
       }
-      const exit = { duration: motionDuration(EXIT_S), ease: TRAVEL_EASE };
+      const exit = sheetExit();
       const scrimExit = animate(scrimEl, { opacity: 0 }, exit);
       const panelExit = animate(panelEl, { y: travel }, exit);
       scrimMotion = scrimExit;

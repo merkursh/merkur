@@ -143,6 +143,7 @@ import {
   type Overlay,
   type Route,
   type SettingsTab,
+  type SnapshotStart,
 } from './navigation';
 import { createNotificationDestination } from './notification-destination';
 import {
@@ -306,6 +307,8 @@ export interface AppController {
   onGoToDevices(): void;
   onOpenCommandPalette(): void;
   onOpenCreateBox(): void;
+  /** Opens New box starting from a snapshot. */
+  onOpenCreateBoxFrom(snapshot: SnapshotStart): void;
   onOpenKeyboardHelp(): void;
   onOpenRename(device: Device): void;
   onOpenLinkApproval(): void;
@@ -1166,7 +1169,10 @@ export function createAppController(): AppController {
       nav.pushOverlay({ k: 'command-palette' });
     },
     onOpenCreateBox() {
-      nav.pushOverlay({ k: 'create-box' });
+      nav.pushOverlay({ k: 'create-box', from: null });
+    },
+    onOpenCreateBoxFrom(snapshot) {
+      nav.pushOverlay({ k: 'create-box', from: { id: snapshot.id, size: snapshot.size } });
     },
     onOpenKeyboardHelp() {
       nav.pushOverlay({ k: 'keyboard-help' });

@@ -16,7 +16,7 @@ import type { BoxSnapshotsSource } from '../app/box-snapshots';
 import type { BrowserSessionsSource } from '../app/browser-sessions';
 import type { ConnectionsSource } from '../app/connections';
 import type { TelemetryConsentState } from '../app/createAppController';
-import type { BoxesSheet, SettingsTab } from '../app/navigation';
+import type { BoxesSheet, SettingsTab, SnapshotStart } from '../app/navigation';
 import type { SecretProfilesSource } from '../app/secret-profiles';
 import { createKeybinds } from '../hooks/createKeybinds';
 import { ariaBool } from '../lib/aria';
@@ -37,7 +37,8 @@ import {
 } from '../terminal/virtual-keyboard';
 import AccountSettings from './AccountSettings';
 import BillingSettings from './BillingSettings';
-import BoxesSettings, { type Box, isBox } from './BoxesSettings';
+import BoxesSettings from './BoxesSettings';
+import { type Box, isBox } from './box-rack';
 import KeyboardPreferencesEditor from './KeyboardPreferencesEditor';
 import SessionSettings from './SessionSettings';
 import TerminalSettings from './TerminalSettings';
@@ -71,6 +72,7 @@ interface Props {
   onStartDevice(deviceId: string): Promise<boolean>;
   onRemoveDevice(device: Device): Promise<void>;
   onOpenCreateBox(): void;
+  onOpenCreateBoxFrom(snapshot: SnapshotStart): void;
   /** Whether this screen's route is the one on show, so its keys are live. */
   readonly keysActive: boolean;
   readonly tab: SettingsTab;
@@ -370,6 +372,7 @@ const SettingsScreen: Component<Props> = (props) => {
               onRequestHandled={props.onBoxesSheetHandled}
               onOpenBilling={() => props.onTabChange('billing')}
               onCreateBox={props.onOpenCreateBox}
+              onCreateBoxFrom={props.onOpenCreateBoxFrom}
               onConnect={(box: Box) => props.onConnectDevice(box)}
               onStart={props.onStartDevice}
               onRemove={(box: Box) => props.onRemoveDevice(box)}

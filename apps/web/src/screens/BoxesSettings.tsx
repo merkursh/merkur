@@ -1,7 +1,5 @@
-import type { Device } from '@merkur/shared';
 import {
   type BillingResponse,
-  BOX_SIZE_HALF_POOLS,
   BOX_SIZE_SPECS,
   type BoxSize,
   MONTHLY_USD,
@@ -34,7 +32,7 @@ import {
   createConnections,
   PROVIDER_NAME,
 } from '../app/connections';
-import type { BoxesSheet } from '../app/navigation';
+import type { BoxesSheet, SnapshotStart } from '../app/navigation';
 import {
   createSecretProfiles,
   type SecretProfiles,
@@ -52,6 +50,7 @@ import { useViewShown } from '../components/view-visibility';
 import { ariaBool } from '../lib/aria';
 import { createSubmission, DONE, refused } from '../lib/submission';
 import { day } from './BillingSettings';
+import { area, type Box, type Cell, inRackOrder, laidOut, type Placed, roomFor } from './box-rack';
 import ConnectionsSettings from './ConnectionsSettings';
 import SecretSettings, {
   ADD_ERROR,
@@ -84,13 +83,6 @@ function specOf(size: BoxSize): string {
   return `${spec.vcpus} vCPU · ${spec.memoryGiB} GB · ${spec.diskGiB} GB`;
 }
 
-/** A device that is one of the account's boxes. */
-export type Box = Device & { readonly box: BoxSize };
-
-export function isBox(device: Device): device is Box {
-  return device.box !== null;
-}
-
 /**
  * Where a box stands, as its plate and panel say it: the device's presence,
  * unless this browser has something in flight for it, which is the newer fact.
@@ -118,75 +110,33 @@ const LAMP: Readonly<Record<BoxState, 'ok' | 'warn' | 'acc' | null>> = {
   removing: 'warn',
 };
 
-/** A place in the rack's grid: a row is one pool, and each of its two columns half of one. */
-interface Cell {
-  readonly row: number;
-  readonly col: number;
-  readonly rows: number;
-  readonly cols: number;
-}
-
 /** What the free place takes: a size, any size (an operator account), or a pool more. */
 type Room = BoxSize | 'any' | 'pool';
 
 interface RackLayout {
   readonly trays: readonly (Cell & { readonly added: boolean })[];
-  readonly plates: readonly (Cell & { readonly box: Box })[];
+  readonly plates: readonly Placed<Box>[];
   readonly free: Cell & { readonly room: Room };
 }
 
-const halvesOf = (box: Box): number => BOX_SIZE_HALF_POOLS[box.box];
-
-/** Largest first, then by name: a Large or a Standard starts a row, and the Smalls pair up after. */
-function inRackOrder(boxes: readonly Box[]): readonly Box[] {
-  return [...boxes].sort(
-    (a, b) => halvesOf(b) - halvesOf(a) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
-  );
-}
-
-function roomFor(halves: number): BoxSize {
-  if (halves >= BOX_SIZE_HALF_POOLS.large) return 'large';
-  return halves >= BOX_SIZE_HALF_POOLS.standard ? 'standard' : 'small';
-}
-
 /**
- * The rack: one pool per row, a recess per pool, the boxes laid in it largest
- * first, and the first free place for a new one. A full rack shows the row a
- * new box would add, ringed in the accent; an operator account's rack always
- * has a free row.
+ * The rack and the first free place in it for a new box. A full rack shows
+ * the row a new box would add, ringed in the accent; an operator account's
+ * rack always has a free row.
  */
 function rackLayout(pools: number | null, boxes: readonly Box[]): RackLayout {
-  const plates: (Cell & { readonly box: Box })[] = [];
-  /** Rows where a box over one pool starts, and how many pools it takes: one recess holds it. */
-  const spans = new Map<number, number>();
-  let at = 0;
-  for (const box of boxes) {
-    const halves = halvesOf(box);
-    const row = Math.floor(at / 2);
-    if (halves > 2) spans.set(row, halves / 2);
-    plates.push(
-      halves >= 2
-        ? { box, row, col: 0, rows: halves / 2, cols: 2 }
-        : { box, row, col: at % 2, rows: 1, cols: 1 },
-    );
-    at += halves;
-  }
-  const reached = Math.ceil(at / 2);
-  const capacity = pools ?? reached + 1;
-  const trays: (Cell & { readonly added: boolean })[] = [];
-  for (let row = 0; row < capacity; ) {
-    const rows = Math.min(spans.get(row) ?? 1, capacity - row);
-    trays.push({ row, col: 0, rows, cols: 2, added: false });
-    row += rows;
-  }
-  const free = 2 * capacity - at;
+  const capacityFor = (halves: number): number => pools ?? Math.ceil(halves / 2) + 1;
+  const { plates, trays, filled } = laidOut(inRackOrder(boxes), capacityFor);
+  const capacity = capacityFor(filled);
+  const recesses = trays.map((tray) => ({ ...tray, added: false }));
+  const free = 2 * capacity - filled;
   if (free > 0) {
-    const col = at % 2;
+    const col = filled % 2;
     return {
-      trays,
+      trays: recesses,
       plates,
       free: {
-        row: Math.floor(at / 2),
+        row: Math.floor(filled / 2),
         col,
         rows: 1,
         cols: col === 1 ? 1 : 2,
@@ -194,19 +144,11 @@ function rackLayout(pools: number | null, boxes: readonly Box[]): RackLayout {
       },
     };
   }
-  const row = Math.max(capacity, reached);
+  const row = Math.max(capacity, Math.ceil(filled / 2));
   return {
-    trays: [...trays, { row, col: 0, rows: 1, cols: 2, added: true }],
+    trays: [...recesses, { row, col: 0, rows: 1, cols: 2, added: true }],
     plates,
     free: { row, col: 0, rows: 1, cols: 2, room: 'pool' },
-  };
-}
-
-/** Where a cell sits in the rack's grid, as its inline style. */
-function area(cell: Cell) {
-  return {
-    'grid-row': `${cell.row + 1} / span ${cell.rows}`,
-    'grid-column': `${cell.col + 1} / span ${cell.cols}`,
   };
 }
 
@@ -226,6 +168,8 @@ interface Props {
   onRequestHandled(): void;
   onOpenBilling(): void;
   onCreateBox(): void;
+  /** Opens New box starting from a snapshot. */
+  onCreateBoxFrom(snapshot: SnapshotStart): void;
   onConnect(box: Box): void;
   onStart(boxId: string): Promise<boolean>;
   onRemove(box: Box): Promise<void>;
@@ -429,7 +373,7 @@ const BoxesView: Component<{
             <SecretSettings secrets={secrets} />
           </Match>
           <Match when={props.sheetKind === 'snapshots'}>
-            <SnapshotSettings snapshots={snapshots} />
+            <SnapshotSettings snapshots={snapshots} onNewBox={props.sources.onCreateBoxFrom} />
           </Match>
         </Switch>
       </Sheet>
@@ -504,14 +448,14 @@ const Rack: Component<{
             />
           )}
         </For>
-        <For each={layout().plates} keyed={(plate) => plate.box.id}>
+        <For each={layout().plates} keyed={(plate) => plate.item.id}>
           {(plate) => (
             <Plate
               cell={plate()}
-              box={plate().box}
-              state={props.stateOf(plate().box)}
-              chosen={props.chosenId === plate().box.id}
-              onChoose={() => props.onChoose(plate().box.id)}
+              box={plate().item}
+              state={props.stateOf(plate().item)}
+              chosen={props.chosenId === plate().item.id}
+              onChoose={() => props.onChoose(plate().item.id)}
             />
           )}
         </For>

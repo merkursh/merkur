@@ -1,3 +1,4 @@
+import { FRAME_BREAKPOINT } from '@merkur/quicksilver/tokens';
 import type { Device } from '@merkur/shared';
 import type { BoxSize } from '@merkur/shared/api-schema';
 import { Portal } from '@solidjs/web';
@@ -21,8 +22,16 @@ import type { Overlay } from '../app/navigation';
 import type { SecretProfilesSource } from '../app/secret-profiles';
 import { focusableWithin, trapTabKey } from '../lib/focus-trap';
 import { isTopModal, type ModalHandle, openModal } from '../lib/modal-stack';
-import { fadeTransition, hintMotion, SURFACE_SPRING, springTransition } from '../lib/motion';
+import {
+  fadeTransition,
+  hintMotion,
+  SHEET_SPRING,
+  SURFACE_SPRING,
+  sheetExit,
+  springTransition,
+} from '../lib/motion';
 import { claimPress } from '../lib/press-claim';
+import { isBox } from '../screens/box-rack';
 import CreateBoxDialog from '../screens/CreateBoxDialog';
 import DaemonLinkApprovalDialog from '../screens/DaemonLinkApprovalDialog';
 import RenameDeviceDialog from '../screens/RenameDeviceDialog';
@@ -64,9 +73,12 @@ interface PanelShape {
   /**
    * Where the panel sits. Dialogs are centred. The palette hangs from a fixed
    * line near the top: centred, it moved the field being typed in by half of
-   * whatever the results gained or lost on every keystroke.
+   * whatever the results gained or lost on every keystroke. A `sheet` is a
+   * dialog tall enough to be a form: on a phone it rises from the bottom edge,
+   * its buttons under the thumb, and scrolls inside itself; in the frame it is
+   * centred like the rest.
    */
-  readonly anchor: 'center' | 'top';
+  readonly anchor: 'center' | 'top' | 'sheet';
 }
 
 /**
@@ -91,9 +103,9 @@ function panelShape(overlay: Overlay): PanelShape {
       return {
         labelledBy: 'create-box-title',
         describedBy: 'create-box-description',
-        widthClass: 'max-w-[420px]',
+        widthClass: 'frame:max-w-[440px]',
         padClass: 'p-5',
-        anchor: 'center',
+        anchor: 'sheet',
       };
     case 'link-approval':
       // The description names the machine and says to approve only one the
@@ -354,6 +366,8 @@ const OverlayHost: Component<Props> = (props) => {
       case 'create-box':
         return (
           <CreateBoxDialog
+            from={overlay.from}
+            boxes={props.devices.filter(isBox)}
             billing={props.billing}
             controls={controls}
             onCreate={props.onCreateBox}
@@ -485,6 +499,10 @@ const OverlayLayer: Component<LayerProps> = (props) => {
    * like part of the keyboard.
    */
   const instant = props.entry.overlay.k === 'command-palette';
+  /** A sheet below the frame's width: it rises from the bottom edge and returns to it. */
+  const risesFromEdge =
+    props.shape.anchor === 'sheet' &&
+    !window.matchMedia(`(min-width: ${FRAME_BREAKPOINT})`).matches;
 
   /** Hands focus back along the entry's chain, if it is still inside this layer or lost. */
   function returnFocus(): void {
@@ -511,6 +529,16 @@ const OverlayLayer: Component<LayerProps> = (props) => {
     if (instant) return;
 
     enterBackdrop = animate(backdropEl, { opacity: [0, 1] }, fadeTransition(0.12));
+    if (risesFromEdge) {
+      // Its own height is exactly as far as it has to travel to clear the edge.
+      enterPanel = animate(
+        panelEl,
+        { y: [panelEl.offsetHeight, 0] },
+        springTransition(SHEET_SPRING),
+      );
+      hintMotion([panelEl], enterPanel, 'transform');
+      return;
+    }
     // The panel lands rather than fades: a spring with a trace of overshoot is
     // the difference between a surface that arrived and one that was drawn.
     // Only its geometry springs — opacity is over in a third of the time, so
@@ -544,11 +572,17 @@ const OverlayLayer: Component<LayerProps> = (props) => {
 
       enterBackdrop?.stop();
       enterPanel?.stop();
-      const backdropExit = animate(backdropEl, { opacity: 0 }, fadeTransition(0.1));
+      // A sheet goes back down the way the house sheet does, its backdrop
+      // fading with it so the page is not uncovered under a panel still there.
+      const travel = risesFromEdge ? sheetExit() : null;
+      const backdropExit = animate(backdropEl, { opacity: 0 }, travel ?? fadeTransition(0.1));
       // Nothing springs on the way out. A dismissal the user asked for should
       // be gone, not negotiated with, and a spring on an already-transparent
       // panel only holds its compositor layer open for the extra frames.
-      const panelExit = animate(panelEl, { opacity: 0, y: 6, scale: 0.985 }, fadeTransition(0.12));
+      const panelExit =
+        travel === null
+          ? animate(panelEl, { opacity: 0, y: 6, scale: 0.985 }, fadeTransition(0.12))
+          : animate(panelEl, { y: panelEl.offsetHeight }, travel);
       exitMotion.push(backdropExit, panelExit);
       hintMotion([panelEl], panelExit);
 
@@ -577,10 +611,13 @@ const OverlayLayer: Component<LayerProps> = (props) => {
     <div
       ref={backdropEl}
       class={[
-        'fixed inset-0 grid bg-black/62 p-5 backdrop-blur-[3px]',
-        props.shape.anchor === 'top'
-          ? 'items-start justify-items-center pt-[min(14vh,120px)]'
-          : 'place-items-center',
+        'fixed inset-0 grid bg-black/62 backdrop-blur-[3px]',
+        {
+          'items-start justify-items-center p-5 pt-[min(14vh,120px)]': props.shape.anchor === 'top',
+          'place-items-center p-5': props.shape.anchor === 'center',
+          'items-end justify-items-center pt-3 frame:(place-items-center p-5)':
+            props.shape.anchor === 'sheet',
+        },
       ]}
       onPointerDown={(event) => {
         const onBackdrop = event.target === event.currentTarget;
@@ -623,7 +660,14 @@ const OverlayLayer: Component<LayerProps> = (props) => {
         // Focusable from script only: the fallback when the dialog holds
         // nothing else that can take focus.
         tabindex="-1"
-        class={`w-full overflow-hidden outline-none rounded-lg border border-solid border-line2 bg-panel text-body shadow-over ${props.shape.widthClass} ${props.shape.padClass}`}
+        class={[
+          'w-full outline-none rounded-lg border border-solid border-line2 bg-panel text-body shadow-over',
+          props.shape.widthClass,
+          props.shape.padClass,
+          props.shape.anchor === 'sheet'
+            ? 'max-h-full overflow-y-auto overscroll-contain rounded-b-none border-b-0 pb-[max(20px,env(safe-area-inset-bottom))] frame:(max-h-[calc(100dvh-40px)] rounded-b-lg border-b pb-5)'
+            : 'overflow-hidden',
+        ]}
       >
         {props.children}
       </div>

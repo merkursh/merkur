@@ -13,7 +13,11 @@ import type { Component, Element } from 'solid-js';
 const ChoiceTile: Component<{
   readonly name: string;
   readonly selected: boolean;
-  readonly padded?: boolean;
+  /**
+   * A preview tile by default; `padded` for one that holds text, `chip` for a
+   * pill in a wrapping row of them.
+   */
+  readonly layout?: 'padded' | 'chip';
   /**
    * Not a choice here, for the reason `describedBy` names. A native disabled
    * radio: the group's arrow keys pass over it, as a radio group's should.
@@ -25,12 +29,15 @@ const ChoiceTile: Component<{
 }> = (props) => (
   <label
     class={[
-      'block min-w-0 cursor-pointer rounded-md border border-solid text-left tap-transparent transition-[background-color,border-color,transform] duration-tint active:duration-0 active:scale-[0.985] motion-reduce:transition-none has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-color-ring',
+      'min-w-0 cursor-pointer border border-solid text-left tap-transparent transition-[background-color,border-color,transform] duration-tint active:duration-0 active:scale-[0.985] motion-reduce:transition-none has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-color-ring',
       {
         'border-accentline bg-accentsoft': props.selected,
         'border-line2 bg-transparent': !props.selected,
-        'px-[14px] py-3': props.padded === true,
-        'p-2': props.padded !== true,
+        'block rounded-md p-2': props.layout === undefined,
+        'block rounded-md px-[14px] py-3': props.layout === 'padded',
+        // A finger's 44px reaches past the pill, as a button's does.
+        'relative inline-flex h-8 items-center gap-[6px] whitespace-nowrap rounded-full px-3 text-[12.5px] after:(content-empty absolute inset-x-0 top-1/2 h-11 -translate-y-1/2)':
+          props.layout === 'chip',
         'cursor-default opacity-50': props.unavailable === true,
       },
     ]}

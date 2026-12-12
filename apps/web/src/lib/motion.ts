@@ -1,4 +1,4 @@
-import { type MotionEase, OUT_EASE } from '@merkur/quicksilver/motion';
+import { type MotionEase, OUT_EASE, TRAVEL_EASE } from '@merkur/quicksilver/motion';
 import { animate, spring } from 'motion';
 
 const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)';
@@ -84,6 +84,17 @@ export const SURFACE_SPRING: SpringSpec = { visualDuration: 0.26, bounce: 0.22 }
  * phone is most of the screen.
  */
 export const SHEET_SPRING: SpringSpec = { visualDuration: 0.36, bounce: 0 };
+
+/**
+ * A sheet's way back down, and its scrim's fade. A tween, not the spring: a
+ * bounce-free spring spends as long again settling as it took to look
+ * finished, and this exit is what hands the screen back: the sheet unmounts
+ * when it ends, and until then its scrim still takes every press. It has to
+ * end when it looks finished.
+ */
+export function sheetExit() {
+  return { duration: motionDuration(0.3), ease: TRAVEL_EASE };
+}
 
 /**
  * Spring options for `animate`, collapsed to an instant settle under reduced
