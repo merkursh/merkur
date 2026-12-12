@@ -7,18 +7,21 @@
  * which does, is served `connect-src 'none'` and only reads the verified files.
  *
  * Each file streams to a sync access handle as it arrives and is hashed
- * incrementally, so a download never holds a model in memory. The set is
+ * incrementally, so a download never holds a model in memory. A tier's set is
  * installed only once every length and SHA-256 matches its pin, which is
  * recorded by one marker file beside them; the marker is what "installed"
  * means, and its name carries every digest, so a build that changes any model
- * installs afresh.
+ * installs afresh. One tier is installed at a time.
  */
 
 import {
-  VOICE_MODELS,
-  VOICE_MODELS_BYTES,
+  VOICE_RECOGNISERS,
+  VOICE_TIERS,
   type VoiceModel,
+  type VoiceTier,
   voiceModelPath,
+  voiceModelSet,
+  voiceModelSetBytes,
 } from '@merkur/whisper-wasm/model';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
@@ -27,9 +30,15 @@ import {
   type ModelFailure,
   type ModelWorkerToMain,
   VOICE_MODEL_LOCK,
+  type VoiceModelStatus,
 } from './voice/voice-model-protocol';
 
-const MARKER = `whisper-${VOICE_MODELS.map((model) => model.sha256.slice(0, 8)).join('-')}.verified`;
+/** A tier's marker: its name carries every digest of the set. */
+function marker(tier: VoiceTier): string {
+  return `whisper-${voiceModelSet(tier)
+    .map((model) => model.sha256.slice(0, 8))
+    .join('-')}.verified`;
+}
 
 class InstallError extends Error {
   constructor(readonly reason: ModelFailure) {
@@ -50,30 +59,62 @@ async function exists(directory: FileSystemDirectoryHandle, name: string): Promi
   }
 }
 
-async function installed(): Promise<boolean> {
+/** The tier whose marker and every file are present; an install leaves at most one. */
+async function installedTier(): Promise<VoiceTier | null> {
   let root: FileSystemDirectoryHandle;
   try {
     root = await navigator.storage.getDirectory();
   } catch {
     // No origin storage at all (Gecko's private windows refuse OPFS): nothing
     // can be installed here, and an install says why.
-    return false;
+    return null;
   }
-  if (!(await exists(root, MARKER))) return false;
-  for (const model of VOICE_MODELS) if (!(await exists(root, model.file))) return false;
-  return true;
+  for (const tier of VOICE_TIERS) {
+    if (!(await exists(root, marker(tier)))) continue;
+    let complete = true;
+    for (const model of voiceModelSet(tier)) complete &&= await exists(root, model.file);
+    if (complete) return tier;
+  }
+  return null;
 }
 
-/** Every voice model file but the pinned set's: a new build's models replace the old. */
-async function removeStale(root: FileSystemDirectoryHandle, keep: boolean): Promise<void> {
-  const kept = new Set([MARKER, ...VOICE_MODELS.map((model) => model.file)]);
-  const names: string[] = [];
+/**
+ * Whether this realm can run the GPU tiers: a WebGPU adapter with
+ * `shader-f16`, which ggml's WebGPU backend requires of its device. Asked in a
+ * worker, as the voice worker will ask it.
+ */
+async function gpuAvailable(): Promise<boolean> {
+  const gpu = navigator.gpu;
+  if (gpu === undefined) return false;
+  return gpu.requestAdapter().then(
+    (adapter) => adapter?.features.has('shader-f16') ?? false,
+    () => false,
+  );
+}
+
+async function status(): Promise<VoiceModelStatus> {
+  const [installed, gpu] = await Promise.all([installedTier(), gpuAvailable()]);
+  return { installed, gpu };
+}
+
+/**
+ * Every voice model file but `keep`'s set and marker. Markers go first, so no
+ * set reads as installed while its files go.
+ */
+async function removeExcept(
+  root: FileSystemDirectoryHandle,
+  keep: VoiceTier | null,
+): Promise<void> {
+  const kept = new Set(
+    keep === null ? [] : [marker(keep), ...voiceModelSet(keep).map((model) => model.file)],
+  );
+  const markers: string[] = [];
+  const files: string[] = [];
   for await (const name of root.keys()) {
-    if (!name.startsWith('whisper-')) continue;
-    if (keep && kept.has(name)) continue;
-    names.push(name);
+    if (!name.startsWith('whisper-') || kept.has(name)) continue;
+    (name.endsWith('.verified') ? markers : files).push(name);
   }
-  for (const name of names) await root.removeEntry(name);
+  for (const name of [...markers, ...files]) await root.removeEntry(name);
 }
 
 /**
@@ -84,6 +125,7 @@ async function installModel(
   root: FileSystemDirectoryHandle,
   model: VoiceModel,
   before: number,
+  total: number,
 ): Promise<void> {
   // OPFS is the model's only cache: the HTTP cache would hold a second copy of
   // it, and could serve a damaged one again to every retry.
@@ -114,10 +156,10 @@ async function installModel(
         throw new InstallError('storage');
       }
       received += chunk.value.length;
-      const permille = Math.floor(((before + received) * 1000) / VOICE_MODELS_BYTES);
+      const permille = Math.floor(((before + received) * 1000) / total);
       if (permille !== reportedPermille) {
         reportedPermille = permille;
-        post({ kind: 'progress', received: before + received, total: VOICE_MODELS_BYTES });
+        post({ kind: 'progress', received: before + received, total });
       }
     }
     access.flush();
@@ -130,15 +172,35 @@ async function installModel(
   }
 }
 
-async function install(): Promise<void> {
-  const root = await navigator.storage.getDirectory();
-  await removeStale(root, false);
-  let before = 0;
-  for (const model of VOICE_MODELS) {
-    await installModel(root, model, before);
-    before += model.bytes;
+/**
+ * Installs `tier`'s set beside the one installed now, which keeps working until
+ * the new set is verified: its marker is written, and only then is the old set
+ * removed. A file the installed set already verified (the speech gate) is kept,
+ * and counts as received. A failed install removes what it wrote.
+ */
+async function install(tier: VoiceTier): Promise<void> {
+  if (VOICE_RECOGNISERS[tier].backend === 'gpu' && !(await gpuAvailable())) {
+    throw new InstallError('gpu');
   }
-  await root.getFileHandle(MARKER, { create: true });
+  const root = await navigator.storage.getDirectory();
+  const current = await installedTier();
+  const verified = new Set(
+    current === null ? [] : voiceModelSet(current).map((model) => model.file),
+  );
+  await removeExcept(root, current);
+  const total = voiceModelSetBytes(tier);
+  let before = 0;
+  try {
+    for (const model of voiceModelSet(tier)) {
+      if (!verified.has(model.file)) await installModel(root, model, before, total);
+      before += model.bytes;
+    }
+  } catch (error) {
+    await removeExcept(root, current);
+    throw error;
+  }
+  await root.getFileHandle(marker(tier), { create: true });
+  await removeExcept(root, tier);
 }
 
 /**
@@ -148,14 +210,14 @@ async function install(): Promise<void> {
 async function answer(command: MainToModelWorker): Promise<ModelWorkerToMain> {
   // The marker is written last and removed first, so a status needs no lock: a
   // set being installed or removed reads as not installed.
-  if (command.kind === 'status') return { kind: 'status', installed: await installed() };
+  if (command.kind === 'status') return { kind: 'status', status: await status() };
   try {
     return await navigator.locks.request(VOICE_MODEL_LOCK, async (): Promise<ModelWorkerToMain> => {
       if (command.kind === 'remove') {
-        await removeStale(await navigator.storage.getDirectory(), false);
+        await removeExcept(await navigator.storage.getDirectory(), null);
         return { kind: 'removed' };
       }
-      if (!(await installed())) await install();
+      if ((await installedTier()) !== command.tier) await install(command.tier);
       return { kind: 'installed' };
     });
   } catch (error) {

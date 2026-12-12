@@ -3,10 +3,12 @@
  * thread budget a {@link VoiceController} runs on.
  */
 
+import type { VoiceRecogniser } from '@merkur/whisper-wasm/model';
 import whisperWasmUrl from '@merkur/whisper-wasm/pkg/wasm?url';
+import whisperGpuWasmUrl from '@merkur/whisper-wasm/pkg-gpu/wasm?url';
 import captureWorkletUrl from './voice-capture-worklet.ts?worker&url';
 import { createBrowserCaptureGraph, type VoiceEnvironment } from './voice-controller';
-import { voiceModelInstalled } from './voice-model-client';
+import { installedVoiceTier } from './voice-model-client';
 import type { VoiceWorkerSettings } from './voice-worker-protocol';
 
 /**
@@ -28,18 +30,21 @@ function voiceWorkerSettings(): VoiceWorkerSettings {
 }
 
 /**
- * Compiled once per page: the voice worker comes and goes with the keyboard,
- * and recompiling a module the size of whisper.cpp on each return would put
- * that cost in front of the next utterance's final.
+ * Each backend's module, compiled once per page: the voice worker comes and
+ * goes with the keyboard, and recompiling a module the size of whisper.cpp on
+ * each return would put that cost in front of the next utterance's final.
  */
-let compiled: Promise<WebAssembly.Module> | null = null;
+const compiled = new Map<VoiceRecogniser['backend'], Promise<WebAssembly.Module>>();
 
-function compileWhisper(): Promise<WebAssembly.Module> {
-  if (compiled !== null) return compiled;
-  const pending = WebAssembly.compileStreaming(fetch(whisperWasmUrl));
-  compiled = pending;
+function compileWhisper(backend: VoiceRecogniser['backend']): Promise<WebAssembly.Module> {
+  const cached = compiled.get(backend);
+  if (cached !== undefined) return cached;
+  const pending = WebAssembly.compileStreaming(
+    fetch(backend === 'gpu' ? whisperGpuWasmUrl : whisperWasmUrl),
+  );
+  compiled.set(backend, pending);
   pending.catch(() => {
-    if (compiled === pending) compiled = null;
+    if (compiled.get(backend) === pending) compiled.delete(backend);
   });
   return pending;
 }
@@ -53,6 +58,6 @@ export const BROWSER_VOICE_ENVIRONMENT: VoiceEnvironment = {
       name: 'voice',
     }),
   compileWhisper,
-  modelInstalled: voiceModelInstalled,
+  installedTier: installedVoiceTier,
   settings: voiceWorkerSettings,
 };

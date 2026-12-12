@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { TERMINAL_MODE_PREDICTION_SAFE } from '@merkur/shared';
+import type { VoiceRecogniser, VoiceTier } from '@merkur/whisper-wasm/model';
 import { pcmChannelFrom, snapshotUtterance, UTTERANCE_CANCELLED } from './pcm-channel';
 import type { CaptureToMain, MainToCapture } from './voice-capture-protocol';
 import {
@@ -63,13 +64,13 @@ function deferred<T>() {
 }
 
 interface HarnessOptions {
-  installed?: boolean;
+  installed?: VoiceTier | null;
   /** Answers the model check in place of `installed`. */
-  modelCheck?: () => Promise<boolean>;
+  modelCheck?: () => Promise<VoiceTier | null>;
   mode?: number;
   media?: () => Promise<FakeStream>;
   graph?: () => Promise<CaptureGraph<FakeStream>>;
-  compile?: () => Promise<WebAssembly.Module>;
+  compile?: (backend: VoiceRecogniser['backend']) => Promise<WebAssembly.Module>;
 }
 
 function harness(options: HarnessOptions = {}) {
@@ -84,7 +85,8 @@ function harness(options: HarnessOptions = {}) {
   const counts = { connected: 0, disconnected: 0, suspended: 0, resumed: 0, closed: 0 };
   let toMain: ((message: CaptureToMain) => void) | null = null;
   let lost: (() => void) | null = null;
-  let installed = options.installed ?? true;
+  let installed = options.installed === undefined ? 'small' : options.installed;
+  const compiled: Array<VoiceRecogniser['backend']> = [];
 
   const graph: CaptureGraph<FakeStream> = {
     send: (message) => graphSent.push(message),
@@ -124,8 +126,11 @@ function harness(options: HarnessOptions = {}) {
         workers.push(worker);
         return worker;
       },
-      compileWhisper: options.compile ?? (async () => new WebAssembly.Module(EMPTY_MODULE)),
-      modelInstalled: options.modelCheck ?? (() => Promise.resolve(installed)),
+      compileWhisper(backend) {
+        compiled.push(backend);
+        return options.compile?.(backend) ?? Promise.resolve(new WebAssembly.Module(EMPTY_MODULE));
+      },
+      installedTier: options.modelCheck ?? (() => Promise.resolve(installed)),
       settings: () => ({ partialThreads: 2, finalThreads: 3, finalBeamSize: 1 }),
     },
     onPhase: (phase) => phases.push(phase),
@@ -150,7 +155,8 @@ function harness(options: HarnessOptions = {}) {
     counts,
     capture: (message: CaptureToMain) => toMain?.(message),
     loseMicrophone: () => lost?.(),
-    setInstalled: (value: boolean) => {
+    compiled,
+    setInstalled: (value: VoiceTier | null) => {
       installed = value;
     },
   };
@@ -179,19 +185,19 @@ function channelOf(worker: FakeWorker) {
 
 describe('voice controller', () => {
   test('until the model check answers it is checking, and a press records nothing', async () => {
-    const check = deferred<boolean>();
+    const check = deferred<VoiceTier | null>();
     const h = harness({ modelCheck: () => check.promise });
     h.controller.attach();
     expect(h.controller.phase()).toBe('checking');
     h.controller.begin();
     expect(h.constraints).toHaveLength(0);
-    check.resolve(true);
+    check.resolve('small');
     await flush();
     expect(h.controller.phase()).toBe('loading');
   });
 
   test('no model: no worker, and a press does nothing', async () => {
-    const h = harness({ installed: false });
+    const h = harness({ installed: null });
     h.controller.attach();
     await flush();
     expect(h.workers).toHaveLength(0);
@@ -204,8 +210,26 @@ describe('voice controller', () => {
     const h = harness();
     const worker = await attachedAndReady(h);
     const init = worker.sent[0];
-    expect(init?.kind).toBe('init');
+    expect(init?.kind === 'init' && init.tier).toBe('small');
+    expect(h.compiled).toEqual(['cpu']);
     expect(h.phases).toEqual(['loading', 'idle']);
+  });
+
+  test('a GPU tier runs on the WebGPU module', async () => {
+    const h = harness({ installed: 'large' });
+    const worker = await attachedAndReady(h);
+    const init = worker.sent[0];
+    expect(init?.kind === 'init' && init.tier).toBe('large');
+    expect(h.compiled).toEqual(['gpu']);
+  });
+
+  test('a GPU tier whose worker finds no GPU fails as gpu, not as a broken model', async () => {
+    const h = harness({ installed: 'medium' });
+    h.controller.attach();
+    await flush();
+    h.workers.at(-1)?.emit({ kind: 'failed', reason: 'gpu' });
+    expect(h.failures).toEqual(['gpu']);
+    expect(h.controller.phase()).toBe('failed');
   });
 
   test('a press while the module still compiles records, and its prompt follows the init', async () => {
@@ -517,11 +541,11 @@ describe('voice controller', () => {
   });
 
   test('refreshModel picks up a model installed after attach', async () => {
-    const h = harness({ installed: false });
+    const h = harness({ installed: null });
     h.controller.attach();
     await flush();
     expect(h.workers).toHaveLength(0);
-    h.setInstalled(true);
+    h.setInstalled('small');
     h.controller.refreshModel();
     await flush();
     expect(h.workers).toHaveLength(1);

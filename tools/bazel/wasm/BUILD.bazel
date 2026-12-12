@@ -67,7 +67,9 @@ alias(
 checkout_sync(
     name = "sync",
     sources = {
-        "@voice_model//file": "packages/whisper-wasm/models",
+        "@voice_model_large//file": "packages/whisper-wasm/models",
+        "@voice_model_medium//file": "packages/whisper-wasm/models",
+        "@voice_model_small//file": "packages/whisper-wasm/models",
         "@voice_vad_model//file": "packages/whisper-wasm/models",
         "//tools/bazel/wasm/e2e-wasm:pkg": "packages/e2e-wasm/pkg",
         "//tools/bazel/wasm/graphics-codec-probe:pkg": "packages/graphics-codec-probe/pkg",

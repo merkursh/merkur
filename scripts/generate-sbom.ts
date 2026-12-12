@@ -18,8 +18,9 @@
  *   dependencies. A package the bundler then drops as unused is still listed.
  * - A WebAssembly package a bundle imports brings the crates its own workspace
  *   (`tools/bazel/wasm/<package>`) resolves for `wasm32-unknown-unknown`. One built from C, with
- *   no Cargo workspace there, brings the `http_archive` sources its `BUILD.bazel` names, at the
- *   commit and SHA-256 `MODULE.bazel` pins, and the Emscripten release it pins as `emsdk`.
+ *   no Cargo workspace there, brings the `http_archive` sources its `BUILD.bazel` names, and
+ *   those their own build files name, at the commit or release and SHA-256 `MODULE.bazel` pins,
+ *   and the Emscripten release it pins as `emsdk`.
  * - Bun, which a compiled executable embeds, and the Rust standard library are components at
  *   the releases `.bun-version` and `rust-toolchain.toml` pin.
  *
@@ -680,30 +681,48 @@ function httpArchives(): Map<string, { url: string; sha256: string; buildFile: s
 
 const GITHUB_ARCHIVE =
   /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/archive\/([0-9a-f]{40})\.tar\.gz$/;
+/** A GitHub release's asset: its owner, repository and tag. */
+const GITHUB_RELEASE =
+  /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/releases\/download\/([^/]+)\/[^/]+$/;
 /** The line an archive's build file states its upstream licence on, as an SPDX expression. */
 const UPSTREAM_LICENCE = /^# Upstream licence \(scripts\/generate-sbom\.ts\): (.+)$/m;
 
+/** The `@repository//` names a Bazel file's labels use. */
+function repositoriesNamed(file: string): string[] {
+  return [...file.matchAll(/@([a-z0-9_]+)\/\//g)].flatMap((match) =>
+    match[1] === undefined ? [] : [match[1]],
+  );
+}
+
 /**
  * A WebAssembly package Emscripten compiles from C: the source archives its `BUILD.bazel` names,
- * as `MODULE.bazel` pins them, and the Emscripten release, whose runtime the module links.
+ * and those their own build files name, as `MODULE.bazel` pins them (a commit archive, or a
+ * release's asset), and the Emscripten release, whose runtime the module links.
  */
 function emscriptenPackage(workspace: string): Closure {
-  const build = readFileSync(path.join(ROOT, workspace, 'BUILD.bazel'), 'utf8');
   const archives = httpArchives();
   const libraries: Library[] = [];
-  for (const repository of new Set([...build.matchAll(/@([a-z0-9_]+)\/\//g)].map((m) => m[1]))) {
-    const archive = repository === undefined ? undefined : archives.get(repository);
+  const pending = repositoriesNamed(
+    readFileSync(path.join(ROOT, workspace, 'BUILD.bazel'), 'utf8'),
+  );
+  const seen = new Set<string>();
+  for (let repository = pending.shift(); repository !== undefined; repository = pending.shift()) {
+    if (seen.has(repository)) continue;
+    seen.add(repository);
+    const archive = archives.get(repository);
     if (archive === undefined) continue;
-    const github = GITHUB_ARCHIVE.exec(archive.url);
-    if (github === null) throw new Error(`${repository} is not a GitHub commit archive`);
-    const [, owner = '', name = '', commit = ''] = github;
+    const github = GITHUB_ARCHIVE.exec(archive.url) ?? GITHUB_RELEASE.exec(archive.url);
+    if (github === null) throw new Error(`${repository} is not a GitHub commit or release archive`);
+    const [, owner = '', name = '', version = ''] = github;
     const buildFile = archive.buildFile.replace(/^\/\//, '').replace(':', '/');
-    const license = UPSTREAM_LICENCE.exec(readFileSync(path.join(ROOT, buildFile), 'utf8'))?.[1];
+    const buildText = readFileSync(path.join(ROOT, buildFile), 'utf8');
+    const license = UPSTREAM_LICENCE.exec(buildText)?.[1];
     if (license === undefined) throw new Error(`${buildFile} states no upstream licence`);
+    pending.push(...repositoriesNamed(buildText));
     libraries.push({
-      purl: `pkg:github/${owner}/${name}@${commit}`,
+      purl: `pkg:github/${owner}/${name}@${version}`,
       name,
-      version: commit,
+      version,
       license,
       hash: { alg: 'SHA-256', content: archive.sha256 },
       vendored: null,

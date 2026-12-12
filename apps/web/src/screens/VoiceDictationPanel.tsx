@@ -1,6 +1,11 @@
 import { OUT_EASE } from '@merkur/quicksilver/motion';
 import { COLORS, UI_STACK } from '@merkur/quicksilver/tokens';
-import { VOICE_MODELS_BYTES } from '@merkur/whisper-wasm/model';
+import {
+  VOICE_RECOGNISERS,
+  VOICE_TIERS,
+  type VoiceTier,
+  voiceModelSetBytes,
+} from '@merkur/whisper-wasm/model';
 import { animate } from 'motion';
 import {
   type Accessor,
@@ -9,6 +14,7 @@ import {
   createEffect,
   createOptimistic,
   createSignal,
+  For,
   Loading,
   onSettled,
   refresh,
@@ -19,14 +25,16 @@ import Sheet from '../components/Sheet';
 import { ariaBool } from '../lib/aria';
 import { fadeTransition, hintMotion, motionDuration } from '../lib/motion';
 import { createOwnedAnimationFrame } from '../lib/owned-scheduled-callback';
+import { rovingFocus } from '../lib/roving-focus';
 import { type Answer, createSubmission, DONE, refused } from '../lib/submission';
 import { layoutTranscript } from '../voice/transcript-layout';
 import type { VoiceFailure } from '../voice/voice-controller';
 import type { Dictation, DictationView } from '../voice/voice-dictation';
 import {
+  installingVoiceTier,
   installVoiceModel,
   removeVoiceModel,
-  voiceModelInstalled,
+  voiceModelStatus,
 } from '../voice/voice-model-client';
 import type { ModelFailure } from '../voice/voice-model-protocol';
 
@@ -484,6 +492,7 @@ const FAILURE_TEXT: Record<VoiceFailure, string> = {
   lost: 'The microphone stopped while you were speaking, so nothing was inserted. Check it, then press the microphone key again.',
   model:
     'The voice model could not be loaded. Removing it in Keyboard settings and downloading it again repairs it.',
+  gpu: 'This browser no longer offers the GPU this voice model size needs. Choose Small in Keyboard settings.',
   decode: 'Speech recognition stopped unexpectedly. Press the microphone key to start it again.',
 };
 
@@ -491,30 +500,40 @@ const INSTALL_FAILURE_TEXT: Record<ModelFailure, string> = {
   network: 'The download was interrupted. Check the connection and try again.',
   integrity: 'The downloaded model did not match its checksum and was discarded.',
   storage: 'There is not enough storage on this device for the voice model.',
+  gpu: 'This browser cannot run that size on its graphics processor.',
 };
 const INSTALL_FAILURES = Object.values(INSTALL_FAILURE_TEXT);
 
-const MODEL_MEGABYTES = Math.round(VOICE_MODELS_BYTES / 1_000_000);
+const TIER_NAME: Record<VoiceTier, string> = { small: 'Small', medium: 'Medium', large: 'Large' };
+
+function tierMegabytes(tier: VoiceTier): number {
+  return Math.round(voiceModelSetBytes(tier) / 1_000_000);
+}
+
+/** The keyboard's first offer: the size every browser runs, on its processor. */
+const OFFERED_TIER: VoiceTier = 'small';
 
 /**
- * The models' download as a submission, with the share received for its
+ * A tier's download as a submission, with the share received for its
  * progress. `install` resolves how the attempt ended, and the next attempt's
  * progress starts empty.
  */
 function createModelDownload() {
   const [fraction, setFraction] = createSignal(0);
-  const submission = createSubmission(async (): Promise<Answer<ModelFailure>> => {
-    const result = await installVoiceModel((received, total) => {
+  const [tier, setTier] = createSignal<VoiceTier>(OFFERED_TIER);
+  const submission = createSubmission(async (next: VoiceTier): Promise<Answer<ModelFailure>> => {
+    const result = await installVoiceModel(next, (received, total) => {
       setFraction(total > 0 ? received / total : 0);
     });
     return result.ok ? DONE : refused(result.reason);
   });
-  async function install(): Promise<Answer<ModelFailure>> {
-    const answer = await submission.submit();
+  async function install(next: VoiceTier): Promise<Answer<ModelFailure>> {
+    setTier(next);
+    const answer = await submission.submit(next);
     setFraction(0);
     return answer;
   }
-  return { fraction, submission, install };
+  return { fraction, tier, submission, install };
 }
 
 /**
@@ -540,7 +559,7 @@ export const VoiceModelSheet: Component<{
 
   async function startInstall(): Promise<void> {
     if (downloading()) return;
-    const answer = await install();
+    const answer = await install(OFFERED_TIER);
     if (answer.kind !== 'done') return;
     props.dictation.dismissOffer();
     props.dictation.controller.refreshModel();
@@ -562,7 +581,8 @@ export const VoiceModelSheet: Component<{
               reserve={INSTALL_FAILURES}
               attempt={download.attempt()}
             >
-              Dictate instead of typing. It runs on this device; your voice never leaves it.
+              Dictate instead of typing. It runs on this device; your voice never leaves it. Larger,
+              more accurate sizes are in keyboard settings.
             </MessageSlot>
             {/* While the model downloads the button is its progress bar: the
               track covers the button's own fill, and the bar is a transform,
@@ -583,8 +603,8 @@ export const VoiceModelSheet: Component<{
               />
               <span class="relative tabular-nums">
                 {downloading()
-                  ? `${Math.round(fraction() * MODEL_MEGABYTES)} of ${MODEL_MEGABYTES} MB`
-                  : `Download ${MODEL_MEGABYTES} MB`}
+                  ? `${Math.round(fraction() * tierMegabytes(OFFERED_TIER))} of ${tierMegabytes(OFFERED_TIER)} MB`
+                  : `Download ${tierMegabytes(OFFERED_TIER)} MB`}
               </span>
             </button>
           </div>
@@ -596,24 +616,31 @@ export const VoiceModelSheet: Component<{
   );
 };
 
-/** The row's failures, each one line beside its button. */
+/** The row's failures, each one line under its name. */
 const ROW_REMOVE_FAILURE = 'Could not remove it from storage.';
 const ROW_INSTALL_FAILURE: Record<ModelFailure, string> = {
   network: 'Download interrupted. Try again.',
   integrity: 'Checksum mismatch; discarded.',
   storage: 'Not enough storage.',
+  gpu: 'This browser cannot run it on the GPU.',
 };
 const ROW_FAILURES = [ROW_REMOVE_FAILURE, ...Object.values(ROW_INSTALL_FAILURE)];
+const GPU_UNAVAILABLE_ID = 'voice-model-gpu-unavailable';
 
 /**
- * Keyboard settings' voice model row: whether the model is on this device,
- * and the way to put it there or take it off. Device state, outside the
- * account's keyboard settings; the terminal's keyboard rechecks it each time
- * it is shown. A download the keyboard's offer started is joined, not doubled.
+ * Keyboard settings' voice model row: which size is on this device, the three
+ * sizes to choose from, and the way to take it off. Device state, outside the
+ * account's keyboard settings; the terminal's keyboard rechecks it each time it
+ * is shown. Choosing a size downloads it beside the one installed, which keeps
+ * working until the new one is verified and then makes way for it. The larger
+ * two run on the GPU and are unavailable, with the reason, where this browser
+ * cannot run them. A download the keyboard's offer started is joined, not
+ * doubled.
  */
 export const VoiceModelRow: Component = () => {
-  const [installed, setInstalled] = createOptimistic(() => voiceModelInstalled());
-  const { fraction, submission: download, install } = createModelDownload();
+  const [status, setStatus] = createOptimistic(() => voiceModelStatus());
+  const installed = (): VoiceTier | null => status().installed;
+  const { fraction, tier: downloadingTier, submission: download, install } = createModelDownload();
   const removal = createSubmission(
     async (): Promise<Answer<'storage'>> =>
       (await removeVoiceModel()) ? DONE : refused('storage'),
@@ -622,17 +649,21 @@ export const VoiceModelRow: Component = () => {
   const remove = action(function* () {
     // The row shows one failure: the attempt that runs now replaces the other's.
     download.clear();
-    setInstalled(false);
+    setStatus((current) => ({ ...current, installed: null }));
     yield removal.submit();
     // What is on the device now, whether or not the removal went through.
-    refresh(installed);
+    refresh(status);
   });
 
-  async function startInstall(): Promise<void> {
+  async function choose(tier: VoiceTier): Promise<void> {
+    if (busy() || installed() === tier) return;
     removal.clear();
-    await install();
-    refresh(installed);
+    await install(tier);
+    refresh(status);
   }
+
+  const unavailable = (tier: VoiceTier): boolean =>
+    VOICE_RECOGNISERS[tier].backend === 'gpu' && !status().gpu;
 
   const failure = (): string => {
     const installFailure = download.failure();
@@ -640,8 +671,21 @@ export const VoiceModelRow: Component = () => {
     return removal.failure() === null ? '' : ROW_REMOVE_FAILURE;
   };
 
+  const summary = (): string => {
+    // A download the keyboard's offer started shows here as it runs.
+    const pending = download.pending() ? downloadingTier() : installingVoiceTier();
+    if (pending !== null && download.pending()) {
+      const total = tierMegabytes(pending);
+      return `Downloading ${TIER_NAME[pending]} · ${Math.round(fraction() * total)} of ${total} MB`;
+    }
+    const current = installed();
+    return current === null
+      ? 'Not downloaded'
+      : `${TIER_NAME[current]} · ${tierMegabytes(current)} MB · on this device`;
+  };
+
   return (
-    <div class="pref-row">
+    <div class="pref-row flex-wrap">
       <div class="min-w-0 flex-1">
         <span class="pref-name">Voice model</span>
         {/* `pref-sub`'s type without its `block`: a display utility outranks
@@ -653,37 +697,67 @@ export const VoiceModelRow: Component = () => {
           reserve={ROW_FAILURES}
           attempt={download.attempt() + removal.attempt()}
         >
-          <Loading fallback="Checking this device…">
-            {download.pending()
-              ? `Downloading · ${Math.round(fraction() * MODEL_MEGABYTES)} of ${MODEL_MEGABYTES} MB`
-              : installed()
-                ? `${MODEL_MEGABYTES} MB · on this device`
-                : `${MODEL_MEGABYTES} MB · not downloaded`}
-          </Loading>
+          <Loading fallback="Checking this device…">{summary()}</Loading>
         </MessageSlot>
       </div>
-      {/* One button whose two labels share a cell, so the press that removes
-          the model leaves focus on the control that downloads it again. */}
+      {/* Always rendered, so the press that removes the model leaves focus on
+          a control that is still there; with nothing installed it takes no
+          press and says why. */}
       <Loading fallback={null}>
         <button
           type="button"
-          aria-disabled={ariaBool(busy())}
-          aria-busy={ariaBool(busy())}
-          class={[
-            'focusable shrink-0 min-h-[44px] cursor-pointer rounded-sm border-none bg-transparent px-[10px] text-[13px] font-medium active:bg-lifted aria-disabled:(cursor-default text-meta active:bg-transparent)',
-            installed() ? 'text-badink' : 'text-accentink',
-          ]}
+          aria-disabled={ariaBool(busy() || installed() === null)}
+          aria-busy={ariaBool(removal.pending())}
+          class="focusable shrink-0 min-h-[44px] cursor-pointer rounded-sm border-none bg-transparent px-[10px] text-[13px] font-medium text-badink active:bg-lifted aria-disabled:(cursor-default text-meta active:bg-transparent)"
           onClick={() => {
-            if (busy()) return;
-            if (installed()) void remove();
-            else void startInstall();
+            if (busy() || installed() === null) return;
+            void remove();
           }}
         >
-          <span class="swap-inline">
-            <span data-on={installed()}>Remove</span>
-            <span data-on={!installed()}>Download</span>
-          </span>
+          Remove
         </button>
+      </Loading>
+      {/* The sizes, one Tab stop with arrows. Pressing one downloads it; the
+          pressed one is on this device. */}
+      <Loading fallback={null}>
+        <div
+          role="toolbar"
+          aria-label="Voice model size"
+          class="mt-2 grid w-full grid-cols-3 gap-1 rounded-md border border-solid border-edge p-1"
+          ref={rovingFocus({ axis: 'horizontal' })}
+        >
+          <For each={VOICE_TIERS}>
+            {(tier) => (
+              <button
+                type="button"
+                data-roving-item=""
+                data-voice-tier={tier}
+                aria-pressed={ariaBool(installed() === tier)}
+                aria-disabled={ariaBool(busy() || unavailable(tier))}
+                aria-busy={ariaBool(download.pending() && downloadingTier() === tier)}
+                aria-describedby={unavailable(tier) ? GPU_UNAVAILABLE_ID : undefined}
+                onClick={() => {
+                  if (unavailable(tier)) return;
+                  void choose(tier);
+                }}
+                class={[
+                  'focusable flex cursor-pointer flex-col items-center rounded-sm border border-solid py-2 [@media(pointer:coarse)]:min-h-11 aria-disabled:cursor-default',
+                  installed() === tier
+                    ? 'border-edge bg-lifted text-ink'
+                    : 'border-transparent bg-transparent text-meta',
+                ]}
+              >
+                <span class="text-[12px] font-semibold">{TIER_NAME[tier]}</span>
+                <span class="text-[11px] tabular-nums">{tierMegabytes(tier)} MB</span>
+              </button>
+            )}
+          </For>
+        </div>
+        <Show when={!status().gpu}>
+          <p id={GPU_UNAVAILABLE_ID} class="mt-1 w-full text-[12px] text-meta">
+            Medium and Large run on the GPU, which this browser does not provide.
+          </p>
+        </Show>
       </Loading>
     </div>
   );

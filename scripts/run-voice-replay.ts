@@ -3,7 +3,7 @@
  * word error rate and release-to-text latency per model.
  *
  *   bun run scripts/run-voice-replay.ts --corpus <dir> --vad-model <ggml-silero.bin>
- *     --model <ggml.bin> [--model <ggml.bin>…]
+ *     --model <ggml.bin> [--model <ggml.bin>…] [--tier small|medium|large]
  *     [--final-threads N] [--partial-threads N] [--beam N] [--mode prose|command]
  *     [--vocabulary <file>] [--release-tail-ms N] [--limit N] [--out <results.json>]
  *     [--chromium <executable>]
@@ -15,7 +15,9 @@
  * the final exactly as they do on a device; only the microphone is replaced.
  * Needs the whisper-wasm build (`bun run build:wasm`).
  * The speech detector is the shipped one (`VOICE_VAD_MODEL`) for every
- * candidate: only the recogniser is compared.
+ * candidate: only the recogniser is compared. Each candidate runs as the
+ * `--tier` it would ship as (default `small`): on that tier's module, CPU or
+ * WebGPU, and with its encoder window.
  *
  * The latency is this machine's; the model choice needs the same run on the
  * target device. Word error rate is scored after one normalisation applied to
@@ -26,6 +28,7 @@
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { cpus } from 'node:os';
 import { basename, extname, join, resolve } from 'node:path';
+import { VOICE_TIERS, type VoiceTier } from '@merkur/whisper-wasm/model';
 import { chromium } from '@playwright/test';
 import type { BunPlugin } from 'bun';
 import type { ReplayClipResult, ReplayConfig, ReplayModelResult } from './voice-replay-page';
@@ -38,6 +41,7 @@ interface Options {
   readonly corpus: string;
   readonly models: readonly string[];
   readonly vadModel: string;
+  readonly tier: VoiceTier;
   readonly finalThreads: number;
   readonly partialThreads: number;
   readonly beam: number;
@@ -74,10 +78,13 @@ function parseOptions(argv: readonly string[]): Options {
   const mode = one('mode') ?? 'prose';
   if (mode !== 'prose' && mode !== 'command') throw new Error(`Unknown --mode ${mode}`);
   const vocabulary = one('vocabulary');
+  const tier = VOICE_TIERS.find((candidate) => candidate === (one('tier') ?? 'small'));
+  if (tier === undefined) throw new Error(`Unknown --tier ${one('tier')}`);
   return {
     corpus: resolve(corpus),
     models: models.map((model) => resolve(model)),
     vadModel: resolve(vadModel),
+    tier,
     finalThreads,
     partialThreads: Number(one('partial-threads') ?? Math.max(1, finalThreads - 1)),
     beam: Number(one('beam') ?? 1),
@@ -137,16 +144,23 @@ async function loadCorpus(
   return clips;
 }
 
-/** `@merkur/whisper-wasm/pkg` is served beside the bundles, where its pthreads find it. */
+/** `@merkur/whisper-wasm/pkg` and `/pkg-gpu` are served beside the bundles, where their pthreads find them. */
 const whisperPkg: BunPlugin = {
   name: 'whisper-pkg',
   setup(build) {
-    build.onResolve({ filter: /^@merkur\/whisper-wasm\/pkg$/ }, () => ({
-      path: './whisper-wasm.js',
+    build.onResolve({ filter: /^@merkur\/whisper-wasm\/pkg(-gpu)?$/ }, (args) => ({
+      path: args.path.endsWith('-gpu') ? './whisper-wasm-gpu.js' : './whisper-wasm.js',
       external: true,
     }));
   },
 };
+
+const WHISPER_FILES = new Set([
+  '/whisper-wasm.js',
+  '/whisper-wasm.wasm',
+  '/whisper-wasm-gpu.js',
+  '/whisper-wasm-gpu.wasm',
+]);
 
 async function bundle(): Promise<Map<string, string>> {
   const result = await Bun.build({
@@ -289,7 +303,7 @@ async function main(): Promise<void> {
       const script = bundles.get(path);
       if (script !== undefined)
         return new Response(script, { headers: headers('text/javascript') });
-      if (path === '/whisper-wasm.js' || path === '/whisper-wasm.wasm') {
+      if (WHISPER_FILES.has(path)) {
         const type = path.endsWith('.wasm') ? 'application/wasm' : 'text/javascript';
         return new Response(Bun.file(join(PKG, path.slice(1))), { headers: headers(type) });
       }
@@ -319,13 +333,17 @@ async function main(): Promise<void> {
   });
   const reports: ReturnType<typeof report>[] = [];
   try {
-    const page = await browser.newPage();
-    page.on('pageerror', (error) => process.stderr.write(`page error: ${error.message}\n`));
-    await page.goto(`http://localhost:${server.port}/`);
-    await page.waitForFunction(() => 'runReplay' in globalThis);
     for (const [index, model] of options.models.entries()) {
+      // A context per candidate: its own OPFS, so no candidate reads or
+      // overwrites another's files.
+      const context = await browser.newContext();
+      const page = await context.newPage();
+      page.on('pageerror', (error) => process.stderr.write(`page error: ${error.message}\n`));
+      await page.goto(`http://localhost:${server.port}/`);
+      await page.waitForFunction(() => 'runReplay' in globalThis);
       const config: ReplayConfig = {
         modelUrl: `/models/${index}`,
+        tier: options.tier,
         vadModelUrl: '/models/vad',
         clips: [...corpus.keys()],
         settings: {
@@ -338,6 +356,7 @@ async function main(): Promise<void> {
         releaseTailMs: options.releaseTailMs,
       };
       const result = await page.evaluate((replay) => window.runReplay(replay), config);
+      await context.close();
       reports.push(report(model, result, corpus));
     }
   } finally {

@@ -1,6 +1,11 @@
 /**
  * The voice worker's handle on whisper.cpp, compiled with Emscripten (SIMD,
- * pthreads) from `src/shim.c` into `pkg/whisper-wasm.js` + `.wasm`.
+ * pthreads) from `src/shim.c` into two modules: `pkg/whisper-wasm.js` + `.wasm`
+ * with ggml's CPU backend, and `pkg/whisper-wasm-gpu.js` + `.wasm` with its
+ * WebGPU backend as well, built with ASYNCIFY because WebGPU answers on
+ * promises. Loading and decoding are asynchronous for both: in the GPU module
+ * they wait on WebGPU where they stand, and in the CPU module the same call
+ * settles at once.
  *
  * The worker never fetches anything: its realm is served `connect-src 'none'`.
  * The main thread compiles the module and hands it over, `instantiateWasm`
@@ -14,26 +19,29 @@ export interface WhisperModule {
   HEAPF32: Float32Array;
   _malloc(size: number): number;
   _free(pointer: number): void;
-  _merkur_whisper_load(useGpu: number, flashAttn: number): number;
   _merkur_whisper_load_vad(): number;
   _merkur_whisper_vad_chunk(): number;
   _merkur_whisper_vad_reset(): void;
   _merkur_whisper_vad_feed(samples: number, last: number): number;
   _merkur_whisper_vad_run_start(): number;
   _merkur_whisper_pcm(samples: number): number;
-  _merkur_whisper_transcribe(
-    samples: number,
-    threads: number,
-    partial: number,
-    segmented: number,
-    beamSize: number,
-    prompt: number,
-  ): number;
   _merkur_whisper_text(): number;
   _merkur_whisper_segments(): number;
   _merkur_whisper_segment_text(index: number): number;
   _merkur_whisper_segment_end(index: number): number;
   _merkur_whisper_free(): void;
+  /**
+   * `merkur_whisper_load(use_gpu, flash_attn)` and
+   * `merkur_whisper_transcribe(samples, threads, partial, segmented, beam_size,
+   * shortened, prompt)`, the two calls that can wait on WebGPU.
+   */
+  ccall(
+    name: 'merkur_whisper_load' | 'merkur_whisper_transcribe',
+    returnType: 'number',
+    argumentTypes: readonly 'number'[],
+    argumentValues: readonly number[],
+    options: { readonly async: true },
+  ): number | Promise<number>;
   stringToUTF8(text: string, pointer: number, maxBytes: number): void;
   lengthBytesUTF8(text: string): number;
   UTF8ToString(pointer: number): string;
@@ -74,6 +82,11 @@ export interface TranscribeOptions {
   /** Keep segment timestamps, to slide a window longer than Whisper's 30 s. */
   readonly segmented: boolean;
   readonly beamSize: number;
+  /**
+   * Encode only the utterance's window: sound only for a recogniser fine-tuned
+   * for it (`window: 'utterance'`); a stock one encodes Whisper's full 30 s.
+   */
+  readonly shortened: boolean;
   readonly prompt: string;
 }
 
@@ -93,8 +106,11 @@ export type TranscribeResult =
   | { readonly kind: 'aborted' };
 
 export interface WhisperRuntime {
-  /** Stream the model in. Throws when whisper rejects it. */
-  load(source: ModelSource, options: { readonly useGpu: boolean }): void;
+  /**
+   * Stream the model in, onto WebGPU with `useGpu` (the GPU module only).
+   * Rejects when whisper rejects it.
+   */
+  load(source: ModelSource, options: { readonly useGpu: boolean }): Promise<void>;
   /** Stream the Silero VAD model in. Throws when whisper rejects it. */
   loadVad(source: ModelSource): void;
   /** Silero's chunk: every `feedSpeech` but an utterance's last takes whole chunks. */
@@ -113,9 +129,12 @@ export interface WhisperRuntime {
   speechRunStart(): number;
   /** The PCM buffer the next decode reads, holding at least `samples`. */
   pcm(samples: number): Float32Array;
-  transcribe(options: TranscribeOptions, shouldAbort: () => boolean): TranscribeResult;
+  transcribe(options: TranscribeOptions, shouldAbort: () => boolean): Promise<TranscribeResult>;
   free(): void;
 }
+
+/** `merkur_whisper_load`'s status when asked for the GPU and ggml found no WebGPU device. */
+export const WHISPER_NO_GPU = -2;
 
 export class WhisperError extends Error {
   constructor(
@@ -170,23 +189,41 @@ export async function createWhisperRuntime(
   });
   const module = await Promise.race([created, refused]);
 
-  function streamIn(nextSource: ModelSource, load: () => number, what: string): void {
+  /** `load`'s result, `nextSource` being the reader's for that call alone. */
+  function reading<T>(nextSource: ModelSource, load: () => T): T {
     source = nextSource;
     offset = 0;
     try {
-      const status = load();
-      if (status !== 0) throw new WhisperError(`whisper rejected the ${what}`, status);
+      return load();
     } finally {
       source = null;
     }
   }
 
+  function check(status: number, what: string): void {
+    if (status !== 0) throw new WhisperError(`whisper rejected the ${what}`, status);
+  }
+
   return {
-    load(nextSource, options) {
-      streamIn(nextSource, () => module._merkur_whisper_load(options.useGpu ? 1 : 0, 1), 'model');
+    async load(nextSource, options) {
+      source = nextSource;
+      offset = 0;
+      try {
+        const status = await module.ccall(
+          'merkur_whisper_load',
+          'number',
+          ['number', 'number'],
+          [options.useGpu ? 1 : 0, 1],
+          { async: true },
+        );
+        check(status, 'model');
+      } finally {
+        source = null;
+      }
     },
     loadVad(nextSource) {
-      streamIn(nextSource, () => module._merkur_whisper_load_vad(), 'VAD model');
+      // Silero runs on the CPU in either module: nothing here waits.
+      check(reading(nextSource, module._merkur_whisper_load_vad), 'VAD model');
     },
     speechChunk: module._merkur_whisper_vad_chunk(),
     resetSpeech() {
@@ -205,19 +242,26 @@ export async function createWhisperRuntime(
       if (pointer === 0) throw new WhisperError('out of memory for the utterance', -3);
       return module.HEAPF32.subarray(pointer >> 2, (pointer >> 2) + samples);
     },
-    transcribe(options, shouldAbort) {
+    async transcribe(options, shouldAbort) {
       const promptBytes = module.lengthBytesUTF8(options.prompt) + 1;
       const prompt = module._malloc(promptBytes);
       module.stringToUTF8(options.prompt, prompt, promptBytes);
       abortCheck = shouldAbort;
       try {
-        const status = module._merkur_whisper_transcribe(
-          options.samples,
-          options.threads,
-          options.partial ? 1 : 0,
-          options.segmented ? 1 : 0,
-          options.beamSize,
-          prompt,
+        const status = await module.ccall(
+          'merkur_whisper_transcribe',
+          'number',
+          ['number', 'number', 'number', 'number', 'number', 'number', 'number'],
+          [
+            options.samples,
+            options.threads,
+            options.partial ? 1 : 0,
+            options.segmented ? 1 : 0,
+            options.beamSize,
+            options.shortened ? 1 : 0,
+            prompt,
+          ],
+          { async: true },
         );
         if (status === 1) return { kind: 'aborted' };
         if (status !== 0) throw new WhisperError('whisper failed to decode', status);

@@ -15,8 +15,9 @@ the device, and that is enforced, not intended.
 
 - Never use the Web Speech API, and never send audio, transcripts or prompt text anywhere:
   not to the server, the daemon, telemetry, logs or the WebTransport session.
-- The voice worker and the whisper module are served with `connect-src 'none'`
-  (`VOICE_REALM_ASSET_PATTERN` in `apps/server/src/http/web-ui.ts`). A renamed entry or a
+- The voice worker and both whisper modules (CPU `whisper-wasm`, WebGPU `whisper-wasm-gpu`)
+  are served with `connect-src 'none'` (`VOICE_REALM_ASSET_PATTERN` in
+  `apps/server/src/http/web-ui.ts`). A renamed entry or a
   new realm that holds audio must match it; only `voice-model-worker.ts` touches the
   network, and it never sees audio.
 - Dictation never presses Enter; Return is the keyboard's own key.
@@ -41,9 +42,13 @@ the device, and that is enforced, not intended.
 - The worklet, the PCM channel, the decoder, the worker and the controller are on the
   latency-boundary list: no Effect.
 - The shim's shortened encoder window is sound only with a model fine-tuned for it (FUTO's
-  whisper-acft); a stock Whisper model there repeats itself. Change the model and the window
-  together, and measure both with `scripts/run-voice-replay.ts`.
-- The models (recogniser and VAD, `VOICE_MODELS`) are pinned by SHA-256 in
-  `packages/whisper-wasm/src/model.ts`; the build, the dev server and the browser all verify
-  them, and they install as one set behind one marker. They stay out of the repository and
-  out of the service worker's caches.
+  whisper-acft); a stock Whisper model there repeats itself. Each tier's recogniser names its
+  window and backend (`VOICE_RECOGNISERS`); change a model and its window together, and
+  measure both with `scripts/run-voice-replay.ts --tier`.
+- Three tiers, Small (CPU), Medium and Large (WebGPU, `shader-f16` required); one tier is
+  installed at a time. A GPU tier never falls back to the CPU module: where the adapter is
+  missing it is unavailable, with the reason.
+- The models (each tier's recogniser and the VAD, `VOICE_MODELS`) are pinned by SHA-256 in
+  `packages/whisper-wasm/src/model.ts` and `MODULE.bazel`; the build, the dev server and the
+  browser all verify them, and a tier installs as one set behind one marker. They stay out
+  of the repository and out of the service worker's caches.

@@ -134,3 +134,88 @@ cc_library(
         ":ggml_headers",
     ],
 )
+
+# ── ggml's WebGPU backend, for the GPU module (`whisper_gpu`) ─────────────────────────────────
+#
+# What whisper.cpp's CMake build adds for `-DGGML_WEBGPU=ON` under Emscripten: the backend, its
+# shaders embedded as a header, and Dawn's `webgpu.h` (`@emdawnwebgpu`). The backend waits on
+# WebGPU's promises, which only ASYNCIFY lets a synchronous decode do in every browser; the
+# module that links it is built with it (`//tools/bazel/wasm/whisper-wasm:whisper-wasm-gpu.js`).
+
+genrule(
+    name = "ggml_wgsl_shaders",
+    srcs = glob([
+        "ggml/src/ggml-webgpu/wgsl-shaders/*.wgsl",
+        "ggml/src/ggml-webgpu/wgsl-shaders/*.tmpl",
+    ]),
+    outs = ["ggml/src/ggml-webgpu/generated/ggml-wgsl-shaders.hpp"],
+    cmd = "$(location @//tools/bazel/wasm/whisper-wasm:embed_wgsl.sh) $@ $(SRCS)",
+    tools = ["@//tools/bazel/wasm/whisper-wasm:embed_wgsl.sh"],
+)
+
+cc_library(
+    name = "ggml_webgpu",
+    srcs = ["ggml/src/ggml-webgpu/ggml-webgpu.cpp"],
+    hdrs = [
+        "ggml/src/ggml-webgpu/ggml-webgpu-shader-lib.hpp",
+        "ggml/src/ggml-webgpu/pre_wgsl.hpp",
+        ":ggml_wgsl_shaders",
+    ],
+    copts = COPTS,
+    # Dawn's C++ bindings need C++20; the later `-std` wins.
+    cxxopts = CXXOPTS + ["-std=c++20"],
+    includes = [
+        "ggml/src/ggml-webgpu",
+        "ggml/src/ggml-webgpu/generated",
+    ],
+    local_defines = _GGML_DEFINES,
+    deps = [
+        ":ggml_base",
+        ":ggml_internal_headers",
+        "@emdawnwebgpu//:webgpu",
+    ],
+)
+
+cc_library(
+    name = "ggml_gpu",
+    srcs = [
+        "ggml/src/ggml-backend-dl.cpp",
+        "ggml/src/ggml-backend-reg.cpp",
+    ],
+    copts = COPTS,
+    cxxopts = CXXOPTS,
+    local_defines = _GGML_DEFINES + [
+        "GGML_USE_CPU",
+        "GGML_USE_WEBGPU",
+    ],
+    deps = [
+        ":ggml_base",
+        ":ggml_cpu",
+        ":ggml_internal_headers",
+        ":ggml_webgpu",
+    ],
+)
+
+cc_library(
+    name = "whisper_gpu",
+    srcs = [
+        "src/aneforge/whisper-aneforge.cpp",
+        "src/whisper.cpp",
+    ] + glob([
+        "src/*.h",
+        "src/aneforge/*.h",
+    ]),
+    hdrs = ["include/whisper.h"],
+    copts = COPTS,
+    cxxopts = CXXOPTS,
+    includes = ["include"],
+    local_defines = [
+        "GGML_USE_CPU",
+        "GGML_USE_WEBGPU",
+        'WHISPER_VERSION=\\"1.9.6-dev\\"',
+    ],
+    deps = [
+        ":ggml_gpu",
+        ":ggml_headers",
+    ],
+)
