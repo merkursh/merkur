@@ -4663,6 +4663,7 @@ MODULES = {
             ":src/components/truncated.ts.module",
             ":src/components/view-visibility.ts.module",
             ":src/lib/aria.ts.module",
+            ":src/lib/roving-focus.ts.module",
             ":src/lib/submission.ts.module",
             ":src/screens/BillingSettings.tsx.module",
             ":src/screens/ConnectionsSettings.tsx.module",

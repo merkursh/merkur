@@ -135,7 +135,7 @@ export function day(at: number): string {
 /** A share of a payment, to two significant digits: `7%`, `0.42%`. */
 const SHARE = new Intl.NumberFormat(undefined, { style: 'percent', maximumSignificantDigits: 2 });
 /** Pools in use, which a Small box counts in halves: `1.5`. */
-const POOLS = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
+export const POOLS = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
 
 /** What one half pool holds: a running box, a stopped one, or nothing. */
 type Pad = 'lit' | 'plate' | 'well';
@@ -176,6 +176,7 @@ interface Controls {
   portal(): void;
   refund(): void;
   openBoxes(): void;
+  openAccount(): void;
 }
 
 interface Props {
@@ -184,6 +185,8 @@ interface Props {
   readonly boxes: readonly Device[];
   /** Opens Settings → Boxes. */
   onOpenBoxes(): void;
+  /** Opens Settings → Account, where the data transfer is. */
+  onOpenAccount(): void;
 }
 
 /**
@@ -265,6 +268,9 @@ const BillingSettings: Component<Props> = (props) => {
     openBoxes() {
       props.onOpenBoxes();
     },
+    openAccount() {
+      props.onOpenAccount();
+    },
   };
 
   return (
@@ -319,6 +325,8 @@ const PlanCard: Component<{
   readonly plan: BillingPlan;
   readonly name: string;
   readonly detail: string;
+  /** Ultra ending: the way to the data transfer, after the line that says what the end erases. */
+  readonly keepFiles?: () => void;
   readonly price: string;
   readonly term: string;
   readonly machines: BillingResponse['machines'];
@@ -358,7 +366,23 @@ const PlanCard: Component<{
           <h3 class="font-display text-[38px] font-normal leading-none tracking-[-0.01em] steel-ink">
             {props.name}
           </h3>
-          <p class="mt-[6px] text-[12.5px] steel-meta frame:text-[14px]">{props.detail}</p>
+          <p class="mt-[6px] text-[12.5px] steel-meta frame:text-[14px]">
+            {props.detail}
+            <Show when={props.keepFiles}>
+              {(keep) => (
+                <>
+                  {' '}
+                  <button
+                    type="button"
+                    class="focusable relative cursor-pointer rounded-xs border-none bg-transparent p-0 font-medium text-accentink tap-transparent underline-offset-2 hover-gated:underline after:(content-empty absolute inset-x-0 top-1/2 h-11 -translate-y-1/2)"
+                    onClick={() => keep()()}
+                  >
+                    Keep their files
+                  </button>
+                </>
+              )}
+            </Show>
+          </p>
         </div>
         <div class="flex shrink-0 flex-col items-end gap-[3px] text-right">
           <span class="font-mono text-[13px] tabular-nums text-white">{props.price}</span>
@@ -685,11 +709,19 @@ const PaidView: Component<{
   readonly confirmed: boolean;
 }> = (props) => {
   const ultra = () => props.view.plan === 'ultra';
+  const ending = () => props.view.status !== 'past_due' && props.view.cancelAt !== null;
   const pads = () => padsOf(props.view, props.controls.boxes);
   const term = () => {
     if (props.view.status === 'past_due') return 'Payment retrying';
     if (props.view.cancelAt !== null) return `Ends ${day(props.view.cancelAt)}`;
     return props.view.periodEndsAt === null ? '' : `Renews ${day(props.view.periodEndsAt)}`;
+  };
+  /** The plan, or once it is ending, what its end does: the term beside it has the day. */
+  const detail = () => {
+    if (ending()) return ultra() ? 'Boxes and snapshots are erased then.' : 'Free takes over then.';
+    return ultra()
+      ? `Up to ${PLAN_MACHINES.ultra} machines, and pools for boxes.`
+      : `Up to ${PLAN_MACHINES.pro} of your own machines.`;
   };
   return (
     <>
@@ -699,11 +731,8 @@ const PaidView: Component<{
         <PlanCard
           plan={props.view.plan}
           name={PLAN_LABEL[props.view.plan]}
-          detail={
-            ultra()
-              ? `Up to ${PLAN_MACHINES.ultra} machines, and pools for boxes.`
-              : `Up to ${PLAN_MACHINES.pro} of your own machines.`
-          }
+          detail={detail()}
+          keepFiles={ending() && ultra() ? props.controls.openAccount : undefined}
           price={`$${ultra() ? MONTHLY_USD.ultra + MONTHLY_USD.pool * props.view.extraPools : MONTHLY_USD.pro} a month`}
           term={term()}
           machines={props.view.machines}
@@ -738,7 +767,10 @@ const PaidView: Component<{
   );
 };
 
-/** What the plan's state asks of the user: a payment Paddle is retrying, or an end date. */
+/**
+ * What the plan's state asks of the user: a payment Paddle is retrying, or a
+ * checkout just confirmed. An end date is the plate's: its term and its line.
+ */
 const Standing: Component<{
   readonly view: BillingResponse;
   readonly confirmed: boolean;
@@ -755,19 +787,6 @@ const Standing: Component<{
         again; your boxes stay stopped until it succeeds. If it ends the plan, your boxes and
         snapshots are deleted.
       </StandingNotice>
-    </Match>
-    <Match when={props.view.cancelAt}>
-      {(ends) => (
-        <StandingNotice tone="plain">
-          <b class="font-medium text-ink">
-            {PLAN_LABEL[props.view.plan]} ends on {day(ends())}.
-          </b>{' '}
-          <Show when={props.view.plan === 'ultra'} fallback={<>Free takes over then.</>}>
-            Your boxes and snapshots are deleted then and can't be brought back. To keep their
-            files, request a data transfer before then.
-          </Show>
-        </StandingNotice>
-      )}
     </Match>
     <Match when={props.confirmed}>
       <StandingNotice tone="ok" announce>

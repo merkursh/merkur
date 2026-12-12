@@ -384,6 +384,7 @@ const SettingsScreen: Component<Props> = (props) => {
               source={props.billing}
               boxes={boxes()}
               onOpenBoxes={() => props.onTabChange('boxes')}
+              onOpenAccount={() => props.onTabChange('account')}
             />
           </Match>
 
