@@ -13,20 +13,19 @@ export interface VoiceModel {
 }
 
 /**
- * The recogniser: FUTO's base.en fine-tuned for a shortened encoder window
+ * The recogniser: FUTO's small.en fine-tuned for a shortened encoder window
  * (whisper-acft, Apache-2.0, from OpenAI's Whisper, MIT), in FUTO's whisper.cpp
  * q8_0 build. The fine-tuning is what lets the shim encode only the utterance
  * instead of 30 s: stock Whisper over a shortened window repeats itself.
  * English-only (`.en`): at a given size it is more accurate and faster for
- * English than the multilingual model. The size is the lowest error rate whose
- * final decode stays inside the latency budget on the owner's iPhone
- * (docs/voice-input.md).
+ * English than the multilingual model. small.en makes about 40% fewer word
+ * errors than base.en on read and noisy speech alike (docs/voice-input.md).
  */
 export const VOICE_MODEL: VoiceModel = {
-  file: 'whisper-base.en-acft-q8_0-e9b4b7b8.bin',
-  sha256: 'e9b4b7b81b8a28769e8aa9962aa39bb9f21b622cf6a63982e93f065ed5caf1c8',
-  bytes: 81_781_811,
-  upstream: 'https://voiceinput.futo.org/VoiceInput/base_en_acft_q8_0.bin',
+  file: 'whisper-small.en-acft-q8_0-58fbe949.bin',
+  sha256: '58fbe949992dafed917590d58bc12ca577b08b9957f0b3e0d7ee71b64bed3aa8',
+  bytes: 264_477_561,
+  upstream: 'https://voiceinput.futo.org/VoiceInput/small_en_acft_q8_0.bin',
 };
 
 /**

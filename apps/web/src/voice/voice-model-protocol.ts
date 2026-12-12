@@ -15,7 +15,7 @@ export type MainToModelWorker =
 
 export type ModelWorkerToMain =
   | { readonly kind: 'status'; readonly installed: boolean }
-  /** Whole per-mille steps only, so a 60 MB download posts at most a thousand. */
+  /** Whole per-mille steps only, so a download of any size posts at most a thousand. */
   | { readonly kind: 'progress'; readonly received: number; readonly total: number }
   | { readonly kind: 'installed' }
   | { readonly kind: 'removed' }

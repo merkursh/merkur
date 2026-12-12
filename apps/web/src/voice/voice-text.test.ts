@@ -48,8 +48,11 @@ describe('sanitizeDictation', () => {
 });
 
 describe('dictationPrompt', () => {
-  test('prose is conditioned on nothing', () => {
-    expect(dictationPrompt('prose', 'whatever is on screen')).toBe('');
+  test('prose is the screen vocabulary alone', () => {
+    expect(dictationPrompt('prose', '● Read(apps/web/src/voice-worker.ts)\n> ')).toBe(
+      'Read apps web src voice worker ts',
+    );
+    expect(dictationPrompt('prose', ' \n ')).toBe('');
   });
 
   test('a command ends with the style examples, screen vocabulary ahead of them', () => {

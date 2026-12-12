@@ -74,7 +74,7 @@ C1 controls stripped, newlines folded to spaces, trimmed) and sent one of two wa
 | Mode | When | Whisper prompt | Sent as |
 | --- | --- | --- | --- |
 | Command | A shell's line editor is at the cursor | The visible screen's words as vocabulary, then shell-style examples | A bracketed `PASTE` record per piece |
-| Prose | Anything else (Claude Code, an editor, a REPL) | None | A `TEXT` record per piece, latched modifiers ignored |
+| Prose | Anything else (Claude Code, an editor, a REPL) | The visible screen's words as vocabulary | A `TEXT` record per piece, latched modifiers ignored |
 
 The vocabulary is each word on the screen once, in the order of its last appearance (a word is
 a run of letters and digits with a letter in it; `screenVocabulary`). Every prompt token costs
@@ -83,6 +83,21 @@ spelling Whisper needs, and the raw screen also drowns the style examples ("get"
 The style examples are last in the prompt because whisper.cpp keeps a prompt's tail when it
 exceeds `n_text_ctx / 2` tokens: screen vocabulary is what gets cut, never the style. The
 mode of an utterance is fixed when it opens.
+
+Prose is prompted with the vocabulary alone. What a user dictates to Claude Code or an editor
+names what that screen shows (files, identifiers, products), and without the spelling Whisper
+writes "Alizia" for Elysia. A bare word list leaves Whisper's own punctuation and casing as they
+are; the same words joined by commas make it drop its punctuation. On native whisper.cpp with
+small.en, word error rate with Whisper's English normaliser, and the formatting error rate,
+which also counts case and punctuation:
+
+| Speech and screen | No prompt | Vocabulary | Vocabulary, comma-joined |
+| --- | --- | --- | --- |
+| 40 technical requests to an agent (synthesised speech), its session on screen | 7.0% (formatting 12.5%) | 2.5% (12.2%) | 2.8% (20.0%) |
+| LibriSpeech's 73 clean utterances, the same unrelated screen | 4.6% | 5.5% | — |
+
+An unrelated screen costs about a point: a rare screen word now and then replaces a common
+spoken one ("Elysia's" for "only his").
 
 ## Pipeline
 
@@ -152,14 +167,14 @@ inputController.sendDictation ◀── fixed text at commit, rest ─┘
 Two models, each pinned by file name, SHA-256 and size in
 `packages/whisper-wasm/src/model.ts` and downloaded together as one offer (`VOICE_MODELS`):
 
-- `VOICE_MODEL`, the recogniser, about 82 MB.
+- `VOICE_MODEL`, the recogniser, about 264 MB.
 - `VOICE_VAD_MODEL`, the speech gate: Silero VAD v6.2.0 (MIT) in ggml-org's conversion for
   whisper.cpp, at a pinned revision, under 1 MB. On native whisper.cpp it scored at most
   0.09 on silence and noise and 1.0 on all 73 corpus utterances; replayed through the voice
   pipeline, silence, pink noise and rumble end with no text within 30 ms of release, and the
   speech clips' transcripts are unchanged.
 
-The recogniser is English-only. It is FUTO's base.en fine-tuned for a shortened encoder window
+The recogniser is English-only. It is FUTO's small.en fine-tuned for a shortened encoder window
 ([whisper-acft](https://github.com/futo-org/whisper-acft), Apache-2.0, from OpenAI's Whisper,
 MIT), in FUTO's whisper.cpp `q8_0` build, and the encoder window rule is the one FUTO's own
 voice input runs it with.
@@ -182,9 +197,18 @@ after one shared normalisation):
 The full-window and small.en rows ran on native whisper.cpp with the same settings, which
 agrees with the browser pipeline within 0.3 points on the fine-tuned base.en.
 
-The size is the lowest error rate whose release-to-text p95 stays within 250 ms on the
-target phone; tiny.en is roughly twice as fast as base.en, small.en roughly three times
-slower.
+The size is the most accurate FUTO publishes for the shortened window. On native whisper.cpp
+at the pinned commit, with Whisper's English normaliser, over LibriSpeech's clean sample set
+and 120 utterances of its harder test-other set:
+
+| Recogniser, decoding | Clean | Test-other | Decode time |
+| --- | --- | --- | --- |
+| base.en fine-tuned, greedy | 7.4% | 10.8% | 1× |
+| small.en fine-tuned, greedy | 4.6% | 8.1% | 2.2× |
+| small.en fine-tuned, beam of 5 | 4.8% | 8.0% | about 5× |
+
+small.en makes about 40% fewer errors than base.en on both. A beam buys it nothing, so the
+final is greedy like the partials. tiny.en is roughly twice as fast as base.en.
 
 The web build never downloads a model. It reads each from Bazel's pinned download (Building,
 below): the whisper package's untracked `models` directory, which `bun run build:wasm`

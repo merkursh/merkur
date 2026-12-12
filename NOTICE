@@ -31,7 +31,7 @@ compiled into it; `merkur licenses` prints it.
 
 The web app's voice input compiles whisper.cpp (https://github.com/ggml-org/whisper.cpp,
 MIT, by the ggml authors) into packages/whisper-wasm and serves the speech
-models it downloads to the device: FUTO's whisper-acft base.en
+models it downloads to the device: FUTO's whisper-acft small.en
 (https://github.com/futo-org/whisper-acft, Apache-2.0), fine-tuned from
 OpenAI's Whisper (https://github.com/openai/whisper, MIT), and Silero VAD
 (https://github.com/snakers4/silero-vad, MIT, by the Silero Team) in

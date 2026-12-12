@@ -259,14 +259,17 @@ describe('voice controller', () => {
     expect(prompt?.kind === 'prompt' && prompt.prompt.startsWith('README md\n')).toBe(true);
   });
 
-  test('prose asks for no screen text and sends its prompt at once', async () => {
+  test('prose is prompted with the screen vocabulary alone', async () => {
     const h = harness();
     const worker = await attachedAndReady(h);
     h.controller.begin();
+    expect(h.constraints).toHaveLength(1);
+    expect(worker.sent.some((message) => message.kind === 'prompt')).toBe(false);
+    await flush();
     expect(worker.sent.at(-1)).toEqual({
       kind: 'prompt',
       utterance: lastUtterance(worker),
-      prompt: '',
+      prompt: 'README md',
     });
   });
 

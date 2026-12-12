@@ -124,8 +124,8 @@ export interface VoiceControllerOptions<Stream extends MicrophoneStream = MediaS
   /** The daemon's terminal mode bits, read when an utterance opens. */
   terminalMode(): number;
   /**
-   * Visible screen text, the command-mode vocabulary. Asked for only in
-   * command mode; capture does not wait for it, the decoder does.
+   * Visible screen text, the utterance's vocabulary in either mode. Capture
+   * does not wait for it, the decoder does.
    */
   screenText(): Promise<string>;
 }
@@ -471,9 +471,7 @@ export function createVoiceController<Stream extends MicrophoneStream>(
         if (worker === null) heldPrompt = prompt;
         else worker.postMessage(prompt);
       };
-      if (mode === 'command') {
-        void options.screenText().then(sendPrompt, () => sendPrompt(''));
-      } else sendPrompt('');
+      void options.screenText().then(sendPrompt, () => sendPrompt(''));
       setPhase('opening');
 
       // The microphone request and the graph's resume both start inside the
