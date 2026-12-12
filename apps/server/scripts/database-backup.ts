@@ -53,6 +53,7 @@ const TABLES = [
   'rybbit_erasures',
   'billing_refunds',
   'price_reductions',
+  'browser_notices',
   'box_hosts',
   'boxes',
   'box_removals',
