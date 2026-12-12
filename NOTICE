@@ -33,11 +33,10 @@ The web app's voice input compiles whisper.cpp (https://github.com/ggml-org/whis
 MIT, by the ggml authors) into packages/whisper-wasm, its WebGPU module with
 Dawn's webgpu.h for Emscripten (https://dawn.googlesource.com/dawn,
 BSD-3-Clause, by the Dawn & Tint Authors), and serves the speech models it
-downloads to the device: FUTO's whisper-acft small.en
+downloads to the device: FUTO's whisper-acft base.en and small.en
 (https://github.com/futo-org/whisper-acft, Apache-2.0), fine-tuned from
 OpenAI's Whisper (https://github.com/openai/whisper, MIT); OpenAI's Whisper
-medium.en and large-v3-turbo in ggml-org's quantised conversions for
-whisper.cpp; and Silero VAD (https://github.com/snakers4/silero-vad, MIT, by
+large-v3-turbo in ggml-org's quantised conversion for whisper.cpp; and Silero VAD (https://github.com/snakers4/silero-vad, MIT, by
 the Silero Team) in ggml-org's conversion for whisper.cpp. Their licenses are
 packages/whisper-wasm/LICENSE-whisper.cpp, LICENSE-dawn, LICENSE-whisper-acft,
 LICENSE-whisper and LICENSE-silero-vad.

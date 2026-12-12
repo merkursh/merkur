@@ -492,7 +492,7 @@ const FAILURE_TEXT: Record<VoiceFailure, string> = {
   lost: 'The microphone stopped while you were speaking, so nothing was inserted. Check it, then press the microphone key again.',
   model:
     'The voice model could not be loaded. Removing it in Keyboard settings and downloading it again repairs it.',
-  gpu: 'This browser no longer offers the GPU this voice model size needs. Choose Small in Keyboard settings.',
+  gpu: 'This browser no longer offers the GPU the Large voice model needs. Choose Small or Medium in Keyboard settings.',
   decode: 'Speech recognition stopped unexpectedly. Press the microphone key to start it again.',
 };
 
@@ -500,7 +500,7 @@ const INSTALL_FAILURE_TEXT: Record<ModelFailure, string> = {
   network: 'The download was interrupted. Check the connection and try again.',
   integrity: 'The downloaded model did not match its checksum and was discarded.',
   storage: 'There is not enough storage on this device for the voice model.',
-  gpu: 'This browser cannot run that size on its graphics processor.',
+  gpu: 'This browser cannot run the Large model on its graphics processor.',
 };
 const INSTALL_FAILURES = Object.values(INSTALL_FAILURE_TEXT);
 
@@ -510,8 +510,8 @@ function tierMegabytes(tier: VoiceTier): number {
   return Math.round(voiceModelSetBytes(tier) / 1_000_000);
 }
 
-/** The keyboard's first offer: the size every browser runs, on its processor. */
-const OFFERED_TIER: VoiceTier = 'small';
+/** The keyboard's first offer: the most accurate size every browser runs, on its processor. */
+const OFFERED_TIER: VoiceTier = 'medium';
 
 /**
  * A tier's download as a submission, with the share received for its
@@ -581,8 +581,8 @@ export const VoiceModelSheet: Component<{
               reserve={INSTALL_FAILURES}
               attempt={download.attempt()}
             >
-              Dictate instead of typing. It runs on this device; your voice never leaves it. Larger,
-              more accurate sizes are in keyboard settings.
+              Dictate instead of typing. It runs on this device; your voice never leaves it. A
+              smaller and a larger size are in keyboard settings.
             </MessageSlot>
             {/* While the model downloads the button is its progress bar: the
               track covers the button's own fill, and the bar is a transform,
@@ -755,7 +755,7 @@ export const VoiceModelRow: Component = () => {
         </div>
         <Show when={!status().gpu}>
           <p id={GPU_UNAVAILABLE_ID} class="mt-1 w-full text-[12px] text-meta">
-            Medium and Large run on the GPU, which this browser does not provide.
+            Large runs on the GPU, which this browser does not provide.
           </p>
         </Show>
       </Loading>

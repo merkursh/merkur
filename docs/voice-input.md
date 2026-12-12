@@ -153,11 +153,11 @@ inputController.sendDictation ◀── fixed text at commit, rest ─┘
   whisper.cpp would find a segment, however the audio arrived. The decode window starts one
   second, `SPEECH_LEAD_SAMPLES`, before the onset, and until speech is heard it trails the
   earliest onset still possible by the same lead, so leading silence is never encoded.
-- **Encoder window** (`shim.c`). With Small, the encoder runs over the utterance plus 32
-  positions (0.64 s), and never fewer than 160 (3.2 s), instead of Whisper's fixed 30 s: one
-  position is 20 ms, and encoding dominates a decode's cost. This is sound only with a model
-  fine-tuned for it (see Models); Medium and Large are stock Whisper and encode the full
-  30 s (`VoiceRecogniser.window`).
+- **Encoder window** (`shim.c`). With Small and Medium, the encoder runs over the utterance
+  plus 32 positions (0.64 s), and never fewer than 160 (3.2 s), instead of Whisper's fixed
+  30 s: one position is 20 ms, and encoding dominates a decode's cost. This is sound only with
+  a model fine-tuned for it (see Models); Large is stock Whisper and encodes the full 30 s
+  (`VoiceRecogniser.window`).
 - **Lifetime.** The worker exists while the keyboard is visible and the models are
   installed. It is terminated when the keyboard hides or the page is hidden, which frees the
   models' memory before a phone evicts the app. Each compiled module, CPU and GPU, is cached
@@ -174,8 +174,8 @@ installed at a time, as one set:
 
 | Size | Recogniser | Download | Runs on | Encoder window |
 | --- | --- | --- | --- | --- |
-| Small | FUTO's small.en fine-tuned for a shortened window, `q8_0` | 265 MB | CPU, every browser | the utterance |
-| Medium | OpenAI's medium.en, ggml-org's `q5_0` | 540 MB | GPU, WebGPU with `shader-f16` | 30 s |
+| Small | FUTO's base.en fine-tuned for a shortened window, `q8_0` | 83 MB | CPU, every browser | the utterance |
+| Medium | FUTO's small.en fine-tuned for a shortened window, `q8_0` | 265 MB | CPU, every browser | the utterance |
 | Large | OpenAI's large-v3-turbo, ggml-org's `q5_0` | 575 MB | GPU, WebGPU with `shader-f16` | 30 s |
 
 The speech gate, `VOICE_VAD_MODEL`, is Silero VAD v6.2.0 (MIT) in ggml-org's conversion for
@@ -184,13 +184,12 @@ silence and noise and 1.0 on all 73 corpus utterances; replayed through the voic
 silence, pink noise and rumble end with no text within 30 ms of release, and the speech clips'
 transcripts are unchanged.
 
-Small is English-only, FUTO's small.en fine-tuned for a shortened encoder window
-([whisper-acft](https://github.com/futo-org/whisper-acft), Apache-2.0, from OpenAI's Whisper,
-MIT), in FUTO's whisper.cpp `q8_0` build, and the encoder window rule is the one FUTO's own
-voice input runs it with. Medium is English-only too; Large is multilingual, decoded as
-English. Both are stock Whisper (MIT) in ggml-org's quantised conversions at a pinned
-revision; both repeat themselves over the shortened window (below), so they encode the full
-30 s.
+Small and Medium are English-only, FUTO's base.en and small.en fine-tuned for a shortened
+encoder window ([whisper-acft](https://github.com/futo-org/whisper-acft), Apache-2.0, from
+OpenAI's Whisper, MIT), in FUTO's whisper.cpp `q8_0` builds, and the encoder window rule is the
+one FUTO's own voice input runs them with. Large is multilingual, decoded as English: stock
+Whisper (MIT) in ggml-org's quantised conversion at a pinned revision, which repeats itself over
+the shortened window (below), so it encodes the full 30 s.
 
 Stock Whisper over a shortened window loses the end of the speech and repeats a sentence
 until its token limit; decoding with timestamps, whose end-of-audio stop would end the loop,
@@ -208,12 +207,12 @@ after one shared normalisation):
 | small.en fine-tuned, utterance + 32, at least 160 | 5.4% | none |
 
 The full-window and small.en rows ran on native whisper.cpp with the same settings, which
-agrees with the browser pipeline within 0.3 points on the fine-tuned base.en. Medium's and
-Large's models fail the same way: over the shortened window medium.en repeated a 5 s request
-to its token limit, and large-v3-turbo's word error rate passed 290% on both sets below, with
-runaway repetitions in 7 of 70 utterances. Over the full window neither repeated once.
+agrees with the browser pipeline within 0.3 points on the fine-tuned base.en. Large's model
+fails the same way: over the shortened window large-v3-turbo's word error rate passed 290% on
+both sets below, with runaway repetitions in 7 of 70 utterances, and medium.en repeated a 5 s
+request to its token limit. Over the full window large-v3-turbo did not repeat once.
 
-Small is the most accurate size FUTO publishes for the shortened window. On native whisper.cpp
+Medium is the most accurate size FUTO publishes for the shortened window. On native whisper.cpp
 at the pinned commit, with Whisper's English normaliser, over LibriSpeech's clean sample set
 and 120 utterances of its harder test-other set:
 
@@ -233,17 +232,16 @@ final's CPU time on four cores, relative to Small:
 
 | Size | Technical requests (formatting) | Test-other | Compute |
 | --- | --- | --- | --- |
-| Small | 2.5% (12.2%) | 10.5% | 1× |
-| Medium | 2.1% (10.1%) | 7.9% | 24× |
-| Large | 3.2% (14.3%) | 5.1% | 40× |
+| Small | 4.0% (12.7%) | 15.0% | 1× |
+| Medium | 2.5% (12.2%) | 10.5% | 2.2× |
+| Large | 3.2% (14.3%) | 5.1% | about 90× |
 
-On hard natural speech each size makes about a quarter to a third fewer errors than the one
-below it. On clear speech with the screen's spelling all three are within a few words of each
-other on this set. On the CPU, Medium's and Large's finals would take seconds per second of
-speech, which is why they run only on the GPU, where the cost is the device's. ggml's WebGPU
-kernels at the pinned commit were checked on both models natively, through Dawn on Mesa's
-software Vulkan driver: each transcribed a technical request word for word as its CPU run
-did.
+On hard natural speech each size makes about a third to a half fewer errors than the one below
+it. On clear speech with the screen's spelling, Medium and Large are within a few words of each
+other on this set. On the CPU, Large's finals would take seconds per second of speech, which is
+why it runs only on the GPU, where the cost is the device's. ggml's WebGPU kernels at the
+pinned commit were checked natively on large-v3-turbo, through Dawn on Mesa's software Vulkan
+driver: it transcribed a technical request word for word as its CPU run did.
 
 The web build never downloads a model. It reads each from Bazel's pinned download (Building,
 below): the whisper package's untracked `models` directory, which `bun run build:wasm`
@@ -252,8 +250,8 @@ release build sets. It verifies each file's SHA-256 and emits it as `/models/<fi
 server streams the same files. CI fetches the pins through its remote downloader. The server
 serves `/models/` immutable. The repository never holds the binaries.
 
-On the device, the first press with no models opens a sheet offering Small, which every
-browser runs; its button is the progress bar while it runs. The download worker
+On the device, the first press with no models opens a sheet offering Medium, the most accurate
+size every browser runs; its button is the progress bar while it runs. The download worker
 (`voice-model-worker.ts`) streams each file of the tier's set (its recogniser and the speech
 gate) into OPFS through a sync access handle while hashing it, and writes one `.verified`
 marker, named for the tier and the set's digests, only when every length and SHA-256 matches;
@@ -265,10 +263,10 @@ the shell precache: OPFS is their only cache.
 Keyboard settings' voice model row names the installed size, removes it, and offers Small,
 Medium and Large with each download's size, the row's line counting the megabytes as they
 arrive. Choosing a size downloads it beside the one installed, which keeps working until the
-new set is verified and its marker written; then the old set is removed. Medium and Large run
-on the GPU module, so they need a WebGPU adapter with `shader-f16`, which ggml's WebGPU backend
-requires; where the browser gives none, the two stay focusable and unavailable, the reason
-under them, and the download worker refuses them too (`gpu`). An install asked for while one
+new set is verified and its marker written; then the old set is removed. Large runs on the GPU
+module, so it needs a WebGPU adapter with `shader-f16`, which ggml's WebGPU backend requires;
+where the browser gives none, Large stays focusable and unavailable, the reason under it, and
+the download worker refuses it too (`gpu`). An install asked for while one
 runs, from the sheet or the row, joins it when it is the same size (`installVoiceModel`), so a
 set is fetched once.
 

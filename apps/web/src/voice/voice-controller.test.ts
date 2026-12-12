@@ -224,7 +224,7 @@ describe('voice controller', () => {
   });
 
   test('a GPU tier whose worker finds no GPU fails as gpu, not as a broken model', async () => {
-    const h = harness({ installed: 'medium' });
+    const h = harness({ installed: 'large' });
     h.controller.attach();
     await flush();
     h.workers.at(-1)?.emit({ kind: 'failed', reason: 'gpu' });

@@ -36,31 +36,31 @@ export interface VoiceRecogniser extends VoiceModel {
 /**
  * The recognisers, one per tier (docs/voice-input.md has the measurements).
  *
- * - `small`: FUTO's small.en fine-tuned for a shortened encoder window
- *   (whisper-acft, Apache-2.0, from OpenAI's Whisper, MIT), in FUTO's
- *   whisper.cpp q8_0 build, on the CPU. The fine-tuning is what lets the shim
- *   encode only the utterance instead of 30 s. English-only (`.en`): at a given
- *   size it is more accurate and faster for English than the multilingual model.
- * - `medium` and `large`: OpenAI's Whisper (MIT) in ggml-org's quantised
- *   whisper.cpp builds, on WebGPU, over the full window.
+ * - `small` and `medium`: FUTO's base.en and small.en fine-tuned for a
+ *   shortened encoder window (whisper-acft, Apache-2.0, from OpenAI's Whisper,
+ *   MIT), in FUTO's whisper.cpp q8_0 builds, on the CPU. The fine-tuning is
+ *   what lets the shim encode only the utterance instead of 30 s. English-only
+ *   (`.en`): at a given size it is more accurate and faster for English than
+ *   the multilingual model.
+ * - `large`: OpenAI's large-v3-turbo (MIT) in ggml-org's q5_0 whisper.cpp
+ *   build, on WebGPU, over the full window.
  */
 export const VOICE_RECOGNISERS: Readonly<Record<VoiceTier, VoiceRecogniser>> = {
   small: {
+    file: 'whisper-base.en-acft-q8_0-e9b4b7b8.bin',
+    sha256: 'e9b4b7b81b8a28769e8aa9962aa39bb9f21b622cf6a63982e93f065ed5caf1c8',
+    bytes: 81_781_811,
+    upstream: 'https://voiceinput.futo.org/VoiceInput/base_en_acft_q8_0.bin',
+    backend: 'cpu',
+    window: 'utterance',
+  },
+  medium: {
     file: 'whisper-small.en-acft-q8_0-58fbe949.bin',
     sha256: '58fbe949992dafed917590d58bc12ca577b08b9957f0b3e0d7ee71b64bed3aa8',
     bytes: 264_477_561,
     upstream: 'https://voiceinput.futo.org/VoiceInput/small_en_acft_q8_0.bin',
     backend: 'cpu',
     window: 'utterance',
-  },
-  medium: {
-    file: 'whisper-medium.en-q5_0-76733e26.bin',
-    sha256: '76733e26ad8fe1c7a5bf7531a9d41917b2adc0f20f2e4f5531688a8c6cd88eb0',
-    bytes: 539_225_533,
-    upstream:
-      'https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-medium.en-q5_0.bin',
-    backend: 'gpu',
-    window: 'full',
   },
   large: {
     file: 'whisper-large-v3-turbo-q5_0-39422170.bin',

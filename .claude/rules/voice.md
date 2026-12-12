@@ -45,8 +45,8 @@ the device, and that is enforced, not intended.
   whisper-acft); a stock Whisper model there repeats itself. Each tier's recogniser names its
   window and backend (`VOICE_RECOGNISERS`); change a model and its window together, and
   measure both with `scripts/run-voice-replay.ts --tier`.
-- Three tiers, Small (CPU), Medium and Large (WebGPU, `shader-f16` required); one tier is
-  installed at a time. A GPU tier never falls back to the CPU module: where the adapter is
+- Three tiers, Small and Medium (CPU) and Large (WebGPU, `shader-f16` required); one tier is
+  installed at a time. The GPU tier never falls back to the CPU module: where the adapter is
   missing it is unavailable, with the reason.
 - The models (each tier's recogniser and the VAD, `VOICE_MODELS`) are pinned by SHA-256 in
   `packages/whisper-wasm/src/model.ts` and `MODULE.bazel`; the build, the dev server and the
