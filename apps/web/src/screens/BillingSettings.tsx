@@ -5,8 +5,9 @@ import {
   MONTHLY_USD,
   type PaidPlan,
   PLAN_MACHINES,
+  type SessionFeature,
 } from '@merkur/shared/api-schema';
-import { type Component, createEffect, For, Show } from 'solid-js';
+import { type Component, createEffect, createSignal, For, Show } from 'solid-js';
 
 import {
   type BillingResult,
@@ -21,6 +22,11 @@ import MessageSlot from '../components/MessageSlot';
 import PrefActionRow from '../components/PrefActionRow';
 import { useViewShown } from '../components/view-visibility';
 import { ariaBool } from '../lib/aria';
+import {
+  missingFeaturesText,
+  missingSessionFeatures,
+  SUPPORTED_BROWSERS_URL,
+} from '../lib/browser-support';
 import { createSubmission, DONE, refused } from '../lib/submission';
 
 const PLAN_LABEL: Readonly<Record<BillingPlan, string>> = {
@@ -104,6 +110,10 @@ interface Props {
  */
 const BillingSettings: Component<Props> = (props) => {
   const billing = createBilling(() => props.source);
+  /** What the plan list tells this browser about sessions; a checkout carries it to the server. */
+  const [missing] = createSignal<readonly SessionFeature[] | null>(() => missingSessionFeatures(), {
+    loadingValue: null,
+  });
   const shown = useViewShown();
   createEffect(shown, (now, before) => {
     if (now && before === false) billing.refresh();
@@ -123,6 +133,11 @@ const BillingSettings: Component<Props> = (props) => {
     if (pending()) return;
     const tab = openPaddleTab();
     void change.submit(() => run(tab));
+  };
+  /** A checkout opens only under the line it records, so a press before the line is up waits. */
+  const checkout = (plan: PaidPlan) => {
+    const told = missing();
+    if (told !== null) inPaddleTab((tab) => billing.checkout(plan, tab, told));
   };
 
   return (
@@ -160,13 +175,16 @@ const BillingSettings: Component<Props> = (props) => {
                     busy={pending()}
                     onChoose={(chosen) =>
                       view().plan === 'free'
-                        ? inPaddleTab((tab) => billing.checkout(chosen, tab))
+                        ? checkout(chosen)
                         : act(() => billing.changePlan(chosen))
                     }
                   />
                 )}
               </For>
             </div>
+            <Show when={view().plan === 'free' && view().available && !view().unlimited}>
+              <SessionSupport missing={missing()} />
+            </Show>
           </section>
 
           <Show when={view().plan === 'ultra' && !view().unlimited}>
@@ -311,6 +329,53 @@ const PlanStanding: Component<{ readonly view: BillingResponse }> = (props) => (
       </Show>
     </Show>
   </Show>
+);
+
+/**
+ * Under the plans a checkout starts from: what sessions need, and whether
+ * this browser has it. Every checkout records which of the two it showed, so
+ * the line is never a guess: until the browser has answered, it holds its
+ * line's height and says nothing.
+ */
+const SessionSupport: Component<{ readonly missing: readonly SessionFeature[] | null }> = (
+  props,
+) => (
+  <p id="billing-browser-notice" class="min-h-[18px] text-[11.5px] leading-[1.5] text-meta">
+    <Show when={props.missing}>
+      {(missing) => (
+        <Show
+          when={missing().length > 0}
+          fallback={
+            <>
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 14 14"
+                class="mr-[5px] inline-block h-3 w-3 align-[-1px] text-ok"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.7"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="m3.2 7.3 2.4 2.4 5.2-5.4" />
+              </svg>
+              Works in this browser. Sessions need WebGPU and WebTransport; see the{' '}
+              <SupportedBrowsersLink />.
+            </>
+          }
+        >
+          This browser can't open sessions: it lacks {missingFeaturesText(missing())}. The Merkur
+          terminal app and <SupportedBrowsersLink /> can.
+        </Show>
+      )}
+    </Show>
+  </p>
+);
+
+const SupportedBrowsersLink: Component = () => (
+  <a class="text-body underline" href={SUPPORTED_BROWSERS_URL} target="_blank" rel="noopener">
+    supported browsers
+  </a>
 );
 
 const PlanRow: Component<{

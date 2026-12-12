@@ -1,5 +1,5 @@
 import { createLogger } from '@merkur/logger';
-import { BOX_SIZE_HALF_POOLS, type BoxSize } from '@merkur/shared/api-schema';
+import { BOX_SIZE_HALF_POOLS, type BoxSize, type SessionFeature } from '@merkur/shared/api-schema';
 import { Effect } from 'effect';
 import { type Accessor, createSignal, onCleanup, refresh } from 'solid-js';
 
@@ -103,8 +103,15 @@ export interface Billing {
   readonly view: Accessor<BillingResponse | null>;
   /** Ask again, keeping what is on screen until the answer lands. */
   refresh(): void;
-  /** Opens a checkout for `plan` in `tab`; the plan arrives once Paddle confirms the payment. */
-  checkout(plan: PaidPlan, tab: PaddleTab): Promise<BillingResult>;
+  /**
+   * Opens a checkout for `plan` in `tab`; the plan arrives once Paddle confirms
+   * the payment. `missing` is what the plan list said this browser lacks.
+   */
+  checkout(
+    plan: PaidPlan,
+    tab: PaddleTab,
+    missing: readonly SessionFeature[],
+  ): Promise<BillingResult>;
   changePlan(plan: PaidPlan): Promise<BillingResult>;
   setExtraPools(extraPools: number): Promise<BillingResult>;
   portal(tab: PaddleTab): Promise<BillingResult>;
@@ -184,12 +191,12 @@ export function createBilling(source: () => BillingSource): Billing {
   return {
     view,
     refresh: () => refresh(view),
-    checkout: (plan, tab) =>
+    checkout: (plan, tab, missing) =>
       inTab(
         'checkout',
         tab,
         (url) => tab.pay(url),
-        (token) => startCheckout(token, plan, lifetime.signal),
+        (token) => startCheckout(token, plan, missing, lifetime.signal),
       ),
     portal: (tab) =>
       inTab(

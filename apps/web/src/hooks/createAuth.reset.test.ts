@@ -88,6 +88,7 @@ async function auth(identity: 'username' | 'email') {
   const created = createAuth({
     enterAuth: () => Promise.resolve(),
     endSignedInState: () => {},
+    signedIn: () => {},
     setAccessToken: (next) => void installed.push(next),
     setAccount: (next) => void installed.push(next),
     getAccount: () => null,

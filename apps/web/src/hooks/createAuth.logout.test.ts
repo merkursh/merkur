@@ -85,6 +85,7 @@ describe('createAuth local-first logout', () => {
     const auth = createAuth({
       enterAuth: enteredAuth,
       endSignedInState: ended,
+      signedIn: () => {},
       setAccessToken(next) {
         accessToken = next;
       },
@@ -137,6 +138,7 @@ describe('createAuth local-first logout', () => {
     const auth = createAuth({
       enterAuth: () => Promise.resolve(),
       endSignedInState: () => {},
+      signedIn: () => {},
       setAccessToken: () => {},
       setAccount(next) {
         account = next;
@@ -188,6 +190,7 @@ describe('createAuth local-first logout', () => {
     const auth = createAuth({
       enterAuth: () => Promise.resolve(),
       endSignedInState: () => {},
+      signedIn: () => {},
       setAccessToken: () => {},
       setAccount(next) {
         account = next;
@@ -244,6 +247,7 @@ describe('createAuth local-first logout', () => {
       },
       // The shell is torn down after the vault is clear and before the
       // network is touched: the order the screen leaves in.
+      signedIn: () => {},
       endSignedInState() {
         order.push('ended');
       },
@@ -351,6 +355,7 @@ describe('createAuth local-first logout', () => {
     const auth = createAuth({
       enterAuth: () => Promise.resolve(),
       endSignedInState: () => {},
+      signedIn: () => {},
       setAccessToken: () => {},
       setAccount(next) {
         account = next;
@@ -412,6 +417,7 @@ describe('createAuth local-first logout', () => {
     const auth = createAuth({
       enterAuth: enteredAuth,
       endSignedInState: () => {},
+      signedIn: () => {},
       setAccessToken: () => {},
       setAccount(next) {
         account = next;
@@ -457,6 +463,7 @@ describe('createAuth local-first logout', () => {
         return Promise.resolve();
       },
       endSignedInState: () => {},
+      signedIn: () => {},
       setAccessToken: () => {},
       setAccount: () => {},
       getAccount: () => null,
@@ -504,6 +511,7 @@ describe('createAuth local-first logout', () => {
     const auth = createAuth({
       enterAuth: enteredAuth,
       endSignedInState: () => {},
+      signedIn: () => {},
       setAccessToken: () => {},
       setAccount: () => {},
       getAccount: () => null,

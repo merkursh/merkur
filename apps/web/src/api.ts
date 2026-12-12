@@ -23,6 +23,7 @@ import {
   BoxHostsResponse,
   type BoxSize,
   BoxSnapshot,
+  type BrowserNoticeBody,
   type ConnectionLeaseResponse,
   ConnectionLeaseResponse as ConnectionLeaseResponseSchema,
   type ConnectionProvider,
@@ -42,6 +43,7 @@ import {
   ReleaseResponse,
   type SecretDelivery,
   SecretProfileListResponse,
+  type SessionFeature,
   type SignedSecretsIndex,
   SnapshotListResponse,
   SnapshotTooLargeResponse,
@@ -685,6 +687,23 @@ export function deleteSnapshot(
   );
 }
 
+/** Keeps the record that this browser was told it cannot open sessions. */
+export function recordBrowserNotice(
+  accessToken: string,
+  notice: BrowserNoticeBody,
+  signal: AbortSignal,
+): Promise<void> {
+  return Effect.runPromise(
+    edenEffect((requestSignal) =>
+      api.api.account['browser-notices'].post(
+        { place: notice.place, missing: [...notice.missing] },
+        authenticatedRequestOptions(accessToken, requestSignal),
+      ),
+    ).pipe(Effect.asVoid),
+    { signal },
+  );
+}
+
 export type { SecretDelivery, SecretProfileListResponse, SignedSecretsIndex };
 
 /** The account's secret profiles, as ciphertext, and the boxes they reach. */
@@ -1050,15 +1069,17 @@ export function fetchBilling(accessToken: string, signal: AbortSignal): Promise<
 }
 
 /** Opens a Paddle checkout for `plan`; done carries the page that takes payment. */
+/** `missing` is what the plan list told this browser about sessions; the server keeps it. */
 export function startCheckout(
   accessToken: string,
   plan: PaidPlan,
+  missing: readonly SessionFeature[],
   signal: AbortSignal,
 ): Promise<BillingOutcome<string>> {
   return billingOutcome(
     (requestSignal) =>
       api.api.billing.checkout.post(
-        { plan },
+        { plan, missing: [...missing] },
         authenticatedRequestOptions(accessToken, requestSignal),
       ),
     (value) => asBillingUrl(value).url,

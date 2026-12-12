@@ -13,6 +13,7 @@ import { type PaddleConfig, ServerConfigService } from '../config';
 import { DatabaseService } from '../db/client';
 import type { DatabaseSchema } from '../db/types';
 import { createLogger, type Logger, logWithLoggerEffect } from '../logger';
+import { type BrowserNotice, recordBrowserNotice } from './browser-notices';
 import { publishBillingChanged } from './browser-session-presence';
 import { poolHalvesSql, privilegedSql, usedHalvesSql } from './entitlement';
 import { type InfrastructureError, infrastructureError } from './errors';
@@ -80,8 +81,12 @@ type Failure = BillingError | PaddleError | InfrastructureError;
 
 export interface BillingService {
   read(userId: string): Effect.Effect<BillingResponse, InfrastructureError>;
-  /** Opens a checkout for `plan`; the answer is the page that collects payment. */
-  checkout(userId: string, plan: PaidPlan): Effect.Effect<string, Failure>;
+  /**
+   * Opens a checkout for `plan`; the answer is the page that collects payment.
+   * `notice` is what the plan list told the browser about sessions, kept with
+   * the transaction.
+   */
+  checkout(userId: string, plan: PaidPlan, notice: BrowserNotice): Effect.Effect<string, Failure>;
   changePlan(userId: string, plan: PaidPlan): Effect.Effect<void, Failure>;
   setExtraPools(userId: string, extraPools: number): Effect.Effect<void, Failure>;
   /** A signed link into Paddle's customer portal for the account's subscription. */
@@ -618,7 +623,11 @@ export function createBillingService({
     if (row.privileged) return yield* new BillingError({ code: 'account_unlimited' });
   });
 
-  const checkout = Effect.fn('BillingService.checkout')(function* (userId: string, plan: PaidPlan) {
+  const checkout = Effect.fn('BillingService.checkout')(function* (
+    userId: string,
+    plan: PaidPlan,
+    notice: BrowserNotice,
+  ) {
     const { client, config: paddleConfig } = yield* requirePaddle();
     yield* refuseUnlimited(userId);
     const held = yield* readSubscription(userId);
@@ -657,6 +666,9 @@ export function createBillingService({
         .values({ transaction_id: created.id, user_id: userId, plan, created_at: now })
         .execute(),
     );
+    // After the checkout's own row, so a failed write leaves a transaction the
+    // next checkout still finds and cancels. No notice, no page to pay on.
+    yield* recordBrowserNotice(db, userId, notice, created.id);
     return created.url;
   });
 
@@ -888,7 +900,7 @@ export function createBillingService({
       } satisfies BillingResponse;
     }),
 
-    checkout: (userId, plan) => exclusive(userId, checkout(userId, plan)),
+    checkout: (userId, plan, notice) => exclusive(userId, checkout(userId, plan, notice)),
     changePlan: (userId, plan) => exclusive(userId, changePlan(userId, plan)),
     setExtraPools: (userId, extraPools) => exclusive(userId, setExtraPools(userId, extraPools)),
     refund: (userId) => exclusive(userId, refund(userId)),

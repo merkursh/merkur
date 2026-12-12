@@ -250,6 +250,9 @@ beforeEach(async () => {
   });
 });
 
+/** The plan list's notice in a browser that can open sessions. */
+const SUPPORTED = { place: 'checkout', missing: [], userAgent: 'Mozilla/5.0' } as const;
+
 const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromise(effect);
 const code = async (effect: Effect.Effect<unknown, unknown>) => {
   const result = await Effect.runPromise(Effect.result(effect));
@@ -263,7 +266,7 @@ const code = async (effect: Effect.Effect<unknown, unknown>) => {
 
 /** Alice opens a checkout for `plan`, pays it, and Paddle says so. */
 async function subscribe(plan: 'pro' | 'ultra', items?: readonly PaddleItem[]) {
-  const url = await run(billing.checkout('alice', plan));
+  const url = await run(billing.checkout('alice', plan, SUPPORTED));
   const transactionId = new URL(url).searchParams.get('_ptxn') ?? '';
   const subscription = paddle.pay(transactionId, items ?? [{ priceId: PRICES[plan], quantity: 1 }]);
   await run(
@@ -298,8 +301,43 @@ describe('billing', () => {
     expect(await db.selectFrom('billing_checkouts').selectAll().execute()).toEqual([]);
   });
 
+  test('a checkout keeps what the plan list told the browser, with its transaction', async () => {
+    const lacking = {
+      place: 'checkout',
+      missing: ['webtransport', 'webgpu'],
+      userAgent: 'UA',
+    } as const;
+    const first = new URL(await run(billing.checkout('alice', 'pro', SUPPORTED)));
+    const second = new URL(await run(billing.checkout('alice', 'ultra', lacking)));
+    expect(
+      await db
+        .selectFrom('browser_notices')
+        .select(['user_id', 'place', 'missing', 'user_agent', 'build', 'transaction_id'])
+        .orderBy('shown_at')
+        .orderBy('missing')
+        .execute(),
+    ).toEqual([
+      {
+        user_id: 'alice',
+        place: 'checkout',
+        missing: '',
+        user_agent: 'Mozilla/5.0',
+        build: 'dev',
+        transaction_id: first.searchParams.get('_ptxn'),
+      },
+      {
+        user_id: 'alice',
+        place: 'checkout',
+        missing: 'webgpu webtransport',
+        user_agent: 'UA',
+        build: 'dev',
+        transaction_id: second.searchParams.get('_ptxn'),
+      },
+    ]);
+  });
+
   test('the binding is the purchase, once however often Paddle repeats the notifications', async () => {
-    const url = await run(billing.checkout('alice', 'pro'));
+    const url = await run(billing.checkout('alice', 'pro', SUPPORTED));
     const transactionId = new URL(url).searchParams.get('_ptxn') ?? '';
     const subscription = paddle.pay(transactionId, [{ priceId: PRICES.pro, quantity: 1 }]);
     const created = {
@@ -369,7 +407,7 @@ describe('billing', () => {
   });
 
   test('a subscription owed a refund as unbound, then bound beside it, is neither refunded nor cancelled', async () => {
-    const url = await run(billing.checkout('alice', 'ultra'));
+    const url = await run(billing.checkout('alice', 'ultra', SUPPORTED));
     const transactionId = new URL(url).searchParams.get('_ptxn') ?? '';
     const subscription = paddle.pay(transactionId, [{ priceId: PRICES.ultra, quantity: 1 }]);
     // The notification that lost the race found neither row and queued it.
@@ -455,7 +493,7 @@ describe('billing', () => {
   });
 
   test('a notification pairing a checkout with another subscription binds nothing', async () => {
-    const url = await run(billing.checkout('alice', 'ultra'));
+    const url = await run(billing.checkout('alice', 'ultra', SUPPORTED));
     const transactionId = new URL(url).searchParams.get('_ptxn') ?? '';
     paddle.pay(transactionId, [{ priceId: PRICES.ultra, quantity: 1 }]);
     // Someone else's subscription, presented as the one alice's checkout created.
@@ -474,7 +512,7 @@ describe('billing', () => {
     expect([first, second]).toEqual(['ok', 'change_pending']);
     expect((await run(billing.read('alice'))).extraPools).toBe(3);
     // Another account is not held up.
-    expect(await code(billing.checkout('bob', 'pro'))).toBe('ok');
+    expect(await code(billing.checkout('bob', 'pro', SUPPORTED))).toBe('ok');
   });
 
   test('a subscription whose items the server cannot read still ends when Paddle ends it', async () => {
@@ -530,26 +568,26 @@ describe('billing', () => {
   });
 
   test('a paid account changes plan rather than checking out again; one open checkout at a time', async () => {
-    const first = await run(billing.checkout('alice', 'pro'));
-    const second = await run(billing.checkout('alice', 'ultra'));
+    const first = await run(billing.checkout('alice', 'pro', SUPPORTED));
+    const second = await run(billing.checkout('alice', 'ultra', SUPPORTED));
     const firstId = new URL(first).searchParams.get('_ptxn') ?? '';
     // The first was never paid, so opening the second cancelled it.
     expect(paddle.transactions.get(firstId)?.status).toBe('canceled');
     const secondId = new URL(second).searchParams.get('_ptxn') ?? '';
     paddle.pay(secondId, [{ priceId: PRICES.ultra, quantity: 1 }]);
     // Paid, and Paddle has not said so yet: no third checkout.
-    expect(await code(billing.checkout('alice', 'pro'))).toBe('checkout_pending');
+    expect(await code(billing.checkout('alice', 'pro', SUPPORTED))).toBe('checkout_pending');
     const subscriptionId = paddle.transactions.get(secondId)?.subscriptionId ?? '';
     await run(billing.notify({ kind: 'transaction', transactionId: secondId, subscriptionId }));
     expect((await run(billing.read('alice'))).plan).toBe('ultra');
-    expect(await code(billing.checkout('alice', 'pro'))).toBe('subscription_exists');
+    expect(await code(billing.checkout('alice', 'pro', SUPPORTED))).toBe('subscription_exists');
   });
 
   test('an unlimited account buys nothing, and Paddle never hears of it', async () => {
     await subscribe('pro');
     await db.updateTable('users').set({ privileged_at: 1 }).execute();
     const transactions = paddle.transactions.size;
-    expect(await code(billing.checkout('bob', 'ultra'))).toBe('account_unlimited');
+    expect(await code(billing.checkout('bob', 'ultra', SUPPORTED))).toBe('account_unlimited');
     expect(await code(billing.changePlan('alice', 'ultra'))).toBe('account_unlimited');
     expect(await code(billing.setExtraPools('alice', 1))).toBe('account_unlimited');
     expect(paddle.transactions.size).toBe(transactions);
@@ -694,7 +732,7 @@ describe('billing', () => {
     await subscribe('pro');
     await run(billing.refund('alice'));
     // Bob pays with the same card as a different Paddle customer.
-    const url = await run(billing.checkout('bob', 'pro'));
+    const url = await run(billing.checkout('bob', 'pro', SUPPORTED));
     const transactionId = new URL(url).searchParams.get('_ptxn') ?? '';
     const subscription = paddle.pay(transactionId, [{ priceId: PRICES.pro, quantity: 1 }]);
     await run(
@@ -929,7 +967,7 @@ describe('billing', () => {
     });
     const read = await run(off.read('alice'));
     expect([read.available, read.plan, read.machines.limit]).toEqual([false, 'free', 3]);
-    expect(await code(off.checkout('alice', 'pro'))).toBe('billing_unavailable');
+    expect(await code(off.checkout('alice', 'pro', SUPPORTED))).toBe('billing_unavailable');
     expect(off.verify('ts=1;h1=00', '{}')).toBe(false);
     expect(off.clientToken).toBeNull();
   });

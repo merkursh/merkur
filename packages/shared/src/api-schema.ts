@@ -413,7 +413,40 @@ export const BillingResponse = Type.Object(
 
 export type BillingResponse = Static<typeof BillingResponse>;
 
-export const BillingCheckoutBody = Type.Object({ plan: PaidPlan }, { additionalProperties: false });
+/**
+ * What a terminal session needs from the browser: WebGPU draws the terminal and
+ * WebTransport carries it.
+ */
+export const SessionFeature = Type.Union([Type.Literal('webgpu'), Type.Literal('webtransport')]);
+
+export type SessionFeature = Static<typeof SessionFeature>;
+
+/** The features the browser lacks, as the app found them. */
+const MissingSessionFeatures = Type.Array(SessionFeature, { maxItems: 2 });
+
+/**
+ * A checkout carries what the plan list told this browser about sessions
+ * (`missing` empty: that it can open them), so the notice is recorded with the
+ * transaction it opens.
+ */
+export const BillingCheckoutBody = Type.Object(
+  { plan: PaidPlan, missing: MissingSessionFeatures },
+  { additionalProperties: false },
+);
+
+/**
+ * A notice that this browser cannot open sessions, shown on the sign-in card
+ * or on a machine's connect card.
+ */
+export const BrowserNoticeBody = Type.Object(
+  {
+    place: Type.Union([Type.Literal('sign-in'), Type.Literal('connect')]),
+    missing: Type.Array(SessionFeature, { minItems: 1, maxItems: 2 }),
+  },
+  { additionalProperties: false },
+);
+
+export type BrowserNoticeBody = Static<typeof BrowserNoticeBody>;
 
 export const BillingPlanBody = Type.Object({ plan: PaidPlan }, { additionalProperties: false });
 

@@ -1,7 +1,11 @@
 import { describe, expect, test } from 'bun:test';
 import { Effect, Layer } from 'effect';
 import { Elysia } from 'elysia';
+import type { Kysely } from 'kysely';
 
+import { DatabaseService } from '../../db/client';
+import { createMigratedKyselyDatabase } from '../../db/migrate';
+import type { DatabaseSchema } from '../../db/types';
 import { createLogger } from '../../logger';
 import type { runServerProgram } from '../../runtime';
 import {
@@ -9,6 +13,7 @@ import {
   AccountTelemetryServiceTag,
 } from '../../services/account-telemetry-service';
 import { infrastructureError } from '../../services/errors';
+import { RateLimitServiceTag } from '../../services/rate-limit-service';
 import { apiErrorPlugin } from '../api-errors';
 import { accountRoutesPlugin } from './account-routes';
 
@@ -21,9 +26,19 @@ const AUTHORIZED = async () => ({
 function makeApp(
   service: AccountTelemetryService,
   authorizeRequest: typeof AUTHORIZED | (() => Promise<null>) = AUTHORIZED,
+  db: Kysely<DatabaseSchema> | null = null,
+  allowed = true,
 ) {
-  const layer = Layer.succeed(AccountTelemetryServiceTag, service);
-  // SAFETY: This route only requires AccountTelemetryServiceTag, provided by the fixture layer.
+  const layer = Layer.mergeAll(
+    Layer.succeed(AccountTelemetryServiceTag, service),
+    ...(db === null ? [] : [Layer.succeed(DatabaseService, db)]),
+    Layer.succeed(RateLimitServiceTag, {
+      consume: () =>
+        Effect.succeed(allowed ? { allowed: true } : { allowed: false, retryAfterMs: 1_000 }),
+    }),
+  );
+  // SAFETY: the telemetry route needs its service, and the notice route the
+  // database and the rate limiter: all three are in `layer`.
   const run = ((program) =>
     Effect.runPromise(
       Effect.provide(program as Effect.Effect<unknown, unknown, never>, layer),
@@ -112,5 +127,98 @@ describe('account telemetry route', () => {
         )
       ).status,
     ).toBe(404);
+  });
+});
+
+/** A notice body as a browser might send it, the ones the schema refuses included. */
+interface NoticeTestBody {
+  readonly place: string;
+  readonly missing: readonly string[];
+  readonly extra?: boolean;
+}
+
+function notice(
+  body: NoticeTestBody,
+  userAgent = 'Mozilla/5.0 (X11; Linux x86_64) Firefox/128.0',
+): Request {
+  return new Request('https://merkur.test/api/account/browser-notices', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'user-agent': userAgent },
+    body: JSON.stringify(body),
+  });
+}
+
+describe('browser notice route', () => {
+  test('keeps one record per account, place, browser and release', async () => {
+    const db = await createMigratedKyselyDatabase<DatabaseSchema>(':memory:');
+    try {
+      await db
+        .insertInto('users')
+        .values({
+          id: 'user-1',
+          username: 'user-1',
+          opaque_registration_record: 'record',
+          root_public_key: 'key',
+          root_key_commitment: 'commitment',
+          root_epoch: 1,
+          root_envelope_nonce: 'nonce',
+          root_envelope_ciphertext: 'ciphertext',
+          created_at: 1,
+        })
+        .execute();
+      const app = makeApp(unexpectedService(), AUTHORIZED, db);
+      const connect = { place: 'connect', missing: ['webtransport', 'webgpu'] };
+      expect((await app.handle(notice(connect))).status).toBe(204);
+      expect((await app.handle(notice(connect))).status).toBe(204);
+      expect((await app.handle(notice({ place: 'sign-in', missing: ['webgpu'] }))).status).toBe(
+        204,
+      );
+      expect(
+        await db
+          .selectFrom('browser_notices')
+          .select(['user_id', 'place', 'missing', 'user_agent', 'build', 'transaction_id'])
+          .orderBy('place')
+          .execute(),
+      ).toEqual([
+        {
+          user_id: 'user-1',
+          place: 'connect',
+          missing: 'webgpu webtransport',
+          user_agent: 'Mozilla/5.0 (X11; Linux x86_64) Firefox/128.0',
+          build: 'dev',
+          transaction_id: null,
+        },
+        {
+          user_id: 'user-1',
+          place: 'sign-in',
+          missing: 'webgpu',
+          user_agent: 'Mozilla/5.0 (X11; Linux x86_64) Firefox/128.0',
+          build: 'dev',
+          transaction_id: null,
+        },
+      ]);
+    } finally {
+      await db.destroy();
+    }
+  });
+
+  test('records only a notice that a browser cannot open sessions, for a signed-in account', async () => {
+    const app = makeApp(unexpectedService());
+    for (const body of [
+      { place: 'connect', missing: [] },
+      { place: 'checkout', missing: ['webgpu'] },
+      { place: 'connect', missing: ['webgl'] },
+      { place: 'connect', missing: ['webgpu'], extra: true },
+    ]) {
+      expect((await app.handle(notice(body))).status).toBe(400);
+    }
+    const signedOut = makeApp(unexpectedService(), async () => null);
+    expect((await signedOut.handle(notice({ place: 'connect', missing: ['webgpu'] }))).status).toBe(
+      401,
+    );
+    const limited = makeApp(unexpectedService(), AUTHORIZED, null, false);
+    expect((await limited.handle(notice({ place: 'connect', missing: ['webgpu'] }))).status).toBe(
+      429,
+    );
   });
 });

@@ -79,6 +79,17 @@ export interface BrowserDelegations {
   user_id: string;
 }
 
+export interface BrowserNotices {
+  build: string;
+  id: string;
+  missing: string;
+  place: string;
+  shown_at: number;
+  transaction_id: string | null;
+  user_agent: string;
+  user_id: string;
+}
+
 export interface Connections {
   active: number;
   ciphertext: string;
@@ -360,6 +371,7 @@ export interface DB {
   box_snapshots: BoxSnapshots;
   boxes: Boxes;
   browser_delegations: BrowserDelegations;
+  browser_notices: BrowserNotices;
   connections: Connections;
   connector_jobs: ConnectorJobs;
   daemon_control_owners: DaemonControlOwners;

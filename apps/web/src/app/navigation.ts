@@ -1,3 +1,4 @@
+import type { SessionFeature } from '@merkur/shared/api-schema';
 import { type Accessor, createSignal } from 'solid-js';
 
 /**
@@ -65,6 +66,12 @@ export type Overlay =
   | { readonly k: 'command-palette' }
   | { readonly k: 'keyboard-help' }
   | { readonly k: 'session-ended' }
+  /** A machine was opened in a browser that cannot run a session; `missing` is why. */
+  | {
+      readonly k: 'browser-unsupported';
+      readonly deviceName: string;
+      readonly missing: readonly SessionFeature[];
+    }
   /** The account's required performance-reporting question; it closes when answered. */
   | { readonly k: 'telemetry-consent' };
 

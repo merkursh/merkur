@@ -231,7 +231,11 @@ export function billingRoutesPlugin({
                     windowMs: CHANGE_WINDOW_MS,
                   },
                 ]);
-                const url = yield* (yield* BillingServiceTag).checkout(userId, body.plan);
+                const url = yield* (yield* BillingServiceTag).checkout(userId, body.plan, {
+                  place: 'checkout',
+                  missing: body.missing,
+                  userAgent: request.headers.get('user-agent'),
+                });
                 yield* (yield* RybbitReporterTag).step(
                   'checkout_started',
                   userId,

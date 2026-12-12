@@ -975,7 +975,7 @@ low 64 bits of its own IPv6 address, so a key on the whole address would give on
 unbounded number of budgets. An IPv4-mapped IPv6 address counts as its IPv4 address. A subscriber
 routed a shorter prefix holds one budget per /64 in it, as the holder of an IPv4 block holds one
 per address. The billing changes (checkout, plan, pools, refund) admit twenty per account per ten
-minutes; this limit is fail-open.
+minutes, and browser notice records thirty; these limits are fail-open.
 
 A password-reset code is six digits, and a new flow costs only a mailed code, so its guesses are
 budgeted per account as well as per flow: five wrong codes per account per 24 hours across every
@@ -1094,6 +1094,16 @@ insert. A subscription entitles while Paddle reports it `active` or `past_due`.
   The client token the page initializes with is public; the API key and the webhook secret stay in
   `server.env`. Which Paddle environment the server talks to follows from the API key's own prefix,
   and the client token must name the same one.
+- **Compatibility notices.** A session needs a WebGPU adapter and WebTransport; the app asks for
+  both once a page load, by feature test and never by user agent (`lib/browser-support.ts`). A
+  browser without them can still sign up, link machines and buy. The sign-in card says it cannot
+  open sessions, and opening a machine shows a card naming the terminal app and the supported
+  browsers instead of starting a session. Every checkout carries what the plan list told the
+  browser (`missing`, empty when it can open sessions). `browser_notices` keeps each notice: the
+  place, the missing features, the request's User-Agent header, the release that showed it and, for
+  a checkout, its transaction, written before the checkout's address is returned, so no checkout
+  opens without one. A sign-in or connect notice is kept once per account, place, browser and
+  release. The rows go with the account, and the Privacy Policy names them.
 
 ## Secret Profiles
 

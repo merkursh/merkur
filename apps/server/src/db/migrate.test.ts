@@ -32,6 +32,7 @@ describe('schema migration', () => {
         'box_snapshots',
         'boxes',
         'browser_delegations',
+        'browser_notices',
         'connections',
         'connector_jobs',
         'daemon_control_owners',
@@ -347,6 +348,7 @@ describe('schema migration', () => {
 const ACCOUNT_OWNED_TABLES = [
   'billing_checkouts',
   'browser_delegations',
+  'browser_notices',
   'connections',
   'daemon_control_owners',
   'daemon_link_claims',
@@ -494,6 +496,19 @@ async function seedFullAccount(db: Kysely<DatabaseSchema>): Promise<void> {
   await db
     .insertInto('billing_checkouts')
     .values({ transaction_id: 'txn_1', user_id: 'user-1', plan: 'ultra', created_at: 1 })
+    .execute();
+  await db
+    .insertInto('browser_notices')
+    .values({
+      id: 'notice-1',
+      user_id: 'user-1',
+      place: 'checkout',
+      missing: '',
+      user_agent: 'Mozilla/5.0',
+      build: 'dev',
+      transaction_id: 'txn_1',
+      shown_at: 1,
+    })
     .execute();
   await insertTestSubscription(db, 'user-1');
   await db

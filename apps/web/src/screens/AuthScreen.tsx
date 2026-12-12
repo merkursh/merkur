@@ -1,3 +1,4 @@
+import type { SessionFeature } from '@merkur/shared/api-schema';
 import type { JSX } from '@solidjs/web';
 import { animate } from 'motion';
 import { type Component, createEffect, onSettled, Show } from 'solid-js';
@@ -12,6 +13,7 @@ import MailedCodeForm, {
 import MerkurOrb from '../components/MerkurOrb';
 import type { AuthFeedback } from '../hooks/createAuth';
 import { ariaBool } from '../lib/aria';
+import { SUPPORTED_BROWSERS_URL } from '../lib/browser-support';
 import { NAV_SPRING, springTransition } from '../lib/motion';
 
 interface Props {
@@ -23,6 +25,11 @@ interface Props {
   identity: 'username' | 'email' | null;
   /** Set while a sign-up waits for the code mailed to this address. */
   codeAddress: string | null;
+  /**
+   * What this browser lacks of a session's needs. The card enters only once
+   * it is known (`createAuth`), so the line it adds never moves the form.
+   */
+  missing: readonly SessionFeature[] | null;
   /** The screen is on: read what the form needs to ask for, if boot could not. */
   onShown: () => void;
   onSubmit: JSX.EventHandler<HTMLFormElement, SubmitEvent>;
@@ -270,6 +277,27 @@ const AuthScreen: Component<Props> = (props) => {
                 Contact / Impressum
               </a>
             </p>
+            {/* The one thing this browser cannot do, said before an account
+            exists: everything else here works in it. Last on the card, under
+            what every visitor reads, and the app records that it was shown. */}
+            <Show when={(props.missing?.length ?? 0) > 0}>
+              <p
+                id="auth-browser-notice"
+                class="text-center text-[12px] leading-[1.5] text-meta text-balance"
+              >
+                This browser can't open terminal sessions. You can still create an account and link
+                machines, then connect from the Merkur terminal app or a{' '}
+                <a
+                  class="text-body underline"
+                  href={SUPPORTED_BROWSERS_URL}
+                  target="_blank"
+                  rel="noopener"
+                >
+                  supported browser
+                </a>
+                .
+              </p>
+            </Show>
           </form>
         }
       >

@@ -119,6 +119,7 @@ const App: Component = () => {
                 feedback={controller.authFeedback()}
                 identity={controller.authIdentity()}
                 codeAddress={controller.authCodeAddress()}
+                missing={controller.browserMissing()}
                 onShown={controller.loadAuthPolicy}
                 onSubmit={controller.onAuthSubmit}
                 onCodeSubmit={controller.onAuthCodeSubmit}

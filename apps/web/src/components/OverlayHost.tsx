@@ -27,8 +27,10 @@ import CreateBoxDialog from '../screens/CreateBoxDialog';
 import DaemonLinkApprovalDialog from '../screens/DaemonLinkApprovalDialog';
 import RenameDeviceDialog from '../screens/RenameDeviceDialog';
 import TelemetryConsentDialog from '../screens/TelemetryConsentDialog';
+import BrowserUnsupportedDialog from './BrowserUnsupportedDialog';
 import CommandPalette, { type Command } from './CommandPalette';
 import KeyboardHelp from './KeyboardHelp';
+import NoticeCross from './NoticeCross';
 import { OVERLAY_AUTOFOCUS_ATTRIBUTE, type OverlayControls } from './overlay-controls';
 
 /**
@@ -110,6 +112,15 @@ function panelShape(overlay: Overlay): PanelShape {
         widthClass: 'max-w-[560px]',
         padClass: 'p-0',
         anchor: 'top',
+      };
+    case 'browser-unsupported':
+      // The connect card's width; the command needs the dialog's padding.
+      return {
+        labelledBy: 'browser-unsupported-title',
+        describedBy: 'browser-unsupported-description',
+        widthClass: 'max-w-[360px]',
+        padClass: 'px-6 pt-7 pb-6',
+        anchor: 'center',
       };
     case 'session-ended':
       // A notice, not a form: narrower than the dialogs that carry fields, and
@@ -380,32 +391,21 @@ const OverlayHost: Component<Props> = (props) => {
             onChoose={props.onTelemetryChoice}
           />
         );
+      case 'browser-unsupported':
+        return (
+          <BrowserUnsupportedDialog
+            deviceName={overlay.deviceName}
+            missing={overlay.missing}
+            controls={controls}
+          />
+        );
       case 'session-ended':
         // Centred like the terminal's status card, which is the other place
         // the app tells the reader something happened to them rather than
         // asking them for something. One mark, two lines, one way out.
         return (
           <div class="dialog items-center text-center">
-            <div
-              class="grid h-9 w-9 place-items-center rounded-full border border-solid border-line2 bg-raised text-meta shadow-lift"
-              aria-hidden="true"
-            >
-              {/* The well is the circle; the cross is the only thing drawn in
-                  it. Drawn in the header icons' hand: 24 grid, 1.8 stroke,
-                  round caps. */}
-              <svg
-                aria-hidden="true"
-                viewBox="0 0 24 24"
-                class="h-[22px] w-[22px]"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.8"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              >
-                <path d="m7 7 10 10m0-10L7 17" />
-              </svg>
-            </div>
+            <NoticeCross />
             <div class="flex flex-col gap-[5px]">
               <h2
                 id="session-ended-title"

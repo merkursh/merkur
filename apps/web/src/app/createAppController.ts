@@ -8,13 +8,14 @@ import {
   shouldPreserveInputOnDisconnect,
   type TraceContext,
 } from '@merkur/shared';
-import type { BoxSize } from '@merkur/shared/api-schema';
+import type { BoxSize, BrowserNoticeBody, SessionFeature } from '@merkur/shared/api-schema';
 import type { DaemonBinding } from '@merkur/shared/user-authorization';
 import { type Accessor, createEffect, createMemo, createSignal, onSettled } from 'solid-js';
 import {
   cancelSessionRequest,
   createBox,
   listBoxHosts,
+  recordBrowserNotice,
   refreshAccessToken,
   renewSession,
   reportBrowserError,
@@ -38,6 +39,7 @@ import { changeBrowserAccountPassword } from '../auth/password-change';
 import { type AuthFeedback, createAuth, type PasswordResetPage } from '../hooks/createAuth';
 import { type SwUpdateState, useServiceWorkerLifecycle } from '../hooks/useServiceWorkerLifecycle';
 import { isApiError, shouldRefreshSessionRequest } from '../lib/api-error';
+import { knownMissingSessionFeatures, missingSessionFeatures } from '../lib/browser-support';
 import { loadCachedDeviceList } from '../lib/device-list-cache';
 import { STORAGE_NAMES } from '../lib/storage-names';
 import { createTransportAutotuner } from '../lib/transport-autotuner';
@@ -206,6 +208,8 @@ export interface AppController {
   readonly deletionCancelled: Accessor<boolean>;
   /** What the Billing tab and the box dialog read and change the account's plan through. */
   readonly billing: BillingSource;
+  /** What this browser lacks of a session's needs; null until asked. */
+  readonly browserMissing: Accessor<readonly SessionFeature[] | null>;
   readonly linkCommand: Accessor<string>;
   readonly machineUsage: Accessor<MachineUsage | null>;
   readonly linkCommandStatus: Accessor<LinkCommandStatus>;
@@ -522,6 +526,33 @@ export function createAppController(): AppController {
   const connections: ConnectionsSource = secretProfiles;
   /** Renews Codex while the account is signed in here; started with the device list. */
   const connectionRenewals = createConnectionRenewals(connections);
+  /**
+   * What this browser lacks of a session's needs, asked once at boot: the
+   * sign-in card waits for the answer with the policy read, and opening a
+   * machine reads it in the same turn.
+   */
+  const [browserMissing, setBrowserMissing] = createSignal<readonly SessionFeature[] | null>(null);
+  void missingSessionFeatures().then((missing) => setBrowserMissing(missing));
+  /** Notices recorded from this page, by account and place: each is sent once a page load. */
+  const recordedNotices = new Set<string>();
+  /**
+   * Keeps the record that this browser was told it cannot open sessions,
+   * after the notice is on screen. Not cancelled: the record outlives the
+   * card that caused it. A failed send is sent again the next time it shows.
+   */
+  function recordNotice(
+    userId: string,
+    notice: BrowserNoticeBody,
+    send: (signal: AbortSignal) => Promise<void>,
+  ): void {
+    const key = `${userId} ${notice.place}`;
+    if (recordedNotices.has(key)) return;
+    recordedNotices.add(key);
+    send(new AbortController().signal).catch((error: Error) => {
+      recordedNotices.delete(key);
+      logger.warn('browser_notice_record_failed', { place: notice.place, error: String(error) });
+    });
+  }
   const billingChanged = new Set<() => void>();
   const billing: BillingSource = {
     account,
@@ -738,6 +769,14 @@ export function createAppController(): AppController {
     onSessionRejected: rejectAccountSession,
   } = createAuth({
     enterAuth: () => nav.enterAuth(),
+    signedIn: (signedInAccount) => {
+      // The sign-in card said this browser cannot open sessions.
+      const missing = knownMissingSessionFeatures();
+      if (missing === null || missing.length === 0) return;
+      const { accessToken: token, userId } = signedInAccount.session;
+      const notice: BrowserNoticeBody = { place: 'sign-in', missing: [...missing] };
+      recordNotice(userId, notice, (signal) => recordBrowserNotice(token, notice, signal));
+    },
     endSignedInState: () => clearSignedInState(),
     setAccessToken: (next) => setAccessToken(next),
     setAccount: (next) => setAccount(next),
@@ -937,6 +976,7 @@ export function createAppController(): AppController {
     username: () => account()?.username ?? null,
     deletionCancelled: () => account()?.session.deletionCancelled ?? false,
     billing,
+    browserMissing,
     linkCommand: deviceList.linkCommand,
     machineUsage: deviceList.machineUsage,
     linkCommandStatus: deviceList.linkCommandStatus,
@@ -1387,6 +1427,20 @@ export function createAppController(): AppController {
     await onDeviceSelected(device);
   }
 
+  function showBrowserUnsupported(device: Device, missing: readonly SessionFeature[]): void {
+    if (!nav.overlays().some((open) => open.k === 'browser-unsupported')) {
+      nav.pushOverlay({ k: 'browser-unsupported', deviceName: device.name, missing });
+    }
+    const activeAccount = account();
+    if (activeAccount === null) return;
+    const notice: BrowserNoticeBody = { place: 'connect', missing: [...missing] };
+    recordNotice(activeAccount.session.userId, notice, (signal) =>
+      withSessionAuthorization(signal, (accessToken) =>
+        recordBrowserNotice(accessToken, notice, signal),
+      ),
+    );
+  }
+
   async function onDeviceSelected(device: Device): Promise<void> {
     notificationDestination.cancel();
     // Degraded is selectable: the daemon's lease is still held, so the device is
@@ -1399,6 +1453,19 @@ export function createAppController(): AppController {
 
     const token = accessToken();
     if (token === null) {
+      return;
+    }
+
+    // A browser that cannot run a session starts none: the connect card says
+    // so in its place, and names where the machine does open. Boot asked;
+    // a press that beats the answer is pressed again once it lands.
+    const missing = knownMissingSessionFeatures();
+    if (missing === null) {
+      void missingSessionFeatures().then(() => onDeviceSelected(device));
+      return;
+    }
+    if (missing.length > 0) {
+      showBrowserUnsupported(device, missing);
       return;
     }
 

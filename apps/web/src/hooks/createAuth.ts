@@ -30,6 +30,7 @@ import {
   retryPendingLogout,
   storeLogoutTombstone,
 } from '../auth/revocation-outbox';
+import { missingSessionFeatures } from '../lib/browser-support';
 
 // Every message here fits two lines of the card's narrowest column: the
 // feedback cell above the button reserves two, and a third would move the
@@ -126,6 +127,11 @@ interface CreateAuthOptions {
    * shell leaves whole.
    */
   endSignedInState(): void;
+  /**
+   * An account was just signed in, or created, on the sign-in card: never a
+   * resumed session. Runs once the account is installed.
+   */
+  signedIn(account: ActiveBrowserAccount): void;
   setAccessToken(next: string | null): void;
   setAccount(next: ActiveBrowserAccount | null): void;
   getAccount(): ActiveBrowserAccount | null;
@@ -264,8 +270,11 @@ export function createAuth(options: CreateAuthOptions): {
     // then inserted them above the button while the centred card was still
     // springing in. A session that resumes has spent one small read on it.
     const policyRead = loadPolicy();
+    // The card's last line says when this browser cannot open sessions, so
+    // the card waits for that answer too rather than growing a line later.
+    const supportRead = missingSessionFeatures();
     const enterAuth = async (): Promise<void> => {
-      await policyRead;
+      await Promise.all([policyRead, supportRead]);
       options.enterAuth();
     };
     const logoutRetry = await retryPendingLogout(AbortSignal.timeout(4_000));
@@ -381,6 +390,7 @@ export function createAuth(options: CreateAuthOptions): {
         return;
       }
       installAccount(result.account);
+      options.signedIn(result.account);
       await loadDevicesAfterAuth(result.account.session, 'authentication');
     } catch (error) {
       show(authErrorFeedback(error, identity()));
@@ -409,6 +419,7 @@ export function createAuth(options: CreateAuthOptions): {
       const account = await pending.submit(code);
       setPendingRegistration(null);
       installAccount(account);
+      options.signedIn(account);
       await loadDevicesAfterAuth(account.session, 'authentication');
     } catch (error) {
       if (isApiError(error) && error.code === 'invalid_email_code') {

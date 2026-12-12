@@ -14,6 +14,7 @@ import {
   type BillingService,
   BillingServiceTag,
 } from '../../services/billing-service';
+import type { BrowserNotice } from '../../services/browser-notices';
 import { PaddleError } from '../../services/paddle-client';
 import type { PaddleNotification } from '../../services/paddle-webhook';
 import { verifyPaddleSignature } from '../../services/paddle-webhook';
@@ -122,7 +123,9 @@ function signed(body: string): string {
 }
 
 /** The bodies the billing routes take; a plan the schema refuses is sent on purpose. */
-type BillingRequestBody = { readonly plan: string } | { readonly extraPools: number };
+type BillingRequestBody =
+  | { readonly plan: string; readonly missing?: readonly string[] }
+  | { readonly extraPools: number };
 
 function call(
   method: string,
@@ -248,7 +251,7 @@ describe('billing routes', () => {
 
     const refused = (failure: BillingError | PaddleError) =>
       makeApp({ checkout: () => Effect.fail(failure) }).handle(
-        call('POST', '/api/billing/checkout', { plan: 'ultra' }),
+        call('POST', '/api/billing/checkout', { plan: 'ultra', missing: [] }),
       );
     for (const [failure, status, error] of [
       [new BillingError({ code: 'subscription_exists' }), 409, 'subscription_exists'],
@@ -268,12 +271,25 @@ describe('billing routes', () => {
       expect([answer.status, await answer.json()]).toEqual([status, { error }]);
     }
     const reported: Reported[] = [];
+    const notices: BrowserNotice[] = [];
+    const request = call('POST', '/api/billing/checkout', { plan: 'pro', missing: ['webgpu'] });
+    request.headers.set('user-agent', 'Mozilla/5.0 Test');
     const checkout = await makeApp(
-      { checkout: () => Effect.succeed('https://merkur.test/pay?_ptxn=txn_1') },
+      {
+        checkout: (_userId, _plan, notice) =>
+          Effect.sync(() => {
+            notices.push(notice);
+            return 'https://merkur.test/pay?_ptxn=txn_1';
+          }),
+      },
       true,
       reported,
-    ).handle(call('POST', '/api/billing/checkout', { plan: 'pro' }));
+    ).handle(request);
     expect(await checkout.json()).toEqual({ url: 'https://merkur.test/pay?_ptxn=txn_1' });
+    // The notice the plan list showed travels with the checkout, in the browser's own words.
+    expect(notices).toEqual([
+      { place: 'checkout', missing: ['webgpu'], userAgent: 'Mozilla/5.0 Test' },
+    ]);
     // Only a checkout that opened is a step of the funnel.
     expect(reported).toEqual([
       { step: 'checkout_started', userId: 'user-1', properties: { plan: 'pro' } },
@@ -283,8 +299,11 @@ describe('billing routes', () => {
     );
     expect(limited.status).toBe(429);
     const unknownPlan = await makeApp({}).handle(
-      call('POST', '/api/billing/checkout', { plan: 'free' }),
+      call('POST', '/api/billing/checkout', { plan: 'free', missing: [] }),
     );
     expect(unknownPlan.status).toBe(400);
+    // A checkout says what the browser was told, or it does not open.
+    const unsaid = await makeApp({}).handle(call('POST', '/api/billing/checkout', { plan: 'pro' }));
+    expect(unsaid.status).toBe(400);
   });
 });
