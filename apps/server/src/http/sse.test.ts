@@ -19,7 +19,7 @@ const DEVICE = {
   lastSeen: 1,
   version: '1.0.0',
   identitySealBackend: 'software',
-  box: false,
+  box: null,
 } as const;
 
 function delta(seq: number): DeviceDeltaFrame {

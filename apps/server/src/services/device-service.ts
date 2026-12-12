@@ -6,6 +6,8 @@ import {
   isDaemonIdentitySealBackend,
   presenceStateToDeviceStatus,
 } from '@merkur/shared';
+import { type BoxSize, BoxSize as BoxSizeSchema } from '@merkur/shared/api-schema';
+import { compileCheck } from '@merkur/shared/schema-check';
 import { Clock, Context, Effect, Layer, Redacted } from 'effect';
 import type { InferResult, Kysely } from 'kysely';
 import { ServerConfigService } from '../config';
@@ -334,17 +336,18 @@ export function createDeviceService(
         try: async () => {
           const rows = await db
             .selectFrom('daemons')
+            .leftJoin('boxes', 'boxes.id', 'daemons.box_id')
             .select([
-              'id',
-              'user_id',
-              'name',
-              'platform',
-              'last_seen',
-              'version',
-              'identity_seal_backend',
-              'box_id',
+              'daemons.id',
+              'daemons.user_id',
+              'daemons.name',
+              'daemons.platform',
+              'daemons.last_seen',
+              'daemons.version',
+              'daemons.identity_seal_backend',
+              'boxes.size as box_size',
             ])
-            .where('user_id', '=', userId)
+            .where('daemons.user_id', '=', userId)
             .execute();
 
           return rows
@@ -359,7 +362,7 @@ export function createDeviceService(
                 version: row.version,
                 status: presenceStateToDeviceStatus(daemonPresenceStates.get(row.id)),
                 identitySealBackend: requireIdentitySealBackend(row.identity_seal_backend),
-                box: row.box_id !== null,
+                box: boxSizeOf(row.box_size),
               }),
             );
         },
@@ -372,18 +375,19 @@ export function createDeviceService(
         try: async () => {
           const row = await db
             .selectFrom('daemons')
+            .leftJoin('boxes', 'boxes.id', 'daemons.box_id')
             .select([
-              'id',
-              'user_id',
-              'name',
-              'platform',
-              'last_seen',
-              'version',
-              'identity_seal_backend',
-              'box_id',
+              'daemons.id',
+              'daemons.user_id',
+              'daemons.name',
+              'daemons.platform',
+              'daemons.last_seen',
+              'daemons.version',
+              'daemons.identity_seal_backend',
+              'boxes.size as box_size',
             ])
-            .where('user_id', '=', userId)
-            .where('id', '=', daemonId)
+            .where('daemons.user_id', '=', userId)
+            .where('daemons.id', '=', daemonId)
             .executeTakeFirst();
           if (row === undefined || row.id === null) return null;
           return {
@@ -397,7 +401,7 @@ export function createDeviceService(
             // publishes the online edge once it does.
             status: presenceStateToDeviceStatus(undefined),
             identitySealBackend: requireIdentitySealBackend(row.identity_seal_backend),
-            box: row.box_id !== null,
+            box: boxSizeOf(row.box_size),
           };
         },
         catch: infrastructureError('device', 'get-device'),
@@ -652,6 +656,19 @@ export function createDeviceService(
  */
 function buildLinkCommand(publicOrigin: string, token: string): string {
   return `curl -fsSL "${escapeForDoubleQuotedShell(publicOrigin)}/install" | MERKUR_LINK_TOKEN=${token} sh`;
+}
+
+/**
+ * A device's box size, read from its box's row. A device row whose box row is
+ * gone (an unlink the host finished and the server did not) names no size and
+ * lists as no box: it holds no room, and removing it is what clears it.
+ */
+const isBoxSize = compileCheck(BoxSizeSchema);
+
+function boxSizeOf(value: string | null): BoxSize | null {
+  if (value === null) return null;
+  if (!isBoxSize(value)) throw new Error('Invalid stored box size');
+  return value;
 }
 
 function requireIdentitySealBackend(value: string): DaemonIdentitySealBackend {

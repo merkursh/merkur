@@ -2250,7 +2250,9 @@ MODULES = {
         "src/services/device-service.ts": [
             "//apps/server:node_modules/effect",
             "//packages/auth:src/index.ts.module",
+            "//packages/shared:src/api-schema.ts.module",
             "//packages/shared:src/index.ts.module",
+            "//packages/shared:src/schema-check.ts.module",
             ":package.json.module",
             ":src/config.ts.module",
             ":src/db/client.ts.module",
@@ -12244,6 +12246,7 @@ TYPE_INPUTS = {
         "packages/config/tsconfig.json": [
             "package.json",
             "src/api-contract.ts",
+            "src/api-schema.ts",
             "src/auth-header.ts",
             "src/binary.ts",
             "src/browser-client.ts",

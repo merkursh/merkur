@@ -1,7 +1,7 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 
-use merkur_client_native::account::devices::{Device, IdentityBackend, Status};
+use merkur_client_native::account::devices::{BoxSize, Device, IdentityBackend, Status};
 use merkur_client_native::driver::Tunnel;
 use merkur_tunnel::Budgets;
 use merkur_wire::tunnel::Ports;
@@ -24,7 +24,7 @@ fn machine(id: &str, name: &str) -> Device {
         status: Status::Online,
         version: None,
         identity_seal_backend: IdentityBackend::Software,
-        is_box: true,
+        box_size: Some(BoxSize::Small),
     }
 }
 

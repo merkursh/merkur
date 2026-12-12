@@ -90,7 +90,10 @@ export function isDevice(value: unknown): value is Device {
     hasValidLastSeen &&
     hasValidVersion &&
     isDaemonIdentitySealBackend(value.identitySealBackend) &&
-    (value.box === true || value.box === false)
+    (value.box === null ||
+      value.box === 'small' ||
+      value.box === 'standard' ||
+      value.box === 'large')
   );
 }
 

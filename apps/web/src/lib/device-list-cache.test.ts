@@ -16,7 +16,7 @@ const validDevice: Device = {
   lastSeen: 1,
   version: '1.0.0',
   identitySealBackend: 'software',
-  box: false,
+  box: null,
 };
 
 const EPOCH = 'a1b2c3d4e5f60718';

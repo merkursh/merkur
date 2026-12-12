@@ -19,7 +19,7 @@ const DEVICE: Device = {
   lastSeen: 1,
   version: '1.0.0',
   identitySealBackend: 'software',
-  box: false,
+  box: null,
 };
 
 describe('device events cursor', () => {

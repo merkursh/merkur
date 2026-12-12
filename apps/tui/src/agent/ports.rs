@@ -178,7 +178,10 @@ pub(super) async fn follow(agent: Arc<Agent>) {
 
 fn machines_changed(agent: &Agent, devices: &[Device]) {
     let shared = &agent.ports;
-    let boxes: Vec<&Device> = devices.iter().filter(|machine| machine.is_box).collect();
+    let boxes: Vec<&Device> = devices
+        .iter()
+        .filter(|machine| machine.box_size.is_some())
+        .collect();
     let mut state = shared.boxes();
     state.labels = labels(&boxes);
     for machine in boxes {

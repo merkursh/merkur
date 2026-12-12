@@ -1,3 +1,5 @@
+import type { BoxSize } from './api-schema';
+
 export const DEVICE_STATUS_ONLINE = 'online';
 /**
  * The daemon's control presence is suspended: its carrier dropped but the lease
@@ -32,6 +34,10 @@ export interface Device {
   /** Daemon build version; null for daemons that have not reported one. */
   readonly version: string | null;
   readonly identitySealBackend: DaemonIdentitySealBackend;
-  /** A hosted box: its daemon reports the TCP listeners its user opens, and the local session agent forwards them. */
-  readonly box: boolean;
+  /**
+   * A hosted box's size, or null for a machine of the user's own. A box's
+   * daemon reports the TCP listeners its user opens, and the local session
+   * agent forwards them.
+   */
+  readonly box: BoxSize | null;
 }

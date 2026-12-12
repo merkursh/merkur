@@ -116,7 +116,7 @@ const validDevice: Device = {
   lastSeen: 1,
   version: '1.0.0',
   identitySealBackend: 'software',
-  box: false,
+  box: null,
 };
 
 const USER_ID = 'user-1';

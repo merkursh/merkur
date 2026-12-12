@@ -19,6 +19,15 @@ pub enum Status {
 
 pub use merkur_authorization::DaemonIdentitySealBackend as IdentityBackend;
 
+/// A hosted box's size: the share of the account's pools it holds.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BoxSize {
+    Small,
+    Standard,
+    Large,
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Device {
@@ -32,9 +41,10 @@ pub struct Device {
     #[serde(deserialize_with = "nullable")]
     pub version: Option<String>,
     pub identity_seal_backend: IdentityBackend,
-    /// A hosted box: its daemon reports the TCP listeners its user opens.
-    #[serde(rename = "box")]
-    pub is_box: bool,
+    /// A hosted box's size, or `None` for a machine of the user's own. A box's daemon
+    /// reports the TCP listeners its user opens.
+    #[serde(rename = "box", deserialize_with = "nullable")]
+    pub box_size: Option<BoxSize>,
 }
 pub(super) fn nullable<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     d: D,
