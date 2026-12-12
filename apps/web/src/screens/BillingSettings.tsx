@@ -1,13 +1,28 @@
+import type { Device } from '@merkur/shared';
 import {
   type BillingPlan,
   type BillingResponse,
+  BOX_SIZE_HALF_POOLS,
+  BOX_SIZE_SPECS,
   MAX_EXTRA_POOLS,
   MONTHLY_USD,
   type PaidPlan,
   PLAN_MACHINES,
+  REFUND_WINDOW_MS,
   type SessionFeature,
+  SNAPSHOT_BYTES_PER_POOL,
+  SNAPSHOTS_PER_POOL,
 } from '@merkur/shared/api-schema';
-import { type Component, createEffect, createSignal, For, Show } from 'solid-js';
+import {
+  type Component,
+  createEffect,
+  createSignal,
+  type Element,
+  For,
+  Match,
+  Show,
+  Switch,
+} from 'solid-js';
 
 import {
   type BillingResult,
@@ -19,14 +34,13 @@ import {
 import BusyLabel from '../components/BusyLabel';
 import HoldButton from '../components/HoldButton';
 import MessageSlot from '../components/MessageSlot';
-import PrefActionRow from '../components/PrefActionRow';
+import RowChevron from '../components/RowChevron';
+import { createSteel } from '../components/steel';
+import { truncatedTooltip } from '../components/truncated';
 import { useViewShown } from '../components/view-visibility';
 import { ariaBool } from '../lib/aria';
-import {
-  missingFeaturesText,
-  missingSessionFeatures,
-  SUPPORTED_BROWSERS_URL,
-} from '../lib/browser-support';
+import { missingSessionFeatures, SUPPORTED_BROWSERS_URL } from '../lib/browser-support';
+import type { SteelMaterial } from '../lib/steel';
 import { createSubmission, DONE, refused } from '../lib/submission';
 
 const PLAN_LABEL: Readonly<Record<BillingPlan, string>> = {
@@ -35,19 +49,39 @@ const PLAN_LABEL: Readonly<Record<BillingPlan, string>> = {
   ultra: 'Ultra',
 };
 
-const PLAN_PRICE: Readonly<Record<BillingPlan, string>> = {
-  free: '$0',
-  pro: `$${MONTHLY_USD.pro} a month incl. VAT`,
-  ultra: `$${MONTHLY_USD.ultra} a month incl. VAT`,
+/** Each plan's metal: graphite for Free, titanium for Pro, anodised violet for Ultra. */
+const MATERIAL: Readonly<Record<BillingPlan, SteelMaterial>> = {
+  free: 'graphite',
+  pro: 'titanium',
+  ultra: 'violet',
 };
 
-const PLAN_DETAIL: Readonly<Record<BillingPlan, string>> = {
-  free: `${PLAN_MACHINES.free} of your own machines.`,
-  pro: `${PLAN_MACHINES.pro} of your own machines.`,
-  ultra: `${PLAN_MACHINES.ultra} of your own machines and one box pool: a Standard box or two Small ones.`,
+const MATERIAL_CLASS: Readonly<Record<BillingPlan, string>> = {
+  free: 'steel-graphite',
+  pro: 'steel-titanium',
+  ultra: 'steel-violet',
 };
 
-const PLANS: readonly BillingPlan[] = ['free', 'pro', 'ultra'];
+const PLAN_SHORT: Readonly<Record<PaidPlan, string>> = {
+  pro: `${PLAN_MACHINES.pro} machines`,
+  ultra: `${PLAN_MACHINES.ultra} machines · box pool`,
+};
+
+const POOL = BOX_SIZE_SPECS.standard;
+const POOL_SPEC = `${POOL.vcpus} vCPU · ${POOL.memoryGiB} GB · ${POOL.diskGiB} GB`;
+const POOL_PROSE = `${POOL.vcpus} vCPU, ${POOL.memoryGiB} GB and ${POOL.diskGiB} GB`;
+const SNAPSHOT_SPEC = `${SNAPSHOTS_PER_POOL} · up to ${SNAPSHOT_BYTES_PER_POOL / 1e9} GB`;
+const REFUND_DAYS = REFUND_WINDOW_MS / 86_400_000;
+
+/**
+ * Pools drawn as pads on the plan card, at most: two pads each, beside the
+ * row of machine notches. More pools than this are counted in the label alone.
+ */
+const PADS_SHOWN = 4;
+
+const CHECKOUT_FINE = `Prices include VAT. Paddle sells Merkur as merchant of record. You can refund the first payment within ${REFUND_DAYS} days, once per account.`;
+const CHANGE_FINE =
+  'Prices include VAT. A switch or a pool is charged or credited now for what is left of this period.';
 
 const FAILED_ERROR = 'Unable to reach billing. Nothing changed; try again.';
 
@@ -99,9 +133,56 @@ function day(at: number): string {
 
 /** A share of a payment, to two significant digits: `7%`, `0.42%`. */
 const SHARE = new Intl.NumberFormat(undefined, { style: 'percent', maximumSignificantDigits: 2 });
+/** Pools in use, which a Small box counts in halves: `1.5`. */
+const POOLS = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
+
+/** What one half pool holds: a running box, a stopped one, or nothing. */
+type Pad = 'lit' | 'plate' | 'well';
+
+/**
+ * The account's half pools, running boxes first: the server's count of what
+ * the boxes hold, of which the device stream says how much is running.
+ */
+function padsOf(view: BillingResponse, boxes: readonly Device[]): readonly Pad[] {
+  const total = view.pools.total ?? 0;
+  const held = Math.round(view.pools.used * 2);
+  let running = 0;
+  for (const box of boxes) {
+    if (box.box !== null && box.status !== 'offline') running += BOX_SIZE_HALF_POOLS[box.box];
+  }
+  return Array.from({ length: 2 * total }, (_, half): Pad => {
+    if (half < Math.min(running, held)) return 'lit';
+    return half < held ? 'plate' : 'well';
+  });
+}
+
+/** The largest box the free room takes. */
+function roomText(freeHalves: number): string {
+  if (freeHalves >= BOX_SIZE_HALF_POOLS.large) return 'room for a Large box';
+  if (freeHalves >= BOX_SIZE_HALF_POOLS.standard) return 'room for a Standard box';
+  if (freeHalves >= BOX_SIZE_HALF_POOLS.small) return 'room for a Small box';
+  return 'no room left';
+}
+
+/** What every view reads and changes the plan through. */
+interface Controls {
+  readonly busy: boolean;
+  readonly attempt: number;
+  readonly error: string;
+  readonly boxes: readonly Device[];
+  switchPlan(plan: PaidPlan): void;
+  setExtraPools(extraPools: number): void;
+  portal(): void;
+  refund(): void;
+  openBoxes(): void;
+}
 
 interface Props {
   readonly source: BillingSource;
+  /** The account's boxes, from the device stream: what holds the pools, and which run. */
+  readonly boxes: readonly Device[];
+  /** Opens Settings → Boxes. */
+  onOpenBoxes(): void;
 }
 
 /**
@@ -110,6 +191,10 @@ interface Props {
  * a pool is charged (or credited) now for what is left of the period. Read
  * when the tab opens, on every return to Settings, and on coming back to this
  * tab from Paddle's.
+ *
+ * The plan is a plate of metal, one per plan, with a notch for each machine
+ * it links and a pad for each half pool its boxes hold. It is the screen's
+ * one display moment; every control around it is a plain row.
  */
 const BillingSettings: Component<Props> = (props) => {
   const billing = createBilling(() => props.source);
@@ -137,298 +222,806 @@ const BillingSettings: Component<Props> = (props) => {
     const tab = openPaddleTab();
     void change.submit(() => run(tab));
   };
+  /** The plan a checkout is open for, from the moment Paddle's page is up. */
+  const [awaiting, setAwaiting] = createSignal<PaidPlan | null>(null);
   /** A checkout opens only under the line it records, so a press before the line is up waits. */
   const checkout = (plan: PaidPlan) => {
     const told = missing();
-    if (told !== null) inPaddleTab((tab) => billing.checkout(plan, tab, told));
+    if (told === null) return;
+    inPaddleTab(async (tab) => {
+      const result = await billing.checkout(plan, tab, told);
+      if (result.kind === 'done') setAwaiting(plan);
+      return result;
+    });
+  };
+
+  const controls: Controls = {
+    get busy() {
+      return pending();
+    },
+    get attempt() {
+      return change.attempt();
+    },
+    get error() {
+      return change.failure() ?? '';
+    },
+    get boxes() {
+      return props.boxes;
+    },
+    switchPlan(plan) {
+      setAwaiting(null);
+      act(() => billing.changePlan(plan));
+    },
+    setExtraPools(extraPools) {
+      act(() => billing.setExtraPools(extraPools));
+    },
+    portal() {
+      inPaddleTab((tab) => billing.portal(tab));
+    },
+    refund() {
+      act(() => billing.refund());
+    },
+    openBoxes() {
+      props.onOpenBoxes();
+    },
   };
 
   return (
-    <Show when={billing.view()} fallback={<div class="pref-group h-[196px]" aria-hidden="true" />}>
+    <Show
+      when={billing.view()}
+      fallback={<div class="steel-graphite h-[184px] rounded-[16px]" aria-hidden="true" />}
+    >
       {(view) => (
-        <>
-          <section class="flex flex-col gap-[10px]">
-            <div class="flex items-baseline justify-between gap-2">
-              <h2 class="eyebrow">Plan</h2>
-              <span class="font-mono text-[12px] tabular-nums text-meta">
-                <Show
-                  when={view().machines.limit !== null}
-                  fallback={<>{view().machines.used} machines</>}
-                >
-                  {view().machines.used} of {view().machines.limit} machines
-                </Show>
-              </span>
-            </div>
-            <MessageSlot
-              id="billing-description"
-              errorId="billing-error"
-              attempt={change.attempt()}
-              error={change.failure() ?? ''}
-              reserve={REFUSALS}
-              class="text-[12.5px] leading-[1.55] text-meta"
-            >
-              <PlanStanding view={view()} />
-            </MessageSlot>
-            <div class="pref-group">
-              <For each={PLANS}>
-                {(plan) => (
-                  <PlanRow
-                    plan={plan}
-                    view={view()}
-                    busy={pending()}
-                    onChoose={(chosen) =>
-                      view().plan === 'free'
-                        ? checkout(chosen)
-                        : act(() => billing.changePlan(chosen))
-                    }
-                  />
-                )}
-              </For>
-            </div>
-            <Show when={view().plan === 'free' && view().available && !view().unlimited}>
-              <SessionSupport missing={missing()} />
-            </Show>
-          </section>
-
-          <Show when={view().plan === 'ultra' && !view().unlimited}>
-            <section class="flex flex-col gap-[10px]">
-              <div class="flex items-baseline justify-between gap-2">
-                <h2 class="eyebrow">Box pools</h2>
-                <span class="font-mono text-[12px] tabular-nums text-meta">
-                  {view().pools.used} of {view().pools.total} in use
-                </span>
-              </div>
-              <div class="pref-group">
-                <div class="pref-row items-center">
-                  <div class="min-w-0 flex-1">
-                    <p class="text-[14px] font-medium leading-5 text-ink">
-                      {1 + view().extraPools} {view().extraPools === 0 ? 'pool' : 'pools'}
-                    </p>
-                    <p class="text-[11.5px] leading-[1.5] text-meta">
-                      Each is 4 vCPU, 8 GB and 80 GB, reserved for your boxes. One comes with Ultra;
-                      more are ${MONTHLY_USD.pool} a month each incl. VAT, charged or credited now
-                      for what is left of this period.
-                    </p>
-                  </div>
-                  <div class="flex shrink-0 items-center gap-2">
-                    <button
-                      type="button"
-                      class="btn-ghost btn-sm"
-                      aria-disabled={ariaBool(pending() || view().extraPools === 0)}
-                      onClick={() => {
-                        if (view().extraPools > 0) {
-                          act(() => billing.setExtraPools(view().extraPools - 1));
-                        }
-                      }}
-                    >
-                      Remove one
-                    </button>
-                    <button
-                      type="button"
-                      class="btn-ghost btn-sm"
-                      aria-busy={ariaBool(pending())}
-                      aria-disabled={ariaBool(pending() || view().extraPools >= MAX_EXTRA_POOLS)}
-                      onClick={() => {
-                        if (view().extraPools < MAX_EXTRA_POOLS) {
-                          act(() => billing.setExtraPools(view().extraPools + 1));
-                        }
-                      }}
-                    >
-                      Add one
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </section>
-          </Show>
-
-          <Show when={view().status !== null}>
-            <section class="flex flex-col gap-[10px]">
-              <h2 class="eyebrow">Payments</h2>
-              <div class="pref-group">
-                <PrefActionRow
-                  title="Manage billing"
-                  detail="Invoices, the payment method and cancelling, on Paddle, which sells Merkur as merchant of record."
-                >
-                  <button
-                    type="button"
-                    class="btn-ghost btn-sm shrink-0"
-                    aria-disabled={ariaBool(pending())}
-                    onClick={() => inPaddleTab((tab) => billing.portal(tab))}
-                  >
-                    Open
-                  </button>
-                </PrefActionRow>
-                <Show when={view().refund}>
-                  {(refund) => (
-                    <div class="pref-row items-center">
-                      <div class="min-w-0 flex-1">
-                        <p class="text-[14px] font-medium leading-5 text-ink">
-                          Refund the first payment
-                        </p>
-                        <p id="billing-refund-reason" class="text-[11.5px] leading-[1.5] text-meta">
-                          {refund().used === 0
-                            ? 'Refunds the first payment in full'
-                            : `Refunds the first payment less the ${SHARE.format(refund().used)} your boxes used of its pool,`}{' '}
-                          and ends the plan now: your boxes and snapshots are deleted at once and
-                          cannot be brought back. Once per account, email and card, until{' '}
-                          {day(refund().until)}.
-                        </p>
-                      </div>
-                      <HoldButton
-                        class="btn-danger btn-sm shrink-0"
-                        label="Hold to refund the first payment"
-                        describedBy="billing-refund-reason"
-                        busy={pending()}
-                        onConfirm={() => act(() => billing.refund())}
-                      >
-                        Hold to refund
-                      </HoldButton>
-                    </div>
-                  )}
-                </Show>
-              </div>
-            </section>
-          </Show>
-        </>
+        <Switch fallback={<StandingOnly view={view()} />}>
+          <Match when={view().available && !view().unlimited && view().plan === 'free'}>
+            <FreeView
+              view={view()}
+              controls={controls}
+              missing={missing()}
+              awaiting={awaiting()}
+              onCheckout={checkout}
+            />
+          </Match>
+          <Match when={view().available && !view().unlimited}>
+            <PaidView view={view()} controls={controls} confirmed={awaiting() === view().plan} />
+          </Match>
+        </Switch>
       )}
     </Show>
   );
 };
 
-/** One sentence on where the plan stands: renewing, ending, or a payment Paddle is retrying. */
-const PlanStanding: Component<{ readonly view: BillingResponse }> = (props) => (
-  <Show
-    when={!props.view.unlimited}
-    fallback={<>An operator account: no machine or box limits, and nothing to buy.</>}
+/** The plan's description line, which a refused change takes the place of. */
+const Notice: Component<{ readonly controls: Controls; readonly children: string }> = (props) => (
+  <MessageSlot
+    id="billing-description"
+    errorId="billing-error"
+    attempt={props.controls.attempt}
+    error={props.controls.error}
+    reserve={REFUSALS}
+    class="px-[2px] text-[12px] leading-[1.55] text-meta frame:text-[13px]"
   >
-    <Show when={props.view.available} fallback={<>Plans are not on sale on this server.</>}>
-      <Show
-        when={props.view.status === 'past_due'}
-        fallback={
-          <Show
-            when={props.view.cancelAt}
-            fallback={
-              <Show
-                when={props.view.plan !== 'free' ? props.view.periodEndsAt : null}
-                fallback={<>Paid through Paddle. A plan starts the moment Paddle confirms it.</>}
-              >
-                {(renews) => <>Renews on {day(renews())}.</>}
-              </Show>
-            }
-          >
-            {(ends) => (
-              <>
-                Ends on {day(ends())}. Your boxes and snapshots are then deleted and cannot be
-                brought back. To take them elsewhere, request a data transfer before then.
-              </>
-            )}
-          </Show>
-        }
-      >
-        Paddle could not take the last payment and is trying again; your boxes are stopped until it
-        does. If it ends the plan, your boxes and snapshots are deleted. Update the payment method
-        in Manage billing.
-      </Show>
-    </Show>
-  </Show>
+    {props.children}
+  </MessageSlot>
+);
+
+const SectionHead: Component<{ readonly children: string }> = (props) => (
+  <h2 class="eyebrow px-[2px]">{props.children}</h2>
 );
 
 /**
- * Under the plans a checkout starts from: what sessions need, and whether
- * this browser has it. Every checkout records which of the two it showed, so
- * the line is never a guess: until the browser has answered, it holds its
- * line's height and says nothing.
+ * The plan as a plate: its name in the serif, its price and term, the
+ * machines it links as notches along the bottom edge, and on Ultra the pools
+ * as pads beside them, lit under a running box.
  */
-const SessionSupport: Component<{ readonly missing: readonly SessionFeature[] | null }> = (
-  props,
-) => (
-  <p id="billing-browser-notice" class="min-h-[18px] text-[11.5px] leading-[1.5] text-meta">
-    <Show when={props.missing}>
-      {(missing) => (
-        <Show
-          when={missing().length > 0}
-          fallback={
-            <>
-              <svg
-                aria-hidden="true"
-                viewBox="0 0 14 14"
-                class="mr-[5px] inline-block h-3 w-3 align-[-1px] text-ok"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.7"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              >
-                <path d="m3.2 7.3 2.4 2.4 5.2-5.4" />
-              </svg>
-              Works in this browser. Sessions need WebGPU and WebTransport; see the{' '}
-              <SupportedBrowsersLink />.
-            </>
-          }
-        >
-          This browser can't open sessions: it lacks {missingFeaturesText(missing())}. The Merkur
-          terminal app and <SupportedBrowsersLink /> can.
-        </Show>
-      )}
-    </Show>
-  </p>
-);
-
-const SupportedBrowsersLink: Component = () => (
-  <a class="text-body underline" href={SUPPORTED_BROWSERS_URL} target="_blank" rel="noopener">
-    supported browsers
-  </a>
-);
-
-const PlanRow: Component<{
+const PlanCard: Component<{
   readonly plan: BillingPlan;
-  readonly view: BillingResponse;
-  readonly busy: boolean;
-  onChoose(plan: PaidPlan): void;
+  readonly name: string;
+  readonly detail: string;
+  readonly price: string;
+  readonly term: string;
+  readonly machines: BillingResponse['machines'];
+  /** Notches the row shows: past the plan's own, those a chosen upgrade adds. */
+  readonly shown?: number;
+  /** What the chosen upgrade adds, beside the machine count. */
+  readonly adds?: string;
+  readonly pools?: { readonly pads: readonly Pad[]; readonly used: number; readonly total: number };
 }> = (props) => {
-  const current = () => props.view.plan === props.plan;
-  /** A paid plan this account can move to here; Free is reached by cancelling. */
-  const choosable = (): PaidPlan | null =>
-    props.plan !== 'free' && !current() && props.view.available && !props.view.unlimited
-      ? props.plan
-      : null;
-  const action = () => (props.view.plan === 'free' ? 'Choose' : 'Switch');
-
+  const steel = createSteel(() => {
+    const limit = props.machines.limit;
+    return {
+      material: MATERIAL[props.plan],
+      radius: 16,
+      slots:
+        limit === null
+          ? undefined
+          : {
+              count: limit,
+              used: Math.min(props.machines.used, limit),
+              shown: props.shown ?? limit,
+            },
+    };
+  });
+  const padded = () => {
+    const pools = props.pools;
+    return pools !== undefined && pools.total <= PADS_SHOWN ? pools : null;
+  };
   return (
-    <div class="pref-row items-center">
-      <div class="min-w-0 flex-1">
-        <p class="text-[14px] font-medium leading-5 text-ink">
-          {PLAN_LABEL[props.plan]}{' '}
-          <span class="font-mono text-[11.5px] font-normal tabular-nums text-meta">
-            {PLAN_PRICE[props.plan]}
-          </span>
-        </p>
-        <p class="text-[11.5px] leading-[1.5] text-meta">{PLAN_DETAIL[props.plan]}</p>
+    <div
+      ref={steel.host}
+      class={`steel ${MATERIAL_CLASS[props.plan]} flex h-[172px] flex-col justify-between rounded-[16px] px-5 pt-[18px] frame:h-[184px]`}
+    >
+      <canvas ref={steel.canvas} class="steel-canvas" />
+      <div class="flex items-start justify-between gap-3">
+        <div class="min-w-0">
+          <h3 class="font-display text-[38px] font-normal leading-none tracking-[-0.01em] steel-ink">
+            {props.name}
+          </h3>
+          <p class="mt-[6px] text-[12.5px] steel-meta frame:text-[14px]">{props.detail}</p>
+        </div>
+        <div class="flex shrink-0 flex-col items-end gap-[3px] text-right">
+          <span class="font-mono text-[13px] tabular-nums text-white">{props.price}</span>
+          <span class="text-[12px] steel-meta frame:text-[13px]">{props.term}</span>
+        </div>
       </div>
-      <Show
-        when={choosable()}
-        fallback={
-          <Show when={current()}>
-            <span class="shrink-0 text-[12px] text-meta">Current</span>
+      <div class="flex items-end justify-between gap-3 pb-[30px]">
+        <span class="font-mono text-[12px] tabular-nums text-[rgba(248,248,252,0.86)]">
+          <Show when={props.machines.limit} fallback={<>{props.machines.used} machines</>}>
+            {(limit) => (
+              <>
+                {props.machines.used} of {limit()} machines
+              </>
+            )}
           </Show>
-        }
-      >
-        {(plan) => (
-          <button
-            type="button"
-            class="btn-ghost btn-sm shrink-0"
-            aria-busy={ariaBool(props.busy)}
-            aria-disabled={ariaBool(props.busy)}
-            aria-label={`${action()} to ${PLAN_LABEL[props.plan]}`}
-            onClick={() => props.onChoose(plan())}
+          <Show when={props.adds}>
+            {(adds) => <span class="ml-2 text-accentink">{adds()}</span>}
+          </Show>
+        </span>
+        <Show when={props.pools}>
+          {(pools) => (
+            <span
+              class="font-mono text-[11px] tabular-nums steel-meta"
+              style={{ 'margin-right': `${padded() === null ? 0 : pools().total * 30 + 6}px` }}
+            >
+              {POOLS.format(pools().used)} of {pools().total}{' '}
+              {pools().total === 1 ? 'pool' : 'pools'}
+            </span>
+          )}
+        </Show>
+      </div>
+      <Show when={padded()}>
+        {(pools) => (
+          <span
+            data-steel-reserve
+            class="absolute bottom-3 right-5 flex gap-[7px]"
+            aria-hidden="true"
           >
-            <BusyLabel busy={props.busy} idle={action()} pending="…" spinnerClass="h-3 w-3" />
-          </button>
+            <For each={Array.from({ length: pools().total }, (_, pool) => pool)}>
+              {(pool) => (
+                <span class="flex gap-[3px]">
+                  <PoolPad pad={pools().pads[2 * pool] ?? 'well'} />
+                  <PoolPad pad={pools().pads[2 * pool + 1] ?? 'well'} />
+                </span>
+              )}
+            </For>
+          </span>
         )}
       </Show>
     </div>
   );
 };
+
+const PoolPad: Component<{ readonly pad: Pad }> = (props) => (
+  <i
+    class="block h-3 w-[10px] rounded-[3px]"
+    data-sk={props.pad}
+    data-c={props.pad === 'lit' ? 'acc' : undefined}
+  />
+);
+
+const CHECK_PATH = 'm3.2 7.3 2.4 2.4 5.2-5.4';
+
+const Check: Component<{ readonly class: string }> = (props) => (
+  <svg
+    aria-hidden="true"
+    viewBox="0 0 14 14"
+    class={props.class}
+    fill="none"
+    stroke="currentColor"
+    stroke-width="2"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  >
+    <path d={CHECK_PATH} />
+  </svg>
+);
+
+/** Free: the plan as it is, the two plans it can become, and the checkout. */
+const FreeView: Component<{
+  readonly view: BillingResponse;
+  readonly controls: Controls;
+  readonly missing: readonly SessionFeature[] | null;
+  readonly awaiting: PaidPlan | null;
+  onCheckout(plan: PaidPlan): void;
+}> = (props) => {
+  const [pick, setPick] = createSignal<PaidPlan>('ultra');
+  const ultra = () => pick() === 'ultra';
+  return (
+    <>
+      <section class="flex flex-col gap-[10px]">
+        <SectionHead>Plan</SectionHead>
+        <PlanCard
+          plan="free"
+          name="Free"
+          detail={`Up to ${PLAN_MACHINES.free} of your own machines.`}
+          price="$0"
+          term="No payment method"
+          machines={props.view.machines}
+          shown={PLAN_MACHINES[pick()]}
+          adds={`+${PLAN_MACHINES[pick()] - PLAN_MACHINES.free} with ${PLAN_LABEL[pick()]}`}
+        />
+      </section>
+      <section class="flex flex-col gap-[10px]">
+        <SectionHead>Upgrade</SectionHead>
+        {/* ui-allow composite: native radios sharing a name rove by themselves. */}
+        <div role="radiogroup" aria-label="Plan" class="grid grid-cols-2 gap-[10px]">
+          <PlanTile plan="pro" chosen={pick() === 'pro'} onChoose={() => setPick('pro')} />
+          <PlanTile plan="ultra" chosen={ultra()} onChoose={() => setPick('ultra')} />
+        </div>
+        <div class="pref-group">
+          <dl class="m-0 flex flex-col px-[14px] py-[2px]">
+            <Fact term="Machines">
+              <span class="text-[12px] text-meta">now {PLAN_MACHINES.free}</span>
+              <span class="font-mono text-[12.5px] tabular-nums text-ink">
+                {PLAN_MACHINES[pick()]}
+              </span>
+            </Fact>
+            <Fact term="Box pool">
+              <Included when={ultra()} value={POOL_SPEC} />
+            </Fact>
+            <Fact term="Snapshots">
+              <Included when={ultra()} value={SNAPSHOT_SPEC} />
+            </Fact>
+          </dl>
+          <SessionsHere missing={props.missing} />
+          <div class="flex flex-col gap-[10px] px-[14px] pb-[14px] pt-1">
+            <Show
+              when={props.awaiting === pick()}
+              fallback={
+                <button
+                  type="button"
+                  class="btn-primary btn-lg !h-11 !justify-between !px-4"
+                  aria-busy={ariaBool(props.controls.busy)}
+                  aria-disabled={ariaBool(props.controls.busy || props.missing === null)}
+                  onClick={() => props.onCheckout(pick())}
+                >
+                  <BusyLabel
+                    busy={props.controls.busy}
+                    idle="Continue to checkout"
+                    pending="Opening checkout…"
+                    spinnerClass="h-3 w-3"
+                    onFill
+                  />
+                  <span class="font-mono text-[13px] tabular-nums text-[rgba(255,255,255,0.82)]">
+                    ${MONTHLY_USD[pick()]} a month
+                  </span>
+                </button>
+              }
+            >
+              <AwaitingPaddle
+                plan={pick()}
+                busy={props.controls.busy}
+                onReopen={() => props.onCheckout(pick())}
+              />
+            </Show>
+            <Notice controls={props.controls}>{CHECKOUT_FINE}</Notice>
+          </div>
+        </div>
+      </section>
+    </>
+  );
+};
+
+/**
+ * A paid plan to choose, in its own metal; the accent edge marks the chosen
+ * one. A native radio inside the plate, as `ChoiceTile` has it, so the pair is
+ * one Tab stop and the arrows choose; the plate wears the radio's focus ring.
+ */
+const PlanTile: Component<{
+  readonly plan: PaidPlan;
+  readonly chosen: boolean;
+  onChoose(): void;
+}> = (props) => {
+  const steel = createSteel(() => ({
+    material: MATERIAL[props.plan],
+    radius: 14,
+    selected: props.chosen,
+  }));
+  return (
+    <label
+      ref={steel.host}
+      class={`steel ${MATERIAL_CLASS[props.plan]} flex h-[118px] cursor-pointer select-none flex-col justify-between rounded-[14px] px-[15px] py-[14px] text-left tap-transparent has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-[3px] has-[:focus-visible]:outline-color-ring`}
+    >
+      <canvas ref={steel.canvas} class="steel-canvas" />
+      <input
+        type="radio"
+        name="billing-plan"
+        class="sr-only"
+        checked={props.chosen}
+        aria-label={`${PLAN_LABEL[props.plan]}, $${MONTHLY_USD[props.plan]} a month, ${PLAN_SHORT[props.plan]}`}
+        onChange={() => props.onChoose()}
+      />
+      <span class="flex items-start justify-between">
+        <span class="font-display text-[28px] leading-none steel-ink">
+          {PLAN_LABEL[props.plan]}
+        </span>
+        <span
+          class={[
+            'grid h-5 w-5 place-items-center rounded-full bg-[rgba(255,255,255,0.92)] text-[#16131f] transition-[opacity,transform] duration-base motion-reduce:transition-none',
+            { 'scale-80 opacity-0': !props.chosen },
+          ]}
+        >
+          <Check class="h-3 w-3" />
+        </span>
+      </span>
+      <span class="flex flex-col gap-px">
+        <span class="text-[12.5px] steel-meta">
+          <b class="mr-1 font-mono text-[13px] font-medium tabular-nums text-white">
+            ${MONTHLY_USD[props.plan]}
+          </b>
+          a month
+        </span>
+        <span class="text-[12.5px] text-[rgba(248,248,252,0.86)]">{PLAN_SHORT[props.plan]}</span>
+      </span>
+    </label>
+  );
+};
+
+const Fact: Component<{ readonly term: string; readonly children: Element }> = (props) => (
+  <div class="flex items-baseline justify-between gap-3 border-t border-solid border-line1 py-[9px] first:border-t-0">
+    <dt class="text-[13px] text-body frame:text-[14px]">{props.term}</dt>
+    <dd class="m-0 flex items-baseline gap-2 text-right">{props.children}</dd>
+  </div>
+);
+
+const Included: Component<{ readonly when: boolean; readonly value: string }> = (props) => (
+  <Show when={props.when} fallback={<span class="text-[12.5px] text-meta">with Ultra</span>}>
+    <span class="font-mono text-[12.5px] tabular-nums text-ink">{props.value}</span>
+  </Show>
+);
+
+/**
+ * Whether this browser can open sessions: one verdict, in words and a glyph,
+ * never colour alone. A checkout records which of the two it showed, so the
+ * line is never a guess: until the browser has answered it says it is checking.
+ */
+const SessionsHere: Component<{ readonly missing: readonly SessionFeature[] | null }> = (props) => (
+  <div id="billing-browser-notice" class="border-t border-solid border-line1 px-[14px] py-3">
+    <div class="flex items-center justify-between gap-2">
+      <span class="text-[13px] text-body frame:text-[14px]">Sessions in this browser</span>
+      <Show when={props.missing} fallback={<span class="chip">Checking</span>}>
+        {(missing) => (
+          <Show
+            when={missing().length > 0}
+            fallback={
+              <span class="chip-ok">
+                <Check class="h-3 w-3" />
+                Supported
+              </span>
+            }
+          >
+            <span class="chip-bad">
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 12 12"
+                class="h-[11px] w-[11px]"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+              >
+                <path d="m3 3 6 6m0-6L3 9" />
+              </svg>
+              Unsupported
+            </span>
+          </Show>
+        )}
+      </Show>
+    </div>
+    <Show when={(props.missing?.length ?? 0) > 0}>
+      <p class="mt-2 text-[12.5px] leading-[1.55] text-meta">
+        They open in the Merkur terminal app on macOS and Linux, or in a{' '}
+        <a
+          class="text-body underline underline-offset-2"
+          href={SUPPORTED_BROWSERS_URL}
+          target="_blank"
+          rel="noopener"
+        >
+          supported browser
+        </a>
+        . Everything else works here.
+      </p>
+    </Show>
+  </div>
+);
+
+/** A checkout is open in Paddle's tab; the plan lands here when Paddle confirms it. */
+const AwaitingPaddle: Component<{
+  readonly plan: PaidPlan;
+  readonly busy: boolean;
+  onReopen(): void;
+}> = (props) => (
+  <div class="flex min-h-11 flex-col gap-[10px]" role="status">
+    <p class="flex items-start gap-[9px] text-[12.5px] leading-[1.55] text-body frame:text-[14px]">
+      <span class="spinner mt-[3px] h-3 w-3" aria-hidden="true" />
+      <span>
+        <b class="font-medium text-ink">Waiting for Paddle.</b> Checkout is open in a new tab;{' '}
+        {PLAN_LABEL[props.plan]} starts here as soon as Paddle confirms the payment.
+      </span>
+    </p>
+    <button
+      type="button"
+      class="btn-secondary self-start"
+      aria-busy={ariaBool(props.busy)}
+      aria-disabled={ariaBool(props.busy)}
+      onClick={() => props.onReopen()}
+    >
+      <BusyLabel
+        busy={props.busy}
+        idle="Reopen checkout"
+        pending="Opening…"
+        spinnerClass="h-3 w-3"
+      />
+    </button>
+  </div>
+);
+
+/** Pro or Ultra: the plan, the switch to the other, Ultra's pools and boxes, and payments. */
+const PaidView: Component<{
+  readonly view: BillingResponse;
+  readonly controls: Controls;
+  /** The checkout this screen opened was confirmed. */
+  readonly confirmed: boolean;
+}> = (props) => {
+  const ultra = () => props.view.plan === 'ultra';
+  const pads = () => padsOf(props.view, props.controls.boxes);
+  const term = () => {
+    if (props.view.status === 'past_due') return 'Payment retrying';
+    if (props.view.cancelAt !== null) return `Ends ${day(props.view.cancelAt)}`;
+    return props.view.periodEndsAt === null ? '' : `Renews ${day(props.view.periodEndsAt)}`;
+  };
+  return (
+    <>
+      <Standing view={props.view} confirmed={props.confirmed} onPortal={props.controls.portal} />
+      <section class="flex flex-col gap-[10px]">
+        <SectionHead>Plan</SectionHead>
+        <PlanCard
+          plan={props.view.plan}
+          name={PLAN_LABEL[props.view.plan]}
+          detail={
+            ultra()
+              ? `Up to ${PLAN_MACHINES.ultra} machines, and pools for boxes.`
+              : `Up to ${PLAN_MACHINES.pro} of your own machines.`
+          }
+          price={`$${ultra() ? MONTHLY_USD.ultra + MONTHLY_USD.pool * props.view.extraPools : MONTHLY_USD.pro} a month`}
+          term={term()}
+          machines={props.view.machines}
+          pools={
+            ultra()
+              ? {
+                  pads: pads(),
+                  used: props.view.pools.used,
+                  total: props.view.pools.total ?? 0,
+                }
+              : undefined
+          }
+        />
+        <div class="pref-group">
+          <Show when={ultra()} fallback={<ToUltra controls={props.controls} />}>
+            <ToPro view={props.view} controls={props.controls} />
+          </Show>
+        </div>
+        <Notice controls={props.controls}>{CHANGE_FINE}</Notice>
+      </section>
+      <Show when={ultra()}>
+        <section class="flex flex-col gap-[10px]">
+          <SectionHead>Boxes</SectionHead>
+          <div class="pref-group">
+            <PoolsRow view={props.view} controls={props.controls} />
+            <BoxesRow view={props.view} controls={props.controls} />
+          </div>
+        </section>
+      </Show>
+      <Payments view={props.view} controls={props.controls} />
+    </>
+  );
+};
+
+/** What the plan's state asks of the user: a payment Paddle is retrying, or an end date. */
+const Standing: Component<{
+  readonly view: BillingResponse;
+  readonly confirmed: boolean;
+  onPortal(): void;
+}> = (props) => (
+  <Switch>
+    <Match when={props.view.status === 'past_due'}>
+      <div
+        role="status"
+        class="flex flex-wrap items-center justify-between gap-x-3 gap-y-[10px] rounded-[12px] border border-solid border-warnline bg-warnsoft px-[14px] py-3 text-[13px] leading-[1.5] text-body frame:text-[14px]"
+      >
+        <p class="min-w-0 flex-[1_1_260px]">
+          <b class="font-medium text-warnink">Paddle couldn't take the last payment.</b> It is
+          trying again; your boxes stay stopped until it succeeds. If it ends the plan, your boxes
+          and snapshots are deleted.
+        </p>
+        <button type="button" class="btn-secondary" onClick={() => props.onPortal()}>
+          Update payment method
+        </button>
+      </div>
+    </Match>
+    <Match when={props.view.cancelAt}>
+      {(ends) => (
+        <div class="rounded-[12px] border border-solid border-line2 bg-panel px-[14px] py-3 text-[13px] leading-[1.5] text-body frame:text-[14px]">
+          <b class="font-medium text-ink">
+            {PLAN_LABEL[props.view.plan]} ends on {day(ends())}.
+          </b>{' '}
+          <Show when={props.view.plan === 'ultra'} fallback={<>Free takes over then.</>}>
+            Your boxes and snapshots are deleted then and can't be brought back. To keep their
+            files, request a data transfer before then.
+          </Show>
+        </div>
+      )}
+    </Match>
+    <Match when={props.confirmed}>
+      <div
+        role="status"
+        class="rounded-[12px] border border-solid border-okline bg-oksoft px-[14px] py-3 text-[13px] leading-[1.5] text-body frame:text-[14px]"
+      >
+        <b class="font-medium text-okink">{PLAN_LABEL[props.view.plan]} is active.</b> Paddle
+        confirmed the payment
+        {props.view.plan === 'ultra' ? '; your pool is ready for a box.' : '.'}
+      </div>
+    </Match>
+  </Switch>
+);
+
+const ToUltra: Component<{ readonly controls: Controls }> = (props) => (
+  <div class="pref-row">
+    <div class="min-w-0 flex-1">
+      <p class="pref-name">Ultra adds boxes</p>
+      <p class="pref-sub">
+        A pool of {POOL_PROSE} for boxes of ours, and room for {PLAN_MACHINES.ultra} machines.
+      </p>
+    </div>
+    <button
+      type="button"
+      class="btn-secondary"
+      aria-label={`Switch to Ultra, $${MONTHLY_USD.ultra} a month`}
+      aria-busy={ariaBool(props.controls.busy)}
+      aria-disabled={ariaBool(props.controls.busy)}
+      onClick={() => props.controls.switchPlan('ultra')}
+    >
+      <BusyLabel busy={props.controls.busy} idle="Switch" pending="…" spinnerClass="h-3 w-3" />
+      <span class="font-mono text-[12px] tabular-nums text-meta">${MONTHLY_USD.ultra}</span>
+    </button>
+  </div>
+);
+
+const ToPro: Component<{ readonly view: BillingResponse; readonly controls: Controls }> = (
+  props,
+) => {
+  const boxed = () => props.view.pools.used > 0;
+  return (
+    <div class="pref-row">
+      <div class="min-w-0 flex-1">
+        <p class="pref-name">
+          Switch to Pro{' '}
+          <span class="ml-[6px] font-mono text-[12px] font-normal tabular-nums text-meta">
+            ${MONTHLY_USD.pro} a month
+          </span>
+        </p>
+        <p id="billing-pro-reason" class="pref-sub">
+          {boxed()
+            ? 'Pro has no boxes: delete yours first.'
+            : `${PLAN_MACHINES.pro} machines and no boxes.`}
+        </p>
+      </div>
+      <button
+        type="button"
+        class="btn-secondary"
+        aria-label="Switch to Pro"
+        aria-describedby="billing-pro-reason"
+        aria-busy={ariaBool(props.controls.busy)}
+        aria-disabled={ariaBool(props.controls.busy || boxed())}
+        onClick={() => {
+          if (!boxed()) props.controls.switchPlan('pro');
+        }}
+      >
+        <BusyLabel busy={props.controls.busy} idle="Switch" pending="…" spinnerClass="h-3 w-3" />
+      </button>
+    </div>
+  );
+};
+
+const StepGlyph: Component<{ readonly path: string }> = (props) => (
+  <svg
+    aria-hidden="true"
+    viewBox="0 0 16 16"
+    class="h-[14px] w-[14px]"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="1.7"
+    stroke-linecap="round"
+  >
+    <path d={props.path} />
+  </svg>
+);
+
+/** How many pools: one comes with Ultra; one more can go only while a whole one is free. */
+const PoolsRow: Component<{ readonly view: BillingResponse; readonly controls: Controls }> = (
+  props,
+) => {
+  const total = () => 1 + props.view.extraPools;
+  const freeHalves = () => 2 * total() - Math.round(props.view.pools.used * 2);
+  const removable = () => props.view.extraPools > 0 && freeHalves() >= 2;
+  const addable = () => props.view.extraPools < MAX_EXTRA_POOLS;
+  return (
+    <div class="pref-row">
+      <div class="min-w-0 flex-1">
+        <p class="pref-name">Pools</p>
+        <p id="billing-pools-reason" class="pref-sub">
+          {POOL_PROSE} each. One comes with Ultra; each more is ${MONTHLY_USD.pool} a month.
+          {props.view.extraPools > 0 && !removable()
+            ? ' To remove one, free a whole pool first.'
+            : ''}
+        </p>
+      </div>
+      <div class="flex shrink-0 items-center gap-2">
+        <button
+          type="button"
+          class="btn-icon"
+          aria-label="Remove a pool"
+          aria-describedby="billing-pools-reason"
+          aria-busy={ariaBool(props.controls.busy)}
+          aria-disabled={ariaBool(props.controls.busy || !removable())}
+          onClick={() => {
+            if (removable()) props.controls.setExtraPools(props.view.extraPools - 1);
+          }}
+        >
+          <StepGlyph path="M3.5 8h9" />
+        </button>
+        <span
+          class="min-w-[18px] text-center font-mono text-[13px] tabular-nums text-ink"
+          aria-live="polite"
+        >
+          {total()}
+          <span class="sr-only">{total() === 1 ? ' pool' : ' pools'}</span>
+        </span>
+        <button
+          type="button"
+          class="btn-icon"
+          aria-label="Add a pool"
+          aria-busy={ariaBool(props.controls.busy)}
+          aria-disabled={ariaBool(props.controls.busy || !addable())}
+          onClick={() => {
+            if (addable()) props.controls.setExtraPools(props.view.extraPools + 1);
+          }}
+        >
+          <StepGlyph path="M8 3.5v9M3.5 8h9" />
+        </button>
+      </div>
+    </div>
+  );
+};
+
+/** The boxes holding the pools, and the room left: opens Settings → Boxes. */
+const BoxesRow: Component<{ readonly view: BillingResponse; readonly controls: Controls }> = (
+  props,
+) => {
+  const count = () => props.controls.boxes.length;
+  const names = () => props.controls.boxes.map((box) => box.name).join(', ');
+  const room = () =>
+    roomText(2 * (props.view.pools.total ?? 0) - Math.round(props.view.pools.used * 2));
+  return (
+    <button
+      type="button"
+      class="pref-row pref-press border-t border-solid border-line1"
+      onClick={() => props.controls.openBoxes()}
+    >
+      <span class="min-w-0 flex-1">
+        <span class="pref-name">{count() === 1 ? '1 box' : `${count()} boxes`}</span>
+        <span ref={truncatedTooltip(() => names())} class="pref-sub truncate">
+          {names() === '' ? '' : `${names()} · `}
+          {room()}
+        </span>
+      </span>
+      <RowChevron />
+    </button>
+  );
+};
+
+/** Paddle's portal, and the first payment's refund while it can be had. */
+const Payments: Component<{ readonly view: BillingResponse; readonly controls: Controls }> = (
+  props,
+) => (
+  <section class="flex flex-col gap-[10px]">
+    <SectionHead>Payments</SectionHead>
+    <div class="pref-group">
+      <div class="pref-row">
+        <div class="min-w-0 flex-1">
+          <p class="pref-name">Manage billing</p>
+          <p class="pref-sub">Invoices, the payment method and cancelling, on Paddle.</p>
+        </div>
+        <button
+          type="button"
+          class="btn-secondary"
+          aria-label="Manage billing on Paddle, in a new tab"
+          aria-disabled={ariaBool(props.controls.busy)}
+          onClick={() => props.controls.portal()}
+        >
+          Open
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 12 12"
+            class="h-3 w-3"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+          >
+            <path d="M4 2.5h5.5V8M9.5 2.5 3 9" />
+          </svg>
+        </button>
+      </div>
+      <Show when={props.view.refund}>
+        {(refund) => (
+          <div class="pref-row border-t border-solid border-line1">
+            <div class="min-w-0 flex-1">
+              <p class="pref-name">Refund the first payment</p>
+              <p id="billing-refund-reason" class="pref-sub">
+                {refund().used === 0
+                  ? 'Refunds it in full'
+                  : `Refunds it less the ${SHARE.format(refund().used)} your boxes used of its pool,`}{' '}
+                and ends {PLAN_LABEL[props.view.plan]} now
+                {props.view.plan === 'ultra'
+                  ? ': your boxes and snapshots are deleted at once and cannot be brought back'
+                  : ''}
+                . Once per account, email and card, until {day(refund().until)}.
+              </p>
+            </div>
+            <HoldButton
+              class="btn-danger shrink-0"
+              label="Hold to refund the first payment"
+              describedBy="billing-refund-reason"
+              busy={props.controls.busy}
+              onConfirm={() => props.controls.refund()}
+            >
+              Hold to refund
+            </HoldButton>
+          </div>
+        )}
+      </Show>
+    </div>
+  </section>
+);
+
+/** An operator account, or a server that sells no plans: the plan, and why there is nothing to buy. */
+const StandingOnly: Component<{ readonly view: BillingResponse }> = (props) => (
+  <section class="flex flex-col gap-[10px]">
+    <SectionHead>Plan</SectionHead>
+    <PlanCard
+      plan={props.view.unlimited ? 'ultra' : props.view.plan}
+      name={props.view.unlimited ? 'Unlimited' : PLAN_LABEL[props.view.plan]}
+      detail={
+        props.view.unlimited
+          ? 'An operator account: no machine or box limits.'
+          : 'Plans are not on sale on this server.'
+      }
+      price=""
+      term={props.view.unlimited ? 'Nothing to buy' : ''}
+      machines={props.view.machines}
+    />
+  </section>
+);
 
 export default BillingSettings;

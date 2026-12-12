@@ -1,5 +1,5 @@
 import { OUT_EASE } from '@merkur/quicksilver/motion';
-import { merkurVersion } from '@merkur/shared';
+import { type Device, merkurVersion } from '@merkur/shared';
 import { animate } from 'motion';
 import {
   type Component,
@@ -59,6 +59,8 @@ interface Props {
   readonly connections: ConnectionsSource;
   readonly secretProfiles: SecretProfilesSource;
   readonly billing: BillingSource;
+  /** The account's machines, live: Billing and Boxes draw the boxes from it. */
+  readonly devices: readonly Device[];
   /** Whether this screen's route is the one on show, so its keys are live. */
   readonly keysActive: boolean;
   readonly tab: SettingsTab;
@@ -356,7 +358,11 @@ const SettingsScreen: Component<Props> = (props) => {
           </Match>
 
           <Match when={props.tab === 'billing'}>
-            <BillingSettings source={props.billing} />
+            <BillingSettings
+              source={props.billing}
+              boxes={props.devices.filter((device) => device.box !== null)}
+              onOpenBoxes={() => props.onTabChange('boxes')}
+            />
           </Match>
 
           <Match when={props.tab === 'account'}>

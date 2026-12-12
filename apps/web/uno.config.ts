@@ -962,6 +962,20 @@ export default defineConfig({
     'pref-name': 'block text-[14px] frame:text-[16px] font-medium text-ink tracking-[-0.01em]',
     'pref-sub': 'block text-[12px] frame:text-[14px] text-meta mt-px',
 
+    // A plate drawn in steel (`components/steel.ts`): the plan card, the plan
+    // tiles and the box rack. The canvas is laid under the plate's content; the
+    // material's base colour is the plate until the first frame lands, and
+    // wherever WebGL2 is not available. Text on steel is white at two weights
+    // of alpha, the dim one still 4.5:1 on the lightest material.
+    steel: 'relative isolate shadow-[0_18px_40px_-18px_rgba(0,0,0,0.85),0_2px_6px_rgba(0,0,0,0.5)]',
+    'steel-canvas':
+      'pointer-events-none absolute inset-0 -z-1 block h-full w-full rounded-[inherit]',
+    'steel-graphite': 'bg-[#121216]',
+    'steel-titanium': 'bg-[#2a292c]',
+    'steel-violet': 'bg-[#211546]',
+    'steel-ink': 'text-white [text-shadow:0_1px_0_rgba(0,0,0,0.35)]',
+    'steel-meta': 'text-[rgba(248,248,252,0.74)]',
+
     // The settings tab bar. The chosen tab takes an ink line; nothing else
     // moves, because a tab that grows or fills reads as a button. Ink, not the
     // accent: selection is white on black everywhere in the app, and the

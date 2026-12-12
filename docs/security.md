@@ -1100,8 +1100,8 @@ insert. A subscription entitles while Paddle reports it `active` or `past_due`.
   both once a page load, by feature test and never by user agent (`lib/browser-support.ts`). A
   browser without them can still sign up, link machines and buy. The sign-in card says it cannot
   open sessions, and opening a machine shows a card naming the terminal app and the supported
-  browsers instead of starting a session. Every checkout carries what the plan list told the
-  browser (`missing`, empty when it can open sessions). `browser_notices` keeps each notice: the
+  browsers instead of starting a session. Every checkout carries what Billing's "Sessions in this
+  browser" verdict showed (`missing`, empty when it can open sessions). `browser_notices` keeps each notice: the
   place, the missing features, the request's User-Agent header, the release that showed it and, for
   a checkout, its transaction, written before the checkout's address is returned, so no checkout
   opens without one. A sign-in or connect notice is kept once per account, place, browser and

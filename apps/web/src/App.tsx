@@ -180,6 +180,7 @@ const App: Component = () => {
                 connections={controller.connections}
                 secretProfiles={controller.secretProfiles}
                 billing={controller.billing}
+                devices={controller.devices()}
                 keysActive={controller.isSettings()}
                 tab={controller.settingsTab()}
                 tabs={SETTINGS_TABS}
