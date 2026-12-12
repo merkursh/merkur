@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import type { DeviceDeltaFrame, DeviceEventsCursor } from '@merkur/shared';
 import { Effect, ManagedRuntime } from 'effect';
 import { TestClock } from 'effect/testing';
-import type { BrowserPresenceSignal } from '../services/browser-session-presence';
+import { BrowserPresenceSignal } from '../services/browser-session-presence';
 import type { DeviceEventSignal } from '../services/device-events-service';
 import {
   createDeviceEventsSseLifetime,

@@ -1462,6 +1462,7 @@ MODULES = {
             "//apps/server:node_modules/effect",
             ":package.json.module",
             ":src/http/sse.ts.module",
+            ":src/services/browser-session-presence.ts.module",
             ":tsconfig.json.module",
         ],
         "src/http/sse.ts": [
