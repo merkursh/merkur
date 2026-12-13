@@ -322,7 +322,8 @@ export interface Subscriptions {
   customer_id: string;
   ended_at: number | null;
   ending_notice_for: number | null;
-  extra_pools: number;
+  extra_machines: Generated<number>;
+  extra_quarters: Generated<number>;
   first_billed_at: number | null;
   first_plan: string;
   first_transaction_id: string;
@@ -338,6 +339,7 @@ export interface Subscriptions {
 }
 
 export interface Users {
+  access_ended_at: number | null;
   created_at: number;
   data_requested_at: number | null;
   deletion_scheduled_at: number | null;

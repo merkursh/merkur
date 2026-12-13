@@ -269,7 +269,20 @@ export function billingRoutesPlugin({
             run(
               request,
               'billing_pools_failed',
-              change(userId, (billing) => billing.setExtraPools(userId, body.extraPools)),
+              change(userId, (billing) => billing.setExtraQuarters(userId, body.extraQuarters)),
+            ),
+        )
+        .put(
+          '/machines',
+          {
+            body: ApiModels.BillingMachinesBody,
+            response: { 200: ApiModels.BillingResponse, ...errors },
+          },
+          async ({ body, request, userId }) =>
+            run(
+              request,
+              'billing_machines_failed',
+              change(userId, (billing) => billing.setExtraMachines(userId, body.extraMachines)),
             ),
         )
         .post(

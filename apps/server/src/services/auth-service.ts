@@ -573,7 +573,7 @@ export function createAuthService(
         : reconcileRecord(userId, installedRecord, operation)
       ).pipe(Effect.andThen(Effect.fail(keyFailure(operation)(error))));
 
-  const verifyPassword = (
+  const finishOpaqueLogin = (
     flow: { readonly userId: string; readonly loginHandle: string },
     finishLoginRequest: string,
     operation: string,
@@ -824,7 +824,7 @@ export function createAuthService(
     verifyLogin: Effect.fnUntraced(function* (input: Parameters<AuthService['verifyLogin']>[0]) {
       const flow = yield* flowStore.consumeStart(input.flowId);
       if (flow === null) return yield* invalidFlow();
-      const verified = yield* verifyPassword(flow, input.finishLoginRequest, 'login-finish');
+      const verified = yield* finishOpaqueLogin(flow, input.finishLoginRequest, 'login-finish');
       if (!verified || !flow.accountExists || flow.credentialFingerprint === null) {
         return yield* new AuthError({
           code: 'invalid_credentials',

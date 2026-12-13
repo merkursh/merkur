@@ -642,6 +642,7 @@ describe('transport worker client start ownership', () => {
         [new ApiError(403, 'forbidden'), 'authorization_rejected'],
         [new ApiError(401, 'unauthorized'), 'authorization_rejected'],
         [new ApiError(404, 'device_not_found'), 'daemon_unlinked'],
+        [new ApiError(402, 'plan_required'), 'plan_required'],
         [new ApiError(400, 'invalid_request'), 'request_rejected'],
         [new ApiError(200, 'invalid_session_response'), 'invalid_session_response'],
         [new ApiError(409, 'session_issuance_conflict'), 'session_issuance_conflict'],

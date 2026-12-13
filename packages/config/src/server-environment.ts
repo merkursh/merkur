@@ -255,7 +255,7 @@ export const serverEnvironment = {
     secret: true,
     requirement: 'No',
     notes:
-      'Paddle Billing API key. Its prefix picks the environment: `pdl_sdbx_apikey_` is the sandbox, `pdl_live_apikey_` the live account. Billing is configured as a group: this, `PADDLE_WEBHOOK_SECRET`, `PADDLE_CLIENT_TOKEN` and the three `PADDLE_PRICE_*` together, with `SITE_ORIGIN`, or none of them. Absent, every account is on the free plan and only privileged accounts create boxes.',
+      'Paddle Billing API key. Its prefix picks the environment: `pdl_sdbx_apikey_` is the sandbox, `pdl_live_apikey_` the live account. Billing is configured as a group: this, `PADDLE_WEBHOOK_SECRET`, `PADDLE_CLIENT_TOKEN` and the four `PADDLE_PRICE_*` together, with `SITE_ORIGIN`, or none of them. Absent, the server sells no plans: every account keeps the three trial machines and its sessions without an end, and only privileged accounts create boxes.',
     example: '',
   },
   PADDLE_WEBHOOK_SECRET: {
@@ -281,7 +281,7 @@ export const serverEnvironment = {
     required: false,
     secret: false,
     requirement: 'With billing',
-    notes: 'Paddle price id (`pri_…`) of Pro, $12 a month with room for one Mini box.',
+    notes: 'Paddle price id (`pri_…`) of Pro, $10 a month with three machines.',
     example: '',
   },
   PADDLE_PRICE_ULTRA: {
@@ -289,16 +289,25 @@ export const serverEnvironment = {
     required: false,
     secret: false,
     requirement: 'With billing',
-    notes: 'Paddle price id (`pri_…`) of Ultra, $30 a month with one box pool.',
+    notes: 'Paddle price id (`pri_…`) of Ultra, $39 a month with 15 machines and one box pool.',
     example: '',
   },
-  PADDLE_PRICE_POOL: {
-    config: Config.option(Config.NonEmptyString('PADDLE_PRICE_POOL')),
+  PADDLE_PRICE_MACHINE: {
+    config: Config.option(Config.NonEmptyString('PADDLE_PRICE_MACHINE')),
     required: false,
     secret: false,
     requirement: 'With billing',
     notes:
-      "Paddle price id (`pri_…`) of an extra box pool, $40 a month each on Ultra, billed by quantity. Raise the price's maximum quantity in Paddle to at least 99.",
+      "Paddle price id (`pri_…`) of an extra machine, $2 a month each on Pro and Ultra, billed by quantity. Raise the price's maximum quantity in Paddle to at least 99.",
+    example: '',
+  },
+  PADDLE_PRICE_QUARTER: {
+    config: Config.option(Config.NonEmptyString('PADDLE_PRICE_QUARTER')),
+    required: false,
+    secret: false,
+    requirement: 'With billing',
+    notes:
+      "Paddle price id (`pri_…`) of a quarter box pool, room for a Mini box, $10 a month each on Pro and Ultra, billed by quantity. Raise the price's maximum quantity in Paddle to at least 396.",
     example: '',
   },
   EDGE_REGISTRATION_KEYS_JSON: {

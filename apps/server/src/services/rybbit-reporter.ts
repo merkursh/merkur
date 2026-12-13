@@ -1,7 +1,8 @@
 import { createHmac } from 'node:crypto';
 import { isIP } from 'node:net';
 
-import { Context, type Duration, Effect, Layer, Redacted, type Scope } from 'effect';
+import { TRIAL_MS } from '@merkur/shared/api-schema';
+import { Clock, Context, type Duration, Effect, Layer, Redacted, type Scope } from 'effect';
 import type { Kysely } from 'kysely';
 
 import { type RybbitConfig, ServerConfigService } from '../config';
@@ -42,7 +43,7 @@ export interface Visitor {
 /** What Rybbit holds of an account, replaced whole on each write. */
 export interface AccountTraits {
   /** `unlimited` for a privileged account, which buys nothing. */
-  readonly plan: 'free' | 'pro' | 'ultra' | 'unlimited';
+  readonly plan: 'trial' | 'none' | 'pro' | 'ultra' | 'unlimited';
   /** Whether a subscription entitles the account now. */
   readonly paying: boolean;
   /** The account's first month, `YYYY-MM` in UTC: its cohort. */
@@ -259,6 +260,7 @@ export function cohortMonth(at: number): string {
 /** Every account's traits as `syncRybbitAccounts` writes them, or one account's. */
 export async function readAccountTraits(
   db: Kysely<DatabaseSchema>,
+  now: number,
   only?: string,
 ): Promise<{ readonly userId: string; readonly traits: AccountTraits }[]> {
   let query = db
@@ -283,7 +285,9 @@ export async function readAccountTraits(
         ? 'unlimited'
         : paying && (row.plan === 'pro' || row.plan === 'ultra')
           ? row.plan
-          : 'free';
+          : row.createdAt + TRIAL_MS > now
+            ? 'trial'
+            : 'none';
     return [
       {
         userId: row.userId,
@@ -308,8 +312,9 @@ export const reportPurchase = Effect.fn('RybbitReporter.purchase')(function* (
 ) {
   if (!reporter.enabled) return;
   yield* reporter.step('purchase', purchase.userId, null, { plan: purchase.plan });
+  const now = yield* Clock.currentTimeMillis;
   const accounts = yield* Effect.tryPromise({
-    try: () => readAccountTraits(db, purchase.userId),
+    try: () => readAccountTraits(db, now, purchase.userId),
     catch: infrastructureError('rybbit', 'read-account'),
   });
   for (const account of accounts) yield* reporter.setTraits(account.userId, account.traits);
@@ -345,7 +350,8 @@ export const syncRybbitAccounts = Effect.fn('RybbitReporter.sync')(function* (
   }
   if (!reporter.enabled) return;
 
-  const accounts = yield* query('read-accounts', () => readAccountTraits(db));
+  const now = yield* Clock.currentTimeMillis;
+  const accounts = yield* query('read-accounts', () => readAccountTraits(db, now));
   let refused = 0;
   for (const account of accounts) {
     if (!(yield* reporter.setTraits(account.userId, account.traits))) refused += 1;

@@ -136,6 +136,7 @@ export function createServerApp({
         authorizeRequest,
         logger,
         trustedProxyHops: config.trustedProxyHops,
+        sellsPlans: config.billing !== undefined,
       }),
     )
     .use(

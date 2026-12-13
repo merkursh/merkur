@@ -2712,7 +2712,14 @@ async fn run(host: Host) -> Result<(), Box<dyn std::error::Error>> {
                     }
                     CMD_UPDATE_EDGE_ADMISSION => {
                         match serde_json::from_slice::<UpdateEdgeAdmissionCmd>(&payload) {
-                            Ok(cmd) if !cmd.ticket.is_empty() => {
+                            // A ticket admits edges; none (the account may no
+                            // longer use the service) withdraws every one.
+                            Ok(cmd)
+                                if cmd
+                                    .ticket
+                                    .as_deref()
+                                    .map_or(cmd.edges.is_empty(), |ticket| !ticket.is_empty()) =>
+                            {
                                 apply_edge_admission(&edge_admission, cmd);
                             }
                             Ok(_) => warn!("refusing an empty edge attach ticket"),
@@ -8453,7 +8460,7 @@ fn apply_edge_admission(admission: &edge_tunnel::EdgeAdmission, cmd: UpdateEdgeA
             _ => warn!(url, "refusing a malformed edge in the lease"),
         }
     }
-    let pending = admission.update(&cmd.ticket, edges);
+    let pending = admission.update(cmd.ticket.as_deref(), edges);
     for (url, lane) in admission.standbys_to_keep() {
         tokio::spawn(edge_tunnel::keep_standby(admission.clone(), url, lane));
     }

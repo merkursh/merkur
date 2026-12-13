@@ -316,44 +316,57 @@ export const PushVapidPublicKeyResponse = Type.Object(
 export type PushVapidPublicKeyResponse = Static<typeof PushVapidPublicKeyResponse>;
 
 /**
- * What an account pays for. Free holds no subscription; Pro and Ultra are a
- * Paddle subscription, one per account, and Ultra may add pools to it.
+ * What an account pays for: a Paddle subscription, one per account, to which
+ * either plan adds machines and box room.
  */
 export const PaidPlan = Type.Union([Type.Literal('pro'), Type.Literal('ultra')]);
 
 export type PaidPlan = Static<typeof PaidPlan>;
 
-export const BillingPlan = Type.Union([Type.Literal('free'), PaidPlan]);
+/**
+ * What the account holds now. `trial` is an account's first `TRIAL_MS`, with
+ * no card; `none` is an account past its trial without a paid plan, which
+ * opens no session and links no machine until it buys one.
+ */
+export const BillingPlan = Type.Union([Type.Literal('trial'), Type.Literal('none'), PaidPlan]);
 
 export type BillingPlan = Static<typeof BillingPlan>;
 
-/** The account's own machines each plan links; boxes never count. */
+/** How long a new account uses Merkur before it needs a plan. */
+export const TRIAL_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** The account's own machines each plan links before extra ones; boxes never count. */
 export const PLAN_MACHINES: Readonly<Record<BillingPlan, number>> = {
-  free: 3,
-  pro: 10,
-  ultra: 25,
+  trial: 3,
+  none: 0,
+  pro: 3,
+  ultra: 15,
 };
 
 /**
- * Quarter pools each plan includes, the unit box room is counted in: Pro's is
- * one Mini box, Ultra's a whole pool. Extra pools are Ultra's alone.
+ * Quarter pools each plan includes, the unit box room is counted and sold in:
+ * Ultra includes a whole pool, and either plan buys quarters beyond it.
  */
 export const PLAN_QUARTER_POOLS: Readonly<Record<BillingPlan, number>> = {
-  free: 0,
-  pro: 1,
+  trial: 0,
+  none: 0,
+  pro: 0,
   ultra: 4,
 };
 
 /**
- * Each plan's price, and an extra pool's on Ultra, a month with VAT included:
- * the same figure in US dollars, and in euros for a customer billed in Europe
- * (each Paddle price's EUR override). Elsewhere Paddle bills the dollar price,
- * or its own conversion of it into the local currency.
+ * Each plan's price, an extra machine's and a quarter pool's, a month with VAT
+ * included: the same figure in US dollars, and in euros for a customer billed
+ * in Europe (each Paddle price's EUR override). Elsewhere Paddle bills the
+ * dollar price, or its own conversion of it into the local currency.
  */
-export const MONTHLY_PRICE = { pro: 12, ultra: 39, pool: 40 } as const;
+export const MONTHLY_PRICE = { pro: 10, ultra: 39, machine: 2, quarter: 10 } as const;
 
-/** Pools Ultra adds beyond the one it includes, at most. */
-export const MAX_EXTRA_POOLS = 99;
+/** Machines a plan adds beyond the ones it includes, at most. */
+export const MAX_EXTRA_MACHINES = 99;
+
+/** Quarter pools a plan adds beyond the ones it includes, at most: 99 pools. */
+export const MAX_EXTRA_QUARTERS = 396;
 
 /** How long after the first payment it can be refunded, once per account, email and card. */
 export const REFUND_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
@@ -380,16 +393,19 @@ export const BillingResponse = Type.Object(
   {
     /** Whether this deployment sells plans at all. */
     available: Type.Boolean(),
-    /** What the account is entitled to now: a lapsed subscription is `free`. */
+    /** What the account holds now: a lapsed subscription is `none`, or `trial` inside it. */
     plan: BillingPlan,
+    /** When the account's trial ends, or ended. */
+    trialEndsAt: Timestamp,
     /** An operator account: no machine limit, no pool limit, nothing to buy. */
     unlimited: Type.Boolean(),
     /** The subscription's status, or `null` for an account that never had one. */
     status: Type.Union([SubscriptionStatus, Type.Null()]),
     /** The ISO 4217 currency the subscription is billed in, or `null` without one. */
     currency: Type.Union([Type.String({ pattern: '^[A-Z]{3}$' }), Type.Null()]),
-    extraPools: Type.Integer({ minimum: 0, maximum: MAX_EXTRA_POOLS }),
-    /** Pools held and used, in pools: a Mini box uses a quarter of one, and Pro holds a quarter. */
+    extraMachines: Type.Integer({ minimum: 0, maximum: MAX_EXTRA_MACHINES }),
+    extraQuarters: Type.Integer({ minimum: 0, maximum: MAX_EXTRA_QUARTERS }),
+    /** Pools held and used, in pools: a Mini box uses a quarter of one. */
     pools: Type.Object(
       {
         total: Type.Union([Type.Number({ minimum: 0 }), Type.Null()]),
@@ -468,7 +484,12 @@ export type BrowserNoticeBody = Static<typeof BrowserNoticeBody>;
 export const BillingPlanBody = Type.Object({ plan: PaidPlan }, { additionalProperties: false });
 
 export const BillingPoolsBody = Type.Object(
-  { extraPools: Type.Integer({ minimum: 0, maximum: MAX_EXTRA_POOLS }) },
+  { extraQuarters: Type.Integer({ minimum: 0, maximum: MAX_EXTRA_QUARTERS }) },
+  { additionalProperties: false },
+);
+
+export const BillingMachinesBody = Type.Object(
+  { extraMachines: Type.Integer({ minimum: 0, maximum: MAX_EXTRA_MACHINES }) },
   { additionalProperties: false },
 );
 
@@ -580,7 +601,7 @@ export type BoxCreatedResponse = Static<typeof BoxCreatedResponse>;
 
 /** Snapshots one quarter pool includes: a count and the bytes their stored streams may sum to. */
 export const SNAPSHOTS_PER_QUARTER_POOL = 2;
-export const SNAPSHOT_BYTES_PER_QUARTER_POOL = 12_500_000_000;
+export const SNAPSHOT_BYTES_PER_QUARTER_POOL = 5_000_000_000;
 
 /** A snapshot id, minted by the server as the box host's instance name requires. */
 export const SNAPSHOT_ID_PATTERN = '^[a-z0-9]{8,40}$';
@@ -744,7 +765,8 @@ export const AccountExport = Type.Object(
         plan: Text(1, 16),
         status: Text(1, 16),
         currency: Type.String({ pattern: '^[A-Z]{3}$' }),
-        extraPools: Timestamp,
+        extraMachines: Type.Integer({ minimum: 0, maximum: MAX_EXTRA_MACHINES }),
+        extraQuarters: Type.Integer({ minimum: 0, maximum: MAX_EXTRA_QUARTERS }),
         firstBilledAt: Type.Union([Timestamp, Type.Null()]),
         periodEndsAt: Type.Union([Timestamp, Type.Null()]),
         endedAt: Type.Union([Timestamp, Type.Null()]),

@@ -136,7 +136,8 @@ describe('server config', () => {
       PADDLE_CLIENT_TOKEN: `test_${'a'.repeat(27)}`,
       PADDLE_PRICE_PRO: `pri_${'1'.repeat(26)}`,
       PADDLE_PRICE_ULTRA: `pri_${'2'.repeat(26)}`,
-      PADDLE_PRICE_POOL: `pri_${'3'.repeat(26)}`,
+      PADDLE_PRICE_MACHINE: `pri_${'3'.repeat(26)}`,
+      PADDLE_PRICE_QUARTER: `pri_${'4'.repeat(26)}`,
     };
     const billing = (await loadConfig(sandbox)).billing;
     expect(billing?.environment).toBe('sandbox');
@@ -145,7 +146,8 @@ describe('server config', () => {
     expect(billing?.prices).toEqual({
       pro: sandbox.PADDLE_PRICE_PRO,
       ultra: sandbox.PADDLE_PRICE_ULTRA,
-      pool: sandbox.PADDLE_PRICE_POOL,
+      machine: sandbox.PADDLE_PRICE_MACHINE,
+      quarter: sandbox.PADDLE_PRICE_QUARTER,
     });
     const live = await loadConfig({
       ...sandbox,
@@ -159,7 +161,8 @@ describe('server config', () => {
       ['PADDLE_CLIENT_TOKEN', { PADDLE_CLIENT_TOKEN: `live_${'a'.repeat(27)}` }],
       ['PADDLE_CLIENT_TOKEN', { PADDLE_CLIENT_TOKEN: 'test_short' }],
       ['PADDLE_PRICE_PRO', { PADDLE_PRICE_PRO: 'price_pro' }],
-      ['PADDLE_PRICE_POOL', { PADDLE_PRICE_POOL: sandbox.PADDLE_PRICE_PRO }],
+      ['PADDLE_PRICE_MACHINE', { PADDLE_PRICE_MACHINE: sandbox.PADDLE_PRICE_PRO }],
+      ['PADDLE_PRICE_QUARTER', { PADDLE_PRICE_QUARTER: sandbox.PADDLE_PRICE_MACHINE }],
       ['SITE_ORIGIN', { SITE_ORIGIN: undefined }],
     ] as const) {
       await expect(loadConfig({ ...sandbox, ...change })).rejects.toThrow(field);

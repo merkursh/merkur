@@ -41,7 +41,8 @@ export function readQuestions(html: string): { question: string; answer: string 
   ].map((match) => ({ question: plainText(match[1] ?? ''), answer: plainText(match[2] ?? '') }));
 }
 
-export function structuredData(html: string, siteOrigin: string): string {
+/** `price`: the cheapest plan's monthly price in US dollars, the offer a search result shows. */
+export function structuredData(html: string, siteOrigin: string, price: string): string {
   const description = /<meta name="description" content="([^"]*)">/.exec(html)?.[1];
   const questions = readQuestions(html);
   if (description === undefined) throw new Error('structured data: the page has no description');
@@ -73,7 +74,7 @@ export function structuredData(html: string, siteOrigin: string): string {
         applicationCategory: 'DeveloperApplication',
         operatingSystem: 'macOS, Linux',
         license: 'https://www.gnu.org/licenses/agpl-3.0.html',
-        offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
+        offers: { '@type': 'Offer', price, priceCurrency: 'USD' },
         publisher: { '@id': `${home}#organization` },
       },
       {

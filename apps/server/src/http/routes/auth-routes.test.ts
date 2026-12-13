@@ -483,12 +483,16 @@ describe('auth routes', () => {
     ).handle(request('/api/auth/register/finish', registrationFinishBody()));
     expect(success.status).toBe(200);
     expect(created).toEqual([]);
-    // The new account is reported as a free one, from the request that made it.
+    // The new account is reported in its trial, from the request that made it.
     expect(signups).toEqual([
       {
         userId: 'user-1',
         visitor: { ip: 'unknown', userAgent: null },
-        traits: { plan: 'free', paying: false, registered: expect.stringMatching(/^\d{4}-\d{2}$/) },
+        traits: {
+          plan: 'trial',
+          paying: false,
+          registered: expect.stringMatching(/^\d{4}-\d{2}$/),
+        },
       },
     ]);
 

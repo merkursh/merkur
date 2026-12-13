@@ -7,13 +7,14 @@ import { createMigratedKyselyDatabase } from '../db/migrate';
 import type { DatabaseSchema } from '../db/types';
 import type { Logger } from '../logger';
 import { recordingMail, type SentMail } from './auth-service-fixture';
-import { sweepLapsedPlansEffect } from './billing-lapse';
+import { endLapsedAccessEffect, sweepLapsedPlansEffect } from './billing-lapse';
 import { type BillingService, BillingServiceTag } from './billing-service';
 import { insertTestSubscription } from './billing-test-fixture';
 import { BoxHostError, type BoxHostService, BoxHostServiceTag } from './box-host-service';
 import { insertTestBoxHosts, NO_CONNECTOR_JOBS, NO_STORE_CALLS } from './box-host-test-fixture';
 import { type DeviceService, DeviceServiceTag } from './device-service';
 import { PaddleError } from './paddle-client';
+import { type SessionService, SessionServiceTag } from './session-service';
 import { createFakeDeviceService } from './session-test-fixture';
 
 const DAY = 86_400_000;
@@ -51,7 +52,7 @@ beforeEach(async () => {
       created_at: 1,
     })
     .execute();
-  await insertTestSubscription(db, 'alice', { extraPools: 1 });
+  await insertTestSubscription(db, 'alice', { extraQuarters: 4 });
   for (const box of ['box-1', 'box-2']) {
     await db
       .insertInto('boxes')
@@ -131,7 +132,8 @@ function sweep() {
     read: unused,
     checkout: unused,
     changePlan: unused,
-    setExtraPools: unused,
+    setExtraQuarters: unused,
+    setExtraMachines: unused,
     portal: unused,
     refund: unused,
     cancelAtPeriodEnd: unused,
@@ -224,19 +226,19 @@ describe('a plan that ends', () => {
     // Two Standard boxes in two pools fit; one pool does not hold them.
     await sweep();
     expect(stopped).toEqual([]);
-    await db.updateTable('subscriptions').set({ extra_pools: 0 }).execute();
+    await db.updateTable('subscriptions').set({ extra_quarters: 0 }).execute();
     await sweep();
     await sweep();
     expect(stopped).toEqual(['box-1', 'box-2']);
     // A plan still paid for keeps its boxes: nothing is removed, and Paddle is not asked.
     expect([await queuedBoxes(), asked]).toEqual([[], []]);
-    await db.updateTable('subscriptions').set({ extra_pools: 1 }).execute();
+    await db.updateTable('subscriptions').set({ extra_quarters: 4 }).execute();
     await sweep();
     expect(
       (await db.selectFrom('subscriptions').select('boxes_stopped_at').executeTakeFirst())
         ?.boxes_stopped_at,
     ).toBeNull();
-    await db.updateTable('subscriptions').set({ extra_pools: 0 }).execute();
+    await db.updateTable('subscriptions').set({ extra_quarters: 0 }).execute();
     await sweep();
     expect(stopped).toHaveLength(4);
   });
@@ -391,5 +393,57 @@ describe('a plan that ends', () => {
     await db.updateTable('users').set({ data_requested_at: null }).execute();
     await sweep();
     expect(await snapshotIds()).toEqual([]);
+  });
+});
+
+describe('access ending', () => {
+  /** Runs the sweep once on a server that sells plans; returns the accounts it revoked. */
+  async function endAccess(sellsPlans = true): Promise<string[]> {
+    const revoked: string[] = [];
+    const unexpected = () => Effect.die(new Error('unexpected session call'));
+    const sessions: SessionService = {
+      request: unexpected,
+      resume: unexpected,
+      stun: unexpected,
+      renew: unexpected,
+      cancel: unexpected,
+      revokeAll: (userId) => Effect.sync(() => void revoked.push(userId)),
+    };
+    await Effect.runPromise(
+      endLapsedAccessEffect(logger, sellsPlans).pipe(
+        Effect.provideService(DatabaseService, db),
+        Effect.provideService(SessionServiceTag, sessions),
+      ),
+    );
+    return revoked;
+  }
+  const endedAt = async () =>
+    (await db.selectFrom('users').select('access_ended_at').executeTakeFirstOrThrow())
+      .access_ended_at;
+
+  test("an account's sessions are revoked once when its plan and trial are gone, and again after a return", async () => {
+    // A paid plan keeps them.
+    expect(await endAccess()).toEqual([]);
+    await db.updateTable('subscriptions').set({ status: 'canceled' }).execute();
+    // Signed up long ago, its trial is over too: revoked, then left alone.
+    expect(await endAccess()).toEqual(['alice']);
+    expect(await endedAt()).not.toBeNull();
+    expect(await endAccess()).toEqual([]);
+    // Paid again, it is cleared, and its next ending revokes anew.
+    await db.updateTable('subscriptions').set({ status: 'active' }).execute();
+    expect(await endAccess()).toEqual([]);
+    expect(await endedAt()).toBeNull();
+    await db.updateTable('subscriptions').set({ status: 'canceled' }).execute();
+    expect(await endAccess()).toEqual(['alice']);
+  });
+
+  test('a trial keeps its sessions; an operator account and a server that sells nothing never revoke', async () => {
+    await db.updateTable('subscriptions').set({ status: 'canceled' }).execute();
+    await db.updateTable('users').set({ created_at: Date.now() }).execute();
+    expect(await endAccess()).toEqual([]);
+    await db.updateTable('users').set({ created_at: 1, privileged_at: 1 }).execute();
+    expect(await endAccess()).toEqual([]);
+    await db.updateTable('users').set({ privileged_at: null }).execute();
+    expect(await endAccess(false)).toEqual([]);
   });
 });

@@ -124,11 +124,11 @@ test("a box takes room in its account's pools, and one that does not fit is neve
     ),
   ).toEqual(['small-1', 'small-2']);
   // A Large needs two pools; with one extra it still does not fit beside the two Smalls.
-  await db.updateTable('subscriptions').set({ extra_pools: 1 }).execute();
+  await db.updateTable('subscriptions').set({ extra_quarters: 4 }).execute();
   const large = await place({ ...BOX, boxId: 'large-1', size: 'large', snapshot: null }, boxHost);
   expect(Result.isFailure(large) && large.failure instanceof BoxPoolsError).toBe(true);
   // A lapsed subscription holds no pools; an operator account needs none.
-  await db.updateTable('subscriptions').set({ status: 'canceled', extra_pools: 9 }).execute();
+  await db.updateTable('subscriptions').set({ status: 'canceled', extra_quarters: 36 }).execute();
   const lapsed = await place({ ...BOX, boxId: 'small-4', snapshot: null }, boxHost);
   expect(Result.isFailure(lapsed) && lapsed.failure instanceof BoxPoolsError).toBe(true);
   await db.updateTable('users').set({ privileged_at: 1 }).execute();
@@ -139,15 +139,23 @@ test("a box takes room in its account's pools, and one that does not fit is neve
   ).toBe(true);
 });
 
-test('Pro takes one Mini box and nothing more, whatever its extra pools say', async () => {
-  await db.updateTable('subscriptions').set({ plan: 'pro', extra_pools: 3 }).execute();
+test('Pro holds the room it buys, a quarter pool at a time', async () => {
+  await db.updateTable('subscriptions').set({ plan: 'pro', extra_quarters: 0 }).execute();
   const boxHost = host(['host-a'], []);
-  const small = await place({ ...BOX, boxId: 'small-1', snapshot: null }, boxHost);
+  const none = await place({ ...BOX, boxId: 'mini-1', size: 'mini', snapshot: null }, boxHost);
+  expect(Result.isFailure(none) && none.failure instanceof BoxPoolsError).toBe(true);
+  await db.updateTable('subscriptions').set({ extra_quarters: 1 }).execute();
+  const mini = await place({ ...BOX, boxId: 'mini-1', size: 'mini', snapshot: null }, boxHost);
+  expect(Result.isSuccess(mini)).toBe(true);
+  const small = await place({ ...BOX, boxId: 'small-1', size: 'small', snapshot: null }, boxHost);
   expect(Result.isFailure(small) && small.failure instanceof BoxPoolsError).toBe(true);
-  const mini = (boxId: string) => place({ ...BOX, boxId, size: 'mini', snapshot: null }, boxHost);
-  expect(Result.isSuccess(await mini('mini-1'))).toBe(true);
-  const second = await mini('mini-2');
-  expect(Result.isFailure(second) && second.failure instanceof BoxPoolsError).toBe(true);
+});
+
+test('a trial holds no box room', async () => {
+  await db.deleteFrom('subscriptions').execute();
+  const boxHost = host(['host-a'], []);
+  const mini = await place({ ...BOX, boxId: 'mini-1', size: 'mini', snapshot: null }, boxHost);
+  expect(Result.isFailure(mini) && mini.failure instanceof BoxPoolsError).toBe(true);
 });
 
 test("Ultra's pool takes four Mini boxes", async () => {

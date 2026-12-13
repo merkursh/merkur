@@ -20,6 +20,7 @@ import { runRouteEffect } from '../effect-route';
 
 const STATUS_BAD_REQUEST = 400;
 const STATUS_UNAUTHORIZED = 401;
+const STATUS_PAYMENT_REQUIRED = 402;
 const STATUS_CONFLICT = 409;
 const STATUS_SERVICE_UNAVAILABLE = 503;
 const SERVER_TIMING_HEADER = 'server-timing';
@@ -36,6 +37,7 @@ const SessionIdentityFields = {
 const SessionCapabilityErrorResponses = {
   400: t.Object({ error: t.String() }),
   401: t.Object({ error: t.String() }),
+  402: t.Object({ error: t.Literal('plan_required') }),
   409: t.Object({ error: t.String() }),
   503: t.Object({ error: t.String() }),
 };
@@ -379,6 +381,8 @@ function mapSessionRenewalError(error: SessionRenewalError) {
       return status(STATUS_CONFLICT, { error: 'session_not_issued' as const });
     case 'DaemonNotConnectedError':
       return status(STATUS_BAD_REQUEST, { error: 'daemon not connected' as const });
+    case 'AccessEndedError':
+      return status(STATUS_PAYMENT_REQUIRED, { error: 'plan_required' as const });
     case 'RedisError':
     case 'SessionIssuanceStateError':
       return mapSessionCancelError(error);
@@ -395,6 +399,7 @@ function mapSessionRequestError(error: SessionRequestError) {
     case 'DelegationMismatchError':
     case 'SessionNotIssuedError':
     case 'DaemonNotConnectedError':
+    case 'AccessEndedError':
     case 'InfrastructureError':
     case 'SessionIdentityStateError':
       return mapSessionRenewalError(error);

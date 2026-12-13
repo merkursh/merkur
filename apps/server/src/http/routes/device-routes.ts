@@ -40,7 +40,12 @@ import {
 import { BrowserPresenceServiceTag } from '../../services/browser-session-presence';
 import { DeviceEventsServiceTag } from '../../services/device-events-service';
 import { DeviceServiceTag } from '../../services/device-service';
-import { BoxPoolsError, requireBoxesFit, requireBoxRoom } from '../../services/entitlement';
+import {
+  BoxPoolsError,
+  requireBoxesFit,
+  requireBoxRoom,
+  trialMoment,
+} from '../../services/entitlement';
 import { type InfrastructureError, infrastructureError } from '../../services/errors';
 import { readMachineUsage } from '../../services/machine-usage';
 import { RealtimeCoordinationServiceTag } from '../../services/realtime-coordination-service';
@@ -67,6 +72,8 @@ interface DeviceRoutesOptions {
   readonly authorizeRequest: (request: Request) => Promise<AuthenticatedBrowser | null>;
   readonly logger: Logger;
   readonly trustedProxyHops: number;
+  /** Whether this server sells plans; one that does not ends no trial (`TrialMoment`). */
+  readonly sellsPlans: boolean;
 }
 
 export function deviceRoutesPlugin({
@@ -74,6 +81,7 @@ export function deviceRoutesPlugin({
   runServerProgram,
   authorizeRequest,
   logger,
+  sellsPlans,
 }: DeviceRoutesOptions) {
   return new Elysia({ name: 'device-routes', normalize: false }).group('/api', (api) =>
     api
@@ -461,8 +469,9 @@ export function deviceRoutesPlugin({
               const deviceService = yield* DeviceServiceTag;
               const db = yield* DatabaseService;
               const now = yield* Clock.currentTimeMillis;
+              const trial = trialMoment(sellsPlans, now);
               const { machineUsage, reservationExpiresAt } = yield* Effect.tryPromise({
-                try: () => readMachineUsage(db, userId, now),
+                try: () => readMachineUsage(db, userId, now, trial),
                 catch: infrastructureError('device', 'machine-usage'),
               });
               if (machineUsage.limit !== null && machineUsage.used >= machineUsage.limit) {

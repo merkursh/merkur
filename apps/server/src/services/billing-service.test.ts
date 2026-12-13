@@ -28,7 +28,8 @@ import { grantPriceReduction, PriceReductionError, recordPriceReduction } from '
 const PRICES = {
   pro: 'pri_pro00000000000000000000000',
   ultra: 'pri_ultra000000000000000000000',
-  pool: 'pri_pool0000000000000000000000',
+  machine: 'pri_machine0000000000000000000',
+  quarter: 'pri_quarter0000000000000000000',
 } as const;
 
 const CONFIG: PaddleConfig = {
@@ -280,6 +281,27 @@ async function subscribe(plan: 'pro' | 'ultra', items?: readonly PaddleItem[]) {
   return { transactionId, subscription };
 }
 
+/** Links one of Alice's own machines. */
+async function addMachine(id: string) {
+  await db
+    .insertInto('daemons')
+    .values({
+      id,
+      user_id: 'alice',
+      name: id,
+      platform: 'test',
+      daemon_identity_public_key: `${id}-identity`,
+      daemon_identity_p256_public_key: `${id}-p256`,
+      identity_seal_backend: 'software',
+      daemon_identity_key_commitment: `${id}-commitment`,
+      daemon_binding_json: '{}',
+      last_seen: null,
+      version: null,
+      box_id: null,
+    })
+    .execute();
+}
+
 async function addBox(id: string, size: BoxSize, userId = 'alice') {
   await db
     .insertInto('boxes')
@@ -289,12 +311,13 @@ async function addBox(id: string, size: BoxSize, userId = 'alice') {
 
 describe('billing', () => {
   test('a paid checkout binds its subscription to the account that opened it', async () => {
-    expect((await run(billing.read('alice'))).plan).toBe('free');
+    // Alice signed up long ago: her trial is over, and she has no plan.
+    expect((await run(billing.read('alice'))).plan).toBe('none');
     const { transactionId } = await subscribe('ultra');
     const read = await run(billing.read('alice'));
     expect(read.plan).toBe('ultra');
     expect(read.pools).toEqual({ total: 1, used: 0 });
-    expect(read.machines.limit).toBe(25);
+    expect(read.machines.limit).toBe(15);
     expect(read.refund).toEqual({ until: expect.any(Number), used: 0 });
     expect(
       await db.selectFrom('subscriptions').select('first_transaction_id').executeTakeFirst(),
@@ -507,11 +530,11 @@ describe('billing', () => {
   test('one billing change per account at a time', async () => {
     await subscribe('ultra');
     const [first, second] = await Promise.all([
-      code(billing.setExtraPools('alice', 3)),
-      code(billing.setExtraPools('alice', 0)),
+      code(billing.setExtraQuarters('alice', 3)),
+      code(billing.setExtraMachines('alice', 2)),
     ]);
     expect([first, second]).toEqual(['ok', 'change_pending']);
-    expect((await run(billing.read('alice'))).extraPools).toBe(3);
+    expect((await run(billing.read('alice'))).extraQuarters).toBe(3);
     // Another account is not held up.
     expect(await code(billing.checkout('bob', 'pro', SUPPORTED))).toBe('ok');
   });
@@ -534,7 +557,7 @@ describe('billing', () => {
       }),
     );
     const read = await run(billing.read('alice'));
-    expect([read.plan, read.status]).toEqual(['free', 'canceled']);
+    expect([read.plan, read.status]).toEqual(['none', 'canceled']);
     expect(
       (await db.selectFrom('subscriptions').select('ended_at').executeTakeFirst())?.ended_at,
     ).toBe(ended.canceledAt);
@@ -590,7 +613,8 @@ describe('billing', () => {
     const transactions = paddle.transactions.size;
     expect(await code(billing.checkout('bob', 'ultra', SUPPORTED))).toBe('account_unlimited');
     expect(await code(billing.changePlan('alice', 'ultra'))).toBe('account_unlimited');
-    expect(await code(billing.setExtraPools('alice', 1))).toBe('account_unlimited');
+    expect(await code(billing.setExtraQuarters('alice', 1))).toBe('account_unlimited');
+    expect(await code(billing.setExtraMachines('alice', 1))).toBe('account_unlimited');
     expect(paddle.transactions.size).toBe(transactions);
     expect(await db.selectFrom('billing_checkouts').selectAll().execute()).toEqual([]);
     const read = await run(billing.read('alice'));
@@ -603,13 +627,15 @@ describe('billing', () => {
     const changed = await run(
       paddle.client.replaceItems(subscription.id, [
         { priceId: PRICES.ultra, quantity: 1 },
-        { priceId: PRICES.pool, quantity: 2 },
+        { priceId: PRICES.machine, quantity: 3 },
+        { priceId: PRICES.quarter, quantity: 2 },
       ]),
     );
     await run(
       billing.notify({ kind: 'subscription', subscriptionId: changed.id, transactionId: null }),
     );
-    expect((await run(billing.read('alice'))).extraPools).toBe(2);
+    const read = await run(billing.read('alice'));
+    expect([read.extraMachines, read.extraQuarters, read.machines.limit]).toEqual([3, 2, 18]);
     // Paddle answering an older record (a slow read racing a newer one) changes nothing.
     paddle.subscriptions.set(subscription.id, subscription);
     await run(
@@ -619,46 +645,76 @@ describe('billing', () => {
         transactionId: null,
       }),
     );
-    expect((await run(billing.read('alice'))).extraPools).toBe(2);
+    expect((await run(billing.read('alice'))).extraQuarters).toBe(2);
   });
 
-  test('moving to Pro or dropping pools is refused while the boxes need more than it holds', async () => {
+  test('moving to Pro or dropping room is refused while the boxes need more than it holds', async () => {
     const { subscription } = await subscribe('ultra', [
       { priceId: PRICES.ultra, quantity: 1 },
-      { priceId: PRICES.pool, quantity: 1 },
+      { priceId: PRICES.quarter, quantity: 4 },
     ]);
     await addBox('box-1', 'standard');
     await addBox('box-2', 'mini');
+    // Pro keeps only the quarters bought on top: four, short of the boxes' five.
     expect(await code(billing.changePlan('alice', 'pro'))).toBe('boxes_need_pools');
-    expect(await code(billing.setExtraPools('alice', 0))).toBe('boxes_need_pools');
+    expect(await code(billing.setExtraQuarters('alice', 0))).toBe('boxes_need_pools');
     expect(paddle.subscriptions.get(subscription.id)?.items).toHaveLength(2);
-    await run(billing.setExtraPools('alice', 3));
+    await run(billing.setExtraQuarters('alice', 12));
     expect((await run(billing.read('alice'))).pools).toEqual({ total: 4, used: 1.25 });
-    await run(billing.setExtraPools('alice', 1));
-    expect((await run(billing.read('alice'))).pools.total).toBe(2);
-    // Pro's Mini box room takes the Mini once the Standard is gone.
-    await db.deleteFrom('boxes').where('id', '=', 'box-1').execute();
+    await run(billing.setExtraQuarters('alice', 5));
+    expect((await run(billing.read('alice'))).pools.total).toBe(2.25);
+    // Pro carries the quarters across: five hold both boxes.
     await run(billing.changePlan('alice', 'pro'));
     const read = await run(billing.read('alice'));
     expect([read.plan, read.pools, read.machines.limit]).toEqual([
       'pro',
-      { total: 0.25, used: 0.25 },
-      10,
+      { total: 1.25, used: 1.25 },
+      3,
     ]);
     expect(paddle.subscriptions.get(subscription.id)?.items).toEqual([
       { priceId: PRICES.pro, quantity: 1 },
+      { priceId: PRICES.quarter, quantity: 5 },
     ]);
-    expect(await code(billing.setExtraPools('alice', 1))).toBe('pools_need_ultra');
+    expect(await code(billing.setExtraQuarters('alice', 4))).toBe('boxes_need_pools');
+  });
+
+  test('Pro buys machines past its three, and keeps no fewer than are linked', async () => {
+    const { subscription } = await subscribe('pro');
+    for (const id of ['m-1', 'm-2', 'm-3']) await addMachine(id);
+    expect((await run(billing.read('alice'))).machines).toEqual({ used: 3, limit: 3 });
+    await run(billing.setExtraMachines('alice', 2));
+    expect((await run(billing.read('alice'))).machines).toEqual({ used: 3, limit: 5 });
+    expect(paddle.subscriptions.get(subscription.id)?.items).toEqual([
+      { priceId: PRICES.pro, quantity: 1 },
+      { priceId: PRICES.machine, quantity: 2 },
+    ]);
+    await addMachine('m-4');
+    await addMachine('m-5');
+    expect(await code(billing.setExtraMachines('alice', 1))).toBe('machines_need_room');
+    // Ultra links fifteen before any is extra; back to Pro it needs the two again.
+    await run(billing.changePlan('alice', 'ultra'));
+    await run(billing.setExtraMachines('alice', 0));
+    expect((await run(billing.read('alice'))).machines).toEqual({ used: 5, limit: 15 });
+    expect(await code(billing.changePlan('alice', 'pro'))).toBe('machines_need_room');
+  });
+
+  test('a new account is on its trial for seven days, with no extras to buy', async () => {
+    await db.updateTable('users').set({ created_at: Date.now() }).where('id', '=', 'bob').execute();
+    const read = await run(billing.read('bob'));
+    expect([read.plan, read.machines.limit, read.pools.total]).toEqual(['trial', 3, 0]);
+    expect(read.trialEndsAt).toBeGreaterThan(Date.now());
+    expect(await code(billing.setExtraMachines('bob', 1))).toBe('no_subscription');
+    expect(await code(billing.setExtraQuarters('bob', 1))).toBe('no_subscription');
   });
 
   test('a change Paddle refuses leaves the account as Paddle has it', async () => {
     await subscribe('ultra', [
       { priceId: PRICES.ultra, quantity: 1 },
-      { priceId: PRICES.pool, quantity: 2 },
+      { priceId: PRICES.quarter, quantity: 2 },
     ]);
     paddle.refuseNextChange = true;
-    expect(await code(billing.setExtraPools('alice', 0))).toBe('paddle');
-    expect((await run(billing.read('alice'))).extraPools).toBe(2);
+    expect(await code(billing.setExtraQuarters('alice', 0))).toBe('paddle');
+    expect((await run(billing.read('alice'))).extraQuarters).toBe(2);
   });
 
   test('the first payment is refunded once, within the window, and ends the subscription', async () => {
@@ -668,7 +724,7 @@ describe('billing', () => {
     await run(billing.refund('alice'));
     expect(paddle.refunded).toEqual([transactionId]);
     const read = await run(billing.read('alice'));
-    expect([read.plan, read.status, read.refund]).toEqual(['free', 'canceled', null]);
+    expect([read.plan, read.status, read.refund]).toEqual(['none', 'canceled', null]);
     // No box was held, so all of it came back.
     expect(paddle.refundParts).toEqual([null]);
     // Subscribing again from the same account, or the same Paddle customer, refunds nothing.
@@ -737,28 +793,25 @@ describe('billing', () => {
     expect((await poolUse()).pool_use).toBe(4 * 3 * hour);
   });
 
-  test('a Pro refund keeps what the boxes used of its Mini box room, and no more after an upgrade', async () => {
-    const { transactionId } = await subscribe('pro');
+  test('a Pro payment bought no room, so its refund is in full after an upgrade to Ultra', async () => {
+    await subscribe('pro');
     await run(billing.changePlan('alice', 'ultra'));
     const day = 86_400_000;
     const now = Date.now();
-    // Paid four days ago into a 30-day period: a Mini box held Pro's quarter
-    // pool for two days (less half a cent of it), and since yesterday, on Ultra,
-    // a Standard, of which the Pro payment bought only a quarter. 3/30 is kept.
+    // Paid four days ago into a 30-day period; a Standard has held Ultra's pool since yesterday.
     await db
       .updateTable('subscriptions')
       .set({
         first_billed_at: now - 4 * day,
         period_ends_at: now + 26 * day,
-        pool_use: 2 * day - 432_000,
         pool_use_at: now - day,
       })
       .where('user_id', '=', 'alice')
       .execute();
     await addBox('box-1', 'standard');
-    expect((await run(billing.read('alice'))).refund?.used).toBeCloseTo(3 / 30, 3);
+    expect((await run(billing.read('alice'))).refund?.used).toBe(0);
     await run(billing.refund('alice'));
-    expect(paddle.refundParts).toEqual([{ itemId: `txnitm_${transactionId}`, amount: 2700 }]);
+    expect(paddle.refundParts).toEqual([null]);
   });
 
   test('a subscription reads back in the currency Paddle bills it in', async () => {
@@ -831,7 +884,7 @@ describe('billing', () => {
     ]);
     await run(returned());
     const read = await run(billing.read('alice'));
-    expect([read.plan, read.status, read.refund]).toEqual(['free', 'canceled', null]);
+    expect([read.plan, read.status, read.refund]).toEqual(['none', 'canceled', null]);
     expect(paddle.subscriptions.get(subscription.id)?.status).toBe('canceled');
     // Sent again, it changes nothing; and the account's one refund is spent.
     const updatedAt = paddle.subscriptions.get(subscription.id)?.updatedAt;
@@ -1034,7 +1087,8 @@ describe('billing', () => {
       announce: (userId) => Effect.sync(() => announced.push(userId)),
     });
     const read = await run(off.read('alice'));
-    expect([read.available, read.plan, read.machines.limit]).toEqual([false, 'free', 3]);
+    // A server that sells no plan ends no trial.
+    expect([read.available, read.plan, read.machines.limit]).toEqual([false, 'trial', 3]);
     expect(await code(off.checkout('alice', 'pro', SUPPORTED))).toBe('billing_unavailable');
     expect(off.verify('ts=1;h1=00', '{}')).toBe(false);
     expect(off.clientToken).toBeNull();

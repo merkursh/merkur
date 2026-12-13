@@ -46,7 +46,6 @@
   "packages/auth/src/daemon-proof.ts": 2,
   "packages/auth/src/session-authorization.ts": 2,
   "packages/config/src/daemon-config.ts": 3,
-  "packages/daemon-control-protocol/src/index.ts": 2,
   "packages/keyboard/src/engine.ts": 4,
   "packages/keyboard/src/geometry.ts": 4,
   "packages/keyboard/src/layouts/terminal-us.ts": 2,

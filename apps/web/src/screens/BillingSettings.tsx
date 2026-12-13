@@ -4,7 +4,8 @@ import {
   type BillingResponse,
   BOX_SIZE_QUARTER_POOLS,
   BOX_SIZE_SPECS,
-  MAX_EXTRA_POOLS,
+  MAX_EXTRA_MACHINES,
+  MAX_EXTRA_QUARTERS,
   MONTHLY_PRICE,
   type PaidPlan,
   PLAN_MACHINES,
@@ -32,7 +33,10 @@ import {
   openPaddleTab,
   type PaddleTab,
   paddleConverts,
+  poolsFigure,
   price,
+  quartersText,
+  trialDaysLeft,
 } from '../app/billing';
 import BusyLabel from '../components/BusyLabel';
 import HoldButton from '../components/HoldButton';
@@ -49,51 +53,41 @@ import type { SteelMaterial } from '../lib/steel';
 import { createSubmission, DONE, refused } from '../lib/submission';
 
 const PLAN_LABEL: Readonly<Record<BillingPlan, string>> = {
-  free: 'Free',
+  trial: 'Trial',
+  none: 'No plan',
   pro: 'Pro',
   ultra: 'Ultra',
 };
 
-/** Each plan's metal: graphite for Free, titanium for Pro, anodised violet for Ultra. */
+/** Each plan's metal: graphite without a paid plan, titanium for Pro, anodised violet for Ultra. */
 const MATERIAL: Readonly<Record<BillingPlan, SteelMaterial>> = {
-  free: 'graphite',
+  trial: 'graphite',
+  none: 'graphite',
   pro: 'titanium',
   ultra: 'violet',
 };
 
 const MATERIAL_CLASS: Readonly<Record<BillingPlan, string>> = {
-  free: 'steel-graphite',
+  trial: 'steel-graphite',
+  none: 'steel-graphite',
   pro: 'steel-titanium',
   ultra: 'steel-violet',
 };
 
 const PLAN_SHORT: Readonly<Record<PaidPlan, string>> = {
-  pro: `${PLAN_MACHINES.pro} machines · Mini box`,
+  pro: `${PLAN_MACHINES.pro} machines · Mini boxes`,
   ultra: `${PLAN_MACHINES.ultra} machines · box pool`,
 };
 
 const POOL = BOX_SIZE_SPECS.standard;
 const POOL_PROSE = `${POOL.vcpus} vCPU, ${POOL.memoryGiB} GB and ${POOL.diskGiB} GB`;
+const QUARTER = BOX_SIZE_SPECS.mini;
+const QUARTER_PROSE = `${QUARTER.vcpus} vCPU, ${QUARTER.memoryGiB} GB and ${QUARTER.diskGiB} GB`;
 
-/** The room each plan's box pool holds: Pro's quarter is one Mini box, Ultra's the whole pool. */
-const ROOM_SPEC: Readonly<Record<PaidPlan, string>> = {
-  pro: specText(BOX_SIZE_SPECS.mini),
-  ultra: specText(POOL),
-};
-
-/** Snapshots each plan's room includes. */
-const SNAPSHOT_SPEC: Readonly<Record<PaidPlan, string>> = {
-  pro: snapshotText(PLAN_QUARTER_POOLS.pro),
-  ultra: snapshotText(PLAN_QUARTER_POOLS.ultra),
-};
-
-function specText(spec: (typeof BOX_SIZE_SPECS)['small']): string {
-  return `${spec.vcpus} vCPU · ${spec.memoryGiB} GB · ${spec.diskGiB} GB`;
-}
-
-function snapshotText(quarters: number): string {
-  return `${quarters * SNAPSHOTS_PER_QUARTER_POOL} · up to ${(quarters * SNAPSHOT_BYTES_PER_QUARTER_POOL) / 1e9} GB`;
-}
+/** The room Ultra's pool holds, and its snapshots; Pro buys its room a quarter pool at a time. */
+const POOL_SPEC = `${POOL.vcpus} vCPU · ${POOL.memoryGiB} GB · ${POOL.diskGiB} GB`;
+const POOL_SNAPSHOTS = `${PLAN_QUARTER_POOLS.ultra * SNAPSHOTS_PER_QUARTER_POOL} · up to ${(PLAN_QUARTER_POOLS.ultra * SNAPSHOT_BYTES_PER_QUARTER_POOL) / 1e9} GB`;
+const QUARTER_SNAPSHOTS = `${SNAPSHOTS_PER_QUARTER_POOL} · up to ${SNAPSHOT_BYTES_PER_QUARTER_POOL / 1e9} GB per ¼ pool`;
 
 const REFUND_DAYS = REFUND_WINDOW_MS / 86_400_000;
 
@@ -104,7 +98,7 @@ const REFUND_DAYS = REFUND_WINDOW_MS / 86_400_000;
  */
 const PADS_SHOWN = 4;
 
-/** The pads drawn for each pool: four, or fewer for the part of one Pro holds. */
+/** The pads drawn for each pool: four, a pad a quarter pool. */
 function poolPads(total: number): readonly number[] {
   const quarters = Math.round(4 * total);
   return Array.from({ length: Math.ceil(quarters / 4) }, (_, pool) =>
@@ -122,7 +116,7 @@ function padsWidth(total: number): number {
 
 const CHECKOUT_FINE = `Prices include VAT: in euros in Europe and US dollars in the US, and elsewhere as Paddle shows them at checkout. Paddle sells Merkur as merchant of record. You can refund the first payment within ${REFUND_DAYS} days, once per account.`;
 const CHANGE_FINE =
-  'Prices include VAT. A switch or a pool is charged or credited now for what is left of this period.';
+  'Prices include VAT. A switch, a machine or room for boxes is charged or credited now for what is left of this period.';
 
 /** The change fine print, and for a subscription Paddle bills in a currency of its own conversion, which. */
 function changeFine(currency: string | null): string {
@@ -138,6 +132,8 @@ function refusal(code: string): string {
   switch (code) {
     case 'boxes_need_pools':
       return 'Your boxes use that room. Delete a box first.';
+    case 'machines_need_room':
+      return 'Your linked machines use that room. Unlink a machine first.';
     case 'billing_refused':
       return 'Paddle refused the change, so nothing was charged. Check the payment method in Manage billing.';
     case 'checkout_pending':
@@ -161,6 +157,7 @@ const REFUSALS = [
   FAILED_ERROR,
   ...[
     'boxes_need_pools',
+    'machines_need_room',
     'billing_refused',
     'checkout_pending',
     'subscription_exists',
@@ -181,14 +178,10 @@ export function day(at: number): string {
 
 /** A share of a payment, to two significant digits: `7%`, `0.42%`. */
 const SHARE = new Intl.NumberFormat(undefined, { style: 'percent', maximumSignificantDigits: 2 });
-/** Pools in use, which boxes count in quarters: `1.25`. */
-const POOLS = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
-
-/** The pools used of those held, as the plate and the rack say it: `1.5 of 2 pools`. */
+/** The pools used of those held, as the plate and the rack say it: `1½ of 2 pools`. */
 export function poolsText(used: number, total: number): string {
-  if (total === PLAN_QUARTER_POOLS.pro / 4)
-    return used === 0 ? 'Room for a Mini box' : 'Mini box in use';
-  return `${POOLS.format(used)} of ${total} ${total === 1 ? 'pool' : 'pools'}`;
+  const figure = (pools: number) => poolsFigure(Math.round(pools * 4));
+  return `${figure(used)} of ${figure(total)} ${total <= 1 ? 'pool' : 'pools'}`;
 }
 
 /** What one quarter pool holds: a running box, a stopped one, or nothing. */
@@ -227,7 +220,8 @@ interface Controls {
   readonly error: string;
   readonly boxes: readonly Device[];
   switchPlan(plan: PaidPlan): void;
-  setExtraPools(extraPools: number): void;
+  setExtraQuarters(extraQuarters: number): void;
+  setExtraMachines(extraMachines: number): void;
   portal(): void;
   refund(): void;
   openBoxes(): void;
@@ -311,8 +305,11 @@ const BillingSettings: Component<Props> = (props) => {
       setAwaiting(null);
       act(() => billing.changePlan(plan));
     },
-    setExtraPools(extraPools) {
-      act(() => billing.setExtraPools(extraPools));
+    setExtraQuarters(extraQuarters) {
+      act(() => billing.setExtraQuarters(extraQuarters));
+    },
+    setExtraMachines(extraMachines) {
+      act(() => billing.setExtraMachines(extraMachines));
     },
     portal() {
       inPaddleTab((tab) => billing.portal(tab));
@@ -332,8 +329,14 @@ const BillingSettings: Component<Props> = (props) => {
     <Show when={billing.view()} fallback={<PlanPending />}>
       {(view) => (
         <Switch fallback={<StandingOnly view={view()} />}>
-          <Match when={view().available && !view().unlimited && view().plan === 'free'}>
-            <FreeView
+          <Match
+            when={
+              view().available &&
+              !view().unlimited &&
+              (view().plan === 'trial' || view().plan === 'none')
+            }
+          >
+            <ChooseView
               view={view()}
               controls={controls}
               missing={missing()}
@@ -543,33 +546,52 @@ const Check: Component<{ readonly class: string }> = (props) => (
   </svg>
 );
 
-/** Free: the plan as it is, the two plans it can become, and the checkout. */
-const FreeView: Component<{
+/**
+ * The trial, or the account once it has ended without a plan: what it has,
+ * the two plans it can become, and the checkout. Without a plan no session
+ * opens, so the plate says so before anything else.
+ */
+const ChooseView: Component<{
   readonly view: BillingResponse;
   readonly controls: Controls;
   readonly missing: readonly SessionFeature[] | null;
   readonly awaiting: PaidPlan | null;
   onCheckout(plan: PaidPlan): void;
 }> = (props) => {
-  const [pick, setPick] = createSignal<PaidPlan>('ultra');
+  const [pick, setPick] = createSignal<PaidPlan>('pro');
   const ultra = () => pick() === 'ultra';
+  const trial = () => props.view.plan === 'trial';
+  const days = () => trialDaysLeft(props.view, Date.now());
+  const now = () => (trial() ? PLAN_MACHINES.trial : 0);
+  const adds = () => {
+    const more = PLAN_MACHINES[pick()] - now();
+    if (more <= 0) return undefined;
+    // Past the trial the account holds no slot, so the plan's are all it would have.
+    return `${now() === 0 ? '' : '+'}${more} with ${PLAN_LABEL[pick()]}`;
+  };
   return (
     <>
       <section class="flex flex-col gap-[10px]">
         <SectionHead>Plan</SectionHead>
         <PlanCard
-          plan="free"
-          name="Free"
-          detail={`Up to ${PLAN_MACHINES.free} of your own machines.`}
-          price="$0"
-          term="No payment method"
+          plan={props.view.plan}
+          name={PLAN_LABEL[props.view.plan]}
+          detail={
+            trial()
+              ? `${days() === 1 ? '1 day' : `${days()} days`} left, with up to ${PLAN_MACHINES.trial} of your own machines.`
+              : 'Your trial has ended. Choose a plan to open sessions again.'
+          }
+          price={trial() ? '$0 / €0' : ''}
+          term={
+            trial() ? `Ends ${day(props.view.trialEndsAt)}` : `Ended ${day(props.view.trialEndsAt)}`
+          }
           machines={props.view.machines}
           shown={PLAN_MACHINES[pick()]}
-          adds={`+${PLAN_MACHINES[pick()] - PLAN_MACHINES.free} with ${PLAN_LABEL[pick()]}`}
+          adds={adds()}
         />
       </section>
       <section class="flex flex-col gap-[10px]">
-        <SectionHead>Upgrade</SectionHead>
+        <SectionHead>{trial() ? 'Keep going' : 'Choose a plan'}</SectionHead>
         {/* ui-allow composite: native radios sharing a name rove by themselves. */}
         <div role="radiogroup" aria-label="Plan" class="grid grid-cols-2 gap-[10px]">
           <PlanTile plan="pro" chosen={pick() === 'pro'} onChoose={() => setPick('pro')} />
@@ -578,17 +600,28 @@ const FreeView: Component<{
         <div class="pref-group">
           <dl class="m-0 flex flex-col px-[14px] py-[2px]">
             <Fact term="Machines">
-              <span class="text-[12px] text-meta">now {PLAN_MACHINES.free}</span>
               <span class="font-mono text-[12.5px] tabular-nums text-ink">
                 {PLAN_MACHINES[pick()]}
               </span>
+              <span class="text-[12px] text-meta">
+                then {price(MONTHLY_PRICE.machine, null)} each
+              </span>
             </Fact>
-            <Fact term={ultra() ? 'Box pool' : 'Mini box'}>
-              <span class="font-mono text-[12.5px] tabular-nums text-ink">{ROOM_SPEC[pick()]}</span>
+            <Fact term="Boxes">
+              <Show
+                when={ultra()}
+                fallback={
+                  <span class="text-[12px] text-meta">
+                    {price(MONTHLY_PRICE.quarter, null)} per ¼ pool
+                  </span>
+                }
+              >
+                <span class="font-mono text-[12.5px] tabular-nums text-ink">{POOL_SPEC}</span>
+              </Show>
             </Fact>
             <Fact term="Snapshots">
               <span class="font-mono text-[12.5px] tabular-nums text-ink">
-                {SNAPSHOT_SPEC[pick()]}
+                {ultra() ? POOL_SNAPSHOTS : QUARTER_SNAPSHOTS}
               </span>
             </Fact>
           </dl>
@@ -779,7 +812,7 @@ const AwaitingPaddle: Component<{
   </div>
 );
 
-/** Pro or Ultra: the plan, the switch to the other, its boxes (and Ultra's pools), and payments. */
+/** Pro or Ultra: the plan, the switch to the other, its machines, its room for boxes, and payments. */
 const PaidView: Component<{
   readonly view: BillingResponse;
   readonly controls: Controls;
@@ -789,6 +822,8 @@ const PaidView: Component<{
   const ultra = () => props.view.plan === 'ultra';
   const ending = () => props.view.status !== 'past_due' && props.view.cancelAt !== null;
   const pads = () => padsOf(props.view, props.controls.boxes);
+  const machines = () => PLAN_MACHINES[props.view.plan] + props.view.extraMachines;
+  const quarters = () => PLAN_QUARTER_POOLS[props.view.plan] + props.view.extraQuarters;
   const term = () => {
     if (props.view.status === 'past_due') return 'Payment retrying';
     if (props.view.cancelAt !== null) return `Ends ${day(props.view.cancelAt)}`;
@@ -798,8 +833,8 @@ const PaidView: Component<{
   const detail = () => {
     if (ending()) return 'Boxes and snapshots are erased then.';
     return ultra()
-      ? `Up to ${PLAN_MACHINES.ultra} machines, and pools for boxes.`
-      : `Up to ${PLAN_MACHINES.pro} machines, and a Mini box.`;
+      ? `Up to ${machines()} machines, and a pool for boxes.`
+      : `Up to ${machines()} machines, and boxes as you add room.`;
   };
   return (
     <>
@@ -812,18 +847,18 @@ const PaidView: Component<{
           detail={detail()}
           keepFiles={ending() ? props.controls.openAccount : undefined}
           price={`${price(
-            ultra()
-              ? MONTHLY_PRICE.ultra + MONTHLY_PRICE.pool * props.view.extraPools
-              : MONTHLY_PRICE.pro,
+            (ultra() ? MONTHLY_PRICE.ultra : MONTHLY_PRICE.pro) +
+              MONTHLY_PRICE.machine * props.view.extraMachines +
+              MONTHLY_PRICE.quarter * props.view.extraQuarters,
             props.view.currency,
           )} a month`}
           term={term()}
           machines={props.view.machines}
-          pools={{
-            pads: pads(),
-            used: props.view.pools.used,
-            total: props.view.pools.total ?? 0,
-          }}
+          pools={
+            quarters() > 0
+              ? { pads: pads(), used: props.view.pools.used, total: quarters() / 4 }
+              : undefined
+          }
         />
         <Show
           when={ultra()}
@@ -836,12 +871,18 @@ const PaidView: Component<{
         <Notice controls={props.controls}>{changeFine(props.view.currency)}</Notice>
       </section>
       <section class="flex flex-col gap-[10px]">
+        <SectionHead>Machines</SectionHead>
+        <div class="pref-group">
+          <MachinesRow view={props.view} controls={props.controls} />
+        </div>
+      </section>
+      <section class="flex flex-col gap-[10px]">
         <SectionHead>Boxes</SectionHead>
         <div class="pref-group">
-          <Show when={ultra()}>
-            <PoolsRow view={props.view} controls={props.controls} />
+          <RoomRow view={props.view} controls={props.controls} />
+          <Show when={quarters() > 0}>
+            <BoxesRow view={props.view} controls={props.controls} />
           </Show>
-          <BoxesRow view={props.view} controls={props.controls} first={!ultra()} />
         </div>
       </section>
       <Payments view={props.view} controls={props.controls} />
@@ -874,18 +915,15 @@ const Standing: Component<{
       <StandingNotice tone="ok" announce>
         <b class="font-medium text-okink">{PLAN_LABEL[props.view.plan]} is active.</b> Paddle
         confirmed the payment
-        {props.view.plan === 'ultra'
-          ? '; your pool is ready for a box.'
-          : '; your Mini box is ready to create.'}
+        {props.view.plan === 'ultra' ? '; your pool is ready for a box.' : '.'}
       </StandingNotice>
     </Match>
   </Switch>
 );
 
 /**
- * Pro's way up, as Ultra's own plate: what the whole pool holds, and the pool
- * drawn as its four pads, the Mini's quarter Pro has lit and the three Ultra
- * adds ringed in the accent, beside the switch.
+ * Pro's way up, as Ultra's own plate: what the pool it adds holds, and the
+ * pool drawn as its four pads ringed in the accent, beside the switch.
  */
 const UltraOffer: Component<{ readonly currency: string | null; readonly controls: Controls }> = (
   props,
@@ -906,18 +944,18 @@ const UltraOffer: Component<{ readonly currency: string | null; readonly control
         </span>
       </div>
       <p class="text-pretty text-[12.5px] leading-[1.55] steel-meta frame:text-[14px]">
-        A whole pool of {POOL_PROSE}: four times the Mini's room, enough to build. More pools when
-        you need them, and {PLAN_MACHINES.ultra} machines.
+        A pool of {POOL_PROSE} comes with it: a Standard box, two Small or four Mini. And{' '}
+        {PLAN_MACHINES.ultra} machines before any is extra.
       </p>
       <div class="flex items-center justify-between gap-3 pt-[4px]">
         <span class="flex items-center gap-[10px]">
           <span class="flex gap-[2px]" aria-hidden="true">
-            <i class="block h-3 w-[6px] rounded-[2px]" data-sk="lit" data-c="acc" />
+            <i class="block h-3 w-[6px] rounded-[2px]" data-sk="well" data-c="acc" />
             <i class="block h-3 w-[6px] rounded-[2px]" data-sk="well" data-c="acc" />
             <i class="block h-3 w-[6px] rounded-[2px]" data-sk="well" data-c="acc" />
             <i class="block h-3 w-[6px] rounded-[2px]" data-sk="well" data-c="acc" />
           </span>
-          <span class="font-mono text-[11px] tabular-nums steel-meta">4× the room</span>
+          <span class="font-mono text-[11px] tabular-nums steel-meta">{POOL_SPEC}</span>
         </span>
         <button
           type="button"
@@ -942,8 +980,14 @@ const UltraOffer: Component<{ readonly currency: string | null; readonly control
 const ToPro: Component<{ readonly view: BillingResponse; readonly controls: Controls }> = (
   props,
 ) => {
-  /** The boxes take more than Pro's Mini box, which the server refuses to lower below. */
-  const boxed = () => props.view.pools.used > PLAN_QUARTER_POOLS.pro / 4;
+  /**
+   * What Pro would leave too small: its room is only the quarters bought on
+   * top, and its machines its own and those bought on top. The server refuses
+   * to lower below either.
+   */
+  const boxed = () => Math.round(props.view.pools.used * 4) > props.view.extraQuarters;
+  const crowded = () => props.view.machines.used > PLAN_MACHINES.pro + props.view.extraMachines;
+  const blocked = () => boxed() || crowded();
   return (
     <div class="pref-row">
       <div class="min-w-0 flex-1">
@@ -955,8 +999,10 @@ const ToPro: Component<{ readonly view: BillingResponse; readonly controls: Cont
         </p>
         <p id="billing-pro-reason" class="pref-sub">
           {boxed()
-            ? 'Pro holds one Mini box: delete the rest first.'
-            : `${PLAN_MACHINES.pro} machines and one Mini box.`}
+            ? 'Your boxes need more room than Pro would keep: delete one first.'
+            : crowded()
+              ? 'You link more machines than Pro would keep: unlink one first.'
+              : `${PLAN_MACHINES.pro + props.view.extraMachines} machines and the room you added, without Ultra's pool.`}
         </p>
       </div>
       <button
@@ -965,9 +1011,9 @@ const ToPro: Component<{ readonly view: BillingResponse; readonly controls: Cont
         aria-label="Switch to Pro"
         aria-describedby="billing-pro-reason"
         aria-busy={ariaBool(props.controls.busy)}
-        aria-disabled={ariaBool(props.controls.busy || boxed())}
+        aria-disabled={ariaBool(props.controls.busy || blocked())}
         onClick={() => {
-          if (!boxed()) props.controls.switchPlan('pro');
+          if (!blocked()) props.controls.switchPlan('pro');
         }}
       >
         <BusyLabel busy={props.controls.busy} idle="Switch" pending="…" spinnerClass="h-3 w-3" />
@@ -990,60 +1036,123 @@ const StepGlyph: Component<{ readonly path: string }> = (props) => (
   </svg>
 );
 
-/** How many pools: one comes with Ultra; one more can go only while a whole one is free. */
-const PoolsRow: Component<{ readonly view: BillingResponse; readonly controls: Controls }> = (
+/** A count with a step down and a step up, each refused in place with its reason described. */
+const Stepper: Component<{
+  readonly id: string;
+  readonly busy: boolean;
+  readonly count: string;
+  readonly less: string;
+  readonly more: string;
+  readonly lowerable: boolean;
+  readonly raisable: boolean;
+  onLower(): void;
+  onRaise(): void;
+}> = (props) => (
+  <div class="flex shrink-0 items-center gap-2">
+    <button
+      type="button"
+      class="btn-icon"
+      aria-label={props.less}
+      aria-describedby={props.id}
+      aria-busy={ariaBool(props.busy)}
+      aria-disabled={ariaBool(props.busy || !props.lowerable)}
+      onClick={() => {
+        if (!props.busy && props.lowerable) props.onLower();
+      }}
+    >
+      <StepGlyph path="M3.5 8h9" />
+    </button>
+    <span
+      class="min-w-[18px] text-center font-mono text-[13px] tabular-nums text-ink"
+      aria-live="polite"
+    >
+      {props.count}
+    </span>
+    <button
+      type="button"
+      class="btn-icon"
+      aria-label={props.more}
+      aria-describedby={props.id}
+      aria-busy={ariaBool(props.busy)}
+      aria-disabled={ariaBool(props.busy || !props.raisable)}
+      onClick={() => {
+        if (!props.busy && props.raisable) props.onRaise();
+      }}
+    >
+      <StepGlyph path="M8 3.5v9M3.5 8h9" />
+    </button>
+  </div>
+);
+
+/** How many machines: the plan's own, and each more at its monthly price; one goes only while unused. */
+const MachinesRow: Component<{ readonly view: BillingResponse; readonly controls: Controls }> = (
   props,
 ) => {
-  const total = () => 1 + props.view.extraPools;
-  const freeQuarters = () => 4 * total() - Math.round(props.view.pools.used * 4);
-  const removable = () => props.view.extraPools > 0 && freeQuarters() >= 4;
-  const addable = () => props.view.extraPools < MAX_EXTRA_POOLS;
+  const total = () => PLAN_MACHINES[props.view.plan] + props.view.extraMachines;
+  const removable = () => props.view.extraMachines > 0 && props.view.machines.used < total();
   return (
     <div class="pref-row">
       <div class="min-w-0 flex-1">
-        <p class="pref-name">Pools</p>
-        <p id="billing-pools-reason" class="pref-sub">
-          {POOL_PROSE} each. One comes with Ultra; each more is{' '}
-          {price(MONTHLY_PRICE.pool, props.view.currency)} a month.
-          {props.view.extraPools > 0 && !removable()
-            ? ' To remove one, free a whole pool first.'
+        <p class="pref-name">Machine slots</p>
+        <p id="billing-machines-reason" class="pref-sub">
+          {PLAN_MACHINES[props.view.plan]} come with {PLAN_LABEL[props.view.plan]}; each more is{' '}
+          {price(MONTHLY_PRICE.machine, props.view.currency)} a month.
+          {props.view.extraMachines > 0 && !removable()
+            ? ' To remove one, unlink a machine first.'
             : ''}
         </p>
       </div>
-      <div class="flex shrink-0 items-center gap-2">
-        <button
-          type="button"
-          class="btn-icon"
-          aria-label="Remove a pool"
-          aria-describedby="billing-pools-reason"
-          aria-busy={ariaBool(props.controls.busy)}
-          aria-disabled={ariaBool(props.controls.busy || !removable())}
-          onClick={() => {
-            if (removable()) props.controls.setExtraPools(props.view.extraPools - 1);
-          }}
-        >
-          <StepGlyph path="M3.5 8h9" />
-        </button>
-        <span
-          class="min-w-[18px] text-center font-mono text-[13px] tabular-nums text-ink"
-          aria-live="polite"
-        >
-          {total()}
-          <span class="sr-only">{total() === 1 ? ' pool' : ' pools'}</span>
-        </span>
-        <button
-          type="button"
-          class="btn-icon"
-          aria-label="Add a pool"
-          aria-busy={ariaBool(props.controls.busy)}
-          aria-disabled={ariaBool(props.controls.busy || !addable())}
-          onClick={() => {
-            if (addable()) props.controls.setExtraPools(props.view.extraPools + 1);
-          }}
-        >
-          <StepGlyph path="M8 3.5v9M3.5 8h9" />
-        </button>
+      <Stepper
+        id="billing-machines-reason"
+        busy={props.controls.busy}
+        count={String(total())}
+        less="Remove a machine"
+        more="Add a machine"
+        lowerable={removable()}
+        raisable={props.view.extraMachines < MAX_EXTRA_MACHINES}
+        onLower={() => props.controls.setExtraMachines(props.view.extraMachines - 1)}
+        onRaise={() => props.controls.setExtraMachines(props.view.extraMachines + 1)}
+      />
+    </div>
+  );
+};
+
+/**
+ * The room for boxes, a quarter pool (a Mini box) at a step: Ultra's pool, and
+ * each quarter more at its monthly price; one goes only while it is free.
+ */
+const RoomRow: Component<{ readonly view: BillingResponse; readonly controls: Controls }> = (
+  props,
+) => {
+  const total = () => PLAN_QUARTER_POOLS[props.view.plan] + props.view.extraQuarters;
+  const free = () => total() - Math.round(props.view.pools.used * 4);
+  const removable = () => props.view.extraQuarters > 0 && free() >= 1;
+  return (
+    <div class="pref-row">
+      <div class="min-w-0 flex-1">
+        <p class="pref-name">Room</p>
+        <p id="billing-room-reason" class="pref-sub">
+          {props.view.plan === 'ultra'
+            ? 'A pool comes with Ultra; each ¼ pool more'
+            : 'Each ¼ pool'}{' '}
+          ({QUARTER_PROSE}, a Mini box) is {price(MONTHLY_PRICE.quarter, props.view.currency)} a
+          month.
+          {props.view.extraQuarters > 0 && !removable()
+            ? ' To remove some, delete a box first.'
+            : ''}
+        </p>
       </div>
+      <Stepper
+        id="billing-room-reason"
+        busy={props.controls.busy}
+        count={quartersText(total())}
+        less="Remove a quarter pool"
+        more="Add a quarter pool"
+        lowerable={removable()}
+        raisable={props.view.extraQuarters < MAX_EXTRA_QUARTERS}
+        onLower={() => props.controls.setExtraQuarters(props.view.extraQuarters - 1)}
+        onRaise={() => props.controls.setExtraQuarters(props.view.extraQuarters + 1)}
+      />
     </div>
   );
 };
@@ -1052,8 +1161,6 @@ const PoolsRow: Component<{ readonly view: BillingResponse; readonly controls: C
 const BoxesRow: Component<{
   readonly view: BillingResponse;
   readonly controls: Controls;
-  /** The group's first row (Pro's, which has no Pools row above it): no rule over it. */
-  readonly first: boolean;
 }> = (props) => {
   const count = () => props.controls.boxes.length;
   const names = () => props.controls.boxes.map((box) => box.name).join(', ');
@@ -1062,7 +1169,7 @@ const BoxesRow: Component<{
   return (
     <button
       type="button"
-      class={['pref-row pref-press', { 'border-t border-solid border-line1': !props.first }]}
+      class="pref-row pref-press border-t border-solid border-line1"
       onClick={() => props.controls.openBoxes()}
     >
       <span class="min-w-0 flex-1">

@@ -89,6 +89,17 @@ const EDGES = [
   },
 ];
 
+/** The relay a lease or registration gives an account that may use the service. */
+function relay(edges: typeof EDGES) {
+  return {
+    stunTicket: 'ticket',
+    stunTicketSecret: 'secret',
+    stunTicketLifetimeMs: 4_000,
+    edgeAttachTicket: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+    edges,
+  };
+}
+
 const DELEGATION_CERTIFICATE = {
   userId: USER_ID,
   rootKeyCommitment: ROOT_KEY_COMMITMENT,
@@ -196,11 +207,7 @@ describe('daemon control connection', () => {
               1_000,
               3_000,
               ['stun.test:3478'],
-              'ticket',
-              'secret',
-              4_000,
-              'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-              EDGES,
+              relay(EDGES),
               'v2.0.0',
               true,
             ),
@@ -246,11 +253,7 @@ describe('daemon control connection', () => {
                 1_000,
                 3_000,
                 ['stun.test:3478'],
-                'ticket',
-                'secret',
-                4_000,
-                'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-                EDGES,
+                relay(EDGES),
                 null,
                 initial,
               ),
@@ -316,11 +319,7 @@ describe('daemon control connection', () => {
               1_000,
               3_000,
               ['stun.test:3478'],
-              'ticket',
-              'secret',
-              4_000,
-              'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-              EDGES,
+              relay(EDGES),
               null,
               false,
             ),
@@ -391,11 +390,7 @@ describe('daemon control connection', () => {
               1_000,
               3_000,
               ['stun.test:3478', 'stun.test:3479'],
-              'ticket',
-              'secret',
-              4_000,
-              'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-              EDGES,
+              relay(EDGES),
               null,
               true,
             ),
@@ -450,11 +445,7 @@ describe('daemon control connection', () => {
               1_000,
               3_000,
               ['stun.test:3478', 'stun.test:3479'],
-              'ticket',
-              'secret',
-              4_000,
-              'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-              EDGES,
+              relay(EDGES),
               null,
               true,
             ),
@@ -566,11 +557,7 @@ describe('daemon control connection', () => {
               1_000,
               3_000,
               ['stun.test:3478', 'stun.test:3479'],
-              'ticket',
-              'secret',
-              4_000,
-              'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-              EDGES,
+              relay(EDGES),
               null,
               true,
             ),
@@ -607,11 +594,7 @@ describe('daemon control connection', () => {
               1_000,
               3_000,
               ['stun.test:3478', 'stun.test:3479'],
-              'ticket',
-              'secret',
-              4_000,
-              'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-              EDGES,
+              relay(EDGES),
               null,
               true,
             ),
@@ -653,11 +636,7 @@ describe('daemon control connection', () => {
               1_000,
               3_000,
               ['stun.test:3478', 'stun.test:3479'],
-              'ticket',
-              'secret',
-              4_000,
-              'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-              EDGES,
+              relay(EDGES),
               null,
               true,
             ),
@@ -695,11 +674,7 @@ describe('daemon control connection', () => {
               1_000,
               3_000,
               ['stun.test:3478', 'stun.test:3479'],
-              'ticket',
-              'secret',
-              4_000,
-              'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-              EDGES,
+              relay(EDGES),
               null,
               true,
             ),
@@ -761,11 +736,7 @@ describe('daemon control connection', () => {
               1_000,
               3_000,
               ['stun.test:3478', 'stun.test:3479'],
-              'ticket',
-              'secret',
-              4_000,
-              'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-              EDGES,
+              relay(EDGES),
               null,
               true,
             ),
@@ -830,11 +801,7 @@ describe('daemon control connection', () => {
               1_000,
               3_000,
               ['stun.test:3478', 'stun.test:3479'],
-              'ticket',
-              'secret',
-              4_000,
-              'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-              EDGES,
+              relay(EDGES),
               null,
               true,
             ),
@@ -895,11 +862,7 @@ describe('daemon control connection', () => {
               1_000,
               3_000,
               ['stun.test:3478', 'stun.test:3479'],
-              'ticket',
-              'secret',
-              4_000,
-              'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-              EDGES,
+              relay(EDGES),
               null,
               true,
             ),
@@ -939,11 +902,7 @@ describe('daemon control connection', () => {
         1_000,
         3_000,
         ['stun.test:3478', 'stun.test:3479'],
-        'ticket',
-        'secret',
-        4_000,
-        'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-        EDGES,
+        relay(EDGES),
         null,
         true,
       ),
@@ -1037,14 +996,13 @@ describe('daemon control connection', () => {
     // A lease carries the revocation bound, a fresh STUN ticket and a fresh
     // edge attach ticket; a revocation push carries only the generation.
     socket.emitMessage(
-      createDaemonControlLeaseMessage(
-        4,
-        'ticket-2',
-        'secret-2',
-        4_000,
-        'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB',
-        EDGES,
-      ),
+      createDaemonControlLeaseMessage(4, {
+        stunTicket: 'ticket-2',
+        stunTicketSecret: 'secret-2',
+        stunTicketLifetimeMs: 4_000,
+        edgeAttachTicket: 'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB',
+        edges: EDGES,
+      }),
     );
     await waitFor(() => harness.revocations.length === 2);
     expect(harness.revocations).toEqual([3, 4]);
@@ -1061,6 +1019,12 @@ describe('daemon control connection', () => {
     socket.emitMessage(createDaemonControlRevocationMessage(5));
     await waitFor(() => harness.revocations.length === 3);
     expect(harness.revocations).toEqual([3, 4, 5]);
+    expect(harness.stunCredentials).toHaveLength(2);
+    // A lease without a relay (the account may no longer use the service)
+    // withdraws the edge ticket and every edge, and mints no STUN ticket.
+    socket.emitMessage(createDaemonControlLeaseMessage(5, null));
+    await waitFor(() => harness.edgeAdmissions.length === 3);
+    expect(harness.edgeAdmissions[2]).toEqual({ ticket: null, edges: [] });
     expect(harness.stunCredentials).toHaveLength(2);
     expect(JSON.stringify(harness.logs)).not.toContain('secret-api-key');
     await Effect.runPromise(Fiber.interrupt(fiber));
@@ -1170,11 +1134,7 @@ describe('daemon control connection', () => {
         1_000,
         3_000,
         ['stun.test:3478', 'stun.test:3479'],
-        'ticket',
-        'secret',
-        4_000,
-        'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-        EDGES,
+        relay(EDGES),
         null,
         true,
       ),
@@ -1250,11 +1210,7 @@ describe('daemon control connection', () => {
             1_000,
             3_000,
             ['stun.test:3478', 'stun.test:3479'],
-            'ticket',
-            'secret',
-            4_000,
-            'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-            EDGES,
+            relay(EDGES),
             null,
             true,
           ),
@@ -1358,11 +1314,7 @@ describe('daemon control connection', () => {
           1_000,
           3_000,
           ['stun.test:3478', 'stun.test:3479'],
-          'ticket',
-          'secret',
-          4_000,
-          'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-          EDGES,
+          relay(EDGES),
           null,
           true,
         ),
@@ -1450,11 +1402,7 @@ describe('daemon control connection', () => {
         1_000,
         3_000,
         ['stun.test:3478', 'stun.test:3479'],
-        'ticket',
-        'secret',
-        4_000,
-        'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-        EDGES,
+        relay(EDGES),
         null,
         true,
       ),
@@ -1497,11 +1445,7 @@ describe('daemon control connection', () => {
               1_000,
               3_000,
               ['stun.test:3478', 'stun.test:3479'],
-              'ticket',
-              'secret',
-              4_000,
-              'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-              EDGES,
+              relay(EDGES),
               null,
               true,
             ),
@@ -1516,16 +1460,7 @@ describe('daemon control connection', () => {
           socket.emitPong();
           // Events are processed in order, so a lease observed after the pong
           // proves the pong was handled and the deadline re-armed.
-          socket.emitMessage(
-            createDaemonControlLeaseMessage(
-              1,
-              'ticket',
-              'secret',
-              4_000,
-              'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-              EDGES,
-            ),
-          );
+          socket.emitMessage(createDaemonControlLeaseMessage(1, relay(EDGES)));
           yield* Effect.promise(() => waitFor(() => harness.revocations.length === 2));
           yield* TestClock.adjust('5999 millis');
           expect(socket.terminated).toBe(false);
@@ -1572,11 +1507,7 @@ describe('daemon control connection', () => {
         1_000,
         3_000,
         ['stun.test:3478', 'stun.test:3479'],
-        'ticket',
-        'secret',
-        4_000,
-        'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-        EDGES,
+        relay(EDGES),
         null,
         true,
       ),
@@ -1661,11 +1592,7 @@ describe('daemon control connection', () => {
               1_000,
               3_000,
               ['stun.test:3478', 'stun.test:3479'],
-              'ticket',
-              'secret',
-              4_000,
-              'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-              EDGES,
+              relay(EDGES),
               null,
               true,
             ),
@@ -1680,16 +1607,7 @@ describe('daemon control connection', () => {
             ),
           );
           shortConnection.emitPong();
-          shortConnection.emitMessage(
-            createDaemonControlLeaseMessage(
-              1,
-              'ticket',
-              'secret',
-              4_000,
-              'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-              EDGES,
-            ),
-          );
+          shortConnection.emitMessage(createDaemonControlLeaseMessage(1, relay(EDGES)));
           yield* Effect.promise(() => waitFor(() => harness.revocations.includes(1)));
           shortConnection.emitClose(1_006);
           yield* Effect.promise(() => waitForReconnectLogCount(harness.logs, 2));
@@ -1707,11 +1625,7 @@ describe('daemon control connection', () => {
               1_000,
               3_000,
               ['stun.test:3478', 'stun.test:3479'],
-              'ticket',
-              'secret',
-              4_000,
-              'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-              EDGES,
+              relay(EDGES),
               null,
               true,
             ),
@@ -1773,26 +1687,13 @@ describe('daemon control connection', () => {
         1_000,
         3_000,
         ['stun.test:3478', 'stun.test:3479'],
-        'ticket',
-        'secret',
-        4_000,
-        'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-        EDGES,
+        relay(EDGES),
         null,
         true,
       ),
     );
     for (let generation = 1; generation <= 8; generation += 1) {
-      socket.emitMessage(
-        createDaemonControlLeaseMessage(
-          generation,
-          'ticket',
-          'secret',
-          4_000,
-          'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-          EDGES,
-        ),
-      );
+      socket.emitMessage(createDaemonControlLeaseMessage(generation, relay(EDGES)));
     }
 
     await waitFor(() => socket.terminated);
@@ -1816,11 +1717,7 @@ describe('daemon control connection', () => {
         1_000,
         3_000,
         ['stun.test:3478', 'stun.test:3479'],
-        'ticket',
-        'secret',
-        4_000,
-        'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-        EDGES,
+        relay(EDGES),
         null,
         true,
       ),
@@ -1898,11 +1795,7 @@ describe('daemon control connection', () => {
         1_000,
         3_000,
         ['stun.test:3478', 'stun.test:3479'],
-        'ticket',
-        'secret',
-        4_000,
-        'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-        EDGES,
+        relay(EDGES),
         null,
         true,
       ),
@@ -1950,11 +1843,7 @@ describe('daemon control connection', () => {
         1_000,
         3_000,
         ['stun.test:3478', 'stun.test:3479'],
-        'ticket',
-        'secret',
-        4_000,
-        'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-        EDGES,
+        relay(EDGES),
         null,
         true,
       ),
@@ -2024,11 +1913,7 @@ describe('daemon control connection', () => {
         1_000,
         3_000,
         ['stun.test:3478', 'stun.test:3479'],
-        'ticket',
-        'secret',
-        4_000,
-        'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-        EDGES,
+        relay(EDGES),
         null,
         true,
       ),

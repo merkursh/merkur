@@ -553,16 +553,17 @@ impl EdgeAdmission {
         self.parts_mut().ticket = Some(Arc::from(ticket));
     }
 
-    /// A lease: the newest ticket and every registered edge's hashes. Returns
+    /// A lease: the newest ticket and every registered edge's hashes, or no
+    /// ticket and no edge while the account may not use the service. Returns
     /// the edges this process has not yet stated its incarnation to, each now
     /// marked as on its way; [`Self::announced`] settles each.
     pub fn update(
         &self,
-        ticket: &str,
+        ticket: Option<&str>,
         edges: Vec<(String, Vec<[u8; 32]>)>,
     ) -> Vec<(String, Arc<[[u8; 32]]>)> {
         let mut parts = self.parts_mut();
-        parts.ticket = Some(Arc::from(ticket));
+        parts.ticket = ticket.map(Arc::from);
         self.tickets.send_modify(|generation| *generation += 1);
         let configured = parts.daemon_id.is_some();
         parts.listed = edges.iter().map(|(url, _)| url.clone()).collect();
@@ -5196,30 +5197,61 @@ mod tests {
     }
 
     #[test]
+    fn a_lease_without_admission_withdraws_the_ticket_and_every_edge() {
+        let admission = EdgeAdmission::default();
+        admission.set_daemon_id("daemon-1");
+        let edge = "https://edge.example:4433".to_string();
+        admission.update(Some("ticket-1"), vec![(edge, vec![[1; 32]])]);
+        assert!(admission.current().is_some());
+        assert_eq!(admission.standbys_to_keep().len(), 3);
+        assert!(admission.update(None, Vec::new()).is_empty());
+        assert!(
+            admission.current().is_none(),
+            "no ticket: no dial can present one"
+        );
+        assert!(
+            admission.standbys_to_keep().is_empty(),
+            "no edge listed: no standby is kept"
+        );
+    }
+
+    #[test]
     fn a_lease_replaces_pins_and_announces_once_per_edge() {
         let admission = EdgeAdmission::default();
         let edge = "https://edge.example:4433".to_string();
         assert!(
             admission
-                .update("ticket-1", vec![(edge.clone(), vec![[1; 32], [2; 32]])])
+                .update(
+                    Some("ticket-1"),
+                    vec![(edge.clone(), vec![[1; 32], [2; 32]])]
+                )
                 .is_empty(),
             "no daemon id yet: nothing can be announced"
         );
         assert_eq!(admission.pins(&edge).as_deref(), Some(&[[1; 32], [2; 32]][..]));
         admission.set_daemon_id("daemon-1");
-        let pending = admission.update("ticket-2", vec![(edge.clone(), vec![[2; 32], [3; 32]])]);
+        let pending = admission.update(
+            Some("ticket-2"),
+            vec![(edge.clone(), vec![[2; 32], [3; 32]])],
+        );
         assert_eq!(pending.len(), 1);
         assert_eq!(admission.pins(&edge).as_deref(), Some(&[[2; 32], [3; 32]][..]));
         assert!(
             admission
-                .update("ticket-3", vec![(edge.clone(), vec![[2; 32], [3; 32]])])
+                .update(
+                    Some("ticket-3"),
+                    vec![(edge.clone(), vec![[2; 32], [3; 32]])]
+                )
                 .is_empty(),
             "a statement on its way is not made twice"
         );
         admission.announced(&edge, false);
         assert_eq!(
             admission
-                .update("ticket-4", vec![(edge.clone(), vec![[2; 32], [3; 32]])])
+                .update(
+                    Some("ticket-4"),
+                    vec![(edge.clone(), vec![[2; 32], [3; 32]])]
+                )
                 .len(),
             1,
             "a failed statement is made again with the next lease"
@@ -5227,7 +5259,10 @@ mod tests {
         admission.announced(&edge, true);
         assert!(
             admission
-                .update("ticket-5", vec![(edge.clone(), vec![[2; 32], [3; 32]])])
+                .update(
+                    Some("ticket-5"),
+                    vec![(edge.clone(), vec![[2; 32], [3; 32]])]
+                )
                 .is_empty()
         );
         // A session start is the newest statement of its edge's hashes.
@@ -5686,7 +5721,10 @@ mod tests {
             lifecycle.write_all(absent).await.expect("lifecycle body");
             (conn, records, lifecycle)
         };
-        admission.update("test-ticket", vec![(url.clone(), vec![cert.cert_hash])]);
+        admission.update(
+            Some("test-ticket"),
+            vec![(url.clone(), vec![cert.cert_hash])],
+        );
         let daemon = async {
             let pins = admission.pins(&url).expect("the lease's pins");
             let mut standby = EdgeStandby::open(&url, pins, EdgeLane::Signaling, &credential)

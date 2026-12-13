@@ -78,6 +78,7 @@ if (dragonflyUrl === undefined) {
                   touchDaemon: () => Effect.void,
                   touchDaemonsSeen: () => Effect.void,
                   telemetryEnabled: () => Effect.succeed(false),
+                  access: (userIds) => Effect.succeed(new Set(userIds)),
                   logger: { info() {}, warn() {}, error() {} },
                   monotonicNow: () => mono,
                   stun: {
@@ -153,7 +154,11 @@ if (dragonflyUrl === undefined) {
               });
               const devices = createDeviceService(
                 db,
-                { tokenHmacSecret: 'test', publicOrigin: 'https://localhost:3000' },
+                {
+                  tokenHmacSecret: 'test',
+                  publicOrigin: 'https://localhost:3000',
+                  sellsPlans: true,
+                },
                 notifications.wake,
               );
               if (reset)

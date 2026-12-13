@@ -5,7 +5,7 @@ use std::{io, sync::Arc, thread};
 
 use merkur_client::{
     auth::Delegation,
-    session::{Config, Session, geometry::GeometryStatus},
+    session::{CloseReason, Config, Session, Status, geometry::GeometryStatus},
     uuid_v4,
 };
 use merkur_client_native::{
@@ -689,7 +689,14 @@ impl Workspace {
                                 }
                             }
                             Output::Status(status) => {
-                                let next = format!("{status:?}");
+                                let next = if matches!(
+                                    status,
+                                    Status::Closed(CloseReason::PlanRequired)
+                                ) {
+                                    PLAN_REQUIRED.to_owned()
+                                } else {
+                                    format!("{status:?}")
+                                };
                                 changed |= tab.status != next;
                                 tab.status = next;
                             }
@@ -699,7 +706,7 @@ impl Workspace {
                                 tab.path = next;
                             }
                             Output::IssuanceRefused(error) => {
-                                let next = format!("{error:?}");
+                                let next = refusal_text(&error);
                                 changed |= tab.status != next;
                                 tab.status = next;
                             }
@@ -1459,6 +1466,19 @@ pub(crate) async fn run(
         return Err(error);
     }
     result
+}
+
+/// What a tab says once the account has no trial or plan left: where to choose one.
+const PLAN_REQUIRED: &str = "No trial or plan: choose one in the web app, Settings, Billing";
+
+/// What a tab says when the server refuses its session. An account without a
+/// trial or plan is told where to choose one; it opens nothing until then.
+fn refusal_text(error: &AccountError) -> String {
+    if let AccountError::Refused { status: 402, .. } = error {
+        PLAN_REQUIRED.to_owned()
+    } else {
+        format!("{error:?}")
+    }
 }
 
 #[cfg(test)]

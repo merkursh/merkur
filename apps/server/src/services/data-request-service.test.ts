@@ -93,7 +93,7 @@ beforeEach(async () => {
       created_at: 1,
     })
     .execute();
-  await insertTestSubscription(db, 'alice', { extraPools: 0 });
+  await insertTestSubscription(db, 'alice', { extraQuarters: 0 });
   await db
     .insertInto('boxes')
     .values({ id: 'box-1', host_id: 'host-a', user_id: 'alice', size: 'standard', created_at: 0 })

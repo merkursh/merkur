@@ -123,7 +123,8 @@ export type SessionIssuanceErrorCode =
   | 'session_issuance_conflict'
   | 'session_issuance_expired'
   | 'authorization_rejected'
-  | 'daemon_unlinked';
+  | 'daemon_unlinked'
+  | 'plan_required';
 
 /**
  * The input ring's task wake, main → transport worker: posted on every

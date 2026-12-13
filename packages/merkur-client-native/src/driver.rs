@@ -954,6 +954,9 @@ fn issuance_failure(error: &AccountError) -> Event<'static> {
     if error.authorization_denied() {
         return Event::AuthorizationDenied;
     }
+    if error.plan_required() {
+        return Event::PlanRequired;
+    }
     match error {
         AccountError::Unreachable(_) => Event::IssuanceFailed,
         AccountError::Refused { status: 404, .. } => Event::DaemonUnlinked,
@@ -1035,6 +1038,11 @@ fn deliver(
         Task::Renewed(Err(error)) if error.authorization_denied() => {
             *output = Some(error);
             session.handle(now_ms, Event::AuthorizationDenied, entropy);
+        }
+        // The account's trial or plan ended: no renewal or resume follows.
+        Task::Renewed(Err(error)) | Task::Resumed(Err(error)) if error.plan_required() => {
+            *output = Some(error);
+            session.handle(now_ms, Event::PlanRequired, entropy);
         }
         // Other renewal failures end only that renewal; the session decides.
         Task::Renewed(renewed) => session.handle(now_ms, Event::Renewed(renewed.ok()), entropy),
@@ -1257,6 +1265,11 @@ mod tests {
             code: "device_not_found".into(),
         };
         assert!(matches!(issuance_failure(&error), Event::DaemonUnlinked));
+        let error = AccountError::Refused {
+            status: 402,
+            code: "plan_required".into(),
+        };
+        assert!(matches!(issuance_failure(&error), Event::PlanRequired));
     }
 
     #[test]

@@ -15,6 +15,7 @@ import {
   type DaemonControlCommandMessage,
   type DaemonControlDaemonMessage,
   type DaemonControlEdge,
+  type DaemonControlRelay,
   type DaemonControlServerMessage,
   type DaemonControlSessionOffer,
   encodeDaemonControlMessage,
@@ -44,7 +45,7 @@ import {
   Scope,
   Tracer,
 } from 'effect';
-import type { Kysely } from 'kysely';
+import { type Kysely, sql } from 'kysely';
 import { ServerConfigService } from '../config';
 import { DatabaseService } from '../db/client';
 import type { DatabaseSchema } from '../db/types';
@@ -74,6 +75,7 @@ import { createDaemonSecretsStore, type DaemonSecretsStore } from './daemon-secr
 import { DeviceServiceTag } from './device-service';
 import { createEdgeAttachTicketIssuer, type EdgeAttachTicketIssuer } from './edge-attach-ticket';
 import { EdgeRegistryServiceTag } from './edge-registry-service';
+import { accessSql, type TrialMoment, trialMoment } from './entitlement';
 import { type InfrastructureError, infrastructureError } from './errors';
 import type { IpZone } from './ip-region';
 import {
@@ -455,6 +457,12 @@ interface ControlConnection {
   readonly telemetryWake: Queue.Queue<void>;
   /** The last boolean telemetry state sent to this daemon. */
   telemetryEnabled: boolean;
+  /**
+   * Whether the account had a trial or plan at the last read, which decides the
+   * relay each lease carries. A lease whose read fails restates it: the database
+   * going away stops nothing the last read allowed, and grants nothing it refused.
+   */
+  access: boolean;
   /** Coalesces secret profile changes for the serialized secrets worker. */
   readonly secretsWake: Queue.Queue<void>;
   /** The delivery revision last sent to this daemon; 0 for none. */
@@ -699,6 +707,13 @@ export interface DaemonControlServiceDependencies {
   ) => Effect.Effect<void, InfrastructureError>;
   /** States consent === true; not-chosen and off both state false. */
   readonly telemetryEnabled: (userId: string) => Effect.Effect<boolean, InfrastructureError>;
+  /**
+   * The accounts among `userIds` that may use the service now (`accessSql`):
+   * only their daemons are given a relay admission, STUN and edge tickets.
+   */
+  readonly access: (
+    userIds: readonly string[],
+  ) => Effect.Effect<ReadonlySet<string>, InfrastructureError>;
   /** A box's secret deliveries and the key and version its daemon reports. */
   readonly secrets?: DaemonSecretsStore;
   readonly registrationFence: (
@@ -785,6 +800,12 @@ export const DaemonControlServiceLive = Layer.effect(
       touchDaemonsSeen: (daemonIds) => devices.touchDaemonsSeen(daemonIds),
       telemetryEnabled: (userId) =>
         readAccountTelemetryConsent(db, userId).pipe(Effect.map((consent) => consent === true)),
+      access: (userIds) =>
+        readAccess(
+          db,
+          userIds,
+          trialMoment(config.billing !== undefined, clock.currentTimeMillisUnsafe()),
+        ),
       revocationOutbox: createDelegationRevocationOutbox(db),
       secrets: createDaemonSecretsStore(db, (userId) => publishSecretsChanged(redis, userId)),
       deliverUnlinks: (daemonId) =>
@@ -869,6 +890,35 @@ export function createDaemonControlService(
 ): DaemonControlRuntime {
   const { coordination, redis, logger, stun, edgeAttach } = dependencies;
   const now = dependencies.now ?? Date.now;
+  /** A daemon's admission to STUN and the edges, minted now; none for an account without access. */
+  const relayFor = (
+    connection: ControlConnection,
+    edges: readonly DaemonControlEdge[],
+  ): DaemonControlRelay | null => {
+    if (!connection.access) return null;
+    const ticket = stun.issue(now());
+    return {
+      stunTicket: ticket.ticket,
+      stunTicketSecret: ticket.secret,
+      stunTicketLifetimeMs: ticket.lifetimeMs,
+      edgeAttachTicket: edgeAttach.forDaemon(connection.userId, connection.daemonId, now()),
+      edges,
+    };
+  };
+  /** Reads the accounts' access for the leases about to go out; see `ControlConnection.access`. */
+  const readAccess = Effect.fnUntraced(function* (chunk: readonly ControlConnection[]) {
+    const read = yield* Effect.result(
+      dependencies.access([...new Set(chunk.map((connection) => connection.userId))]),
+    );
+    if (Result.isFailure(read)) {
+      yield* logWithLoggerEffect(logger, 'error', 'daemon_control_access_read_failed', {
+        connections: chunk.length,
+        ...errorLogContext(read.failure),
+      });
+      return;
+    }
+    for (const connection of chunk) connection.access = read.success.has(connection.userId);
+  });
   const monotonicNow = dependencies.monotonicNow ?? (() => performance.now());
   const commandTimeoutMs = dependencies.commandTimeoutMs ?? DAEMON_CONTROL_COMMAND_TIMEOUT_MS;
   const maxPendingCommandsPerConnection =
@@ -1094,6 +1144,7 @@ export function createDaemonControlService(
               leaseNextRenewalAtMono: 0,
               leaseRetrying: false,
               leaseRenewedAtMono: 0,
+              access: false,
               liveLink: { prev: null, next: null },
               leaseLink: { prev: null, next: null },
             };
@@ -1236,29 +1287,23 @@ export function createDaemonControlService(
           Effect.forkIn(connection.scope),
         );
         const edges = yield* dependencies.edges;
+        connection.access = (yield* dependencies.access([input.userId])).has(input.userId);
         const stagedRelease = yield* dependencies.stagedRelease ?? Effect.succeed(null);
         connection.telemetryEnabled = yield* dependencies.telemetryEnabled(input.userId);
         yield* sendFrame(
           connection,
-          (() => {
-            const ticket = stun.issue(now());
-            return createDaemonControlRegisteredMessage(
-              input.connectionId,
-              connection.presenceId,
-              claim.claimSeq,
-              renewal.revocationGeneration,
-              DAEMON_CONTROL_PING_INTERVAL_MS,
-              DAEMON_CONTROL_SILENT_AFTER_MS,
-              stun.serversFor(input.boxId),
-              ticket.ticket,
-              ticket.secret,
-              ticket.lifetimeMs,
-              edgeAttach.forDaemon(input.userId, input.daemonId, now()),
-              edges,
-              stagedRelease,
-              connection.telemetryEnabled,
-            );
-          })(),
+          createDaemonControlRegisteredMessage(
+            input.connectionId,
+            connection.presenceId,
+            claim.claimSeq,
+            renewal.revocationGeneration,
+            DAEMON_CONTROL_PING_INTERVAL_MS,
+            DAEMON_CONTROL_SILENT_AFTER_MS,
+            stun.serversFor(input.boxId),
+            relayFor(connection, edges),
+            stagedRelease,
+            connection.telemetryEnabled,
+          ),
         );
         yield* superviseConnectionWorker(connection, runTelemetryWorker(connection)).pipe(
           Effect.forkIn(connection.scope),
@@ -1718,6 +1763,7 @@ export function createDaemonControlService(
         // device list stops being able to say anything else about it.
         const provenAlive: string[] = [];
         const [renewed, edges] = renewals.success;
+        yield* readAccess(chunk);
         for (let index = 0; index < chunk.length; index += 1) {
           const connection = chunk[index];
           const renewal = renewed[index];
@@ -1731,16 +1777,11 @@ export function createDaemonControlService(
             if (connection.silentCommitted !== connection.silent) {
               Queue.offerUnsafe(connection.presenceWake, undefined);
             }
-            const ticket = stun.issue(now());
             yield* sendFrame(
               connection,
               createDaemonControlLeaseMessage(
                 renewal.revocationGeneration,
-                ticket.ticket,
-                ticket.secret,
-                ticket.lifetimeMs,
-                edgeAttach.forDaemon(connection.userId, connection.daemonId, now()),
-                edges,
+                relayFor(connection, edges),
               ),
             ).pipe(
               // One backpressured daemon must not abort the walk; the ticket it
@@ -3539,4 +3580,24 @@ function createDelegationRevocationOutbox(db: Kysely<DatabaseSchema>): Delegatio
       });
     },
   };
+}
+
+/** The accounts among `userIds` that may use the service at `at`, in one statement. */
+function readAccess(
+  db: Kysely<DatabaseSchema>,
+  userIds: readonly string[],
+  at: TrialMoment,
+): Effect.Effect<ReadonlySet<string>, InfrastructureError> {
+  if (userIds.length === 0) return Effect.succeed(new Set());
+  return Effect.tryPromise({
+    try: async () => {
+      const rows = await db
+        .selectFrom('users')
+        .select(['users.id', accessSql(sql.ref('users.id'), at).as('access')])
+        .where('users.id', 'in', userIds)
+        .execute();
+      return new Set(rows.flatMap((row) => (row.access && row.id !== null ? [row.id] : [])));
+    },
+    catch: infrastructureError('daemon-control', 'read-access'),
+  });
 }

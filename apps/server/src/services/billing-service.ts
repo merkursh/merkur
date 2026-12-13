@@ -3,9 +3,11 @@ import { createHash } from 'node:crypto';
 import {
   type BillingResponse,
   type PaidPlan,
+  PLAN_MACHINES,
   PLAN_QUARTER_POOLS,
   REFUND_WINDOW_MS,
   type SubscriptionStatus,
+  TRIAL_MS,
 } from '@merkur/shared/api-schema';
 import { Clock, Context, Data, Effect, Layer, Redacted, Result } from 'effect';
 import { type Kysely, sql } from 'kysely';
@@ -16,7 +18,13 @@ import type { DatabaseSchema } from '../db/types';
 import { createLogger, type Logger, logWithLoggerEffect } from '../logger';
 import { type BrowserNotice, recordBrowserNotice } from './browser-notices';
 import { publishBillingChanged } from './browser-session-presence';
-import { poolQuartersSql, poolUseSql, privilegedSql, usedQuartersSql } from './entitlement';
+import {
+  poolQuartersSql,
+  poolUseSql,
+  privilegedSql,
+  trialMoment,
+  usedQuartersSql,
+} from './entitlement';
 import { type InfrastructureError, infrastructureError } from './errors';
 import { readMachineUsage } from './machine-usage';
 import {
@@ -40,8 +48,9 @@ import { type RedisError, RedisServiceTag } from './redis-service';
  * `014_boxes_and_billing.ts`. Every limit a plan sets is enforced in SQL by
  * `entitlement.ts`; this service only changes what the limits read.
  *
- * A change that lowers a limit (Ultra to Pro, fewer pools) is first written
- * here, in the statement that checks the account's boxes still fit, and only
+ * A change that lowers a limit (Ultra to Pro, fewer machines or quarter pools)
+ * is first written here, in the statement that checks the account's boxes and
+ * machines still fit, and only
  * then sent to Paddle: a box created meanwhile is checked against the lower
  * limit. If Paddle refuses, the subscription is read back from Paddle, which
  * restores what it really is. A change that raises one is sent first and
@@ -59,8 +68,8 @@ export type BillingErrorCode =
   | 'plan_unchanged'
   /** The change would leave the account's boxes without room. */
   | 'boxes_need_pools'
-  /** Extra pools are on Ultra only. */
-  | 'pools_need_ultra'
+  /** The change would leave the account more linked machines than it allows. */
+  | 'machines_need_room'
   /** Past the window, already refunded for this account, email or card, or nothing to refund. */
   | 'refund_unavailable'
   /** Another change to this account's billing is still going through. */
@@ -89,7 +98,8 @@ export interface BillingService {
    */
   checkout(userId: string, plan: PaidPlan, notice: BrowserNotice): Effect.Effect<string, Failure>;
   changePlan(userId: string, plan: PaidPlan): Effect.Effect<void, Failure>;
-  setExtraPools(userId: string, extraPools: number): Effect.Effect<void, Failure>;
+  setExtraQuarters(userId: string, extraQuarters: number): Effect.Effect<void, Failure>;
+  setExtraMachines(userId: string, extraMachines: number): Effect.Effect<void, Failure>;
   /** A signed link into Paddle's customer portal for the account's subscription. */
   portal(userId: string): Effect.Effect<string, Failure>;
   /** Refunds the first payment and ends the subscription now. */
@@ -186,10 +196,13 @@ export interface BillingOptions {
 
 const ENTITLED: ReadonlySet<string> = new Set<SubscriptionStatus>(['active', 'past_due']);
 
-/** Quarter pools a plan holds with `extraPools` added, which only Ultra has. */
-function capacityQuarters(plan: PaidPlan, extraPools: number): number {
-  return PLAN_QUARTER_POOLS[plan] + (plan === 'ultra' ? 4 * extraPools : 0);
+/** What a subscription adds to its plan: extra machines and quarter pools. */
+interface Extras {
+  readonly machines: number;
+  readonly quarters: number;
 }
+
+const NO_EXTRAS: Extras = { machines: 0, quarters: 0 };
 
 /** The card a refund was for, as a fingerprint: Paddle's brand, last four and expiry. */
 function cardFingerprint(card: string): string {
@@ -197,11 +210,11 @@ function cardFingerprint(card: string): string {
 }
 
 /**
- * What a refund of the first payment keeps: what of the room it bought (Pro's
- * Mini box, Ultra's pool) the account's boxes used (`poolUse`, quarter-pool
- * milliseconds) out of that room over its whole first period, `of`. A
- * payment whose account never placed a box keeps nothing. The refund is the
- * payment's `(of - use) / of`.
+ * What a refund of the first payment keeps: what of the room it bought (Ultra's
+ * pool) the account's boxes used (`poolUse`, quarter-pool milliseconds) out of
+ * that room over its whole first period, `of`. A payment whose account never
+ * placed a box keeps nothing, and Pro includes no room, so it is refunded whole.
+ * The refund is the payment's `(of - use) / of`.
  */
 export function refundKeeps(
   subscription: {
@@ -250,26 +263,35 @@ export function createBillingService({
     return row;
   });
 
-  /** What a subscription's items buy: its plan and extra pools, or null for items no plan has. */
+  /** What a subscription's items buy: its plan and extras, or null for items no plan has. */
   const purchaseOf = (
     prices: PaddleConfig['prices'],
     items: readonly PaddleItem[],
-  ): { readonly plan: PaidPlan; readonly extraPools: number } | null => {
+  ): { readonly plan: PaidPlan; readonly extras: Extras } | null => {
     const has = (priceId: string) => items.some((item) => item.priceId === priceId);
     const plan = has(prices.ultra) ? 'ultra' : has(prices.pro) ? 'pro' : null;
     if (plan === null) return null;
-    const extraPools = items.find((item) => item.priceId === prices.pool)?.quantity ?? 0;
-    return { plan, extraPools };
+    const quantity = (priceId: string) =>
+      items.find((item) => item.priceId === priceId)?.quantity ?? 0;
+    return {
+      plan,
+      extras: { machines: quantity(prices.machine), quarters: quantity(prices.quarter) },
+    };
   };
 
   const itemsFor = (
     prices: PaddleConfig['prices'],
     plan: PaidPlan,
-    extraPools: number,
+    extras: Extras,
   ): PaddleItem[] => [
     { priceId: prices[plan], quantity: 1 },
-    ...(plan === 'ultra' && extraPools > 0 ? [{ priceId: prices.pool, quantity: extraPools }] : []),
+    ...(extras.machines > 0 ? [{ priceId: prices.machine, quantity: extras.machines }] : []),
+    ...(extras.quarters > 0 ? [{ priceId: prices.quarter, quantity: extras.quarters }] : []),
   ];
+
+  /** The extras a stored subscription holds. */
+  const extrasOf = (row: { readonly extra_machines: number; readonly extra_quarters: number }) =>
+    ({ machines: row.extra_machines, quarters: row.extra_quarters }) satisfies Extras;
 
   /**
    * What Paddle says of a subscription beyond its items, always stored: a
@@ -326,7 +348,11 @@ export function createBillingService({
       .where('paddle_updated_at', '<=', subscription.updatedAt);
     // Items no plan has leave the plan as it was; the status above still applies.
     if (purchase !== null) {
-      update = update.set({ plan: purchase.plan, extra_pools: purchase.extraPools });
+      update = update.set({
+        plan: purchase.plan,
+        extra_machines: purchase.extras.machines,
+        extra_quarters: purchase.extras.quarters,
+      });
     }
     yield* query('store', () => update.execute());
   });
@@ -359,7 +385,8 @@ export function createBillingService({
     const values = {
       ...status,
       plan: purchase.plan,
-      extra_pools: purchase.extraPools,
+      extra_machines: purchase.extras.machines,
+      extra_quarters: purchase.extras.quarters,
       ended_at: ended,
       boxes_stopped_at: null,
     };
@@ -564,27 +591,28 @@ export function createBillingService({
 
   /**
    * Lowers what the account holds ahead of telling Paddle, in the statement
-   * that checks its boxes still fit (a privileged account's always do).
+   * that checks its boxes and its linked machines still fit (a privileged
+   * account's always do); the answer names which would not.
    */
-  const lowerFirst = Effect.fnUntraced(function* (
-    userId: string,
-    plan: PaidPlan,
-    extraPools: number,
-  ) {
+  const lowerFirst = Effect.fnUntraced(function* (userId: string, plan: PaidPlan, extras: Extras) {
+    const boxesFit = sql<boolean>`${usedQuartersSql(userId)}
+      <= ${PLAN_QUARTER_POOLS[plan] + extras.quarters}`;
+    const machinesFit = sql<boolean>`(SELECT count(*) FROM daemons
+      WHERE daemons.user_id = ${userId} AND daemons.box_id IS NULL)
+      <= ${PLAN_MACHINES[plan] + extras.machines}`;
     const lowered = yield* query('lower', () =>
       db
         .updateTable('subscriptions')
-        .set({ plan, extra_pools: extraPools })
+        .set({ plan, extra_machines: extras.machines, extra_quarters: extras.quarters })
         .where('user_id', '=', userId)
-        .where(
-          sql<boolean>`(${privilegedSql(userId)}
-            OR ${usedQuartersSql(userId)} <= ${capacityQuarters(plan, extraPools)})`,
-        )
+        .where(sql<boolean>`(${privilegedSql(userId)} OR (${boxesFit} AND ${machinesFit}))`)
         .executeTakeFirst(),
     );
-    if (Number(lowered.numUpdatedRows) !== 1) {
-      return yield* new BillingError({ code: 'boxes_need_pools' });
-    }
+    if (Number(lowered.numUpdatedRows) === 1) return;
+    const fit = yield* query('read-fit', () =>
+      db.selectNoFrom([boxesFit.as('boxes')]).executeTakeFirstOrThrow(),
+    );
+    return yield* new BillingError({ code: fit.boxes ? 'machines_need_room' : 'boxes_need_pools' });
   });
 
   /** Sends new items to Paddle and stores its answer; a refusal restores Paddle's record. */
@@ -649,7 +677,7 @@ export function createBillingService({
       );
     }
     const created = yield* client.createCheckout(
-      itemsFor(paddleConfig.prices, plan, 0),
+      itemsFor(paddleConfig.prices, plan, NO_EXTRAS),
       userId,
       paddleConfig.checkoutUrl,
     );
@@ -674,25 +702,30 @@ export function createBillingService({
     yield* refuseUnlimited(userId);
     const row = yield* entitledSubscription(userId);
     if (row.plan === plan) return yield* new BillingError({ code: 'plan_unchanged' });
-    // Pro holds one Mini box and no extra pools, so moving to it lowers both first.
-    if (plan === 'pro') yield* lowerFirst(userId, 'pro', 0);
-    yield* replaceItems(client, row.subscription_id, itemsFor(paddleConfig.prices, plan, 0));
+    const extras = extrasOf(row);
+    // Pro holds fewer machines and no pool of its own, so moving to it lowers both first.
+    if (plan === 'pro') yield* lowerFirst(userId, 'pro', extras);
+    yield* replaceItems(client, row.subscription_id, itemsFor(paddleConfig.prices, plan, extras));
   });
 
-  const setExtraPools = Effect.fn('BillingService.setExtraPools')(function* (
-    userId: string,
-    extraPools: number,
-  ) {
+  /** Sets one of the subscription's extras; lowering one is checked against what the account uses. */
+  const setExtras = Effect.fnUntraced(function* (userId: string, change: Partial<Extras>) {
     const { client, config: paddleConfig } = yield* requirePaddle();
     yield* refuseUnlimited(userId);
     const row = yield* entitledSubscription(userId);
-    if (row.plan !== 'ultra') return yield* new BillingError({ code: 'pools_need_ultra' });
-    if (extraPools === row.extra_pools) return;
-    if (extraPools < row.extra_pools) yield* lowerFirst(userId, 'ultra', extraPools);
+    if (row.plan !== 'pro' && row.plan !== 'ultra') {
+      return yield* new BillingError({ code: 'no_subscription' });
+    }
+    const held = extrasOf(row);
+    const extras = { ...held, ...change };
+    if (extras.machines === held.machines && extras.quarters === held.quarters) return;
+    if (extras.machines < held.machines || extras.quarters < held.quarters) {
+      yield* lowerFirst(userId, row.plan, extras);
+    }
     yield* replaceItems(
       client,
       row.subscription_id,
-      itemsFor(paddleConfig.prices, 'ultra', extraPools),
+      itemsFor(paddleConfig.prices, row.plan, extras),
     );
   });
 
@@ -837,8 +870,10 @@ export function createBillingService({
             'users.privileged_at',
             'subscriptions.status',
             'subscriptions.currency',
+            'users.created_at',
             'subscriptions.plan',
-            'subscriptions.extra_pools',
+            'subscriptions.extra_machines',
+            'subscriptions.extra_quarters',
             'subscriptions.first_billed_at',
             'subscriptions.period_ends_at',
             'subscriptions.cancel_at',
@@ -854,10 +889,13 @@ export function createBillingService({
           .executeTakeFirstOrThrow(),
       );
       const { machineUsage } = yield* query('read-machines', () =>
-        readMachineUsage(db, userId, now),
+        readMachineUsage(db, userId, now, trialMoment(paddle !== null, now)),
       );
       const entitled = row.status !== null && ENTITLED.has(row.status);
-      const plan = entitled && (row.plan === 'pro' || row.plan === 'ultra') ? row.plan : 'free';
+      const trialEndsAt = row.created_at + TRIAL_MS;
+      const paid = entitled && (row.plan === 'pro' || row.plan === 'ultra') ? row.plan : null;
+      // A server that sells no plan ends no trial.
+      const plan = paid ?? (paddle === null || now < trialEndsAt ? 'trial' : 'none');
       const unlimited = row.privileged_at !== null;
       const firstBilledAt = row.first_billed_at;
       const periodEndsAt = row.period_ends_at;
@@ -884,10 +922,12 @@ export function createBillingService({
       return {
         available: paddle !== null,
         plan,
+        trialEndsAt,
         unlimited,
         status: parseStatus(row.status),
         currency: row.currency ?? null,
-        extraPools: plan === 'ultra' ? (row.extra_pools ?? 0) : 0,
+        extraMachines: paid === null ? 0 : (row.extra_machines ?? 0),
+        extraQuarters: paid === null ? 0 : (row.extra_quarters ?? 0),
         pools: {
           total: unlimited ? null : Number(row.poolQuarters) / 4,
           used: Number(row.usedQuarters) / 4,
@@ -901,7 +941,10 @@ export function createBillingService({
 
     checkout: (userId, plan, notice) => exclusive(userId, checkout(userId, plan, notice)),
     changePlan: (userId, plan) => exclusive(userId, changePlan(userId, plan)),
-    setExtraPools: (userId, extraPools) => exclusive(userId, setExtraPools(userId, extraPools)),
+    setExtraQuarters: (userId, extraQuarters) =>
+      exclusive(userId, setExtras(userId, { quarters: extraQuarters })),
+    setExtraMachines: (userId, extraMachines) =>
+      exclusive(userId, setExtras(userId, { machines: extraMachines })),
     refund: (userId) => exclusive(userId, refund(userId)),
 
     portal: Effect.fn('BillingService.portal')(function* (userId: string) {

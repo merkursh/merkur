@@ -12,10 +12,11 @@ import { queueSnapshotRemovals } from './box-snapshot-service';
 import { maintainConnectionsEffect } from './connections-service';
 import { heldSql, sourcesHeldSql } from './data-hold';
 import { type DeviceService, DeviceServiceTag } from './device-service';
-import { boxesFitSql } from './entitlement';
+import { accessSql, boxesFitSql, trialMoment } from './entitlement';
 import { type InfrastructureError, infrastructureError } from './errors';
 import { createResendMailSender, type MailSender } from './mail-sender';
 import type { PushNotificationServiceTag } from './push-notification-service';
+import { SessionServiceTag } from './session-service';
 
 /**
  * How often billing's own maintenance runs. It paces only how long a box
@@ -103,6 +104,54 @@ export function sweepLapsedPlansEffect(
     for (const account of lapsed) yield* sweepAccount(pass, account);
   });
 }
+
+/**
+ * Ends the live sessions of every account that may no longer use the service
+ * (`accessSql`: its trial ended without a plan, its plan lapsed, or it links
+ * more machines than its plan allows), once per ending (`access_ended_at`).
+ * New sessions, renewals and relay tickets are refused from the instant it
+ * ends; this revokes those already open, which the account's daemons evict at
+ * once, within one pass of the end. An account entitled again is cleared, so
+ * its next ending revokes anew. An operator account is never swept, and a
+ * revocation that fails is tried again next pass.
+ */
+export const endLapsedAccessEffect = Effect.fnUntraced(function* (
+  logger: Logger,
+  sellsPlans: boolean,
+) {
+  const db = yield* DatabaseService;
+  const sessions = yield* SessionServiceTag;
+  const now = yield* Clock.currentTimeMillis;
+  const access = accessSql(sql.ref<string>('users.id'), trialMoment(sellsPlans, now));
+  yield* query('clear-access-ended', () =>
+    db
+      .updateTable('users')
+      .set({ access_ended_at: null })
+      .where('access_ended_at', 'is not', null)
+      .where(access)
+      .execute(),
+  );
+  const ended = yield* query('read-access-ended', () =>
+    db
+      .selectFrom('users')
+      .select('id')
+      .where('access_ended_at', 'is', null)
+      .where('privileged_at', 'is', null)
+      .where((eb) => eb.not(access))
+      .execute(),
+  );
+  for (const { id } of ended) {
+    if (id === null) continue;
+    const revoked = yield* Effect.result(sessions.revokeAll(id));
+    if (Result.isFailure(revoked)) {
+      yield* logWithLoggerEffect(logger, 'warn', 'billing_access_revoke_failed', { userId: id });
+      continue;
+    }
+    yield* query('mark-access-ended', () =>
+      db.updateTable('users').set({ access_ended_at: now }).where('id', '=', id).execute(),
+    );
+  }
+});
 
 /** Boxes that fit again may be stopped again by the next shortfall. */
 const clearStopped = (db: Kysely<DatabaseSchema>) =>
@@ -419,6 +468,7 @@ export function maintainBillingEffect(
   | DeviceServiceTag
   | PushNotificationServiceTag
   | ServerConfigService
+  | SessionServiceTag
 > {
   return Effect.gen(function* () {
     const config = yield* ServerConfigService;
@@ -428,6 +478,7 @@ export function maintainBillingEffect(
         : createResendMailSender(config.emailDelivery, config.publicOrigin);
     yield* (yield* BillingServiceTag).drainCancellations();
     yield* sweepLapsedPlansEffect(logger, mail);
+    yield* endLapsedAccessEffect(logger, config.billing !== undefined);
     yield* maintainConnectionsEffect(logger);
   });
 }

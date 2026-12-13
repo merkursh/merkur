@@ -12,7 +12,8 @@ export async function insertTestSubscription(
   userId: string,
   options: {
     readonly plan?: 'pro' | 'ultra';
-    readonly extraPools?: number;
+    readonly extraMachines?: number;
+    readonly extraQuarters?: number;
     readonly status?: 'active' | 'past_due' | 'paused' | 'canceled';
     readonly firstBilledAt?: number;
   } = {},
@@ -25,7 +26,8 @@ export async function insertTestSubscription(
       customer_id: `ctm_${userId.replace(/[^a-z0-9]/g, '')}`,
       status: options.status ?? 'active',
       plan: options.plan ?? 'ultra',
-      extra_pools: options.extraPools ?? 0,
+      extra_machines: options.extraMachines ?? 0,
+      extra_quarters: options.extraQuarters ?? 0,
       first_transaction_id: `txn_${userId.replace(/[^a-z0-9]/g, '')}`,
       first_plan: options.plan ?? 'ultra',
       first_billed_at: options.firstBilledAt ?? 0,

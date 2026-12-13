@@ -22,6 +22,7 @@ import {
   AuthSessionResponse,
   AuthStartResponse,
   BillingCheckoutBody,
+  BillingMachinesBody,
   BillingPlanBody,
   BillingPoolsBody,
   BillingResponse,
@@ -361,6 +362,7 @@ export const ApiModels = {
   BillingCheckoutBody,
   BrowserNoticeBody,
   BillingPlanBody,
+  BillingMachinesBody,
   BillingPoolsBody,
   BillingResponse,
   BillingUrlResponse,
@@ -430,7 +432,7 @@ export const ApiModels = {
     expiresAt: t.Integer({ minimum: 1 }),
     machineUsage: t.Object({
       used: BoundedCount(),
-      limit: t.Union([t.Integer({ minimum: 1 }), t.Null()]),
+      limit: t.Union([t.Integer({ minimum: 0 }), t.Null()]),
     }),
     canLink: t.Boolean(),
   }),
@@ -770,7 +772,7 @@ export const ApiModels = {
     expiresAt: t.Union([t.Integer({ minimum: 1 }), t.Null()]),
     machineUsage: t.Object({
       used: BoundedCount(),
-      limit: t.Union([t.Integer({ minimum: 1 }), t.Null()]),
+      limit: t.Union([t.Integer({ minimum: 0 }), t.Null()]),
     }),
   }),
   LogoutResponse: OkResponse,

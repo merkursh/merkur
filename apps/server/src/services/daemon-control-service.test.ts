@@ -597,11 +597,7 @@ describe('DaemonControlService', () => {
         pingIntervalMs: 2_000,
         silentAfterMs: 5_000,
         stunServers: ['stun.test:3478', 'stun.test:3479'],
-        stunTicket: 'ticket',
-        stunTicketSecret: 'secret',
-        stunTicketLifetimeMs: 4_000,
-        edgeAttachTicket: EDGE_TICKET,
-        edges: EDGES,
+        relay: RELAY,
         stagedRelease: null,
         telemetryEnabled: true,
       },
@@ -622,13 +618,64 @@ describe('DaemonControlService', () => {
         type: 'lease',
         version: 1,
         revocationGeneration: 7,
-        stunTicket: 'ticket',
-        stunTicketSecret: 'secret',
-        stunTicketLifetimeMs: 4_000,
-        edgeAttachTicket: EDGE_TICKET,
-        edges: EDGES,
+        relay: RELAY,
       },
     ]);
+  });
+
+  test('an account that may not use the service is sent no relay tickets', async () => {
+    const state = createCoordinationState();
+    const bus = createBrokerBus();
+    const coordination = createFakeCoordination('instance-a', state);
+    let mono = 0;
+    const service = createService(coordination, bus.redis, {
+      monotonicNow: () => mono,
+      access: () => Effect.succeed(new Set<string>()),
+    });
+    const socket = new TestSocket();
+    const handle = await registerHandle(service, socket);
+    expect(socket.messagesOfType('registered')[0]?.relay).toBeNull();
+    mono = DAEMON_CONTROL_LEASE_RENEWAL_MS;
+    handle.observePing();
+    await Effect.runPromise(service.livenessTick);
+    expect(socket.messagesOfType('lease')).toEqual([
+      { type: 'lease', version: 1, revocationGeneration: 7, relay: null },
+    ]);
+  });
+
+  test('a failed access read still renews the lease, restating the last access read', async () => {
+    const state = createCoordinationState();
+    const bus = createBrokerBus();
+    const coordination = createFakeCoordination('instance-a', state);
+    let mono = 0;
+    let readable = true;
+    let granted = true;
+    const service = createService(coordination, bus.redis, {
+      monotonicNow: () => mono,
+      access: (userIds) =>
+        Effect.suspend(() =>
+          readable
+            ? Effect.succeed(new Set(granted ? userIds : []))
+            : infrastructureError('test', 'read-access')(new Error('database down')),
+        ),
+    });
+    const socket = new TestSocket();
+    const handle = await registerHandle(service, socket);
+    const renew = async (at: number) => {
+      mono = at;
+      handle.observePing();
+      await Effect.runPromise(service.livenessTick);
+      return socket.messagesOfType('lease').at(-1)?.relay;
+    };
+    readable = false;
+    expect(await renew(DAEMON_CONTROL_LEASE_RENEWAL_MS)).toEqual(RELAY);
+    readable = true;
+    granted = false;
+    expect(await renew(2 * DAEMON_CONTROL_LEASE_RENEWAL_MS)).toBeNull();
+    readable = false;
+    granted = true;
+    expect(await renew(3 * DAEMON_CONTROL_LEASE_RENEWAL_MS)).toBeNull();
+    expect(socket.messagesOfType('lease')).toHaveLength(3);
   });
 
   test('failed renewal retries at its retry deadline and preserves presence', async () => {
@@ -699,7 +746,7 @@ describe('DaemonControlService', () => {
     handle.observePing();
     await Effect.runPromise(service.livenessTick);
     expect(socket.messagesOfType('lease')).toEqual([
-      expect.objectContaining({ type: 'lease', edges: EDGES }),
+      expect.objectContaining({ type: 'lease', relay: RELAY }),
     ]);
   });
 
@@ -1250,7 +1297,7 @@ describe('DaemonControlService', () => {
           });
           const devices = createDeviceService(
             db,
-            { tokenHmacSecret: 'secret', publicOrigin: 'https://merkur.example' },
+            { tokenHmacSecret: 'secret', publicOrigin: 'https://merkur.example', sellsPlans: true },
             Effect.void,
           );
           yield* Effect.promise(() =>
@@ -1739,10 +1786,14 @@ describe('DaemonControlService', () => {
             yield* Fiber.interrupt(request);
             const devices = createDeviceService(
               db,
-              { tokenHmacSecret: 'secret', publicOrigin: 'https://merkur.example' },
+              {
+                tokenHmacSecret: 'secret',
+                publicOrigin: 'https://merkur.example',
+                sellsPlans: true,
+              },
               Effect.void,
             );
-            expect(yield* devices.getDaemonSessionIdentity(USER_ID, DAEMON_ID)).toBeNull();
+            expect(yield* devices.getDaemonSessionIdentity(USER_ID, DAEMON_ID, 0)).toBeNull();
             yield* TestClock.adjust('1 second');
             if (registrationPending) {
               // The durable worker has published and retired every wake while registration
@@ -1796,10 +1847,11 @@ describe('DaemonControlService', () => {
             );
             // A successful flush returns only after the durable acknowledgement.
             yield* control.flushUserDelegationRevocations(USER_ID);
-            expect(yield* devices.getDaemonSessionIdentity(USER_ID, DAEMON_ID)).toEqual({
+            expect(yield* devices.getDaemonSessionIdentity(USER_ID, DAEMON_ID, 0)).toEqual({
               daemonIdentityPublicKey: 'identity',
               daemonIdentityP256PublicKey: 'p256',
               daemonBindingJson: '{}',
+              access: true,
             });
             expect(socket.closed).toEqual([]);
             expect(state.presence?.state).toBe('online');
@@ -3620,6 +3672,14 @@ const EDGES = [
     certHashes: [Buffer.alloc(32, 1).toString('base64'), Buffer.alloc(32, 2).toString('base64')],
   },
 ];
+/** The relay every test service gives an account that may use the service. */
+const RELAY = {
+  stunTicket: 'ticket',
+  stunTicketSecret: 'secret',
+  stunTicketLifetimeMs: 4_000,
+  edgeAttachTicket: EDGE_TICKET,
+  edges: EDGES,
+};
 /** A store holding nothing past this server's release, as a source run's does. */
 const TEST_RELEASE_STORE = {
   staged: Effect.succeed(null),
@@ -3720,6 +3780,7 @@ function createService(
       | 'telemetryEnabled'
       | 'secrets'
       | 'logger'
+      | 'access'
     >
   > = {},
 ) {
@@ -3742,6 +3803,7 @@ function createService(
       forBrowser: () => EDGE_TICKET,
     },
     edges: Effect.succeed(EDGES),
+    access: (userIds) => Effect.succeed(new Set(userIds)),
     ...overrides,
   });
 }

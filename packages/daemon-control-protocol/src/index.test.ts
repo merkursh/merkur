@@ -39,6 +39,17 @@ const EDGES = [
   },
 ];
 
+/** The relay a lease or registration gives an account that may use the service. */
+function relay(edges: typeof EDGES | []) {
+  return {
+    stunTicket: 'ticket',
+    stunTicketSecret: 'secret',
+    stunTicketLifetimeMs: 4_000,
+    edgeAttachTicket: 'A'.repeat(56),
+    edges,
+  };
+}
+
 const SESSION_OFFER = {
   userId: 'user-1',
   purpose: 'terminal',
@@ -139,11 +150,7 @@ describe('daemon control protocol v1', () => {
         2_000,
         5_000,
         ['stun.test:3478', 'stun.test:3479'],
-        'ticket',
-        'secret',
-        4_000,
-        'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-        EDGES,
+        relay(EDGES),
         null,
         true,
       ),
@@ -155,25 +162,14 @@ describe('daemon control protocol v1', () => {
         2_000,
         5_000,
         ['stun.test:3478'],
-        'ticket',
-        'secret',
-        4_000,
-        'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-        EDGES,
+        relay(EDGES),
         'v2.0.0',
         false,
       ),
       createDaemonControlReleaseStagedMessage('v2.1.0'),
       createDaemonControlTelemetryMessage(true),
       createDaemonControlTelemetryMessage(false),
-      createDaemonControlLeaseMessage(
-        3,
-        'ticket',
-        'secret',
-        4_000,
-        'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-        EDGES,
-      ),
+      createDaemonControlLeaseMessage(3, relay(EDGES)),
       createDaemonControlRevocationMessage(4),
       createDaemonControlSessionStartMessage(
         'command-1',
@@ -240,9 +236,11 @@ describe('daemon control protocol v1', () => {
   });
 
   test('accepts only distinct canonical edges with one or two distinct hashes', () => {
-    const lease = createDaemonControlLeaseMessage(3, 'ticket', 'secret', 4_000, 'A'.repeat(56), []);
+    const lease = createDaemonControlLeaseMessage(3, relay([]));
     expect(parseDaemonControlServerMessage(lease)).toEqual(lease);
     const [edge] = EDGES;
+    const relayed = lease.relay;
+    if (relayed === null) throw new Error('a lease with a relay');
     for (const edges of [
       [{ ...edge, edgeWtUrl: 'http://edge.example:4433/' }],
       [{ ...edge, certHashes: [] }],
@@ -255,27 +253,57 @@ describe('daemon control protocol v1', () => {
         edgeWtUrl: `https://edge-${index}.example:4433/`,
       })),
     ]) {
-      expect(parseDaemonControlServerMessage({ ...lease, edges })).toBeNull();
+      expect(
+        parseDaemonControlServerMessage({ ...lease, relay: { ...relayed, edges } }),
+      ).toBeNull();
     }
-    const { edges: _omitted, ...edgeless } = lease;
-    expect(parseDaemonControlServerMessage(edgeless)).toBeNull();
+    const { edges: _omitted, ...edgeless } = relayed;
+    expect(parseDaemonControlServerMessage({ ...lease, relay: edgeless })).toBeNull();
   });
 
   test('accepts only an edge attach ticket of the exact wire length', () => {
-    const lease = createDaemonControlLeaseMessage(
-      3,
-      'ticket',
-      'secret',
-      4_000,
-      'A'.repeat(56),
-      EDGES,
-    );
+    const lease = createDaemonControlLeaseMessage(3, relay(EDGES));
     expect(parseDaemonControlServerMessage(lease)).toEqual(lease);
+    const relayed = lease.relay;
+    if (relayed === null) throw new Error('a lease with a relay');
     for (const edgeAttachTicket of ['', 'A'.repeat(55), 'A'.repeat(57), `${'A'.repeat(55)}=`]) {
-      expect(parseDaemonControlServerMessage({ ...lease, edgeAttachTicket })).toBeNull();
+      expect(
+        parseDaemonControlServerMessage({ ...lease, relay: { ...relayed, edgeAttachTicket } }),
+      ).toBeNull();
     }
-    const { edgeAttachTicket: _omitted, ...unticketed } = lease;
-    expect(parseDaemonControlServerMessage(unticketed)).toBeNull();
+    const { edgeAttachTicket: _omitted, ...unticketed } = relayed;
+    expect(parseDaemonControlServerMessage({ ...lease, relay: unticketed })).toBeNull();
+  });
+
+  test('a lease or registration without a relay withdraws it, and a relay is exact', () => {
+    const lease = createDaemonControlLeaseMessage(3, null);
+    expect(parseDaemonControlServerMessage(JSON.stringify(lease))).toEqual(lease);
+    const registered = createDaemonControlRegisteredMessage(
+      'connection-1',
+      'presence-1',
+      1,
+      0,
+      2_000,
+      5_000,
+      ['stun.test:3478'],
+      null,
+      null,
+      true,
+    );
+    expect(parseDaemonControlServerMessage(JSON.stringify(registered))).toEqual(registered);
+    const { relay: _omitted, ...unstated } = lease;
+    expect(parseDaemonControlServerMessage(unstated)).toBeNull();
+    expect(
+      parseDaemonControlServerMessage({ ...lease, relay: { ...relay(EDGES), extra: true } }),
+    ).toBeNull();
+    for (const stunTicketLifetimeMs of [0, -1, 1.5, '4000']) {
+      expect(
+        parseDaemonControlServerMessage({
+          ...lease,
+          relay: { ...relay(EDGES), stunTicketLifetimeMs },
+        }),
+      ).toBeNull();
+    }
   });
 
   test('telemetry messages require one exact boolean', () => {
@@ -302,11 +330,7 @@ describe('daemon control protocol v1', () => {
       2_000,
       5_000,
       ['stun.test:3478', 'stun.test:3479'],
-      'ticket',
-      'secret',
-      4_000,
-      'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-      EDGES,
+      relay(EDGES),
       null,
       true,
     );

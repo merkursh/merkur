@@ -496,7 +496,8 @@ export interface DataplaneClient {
 
 /** The edge part of a control lease, as the dataplane takes it. */
 export interface DataplaneEdgeAdmission {
-  readonly ticket: string;
+  /** The edge attach ticket, or null while the account holds no admission. */
+  readonly ticket: string | null;
   readonly edges: readonly DaemonControlEdge[];
 }
 

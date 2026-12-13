@@ -20,7 +20,7 @@ import {
   Switch,
 } from 'solid-js';
 
-import { type BillingSource, createBilling, price } from '../app/billing';
+import { type BillingSource, buysExtras, createBilling, price } from '../app/billing';
 import {
   type BoxSnapshots,
   type BoxSnapshotsSource,
@@ -58,6 +58,7 @@ import { ariaBool } from '../lib/aria';
 import { rovingFocus } from '../lib/roving-focus';
 import { createSubmission, DONE, refused } from '../lib/submission';
 import { day, poolsText } from './BillingSettings';
+
 import {
   area,
   type Box,
@@ -83,6 +84,13 @@ import SnapshotSettings, {
   saveAnswer,
   snapshotNameNow,
 } from './SnapshotSettings';
+
+/** The rack's room, as its header says it. */
+function rackRoomText(pools: BillingResponse['pools']): string {
+  if (pools.total === null) return 'No pool limit';
+  if (pools.total === 0) return 'No room yet';
+  return poolsText(pools.used, pools.total);
+}
 
 const SHEET_TITLE: Readonly<Record<BoxesSheet, string>> = {
   subscriptions: 'Subscriptions',
@@ -140,29 +148,22 @@ const POOL_SHARE: Readonly<Record<BoxSize, string>> = {
   large: 'Two pools',
 };
 
-/**
- * What the free place takes: a size, any size (an operator account), a pool
- * more, or, once Pro's Mini box is made, the room Ultra adds.
- */
-type Room = BoxSize | 'any' | 'pool' | 'ultra';
+/** What the free place takes: a size, any size (an operator account), or room bought for it. */
+type Room = BoxSize | 'any' | 'more';
 
 interface RackLayout {
   readonly trays: readonly (Cell & { readonly added: boolean })[];
   readonly plates: readonly Placed<Box>[];
   readonly free: Cell & { readonly room: Room };
-  /** On Pro, the rest of the row beside a free Mini place: the room Ultra adds. */
-  readonly ultra: Cell | null;
 }
 
 /**
  * The rack and the first free place in it for a new box, which takes the rest
  * of its row that is the plan's own. A full rack shows the row a new box would
- * add, ringed in the accent, or on Pro, which buys no pools, the rest of the
- * row beside its Mini, which Ultra adds (beside a free Mini place too, as a
- * way to Ultra); an operator account's rack ends at its free place: the rest
- * of a part row, else a row.
+ * add, ringed in the accent; an operator account's rack ends at its free
+ * place: the rest of a part row, else a row.
  */
-function rackLayout(pools: number | null, boxes: readonly Box[], buysPools: boolean): RackLayout {
+function rackLayout(pools: number | null, boxes: readonly Box[]): RackLayout {
   const quarters = pools === null ? null : Math.round(POOL_COLUMNS * pools);
   const capacityFor = (filled: number): number =>
     quarters === null ? Math.floor(filled / POOL_COLUMNS) + 1 : Math.ceil(quarters / POOL_COLUMNS);
@@ -175,24 +176,10 @@ function rackLayout(pools: number | null, boxes: readonly Box[], buysPools: bool
   const next = { row: Math.floor(filled / POOL_COLUMNS), col, rows: 1 };
   if (free > 0) {
     const cols = Math.min(rest, free);
-    const ultra =
-      !buysPools && quarters !== null && cols < rest
-        ? { ...next, col: col + cols, cols: rest - cols }
-        : null;
     return {
-      trays: ultra === null ? recesses : [...recesses, { ...ultra, added: true }],
+      trays: recesses,
       plates,
       free: { ...next, cols, room: quarters === null ? 'any' : roomFor(free) },
-      ultra,
-    };
-  }
-  if (!buysPools && col > 0) {
-    const beside = { ...next, cols: rest };
-    return {
-      trays: [...recesses, { ...beside, added: true }],
-      plates,
-      free: { ...beside, room: 'ultra' },
-      ultra: null,
     };
   }
   const row = Math.max(capacity, Math.ceil(filled / POOL_COLUMNS));
@@ -200,8 +187,7 @@ function rackLayout(pools: number | null, boxes: readonly Box[], buysPools: bool
   return {
     trays: [...recesses, { ...added, added: true }],
     plates,
-    free: { ...added, room: buysPools ? 'pool' : 'ultra' },
-    ultra: null,
+    free: { ...added, room: 'more' },
   };
 }
 
@@ -260,7 +246,7 @@ const BoxesSettings: Component<Props> = (props) => {
     <Show when={billing.view()} fallback={<BoxesPending boxes={props.boxes} />}>
       {(view) => (
         <Switch>
-          <Match when={view().pools.total !== 0}>
+          <Match when={view().pools.total !== 0 || buysExtras(view())}>
             <BoxesView
               view={view()}
               sources={props}
@@ -293,7 +279,7 @@ const BoxesSettings: Component<Props> = (props) => {
  * shares come too; one without may be on Free, whose rack has nothing under it.
  */
 const BoxesPending: Component<{ readonly boxes: readonly Box[] }> = (props) => {
-  const layout = createMemo(() => rackLayout(null, props.boxes, true));
+  const layout = createMemo(() => rackLayout(null, props.boxes));
   return (
     <>
       <SkeletonSection label="Loading boxes">
@@ -419,7 +405,6 @@ const BoxesView: Component<{
         <h2 class="eyebrow px-[2px]">Boxes</h2>
         <Rack
           pools={props.view.pools}
-          buysPools={props.view.plan === 'ultra'}
           currency={props.view.currency}
           ends={props.view.cancelAt}
           boxes={ordered()}
@@ -428,7 +413,6 @@ const BoxesView: Component<{
           stateOf={stateOf}
           onOpen={openBox}
           onCreate={props.sources.onCreateBox}
-          onOpenBilling={props.sources.onOpenBilling}
         />
       </section>
       <section class="flex flex-col gap-[10px]">
@@ -519,8 +503,6 @@ const Standing: Component<{ readonly view: BillingResponse; onOpenBilling(): voi
  */
 const Rack: Component<{
   readonly pools: BillingResponse['pools'];
-  /** The plan buys pools beyond its own: Ultra. */
-  readonly buysPools: boolean;
   /** The currency the subscription is billed in, which an added pool is priced in. */
   readonly currency: string | null;
   /** When the plan ends, taking the boxes and their snapshots with it. */
@@ -531,11 +513,9 @@ const Rack: Component<{
   stateOf(box: Box): BoxState;
   onOpen(boxId: string): void;
   onCreate(): void;
-  /** Opens Billing, from the room beside Pro's free Mini place. */
-  onOpenBilling(): void;
 }> = (props) => {
   const steel = createSteel(() => ({ material: 'titanium', radius: 16 }));
-  const layout = createMemo(() => rackLayout(props.pools.total, props.boxes, props.buysPools));
+  const layout = createMemo(() => rackLayout(props.pools.total, props.boxes));
   const running = () => props.boxes.filter((box) => box.status === 'online').length;
   const roving = rovingFocus({ axis: 'grid', items: ITEM });
   let grid: HTMLDivElement | undefined;
@@ -554,11 +534,7 @@ const Rack: Component<{
     <div ref={steel.host} class="steel steel-titanium rounded-[16px] px-[10px] pt-[9px] pb-[10px]">
       <canvas ref={steel.canvas} class="steel-canvas" />
       <div class="flex items-baseline justify-between px-[6px] pb-[8px] font-mono text-[11px] tabular-nums steel-meta">
-        <span>
-          <Show when={props.pools.total} keyed fallback="No pool limit">
-            {(total) => poolsText(props.pools.used, total)}
-          </Show>
-        </span>
+        <span>{rackRoomText(props.pools)}</span>
         <span>
           {props.boxes.length === 0
             ? 'No boxes yet'
@@ -604,15 +580,6 @@ const Rack: Component<{
           currency={props.currency}
           onCreate={props.onCreate}
         />
-        <Show when={layout().ultra}>
-          {(cell) => (
-            <UltraSlot
-              cell={cell()}
-              currency={props.currency}
-              onOpenBilling={props.onOpenBilling}
-            />
-          )}
-        </Show>
       </div>
       <Show when={props.ends}>
         {(ends) => (
@@ -718,7 +685,7 @@ const Lamp: Component<{ readonly state: BoxState }> = (props) => (
 
 const PLUS_PATH = 'M8 3.5v9M3.5 8h9';
 
-/** The first free place in the rack, or the pool a new box would add: either starts a new box. */
+/** The first free place in the rack, or the room a new box would add: either starts a new box. */
 const FreeSlot: Component<{
   readonly cell: Cell & { readonly room: Room };
   readonly held: boolean;
@@ -731,10 +698,8 @@ const FreeSlot: Component<{
     switch (props.cell.room) {
       case 'any':
         return 'Any size';
-      case 'pool':
-        return `Adds a pool · ${price(MONTHLY_PRICE.pool, props.currency)} a month`;
-      case 'ultra':
-        return 'More room on Ultra';
+      case 'more':
+        return `Adds room · from ${price(MONTHLY_PRICE.quarter, props.currency)} a month`;
       case 'large':
         return 'Fits any size';
       case 'standard':
@@ -785,56 +750,6 @@ const FreeSlot: Component<{
           ref={truncatedTooltip(caption)}
           class={narrow() ? 'sr-only' : 'truncate text-[11.5px] steel-meta'}
         >
-          {caption()}
-        </span>
-      </span>
-    </button>
-  );
-};
-
-const ARROW_PATH = 'M5.5 10.5 10.5 5.5M6.5 5.5h4v4';
-
-/** Beside Pro's free Mini place, the rest of the row: the room Ultra adds, a press from Billing. */
-const UltraSlot: Component<{
-  readonly cell: Cell;
-  readonly currency: string | null;
-  onOpenBilling(): void;
-}> = (props) => {
-  const caption = () => `4× the room · ${price(MONTHLY_PRICE.ultra, props.currency)} a month`;
-  return (
-    <button
-      type="button"
-      data-roving-item
-      class="m-[5px] flex min-w-0 items-center gap-[10px] rounded-[9px] border border-solid border-transparent bg-transparent px-[11px] text-left tap-transparent transition-[background-color] duration-tint hover-gated:bg-[rgba(255,255,255,0.045)] active:bg-[rgba(255,255,255,0.08)] motion-reduce:transition-none"
-      style={area(props.cell)}
-      aria-label={`More room on Ultra, ${caption()}: open Billing`}
-      onClick={() => props.onOpenBilling()}
-    >
-      <span
-        aria-hidden="true"
-        class="grid h-[26px] w-[26px] shrink-0 place-items-center rounded-full border border-solid border-accentline text-accentink"
-      >
-        <svg
-          aria-hidden="true"
-          viewBox="0 0 16 16"
-          class="h-[13px] w-[13px]"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.7"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        >
-          <path d={ARROW_PATH} />
-        </svg>
-      </span>
-      <span class="flex min-w-0 flex-col gap-px">
-        <span
-          ref={truncatedTooltip(() => 'More room on Ultra')}
-          class="truncate text-[13.5px] font-medium steel-ink"
-        >
-          More room on Ultra
-        </span>
-        <span ref={truncatedTooltip(caption)} class="truncate text-[11.5px] steel-meta">
           {caption()}
         </span>
       </span>
@@ -1289,7 +1204,7 @@ const Profiles: Component<{ readonly secrets: SecretProfiles }> = (props) => {
   );
 };
 
-/** An account without pools: the rack one pool of Ultra gives, and the way to it. */
+/** An account without a paid plan: the rack Ultra's pool gives, and the way to a plan. */
 const Teaser: Component<{ onOpenBilling(): void }> = (props) => {
   const steel = createSteel(() => ({ material: 'graphite', radius: 16, dim: 0.9 }));
   return (
@@ -1315,7 +1230,7 @@ const Teaser: Component<{ onOpenBilling(): void }> = (props) => {
             class="m-0 grid place-items-center text-[12.5px] steel-meta"
             style={area({ row: 0, col: 0, rows: 1, cols: 2 })}
           >
-            A Mini box on Pro, all of it on Ultra
+            A Standard box, two Small or four Mini
           </p>
         </div>
       </div>
@@ -1325,14 +1240,14 @@ const Teaser: Component<{ onOpenBilling(): void }> = (props) => {
             <p class="pref-name">
               Boxes come with Pro and Ultra{' '}
               <span class="inline-block font-mono text-[12px] font-normal tabular-nums text-meta">
-                from {price(MONTHLY_PRICE.pro, null)} a month
+                from {price(MONTHLY_PRICE.quarter, null)} a month
               </span>
             </p>
             <p class="pref-sub">
               Sandboxes of ours that join your machines and run Claude Code and Codex on your own
-              plans. Pro holds one Mini box, enough to run an agent, and links {PLAN_MACHINES.pro}{' '}
-              machines; Ultra holds a Standard box or two Small ones, enough to build, and links{' '}
-              {PLAN_MACHINES.ultra}.
+              plans. A Mini box is a quarter pool, {price(MONTHLY_PRICE.quarter, null)} a month on
+              either plan. Ultra comes with a pool of {specOf('standard')}: a Standard box, two
+              Small or four Mini, and links {PLAN_MACHINES.ultra} machines.
             </p>
           </div>
           <button

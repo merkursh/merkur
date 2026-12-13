@@ -85,8 +85,11 @@ pub struct AdoptCmd {
 #[serde(deny_unknown_fields)]
 pub struct UpdateEdgeAdmissionCmd {
     /// Opaque, base64url; see `apps/edge/src/attach_ticket.rs`. The daemon never
-    /// checks its expiry: the edge does.
-    pub ticket: String,
+    /// checks its expiry: the edge does. None while the account may not use the
+    /// service: the lease then lists no edge either, and nothing is dialled.
+    /// The key is required: only an explicit null withdraws the admission.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub ticket: Option<String>,
     /// Every edge the server's registry holds, as the lease stated it.
     pub edges: Vec<EdgePinsCmd>,
 }
@@ -308,10 +311,15 @@ mod tests {
             r#"{"ticket":"t","edges":[{"url":"https://edge.example:4433","cert_hashes":["a","b"]}]}"#,
         )
         .expect("exact edge admission command");
-        assert_eq!(command.ticket, "t");
+        assert_eq!(command.ticket.as_deref(), Some("t"));
+        let withdrawn =
+            serde_json::from_str::<UpdateEdgeAdmissionCmd>(r#"{"ticket":null,"edges":[]}"#)
+                .expect("a withdrawn edge admission");
+        assert!(withdrawn.ticket.is_none() && withdrawn.edges.is_empty());
         assert_eq!(command.edges[0].url, "https://edge.example:4433");
         assert_eq!(command.edges[0].cert_hashes, ["a", "b"]);
         assert!(serde_json::from_str::<UpdateEdgeAdmissionCmd>(r#"{"ticket":"t"}"#).is_err());
+        assert!(serde_json::from_str::<UpdateEdgeAdmissionCmd>(r#"{"edges":[]}"#).is_err());
         assert!(
             serde_json::from_str::<UpdateEdgeAdmissionCmd>(
                 r#"{"ticket":"t","edges":[],"expiry":1}"#

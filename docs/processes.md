@@ -575,10 +575,10 @@ placement asks only hosts it has a request for, and the answer names the host th
 asked to create it and deleted once the host confirms the box gone, so a box is started, saved
 and destroyed on the one host that has it, and a box with no row is on no host. The write is
 also the pool check: it inserts nothing unless the box fits in what the account's plan holds
-(`PLAN_QUARTER_POOLS`: Pro's quarter pool, Ultra's one pool plus its extra pools; a Mini box
-takes a quarter pool, a Small half, a Large two; an operator account no limit), and the create answers
+(`PLAN_QUARTER_POOLS`: Ultra's one pool plus its extra pools, and nothing on Free or Pro; a Mini
+box takes a quarter pool, a Small half, a Large two; an operator account no limit), and the create answers
 `box_pools_required`. A new box goes to the open host with the
-most unreserved threads, as each reports them at that moment (`GET /capacity`; ties keep the
+most unreserved vCPUs, as each reports them at that moment (`GET /capacity`; ties keep the
 order hosts were added in), so boxes spread and each keeps room to burst. A host refuses with
 `box_capacity` before creating anything, and the next one is asked; when every host refuses, so
 does the create. A host that cannot report its room is not asked; when none can, or no host is
@@ -611,7 +611,7 @@ and keeps its name until its host confirms it gone. The server makes these calls
 An account's snapshots are rows in `box_snapshots`: name (unique per account), the size of the
 box they came from, and `bytes`, the stored stream's length as the host measured it at save,
 which the allowance sums (`SNAPSHOTS_PER_QUARTER_POOL` and `SNAPSHOT_BYTES_PER_QUARTER_POOL` per
-quarter pool of the account's plan; an operator account no limit). Saves are serialized per
+quarter pool the account holds, included in Ultra or bought; an operator account no limit). Saves are serialized per
 account, so two at once cannot both fit the same room, and a save reserves its row before it
 asks the host, counted at the whole room offered: a save that fails, is abandoned or outlives the
 process turns its reservation into a queued deletion, so the host never keeps a snapshot no
@@ -726,8 +726,11 @@ event stream, and a browser showing the plan reads it again, as it does each tim
 opens. A checkout opens in a tab of its own on the website's `/pay` page, which reads Paddle.js's
 public token from `GET /api/billing/paddle` and, once the checkout is paid, closes that tab
 (`#tab` in its address) or loads the app in its place (`#app`, when no tab could be opened).
-Without the Paddle variables every account is on the free plan and only an operator account
-creates boxes.
+A new account starts a seven-day trial with three machines and no box room, and needs no card;
+once it ends without a plan, the account opens no session and links no machine (`docs/security.md`,
+Billing, Access). The billing maintenance loop revokes the sessions of each account that lost
+access. Without the Paddle variables the server sells no plans: the trial never ends, and only an
+operator account creates boxes.
 
 Starting or unlinking a box requires its box ID to identify exactly one linked daemon globally;
 sharing that ID within or across accounts makes it unsafe for either account to act on.

@@ -50,6 +50,33 @@ export interface DaemonControlRegisteredMessage {
    * party holding the key that mints it. The daemon never learns that key.
    */
   readonly stunServers: readonly string[];
+  /**
+   * What admits this daemon to the deployment's STUN responders and edges, or
+   * null while its account may not use the service (a trial ended without a
+   * plan): it then holds no ticket either accepts, and lists no edge, so its
+   * standbys close and its tunnels cannot be dialled. Replaced by every `lease`.
+   */
+  readonly relay: DaemonControlRelay | null;
+  /**
+   * The next release, when the server's release store already holds it: the daemon
+   * downloads and verifies it now, so the cutover only swaps binaries. See
+   * `DaemonControlReleaseStagedMessage`.
+   */
+  readonly stagedRelease: string | null;
+}
+
+/**
+ * One registered edge: the URL its attachments dial, and the SHA-256 hashes of
+ * the certificate it serves and the one it serves next.
+ */
+export interface DaemonControlEdge {
+  readonly edgeWtUrl: string;
+  readonly certHashes: readonly string[];
+}
+
+/** A daemon's short-lived admission to STUN and the edges, as each lease renews it. */
+export interface DaemonControlRelay {
+  /** The STUN ticket, carried verbatim in USERNAME. */
   readonly stunTicket: string;
   /**
    * The per-ticket message-integrity key, base64url.
@@ -73,35 +100,19 @@ export interface DaemonControlRegisteredMessage {
   /**
    * The edge attach ticket this daemon presents on every edge dial, base64url.
    *
-   * Bound to this daemon's id and short-lived; a replacement rides every
-   * `lease`. The daemon never checks its expiry: an edge does, and a daemon
-   * whose control connection has been down for a ticket's lifetime is exactly
-   * the daemon the edge should refuse.
+   * Bound to this daemon's id and short-lived. The daemon never checks its
+   * expiry: an edge does, and a daemon whose control connection has been down
+   * for a ticket's lifetime is exactly the daemon the edge should refuse.
    */
   readonly edgeAttachTicket: string;
   /**
-   * Every edge the registry holds, as its registration states it now; the
-   * statement rides every `lease` too. A dial pins its edge's newest hashes, so
-   * a tunnel redialled after any number of certificate rotations reaches it,
-   * and a restarted dataplane states its incarnation to each edge, which
-   * retires every session its predecessor left there.
+   * Every edge the registry holds, as its registration states it now. A dial
+   * pins its edge's newest hashes, so a tunnel redialled after any number of
+   * certificate rotations reaches it, and a restarted dataplane states its
+   * incarnation to each edge, which retires every session its predecessor left
+   * there.
    */
   readonly edges: readonly DaemonControlEdge[];
-  /**
-   * The next release, when the server's release store already holds it: the daemon
-   * downloads and verifies it now, so the cutover only swaps binaries. See
-   * `DaemonControlReleaseStagedMessage`.
-   */
-  readonly stagedRelease: string | null;
-}
-
-/**
- * One registered edge: the URL its attachments dial, and the SHA-256 hashes of
- * the certificate it serves and the one it serves next.
- */
-export interface DaemonControlEdge {
-  readonly edgeWtUrl: string;
-  readonly certHashes: readonly string[];
 }
 
 /**
@@ -118,14 +129,8 @@ export interface DaemonControlLeaseMessage {
   readonly type: 'lease';
   readonly version: typeof DAEMON_CONTROL_PROTOCOL_VERSION;
   readonly revocationGeneration: number;
-  readonly stunTicket: string;
-  readonly stunTicketSecret: string;
-  /** See `DaemonControlRegisteredMessage.stunTicketLifetimeMs`. */
-  readonly stunTicketLifetimeMs: number;
-  /** See `DaemonControlRegisteredMessage.edgeAttachTicket`. */
-  readonly edgeAttachTicket: string;
-  /** See `DaemonControlRegisteredMessage.edges`. */
-  readonly edges: readonly DaemonControlEdge[];
+  /** See `DaemonControlRegisteredMessage.relay`. */
+  readonly relay: DaemonControlRelay | null;
 }
 
 /**
@@ -403,21 +408,15 @@ const REGISTERED_KEYS = [
   'pingIntervalMs',
   'silentAfterMs',
   'stunServers',
-  'stunTicket',
-  'stunTicketSecret',
-  'stunTicketLifetimeMs',
-  'edgeAttachTicket',
-  'edges',
+  'relay',
   'stagedRelease',
   'telemetryEnabled',
 ] as const;
 const TELEMETRY_KEYS = ['type', 'version', 'enabled'] as const;
 const RELEASE_STAGED_KEYS = ['type', 'version', 'release'] as const;
 const RELEASE_TAG_PATTERN = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
-const LEASE_KEYS = [
-  'type',
-  'version',
-  'revocationGeneration',
+const LEASE_KEYS = ['type', 'version', 'revocationGeneration', 'relay'] as const;
+const RELAY_KEYS = [
   'stunTicket',
   'stunTicketSecret',
   'stunTicketLifetimeMs',
@@ -666,11 +665,7 @@ export function createDaemonControlRegisteredMessage(
   pingIntervalMs: number,
   silentAfterMs: number,
   stunServers: readonly string[],
-  stunTicket: string,
-  stunTicketSecret: string,
-  stunTicketLifetimeMs: number,
-  edgeAttachTicket: string,
-  edges: readonly DaemonControlEdge[],
+  relay: DaemonControlRelay | null,
   stagedRelease: string | null,
   telemetryEnabled: boolean,
 ): DaemonControlRegisteredMessage {
@@ -684,11 +679,7 @@ export function createDaemonControlRegisteredMessage(
     pingIntervalMs,
     silentAfterMs,
     stunServers,
-    stunTicket,
-    stunTicketSecret,
-    stunTicketLifetimeMs,
-    edgeAttachTicket,
-    edges,
+    relay,
     stagedRelease,
     telemetryEnabled,
   };
@@ -708,22 +699,9 @@ export function createDaemonControlReleaseStagedMessage(
 
 export function createDaemonControlLeaseMessage(
   revocationGeneration: number,
-  stunTicket: string,
-  stunTicketSecret: string,
-  stunTicketLifetimeMs: number,
-  edgeAttachTicket: string,
-  edges: readonly DaemonControlEdge[],
+  relay: DaemonControlRelay | null,
 ): DaemonControlLeaseMessage {
-  return {
-    type: 'lease',
-    version: DAEMON_CONTROL_PROTOCOL_VERSION,
-    revocationGeneration,
-    stunTicket,
-    stunTicketSecret,
-    stunTicketLifetimeMs,
-    edgeAttachTicket,
-    edges,
-  };
+  return { type: 'lease', version: DAEMON_CONTROL_PROTOCOL_VERSION, revocationGeneration, relay };
 }
 
 export function createDaemonControlRevocationMessage(
@@ -954,11 +932,7 @@ function parseRegistered(value: Record<string, unknown>): DaemonControlRegistere
   const pingIntervalMs = readPositiveSafeInteger(value.pingIntervalMs);
   const silentAfterMs = readPositiveSafeInteger(value.silentAfterMs);
   const stunServers = readStunServers(value.stunServers);
-  const stunTicket = readStunTicket(value.stunTicket);
-  const stunTicketSecret = readStunTicket(value.stunTicketSecret);
-  const stunTicketLifetimeMs = readPositiveSafeInteger(value.stunTicketLifetimeMs);
-  const edgeAttachTicket = readEdgeAttachTicket(value.edgeAttachTicket);
-  const edges = readEdges(value.edges);
+  const relay = value.relay;
   const stagedRelease =
     value.stagedRelease === null ? null : readReleaseTag(readIdentifier(value.stagedRelease));
   if (
@@ -971,11 +945,7 @@ function parseRegistered(value: Record<string, unknown>): DaemonControlRegistere
     pingIntervalMs === null ||
     silentAfterMs === null ||
     stunServers === null ||
-    stunTicket === null ||
-    stunTicketSecret === null ||
-    stunTicketLifetimeMs === null ||
-    edgeAttachTicket === null ||
-    edges === null ||
+    !isRelay(relay) ||
     // A silence window no longer than the ping interval would report every
     // daemon silent between two consecutive frames.
     silentAfterMs <= pingIntervalMs
@@ -992,11 +962,7 @@ function parseRegistered(value: Record<string, unknown>): DaemonControlRegistere
     pingIntervalMs,
     silentAfterMs,
     stunServers,
-    stunTicket,
-    stunTicketSecret,
-    stunTicketLifetimeMs,
-    edgeAttachTicket,
-    edges,
+    relay,
     stagedRelease,
     telemetryEnabled: value.telemetryEnabled,
   };
@@ -1012,28 +978,24 @@ function parseLease(value: Record<string, unknown>): DaemonControlLeaseMessage |
     return null;
   }
   const revocationGeneration = readNonNegativeSafeInteger(value.revocationGeneration);
-  const stunTicket = readStunTicket(value.stunTicket);
-  const stunTicketSecret = readStunTicket(value.stunTicketSecret);
-  const stunTicketLifetimeMs = readPositiveSafeInteger(value.stunTicketLifetimeMs);
-  const edgeAttachTicket = readEdgeAttachTicket(value.edgeAttachTicket);
-  const edges = readEdges(value.edges);
-  return revocationGeneration === null ||
-    stunTicket === null ||
-    stunTicketSecret === null ||
-    stunTicketLifetimeMs === null ||
-    edgeAttachTicket === null ||
-    edges === null
+  const relay = value.relay;
+  return revocationGeneration === null || !isRelay(relay)
     ? null
-    : {
-        type: 'lease',
-        version: DAEMON_CONTROL_PROTOCOL_VERSION,
-        revocationGeneration,
-        stunTicket,
-        stunTicketSecret,
-        stunTicketLifetimeMs,
-        edgeAttachTicket,
-        edges,
-      };
+    : { type: 'lease', version: DAEMON_CONTROL_PROTOCOL_VERSION, revocationGeneration, relay };
+}
+
+/** A relay admission with exactly its fields, each well formed, or null for none. */
+function isRelay(value: unknown): value is DaemonControlRelay | null {
+  return (
+    value === null ||
+    (isRecord(value) &&
+      hasExactKeys(value, RELAY_KEYS) &&
+      readStunTicket(value.stunTicket) !== null &&
+      readStunTicket(value.stunTicketSecret) !== null &&
+      readPositiveSafeInteger(value.stunTicketLifetimeMs) !== null &&
+      readEdgeAttachTicket(value.edgeAttachTicket) !== null &&
+      readEdges(value.edges) !== null)
+  );
 }
 
 /** Distinct canonical edge URLs, each with one or two distinct hashes. */

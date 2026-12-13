@@ -107,6 +107,8 @@ function buildApp(input: {
   readonly control?: DaemonControlService;
   readonly sessionIssuance?: SessionIssuanceService;
   readonly daemonIdentityPublicKey?: string | null;
+  /** Whether the account may use the service now (`accessSql`). */
+  readonly access?: boolean;
 }) {
   return sessionRoutesPlugin({
     runServerProgram: makeRunServerProgram(
@@ -124,6 +126,8 @@ function buildApp(input: {
         input.daemonIdentityPublicKey === undefined
           ? DAEMON_IDENTITY_PUBLIC_KEY
           : input.daemonIdentityPublicKey,
+        undefined,
+        input.access ?? true,
       ),
     ),
     authorizeRequest: () =>
@@ -452,6 +456,22 @@ describe('session-routes /sessions/request edge fields', () => {
     expect(response.status).toBe(400);
     expect(await response.json()).toEqual({ error: 'daemon not connected' });
     expect(supersedeCalls).toBe(0);
+  });
+
+  test('refuses an account without a trial or plan before any edge or daemon is asked', async () => {
+    const sentDaemonMessages: SentDaemonMessage[] = [];
+    const app = buildApp({
+      config: createFakeConfig(),
+      coordination: createFakeCoordination({}),
+      sentDaemonMessages,
+      access: false,
+    });
+
+    const response = await requestSession(app);
+
+    expect(response.status).toBe(402);
+    expect(await response.json()).toEqual({ error: 'plan_required' });
+    expect(sentDaemonMessages).toEqual([]);
   });
 
   test('returns 503 when no edge is registered', async () => {

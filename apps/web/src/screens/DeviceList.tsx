@@ -1370,13 +1370,12 @@ const DeviceList: Component<Props> = (props) => {
       <Show when={props.machineUsage}>
         {(usage) => (
           <div class="shrink-0 px-3 py-2 text-[11px] text-meta" role="status" data-machine-usage>
-            {usage().limit === null
-              ? `${usage().used} machines · Unlimited`
-              : `${usage().used} / ${usage().limit} machine slots used`}
+            {machineUsageText(usage())}
           </div>
         )}
       </Show>
       <AddMachineFooter
+        planless={props.machineUsage?.limit === 0}
         copyState={copyState()}
         hasDevices={props.devices.length > 0}
         linkCommand={props.linkCommand}
@@ -1404,11 +1403,20 @@ function deviceKey(device: Device): string {
  * standing as a panel of its own. It opens itself when there are no machines,
  * because then it is not a secondary action, it is the only one.
  */
+/** The account's machine count against its plan's slots, as the list's foot says it. */
+function machineUsageText(usage: MachineUsage): string {
+  if (usage.limit === null) return `${usage.used} machines · Unlimited`;
+  if (usage.limit === 0) return `${usage.used} machines · No trial or plan`;
+  return `${usage.used} / ${usage.limit} machine slots used`;
+}
+
 const AddMachineFooter: Component<{
   readonly copyState: 'idle' | 'command' | 'error';
   readonly hasDevices: boolean;
   readonly linkCommand: string;
   readonly linkCommandStatus: LinkCommandStatus;
+  /** The account has no trial or plan left, so it links nothing (`machineUsage.limit` 0). */
+  readonly planless: boolean;
   onApprove(): void;
   onCopyCommand(): void;
   onRefresh(): void;
@@ -1629,8 +1637,9 @@ const AddMachineFooter: Component<{
           when={props.linkCommandStatus !== 'limited'}
           fallback={
             <p id="link-command-limited" class="text-[12px] leading-[1.5] text-meta" role="status">
-              Machine limit reached. Unlink a machine from its menu to add another. Hosted boxes do
-              not count toward this limit.
+              {props.planless
+                ? 'Your trial has ended. Choose a plan in Settings, Billing to link machines and open sessions again.'
+                : 'Machine limit reached. Unlink a machine from its menu, or add room for one in Settings, Billing. Hosted boxes do not count toward this limit.'}
             </p>
           }
         >

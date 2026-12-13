@@ -22,7 +22,7 @@ import { ServerConfigService } from '../config';
 import { DatabaseService } from '../db/client';
 import { tryDatabaseTransactionPromise, withDatabaseTransaction } from '../db/transaction';
 import type { DatabaseSchema } from '../db/types';
-import { machineLimitSql } from './entitlement';
+import { machineLimitSql, trialMoment } from './entitlement';
 import { type InfrastructureError, infrastructureError } from './errors';
 import { KeyServiceTag } from './key-service';
 import { machineCountSql, readMachineUsage } from './machine-usage';
@@ -133,6 +133,7 @@ export const DaemonLinkClaimServiceLive = Layer.effect(
         publicOrigin: config.publicOrigin,
         tokenHmacSecret: Redacted.value(config.tokenHmacSecret),
         sessionTokenVerifyKey: keys.publicKeys.sessionCapability,
+        sellsPlans: config.billing !== undefined,
       },
       (yield* NotificationOutboxServiceTag).wake,
     );
@@ -143,6 +144,8 @@ interface DaemonLinkClaimConfig {
   readonly publicOrigin: string;
   readonly tokenHmacSecret: string;
   readonly sessionTokenVerifyKey: string;
+  /** Whether this server sells plans; one that does not ends no trial (`TrialMoment`). */
+  readonly sellsPlans: boolean;
 }
 
 export function createDaemonLinkClaimService(
@@ -171,7 +174,12 @@ export function createDaemonLinkClaimService(
               if (token === undefined) throw claimError('link_token_invalid');
               if (token.used_at !== null) throw claimError('link_token_consumed');
               if (token.expires_at <= now) throw claimError('link_token_expired');
-              const { machineUsage } = await readMachineUsage(trx, token.user_id, now);
+              const { machineUsage } = await readMachineUsage(
+                trx,
+                token.user_id,
+                now,
+                trialMoment(config.sellsPlans, now),
+              );
               const existing = await trx
                 .selectFrom('daemons')
                 .select('id')
@@ -306,7 +314,8 @@ export function createDaemonLinkClaimService(
                       SELECT 1 FROM daemons
                       WHERE daemons.id = ${claim.daemonId} AND daemons.user_id = ${userId}
                     )
-                    OR ${machineCountSql(userId, now)} < ${machineLimitSql(userId)}
+                    OR ${machineCountSql(userId, now)}
+                      < ${machineLimitSql(userId, trialMoment(config.sellsPlans, now))}
                   )`,
                 )
                 .executeTakeFirst();

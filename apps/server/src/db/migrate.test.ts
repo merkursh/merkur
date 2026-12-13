@@ -117,7 +117,6 @@ describe('schema migration', () => {
         'customer_id',
         'status',
         'plan',
-        'extra_pools',
         'first_transaction_id',
         'first_plan',
         'first_billed_at',
@@ -131,6 +130,8 @@ describe('schema migration', () => {
         'pool_use',
         'pool_use_at',
         'currency',
+        'extra_machines',
+        'extra_quarters',
       ]);
       expect(await tableColumns(db, 'box_hosts')).toEqual([
         'id',
@@ -193,6 +194,7 @@ describe('schema migration', () => {
         'retrieval_ends_at',
         'switch_completed_at',
         'erasure_confirmed_at',
+        'access_ended_at',
       ]);
       expect(await tableColumns(db, 'daemons')).toContain('identity_seal_backend');
       for (const table of ['link_tokens', 'daemon_link_claims', 'daemons']) {

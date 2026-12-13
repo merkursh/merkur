@@ -135,7 +135,7 @@ describe('database retention', () => {
       customer_id: `ctm_${userId}`,
       status: 'past_due',
       plan: 'ultra',
-      extra_pools: 0,
+      extra_quarters: 0,
       first_plan: 'ultra',
       first_transaction_id: `txn_${userId}`,
       paddle_updated_at: YEAR_AGO,

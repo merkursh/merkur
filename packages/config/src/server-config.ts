@@ -230,7 +230,12 @@ export interface PaddleConfig {
   readonly webhookSecret: Redacted.Redacted<string>;
   /** Public: Paddle.js on the website's checkout page initializes with it. */
   readonly clientToken: string;
-  readonly prices: { readonly pro: string; readonly ultra: string; readonly pool: string };
+  readonly prices: {
+    readonly pro: string;
+    readonly ultra: string;
+    readonly machine: string;
+    readonly quarter: string;
+  };
   /**
    * The page Paddle sends a checkout to: the website's `/pay`, which loads
    * Paddle.js. Never the app's origin, which holds account keys a third-party
@@ -341,7 +346,8 @@ export const ServerConfigLive = Layer.effect(
         clientToken: Option.getOrUndefined(yield* serverEnvironment.PADDLE_CLIENT_TOKEN.config),
         pro: Option.getOrUndefined(yield* serverEnvironment.PADDLE_PRICE_PRO.config),
         ultra: Option.getOrUndefined(yield* serverEnvironment.PADDLE_PRICE_ULTRA.config),
-        pool: Option.getOrUndefined(yield* serverEnvironment.PADDLE_PRICE_POOL.config),
+        machine: Option.getOrUndefined(yield* serverEnvironment.PADDLE_PRICE_MACHINE.config),
+        quarter: Option.getOrUndefined(yield* serverEnvironment.PADDLE_PRICE_QUARTER.config),
       },
       website,
     );
@@ -551,7 +557,8 @@ function buildPaddleConfig(
     readonly clientToken: string | undefined;
     readonly pro: string | undefined;
     readonly ultra: string | undefined;
-    readonly pool: string | undefined;
+    readonly machine: string | undefined;
+    readonly quarter: string | undefined;
   },
   website: WebsiteConfig | undefined,
 ): Effect.Effect<PaddleConfig | undefined, ServerConfigError> {
@@ -561,24 +568,26 @@ function buildPaddleConfig(
     ['PADDLE_CLIENT_TOKEN', fields.clientToken],
     ['PADDLE_PRICE_PRO', fields.pro],
     ['PADDLE_PRICE_ULTRA', fields.ultra],
-    ['PADDLE_PRICE_POOL', fields.pool],
+    ['PADDLE_PRICE_MACHINE', fields.machine],
+    ['PADDLE_PRICE_QUARTER', fields.quarter],
   ] as const;
   const missing = group.filter(([, value]) => value === undefined);
   if (missing.length === group.length) return Effect.succeed(undefined);
   const fail = (field: string, message: string) =>
     Effect.fail(new ServerConfigError({ field, message }));
-  const { apiKey, webhookSecret, clientToken, pro, ultra, pool } = fields;
+  const { apiKey, webhookSecret, clientToken, pro, ultra, machine, quarter } = fields;
   if (
     apiKey === undefined ||
     webhookSecret === undefined ||
     clientToken === undefined ||
     pro === undefined ||
     ultra === undefined ||
-    pool === undefined
+    machine === undefined ||
+    quarter === undefined
   ) {
     return fail(
       missing[0]?.[0] ?? 'PADDLE_API_KEY',
-      'Billing requires PADDLE_API_KEY, PADDLE_WEBHOOK_SECRET, PADDLE_CLIENT_TOKEN, PADDLE_PRICE_PRO, PADDLE_PRICE_ULTRA and PADDLE_PRICE_POOL together',
+      'Billing requires PADDLE_API_KEY, PADDLE_WEBHOOK_SECRET, PADDLE_CLIENT_TOKEN, PADDLE_PRICE_PRO, PADDLE_PRICE_ULTRA, PADDLE_PRICE_MACHINE and PADDLE_PRICE_QUARTER together',
     );
   }
   const environment = paddleKeyEnvironment(apiKey);
@@ -607,14 +616,15 @@ function buildPaddleConfig(
   for (const [field, price] of [
     ['PADDLE_PRICE_PRO', pro],
     ['PADDLE_PRICE_ULTRA', ultra],
-    ['PADDLE_PRICE_POOL', pool],
+    ['PADDLE_PRICE_MACHINE', machine],
+    ['PADDLE_PRICE_QUARTER', quarter],
   ] as const) {
     if (!PADDLE_PRICE_ID.test(price)) return fail(field, `${field} must be a Paddle price id`);
   }
-  if (new Set([pro, ultra, pool]).size !== 3) {
+  if (new Set([pro, ultra, machine, quarter]).size !== 4) {
     return fail(
-      'PADDLE_PRICE_POOL',
-      'PADDLE_PRICE_PRO, PADDLE_PRICE_ULTRA and PADDLE_PRICE_POOL must differ',
+      'PADDLE_PRICE_QUARTER',
+      'PADDLE_PRICE_PRO, PADDLE_PRICE_ULTRA, PADDLE_PRICE_MACHINE and PADDLE_PRICE_QUARTER must differ',
     );
   }
   if (website === undefined) {
@@ -629,7 +639,7 @@ function buildPaddleConfig(
     apiKey: Redacted.make(apiKey),
     webhookSecret: Redacted.make(webhookSecret),
     clientToken,
-    prices: { pro, ultra, pool },
+    prices: { pro, ultra, machine, quarter },
     checkoutUrl: `${website.origin}/pay`,
   });
 }

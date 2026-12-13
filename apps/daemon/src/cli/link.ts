@@ -359,7 +359,10 @@ function runLinkClaim(input: RunLinkClaimInput): Effect.Effect<number, Error> {
     });
     if (!created.canLink) {
       input.logger.error('daemon_link_machine_limit_reached', {
-        message: `Machine limit reached (${used} / ${limit}). Unlink a machine at ${input.serverOrigin}, then copy and run a new link command.`,
+        message:
+          limit === 0
+            ? `This account has no trial or plan. Choose a plan at ${input.serverOrigin} under Settings, Billing, then copy and run a new link command.`
+            : `Machine limit reached (${used} / ${limit}). Unlink a machine or add one under Settings, Billing at ${input.serverOrigin}, then copy and run a new link command.`,
       });
       return 1;
     }

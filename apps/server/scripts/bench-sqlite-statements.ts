@@ -249,7 +249,11 @@ async function buildWorkloads(): Promise<Workload[]> {
     vapidJwt: noKeyd,
   };
   const auth = createAuthService(db, fakeRedis, keys, authConfig, Effect.void);
-  const deviceConfig = { tokenHmacSecret: 'bench-hmac', publicOrigin: 'https://merkur.test' };
+  const deviceConfig = {
+    tokenHmacSecret: 'bench-hmac',
+    publicOrigin: 'https://merkur.test',
+    sellsPlans: true,
+  };
   const devices = createDeviceService(db, deviceConfig, Effect.void);
   const clock = steppingClock();
   const token = await createAccessToken(USER_ID, DELEGATION_ID, FAR_FUTURE_MS, ACCESS_TOKEN_CONFIG);

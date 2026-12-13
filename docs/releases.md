@@ -591,11 +591,11 @@ key's prefix.
 3. Under Notifications, add a destination at `https://app.merkur.sh/api/paddle/webhook` for
    the `subscription.*`, `transaction.paid`, `transaction.completed`, `adjustment.created` and
    `adjustment.updated` events. Leave the
-   customer portal's plan changes off: the Billing tab changes plans and pools, because only it
-   checks the account's boxes still fit.
+   customer portal's plan changes off: the Billing tab changes plans, machines and pools, because
+   only it checks the account's machines and boxes still fit.
 4. In `/etc/merkur/server.env`, set `PADDLE_API_KEY` (an API key with transaction, subscription,
    customer-portal and adjustment write access), `PADDLE_WEBHOOK_SECRET` (the destination's
-   secret key), `PADDLE_CLIENT_TOKEN` and the three `PADDLE_PRICE_*` ids. `SITE_ORIGIN` must be
+   secret key), `PADDLE_CLIENT_TOKEN` and the four `PADDLE_PRICE_*` ids. `SITE_ORIGIN` must be
    set too. The API key and the webhook secret also go in the Keychain, as every server secret
    does.
 5. Restart the server. Settings → Billing shows the plans; a sandbox checkout takes Paddle's

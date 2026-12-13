@@ -1,7 +1,7 @@
 import type { MachineUsage } from '@merkur/shared';
 import { type Kysely, sql, type Transaction } from 'kysely';
 import type { DatabaseSchema } from '../db/types';
-import { machineLimitSql } from './entitlement';
+import { machineLimitSql, type TrialMoment } from './entitlement';
 
 /** Linked machines and live approved reservations share the same capacity. */
 export function machineCountSql(userId: string, now: number) {
@@ -23,13 +23,14 @@ export async function readMachineUsage(
   db: Kysely<DatabaseSchema> | Transaction<DatabaseSchema>,
   userId: string,
   now: number,
+  trial: TrialMoment,
 ): Promise<{ machineUsage: MachineUsage; reservationExpiresAt: number | null }> {
   const row = await db
     .selectFrom('users')
     .select([
       'privileged_at',
       machineCountSql(userId, now).as('used'),
-      machineLimitSql(userId).as('limit'),
+      machineLimitSql(userId, trial).as('limit'),
       sql<number | null>`(SELECT min(expires_at) FROM daemon_link_claims
         WHERE user_id = ${userId} AND state = 'approved' AND box_id IS NULL
           AND expires_at > ${now})`.as('reservationExpiresAt'),

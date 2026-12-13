@@ -20,7 +20,15 @@ import {
   Switch,
 } from 'solid-js';
 
-import { type Billing, type BillingSource, createBilling, poolsToAdd, price } from '../app/billing';
+import {
+  type Billing,
+  type BillingSource,
+  buysExtras,
+  createBilling,
+  price,
+  quartersText,
+  quartersToAdd,
+} from '../app/billing';
 import { type BoxSnapshotsSource, createBoxSnapshots } from '../app/box-snapshots';
 import {
   type ConnectionsSource,
@@ -43,17 +51,15 @@ import { area, type Box, inRackOrder, laidOut, narrowedToQuarters, POOL_COLUMNS 
 /**
  * Creates a box, which becomes its own machine in the device list.
  *
- * A box takes room in the account's pools: Pro holds one Mini box, Ultra's
- * pool more, and only Ultra buys pools beyond its own. On Free, or on a Pro
- * whose Mini box is made, the dialog says so and points at the
- * plans instead of the form; on Pro the sizes it has no room for say they
- * need Ultra. The
- * plan is null while its answer is on its way; the form is up from the first
- * frame, read-only and saying it is checking, rather than a smaller notice the
- * form then replaced at a different size. Under the sizes a small titanium rack
+ * A box takes room in the account's pools, which Pro and Ultra buy a quarter
+ * pool at a time (Ultra comes with one pool). In the trial or without a plan
+ * the dialog says so and points at the plans instead of the form. The plan is
+ * null while its answer is on its way; the form is up from the first frame,
+ * read-only and saying it is checking, rather than a smaller notice the form
+ * then replaced at a different size. Under the sizes a small titanium rack
  * shows the account's boxes and where the new one goes; a box bigger than the
- * room left adds the pools it needs, ringed in the rack and priced on the
- * button that buys them.
+ * room left adds the quarter pools it needs, ringed in the rack and priced on
+ * the button that buys them.
  *
  * The password is required because a box runs its own Merkur daemon, and a
  * daemon can only be authorized by the user root key — which is derived from
@@ -105,24 +111,22 @@ const BOX_NAME_ERROR = 'Use 1-63 characters of a-z, 0-9 or -, starting with a le
 const PASSWORD_REQUIRED_ERROR = 'Enter your Merkur password.';
 const CREATE_FAILED_ERROR =
   'Could not create the box. The name may be taken, the host at capacity, or the password wrong.';
-const POOLS_REFUSED_ERROR = 'The payment for the pools did not go through, so no box was made.';
-const POOLS_FAILED_ERROR = 'Could not add the pools. Nothing was charged; try again.';
-const NEEDS_ULTRA_ERROR = 'Pro holds one Mini box. This snapshot needs the room of Ultra.';
+const POOLS_REFUSED_ERROR = 'The payment for the room did not go through, so no box was made.';
+const POOLS_FAILED_ERROR = 'Could not add the room. Nothing was charged; try again.';
 
 const FITS = 'Fits in the room your plan has.';
 const NO_LIMIT = 'This account has no pool limit.';
 const BILLED_NOW = 'a month incl. VAT, charged now for what is left of this billing period.';
 /** The cost line's longest sentences, whose height it keeps whichever one it says. */
 const COST_RESERVE = [
-  ...[1, 2].map(
+  ...[3, 8].map(
     (count) =>
-      `Needs ${morePools(count)}: ${price(MONTHLY_PRICE.pool * count, null)} ${BILLED_NOW}`,
+      `Needs ${moreRoom(count)}: ${price(MONTHLY_PRICE.quarter * count, null)} ${BILLED_NOW}`,
   ),
-  NEEDS_ULTRA_ERROR,
 ];
 
-function morePools(count: number): string {
-  return count === 1 ? 'one more pool' : `${count} more pools`;
+function moreRoom(quarters: number): string {
+  return `${quartersText(quarters)} more`;
 }
 
 const rank = (size: BoxSize): number => BOX_SIZE_ORDER.indexOf(size);
@@ -130,15 +134,15 @@ const rank = (size: BoxSize): number => BOX_SIZE_ORDER.indexOf(size);
 /**
  * The size the dialog offers first: Standard, the size most boxes are, unless
  * the start needs a Large, or the room left holds a smaller size the start
- * fits and not a Standard (Pro's Mini). It never starts on a size that costs a
+ * fits and not a Standard. It never starts on a size that costs a
  * pool when one that does not is there to choose.
  */
 function defaultSize(view: BillingResponse | null, smallest: BoxSize): BoxSize {
   if (rank(smallest) >= rank('standard')) return smallest;
-  if (poolsToAdd(view, 'standard') === 0) return 'standard';
+  if (quartersToAdd(view, 'standard') === 0) return 'standard';
   const fitting = BOX_SIZE_ORDER.filter(
     (size) => rank(size) >= rank(smallest) && rank(size) < rank('standard'),
-  ).findLast((size) => poolsToAdd(view, size) === 0);
+  ).findLast((size) => quartersToAdd(view, size) === 0);
   return fitting ?? 'standard';
 }
 
@@ -202,14 +206,9 @@ function claimFocus(target: HTMLElement): void {
   if (active === null || active === document.body || active === dialog) target.focus();
 }
 
-/** Whether the account may buy the pools a box needs: Ultra, an operator, or not known yet. */
+/** Whether the account may buy the room a box needs: Pro, Ultra, an operator, or not known yet. */
 function buysPools(view: BillingResponse | null): boolean {
-  return view === null || view.unlimited || view.plan === 'ultra';
-}
-
-/** Whether the form opens: the plan buys pools, or Pro still has room for its Mini box. */
-function opensForm(view: BillingResponse | null): boolean {
-  return buysPools(view) || (view?.plan === 'pro' && poolsToAdd(view, 'mini') === 0);
+  return view === null || view.unlimited || buysExtras(view);
 }
 
 const CreateBoxDialog: Component<Props> = (props) => {
@@ -218,7 +217,7 @@ const CreateBoxDialog: Component<Props> = (props) => {
     <Switch>
       {/* One branch for checking and a plan with room, so the answer arriving
           keeps the form, its fields and its focus exactly where they are. */}
-      <Match when={opensForm(billing.view())}>
+      <Match when={buysPools(billing.view())}>
         <CreateBoxForm
           checking={billing.view() === null}
           from={props.from}
@@ -236,7 +235,6 @@ const CreateBoxDialog: Component<Props> = (props) => {
         {(view) => (
           <PlansNotice
             available={view().available}
-            full={view().plan === 'pro'}
             currency={view().currency}
             controls={props.controls}
             onOpenBilling={props.onOpenBilling}
@@ -247,14 +245,9 @@ const CreateBoxDialog: Component<Props> = (props) => {
   );
 };
 
-/**
- * What an account without room sees: on Free, what the plans hold; on Pro,
- * whose Mini box is made, what Ultra adds; and the way to them.
- */
+/** What an account without a paid plan sees: what boxes cost on Pro and Ultra, and the way to them. */
 const PlansNotice: Component<{
   readonly available: boolean;
-  /** Pro, with its Mini box made. */
-  readonly full: boolean;
   /** The subscription's currency; `null` without one shows dollars. */
   readonly currency: string | null;
   readonly controls: OverlayControls;
@@ -270,16 +263,13 @@ const PlansNotice: Component<{
           id="create-box-title"
           class="text-[16px] font-semibold leading-[1.35] tracking-[-0.018em] text-ink"
         >
-          {props.full ? 'Your box fills Pro' : 'Boxes come with Pro and Ultra'}
+          Boxes come with Pro and Ultra
         </h2>
         <p id={DESCRIPTION_ID} class="text-[12.5px] leading-[1.55] text-meta">
-          {props.full
-            ? 'Pro holds one Mini box, which runs an agent. '
-            : `Pro is ${price(MONTHLY_PRICE.pro, props.currency)} a month incl. VAT: ${PLAN_MACHINES.pro} of your own machines and one Mini box, which runs an agent. `}
-          Ultra is {price(MONTHLY_PRICE.ultra, props.currency)} a month incl. VAT:{' '}
-          {PLAN_MACHINES.ultra} of your own machines and a whole pool, room to build in a Standard
-          box or two Small ones. More pools are {price(MONTHLY_PRICE.pool, props.currency)} a month
-          each.
+          On either plan a Mini box is a quarter pool,{' '}
+          {price(MONTHLY_PRICE.quarter, props.currency)} a month incl. VAT. Ultra,{' '}
+          {price(MONTHLY_PRICE.ultra, props.currency)} a month, comes with a pool: room for a
+          Standard box, two Small or four Mini, and {PLAN_MACHINES.ultra} of your own machines.
           {props.available ? '' : ' Plans are not on sale on this server.'}
         </p>
       </div>
@@ -358,13 +348,8 @@ const CreateBoxForm: Component<{
       ? choice
       : defaultSize(props.billing.view(), smallest());
   };
-  /** A size the plan has no room for and cannot buy room for: Pro's, past its Mini. */
-  const beyondPlan = (choice: BoxSize): boolean =>
-    !buysPools(props.billing.view()) && poolsToAdd(props.billing.view(), choice) > 0;
-  /** The pools the create buys first; a plan that buys none (Pro) adds none. */
-  const poolsNeeded = (): number =>
-    buysPools(props.billing.view()) ? poolsToAdd(props.billing.view(), size()) : 0;
-  const unavailable = (choice: BoxSize): boolean => tooSmall(choice) || beyondPlan(choice);
+  /** The quarter pools the create buys first. */
+  const poolsNeeded = (): number => quartersToAdd(props.billing.view(), size());
   const create = createSubmission(
     async (
       boxId: string,
@@ -374,11 +359,11 @@ const CreateBoxForm: Component<{
       password: string,
       addPools: number,
     ) => {
-      // The pools are bought first: the server places the box only where the
+      // The room is bought first: the server places the box only where the
       // account's pools have room for it.
       const view = props.billing.view();
       if (addPools > 0 && view !== null) {
-        const added = await props.billing.setExtraPools(view.extraPools + addPools);
+        const added = await props.billing.setExtraQuarters(view.extraQuarters + addPools);
         if (added.kind === 'refused') return refused(POOLS_REFUSED_ERROR);
         if (added.kind === 'failed') return refused(POOLS_FAILED_ERROR);
       }
@@ -418,10 +403,6 @@ const CreateBoxForm: Component<{
       refuse(PASSWORD_REQUIRED_ERROR, passwordInputEl);
       return;
     }
-    if (beyondPlan(size())) {
-      refuse(NEEDS_ULTRA_ERROR, passwordInputEl);
-      return;
-    }
     // Clear the password from the DOM before the request; the approval workflow
     // wipes the derived root bytes on every exit.
     passwordInputEl.value = '';
@@ -455,7 +436,6 @@ const CreateBoxForm: Component<{
             CREATE_FAILED_ERROR,
             POOLS_REFUSED_ERROR,
             POOLS_FAILED_ERROR,
-            NEEDS_ULTRA_ERROR,
           ]}
           class="text-[12.5px] leading-[1.55] text-meta"
         >
@@ -575,10 +555,10 @@ const CreateBoxForm: Component<{
                 name="create-box-size"
                 layout="padded"
                 selected={size() === choice}
-                unavailable={unavailable(choice)}
-                describedBy={unavailable(choice) ? `create-box-size-${choice}-reason` : undefined}
+                unavailable={tooSmall(choice)}
+                describedBy={tooSmall(choice) ? `create-box-size-${choice}-reason` : undefined}
                 onSelect={() => {
-                  if (!locked() && !unavailable(choice)) setPicked(choice);
+                  if (!locked() && !tooSmall(choice)) setPicked(choice);
                 }}
               >
                 <Footprint quarters={BOX_SIZE_QUARTER_POOLS[choice]} lit={size() === choice} />
@@ -590,17 +570,17 @@ const CreateBoxForm: Component<{
                 >
                   {BOX_SIZE_LABEL[choice]}
                 </span>
-                {/* A size too small for the snapshot, or past Pro's room, says so where its spec was. */}
+                {/* A size too small for the snapshot says so where its spec was. */}
                 <span class="swap pt-[2px] text-[11px] leading-[1.45] text-meta">
-                  <span data-on={!unavailable(choice)} class="font-mono tabular-nums">
+                  <span data-on={!tooSmall(choice)} class="font-mono tabular-nums">
                     {BOX_SIZE_SPECS[choice].vcpus} vCPU
                     <br />
                     {BOX_SIZE_SPECS[choice].memoryGiB} GB
                   </span>
-                  <span id={`create-box-size-${choice}-reason`} data-on={unavailable(choice)}>
-                    {tooSmall(choice) ? 'Too small for' : 'Needs the room'}
+                  <span id={`create-box-size-${choice}-reason`} data-on={tooSmall(choice)}>
+                    Too small for
                     <br />
-                    {tooSmall(choice) ? 'the snapshot' : 'of Ultra'}
+                    the snapshot
                   </span>
                 </span>
               </ChoiceTile>
@@ -614,11 +594,7 @@ const CreateBoxForm: Component<{
           size={size()}
           name={name().trim()}
         />
-        <CostLine
-          view={props.billing.view()}
-          needed={poolsNeeded()}
-          beyondPlan={beyondPlan(size())}
-        />
+        <CostLine view={props.billing.view()} needed={poolsNeeded()} />
       </fieldset>
 
       <Loading fallback={null}>
@@ -697,9 +673,9 @@ const CreateBoxForm: Component<{
 
 export default CreateBoxDialog;
 
-function createLabel(poolsNeeded: number): string {
-  if (poolsNeeded === 0) return 'Create box';
-  return poolsNeeded === 1 ? 'Add a pool and create' : `Add ${poolsNeeded} pools and create`;
+function createLabel(quarters: number): string {
+  if (quarters === 0) return 'Create box';
+  return `Add ${quartersText(quarters)} and create`;
 }
 
 /** A size's footprint: one pip per quarter pool it takes, lit in the accent when chosen. */
@@ -724,23 +700,29 @@ const NEW_BOX_ID = '';
 /**
  * The rack once the new box is in it: the account's boxes dimmed where
  * Settings → Boxes lays them, the new one a ghost after them wearing the
- * typed name, in the room left or the pool it adds. An added pool is ringed
- * in the accent: the whole recess of a Large box that reaches into one,
- * since a seam through the box would read as two. An operator account's rack
- * is as long as its boxes.
+ * typed name, in the room left or the quarter pools it adds. A recess that
+ * takes added room is ringed in the accent, the whole recess of a Large box
+ * that reaches into it, since a seam through the box would read as two. An
+ * operator account's rack is as long as its boxes.
  */
 function roomLayout(pools: number | null, adding: number, boxes: readonly Box[], size: BoxSize) {
   const newBox = { id: NEW_BOX_ID, name: '', box: size };
   const quarters = pools === null ? null : Math.round(POOL_COLUMNS * pools);
-  const owned = quarters === null ? 0 : Math.ceil(quarters / POOL_COLUMNS);
+  const after = quarters === null ? null : quarters + adding;
   const { plates, trays } = laidOut([...inRackOrder(boxes), newBox], (filled) =>
-    Math.max(quarters === null ? 0 : owned + adding, Math.ceil(filled / POOL_COLUMNS)),
+    Math.max(
+      after === null ? 0 : Math.ceil(after / POOL_COLUMNS),
+      Math.ceil(filled / POOL_COLUMNS),
+    ),
   );
   return {
     plates,
-    trays: narrowedToQuarters(trays, adding === 0 ? quarters : null).map((tray) => ({
+    trays: narrowedToQuarters(trays, after).map((tray) => ({
       ...tray,
-      added: quarters !== null && tray.row + tray.rows > owned,
+      added:
+        quarters !== null &&
+        adding > 0 &&
+        (tray.row + tray.rows - 1) * POOL_COLUMNS + tray.col + tray.cols > quarters,
     })),
   };
 }
@@ -804,27 +786,24 @@ const RoomPreview: Component<{
 
 /**
  * What the chosen size costs: nothing when it fits the room the pools have,
- * the pools it adds and what they are billed, or on Pro, which buys none, that
- * it needs Ultra. It keeps the height of its longest sentence, so the fields
- * under it never move.
+ * or the pools it adds and what they are billed. It keeps the height of its
+ * longest sentence, so the fields under it never move.
  */
 const CostLine: Component<{
   readonly view: BillingResponse | null;
   readonly needed: number;
-  readonly beyondPlan: boolean;
 }> = (props) => {
   const text = () => {
     if (props.view === null) return '';
     if (props.view.pools.total === null) return NO_LIMIT;
-    if (props.beyondPlan) return NEEDS_ULTRA_ERROR;
     return props.needed === 0 ? FITS : null;
   };
   return (
     <div class="swap text-[12px] leading-[1.5] text-meta">
       <p data-on aria-live="polite">
         <Show when={text() === null} fallback={text()}>
-          Needs <b class="font-medium text-accentink">{morePools(props.needed)}</b>:{' '}
-          {price(MONTHLY_PRICE.pool * props.needed, props.view?.currency ?? null)} {BILLED_NOW}
+          Needs <b class="font-medium text-accentink">{moreRoom(props.needed)}</b>:{' '}
+          {price(MONTHLY_PRICE.quarter * props.needed, props.view?.currency ?? null)} {BILLED_NOW}
         </Show>
       </p>
       <For each={COST_RESERVE}>{(sentence) => <p aria-hidden="true">{sentence}</p>}</For>

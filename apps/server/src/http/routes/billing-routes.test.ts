@@ -28,13 +28,15 @@ import { apiErrorPlugin } from '../api-errors';
 import { billingRoutesPlugin } from './billing-routes';
 
 const SECRET = 'pdl_ntfset_secret_for_route_tests';
-const FREE = {
+const TRIAL = {
   available: true,
-  plan: 'free',
+  plan: 'trial',
+  trialEndsAt: 7 * 24 * 60 * 60 * 1000,
   unlimited: false,
   status: null,
   currency: null,
-  extraPools: 0,
+  extraMachines: 0,
+  extraQuarters: 0,
   pools: { total: 0, used: 0 },
   machines: { used: 1, limit: 3 },
   periodEndsAt: null,
@@ -70,10 +72,11 @@ function makeApp(
 ) {
   const unexpected = () => Effect.die(new Error('unexpected billing call'));
   const service: BillingService = {
-    read: () => Effect.succeed(FREE),
+    read: () => Effect.succeed(TRIAL),
     checkout: unexpected,
     changePlan: unexpected,
-    setExtraPools: unexpected,
+    setExtraQuarters: unexpected,
+    setExtraMachines: unexpected,
     portal: unexpected,
     refund: unexpected,
     cancelAtPeriodEnd: unexpected,
@@ -126,7 +129,8 @@ function signed(body: string): string {
 /** The bodies the billing routes take; a plan the schema refuses is sent on purpose. */
 type BillingRequestBody =
   | { readonly plan: string; readonly missing?: readonly string[] }
-  | { readonly extraPools: number };
+  | { readonly extraQuarters: number }
+  | { readonly extraMachines: number };
 
 function call(
   method: string,
@@ -198,7 +202,6 @@ describe('billing routes', () => {
           plan: 'ultra',
           first_plan: 'ultra',
           first_transaction_id: 'txn_01abc',
-          extra_pools: 0,
           paddle_updated_at: 1,
         })
         .execute();
@@ -248,7 +251,7 @@ describe('billing routes', () => {
   test("the account's own routes need the account, and map what billing refuses", async () => {
     expect((await makeApp({}).handle(call('GET', '/api/billing', null, false))).status).toBe(401);
     const read = await makeApp({}).handle(call('GET', '/api/billing'));
-    expect([read.status, await read.json()]).toEqual([200, FREE]);
+    expect([read.status, await read.json()]).toEqual([200, TRIAL]);
 
     const refused = (failure: BillingError | PaddleError) =>
       makeApp({ checkout: () => Effect.fail(failure) }).handle(
@@ -295,10 +298,18 @@ describe('billing routes', () => {
     expect(reported).toEqual([
       { step: 'checkout_started', userId: 'user-1', properties: { plan: 'pro' } },
     ]);
-    const limited = await makeApp({ setExtraPools: () => Effect.void }, false).handle(
-      call('PUT', '/api/billing/pools', { extraPools: 2 }),
+    const limited = await makeApp({ setExtraQuarters: () => Effect.void }, false).handle(
+      call('PUT', '/api/billing/pools', { extraQuarters: 2 }),
     );
     expect(limited.status).toBe(429);
+    const machinesLimited = await makeApp({ setExtraMachines: () => Effect.void }, false).handle(
+      call('PUT', '/api/billing/machines', { extraMachines: 2 }),
+    );
+    expect(machinesLimited.status).toBe(429);
+    const trialPlan = await makeApp({}).handle(
+      call('POST', '/api/billing/checkout', { plan: 'trial', missing: [] }),
+    );
+    expect(trialPlan.status).toBe(400);
     const unknownPlan = await makeApp({}).handle(
       call('POST', '/api/billing/checkout', { plan: 'free', missing: [] }),
     );

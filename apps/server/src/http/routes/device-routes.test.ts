@@ -48,7 +48,8 @@ beforeEach(async () => {
       root_epoch: 1,
       root_envelope_nonce: 'A'.repeat(16),
       root_envelope_ciphertext: 'A'.repeat(64),
-      created_at: 1,
+      // Signed up now: the account is in its trial.
+      created_at: Date.now(),
     })
     .execute();
 });
@@ -72,6 +73,7 @@ describe('device routes', () => {
         .onConflict((conflict) => conflict.column('id').doNothing())
         .execute();
       const app = deviceRoutesPlugin({
+        sellsPlans: true,
         deviceEventsLifetime: createDeviceEventsSseLifetime(),
         runServerProgram: makeRunServerProgram(
           {
@@ -123,9 +125,10 @@ describe('device routes', () => {
   });
 
   test('refuses a box name whose previous box is still queued for destruction', async () => {
-    await insertTestSubscription(db, 'user-1', { extraPools: 9 });
+    await insertTestSubscription(db, 'user-1', { extraQuarters: 36 });
     const created: string[] = [];
     const app = deviceRoutesPlugin({
+      sellsPlans: true,
       deviceEventsLifetime: createDeviceEventsSseLifetime(),
       runServerProgram: makeRunServerProgram(
         {
@@ -227,7 +230,7 @@ describe('device routes', () => {
   });
 
   test('a new box goes to the open host with the most room that admits it, and records it', async () => {
-    await insertTestSubscription(db, 'user-1', { extraPools: 9 });
+    await insertTestSubscription(db, 'user-1', { extraQuarters: 36 });
     const asked: string[] = [];
     const answers = new Map<string, 'capacity' | 'down' | 'ok'>();
     let open = ['host-a', 'host-b', 'host-c'];
@@ -312,7 +315,7 @@ describe('device routes', () => {
   });
 
   test('each host is sent only the request sealed to its own key, and named in the answer', async () => {
-    await insertTestSubscription(db, 'user-1', { extraPools: 9 });
+    await insertTestSubscription(db, 'user-1', { extraQuarters: 36 });
     const sent: string[] = [];
     const app = boxApp({
       openHostIds: () => Effect.succeed(['host-a', 'host-b', 'host-c']),
@@ -360,7 +363,7 @@ describe('device routes', () => {
   });
 
   test('the hosts list serves every open host with its certified link key', async () => {
-    await insertTestSubscription(db, 'user-1', { extraPools: 9 });
+    await insertTestSubscription(db, 'user-1', { extraQuarters: 36 });
     const app = boxApp({
       openHostIds: () => Effect.succeed(['host-a', 'host-c']),
       freeVcpus: () => Effect.die('unexpected freeVcpus'),
@@ -400,6 +403,7 @@ describe('device routes', () => {
         }),
     };
     const app = deviceRoutesPlugin({
+      sellsPlans: true,
       deviceEventsLifetime: createDeviceEventsSseLifetime(),
       runServerProgram: makeRunServerProgram(deviceService),
       authorizeRequest: async () => ({
@@ -449,6 +453,7 @@ describe('device routes', () => {
     }
     let issued = 0;
     const app = deviceRoutesPlugin({
+      sellsPlans: true,
       deviceEventsLifetime: createDeviceEventsSseLifetime(),
       runServerProgram: makeRunServerProgram({
         ...unexpectedDeviceService(),
@@ -501,6 +506,7 @@ describe('device routes', () => {
 
   test('rejects non-empty link-token bodies and exposes no retired direct-link route', async () => {
     const app = deviceRoutesPlugin({
+      sellsPlans: true,
       deviceEventsLifetime: createDeviceEventsSseLifetime(),
       runServerProgram: makeRunServerProgram(unexpectedDeviceService()),
       authorizeRequest: async () => ({
@@ -581,6 +587,7 @@ function makeRunServerProgram(
 
 function boxApp(boxHost: BoxHostService) {
   return deviceRoutesPlugin({
+    sellsPlans: true,
     deviceEventsLifetime: createDeviceEventsSseLifetime(),
     runServerProgram: makeRunServerProgram(
       {

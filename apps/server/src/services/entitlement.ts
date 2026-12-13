@@ -4,6 +4,7 @@ import {
   PLAN_MACHINES,
   PLAN_QUARTER_POOLS,
   REFUND_WINDOW_MS,
+  TRIAL_MS,
 } from '@merkur/shared/api-schema';
 import { Data, Effect } from 'effect';
 import { type Expression, type Kysely, sql } from 'kysely';
@@ -18,12 +19,13 @@ import { type InfrastructureError, infrastructureError } from './errors';
  * claim approval for machines, the box insert for pools), so two requests
  * racing at a limit cannot both pass a count taken before either wrote. A
  * subscription entitles while Paddle reports it `active` or `past_due`: a
- * failed renewal keeps the plan's machines through Paddle's retries, and
- * anything else (cancelled, paused) is the free plan. Its pools are held only
- * while it is `active`: an unpaid renewal stops the boxes (`billing-lapse.ts`)
- * until Paddle collects, and deletes nothing. Pools are counted in quarter
- * pools, the size of a Mini box. A privileged account (`users.privileged_at`) has no
- * limit of either kind and is decided by the caller.
+ * failed renewal keeps the plan's machines through Paddle's retries. Without
+ * one, an account is on its trial for `TRIAL_MS` from its creation, and on
+ * nothing after; on a server that sells no plan (no Paddle configured) the
+ * trial never ends (`TrialMoment`). Its pools are held only while it is `active`: an unpaid
+ * renewal stops the boxes (`billing-lapse.ts`) until Paddle collects, and
+ * deletes nothing. Pools are counted in quarter pools, the size of a Mini
+ * box. A privileged account (`users.privileged_at`) has no limit of any kind.
  */
 
 /** Subscription statuses that entitle, as an SQL list. */
@@ -36,39 +38,75 @@ const ENTITLED = sql`('active', 'past_due')`;
  */
 type Account = string | Expression<string>;
 
-/** The account's entitled paid plan, or null on the free plan. */
-export function entitledPlanSql(userId: Account) {
-  return sql<'pro' | 'ultra' | null>`(SELECT own_plan.plan FROM subscriptions AS own_plan
+/**
+ * When an account's trial is judged: the moment, or null on a server that
+ * sells no plan, where no trial ends and every account keeps its allowance.
+ */
+export type TrialMoment = number | null;
+
+/** The moment trials are judged at on a server that does, or does not, sell plans. */
+export function trialMoment(sellsPlans: boolean, now: number): TrialMoment {
+  return sellsPlans ? now : null;
+}
+
+/** Whether the account is inside its trial at `at`. */
+function trialSql(userId: Account, at: TrialMoment) {
+  if (at === null) return sql<boolean>`1`;
+  return sql<boolean>`EXISTS (SELECT 1 FROM users AS own_trial
+    WHERE own_trial.id = ${userId} AND own_trial.created_at + ${TRIAL_MS} > ${at})`;
+}
+
+/** Whether the account holds a subscription that entitles. */
+function subscribedSql(userId: Account) {
+  return sql<boolean>`EXISTS (SELECT 1 FROM subscriptions AS own_plan
     WHERE own_plan.user_id = ${userId} AND own_plan.status IN ${ENTITLED})`;
 }
 
-/** How many of its own machines the account may link. */
-export function machineLimitSql(userId: Account) {
-  return sql<number>`(CASE ${entitledPlanSql(userId)}
-    WHEN 'ultra' THEN ${PLAN_MACHINES.ultra}
-    WHEN 'pro' THEN ${PLAN_MACHINES.pro}
-    ELSE ${PLAN_MACHINES.free} END)`;
-}
-
-/** Quarter pools in one whole pool, the room an extra pool adds. */
-const POOL_QUARTERS = 4;
-
-/** Quarter pools a plan named by `plan` includes (`PLAN_QUARTER_POOLS`), as SQL. */
-function planQuartersSql(plan: Expression<string>) {
-  return sql<number>`(CASE ${plan}
-    WHEN 'ultra' THEN ${PLAN_QUARTER_POOLS.ultra}
-    WHEN 'pro' THEN ${PLAN_QUARTER_POOLS.pro}
-    ELSE ${PLAN_QUARTER_POOLS.free} END)`;
+/**
+ * How many of its own machines the account may link: its plan's and the extra
+ * machines it bought, its trial's without a plan, and none after.
+ */
+export function machineLimitSql(userId: Account, at: TrialMoment) {
+  return sql<number>`coalesce((SELECT (CASE own_limit.plan
+        WHEN 'ultra' THEN ${PLAN_MACHINES.ultra} ELSE ${PLAN_MACHINES.pro} END)
+      + own_limit.extra_machines
+    FROM subscriptions AS own_limit
+    WHERE own_limit.user_id = ${userId} AND own_limit.status IN ${ENTITLED}),
+    CASE WHEN ${trialSql(userId, at)} THEN ${PLAN_MACHINES.trial} ELSE ${PLAN_MACHINES.none} END)`;
 }
 
 /**
- * Quarter pools the account holds while it is paid: its plan's (Pro's Mini
- * box, Ultra's whole pool), plus Ultra's extra pools.
+ * Whether the account may use the service at `at`: open, resume and renew
+ * sessions, and have its daemons admitted to the edge and STUN. It needs its
+ * trial or a plan, and no more linked machines than that allows (an account
+ * re-subscribing to a smaller plan unlinks the rest first). An operator
+ * account always may.
+ */
+export function accessSql(userId: Account, at: TrialMoment) {
+  return sql<boolean>`(${privilegedSql(userId)}
+    OR ((${subscribedSql(userId)} OR ${trialSql(userId, at)})
+      AND ${linkedMachinesSql(userId)} <= ${machineLimitSql(userId, at)}))`;
+}
+
+/** The account's linked machines; a box is not one of them. */
+function linkedMachinesSql(userId: Account) {
+  return sql<number>`(SELECT count(*) FROM daemons AS own_machine
+    WHERE own_machine.user_id = ${userId} AND own_machine.box_id IS NULL)`;
+}
+
+/** Quarter pools a plan named by `plan` includes (`PLAN_QUARTER_POOLS`), as SQL. */
+function planQuartersSql(plan: Expression<string>) {
+  return sql<number>`(CASE ${plan} WHEN 'ultra' THEN ${PLAN_QUARTER_POOLS.ultra}
+    ELSE ${PLAN_QUARTER_POOLS.pro} END)`;
+}
+
+/**
+ * Quarter pools the account holds while it is paid: Ultra's whole pool and
+ * the quarters either plan bought. A trial holds none.
  */
 export function poolQuartersSql(userId: Account) {
   return sql<number>`coalesce((SELECT ${planQuartersSql(sql.ref('own_pools.plan'))}
-      + (CASE own_pools.plan WHEN 'ultra' THEN ${POOL_QUARTERS} * own_pools.extra_pools
-        ELSE 0 END)
+      + own_pools.extra_quarters
     FROM subscriptions AS own_pools
     WHERE own_pools.user_id = ${userId} AND own_pools.status = 'active'), 0)`;
 }

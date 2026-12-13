@@ -105,7 +105,8 @@ const RENEWABLE_REFUSALS: [&str; 2] = ["lineage_expired", "generation_budget_exh
 pub enum Action {
     /// `POST` the request to [`crate::issuance::ISSUANCE_PATH`] with the account
     /// access token and answer with [`Event::Issued`], [`Event::IssuanceFailed`],
-    /// [`Event::AuthorizationDenied`], or [`Event::DaemonUnlinked`].
+    /// [`Event::AuthorizationDenied`], [`Event::DaemonUnlinked`], or
+    /// [`Event::PlanRequired`].
     RequestIssuance(IssuanceRequest),
     /// `POST` the request to [`crate::issuance::RENEWAL_PATH`] with the account
     /// access token and answer with [`Event::Renewed`].
@@ -377,6 +378,8 @@ pub enum CloseReason {
     InputOverflow,
     IssuanceFailed,
     DaemonUnlinked,
+    /// The account has no trial or plan left: the server opens no session for it.
+    PlanRequired,
     Auth(AuthError),
     AuthRejected,
     EdgeLost,
@@ -392,6 +395,10 @@ pub enum Event<'a> {
     IssuanceFailed,
     /// The account API authoritatively reports that the daemon was unlinked.
     DaemonUnlinked,
+    /// The account API refused the session because the account has no trial
+    /// or paid plan left (`402 plan_required`). Nothing is retried: the
+    /// account must choose a plan first.
+    PlanRequired,
     /// The authenticated account API refused authorization after token renewal.
     /// Carrier loss and network errors must never be converted to this event.
     AuthorizationDenied,
@@ -1602,6 +1609,7 @@ impl Session {
         match event {
             Event::AuthorizationDenied => self.fail(now_ms, CloseReason::AuthRejected),
             Event::DaemonUnlinked => self.fail(now_ms, CloseReason::DaemonUnlinked),
+            Event::PlanRequired => self.fail(now_ms, CloseReason::PlanRequired),
             Event::IssuanceFailed => {
                 if matches!(self.phase, Phase::Issuing { .. }) {
                     self.attempt_failed(now_ms, entropy);
@@ -1673,8 +1681,6 @@ impl Session {
         if let Some(conn) = retired {
             self.graphics.retire_carrier(conn.0, self.is_ready());
             self.drain_graphics();
-        }
-        if retired.is_some() {
             self.flush_reliable_owed(now_ms, CHANNEL_CTRL);
             self.flush_reliable_owed(now_ms, CHANNEL_PTY);
         }
@@ -4598,9 +4604,9 @@ impl Session {
             now_ms,
             Some(match reason {
                 CloseReason::IssuanceFailed => RecoveryEndReason::IssuanceFailed,
-                CloseReason::DaemonUnlinked | CloseReason::AuthRejected => {
-                    RecoveryEndReason::AuthorizationRejected
-                }
+                CloseReason::DaemonUnlinked
+                | CloseReason::PlanRequired
+                | CloseReason::AuthRejected => RecoveryEndReason::AuthorizationRejected,
                 CloseReason::Auth(_) => RecoveryEndReason::AuthRejected,
                 CloseReason::EdgeLost => RecoveryEndReason::CarrierFailed,
                 CloseReason::InputOverflow | CloseReason::Superseded => {

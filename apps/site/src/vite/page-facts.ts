@@ -3,7 +3,7 @@
  * states it, so no page types a fact that has a source.
  *
  * - `release.fingerprint`: the release key's fingerprint from `SECURITY.md`.
- * - `limit.*`: the machine limit as the server enforces it.
+ * - `trial.*`: the trial's machines and days, as the server enforces them.
  * - `site.origin`, `site.host`, `app.origin`, `app.host`: the
  *   build's environment (`site-environment.ts`).
  * - `strip.*`: the still of a mock terminal's traffic strip (`link-strip.ts`).
@@ -52,49 +52,41 @@ export function readReleaseFingerprint(securityMarkdown: string): string {
   return fingerprint;
 }
 
-const NUMBER_WORDS = [
-  'zero',
-  'one',
-  'two',
-  'three',
-  'four',
-  'five',
-  'six',
-  'seven',
-  'eight',
-  'nine',
-];
-
-/** The free plan's machine limit, read from the table the server enforces plans with. */
-export function readMachineLimit(schemaSource: string): {
-  line: string;
-  value: number;
-  word: string;
+/** The trial's machines and days, read from the tables the server enforces plans with. */
+export function readTrial(schemaSource: string): {
+  readonly machines: number;
+  readonly days: number;
 } {
-  const match = /^export const PLAN_MACHINES\b[^{]*\{\n {2}free: (\d+),$/m.exec(schemaSource);
-  const value = match === null ? undefined : Number(match[1]);
-  const word = value === undefined ? undefined : NUMBER_WORDS[value];
-  if (match === null || value === undefined || word === undefined) {
-    throw new Error('page facts: no single-digit free plan in PLAN_MACHINES in api-schema.ts');
+  const machines = /^export const PLAN_MACHINES\b[^{]*\{\n {2}trial: (\d+),$/m.exec(schemaSource);
+  const days = /^export const TRIAL_MS = (\d+) \* 24 \* 60 \* 60 \* 1000;$/m.exec(schemaSource);
+  if (machines === null || days === null) {
+    throw new Error(
+      'page facts: no trial in PLAN_MACHINES, or no TRIAL_MS in days, in api-schema.ts',
+    );
   }
-  return { line: match[0], value, word };
+  return { machines: Number(machines[1]), days: Number(days[1]) };
 }
 
 /** The plans, prices and box sizes the pricing section states, read from the server's own table. */
 export interface PlanFacts {
-  readonly machines: { readonly free: number; readonly pro: number; readonly ultra: number };
-  /** The monthly price, the same figure in US dollars and, in Europe, in euros. */
-  readonly price: { readonly pro: number; readonly ultra: number; readonly pool: number };
+  readonly machines: { readonly pro: number; readonly ultra: number };
+  /**
+   * The monthly price, the same figure in US dollars and, in Europe, in euros: each plan's,
+   * an extra machine's and an extra quarter pool's.
+   */
+  readonly price: {
+    readonly pro: number;
+    readonly ultra: number;
+    readonly machine: number;
+    readonly quarter: number;
+  };
   readonly mini: BoxSpec;
   readonly small: BoxSpec;
   readonly standard: BoxSpec;
   readonly large: BoxSpec;
   readonly refundDays: number;
-  /** What each plan's room includes, in quarter pools (`PLAN_QUARTER_POOLS`), and its snapshots. */
-  readonly snapshots: {
-    readonly pro: { readonly count: number; readonly gigabytes: number };
-    readonly ultra: { readonly count: number; readonly gigabytes: number };
-  };
+  /** The snapshots Ultra's room includes, its quarter pools (`PLAN_QUARTER_POOLS`) over. */
+  readonly snapshots: { readonly count: number; readonly gigabytes: number };
 }
 
 interface BoxSpec {
@@ -111,14 +103,14 @@ function numbers(source: string, pattern: RegExp, what: string): number[] {
 }
 
 export function readPlanFacts(schemaSource: string): PlanFacts {
-  const [free = 0, pro = 0, ultra = 0] = numbers(
+  const [pro = 0, ultra = 0] = numbers(
     schemaSource,
-    /^export const PLAN_MACHINES\b[^{]*\{\n {2}free: (\d+),\n {2}pro: (\d+),\n {2}ultra: (\d+),$/m,
+    /^export const PLAN_MACHINES\b[^{]*\{\n {2}trial: \d+,\n {2}none: 0,\n {2}pro: (\d+),\n {2}ultra: (\d+),$/m,
     'PLAN_MACHINES',
   );
-  const [pricePro = 0, priceUltra = 0, pricePool = 0] = numbers(
+  const [pricePro = 0, priceUltra = 0, priceMachine = 0, priceQuarter = 0] = numbers(
     schemaSource,
-    /^export const MONTHLY_PRICE = \{ pro: (\d+), ultra: (\d+), pool: (\d+) \} as const;$/m,
+    /^export const MONTHLY_PRICE = \{ pro: (\d+), ultra: (\d+), machine: (\d+), quarter: (\d+) \} as const;$/m,
     'MONTHLY_PRICE',
   );
   const size = (name: string) => {
@@ -134,9 +126,9 @@ export function readPlanFacts(schemaSource: string): PlanFacts {
     /^export const REFUND_WINDOW_MS = (\d+) \* 24 \* 60 \* 60 \* 1000;$/m,
     'REFUND_WINDOW_MS',
   );
-  const [, quartersPro = 0, quartersUltra = 0] = numbers(
+  const [, , , quartersUltra = 0] = numbers(
     schemaSource,
-    /^export const PLAN_QUARTER_POOLS\b[^{]*\{\n {2}free: (\d+),\n {2}pro: (\d+),\n {2}ultra: (\d+),$/m,
+    /^export const PLAN_QUARTER_POOLS\b[^{]*\{\n {2}trial: (\d+),\n {2}none: (\d+),\n {2}pro: (\d+),\n {2}ultra: (\d+),$/m,
     'PLAN_QUARTER_POOLS',
   );
   const [count = 0] = numbers(
@@ -149,19 +141,15 @@ export function readPlanFacts(schemaSource: string): PlanFacts {
     /^export const SNAPSHOT_BYTES_PER_QUARTER_POOL = ([\d_]+);$/m,
     'SNAPSHOT_BYTES_PER_QUARTER_POOL',
   );
-  const snapshotsOf = (quarters: number) => ({
-    count: quarters * count,
-    gigabytes: (quarters * bytes) / 1e9,
-  });
   return {
-    machines: { free, pro, ultra },
-    price: { pro: pricePro, ultra: priceUltra, pool: pricePool },
+    machines: { pro, ultra },
+    price: { pro: pricePro, ultra: priceUltra, machine: priceMachine, quarter: priceQuarter },
     mini: size('mini'),
     small: size('small'),
     standard: size('standard'),
     large: size('large'),
     refundDays,
-    snapshots: { pro: snapshotsOf(quartersPro), ultra: snapshotsOf(quartersUltra) },
+    snapshots: { count: quartersUltra * count, gigabytes: (quartersUltra * bytes) / 1e9 },
   };
 }
 
@@ -229,7 +217,7 @@ export function collectPageFacts(
     readFileSync(join(paths.repoRoot, 'SECURITY.md'), 'utf8'),
   );
   const schema = readFileSync(join(paths.repoRoot, 'packages/shared/src/api-schema.ts'), 'utf8');
-  const limit = readMachineLimit(schema);
+  const trial = readTrial(schema);
   const plans = readPlanFacts(schema);
   const legal = (page: string): Fact => ({
     html: readLegalBody(
@@ -254,14 +242,14 @@ export function collectPageFacts(
     ['sim.narrow', { html: simScriptMarkup('narrow') }],
     ['color.ground', { text: COLORS.ground }],
     ['release.fingerprint', { text: fingerprint }],
-    ['limit.line', { text: limit.line }],
-    ['limit.value', { text: String(limit.value) }],
-    ['limit.word', { text: limit.word }],
+    ['trial.machines', { text: String(trial.machines) }],
+    ['trial.days', { text: String(trial.days) }],
     ['plan.pro.machines', { text: String(plans.machines.pro) }],
     ['plan.ultra.machines', { text: String(plans.machines.ultra) }],
     ['plan.pro.price', { text: String(plans.price.pro) }],
     ['plan.ultra.price', { text: String(plans.price.ultra) }],
-    ['plan.pool.price', { text: String(plans.price.pool) }],
+    ['plan.machine.price', { text: String(plans.price.machine) }],
+    ['plan.quarter.price', { text: String(plans.price.quarter) }],
     [
       'plan.pool.spec',
       {
@@ -288,16 +276,8 @@ export function collectPageFacts(
       },
     ],
     [
-      'plan.pro.snapshots',
-      {
-        text: `${plans.snapshots.pro.count} snapshots, up to ${plans.snapshots.pro.gigabytes} GB`,
-      },
-    ],
-    [
       'plan.ultra.snapshots',
-      {
-        text: `${plans.snapshots.ultra.count} snapshots, up to ${plans.snapshots.ultra.gigabytes} GB`,
-      },
+      { text: `${plans.snapshots.count} snapshots, up to ${plans.snapshots.gigabytes} GB` },
     ],
     ['blog.link', { html: paths.blog ? BLOG_LINK : '' }],
     ['blog.footLink', { html: paths.blog ? BLOG_FOOT_LINK : '' }],
@@ -357,9 +337,15 @@ export function pageFacts(paths: PageFactPaths, environment: SiteEnvironment): P
           : context.path === CONTACT_PAGE
             ? named.replace(CONTACT_LINK, currentLink(CONTACT_LINK))
             : named;
-        return filled.includes(STRUCTURED_DATA_MARK)
-          ? filled.replace(STRUCTURED_DATA_MARK, structuredData(filled, environment.siteOrigin))
-          : filled;
+        if (!filled.includes(STRUCTURED_DATA_MARK)) return filled;
+        const price = facts.get('plan.pro.price');
+        if (price === undefined || !('text' in price)) {
+          throw new Error('page facts: no plan.pro.price for the structured data offer');
+        }
+        return filled.replace(
+          STRUCTURED_DATA_MARK,
+          structuredData(filled, environment.siteOrigin, price.text),
+        );
       },
     },
   };

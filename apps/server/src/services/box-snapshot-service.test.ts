@@ -189,17 +189,14 @@ describe('box snapshots', () => {
     });
   });
 
-  test("Pro's Mini box allows a quarter of Ultra's snapshots", async () => {
+  test('Pro holds no box room, so it allows no snapshots', async () => {
     await db
       .updateTable('subscriptions')
       .set({ plan: 'pro', first_plan: 'pro' })
       .where('user_id', '=', 'alice')
       .execute();
     const listed = await Effect.runPromise(service(fakeHost()).list('alice'));
-    expect(listed.allowance).toMatchObject({
-      count: SNAPSHOTS_PER_QUARTER_POOL,
-      bytes: SNAPSHOT_BYTES_PER_QUARTER_POOL,
-    });
+    expect(listed.allowance).toMatchObject({ count: 0, bytes: 0 });
   });
 
   test('too large carries both figures, and nothing is recorded', async () => {

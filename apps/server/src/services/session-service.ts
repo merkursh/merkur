@@ -29,6 +29,11 @@ import { retireCancelledSession, retireSupersededSession } from './session-retir
 import { createStunTicketIssuer, deriveStunObservationKey } from './stun-ticket-service';
 
 export class DaemonNotConnectedError extends Data.TaggedError('DaemonNotConnectedError') {}
+/**
+ * The account may not use the service now: its trial ended without a plan, or
+ * it links more machines than its plan allows (`accessSql`).
+ */
+export class AccessEndedError extends Data.TaggedError('AccessEndedError') {}
 export class DelegationMismatchError extends Data.TaggedError('DelegationMismatchError') {}
 /** No committed issuance of the caller's delegation bound the session named. */
 export class SessionNotIssuedError extends Data.TaggedError('SessionNotIssuedError') {}
@@ -122,6 +127,7 @@ export type SessionResumeResponse =
 
 export type SessionRenewalError =
   | InfrastructureError
+  | AccessEndedError
   | SessionIdentityStateError
   | DaemonNotConnectedError
   | DelegationMismatchError
@@ -236,8 +242,13 @@ export const SessionServiceLive = Layer.effect(
     );
 
     const resolveIdentity = Effect.fnUntraced(function* (userId: string, daemonId: string) {
-      const identity = yield* deviceService.getDaemonSessionIdentity(userId, daemonId);
+      const now = yield* Clock.currentTimeMillis;
+      const identity = yield* deviceService.getDaemonSessionIdentity(userId, daemonId, now);
       if (identity === null) return yield* new DaemonNotConnectedError();
+      // Every request, resume, renewal and STUN ticket passes here, so an
+      // account without a trial or plan gets nothing of the service, whichever
+      // client asks.
+      if (!identity.access) return yield* new AccessEndedError();
       return yield* Effect.try({
         try: () => {
           const binding = parseDaemonBinding(JSON.parse(identity.daemonBindingJson));

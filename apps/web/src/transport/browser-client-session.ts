@@ -621,14 +621,24 @@ export function createBrowserClientSession(host: BrowserSessionHost) {
         error: String(error),
         code: error instanceof SessionRpcError ? error.code : undefined,
       });
-      if (error instanceof SessionRpcError && error.code === 'authorization_rejected') {
-        session.authorization_denied(performance.now());
+      if (closedByAccount(error instanceof SessionRpcError ? error.code : undefined))
         return drive();
-      }
     }
     if (!current() || session === null) return;
     session.resumed_answer(performance.now(), answer);
     return drive();
+  }
+
+  /**
+   * Closes the session for an account refusal the server answered (its
+   * delegation was refused, or it has no trial or plan), which nothing retries.
+   */
+  function closedByAccount(code: SessionRpcError['code'] | undefined): boolean {
+    if (session === null) return false;
+    if (code === 'authorization_rejected') session.authorization_denied(performance.now());
+    else if (code === 'plan_required') session.plan_required(performance.now());
+    else return false;
+    return true;
   }
 
   function drainIoAction(owner: number, kind: number, conn: bigint, w: Uint32Array): void {
@@ -664,16 +674,16 @@ export function createBrowserClientSession(host: BrowserSessionHost) {
                 error: String(error),
                 code: error instanceof SessionRpcError ? error.code : undefined,
               });
-              if (error instanceof SessionRpcError && error.code === 'authorization_rejected')
-                session.authorization_denied(performance.now());
-              else if (error instanceof SessionRpcError && error.code === 'daemon_unlinked')
-                session.daemon_unlinked(performance.now());
-              else if (
-                error instanceof SessionRpcError &&
-                (error.code === 'invalid_session_response' || error.code === 'request_rejected')
-              )
-                session.issued(performance.now(), '');
-              else session.issuance_failed(performance.now());
+              if (!closedByAccount(error instanceof SessionRpcError ? error.code : undefined)) {
+                if (error instanceof SessionRpcError && error.code === 'daemon_unlinked')
+                  session.daemon_unlinked(performance.now());
+                else if (
+                  error instanceof SessionRpcError &&
+                  (error.code === 'invalid_session_response' || error.code === 'request_rejected')
+                )
+                  session.issued(performance.now(), '');
+                else session.issuance_failed(performance.now());
+              }
               void drive().catch(failed);
             }
           },
@@ -708,9 +718,8 @@ export function createBrowserClientSession(host: BrowserSessionHost) {
                 error: String(error),
                 code: error instanceof SessionRpcError ? error.code : undefined,
               });
-              if (error instanceof SessionRpcError && error.code === 'authorization_rejected')
-                session.authorization_denied(performance.now());
-              else session.renewed(performance.now(), '');
+              if (!closedByAccount(error instanceof SessionRpcError ? error.code : undefined))
+                session.renewed(performance.now(), '');
               void drive().catch(failed);
             }
           },

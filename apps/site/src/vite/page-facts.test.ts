@@ -6,9 +6,9 @@ import type { Figure } from '../content/figures';
 import {
   codecSquaresStyle,
   fillPageFacts,
-  readMachineLimit,
   readPlanFacts,
   readReleaseFingerprint,
+  readTrial,
 } from './page-facts';
 import { readSiteApiOrigin, readSiteEnvironment } from './site-environment';
 
@@ -56,38 +56,31 @@ describe('facts read from their sources', () => {
     );
   });
 
-  test("the machine limit is the free plan's, as the server enforces it", () => {
+  test("the trial's machines and days are the server's", () => {
     const schema = readFileSync(repo('packages/shared/src/api-schema.ts'), 'utf8');
-    const limit = readMachineLimit(schema);
-    expect(schema).toContain(limit.line);
-    const table =
-      'export const PLAN_MACHINES: Readonly<Record<BillingPlan, number>> = {\n  free: 3,\n  pro: 10,';
-    expect(readMachineLimit(table)).toEqual({
-      line: 'export const PLAN_MACHINES: Readonly<Record<BillingPlan, number>> = {\n  free: 3,',
-      value: 3,
-      word: 'three',
-    });
-    expect(() => readMachineLimit('const PLAN_MACHINES = {\n  free: 3,')).toThrow(
-      'no single-digit',
-    );
+    expect(readTrial(schema)).toEqual({ machines: 3, days: 7 });
+    const table = [
+      'export const TRIAL_MS = 5 * 24 * 60 * 60 * 1000;',
+      'export const PLAN_MACHINES: Readonly<Record<BillingPlan, number>> = {\n  trial: 2,',
+    ].join('\n');
+    expect(readTrial(table)).toEqual({ machines: 2, days: 5 });
+    expect(() => readTrial('const PLAN_MACHINES = {\n  trial: 3,')).toThrow('no trial');
   });
 
   test("the pricing section's figures are the server's own plan table", () => {
     const facts = readPlanFacts(readFileSync(repo('packages/shared/src/api-schema.ts'), 'utf8'));
-    expect(facts.machines.free).toBe(3);
-    expect(facts.machines.pro).toBeGreaterThan(facts.machines.free);
+    expect(facts.machines.pro).toBe(3);
     expect(facts.machines.ultra).toBeGreaterThan(facts.machines.pro);
-    for (const price of [facts.price.pro, facts.price.ultra, facts.price.pool])
-      expect(price).toBeGreaterThan(0);
+    for (const price of Object.values(facts.price)) expect(price).toBeGreaterThan(0);
+    expect(facts.price.machine).toBeLessThan(facts.price.pro);
     expect(facts.large.vcpus).toBe(2 * facts.standard.vcpus);
     expect(facts.small.vcpus * 2).toBe(facts.standard.vcpus);
     expect(facts.refundDays).toBeGreaterThan(0);
     expect(facts.mini.vcpus * 2).toBe(facts.small.vcpus);
-    // Pro's room is a quarter pool, one Mini box: a quarter of Ultra's snapshots.
+    // Ultra's pool is four quarters, each with its own snapshots.
     expect(facts.price.pro).toBeLessThan(facts.price.ultra);
-    expect(facts.snapshots.pro.gigabytes).toBeGreaterThan(0);
-    expect(facts.snapshots.pro.count * 4).toBe(facts.snapshots.ultra.count);
-    expect(facts.snapshots.pro.gigabytes * 4).toBe(facts.snapshots.ultra.gigabytes);
+    expect(facts.snapshots.count % 4).toBe(0);
+    expect(facts.snapshots.gigabytes).toBeGreaterThan(0);
     expect(() => readPlanFacts('export const PLAN_MACHINES = {}')).toThrow('PLAN_MACHINES');
   });
 

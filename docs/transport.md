@@ -873,7 +873,10 @@ connection with an `announce` preface (`"attachment": { "kind": "announce", "inc
 and an empty `session_id`) to each edge it has not yet announced itself to. The edge retires the
 earlier incarnation's slots and closes that connection with application close code `0x4d04`
 and reason `incarnation-announced`. A failed announcement is retried with the next
-admission.
+admission. An account that may not use the service (`docs/security.md`, Billing, Access) is sent
+`relay: null` instead of the tickets and edges, and the daemon hands the dataplane an empty
+admission, which withdraws the attach ticket and every edge, so the dataplane opens no edge
+connection until a later `lease` brings a relay back.
 
 ## Direct-Path Candidates
 

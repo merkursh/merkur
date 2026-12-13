@@ -1031,9 +1031,25 @@ authentication, a timestamp, a nonce, and a Redis replay fence. The key is never
 Paddle sells the plans as merchant of record: it takes the payment, the card details and the tax,
 and none of them reach the server. The server keeps which Paddle subscription is whose and what it
 entitles (`apps/server/migrations/014_boxes_and_billing.ts`), and every limit a plan sets is enforced in SQL
-where it would be exceeded (`entitlement.ts`): machines in the claim approval, pools in the box
-insert. A subscription entitles while Paddle reports it `active` or `past_due`.
+where it would be exceeded (`entitlement.ts`): machines in the claim approval, quarter pools in
+the box insert, and access in the identity read that authorizes a session. A subscription entitles
+while Paddle reports it `active` or `past_due`.
 
+- **Access.** An account may use the service while it holds an entitling subscription or is in
+  its trial, the first seven days after `users.created_at` (`TRIAL_MS`), and links no more
+  machines than its plan allows: three in the trial and on Pro, fifteen on Ultra, plus the
+  extra machines it pays for. An operator account (`privileged_at`) always may. A server without
+  Paddle sells no plans, and there the trial never ends. A session request, resume, renewal and
+  STUN credential each check access (`accessSql`) in the same read as the daemon's identity, and
+  an account without it is refused with 402 `plan_required`, which the browser and the terminal
+  app both show as a close that is never retried (`CloseReason::PlanRequired`). Within a pass of
+  the billing maintenance loop (five minutes), an account that lost access has every session
+  revoked once (`users.access_ended_at`, cleared when access returns): the revocation generation
+  rises and each daemon evicts the account's live peers. The daemon control link gives such an
+  account no relay: `registered` and every `lease` carry `relay: null`, so its daemons hold no
+  edge attach ticket and no STUN ticket, and each dataplane withdraws its edge admission. An edge
+  tunnel attached before that stays up until the revocation evicts its peer, since the expiry of
+  the ticket it attached with does not cut it.
 - **Binding.** A subscription belongs to the account whose checkout created it, and to no other.
   The server opens every checkout itself (`POST /api/billing/checkout`) and records the
   transaction's id against the account; `subscription.created` and `transaction.completed` name that
@@ -1044,7 +1060,7 @@ insert. A subscription entitles while Paddle reports it `active` or `past_due`.
   can claim (opened elsewhere with the public token, a second one for an account that already pays,
   or one an erased account left open) is cancelled, then refunded, and logged at error; one bound
   meanwhile by a notification handled beside it keeps both.
-- **One change at a time.** An account's billing changes (checkout, plan, pools, refund) run one at
+- **One change at a time.** An account's billing changes (checkout, plan, machines, pools, refund) run one at
   a time; a second while one runs is refused with `change_pending`. Each reads what the account
   holds, asks Paddle and stores Paddle's answer, and two interleaved could store an older answer last.
 - **Notifications.** `POST /api/paddle/webhook` verifies `Paddle-Signature` (HMAC-SHA256 under the
@@ -1057,9 +1073,9 @@ insert. A subscription entitles while Paddle reports it `active` or `past_due`.
   a replay only makes the server read again. The status is stored even when the items are ones the
   server cannot read, so a subscription Paddle ends always ends here. A failure answers 503 and
   Paddle sends it again.
-- **Lowering a limit first.** Ultra to Pro (whose quarter pool takes one Mini box), or fewer pools,
-  is written to the account's record in
-  the statement that checks its boxes still fit, before Paddle is asked; a box created meanwhile is
+- **Lowering a limit first.** Ultra to Pro (which includes no box room and keeps the quarter
+  pools it buys), fewer extra machines or fewer quarter pools is written to the account's record
+  in the statement that checks its linked machines and boxes still fit, before Paddle is asked; a box created meanwhile is
   checked against the lower limit. If Paddle refuses, the server reads the subscription back from
   Paddle. A raise is asked of Paddle first, charged with `prorated_immediately` and
   `on_payment_failure: prevent_change`, and stored from Paddle's answer, so nothing is granted
@@ -1070,8 +1086,8 @@ insert. A subscription entitles while Paddle reports it `active` or `past_due`.
 - **Refund.** Within 14 days of the first payment an account can refund that payment and end
   the subscription at once, once per account, Paddle customer (which Paddle keys by email) and
   card. It refunds the Merkur service, not server resources used: a first payment keeps what the
-  account's boxes held of the room it bought (`PLAN_QUARTER_POOLS`: Pro's quarter pool, Ultra's
-  one pool), for as long as they held it, over that room for its whole first period.
+  account's boxes held of the room it bought (`PLAN_QUARTER_POOLS`: Ultra's one
+  pool; Pro includes none, so its first payment is refunded whole), for as long as they held it, over that room for its whole first period.
   `subscriptions.pool_use` counts it in quarter-pool milliseconds, brought up to date
   (`settlePoolUse`) in the transaction of every box insert and delete and counted only inside the
   refund window; the refund is sent to Paddle as a partial refund of the one line item. A first

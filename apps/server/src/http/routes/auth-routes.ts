@@ -402,7 +402,7 @@ export function authRoutesPlugin({
             finished.session.userId,
             resolveVisitor(request, server, trustedProxyHops),
             {
-              plan: 'free',
+              plan: 'trial',
               paying: false,
               registered: cohortMonth(yield* Clock.currentTimeMillis),
             },

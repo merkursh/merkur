@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Merkur · your terminal, in a browser tab</title>
-<meta name="description" content="A terminal for your Mac and Linux machines, in a browser tab. Sessions survive sleep, flaky Wi-Fi and switching devices. Leave Claude Code running at home and pick it up from your phone. Free for [[limit.word]] machines.">
+<meta name="description" content="A terminal for your Mac and Linux machines, in a browser tab. Sessions survive sleep, flaky Wi-Fi and switching devices. Leave Claude Code running at home and pick it up from your phone. Try it free for [[trial.days]] days, no card.">
 <link rel="canonical" href="[[site.origin]]/">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="[[color.ground]]">
@@ -12,14 +12,14 @@
 <meta property="og:site_name" content="Merkur">
 <meta property="og:url" content="[[site.origin]]/">
 <meta property="og:title" content="Merkur: your terminal, in a browser tab">
-<meta property="og:description" content="Sessions that survive sleep, flaky Wi-Fi and switching devices. End-to-end encrypted, open source, free for [[limit.word]] machines.">
+<meta property="og:description" content="Sessions that survive sleep, flaky Wi-Fi and switching devices. End-to-end encrypted, open source, free to try for [[trial.days]] days.">
 <meta property="og:image" content="[[site.origin]]/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="Merkur: your terminal, in a browser tab.">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Merkur: your terminal, in a browser tab">
-<meta name="twitter:description" content="Sessions that survive sleep, flaky Wi-Fi and switching devices. End-to-end encrypted, open source, free for [[limit.word]] machines.">
+<meta name="twitter:description" content="Sessions that survive sleep, flaky Wi-Fi and switching devices. End-to-end encrypted, open source, free to try for [[trial.days]] days.">
 <meta name="twitter:image" content="[[site.origin]]/og.png">
 <link rel="icon" href="/src/brand/favicon.png" type="image/png">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
@@ -42,7 +42,7 @@
       <a class="btn-site btn-site-primary" href="/go/app?from=hero">Start free</a>
       <a class="btn-site btn-site-quiet wide-only" href="#phone">How it works</a>
     </div>
-    <p class="hero-note">Free for [[limit.value]] machines · macOS and Linux</p>
+    <p class="hero-note">[[trial.days]] days free, no card · macOS and Linux</p>
   </section>
 
   <div class="stage-frame">
@@ -369,29 +369,29 @@
 
   <section id="pricing" class="sec wrap pricing-sec" aria-labelledby="pricing-h">
     <div class="pricing-head" data-reveal>
-      <h2 id="pricing-h" class="h-sec">Free on your machines. <span class="serif-i">Paid on ours.</span></h2>
-      <p class="sec-deck">Link your own Mac and Linux machines without paying. A plan links more of them and adds a box of ours: on Pro a Mini that runs an agent, on Ultra a pool to build in.</p>
+      <h2 id="pricing-h" class="h-sec">A week to try it. <span class="serif-i">Then pay for what you link.</span></h2>
+      <p class="sec-deck">Try Merkur on [[trial.machines]] of your own machines for [[trial.days]] days, with no card. Pro links [[plan.pro.machines]] and grows a machine at a time; Ultra links [[plan.ultra.machines]] and adds a pool of ours to build in.</p>
     </div>
     <div class="plans" data-stagger>
-      <article class="tile plan" aria-labelledby="plan-free-h">
-        <h3 id="plan-free-h" class="plan-name">Free</h3>
-        <p class="plan-price"><span class="plan-n">$0</span></p>
+      <article class="tile plan" aria-labelledby="plan-trial-h">
+        <h3 id="plan-trial-h" class="plan-name">Trial</h3>
+        <p class="plan-price"><span class="plan-n">$0</span><span class="plan-per">for [[trial.days]] days, no card</span></p>
         <p class="plan-lead">The machines on your desk, from your browser.</p>
         <ul class="plan-list">
-          <li><strong>[[limit.value]]</strong> of your own machines</li>
+          <li><strong>[[trial.machines]]</strong> of your own machines</li>
           <li>End-to-end encrypted sessions</li>
           <li>The direct path, the relay and the phone keys</li>
         </ul>
-        <a class="btn-site btn-site-quiet plan-cta" href="/go/app?from=plan-free">Start free</a>
+        <a class="btn-site btn-site-quiet plan-cta" href="/go/app?from=plan-trial">Start a trial</a>
       </article>
       <article class="tile plan" aria-labelledby="plan-pro-h">
         <h3 id="plan-pro-h" class="plan-name">Pro</h3>
         <p class="plan-price"><span class="plan-n">$[[plan.pro.price]]</span><span class="plan-per">a month, incl. VAT<span class="plan-eur">€[[plan.pro.price]] in Europe</span></span></p>
-        <p class="plan-lead">Your machines, and a Mini box of ours to run an agent.</p>
+        <p class="plan-lead">Every machine you work on, from any browser.</p>
         <ul class="plan-list">
-          <li><strong>[[plan.pro.machines]]</strong> of your own machines</li>
-          <li>One Mini box, <span class="nw">[[plan.mini.spec]]</span>, reserved for you</li>
-          <li>[[plan.pro.snapshots]]</li>
+          <li><strong>[[plan.pro.machines]]</strong> of your own machines, and more at $[[plan.machine.price]] a month each</li>
+          <li>Mini boxes of ours, <span class="nw">[[plan.mini.spec]]</span>, at $[[plan.quarter.price]] a month each</li>
+          <li>Everything in the trial</li>
         </ul>
         <a class="btn-site btn-site-quiet plan-cta" href="/go/app?from=plan-pro">Choose Pro</a>
       </article>
@@ -401,16 +401,16 @@
         <p class="plan-price"><span class="plan-n">$[[plan.ultra.price]]</span><span class="plan-per">a month, incl. VAT<span class="plan-eur">€[[plan.ultra.price]] in Europe</span></span></p>
         <p class="plan-lead">Your machines, and a whole pool of ours.</p>
         <ul class="plan-list">
-          <li><strong>[[plan.ultra.machines]]</strong> of your own machines</li>
+          <li><strong>[[plan.ultra.machines]]</strong> of your own machines, and more at $[[plan.machine.price]] a month each</li>
           <li>One box pool: <span class="nw">[[plan.pool.spec]]</span>, reserved for you</li>
-          <li>A Standard box in it, or two Small ones, or four Mini</li>
+          <li>A Standard box in it, or two Small ones, or four Mini, <span class="nw">[[plan.mini.spec]]</span></li>
           <li>[[plan.ultra.snapshots]]</li>
         </ul>
         <a class="btn-site btn-site-primary plan-cta" href="/go/app?from=plan-ultra">Choose Ultra</a>
       </article>
     </div>
     <div class="plans-foot" data-reveal>
-      <p>More pools are $[[plan.pool.price]] (€[[plan.pool.price]] in Europe) a month each on Ultra, and they add up: two make room for a Large box, <span class="nw">[[plan.large.spec]]</span>.</p>
+      <p>Box room comes a quarter pool at a time, at $[[plan.quarter.price]] (€[[plan.quarter.price]] in Europe) a month each on Pro or Ultra. A Mini box fills a quarter, a Small box half a pool and a Standard box a whole one, and pools add up: two make room for a Large box, <span class="nw">[[plan.large.spec]]</span>. An extra machine is $[[plan.machine.price]] (€[[plan.machine.price]]) a month.</p>
       <p>Prices include VAT or sales tax. They are in euros in Europe and in US dollars in the US; elsewhere Paddle's checkout shows the price in US dollars or in your currency. Paddle sells Merkur as merchant of record. Your first payment can be refunded within [[plan.refund.days]] days, less the share of its pool your boxes used (<a class="inline-link" href="/terms#refunds">refund policy</a>), and a plan cancels at the end of the month you paid for.</p>
     </div>
   </section>
@@ -524,7 +524,7 @@
       </details>
       <details id="what-does-it-cost" class="q" data-question>
         <summary><span class="q-text">What does it cost?</span><i class="q-mark" aria-hidden="true">+</i></summary>
-        <p>Nothing for up to [[limit.value]] of your own machines. Pro is $[[plan.pro.price]] (€[[plan.pro.price]] in Europe) a month for [[plan.pro.machines]] and a Mini hosted box that runs an agent, and Ultra $[[plan.ultra.price]] (€[[plan.ultra.price]]) a month for [[plan.ultra.machines]] and a whole box pool, room to build in a Standard box or two Small ones, VAT included. See <a class="inline-link" href="#pricing">Pricing</a> and the <a class="inline-link" href="/terms">Terms</a>.</p>
+        <p>Nothing for the first [[trial.days]] days, on up to [[trial.machines]] of your own machines, and the trial asks for no card. Then Pro is $[[plan.pro.price]] (€[[plan.pro.price]] in Europe) a month for [[plan.pro.machines]] machines, and Ultra $[[plan.ultra.price]] (€[[plan.ultra.price]]) a month for [[plan.ultra.machines]] and a whole box pool, room to build in a Standard box or two Small ones. On either plan another machine is $[[plan.machine.price]] (€[[plan.machine.price]]) a month and another quarter pool of box room $[[plan.quarter.price]] (€[[plan.quarter.price]]), VAT included. See <a class="inline-link" href="#pricing">Pricing</a> and the <a class="inline-link" href="/terms">Terms</a>.</p>
       </details>
     </div>
   </section>
@@ -533,7 +533,7 @@
     <div class="closing">
       <img class="closing-orb" src="/src/brand/orb-192.webp" width="120" height="120" alt="" loading="lazy" decoding="async" data-orb data-float>
       <h2 id="closing-h" class="h-closing">Open your <span class="serif-i">first machine.</span></h2>
-      <p class="closing-deck">One command on your Mac or Linux box. Free for [[limit.word]].</p>
+      <p class="closing-deck">One command on your Mac or Linux box. Free for [[trial.days]] days.</p>
       <div class="closing-actions">
         <a class="btn-site btn-site-primary" href="/go/app?from=closing">Start free</a>
         <span class="cmd cmd-copy wide-only"><span class="cmd-sigil">$</span><span data-copy-text>curl -fsSL [[app.origin]]/install | sh</span><button type="button" class="cmd-button" aria-label="Copy install command" data-copy>Copy</button></span>

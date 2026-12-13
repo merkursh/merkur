@@ -106,7 +106,7 @@ describe('account deletion sweep', () => {
           DeviceServiceTag,
           createDeviceService(
             db,
-            { tokenHmacSecret: 'secret', publicOrigin: 'https://merkur.test' },
+            { tokenHmacSecret: 'secret', publicOrigin: 'https://merkur.test', sellsPlans: true },
             Effect.void,
           ),
         ),

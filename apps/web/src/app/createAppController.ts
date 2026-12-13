@@ -2243,6 +2243,7 @@ export function createAppController(): AppController {
     if (reason === 'failed') return 'Connection failed';
     if (reason === 'edge-failed') return 'Connection unavailable';
     if (reason === 'disconnected') return 'Connection lost';
+    if (reason === 'PlanRequired') return 'No trial or plan: choose one in Settings, Billing';
     return reason;
   }
 

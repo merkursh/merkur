@@ -34,7 +34,7 @@ export function isMachineUsage(value: unknown): value is MachineUsage {
     Number.isSafeInteger(value.used) &&
     value.used >= 0 &&
     (value.limit === null ||
-      (typeof value.limit === 'number' && Number.isSafeInteger(value.limit) && value.limit > 0))
+      (typeof value.limit === 'number' && Number.isSafeInteger(value.limit) && value.limit >= 0))
   );
 }
 

@@ -15,7 +15,8 @@ import {
   openBillingPortal,
   type PaidPlan,
   refundFirstPayment,
-  setExtraPools,
+  setExtraMachines,
+  setExtraQuarters,
   startCheckout,
 } from '../api';
 import type { ActiveBrowserAccount } from '../auth/account-workflow';
@@ -25,14 +26,37 @@ import { heldForSkeleton, screenLifetime } from '../lib/skeleton-hold';
 const logger = createLogger('billing');
 
 /**
- * Pools a box of `size` needs beyond the room the account's pools have left:
- * none for an operator account, or before the plan is known. A pool holds four
- * Mini boxes, two Small, one Standard, or half a Large.
+ * Quarter pools a box of `size` needs beyond the room the account's pools have
+ * left: none for an operator account, or before the plan is known. A Mini box
+ * takes one, a Small two, a Standard (a whole pool) four and a Large eight.
  */
-export function poolsToAdd(view: BillingResponse | null, size: BoxSize): number {
+export function quartersToAdd(view: BillingResponse | null, size: BoxSize): number {
   if (view === null || view.pools.total === null) return 0;
   const freeQuarters = Math.round(4 * (view.pools.total - view.pools.used));
-  return Math.max(0, Math.ceil((BOX_SIZE_QUARTER_POOLS[size] - freeQuarters) / 4));
+  return Math.max(0, BOX_SIZE_QUARTER_POOLS[size] - freeQuarters);
+}
+
+/** Room for boxes in pools, counted in quarters: `¼ pool`, `1½ pools`, `2 pools`. */
+export function quartersText(quarters: number): string {
+  if (quarters === 0) return 'No room';
+  return `${poolsFigure(quarters)} ${quarters <= 4 ? 'pool' : 'pools'}`;
+}
+
+/** Quarter pools as a number of pools in fractions, as a person writes it: `0`, `¾`, `1¼`. */
+export function poolsFigure(quarters: number): string {
+  const whole = Math.floor(quarters / 4);
+  const part = ['', '¼', '½', '¾'][quarters % 4] ?? '';
+  return whole === 0 && part !== '' ? part : `${whole}${part}`;
+}
+
+/** Whether the account is paid, and so can buy machines and box room. */
+export function buysExtras(view: BillingResponse | null): boolean {
+  return view !== null && !view.unlimited && (view.plan === 'pro' || view.plan === 'ultra');
+}
+
+/** Whole days left of the account's trial, counted up: 7 on its first day, 1 on its last. */
+export function trialDaysLeft(view: BillingResponse, now: number): number {
+  return Math.max(0, Math.ceil((view.trialEndsAt - now) / (24 * 60 * 60 * 1000)));
 }
 
 /**
@@ -133,7 +157,8 @@ export interface Billing {
     missing: readonly SessionFeature[],
   ): Promise<BillingResult>;
   changePlan(plan: PaidPlan): Promise<BillingResult>;
-  setExtraPools(extraPools: number): Promise<BillingResult>;
+  setExtraQuarters(extraQuarters: number): Promise<BillingResult>;
+  setExtraMachines(extraMachines: number): Promise<BillingResult>;
   portal(tab: PaddleTab): Promise<BillingResult>;
   refund(): Promise<BillingResult>;
 }
@@ -231,8 +256,10 @@ export function createBilling(source: () => BillingSource): Billing {
         (token) => openBillingPortal(token, lifetime.signal),
       ),
     changePlan: (plan) => run('plan', (token) => changePlan(token, plan, lifetime.signal), changed),
-    setExtraPools: (extraPools) =>
-      run('pools', (token) => setExtraPools(token, extraPools, lifetime.signal), changed),
+    setExtraQuarters: (extraQuarters) =>
+      run('pools', (token) => setExtraQuarters(token, extraQuarters, lifetime.signal), changed),
+    setExtraMachines: (extraMachines) =>
+      run('machines', (token) => setExtraMachines(token, extraMachines, lifetime.signal), changed),
     refund: () => run('refund', (token) => refundFirstPayment(token, lifetime.signal), changed),
   };
 }

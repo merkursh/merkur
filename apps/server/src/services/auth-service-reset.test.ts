@@ -183,7 +183,7 @@ describe('password reset', () => {
   function rename(userId: string, deviceId: string, name: string): Promise<Response> {
     const devices = createDeviceService(
       db,
-      { tokenHmacSecret: 'test-token-hmac-secret', publicOrigin: ORIGIN },
+      { tokenHmacSecret: 'test-token-hmac-secret', publicOrigin: ORIGIN, sellsPlans: true },
       Effect.void,
     );
 
@@ -198,6 +198,7 @@ describe('password reset', () => {
       )) as typeof runServerProgram;
 
     const routes = deviceRoutesPlugin({
+      sellsPlans: true,
       deviceEventsLifetime: createDeviceEventsSseLifetime(),
       runServerProgram: run,
       authorizeRequest: async () => ({

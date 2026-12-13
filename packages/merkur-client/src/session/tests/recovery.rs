@@ -1583,6 +1583,7 @@ fn initial_authority_or_invalid_response_failure_never_retries() {
     for (event, reason) in [
         (Event::AuthorizationDenied, CloseReason::AuthRejected),
         (Event::DaemonUnlinked, CloseReason::DaemonUnlinked),
+        (Event::PlanRequired, CloseReason::PlanRequired),
         (Event::Issued(None), CloseReason::IssuanceFailed),
     ] {
         let mut harness = authenticating();

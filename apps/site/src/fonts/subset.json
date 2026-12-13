@@ -31,9 +31,9 @@
     "weight": "400",
     "source": "apps/site/src/fonts/source/InstrumentSerif-Italic-latin.woff2",
     "sourceSha256": "6ee678c33f388dd7ba59700ebea635deb98821baafd817b09891f7927177f702",
-    "sha256": "2904e8b8db36183425c795d0fb4f53d279655d91b176ea2203024d855ba958e7",
-    "bytes": 3900,
-    "characters": " .AFPRabcdefghiklmnoprstuvwy"
+    "sha256": "df309a1f8e26eb702d348da590d04adf3d27c5a3c5eb1c91ca6e4b214667b607",
+    "bytes": 4020,
+    "characters": " .AFPRTabcdefghiklmnoprstuvwy"
   },
   "MerkurTerminal.woff2": {
     "family": "Merkur Terminal",

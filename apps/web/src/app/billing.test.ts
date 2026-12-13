@@ -8,18 +8,30 @@ if (globalThis.location === undefined) {
     configurable: true,
   });
 }
-const { paddleConverts, poolsToAdd, price } = await import('./billing');
+const {
+  buysExtras,
+  paddleConverts,
+  poolsFigure,
+  price,
+  quartersText,
+  quartersToAdd,
+  trialDaysLeft,
+} = await import('./billing');
+
+const DAY = 24 * 60 * 60 * 1000;
 
 function ultra(total: number | null, used: number): BillingResponse {
   return {
     available: true,
     plan: 'ultra',
+    trialEndsAt: 7 * DAY,
     unlimited: total === null,
     status: 'active',
     currency: 'USD',
-    extraPools: total === null ? 0 : total - 1,
+    extraMachines: 0,
+    extraQuarters: total === null ? 0 : Math.round(4 * total) - 4,
     pools: { total, used },
-    machines: { used: 0, limit: 25 },
+    machines: { used: 0, limit: 15 },
     periodEndsAt: null,
     cancelAt: null,
     refund: null,
@@ -28,13 +40,13 @@ function ultra(total: number | null, used: number): BillingResponse {
 
 describe('prices', () => {
   test('a subscription reads in its own currency; none yet reads as Europe and the US pay', () => {
-    expect(price(12, 'EUR')).toBe('€12');
-    expect(price(12, 'USD')).toBe('$12');
-    expect(price(12, null)).toBe('$12 / €12');
+    expect(price(10, 'EUR')).toBe('€10');
+    expect(price(10, 'USD')).toBe('$10');
+    expect(price(10, null)).toBe('$10 / €10');
   });
 
   test('a currency Paddle converts the dollar price into reads in dollars, named apart', () => {
-    expect(price(40, 'GBP')).toBe('$40');
+    expect(price(39, 'GBP')).toBe('$39');
     expect(paddleConverts('GBP')).toBe(true);
     expect(paddleConverts('EUR')).toBe(false);
     expect(paddleConverts('USD')).toBe(false);
@@ -42,41 +54,69 @@ describe('prices', () => {
   });
 });
 
-describe('pools a new box needs', () => {
+describe('quarter pools a new box needs', () => {
   test('none while the room left takes the box', () => {
-    expect(poolsToAdd(ultra(1, 0), 'standard')).toBe(0);
-    expect(poolsToAdd(ultra(1, 0.5), 'small')).toBe(0);
-    expect(poolsToAdd(ultra(2, 0), 'large')).toBe(0);
+    expect(quartersToAdd(ultra(1, 0), 'standard')).toBe(0);
+    expect(quartersToAdd(ultra(1, 0.5), 'small')).toBe(0);
+    expect(quartersToAdd(ultra(2, 0), 'large')).toBe(0);
   });
 
-  test('whole pools beyond it, half a free pool counted', () => {
-    expect(poolsToAdd(ultra(1, 0.5), 'standard')).toBe(1);
-    expect(poolsToAdd(ultra(1, 1), 'small')).toBe(1);
-    expect(poolsToAdd(ultra(1, 0), 'large')).toBe(1);
-    expect(poolsToAdd(ultra(1, 0.5), 'large')).toBe(2);
-    expect(poolsToAdd(ultra(3, 2.5), 'large')).toBe(2);
-    expect(poolsToAdd(ultra(1, 1), 'mini')).toBe(1);
+  test('just the quarters beyond the room left', () => {
+    expect(quartersToAdd(ultra(1, 0.5), 'standard')).toBe(2);
+    expect(quartersToAdd(ultra(1, 1), 'small')).toBe(2);
+    expect(quartersToAdd(ultra(1, 0), 'large')).toBe(4);
+    expect(quartersToAdd(ultra(1, 0.75), 'large')).toBe(7);
+    expect(quartersToAdd(ultra(1, 1), 'mini')).toBe(1);
+    expect(quartersToAdd(ultra(1, 0.75), 'mini')).toBe(0);
+    expect(quartersToAdd(ultra(1, 0.75), 'small')).toBe(1);
   });
 
-  test('a quarter pool left takes a Mini and no Small', () => {
-    expect(poolsToAdd(ultra(1, 0.75), 'mini')).toBe(0);
-    expect(poolsToAdd(ultra(1, 0.75), 'small')).toBe(1);
-  });
-
-  test("Pro's quarter pool takes one Mini and nothing larger", () => {
-    const pro = (used: number): BillingResponse => ({
-      ...ultra(0.25, used),
+  test('Pro, with no room of its own, buys each box its room', () => {
+    const pro = (total: number, used: number): BillingResponse => ({
+      ...ultra(total, used),
       plan: 'pro',
-      extraPools: 0,
-      machines: { used: 0, limit: 10 },
+      extraQuarters: Math.round(4 * total),
+      machines: { used: 0, limit: 3 },
     });
-    expect(poolsToAdd(pro(0), 'mini')).toBe(0);
-    expect(poolsToAdd(pro(0), 'small')).toBe(1);
-    expect(poolsToAdd(pro(0.25), 'mini')).toBe(1);
+    expect(quartersToAdd(pro(0, 0), 'mini')).toBe(1);
+    expect(quartersToAdd(pro(0, 0), 'standard')).toBe(4);
+    expect(quartersToAdd(pro(0.25, 0), 'mini')).toBe(0);
+    expect(quartersToAdd(pro(0.25, 0.25), 'small')).toBe(2);
   });
 
   test('none for an operator account, or before the plan is known', () => {
-    expect(poolsToAdd(ultra(null, 4), 'large')).toBe(0);
-    expect(poolsToAdd(null, 'large')).toBe(0);
+    expect(quartersToAdd(ultra(null, 4), 'large')).toBe(0);
+    expect(quartersToAdd(null, 'large')).toBe(0);
+  });
+});
+
+describe('room in words', () => {
+  test('quarters read as pools and their fractions', () => {
+    expect(quartersText(0)).toBe('No room');
+    expect(quartersText(1)).toBe('¼ pool');
+    expect(quartersText(2)).toBe('½ pool');
+    expect(quartersText(4)).toBe('1 pool');
+    expect(quartersText(5)).toBe('1¼ pools');
+    expect(quartersText(8)).toBe('2 pools');
+    expect([0, 3, 4, 5, 10].map(poolsFigure)).toEqual(['0', '¾', '1', '1¼', '2½']);
+  });
+});
+
+describe('trial and plans', () => {
+  test('only a paid plan buys machines and room', () => {
+    expect(buysExtras(ultra(1, 0))).toBe(true);
+    expect(buysExtras({ ...ultra(0, 0), plan: 'pro' })).toBe(true);
+    expect(buysExtras({ ...ultra(0, 0), plan: 'trial' })).toBe(false);
+    expect(buysExtras({ ...ultra(0, 0), plan: 'none' })).toBe(false);
+    expect(buysExtras(ultra(null, 0))).toBe(false);
+    expect(buysExtras(null)).toBe(false);
+  });
+
+  test('the trial counts its days up, and none once it ends', () => {
+    const trial = { ...ultra(0, 0), plan: 'trial' as const, trialEndsAt: 7 * DAY };
+    expect(trialDaysLeft(trial, 0)).toBe(7);
+    expect(trialDaysLeft(trial, 6 * DAY + 1)).toBe(1);
+    expect(trialDaysLeft(trial, 7 * DAY)).toBe(0);
+    expect(trialDaysLeft(trial, 9 * DAY)).toBe(0);
   });
 });

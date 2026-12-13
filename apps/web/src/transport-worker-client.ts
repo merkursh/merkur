@@ -1397,6 +1397,7 @@ function readSessionIssuanceErrorCode(error: unknown): SessionIssuanceErrorCode 
   if (!isApiError(error)) return undefined;
   if (error.status === 401 || error.status === 403) return 'authorization_rejected';
   if (error.status === 404) return 'daemon_unlinked';
+  if (error.status === 402) return 'plan_required';
   if (
     error.code === 'invalid_session_response' ||
     error.code === 'session_issuance_cancelled' ||

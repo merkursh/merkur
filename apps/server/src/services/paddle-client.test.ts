@@ -32,7 +32,7 @@ const SUBSCRIPTION = {
   },
   items: [
     { status: 'active', quantity: 1, price: { id: 'pri_ultra', product_id: 'pro_1' } },
-    { status: 'active', quantity: 2, price: { id: 'pri_pool', product_id: 'pro_1' } },
+    { status: 'active', quantity: 2, price: { id: 'pri_quarter', product_id: 'pro_1' } },
     { status: 'inactive', quantity: 1, price: { id: 'pri_pro', product_id: 'pro_1' } },
   ],
   custom_data: { account: 'whoever' },
@@ -166,7 +166,7 @@ function client() {
     apiKey: Redacted.make('pdl_sdbx_apikey_test'),
     webhookSecret: Redacted.make('pdl_ntfset_secret_for_tests'),
     clientToken: `test_${'a'.repeat(27)}`,
-    prices: { pro: 'pri_pro', ultra: 'pri_ultra', pool: 'pri_pool' },
+    prices: { pro: 'pri_pro', ultra: 'pri_ultra', machine: 'pri_machine', quarter: 'pri_quarter' },
     checkoutUrl: 'https://merkur.test/pay',
   };
   return createPaddleClient(config);
@@ -182,7 +182,7 @@ describe('Paddle client', () => {
       currency: 'USD',
       items: [
         { priceId: 'pri_ultra', quantity: 1 },
-        { priceId: 'pri_pool', quantity: 2 },
+        { priceId: 'pri_quarter', quantity: 2 },
       ],
       firstBilledAt: Date.parse('2026-11-27T10:00:00Z'),
       periodEndsAt: Date.parse('2026-12-27T10:00:00Z'),

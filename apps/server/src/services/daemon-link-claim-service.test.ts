@@ -59,7 +59,8 @@ beforeEach(async () => {
       root_epoch: 1,
       root_envelope_nonce: 'A'.repeat(16),
       root_envelope_ciphertext: 'A'.repeat(64),
-      created_at: 1,
+      // Signed up now: the account is in its trial.
+      created_at: Date.now(),
     })
     .execute();
 });
@@ -72,6 +73,7 @@ describe('DaemonLinkClaimService', () => {
         publicOrigin: ORIGIN,
         tokenHmacSecret: HMAC_SECRET,
         sessionTokenVerifyKey: 'V'.repeat(3_456),
+        sellsPlans: true,
       },
       Effect.void,
     );
@@ -299,7 +301,7 @@ describe('DaemonLinkClaimService', () => {
     ]);
     const devices = createDeviceService(
       db,
-      { publicOrigin: ORIGIN, tokenHmacSecret: HMAC_SECRET },
+      { publicOrigin: ORIGIN, tokenHmacSecret: HMAC_SECRET, sellsPlans: true },
       Effect.void,
     );
     let list: readonly Device[] = await Effect.runPromise(
@@ -350,7 +352,7 @@ describe('DaemonLinkClaimService', () => {
       await insertMachine('machine-1');
       await insertMachine('hosted-1', 'box-1');
       expect(await claimAndApprove('reservation-1', 'machine-2')).toBeNull();
-      expect((await readMachineUsage(db, 'user-1', Date.now())).machineUsage).toEqual({
+      expect((await readMachineUsage(db, 'user-1', Date.now(), Date.now())).machineUsage).toEqual({
         used: 2,
         limit: 3,
       });
@@ -359,12 +361,12 @@ describe('DaemonLinkClaimService', () => {
         .set({ expires_at: 100 })
         .where('link_claim_id', '=', 'reservation-1')
         .execute();
-      expect(await readMachineUsage(db, 'user-1', 100)).toEqual({
+      expect(await readMachineUsage(db, 'user-1', 100, Date.now())).toEqual({
         machineUsage: { used: 1, limit: 3 },
         reservationExpiresAt: null,
       });
       await db.updateTable('users').set({ privileged_at: 1 }).where('id', '=', 'user-1').execute();
-      expect((await readMachineUsage(db, 'user-1', 100)).machineUsage).toEqual({
+      expect((await readMachineUsage(db, 'user-1', 100, Date.now())).machineUsage).toEqual({
         used: 1,
         limit: null,
       });
@@ -376,6 +378,7 @@ describe('DaemonLinkClaimService', () => {
           publicOrigin: ORIGIN,
           tokenHmacSecret: HMAC_SECRET,
           sessionTokenVerifyKey: 'V'.repeat(3_456),
+          sellsPlans: true,
         },
         Effect.void,
       );
@@ -443,7 +446,7 @@ describe('DaemonLinkClaimService', () => {
       const created = await Effect.runPromise(
         claims.create({ linkToken: admission.token, ...publicClaim, claimCommitment }),
       );
-      const { machineUsage } = await readMachineUsage(db, 'user-1', Date.now());
+      const { machineUsage } = await readMachineUsage(db, 'user-1', Date.now(), Date.now());
       expect(created.machineUsage).toEqual(machineUsage);
       const existing = await db
         .selectFrom('daemons')
@@ -504,27 +507,36 @@ describe('DaemonLinkClaimService', () => {
     }
 
     test('refuses a machine beyond the limit and leaves its claim pending', async () => {
-      expect(PLAN_MACHINES.free).toBe(3);
+      expect(PLAN_MACHINES.trial).toBe(3);
       for (const id of ['machine-1', 'machine-2', 'machine-3']) await insertMachine(id);
       expect(await claimAndApprove('claim-4', 'machine-4')).toBe('machine_limit_reached');
       expect(await claimState('claim-4')).toBe('pending');
     });
 
-    test("the limit is the plan's while its subscription entitles, and free's after", async () => {
+    test("the limit is the plan's while its subscription entitles, the trial's after, then none", async () => {
       for (let index = 1; index <= PLAN_MACHINES.pro - 1; index += 1) {
         await insertMachine(`machine-${index}`);
       }
       await insertTestSubscription(db, 'user-1', { plan: 'pro', status: 'past_due' });
-      expect((await readMachineUsage(db, 'user-1', Date.now())).machineUsage).toEqual({
+      expect((await readMachineUsage(db, 'user-1', Date.now(), Date.now())).machineUsage).toEqual({
         used: PLAN_MACHINES.pro - 1,
         limit: PLAN_MACHINES.pro,
       });
       expect(await claimAndApprove('claim-10', 'machine-10')).toBeNull();
       expect(await claimAndApprove('claim-11', 'machine-11')).toBe('machine_limit_reached');
       await db.updateTable('subscriptions').set({ status: 'canceled' }).execute();
-      expect((await readMachineUsage(db, 'user-1', Date.now())).machineUsage.limit).toBe(
-        PLAN_MACHINES.free,
-      );
+      expect(
+        (await readMachineUsage(db, 'user-1', Date.now(), Date.now())).machineUsage.limit,
+      ).toBe(PLAN_MACHINES.trial);
+      // Once the trial is over, an account without a plan links nothing more.
+      await db.updateTable('users').set({ created_at: 1 }).execute();
+      expect(
+        (await readMachineUsage(db, 'user-1', Date.now(), Date.now())).machineUsage.limit,
+      ).toBe(0);
+      await db.updateTable('subscriptions').set({ status: 'active', extra_machines: 2 }).execute();
+      expect(
+        (await readMachineUsage(db, 'user-1', Date.now(), Date.now())).machineUsage.limit,
+      ).toBe(PLAN_MACHINES.pro + 2);
     });
 
     test('never counts boxes, whether linked or being linked', async () => {

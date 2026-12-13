@@ -115,7 +115,6 @@ async function insertSubscription(userId: string, plan: string, status: string) 
       plan,
       first_plan: plan,
       first_transaction_id: `txn_${userId}`,
-      extra_pools: 0,
       paddle_updated_at: 1,
     })
     .execute();
@@ -123,7 +122,7 @@ async function insertSubscription(userId: string, plan: string, status: string) 
 
 describe('rybbit reporter', () => {
   test("a sign-up names the visitor's device as the account, then counts the step", async () => {
-    const traits = { plan: 'free', paying: false, registered: '2026-12' } as const;
+    const traits = { plan: 'trial', paying: false, registered: '2026-12' } as const;
     await Effect.runPromise(
       reporter().signedUp(
         'user-1',
@@ -201,20 +200,23 @@ describe('rybbit reporter', () => {
     ]);
   });
 
-  test("an account's plan follows its subscription; a privileged account is unlimited", async () => {
-    await insertUser('free', Date.UTC(2026, 0, 31, 23, 59));
+  test("an account's plan follows its subscription, else its trial; a privileged account is unlimited", async () => {
+    const now = Date.UTC(2026, 3, 3);
+    await insertUser('ended', Date.UTC(2026, 0, 31, 23, 59));
     await insertUser('pro', Date.UTC(2026, 1, 1));
     await insertUser('lapsed', Date.UTC(2026, 2, 1));
     await insertUser('staff', Date.UTC(2026, 3, 1), 1);
+    await insertUser('trying', Date.UTC(2026, 3, 1));
     await insertSubscription('pro', 'pro', 'past_due');
     await insertSubscription('lapsed', 'ultra', 'canceled');
-    expect(await readAccountTraits(db)).toEqual([
-      { userId: 'free', traits: { plan: 'free', paying: false, registered: '2026-01' } },
-      { userId: 'lapsed', traits: { plan: 'free', paying: false, registered: '2026-03' } },
+    expect(await readAccountTraits(db, now)).toEqual([
+      { userId: 'ended', traits: { plan: 'none', paying: false, registered: '2026-01' } },
+      { userId: 'lapsed', traits: { plan: 'none', paying: false, registered: '2026-03' } },
       { userId: 'pro', traits: { plan: 'pro', paying: true, registered: '2026-02' } },
       { userId: 'staff', traits: { plan: 'unlimited', paying: false, registered: '2026-04' } },
+      { userId: 'trying', traits: { plan: 'trial', paying: false, registered: '2026-04' } },
     ]);
-    expect(await readAccountTraits(db, 'pro')).toEqual([
+    expect(await readAccountTraits(db, now, 'pro')).toEqual([
       { userId: 'pro', traits: { plan: 'pro', paying: true, registered: '2026-02' } },
     ]);
   });
@@ -238,7 +240,7 @@ describe('rybbit reporter', () => {
       {
         method: 'PUT',
         path: `/api/sites/1/users/${hashed('kept')}/traits`,
-        body: { traits: { plan: 'free', paying: false, registered: '2026-11' } },
+        body: { traits: { plan: 'none', paying: false, registered: '2026-11' } },
       },
     ]);
     expect(await db.selectFrom('rybbit_erasures').select('user_id').execute()).toEqual([]);

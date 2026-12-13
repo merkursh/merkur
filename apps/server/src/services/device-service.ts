@@ -9,16 +9,35 @@ import {
 import { type BoxSize, BoxSize as BoxSizeSchema } from '@merkur/shared/api-schema';
 import { compileCheck } from '@merkur/shared/schema-check';
 import { Clock, Context, Effect, Layer, Redacted } from 'effect';
-import type { InferResult, Kysely } from 'kysely';
+import { type InferResult, type Kysely, sql } from 'kysely';
 import { ServerConfigService } from '../config';
 import { DatabaseService } from '../db/client';
 import { tryDatabaseTransactionPromise, withDatabaseTransaction } from '../db/transaction';
 import type { DatabaseSchema } from '../db/types';
+import { accessSql } from './entitlement';
 import { type InfrastructureError, infrastructureError } from './errors';
 import { enqueueDeviceResync, NotificationOutboxServiceTag } from './notification-outbox-service';
 import type { DaemonPresenceState } from './realtime-coordination-service';
 
 const TOUCH_DAEMON_MIN_INTERVAL_MS = 15 * 1_000;
+
+/**
+ * Placeholders the session identity lookup is compiled with, each replaced by
+ * the request's own value: a daemon id and an account id no row can hold, and
+ * an instant no clock reads.
+ */
+const IDENTITY_DAEMON = '\u0000daemon';
+const IDENTITY_USER = '\u0000user';
+const IDENTITY_NOW = -1;
+
+/** A linked daemon's identity, as a session is issued to it. */
+export interface DaemonSessionIdentity {
+  readonly daemonIdentityPublicKey: string;
+  readonly daemonIdentityP256PublicKey: string;
+  readonly daemonBindingJson: string;
+  /** Whether its account may use the service now: a trial or plan that holds it. */
+  readonly access: boolean;
+}
 const TOUCH_DAEMON_THROTTLE_CAPACITY = 4_096;
 
 export interface RenameDeviceInput {
@@ -102,6 +121,8 @@ export interface LinkTokenResult {
 export interface DeviceServiceConfig {
   readonly tokenHmacSecret: string;
   readonly publicOrigin: string;
+  /** Whether this server sells plans; one that does not ends no trial (`TrialMoment`). */
+  readonly sellsPlans: boolean;
 }
 
 export interface CreateDeviceServiceOptions {
@@ -133,17 +154,16 @@ export interface DeviceService {
   resolveBox(userId: string, deviceId: string): Effect.Effect<DeviceBox, InfrastructureError>;
   /** Every box the account's devices record, once each; `NULL` rows are not boxes. */
   listAccountBoxes(userId: string): Effect.Effect<AccountBoxes, InfrastructureError>;
+  /**
+   * The linked daemon's identity a session is issued to, and whether its
+   * account may use the service at `now` (`accessSql`); null when the daemon
+   * is not the account's or its unlinking is still being delivered.
+   */
   getDaemonSessionIdentity(
     userId: string,
     daemonId: string,
-  ): Effect.Effect<
-    {
-      readonly daemonIdentityPublicKey: string;
-      readonly daemonIdentityP256PublicKey: string;
-      readonly daemonBindingJson: string;
-    } | null,
-    InfrastructureError
-  >;
+    now: number,
+  ): Effect.Effect<DaemonSessionIdentity | null, InfrastructureError>;
   renameDevice(input: RenameDeviceInput): Effect.Effect<void, InfrastructureError>;
   deleteDevice(userId: string, deviceId: string): Effect.Effect<void, InfrastructureError>;
   authenticateDaemonProof(
@@ -184,6 +204,7 @@ export const DeviceServiceLive = Layer.effect(
     const serviceConfig: DeviceServiceConfig = {
       tokenHmacSecret: Redacted.value(config.tokenHmacSecret),
       publicOrigin: config.publicOrigin,
+      sellsPlans: config.billing !== undefined,
     };
 
     return createDeviceService(db, serviceConfig, (yield* NotificationOutboxServiceTag).wake);
@@ -259,11 +280,23 @@ export function createDeviceService(
       'daemon.daemon_identity_p256_public_key',
       'daemon.daemon_binding_json',
       'revocation.command_id as pending_revocation_command_id',
+      accessSql(sql.ref('daemon.user_id'), config.sellsPlans ? IDENTITY_NOW : null).as('access'),
     ])
-    .where('daemon.id', '=', '')
-    .where('daemon.user_id', '=', '');
+    .where('daemon.id', '=', IDENTITY_DAEMON)
+    .where('daemon.user_id', '=', IDENTITY_USER);
   const daemonSessionIdentityLookup = daemonSessionIdentityQuery.compile();
   type DaemonSessionIdentityRow = InferResult<typeof daemonSessionIdentityQuery>[number];
+  /** The lookup's parameters with the request's daemon, account and clock in their places. */
+  const identityParameters = (daemonId: string, userId: string, now: number) =>
+    daemonSessionIdentityLookup.parameters.map((value) =>
+      value === IDENTITY_DAEMON
+        ? daemonId
+        : value === IDENTITY_USER
+          ? userId
+          : value === IDENTITY_NOW
+            ? now
+            : value,
+    );
 
   function authenticateDaemonProof(
     daemonId: string,
@@ -477,19 +510,13 @@ export function createDeviceService(
     getDaemonSessionIdentity(
       userId: string,
       daemonId: string,
-    ): Effect.Effect<
-      {
-        readonly daemonIdentityPublicKey: string;
-        readonly daemonIdentityP256PublicKey: string;
-        readonly daemonBindingJson: string;
-      } | null,
-      InfrastructureError
-    > {
+      now: number,
+    ): Effect.Effect<DaemonSessionIdentity | null, InfrastructureError> {
       return Effect.tryPromise({
         try: async () => {
           const { rows } = await db.executeQuery<DaemonSessionIdentityRow>({
             ...daemonSessionIdentityLookup,
-            parameters: [daemonId, userId],
+            parameters: identityParameters(daemonId, userId, now),
           });
           const row = rows[0];
           return row === undefined || row.pending_revocation_command_id !== null
@@ -498,6 +525,7 @@ export function createDeviceService(
                 daemonIdentityPublicKey: row.daemon_identity_public_key,
                 daemonIdentityP256PublicKey: row.daemon_identity_p256_public_key,
                 daemonBindingJson: row.daemon_binding_json,
+                access: Boolean(row.access),
               };
         },
         catch: infrastructureError('device', 'get-daemon-session-identity'),

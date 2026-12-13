@@ -337,6 +337,7 @@ export function createFakeSessionIssuanceService(): SessionIssuanceService {
 export function createFakeDeviceService(
   daemonIdentityPublicKey: string | null,
   daemonBindingJson = DAEMON_BINDING_JSON,
+  access = true,
 ): DeviceService {
   const unused = (name: string) => Effect.die(new Error(`unexpected device call: ${name}`));
   return {
@@ -356,6 +357,7 @@ export function createFakeDeviceService(
                 deriveSoftwareDaemonP256PublicKey(new Uint8Array(32).fill(0x51)),
               ).toString('base64url'),
               daemonBindingJson,
+              access,
             },
       ),
     renameDevice: () => unused('renameDevice'),

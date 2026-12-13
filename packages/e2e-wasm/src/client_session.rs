@@ -210,6 +210,9 @@ impl ClientSession {
     pub fn daemon_unlinked(&mut self, now: f64) {
         self.deliver(now, Event::DaemonUnlinked);
     }
+    pub fn plan_required(&mut self, now: f64) {
+        self.deliver(now, Event::PlanRequired);
+    }
     pub fn authorization_denied(&mut self, now: f64) {
         self.deliver(now, Event::AuthorizationDenied);
     }

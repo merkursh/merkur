@@ -51,6 +51,11 @@ pub enum AccountError {
 }
 
 impl AccountError {
+    /// The server refused because the account has no trial or plan left.
+    pub(crate) fn plan_required(&self) -> bool {
+        matches!(self, Self::Refused { status: 402, .. })
+    }
+
     /// Only a final authoritative refusal, after `authorized` attempted renewal,
     /// revokes session authority. HTTP availability failures remain recoverable.
     pub(crate) fn authorization_denied(&self) -> bool {

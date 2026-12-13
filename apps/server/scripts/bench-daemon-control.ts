@@ -161,6 +161,7 @@ async function createFleet(stun: StunTicketIssuer, keepFrames: boolean): Promise
     touchDaemon: () => Effect.void,
     touchDaemonsSeen: () => Effect.void,
     telemetryEnabled: () => Effect.succeed(true),
+    access: (userIds) => Effect.succeed(new Set(userIds)),
     logger: NOOP_LOGGER,
     stun,
     edgeAttach: createEdgeAttachTicketIssuer(new Uint8Array(64).fill(10)),

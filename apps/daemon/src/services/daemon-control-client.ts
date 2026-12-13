@@ -5,6 +5,7 @@ import {
   createDaemonControlSecretsHeldMessage,
   type DaemonControlCommandMessage,
   type DaemonControlRegisteredMessage,
+  type DaemonControlRelay,
   type DaemonControlServerMessage,
   encodeDaemonControlMessage,
   MAX_DAEMON_CONTROL_FRAME_BYTES,
@@ -813,15 +814,8 @@ function applyStateMessageEffect(
         return;
       case 'lease':
         yield* pushRevocationGeneration(message.revocationGeneration);
-        // The servers do not change between leases, so the registered list is
-        // reused; only the ticket and its key are replaced.
-        dataplane.updateStunCredential({
-          servers: registration.stunServers,
-          ticket: message.stunTicket,
-          secret: message.stunTicketSecret,
-          lifetime_ms: message.stunTicketLifetimeMs,
-        });
-        dataplane.updateEdgeAdmission({ ticket: message.edgeAttachTicket, edges: message.edges });
+        // The servers do not change between leases, so the registered list is reused.
+        applyRelay(dataplane, registration.stunServers, message.relay);
         return;
       case 'revocation':
         yield* pushRevocationGeneration(message.revocationGeneration);
@@ -1246,16 +1240,10 @@ function runControlEventLoop(
         // Unconditional rather than deduplicated: every ticket is distinct by
         // construction, and the dataplane treats the first credential as the
         // signal to reprobe while later ones only swap the ticket in place.
-        dataplane.updateStunCredential({
-          servers: message.stunServers,
-          ticket: message.stunTicket,
-          secret: message.stunTicketSecret,
-          lifetime_ms: message.stunTicketLifetimeMs,
-        });
         // Before any session_start can arrive on this connection, so the first
         // edge dial already holds a ticket and current pins, and a dataplane
         // that just started states its incarnation to every edge.
-        dataplane.updateEdgeAdmission({ ticket: message.edgeAttachTicket, edges: message.edges });
+        applyRelay(dataplane, message.stunServers, message.relay);
         yield* stageAnnouncedRelease(stageRelease, message.stagedRelease);
         // The first ping goes out immediately: the server's silence window
         // starts at registration, and the producer below only fires after a
@@ -1824,4 +1812,28 @@ function isLoopbackHostname(hostname: string): boolean {
     const value = Number(octet);
     return value >= 0 && value <= 255 && String(value) === octet;
   });
+}
+
+/**
+ * Hands the dataplane a lease's relay admission. Without one (the account may
+ * not use the service) the dataplane is told it holds no edge ticket and no
+ * edge, so its standbys close and it dials none; its STUN ticket is left to
+ * expire, which ends its probing.
+ */
+function applyRelay(
+  dataplane: Pick<DataplaneClient, 'updateStunCredential' | 'updateEdgeAdmission'>,
+  stunServers: readonly string[],
+  relay: DaemonControlRelay | null,
+): void {
+  if (relay === null) {
+    dataplane.updateEdgeAdmission({ ticket: null, edges: [] });
+    return;
+  }
+  dataplane.updateStunCredential({
+    servers: stunServers,
+    ticket: relay.stunTicket,
+    secret: relay.stunTicketSecret,
+    lifetime_ms: relay.stunTicketLifetimeMs,
+  });
+  dataplane.updateEdgeAdmission({ ticket: relay.edgeAttachTicket, edges: relay.edges });
 }

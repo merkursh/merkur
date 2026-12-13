@@ -1100,15 +1100,31 @@ export function changePlan(
   );
 }
 
-export function setExtraPools(
+export function setExtraQuarters(
   accessToken: string,
-  extraPools: number,
+  extraQuarters: number,
   signal: AbortSignal,
 ): Promise<BillingOutcome<BillingResponse>> {
   return billingOutcome(
     (requestSignal) =>
       api.api.billing.pools.put(
-        { extraPools },
+        { extraQuarters },
+        authenticatedRequestOptions(accessToken, requestSignal),
+      ),
+    asBilling,
+    signal,
+  );
+}
+
+export function setExtraMachines(
+  accessToken: string,
+  extraMachines: number,
+  signal: AbortSignal,
+): Promise<BillingOutcome<BillingResponse>> {
+  return billingOutcome(
+    (requestSignal) =>
+      api.api.billing.machines.put(
+        { extraMachines },
         authenticatedRequestOptions(accessToken, requestSignal),
       ),
     asBilling,

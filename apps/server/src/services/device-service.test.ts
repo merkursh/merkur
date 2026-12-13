@@ -6,7 +6,12 @@ import { type Kysely, sql } from 'kysely';
 
 import { createMigratedKyselyDatabase } from '../db/migrate';
 import type { DatabaseSchema } from '../db/types';
+import { insertTestSubscription } from './billing-test-fixture';
 import { createDeviceService } from './device-service';
+
+/** A moment inside the trial of an account created at 1. */
+const NOW = 10_000;
+const DAY = 24 * 60 * 60 * 1000;
 
 const SEED = Buffer.alloc(32, 0x22);
 const PUBLIC_KEY = Buffer.from(deriveUserAuthorizationPublicKey(SEED)).toString('base64url');
@@ -25,7 +30,7 @@ describe('DeviceService', () => {
   test('cross-account box reuse cannot resolve an actionable box', async () => {
     const service = createDeviceService(
       db,
-      { tokenHmacSecret: HMAC_SECRET, publicOrigin: PUBLIC_ORIGIN },
+      { tokenHmacSecret: HMAC_SECRET, publicOrigin: PUBLIC_ORIGIN, sellsPlans: true },
       Effect.void,
     );
     await insertUser(db, 'user-2');
@@ -44,7 +49,7 @@ describe('DeviceService', () => {
   test('rename and unlink roll back when their durable invalidation cannot be recorded', async () => {
     const service = createDeviceService(
       db,
-      { tokenHmacSecret: HMAC_SECRET, publicOrigin: PUBLIC_ORIGIN },
+      { tokenHmacSecret: HMAC_SECRET, publicOrigin: PUBLIC_ORIGIN, sellsPlans: true },
       Effect.void,
     );
     await insertDaemon(db, 'daemon-atomic');
@@ -80,7 +85,7 @@ describe('DeviceService', () => {
     await insertDaemon(db, 'daemon-compiled');
     const service = createDeviceService(
       db,
-      { tokenHmacSecret: HMAC_SECRET, publicOrigin: PUBLIC_ORIGIN },
+      { tokenHmacSecret: HMAC_SECRET, publicOrigin: PUBLIC_ORIGIN, sellsPlans: true },
       Effect.void,
     );
     const compiler = spyOn(db.getExecutor(), 'compileQuery').mockImplementation(() => {
@@ -88,7 +93,7 @@ describe('DeviceService', () => {
     });
     try {
       expect(
-        await Effect.runPromise(service.getDaemonSessionIdentity('user-1', 'daemon-compiled')),
+        await Effect.runPromise(service.getDaemonSessionIdentity('user-1', 'daemon-compiled', NOW)),
       ).not.toBeNull();
       expect(
         await Effect.runPromise(
@@ -107,6 +112,7 @@ describe('DeviceService', () => {
       {
         tokenHmacSecret: HMAC_SECRET,
         publicOrigin: PUBLIC_ORIGIN,
+        sellsPlans: true,
       },
       Effect.void,
     );
@@ -134,6 +140,7 @@ describe('DeviceService', () => {
       {
         tokenHmacSecret: HMAC_SECRET,
         publicOrigin: PUBLIC_ORIGIN,
+        sellsPlans: true,
       },
       Effect.void,
     );
@@ -167,6 +174,7 @@ describe('DeviceService', () => {
       {
         tokenHmacSecret: HMAC_SECRET,
         publicOrigin: PUBLIC_ORIGIN,
+        sellsPlans: true,
       },
       Effect.void,
     );
@@ -194,7 +202,7 @@ describe('DeviceService', () => {
     const wake = Effect.sync(() => {
       wakes += 1;
     });
-    const config = { tokenHmacSecret: HMAC_SECRET, publicOrigin: PUBLIC_ORIGIN };
+    const config = { tokenHmacSecret: HMAC_SECRET, publicOrigin: PUBLIC_ORIGIN, sellsPlans: true };
     const service = createDeviceService(db, config, wake);
     await insertDaemon(db, 'daemon-1');
 
@@ -239,19 +247,21 @@ describe('DeviceService', () => {
       {
         tokenHmacSecret: HMAC_SECRET,
         publicOrigin: PUBLIC_ORIGIN,
+        sellsPlans: true,
       },
       Effect.void,
     );
     await insertDaemon(db, 'daemon-1');
 
     await expect(
-      Effect.runPromise(service.getDaemonSessionIdentity('user-1', 'daemon-1')),
+      Effect.runPromise(service.getDaemonSessionIdentity('user-1', 'daemon-1', NOW)),
     ).resolves.toEqual({
       daemonIdentityPublicKey: PUBLIC_KEY,
       daemonIdentityP256PublicKey: Buffer.from(deriveSoftwareDaemonP256PublicKey(SEED)).toString(
         'base64url',
       ),
       daemonBindingJson: '{"binding":true}',
+      access: true,
     });
 
     await db
@@ -282,7 +292,7 @@ describe('DeviceService', () => {
       .execute();
 
     await expect(
-      Effect.runPromise(service.getDaemonSessionIdentity('user-1', 'daemon-1')),
+      Effect.runPromise(service.getDaemonSessionIdentity('user-1', 'daemon-1', NOW)),
     ).resolves.toBeNull();
     await db
       .updateTable('delegation_revocation_outbox')
@@ -290,14 +300,43 @@ describe('DeviceService', () => {
       .where('command_id', '=', 'command-1')
       .execute();
     await expect(
-      Effect.runPromise(service.getDaemonSessionIdentity('user-1', 'daemon-1')),
+      Effect.runPromise(service.getDaemonSessionIdentity('user-1', 'daemon-1', NOW)),
     ).resolves.toEqual({
       daemonIdentityPublicKey: PUBLIC_KEY,
       daemonIdentityP256PublicKey: Buffer.from(deriveSoftwareDaemonP256PublicKey(SEED)).toString(
         'base64url',
       ),
       daemonBindingJson: '{"binding":true}',
+      access: true,
     });
+  });
+
+  test('a session identity carries whether the account may use the service now', async () => {
+    const service = createDeviceService(
+      db,
+      { tokenHmacSecret: HMAC_SECRET, publicOrigin: PUBLIC_ORIGIN, sellsPlans: true },
+      Effect.void,
+    );
+    await insertDaemon(db, 'daemon-1');
+    const access = async (now: number) =>
+      (await Effect.runPromise(service.getDaemonSessionIdentity('user-1', 'daemon-1', now)))
+        ?.access;
+    // The trial runs seven days from sign-up; then nothing without a plan.
+    expect(await access(NOW)).toBe(true);
+    expect(await access(1 + 7 * DAY)).toBe(false);
+    // A plan restores it, while it entitles.
+    await insertTestSubscription(db, 'user-1', { plan: 'pro' });
+    expect(await access(1 + 7 * DAY)).toBe(true);
+    // Linked machines past the plan's limit (Pro links three) end it until one goes.
+    for (const id of ['daemon-2', 'daemon-3', 'daemon-4']) await insertDaemon(db, id);
+    expect(await access(1 + 7 * DAY)).toBe(false);
+    await db.updateTable('subscriptions').set({ extra_machines: 1 }).execute();
+    expect(await access(1 + 7 * DAY)).toBe(true);
+    await db.updateTable('subscriptions').set({ status: 'canceled' }).execute();
+    expect(await access(1 + 7 * DAY)).toBe(false);
+    // An operator account always may.
+    await db.updateTable('users').set({ privileged_at: 1 }).execute();
+    expect(await access(1 + 7 * DAY)).toBe(true);
   });
 
   test('authenticates possession of the linked identity and rejects cross-purpose proofs', async () => {
@@ -306,6 +345,7 @@ describe('DeviceService', () => {
       {
         tokenHmacSecret: HMAC_SECRET,
         publicOrigin: PUBLIC_ORIGIN,
+        sellsPlans: true,
       },
       Effect.void,
     );
@@ -357,7 +397,7 @@ describe('DeviceService', () => {
   test('account boxes come from recorded box ids, once each, never from another account', async () => {
     const service = createDeviceService(
       db,
-      { tokenHmacSecret: HMAC_SECRET, publicOrigin: PUBLIC_ORIGIN },
+      { tokenHmacSecret: HMAC_SECRET, publicOrigin: PUBLIC_ORIGIN, sellsPlans: true },
       Effect.void,
     );
     await insertUser(db, 'user-2');
