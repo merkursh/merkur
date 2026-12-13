@@ -64,10 +64,11 @@ async function installedTier(): Promise<VoiceTier | null> {
   let root: FileSystemDirectoryHandle;
   try {
     root = await navigator.storage.getDirectory();
-  } catch {
-    // No origin storage at all (Gecko's private windows refuse OPFS): nothing
-    // can be installed here, and an install says why.
-    return null;
+  } catch (error) {
+    // No origin storage at all (Gecko's private windows refuse OPFS with a
+    // SecurityError): nothing can be installed here, and an install says why.
+    if (error instanceof DOMException && error.name === 'SecurityError') return null;
+    throw error;
   }
   for (const tier of VOICE_TIERS) {
     if (!(await exists(root, marker(tier)))) continue;
@@ -208,10 +209,10 @@ async function install(tier: VoiceTier): Promise<void> {
  * answer, and a rejection in a worker reaches no handler there.
  */
 async function answer(command: MainToModelWorker): Promise<ModelWorkerToMain> {
-  // The marker is written last and removed first, so a status needs no lock: a
-  // set being installed or removed reads as not installed.
-  if (command.kind === 'status') return { kind: 'status', status: await status() };
   try {
+    // The marker is written last and removed first, so a status needs no lock: a
+    // set being installed or removed reads as not installed.
+    if (command.kind === 'status') return { kind: 'status', status: await status() };
     return await navigator.locks.request(VOICE_MODEL_LOCK, async (): Promise<ModelWorkerToMain> => {
       if (command.kind === 'remove') {
         await removeExcept(await navigator.storage.getDirectory(), null);
