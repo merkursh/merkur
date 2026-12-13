@@ -330,7 +330,9 @@ listens on it, when 127.0.0.1 and ::1 both have the port free as it appears. It 
 kernel still refuses for connections in TIME_WAIT, as a box server restarting leaves, it binds with
 it, which Linux refuses for a live listener, and on macOS only once a connection to the port is
 refused on both loopbacks. Once a box is served it also listens on port 80 of both loopbacks and
-routes a request by its `Host`,
+routes a request by its `Host`; macOS keeps port 80 on any address but the wildcard for root, so
+there it listens on the wildcard addresses scoped to `lo0` (`IP_BOUND_IF`, `IPV6_BOUND_IF`), which
+answers only through loopback,
 `<port>.<box>.localhost`, the box being its name in lower case with dashes, with the first six
 characters of its id added when that is no other box's alone: it reads the request's head, at most
 16 KiB, of at most 64 connections at once, the one sending its head longest giving way to a new
@@ -342,7 +344,7 @@ listens on, a forward's, a box port's and the router's, admits only the agent's 
 kernel's record of the connecting socket's owner, and a forward's or a box port's connection is
 judged by its first bytes before the server is sent any, unless `merkur forward --raw` asked for
 none ([security](security.md)). The owner lookup runs on the blocking pool, so each connection's
-waits on no other's. A system that keeps
+waits on no other's. A Linux system that keeps
 port 80 for root is told the `sysctl` that frees it, and `localhost:<port>` serves on. `merkur
 ports` (`Ask::Ports`) shows what is served, and again at each change.
 

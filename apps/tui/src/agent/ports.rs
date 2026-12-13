@@ -364,17 +364,74 @@ pub(super) fn listener(address: SocketAddr, reuse: bool) -> io::Result<TcpListen
     socket.listen(BACKLOG)
 }
 
+/// The router's listener on port 80 of `loopback`'s family.
+#[cfg(not(target_os = "macos"))]
+fn router_listener(loopback: SocketAddr) -> io::Result<TcpListener> {
+    listener(loopback, false)
+}
+
+/// The router's listener on port 80 of `loopback`'s family. XNU keeps a port below 1024 on any
+/// address but the wildcard for root (`in_pcbbind`), so the socket takes the wildcard address
+/// scoped to `lo0` (`IP_BOUND_IF`, `IPV6_BOUND_IF`): it answers only through loopback, so no other
+/// host completes a connection to it, and `admit::ours` admits only this user's own sockets. The
+/// IPv6 socket takes no IPv4 connection, which the IPv4 one serves.
+#[cfg(target_os = "macos")]
+fn router_listener(loopback: SocketAddr) -> io::Result<TcpListener> {
+    use std::os::fd::AsRawFd;
+
+    let (socket, wildcard, level, option) = match loopback {
+        SocketAddr::V4(_) => (
+            TcpSocket::new_v4()?,
+            SocketAddr::from((Ipv4Addr::UNSPECIFIED, loopback.port())),
+            libc::IPPROTO_IP,
+            libc::IP_BOUND_IF,
+        ),
+        SocketAddr::V6(_) => {
+            let socket = TcpSocket::new_v6()?;
+            rustix::net::sockopt::set_ipv6_v6only(&socket, true)?;
+            (
+                socket,
+                SocketAddr::from((Ipv6Addr::UNSPECIFIED, loopback.port())),
+                libc::IPPROTO_IPV6,
+                libc::IPV6_BOUND_IF,
+            )
+        }
+    };
+    // SAFETY: the name is a NUL-terminated string that outlives the call.
+    let index = unsafe { libc::if_nametoindex(c"lo0".as_ptr()) };
+    if index == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let index = libc::c_int::try_from(index).map_err(io::Error::other)?;
+    // SAFETY: `socket` owns a live descriptor, and the option reads one `c_int` from a live local.
+    let set = unsafe {
+        libc::setsockopt(
+            socket.as_raw_fd(),
+            level,
+            option,
+            std::ptr::from_ref(&index).cast(),
+            libc::socklen_t::try_from(std::mem::size_of::<libc::c_int>())
+                .map_err(io::Error::other)?,
+        )
+    };
+    if set != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    socket.bind(wildcard)?;
+    socket.listen(BACKLOG)
+}
+
 /// Serves `<port>.<box>.localhost` on port 80 of both loopbacks for the agent's life. When the
 /// port cannot be had, it says what would free it and serves nothing.
 async fn route(shared: Arc<Shared>) {
-    let v4 = match listener(SocketAddr::from((Ipv4Addr::LOCALHOST, ROUTER_PORT)), false) {
+    let v4 = match router_listener(SocketAddr::from((Ipv4Addr::LOCALHOST, ROUTER_PORT))) {
         Ok(v4) => v4,
         Err(error) => {
             eprintln!("merkur agent: {}", unroutable(&error));
             return;
         }
     };
-    let v6 = match listener(SocketAddr::from((Ipv6Addr::LOCALHOST, ROUTER_PORT)), false) {
+    let v6 = match router_listener(SocketAddr::from((Ipv6Addr::LOCALHOST, ROUTER_PORT))) {
         Ok(v6) => Some(v6),
         Err(error) if no_ipv6_loopback(&error) => None,
         Err(error) => {
@@ -444,7 +501,8 @@ impl Drop for HeadRead {
 
 /// Why port 80 cannot be had, with what would free it.
 fn unroutable(error: &io::Error) -> String {
-    if error.kind() == io::ErrorKind::PermissionDenied {
+    // macOS lets any user have the port on the wildcard address, which `router_listener` takes.
+    if cfg!(target_os = "linux") && error.kind() == io::ErrorKind::PermissionDenied {
         return format!(
             "<port>.<box>.localhost needs port {ROUTER_PORT}, which this system keeps for root; \
              allow it with: sudo sysctl -w net.ipv4.ip_unprivileged_port_start={ROUTER_PORT}"

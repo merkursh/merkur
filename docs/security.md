@@ -1350,7 +1350,10 @@ as a rebound page is, since nothing tells them apart: `curl -H 'Host: …'` or `
 reverse proxy that keeps the name it was asked for, a phone reaching the laptop through a tunnel,
 and a request head past 16 KiB;
 `merkur forward --raw` takes its connections unjudged, still only the user's own, and a refused
-connection is named in the agent's log. The router on port 80 sends on only a request
+connection is named in the agent's log. On macOS the router listens on the wildcard addresses,
+the only ones a user may take port 80 on there, scoped to `lo0`: its answers leave only through
+loopback, so no other host completes a connection, and the owner check admits only the user's own
+sockets on this machine. The router on port 80 sends on only a request
 whose `Host` names a box port, and refuses one a page of another site sent on the same terms, so
 no other site frames a box's page. `PORTS` names loopback addresses only, so a connect flow
 it leads to reaches nothing a box's own loopback does not. On the box, the port watcher holds four
