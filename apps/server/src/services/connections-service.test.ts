@@ -127,7 +127,7 @@ function fakeHost(open: readonly string[]) {
   };
   const service: BoxHostService = {
     openHostIds: () => Effect.succeed(open),
-    freeThreads: () => Effect.die(new Error('unexpected freeThreads')),
+    freeVcpus: () => Effect.die(new Error('unexpected freeVcpus')),
     createLinked: () => Effect.die(new Error('unexpected createLinked')),
     saveSnapshot: () => Effect.die(new Error('unexpected saveSnapshot')),
     snapshots: () => Effect.die(new Error('unexpected snapshots')),

@@ -112,7 +112,7 @@ describe('account deletion sweep', () => {
         ),
         Effect.provideService(BoxHostServiceTag, {
           openHostIds: () => Effect.succeed(['host-a']),
-          freeThreads: () => Effect.succeed(16),
+          freeVcpus: () => Effect.succeed(16),
           createLinked: unexpected('createLinked'),
           start: unexpected('start'),
           stop: unexpected('stop'),
@@ -162,7 +162,7 @@ describe('account deletion sweep', () => {
     let refuse = true;
     const host: BoxHostService = {
       openHostIds: () => Effect.succeed(['host-a']),
-      freeThreads: () => Effect.succeed(16),
+      freeVcpus: () => Effect.succeed(16),
       createLinked: unexpected('createLinked'),
       start: unexpected('start'),
       stop: unexpected('stop'),

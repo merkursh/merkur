@@ -366,7 +366,7 @@ const PlanPending: Component = () => (
         </div>
         <div class="flex shrink-0 flex-col items-end gap-[3px]">
           <span class="font-mono text-[13px] tabular-nums">
-            <span class="bone-text">$30 a month</span>
+            <span class="bone-text">$39 a month</span>
           </span>
           <span class="text-[12px] frame:text-[13px]">
             <span class="bone-text-sub">Renews January 31, 2027</span>

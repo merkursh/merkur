@@ -84,7 +84,7 @@ describe('device routes', () => {
           },
           {
             openHostIds: () => Effect.succeed(['host-a']),
-            freeThreads: () => Effect.succeed(16),
+            freeVcpus: () => Effect.succeed(16),
             createLinked: () => Effect.die('unexpected create'),
             start: () => Effect.die('unexpected start'),
             stop: () => Effect.die('unexpected stop'),
@@ -135,7 +135,7 @@ describe('device routes', () => {
         },
         {
           openHostIds: () => Effect.succeed(['host-a']),
-          freeThreads: () => Effect.succeed(16),
+          freeVcpus: () => Effect.succeed(16),
           createLinked: (hostId, boxId) =>
             Effect.sync(() => {
               created.push(boxId);
@@ -231,7 +231,7 @@ describe('device routes', () => {
     const asked: string[] = [];
     const answers = new Map<string, 'capacity' | 'down' | 'ok'>();
     let open = ['host-a', 'host-b', 'host-c'];
-    // Unreserved threads each host reports; a missing one cannot report at all.
+    // Unreserved vCPUs each host reports; a missing one cannot report at all.
     const free = new Map([
       ['host-a', 4],
       ['host-b', 20],
@@ -239,12 +239,12 @@ describe('device routes', () => {
     ]);
     const app = boxApp({
       openHostIds: () => Effect.sync(() => open),
-      freeThreads: (hostId) =>
+      freeVcpus: (hostId) =>
         Effect.suspend(() => {
-          const threads = free.get(hostId);
-          return threads === undefined
+          const vcpus = free.get(hostId);
+          return vcpus === undefined
             ? Effect.fail(new BoxHostError({ operation: 'capacity', message: 'unreachable' }))
-            : Effect.succeed(threads);
+            : Effect.succeed(vcpus);
         }),
       createLinked: (hostId, boxId) =>
         Effect.suspend(() => {
@@ -316,7 +316,7 @@ describe('device routes', () => {
     const sent: string[] = [];
     const app = boxApp({
       openHostIds: () => Effect.succeed(['host-a', 'host-b', 'host-c']),
-      freeThreads: (hostId) => Effect.succeed(hostId === 'host-b' ? 30 : 10),
+      freeVcpus: (hostId) => Effect.succeed(hostId === 'host-b' ? 30 : 10),
       createLinked: (hostId, boxId, _size, _token, ciphertext) =>
         Effect.sync(() => {
           sent.push(`${hostId}:${ciphertext.charAt(0)}`);
@@ -363,7 +363,7 @@ describe('device routes', () => {
     await insertTestSubscription(db, 'user-1', { extraPools: 9 });
     const app = boxApp({
       openHostIds: () => Effect.succeed(['host-a', 'host-c']),
-      freeThreads: () => Effect.die('unexpected freeThreads'),
+      freeVcpus: () => Effect.die('unexpected freeVcpus'),
       createLinked: () => Effect.die('unexpected create'),
       start: () => Effect.die('unexpected start'),
       stop: () => Effect.die('unexpected stop'),
@@ -550,7 +550,7 @@ function makeRunServerProgram(
   deviceService: DeviceService,
   boxHost: BoxHostService = {
     openHostIds: () => Effect.succeed([]),
-    freeThreads: () => Effect.succeed(16),
+    freeVcpus: () => Effect.succeed(16),
     createLinked: () => Effect.die('unexpected create'),
     start: () => Effect.die('unexpected start'),
     stop: () => Effect.die('unexpected stop'),

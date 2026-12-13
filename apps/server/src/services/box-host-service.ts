@@ -72,10 +72,10 @@ const isSnapshotTooLarge = compileCheck(
   }),
 );
 
-/** The part of a host's `/capacity` answer placement reads: guaranteed vCPUs. */
+/** The part of a host's `/capacity` answer placement reads: its boxes' vCPUs. */
 const isHostCapacity = compileCheck(
   t.Object({
-    threads: t.Object({
+    vcpus: t.Object({
       total: t.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
       reserved: t.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
     }),
@@ -138,8 +138,8 @@ const SEALED_LINK_CODE = /^[A-Za-z0-9_-]{66,406}$/u;
 export interface BoxHostService {
   /** The hosts a new box may go to, in the order they were added: every host not closed. */
   openHostIds(): Effect.Effect<readonly string[], InfrastructureError>;
-  /** Threads the host can still guarantee a new box, as it reports them now. */
-  freeThreads(
+  /** vCPUs the host can still give a new box, as it reports them now. */
+  freeVcpus(
     hostId: string,
   ): Effect.Effect<number, BoxHostError | BoxHostUnconfiguredError | InfrastructureError>;
   createLinked(
@@ -506,11 +506,11 @@ export function createBoxHostService(options: BoxHostOptions): BoxHostService {
       );
     },
 
-    freeThreads(hostId) {
+    freeVcpus(hostId) {
       return request(hostId, 'capacity', '/capacity', { method: 'GET' }).pipe(
         Effect.flatMap((body) =>
           isHostCapacity(body)
-            ? Effect.succeed(Math.max(0, body.threads.total - body.threads.reserved))
+            ? Effect.succeed(Math.max(0, body.vcpus.total - body.vcpus.reserved))
             : new BoxHostError({ operation: 'capacity', message: 'box host returned no capacity' }),
         ),
       );

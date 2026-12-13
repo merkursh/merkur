@@ -41,7 +41,7 @@ beforeEach(async () => {
 function host(open: readonly string[], asked: string[]): BoxHostService {
   return {
     openHostIds: () => Effect.succeed(open),
-    freeThreads: () => Effect.succeed(16),
+    freeVcpus: () => Effect.succeed(16),
     createLinked: (hostId, boxId) =>
       Effect.sync(() => {
         asked.push(hostId);
@@ -96,7 +96,7 @@ test('when no open host can report its room, the create fails with that host err
   const asked: string[] = [];
   const boxHost: BoxHostService = {
     ...host(['host-a', 'host-b'], asked),
-    freeThreads: () => Effect.fail(new BoxHostError({ operation: 'capacity', message: 'down' })),
+    freeVcpus: () => Effect.fail(new BoxHostError({ operation: 'capacity', message: 'down' })),
   };
   const result = await place({ ...BOX, snapshot: null }, boxHost);
   expect(Result.isFailure(result)).toBe(true);

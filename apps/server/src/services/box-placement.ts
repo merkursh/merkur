@@ -119,7 +119,7 @@ export interface PlacedBox {
 }
 
 /**
- * The open hosts, the one with the most unreserved threads first, as each
+ * The open hosts, the one with the most unreserved vCPUs first, as each
  * reports them now: new boxes spread across hosts, so each keeps room to burst,
  * and a full host is asked last. A host that cannot report is not asked at
  * all, since it could not create a box either; if none can, the first failure
@@ -130,7 +130,7 @@ const hostsByRoom = Effect.fnUntraced(function* (open: readonly string[]) {
   const reports = yield* Effect.forEach(
     open,
     (hostId) =>
-      boxHosts.freeThreads(hostId).pipe(
+      boxHosts.freeVcpus(hostId).pipe(
         Effect.map((free) => ({ hostId, free })),
         Effect.result,
       ),

@@ -350,7 +350,7 @@ export const PLAN_QUARTER_POOLS: Readonly<Record<BillingPlan, number>> = {
  * (each Paddle price's EUR override). Elsewhere Paddle bills the dollar price,
  * or its own conversion of it into the local currency.
  */
-export const MONTHLY_PRICE = { pro: 12, ultra: 30, pool: 40 } as const;
+export const MONTHLY_PRICE = { pro: 12, ultra: 39, pool: 40 } as const;
 
 /** Pools Ultra adds beyond the one it includes, at most. */
 export const MAX_EXTRA_POOLS = 99;
@@ -512,14 +512,14 @@ export const BOX_SIZE_QUARTER_POOLS: Readonly<Record<BoxSize, number>> = {
   large: 8,
 };
 
-/** What each size guarantees: vCPUs (bursting to twice that), memory and disk. */
+/** Each size's vCPUs (half of each guaranteed, the rest when the host has room), memory and disk. */
 export const BOX_SIZE_SPECS: Readonly<
   Record<BoxSize, { readonly vcpus: number; readonly memoryGiB: number; readonly diskGiB: number }>
 > = {
-  mini: { vcpus: 1, memoryGiB: 2, diskGiB: 20 },
-  small: { vcpus: 2, memoryGiB: 4, diskGiB: 40 },
-  standard: { vcpus: 4, memoryGiB: 8, diskGiB: 80 },
-  large: { vcpus: 8, memoryGiB: 16, diskGiB: 160 },
+  mini: { vcpus: 1, memoryGiB: 2, diskGiB: 15 },
+  small: { vcpus: 2, memoryGiB: 4, diskGiB: 30 },
+  standard: { vcpus: 4, memoryGiB: 8, diskGiB: 60 },
+  large: { vcpus: 8, memoryGiB: 16, diskGiB: 120 },
 };
 
 /** A box host's id, as `box_hosts` holds it: 1-32 lowercase letters, digits and `-`. */

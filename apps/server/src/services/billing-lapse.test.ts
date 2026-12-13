@@ -104,7 +104,7 @@ function sweep() {
   const unexpected = () => Effect.die(new Error('unexpected box host call'));
   const boxHost: BoxHostService = {
     openHostIds: unexpected,
-    freeThreads: unexpected,
+    freeVcpus: unexpected,
     createLinked: unexpected,
     start: unexpected,
     stop: (_hostId, boxId) =>
