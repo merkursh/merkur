@@ -7,11 +7,12 @@ import {
   MAX_EXTRA_POOLS,
   MONTHLY_USD,
   type PaidPlan,
+  PLAN_HALF_POOLS,
   PLAN_MACHINES,
   REFUND_WINDOW_MS,
   type SessionFeature,
-  SNAPSHOT_BYTES_PER_POOL,
-  SNAPSHOTS_PER_POOL,
+  SNAPSHOT_BYTES_PER_HALF_POOL,
+  SNAPSHOTS_PER_HALF_POOL,
 } from '@merkur/shared/api-schema';
 import {
   type Component,
@@ -64,14 +65,33 @@ const MATERIAL_CLASS: Readonly<Record<BillingPlan, string>> = {
 };
 
 const PLAN_SHORT: Readonly<Record<PaidPlan, string>> = {
-  pro: `${PLAN_MACHINES.pro} machines`,
+  pro: `${PLAN_MACHINES.pro} machines · Small box`,
   ultra: `${PLAN_MACHINES.ultra} machines · box pool`,
 };
 
 const POOL = BOX_SIZE_SPECS.standard;
-const POOL_SPEC = `${POOL.vcpus} vCPU · ${POOL.memoryGiB} GB · ${POOL.diskGiB} GB`;
 const POOL_PROSE = `${POOL.vcpus} vCPU, ${POOL.memoryGiB} GB and ${POOL.diskGiB} GB`;
-const SNAPSHOT_SPEC = `${SNAPSHOTS_PER_POOL} · up to ${SNAPSHOT_BYTES_PER_POOL / 1e9} GB`;
+
+/** The room each plan's box pool holds: Pro's half is one Small box, Ultra's the whole pool. */
+const ROOM_SPEC: Readonly<Record<PaidPlan, string>> = {
+  pro: specText(BOX_SIZE_SPECS.small),
+  ultra: specText(POOL),
+};
+
+/** Snapshots each plan's room includes. */
+const SNAPSHOT_SPEC: Readonly<Record<PaidPlan, string>> = {
+  pro: snapshotText(PLAN_HALF_POOLS.pro),
+  ultra: snapshotText(PLAN_HALF_POOLS.ultra),
+};
+
+function specText(spec: (typeof BOX_SIZE_SPECS)['small']): string {
+  return `${spec.vcpus} vCPU · ${spec.memoryGiB} GB · ${spec.diskGiB} GB`;
+}
+
+function snapshotText(halves: number): string {
+  return `${halves * SNAPSHOTS_PER_HALF_POOL} · up to ${(halves * SNAPSHOT_BYTES_PER_HALF_POOL) / 1e9} GB`;
+}
+
 const REFUND_DAYS = REFUND_WINDOW_MS / 86_400_000;
 
 /**
@@ -79,6 +99,14 @@ const REFUND_DAYS = REFUND_WINDOW_MS / 86_400_000;
  * row of machine notches. More pools than this are counted in the label alone.
  */
 const PADS_SHOWN = 4;
+
+/**
+ * The room the pads take beside the label: 30 px a pool (two 10 px pads 3 px
+ * apart, then 7 px to the next pool), 17 px for Pro's lone half, and 6 px more.
+ */
+function padsWidth(total: number): number {
+  return Math.floor(total) * 30 + (total % 1 === 0 ? 0 : 17) + 6;
+}
 
 const CHECKOUT_FINE = `Prices include VAT. Paddle sells Merkur as merchant of record. You can refund the first payment within ${REFUND_DAYS} days, once per account.`;
 const CHANGE_FINE =
@@ -135,7 +163,13 @@ export function day(at: number): string {
 /** A share of a payment, to two significant digits: `7%`, `0.42%`. */
 const SHARE = new Intl.NumberFormat(undefined, { style: 'percent', maximumSignificantDigits: 2 });
 /** Pools in use, which a Small box counts in halves: `1.5`. */
-export const POOLS = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
+const POOLS = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
+
+/** The pools used of those held, as the plate and the rack say it: `1.5 of 2 pools`. */
+export function poolsText(used: number, total: number): string {
+  if (total === 0.5) return used === 0 ? 'Half a pool, free' : 'Half a pool, in use';
+  return `${POOLS.format(used)} of ${total} ${total === 1 ? 'pool' : 'pools'}`;
+}
 
 /** What one half pool holds: a running box, a stopped one, or nothing. */
 type Pad = 'lit' | 'plate' | 'well';
@@ -318,8 +352,8 @@ const SectionHead: Component<{ readonly children: string }> = (props) => (
 
 /**
  * The plan as a plate: its name in the serif, its price and term, the
- * machines it links as notches along the bottom edge, and on Ultra the pools
- * as pads beside them, lit under a running box.
+ * machines it links as notches along the bottom edge, and on a paid plan the
+ * pools as pads beside them, a pad a half pool, lit under a running box.
  */
 const PlanCard: Component<{
   readonly plan: BillingPlan;
@@ -406,10 +440,9 @@ const PlanCard: Component<{
           {(pools) => (
             <span
               class="font-mono text-[11px] tabular-nums steel-meta"
-              style={{ 'margin-right': `${padded() === null ? 0 : pools().total * 30 + 6}px` }}
+              style={{ 'margin-right': `${padded() === null ? 0 : padsWidth(pools().total)}px` }}
             >
-              {POOLS.format(pools().used)} of {pools().total}{' '}
-              {pools().total === 1 ? 'pool' : 'pools'}
+              {poolsText(pools().used, pools().total)}
             </span>
           )}
         </Show>
@@ -421,11 +454,13 @@ const PlanCard: Component<{
             class="absolute bottom-3 right-5 flex gap-[7px]"
             aria-hidden="true"
           >
-            <For each={Array.from({ length: pools().total }, (_, pool) => pool)}>
+            <For each={Array.from({ length: Math.ceil(pools().total) }, (_, pool) => pool)}>
               {(pool) => (
                 <span class="flex gap-[3px]">
                   <PoolPad pad={pools().pads[2 * pool] ?? 'well'} />
-                  <PoolPad pad={pools().pads[2 * pool + 1] ?? 'well'} />
+                  <Show when={2 * pool + 1 < 2 * pools().total}>
+                    <PoolPad pad={pools().pads[2 * pool + 1] ?? 'well'} />
+                  </Show>
                 </span>
               )}
             </For>
@@ -501,11 +536,13 @@ const FreeView: Component<{
                 {PLAN_MACHINES[pick()]}
               </span>
             </Fact>
-            <Fact term="Box pool">
-              <Included when={ultra()} value={POOL_SPEC} />
+            <Fact term={ultra() ? 'Box pool' : 'Small box'}>
+              <span class="font-mono text-[12.5px] tabular-nums text-ink">{ROOM_SPEC[pick()]}</span>
             </Fact>
             <Fact term="Snapshots">
-              <Included when={ultra()} value={SNAPSHOT_SPEC} />
+              <span class="font-mono text-[12.5px] tabular-nums text-ink">
+                {SNAPSHOT_SPEC[pick()]}
+              </span>
             </Fact>
           </dl>
           <SessionsHere missing={props.missing} />
@@ -609,12 +646,6 @@ const Fact: Component<{ readonly term: string; readonly children: Element }> = (
   </div>
 );
 
-const Included: Component<{ readonly when: boolean; readonly value: string }> = (props) => (
-  <Show when={props.when} fallback={<span class="text-[12.5px] text-meta">with Ultra</span>}>
-    <span class="font-mono text-[12.5px] tabular-nums text-ink">{props.value}</span>
-  </Show>
-);
-
 /**
  * Whether this browser can open sessions: one verdict, in words and a glyph,
  * never colour alone. A checkout records which of the two it showed, so the
@@ -701,7 +732,7 @@ const AwaitingPaddle: Component<{
   </div>
 );
 
-/** Pro or Ultra: the plan, the switch to the other, Ultra's pools and boxes, and payments. */
+/** Pro or Ultra: the plan, the switch to the other, its boxes (and Ultra's pools), and payments. */
 const PaidView: Component<{
   readonly view: BillingResponse;
   readonly controls: Controls;
@@ -718,10 +749,10 @@ const PaidView: Component<{
   };
   /** The plan, or once it is ending, what its end does: the term beside it has the day. */
   const detail = () => {
-    if (ending()) return ultra() ? 'Boxes and snapshots are erased then.' : 'Free takes over then.';
+    if (ending()) return 'Boxes and snapshots are erased then.';
     return ultra()
       ? `Up to ${PLAN_MACHINES.ultra} machines, and pools for boxes.`
-      : `Up to ${PLAN_MACHINES.pro} of your own machines.`;
+      : `Up to ${PLAN_MACHINES.pro} machines, and a Small box.`;
   };
   return (
     <>
@@ -732,19 +763,15 @@ const PaidView: Component<{
           plan={props.view.plan}
           name={PLAN_LABEL[props.view.plan]}
           detail={detail()}
-          keepFiles={ending() && ultra() ? props.controls.openAccount : undefined}
+          keepFiles={ending() ? props.controls.openAccount : undefined}
           price={`$${ultra() ? MONTHLY_USD.ultra + MONTHLY_USD.pool * props.view.extraPools : MONTHLY_USD.pro} a month`}
           term={term()}
           machines={props.view.machines}
-          pools={
-            ultra()
-              ? {
-                  pads: pads(),
-                  used: props.view.pools.used,
-                  total: props.view.pools.total ?? 0,
-                }
-              : undefined
-          }
+          pools={{
+            pads: pads(),
+            used: props.view.pools.used,
+            total: props.view.pools.total ?? 0,
+          }}
         />
         <div class="pref-group">
           <Show when={ultra()} fallback={<ToUltra controls={props.controls} />}>
@@ -753,15 +780,15 @@ const PaidView: Component<{
         </div>
         <Notice controls={props.controls}>{CHANGE_FINE}</Notice>
       </section>
-      <Show when={ultra()}>
-        <section class="flex flex-col gap-[10px]">
-          <SectionHead>Boxes</SectionHead>
-          <div class="pref-group">
+      <section class="flex flex-col gap-[10px]">
+        <SectionHead>Boxes</SectionHead>
+        <div class="pref-group">
+          <Show when={ultra()}>
             <PoolsRow view={props.view} controls={props.controls} />
-            <BoxesRow view={props.view} controls={props.controls} />
-          </div>
-        </section>
-      </Show>
+          </Show>
+          <BoxesRow view={props.view} controls={props.controls} first={!ultra()} />
+        </div>
+      </section>
       <Payments view={props.view} controls={props.controls} />
     </>
   );
@@ -792,7 +819,9 @@ const Standing: Component<{
       <StandingNotice tone="ok" announce>
         <b class="font-medium text-okink">{PLAN_LABEL[props.view.plan]} is active.</b> Paddle
         confirmed the payment
-        {props.view.plan === 'ultra' ? '; your pool is ready for a box.' : '.'}
+        {props.view.plan === 'ultra'
+          ? '; your pool is ready for a box.'
+          : '; your half pool is ready for a Small box.'}
       </StandingNotice>
     </Match>
   </Switch>
@@ -801,9 +830,10 @@ const Standing: Component<{
 const ToUltra: Component<{ readonly controls: Controls }> = (props) => (
   <div class="pref-row">
     <div class="min-w-0 flex-1">
-      <p class="pref-name">Ultra adds boxes</p>
+      <p class="pref-name">Ultra doubles the room</p>
       <p class="pref-sub">
-        A pool of {POOL_PROSE} for boxes of ours, and room for {PLAN_MACHINES.ultra} machines.
+        A whole pool of {POOL_PROSE}, more pools when you need them, and room for{' '}
+        {PLAN_MACHINES.ultra} machines.
       </p>
     </div>
     <button
@@ -823,7 +853,8 @@ const ToUltra: Component<{ readonly controls: Controls }> = (props) => (
 const ToPro: Component<{ readonly view: BillingResponse; readonly controls: Controls }> = (
   props,
 ) => {
-  const boxed = () => props.view.pools.used > 0;
+  /** The boxes take more than Pro's half pool, which the server refuses to lower below. */
+  const boxed = () => props.view.pools.used > PLAN_HALF_POOLS.pro / 2;
   return (
     <div class="pref-row">
       <div class="min-w-0 flex-1">
@@ -835,8 +866,8 @@ const ToPro: Component<{ readonly view: BillingResponse; readonly controls: Cont
         </p>
         <p id="billing-pro-reason" class="pref-sub">
           {boxed()
-            ? 'Pro has no boxes: delete yours first.'
-            : `${PLAN_MACHINES.pro} machines and no boxes.`}
+            ? 'Pro holds one Small box: delete the rest first.'
+            : `${PLAN_MACHINES.pro} machines and one Small box.`}
         </p>
       </div>
       <button
@@ -928,9 +959,12 @@ const PoolsRow: Component<{ readonly view: BillingResponse; readonly controls: C
 };
 
 /** The boxes holding the pools, and the room left: opens Settings → Boxes. */
-const BoxesRow: Component<{ readonly view: BillingResponse; readonly controls: Controls }> = (
-  props,
-) => {
+const BoxesRow: Component<{
+  readonly view: BillingResponse;
+  readonly controls: Controls;
+  /** The group's first row (Pro's, which has no Pools row above it): no rule over it. */
+  readonly first: boolean;
+}> = (props) => {
   const count = () => props.controls.boxes.length;
   const names = () => props.controls.boxes.map((box) => box.name).join(', ');
   const room = () =>
@@ -938,7 +972,7 @@ const BoxesRow: Component<{ readonly view: BillingResponse; readonly controls: C
   return (
     <button
       type="button"
-      class="pref-row pref-press border-t border-solid border-line1"
+      class={['pref-row pref-press', { 'border-t border-solid border-line1': !props.first }]}
       onClick={() => props.controls.openBoxes()}
     >
       <span class="min-w-0 flex-1">
@@ -995,11 +1029,9 @@ const Payments: Component<{ readonly view: BillingResponse; readonly controls: C
                 {refund().used === 0
                   ? 'Refunds it in full'
                   : `Refunds it less the ${SHARE.format(refund().used)} your boxes used of its pool,`}{' '}
-                and ends {PLAN_LABEL[props.view.plan]} now
-                {props.view.plan === 'ultra'
-                  ? ': your boxes and snapshots are deleted at once and cannot be brought back'
-                  : ''}
-                . Once per account, email and card, until {day(refund().until)}.
+                and ends {PLAN_LABEL[props.view.plan]} now: your boxes and snapshots are deleted at
+                once and cannot be brought back. Once per account, email and card, until{' '}
+                {day(refund().until)}.
               </p>
             </div>
             <HoldButton

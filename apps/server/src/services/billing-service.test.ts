@@ -618,7 +618,7 @@ describe('billing', () => {
     expect((await run(billing.read('alice'))).extraPools).toBe(2);
   });
 
-  test('moving to Pro or dropping pools is refused while the boxes need them', async () => {
+  test('moving to Pro or dropping pools is refused while the boxes need more than it holds', async () => {
     const { subscription } = await subscribe('ultra', [
       { priceId: PRICES.ultra, quantity: 1 },
       { priceId: PRICES.pool, quantity: 1 },
@@ -632,10 +632,15 @@ describe('billing', () => {
     expect((await run(billing.read('alice'))).pools).toEqual({ total: 4, used: 1.5 });
     await run(billing.setExtraPools('alice', 1));
     expect((await run(billing.read('alice'))).pools.total).toBe(2);
-    await db.deleteFrom('boxes').execute();
+    // Pro's half pool takes the Small box once the Standard is gone.
+    await db.deleteFrom('boxes').where('id', '=', 'box-1').execute();
     await run(billing.changePlan('alice', 'pro'));
     const read = await run(billing.read('alice'));
-    expect([read.plan, read.pools.total, read.machines.limit]).toEqual(['pro', 0, 10]);
+    expect([read.plan, read.pools, read.machines.limit]).toEqual([
+      'pro',
+      { total: 0.5, used: 0.5 },
+      10,
+    ]);
     expect(paddle.subscriptions.get(subscription.id)?.items).toEqual([
       { priceId: PRICES.pro, quantity: 1 },
     ]);
@@ -728,15 +733,32 @@ describe('billing', () => {
     expect((await poolUse()).pool_use).toBe(2 * 3 * hour);
   });
 
-  test('a Pro first payment refunds in full, even after an upgrade that brought a box', async () => {
-    await subscribe('pro');
+  test('a Pro refund keeps what the boxes used of its half pool, and no more after an upgrade', async () => {
+    const { transactionId } = await subscribe('pro');
     await run(billing.changePlan('alice', 'ultra'));
-    await addBox('box-1', 'small');
+    const day = 86_400_000;
+    const now = Date.now();
+    // Paid four days ago into a 30-day period: a Small box held Pro's half pool
+    // for two days (less half a cent of it), and since yesterday, on Ultra, a
+    // Standard, of which the Pro payment bought only half. 3/30 is kept.
     await db
       .updateTable('subscriptions')
-      .set({ pool_use: 3_600_000 })
+      .set({
+        first_billed_at: now - 4 * day,
+        period_ends_at: now + 26 * day,
+        pool_use: 2 * day - 432_000,
+        pool_use_at: now - day,
+      })
       .where('user_id', '=', 'alice')
       .execute();
+    await addBox('box-1', 'standard');
+    expect((await run(billing.read('alice'))).refund?.used).toBeCloseTo(3 / 30, 3);
+    await run(billing.refund('alice'));
+    expect(paddle.refundParts).toEqual([{ itemId: `txnitm_${transactionId}`, amount: 2700 }]);
+  });
+
+  test('a Pro refund with no box held is in full', async () => {
+    await subscribe('pro');
     expect((await run(billing.read('alice'))).refund?.used).toBe(0);
     await run(billing.refund('alice'));
     expect(paddle.refundParts).toEqual([null]);

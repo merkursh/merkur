@@ -40,6 +40,18 @@ describe('pools a new box needs', () => {
     expect(poolsToAdd(ultra(3, 2.5), 'large')).toBe(2);
   });
 
+  test("Pro's half pool takes one Small and nothing larger", () => {
+    const pro = (used: number): BillingResponse => ({
+      ...ultra(0.5, used),
+      plan: 'pro',
+      extraPools: 0,
+      machines: { used: 0, limit: 10 },
+    });
+    expect(poolsToAdd(pro(0), 'small')).toBe(0);
+    expect(poolsToAdd(pro(0), 'standard')).toBe(1);
+    expect(poolsToAdd(pro(0.5), 'small')).toBe(1);
+  });
+
   test('none for an operator account, or before the plan is known', () => {
     expect(poolsToAdd(ultra(null, 4), 'large')).toBe(0);
     expect(poolsToAdd(null, 'large')).toBe(0);

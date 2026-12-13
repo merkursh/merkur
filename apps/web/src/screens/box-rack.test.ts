@@ -1,10 +1,17 @@
 import { describe, expect, test } from 'bun:test';
 import type { BoxSize } from '@merkur/shared/api-schema';
-import { inRackOrder, laidOut, roomFor } from './box-rack';
+import { inRackOrder, laidOut, narrowedToHalves, roomFor } from './box-rack';
 
 const item = (id: string, box: BoxSize) => ({ id, name: id, box });
 
 describe('the rack', () => {
+  test("narrows the tray of an odd half pool (Pro's) to its one column", () => {
+    const row = (index: number) => ({ row: index, col: 0, rows: 1, cols: 2 });
+    expect(narrowedToHalves([row(0)], 1)).toEqual([{ row: 0, col: 0, rows: 1, cols: 1 }]);
+    expect(narrowedToHalves([row(0), row(1)], 4)).toEqual([row(0), row(1)]);
+    expect(narrowedToHalves([row(0)], null)).toEqual([row(0)]);
+  });
+
   test('lays boxes largest first, then by name', () => {
     const order = inRackOrder([
       item('b', 'small'),

@@ -81,6 +81,16 @@ export function laidOut<T extends RackItem>(
   return { plates, trays, filled };
 }
 
+/**
+ * The trays with the last one narrowed to the column it is when the plan's
+ * room ends on a half pool (Pro's): the other half of that row is not its own.
+ */
+export function narrowedToHalves<T extends Cell>(trays: readonly T[], halves: number | null): T[] {
+  if (halves === null || halves % 2 === 0) return [...trays];
+  const row = (halves - 1) / 2;
+  return trays.map((tray) => (tray.row === row && tray.rows === 1 ? { ...tray, cols: 1 } : tray));
+}
+
 /** Where a cell sits in the rack's grid, as its inline style. */
 export function area(cell: Cell) {
   return {

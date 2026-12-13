@@ -569,8 +569,9 @@ placement asks only hosts it has a request for, and the answer names the host th
 asked to create it and deleted once the host confirms the box gone, so a box is started, saved
 and destroyed on the one host that has it, and a box with no row is on no host. The write is
 also the pool check: it inserts nothing unless the box fits in what the account's plan holds
-(Ultra's one pool plus extra pools; a Small box takes half a pool, a Large two; an operator
-account no limit), and the create answers `box_pools_required`. A new box goes to the open host with the
+(`PLAN_HALF_POOLS`: Pro's half pool, Ultra's one pool plus its extra pools; a Small box takes
+half a pool, a Large two; an operator account no limit), and the create answers
+`box_pools_required`. A new box goes to the open host with the
 most unreserved threads, as each reports them at that moment (`GET /capacity`; ties keep the
 order hosts were added in), so boxes spread and each keeps room to burst. A host refuses with
 `box_capacity` before creating anything, and the next one is asked; when every host refuses, so
@@ -603,8 +604,8 @@ and keeps its name until its host confirms it gone. The server makes these calls
 
 An account's snapshots are rows in `box_snapshots`: name (unique per account), the size of the
 box they came from, and `bytes`, the stored stream's length as the host measured it at save,
-which the allowance sums (`SNAPSHOTS_PER_POOL` and `SNAPSHOT_BYTES_PER_POOL` per pool of the
-account's plan; an operator account no limit). Saves are serialized per
+which the allowance sums (`SNAPSHOTS_PER_HALF_POOL` and `SNAPSHOT_BYTES_PER_HALF_POOL` per half
+pool of the account's plan; an operator account no limit). Saves are serialized per
 account, so two at once cannot both fit the same room, and a save reserves its row before it
 asks the host, counted at the whole room offered: a save that fails, is abandoned or outlives the
 process turns its reservation into a queued deletion, so the host never keeps a snapshot no

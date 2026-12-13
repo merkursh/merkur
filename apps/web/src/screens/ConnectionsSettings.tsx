@@ -38,7 +38,7 @@ import { ABANDONED, createSubmission, DONE, refused } from '../lib/submission';
  * cards whether or not anything went wrong.
  */
 const PROBLEM_COPY: Readonly<Record<ConnectionProblem, string>> = {
-  connections_need_boxes: 'Connections come with Ultra.',
+  connections_need_boxes: 'Connections come with Pro and Ultra.',
   connection_not_found: 'That connection is gone. The latest is shown.',
   connection_stale: 'Changed in another browser. Try again.',
   connection_exists: 'That connection was already saved. Try again.',

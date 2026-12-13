@@ -84,14 +84,21 @@ export function readMachineLimit(schemaSource: string): {
 export interface PlanFacts {
   readonly machines: { readonly free: number; readonly pro: number; readonly ultra: number };
   readonly usd: { readonly pro: number; readonly ultra: number; readonly pool: number };
-  readonly standard: {
-    readonly vcpus: number;
-    readonly memoryGiB: number;
-    readonly diskGiB: number;
-  };
-  readonly large: { readonly vcpus: number; readonly memoryGiB: number; readonly diskGiB: number };
+  readonly small: BoxSpec;
+  readonly standard: BoxSpec;
+  readonly large: BoxSpec;
   readonly refundDays: number;
-  readonly snapshots: { readonly count: number; readonly gigabytes: number };
+  /** What each plan's room includes, in half pools (`PLAN_HALF_POOLS`), and its snapshots. */
+  readonly snapshots: {
+    readonly pro: { readonly count: number; readonly gigabytes: number };
+    readonly ultra: { readonly count: number; readonly gigabytes: number };
+  };
+}
+
+interface BoxSpec {
+  readonly vcpus: number;
+  readonly memoryGiB: number;
+  readonly diskGiB: number;
 }
 
 /** The first match of `pattern` in `source` as numbers, or the build stops naming what it missed. */
@@ -125,23 +132,33 @@ export function readPlanFacts(schemaSource: string): PlanFacts {
     /^export const REFUND_WINDOW_MS = (\d+) \* 24 \* 60 \* 60 \* 1000;$/m,
     'REFUND_WINDOW_MS',
   );
+  const [, halvesPro = 0, halvesUltra = 0] = numbers(
+    schemaSource,
+    /^export const PLAN_HALF_POOLS\b[^{]*\{\n {2}free: (\d+),\n {2}pro: (\d+),\n {2}ultra: (\d+),$/m,
+    'PLAN_HALF_POOLS',
+  );
   const [count = 0] = numbers(
     schemaSource,
-    /^export const SNAPSHOTS_PER_POOL = (\d+);$/m,
-    'SNAPSHOTS_PER_POOL',
+    /^export const SNAPSHOTS_PER_HALF_POOL = (\d+);$/m,
+    'SNAPSHOTS_PER_HALF_POOL',
   );
   const [bytes = 0] = numbers(
     schemaSource,
-    /^export const SNAPSHOT_BYTES_PER_POOL = ([\d_]+);$/m,
-    'SNAPSHOT_BYTES_PER_POOL',
+    /^export const SNAPSHOT_BYTES_PER_HALF_POOL = ([\d_]+);$/m,
+    'SNAPSHOT_BYTES_PER_HALF_POOL',
   );
+  const snapshotsOf = (halves: number) => ({
+    count: halves * count,
+    gigabytes: (halves * bytes) / 1e9,
+  });
   return {
     machines: { free, pro, ultra },
     usd: { pro: usdPro, ultra: usdUltra, pool: usdPool },
+    small: size('small'),
     standard: size('standard'),
     large: size('large'),
     refundDays,
-    snapshots: { count, gigabytes: bytes / 1e9 },
+    snapshots: { pro: snapshotsOf(halvesPro), ultra: snapshotsOf(halvesUltra) },
   };
 }
 
@@ -256,8 +273,22 @@ export function collectPageFacts(
     ],
     ['plan.refund.days', { text: String(plans.refundDays) }],
     [
-      'plan.snapshots',
-      { text: `${plans.snapshots.count} snapshots, up to ${plans.snapshots.gigabytes} GB` },
+      'plan.small.spec',
+      {
+        text: `${plans.small.vcpus} vCPU · ${plans.small.memoryGiB} GB · ${plans.small.diskGiB} GB`,
+      },
+    ],
+    [
+      'plan.pro.snapshots',
+      {
+        text: `${plans.snapshots.pro.count} snapshots, up to ${plans.snapshots.pro.gigabytes} GB`,
+      },
+    ],
+    [
+      'plan.ultra.snapshots',
+      {
+        text: `${plans.snapshots.ultra.count} snapshots, up to ${plans.snapshots.ultra.gigabytes} GB`,
+      },
     ],
     ['blog.link', { html: paths.blog ? BLOG_LINK : '' }],
     ['blog.footLink', { html: paths.blog ? BLOG_FOOT_LINK : '' }],
