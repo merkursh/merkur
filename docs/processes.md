@@ -575,8 +575,8 @@ placement asks only hosts it has a request for, and the answer names the host th
 asked to create it and deleted once the host confirms the box gone, so a box is started, saved
 and destroyed on the one host that has it, and a box with no row is on no host. The write is
 also the pool check: it inserts nothing unless the box fits in what the account's plan holds
-(`PLAN_HALF_POOLS`: Pro's half pool, Ultra's one pool plus its extra pools; a Small box takes
-half a pool, a Large two; an operator account no limit), and the create answers
+(`PLAN_QUARTER_POOLS`: Pro's quarter pool, Ultra's one pool plus its extra pools; a Mini box
+takes a quarter pool, a Small half, a Large two; an operator account no limit), and the create answers
 `box_pools_required`. A new box goes to the open host with the
 most unreserved threads, as each reports them at that moment (`GET /capacity`; ties keep the
 order hosts were added in), so boxes spread and each keeps room to burst. A host refuses with
@@ -591,7 +591,7 @@ and keeps its name until its host confirms it gone. The server makes these calls
 
 | Call | Meaning |
 | --- | --- |
-| `POST /boxes/linked` | Create a box from a name, its size (`small`, `standard` or `large`, the table `BOX_SIZE_SPECS` in `@merkur/shared/api-schema`), `snapshotId` (one of the account's snapshots to start from, or null for the clean image; a snapshot starts only a box of its own size or larger), the server origin, a link token and `linkKeyCiphertext`, the browser's request to this host's certified link key (ML-KEM-1024, unpadded base64url). The answer's `sealedLinkCode` is the code the box's daemon printed, sealed to that ciphertext with `merkur_e2e::BoxHostKey`; only the browser opens it and approves it with the account password. |
+| `POST /boxes/linked` | Create a box from a name, its size (`mini`, `small`, `standard` or `large`, the table `BOX_SIZE_SPECS` in `@merkur/shared/api-schema`), `snapshotId` (one of the account's snapshots to start from, or null for the clean image; a snapshot starts only a box of its own size or larger), the server origin, a link token and `linkKeyCiphertext`, the browser's request to this host's certified link key (ML-KEM-1024, unpadded base64url). The answer's `sealedLinkCode` is the code the box's daemon printed, sealed to that ciphertext with `merkur_e2e::BoxHostKey`; only the browser opens it and approves it with the account password. |
 | `GET /capacity` | What the host can still guarantee: its threads, memory and disk, each as `total` and `reserved`. Placement reads the threads. |
 | `POST /boxes/:id/snapshots` | Save the box as snapshot `snapshotId` if its stored stream fits `allowedBytes`, the room the account has left (the server's to know). The answer is the snapshot's `size` and `bytes`; a larger one answers `snapshot_too_large` with both figures and nothing is kept. |
 | `GET /snapshots` | Every snapshot the host keeps, each with `base`: the ZFS GUID of the base image its stored copy is incremental from, or null until the host has copied it off itself whole. |
@@ -610,8 +610,8 @@ and keeps its name until its host confirms it gone. The server makes these calls
 
 An account's snapshots are rows in `box_snapshots`: name (unique per account), the size of the
 box they came from, and `bytes`, the stored stream's length as the host measured it at save,
-which the allowance sums (`SNAPSHOTS_PER_HALF_POOL` and `SNAPSHOT_BYTES_PER_HALF_POOL` per half
-pool of the account's plan; an operator account no limit). Saves are serialized per
+which the allowance sums (`SNAPSHOTS_PER_QUARTER_POOL` and `SNAPSHOT_BYTES_PER_QUARTER_POOL` per
+quarter pool of the account's plan; an operator account no limit). Saves are serialized per
 account, so two at once cannot both fit the same room, and a save reserves its row before it
 asks the host, counted at the whole room offered: a save that fails, is abandoned or outlives the
 process turns its reservation into a queued deletion, so the host never keeps a snapshot no

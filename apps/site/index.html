@@ -370,7 +370,7 @@
   <section id="pricing" class="sec wrap pricing-sec" aria-labelledby="pricing-h">
     <div class="pricing-head" data-reveal>
       <h2 id="pricing-h" class="h-sec">Free on your machines. <span class="serif-i">Paid on ours.</span></h2>
-      <p class="sec-deck">Link your own Mac and Linux machines without paying. A plan links more of them and adds a box of ours for your agents; Ultra gives it twice the room.</p>
+      <p class="sec-deck">Link your own Mac and Linux machines without paying. A plan links more of them and adds a box of ours: on Pro a Mini that runs an agent, on Ultra a pool to build in.</p>
     </div>
     <div class="plans" data-stagger>
       <article class="tile plan" aria-labelledby="plan-free-h">
@@ -386,32 +386,32 @@
       </article>
       <article class="tile plan" aria-labelledby="plan-pro-h">
         <h3 id="plan-pro-h" class="plan-name">Pro</h3>
-        <p class="plan-price"><span class="plan-n">$[[plan.pro.usd]]</span><span class="plan-per">a month, incl. VAT</span></p>
-        <p class="plan-lead">Your machines, and a Small box of ours.</p>
+        <p class="plan-price"><span class="plan-n">$[[plan.pro.price]]</span><span class="plan-per">a month, incl. VAT<span class="plan-eur">€[[plan.pro.price]] in Europe</span></span></p>
+        <p class="plan-lead">Your machines, and a Mini box of ours to run an agent.</p>
         <ul class="plan-list">
           <li><strong>[[plan.pro.machines]]</strong> of your own machines</li>
-          <li>Half a box pool: one Small box, <span class="nw">[[plan.small.spec]]</span>, reserved for you</li>
+          <li>One Mini box, <span class="nw">[[plan.mini.spec]]</span>, reserved for you</li>
           <li>[[plan.pro.snapshots]]</li>
         </ul>
         <a class="btn-site btn-site-quiet plan-cta" href="/go/app?from=plan-pro">Choose Pro</a>
       </article>
       <article class="tile plan plan-ultra" aria-labelledby="plan-ultra-h">
-        <p class="plan-tag">Twice the room</p>
+        <p class="plan-tag">Room to build</p>
         <h3 id="plan-ultra-h" class="plan-name">Ultra</h3>
-        <p class="plan-price"><span class="plan-n">$[[plan.ultra.usd]]</span><span class="plan-per">a month, incl. VAT</span></p>
+        <p class="plan-price"><span class="plan-n">$[[plan.ultra.price]]</span><span class="plan-per">a month, incl. VAT<span class="plan-eur">€[[plan.ultra.price]] in Europe</span></span></p>
         <p class="plan-lead">Your machines, and a whole pool of ours.</p>
         <ul class="plan-list">
           <li><strong>[[plan.ultra.machines]]</strong> of your own machines</li>
           <li>One box pool: <span class="nw">[[plan.pool.spec]]</span>, reserved for you</li>
-          <li>A Standard box in it, or two Small ones</li>
+          <li>A Standard box in it, or two Small ones, or four Mini</li>
           <li>[[plan.ultra.snapshots]]</li>
         </ul>
         <a class="btn-site btn-site-primary plan-cta" href="/go/app?from=plan-ultra">Choose Ultra</a>
       </article>
     </div>
     <div class="plans-foot" data-reveal>
-      <p>More pools are $[[plan.pool.usd]] a month each on Ultra, and they add up: two make room for a Large box, <span class="nw">[[plan.large.spec]]</span>.</p>
-      <p>Prices are in US dollars and include VAT or sales tax; Paddle sells Merkur as merchant of record. Your first payment can be refunded within [[plan.refund.days]] days, less the share of its pool your boxes used (<a class="inline-link" href="/terms#refunds">refund policy</a>), and a plan cancels at the end of the month you paid for.</p>
+      <p>More pools are $[[plan.pool.price]] (€[[plan.pool.price]] in Europe) a month each on Ultra, and they add up: two make room for a Large box, <span class="nw">[[plan.large.spec]]</span>.</p>
+      <p>Prices include VAT or sales tax. They are in euros in Europe and in US dollars in the US; elsewhere Paddle's checkout shows the price in US dollars or in your currency. Paddle sells Merkur as merchant of record. Your first payment can be refunded within [[plan.refund.days]] days, less the share of its pool your boxes used (<a class="inline-link" href="/terms#refunds">refund policy</a>), and a plan cancels at the end of the month you paid for.</p>
     </div>
   </section>
 
@@ -524,7 +524,7 @@
       </details>
       <details id="what-does-it-cost" class="q" data-question>
         <summary><span class="q-text">What does it cost?</span><i class="q-mark" aria-hidden="true">+</i></summary>
-        <p>Nothing for up to [[limit.value]] of your own machines. Pro is $[[plan.pro.usd]] a month for [[plan.pro.machines]] and a Small hosted box, and Ultra $[[plan.ultra.usd]] a month for [[plan.ultra.machines]] and a whole box pool, room for a Standard box or two Small ones, VAT included. See <a class="inline-link" href="#pricing">Pricing</a> and the <a class="inline-link" href="/terms">Terms</a>.</p>
+        <p>Nothing for up to [[limit.value]] of your own machines. Pro is $[[plan.pro.price]] (€[[plan.pro.price]] in Europe) a month for [[plan.pro.machines]] and a Mini hosted box that runs an agent, and Ultra $[[plan.ultra.price]] (€[[plan.ultra.price]]) a month for [[plan.ultra.machines]] and a whole box pool, room to build in a Standard box or two Small ones, VAT included. See <a class="inline-link" href="#pricing">Pricing</a> and the <a class="inline-link" href="/terms">Terms</a>.</p>
       </details>
     </div>
   </section>

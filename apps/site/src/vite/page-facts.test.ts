@@ -77,16 +77,17 @@ describe('facts read from their sources', () => {
     expect(facts.machines.free).toBe(3);
     expect(facts.machines.pro).toBeGreaterThan(facts.machines.free);
     expect(facts.machines.ultra).toBeGreaterThan(facts.machines.pro);
-    for (const usd of [facts.usd.pro, facts.usd.ultra, facts.usd.pool])
-      expect(usd).toBeGreaterThan(0);
+    for (const price of [facts.price.pro, facts.price.ultra, facts.price.pool])
+      expect(price).toBeGreaterThan(0);
     expect(facts.large.vcpus).toBe(2 * facts.standard.vcpus);
     expect(facts.small.vcpus * 2).toBe(facts.standard.vcpus);
     expect(facts.refundDays).toBeGreaterThan(0);
-    // Pro's room is half a pool: half Ultra's price, half its snapshots.
-    expect(facts.usd.pro * 2).toBe(facts.usd.ultra);
+    expect(facts.mini.vcpus * 2).toBe(facts.small.vcpus);
+    // Pro's room is a quarter pool, one Mini box: a quarter of Ultra's snapshots.
+    expect(facts.price.pro).toBeLessThan(facts.price.ultra);
     expect(facts.snapshots.pro.gigabytes).toBeGreaterThan(0);
-    expect(facts.snapshots.pro.count * 2).toBe(facts.snapshots.ultra.count);
-    expect(facts.snapshots.pro.gigabytes * 2).toBe(facts.snapshots.ultra.gigabytes);
+    expect(facts.snapshots.pro.count * 4).toBe(facts.snapshots.ultra.count);
+    expect(facts.snapshots.pro.gigabytes * 4).toBe(facts.snapshots.ultra.gigabytes);
     expect(() => readPlanFacts('export const PLAN_MACHINES = {}')).toThrow('PLAN_MACHINES');
   });
 

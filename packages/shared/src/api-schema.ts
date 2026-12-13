@@ -335,17 +335,22 @@ export const PLAN_MACHINES: Readonly<Record<BillingPlan, number>> = {
 };
 
 /**
- * Half pools each plan includes, the unit box room is counted in: Pro's is
- * one Small box, Ultra's a whole pool. Extra pools are Ultra's alone.
+ * Quarter pools each plan includes, the unit box room is counted in: Pro's is
+ * one Mini box, Ultra's a whole pool. Extra pools are Ultra's alone.
  */
-export const PLAN_HALF_POOLS: Readonly<Record<BillingPlan, number>> = {
+export const PLAN_QUARTER_POOLS: Readonly<Record<BillingPlan, number>> = {
   free: 0,
   pro: 1,
-  ultra: 2,
+  ultra: 4,
 };
 
-/** Each plan's price, and an extra pool's, in US dollars a month: $15 a half pool, $30 a pool. */
-export const MONTHLY_USD = { pro: 15, ultra: 30, pool: 30 } as const;
+/**
+ * Each plan's price, and an extra pool's on Ultra, a month with VAT included:
+ * the same figure in US dollars, and in euros for a customer billed in Europe
+ * (each Paddle price's EUR override). Elsewhere Paddle bills the dollar price,
+ * or its own conversion of it into the local currency.
+ */
+export const MONTHLY_PRICE = { pro: 12, ultra: 30, pool: 40 } as const;
 
 /** Pools Ultra adds beyond the one it includes, at most. */
 export const MAX_EXTRA_POOLS = 99;
@@ -381,8 +386,10 @@ export const BillingResponse = Type.Object(
     unlimited: Type.Boolean(),
     /** The subscription's status, or `null` for an account that never had one. */
     status: Type.Union([SubscriptionStatus, Type.Null()]),
+    /** The ISO 4217 currency the subscription is billed in, or `null` without one. */
+    currency: Type.Union([Type.String({ pattern: '^[A-Z]{3}$' }), Type.Null()]),
     extraPools: Type.Integer({ minimum: 0, maximum: MAX_EXTRA_POOLS }),
-    /** Pools held and used, in pools: a Small box uses half of one, and Pro holds half of one. */
+    /** Pools held and used, in pools: a Mini box uses a quarter of one, and Pro holds a quarter. */
     pools: Type.Object(
       {
         total: Type.Union([Type.Number({ minimum: 0 }), Type.Null()]),
@@ -482,10 +489,11 @@ export const PaddleClientResponse = Type.Object(
 export type PaddleClientResponse = Static<typeof PaddleClientResponse>;
 
 /**
- * A box's size. A $30 pool is one Standard; a Small is half a pool and a Large
- * is two. The box host sells nothing else and holds the same table.
+ * A box's size. A pool is one Standard; a Mini is a quarter of a pool, a Small
+ * half and a Large two. The box host sells nothing else and holds the same table.
  */
 export const BoxSize = Type.Union([
+  Type.Literal('mini'),
   Type.Literal('small'),
   Type.Literal('standard'),
   Type.Literal('large'),
@@ -494,19 +502,21 @@ export const BoxSize = Type.Union([
 export type BoxSize = Static<typeof BoxSize>;
 
 /** Sizes from smallest to largest: a snapshot restores into its own size or a larger one. */
-export const BOX_SIZE_ORDER: readonly BoxSize[] = ['small', 'standard', 'large'];
+export const BOX_SIZE_ORDER: readonly BoxSize[] = ['mini', 'small', 'standard', 'large'];
 
-/** Half pools each size takes, the unit pool capacity is counted in. */
-export const BOX_SIZE_HALF_POOLS: Readonly<Record<BoxSize, number>> = {
-  small: 1,
-  standard: 2,
-  large: 4,
+/** Quarter pools each size takes, the unit pool capacity is counted in. */
+export const BOX_SIZE_QUARTER_POOLS: Readonly<Record<BoxSize, number>> = {
+  mini: 1,
+  small: 2,
+  standard: 4,
+  large: 8,
 };
 
 /** What each size guarantees: vCPUs (bursting to twice that), memory and disk. */
 export const BOX_SIZE_SPECS: Readonly<
   Record<BoxSize, { readonly vcpus: number; readonly memoryGiB: number; readonly diskGiB: number }>
 > = {
+  mini: { vcpus: 1, memoryGiB: 2, diskGiB: 20 },
   small: { vcpus: 2, memoryGiB: 4, diskGiB: 40 },
   standard: { vcpus: 4, memoryGiB: 8, diskGiB: 80 },
   large: { vcpus: 8, memoryGiB: 16, diskGiB: 160 },
@@ -568,9 +578,9 @@ export const BoxCreatedResponse = Type.Object(
 
 export type BoxCreatedResponse = Static<typeof BoxCreatedResponse>;
 
-/** Snapshots one half pool includes: a count and the bytes their stored streams may sum to. */
-export const SNAPSHOTS_PER_HALF_POOL = 3;
-export const SNAPSHOT_BYTES_PER_HALF_POOL = 25_000_000_000;
+/** Snapshots one quarter pool includes: a count and the bytes their stored streams may sum to. */
+export const SNAPSHOTS_PER_QUARTER_POOL = 2;
+export const SNAPSHOT_BYTES_PER_QUARTER_POOL = 12_500_000_000;
 
 /** A snapshot id, minted by the server as the box host's instance name requires. */
 export const SNAPSHOT_ID_PATTERN = '^[a-z0-9]{8,40}$';
@@ -733,6 +743,7 @@ export const AccountExport = Type.Object(
       Type.Object({
         plan: Text(1, 16),
         status: Text(1, 16),
+        currency: Type.String({ pattern: '^[A-Z]{3}$' }),
         extraPools: Timestamp,
         firstBilledAt: Type.Union([Timestamp, Type.Null()]),
         periodEndsAt: Type.Union([Timestamp, Type.Null()]),

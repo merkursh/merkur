@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, test } from 'bun:test';
 import type { Logger } from '@merkur/logger';
 import {
-  PLAN_HALF_POOLS,
-  SNAPSHOT_BYTES_PER_HALF_POOL,
-  SNAPSHOTS_PER_HALF_POOL,
+  PLAN_QUARTER_POOLS,
+  SNAPSHOT_BYTES_PER_QUARTER_POOL,
+  SNAPSHOTS_PER_QUARTER_POOL,
 } from '@merkur/shared/api-schema';
 import { Effect, Layer, Result } from 'effect';
 import type { Kysely } from 'kysely';
@@ -25,12 +25,12 @@ import {
   SnapshotTooLargeError,
 } from './box-snapshot-service';
 import type { DeviceService } from './device-service';
-import { accountPoolHalves } from './entitlement';
+import { accountPoolQuarters } from './entitlement';
 import { createFakeDeviceService } from './session-test-fixture';
 
-/** Alice is on Ultra, whose whole pool is two half pools' allowance. */
-const SNAPSHOTS_PER_POOL = PLAN_HALF_POOLS.ultra * SNAPSHOTS_PER_HALF_POOL;
-const SNAPSHOT_BYTES_PER_POOL = PLAN_HALF_POOLS.ultra * SNAPSHOT_BYTES_PER_HALF_POOL;
+/** Alice is on Ultra, whose whole pool is four quarter pools' allowance. */
+const SNAPSHOTS_PER_POOL = PLAN_QUARTER_POOLS.ultra * SNAPSHOTS_PER_QUARTER_POOL;
+const SNAPSHOT_BYTES_PER_POOL = PLAN_QUARTER_POOLS.ultra * SNAPSHOT_BYTES_PER_QUARTER_POOL;
 
 let db: Kysely<DatabaseSchema>;
 
@@ -147,7 +147,7 @@ function service(host: FakeHost) {
   return createBoxSnapshotService(db, {
     boxHost: host.service,
     devices,
-    halves: (userId) => accountPoolHalves(db, userId),
+    quarters: (userId) => accountPoolQuarters(db, userId),
     // The box `quiet-harbor` lives on `host-a`.
     hostOf: (boxId) => Effect.succeed(boxId === 'quiet-harbor' ? 'host-a' : null),
   });
@@ -189,7 +189,7 @@ describe('box snapshots', () => {
     });
   });
 
-  test("Pro's half pool allows half of Ultra's snapshots", async () => {
+  test("Pro's Mini box allows a quarter of Ultra's snapshots", async () => {
     await db
       .updateTable('subscriptions')
       .set({ plan: 'pro', first_plan: 'pro' })
@@ -197,8 +197,8 @@ describe('box snapshots', () => {
       .execute();
     const listed = await Effect.runPromise(service(fakeHost()).list('alice'));
     expect(listed.allowance).toMatchObject({
-      count: SNAPSHOTS_PER_HALF_POOL,
-      bytes: SNAPSHOT_BYTES_PER_HALF_POOL,
+      count: SNAPSHOTS_PER_QUARTER_POOL,
+      bytes: SNAPSHOT_BYTES_PER_QUARTER_POOL,
     });
   });
 

@@ -179,6 +179,7 @@ describe('Paddle client', () => {
       id: 'sub_01hv8x',
       status: 'active',
       customerId: 'ctm_01hv8x',
+      currency: 'USD',
       items: [
         { priceId: 'pri_ultra', quantity: 1 },
         { priceId: 'pri_pool', quantity: 2 },

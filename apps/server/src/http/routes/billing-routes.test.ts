@@ -33,6 +33,7 @@ const FREE = {
   plan: 'free',
   unlimited: false,
   status: null,
+  currency: null,
   extraPools: 0,
   pools: { total: 0, used: 0 },
   machines: { used: 1, limit: 3 },

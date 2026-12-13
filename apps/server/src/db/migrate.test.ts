@@ -5,6 +5,7 @@ import path from 'node:path';
 import { Kysely, sql } from 'kysely';
 import { FileMigrationProvider, Migrator } from 'kysely/migration';
 import { insertTestSubscription } from '../services/billing-test-fixture';
+import { insertTestBoxHosts } from '../services/box-host-test-fixture';
 import { createDatabaseClient } from './client';
 import { LibsqlDialect } from './libsql-dialect';
 import { createMigratedKyselyDatabase } from './migrate';
@@ -129,6 +130,7 @@ describe('schema migration', () => {
         'payment_notice_for',
         'pool_use',
         'pool_use_at',
+        'currency',
       ]);
       expect(await tableColumns(db, 'box_hosts')).toEqual([
         'id',
@@ -230,6 +232,56 @@ describe('schema migration', () => {
       // exists, so its removal stays owed after the account is gone.
       expect(await rowCount(db, 'box_removals')).toBe(1);
       expect(await rowCount(db, 'daemon_unlinks')).toBe(1);
+    } finally {
+      await db.destroy();
+    }
+  });
+
+  test('Mini boxes count in quarter pools, and a subscription keeps its currency', async () => {
+    const directory = await migrationDirectory();
+    const db = createDatabase(`file:${path.join(directory, 'mini-cutover.sqlite')}`);
+    const migrator = createMigrator(db, SOURCE_MIGRATIONS);
+    try {
+      expect((await migrator.migrateTo('022_pool_use')).error).toBeUndefined();
+      await sql`INSERT INTO users (id, username, opaque_registration_record, root_public_key, root_key_commitment,
+        root_epoch, root_envelope_nonce, root_envelope_ciphertext, created_at)
+        VALUES ('mini-owner', 'mini-owner', 'record', 'root', 'commitment', 1, 'nonce', 'envelope', 1)`.execute(
+        db,
+      );
+      await sql`INSERT INTO subscriptions (user_id, subscription_id, customer_id, status, plan, extra_pools,
+        first_transaction_id, first_plan, paddle_updated_at, pool_use, pool_use_at)
+        VALUES ('mini-owner', 'sub_mini', 'ctm_mini', 'active', 'pro', 0, 'txn_mini', 'pro', 0, 1000, 0)`.execute(
+        db,
+      );
+      await insertTestBoxHosts(db, ['host-a']);
+      await sql`INSERT INTO boxes (id, host_id, user_id, size, created_at)
+        VALUES ('box-small', 'host-a', 'mini-owner', 'small', 0)`.execute(db);
+
+      expect((await migrator.migrateToLatest()).error).toBeUndefined();
+      // Half-pool milliseconds become quarter-pool ones; what was billed was in dollars.
+      expect(
+        await db.selectFrom('subscriptions').select(['pool_use', 'currency']).executeTakeFirst(),
+      ).toEqual({ pool_use: 2000, currency: 'USD' });
+      await db
+        .insertInto('boxes')
+        .values({
+          id: 'box-mini',
+          host_id: 'host-a',
+          user_id: 'mini-owner',
+          size: 'mini',
+          created_at: 0,
+        })
+        .execute();
+      expect(db.updateTable('subscriptions').set({ currency: 'eur' }).execute()).rejects.toThrow();
+      await db.updateTable('subscriptions').set({ currency: 'EUR' }).execute();
+
+      await db.deleteFrom('boxes').where('size', '=', 'mini').execute();
+      expect((await migrator.migrateTo('022_pool_use')).error).toBeUndefined();
+      expect(await tableColumns(db, 'subscriptions')).not.toContain('currency');
+      expect(await db.selectFrom('subscriptions').select('pool_use').executeTakeFirst()).toEqual({
+        pool_use: 1000,
+      });
+      expect(await db.selectFrom('boxes').select('id').execute()).toEqual([{ id: 'box-small' }]);
     } finally {
       await db.destroy();
     }

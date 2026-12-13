@@ -420,6 +420,7 @@ export function createDataRequestService(
               .select([
                 'plan',
                 'status',
+                'currency',
                 'extra_pools',
                 'first_billed_at',
                 'period_ends_at',
@@ -464,6 +465,7 @@ export function createDataRequestService(
             : {
                 plan: subscription.plan,
                 status: subscription.status,
+                currency: subscription.currency,
                 extraPools: subscription.extra_pools,
                 firstBilledAt: subscription.first_billed_at,
                 periodEndsAt: subscription.period_ends_at,

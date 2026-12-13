@@ -4,26 +4,26 @@
     "weight": "400 600",
     "source": "packages/quicksilver/fonts/Geist-latin.woff2",
     "sourceSha256": "9b6f5ff45b278c744b5f379a2c4ecbaf858a842b8eaf82ac8d21b699ca16c608",
-    "sha256": "5ccd40207978633646249f5c3a8965b9e3437a4e4556395c9f25d73dd7849b23",
-    "bytes": 13864,
-    "characters": " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~§·×ßäéü–—’…‹›↑−"
+    "sha256": "ee8fc891af7e945ca5134e3e8e26a3612ebe36351b563b4da177d5d7c62581ed",
+    "bytes": 14012,
+    "characters": " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~§·×ßäéü–—’…‹›€↑−"
   },
   "JetBrainsMono-latin.woff2": {
     "family": "JetBrains Mono",
     "weight": "400 700",
     "source": "packages/quicksilver/fonts/JetBrainsMono-latin.woff2",
     "sourceSha256": "2c32b9b3ee358c119e210f6f5195f9bd34894d78a785ff2e95d60e718e400af4",
-    "sha256": "2c356258348da52d8f51a9c412196960ad0d65e94608cc0d69ff58cc727b8adf",
-    "bytes": 24084,
-    "characters": " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~§·×ßäéü–—’…‹›↑−"
+    "sha256": "1be3aa9dc3a86688e39cbeca1580ccfb28d879ff29e1bfe17fc21868d8f3e0e9",
+    "bytes": 24292,
+    "characters": " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~§·×ßäéü–—’…‹›€↑−"
   },
   "InstrumentSerif-latin.woff2": {
     "family": "Instrument Serif",
     "weight": "400",
     "source": "packages/quicksilver/fonts/InstrumentSerif-latin.woff2",
     "sourceSha256": "60c06664b5a95c7de6cc3e00d1f9034d78bd1e40b564016b241674449a067d4d",
-    "sha256": "5728bbf72dffcd3b1400642e1170fdb70a229fef42ec27b8573fc6f9d20d5690",
-    "bytes": 3044,
+    "sha256": "57e5e3140c652e73b9dcddd21b0371c23b017a249a3b6104cdb19a493305d7d4",
+    "bytes": 3056,
     "characters": " ,.AMacefghikmnorstuwy"
   },
   "InstrumentSerif-Italic-latin.woff2": {
@@ -31,8 +31,8 @@
     "weight": "400",
     "source": "apps/site/src/fonts/source/InstrumentSerif-Italic-latin.woff2",
     "sourceSha256": "6ee678c33f388dd7ba59700ebea635deb98821baafd817b09891f7927177f702",
-    "sha256": "363a82f04f9a223cbe8f784d69fb2ca43d5b96709a66ca89e24840c6258a1b6d",
-    "bytes": 3880,
+    "sha256": "2904e8b8db36183425c795d0fb4f53d279655d91b176ea2203024d855ba958e7",
+    "bytes": 3900,
     "characters": " .AFPRabcdefghiklmnoprstuvwy"
   },
   "MerkurTerminal.woff2": {
@@ -40,7 +40,7 @@
     "weight": "400",
     "source": "apps/web/public/fonts/JetBrainsMonoNF-Regular.ttf",
     "sourceSha256": "341b73de8799b91f6d19c35457bb21150966263220ac37bfcd466ac0fc4642d3",
-    "sha256": "e98d028876212d79b99bf44752833b69b980cf066fbc087bb4c1932c2963c0a7",
+    "sha256": "aef70a3f56ffe7f8b63e8e38b8808970b068070f0535e100eb5e04538a219581",
     "bytes": 940,
     "characters": "Σ←→↗⇧⌫✓✗❯",
     "platform": "↻⎿⏺✻"
@@ -50,8 +50,8 @@
     "weight": "400 500",
     "source": "apps/site/src/fonts/source/Literata-latin.woff2",
     "sourceSha256": "33b49c485e21a38bbfe68de764cc5b329b82c74e6ae4dc0cd9ace5b349da25fe",
-    "sha256": "46d3b4acb51dc5ebc45868e43584d6f5d0b1c15e531462a1f6f1016ce1725e74",
-    "bytes": 21912,
+    "sha256": "0a7ec81e27b3ac5992e8e3e86f761a053455878b52a0435e68fd10a5f262280c",
+    "bytes": 21880,
     "characters": " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~·–’↑−",
     "lacking": ""
   },
@@ -60,8 +60,8 @@
     "weight": "400 400",
     "source": "apps/site/src/fonts/source/Literata-Italic-latin.woff2",
     "sourceSha256": "8552d197eb02bdc753fc5355ad317d508b80a65acfa85a0cb58cf91aa2425dd5",
-    "sha256": "3c59acc8b3917a14e35c396a6a3ee68ef67f4a490193d1e03d605b70f946815d",
-    "bytes": 13980,
+    "sha256": "3ebe7ee92f220920c9d06e98abd45c6bd313124126e051025243272a5c1c6865",
+    "bytes": 13964,
     "characters": " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~·–’↑−",
     "lacking": ""
   }

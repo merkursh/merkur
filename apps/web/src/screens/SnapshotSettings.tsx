@@ -15,6 +15,7 @@ import { DONE, refused } from '../lib/submission';
 const SNAPSHOT_NAME = /^[A-Za-z0-9._-](?:[A-Za-z0-9 ._-]{0,46}[A-Za-z0-9._-])?$/;
 
 const SIZE_LABEL: Readonly<Record<BoxSize, string>> = {
+  mini: 'Mini',
   small: 'Small',
   standard: 'Standard',
   large: 'Large',

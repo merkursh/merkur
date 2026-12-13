@@ -501,7 +501,7 @@ test.describe('pricing', () => {
     const plans = page.locator('#pricing .plan');
     await expect(plans).toHaveCount(3);
     await expect(plans.locator('.plan-name')).toHaveText(['Free', 'Pro', 'Ultra']);
-    await expect(plans.locator('.plan-n')).toHaveText(['$0', '$15', '$30']);
+    await expect(plans.locator('.plan-n')).toHaveText(['$0', '$12', '$30']);
     expect(
       await plans
         .locator('.plan-cta')

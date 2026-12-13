@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, test } from 'bun:test';
-import { REFUND_WINDOW_MS } from '@merkur/shared/api-schema';
+import { type BoxSize, REFUND_WINDOW_MS } from '@merkur/shared/api-schema';
 import { Effect, Redacted, Result } from 'effect';
 import type { Kysely } from 'kysely';
 
@@ -60,6 +60,8 @@ interface FakePaddle {
   answerReductions: 'grant' | 'refuse' | 'silence';
   /** Makes the next item change fail as a refused payment would. */
   refuseNextChange: boolean;
+  /** The currency the next checkout paid is billed in: the customer's country picks it. */
+  currency: string;
   /** Pays a checkout: Paddle completes it and creates its subscription. */
   pay(transactionId: string, items: readonly PaddleItem[]): PaddleSubscription;
 }
@@ -89,12 +91,14 @@ function fakePaddle(): FakePaddle {
     reductions,
     answerReductions: 'grant',
     refuseNextChange: false,
+    currency: 'USD',
     pay(transactionId, items) {
       serial += 1;
       const subscription: PaddleSubscription = {
         id: `sub_${serial}`,
         status: 'active',
         customerId: `ctm_${serial}`,
+        currency: fake.currency,
         items,
         firstBilledAt: Date.now(),
         periodEndsAt: Date.now() + 30 * 86_400_000,
@@ -276,7 +280,7 @@ async function subscribe(plan: 'pro' | 'ultra', items?: readonly PaddleItem[]) {
   return { transactionId, subscription };
 }
 
-async function addBox(id: string, size: 'small' | 'standard' | 'large', userId = 'alice') {
+async function addBox(id: string, size: BoxSize, userId = 'alice') {
   await db
     .insertInto('boxes')
     .values({ id, host_id: 'host-a', user_id: userId, size, created_at: 0 })
@@ -624,21 +628,21 @@ describe('billing', () => {
       { priceId: PRICES.pool, quantity: 1 },
     ]);
     await addBox('box-1', 'standard');
-    await addBox('box-2', 'small');
+    await addBox('box-2', 'mini');
     expect(await code(billing.changePlan('alice', 'pro'))).toBe('boxes_need_pools');
     expect(await code(billing.setExtraPools('alice', 0))).toBe('boxes_need_pools');
     expect(paddle.subscriptions.get(subscription.id)?.items).toHaveLength(2);
     await run(billing.setExtraPools('alice', 3));
-    expect((await run(billing.read('alice'))).pools).toEqual({ total: 4, used: 1.5 });
+    expect((await run(billing.read('alice'))).pools).toEqual({ total: 4, used: 1.25 });
     await run(billing.setExtraPools('alice', 1));
     expect((await run(billing.read('alice'))).pools.total).toBe(2);
-    // Pro's half pool takes the Small box once the Standard is gone.
+    // Pro's Mini box room takes the Mini once the Standard is gone.
     await db.deleteFrom('boxes').where('id', '=', 'box-1').execute();
     await run(billing.changePlan('alice', 'pro'));
     const read = await run(billing.read('alice'));
     expect([read.plan, read.pools, read.machines.limit]).toEqual([
       'pro',
-      { total: 0.5, used: 0.5 },
+      { total: 0.25, used: 0.25 },
       10,
     ]);
     expect(paddle.subscriptions.get(subscription.id)?.items).toEqual([
@@ -687,7 +691,7 @@ describe('billing', () => {
       .set({
         first_billed_at: now - 4 * day,
         period_ends_at: now + 26 * day,
-        pool_use: 2 * day - 864_000,
+        pool_use: 4 * day - 1_728_000,
         pool_use_at: now - day,
       })
       .where('user_id', '=', 'alice')
@@ -714,14 +718,14 @@ describe('billing', () => {
         .select(['pool_use', 'pool_use_at'])
         .where('user_id', '=', 'alice')
         .executeTakeFirstOrThrow();
-    // A Large takes two pools, but the first payment bought one: two half pools
-    // for the three hours from the payment until it goes.
+    // A Large takes two pools, but the first payment bought one: four quarter
+    // pools for the three hours from the payment until it goes.
     await addBox('box-1', 'large');
     await db.transaction().execute((trx) => deleteBoxRow(trx, 'box-1', now - hour));
-    expect(await poolUse()).toEqual({ pool_use: 2 * 3 * hour, pool_use_at: now - hour });
+    expect(await poolUse()).toEqual({ pool_use: 4 * 3 * hour, pool_use_at: now - hour });
     // Nothing held since: nothing added.
     await db.transaction().execute((trx) => settlePoolUse(trx, 'alice', now));
-    expect(await poolUse()).toEqual({ pool_use: 2 * 3 * hour, pool_use_at: now });
+    expect(await poolUse()).toEqual({ pool_use: 4 * 3 * hour, pool_use_at: now });
     // Past the refund window, holding counts for nothing a refund could keep.
     await addBox('box-2', 'small');
     await db
@@ -730,17 +734,17 @@ describe('billing', () => {
       .where('user_id', '=', 'alice')
       .execute();
     await db.transaction().execute((trx) => settlePoolUse(trx, 'alice', now));
-    expect((await poolUse()).pool_use).toBe(2 * 3 * hour);
+    expect((await poolUse()).pool_use).toBe(4 * 3 * hour);
   });
 
-  test('a Pro refund keeps what the boxes used of its half pool, and no more after an upgrade', async () => {
+  test('a Pro refund keeps what the boxes used of its Mini box room, and no more after an upgrade', async () => {
     const { transactionId } = await subscribe('pro');
     await run(billing.changePlan('alice', 'ultra'));
     const day = 86_400_000;
     const now = Date.now();
-    // Paid four days ago into a 30-day period: a Small box held Pro's half pool
-    // for two days (less half a cent of it), and since yesterday, on Ultra, a
-    // Standard, of which the Pro payment bought only half. 3/30 is kept.
+    // Paid four days ago into a 30-day period: a Mini box held Pro's quarter
+    // pool for two days (less half a cent of it), and since yesterday, on Ultra,
+    // a Standard, of which the Pro payment bought only a quarter. 3/30 is kept.
     await db
       .updateTable('subscriptions')
       .set({
@@ -755,6 +759,13 @@ describe('billing', () => {
     expect((await run(billing.read('alice'))).refund?.used).toBeCloseTo(3 / 30, 3);
     await run(billing.refund('alice'));
     expect(paddle.refundParts).toEqual([{ itemId: `txnitm_${transactionId}`, amount: 2700 }]);
+  });
+
+  test('a subscription reads back in the currency Paddle bills it in', async () => {
+    expect((await run(billing.read('alice'))).currency).toBeNull();
+    paddle.currency = 'EUR';
+    await subscribe('pro');
+    expect((await run(billing.read('alice'))).currency).toBe('EUR');
   });
 
   test('a Pro refund with no box held is in full', async () => {

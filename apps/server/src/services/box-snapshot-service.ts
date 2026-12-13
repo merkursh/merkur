@@ -2,8 +2,8 @@ import {
   type BoxSize,
   BoxSize as BoxSizeSchema,
   type BoxSnapshot,
-  SNAPSHOT_BYTES_PER_HALF_POOL,
-  SNAPSHOTS_PER_HALF_POOL,
+  SNAPSHOT_BYTES_PER_QUARTER_POOL,
+  SNAPSHOTS_PER_QUARTER_POOL,
   type SnapshotAllowance,
   type SnapshotListResponse,
 } from '@merkur/shared/api-schema';
@@ -24,15 +24,15 @@ import {
 import { boxHostOf } from './box-placement';
 import { HELD_REASONS, type RemovalOwner, sourcesHeldSql } from './data-hold';
 import { type DeviceService, DeviceServiceTag } from './device-service';
-import { accountPoolHalves } from './entitlement';
+import { accountPoolQuarters } from './entitlement';
 import { InfrastructureError, infrastructureError } from './errors';
 
 /**
  * An account's box snapshots: its record of them, the allowance they count
  * against, and the box host calls that keep and delete them.
  *
- * The allowance is per half pool (`SNAPSHOTS_PER_HALF_POOL`,
- * `SNAPSHOT_BYTES_PER_HALF_POOL`), the half pools the account's plan holds
+ * The allowance is per quarter pool (`SNAPSHOTS_PER_QUARTER_POOL`,
+ * `SNAPSHOT_BYTES_PER_QUARTER_POOL`), the quarter pools the account's plan holds
  * (`entitlement.ts`); an operator account is unlimited.
  */
 
@@ -123,7 +123,7 @@ export const BoxSnapshotServiceLive = Layer.effect(
     return createBoxSnapshotService(db, {
       boxHost: yield* BoxHostServiceTag,
       devices: yield* DeviceServiceTag,
-      halves: (userId) => accountPoolHalves(db, userId),
+      quarters: (userId) => accountPoolQuarters(db, userId),
       hostOf: (boxId) => boxHostOf(boxId).pipe(Effect.provideService(DatabaseService, db)),
     });
   }),
@@ -132,8 +132,8 @@ export const BoxSnapshotServiceLive = Layer.effect(
 interface Dependencies {
   readonly boxHost: BoxHostService;
   readonly devices: DeviceService;
-  /** The account's half pools; `null` is an operator account, which is unlimited. */
-  readonly halves: (userId: string) => Effect.Effect<number | null, InfrastructureError>;
+  /** The account's quarter pools; `null` is an operator account, which is unlimited. */
+  readonly quarters: (userId: string) => Effect.Effect<number | null, InfrastructureError>;
   /** The host a box lives on; `null` when no host has it. */
   readonly hostOf: (boxId: string) => Effect.Effect<string | null, InfrastructureError>;
 }
@@ -234,10 +234,10 @@ export function createBoxSnapshotService(
 
   const allowanceOf = (userId: string, held: readonly Pick<SnapshotRow, 'bytes'>[]) =>
     Effect.gen(function* () {
-      const halves = yield* dependencies.halves(userId);
+      const quarters = yield* dependencies.quarters(userId);
       return {
-        count: halves === null ? null : halves * SNAPSHOTS_PER_HALF_POOL,
-        bytes: halves === null ? null : halves * SNAPSHOT_BYTES_PER_HALF_POOL,
+        count: quarters === null ? null : quarters * SNAPSHOTS_PER_QUARTER_POOL,
+        bytes: quarters === null ? null : quarters * SNAPSHOT_BYTES_PER_QUARTER_POOL,
         usedCount: held.length,
         usedBytes: held.reduce((sum, row) => sum + row.bytes, 0),
       } satisfies SnapshotAllowance;

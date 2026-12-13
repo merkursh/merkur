@@ -2,7 +2,7 @@ import {
   type BillingResponse,
   BOX_SIZE_SPECS,
   type BoxSize,
-  MONTHLY_USD,
+  MONTHLY_PRICE,
   PLAN_MACHINES,
 } from '@merkur/shared/api-schema';
 import {
@@ -20,7 +20,7 @@ import {
   Switch,
 } from 'solid-js';
 
-import { type BillingSource, createBilling } from '../app/billing';
+import { type BillingSource, createBilling, price } from '../app/billing';
 import {
   type BoxSnapshots,
   type BoxSnapshotsSource,
@@ -58,8 +58,9 @@ import {
   type Cell,
   inRackOrder,
   laidOut,
-  narrowedToHalves,
+  narrowedToQuarters,
   type Placed,
+  POOL_COLUMNS,
   roomFor,
 } from './box-rack';
 import ConnectionsSettings from './ConnectionsSettings';
@@ -84,6 +85,7 @@ const SHEET_TITLE: Readonly<Record<BoxesSheet, string>> = {
 };
 
 const SIZE_LABEL: Readonly<Record<BoxSize, string>> = {
+  mini: 'Mini',
   small: 'Small',
   standard: 'Standard',
   large: 'Large',
@@ -126,6 +128,7 @@ const ITEM = '[data-roving-item]';
 
 /** How much of the account's pools a box of each size holds. */
 const POOL_SHARE: Readonly<Record<BoxSize, string>> = {
+  mini: 'A quarter pool',
   small: 'Half a pool',
   standard: 'One pool',
   large: 'Two pools',
@@ -133,7 +136,7 @@ const POOL_SHARE: Readonly<Record<BoxSize, string>> = {
 
 /**
  * What the free place takes: a size, any size (an operator account), a pool
- * more, or, once Pro's half pool is full, the room Ultra adds.
+ * more, or, once Pro's Mini box is made, the room Ultra adds.
  */
 type Room = BoxSize | 'any' | 'pool' | 'ultra';
 
@@ -144,41 +147,48 @@ interface RackLayout {
 }
 
 /**
- * The rack and the first free place in it for a new box. A full rack shows
- * the row a new box would add, ringed in the accent, or on Pro, which buys no
- * pools, the half beside its own, which Ultra adds; an operator account's
- * rack ends at its free place: the half beside a lone Small, else a row.
+ * The rack and the first free place in it for a new box, which takes the rest
+ * of its row that is the plan's own. A full rack shows the row a new box would
+ * add, ringed in the accent, or on Pro, which buys no pools, the rest of the
+ * row beside its Mini, which Ultra adds; an operator account's rack ends at
+ * its free place: the rest of a part row, else a row.
  */
 function rackLayout(pools: number | null, boxes: readonly Box[], buysPools: boolean): RackLayout {
-  const halves = pools === null ? null : Math.round(2 * pools);
+  const quarters = pools === null ? null : Math.round(POOL_COLUMNS * pools);
   const capacityFor = (filled: number): number =>
-    halves === null ? Math.floor(filled / 2) + 1 : Math.ceil(halves / 2);
+    quarters === null ? Math.floor(filled / POOL_COLUMNS) + 1 : Math.ceil(quarters / POOL_COLUMNS);
   const { plates, trays, filled } = laidOut(inRackOrder(boxes), capacityFor);
   const capacity = capacityFor(filled);
-  const recesses = narrowedToHalves(trays, halves).map((tray) => ({ ...tray, added: false }));
-  const free = (halves ?? 2 * capacity) - filled;
-  const col = filled % 2;
-  const next = { row: Math.floor(filled / 2), col, rows: 1, cols: col === 1 || free === 1 ? 1 : 2 };
+  const recesses = narrowedToQuarters(trays, quarters).map((tray) => ({ ...tray, added: false }));
+  const free = (quarters ?? POOL_COLUMNS * capacity) - filled;
+  const col = filled % POOL_COLUMNS;
+  const rest = POOL_COLUMNS - col;
+  const next = { row: Math.floor(filled / POOL_COLUMNS), col, rows: 1 };
   if (free > 0) {
     return {
       trays: recesses,
       plates,
-      free: { ...next, room: halves === null ? 'any' : roomFor(free) },
+      free: {
+        ...next,
+        cols: Math.min(rest, free),
+        room: quarters === null ? 'any' : roomFor(free),
+      },
     };
   }
-  if (!buysPools) {
-    const beside = { ...next, cols: col === 1 ? 1 : 2 };
+  if (!buysPools && col > 0) {
+    const beside = { ...next, cols: rest };
     return {
       trays: [...recesses, { ...beside, added: true }],
       plates,
       free: { ...beside, room: 'ultra' },
     };
   }
-  const row = Math.max(capacity, Math.ceil(filled / 2));
+  const row = Math.max(capacity, Math.ceil(filled / POOL_COLUMNS));
+  const added = { row, col: 0, rows: 1, cols: POOL_COLUMNS };
   return {
-    trays: [...recesses, { row, col: 0, rows: 1, cols: 2, added: true }],
+    trays: [...recesses, { ...added, added: true }],
     plates,
-    free: { row, col: 0, rows: 1, cols: 2, room: 'pool' },
+    free: { ...added, room: buysPools ? 'pool' : 'ultra' },
   };
 }
 
@@ -361,6 +371,7 @@ const BoxesView: Component<{
         <Rack
           pools={props.view.pools}
           buysPools={props.view.plan === 'ultra'}
+          currency={props.view.currency}
           ends={props.view.cancelAt}
           boxes={ordered()}
           openId={openId()}
@@ -460,6 +471,8 @@ const Rack: Component<{
   readonly pools: BillingResponse['pools'];
   /** The plan buys pools beyond its own: Ultra. */
   readonly buysPools: boolean;
+  /** The currency the subscription is billed in, which an added pool is priced in. */
+  readonly currency: string | null;
   /** When the plan ends, taking the boxes and their snapshots with it. */
   readonly ends: number | null;
   readonly boxes: readonly Box[];
@@ -505,7 +518,7 @@ const Rack: Component<{
           grid = element;
           roving(element);
         }}
-        class="grid grid-cols-2 gap-x-[6px] gap-y-[8px] [grid-auto-rows:62px]"
+        class="grid grid-cols-4 gap-x-[6px] gap-y-[8px] [grid-auto-rows:62px]"
       >
         <For each={layout().trays} keyed={false}>
           {(tray) => (
@@ -533,7 +546,12 @@ const Rack: Component<{
             />
           )}
         </For>
-        <FreeSlot cell={layout().free} held={props.held} onCreate={props.onCreate} />
+        <FreeSlot
+          cell={layout().free}
+          held={props.held}
+          currency={props.currency}
+          onCreate={props.onCreate}
+        />
       </div>
       <Show when={props.ends}>
         {(ends) => (
@@ -632,6 +650,7 @@ const PLUS_PATH = 'M8 3.5v9M3.5 8h9';
 const FreeSlot: Component<{
   readonly cell: Cell & { readonly room: Room };
   readonly held: boolean;
+  readonly currency: string | null;
   onCreate(): void;
 }> = (props) => {
   const caption = (): string => {
@@ -640,7 +659,7 @@ const FreeSlot: Component<{
       case 'any':
         return 'Any size';
       case 'pool':
-        return `Adds a pool · $${MONTHLY_USD.pool} a month`;
+        return `Adds a pool · ${price(MONTHLY_PRICE.pool, props.currency)} a month`;
       case 'ultra':
         return 'More room on Ultra';
       case 'large':
@@ -649,6 +668,8 @@ const FreeSlot: Component<{
         return 'Fits a Standard or two Small';
       case 'small':
         return 'Fits a Small';
+      case 'mini':
+        return 'Fits a Mini';
     }
   };
   return (
@@ -1109,7 +1130,7 @@ const Teaser: Component<{ onOpenBilling(): void }> = (props) => {
             class="m-0 grid place-items-center text-[12.5px] steel-meta"
             style={area({ row: 0, col: 0, rows: 1, cols: 2 })}
           >
-            Half for a Small box on Pro, all of it on Ultra
+            A Mini box on Pro, all of it on Ultra
           </p>
         </div>
       </div>
@@ -1119,13 +1140,14 @@ const Teaser: Component<{ onOpenBilling(): void }> = (props) => {
             <p class="pref-name">
               Boxes come with Pro and Ultra
               <span class="ml-[6px] font-mono text-[12px] font-normal tabular-nums text-meta">
-                from ${MONTHLY_USD.pro} a month
+                from {price(MONTHLY_PRICE.pro, null)} a month
               </span>
             </p>
             <p class="pref-sub">
               Sandboxes of ours that join your machines and run Claude Code and Codex on your own
-              plans. Pro holds one Small box and links {PLAN_MACHINES.pro} machines; Ultra holds a
-              Standard box or two Small ones and links {PLAN_MACHINES.ultra}.
+              plans. Pro holds one Mini box, enough to run an agent, and links {PLAN_MACHINES.pro}
+              machines; Ultra holds a Standard box or two Small ones, enough to build, and links{' '}
+              {PLAN_MACHINES.ultra}.
             </p>
           </div>
           <button

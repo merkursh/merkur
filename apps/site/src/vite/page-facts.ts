@@ -83,12 +83,14 @@ export function readMachineLimit(schemaSource: string): {
 /** The plans, prices and box sizes the pricing section states, read from the server's own table. */
 export interface PlanFacts {
   readonly machines: { readonly free: number; readonly pro: number; readonly ultra: number };
-  readonly usd: { readonly pro: number; readonly ultra: number; readonly pool: number };
+  /** The monthly price, the same figure in US dollars and, in Europe, in euros. */
+  readonly price: { readonly pro: number; readonly ultra: number; readonly pool: number };
+  readonly mini: BoxSpec;
   readonly small: BoxSpec;
   readonly standard: BoxSpec;
   readonly large: BoxSpec;
   readonly refundDays: number;
-  /** What each plan's room includes, in half pools (`PLAN_HALF_POOLS`), and its snapshots. */
+  /** What each plan's room includes, in quarter pools (`PLAN_QUARTER_POOLS`), and its snapshots. */
   readonly snapshots: {
     readonly pro: { readonly count: number; readonly gigabytes: number };
     readonly ultra: { readonly count: number; readonly gigabytes: number };
@@ -114,10 +116,10 @@ export function readPlanFacts(schemaSource: string): PlanFacts {
     /^export const PLAN_MACHINES\b[^{]*\{\n {2}free: (\d+),\n {2}pro: (\d+),\n {2}ultra: (\d+),$/m,
     'PLAN_MACHINES',
   );
-  const [usdPro = 0, usdUltra = 0, usdPool = 0] = numbers(
+  const [pricePro = 0, priceUltra = 0, pricePool = 0] = numbers(
     schemaSource,
-    /^export const MONTHLY_USD = \{ pro: (\d+), ultra: (\d+), pool: (\d+) \} as const;$/m,
-    'MONTHLY_USD',
+    /^export const MONTHLY_PRICE = \{ pro: (\d+), ultra: (\d+), pool: (\d+) \} as const;$/m,
+    'MONTHLY_PRICE',
   );
   const size = (name: string) => {
     const [vcpus = 0, memoryGiB = 0, diskGiB = 0] = numbers(
@@ -132,33 +134,34 @@ export function readPlanFacts(schemaSource: string): PlanFacts {
     /^export const REFUND_WINDOW_MS = (\d+) \* 24 \* 60 \* 60 \* 1000;$/m,
     'REFUND_WINDOW_MS',
   );
-  const [, halvesPro = 0, halvesUltra = 0] = numbers(
+  const [, quartersPro = 0, quartersUltra = 0] = numbers(
     schemaSource,
-    /^export const PLAN_HALF_POOLS\b[^{]*\{\n {2}free: (\d+),\n {2}pro: (\d+),\n {2}ultra: (\d+),$/m,
-    'PLAN_HALF_POOLS',
+    /^export const PLAN_QUARTER_POOLS\b[^{]*\{\n {2}free: (\d+),\n {2}pro: (\d+),\n {2}ultra: (\d+),$/m,
+    'PLAN_QUARTER_POOLS',
   );
   const [count = 0] = numbers(
     schemaSource,
-    /^export const SNAPSHOTS_PER_HALF_POOL = (\d+);$/m,
-    'SNAPSHOTS_PER_HALF_POOL',
+    /^export const SNAPSHOTS_PER_QUARTER_POOL = (\d+);$/m,
+    'SNAPSHOTS_PER_QUARTER_POOL',
   );
   const [bytes = 0] = numbers(
     schemaSource,
-    /^export const SNAPSHOT_BYTES_PER_HALF_POOL = ([\d_]+);$/m,
-    'SNAPSHOT_BYTES_PER_HALF_POOL',
+    /^export const SNAPSHOT_BYTES_PER_QUARTER_POOL = ([\d_]+);$/m,
+    'SNAPSHOT_BYTES_PER_QUARTER_POOL',
   );
-  const snapshotsOf = (halves: number) => ({
-    count: halves * count,
-    gigabytes: (halves * bytes) / 1e9,
+  const snapshotsOf = (quarters: number) => ({
+    count: quarters * count,
+    gigabytes: (quarters * bytes) / 1e9,
   });
   return {
     machines: { free, pro, ultra },
-    usd: { pro: usdPro, ultra: usdUltra, pool: usdPool },
+    price: { pro: pricePro, ultra: priceUltra, pool: pricePool },
+    mini: size('mini'),
     small: size('small'),
     standard: size('standard'),
     large: size('large'),
     refundDays,
-    snapshots: { pro: snapshotsOf(halvesPro), ultra: snapshotsOf(halvesUltra) },
+    snapshots: { pro: snapshotsOf(quartersPro), ultra: snapshotsOf(quartersUltra) },
   };
 }
 
@@ -256,9 +259,9 @@ export function collectPageFacts(
     ['limit.word', { text: limit.word }],
     ['plan.pro.machines', { text: String(plans.machines.pro) }],
     ['plan.ultra.machines', { text: String(plans.machines.ultra) }],
-    ['plan.pro.usd', { text: String(plans.usd.pro) }],
-    ['plan.ultra.usd', { text: String(plans.usd.ultra) }],
-    ['plan.pool.usd', { text: String(plans.usd.pool) }],
+    ['plan.pro.price', { text: String(plans.price.pro) }],
+    ['plan.ultra.price', { text: String(plans.price.ultra) }],
+    ['plan.pool.price', { text: String(plans.price.pool) }],
     [
       'plan.pool.spec',
       {
@@ -272,6 +275,12 @@ export function collectPageFacts(
       },
     ],
     ['plan.refund.days', { text: String(plans.refundDays) }],
+    [
+      'plan.mini.spec',
+      {
+        text: `${plans.mini.vcpus} vCPU · ${plans.mini.memoryGiB} GB · ${plans.mini.diskGiB} GB`,
+      },
+    ],
     [
       'plan.small.spec',
       {

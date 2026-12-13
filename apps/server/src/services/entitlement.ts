@@ -1,8 +1,8 @@
 import {
-  BOX_SIZE_HALF_POOLS,
+  BOX_SIZE_QUARTER_POOLS,
   type BoxSize,
-  PLAN_HALF_POOLS,
   PLAN_MACHINES,
+  PLAN_QUARTER_POOLS,
   REFUND_WINDOW_MS,
 } from '@merkur/shared/api-schema';
 import { Data, Effect } from 'effect';
@@ -21,8 +21,8 @@ import { type InfrastructureError, infrastructureError } from './errors';
  * failed renewal keeps the plan's machines through Paddle's retries, and
  * anything else (cancelled, paused) is the free plan. Its pools are held only
  * while it is `active`: an unpaid renewal stops the boxes (`billing-lapse.ts`)
- * until Paddle collects, and deletes nothing. Pools are counted in half pools,
- * the size of a Small box. A privileged account (`users.privileged_at`) has no
+ * until Paddle collects, and deletes nothing. Pools are counted in quarter
+ * pools, the size of a Mini box. A privileged account (`users.privileged_at`) has no
  * limit of either kind and is decided by the caller.
  */
 
@@ -50,45 +50,50 @@ export function machineLimitSql(userId: Account) {
     ELSE ${PLAN_MACHINES.free} END)`;
 }
 
-/** Half pools a plan named by `plan` includes (`PLAN_HALF_POOLS`), as SQL. */
-function planHalvesSql(plan: Expression<string>) {
+/** Quarter pools in one whole pool, the room an extra pool adds. */
+const POOL_QUARTERS = 4;
+
+/** Quarter pools a plan named by `plan` includes (`PLAN_QUARTER_POOLS`), as SQL. */
+function planQuartersSql(plan: Expression<string>) {
   return sql<number>`(CASE ${plan}
-    WHEN 'ultra' THEN ${PLAN_HALF_POOLS.ultra}
-    WHEN 'pro' THEN ${PLAN_HALF_POOLS.pro}
-    ELSE ${PLAN_HALF_POOLS.free} END)`;
+    WHEN 'ultra' THEN ${PLAN_QUARTER_POOLS.ultra}
+    WHEN 'pro' THEN ${PLAN_QUARTER_POOLS.pro}
+    ELSE ${PLAN_QUARTER_POOLS.free} END)`;
 }
 
 /**
- * Half pools the account holds while it is paid: its plan's (Pro's half
- * pool, Ultra's whole one), plus Ultra's extra pools.
+ * Quarter pools the account holds while it is paid: its plan's (Pro's Mini
+ * box, Ultra's whole pool), plus Ultra's extra pools.
  */
-export function poolHalvesSql(userId: Account) {
-  return sql<number>`coalesce((SELECT ${planHalvesSql(sql.ref('own_pools.plan'))}
-      + (CASE own_pools.plan WHEN 'ultra' THEN 2 * own_pools.extra_pools ELSE 0 END)
+export function poolQuartersSql(userId: Account) {
+  return sql<number>`coalesce((SELECT ${planQuartersSql(sql.ref('own_pools.plan'))}
+      + (CASE own_pools.plan WHEN 'ultra' THEN ${POOL_QUARTERS} * own_pools.extra_pools
+        ELSE 0 END)
     FROM subscriptions AS own_pools
     WHERE own_pools.user_id = ${userId} AND own_pools.status = 'active'), 0)`;
 }
 
-/** Half pools the account's boxes take, those being created included. */
-export function usedHalvesSql(userId: Account) {
+/** Quarter pools the account's boxes take, those being created included. */
+export function usedQuartersSql(userId: Account) {
   return sql<number>`coalesce((SELECT sum(CASE own_box.size
-      WHEN 'small' THEN ${BOX_SIZE_HALF_POOLS.small}
-      WHEN 'standard' THEN ${BOX_SIZE_HALF_POOLS.standard}
-      ELSE ${BOX_SIZE_HALF_POOLS.large} END)
+      WHEN 'mini' THEN ${BOX_SIZE_QUARTER_POOLS.mini}
+      WHEN 'small' THEN ${BOX_SIZE_QUARTER_POOLS.small}
+      WHEN 'standard' THEN ${BOX_SIZE_QUARTER_POOLS.standard}
+      ELSE ${BOX_SIZE_QUARTER_POOLS.large} END)
     FROM boxes AS own_box WHERE own_box.user_id = ${userId}), 0)`;
 }
 
 /**
  * `pool_use` of the subscription row a statement is on, brought up to `now`:
- * what of the room the first payment bought (its plan's half pools, never
+ * what of the room the first payment bought (its plan's quarter pools, never
  * the extra pools bought later) its account's boxes hold, times how long
  * they have held it since `pool_use_at`, counted inside the refund window
  * only. A row Paddle has not yet reported a first payment for counts none.
  */
 export function poolUseSql(now: number) {
   return sql<number>`(subscriptions.pool_use + coalesce(
-    min(${planHalvesSql(sql.ref('subscriptions.first_plan'))},
-      ${usedHalvesSql(sql.ref('subscriptions.user_id'))})
+    min(${planQuartersSql(sql.ref('subscriptions.first_plan'))},
+      ${usedQuartersSql(sql.ref('subscriptions.user_id'))})
       * max(0, min(${now}, subscriptions.first_billed_at + ${REFUND_WINDOW_MS})
         - max(subscriptions.pool_use_at, subscriptions.first_billed_at)), 0))`;
 }
@@ -131,19 +136,19 @@ export function privilegedSql(userId: Account) {
 
 /** Whether the account's plan holds any pools; an operator account's always does. */
 export function holdsPoolsSql(userId: Account) {
-  return sql<boolean>`(${privilegedSql(userId)} OR ${poolHalvesSql(userId)} > 0)`;
+  return sql<boolean>`(${privilegedSql(userId)} OR ${poolQuartersSql(userId)} > 0)`;
 }
 
 /** Whether the account's boxes all fit in its pools; an operator account's always do. */
 export function boxesFitSql(userId: Account) {
   return sql<boolean>`(${privilegedSql(userId)}
-    OR ${usedHalvesSql(userId)} <= ${poolHalvesSql(userId)})`;
+    OR ${usedQuartersSql(userId)} <= ${poolQuartersSql(userId)})`;
 }
 
 /** Whether a box of `size` fits in what the account's pools have left. */
 export function boxFitsSql(userId: string, size: BoxSize) {
   return sql<boolean>`(${privilegedSql(userId)}
-    OR ${usedHalvesSql(userId)} + ${BOX_SIZE_HALF_POOLS[size]} <= ${poolHalvesSql(userId)})`;
+    OR ${usedQuartersSql(userId)} + ${BOX_SIZE_QUARTER_POOLS[size]} <= ${poolQuartersSql(userId)})`;
 }
 
 /** The account's pools have no room for the box asked for, or it has no pools at all. */
@@ -193,16 +198,19 @@ export function requireBoxesFit(
   });
 }
 
-/** The account's half pools for its snapshot allowance; `null` is an operator account, unlimited. */
-export function accountPoolHalves(
+/** The account's quarter pools for its snapshot allowance; `null` is an operator account, unlimited. */
+export function accountPoolQuarters(
   db: Kysely<DatabaseSchema>,
   userId: string,
 ): Effect.Effect<number | null, InfrastructureError> {
   return Effect.tryPromise({
     try: () =>
       db
-        .selectNoFrom([privilegedSql(userId).as('privileged'), poolHalvesSql(userId).as('halves')])
+        .selectNoFrom([
+          privilegedSql(userId).as('privileged'),
+          poolQuartersSql(userId).as('quarters'),
+        ])
         .executeTakeFirstOrThrow(),
     catch: infrastructureError('entitlement', 'read-pools'),
-  }).pipe(Effect.map((row) => (row.privileged ? null : Number(row.halves))));
+  }).pipe(Effect.map((row) => (row.privileged ? null : Number(row.quarters))));
 }

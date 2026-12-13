@@ -1057,7 +1057,7 @@ insert. A subscription entitles while Paddle reports it `active` or `past_due`.
   a replay only makes the server read again. The status is stored even when the items are ones the
   server cannot read, so a subscription Paddle ends always ends here. A failure answers 503 and
   Paddle sends it again.
-- **Lowering a limit first.** Ultra to Pro (whose half pool takes one Small box), or fewer pools,
+- **Lowering a limit first.** Ultra to Pro (whose quarter pool takes one Mini box), or fewer pools,
   is written to the account's record in
   the statement that checks its boxes still fit, before Paddle is asked; a box created meanwhile is
   checked against the lower limit. If Paddle refuses, the server reads the subscription back from
@@ -1070,9 +1070,9 @@ insert. A subscription entitles while Paddle reports it `active` or `past_due`.
 - **Refund.** Within 14 days of the first payment an account can refund that payment and end
   the subscription at once, once per account, Paddle customer (which Paddle keys by email) and
   card. It refunds the Merkur service, not server resources used: a first payment keeps what the
-  account's boxes held of the room it bought (`PLAN_HALF_POOLS`: Pro's half pool, Ultra's one
-  pool), for as long as they held it, over that room for its whole first period.
-  `subscriptions.pool_use` counts it in half-pool milliseconds, brought up to date
+  account's boxes held of the room it bought (`PLAN_QUARTER_POOLS`: Pro's quarter pool, Ultra's
+  one pool), for as long as they held it, over that room for its whole first period.
+  `subscriptions.pool_use` counts it in quarter-pool milliseconds, brought up to date
   (`settlePoolUse`) in the transaction of every box insert and delete and counted only inside the
   refund window; the refund is sent to Paddle as a partial refund of the one line item. A first
   payment whose boxes never held room is refunded in full. Pools bought later in the window are

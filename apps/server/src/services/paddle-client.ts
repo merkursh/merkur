@@ -38,6 +38,12 @@ export interface PaddleSubscription {
   readonly id: string;
   readonly status: PaddleSubscriptionStatus;
   readonly customerId: string;
+  /**
+   * The ISO 4217 code of the currency Paddle bills it in, from the customer's
+   * billing country: a price's override (euros in Europe), or Paddle's own
+   * choice elsewhere, US dollars or its conversion into the local currency.
+   */
+  readonly currency: string;
   /** Active items only: one a scheduled change removes is still billed until it applies. */
   readonly items: readonly PaddleItem[];
   readonly firstBilledAt: number | null;
@@ -154,6 +160,7 @@ const SubscriptionEntity = t.Object({
     t.Literal('canceled'),
   ]),
   customer_id: t.String({ pattern: '^ctm_[a-z0-9]+$' }),
+  currency_code: t.String({ pattern: '^[A-Z]{3}$' }),
   items: t.Array(
     t.Object({
       status: t.String(),
@@ -299,6 +306,7 @@ function toSubscription(entity: Static<typeof SubscriptionEntity>): PaddleSubscr
     id: entity.id,
     status: entity.status,
     customerId: entity.customer_id,
+    currency: entity.currency_code,
     items: entity.items
       .filter((item) => item.status === 'active')
       .map((item) => ({ priceId: item.price.id, quantity: item.quantity })),

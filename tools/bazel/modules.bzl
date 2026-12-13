@@ -679,6 +679,11 @@ MODULES = {
             ":package.json.module",
             ":tsconfig.json.module",
         ],
+        "migrations/023_mini_boxes_and_currency.ts": [
+            "//apps/server:node_modules/kysely",
+            ":package.json.module",
+            ":tsconfig.json.module",
+        ],
         "package.json": [],
         "scripts/account-privilege.test.ts": [
             ":package.json.module",
@@ -765,6 +770,7 @@ MODULES = {
             ":src/db/libsql-dialect.ts.module",
             ":src/db/migrate.ts.module",
             ":src/services/billing-test-fixture.ts.module",
+            ":src/services/box-host-test-fixture.ts.module",
             ":tsconfig.json.module",
         ],
         "src/db/migrate.ts": [
@@ -792,6 +798,7 @@ MODULES = {
             ":migrations/020_price_reductions.ts.module",
             ":migrations/021_browser_notices.ts.module",
             ":migrations/022_pool_use.ts.module",
+            ":migrations/023_mini_boxes_and_currency.ts.module",
             ":package.json.module",
             ":src/db/client.ts.module",
             ":src/db/libsql-dialect.ts.module",
@@ -10444,6 +10451,7 @@ TYPE_INPUTS = {
             "migrations/020_price_reductions.ts",
             "migrations/021_browser_notices.ts",
             "migrations/022_pool_use.ts",
+            "migrations/023_mini_boxes_and_currency.ts",
             "package.json",
             "scripts/benchmark-effect-scope.ts",
             "src/config.ts",

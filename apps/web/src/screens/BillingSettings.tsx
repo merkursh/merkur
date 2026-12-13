@@ -2,17 +2,17 @@ import type { Device } from '@merkur/shared';
 import {
   type BillingPlan,
   type BillingResponse,
-  BOX_SIZE_HALF_POOLS,
+  BOX_SIZE_QUARTER_POOLS,
   BOX_SIZE_SPECS,
   MAX_EXTRA_POOLS,
-  MONTHLY_USD,
+  MONTHLY_PRICE,
   type PaidPlan,
-  PLAN_HALF_POOLS,
   PLAN_MACHINES,
+  PLAN_QUARTER_POOLS,
   REFUND_WINDOW_MS,
   type SessionFeature,
-  SNAPSHOT_BYTES_PER_HALF_POOL,
-  SNAPSHOTS_PER_HALF_POOL,
+  SNAPSHOT_BYTES_PER_QUARTER_POOL,
+  SNAPSHOTS_PER_QUARTER_POOL,
 } from '@merkur/shared/api-schema';
 import {
   type Component,
@@ -31,6 +31,8 @@ import {
   createBilling,
   openPaddleTab,
   type PaddleTab,
+  paddleConverts,
+  price,
 } from '../app/billing';
 import BusyLabel from '../components/BusyLabel';
 import HoldButton from '../components/HoldButton';
@@ -65,52 +67,68 @@ const MATERIAL_CLASS: Readonly<Record<BillingPlan, string>> = {
 };
 
 const PLAN_SHORT: Readonly<Record<PaidPlan, string>> = {
-  pro: `${PLAN_MACHINES.pro} machines · Small box`,
+  pro: `${PLAN_MACHINES.pro} machines · Mini box`,
   ultra: `${PLAN_MACHINES.ultra} machines · box pool`,
 };
 
 const POOL = BOX_SIZE_SPECS.standard;
 const POOL_PROSE = `${POOL.vcpus} vCPU, ${POOL.memoryGiB} GB and ${POOL.diskGiB} GB`;
 
-/** The room each plan's box pool holds: Pro's half is one Small box, Ultra's the whole pool. */
+/** The room each plan's box pool holds: Pro's quarter is one Mini box, Ultra's the whole pool. */
 const ROOM_SPEC: Readonly<Record<PaidPlan, string>> = {
-  pro: specText(BOX_SIZE_SPECS.small),
+  pro: specText(BOX_SIZE_SPECS.mini),
   ultra: specText(POOL),
 };
 
 /** Snapshots each plan's room includes. */
 const SNAPSHOT_SPEC: Readonly<Record<PaidPlan, string>> = {
-  pro: snapshotText(PLAN_HALF_POOLS.pro),
-  ultra: snapshotText(PLAN_HALF_POOLS.ultra),
+  pro: snapshotText(PLAN_QUARTER_POOLS.pro),
+  ultra: snapshotText(PLAN_QUARTER_POOLS.ultra),
 };
 
 function specText(spec: (typeof BOX_SIZE_SPECS)['small']): string {
   return `${spec.vcpus} vCPU · ${spec.memoryGiB} GB · ${spec.diskGiB} GB`;
 }
 
-function snapshotText(halves: number): string {
-  return `${halves * SNAPSHOTS_PER_HALF_POOL} · up to ${(halves * SNAPSHOT_BYTES_PER_HALF_POOL) / 1e9} GB`;
+function snapshotText(quarters: number): string {
+  return `${quarters * SNAPSHOTS_PER_QUARTER_POOL} · up to ${(quarters * SNAPSHOT_BYTES_PER_QUARTER_POOL) / 1e9} GB`;
 }
 
 const REFUND_DAYS = REFUND_WINDOW_MS / 86_400_000;
 
 /**
- * Pools drawn as pads on the plan card, at most: two pads each, beside the
- * row of machine notches. More pools than this are counted in the label alone.
+ * Pools drawn as pads on the plan card, at most: four pads each, a pad a
+ * quarter pool, beside the row of machine notches. More pools than this are
+ * counted in the label alone.
  */
 const PADS_SHOWN = 4;
 
-/**
- * The room the pads take beside the label: 30 px a pool (two 10 px pads 3 px
- * apart, then 7 px to the next pool), 17 px for Pro's lone half, and 6 px more.
- */
-function padsWidth(total: number): number {
-  return Math.floor(total) * 30 + (total % 1 === 0 ? 0 : 17) + 6;
+/** The pads drawn for each pool: four, or fewer for the part of one Pro holds. */
+function poolPads(total: number): readonly number[] {
+  const quarters = Math.round(4 * total);
+  return Array.from({ length: Math.ceil(quarters / 4) }, (_, pool) =>
+    Math.min(4, quarters - 4 * pool),
+  );
 }
 
-const CHECKOUT_FINE = `Prices include VAT. Paddle sells Merkur as merchant of record. You can refund the first payment within ${REFUND_DAYS} days, once per account.`;
+/**
+ * The room the pads take beside the label: each pool's pads (6 px wide, 2 px
+ * apart), 7 px after each pool, and 6 px more.
+ */
+function padsWidth(total: number): number {
+  return poolPads(total).reduce((width, pads) => width + pads * 8 - 2 + 7, 6);
+}
+
+const CHECKOUT_FINE = `Prices include VAT: in euros in Europe and US dollars in the US, and elsewhere as Paddle shows them at checkout. Paddle sells Merkur as merchant of record. You can refund the first payment within ${REFUND_DAYS} days, once per account.`;
 const CHANGE_FINE =
   'Prices include VAT. A switch or a pool is charged or credited now for what is left of this period.';
+
+/** The change fine print, and for a subscription Paddle bills in a currency of its own conversion, which. */
+function changeFine(currency: string | null): string {
+  return paddleConverts(currency)
+    ? `${CHANGE_FINE} Paddle bills these dollar prices in ${currency} at its exchange rate.`
+    : CHANGE_FINE;
+}
 
 const FAILED_ERROR = 'Unable to reach billing. Nothing changed; try again.';
 
@@ -162,40 +180,42 @@ export function day(at: number): string {
 
 /** A share of a payment, to two significant digits: `7%`, `0.42%`. */
 const SHARE = new Intl.NumberFormat(undefined, { style: 'percent', maximumSignificantDigits: 2 });
-/** Pools in use, which a Small box counts in halves: `1.5`. */
-const POOLS = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
+/** Pools in use, which boxes count in quarters: `1.25`. */
+const POOLS = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
 
 /** The pools used of those held, as the plate and the rack say it: `1.5 of 2 pools`. */
 export function poolsText(used: number, total: number): string {
-  if (total === 0.5) return used === 0 ? 'Half a pool, free' : 'Half a pool, in use';
+  if (total === PLAN_QUARTER_POOLS.pro / 4)
+    return used === 0 ? 'Room for a Mini box' : 'Mini box in use';
   return `${POOLS.format(used)} of ${total} ${total === 1 ? 'pool' : 'pools'}`;
 }
 
-/** What one half pool holds: a running box, a stopped one, or nothing. */
+/** What one quarter pool holds: a running box, a stopped one, or nothing. */
 type Pad = 'lit' | 'plate' | 'well';
 
 /**
- * The account's half pools, running boxes first: the server's count of what
+ * The account's quarter pools, running boxes first: the server's count of what
  * the boxes hold, of which the device stream says how much is running.
  */
 function padsOf(view: BillingResponse, boxes: readonly Device[]): readonly Pad[] {
   const total = view.pools.total ?? 0;
-  const held = Math.round(view.pools.used * 2);
+  const held = Math.round(view.pools.used * 4);
   let running = 0;
   for (const box of boxes) {
-    if (box.box !== null && box.status !== 'offline') running += BOX_SIZE_HALF_POOLS[box.box];
+    if (box.box !== null && box.status !== 'offline') running += BOX_SIZE_QUARTER_POOLS[box.box];
   }
-  return Array.from({ length: 2 * total }, (_, half): Pad => {
-    if (half < Math.min(running, held)) return 'lit';
-    return half < held ? 'plate' : 'well';
+  return Array.from({ length: Math.round(4 * total) }, (_, quarter): Pad => {
+    if (quarter < Math.min(running, held)) return 'lit';
+    return quarter < held ? 'plate' : 'well';
   });
 }
 
 /** The largest box the free room takes. */
-function roomText(freeHalves: number): string {
-  if (freeHalves >= BOX_SIZE_HALF_POOLS.large) return 'room for a Large box';
-  if (freeHalves >= BOX_SIZE_HALF_POOLS.standard) return 'room for a Standard box';
-  if (freeHalves >= BOX_SIZE_HALF_POOLS.small) return 'room for a Small box';
+function roomText(freeQuarters: number): string {
+  if (freeQuarters >= BOX_SIZE_QUARTER_POOLS.large) return 'room for a Large box';
+  if (freeQuarters >= BOX_SIZE_QUARTER_POOLS.standard) return 'room for a Standard box';
+  if (freeQuarters >= BOX_SIZE_QUARTER_POOLS.small) return 'room for a Small box';
+  if (freeQuarters >= BOX_SIZE_QUARTER_POOLS.mini) return 'room for a Mini box';
   return 'no room left';
 }
 
@@ -231,7 +251,7 @@ interface Props {
  * tab from Paddle's.
  *
  * The plan is a plate of metal, one per plan, with a notch for each machine
- * it links and a pad for each half pool its boxes hold. It is the screen's
+ * it links and a pad for each quarter pool its boxes hold. It is the screen's
  * one display moment; every control around it is a plain row.
  */
 const BillingSettings: Component<Props> = (props) => {
@@ -353,7 +373,7 @@ const SectionHead: Component<{ readonly children: string }> = (props) => (
 /**
  * The plan as a plate: its name in the serif, its price and term, the
  * machines it links as notches along the bottom edge, and on a paid plan the
- * pools as pads beside them, a pad a half pool, lit under a running box.
+ * pools as pads beside them, a pad a quarter pool, lit under a running box.
  */
 const PlanCard: Component<{
   readonly plan: BillingPlan;
@@ -454,13 +474,12 @@ const PlanCard: Component<{
             class="absolute bottom-3 right-5 flex gap-[7px]"
             aria-hidden="true"
           >
-            <For each={Array.from({ length: Math.ceil(pools().total) }, (_, pool) => pool)}>
-              {(pool) => (
-                <span class="flex gap-[3px]">
-                  <PoolPad pad={pools().pads[2 * pool] ?? 'well'} />
-                  <Show when={2 * pool + 1 < 2 * pools().total}>
-                    <PoolPad pad={pools().pads[2 * pool + 1] ?? 'well'} />
-                  </Show>
+            <For each={poolPads(pools().total).map((count, pool) => ({ count, pool }))}>
+              {(group) => (
+                <span class="flex gap-[2px]">
+                  <For each={Array.from({ length: group.count }, (_, pad) => pad)}>
+                    {(pad) => <PoolPad pad={pools().pads[4 * group.pool + pad] ?? 'well'} />}
+                  </For>
                 </span>
               )}
             </For>
@@ -473,7 +492,7 @@ const PlanCard: Component<{
 
 const PoolPad: Component<{ readonly pad: Pad }> = (props) => (
   <i
-    class="block h-3 w-[10px] rounded-[3px]"
+    class="block h-3 w-[6px] rounded-[2px]"
     data-sk={props.pad}
     data-c={props.pad === 'lit' ? 'acc' : undefined}
   />
@@ -536,7 +555,7 @@ const FreeView: Component<{
                 {PLAN_MACHINES[pick()]}
               </span>
             </Fact>
-            <Fact term={ultra() ? 'Box pool' : 'Small box'}>
+            <Fact term={ultra() ? 'Box pool' : 'Mini box'}>
               <span class="font-mono text-[12.5px] tabular-nums text-ink">{ROOM_SPEC[pick()]}</span>
             </Fact>
             <Fact term="Snapshots">
@@ -565,7 +584,7 @@ const FreeView: Component<{
                     onFill
                   />
                   <span class="font-mono text-[13px] tabular-nums text-[rgba(255,255,255,0.82)]">
-                    ${MONTHLY_USD[pick()]} a month
+                    {price(MONTHLY_PRICE[pick()], null)} a month
                   </span>
                 </button>
               }
@@ -610,7 +629,7 @@ const PlanTile: Component<{
         name="billing-plan"
         class="sr-only"
         checked={props.chosen}
-        aria-label={`${PLAN_LABEL[props.plan]}, $${MONTHLY_USD[props.plan]} a month, ${PLAN_SHORT[props.plan]}`}
+        aria-label={`${PLAN_LABEL[props.plan]}, ${price(MONTHLY_PRICE[props.plan], null)} a month, ${PLAN_SHORT[props.plan]}`}
         onChange={() => props.onChoose()}
       />
       <span class="flex items-start justify-between">
@@ -629,7 +648,7 @@ const PlanTile: Component<{
       <span class="flex flex-col gap-px">
         <span class="text-[12.5px] steel-meta">
           <b class="mr-1 font-mono text-[13px] font-medium tabular-nums text-white">
-            ${MONTHLY_USD[props.plan]}
+            {price(MONTHLY_PRICE[props.plan], null)}
           </b>
           a month
         </span>
@@ -752,7 +771,7 @@ const PaidView: Component<{
     if (ending()) return 'Boxes and snapshots are erased then.';
     return ultra()
       ? `Up to ${PLAN_MACHINES.ultra} machines, and pools for boxes.`
-      : `Up to ${PLAN_MACHINES.pro} machines, and a Small box.`;
+      : `Up to ${PLAN_MACHINES.pro} machines, and a Mini box.`;
   };
   return (
     <>
@@ -764,7 +783,12 @@ const PaidView: Component<{
           name={PLAN_LABEL[props.view.plan]}
           detail={detail()}
           keepFiles={ending() ? props.controls.openAccount : undefined}
-          price={`$${ultra() ? MONTHLY_USD.ultra + MONTHLY_USD.pool * props.view.extraPools : MONTHLY_USD.pro} a month`}
+          price={`${price(
+            ultra()
+              ? MONTHLY_PRICE.ultra + MONTHLY_PRICE.pool * props.view.extraPools
+              : MONTHLY_PRICE.pro,
+            props.view.currency,
+          )} a month`}
           term={term()}
           machines={props.view.machines}
           pools={{
@@ -774,11 +798,14 @@ const PaidView: Component<{
           }}
         />
         <div class="pref-group">
-          <Show when={ultra()} fallback={<ToUltra controls={props.controls} />}>
+          <Show
+            when={ultra()}
+            fallback={<ToUltra currency={props.view.currency} controls={props.controls} />}
+          >
             <ToPro view={props.view} controls={props.controls} />
           </Show>
         </div>
-        <Notice controls={props.controls}>{CHANGE_FINE}</Notice>
+        <Notice controls={props.controls}>{changeFine(props.view.currency)}</Notice>
       </section>
       <section class="flex flex-col gap-[10px]">
         <SectionHead>Boxes</SectionHead>
@@ -821,31 +848,35 @@ const Standing: Component<{
         confirmed the payment
         {props.view.plan === 'ultra'
           ? '; your pool is ready for a box.'
-          : '; your half pool is ready for a Small box.'}
+          : '; your Mini box is ready to create.'}
       </StandingNotice>
     </Match>
   </Switch>
 );
 
-const ToUltra: Component<{ readonly controls: Controls }> = (props) => (
+const ToUltra: Component<{ readonly currency: string | null; readonly controls: Controls }> = (
+  props,
+) => (
   <div class="pref-row">
     <div class="min-w-0 flex-1">
-      <p class="pref-name">Ultra doubles the room</p>
+      <p class="pref-name">Build on Ultra</p>
       <p class="pref-sub">
-        A whole pool of {POOL_PROSE}, more pools when you need them, and room for{' '}
-        {PLAN_MACHINES.ultra} machines.
+        A whole pool of {POOL_PROSE}, four times the Mini's room and enough for builds, more pools
+        when you need them, and room for {PLAN_MACHINES.ultra} machines.
       </p>
     </div>
     <button
       type="button"
       class="btn-secondary"
-      aria-label={`Switch to Ultra, $${MONTHLY_USD.ultra} a month`}
+      aria-label={`Switch to Ultra, ${price(MONTHLY_PRICE.ultra, props.currency)} a month`}
       aria-busy={ariaBool(props.controls.busy)}
       aria-disabled={ariaBool(props.controls.busy)}
       onClick={() => props.controls.switchPlan('ultra')}
     >
       <BusyLabel busy={props.controls.busy} idle="Switch" pending="…" spinnerClass="h-3 w-3" />
-      <span class="font-mono text-[12px] tabular-nums text-meta">${MONTHLY_USD.ultra}</span>
+      <span class="font-mono text-[12px] tabular-nums text-meta">
+        {price(MONTHLY_PRICE.ultra, props.currency)}
+      </span>
     </button>
   </div>
 );
@@ -853,21 +884,21 @@ const ToUltra: Component<{ readonly controls: Controls }> = (props) => (
 const ToPro: Component<{ readonly view: BillingResponse; readonly controls: Controls }> = (
   props,
 ) => {
-  /** The boxes take more than Pro's half pool, which the server refuses to lower below. */
-  const boxed = () => props.view.pools.used > PLAN_HALF_POOLS.pro / 2;
+  /** The boxes take more than Pro's Mini box, which the server refuses to lower below. */
+  const boxed = () => props.view.pools.used > PLAN_QUARTER_POOLS.pro / 4;
   return (
     <div class="pref-row">
       <div class="min-w-0 flex-1">
         <p class="pref-name">
           Switch to Pro{' '}
           <span class="ml-[6px] font-mono text-[12px] font-normal tabular-nums text-meta">
-            ${MONTHLY_USD.pro} a month
+            {price(MONTHLY_PRICE.pro, props.view.currency)} a month
           </span>
         </p>
         <p id="billing-pro-reason" class="pref-sub">
           {boxed()
-            ? 'Pro holds one Small box: delete the rest first.'
-            : `${PLAN_MACHINES.pro} machines and one Small box.`}
+            ? 'Pro holds one Mini box: delete the rest first.'
+            : `${PLAN_MACHINES.pro} machines and one Mini box.`}
         </p>
       </div>
       <button
@@ -906,15 +937,16 @@ const PoolsRow: Component<{ readonly view: BillingResponse; readonly controls: C
   props,
 ) => {
   const total = () => 1 + props.view.extraPools;
-  const freeHalves = () => 2 * total() - Math.round(props.view.pools.used * 2);
-  const removable = () => props.view.extraPools > 0 && freeHalves() >= 2;
+  const freeQuarters = () => 4 * total() - Math.round(props.view.pools.used * 4);
+  const removable = () => props.view.extraPools > 0 && freeQuarters() >= 4;
   const addable = () => props.view.extraPools < MAX_EXTRA_POOLS;
   return (
     <div class="pref-row">
       <div class="min-w-0 flex-1">
         <p class="pref-name">Pools</p>
         <p id="billing-pools-reason" class="pref-sub">
-          {POOL_PROSE} each. One comes with Ultra; each more is ${MONTHLY_USD.pool} a month.
+          {POOL_PROSE} each. One comes with Ultra; each more is{' '}
+          {price(MONTHLY_PRICE.pool, props.view.currency)} a month.
           {props.view.extraPools > 0 && !removable()
             ? ' To remove one, free a whole pool first.'
             : ''}
@@ -968,7 +1000,7 @@ const BoxesRow: Component<{
   const count = () => props.controls.boxes.length;
   const names = () => props.controls.boxes.map((box) => box.name).join(', ');
   const room = () =>
-    roomText(2 * (props.view.pools.total ?? 0) - Math.round(props.view.pools.used * 2));
+    roomText(Math.round(4 * (props.view.pools.total ?? 0)) - Math.round(props.view.pools.used * 4));
   return (
     <button
       type="button"

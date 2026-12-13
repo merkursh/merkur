@@ -577,10 +577,15 @@ Plans are sold through Paddle (`docs/security.md`, Billing). The same steps set 
 and the live account; only the keys differ, and the server picks the environment from the API
 key's prefix.
 
-1. In Paddle, create one product with three monthly USD prices: Pro ($15), Ultra ($30) and
-   Extra pool ($30, quantity; raise its maximum quantity to 99). Set each price's Tax to
+1. In Paddle, create one product with three monthly USD prices: Pro ($12), Ultra ($30) and
+   Extra pool ($40, quantity; raise its maximum quantity to 99). Set each price's Tax to
    inclusive (`tax_mode: internal`): the website and the terms state prices with VAT and sales
    tax included, so the customer pays exactly the listed price wherever they are.
+   Give each price one EUR override with the same figure (€12, €30, €40) for the European
+   countries: the EU's 27, Iceland, Liechtenstein, Norway, Switzerland, the United Kingdom,
+   Andorra, Monaco, San Marino, Vatican City and Montenegro. Everywhere else Paddle charges the
+   USD price or its own conversion into the local currency; the server stores whatever currency
+   a subscription is billed in (`subscriptions.currency`) and the app prices its changes in it.
 2. Under Checkout settings, set the default payment link to `https://merkur.sh/pay` (the live
    account approves the domain first; the sandbox approves it at once).
 3. Under Notifications, add a destination at `https://app.merkur.sh/api/paddle/webhook` for

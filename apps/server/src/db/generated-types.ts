@@ -318,6 +318,7 @@ export interface SubscriptionCancellations {
 export interface Subscriptions {
   boxes_stopped_at: number | null;
   cancel_at: number | null;
+  currency: Generated<string>;
   customer_id: string;
   ended_at: number | null;
   ending_notice_for: number | null;

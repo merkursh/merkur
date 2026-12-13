@@ -8,7 +8,7 @@ if (globalThis.location === undefined) {
     configurable: true,
   });
 }
-const { poolsToAdd } = await import('./billing');
+const { paddleConverts, poolsToAdd, price } = await import('./billing');
 
 function ultra(total: number | null, used: number): BillingResponse {
   return {
@@ -16,6 +16,7 @@ function ultra(total: number | null, used: number): BillingResponse {
     plan: 'ultra',
     unlimited: total === null,
     status: 'active',
+    currency: 'USD',
     extraPools: total === null ? 0 : total - 1,
     pools: { total, used },
     machines: { used: 0, limit: 25 },
@@ -24,6 +25,22 @@ function ultra(total: number | null, used: number): BillingResponse {
     refund: null,
   };
 }
+
+describe('prices', () => {
+  test('a subscription reads in its own currency; none yet reads as Europe and the US pay', () => {
+    expect(price(12, 'EUR')).toBe('€12');
+    expect(price(12, 'USD')).toBe('$12');
+    expect(price(12, null)).toBe('$12 / €12');
+  });
+
+  test('a currency Paddle converts the dollar price into reads in dollars, named apart', () => {
+    expect(price(40, 'GBP')).toBe('$40');
+    expect(paddleConverts('GBP')).toBe(true);
+    expect(paddleConverts('EUR')).toBe(false);
+    expect(paddleConverts('USD')).toBe(false);
+    expect(paddleConverts(null)).toBe(false);
+  });
+});
 
 describe('pools a new box needs', () => {
   test('none while the room left takes the box', () => {
@@ -38,18 +55,24 @@ describe('pools a new box needs', () => {
     expect(poolsToAdd(ultra(1, 0), 'large')).toBe(1);
     expect(poolsToAdd(ultra(1, 0.5), 'large')).toBe(2);
     expect(poolsToAdd(ultra(3, 2.5), 'large')).toBe(2);
+    expect(poolsToAdd(ultra(1, 1), 'mini')).toBe(1);
   });
 
-  test("Pro's half pool takes one Small and nothing larger", () => {
+  test('a quarter pool left takes a Mini and no Small', () => {
+    expect(poolsToAdd(ultra(1, 0.75), 'mini')).toBe(0);
+    expect(poolsToAdd(ultra(1, 0.75), 'small')).toBe(1);
+  });
+
+  test("Pro's quarter pool takes one Mini and nothing larger", () => {
     const pro = (used: number): BillingResponse => ({
-      ...ultra(0.5, used),
+      ...ultra(0.25, used),
       plan: 'pro',
       extraPools: 0,
       machines: { used: 0, limit: 10 },
     });
-    expect(poolsToAdd(pro(0), 'small')).toBe(0);
-    expect(poolsToAdd(pro(0), 'standard')).toBe(1);
-    expect(poolsToAdd(pro(0.5), 'small')).toBe(1);
+    expect(poolsToAdd(pro(0), 'mini')).toBe(0);
+    expect(poolsToAdd(pro(0), 'small')).toBe(1);
+    expect(poolsToAdd(pro(0.25), 'mini')).toBe(1);
   });
 
   test('none for an operator account, or before the plan is known', () => {

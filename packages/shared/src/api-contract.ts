@@ -91,6 +91,7 @@ export function isDevice(value: unknown): value is Device {
     hasValidVersion &&
     isDaemonIdentitySealBackend(value.identitySealBackend) &&
     (value.box === null ||
+      value.box === 'mini' ||
       value.box === 'small' ||
       value.box === 'standard' ||
       value.box === 'large')

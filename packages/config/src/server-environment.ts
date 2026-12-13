@@ -281,7 +281,7 @@ export const serverEnvironment = {
     required: false,
     secret: false,
     requirement: 'With billing',
-    notes: 'Paddle price id (`pri_…`) of Pro, $15 a month with half a box pool.',
+    notes: 'Paddle price id (`pri_…`) of Pro, $12 a month with room for one Mini box.',
     example: '',
   },
   PADDLE_PRICE_ULTRA: {
@@ -298,7 +298,7 @@ export const serverEnvironment = {
     secret: false,
     requirement: 'With billing',
     notes:
-      "Paddle price id (`pri_…`) of an extra box pool, $30 a month each on Ultra, billed by quantity. Raise the price's maximum quantity in Paddle to at least 99.",
+      "Paddle price id (`pri_…`) of an extra box pool, $40 a month each on Ultra, billed by quantity. Raise the price's maximum quantity in Paddle to at least 99.",
     example: '',
   },
   EDGE_REGISTRATION_KEYS_JSON: {

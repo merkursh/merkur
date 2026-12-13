@@ -1,5 +1,9 @@
 import { createLogger } from '@merkur/logger';
-import { BOX_SIZE_HALF_POOLS, type BoxSize, type SessionFeature } from '@merkur/shared/api-schema';
+import {
+  BOX_SIZE_QUARTER_POOLS,
+  type BoxSize,
+  type SessionFeature,
+} from '@merkur/shared/api-schema';
 import { Effect } from 'effect';
 import { type Accessor, createSignal, onCleanup, refresh } from 'solid-js';
 
@@ -22,13 +26,29 @@ const logger = createLogger('billing');
 
 /**
  * Pools a box of `size` needs beyond the room the account's pools have left:
- * none for an operator account, or before the plan is known. A pool holds two
- * Small boxes, one Standard, or half a Large.
+ * none for an operator account, or before the plan is known. A pool holds four
+ * Mini boxes, two Small, one Standard, or half a Large.
  */
 export function poolsToAdd(view: BillingResponse | null, size: BoxSize): number {
   if (view === null || view.pools.total === null) return 0;
-  const freeHalves = 2 * (view.pools.total - view.pools.used);
-  return Math.max(0, Math.ceil((BOX_SIZE_HALF_POOLS[size] - freeHalves) / 2));
+  const freeQuarters = Math.round(4 * (view.pools.total - view.pools.used));
+  return Math.max(0, Math.ceil((BOX_SIZE_QUARTER_POOLS[size] - freeQuarters) / 4));
+}
+
+/**
+ * A monthly figure from `MONTHLY_PRICE` as a subscription billed in `currency`
+ * pays it: `€12` in euros, `$12` otherwise (Paddle bills any other currency as
+ * its conversion of the dollar price, which `paddleConverts` names). Before
+ * there is a subscription it reads as Europe and the US pay it: `$12 / €12`.
+ */
+export function price(amount: number, currency: string | null): string {
+  if (currency === null) return `$${amount} / €${amount}`;
+  return currency === 'EUR' ? `€${amount}` : `$${amount}`;
+}
+
+/** Whether Paddle bills the subscription in a currency it converts the dollar price into. */
+export function paddleConverts(currency: string | null): currency is string {
+  return currency !== null && currency !== 'USD' && currency !== 'EUR';
 }
 
 /** What the account's plan is read and changed through. */
