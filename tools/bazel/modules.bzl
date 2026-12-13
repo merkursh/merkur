@@ -3843,6 +3843,7 @@ MODULES = {
         "src/components/SettingsSkeleton.tsx": [
             "//apps/web:node_modules/solid-js",
             ":package.json.module",
+            ":src/components/RowChevron.tsx.module",
             ":tsconfig.json.module",
         ],
         "src/components/Sheet.tsx": [
@@ -4633,6 +4634,7 @@ MODULES = {
             ":src/components/HoldButton.tsx.module",
             ":src/components/MessageSlot.tsx.module",
             ":src/components/RowChevron.tsx.module",
+            ":src/components/SettingsSkeleton.tsx.module",
             ":src/components/StandingNotice.tsx.module",
             ":src/components/steel.ts.module",
             ":src/components/truncated.ts.module",
@@ -4664,6 +4666,7 @@ MODULES = {
             ":src/components/HoldButton.tsx.module",
             ":src/components/MessageSlot.tsx.module",
             ":src/components/RowChevron.tsx.module",
+            ":src/components/SettingsSkeleton.tsx.module",
             ":src/components/Sheet.tsx.module",
             ":src/components/StandingNotice.tsx.module",
             ":src/components/steel.ts.module",

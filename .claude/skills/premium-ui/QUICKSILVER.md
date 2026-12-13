@@ -74,6 +74,7 @@ what reads as unfinished.
 | A control busy with its own work | `aria-busy` + `aria-disabled`, a guard in the handler, and `BusyLabel` | `apps/web/src/components/BusyLabel.tsx` |
 | An error that must not move the dialog | `MessageSlot`, which reserves the longest message | `apps/web/src/components/MessageSlot.tsx` |
 | Labels that swap in one cell | `.swap-inline` with `data-on` | `apps/web/uno.config.ts` |
+| A screen or row still loading | `SkeletonSection` and `SkeletonRow` over the loaded markup's own classes: known words as `.bone-text` bars, controls as `BoneControl`, unknown lines as `BoneLine`; bones show 400 ms in (`.skeleton-late`) and stay 200 ms (`heldForSkeleton`) | `apps/web/src/components/SettingsSkeleton.tsx` |
 | A destructive confirm without a dialog | `HoldButton` (1 s fill, drains on release, leave or blur) | `apps/web/src/components/HoldButton.tsx` |
 | An immediate on/off setting | `ToggleSwitch` | `apps/web/src/components/ToggleSwitch.tsx` |
 | A tooltip | `tooltip()`: 500 ms first open, instant for 300 ms after, 450 ms long press; hoverable, Escape closes it without moving focus | `apps/web/src/components/tooltip.ts` |

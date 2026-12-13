@@ -10,7 +10,7 @@ import {
 import BusyLabel from '../components/BusyLabel';
 import HoldButton from '../components/HoldButton';
 import MessageSlot from '../components/MessageSlot';
-import { SkeletonSection } from '../components/SettingsSkeleton';
+import { SkeletonRow, SkeletonSection } from '../components/SettingsSkeleton';
 import { truncatedTooltip } from '../components/truncated';
 import { useViewShown } from '../components/view-visibility';
 import { ariaBool } from '../lib/aria';
@@ -137,7 +137,30 @@ const DataTransferSettings: Component<Props> = (props) => {
     >
       <Loading
         fallback={
-          <SkeletonSection title="Take your data elsewhere" description={DESCRIPTION} rows={1} />
+          <SkeletonSection label="Loading data transfer">
+            <span class="eyebrow">Take your data elsewhere</span>
+            <MessageSlot error="" reserve={ERRORS} class="text-[12.5px] leading-[1.55] text-meta">
+              {DESCRIPTION}
+            </MessageSlot>
+            {/* Most accounts have no transfer open: its one row. */}
+            <div class="pref-group">
+              <SkeletonRow
+                nameBones="Start a transfer"
+                subBones="Your boxes keep running as your plan pays for them."
+                control={{
+                  class: 'btn-primary btn-sm shrink-0',
+                  label: (
+                    <BusyLabel
+                      busy={false}
+                      idle="Start"
+                      pending="Starting…"
+                      spinnerClass="h-3 w-3"
+                    />
+                  ),
+                }}
+              />
+            </div>
+          </SkeletonSection>
         }
       >
         <section class="flex flex-col gap-[10px]">

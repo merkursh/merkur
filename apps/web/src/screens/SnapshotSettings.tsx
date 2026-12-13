@@ -6,7 +6,7 @@ import type { SnapshotStart } from '../app/navigation';
 import HoldButton from '../components/HoldButton';
 import MessageSlot from '../components/MessageSlot';
 import RowChevron from '../components/RowChevron';
-import { SkeletonSection } from '../components/SettingsSkeleton';
+import { SkeletonRow, SkeletonSection } from '../components/SettingsSkeleton';
 import { truncatedTooltip } from '../components/truncated';
 import { ariaBool } from '../lib/aria';
 import { DONE, refused } from '../lib/submission';
@@ -34,6 +34,10 @@ export const SAVE_ERRORS = [NAME_TAKEN_ERROR, LIMIT_ERROR, SAVE_FAILED_ERROR, TO
 const ROW_ERRORS = [RENAME_FAILED_ERROR, DELETE_FAILED_ERROR];
 const ERROR_ID = 'box-snapshots-error';
 const DESCRIPTION = 'A saved disk to start new boxes from, without its sign-ins.';
+/** A row's way to a new box, which its skeleton draws the footprint of. */
+const NEW_BOX = { class: 'btn-ghost btn-sm shrink-0', label: 'New box' } as const;
+/** The allowance's skeleton: the length an Ultra pool's reads at. */
+const ALLOWANCE_BONES = '2 of 8 · 18.4 GB of 50 GB';
 
 /** Decimal gigabytes, as storage is sold: one decimal under 100, none above. */
 export function formatGigabytes(bytes: number): string {
@@ -109,7 +113,28 @@ const SnapshotSettings: Component<Props> = (props) => {
         </p>
       }
     >
-      <Loading fallback={<SkeletonSection description={DESCRIPTION} rows={2} />}>
+      <Loading
+        fallback={
+          <SkeletonSection label="Loading snapshots">
+            <div class="flex items-baseline justify-between gap-3">
+              <MessageSlot
+                error=""
+                reserve={ROW_ERRORS}
+                class="min-w-0 flex-1 text-[12.5px] leading-[1.55] text-meta"
+              >
+                {DESCRIPTION}
+              </MessageSlot>
+              <span class="shrink-0 font-mono text-[11.5px] tabular-nums">
+                <span class="bone-text-sub">{ALLOWANCE_BONES}</span>
+              </span>
+            </div>
+            <div class="pref-group">
+              <SkeletonRow mono class="gap-1" control={NEW_BOX} chevron="button" />
+              <SkeletonRow mono class="gap-1" control={NEW_BOX} chevron="button" dim />
+            </div>
+          </SkeletonSection>
+        }
+      >
         <section class="flex flex-col gap-[10px]">
           <div class="flex items-baseline justify-between gap-3">
             <MessageSlot
@@ -223,7 +248,7 @@ const SnapshotRow: Component<{
           {/* A snapshot still copying off its host cannot start a box yet; its caption says so. */}
           <button
             type="button"
-            class="btn-ghost btn-sm shrink-0"
+            class={NEW_BOX.class}
             aria-label={`New box from ${props.snapshot.name}`}
             aria-disabled={ariaBool(!props.snapshot.stored)}
             aria-describedby={props.snapshot.stored ? undefined : captionId()}
@@ -231,7 +256,7 @@ const SnapshotRow: Component<{
               if (props.snapshot.stored) props.onNewBox();
             }}
           >
-            New box
+            {NEW_BOX.label}
           </button>
           <button
             ref={rowEl}

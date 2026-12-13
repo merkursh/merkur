@@ -38,6 +38,7 @@ import BusyLabel from '../components/BusyLabel';
 import HoldButton from '../components/HoldButton';
 import MessageSlot from '../components/MessageSlot';
 import RowChevron from '../components/RowChevron';
+import { BoneLine, SkeletonSection } from '../components/SettingsSkeleton';
 import StandingNotice from '../components/StandingNotice';
 import { createSteel } from '../components/steel';
 import { truncatedTooltip } from '../components/truncated';
@@ -328,10 +329,7 @@ const BillingSettings: Component<Props> = (props) => {
   };
 
   return (
-    <Show
-      when={billing.view()}
-      fallback={<div class="steel-graphite h-[184px] rounded-[16px]" aria-hidden="true" />}
-    >
+    <Show when={billing.view()} fallback={<PlanPending />}>
       {(view) => (
         <Switch fallback={<StandingOnly view={view()} />}>
           <Match when={view().available && !view().unlimited && view().plan === 'free'}>
@@ -351,6 +349,36 @@ const BillingSettings: Component<Props> = (props) => {
     </Show>
   );
 };
+
+/**
+ * The plan while it is read: its heading and its plate, every line in the
+ * plate's own type and place. What follows the plate (the upgrades, or the
+ * plan's rows) depends on the answer, so nothing stands for it.
+ */
+const PlanPending: Component = () => (
+  <SkeletonSection label="Loading your plan">
+    <span class="eyebrow px-[2px]">Plan</span>
+    <div class="flex h-[172px] flex-col justify-between rounded-[16px] bg-white/[0.035] px-5 pt-[18px] frame:h-[184px]">
+      <div class="flex items-start justify-between gap-3">
+        <div class="min-w-0 flex-1">
+          <BoneLine width="34%" class="font-display text-[38px] leading-none" />
+          <BoneLine width="62%" sub class="mt-[6px] text-[12.5px] frame:text-[14px]" />
+        </div>
+        <div class="flex shrink-0 flex-col items-end gap-[3px]">
+          <span class="font-mono text-[13px] tabular-nums">
+            <span class="bone-text">$30 a month</span>
+          </span>
+          <span class="text-[12px] frame:text-[13px]">
+            <span class="bone-text-sub">Renews January 31, 2027</span>
+          </span>
+        </div>
+      </div>
+      <div class="pb-[30px] font-mono text-[12px] tabular-nums">
+        <span class="bone-text-sub">7 of 25 machines</span>
+      </div>
+    </div>
+  </SkeletonSection>
+);
 
 /** The plan's description line, which a refused change takes the place of. */
 const Notice: Component<{ readonly controls: Controls; readonly children: string }> = (props) => (

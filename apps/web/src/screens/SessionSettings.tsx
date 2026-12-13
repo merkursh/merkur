@@ -15,14 +15,15 @@ import { type BrowserSessionsSource, createBrowserSessions } from '../app/browse
 import type { BrowserSessionRecord } from '../auth/account-api';
 import HoldButton from '../components/HoldButton';
 import MessageSlot from '../components/MessageSlot';
-import { SkeletonRow } from '../components/SettingsSkeleton';
+import { BoneControl, SkeletonRow, SkeletonSection } from '../components/SettingsSkeleton';
 import StatusGlyph from '../components/StatusGlyph';
 import { useViewShown } from '../components/view-visibility';
 import { createKeybinds } from '../hooks/createKeybinds';
 import { ariaBool } from '../lib/aria';
 
-/** Shared by the control and the skeleton that reserves its footprint. */
+/** Shared by the controls and the skeleton that reserves their footprints. */
 const REVOKE_OTHERS_CLASS = 'btn-ghost btn-sm';
+const REVOKE_CLASS = 'btn-quiet btn-sm text-badink hover:(bg-badsoft text-badink)';
 
 /** Every revocation failure, so the slot is their height from the start. */
 const REVOCATION_ERRORS = [
@@ -243,34 +244,29 @@ export default SessionSettings;
  * Two "other" rows because that is the common case, and because guessing high
  * would make the panel shrink instead of jump.
  */
-const SessionSettingsSkeleton: Component = () => (
-  <>
-    <section
-      class="skeleton-late flex flex-col gap-2"
-      role="status"
-      aria-label="Loading browser sessions"
-    >
-      <span class="eyebrow" aria-hidden="true">
-        Current browser
-      </span>
-      <div class="pref-group">
-        <SkeletonRow glyph />
-      </div>
-    </section>
-    <section class="skeleton-late flex flex-col gap-2" aria-hidden="true">
-      <div class="flex items-center justify-between gap-2">
-        <span class="eyebrow">Other browsers</span>
-        {/* The control itself, unseen, so its footprint is exactly the one the
-            loaded heading row will have. */}
-        <span class={`${REVOKE_OTHERS_CLASS} invisible`}>Hold to revoke others</span>
-      </div>
-      <div class="pref-group">
-        <SkeletonRow glyph />
-        <SkeletonRow glyph dim />
-      </div>
-    </section>
-  </>
-);
+const SessionSettingsSkeleton: Component = () => {
+  const revoke = { class: REVOKE_CLASS, label: 'Hold to revoke' };
+  return (
+    <>
+      <SkeletonSection label="Loading browser sessions" class="gap-2">
+        <span class="eyebrow">Current browser</span>
+        <div class="pref-group">
+          <SkeletonRow glyph mono />
+        </div>
+      </SkeletonSection>
+      <SkeletonSection class="gap-2">
+        <div class="flex items-center justify-between gap-2">
+          <span class="eyebrow">Other browsers</span>
+          <BoneControl class={REVOKE_OTHERS_CLASS}>Hold to revoke others</BoneControl>
+        </div>
+        <div class="pref-group">
+          <SkeletonRow glyph mono control={revoke} />
+          <SkeletonRow glyph mono control={revoke} dim />
+        </div>
+      </SkeletonSection>
+    </>
+  );
+};
 
 /**
  * What takes the lists' place when they could not be read. Trying again asks
@@ -312,7 +308,7 @@ const BrowserSessionRow: Component<{
         label={`Hold to revoke ${describeClient(props.session)}`}
         holdKey="x"
         onConfirm={() => props.onRevoke?.()}
-        class="btn-quiet btn-sm text-badink hover:(bg-badsoft text-badink)"
+        class={REVOKE_CLASS}
       >
         Hold to revoke
       </HoldButton>

@@ -779,6 +779,34 @@ export default defineConfig({
           }
         }
 
+        /*
+         * A skeleton's words, where it knows how long they will be: set in the
+         * line's own type and drawn as bars, one per line they wrap to, so the
+         * text that lands wraps exactly where the bones did.
+         */
+        .bone-text,
+        .bone-text-sub {
+          color: transparent;
+          border-radius: 4px;
+          -webkit-box-decoration-break: clone;
+          box-decoration-break: clone;
+          background-color: rgba(255, 255, 255, 0.09);
+        }
+        .bone-text-sub {
+          background-color: rgba(255, 255, 255, 0.05);
+        }
+        /* A control's footprint: the control's own classes and label, filled flat. */
+        .bone-control {
+          background: rgba(255, 255, 255, 0.06) !important;
+          border-color: transparent !important;
+          box-shadow: none !important;
+          pointer-events: none;
+        }
+        .bone-control,
+        .bone-control * {
+          color: transparent !important;
+        }
+
         @media (prefers-reduced-motion: reduce) {
           .swap > *,
           .swap-inline > *,

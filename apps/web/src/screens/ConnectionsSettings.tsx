@@ -27,7 +27,7 @@ import {
 import BusyLabel from '../components/BusyLabel';
 import HoldButton from '../components/HoldButton';
 import MessageSlot from '../components/MessageSlot';
-import { SkeletonSection } from '../components/SettingsSkeleton';
+import { SkeletonRow, SkeletonSection } from '../components/SettingsSkeleton';
 import StatusGlyph, { type MachineStatus } from '../components/StatusGlyph';
 import { ariaBool } from '../lib/aria';
 import { ABANDONED, createSubmission, DONE, refused } from '../lib/submission';
@@ -325,13 +325,23 @@ const ConnectionsSettings: Component<Props> = (props) => {
       >
         <Loading
           fallback={
-            <SkeletonSection
-              description={DESCRIPTION}
-              rows={2}
-              glyph
-              control="w-[84px]"
-              label="Loading connections"
-            />
+            <SkeletonSection label="Loading connections">
+              <MessageSlot error="" reserve={ERRORS} class="text-[12.5px] leading-[1.55] text-meta">
+                {DESCRIPTION}
+              </MessageSlot>
+              {/* A card for each provider, as it stands before it is connected. */}
+              <For each={CONNECTION_PROVIDERS}>
+                {(provider) => (
+                  <div class="pref-group">
+                    <SkeletonRow
+                      glyph
+                      name={PROVIDER_NAME[provider]}
+                      control={{ class: 'btn-primary btn-sm shrink-0', label: 'Connect' }}
+                    />
+                  </div>
+                )}
+              </For>
+            </SkeletonSection>
           }
         >
           <Switch>

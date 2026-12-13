@@ -1,77 +1,126 @@
-import { type Component, Repeat, Show } from 'solid-js';
+import { type Component, type Element, Show } from 'solid-js';
+
+import RowChevron from './RowChevron';
+
+/**
+ * The bones of a settings screen whose answer is on its way. Each skeleton is
+ * the loaded markup with its facts removed: the same `pref-row` and type
+ * classes, so every line is its loaded height at every width; the words it
+ * already knows set as bars that wrap where they will; and each control as its
+ * own classes and label filled flat. A list that lands puts text where the
+ * bones were and moves nothing.
+ */
+
+/** A line whose words are not known yet: a bar across part of it, at the line's own height. */
+export const BoneLine: Component<{
+  /** The bar's share of the line. */
+  readonly width: string;
+  /** A caption's bar, fainter than a name's. */
+  readonly sub?: boolean;
+  /** The line's own type, when it is not its container's. */
+  readonly class?: string;
+}> = (props) => (
+  <span class={['relative block h-[1lh]', props.class]}>
+    <span
+      class={[
+        'absolute inset-y-[18%] left-0 rounded-[4px]',
+        props.sub === true ? 'bg-white/5' : 'bg-white/9',
+      ]}
+      style={{ width: props.width }}
+    />
+  </span>
+);
+
+/** A control's footprint: pass its own classes, and its own label as children. */
+export const BoneControl: Component<{ readonly class: string; readonly children: Element }> = (
+  props,
+) => (
+  <span class={[props.class, 'bone-control']} aria-hidden="true">
+    {props.children}
+  </span>
+);
 
 interface RowProps {
   /** Draws the status column, for a list whose loaded rows open with a `StatusGlyph`. */
   readonly glyph?: boolean;
   /** The second and later rows fade, so a guessed count reads as a guess. */
   readonly dim?: boolean;
-  /** The footprint of the row's control (a field or a button), as width classes. */
-  readonly control?: string;
+  /** The row's name, when it is the same whatever the answer: shown as it is. */
+  readonly name?: string;
+  /** The row's name in the state the answer most likely has: drawn as its bones. */
+  readonly nameBones?: string;
+  /** The caption in that state, drawn as its bones. */
+  readonly subBones?: string;
+  /** The caption is set in mono figures, as the loaded row's is. */
+  readonly mono?: boolean;
+  /** The loaded row's control. */
+  readonly control?: { readonly class: string; readonly label: Element };
+  /** The row opens what it names: its chevron, bare or in an icon button. */
+  readonly chevron?: 'bare' | 'button';
+  /** The loaded row's classes beyond `pref-row`. */
+  readonly class?: string;
 }
 
-/**
- * One settings row with its words removed: the same `pref-row`, the name and
- * caption boxes at their own line heights, and the control's footprint, so a
- * list that lands puts text where the bones were and moves nothing.
- */
+/** One settings row with its facts removed. */
 export const SkeletonRow: Component<RowProps> = (props) => (
   <div
-    class={['pref-row', { 'session-row': props.glyph === true }]}
+    class={['pref-row', { 'session-row': props.glyph === true }, props.class]}
     style={{ opacity: props.dim === true ? '0.55' : '1' }}
   >
     <Show when={props.glyph}>
       <span class="h-3.5 w-3.5 shrink-0 rounded-full bg-white/10" />
     </Show>
     <span class="min-w-0 flex-1">
-      <span class="relative block h-[1lh] text-[14px] font-medium">
-        <span class="absolute inset-y-[3px] left-0 w-[46%] rounded bg-white/9" />
+      <span class="pref-name">
+        <Show
+          when={props.name}
+          fallback={
+            <Show when={props.nameBones} fallback={<BoneLine width="46%" />}>
+              {(words) => <span class="bone-text">{words()}</span>}
+            </Show>
+          }
+        >
+          {(name) => name()}
+        </Show>
       </span>
-      <span class="relative mt-px block h-[1lh] text-[12px]">
-        <span class="absolute inset-y-[2px] left-0 w-[68%] rounded bg-white/5" />
+      <span class={['pref-sub', { 'font-mono text-[11.5px] tabular-nums': props.mono === true }]}>
+        <Show when={props.subBones} fallback={<BoneLine width="68%" sub />}>
+          {(words) => <span class="bone-text-sub">{words()}</span>}
+        </Show>
       </span>
     </span>
     <Show when={props.control}>
-      {(control) => <span class={['h-[26px] shrink-0 rounded-sm bg-white/6', control()]} />}
+      {(control) => <BoneControl class={control().class}>{control().label}</BoneControl>}
+    </Show>
+    <Show when={props.chevron === 'bare'}>
+      <RowChevron />
+    </Show>
+    <Show when={props.chevron === 'button'}>
+      <span class="btn-icon border-transparent">
+        <RowChevron />
+      </span>
     </Show>
   </div>
 );
 
-interface SectionProps extends Omit<RowProps, 'dim'> {
-  /** The section's heading, which is known before its rows are; a sheet's title stands for it. */
-  readonly title?: string;
-  /** The line under the heading, when the loaded section has one: it is known before the rows are. */
-  readonly description?: string;
-  readonly rows: number;
-  /** Announces the wait; only the first section of a screen carries it. */
+/**
+ * A section of a screen still on its way, laid out as the loaded section is
+ * (a column, 10 px apart unless `class` says otherwise). Its bones show only
+ * 400 ms in. The first section of a screen names the wait; every section's
+ * contents are hidden from assistive technology, which hears the name alone.
+ */
+export const SkeletonSection: Component<{
   readonly label?: string;
-}
-
-/** A section of rows still on its way: its heading, and its card of bones. */
-export const SkeletonSection: Component<SectionProps> = (props) => (
+  readonly class?: string;
+  readonly children: Element;
+}> = (props) => (
   <section
-    class="skeleton-late flex flex-col gap-[10px]"
+    class="skeleton-late"
     role={props.label === undefined ? undefined : 'status'}
     aria-label={props.label}
-    aria-hidden={props.label === undefined ? 'true' : undefined}
   >
-    <Show when={props.title}>
-      {(title) => (
-        <span class="eyebrow" aria-hidden="true">
-          {title()}
-        </span>
-      )}
-    </Show>
-    <Show when={props.description}>
-      {(description) => (
-        <p class="text-[12.5px] leading-[1.55] text-meta" aria-hidden="true">
-          {description()}
-        </p>
-      )}
-    </Show>
-    <div class="pref-group">
-      <Repeat count={props.rows}>
-        {(index) => <SkeletonRow glyph={props.glyph} control={props.control} dim={index > 0} />}
-      </Repeat>
+    <div class={['flex flex-col', props.class ?? 'gap-[10px]']} aria-hidden="true">
+      {props.children}
     </div>
   </section>
 );

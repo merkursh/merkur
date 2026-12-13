@@ -20,7 +20,7 @@ import {
 } from '../api';
 import type { ActiveBrowserAccount } from '../auth/account-workflow';
 import { runForComputation } from '../lib/effect-solid';
-import { screenLifetime } from '../lib/skeleton-hold';
+import { heldForSkeleton, screenLifetime } from '../lib/skeleton-hold';
 
 const logger = createLogger('billing');
 
@@ -156,7 +156,12 @@ export function createBilling(source: () => BillingSource): Billing {
       onCleanup(() => request.abort());
       return runForComputation(
         Effect.tryPromise({
-          try: () => authorize(request.signal, (token) => fetchBilling(token, request.signal)),
+          try: () => {
+            const answer = authorize(request.signal, (token) =>
+              fetchBilling(token, request.signal),
+            );
+            return previous === undefined ? heldForSkeleton(answer) : answer;
+          },
           catch: (cause) => cause,
         }).pipe(
           Effect.tapError((cause) =>

@@ -43,6 +43,12 @@ import BusyLabel from '../components/BusyLabel';
 import HoldButton from '../components/HoldButton';
 import MessageSlot from '../components/MessageSlot';
 import RowChevron from '../components/RowChevron';
+import {
+  BoneControl,
+  BoneLine,
+  SkeletonRow,
+  SkeletonSection,
+} from '../components/SettingsSkeleton';
 import Sheet from '../components/Sheet';
 import StandingNotice from '../components/StandingNotice';
 import { createSteel } from '../components/steel';
@@ -244,7 +250,7 @@ const BoxesSettings: Component<Props> = (props) => {
   );
 
   return (
-    <Show when={billing.view()} fallback={<RackPending />}>
+    <Show when={billing.view()} fallback={<BoxesPending boxes={props.boxes} />}>
       {(view) => (
         <Switch>
           <Match when={view().pools.total !== 0}>
@@ -271,13 +277,49 @@ const BoxesSettings: Component<Props> = (props) => {
   );
 };
 
-/** The rack's place while the plan is read, in the rack's own metal and height. */
-const RackPending: Component = () => (
-  <section class="flex flex-col gap-[10px]" aria-busy="true">
-    <h2 class="eyebrow px-[2px]">Boxes</h2>
-    <div class="steel steel-titanium h-[124px] rounded-[16px]" />
-  </section>
-);
+/**
+ * The tab while the plan is read. The device stream has already named the
+ * boxes, so the rack is laid out as it will be, a recess where each box's
+ * plate goes and the free place after them: the plan's pools only say how
+ * much of it is the account's, and the rack is that height whatever they say.
+ * An account with boxes has a plan that holds them, so the rows every box
+ * shares come too; one without may be on Free, whose rack has nothing under it.
+ */
+const BoxesPending: Component<{ readonly boxes: readonly Box[] }> = (props) => {
+  const layout = createMemo(() => rackLayout(null, props.boxes, true));
+  return (
+    <>
+      <SkeletonSection label="Loading boxes">
+        <span class="eyebrow px-[2px]">Boxes</span>
+        <div class="rounded-[16px] bg-white/[0.035] px-[10px] pt-[9px] pb-[10px]">
+          <div class="flex items-baseline justify-between px-[6px] pb-[8px] font-mono text-[11px] tabular-nums">
+            <span class="bone-text-sub">1.5 of 2 pools</span>
+            <span class="bone-text-sub">2 of 3 running</span>
+          </div>
+          <div class="grid grid-cols-4 gap-x-[6px] gap-y-[8px] [grid-auto-rows:62px]">
+            <For each={layout().plates}>
+              {(plate) => <i class="m-[5px] block rounded-[9px] bg-white/5" style={area(plate)} />}
+            </For>
+            <i
+              class="m-[5px] block rounded-[9px] border border-dashed border-white/10"
+              style={area(layout().free)}
+            />
+          </div>
+        </div>
+      </SkeletonSection>
+      <Show when={props.boxes.length > 0}>
+        <SkeletonSection>
+          <span class="eyebrow px-[2px]">Shared by every box</span>
+          <div class="pref-group">
+            <SkeletonRow name="Subscriptions" chevron="bare" />
+            <SkeletonRow name="Secret profiles" chevron="bare" />
+            <SkeletonRow name="Snapshots" mono chevron="bare" />
+          </div>
+        </SkeletonSection>
+      </Show>
+    </>
+  );
+};
 
 const BoxesView: Component<{
   readonly view: BillingResponse;
@@ -391,7 +433,7 @@ const BoxesView: Component<{
             <Profiles secrets={secrets} />
           </SharedRow>
           <SharedRow title="Snapshots" onOpen={() => props.onOpenSheet('snapshots')}>
-            <Pending>
+            <Pending mono>
               <span class="font-mono text-[11.5px] tabular-nums">
                 {allowanceText(snapshots.list().allowance)}
               </span>
@@ -734,12 +776,28 @@ const BoxSheet: Component<{
     />
     <div class="pref-group">
       <Errored fallback={<RowNote title="Secrets" note="Unavailable right now." />}>
-        <Loading fallback={<RowNote title="Secrets" note="Checking…" />}>
+        <Loading
+          fallback={
+            <RowPending title="Secrets" reserve={BOX_ERRORS}>
+              <BoneControl class="field w-[40%] max-w-[176px] shrink-0 skeleton-late">
+                No secrets
+              </BoneControl>
+            </RowPending>
+          }
+        >
           <BoxSecrets box={props.box} secrets={props.secrets} />
         </Loading>
       </Errored>
       <Errored fallback={<RowNote title="Snapshots" note="Unavailable right now." />}>
-        <Loading fallback={<RowNote title="Snapshots" note="Checking…" />}>
+        <Loading
+          fallback={
+            <RowPending title="Snapshots" reserve={SAVE_ERRORS}>
+              <BoneControl class="btn-ghost btn-sm shrink-0 skeleton-late">
+                <BusyLabel busy={false} idle="Save now" pending="Saving…" spinnerClass="h-3 w-3" />
+              </BoneControl>
+            </RowPending>
+          }
+        >
           <BoxSnapshot box={props.box} snapshots={props.snapshots} />
         </Loading>
       </Errored>
@@ -864,7 +922,26 @@ const BoxHead: Component<{
 const WRAPPED_ROW = 'pref-row flex-wrap gap-y-[3px]';
 const ROW_NOTE = 'basis-full text-[12px] text-meta frame:text-[14px]';
 
-/** A sheet row whose facts are not here yet, or could not be read. */
+/**
+ * A sheet row whose facts are on their way: its name, its control's footprint
+ * (the children), and a bar where its status goes, in a slot that reserves the
+ * row's longest refusal as the loaded row's does.
+ */
+const RowPending: Component<{
+  readonly title: string;
+  readonly reserve: readonly string[];
+  readonly children: Element;
+}> = (props) => (
+  <div class={WRAPPED_ROW}>
+    <p class="pref-name min-w-0 flex-1">{props.title}</p>
+    {props.children}
+    <MessageSlot error="" reserve={props.reserve} class={ROW_NOTE}>
+      <BoneLine width="58%" sub class="skeleton-late" />
+    </MessageSlot>
+  </div>
+);
+
+/** A sheet row whose facts could not be read. */
 const RowNote: Component<{ readonly title: string; readonly note: string }> = (props) => (
   <div class="pref-row">
     <div class="min-w-0 flex-1">
@@ -1050,10 +1127,27 @@ const SharedRow: Component<{
   </button>
 );
 
-/** A shared row's line while its read is on its way, or when it failed. */
-const Pending: Component<{ readonly children: Element }> = (props) => (
+/**
+ * A shared row's line while its read is on its way, as a bar in the line's
+ * own type (`mono` for a line of figures), or why it could not be read.
+ */
+const Pending: Component<{ readonly mono?: boolean; readonly children: Element }> = (props) => (
   <Errored fallback={<span>Unavailable right now</span>}>
-    <Loading fallback={<span>Checking…</span>}>{props.children}</Loading>
+    <Loading
+      fallback={
+        <BoneLine
+          width="100%"
+          sub
+          class={
+            props.mono === true
+              ? 'skeleton-late w-[52%] font-mono text-[11.5px]'
+              : 'skeleton-late w-[52%]'
+          }
+        />
+      }
+    >
+      {props.children}
+    </Loading>
   </Errored>
 );
 
@@ -1138,14 +1232,14 @@ const Teaser: Component<{ onOpenBilling(): void }> = (props) => {
         <div class="pref-row">
           <div class="min-w-0 flex-1">
             <p class="pref-name">
-              Boxes come with Pro and Ultra
-              <span class="ml-[6px] font-mono text-[12px] font-normal tabular-nums text-meta">
+              Boxes come with Pro and Ultra{' '}
+              <span class="inline-block font-mono text-[12px] font-normal tabular-nums text-meta">
                 from {price(MONTHLY_PRICE.pro, null)} a month
               </span>
             </p>
             <p class="pref-sub">
               Sandboxes of ours that join your machines and run Claude Code and Codex on your own
-              plans. Pro holds one Mini box, enough to run an agent, and links {PLAN_MACHINES.pro}
+              plans. Pro holds one Mini box, enough to run an agent, and links {PLAN_MACHINES.pro}{' '}
               machines; Ultra holds a Standard box or two Small ones, enough to build, and links{' '}
               {PLAN_MACHINES.ultra}.
             </p>

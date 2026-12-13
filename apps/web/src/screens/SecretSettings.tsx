@@ -24,7 +24,7 @@ import BusyLabel from '../components/BusyLabel';
 import HoldButton from '../components/HoldButton';
 import MessageSlot from '../components/MessageSlot';
 import RowChevron from '../components/RowChevron';
-import { SkeletonSection } from '../components/SettingsSkeleton';
+import { BoneControl, SkeletonRow, SkeletonSection } from '../components/SettingsSkeleton';
 import { truncatedTooltip } from '../components/truncated';
 import { ariaBool } from '../lib/aria';
 import { createSubmission, DONE, refused } from '../lib/submission';
@@ -96,7 +96,20 @@ const SecretSettings: Component<Props> = (props) => (
       </p>
     }
   >
-    <Loading fallback={<SkeletonSection description={DESCRIPTION} rows={2} />}>
+    <Loading
+      fallback={
+        <SkeletonSection label="Loading secret profiles">
+          <div class="flex items-center justify-between gap-3">
+            <p class="min-w-0 text-[12.5px] leading-[1.55] text-meta">{DESCRIPTION}</p>
+            <BoneControl class="btn-ghost btn-sm shrink-0">New profile</BoneControl>
+          </div>
+          <div class="pref-group">
+            <SkeletonRow mono chevron="bare" />
+            <SkeletonRow mono chevron="bare" dim />
+          </div>
+        </SkeletonSection>
+      }
+    >
       <Show
         when={!props.secrets.view().locked}
         fallback={<p class="text-[12.5px] leading-[1.55] text-meta">{OUTCOME_ERROR.locked}</p>}
