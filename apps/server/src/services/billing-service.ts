@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import {
   type BillingResponse,
   type PaidPlan,
+  PLAN_HALF_POOLS,
   REFUND_WINDOW_MS,
   type SubscriptionStatus,
 } from '@merkur/shared/api-schema';
@@ -15,13 +16,7 @@ import type { DatabaseSchema } from '../db/types';
 import { createLogger, type Logger, logWithLoggerEffect } from '../logger';
 import { type BrowserNotice, recordBrowserNotice } from './browser-notices';
 import { publishBillingChanged } from './browser-session-presence';
-import {
-  FIRST_PAYMENT_HALVES,
-  poolHalvesSql,
-  poolUseSql,
-  privilegedSql,
-  usedHalvesSql,
-} from './entitlement';
+import { poolHalvesSql, poolUseSql, privilegedSql, usedHalvesSql } from './entitlement';
 import { type InfrastructureError, infrastructureError } from './errors';
 import { readMachineUsage } from './machine-usage';
 import {
@@ -191,9 +186,9 @@ export interface BillingOptions {
 
 const ENTITLED: ReadonlySet<string> = new Set<SubscriptionStatus>(['active', 'past_due']);
 
-/** Half pools a plan holds with `extraPools` added. */
+/** Half pools a plan holds with `extraPools` added, which only Ultra has. */
 function capacityHalves(plan: PaidPlan, extraPools: number): number {
-  return plan === 'ultra' ? 2 * (1 + extraPools) : 0;
+  return PLAN_HALF_POOLS[plan] + (plan === 'ultra' ? 2 * extraPools : 0);
 }
 
 /** The card a refund was for, as a fingerprint: Paddle's brand, last four and expiry. */
@@ -202,11 +197,11 @@ function cardFingerprint(card: string): string {
 }
 
 /**
- * What a refund of the first payment keeps: what of the pool it bought the
- * account's boxes used (`poolUse`, half-pool milliseconds) out of that pool
- * over its whole first period, `of`. A Pro payment bought no pool and keeps
- * nothing; so does an Ultra one whose account never placed a box. The refund
- * is the payment's `(of - use) / of`.
+ * What a refund of the first payment keeps: what of the room it bought (Pro's
+ * half pool, Ultra's pool) the account's boxes used (`poolUse`, half-pool
+ * milliseconds) out of that room over its whole first period, `of`. A
+ * payment whose account never placed a box keeps nothing. The refund is the
+ * payment's `(of - use) / of`.
  */
 export function refundKeeps(
   subscription: {
@@ -216,9 +211,10 @@ export function refundKeeps(
   },
   poolUse: number,
 ) {
-  const of =
-    FIRST_PAYMENT_HALVES * Math.max(1, subscription.period_ends_at - subscription.first_billed_at);
-  return { use: subscription.first_plan === 'ultra' ? Math.min(of, poolUse) : 0, of };
+  const plan = subscription.first_plan;
+  const halves = plan === 'pro' || plan === 'ultra' ? PLAN_HALF_POOLS[plan] : 0;
+  const of = Math.max(1, halves * (subscription.period_ends_at - subscription.first_billed_at));
+  return { use: Math.min(of, poolUse), of };
 }
 
 export function createBillingService({
@@ -677,7 +673,7 @@ export function createBillingService({
     yield* refuseUnlimited(userId);
     const row = yield* entitledSubscription(userId);
     if (row.plan === plan) return yield* new BillingError({ code: 'plan_unchanged' });
-    // Pro holds no pools, so moving to it drops Ultra's extra ones too.
+    // Pro holds half a pool and no extra ones, so moving to it lowers both first.
     if (plan === 'pro') yield* lowerFirst(userId, 'pro', 0);
     yield* replaceItems(client, row.subscription_id, itemsFor(paddleConfig.prices, plan, 0));
   });

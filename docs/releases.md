@@ -577,7 +577,7 @@ Plans are sold through Paddle (`docs/security.md`, Billing). The same steps set 
 and the live account; only the keys differ, and the server picks the environment from the API
 key's prefix.
 
-1. In Paddle, create one product with three monthly USD prices: Pro ($10), Ultra ($30) and
+1. In Paddle, create one product with three monthly USD prices: Pro ($15), Ultra ($30) and
    Extra pool ($30, quantity; raise its maximum quantity to 99). Set each price's Tax to
    inclusive (`tax_mode: internal`): the website and the terms state prices with VAT and sales
    tax included, so the customer pays exactly the listed price wherever they are.

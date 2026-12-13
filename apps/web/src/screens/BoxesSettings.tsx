@@ -51,8 +51,17 @@ import { useViewShown } from '../components/view-visibility';
 import { ariaBool } from '../lib/aria';
 import { rovingFocus } from '../lib/roving-focus';
 import { createSubmission, DONE, refused } from '../lib/submission';
-import { day, POOLS } from './BillingSettings';
-import { area, type Box, type Cell, inRackOrder, laidOut, type Placed, roomFor } from './box-rack';
+import { day, poolsText } from './BillingSettings';
+import {
+  area,
+  type Box,
+  type Cell,
+  inRackOrder,
+  laidOut,
+  narrowedToHalves,
+  type Placed,
+  roomFor,
+} from './box-rack';
 import ConnectionsSettings from './ConnectionsSettings';
 import SecretSettings, {
   ADD_ERROR,
@@ -122,8 +131,11 @@ const POOL_SHARE: Readonly<Record<BoxSize, string>> = {
   large: 'Two pools',
 };
 
-/** What the free place takes: a size, any size (an operator account), or a pool more. */
-type Room = BoxSize | 'any' | 'pool';
+/**
+ * What the free place takes: a size, any size (an operator account), a pool
+ * more, or, once Pro's half pool is full, the room Ultra adds.
+ */
+type Room = BoxSize | 'any' | 'pool' | 'ultra';
 
 interface RackLayout {
   readonly trays: readonly (Cell & { readonly added: boolean })[];
@@ -133,27 +145,33 @@ interface RackLayout {
 
 /**
  * The rack and the first free place in it for a new box. A full rack shows
- * the row a new box would add, ringed in the accent; an operator account's
+ * the row a new box would add, ringed in the accent, or on Pro, which buys no
+ * pools, the half beside its own, which Ultra adds; an operator account's
  * rack ends at its free place: the half beside a lone Small, else a row.
  */
-function rackLayout(pools: number | null, boxes: readonly Box[]): RackLayout {
-  const capacityFor = (halves: number): number => pools ?? Math.floor(halves / 2) + 1;
+function rackLayout(pools: number | null, boxes: readonly Box[], buysPools: boolean): RackLayout {
+  const halves = pools === null ? null : Math.round(2 * pools);
+  const capacityFor = (filled: number): number =>
+    halves === null ? Math.floor(filled / 2) + 1 : Math.ceil(halves / 2);
   const { plates, trays, filled } = laidOut(inRackOrder(boxes), capacityFor);
   const capacity = capacityFor(filled);
-  const recesses = trays.map((tray) => ({ ...tray, added: false }));
-  const free = 2 * capacity - filled;
+  const recesses = narrowedToHalves(trays, halves).map((tray) => ({ ...tray, added: false }));
+  const free = (halves ?? 2 * capacity) - filled;
+  const col = filled % 2;
+  const next = { row: Math.floor(filled / 2), col, rows: 1, cols: col === 1 || free === 1 ? 1 : 2 };
   if (free > 0) {
-    const col = filled % 2;
     return {
       trays: recesses,
       plates,
-      free: {
-        row: Math.floor(filled / 2),
-        col,
-        rows: 1,
-        cols: col === 1 ? 1 : 2,
-        room: pools === null ? 'any' : roomFor(free),
-      },
+      free: { ...next, room: halves === null ? 'any' : roomFor(free) },
+    };
+  }
+  if (!buysPools) {
+    const beside = { ...next, cols: col === 1 ? 1 : 2 };
+    return {
+      trays: [...recesses, { ...beside, added: true }],
+      plates,
+      free: { ...beside, room: 'ultra' },
     };
   }
   const row = Math.max(capacity, Math.ceil(filled / 2));
@@ -342,6 +360,7 @@ const BoxesView: Component<{
         <h2 class="eyebrow px-[2px]">Boxes</h2>
         <Rack
           pools={props.view.pools}
+          buysPools={props.view.plan === 'ultra'}
           ends={props.view.cancelAt}
           boxes={ordered()}
           openId={openId()}
@@ -439,6 +458,8 @@ const Standing: Component<{ readonly view: BillingResponse; onOpenBilling(): voi
  */
 const Rack: Component<{
   readonly pools: BillingResponse['pools'];
+  /** The plan buys pools beyond its own: Ultra. */
+  readonly buysPools: boolean;
   /** When the plan ends, taking the boxes and their snapshots with it. */
   readonly ends: number | null;
   readonly boxes: readonly Box[];
@@ -449,7 +470,7 @@ const Rack: Component<{
   onCreate(): void;
 }> = (props) => {
   const steel = createSteel(() => ({ material: 'titanium', radius: 16 }));
-  const layout = createMemo(() => rackLayout(props.pools.total, props.boxes));
+  const layout = createMemo(() => rackLayout(props.pools.total, props.boxes, props.buysPools));
   const running = () => props.boxes.filter((box) => box.status === 'online').length;
   const roving = rovingFocus({ axis: 'grid', items: ITEM });
   let grid: HTMLDivElement | undefined;
@@ -470,11 +491,7 @@ const Rack: Component<{
       <div class="flex items-baseline justify-between px-[6px] pb-[8px] font-mono text-[11px] tabular-nums steel-meta">
         <span>
           <Show when={props.pools.total} keyed fallback="No pool limit">
-            {(total) => (
-              <>
-                {POOLS.format(props.pools.used)} of {total} {total === 1 ? 'pool' : 'pools'}
-              </>
-            )}
+            {(total) => poolsText(props.pools.used, total)}
           </Show>
         </span>
         <span>
@@ -624,6 +641,8 @@ const FreeSlot: Component<{
         return 'Any size';
       case 'pool':
         return `Adds a pool · $${MONTHLY_USD.pool} a month`;
+      case 'ultra':
+        return 'More room on Ultra';
       case 'large':
         return 'Fits any size';
       case 'standard':
@@ -1090,7 +1109,7 @@ const Teaser: Component<{ onOpenBilling(): void }> = (props) => {
             class="m-0 grid place-items-center text-[12.5px] steel-meta"
             style={area({ row: 0, col: 0, rows: 1, cols: 2 })}
           >
-            Room for a Standard box or two Small ones
+            Half for a Small box on Pro, all of it on Ultra
           </p>
         </div>
       </div>
@@ -1098,14 +1117,15 @@ const Teaser: Component<{ onOpenBilling(): void }> = (props) => {
         <div class="pref-row">
           <div class="min-w-0 flex-1">
             <p class="pref-name">
-              Boxes come with Ultra
+              Boxes come with Pro and Ultra
               <span class="ml-[6px] font-mono text-[12px] font-normal tabular-nums text-meta">
-                ${MONTHLY_USD.ultra} a month
+                from ${MONTHLY_USD.pro} a month
               </span>
             </p>
             <p class="pref-sub">
               Sandboxes of ours that join your machines and run Claude Code and Codex on your own
-              plans. Ultra also links {PLAN_MACHINES.ultra} machines.
+              plans. Pro holds one Small box and links {PLAN_MACHINES.pro} machines; Ultra holds a
+              Standard box or two Small ones and links {PLAN_MACHINES.ultra}.
             </p>
           </div>
           <button
@@ -1113,7 +1133,7 @@ const Teaser: Component<{ onOpenBilling(): void }> = (props) => {
             class="btn-secondary shrink-0"
             onClick={() => props.onOpenBilling()}
           >
-            See Ultra
+            See plans
           </button>
         </div>
       </div>

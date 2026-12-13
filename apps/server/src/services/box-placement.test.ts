@@ -139,6 +139,21 @@ test("a box takes room in its account's pools, and one that does not fit is neve
   ).toBe(true);
 });
 
+test("Pro's half pool takes one Small box and nothing more, whatever its extra pools say", async () => {
+  await db.updateTable('subscriptions').set({ plan: 'pro', extra_pools: 3 }).execute();
+  const boxHost = host(['host-a'], []);
+  const standard = await place(
+    { ...BOX, boxId: 'standard-1', size: 'standard', snapshot: null },
+    boxHost,
+  );
+  expect(Result.isFailure(standard) && standard.failure instanceof BoxPoolsError).toBe(true);
+  expect(Result.isSuccess(await place({ ...BOX, boxId: 'small-1', snapshot: null }, boxHost))).toBe(
+    true,
+  );
+  const second = await place({ ...BOX, boxId: 'small-2', snapshot: null }, boxHost);
+  expect(Result.isFailure(second) && second.failure instanceof BoxPoolsError).toBe(true);
+});
+
 test("the hosts offered are the open ones, or a snapshot's own host even once closed", async () => {
   const links = (snapshotHost: string | null, open: readonly string[]) =>
     Effect.runPromise(

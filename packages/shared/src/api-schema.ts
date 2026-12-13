@@ -334,8 +334,18 @@ export const PLAN_MACHINES: Readonly<Record<BillingPlan, number>> = {
   ultra: 25,
 };
 
-/** Each plan's price, and an extra pool's, in US dollars a month. */
-export const MONTHLY_USD = { pro: 10, ultra: 30, pool: 30 } as const;
+/**
+ * Half pools each plan includes, the unit box room is counted in: Pro's is
+ * one Small box, Ultra's a whole pool. Extra pools are Ultra's alone.
+ */
+export const PLAN_HALF_POOLS: Readonly<Record<BillingPlan, number>> = {
+  free: 0,
+  pro: 1,
+  ultra: 2,
+};
+
+/** Each plan's price, and an extra pool's, in US dollars a month: $15 a half pool, $30 a pool. */
+export const MONTHLY_USD = { pro: 15, ultra: 30, pool: 30 } as const;
 
 /** Pools Ultra adds beyond the one it includes, at most. */
 export const MAX_EXTRA_POOLS = 99;
@@ -372,10 +382,10 @@ export const BillingResponse = Type.Object(
     /** The subscription's status, or `null` for an account that never had one. */
     status: Type.Union([SubscriptionStatus, Type.Null()]),
     extraPools: Type.Integer({ minimum: 0, maximum: MAX_EXTRA_POOLS }),
-    /** Pools held and used, in pools: a Small box uses half of one. */
+    /** Pools held and used, in pools: a Small box uses half of one, and Pro holds half of one. */
     pools: Type.Object(
       {
-        total: Type.Union([Type.Integer({ minimum: 0 }), Type.Null()]),
+        total: Type.Union([Type.Number({ minimum: 0 }), Type.Null()]),
         used: Type.Number({ minimum: 0 }),
       },
       { additionalProperties: false },
@@ -558,9 +568,9 @@ export const BoxCreatedResponse = Type.Object(
 
 export type BoxCreatedResponse = Static<typeof BoxCreatedResponse>;
 
-/** Snapshots one pool includes: a count and the bytes their stored streams may sum to. */
-export const SNAPSHOTS_PER_POOL = 5;
-export const SNAPSHOT_BYTES_PER_POOL = 50_000_000_000;
+/** Snapshots one half pool includes: a count and the bytes their stored streams may sum to. */
+export const SNAPSHOTS_PER_HALF_POOL = 3;
+export const SNAPSHOT_BYTES_PER_HALF_POOL = 25_000_000_000;
 
 /** A snapshot id, minted by the server as the box host's instance name requires. */
 export const SNAPSHOT_ID_PATTERN = '^[a-z0-9]{8,40}$';

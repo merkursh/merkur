@@ -1,6 +1,7 @@
 import {
   BOX_SIZE_HALF_POOLS,
   type BoxSize,
+  PLAN_HALF_POOLS,
   PLAN_MACHINES,
   REFUND_WINDOW_MS,
 } from '@merkur/shared/api-schema';
@@ -49,12 +50,23 @@ export function machineLimitSql(userId: Account) {
     ELSE ${PLAN_MACHINES.free} END)`;
 }
 
-/** Half pools the account holds: Ultra's one, plus its extra pools, while it is paid. */
+/** Half pools a plan named by `plan` includes (`PLAN_HALF_POOLS`), as SQL. */
+function planHalvesSql(plan: Expression<string>) {
+  return sql<number>`(CASE ${plan}
+    WHEN 'ultra' THEN ${PLAN_HALF_POOLS.ultra}
+    WHEN 'pro' THEN ${PLAN_HALF_POOLS.pro}
+    ELSE ${PLAN_HALF_POOLS.free} END)`;
+}
+
+/**
+ * Half pools the account holds while it is paid: its plan's (Pro's half
+ * pool, Ultra's whole one), plus Ultra's extra pools.
+ */
 export function poolHalvesSql(userId: Account) {
-  return sql<number>`coalesce((SELECT 2 * (1 + own_pools.extra_pools)
+  return sql<number>`coalesce((SELECT ${planHalvesSql(sql.ref('own_pools.plan'))}
+      + (CASE own_pools.plan WHEN 'ultra' THEN 2 * own_pools.extra_pools ELSE 0 END)
     FROM subscriptions AS own_pools
-    WHERE own_pools.user_id = ${userId} AND own_pools.plan = 'ultra'
-      AND own_pools.status = 'active'), 0)`;
+    WHERE own_pools.user_id = ${userId} AND own_pools.status = 'active'), 0)`;
 }
 
 /** Half pools the account's boxes take, those being created included. */
@@ -66,22 +78,19 @@ export function usedHalvesSql(userId: Account) {
     FROM boxes AS own_box WHERE own_box.user_id = ${userId}), 0)`;
 }
 
-/** Half pools an Ultra first payment bought: the one pool Ultra includes. */
-export const FIRST_PAYMENT_HALVES = 2;
-
 /**
  * `pool_use` of the subscription row a statement is on, brought up to `now`:
- * what of the first payment's pool its account's boxes hold, times how long
+ * what of the room the first payment bought (its plan's half pools, never
+ * the extra pools bought later) its account's boxes hold, times how long
  * they have held it since `pool_use_at`, counted inside the refund window
- * only. A Pro first payment bought no pool and counts none; neither does a
- * row Paddle has not yet reported a first payment for.
+ * only. A row Paddle has not yet reported a first payment for counts none.
  */
 export function poolUseSql(now: number) {
-  return sql<number>`(subscriptions.pool_use + coalesce(CASE subscriptions.first_plan
-    WHEN 'ultra' THEN min(${FIRST_PAYMENT_HALVES}, ${usedHalvesSql(sql.ref('subscriptions.user_id'))})
+  return sql<number>`(subscriptions.pool_use + coalesce(
+    min(${planHalvesSql(sql.ref('subscriptions.first_plan'))},
+      ${usedHalvesSql(sql.ref('subscriptions.user_id'))})
       * max(0, min(${now}, subscriptions.first_billed_at + ${REFUND_WINDOW_MS})
-        - max(subscriptions.pool_use_at, subscriptions.first_billed_at))
-    ELSE 0 END, 0))`;
+        - max(subscriptions.pool_use_at, subscriptions.first_billed_at)), 0))`;
 }
 
 /**
@@ -184,8 +193,8 @@ export function requireBoxesFit(
   });
 }
 
-/** The account's pools for its snapshot allowance; `null` is an operator account, unlimited. */
-export function accountPools(
+/** The account's half pools for its snapshot allowance; `null` is an operator account, unlimited. */
+export function accountPoolHalves(
   db: Kysely<DatabaseSchema>,
   userId: string,
 ): Effect.Effect<number | null, InfrastructureError> {
@@ -195,5 +204,5 @@ export function accountPools(
         .selectNoFrom([privilegedSql(userId).as('privileged'), poolHalvesSql(userId).as('halves')])
         .executeTakeFirstOrThrow(),
     catch: infrastructureError('entitlement', 'read-pools'),
-  }).pipe(Effect.map((row) => (row.privileged ? null : Number(row.halves) / 2)));
+  }).pipe(Effect.map((row) => (row.privileged ? null : Number(row.halves))));
 }

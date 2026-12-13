@@ -80,8 +80,13 @@ describe('facts read from their sources', () => {
     for (const usd of [facts.usd.pro, facts.usd.ultra, facts.usd.pool])
       expect(usd).toBeGreaterThan(0);
     expect(facts.large.vcpus).toBe(2 * facts.standard.vcpus);
+    expect(facts.small.vcpus * 2).toBe(facts.standard.vcpus);
     expect(facts.refundDays).toBeGreaterThan(0);
-    expect(facts.snapshots.gigabytes).toBeGreaterThan(0);
+    // Pro's room is half a pool: half Ultra's price, half its snapshots.
+    expect(facts.usd.pro * 2).toBe(facts.usd.ultra);
+    expect(facts.snapshots.pro.gigabytes).toBeGreaterThan(0);
+    expect(facts.snapshots.pro.count * 2).toBe(facts.snapshots.ultra.count);
+    expect(facts.snapshots.pro.gigabytes * 2).toBe(facts.snapshots.ultra.gigabytes);
     expect(() => readPlanFacts('export const PLAN_MACHINES = {}')).toThrow('PLAN_MACHINES');
   });
 

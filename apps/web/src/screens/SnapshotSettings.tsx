@@ -75,7 +75,7 @@ export function saveAnswer(outcome: SaveOutcome) {
 
 type Allowance = ReturnType<BoxSnapshots['list']>['allowance'];
 
-/** Snapshots kept against what the pools allow: `2 of 5 · 18.4 GB of 50 GB`. */
+/** Snapshots kept against what the pools allow: `2 of 6 · 18.4 GB of 50 GB`. */
 export function allowanceText(allowance: Allowance): string {
   if (allowance.count === null || allowance.bytes === null) return `${allowance.usedCount} kept`;
   return `${allowance.usedCount} of ${allowance.count} · ${formatGigabytes(allowance.usedBytes)} of ${formatGigabytes(allowance.bytes)}`;

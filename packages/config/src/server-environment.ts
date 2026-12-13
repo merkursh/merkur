@@ -281,7 +281,7 @@ export const serverEnvironment = {
     required: false,
     secret: false,
     requirement: 'With billing',
-    notes: 'Paddle price id (`pri_…`) of Pro, $10 a month.',
+    notes: 'Paddle price id (`pri_…`) of Pro, $15 a month with half a box pool.',
     example: '',
   },
   PADDLE_PRICE_ULTRA: {
