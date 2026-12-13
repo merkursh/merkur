@@ -41,14 +41,14 @@ pub async fn exec(
     } else {
         None
     };
-    let request = Request {
-        link: options.link,
-        ask: Ask::Exec(Run {
+    let request = Request::new(
+        options.link,
+        Ask::Exec(Run {
             machine: machine.clone(),
             command,
             terminal: size,
         }),
-    };
+    );
     let (first, replies, write) = agent::ask(&directory, &options, &request).await?;
     match first {
         Reply::Running => {}

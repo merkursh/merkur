@@ -35,6 +35,7 @@ use tokio::net::{TcpListener, TcpStream, UnixListener, UnixStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 
 use crate::account_store::{self, Store};
+use crate::release::own_release;
 
 mod admit;
 mod ports;
@@ -47,6 +48,8 @@ const START_LOCK: &str = "agent.start";
 const LOG: &str = "agent.log";
 /// Wire fact: what the agent prints once its socket answers.
 const READY_LINE: &str = "ready";
+const CONVERGED: &str = "Merkur on this computer was updated to the server's release; run the \
+    command again";
 /// Resource bound: one request line.
 const REQUEST_MAX_BYTES: u64 = 4096;
 /// Resource bound: the bytes one machine's flows retain until the daemon acknowledges them, and
@@ -77,8 +80,21 @@ pub struct Link {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Request {
-    pub(crate) link: Link,
-    pub(crate) ask: Ask,
+    /// The sending command's release: an agent of another release stops, so the command starts
+    /// one of its own (`connect`).
+    release: String,
+    link: Link,
+    ask: Ask,
+}
+
+impl Request {
+    pub(crate) fn new(link: Link, ask: Ask) -> Self {
+        Self {
+            release: own_release().to_owned(),
+            link,
+            ask,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -196,6 +212,7 @@ pub async fn serve(options: Options) -> io::Result<u8> {
         link: options.link,
         machines: Mutex::default(),
         ports: Arc::new(ports::Shared::new()),
+        converged: tokio::sync::OnceCell::new(),
     });
     announce_ready()?;
     drop(start);
@@ -216,10 +233,7 @@ pub async fn serve(options: Options) -> io::Result<u8> {
 pub async fn forward(options: Options, forward: Forward) -> io::Result<u8> {
     let directory = account_store::prepare(&options.state_directory)?;
     let (machine, port) = (forward.machine.clone(), forward.remote_port);
-    let request = Request {
-        link: options.link,
-        ask: Ask::Forward(forward),
-    };
+    let request = Request::new(options.link, Ask::Forward(forward));
     // The forward lasts while this command's end stays open: dropping the write half ends it.
     let (first, mut replies, _open) = ask(&directory, &options, &request).await?;
     match first {
@@ -252,10 +266,7 @@ pub async fn forward(options: Options, forward: Forward) -> io::Result<u8> {
 /// Shows the box listeners the agent serves, and again at each change, until Ctrl-C.
 pub async fn ports(options: Options) -> io::Result<u8> {
     let directory = account_store::prepare(&options.state_directory)?;
-    let request = Request {
-        link: options.link,
-        ask: Ask::Ports,
-    };
+    let request = Request::new(options.link, Ask::Ports);
     let (first, mut replies, _open) = ask(&directory, &options, &request).await?;
     let mut next = first;
     loop {
@@ -304,14 +315,14 @@ pub async fn stop(directory: &Path) -> io::Result<()> {
         return Ok(());
     };
     let (read, mut write) = stream.into_split();
-    let request = Request {
-        // Stopping takes no link: any agent stops.
-        link: Link {
+    // Stopping takes no link, and an agent of any release stops.
+    let request = Request::new(
+        Link {
             edge_port: None,
             relay_only: false,
         },
-        ask: Ask::Stop,
-    };
+        Ask::Stop,
+    );
     write.write_all(&request_line(&request)?).await?;
     let mut replies = BufReader::new(read).lines();
     match reply(&mut replies).await {
@@ -425,6 +436,9 @@ struct Agent {
     machines: Mutex<HashMap<String, Machine>>,
     /// The boxes whose listeners it serves.
     ports: Arc<ports::Shared>,
+    /// Set once the server was found on this agent's release: no session dials before
+    /// (docs/releases.md, Convergence).
+    converged: tokio::sync::OnceCell<()>,
 }
 
 /// A command's connection to the agent as an exec flow's local end: it reads the command's
@@ -513,13 +527,16 @@ impl Agent {
         if let Ask::Stop = request.ask {
             return self.exit(&mut write).await;
         }
-        if !self.serves_the_store().await? {
+        if request.release != own_release() || !self.serves_the_store().await? {
             return self.exit(&mut write).await;
         }
         if request.link != self.link {
             let refusal = "the agent reaches machines another way; stop it with \
                 `merkur-tui agent stop` and run the command again";
             return send(&mut write, &Reply::Error(refusal.to_owned())).await;
+        }
+        if let Err(refusal) = self.converge(Some(&mut write)).await {
+            return send(&mut write, &Reply::Error(refusal)).await;
         }
         match request.ask {
             Ask::Forward(forward) => self.forward(forward, read, &mut write).await,
@@ -653,8 +670,15 @@ impl Agent {
     /// Says the agent stopped and exits, which ends every tunnel session and closes every
     /// forwarded connection.
     async fn exit(&self, reply: &mut OwnedWriteHalf) -> io::Result<()> {
-        // The socket and the instance lock go first: a command told of the stop starts a
-        // replacement at once, and it must find neither.
+        self.leave()?;
+        // The command learns of the stop from the closed socket as well.
+        let _told = send(reply, &Reply::Stopped).await;
+        std::process::exit(0);
+    }
+
+    /// Gives up the socket and the instance lock: a command told of the stop starts a
+    /// replacement at once, and it must find neither.
+    fn leave(&self) -> io::Result<()> {
         match std::fs::remove_file(self.directory.join(SOCKET)) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -666,8 +690,50 @@ impl Agent {
                 .unwrap_or_else(PoisonError::into_inner)
                 .take(),
         );
-        // The command learns of the stop from the closed socket as well.
-        let _told = send(reply, &Reply::Stopped).await;
+        Ok(())
+    }
+
+    /// Waits for the server's release to be found this agent's own, asking once for every
+    /// request that waits. A server on another release has the install converge with
+    /// `merkur update`, and the agent exits, telling `reply` when there is one: the next command
+    /// runs the converged client, which starts an agent of its own.
+    async fn converge(&self, reply: Option<&mut OwnedWriteHalf>) -> Result<(), String> {
+        self.converged
+            .get_or_try_init(|| async {
+                match crate::release::converged_client(&self.account).await {
+                    Ok(None) => Ok(()),
+                    Ok(Some(_successor)) => {
+                        if let Some(reply) = reply {
+                            let _told = send(reply, &Reply::Error(CONVERGED.to_owned())).await;
+                        }
+                        self.converged_exit()
+                    }
+                    Err(error) => Err(error.to_string()),
+                }
+            })
+            .await
+            .map(|&()| ())
+    }
+
+    /// Asks the server's release again, as its device stream comes back: a server deploying a
+    /// release ends the stream.
+    async fn reconverge(&self) -> Result<(), String> {
+        match crate::release::converged_client(&self.account).await {
+            Ok(None) => {
+                let _set = self.converged.set(());
+                Ok(())
+            }
+            Ok(Some(_successor)) => self.converged_exit(),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    /// Exits once the install converged on the server's release.
+    fn converged_exit(&self) -> ! {
+        if let Err(error) = self.leave() {
+            eprintln!("merkur agent: {error}");
+        }
+        eprintln!("merkur agent: {CONVERGED}");
         std::process::exit(0);
     }
 

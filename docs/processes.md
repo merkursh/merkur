@@ -307,7 +307,8 @@ long as its command's connection, listening on 127.0.0.1 and ::1 on one port, wi
 delegation's flow bound of open connections per machine; an `exec` hands its command's connection
 to an exec flow once the command runs, so that connection carries the exec stream, which
 `merkur-tui exec` relays to and from its own standard streams. `merkur-tui ssh-proxy <host>`,
-the `ProxyCommand` of the `Host *.merkur` block `merkur ssh --setup` writes, hands its connection
+the `ProxyCommand` of the `Host *.merkur` block `merkur ssh --setup` writes, which names an
+install's `current/merkur-tui` so it outlasts the update that prunes the release it ran from, hands its connection
 to an SSH flow the same way and copies its standard streams to and from it. `merkur-tui ssh` is the same
 command for git and rsync: it reads the command line they give `ssh`, taking only the options they
 pass and refusing any other by name, sends the variables `SendEnv` names as assignments ahead of
@@ -317,9 +318,14 @@ the command gone, aborts the flow, which kills the machine's command; the comman
 end is its input's end. A request names the edge options its
 command was given, and an agent started with others refuses it. The agent exits on
 `merkur-tui agent stop`, which `logout` sends before signing out, and at the first request after
-the store stops naming its delegation, removing its socket and releasing its instance lock before
-it replies, so the command's next connection starts a replacement; `login` stops a leftover agent
-too. Its sessions and forwarded connections end with it. The agent keeps the environment of the
+the store stops naming its delegation or from a command of another release, removing its socket and
+releasing its instance lock before it replies, so the command's next connection starts a
+replacement; `login` stops a leftover agent too. It runs exactly its server's release
+([releases](releases.md), Convergence): no request dials a session, and no box session opens,
+before the server's release is found its own, asked once at its first request and again each time
+its device stream comes back, as it does after a deploy. On another release it has the install
+converge with `merkur update`, tells the waiting command to run again, and exits. Its sessions and
+forwarded connections end with it. The agent keeps the environment of the
 command that started it.
 
 The agent also follows the account's machines on the device stream, reconnecting on its schedule,

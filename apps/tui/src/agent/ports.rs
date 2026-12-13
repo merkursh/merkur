@@ -140,6 +140,19 @@ pub(super) async fn follow(agent: Arc<Agent>) {
     let mut list = List::default();
     let mut failures = 0u32;
     loop {
+        // No box session dials before the server is found on the agent's release, and a stream
+        // that ended may have ended for a deploy of another.
+        let converged = if failures == 0 {
+            agent.converge(None).await
+        } else {
+            agent.reconverge().await
+        };
+        if let Err(error) = converged {
+            eprintln!("merkur agent: {error}");
+            failures = failures.saturating_add(1);
+            crate::workspace::reconnect(failures).await;
+            continue;
+        }
         match agent
             .account
             .devices(&agent.credentials, list.cursor.as_ref())

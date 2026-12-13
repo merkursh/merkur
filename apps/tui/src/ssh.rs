@@ -203,10 +203,7 @@ pub async fn proxy(options: crate::agent::Options, host: String) -> std::io::Res
 
     use crate::agent::{Ask, Reply, Request};
     let directory = crate::account_store::prepare(&options.state_directory)?;
-    let request = Request {
-        link: options.link,
-        ask: Ask::Ssh { host },
-    };
+    let request = Request::new(options.link, Ask::Ssh { host });
     let (first, replies, mut write) = crate::agent::ask(&directory, &options, &request).await?;
     match first {
         Reply::Running => {}
@@ -332,7 +329,7 @@ pub fn setup(options: &[String]) -> std::io::Result<std::path::PathBuf> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(error) => return Err(error),
     };
-    let block = stanza(&std::env::current_exe()?, options);
+    let block = stanza(&crate::release::lasting_executable()?, options);
     let written = directory.join(format!(".config.merkur-{}", std::process::id()));
     // One left by an earlier run of this process id is this program's own.
     match std::fs::remove_file(&written) {

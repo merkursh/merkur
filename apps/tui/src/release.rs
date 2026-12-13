@@ -6,7 +6,7 @@
 
 use std::io;
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use merkur_client_native::account::Account;
 
@@ -43,11 +43,7 @@ pub async fn converged_client(account: &Account) -> io::Result<Option<PathBuf>> 
     let version_directory = executable
         .parent()
         .ok_or_else(|| io::Error::other("the client has no install directory"))?;
-    let install_root = version_directory
-        .parent()
-        .filter(|versions| versions.file_name().is_some_and(|name| name == "versions"))
-        .and_then(|versions| versions.parent())
-        .ok_or_else(|| outdated(own, &release))?;
+    let install_root = install_root(&executable).ok_or_else(|| outdated(own, &release))?;
     let updated = tokio::process::Command::new(version_directory.join("merkur"))
         .arg("update")
         .status()
@@ -66,6 +62,32 @@ pub async fn converged_client(account: &Account) -> io::Result<Option<PathBuf>> 
     Ok(Some(successor))
 }
 
+/// The install a client at `executable`, its canonical path, belongs to: the directory holding
+/// `versions/<release>/`; `None` for a client built from source.
+fn install_root(executable: &Path) -> Option<&Path> {
+    executable
+        .parent()?
+        .parent()
+        .filter(|versions| versions.file_name().is_some_and(|name| name == "versions"))?
+        .parent()
+}
+
+/// The path that runs this client across updates, for what outlives the process, such as
+/// `~/.ssh/config`'s `ProxyCommand`: an install's `current/merkur-tui`, which each update points
+/// at the release it installs before it removes the others, or this executable when it was built
+/// from source.
+pub fn lasting_executable() -> io::Result<PathBuf> {
+    let executable = std::env::current_exe()?.canonicalize()?;
+    Ok(lasting(&executable))
+}
+
+fn lasting(executable: &Path) -> PathBuf {
+    match install_root(executable) {
+        Some(root) => root.join("current").join("merkur-tui"),
+        None => executable.to_path_buf(),
+    }
+}
+
 /// Replaces this process with `successor`, keeping the arguments. Returns only on failure.
 pub fn replace(successor: &PathBuf) -> io::Error {
     std::process::Command::new(successor)
@@ -77,4 +99,25 @@ fn outdated(own: &str, release: &str) -> io::Error {
     io::Error::other(format!(
         "this client is {own} and the server runs {release}; run `merkur update`"
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::lasting;
+
+    #[test]
+    fn an_installed_client_lasts_at_its_install_s_current_release() {
+        assert_eq!(
+            lasting(Path::new("/home/dana/.merkur/versions/v0.104.0/merkur-tui")),
+            Path::new("/home/dana/.merkur/current/merkur-tui")
+        );
+    }
+
+    #[test]
+    fn a_client_built_from_source_lasts_where_it_is() {
+        let built = Path::new("/src/merkur/apps/daemon/dist/merkur-tui");
+        assert_eq!(lasting(built), built);
+    }
 }
