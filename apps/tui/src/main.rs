@@ -265,7 +265,9 @@ fn agent_command(command: &str, rest: &[String]) -> ExitCode {
         let (Some(options), [host]) = (parse_agent(&agent), rest) else {
             return usage();
         };
-        let code = runtime()
+        // Held, never dropped, as for exec.
+        let runtime = runtime();
+        let code = runtime
             .block_on(merkur_tui::ssh::proxy(options, host.clone()))
             .unwrap_or_else(|error| {
                 eprintln!("merkur: {error}");
@@ -311,9 +313,11 @@ fn agent_command(command: &str, rest: &[String]) -> ExitCode {
                 return ExitCode::from(255);
             }
         };
-        let code = match runtime().block_on(merkur_tui::exec::exec(
-            options, machine, words, terminal,
-        )) {
+        // Held, never dropped: dropping a runtime waits for its reader of standard input, which
+        // blocks until a key or the input's end, and `exit` runs no destructor.
+        let runtime = runtime();
+        let code = match runtime.block_on(merkur_tui::exec::exec(options, machine, words, terminal))
+        {
             Ok(code) => code,
             Err(error) => {
                 eprintln!("merkur: {error}");

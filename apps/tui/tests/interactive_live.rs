@@ -643,6 +643,7 @@ fn exec_reports_streams_and_status(binary: &str, directory: &str, machine: &str)
     );
     let (output, _) = exec(&["kill -9 $$"], b"");
     assert_eq!(output.status.code(), Some(137), "{output:?}");
+    client_ends_with_its_command(binary, directory, machine);
     command_ends_with_its_client(binary, directory, machine);
     git_through_the_ssh_front_end(binary, directory, machine);
     openssh_through_the_proxy(binary, directory, machine);
@@ -789,6 +790,45 @@ fn git_through_the_ssh_front_end(binary: &str, directory: &str, machine: &str) {
         "{}",
         json!({ "benchmark": "tunnel-git-clone", "ms": cloned.as_millis() })
     );
+}
+
+/// `merkur-tui exec` ends with its command's status while its own input is still open, as a
+/// terminal's is: the command's end is the client's, as it is `ssh`'s.
+fn client_ends_with_its_command(binary: &str, directory: &str, machine: &str) {
+    let mut client = Command::new(binary)
+        .args(["exec", "--state-dir", directory])
+        .args(edge_flags())
+        .args([machine, "printf done; exit 5"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .expect("exec starts");
+    // Held open, never written, until the client has ended.
+    let input = client.stdin.take();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let status = loop {
+        if let Some(status) = client.try_wait().expect("the client is waited for") {
+            break status;
+        }
+        let late = Instant::now() >= deadline;
+        if late {
+            let _killed = client.kill();
+        }
+        assert!(
+            !late,
+            "exec outlived its command while its input stayed open"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    drop(input);
+    let mut printed = String::new();
+    std::io::Read::read_to_string(
+        &mut client.stdout.take().expect("exec output"),
+        &mut printed,
+    )
+    .expect("exec output reads");
+    assert_eq!((printed.as_str(), status.code()), ("done", Some(5)));
 }
 
 /// A killed `merkur-tui exec` takes its command with it: the machine (this one, in the harness)
