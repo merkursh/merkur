@@ -876,7 +876,10 @@ and reason `incarnation-announced`. A failed announcement is retried with the ne
 admission. An account that may not use the service (`docs/security.md`, Billing, Access) is sent
 `relay: null` instead of the tickets and edges, and the daemon hands the dataplane an empty
 admission, which withdraws the attach ticket and every edge, so the dataplane opens no edge
-connection until a later `lease` brings a relay back.
+connection until a later `lease` brings a relay back. A tunnel already spliced is restated under
+each lease's ticket (`edge_tunnel::spawn_ticket_restater`), and the edge closes one whose newest
+ticket expired with `0x4d06` (`ticket-expired`), so it ends within one ticket lifetime of the
+last lease that carried a relay.
 
 ## Direct-Path Candidates
 

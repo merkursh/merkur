@@ -21,7 +21,9 @@ import { type InfrastructureError, infrastructureError } from './errors';
  * subscription entitles while Paddle reports it `active` or `past_due`: a
  * failed renewal keeps the plan's machines through Paddle's retries. Without
  * one, an account is on its trial for `TRIAL_MS` from its creation, and on
- * nothing after; on a server that sells no plan (no Paddle configured) the
+ * nothing after; an account whose mailbox already had a trial
+ * (`users.trial_spent`, `trial_mailboxes`) has none. On a server that sells
+ * no plan (no Paddle configured) the
  * trial never ends (`TrialMoment`). Its pools are held only while it is `active`: an unpaid
  * renewal stops the boxes (`billing-lapse.ts`) until Paddle collects, and
  * deletes nothing. Pools are counted in quarter pools, the size of a Mini
@@ -49,11 +51,20 @@ export function trialMoment(sellsPlans: boolean, now: number): TrialMoment {
   return sellsPlans ? now : null;
 }
 
-/** Whether the account is inside its trial at `at`. */
+/**
+ * When an account's trial ends: `TRIAL_MS` after its creation, or at it for an
+ * account whose mailbox already had a trial (`users.trial_spent`).
+ */
+export function trialEndsAt(createdAt: number, trialSpent: number): number {
+  return trialSpent === 0 ? createdAt + TRIAL_MS : createdAt;
+}
+
+/** Whether the account is inside its trial at `at`, as `trialEndsAt` reads it. */
 function trialSql(userId: Account, at: TrialMoment) {
   if (at === null) return sql<boolean>`1`;
   return sql<boolean>`EXISTS (SELECT 1 FROM users AS own_trial
-    WHERE own_trial.id = ${userId} AND own_trial.created_at + ${TRIAL_MS} > ${at})`;
+    WHERE own_trial.id = ${userId} AND own_trial.trial_spent = 0
+      AND own_trial.created_at + ${TRIAL_MS} > ${at})`;
 }
 
 /** Whether the account holds a subscription that entitles. */

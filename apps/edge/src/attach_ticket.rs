@@ -11,7 +11,8 @@
 //! - A **daemon** ticket binds a daemon id and expires. The server mints a fresh
 //!   one on every control-lease renewal, so a daemon that is unlinked, or that
 //!   lost its control connection, stops being able to attach within one
-//!   lifetime. It names no session: a daemon holds one ticket for every
+//!   lifetime, and a tunnel it holds, restated under each new ticket, ends
+//!   then too. It names no session: a daemon holds one ticket for every
 //!   session it serves.
 //! - A **browser** ticket binds one session and the daemon it was issued for, and
 //!   carries no expiry. It is useless on its own: the edge pairs a browser only

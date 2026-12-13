@@ -735,10 +735,8 @@ async fn edge_fixture() -> CarrierFixture {
         run_browser_side(conn, received_tx, browser_bytes).await;
         drop((lifecycle, routing, quote_send, quote_recv, server));
     });
-    let credential = crate::edge_tunnel::EdgeAdmission::for_test()
-        .current()
-        .expect("test credential");
-    let tunnel = EdgeTunnel::connect(&url, &[cert.cert_hash], "profile", EdgeLane::Interactive, &wtransport::quinn::ProbeGroup::new(), &credential)
+    let admission = crate::edge_tunnel::EdgeAdmission::for_test();
+    let tunnel = EdgeTunnel::connect(&url, &[cert.cert_hash], "profile", EdgeLane::Interactive, &wtransport::quinn::ProbeGroup::new(), &admission)
         .await
         .expect("edge tunnel");
     let tunnel = Arc::new(tunnel);

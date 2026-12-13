@@ -527,7 +527,7 @@ async fn accept_loop_with(
                 } else {
                     preface
                 };
-                let _preface_inbound = preface_inbound;
+                let mut preface_inbound = preface_inbound;
                 let mut candidate_budget = None;
                 let promoted = match &preface.attachment {
                     RoutingAttachment::Primary
@@ -600,7 +600,10 @@ async fn accept_loop_with(
                     "merkur.session.id" = %preface.session_id,
                     "merkur.peer.role" = ?preface.role,
                 );
-                run_spliced_session(
+                // A daemon tunnel is held to its tickets while it relays; a
+                // client's preface stream stays held unread.
+                let tunnel = (preface.role == Role::Daemon).then(|| preface.clone());
+                let spliced = run_spliced_session(
                     connection.clone(),
                     registry,
                     preface,
@@ -610,8 +613,19 @@ async fn accept_loop_with(
                     promoted,
                     candidate_budget,
                 )
-                .instrument(session_span)
-                .await;
+                .instrument(session_span);
+                tokio::pin!(spliced);
+                match (tunnel, preface_inbound.get_mut()) {
+                    (Some(tunnel), Some(recv)) => {
+                        tokio::select! {
+                            () = &mut spliced => {}
+                            () = standby::hold_tunnel(&connection, &tickets, &tunnel, tenant, recv) => {
+                                spliced.await;
+                            }
+                        }
+                    }
+                    _ => spliced.await,
+                }
             };
             tokio::pin!(session);
             let mut stopped = budget.clone();

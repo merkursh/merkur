@@ -687,6 +687,7 @@ MODULES = {
         "migrations/024_trial_and_extra_machines.ts": [
             "//apps/server:node_modules/kysely",
             ":package.json.module",
+            ":src/services/email-admission.ts.module",
             ":tsconfig.json.module",
         ],
         "package.json": [],
@@ -2665,10 +2666,10 @@ MODULES = {
         ],
         "src/services/rybbit-reporter.ts": [
             "//apps/server:node_modules/effect",
-            "//packages/shared:src/api-schema.ts.module",
             ":package.json.module",
             ":src/config.ts.module",
             ":src/logger.ts.module",
+            ":src/services/entitlement.ts.module",
             ":src/services/errors.ts.module",
             ":tsconfig.json.module",
         ],

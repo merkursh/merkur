@@ -56,7 +56,12 @@ import { queueBoxRemovals } from './box-removal';
 import { queueSnapshotRemovals, readAccountSnapshots } from './box-snapshot-service';
 import { heldSql, queueExportRemovals } from './data-hold';
 import { readAccountBoxes } from './device-service';
-import { isDisposableAddress, suspendedMailboxTaken } from './email-admission';
+import {
+  isDisposableAddress,
+  suspendedMailboxTaken,
+  trialClaimDay,
+  trialMailboxDigest,
+} from './email-admission';
 import { type InfrastructureError, infrastructureError } from './errors';
 import { type KeyService, type KeyServiceError, KeyServiceTag } from './key-service';
 import { createResendMailSender, type MailSender } from './mail-sender';
@@ -789,6 +794,18 @@ export function createAuthService(
             // rather than by matching the text of a driver's exception, which
             // differs between a local database and one reached over a
             // connection.
+            // One trial per mailbox, however many addresses reach it and however
+            // often its account is deleted: a mailbox already recorded signs up
+            // with its trial spent. Written in this transaction, so a refused
+            // sign-up records nothing.
+            const claimed = await trx
+              .insertInto('trial_mailboxes')
+              .values({
+                digest: trialMailboxDigest(flow.username),
+                claimed_at: trialClaimDay(now),
+              })
+              .onConflict((conflict) => conflict.column('digest').doNothing())
+              .executeTakeFirst();
             const inserted = await trx
               .insertInto('users')
               .values({
@@ -801,6 +818,7 @@ export function createAuthService(
                 root_envelope_nonce: material.rootEnvelope.nonce,
                 root_envelope_ciphertext: material.rootEnvelope.ciphertext,
                 created_at: now,
+                trial_spent: (claimed.numInsertedOrUpdatedRows ?? 0n) === 0n ? 1 : 0,
               })
               .onConflict((conflict) => conflict.column('username').doNothing())
               .executeTakeFirst();

@@ -66,6 +66,15 @@ export const enforceDataRetention = Effect.fn('DataRetention.enforce')(function*
         .executeTakeFirst(),
     catch: infrastructureError('data-retention', 'expire-refunds'),
   });
+  // A mailbox's trial digest bars a second trial for 24 months, then goes.
+  const trials = yield* Effect.tryPromise({
+    try: () =>
+      db
+        .deleteFrom('trial_mailboxes')
+        .where('claimed_at', '<=', monthsAgo(now, 24))
+        .executeTakeFirst(),
+    catch: infrastructureError('data-retention', 'expire-trials'),
+  });
   // Never infer a mailbox from a username. Only email sign-in verifies addresses.
   if (mail !== null) {
     const pending = yield* Effect.tryPromise({
@@ -166,6 +175,7 @@ export const enforceDataRetention = Effect.fn('DataRetention.enforce')(function*
   );
   yield* logWithLoggerEffect(logger, 'info', 'data_retention_enforced', {
     refunds: Number(refunds.numDeletedRows),
+    trials: Number(trials.numDeletedRows),
     ...expired,
   });
 });

@@ -164,9 +164,7 @@ async fn prove_isolation(lane: EdgeLane) {
     let data_url = format!("https://{proxy_addr}");
     let hashes = [cert.cert_hash];
     let probes = wtransport::quinn::ProbeGroup::new();
-    let credential = crate::edge_tunnel::EdgeAdmission::for_test()
-        .current()
-        .expect("test credential");
+    let admission = crate::edge_tunnel::EdgeAdmission::for_test();
     let (signaling, data) = tokio::join!(
         EdgeTunnel::connect(
             &signal_url,
@@ -174,9 +172,9 @@ async fn prove_isolation(lane: EdgeLane) {
             "test#signaling",
             EdgeLane::Signaling,
             &probes,
-            &credential,
+            &admission,
         ),
-        EdgeTunnel::connect(&data_url, &hashes, "test", lane, &probes, &credential),
+        EdgeTunnel::connect(&data_url, &hashes, "test", lane, &probes, &admission),
     );
     let signaling = Arc::new(signaling.expect("signaling connection"));
     let data = Arc::new(data.expect("data connection"));

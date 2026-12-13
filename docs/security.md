@@ -87,7 +87,10 @@ leaked deployment key would let its holder relay through the edge, and nothing m
 standby connections, held before any session, follow the same ticket. At most six exist per
 daemon, each holding a session task and never a splice slot. Each lasts only until its newest
 ticket expires, and a renewal must move that expiry later. A standby claimed as a session's
-tunnel passes every check a fresh tunnel's preface does. A daemon ticket names no edge, so any
+tunnel passes every check a fresh tunnel's preface does. A spliced tunnel is held the same way:
+the daemon restates its preface under each lease's ticket, and the edge closes the tunnel with
+`0x4d06` (`ticket-expired`) once its newest ticket expires, so a daemon whose lease stopped
+relays nothing past one ticket lifetime, whatever it does with the connection. A daemon ticket names no edge, so any
 edge the deployment runs admits it.
 
 Before its ticket verifies, a connection holds only a place in a separate pool of 1024 that is
@@ -1038,7 +1041,12 @@ while Paddle reports it `active` or `past_due`.
 - **Access.** An account may use the service while it holds an entitling subscription or is in
   its trial, the first seven days after `users.created_at` (`TRIAL_MS`), and links no more
   machines than its plan allows: three in the trial and on Pro, fifteen on Ultra, plus the
-  extra machines it pays for. An operator account (`privileged_at`) always may. A server without
+  extra machines it pays for. A mailbox has one trial: sign-up records a SHA-256 digest of its
+  `canonicalMailbox` in `trial_mailboxes` with the day it was claimed, which names no account,
+  outlives its deletion and expires after 24 months (an unkeyed digest: whoever holds the
+  database can test a guessed address against it), and an account whose mailbox is already recorded starts with its
+  trial spent (`users.trial_spent`), however its address is spelled. An operator account
+  (`privileged_at`) always may. A server without
   Paddle sells no plans, and there the trial never ends. A session request, resume, renewal and
   STUN credential each check access (`accessSql`) in the same read as the daemon's identity, and
   an account without it is refused with 402 `plan_required`, which the browser and the terminal
@@ -1047,9 +1055,10 @@ while Paddle reports it `active` or `past_due`.
   revoked once (`users.access_ended_at`, cleared when access returns): the revocation generation
   rises and each daemon evicts the account's live peers. The daemon control link gives such an
   account no relay: `registered` and every `lease` carry `relay: null`, so its daemons hold no
-  edge attach ticket and no STUN ticket, and each dataplane withdraws its edge admission. An edge
-  tunnel attached before that stays up until the revocation evicts its peer, since the expiry of
-  the ticket it attached with does not cut it.
+  edge attach ticket and no STUN ticket, and each dataplane withdraws its edge admission. The
+  edge holds every spliced daemon tunnel to its newest ticket, as it holds a standby, so a tunnel
+  attached before that closes within one ticket lifetime even if a modified daemon ignores the
+  revocation.
 - **Binding.** A subscription belongs to the account whose checkout created it, and to no other.
   The server opens every checkout itself (`POST /api/billing/checkout`) and records the
   transaction's id against the account; `subscription.created` and `transaction.completed` name that

@@ -7,6 +7,12 @@
 //! newest ticket expires, so a daemon that stops renewing its control lease
 //! stops holding anything here within one ticket lifetime. Its claim is the
 //! tunnel preface a fresh connection would have sent, verified the same way.
+//!
+//! A daemon tunnel is held to its tickets the same way once spliced
+//! ([`hold_tunnel`]): the daemon restates its preface under each lease's
+//! ticket, and the edge ends the tunnel when the newest one expires. Without
+//! that a daemon that ignored its revocation and its lease would relay for as
+//! long as its connection lived.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -14,7 +20,7 @@ use std::time::Duration;
 
 use merkur_edge_protocol::{
     Role, RoutingAttachment, RoutingPreface, STANDBY_EXPIRED_CLOSE_CODE,
-    STANDBY_EXPIRED_CLOSE_REASON,
+    STANDBY_EXPIRED_CLOSE_REASON, TICKET_EXPIRED_CLOSE_CODE, TICKET_EXPIRED_CLOSE_REASON,
 };
 use tracing::warn;
 use wtransport::VarInt;
@@ -146,5 +152,78 @@ pub(super) async fn hold(
             return None;
         }
         valid_until = renewed;
+    }
+}
+
+/// Holds a spliced daemon `tunnel` to its tickets: each later record on its
+/// preface stream must be the same preface (daemon, incarnation and session)
+/// under a ticket that verifies now for the same tenant and expires later.
+/// Returns once the tunnel's newest ticket expired, a record broke that rule,
+/// or the connection closed, having closed it in the first two cases.
+pub(super) async fn hold_tunnel(
+    connection: &wtransport::Connection,
+    tickets: &AttachTicketKey,
+    tunnel: &RoutingPreface,
+    tenant: Tenant,
+    recv: &mut wtransport::RecvStream,
+) {
+    let Some(mut valid_until) = daemon_ticket_valid_until(&tunnel.ticket) else {
+        connection.close(VarInt::from_u32(CLOSE_CODE), b"bad-ticket");
+        return;
+    };
+    loop {
+        let remaining = Duration::from_secs(valid_until.saturating_sub(unix_now_secs()));
+        let record = tokio::select! {
+            record = read_preface_record(recv) => record,
+            () = tokio::time::sleep(remaining) => {
+                metrics::record_handshake_failure("ticket_expired");
+                connection.close(
+                    VarInt::from_u32(TICKET_EXPIRED_CLOSE_CODE),
+                    TICKET_EXPIRED_CLOSE_REASON,
+                );
+                return;
+            }
+        };
+        let next = match record {
+            Ok(next) => next,
+            Err(_) if connection.quic_connection().close_reason().is_some() => return,
+            Err(error) => {
+                metrics::record_handshake_failure("tunnel_renewal");
+                warn!("edge: tunnel renewal ended: {error}");
+                connection.close(VarInt::from_u32(CLOSE_CODE), b"bad-tunnel");
+                return;
+            }
+        };
+        if next.role != Role::Daemon
+            || next.daemon_id != tunnel.daemon_id
+            || next.session_id != tunnel.session_id
+            || next.attachment != tunnel.attachment
+        {
+            metrics::record_handshake_failure("tunnel_renewal");
+            connection.close(VarInt::from_u32(CLOSE_CODE), b"bad-tunnel");
+            return;
+        }
+        let verified = tickets.verify(
+            next.role.into(),
+            &next.daemon_id,
+            &next.session_id,
+            &next.ticket,
+            unix_now_secs(),
+        );
+        if verified != Ok(tenant) {
+            metrics::record_handshake_failure("ticket");
+            connection.close(VarInt::from_u32(CLOSE_CODE), b"bad-ticket");
+            return;
+        }
+        // As a standby's: only a later expiry is a renewal, so the edge's
+        // verification work follows the lease cadence.
+        match daemon_ticket_valid_until(&next.ticket) {
+            Some(renewed) if renewed > valid_until => valid_until = renewed,
+            _ => {
+                metrics::record_handshake_failure("tunnel_renewal");
+                connection.close(VarInt::from_u32(CLOSE_CODE), b"bad-tunnel");
+                return;
+            }
+        }
     }
 }

@@ -1,13 +1,14 @@
 //! Daemon standbys against a real accept loop: a claim joins the splice as a
 //! fresh tunnel would, a claim for another daemon ends the standby, and a
-//! standby whose ticket lapses closes as expired.
+//! standby whose ticket lapses closes as expired. A spliced tunnel is held to
+//! its tickets the same way.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use merkur_edge_protocol::{
     PREFACE_VERSION, Role, RoutingAttachment, RoutingPreface, STANDBY_EXPIRED_CLOSE_CODE,
-    STANDBY_EXPIRED_CLOSE_REASON,
+    STANDBY_EXPIRED_CLOSE_REASON, TICKET_EXPIRED_CLOSE_CODE, TICKET_EXPIRED_CLOSE_REASON,
 };
 use wtransport::endpoint::endpoint_side::Client;
 use wtransport::error::ConnectionError;
@@ -219,5 +220,117 @@ async fn a_standby_whose_ticket_lapses_closes_as_expired() {
         wtransport::VarInt::from_u32(STANDBY_EXPIRED_CLOSE_CODE)
     );
     assert_eq!(close.reason(), STANDBY_EXPIRED_CLOSE_REASON);
+    edge.accept.abort();
+}
+
+/// A tunnel of `TEST_DAEMON_ID` for `session_id`, its ticket expiring at
+/// `expiry`, attached and answered by the edge; its preface stream open.
+async fn open_tunnel(
+    edge: &TestEdge,
+    session_id: &str,
+    expiry: u64,
+) -> (wtransport::Connection, SendStream, wtransport::RecvStream) {
+    let connection = edge
+        .client
+        .connect(&edge.url)
+        .await
+        .expect("tunnel connects");
+    let (mut send, mut control) = connection
+        .open_bi()
+        .await
+        .expect("open preface stream")
+        .await
+        .expect("establish preface stream");
+    send.write_all(&record(TEST_DAEMON_ID, session_id, tunnel(), expiry))
+        .await
+        .expect("write tunnel preface");
+    let (mut quote_send, _quote_recv) = connection
+        .open_bi()
+        .await
+        .expect("open delivery-quote stream")
+        .await
+        .expect("establish delivery-quote stream");
+    quote_send
+        .write_all(DELIVERY_QUOTE_STREAM_PREFACE)
+        .await
+        .expect("write delivery-quote preface");
+    read_test_lifecycle(&mut control).await;
+    (connection, send, control)
+}
+
+/// How the edge closed `connection`, waiting at most `within`.
+async fn edge_close(connection: &wtransport::Connection, within: Duration) -> (u32, Vec<u8>) {
+    let closed = tokio::time::timeout(within, connection.closed())
+        .await
+        .expect("the edge ends the tunnel");
+    let ConnectionError::ApplicationClosed(close) = closed else {
+        panic!("closed by the edge: {closed:?}");
+    };
+    let code = u32::try_from(close.code().into_inner()).expect("an edge close code");
+    (code, close.reason().to_vec())
+}
+
+#[tokio::test]
+async fn a_spliced_tunnel_whose_ticket_lapses_closes_as_expired() {
+    let edge = edge();
+    // Verifies now, within the skew tolerance, and lapses a second later.
+    let (daemon, _send, _control) = open_tunnel(&edge, "tunnel-lapsed", now_secs() - 59).await;
+    assert_eq!(
+        edge_close(&daemon, Duration::from_secs(5)).await,
+        (
+            TICKET_EXPIRED_CLOSE_CODE,
+            TICKET_EXPIRED_CLOSE_REASON.to_vec()
+        )
+    );
+    edge.accept.abort();
+}
+
+#[tokio::test]
+async fn a_tunnel_restated_under_a_later_ticket_outlives_the_first() {
+    let edge = edge();
+    let session_id = "tunnel-renewed";
+    let (daemon, mut send, _control) = open_tunnel(&edge, session_id, now_secs() - 59).await;
+    send.write_all(&record(
+        TEST_DAEMON_ID,
+        session_id,
+        tunnel(),
+        now_secs() + 90,
+    ))
+    .await
+    .expect("restate the tunnel");
+    assert!(
+        tokio::time::timeout(Duration::from_secs(3), daemon.closed())
+            .await
+            .is_err(),
+        "the renewed tunnel stays open past its first ticket"
+    );
+    edge.accept.abort();
+}
+
+#[tokio::test]
+async fn a_restatement_for_another_session_or_no_later_expiry_ends_the_tunnel() {
+    let edge = edge();
+    let expiry = now_secs() + 90;
+    let (moved, mut send, _control) = open_tunnel(&edge, "tunnel-moved", expiry).await;
+    send.write_all(&record(
+        TEST_DAEMON_ID,
+        "tunnel-elsewhere",
+        tunnel(),
+        expiry + 30,
+    ))
+    .await
+    .expect("restate for another session");
+    assert_eq!(
+        edge_close(&moved, Duration::from_secs(3)).await,
+        (super::CLOSE_CODE, b"bad-tunnel".to_vec())
+    );
+    let (stale, mut send, _control) = open_tunnel(&edge, "tunnel-stale", expiry).await;
+    send.write_all(&record(TEST_DAEMON_ID, "tunnel-stale", tunnel(), expiry))
+        .await
+        .expect("restate the same ticket");
+    assert_eq!(
+        edge_close(&stale, Duration::from_secs(3)).await,
+        (super::CLOSE_CODE, b"bad-tunnel".to_vec())
+    );
     edge.accept.abort();
 }

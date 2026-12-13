@@ -116,6 +116,15 @@ A renewal must move the expiry later. A ticket that fails verification closes th
 and keeps one only while its lease lists that edge, so only a daemon that stopped renewing its
 lease sees that.
 
+Once spliced, a daemon `tunnel` is held to its ticket as a standby is
+(`relay_standby::hold_tunnel`): each later record on its preface stream must restate the same
+preface (daemon, incarnation and session) under a ticket that verifies for the same tenant and
+expires later, or the edge closes the tunnel with `bad-ticket` or `bad-tunnel`. Once its newest
+ticket expires (60 s of skew included) the edge closes it with `0x4d06` (`ticket-expired`). The
+daemon restates each tunnel under every lease's new ticket, so only a daemon whose lease stopped,
+or whose account lost access and so was sent no relay, sees that. A browser's preface stream is
+held unread.
+
 The `ticket` is what admits the peer (`src/attach_ticket.rs`; the server issues it from
 `apps/server/src/services/edge-attach-ticket.ts`). It is an HMAC-SHA256 tag, truncated to 16
 bytes, under the deployment-wide `MERKUR_EDGE_ATTACH_TICKET_KEY`:

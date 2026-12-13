@@ -43,6 +43,32 @@ export function canonicalMailbox(address: string): string {
   return `${local}@${domain}`;
 }
 
+/** Domain separation for `trialMailboxDigest` from every other digest the server keeps. */
+const TRIAL_MAILBOX_LABEL = 'merkur-trial-mailbox\0';
+
+/**
+ * The digest `trial_mailboxes` records for an account name: SHA-256 of its
+ * `canonicalMailbox` (of the name itself on a server whose accounts are
+ * usernames), hex. One mailbox has one trial however many addresses reach it,
+ * and the digest outlives the account so deleting it and signing up again
+ * starts none; the address itself is not kept.
+ */
+export function trialMailboxDigest(username: string): string {
+  const mailbox = username.includes('@') ? canonicalMailbox(username) : username;
+  return Bun.CryptoHasher.hash('sha256', `${TRIAL_MAILBOX_LABEL}${mailbox}`, 'hex');
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * When a trial digest is recorded as claimed: the UTC day of `at`, never the
+ * moment, so a digest cannot be joined to the account created in that
+ * millisecond. Its retention is counted from that day.
+ */
+export function trialClaimDay(at: number): number {
+  return at - (at % DAY_MS);
+}
+
 /**
  * Whether the address is at a disposable-mail domain or any subdomain of one.
  * Takes an address `normalizeAccountIdentifier` already accepted.

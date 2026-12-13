@@ -219,6 +219,31 @@ describe('email identity', () => {
     expect(sent.at(-1)).toMatchObject({ kind: 'already-registered' });
   });
 
+  test('one mailbox has one trial: an account through any other spelling of it has none', async () => {
+    await emailService();
+    for (const [index, spelling] of [
+      'first.last@gmail.com',
+      'firstlast+again@gmail.com',
+      'first.last@googlemail.com',
+    ].entries()) {
+      const started = await startClientAndServerAuth(OLD_PASSWORD, spelling);
+      await requestCode(started);
+      await finishRegistration(started, 0x30 + index, `delegation-trial-${index}`, lastCode());
+    }
+    const accounts = await db
+      .selectFrom('users')
+      .select(['username', 'trial_spent'])
+      .orderBy('created_at')
+      .orderBy('username')
+      .execute();
+    expect(accounts.map((account) => account.trial_spent).sort()).toEqual([0, 1, 1]);
+    expect(accounts.find((account) => account.trial_spent === 0)?.username).toBe(
+      'first.last@gmail.com',
+    );
+    // The digest names no account, so deleting one leaves the mailbox's trial spent.
+    expect(await db.selectFrom('trial_mailboxes').selectAll().execute()).toHaveLength(1);
+  });
+
   test('a suspension after the code was mailed still refuses the finish', async () => {
     await emailService();
     const first = await startClientAndServerAuth(OLD_PASSWORD, ADDRESS);

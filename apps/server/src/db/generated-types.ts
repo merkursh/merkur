@@ -338,6 +338,11 @@ export interface Subscriptions {
   user_id: string;
 }
 
+export interface TrialMailboxes {
+  claimed_at: number;
+  digest: string;
+}
+
 export interface Users {
   access_ended_at: number | null;
   created_at: number;
@@ -364,6 +369,7 @@ export interface Users {
   transition_ends_at: number | null;
   transition_extended: Generated<number>;
   transition_infeasible_reason: string | null;
+  trial_spent: Generated<number>;
   username: string;
 }
 
@@ -400,5 +406,6 @@ export interface DB {
   snapshot_removals: SnapshotRemovals;
   subscription_cancellations: SubscriptionCancellations;
   subscriptions: Subscriptions;
+  trial_mailboxes: TrialMailboxes;
   users: Users;
 }

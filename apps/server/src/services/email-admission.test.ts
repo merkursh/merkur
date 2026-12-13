@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import fakefilter from 'fakefilter/dist/json/data.json';
 
-import { canonicalMailbox, isDisposableAddress } from './email-admission';
+import { canonicalMailbox, isDisposableAddress, trialMailboxDigest } from './email-admission';
 
 describe('canonicalMailbox', () => {
   test('drops a subaddress tag on any domain', () => {
@@ -17,6 +17,16 @@ describe('canonicalMailbox', () => {
 
   test('leaves a leading plus alone, since there is no mailbox before it', () => {
     expect(canonicalMailbox('+tag@example.com')).toBe('+tag@example.com');
+  });
+});
+
+describe('trialMailboxDigest', () => {
+  test('is one digest for every spelling of a mailbox, and keeps no address', () => {
+    const digest = trialMailboxDigest('first.last@gmail.com');
+    expect(trialMailboxDigest('firstlast+again@googlemail.com')).toBe(digest);
+    expect(trialMailboxDigest('other@gmail.com')).not.toBe(digest);
+    expect(digest).toMatch(/^[0-9a-f]{64}$/);
+    expect(trialMailboxDigest('plain-username')).not.toBe(trialMailboxDigest('plain-username2'));
   });
 });
 

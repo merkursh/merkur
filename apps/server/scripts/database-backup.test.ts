@@ -61,6 +61,7 @@ describe('database backup', () => {
           switch_completed_at: null,
           erasure_confirmed_at: null,
           access_ended_at: null,
+          trial_spent: 0,
         },
       ]);
       const daemons = await restored.selectFrom('daemons').select(['id', 'name']).execute();

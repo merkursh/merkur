@@ -93,6 +93,21 @@ describe('database retention', () => {
     ]);
   });
 
+  test("a mailbox's trial digest expires at 24 calendar months", async () => {
+    const twoYearsAgo = monthsAgo(Date.now(), 24);
+    await db
+      .insertInto('trial_mailboxes')
+      .values([
+        { digest: 'old', claimed_at: twoYearsAgo },
+        { digest: 'new', claimed_at: twoYearsAgo + DAY },
+      ])
+      .execute();
+    await sweep();
+    expect(await db.selectFrom('trial_mailboxes').select('digest').execute()).toEqual([
+      { digest: 'new' },
+    ]);
+  });
+
   test('a confirmed notice buys 30 complete days; recent sign-ins receive no notice', async () => {
     await account('due');
     await account('fresh', { last_sign_in_at: YEAR_AGO + 1 });

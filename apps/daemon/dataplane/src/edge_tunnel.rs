@@ -998,7 +998,7 @@ impl EdgeStandby {
         self,
         session_id: &str,
         probe_group: &wtransport::quinn::ProbeGroup,
-        credential: &EdgeCredential,
+        admission: &EdgeAdmission,
     ) -> Result<EdgeTunnel, String> {
         let conn = Arc::clone(&self.conn);
         let tunnel = EdgeTunnel::attach(
@@ -1009,7 +1009,7 @@ impl EdgeStandby {
             session_id,
             self.lane,
             probe_group,
-            credential,
+            admission,
         )
         .await?;
         let mut heard = tunnel.edge_heard.clone();
@@ -1169,6 +1169,60 @@ fn build_preface(session_id: &str, credential: &EdgeCredential) -> Vec<u8> {
         ticket: credential.ticket.to_string(),
     }
     .encode()
+}
+
+/// Restate a tunnel's preface under each lease's new ticket, which the edge
+/// then holds the tunnel by: the edge ends a tunnel once its newest ticket
+/// expires, so a daemon whose leases stopped, or whose account may no longer
+/// use the service, relays nothing past one ticket lifetime. A lease without a
+/// ticket restates nothing. The task owns the request direction of the
+/// lifecycle stream: WTransport resets the whole stream when a send half is
+/// dropped without an acknowledged finish, so it is held until teardown.
+fn spawn_ticket_restater(
+    mut send: wtransport::SendStream,
+    mut leases: watch::Receiver<u64>,
+    admission: EdgeAdmission,
+    session_id: String,
+    ticket: &str,
+) -> AbortHandle {
+    let mut expiry = ticket_expiry(ticket);
+    tokio::spawn(async move {
+        while leases.changed().await.is_ok() {
+            let Some(credential) = admission.current() else {
+                continue;
+            };
+            // The edge takes only a later expiry as a renewal and ends a tunnel
+            // restated under any other, so a ticket issued in the same second,
+            // or by a server whose clock stepped back, is not restated.
+            let next = ticket_expiry(&credential.ticket);
+            if next <= expiry {
+                continue;
+            }
+            if send
+                .write_all(&build_preface(&session_id, &credential))
+                .await
+                .is_err()
+            {
+                break;
+            }
+            expiry = next;
+        }
+        std::future::pending::<()>().await;
+        drop(send);
+    })
+    .abort_handle()
+}
+
+/// A daemon ticket's expiry in Unix seconds: the eight big-endian bytes after
+/// its version and role (`apps/edge/src/attach_ticket.rs`), or none for bytes
+/// that are no ticket.
+fn ticket_expiry(ticket: &str) -> Option<u64> {
+    use base64::Engine;
+    let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(ticket)
+        .ok()?;
+    let expiry: [u8; 8] = decoded.get(2..10)?.try_into().ok()?;
+    Some(u64::from_be_bytes(expiry))
 }
 
 /// State this process's incarnation at `url`, where it may hold no tunnel: the
@@ -1709,11 +1763,10 @@ pub struct EdgeTunnel {
     lifecycle_reader_abort: Option<AbortHandle>,
     delivery_quote_reader_abort: Option<AbortHandle>,
     contention_requests_abort: Option<AbortHandle>,
-    /// Keep the request direction of the lifecycle stream alive. WTransport
-    /// resets the whole WebTransport stream when a send half is dropped without
-    /// an acknowledged finish; the edge intentionally stops reading after the
-    /// fixed preface, so a graceful FIN races STOP_SENDING.
-    control_request_sender: Mutex<Option<wtransport::SendStream>>,
+    /// Cancellation handle for the task that restates this tunnel's preface
+    /// under each lease's ticket, which owns the request direction of the
+    /// lifecycle stream and so keeps it alive.
+    ticket_restater_abort: Option<AbortHandle>,
     /// Test-only capture of reliable-lane sends, so signaling-flow unit tests can
     /// observe channel-0x00 frames without a real edge connection. `None` in
     /// production (the field is compiled out entirely in non-test builds).
@@ -2669,15 +2722,16 @@ impl EdgeTunnel {
     }
 
     /// Dial the edge, pin its cert via `serverCertificateHashes`, and send the
-    /// daemon-role routing preface for `session_id`. The connection joins
-    /// `probe_group`, which holds the peer's other tunnels to the same edge.
+    /// daemon-role routing preface for `session_id` under `admission`'s ticket.
+    /// The connection joins `probe_group`, which holds the peer's other tunnels
+    /// to the same edge.
     pub async fn connect(
         url: &str,
         cert_hashes: &[[u8; 32]],
         session_id: &str,
         lane: EdgeLane,
         probe_group: &wtransport::quinn::ProbeGroup,
-        credential: &EdgeCredential,
+        admission: &EdgeAdmission,
     ) -> Result<Self, String> {
         let endpoint = edge_endpoint(cert_hashes, lane, false)?;
         let conn = endpoint
@@ -2693,14 +2747,15 @@ impl EdgeTunnel {
             session_id,
             lane,
             probe_group,
-            credential,
+            admission,
         )
         .await
     }
 
     /// The tunnel for `session_id` on a connection whose preface stream is
     /// open: a fresh dial's, or a claimed standby's, where the edge already
-    /// holds a verified standby preface.
+    /// holds a verified standby preface. Its preface is restated under every
+    /// later lease's ticket ([`spawn_ticket_restater`]).
     #[expect(
         clippy::too_many_arguments,
         reason = "one connection's parts and the session it joins; a struct would be built once here"
@@ -2713,14 +2768,19 @@ impl EdgeTunnel {
         session_id: &str,
         lane: EdgeLane,
         probe_group: &wtransport::quinn::ProbeGroup,
-        credential: &EdgeCredential,
+        admission: &EdgeAdmission,
     ) -> Result<Self, String> {
+        // Subscribed before the ticket is read, so no lease after it is missed.
+        let leases = admission.tickets.subscribe();
+        let credential = admission
+            .current()
+            .ok_or_else(|| "edge admission: no attach ticket from the control plane".to_string())?;
         // A packet one tunnel hears from the edge reopens the others at once,
         // and a verified reset of one makes the others verify their own state.
         conn.quic_connection()
             .join_probe_group(probe_group)
             .map_err(|e| format!("edge probe group: {e}"))?;
-        send.write_all(&build_preface(session_id, credential))
+        send.write_all(&build_preface(session_id, &credential))
             .await
             .map_err(|e| format!("edge preface write: {e}"))?;
 
@@ -2774,6 +2834,15 @@ impl EdgeTunnel {
             Arc::clone(&closing),
         );
         let (upstream_blocked, unblock_watcher_abort) = spawn_unblock_watcher(&conn);
+        // Last, after every step that can fail: an abandoned attach drops its
+        // handle, which would not stop the task holding the preface stream.
+        let ticket_restater_abort = spawn_ticket_restater(
+            send,
+            leases,
+            admission.clone(),
+            session_id.to_string(),
+            &credential.ticket,
+        );
 
         Ok(Self {
             lane,
@@ -2803,7 +2872,7 @@ impl EdgeTunnel {
             lifecycle_reader_abort: Some(lifecycle_reader_abort),
             delivery_quote_reader_abort: Some(delivery_quote_reader_abort),
             contention_requests_abort: Some(contention_requests_abort),
-            control_request_sender: Mutex::new(Some(send)),
+            ticket_restater_abort: Some(ticket_restater_abort),
             #[cfg(test)]
             capture: None,
             #[cfg(test)]
@@ -2966,7 +3035,7 @@ impl EdgeTunnel {
             lifecycle_reader_abort: None,
             delivery_quote_reader_abort: None,
             contention_requests_abort: None,
-            control_request_sender: Mutex::new(None),
+            ticket_restater_abort: None,
             capture: Some(capture),
             capture_reliable_remaining: AtomicUsize::new(usize::MAX),
         }
@@ -3009,7 +3078,7 @@ impl EdgeTunnel {
             lifecycle_reader_abort: None,
             delivery_quote_reader_abort: None,
             contention_requests_abort: None,
-            control_request_sender: Mutex::new(None),
+            ticket_restater_abort: None,
             capture: None,
             capture_reliable_remaining: AtomicUsize::new(usize::MAX),
         };
@@ -3074,10 +3143,8 @@ impl EdgeTunnel {
         }
         // A standby parked at this edge for this lane already holds the
         // handshake this dial would wait for.
-        if let (Some(standby), Some(credential)) =
-            (admission.take_standby(url, lane), admission.current())
-        {
-            match standby.claim(session_id, probe_group, &credential).await {
+        if let Some(standby) = admission.take_standby(url, lane) {
+            match standby.claim(session_id, probe_group, admission).await {
                 Ok(tunnel) => return Ok(tunnel),
                 Err(error) => warn!(url, %error, "edge standby claim failed; dialing"),
             }
@@ -3087,24 +3154,17 @@ impl EdgeTunnel {
         for attempt in 0..max_attempts {
             // Read per attempt: a lease may have replaced the ticket, or the
             // edge's certificate hashes, during the previous attempt's backoff.
-            let Some(credential) = admission.current() else {
+            if admission.current().is_none() {
                 return Err(
                     "edge admission: no attach ticket from the control plane yet".to_string(),
                 );
-            };
+            }
             let Some(pins) = admission.pins(url) else {
                 return Err(format!("edge admission: no certificate hashes for {url}"));
             };
             match tokio::time::timeout(
                 EDGE_CONNECT_ATTEMPT_TIMEOUT,
-                Self::connect(
-                    url,
-                    &pins,
-                    session_id,
-                    lane,
-                    probe_group,
-                    &credential,
-                ),
+                Self::connect(url, &pins, session_id, lane, probe_group, admission),
             )
             .await
             {
@@ -3290,10 +3350,9 @@ impl EdgeTunnel {
         if let Some(ref abort) = self.unblock_watcher_abort {
             abort.abort();
         }
-        self.control_request_sender
-            .lock()
-            .expect("edge control sender ownership mutex poisoned")
-            .take();
+        if let Some(ref abort) = self.ticket_restater_abort {
+            abort.abort();
+        }
         if let Some(abort) = self
             .reliable_receiver_abort
             .lock()
@@ -3425,9 +3484,7 @@ pub(crate) async fn admitted_interactive_test_tunnel(
     let (config, cert) = crate::webtransport::build_server_config(0).expect("server config");
     let server = wtransport::Endpoint::server(config).expect("server");
     let url = format!("https://127.0.0.1:{}", server.local_addr().unwrap().port());
-    let credential = EdgeAdmission::for_test()
-        .current()
-        .expect("test credential");
+    let admission = EdgeAdmission::for_test();
     let probes = wtransport::quinn::ProbeGroup::new();
     let hashes = [cert.cert_hash];
     let accept = async {
@@ -3465,7 +3522,7 @@ pub(crate) async fn admitted_interactive_test_tunnel(
             "test",
             EdgeLane::Interactive,
             &probes,
-            &credential,
+            &admission,
         )
     );
     let tunnel = Arc::new(tunnel.expect("tunnel"));
@@ -5670,7 +5727,8 @@ mod tests {
     }
 
     /// What an edge reads on a claimed standby's preface stream: the standby
-    /// preface, its renewal, then the tunnel preface, all on that one stream.
+    /// preface, its renewal, the tunnel preface, then that preface restated
+    /// under the next lease's ticket, all on that one stream.
     #[tokio::test]
     async fn a_claimed_standby_states_its_tunnel_on_the_standby_stream() {
         let (config, cert) = crate::webtransport::build_server_config(0).expect("server config");
@@ -5695,14 +5753,7 @@ mod tests {
             let (mut lifecycle, mut routing) = conn.accept_bi().await.expect("routing stream");
             let mut records = Vec::new();
             for _ in 0..3 {
-                let mut length = [0; 4];
-                routing
-                    .read_exact(&mut length)
-                    .await
-                    .expect("record header");
-                let mut body = vec![0; u32::from_be_bytes(length) as usize];
-                routing.read_exact(&mut body).await.expect("record body");
-                records.push(serde_json::from_slice::<RoutingPreface>(&body).expect("preface"));
+                records.push(read_routing_record(&mut routing).await);
             }
             let (_quote_send, mut quote_recv) = conn.accept_bi().await.expect("quote stream");
             let mut preface = vec![0; DELIVERY_QUOTE_STREAM_PREFACE.len()];
@@ -5719,7 +5770,7 @@ mod tests {
                 .await
                 .expect("lifecycle header");
             lifecycle.write_all(absent).await.expect("lifecycle body");
-            (conn, records, lifecycle)
+            (conn, records, lifecycle, routing)
         };
         admission.update(
             Some("test-ticket"),
@@ -5739,11 +5790,11 @@ mod tests {
                 .expect("the parked standby");
             assert!(admission.take_standby(&url, EdgeLane::Signaling).is_none());
             claimed
-                .claim("standby#signaling", &probes, &credential)
+                .claim("standby#signaling", &probes, &admission)
                 .await
                 .expect("claimed tunnel")
         };
-        let ((_edge, records, _lifecycle), _tunnel) = tokio::join!(edge, daemon);
+        let ((_edge, records, _lifecycle, mut routing), _tunnel) = tokio::join!(edge, daemon);
         let attachments: Vec<_> = records.iter().map(|record| &record.attachment).collect();
         let standby = RoutingAttachment::Standby {
             incarnation: credential.incarnation.to_string(),
@@ -5761,6 +5812,43 @@ mod tests {
         assert_eq!(records[0].session_id, "");
         assert_eq!(records[1].ticket, "renewed-ticket");
         assert_eq!(records[2].session_id, "standby#signaling");
+        // A lease's ticket that expires later restates the tunnel, which the
+        // edge then holds it by; one that expires no later writes nothing.
+        let lease = |ticket: &str| {
+            admission.update(Some(ticket), vec![(url.clone(), vec![cert.cert_hash])]);
+        };
+        // Leases coalesce: the restater reads the newest when it wakes.
+        for (leases, expiry) in [(&[1_000][..], 1_000), (&[1_000, 999, 1_001][..], 1_001)] {
+            for &leased in leases {
+                lease(&ticket_expiring(leased));
+                tokio::task::yield_now().await;
+            }
+            let restated = read_routing_record(&mut routing).await;
+            assert_eq!(restated.attachment, records[2].attachment);
+            assert_eq!(restated.session_id, "standby#signaling");
+            assert_eq!(ticket_expiry(&restated.ticket), Some(expiry));
+        }
+    }
+
+    /// A daemon ticket's bytes expiring at `expiry`, as the edge lays them out.
+    fn ticket_expiring(expiry: u64) -> String {
+        use base64::Engine;
+        let mut bytes = vec![1, 2];
+        bytes.extend_from_slice(&expiry.to_be_bytes());
+        bytes.extend_from_slice(&[0; 32]);
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+    }
+
+    /// One `[u32 BE len][JSON]` routing preface, as an edge reads it.
+    async fn read_routing_record(routing: &mut wtransport::RecvStream) -> RoutingPreface {
+        let mut length = [0; 4];
+        routing
+            .read_exact(&mut length)
+            .await
+            .expect("record header");
+        let mut body = vec![0; u32::from_be_bytes(length) as usize];
+        routing.read_exact(&mut body).await.expect("record body");
+        serde_json::from_slice(&body).expect("preface")
     }
 
     #[tokio::test]
@@ -5850,11 +5938,9 @@ mod tests {
         ) else {
             return;
         };
-        let daemon_credential = EdgeCredential {
-            daemon_id: Arc::from(daemon_id.as_str()),
-            ticket: Arc::from(daemon_ticket.as_str()),
-            incarnation: Arc::from("bGl2ZWVkZ2Vyb3VuZHRyaQ"),
-        };
+        let daemon_admission = EdgeAdmission::default();
+        daemon_admission.set_daemon_id(&daemon_id);
+        daemon_admission.set_ticket(&daemon_ticket);
         use base64::Engine;
         let hash_bytes = base64::engine::general_purpose::STANDARD
             .decode(hash_b64.trim())
@@ -5869,7 +5955,7 @@ mod tests {
             &session_id,
             EdgeLane::Interactive,
             &wtransport::quinn::ProbeGroup::new(),
-            &daemon_credential,
+            &daemon_admission,
         )
             .await
             .expect("daemon tunnel connect");

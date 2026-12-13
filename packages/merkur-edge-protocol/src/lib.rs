@@ -67,6 +67,12 @@ pub const INCARNATION_ANNOUNCED_CLOSE_REASON: &[u8] = b"incarnation-announced";
 /// replacement, where any other end of a standby is a dial failure.
 pub const STANDBY_EXPIRED_CLOSE_CODE: u32 = 0x4d05;
 pub const STANDBY_EXPIRED_CLOSE_REASON: &[u8] = b"standby-expired";
+/// The edge closes a [`RoutingAttachment::Tunnel`] with this code and reason
+/// when the newest ticket it was shown expires: the daemon stopped renewing
+/// its control lease, or the server stopped giving it tickets because the
+/// account may no longer use the service.
+pub const TICKET_EXPIRED_CLOSE_CODE: u32 = 0x4d06;
+pub const TICKET_EXPIRED_CLOSE_REASON: &[u8] = b"ticket-expired";
 
 /// WebTransport application stream code for a retired reliable source. Its
 /// HTTP/3 mapping is `0x52e4_a40f_a8dc`; FIN and other resets remain lane faults.
@@ -123,7 +129,10 @@ pub enum RoutingAttachment {
     /// A daemon carrier that joins the splice, dialed by the dataplane process
     /// `incarnation` names ([`INCARNATION_CHARS`]). A carrier or announcement
     /// of another incarnation of the same daemon retires every slot this one
-    /// holds: that process is gone, and so is every session it served.
+    /// holds: that process is gone, and so is every session it served. Each
+    /// later record on the same stream restates this preface under a newer
+    /// ticket, which the tunnel is then held by; the edge closes it with
+    /// [`TICKET_EXPIRED_CLOSE_CODE`] once its newest ticket expires.
     Tunnel { incarnation: String },
     /// A daemon process stating its incarnation at an edge before it holds a
     /// carrier there. The edge retires every slot another incarnation of the

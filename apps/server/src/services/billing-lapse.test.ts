@@ -441,6 +441,12 @@ describe('access ending', () => {
     await db.updateTable('subscriptions').set({ status: 'canceled' }).execute();
     await db.updateTable('users').set({ created_at: Date.now() }).execute();
     expect(await endAccess()).toEqual([]);
+    // A new account through a mailbox that already had its trial has none.
+    await db.updateTable('users').set({ trial_spent: 1 }).execute();
+    expect(await endAccess()).toEqual(['alice']);
+    // On a server that sells nothing even that account keeps its sessions.
+    await db.updateTable('users').set({ access_ended_at: null }).execute();
+    expect(await endAccess(false)).toEqual([]);
     await db.updateTable('users').set({ created_at: 1, privileged_at: 1 }).execute();
     expect(await endAccess()).toEqual([]);
     await db.updateTable('users').set({ privileged_at: null }).execute();

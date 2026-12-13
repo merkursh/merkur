@@ -7,7 +7,6 @@ import {
   PLAN_QUARTER_POOLS,
   REFUND_WINDOW_MS,
   type SubscriptionStatus,
-  TRIAL_MS,
 } from '@merkur/shared/api-schema';
 import { Clock, Context, Data, Effect, Layer, Redacted, Result } from 'effect';
 import { type Kysely, sql } from 'kysely';
@@ -22,6 +21,7 @@ import {
   poolQuartersSql,
   poolUseSql,
   privilegedSql,
+  trialEndsAt,
   trialMoment,
   usedQuartersSql,
 } from './entitlement';
@@ -871,6 +871,7 @@ export function createBillingService({
             'subscriptions.status',
             'subscriptions.currency',
             'users.created_at',
+            'users.trial_spent',
             'subscriptions.plan',
             'subscriptions.extra_machines',
             'subscriptions.extra_quarters',
@@ -892,10 +893,10 @@ export function createBillingService({
         readMachineUsage(db, userId, now, trialMoment(paddle !== null, now)),
       );
       const entitled = row.status !== null && ENTITLED.has(row.status);
-      const trialEndsAt = row.created_at + TRIAL_MS;
+      const trialEnds = trialEndsAt(row.created_at, row.trial_spent);
       const paid = entitled && (row.plan === 'pro' || row.plan === 'ultra') ? row.plan : null;
       // A server that sells no plan ends no trial.
-      const plan = paid ?? (paddle === null || now < trialEndsAt ? 'trial' : 'none');
+      const plan = paid ?? (paddle === null || now < trialEnds ? 'trial' : 'none');
       const unlimited = row.privileged_at !== null;
       const firstBilledAt = row.first_billed_at;
       const periodEndsAt = row.period_ends_at;
@@ -922,7 +923,7 @@ export function createBillingService({
       return {
         available: paddle !== null,
         plan,
-        trialEndsAt,
+        trialEndsAt: trialEnds,
         unlimited,
         status: parseStatus(row.status),
         currency: row.currency ?? null,

@@ -1,13 +1,13 @@
 import { createHmac } from 'node:crypto';
 import { isIP } from 'node:net';
 
-import { TRIAL_MS } from '@merkur/shared/api-schema';
 import { Clock, Context, type Duration, Effect, Layer, Redacted, type Scope } from 'effect';
 import type { Kysely } from 'kysely';
 
 import { type RybbitConfig, ServerConfigService } from '../config';
 import type { DatabaseSchema } from '../db/types';
 import { createLogger, errorLogContext, type Logger, logWithLoggerEffect } from '../logger';
+import { trialEndsAt } from './entitlement';
 import { infrastructureError } from './errors';
 
 /**
@@ -269,6 +269,7 @@ export async function readAccountTraits(
     .select([
       'users.id as userId',
       'users.created_at as createdAt',
+      'users.trial_spent as trialSpent',
       'users.privileged_at as privilegedAt',
       'subscriptions.plan as plan',
       'subscriptions.status as status',
@@ -285,7 +286,7 @@ export async function readAccountTraits(
         ? 'unlimited'
         : paying && (row.plan === 'pro' || row.plan === 'ultra')
           ? row.plan
-          : row.createdAt + TRIAL_MS > now
+          : trialEndsAt(row.createdAt, row.trialSpent) > now
             ? 'trial'
             : 'none';
     return [

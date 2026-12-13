@@ -58,6 +58,7 @@ describe('schema migration', () => {
         'snapshot_removals',
         'subscription_cancellations',
         'subscriptions',
+        'trial_mailboxes',
         'users',
       ]);
       expect(await tableColumns(db, 'box_removals')).toEqual([
@@ -195,6 +196,7 @@ describe('schema migration', () => {
         'switch_completed_at',
         'erasure_confirmed_at',
         'access_ended_at',
+        'trial_spent',
       ]);
       expect(await tableColumns(db, 'daemons')).toContain('identity_seal_backend');
       for (const table of ['link_tokens', 'daemon_link_claims', 'daemons']) {
