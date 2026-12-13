@@ -296,6 +296,7 @@ impl Action {
                 | Self::RetryScheduled { .. }
                 | Self::Recovery { .. }
                 | Self::Path(_)
+                | Self::Ports(_)
         )
     }
 }

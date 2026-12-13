@@ -1721,12 +1721,15 @@ fn only_a_tunnel_session_hands_its_host_the_box_listeners() {
                 },
                 &mut harness.entropy,
             );
-            told.extend(drain(&mut harness.session).into_iter().filter_map(|action| {
-                let Action::Ports(told) = action else {
-                    return None;
-                };
-                Some(told)
-            }));
+            // Drained as the native driver drains: I/O first, then host output, where the set is.
+            while let Some(action) = harness.session.poll_io_action() {
+                assert!(!matches!(action, Action::Ports(_)), "PORTS is host output");
+            }
+            while let Some(action) = harness.session.poll_host_action() {
+                if let Action::Ports(ports) = action {
+                    told.push(ports);
+                }
+            }
         }
         let expected = match purpose {
             SessionPurpose::Tunnel => vec![newer.clone()],

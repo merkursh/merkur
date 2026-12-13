@@ -247,8 +247,8 @@
         }
       ],
       "followed": {
-        "sha256": "93e4f184af93e153d4a2767e40aa57616be34a2d2de5df94aa4d7753f860867d",
-        "basis": "This round leaves every modelled message, key and check as proved: the daemon's secrets_held now reports the refused revision and its record names its account root (a relink is the modelled Daemon_Reset; a refusal changes no state); the browser signs secrets index writes with its delegate and keeps removed-box tombstones in the index, both browser and server state outside the model; liveRecipients and the Connections view read the trusted index. The secret-delivery theory was proved on this change's protocol (epoch, challenge) and its README states the new limits."
+        "sha256": "01eeb2b207aa8adb71b8d9de65584fd1eb0e99eb95c70e7821679414eb32ab1e",
+        "basis": "PORTS becomes a host output in the action classification; no transcript, derivation, MAC, message or receiver check changes"
       }
     },
     "merkur_rebind.spthy": {
@@ -520,8 +520,8 @@
         }
       ],
       "followed": {
-        "sha256": "54e1e4252f5bd0e330c12ff19f8a9b2a2934b3f1a8046ebdfc83a6cf36192e1a",
-        "basis": "PORTS is a new daemon-to-client CTRL message on tunnel sessions after authentication, carrying no key material; the modelled handshake, session authorization and rebind are unchanged"
+        "sha256": "a3f61e4c0f97629f45a473e538e2cfe341b4adb9f6d1f4bee30cc97dbac63c91",
+        "basis": "PORTS becomes a host output in the action classification; no transcript, derivation, MAC, message or receiver check changes"
       }
     },
     "merkur_box_link.spthy": {
