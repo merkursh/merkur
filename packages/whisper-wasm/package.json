@@ -8,6 +8,8 @@
     ".": "./src/index.ts",
     "./model": "./src/model.ts",
     "./pkg": "./pkg/whisper-wasm.js",
-    "./pkg/wasm": "./pkg/whisper-wasm.wasm"
+    "./pkg/wasm": "./pkg/whisper-wasm.wasm",
+    "./pkg-gpu": "./pkg/whisper-wasm-gpu.js",
+    "./pkg-gpu/wasm": "./pkg/whisper-wasm-gpu.wasm"
   }
 }

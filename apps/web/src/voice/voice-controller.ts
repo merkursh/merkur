@@ -29,6 +29,11 @@
  */
 
 import {
+  VOICE_RECOGNISERS,
+  type VoiceRecogniser,
+  type VoiceTier,
+} from '@merkur/whisper-wasm/model';
+import {
   cancelUtterance,
   createPcmChannel,
   openUtterance,
@@ -69,7 +74,7 @@ export type VoicePhase =
   /** Committed; the final decode is running. */
   | 'transcribing';
 
-export type VoiceFailure = 'permission' | 'device' | 'lost' | 'model' | 'decode';
+export type VoiceFailure = 'permission' | 'device' | 'lost' | 'model' | 'gpu' | 'decode';
 
 /** A microphone stream as the controller holds it: it stops the tracks when it lets go. */
 export interface MicrophoneStream {
@@ -103,9 +108,10 @@ export interface VoiceEnvironment<Stream extends MicrophoneStream = MediaStream>
   /** Built running: it is asked for inside the press that needs it. */
   createCaptureGraph(onMessage: (message: CaptureToMain) => void): Promise<CaptureGraph<Stream>>;
   createWorker(): VoiceWorkerPort;
-  compileWhisper(): Promise<WebAssembly.Module>;
-  /** Always answers; a device that cannot hold the models has none. */
-  modelInstalled(): Promise<boolean>;
+  /** The module that runs a backend's recognisers. */
+  compileWhisper(backend: VoiceRecogniser['backend']): Promise<WebAssembly.Module>;
+  /** Always answers; a device that cannot hold the models has none (null). */
+  installedTier(): Promise<VoiceTier | null>;
   settings(): VoiceWorkerSettings;
 }
 
@@ -124,8 +130,8 @@ export interface VoiceControllerOptions<Stream extends MicrophoneStream = MediaS
   /** The daemon's terminal mode bits, read when an utterance opens. */
   terminalMode(): number;
   /**
-   * Visible screen text, the command-mode vocabulary. Asked for only in
-   * command mode; capture does not wait for it, the decoder does.
+   * Visible screen text, the utterance's vocabulary in either mode. Capture
+   * does not wait for it, the decoder does.
    */
   screenText(): Promise<string>;
 }
@@ -331,7 +337,7 @@ export function createVoiceController<Stream extends MicrophoneStream>(
     options.onFailure(reason);
   }
 
-  function startWorker(module: WebAssembly.Module): void {
+  function startWorker(tier: VoiceTier, module: WebAssembly.Module): void {
     const created = environment.createWorker();
     // A worker replaced since speaks for nothing: its utterance was cancelled with it.
     created.onmessage = (event: MessageEvent<VoiceWorkerToMain>) => {
@@ -345,6 +351,7 @@ export function createVoiceController<Stream extends MicrophoneStream>(
     const init: MainToVoiceWorker = {
       kind: 'init',
       channel: channel.buffer,
+      tier,
       module,
       settings: environment.settings(),
     };
@@ -359,9 +366,9 @@ export function createVoiceController<Stream extends MicrophoneStream>(
     model = 'checking';
     setPhase('checking');
     try {
-      const installed = await environment.modelInstalled();
+      const installed = await environment.installedTier();
       if (!current()) return;
-      if (!installed) {
+      if (installed === null) {
         model = 'absent';
         setPhase('no-model');
         return;
@@ -369,9 +376,9 @@ export function createVoiceController<Stream extends MicrophoneStream>(
       model = 'present';
       // A press records from here: capture does not wait for the worker.
       setPhase('loading');
-      const module = await environment.compileWhisper();
+      const module = await environment.compileWhisper(VOICE_RECOGNISERS[installed].backend);
       if (!current()) return;
-      startWorker(module);
+      startWorker(installed, module);
     } catch {
       if (current()) fail('model');
     }
@@ -471,9 +478,7 @@ export function createVoiceController<Stream extends MicrophoneStream>(
         if (worker === null) heldPrompt = prompt;
         else worker.postMessage(prompt);
       };
-      if (mode === 'command') {
-        void options.screenText().then(sendPrompt, () => sendPrompt(''));
-      } else sendPrompt('');
+      void options.screenText().then(sendPrompt, () => sendPrompt(''));
       setPhase('opening');
 
       // The microphone request and the graph's resume both start inside the

@@ -12,21 +12,65 @@ export interface VoiceModel {
   readonly upstream: string;
 }
 
+/** The recogniser sizes voice input offers, smallest first. */
+export type VoiceTier = 'small' | 'medium' | 'large';
+export const VOICE_TIERS: readonly VoiceTier[] = ['small', 'medium', 'large'];
+
+/** A recogniser, and how the voice worker runs it. */
+export interface VoiceRecogniser extends VoiceModel {
+  /**
+   * Which module runs it: `cpu`, whisper.cpp's CPU backend in every browser,
+   * or `gpu`, its WebGPU backend, offered only where the browser gives a
+   * WebGPU adapter with `shader-f16`.
+   */
+  readonly backend: 'cpu' | 'gpu';
+  /**
+   * The encoder window: `utterance` encodes only the speech plus a margin,
+   * sound only for a model fine-tuned for it (FUTO's whisper-acft); `full` is
+   * Whisper's fixed 30 s, which a stock model needs (a stock decoder over a
+   * shortened window repeats itself).
+   */
+  readonly window: 'utterance' | 'full';
+}
+
 /**
- * The recogniser: FUTO's base.en fine-tuned for a shortened encoder window
- * (whisper-acft, Apache-2.0, from OpenAI's Whisper, MIT), in FUTO's whisper.cpp
- * q8_0 build. The fine-tuning is what lets the shim encode only the utterance
- * instead of 30 s: stock Whisper over a shortened window repeats itself.
- * English-only (`.en`): at a given size it is more accurate and faster for
- * English than the multilingual model. The size is the lowest error rate whose
- * final decode stays inside the latency budget on the owner's iPhone
- * (docs/voice-input.md).
+ * The recognisers, one per tier (docs/voice-input.md has the measurements).
+ *
+ * - `small` and `medium`: FUTO's base.en and small.en fine-tuned for a
+ *   shortened encoder window (whisper-acft, Apache-2.0, from OpenAI's Whisper,
+ *   MIT), in FUTO's whisper.cpp q8_0 builds, on the CPU. The fine-tuning is
+ *   what lets the shim encode only the utterance instead of 30 s. English-only
+ *   (`.en`): at a given size it is more accurate and faster for English than
+ *   the multilingual model.
+ * - `large`: OpenAI's large-v3-turbo (MIT) in ggml-org's q5_0 whisper.cpp
+ *   build, on WebGPU, over the full window.
  */
-export const VOICE_MODEL: VoiceModel = {
-  file: 'whisper-base.en-acft-q8_0-e9b4b7b8.bin',
-  sha256: 'e9b4b7b81b8a28769e8aa9962aa39bb9f21b622cf6a63982e93f065ed5caf1c8',
-  bytes: 81_781_811,
-  upstream: 'https://voiceinput.futo.org/VoiceInput/base_en_acft_q8_0.bin',
+export const VOICE_RECOGNISERS: Readonly<Record<VoiceTier, VoiceRecogniser>> = {
+  small: {
+    file: 'whisper-base.en-acft-q8_0-e9b4b7b8.bin',
+    sha256: 'e9b4b7b81b8a28769e8aa9962aa39bb9f21b622cf6a63982e93f065ed5caf1c8',
+    bytes: 81_781_811,
+    upstream: 'https://voiceinput.futo.org/VoiceInput/base_en_acft_q8_0.bin',
+    backend: 'cpu',
+    window: 'utterance',
+  },
+  medium: {
+    file: 'whisper-small.en-acft-q8_0-58fbe949.bin',
+    sha256: '58fbe949992dafed917590d58bc12ca577b08b9957f0b3e0d7ee71b64bed3aa8',
+    bytes: 264_477_561,
+    upstream: 'https://voiceinput.futo.org/VoiceInput/small_en_acft_q8_0.bin',
+    backend: 'cpu',
+    window: 'utterance',
+  },
+  large: {
+    file: 'whisper-large-v3-turbo-q5_0-39422170.bin',
+    sha256: '394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2',
+    bytes: 574_041_195,
+    upstream:
+      'https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo-q5_0.bin',
+    backend: 'gpu',
+    window: 'full',
+  },
 };
 
 /**
@@ -42,11 +86,21 @@ export const VOICE_VAD_MODEL: VoiceModel = {
     'https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/ggml-silero-v6.2.0.bin',
 };
 
-/** Everything voice input downloads, in the order it is installed. */
-export const VOICE_MODELS: readonly VoiceModel[] = [VOICE_MODEL, VOICE_VAD_MODEL];
+/** What one tier installs, in order: its recogniser, then the speech gate. */
+export function voiceModelSet(tier: VoiceTier): readonly VoiceModel[] {
+  return [VOICE_RECOGNISERS[tier], VOICE_VAD_MODEL];
+}
 
-/** The one download the user is offered: every model together. */
-export const VOICE_MODELS_BYTES = VOICE_MODELS.reduce((total, model) => total + model.bytes, 0);
+/** One tier's download, every model of its set together. */
+export function voiceModelSetBytes(tier: VoiceTier): number {
+  return voiceModelSet(tier).reduce((total, model) => total + model.bytes, 0);
+}
+
+/** Every model file the app serves: each tier's recogniser and the speech gate. */
+export const VOICE_MODELS: readonly VoiceModel[] = [
+  ...VOICE_TIERS.map((tier) => VOICE_RECOGNISERS[tier]),
+  VOICE_VAD_MODEL,
+];
 
 /** Same-origin path the app serves a model at, immutable. */
 export function voiceModelPath(model: VoiceModel): string {

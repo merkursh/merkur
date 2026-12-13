@@ -73,12 +73,12 @@ function fakeRuntime(script?: Script, speechFrom = 0) {
       };
       calls.push(call);
       const text = ` ${options.partial ? 'partial' : 'final'}:${options.samples}`;
-      return (
+      return Promise.resolve(
         script?.(call, buffer, shouldAbort) ?? {
           kind: 'text',
           text,
           segments: options.segmented ? [{ text, endSample: options.samples }] : [],
-        }
+        },
       );
     },
   };
@@ -121,7 +121,7 @@ function harness(script?: Script, speechFrom = 0) {
         finals.push({ utterance, text: fixed + tail });
       },
     },
-    { partialThreads: 3, finalThreads: 4, finalBeamSize: 5 },
+    { partialThreads: 3, finalThreads: 4, finalBeamSize: 5, shortened: true },
   );
   const running = decoder.run();
   async function settle(): Promise<void> {

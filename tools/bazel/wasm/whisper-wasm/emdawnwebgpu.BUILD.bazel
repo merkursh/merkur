@@ -1,0 +1,39 @@
+# Dawn's `webgpu.h` for Emscripten (`@emdawnwebgpu`), the package Emscripten's `emdawnwebgpu`
+# port downloads, at the release the pinned Emscripten's port names. Built here as what the port
+# builds: `webgpu.cpp` and the JavaScript libraries it links, which the port would otherwise
+# fetch and compile into Emscripten's cache from inside the link. ggml's WebGPU backend is
+# written against it.
+#
+# Upstream licence (scripts/generate-sbom.ts): BSD-3-Clause
+
+load("@//tools/bazel/wasm/whisper-wasm:flags.bzl", "COPTS")
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+# In the order the port passes them: `library_webgpu.js` reads the generated tables.
+_JS_LIBRARIES = [
+    "webgpu/src/library_webgpu_enum_tables.js",
+    "webgpu/src/library_webgpu_generated_struct_info.js",
+    "webgpu/src/library_webgpu_generated_sig_info.js",
+    "webgpu/src/library_webgpu.js",
+]
+
+cc_library(
+    name = "webgpu",
+    srcs = ["webgpu/src/webgpu.cpp"],
+    hdrs = glob([
+        "webgpu/include/webgpu/*.h",
+        "webgpu_cpp/include/**/*.h",
+    ]),
+    additional_linker_inputs = _JS_LIBRARIES,
+    # The port's own flags for its Wasm layer, which assume no exceptions.
+    copts = COPTS + ["-fno-exceptions"],
+    cxxopts = ["-std=c++20"],
+    # Ahead of Emscripten's own `system/include`, which holds an older `webgpu.h`.
+    includes = [
+        "webgpu/include",
+        "webgpu_cpp/include",
+    ],
+    linkopts = ["--js-library=$(location %s)" % library for library in _JS_LIBRARIES],
+)

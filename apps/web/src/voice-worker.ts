@@ -4,17 +4,29 @@
  * This realm is served `connect-src 'none'`, as is the whisper module every one
  * of its pthreads loads: it holds microphone audio, transcripts and the screen
  * text used as a prompt, and nothing in it can open a connection. It is handed
- * the compiled WebAssembly module and reads the verified models, the
- * recogniser and the speech detector, from OPFS.
+ * the installed tier and its compiled WebAssembly module, the CPU one or the
+ * WebGPU one, and reads the verified models, the tier's recogniser and the
+ * speech detector, from OPFS.
  *
  * It lives while the virtual keyboard is visible and the model is installed,
  * and is terminated when the keyboard hides or the page is hidden, which frees
  * the model's memory before a phone evicts the app for it.
  */
 
-import { createWhisperRuntime, type ModelSource, type WhisperRuntime } from '@merkur/whisper-wasm';
-import { VOICE_MODEL, VOICE_VAD_MODEL, type VoiceModel } from '@merkur/whisper-wasm/model';
-import createWhisperModule from '@merkur/whisper-wasm/pkg';
+import {
+  createWhisperRuntime,
+  type ModelSource,
+  WHISPER_NO_GPU,
+  WhisperError,
+  type WhisperFactory,
+  type WhisperRuntime,
+} from '@merkur/whisper-wasm';
+import {
+  VOICE_RECOGNISERS,
+  VOICE_VAD_MODEL,
+  type VoiceModel,
+  type VoiceRecogniser,
+} from '@merkur/whisper-wasm/model';
 import { pcmChannelFrom } from './voice/pcm-channel';
 import { WHISPER_SAMPLE_RATE } from './voice/resampler';
 import { createVoiceDecoder, type VoiceDecoder } from './voice/voice-decoder';
@@ -62,12 +74,12 @@ function readAhead(access: FileSystemSyncAccessHandle): ModelSource {
 async function openModel(
   root: FileSystemDirectoryHandle,
   model: VoiceModel,
-  load: (source: ModelSource) => void,
+  load: (source: ModelSource) => void | Promise<void>,
 ): Promise<void> {
   const file = await root.getFileHandle(model.file);
   const access = await file.createSyncAccessHandle();
   try {
-    load(readAhead(access));
+    await load(readAhead(access));
   } finally {
     access.close();
   }
@@ -78,12 +90,25 @@ async function openModel(
  * tab): OPFS refuses to remove a file an open sync access handle holds, and a
  * load must never read a file an install is rewriting.
  */
-async function loadModels(runtime: WhisperRuntime): Promise<void> {
+async function loadModels(runtime: WhisperRuntime, recogniser: VoiceRecogniser): Promise<void> {
   await navigator.locks.request(VOICE_MODEL_LOCK, { mode: 'shared' }, async () => {
     const root = await navigator.storage.getDirectory();
-    await openModel(root, VOICE_MODEL, (source) => runtime.load(source, { useGpu: false }));
-    await openModel(root, VOICE_VAD_MODEL, (source) => runtime.loadVad(source));
+    await openModel(root, recogniser, (source) =>
+      runtime.load(source, { useGpu: recogniser.backend === 'gpu' }),
+    );
+    await openModel(root, VOICE_VAD_MODEL, (source) => {
+      runtime.loadVad(source);
+    });
   });
+}
+
+/** The module factory for the recogniser's backend; its WebAssembly comes from the main thread. */
+async function whisperFactory(recogniser: VoiceRecogniser): Promise<WhisperFactory> {
+  const pkg =
+    recogniser.backend === 'gpu'
+      ? await import('@merkur/whisper-wasm/pkg-gpu')
+      : await import('@merkur/whisper-wasm/pkg');
+  return pkg.default;
 }
 
 /**
@@ -91,15 +116,20 @@ async function loadModels(runtime: WhisperRuntime): Promise<void> {
  * compiled) but faults in the weights and sizes ggml's buffers, so the first
  * real final is as fast as every later one.
  */
-function warm(runtime: WhisperRuntime, threads: number): void {
+async function warm(
+  runtime: WhisperRuntime,
+  threads: number,
+  recogniser: VoiceRecogniser,
+): Promise<void> {
   runtime.pcm(WHISPER_SAMPLE_RATE).fill(0);
-  runtime.transcribe(
+  await runtime.transcribe(
     {
       samples: WHISPER_SAMPLE_RATE,
       threads,
       partial: true,
       segmented: false,
       beamSize: 1,
+      shortened: recogniser.window === 'utterance',
       prompt: '',
     },
     () => false,
@@ -108,18 +138,19 @@ function warm(runtime: WhisperRuntime, threads: number): void {
 
 async function init(command: Extract<MainToVoiceWorker, { kind: 'init' }>): Promise<void> {
   const { settings } = command;
+  const recogniser = VOICE_RECOGNISERS[command.tier];
   let active: VoiceDecoder;
   // Every step up to `ready` reports its failure: the main thread has no other
   // way to learn that this worker will never decode.
   try {
     const runtime = await createWhisperRuntime(
-      createWhisperModule,
+      await whisperFactory(recogniser),
       command.module,
       settings.finalThreads,
       () => {},
     );
-    await loadModels(runtime);
-    warm(runtime, settings.finalThreads);
+    await loadModels(runtime, recogniser);
+    await warm(runtime, settings.finalThreads, recogniser);
     active = createVoiceDecoder(
       pcmChannelFrom(command.channel),
       runtime,
@@ -127,10 +158,13 @@ async function init(command: Extract<MainToVoiceWorker, { kind: 'init' }>): Prom
         partial: (utterance, transcript) => post({ kind: 'partial', utterance, transcript }),
         final: (utterance, fixed, tail) => post({ kind: 'final', utterance, fixed, tail }),
       },
-      settings,
+      { ...settings, shortened: recogniser.window === 'utterance' },
     );
-  } catch {
-    post({ kind: 'failed', reason: 'model' });
+  } catch (error) {
+    // A GPU tier where the browser no longer gives a WebGPU adapter with
+    // shader-f16: the model is sound, the device is not.
+    const gpu = error instanceof WhisperError && error.status === WHISPER_NO_GPU;
+    post({ kind: 'failed', reason: gpu ? 'gpu' : 'model' });
     return;
   }
   decoder = active;

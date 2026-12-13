@@ -6,11 +6,11 @@
 // - The model streams in through a whisper_model_loader whose read callback
 //   pulls straight from the worker's OPFS sync access handle into the memory
 //   ggml hands it, so loading needs no staging copy of the file.
-// - Every decode takes the exact utterance length and encodes only the window
-//   it needs (audio_ctx, one position per 320 samples, 20 ms) instead of
-//   Whisper's fixed 30 s. That is sound only with a model fine-tuned for it
-//   (VOICE_MODEL): a stock Whisper decoder over a shortened window loses the
-//   end of the speech and repeats itself.
+// - A decode of a recogniser fine-tuned for it (`window: 'utterance'` in
+//   model.ts) encodes only the window the utterance needs (audio_ctx, one
+//   position per 320 samples, 20 ms) instead of Whisper's fixed 30 s. A stock
+//   Whisper decoder over a shortened window loses the end of the speech and
+//   repeats itself, so a stock recogniser encodes the full window.
 // - Silero VAD, loaded through the same reader, says whether an utterance holds
 //   speech at all. Whisper turns silence into words ("you", "So"), and this
 //   fine-tuned model's no-speech probability does not flag it, so an utterance
@@ -26,6 +26,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "ggml-backend.h"
 #include "whisper.h"
 
 EM_JS(size_t, merkur_js_read, (void *output, size_t size), {
@@ -34,7 +35,7 @@ EM_JS(size_t, merkur_js_read, (void *output, size_t size), {
 EM_JS(int, merkur_js_eof, (), { return Module.merkurModelEof() ? 1 : 0; });
 EM_JS(int, merkur_js_should_abort, (), { return Module.merkurShouldAbort() ? 1 : 0; });
 
-// The encoder window the fine-tuned model was built to run with, as its
+// The encoder window the fine-tuned models were built to run with, as their
 // authors' own voice input sets it: the speech plus 32 positions (0.64 s), and
 // never fewer than 160 (3.2 s). Below that minimum even the fine-tuned model
 // repeated itself on a 1.6 s utterance (docs/voice-input.md).
@@ -65,12 +66,26 @@ static bool should_abort(void *user_data) {
   return merkur_js_should_abort() != 0;
 }
 
-// Loads the model through the JS reader. Returns 0 on success.
+// Whether ggml registered a GPU device: its WebGPU backend registers one only
+// for an adapter with shader-f16, and whisper.cpp asked for the GPU without one
+// runs on the CPU instead.
+static bool has_gpu_device(void) {
+  for (size_t index = 0; index < ggml_backend_dev_count(); index++) {
+    enum ggml_backend_dev_type type = ggml_backend_dev_type(ggml_backend_dev_get(index));
+    if (type == GGML_BACKEND_DEVICE_TYPE_GPU || type == GGML_BACKEND_DEVICE_TYPE_IGPU) return true;
+  }
+  return false;
+}
+
+// Loads the model through the JS reader. Returns 0 on success, -1 when
+// whisper.cpp rejects the model, -2 when asked for the GPU and there is none
+// (`WHISPER_NO_GPU` in index.ts): a GPU recogniser never runs on the CPU.
 EMSCRIPTEN_KEEPALIVE int merkur_whisper_load(int use_gpu, int flash_attn) {
   if (g_context != NULL) {
     whisper_free(g_context);
     g_context = NULL;
   }
+  if (use_gpu != 0 && !has_gpu_device()) return -2;
   struct whisper_model_loader loader = {
       .context = NULL,
       .read = loader_read,
@@ -229,10 +244,11 @@ static int append_text(size_t *length, const char *segment) {
 // pass. A final decode uses `beam_size` (1 = greedy). `segmented` keeps
 // Whisper's segment timestamps, which is how a window longer than 30 s slides:
 // every segment but the last is fixed and the window restarts at its end.
-// Returns 0 with the text in merkur_whisper_text(), 1 when aborted, negative
-// on failure.
+// `shortened` encodes only the utterance's window, for a recogniser fine-tuned
+// for it. Returns 0 with the text in merkur_whisper_text(), 1 when aborted,
+// negative on failure.
 EMSCRIPTEN_KEEPALIVE int merkur_whisper_transcribe(int samples, int threads, int partial,
-                                                   int segmented, int beam_size,
+                                                   int segmented, int beam_size, int shortened,
                                                    const char *prompt) {
   if (g_context == NULL || g_pcm == NULL || samples <= 0 || samples > g_pcm_capacity) return -2;
 
@@ -258,10 +274,12 @@ EMSCRIPTEN_KEEPALIVE int merkur_whisper_transcribe(int samples, int threads, int
   params.greedy.best_of = 1;
   params.beam_search.beam_size = beam_size > 1 ? beam_size : 1;
   params.initial_prompt = (prompt != NULL && prompt[0] != '\0') ? prompt : NULL;
-  int window = (samples + 319) / 320 + MERKUR_AUDIO_CTX_MARGIN;
-  if (window < MERKUR_AUDIO_CTX_MIN) window = MERKUR_AUDIO_CTX_MIN;
-  int limit = whisper_model_n_audio_ctx(g_context);
-  params.audio_ctx = window < limit ? window : limit;
+  if (shortened != 0) {
+    int window = (samples + 319) / 320 + MERKUR_AUDIO_CTX_MARGIN;
+    if (window < MERKUR_AUDIO_CTX_MIN) window = MERKUR_AUDIO_CTX_MIN;
+    int limit = whisper_model_n_audio_ctx(g_context);
+    params.audio_ctx = window < limit ? window : limit;
+  }
   params.abort_callback = should_abort;
   params.abort_callback_user_data = NULL;
 

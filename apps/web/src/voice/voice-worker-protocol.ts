@@ -1,3 +1,5 @@
+import type { VoiceTier } from '@merkur/whisper-wasm/model';
+
 /**
  * Messages between the main thread and the voice worker. Audio never crosses
  * here: it is in the shared PCM channel, and text leaves only as these events.
@@ -24,7 +26,9 @@ export type MainToVoiceWorker =
   | {
       readonly kind: 'init';
       readonly channel: SharedArrayBuffer;
-      /** Compiled by the main thread: this realm cannot fetch it. */
+      /** The installed tier, whose recogniser this worker loads. */
+      readonly tier: VoiceTier;
+      /** The tier's module, compiled by the main thread: this realm cannot fetch it. */
       readonly module: WebAssembly.Module;
       readonly settings: VoiceWorkerSettings;
     }
@@ -46,4 +50,4 @@ export type VoiceWorkerToMain =
       readonly fixed: string;
       readonly tail: string;
     }
-  | { readonly kind: 'failed'; readonly reason: 'model' | 'decode' };
+  | { readonly kind: 'failed'; readonly reason: 'model' | 'gpu' | 'decode' };

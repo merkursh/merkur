@@ -41,8 +41,9 @@ const TRANSPORT_WORKER_CSP = transportWorkerContentSecurityPolicy(
   process.env.NODE_ENV === NODE_ENV_PRODUCTION,
 );
 
-// The voice worker and the whisper module, which is also every pthread worker's
-// script, hold audio and transcripts; their responses carry `connect-src 'none'`.
+// The voice worker and the whisper modules (`whisper-wasm`, CPU, and `whisper-wasm-gpu`,
+// WebGPU), each also its pthread workers' script, hold audio and transcripts; their
+// responses carry `connect-src 'none'`.
 const VOICE_REALM_ASSET_PATTERN = /^\/assets\/(?:voice-worker|whisper-wasm)-[A-Za-z0-9_-]+\.js$/;
 const WHISPER_MODULE_FILE_PATTERN = /^whisper-wasm-[A-Za-z0-9_-]+\.js$/;
 const ASSETS_DIRECTORY = 'assets';
@@ -52,7 +53,7 @@ export type AssetPolicy = (requestPath: string) => string | null;
 
 /**
  * The per-response policies for one build. The voice worker may start only the
- * whisper module's pthread workers, so its `worker-src` names the module's
+ * whisper modules' pthread workers, so its `worker-src` names the modules'
  * exact URLs under `publicOrigin`, read from the build once; a pthread worker
  * starts none (Emscripten creates every pthread from the voice worker).
  */

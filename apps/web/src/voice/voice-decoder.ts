@@ -76,7 +76,7 @@ export interface DecoderRuntime {
   resetSpeech(): void;
   feedSpeech(samples: number, last: boolean): number;
   speechRunStart(): number;
-  transcribe(options: TranscribeOptions, shouldAbort: () => boolean): TranscribeResult;
+  transcribe(options: TranscribeOptions, shouldAbort: () => boolean): Promise<TranscribeResult>;
 }
 
 export interface DecoderSink {
@@ -93,6 +93,8 @@ export interface DecoderSettings {
   readonly partialThreads: number;
   readonly finalThreads: number;
   readonly finalBeamSize: number;
+  /** The recogniser is fine-tuned for a window of the utterance alone (`window: 'utterance'`). */
+  readonly shortened: boolean;
 }
 
 export interface VoiceDecoder {
@@ -187,15 +189,15 @@ export function createVoiceDecoder(
   function decode(
     from: number,
     to: number,
-    options: Omit<TranscribeOptions, 'samples'>,
+    options: Omit<TranscribeOptions, 'samples' | 'shortened'>,
     shouldAbort: () => boolean,
-  ): TranscribeResult {
+  ): Promise<TranscribeResult> {
     const length = to - from;
     const samples = Math.max(length, WHISPER_MIN_SAMPLES);
     const pcm = runtime.pcm(samples);
     readSamples(channel, from, to, pcm);
     if (samples > length) pcm.fill(0, length, samples);
-    return runtime.transcribe({ ...options, samples }, shouldAbort);
+    return runtime.transcribe({ ...options, samples, shortened: settings.shortened }, shouldAbort);
   }
 
   /** Move the window's start to `sample` and let the producer reuse what is behind it. */
@@ -236,8 +238,12 @@ export function createVoiceDecoder(
    * Fix every segment of a full window but the last, and move the window to
    * where the last fixed one ended. Returns false when aborted.
    */
-  function slide(current: UtteranceProgress, threads: number, abort: () => boolean): boolean {
-    const result = decode(
+  async function slide(
+    current: UtteranceProgress,
+    threads: number,
+    abort: () => boolean,
+  ): Promise<boolean> {
+    const result = await decode(
       current.windowStart,
       current.windowStart + WHISPER_WINDOW_SAMPLES,
       {
@@ -268,7 +274,10 @@ export function createVoiceDecoder(
     return true;
   }
 
-  function decodePartial(current: UtteranceProgress, snapshot: UtteranceSnapshot): void {
+  async function decodePartial(
+    current: UtteranceProgress,
+    snapshot: UtteranceSnapshot,
+  ): Promise<void> {
     const id = current.id;
     const abort = (): boolean =>
       utteranceId(channel) !== id || utteranceState(channel) !== UTTERANCE_OPEN;
@@ -277,9 +286,9 @@ export function createVoiceDecoder(
       return;
     }
     while (snapshot.written - current.windowStart > WHISPER_WINDOW_SAMPLES) {
-      if (!slide(current, settings.partialThreads, abort)) return;
+      if (!(await slide(current, settings.partialThreads, abort))) return;
     }
-    const result = decode(
+    const result = await decode(
       current.windowStart,
       snapshot.written,
       {
@@ -337,7 +346,7 @@ export function createVoiceDecoder(
     };
   }
 
-  function decodeFinal(current: UtteranceProgress, end: number): void {
+  async function decodeFinal(current: UtteranceProgress, end: number): Promise<void> {
     const id = current.id;
     const abort = (): boolean =>
       utteranceId(channel) !== id || utteranceState(channel) === UTTERANCE_CANCELLED;
@@ -348,7 +357,7 @@ export function createVoiceDecoder(
       return;
     }
     while (end - current.windowStart > WHISPER_WINDOW_SAMPLES) {
-      if (!slide(current, settings.finalThreads, abort)) return;
+      if (!(await slide(current, settings.finalThreads, abort))) return;
     }
     current.finished = true;
     if (end <= current.windowStart) {
@@ -356,7 +365,7 @@ export function createVoiceDecoder(
       sink.final(id, current.fixedText, '');
       return;
     }
-    const result = decode(
+    const result = await decode(
       current.windowStart,
       end,
       {
@@ -406,7 +415,7 @@ export function createVoiceDecoder(
           continue;
         }
         if (!progress.finished && snapshot.state === UTTERANCE_ENDED) {
-          decodeFinal(progress, snapshot.endedAt);
+          await decodeFinal(progress, snapshot.endedAt);
           continue;
         }
         if (
@@ -414,7 +423,7 @@ export function createVoiceDecoder(
           snapshot.state === UTTERANCE_OPEN &&
           snapshot.written > progress.decodedWritten
         ) {
-          decodePartial(progress, snapshot);
+          await decodePartial(progress, snapshot);
           await yieldToMessages();
           continue;
         }

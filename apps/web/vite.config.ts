@@ -118,7 +118,11 @@ function verifiedVoiceModel(model: VoiceModel): string {
  * whisper module's script responses, so a connection from them fails in dev
  * exactly as it would in production. Vite serves no other policy in dev.
  */
-const VOICE_REALM_DEV_SCRIPTS = ['/src/voice-worker.ts', '/whisper-wasm.js'];
+const VOICE_REALM_DEV_SCRIPTS = [
+  '/src/voice-worker.ts',
+  '/whisper-wasm.js',
+  '/whisper-wasm-gpu.js',
+];
 
 function voiceRealmPolicy(): Plugin {
   return {

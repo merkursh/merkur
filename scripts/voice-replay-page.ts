@@ -9,7 +9,13 @@
  */
 
 import { TERMINAL_MODE_PREDICTION_SAFE } from '@merkur/shared';
-import { VOICE_MODEL, VOICE_VAD_MODEL, type VoiceModel } from '@merkur/whisper-wasm/model';
+import {
+  VOICE_RECOGNISERS,
+  VOICE_VAD_MODEL,
+  type VoiceModel,
+  type VoiceRecogniser,
+  type VoiceTier,
+} from '@merkur/whisper-wasm/model';
 import {
   createBrowserCaptureGraph,
   createVoiceController,
@@ -22,8 +28,10 @@ import type { VoiceWorkerSettings } from '../apps/web/src/voice/voice-worker-pro
 export const REPLAY_PLAYBACK_RATE = 48_000;
 
 export interface ReplayConfig {
-  /** URL of the candidate model, written into OPFS under the shipped model's name. */
+  /** URL of the candidate model, written into the context's OPFS under the tier's shipped name. */
   readonly modelUrl: string;
+  /** The tier the candidate stands in for: its backend and its encoder window. */
+  readonly tier: VoiceTier;
   /** URL of the speech detector, written under the shipped detector's name. */
   readonly vadModelUrl: string;
   /** Clip ids; each is served at `/clips/<id>` as mono f32le at {@link REPLAY_PLAYBACK_RATE}. */
@@ -65,7 +73,17 @@ interface Waiter {
   readonly resolve: () => void;
 }
 
-let compiled: Promise<WebAssembly.Module> | null = null;
+const compiled = new Map<VoiceRecogniser['backend'], Promise<WebAssembly.Module>>();
+
+function compileWhisper(backend: VoiceRecogniser['backend']): Promise<WebAssembly.Module> {
+  let module = compiled.get(backend);
+  if (module === undefined) {
+    const url = backend === 'gpu' ? '/whisper-wasm-gpu.wasm' : '/whisper-wasm.wasm';
+    module = WebAssembly.compileStreaming(fetch(url));
+    compiled.set(backend, module);
+  }
+  return module;
+}
 
 async function installModel(url: string, model: VoiceModel): Promise<void> {
   const bytes = await (await fetch(url)).arrayBuffer();
@@ -84,9 +102,9 @@ async function clipBuffer(context: AudioContext, id: string): Promise<AudioBuffe
 }
 
 async function runReplay(config: ReplayConfig): Promise<ReplayModelResult> {
-  await installModel(config.modelUrl, VOICE_MODEL);
+  const recogniser = VOICE_RECOGNISERS[config.tier];
+  await installModel(config.modelUrl, recogniser);
   await installModel(config.vadModelUrl, VOICE_VAD_MODEL);
-  compiled ??= WebAssembly.compileStreaming(fetch('/whisper-wasm.wasm'));
   const playback = new AudioContext({ sampleRate: REPLAY_PLAYBACK_RATE });
   await playback.resume();
 
@@ -120,8 +138,8 @@ async function runReplay(config: ReplayConfig): Promise<ReplayModelResult> {
       createCaptureGraph: (onMessage) =>
         createBrowserCaptureGraph('/voice-capture-worklet.js', onMessage),
       createWorker: () => new Worker('/voice-worker.js', { type: 'module', name: 'voice' }),
-      compileWhisper: () => compiled ?? Promise.reject(new Error('not compiled')),
-      modelInstalled: async () => true,
+      compileWhisper,
+      installedTier: async () => config.tier,
       settings: () => config.settings,
     },
     onPhase(next) {
@@ -197,11 +215,6 @@ async function runReplay(config: ReplayConfig): Promise<ReplayModelResult> {
 
   controller.destroy();
   await playback.close();
-  const root = await navigator.storage.getDirectory();
-  for (const model of [VOICE_MODEL, VOICE_VAD_MODEL]) {
-    // `runReplay` installed it first.
-    await root.removeEntry(model.file);
-  }
   return { loadMs, clips, failure };
 }
 

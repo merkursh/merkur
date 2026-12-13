@@ -145,7 +145,9 @@ bun_compile(
     entry = "//scripts:build-deployment.ts",
     directories = {
         # Voice input's pinned models, which the web build verifies and serves at `/models/`.
-        "@voice_model//file": "MERKUR_VOICE_MODEL_DIR",
+        "@voice_model_large//file": "MERKUR_VOICE_MODEL_DIR",
+        "@voice_model_medium//file": "MERKUR_VOICE_MODEL_DIR",
+        "@voice_model_small//file": "MERKUR_VOICE_MODEL_DIR",
         "@voice_vad_model//file": "MERKUR_VOICE_MODEL_DIR",
     },
     directory = True,

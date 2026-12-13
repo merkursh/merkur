@@ -27,6 +27,9 @@ _EXPORTED_FUNCTIONS = [
 ]
 
 _EXPORTED_RUNTIME_METHODS = [
+    # Loading and decoding go through `ccall` with `async`: in the GPU module they can wait on
+    # WebGPU, and in the CPU module the same call returns at once.
+    "ccall",
     "HEAPU8",
     "HEAPF32",
     "stringToUTF8",
@@ -43,39 +46,60 @@ _INCOMING_MODULE_JS_API = [
     "printErr",
 ]
 
-# The voice worker's module: whisper.cpp and Merkur's shim (`packages/whisper-wasm/src/shim.c`),
-# an ES module factory and its WebAssembly, for a worker. The factory starts each pthread from its
-# own file, by the name it is linked as.
+exports_files(["embed_wgsl.sh"])
+
+_LINKOPTS = OPTIMIZATION + [
+    "-sMODULARIZE=1",
+    "-sEXPORT_ES6=1",
+    "-sEXPORT_NAME=createWhisperModule",
+    "-sENVIRONMENT=worker",
+    # The voice realm's CSP has no 'unsafe-eval' and no connect-src.
+    "-sDYNAMIC_EXECUTION=0",
+    "-sFILESYSTEM=0",
+    "-sALLOW_MEMORY_GROWTH=1",
+    "-sMAXIMUM_MEMORY=2GB",
+    "-sSTACK_SIZE=5MB",
+    # Pre-spawned at instantiation, so no decode ever waits for a thread. Bazel and emcc's
+    # response file each strip a level of quotes, so the property is no quoted subscript.
+    "-sPTHREAD_POOL_SIZE=Module.merkurThreads",
+    "-sEXPORTED_FUNCTIONS=" + ",".join(_EXPORTED_FUNCTIONS),
+    "-sEXPORTED_RUNTIME_METHODS=" + ",".join(_EXPORTED_RUNTIME_METHODS),
+    "-sINCOMING_MODULE_JS_API=" + ",".join(_INCOMING_MODULE_JS_API),
+]
+
+# The voice worker's CPU module: whisper.cpp with ggml's CPU backend and Merkur's shim
+# (`packages/whisper-wasm/src/shim.c`), an ES module factory and its WebAssembly, for a worker.
+# The factory starts each pthread from its own file, by the name it is linked as.
 cc_binary(
     name = "whisper-wasm.js",
     srcs = ["//packages/whisper-wasm:src/shim.c"],
     copts = COPTS + ["-std=gnu11"],
     # The toolchain links `printf`'s `long double` support by default; nothing here prints one.
     features = ["-precise_long_double_printf"],
-    linkopts = OPTIMIZATION + [
-        "-sMODULARIZE=1",
-        "-sEXPORT_ES6=1",
-        "-sEXPORT_NAME=createWhisperModule",
-        "-sENVIRONMENT=worker",
-        # The voice realm's CSP has no 'unsafe-eval' and no connect-src.
-        "-sDYNAMIC_EXECUTION=0",
-        "-sFILESYSTEM=0",
-        "-sALLOW_MEMORY_GROWTH=1",
-        "-sMAXIMUM_MEMORY=2GB",
-        "-sSTACK_SIZE=5MB",
-        # Pre-spawned at instantiation, so no decode ever waits for a thread. Bazel and emcc's
-        # response file each strip a level of quotes, so the property is no quoted subscript.
-        "-sPTHREAD_POOL_SIZE=Module.merkurThreads",
-        "-sEXPORTED_FUNCTIONS=" + ",".join(_EXPORTED_FUNCTIONS),
-        "-sEXPORTED_RUNTIME_METHODS=" + ",".join(_EXPORTED_RUNTIME_METHODS),
-        "-sINCOMING_MODULE_JS_API=" + ",".join(_INCOMING_MODULE_JS_API),
-    ],
+    linkopts = _LINKOPTS,
     deps = ["@whisper_cpp//:whisper"],
 )
 
-# The package as `packages/whisper-wasm/package.json` exports it, `pkg/`.
+# The GPU module: the same shim over whisper.cpp with ggml's WebGPU backend beside the CPU one.
+# WebGPU answers on promises; ASYNCIFY lets the decode wait for them where it stands, as JSPI would
+# where a browser has it, and makes the exports the decoder calls asynchronous
+# (`packages/whisper-wasm/src/index.ts`). Its own module, so the CPU module pays nothing for it.
+cc_binary(
+    name = "whisper-wasm-gpu.js",
+    srcs = ["//packages/whisper-wasm:src/shim.c"],
+    copts = COPTS + ["-std=gnu11"],
+    features = ["-precise_long_double_printf"],
+    linkopts = _LINKOPTS + [
+        "-sASYNCIFY=1",
+        # Every frame between an export and WebGPU's wait is saved while it waits: a decode reaches
+        # it through whisper_full, ggml's scheduler and the backend.
+        "-sASYNCIFY_STACK_SIZE=1MB",
+    ],
+    deps = ["@whisper_cpp//:whisper_gpu"],
+)
+
 wasm_cc_binary(
-    name = "pkg",
+    name = "pkg_cpu",
     cc_target = ":whisper-wasm.js",
     outputs = [
         "pkg/whisper-wasm.js",
@@ -83,4 +107,24 @@ wasm_cc_binary(
     ],
     simd = "simd128",
     threads = "emscripten",
+)
+
+wasm_cc_binary(
+    name = "pkg_gpu",
+    cc_target = ":whisper-wasm-gpu.js",
+    outputs = [
+        "pkg/whisper-wasm-gpu.js",
+        "pkg/whisper-wasm-gpu.wasm",
+    ],
+    simd = "simd128",
+    threads = "emscripten",
+)
+
+# The package as `packages/whisper-wasm/package.json` exports it, `pkg/`: both modules.
+filegroup(
+    name = "pkg",
+    srcs = [
+        ":pkg_cpu",
+        ":pkg_gpu",
+    ],
 )

@@ -5,7 +5,13 @@
  * so each call here settles.
  */
 
-import type { MainToModelWorker, ModelFailure, ModelWorkerToMain } from './voice-model-protocol';
+import type { VoiceTier } from '@merkur/whisper-wasm/model';
+import type {
+  MainToModelWorker,
+  ModelFailure,
+  ModelWorkerToMain,
+  VoiceModelStatus,
+} from './voice-model-protocol';
 
 type ModelInstallResult =
   | { readonly ok: true }
@@ -37,39 +43,60 @@ function run(
   });
 }
 
-export async function voiceModelInstalled(): Promise<boolean> {
+const NOTHING_INSTALLED: VoiceModelStatus = { installed: null, gpu: false };
+
+/** The tier on this device, and whether its browser runs the GPU tiers. */
+export async function voiceModelStatus(): Promise<VoiceModelStatus> {
   const answer = await run({ kind: 'status' });
-  return answer.kind === 'status' && answer.installed;
+  return answer.kind === 'status' ? answer.status : NOTHING_INSTALLED;
+}
+
+/** The tier on this device, null when none is. */
+export async function installedVoiceTier(): Promise<VoiceTier | null> {
+  return (await voiceModelStatus()).installed;
 }
 
 type InstallProgress = (received: number, total: number) => void;
 
 /**
  * The install running now. The keyboard's offer and the settings row can both
- * ask for the models; a second ask joins the running install and hears its
- * progress, so two workers never write the same files.
+ * ask for a tier; an ask for the tier being installed joins it and hears its
+ * progress, so two workers never write the same files. An ask for another tier
+ * waits for it in the worker's lock.
  */
 let running: {
+  readonly tier: VoiceTier;
   readonly result: Promise<ModelInstallResult>;
   readonly listeners: Set<InstallProgress>;
 } | null = null;
 
-async function install(listeners: ReadonlySet<InstallProgress>): Promise<ModelInstallResult> {
+/** The tier being installed now, if any. */
+export function installingVoiceTier(): VoiceTier | null {
+  return running?.tier ?? null;
+}
+
+async function install(
+  tier: VoiceTier,
+  listeners: ReadonlySet<InstallProgress>,
+): Promise<ModelInstallResult> {
   // Without persistence the browser may evict the model under storage pressure,
   // and the next press would offer the download again. Asked for, not required.
   await navigator.storage.persist().catch(() => false);
-  const answer = await run({ kind: 'install' }, (received, total) => {
+  const answer = await run({ kind: 'install', tier }, (received, total) => {
     for (const listener of listeners) listener(received, total);
   });
   if (answer.kind === 'installed') return { ok: true };
   return { ok: false, reason: answer.kind === 'failed' ? answer.reason : 'storage' };
 }
 
-export function installVoiceModel(onProgress: InstallProgress): Promise<ModelInstallResult> {
-  if (running === null) {
+export function installVoiceModel(
+  tier: VoiceTier,
+  onProgress: InstallProgress,
+): Promise<ModelInstallResult> {
+  if (running === null || running.tier !== tier) {
     const listeners = new Set<InstallProgress>();
-    const result = install(listeners);
-    const current = { result, listeners };
+    const result = install(tier, listeners);
+    const current = { tier, result, listeners };
     running = current;
     const settle = (): void => {
       if (running === current) running = null;
@@ -85,7 +112,7 @@ export function installVoiceModel(onProgress: InstallProgress): Promise<ModelIns
   return result;
 }
 
-/** Whether the models are gone from this device. */
+/** Whether every tier's models are gone from this device. */
 export async function removeVoiceModel(): Promise<boolean> {
   return (await run({ kind: 'remove' })).kind === 'removed';
 }
