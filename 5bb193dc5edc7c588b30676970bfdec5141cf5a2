@@ -1,0 +1,29 @@
+Security-Review-Diff: sha256:36da88a03733fe388881af4eb22aaf863e87bffca526f20163d90bdddb6022eb
+
+# Security review: staged diff (PORTS as host output)
+
+Scope: `git diff --cached` in the tunnels-ux worktree:
+`packages/merkur-client/src/session.rs`, `packages/merkur-client/src/session/tests/recovery.rs`,
+`tools/tamarin/proofs.json`.
+
+## Change
+
+`Action::is_host_output` now includes `Action::Ports`. The action is produced only in the
+`MSG_TYPE_PORTS` arm of the session's sealed-frame handler: a reliable (non-datagram) frame on
+`CHANNEL_CTRL`, opened under the session's Noise keys, in a session whose purpose is `Tunnel`,
+parsed by `Ports::parse` (loopback addresses only, strictly ascending, bounded at `MAX_PORTS`) and
+admitted only with a generation above the last taken. None of that admission changes.
+
+The classification decides only which queue the host drains it from: host output keeps its own FIFO
+and waits behind the host's output lease (`output.try_reserve`), as `Status` and `Path` do. The
+native driver already mapped it (`host_output` → `Output::Ports`); the WASM adapter drains every
+action through `poll_action` and answers `Ports` with 0, unchanged. The test change drains as the
+native driver does. `proofs.json` records `tamarin:confirm`: no transcript, KDF input, MAC tag,
+message, state transition or receiver check changes.
+
+## Findings
+
+None. No new input reaches a sensitive operation, no authorization or authentication decision
+changes, and no data leaves a boundary it did not before. Before this change an authenticated
+daemon's PORTS frame panicked the native driver's session task (an availability fault, from the
+account's own daemon); after it, the frame is delivered as designed.
