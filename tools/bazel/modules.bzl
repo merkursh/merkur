@@ -4992,6 +4992,7 @@ MODULES = {
             ":src/lib/aria.ts.module",
             ":src/lib/motion.ts.module",
             ":src/lib/owned-scheduled-callback.ts.module",
+            ":src/lib/roving-focus.ts.module",
             ":src/lib/submission.ts.module",
             ":src/voice/transcript-layout.ts.module",
             ":src/voice/voice-model-client.ts.module",
@@ -6228,6 +6229,7 @@ MODULES = {
             ":tsconfig.json.module",
         ],
         "src/voice/voice-controller.ts": [
+            "//packages/whisper-wasm:src/model.ts.module",
             ":package.json.module",
             ":src/voice/pcm-channel.ts.module",
             ":src/voice/voice-capture-protocol.ts.module",
