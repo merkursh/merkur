@@ -1,0 +1,41 @@
+Security-Review-Diff: sha256:b103d44cd7566715874f582a3d0b3e445abec59eed8ca6c9402976df9d10f2c1
+
+# Security review: staged diff (lasting ProxyCommand path; agent follows the server's release)
+
+Scope: `git diff --cached` in the tunnels-ux worktree: `apps/tui/src/{agent.rs, agent/ports.rs,
+exec.rs, ssh.rs, release.rs}`, `docs/processes.md`.
+
+## Changes
+
+1. `merkur ssh --setup` writes `~/.ssh/config`'s `ProxyCommand` as the install's
+   `current/merkur-tui` (`release::lasting_executable`), derived from the canonical path of the
+   running executable when it sits in `<root>/versions/<release>/`; otherwise the executable
+   itself, as before. The path is quoted by the unchanged `stanza`.
+2. The agent's JSON-line request gains `release` (the sending command's build release). An agent
+   of another release stops as it does for a changed store: removes its socket, releases its
+   instance lock, replies `stopped`, exits.
+3. Before serving a request, and before the box follower dials, the agent awaits
+   `release::converged_client` (the interactive client's existing check: `GET /api/release`,
+   then the install's own `merkur update` beside the executable when the release differs). On a
+   converged install it tells the waiting command to run again and exits. The follower asks again
+   each time its device stream reconnects.
+
+## Analysis
+
+- **Who can send a request:** the socket is `0600` in the account's `0700` directory, as before.
+  A request's `release` lets only that user stop their own agent, which `Ask::Stop` already
+  allows. No new privilege.
+- **ProxyCommand path:** built only from the canonical path of this process's own executable;
+  no environment variable or server data enters it. `current` is the symlink every update points
+  at a verified release (docs/releases.md); the shell's `merkur` and the service unit already run
+  through it, so the ssh path trusts nothing they do not.
+- **Convergence:** reuses the existing release check and `merkur update`, which verifies the
+  signed manifest against the rollback floor. A server naming another release can make the agent
+  run that update and exit, exactly as it already can for the interactive client and the daemon.
+  No downloaded code runs inside the agent.
+- **Exit paths:** removing the socket and dropping the instance lock are the existing stop
+  sequence, moved into `leave`.
+
+## Findings
+
+None.
