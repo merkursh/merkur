@@ -1,0 +1,44 @@
+Security-Review-Diff: sha256:1b00e18bd6006a9f057b63cdcccc91897a3bc377a1408ca8452c7d824a05c446
+
+# Security review: staged diff (macOS router on lo0-scoped wildcard port 80)
+
+Scope: `git diff --cached` in the tunnels-ux worktree: `apps/tui/src/agent/ports.rs`,
+`docs/processes.md`, `docs/security.md`.
+
+## Change
+
+On macOS the agent's `<port>.<box>.localhost` router listened on 127.0.0.1:80 and [::1]:80, which
+XNU refuses to a user (`in_pcbbind`: a port below 1024 on any non-wildcard address needs
+`PRIV_NETINET_RESERVEDPORT`). It now binds 0.0.0.0:80 and [::]:80 (`IPV6_V6ONLY`), each with
+`IP_BOUND_IF`/`IPV6_BOUND_IF` set to `lo0`'s index before `bind`. Linux is unchanged
+(`listener(loopback, false)`); the sysctl hint is gated to Linux.
+
+## New surface and why it holds
+
+1. **A listener on the wildcard address accepts SYNs from any interface.** XNU's pcb lookup
+   (`in_pcblookup_hash_locked`) does not filter by `inp_boundifp`, so a LAN SYN to the Mac's
+   address on port 80 matches the listener. The listener's scope is inherited by the embryonic
+   connection (`tcp_input`, "Inherit INP_BOUND_IF from listener") and used for its outbound
+   segments, so the SYN-ACK is routed only through `lo0`, which has no route to a LAN peer: the
+   handshake does not complete. This is a second layer, not the authority.
+2. **The authority is unchanged: `admit::ours`.** Every accepted connection is admitted only when
+   the kernel's TCP list (`net.inet.tcp.pcblist64`) holds the connecting socket, by its exact
+   addresses and ports, owned by this user's uid; otherwise it is reset before any byte is read or
+   forwarded. A remote peer has no socket on this machine, so even a completed remote handshake is
+   reset. Another local user's socket is reset as before.
+3. **Local connections to the Mac's non-loopback addresses on port 80** now reach the router (they
+   are delivered through `lo0`). They come from this machine; the owner check still admits only
+   this user's, and the router still forwards only a request whose `Host` names a box port, under
+   the same cross-site rules.
+4. **No other program's traffic is taken.** The wildcard bind is made without `SO_REUSEADDR`, so a
+   port 80 listener another program holds keeps the port (`EADDRINUSE`, reported); a specific
+   address listener would also win the lookup over the wildcard.
+5. The `unsafe` blocks pass a NUL-terminated literal to `if_nametoindex` and a pointer to a live
+   `c_int` with its exact size to `setsockopt` on a descriptor the `TcpSocket` owns.
+
+## Findings
+
+None at or above the reporting bar. Residual, not a vulnerability: port 80 shows as a listening
+socket in local tools (`lsof`), and a LAN scan's SYN gets no SYN-ACK. Not measured against a true
+LAN peer on this machine (container traffic arrives as local); the guarantee rests on (2), which is
+exact.
