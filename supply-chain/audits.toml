@@ -348,6 +348,19 @@ notes = """
 No unsafe, build script or ambient-capability use. Bit-permutation DES and 3DES with S-box indices masked to 6 bits, and a weak-key check that compares every 8-byte subkey against the 64-entry table without branching on the key.
 """
 
+[[audits.ecdsa]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.17.0 -> 0.17.1"
+notes = """
+Fixes the P-521 prehash conversion behind RUSTSEC-2026-0662. Signing, verification and public key
+recovery now reduce the digest with FIPS 186-5 bits2int (`bits2scalar`), keeping the leftmost
+bits of the order's bit length and shifting out the excess low bits, in place of the byte-wise
+truncation. `FromStr` for signatures uses `split_at_checked`, so a non-ASCII hex input returns an
+error instead of panicking. MSRV rises to 1.87, the `dev` feature enables `der`, and the
+`elliptic-curve` floor is 0.14.2. No unsafe, build script, process or network use.
+"""
+
 [[audits.ed25519]]
 who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
 criteria = "safe-to-deploy"
@@ -959,6 +972,19 @@ field elements. Decoding checks the value against the modulus before conversion.
 uses `primefield` Montgomery macros. `invert_unwrap` is used only in const initialisers.
 """
 
+[[audits.p521]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "0.14.0 -> 0.14.1"
+notes = """
+Requires `ecdsa` 0.17.1 for its RUSTSEC-2026-0662 prehash fix and `elliptic-curve` 0.14.3. The
+ECDSA test vectors drop the two leading zero bytes they carried for the old conversion. The rest is
+a byte swap rewritten as `slice::swap`, a corrected doc exponent, imports moved for the published
+`primefield` macros, PKCS#8 rustdoc and bench `required-features`. No unsafe, build script, I/O or
+network. The only signing key Merkur gives russh is a per-session Ed25519 host key, so no P-521
+key needs rotating.
+"""
+
 [[audits.pageant]]
 who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
 criteria = "safe-to-deploy"
@@ -1318,6 +1344,39 @@ offsets bounded by the chunk index arithmetic. Every caller passes r*128-byte sl
 `Params::new`, which requires r, p > 0 and checked n*r*128 / p*r*128 sizes. No build script, I/O or
 network. `Params::new` computes `r * p` unchecked in u32, which can wrap for r, p >= 2^16. That only
 loosens the RFC bound and cannot cause memory unsafety.
+"""
+
+[[audits.serde]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "1.0.229 -> 1.0.230"
+notes = """
+MSRV rises to 1.71, and the build script stops emitting the cfgs for older compilers
+(`no_core_cstr`, `no_serde_derive`, `no_std_atomic*`, `no_target_has_atomic`); the code they gated
+is now unconditional. Its bundled copy of `serde_core` matches serde_core 1.0.230. The rest is
+inline format arguments, `is_some_and` and a `since` on the deprecated integer128 macro. No unsafe
+added, no process or network use.
+"""
+
+[[audits.serde_core]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "1.0.229 -> 1.0.230"
+notes = """
+MSRV rises to 1.71. The build script drops the target-architecture atomic allowlist and the cfgs for
+compilers before 1.71, so the `CStr`/`CString` and atomic impls depend only on `std`/`alloc` and
+`target_has_atomic`, and the `unstable` never_type attribute goes. The rest is inline format
+arguments. No unsafe added, no process or network use.
+"""
+
+[[audits.serde_derive]]
+who = "tentacles <32138582+ph1losof@users.noreply.github.com>"
+criteria = "safe-to-deploy"
+delta = "1.0.229 -> 1.0.230"
+notes = """
+The inherent `serialize`/`deserialize` impls generated for `#[serde(remote)]` lose their
+`#[automatically_derived]` attribute; otherwise only the version moves. No unsafe, process or
+network use.
 """
 
 [[audits.serde_json]]
