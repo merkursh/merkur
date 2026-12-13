@@ -134,10 +134,10 @@ interface RackLayout {
 /**
  * The rack and the first free place in it for a new box. A full rack shows
  * the row a new box would add, ringed in the accent; an operator account's
- * rack always has a free row.
+ * rack ends at its free place: the half beside a lone Small, else a row.
  */
 function rackLayout(pools: number | null, boxes: readonly Box[]): RackLayout {
-  const capacityFor = (halves: number): number => pools ?? Math.ceil(halves / 2) + 1;
+  const capacityFor = (halves: number): number => pools ?? Math.floor(halves / 2) + 1;
   const { plates, trays, filled } = laidOut(inRackOrder(boxes), capacityFor);
   const capacity = capacityFor(filled);
   const recesses = trays.map((tray) => ({ ...tray, added: false }));
