@@ -150,14 +150,17 @@ interface RackLayout {
   readonly trays: readonly (Cell & { readonly added: boolean })[];
   readonly plates: readonly Placed<Box>[];
   readonly free: Cell & { readonly room: Room };
+  /** On Pro, the rest of the row beside a free Mini place: the room Ultra adds. */
+  readonly ultra: Cell | null;
 }
 
 /**
  * The rack and the first free place in it for a new box, which takes the rest
  * of its row that is the plan's own. A full rack shows the row a new box would
  * add, ringed in the accent, or on Pro, which buys no pools, the rest of the
- * row beside its Mini, which Ultra adds; an operator account's rack ends at
- * its free place: the rest of a part row, else a row.
+ * row beside its Mini, which Ultra adds (beside a free Mini place too, as a
+ * way to Ultra); an operator account's rack ends at its free place: the rest
+ * of a part row, else a row.
  */
 function rackLayout(pools: number | null, boxes: readonly Box[], buysPools: boolean): RackLayout {
   const quarters = pools === null ? null : Math.round(POOL_COLUMNS * pools);
@@ -171,14 +174,16 @@ function rackLayout(pools: number | null, boxes: readonly Box[], buysPools: bool
   const rest = POOL_COLUMNS - col;
   const next = { row: Math.floor(filled / POOL_COLUMNS), col, rows: 1 };
   if (free > 0) {
+    const cols = Math.min(rest, free);
+    const ultra =
+      !buysPools && quarters !== null && cols < rest
+        ? { ...next, col: col + cols, cols: rest - cols }
+        : null;
     return {
-      trays: recesses,
+      trays: ultra === null ? recesses : [...recesses, { ...ultra, added: true }],
       plates,
-      free: {
-        ...next,
-        cols: Math.min(rest, free),
-        room: quarters === null ? 'any' : roomFor(free),
-      },
+      free: { ...next, cols, room: quarters === null ? 'any' : roomFor(free) },
+      ultra,
     };
   }
   if (!buysPools && col > 0) {
@@ -187,6 +192,7 @@ function rackLayout(pools: number | null, boxes: readonly Box[], buysPools: bool
       trays: [...recesses, { ...beside, added: true }],
       plates,
       free: { ...beside, room: 'ultra' },
+      ultra: null,
     };
   }
   const row = Math.max(capacity, Math.ceil(filled / POOL_COLUMNS));
@@ -195,6 +201,7 @@ function rackLayout(pools: number | null, boxes: readonly Box[], buysPools: bool
     trays: [...recesses, { ...added, added: true }],
     plates,
     free: { ...added, room: buysPools ? 'pool' : 'ultra' },
+    ultra: null,
   };
 }
 
@@ -421,6 +428,7 @@ const BoxesView: Component<{
           stateOf={stateOf}
           onOpen={openBox}
           onCreate={props.sources.onCreateBox}
+          onOpenBilling={props.sources.onOpenBilling}
         />
       </section>
       <section class="flex flex-col gap-[10px]">
@@ -523,6 +531,8 @@ const Rack: Component<{
   stateOf(box: Box): BoxState;
   onOpen(boxId: string): void;
   onCreate(): void;
+  /** Opens Billing, from the room beside Pro's free Mini place. */
+  onOpenBilling(): void;
 }> = (props) => {
   const steel = createSteel(() => ({ material: 'titanium', radius: 16 }));
   const layout = createMemo(() => rackLayout(props.pools.total, props.boxes, props.buysPools));
@@ -594,6 +604,15 @@ const Rack: Component<{
           currency={props.currency}
           onCreate={props.onCreate}
         />
+        <Show when={layout().ultra}>
+          {(cell) => (
+            <UltraSlot
+              cell={cell()}
+              currency={props.currency}
+              onOpenBilling={props.onOpenBilling}
+            />
+          )}
+        </Show>
       </div>
       <Show when={props.ends}>
         {(ends) => (
@@ -630,7 +649,12 @@ const Plate: Component<{
   /** The plate is leaving the rack with focus on it. */
   onLeaveFocused(element: HTMLElement): void;
 }> = (props) => {
-  const caption = () => `${STATE_WORD[props.state]} · ${SIZE_LABEL[props.box.box]}`;
+  /** A plate one quarter wide (a Mini) has room for its state alone; the label carries its size. */
+  const narrow = () => props.cell.cols === 1;
+  const caption = () =>
+    narrow()
+      ? STATE_WORD[props.state]
+      : `${STATE_WORD[props.state]} · ${SIZE_LABEL[props.box.box]}`;
   let button: HTMLButtonElement | undefined;
   onCleanup(() => {
     if (button !== undefined && button === document.activeElement) props.onLeaveFocused(button);
@@ -644,7 +668,10 @@ const Plate: Component<{
       data-on={props.open ? '' : undefined}
       aria-haspopup="dialog"
       aria-label={`${props.box.name}, ${STATE_WORD[props.state]}, ${SIZE_LABEL[props.box.box]}`}
-      class="m-[5px] flex min-w-0 cursor-pointer select-none flex-col items-stretch justify-center gap-[3px] rounded-[9px] border-0 bg-transparent px-[11px] text-left tap-transparent outline-none transition-[background-color] duration-tint hover-gated:bg-[rgba(255,255,255,0.045)] active:bg-[rgba(255,255,255,0.08)] focus-visible:(outline outline-2 outline-offset-2 outline-color-ring) motion-reduce:transition-none"
+      class={[
+        'm-[5px] flex min-w-0 cursor-pointer select-none flex-col items-stretch justify-center gap-[3px] rounded-[9px] border-0 bg-transparent text-left tap-transparent outline-none transition-[background-color] duration-tint hover-gated:bg-[rgba(255,255,255,0.045)] active:bg-[rgba(255,255,255,0.08)] focus-visible:(outline outline-2 outline-offset-2 outline-color-ring) motion-reduce:transition-none',
+        narrow() ? 'px-[8px]' : 'px-[11px]',
+      ]}
       style={area(props.cell)}
       onClick={() => props.onOpen()}
     >
@@ -657,7 +684,10 @@ const Plate: Component<{
           {props.box.name}
         </span>
       </span>
-      <span ref={truncatedTooltip(caption)} class="truncate pl-[14px] text-[11.5px] steel-meta">
+      <span
+        ref={truncatedTooltip(caption)}
+        class={['truncate text-[11.5px] steel-meta', narrow() ? 'pl-0' : 'pl-[14px]']}
+      >
         {caption()}
       </span>
     </button>
@@ -695,6 +725,7 @@ const FreeSlot: Component<{
   readonly currency: string | null;
   onCreate(): void;
 }> = (props) => {
+  const narrow = () => props.cell.cols === 1;
   const caption = (): string => {
     if (props.held) return 'Once Paddle is paid';
     switch (props.cell.room) {
@@ -718,7 +749,12 @@ const FreeSlot: Component<{
     <button
       type="button"
       data-roving-item
-      class="m-[5px] flex min-w-0 items-center gap-[10px] rounded-[9px] border border-dashed border-[rgba(255,255,255,0.22)] bg-transparent px-[11px] text-left tap-transparent hover-gated:border-[rgba(255,255,255,0.4)] aria-disabled:opacity-60"
+      class={[
+        'm-[5px] flex min-w-0 rounded-[9px] border border-dashed border-[rgba(255,255,255,0.22)] bg-transparent tap-transparent hover-gated:border-[rgba(255,255,255,0.4)] aria-disabled:opacity-60',
+        narrow()
+          ? 'flex-col items-center justify-center gap-[5px] px-[6px] text-center'
+          : 'items-center gap-[10px] px-[11px] text-left',
+      ]}
       style={area(props.cell)}
       aria-disabled={ariaBool(props.held)}
       onClick={() => {
@@ -742,7 +778,62 @@ const FreeSlot: Component<{
         </svg>
       </span>
       <span class="flex min-w-0 flex-col gap-px">
-        <span class="text-[13.5px] font-medium steel-ink">New box</span>
+        <span class="whitespace-nowrap text-[13.5px] font-medium steel-ink">New box</span>
+        {/* A place one quarter wide has room for the name alone; the rack's
+            line above it already says what fits. */}
+        <span
+          ref={truncatedTooltip(caption)}
+          class={narrow() ? 'sr-only' : 'truncate text-[11.5px] steel-meta'}
+        >
+          {caption()}
+        </span>
+      </span>
+    </button>
+  );
+};
+
+const ARROW_PATH = 'M5.5 10.5 10.5 5.5M6.5 5.5h4v4';
+
+/** Beside Pro's free Mini place, the rest of the row: the room Ultra adds, a press from Billing. */
+const UltraSlot: Component<{
+  readonly cell: Cell;
+  readonly currency: string | null;
+  onOpenBilling(): void;
+}> = (props) => {
+  const caption = () => `4× the room · ${price(MONTHLY_PRICE.ultra, props.currency)} a month`;
+  return (
+    <button
+      type="button"
+      data-roving-item
+      class="m-[5px] flex min-w-0 items-center gap-[10px] rounded-[9px] border border-solid border-transparent bg-transparent px-[11px] text-left tap-transparent transition-[background-color] duration-tint hover-gated:bg-[rgba(255,255,255,0.045)] active:bg-[rgba(255,255,255,0.08)] motion-reduce:transition-none"
+      style={area(props.cell)}
+      aria-label={`More room on Ultra, ${caption()}: open Billing`}
+      onClick={() => props.onOpenBilling()}
+    >
+      <span
+        aria-hidden="true"
+        class="grid h-[26px] w-[26px] shrink-0 place-items-center rounded-full border border-solid border-accentline text-accentink"
+      >
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 16 16"
+          class="h-[13px] w-[13px]"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.7"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d={ARROW_PATH} />
+        </svg>
+      </span>
+      <span class="flex min-w-0 flex-col gap-px">
+        <span
+          ref={truncatedTooltip(() => 'More room on Ultra')}
+          class="truncate text-[13.5px] font-medium steel-ink"
+        >
+          More room on Ultra
+        </span>
         <span ref={truncatedTooltip(caption)} class="truncate text-[11.5px] steel-meta">
           {caption()}
         </span>

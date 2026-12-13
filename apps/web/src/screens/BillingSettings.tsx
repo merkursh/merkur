@@ -825,14 +825,14 @@ const PaidView: Component<{
             total: props.view.pools.total ?? 0,
           }}
         />
-        <div class="pref-group">
-          <Show
-            when={ultra()}
-            fallback={<ToUltra currency={props.view.currency} controls={props.controls} />}
-          >
+        <Show
+          when={ultra()}
+          fallback={<UltraOffer currency={props.view.currency} controls={props.controls} />}
+        >
+          <div class="pref-group">
             <ToPro view={props.view} controls={props.controls} />
-          </Show>
-        </div>
+          </div>
+        </Show>
         <Notice controls={props.controls}>{changeFine(props.view.currency)}</Notice>
       </section>
       <section class="flex flex-col gap-[10px]">
@@ -882,32 +882,62 @@ const Standing: Component<{
   </Switch>
 );
 
-const ToUltra: Component<{ readonly currency: string | null; readonly controls: Controls }> = (
+/**
+ * Pro's way up, as Ultra's own plate: what the whole pool holds, and the pool
+ * drawn as its four pads, the Mini's quarter Pro has lit and the three Ultra
+ * adds ringed in the accent, beside the switch.
+ */
+const UltraOffer: Component<{ readonly currency: string | null; readonly controls: Controls }> = (
   props,
-) => (
-  <div class="pref-row">
-    <div class="min-w-0 flex-1">
-      <p class="pref-name">Build on Ultra</p>
-      <p class="pref-sub">
-        A whole pool of {POOL_PROSE}, four times the Mini's room and enough for builds, more pools
-        when you need them, and room for {PLAN_MACHINES.ultra} machines.
-      </p>
-    </div>
-    <button
-      type="button"
-      class="btn-secondary"
-      aria-label={`Switch to Ultra, ${price(MONTHLY_PRICE.ultra, props.currency)} a month`}
-      aria-busy={ariaBool(props.controls.busy)}
-      aria-disabled={ariaBool(props.controls.busy)}
-      onClick={() => props.controls.switchPlan('ultra')}
+) => {
+  const steel = createSteel(() => ({ material: MATERIAL.ultra, radius: 14 }));
+  return (
+    <div
+      ref={steel.host}
+      class={`steel ${MATERIAL_CLASS.ultra} flex flex-col gap-[10px] rounded-[14px] px-[15px] pt-[14px] pb-[15px]`}
     >
-      <BusyLabel busy={props.controls.busy} idle="Switch" pending="…" spinnerClass="h-3 w-3" />
-      <span class="font-mono text-[12px] tabular-nums text-meta">
-        {price(MONTHLY_PRICE.ultra, props.currency)}
-      </span>
-    </button>
-  </div>
-);
+      <canvas ref={steel.canvas} class="steel-canvas" />
+      <div class="flex items-start justify-between gap-3">
+        <h3 class="font-display text-[28px] font-normal leading-none tracking-[-0.01em] steel-ink">
+          Build on Ultra
+        </h3>
+        <span class="shrink-0 pt-[3px] font-mono text-[13px] tabular-nums text-white">
+          {price(MONTHLY_PRICE.ultra, props.currency)} a month
+        </span>
+      </div>
+      <p class="text-pretty text-[12.5px] leading-[1.55] steel-meta frame:text-[14px]">
+        A whole pool of {POOL_PROSE}: four times the Mini's room, enough to build. More pools when
+        you need them, and {PLAN_MACHINES.ultra} machines.
+      </p>
+      <div class="flex items-center justify-between gap-3 pt-[4px]">
+        <span class="flex items-center gap-[10px]">
+          <span class="flex gap-[2px]" aria-hidden="true">
+            <i class="block h-3 w-[6px] rounded-[2px]" data-sk="lit" data-c="acc" />
+            <i class="block h-3 w-[6px] rounded-[2px]" data-sk="well" data-c="acc" />
+            <i class="block h-3 w-[6px] rounded-[2px]" data-sk="well" data-c="acc" />
+            <i class="block h-3 w-[6px] rounded-[2px]" data-sk="well" data-c="acc" />
+          </span>
+          <span class="font-mono text-[11px] tabular-nums steel-meta">4× the room</span>
+        </span>
+        <button
+          type="button"
+          class="btn shrink-0 bg-[rgba(255,255,255,0.92)] text-[#16131f] shadow-raise hover-gated:bg-white"
+          aria-label={`Switch to Ultra, ${price(MONTHLY_PRICE.ultra, props.currency)} a month`}
+          aria-busy={ariaBool(props.controls.busy)}
+          aria-disabled={ariaBool(props.controls.busy)}
+          onClick={() => props.controls.switchPlan('ultra')}
+        >
+          <BusyLabel
+            busy={props.controls.busy}
+            idle="Switch to Ultra"
+            pending="Switching…"
+            spinnerClass="h-3 w-3"
+          />
+        </button>
+      </div>
+    </div>
+  );
+};
 
 const ToPro: Component<{ readonly view: BillingResponse; readonly controls: Controls }> = (
   props,
@@ -1087,9 +1117,9 @@ const Payments: Component<{ readonly view: BillingResponse; readonly controls: C
               <p class="pref-name">Refund the first payment</p>
               <p id="billing-refund-reason" class="pref-sub">
                 {refund().used === 0
-                  ? 'Refunds it in full'
-                  : `Refunds it less the ${SHARE.format(refund().used)} your boxes used of its pool,`}{' '}
-                and ends {PLAN_LABEL[props.view.plan]} now: your boxes and snapshots are deleted at
+                  ? 'No box has used its room yet, so it is refunded in full.'
+                  : `Refunds it less the ${SHARE.format(refund().used)} of its room your boxes used.`}{' '}
+                It ends {PLAN_LABEL[props.view.plan]} now: your boxes and snapshots are deleted at
                 once and cannot be brought back. Once per account, email and card, until{' '}
                 {day(refund().until)}.
               </p>
