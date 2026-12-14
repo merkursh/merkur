@@ -510,6 +510,24 @@ export const PaddleClientResponse = Type.Object(
 export type PaddleClientResponse = Static<typeof PaddleClientResponse>;
 
 /**
+ * Where Paddle places the visitor asking, by their address, and the currency
+ * its checkout bills them in there, so a price is shown as they would pay it.
+ * Both are null for an address Paddle cannot place.
+ */
+export const BillingLocaleResponse = Type.Union([
+  Type.Object(
+    {
+      country: Type.String({ pattern: '^[A-Z]{2}$' }),
+      currency: Type.String({ pattern: '^[A-Z]{3}$' }),
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object({ country: Type.Null(), currency: Type.Null() }, { additionalProperties: false }),
+]);
+
+export type BillingLocaleResponse = Static<typeof BillingLocaleResponse>;
+
+/**
  * A box's size. A pool is one Standard; a Mini is a quarter of a pool, a Small
  * half and a Large two. The box host sells nothing else and holds the same table.
  */

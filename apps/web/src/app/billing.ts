@@ -12,6 +12,7 @@ import {
   type BillingResponse,
   changePlan,
   fetchBilling,
+  fetchBillingLocale,
   openBillingPortal,
   type PaidPlan,
   refundFirstPayment,
@@ -68,6 +69,19 @@ export function trialDaysLeft(view: BillingResponse, now: number): number {
 export function price(amount: number, currency: string | null): string {
   if (currency === null) return `$${amount} / €${amount}`;
   return currency === 'EUR' ? `€${amount}` : `$${amount}`;
+}
+
+/**
+ * The plan as the screen prices it: a subscription in the currency Paddle bills
+ * it in, and before one, in the currency Paddle would bill this visitor in
+ * (`visitor`, null while unknown or where Paddle cannot place them).
+ */
+export function inVisitorCurrency(
+  answer: BillingResponse | null,
+  visitor: string | null,
+): BillingResponse | null {
+  if (answer === null || answer.currency !== null || visitor === null) return answer;
+  return { ...answer, currency: visitor };
 }
 
 /** Whether Paddle bills the subscription in a currency it converts the dollar price into. */
@@ -143,6 +157,10 @@ export interface Billing {
   /**
    * The account's plan; null until the first answer, so a screen can be up
    * at once and say it is checking. A failed read keeps the last answer.
+   * Without a subscription to name a currency, its `currency` is the one
+   * Paddle would bill this visitor in, once the server has asked Paddle; until
+   * then, or where Paddle cannot place the visitor, it stays null and prices
+   * read in both.
    */
   readonly view: Accessor<BillingResponse | null>;
   /** Ask again, keeping what is on screen until the answer lands. */
@@ -199,6 +217,24 @@ export function createBilling(source: () => BillingSource): Billing {
     { loadingValue: null },
   );
 
+  /** The currency Paddle bills this visitor in, by their address: asked once, for prices before a plan. */
+  const [localCurrency] = createSignal<string | null>(
+    () => {
+      if (source().account() === null) return null;
+      const request = new AbortController();
+      onCleanup(() => request.abort());
+      return fetchBillingLocale(request.signal).then(
+        (locale) => locale.currency,
+        (cause: unknown) => {
+          logger.warn('billing_locale_failed', { error: String(cause) });
+          return null;
+        },
+      );
+    },
+    { loadingValue: null },
+  );
+  const shown = () => inVisitorCurrency(view(), localCurrency());
+
   const lifetime = {
     signal: screenLifetime(
       (listener) => source().onChanged(listener),
@@ -239,7 +275,7 @@ export function createBilling(source: () => BillingSource): Billing {
   };
 
   return {
-    view,
+    view: shown,
     refresh: () => refresh(view),
     checkout: (plan, tab, missing) =>
       inTab(

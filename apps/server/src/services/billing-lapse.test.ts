@@ -165,6 +165,7 @@ function sweep() {
     notify: unused,
     drainCancellations: unused,
     clientToken: null,
+    locale: () => Effect.die(new Error('unexpected locale')),
   };
   return Effect.runPromise(
     sweepLapsedPlansEffect(logger, recordingMail(mail)).pipe(

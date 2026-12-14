@@ -114,7 +114,7 @@ function padsWidth(total: number): number {
   return poolPads(total).reduce((width, pads) => width + pads * 8 - 2 + 7, 6);
 }
 
-const CHECKOUT_FINE = `Prices include VAT: in euros in Europe and US dollars in the US, and elsewhere as Paddle shows them at checkout. Paddle sells Merkur as merchant of record. You can refund the first payment within ${REFUND_DAYS} days, once per account.`;
+const CHECKOUT_FINE = `Prices include VAT or sales tax: in euros in Europe and US dollars in the US, and elsewhere as Paddle shows them at checkout. They are shown for where Paddle places your connection, and checkout shows the final amount before you pay. Paddle sells Merkur as merchant of record. You can refund the first payment within ${REFUND_DAYS} days, once per account.`;
 const CHANGE_FINE =
   'Prices include VAT. A switch, a machine or room for boxes is charged or credited now for what is left of this period.';
 

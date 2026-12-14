@@ -18,7 +18,7 @@ import type { BrowserNotice } from '../../services/browser-notices';
 import { PaddleError } from '../../services/paddle-client';
 import type { PaddleNotification } from '../../services/paddle-webhook';
 import { verifyPaddleSignature } from '../../services/paddle-webhook';
-import { RateLimitServiceTag } from '../../services/rate-limit-service';
+import { type RateLimitCheck, RateLimitServiceTag } from '../../services/rate-limit-service';
 import {
   type AccountTraits,
   type RybbitReporter,
@@ -69,6 +69,7 @@ function makeApp(
   allowed = true,
   reported: Reported[] = [],
   db: Kysely<DatabaseSchema> | null = null,
+  checked: RateLimitCheck[] = [],
 ) {
   const unexpected = () => Effect.die(new Error('unexpected billing call'));
   const service: BillingService = {
@@ -85,6 +86,7 @@ function makeApp(
     notify: unexpected,
     drainCancellations: unexpected,
     clientToken: `test_${'a'.repeat(27)}`,
+    locale: unexpected,
     ...billing,
   };
   const layer = Layer.mergeAll(
@@ -92,8 +94,12 @@ function makeApp(
     Layer.succeed(RybbitReporterTag, recordingReporter(reported)),
     ...(db === null ? [] : [Layer.succeed(DatabaseService, db)]),
     Layer.succeed(RateLimitServiceTag, {
-      consume: () =>
-        Effect.succeed(allowed ? { allowed: true } : { allowed: false, retryAfterMs: 1_000 }),
+      consume: (check) => {
+        checked.push(check);
+        return Effect.succeed(
+          allowed ? { allowed: true } : { allowed: false, retryAfterMs: 1_000 },
+        );
+      },
     }),
   );
   // SAFETY: the routes need billing, the rate limiter and the reporter, and a
@@ -246,6 +252,46 @@ describe('billing routes', () => {
       call('GET', '/api/billing/paddle', null, false),
     );
     expect(off.status).toBe(404);
+  });
+
+  test("the website's prices read where Paddle bills a visitor, without an account", async () => {
+    const asked: string[] = [];
+    const checked: RateLimitCheck[] = [];
+    const placed = await makeApp(
+      {
+        locale: (clientIp) => {
+          asked.push(clientIp);
+          return Effect.succeed({ country: 'DE', currency: 'EUR' });
+        },
+      },
+      true,
+      [],
+      null,
+      checked,
+    ).handle(call('GET', '/api/billing/locale', null, false));
+    expect([placed.status, await placed.json()]).toEqual([200, { country: 'DE', currency: 'EUR' }]);
+    // The test's requests carry no socket address, so the route asks with none.
+    expect(asked).toEqual(['unknown']);
+    // Each address has its own allowance, and every visitor together stays under Paddle's.
+    expect(checked).toEqual([
+      { key: 'billing:locale:unknown', limit: 30, windowMs: 600_000 },
+      { key: 'billing:locale', limit: 200, windowMs: 60_000 },
+    ]);
+
+    const unplaced = await makeApp({ locale: () => Effect.succeed(null) }).handle(
+      call('GET', '/api/billing/locale', null, false),
+    );
+    expect(await unplaced.json()).toEqual({ country: null, currency: null });
+
+    const limited = await makeApp({ locale: () => Effect.succeed(null) }, false).handle(
+      call('GET', '/api/billing/locale', null, false),
+    );
+    expect(limited.status).toBe(429);
+
+    const off = await makeApp({
+      locale: () => Effect.fail(new BillingError({ code: 'billing_unavailable' })),
+    }).handle(call('GET', '/api/billing/locale', null, false));
+    expect(off.status).toBe(503);
   });
 
   test("the account's own routes need the account, and map what billing refuses", async () => {

@@ -21,7 +21,7 @@ import {
 import { RybbitReporterTag, reportPurchase } from '../../services/rybbit-reporter';
 import { ApiModels } from '../api-models';
 import { authenticatedApiPlugin } from '../authenticated-api';
-import { resolveVisitor } from '../client-ip';
+import { resolveClientIp, resolveRateLimitSource, resolveVisitor } from '../client-ip';
 import { runRouteEffect } from '../effect-route';
 
 const STATUS_NO_CONTENT = 204;
@@ -37,6 +37,19 @@ const STATUS_SERVICE_UNAVAILABLE = 503;
  */
 const CHANGE_LIMIT = 20;
 const CHANGE_WINDOW_MS = 600_000;
+/**
+ * Price lookups one address may make in ten minutes: a page view makes one.
+ * Each is a Paddle call against the seller's budget, which no visitor may spend.
+ */
+const LOCALE_LIMIT = 30;
+/**
+ * Price lookups every visitor together may make in a minute. Paddle answers a
+ * server address 1,000 price previews and 240 other calls a minute, and shuts
+ * one that asks for more out for a minute, checkouts included; this keeps the
+ * lookups under both. A visitor turned away sees the page's prices as built.
+ */
+const LOCALE_TOTAL_LIMIT = 200;
+const LOCALE_TOTAL_WINDOW_MS = 60_000;
 
 interface BillingRoutesOptions {
   readonly runServerProgram: typeof runServerProgram;
@@ -142,6 +155,33 @@ export function billingRoutesPlugin({
           ? status(STATUS_NOT_FOUND, { error: 'billing_unavailable' as const })
           : { clientToken };
       },
+    )
+    .get(
+      '/api/billing/locale',
+      { response: { 200: ApiModels.BillingLocaleResponse, ...errors } },
+      async ({ request, server }) =>
+        run(
+          request,
+          'billing_locale_failed',
+          Effect.gen(function* () {
+            yield* enforceRateLimit(yield* RateLimitServiceTag, [
+              {
+                key: `billing:locale:${resolveRateLimitSource(request, server, trustedProxyHops)}`,
+                limit: LOCALE_LIMIT,
+                windowMs: CHANGE_WINDOW_MS,
+              },
+              {
+                key: 'billing:locale',
+                limit: LOCALE_TOTAL_LIMIT,
+                windowMs: LOCALE_TOTAL_WINDOW_MS,
+              },
+            ]);
+            const locale = yield* (yield* BillingServiceTag).locale(
+              resolveClientIp(request, server, trustedProxyHops),
+            );
+            return locale ?? { country: null, currency: null };
+          }),
+        ),
     )
     .post(
       '/api/paddle/webhook',

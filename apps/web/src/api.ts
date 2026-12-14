@@ -15,6 +15,7 @@ import {
 import {
   AccountExport,
   AccountTelemetry,
+  BillingLocaleResponse,
   type BillingResponse,
   BillingResponse as BillingResponseSchema,
   BillingUrlResponse,
@@ -124,6 +125,7 @@ const asAccountTelemetry = compileRequire(AccountTelemetry, 'Invalid account tel
 
 const asBilling = compileRequire(BillingResponseSchema, 'Invalid billing response');
 const asBillingUrl = compileRequire(BillingUrlResponse, 'Invalid billing link response');
+const asBillingLocale = compileRequire(BillingLocaleResponse, 'Invalid billing locale response');
 
 const isPushVapidPublicKey = compileCheck(PushVapidPublicKeyResponse);
 
@@ -1052,6 +1054,20 @@ function billingOutcome<A, T>(
           ? Effect.succeed({ kind: 'refused', code: failure.code })
           : Effect.fail(failure);
       }),
+    ),
+    { signal },
+  );
+}
+
+/** Where Paddle bills this browser's visitor, by its address; nulls where Paddle cannot place it. */
+export function fetchBillingLocale(signal: AbortSignal): Promise<BillingLocaleResponse> {
+  return Effect.runPromise(
+    edenEffect((requestSignal) =>
+      api.api.billing.locale.get({ fetch: { signal: requestSignal } }),
+    ).pipe(
+      Effect.flatMap((response) =>
+        Effect.try({ try: () => asBillingLocale(response), catch: toError }),
+      ),
     ),
     { signal },
   );

@@ -1,15 +1,18 @@
 import { Elysia } from 'elysia';
 
-/** The one route the public website calls: checkout's read of Paddle.js's token. */
-const WEBSITE_PATH = '/api/billing/paddle';
+/**
+ * The routes the public website calls: checkout's read of Paddle.js's token,
+ * and the pricing section's read of where the visitor is billed.
+ */
+const WEBSITE_PATHS = ['/api/billing/paddle', '/api/billing/locale'] as const;
 const SLASH = 0x2f;
 const QUESTION_MARK = 0x3f;
 
 /**
- * Cross-origin access for the route the public website calls.
+ * Cross-origin access for the routes the public website calls.
  *
- * The website's checkout page reads Paddle.js's public token with a CORS
- * simple request: a plain GET, no custom header, no credentials. The browser
+ * The website reads each with a CORS simple request: a plain GET, no custom
+ * header, no credentials. The browser
  * sends no preflight for it, so this server answers no `OPTIONS`; what the
  * browser does check is that the answer names the website in
  * `Access-Control-Allow-Origin`. Every answer on the path carries it, errors
@@ -31,7 +34,7 @@ export function websiteCorsPlugin(siteOrigin: string) {
 }
 
 /**
- * Whether a request URL names the website's route the way the router matches
+ * Whether a request URL names one of the website's routes the way the router matches
  * it: the raw path, undecoded, exactly or with the one trailing slash the
  * app's non-strict routing also sends to the route, and with any query.
  *
@@ -40,8 +43,11 @@ export function websiteCorsPlugin(siteOrigin: string) {
  */
 function isWebsiteUrl(url: string): boolean {
   const start = url.indexOf('/', url.indexOf('//') + 2);
-  if (start === -1 || !url.startsWith(WEBSITE_PATH, start)) return false;
-  let end = start + WEBSITE_PATH.length;
-  if (url.charCodeAt(end) === SLASH) end += 1;
-  return end === url.length || url.charCodeAt(end) === QUESTION_MARK;
+  if (start === -1) return false;
+  return WEBSITE_PATHS.some((path) => {
+    if (!url.startsWith(path, start)) return false;
+    let end = start + path.length;
+    if (url.charCodeAt(end) === SLASH) end += 1;
+    return end === url.length || url.charCodeAt(end) === QUESTION_MARK;
+  });
 }

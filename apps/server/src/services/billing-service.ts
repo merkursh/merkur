@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-
+import { isIpAddress } from '@merkur/shared';
 import {
   type BillingResponse,
   type PaidPlan,
@@ -137,6 +137,16 @@ export interface BillingService {
   drainCancellations(): Effect.Effect<void, InfrastructureError>;
   /** Paddle.js's public token for the website's checkout page, or null without billing. */
   readonly clientToken: string | null;
+  /**
+   * Where Paddle places `clientIp` and the currency it bills a plan in there,
+   * or null for an address Paddle cannot place. Nothing of it is kept.
+   */
+  locale(
+    clientIp: string,
+  ): Effect.Effect<
+    { readonly country: string; readonly currency: string } | null,
+    BillingError | PaddleError
+  >;
 }
 
 /**
@@ -1080,6 +1090,15 @@ export function createBillingService({
     }),
 
     clientToken: config?.clientToken ?? null,
+
+    locale: (clientIp) =>
+      Effect.gen(function* () {
+        const { client, config } = yield* requirePaddle();
+        // No address to place (a socket without one) is a visitor Paddle cannot place.
+        if (!isIpAddress(clientIp)) return null;
+        const { country, currency } = yield* client.previewLocale(config.prices.pro, clientIp);
+        return country === null ? null : { country, currency };
+      }),
   };
 }
 

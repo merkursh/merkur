@@ -116,7 +116,7 @@ const POOLS_FAILED_ERROR = 'Could not add the room. Nothing was charged; try aga
 
 const FITS = 'Fits in the room your plan has.';
 const NO_LIMIT = 'This account has no pool limit.';
-const BILLED_NOW = 'a month incl. VAT, charged now for what is left of this billing period.';
+const BILLED_NOW = 'a month, tax included, charged now for what is left of this billing period.';
 /** The cost line's longest sentences, whose height it keeps whichever one it says. */
 const COST_RESERVE = [
   ...[3, 8].map(
@@ -267,7 +267,7 @@ const PlansNotice: Component<{
         </h2>
         <p id={DESCRIPTION_ID} class="text-[12.5px] leading-[1.55] text-meta">
           On either plan a Mini box is a quarter pool,{' '}
-          {price(MONTHLY_PRICE.quarter, props.currency)} a month incl. VAT. Ultra,{' '}
+          {price(MONTHLY_PRICE.quarter, props.currency)} a month, tax included. Ultra,{' '}
           {price(MONTHLY_PRICE.ultra, props.currency)} a month, comes with a pool: room for a
           Standard box, two Small or four Mini, and {PLAN_MACHINES.ultra} of your own machines.
           {props.available ? '' : ' Plans are not on sale on this server.'}

@@ -220,9 +220,14 @@ has gone (`edge/count.ts` says exactly what is counted and sent):
 
 | Target | Leads to | `from` |
 | --- | --- | --- |
-| `app` | The app | `hero`, `closing`, `security`, `plan-free`, `plan-pro`, `plan-ultra`, `sign-in`, `not-found` |
+| `app` | The app | `hero`, `closing`, `security`, `plan-trial`, `plan-pro`, `plan-ultra`, `sign-in`, `not-found` |
 | `github` | The repository | `source`, `footer`, `blog-footer` |
 | `issues` | The repository's issues | `contact` |
+
+The one request a page makes of its own is the pricing section's (`local-price.ts`): where
+Paddle bills this visitor, so its prices read in that currency. The app server forwards the
+address to Paddle's pricing preview and keeps nothing, and the privacy policy says so. It is
+not a count, and nothing else may ride on it.
 
 The app server reports the rest of the funnel to the same Rybbit site (sign-up, checkout,
 purchase, a machine and a box linked) and each account's plan

@@ -2083,6 +2083,35 @@
   font-variant-numeric: tabular-nums;
 }
 
+/*
+ * Each price is in the page in both currencies. As built it reads in dollars
+ * with the euro price beside it (`.price-aside`); once the page knows where
+ * Paddle bills the visitor (`local-price.ts` sets `data-billed` on the root),
+ * it reads in that currency alone and the line under a plan's price says so.
+ */
+.price-eur,
+.price-local {
+  display: none;
+}
+
+@media (scripting: enabled) {
+  :root[data-billed] .price-aside {
+    display: none;
+  }
+
+  :root[data-billed] .price-local {
+    display: inline;
+  }
+
+  :root[data-billed="eur"] .price-usd {
+    display: none;
+  }
+
+  :root[data-billed="eur"] .price-eur {
+    display: inline;
+  }
+}
+
 .plan-lead {
   color: var(--body);
   font-size: 15px;

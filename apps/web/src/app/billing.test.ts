@@ -10,6 +10,7 @@ if (globalThis.location === undefined) {
 }
 const {
   buysExtras,
+  inVisitorCurrency,
   paddleConverts,
   poolsFigure,
   price,
@@ -43,6 +44,15 @@ describe('prices', () => {
     expect(price(10, 'EUR')).toBe('€10');
     expect(price(10, 'USD')).toBe('$10');
     expect(price(10, null)).toBe('$10 / €10');
+  });
+
+  test('before a subscription, prices read in the currency Paddle would bill the visitor in', () => {
+    const trial = { ...ultra(1, 0), plan: 'trial' as const, currency: null };
+    expect(inVisitorCurrency(trial, 'EUR')?.currency).toBe('EUR');
+    expect(inVisitorCurrency(trial, null)?.currency).toBeNull();
+    // A subscription keeps the currency Paddle bills it in, wherever its owner is now.
+    expect(inVisitorCurrency(ultra(1, 0), 'EUR')?.currency).toBe('USD');
+    expect(inVisitorCurrency(null, 'EUR')).toBeNull();
   });
 
   test('a currency Paddle converts the dollar price into reads in dollars, named apart', () => {

@@ -144,6 +144,19 @@ export interface PaddleClient {
   ): Effect.Effect<PaddleSubscription, PaddleError>;
   /** A signed link into Paddle's customer portal: invoices, payment method, cancelling. */
   portalUrl(customerId: string, subscriptionId: string): Effect.Effect<string, PaddleError>;
+  /**
+   * Where Paddle places `customerIp`, and the currency it bills `priceId` in
+   * there: what its checkout opens with for that address. The country is null
+   * for an address Paddle cannot place, and the currency is then its default.
+   */
+  previewLocale(priceId: string, customerIp: string): Effect.Effect<PaddleLocale, PaddleError>;
+}
+
+export interface PaddleLocale {
+  /** ISO 3166-1 alpha-2. */
+  readonly country: string | null;
+  /** ISO 4217. */
+  readonly currency: string;
 }
 
 // RFC 3339, as Paddle writes every time.
@@ -265,6 +278,15 @@ const isPortalAnswer = compileCheck(
   t.Object({
     data: t.Object({
       urls: t.Object({ general: t.Object({ overview: t.String({ pattern: '^https://' }) }) }),
+    }),
+  }),
+);
+
+const isPreviewAnswer = compileCheck(
+  t.Object({
+    data: t.Object({
+      currency_code: t.String({ pattern: '^[A-Z]{3}$' }),
+      address: t.Union([t.Object({ country_code: t.String({ pattern: '^[A-Z]{2}$' }) }), t.Null()]),
     }),
   }),
 );
@@ -591,6 +613,25 @@ export function createPaddleClient(config: PaddleAccess): PaddleClient {
           const { body } = answer;
           return isPortalAnswer(body)
             ? Effect.succeed(body.data.urls.general.overview)
+            : Effect.fail(unexpected(answer));
+        }),
+      ),
+
+    previewLocale: (priceId, customerIp) =>
+      send('preview-locale', '/pricing-preview', {
+        method: 'POST',
+        body: {
+          items: [{ price_id: priceId, quantity: 1 }],
+          customer_ip_address: customerIp,
+        },
+      }).pipe(
+        Effect.flatMap((answer) => {
+          const { body } = answer;
+          return isPreviewAnswer(body)
+            ? Effect.succeed({
+                country: body.data.address?.country_code ?? null,
+                currency: body.data.currency_code,
+              })
             : Effect.fail(unexpected(answer));
         }),
       ),

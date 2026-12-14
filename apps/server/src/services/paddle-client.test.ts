@@ -53,6 +53,20 @@ beforeAll(() => {
       if (url.pathname === '/subscriptions/sub_01hv8x') {
         return Response.json({ data: SUBSCRIPTION, meta: { request_id: 'r' } });
       }
+      if (url.pathname === '/pricing-preview') {
+        // Paddle's answer as it sends it, trimmed: an address it cannot place has no address.
+        // SAFETY: the client under test sends this body, and its test names the address in it.
+        const placed = (JSON.parse(text) as { customer_ip_address: string }).customer_ip_address;
+        return Response.json({
+          data: {
+            customer_ip_address: placed,
+            address: placed === '10.0.0.5' ? null : { postal_code: '', country_code: 'DE' },
+            currency_code: placed === '10.0.0.5' ? 'USD' : 'EUR',
+            details: { line_items: [] },
+          },
+          meta: { request_id: 'r' },
+        });
+      }
       if (url.pathname === '/transactions' && request.method === 'POST') {
         return Response.json(
           {
@@ -207,6 +221,17 @@ describe('Paddle client', () => {
       custom_data: { account: 'user-1' },
       checkout: { url: 'https://merkur.test/pay' },
     });
+  });
+
+  test('a price preview names where Paddle places the address, and what it bills there', async () => {
+    const placed = await Effect.runPromise(client().previewLocale('pri_pro', '85.214.132.117'));
+    expect(placed).toEqual({ country: 'DE', currency: 'EUR' });
+    expect(requests.at(-1)?.body).toEqual({
+      items: [{ price_id: 'pri_pro', quantity: 1 }],
+      customer_ip_address: '85.214.132.117',
+    });
+    const unplaced = await Effect.runPromise(client().previewLocale('pri_pro', '10.0.0.5'));
+    expect(unplaced).toEqual({ country: null, currency: 'USD' });
   });
 
   test('a transaction names the card its captured payment used', async () => {

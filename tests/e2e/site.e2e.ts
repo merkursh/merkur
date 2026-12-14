@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { type APIResponse, expect, type Page, test } from '@playwright/test';
+import { MONTHLY_PRICE } from '@merkur/shared/api-schema';
+import { type APIResponse, type BrowserContext, expect, type Page, test } from '@playwright/test';
 
 import {
   CHECKOUT_ROUTE,
@@ -16,8 +17,9 @@ import {
  * is unit-tested there.
  *
  * The app's origin is production's, `https://app.merkur.sh`, and nothing here
- * reaches it: the one test that follows a Start-free link lands on a page
- * `page.route` answers.
+ * reaches it: the one test that follows a Start-a-trial link lands on a page
+ * `page.route` answers, and the pricing section's question of where Paddle
+ * bills the visitor (`GET /api/billing/locale`) is answered by `answerLocale`.
  */
 
 // Playwright runs from the repository root.
@@ -41,6 +43,28 @@ const AFTER_LOAD_RESOURCE =
 
 const REVALIDATED = 'public, max-age=0, s-maxage=31536000';
 const IMMUTABLE = 'public, max-age=31536000, immutable';
+
+const LOCALE_URL = `${APP_ORIGIN}/api/billing/locale`;
+const UNPLACED = { country: null, currency: null } as const;
+
+/** Answers the pricing section's locale read in `context` as the app server would. */
+async function answerLocale(
+  context: BrowserContext,
+  answer: { readonly country: string | null; readonly currency: string | null },
+): Promise<void> {
+  await context.route(LOCALE_URL, (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      // The server allows the website's origin; here the website is served from the harness's.
+      headers: { 'access-control-allow-origin': route.request().headers().origin ?? SITE_ORIGIN },
+      body: JSON.stringify(answer),
+    }),
+  );
+}
+
+// A page reads as built unless a test places the visitor.
+test.beforeEach(async ({ context }) => answerLocale(context, UNPLACED));
 
 function readManifest(): SiteManifest {
   return parseSiteManifest(
@@ -381,11 +405,12 @@ test.describe('what a crawler reads', () => {
 });
 
 test.describe('what a visit leaves', () => {
-  test('a page keeps nothing in the browser, asks nothing of another origin, and leaves through /go', async ({
+  test('a page keeps nothing in the browser, asks another origin only where Paddle bills it, and leaves through /go', async ({
     browser,
     baseURL,
   }) => {
     const context = await browser.newContext({ baseURL, viewport: DESK });
+    await answerLocale(context, { country: 'DE', currency: 'EUR' });
     const page = await context.newPage();
     const elsewhere: string[] = [];
     page.on('request', (request) => {
@@ -428,8 +453,10 @@ test.describe('what a visit leaves', () => {
     }));
     expect(storage).toEqual({ local: [], session: [], cookie: '', databases: [] });
     expect(await context.cookies()).toEqual([]);
-    // Fonts, pictures and scripts all come from the site's own origin.
-    expect(elsewhere).toEqual([]);
+    // Fonts, pictures and scripts all come from the site's own origin; the one
+    // request elsewhere is the pricing section's, to the app server.
+    await expect(page.locator(':root[data-billed="eur"]')).toHaveCount(1);
+    expect(elsewhere).toEqual([LOCALE_URL]);
 
     // A call to action leaves through the site's own link out, which leads to the app.
     const leaving = page.waitForResponse((response) =>
@@ -448,6 +475,7 @@ test.describe('what a visit leaves', () => {
     baseURL,
   }) => {
     const context = await browser.newContext({ baseURL, viewport: DESK });
+    await answerLocale(context, UNPLACED);
     const page = await context.newPage();
     const preload = await context.newCDPSession(page);
     const ruleSets: {
@@ -500,15 +528,50 @@ test.describe('pricing', () => {
     await page.goto('/#pricing');
     const plans = page.locator('#pricing .plan');
     await expect(plans).toHaveCount(3);
-    await expect(plans.locator('.plan-name')).toHaveText(['Free', 'Pro', 'Ultra']);
-    await expect(plans.locator('.plan-n')).toHaveText(['$0', '$12', '$30']);
+    await expect(plans.locator('.plan-name')).toHaveText(['Trial', 'Pro', 'Ultra']);
+    // A visitor Paddle cannot place reads both currencies.
+    await expect(plans.locator('.plan-n')).toHaveText(
+      ['$0', `$${MONTHLY_PRICE.pro}`, `$${MONTHLY_PRICE.ultra}`],
+      { useInnerText: true },
+    );
+    await expect(plans.locator('.plan-eur')).toHaveText(
+      [`€${MONTHLY_PRICE.pro} in Europe`, `€${MONTHLY_PRICE.ultra} in Europe`],
+      { useInnerText: true },
+    );
     expect(
       await plans
         .locator('.plan-cta')
         .evaluateAll((links) => links.map((link) => link.getAttribute('href'))),
-    ).toEqual(['/go/app?from=plan-free', '/go/app?from=plan-pro', '/go/app?from=plan-ultra']);
+    ).toEqual(['/go/app?from=plan-trial', '/go/app?from=plan-pro', '/go/app?from=plan-ultra']);
     await expect(page.locator('header nav.top-links a[href="/#pricing"]')).toHaveText('Pricing');
   });
+
+  for (const { country, currency, symbol } of [
+    { country: 'DE', currency: 'EUR', symbol: '€' },
+    { country: 'US', currency: 'USD', symbol: '$' },
+    { country: 'JP', currency: 'JPY', symbol: '$' },
+  ] as const) {
+    test(`reads in ${symbol} alone for a visitor Paddle bills in ${currency}`, async ({
+      context,
+      page,
+    }) => {
+      await context.unrouteAll();
+      await answerLocale(context, { country, currency });
+      await page.goto('/#pricing');
+      const plans = page.locator('#pricing .plan');
+      await expect(plans.locator('.plan-n')).toHaveText(
+        [`${symbol}0`, `${symbol}${MONTHLY_PRICE.pro}`, `${symbol}${MONTHLY_PRICE.ultra}`],
+        { useInnerText: true },
+      );
+      await expect(plans.locator('.plan-eur')).toHaveText(
+        ['Your local price', 'Your local price'],
+        { useInnerText: true },
+      );
+      await expect(page.locator('#pricing')).not.toContainText(symbol === '€' ? '$' : '€', {
+        useInnerText: true,
+      });
+    });
+  }
 });
 
 for (const { name, viewport, device } of [

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { structuredData } from './structured-data';
+import { plainText, structuredData } from './structured-data';
 
 const PAGE = `<meta name="description" content="A terminal &amp; more.">
 <details id="a" class="q" data-question>
@@ -29,6 +29,14 @@ describe('structured data', () => {
         },
       ],
     });
+  });
+
+  test('a price reads as the page shows it before it knows where its visitor is billed', () => {
+    expect(
+      plainText(
+        'Pro is <span class="price"><span class="price-usd">$10</span><span class="price-eur">€10</span></span><span class="price-aside"> (€10 in Europe)</span> a month<span class="plan-eur"><span class="price-aside">€10 in Europe</span><span class="price-local">Your local price</span></span>.',
+      ),
+    ).toBe('Pro is $10 (€10 in Europe) a month€10 in Europe.');
   });
 
   test('nothing in an answer can close the script it is written into', () => {

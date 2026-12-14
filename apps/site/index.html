@@ -367,7 +367,7 @@
     </div>
   </section>
 
-  <section id="pricing" class="sec wrap pricing-sec" aria-labelledby="pricing-h">
+  <section id="pricing" class="sec wrap pricing-sec" aria-labelledby="pricing-h" data-prices="[[app.origin]]">
     <div class="pricing-head" data-reveal>
       <h2 id="pricing-h" class="h-sec">A week to try it. <span class="serif-i">Then pay for what you link.</span></h2>
       <p class="sec-deck">Try Merkur on [[trial.machines]] of your own machines for [[trial.days]] days, with no card. Pro links [[plan.pro.machines]] and grows a machine at a time; Ultra links [[plan.ultra.machines]] and adds a pool of ours to build in.</p>
@@ -375,7 +375,7 @@
     <div class="plans" data-stagger>
       <article class="tile plan" aria-labelledby="plan-trial-h">
         <h3 id="plan-trial-h" class="plan-name">Trial</h3>
-        <p class="plan-price"><span class="plan-n">$0</span><span class="plan-per">for [[trial.days]] days, no card</span></p>
+        <p class="plan-price"><span class="plan-n"><span class="price-usd">$0</span><span class="price-eur">€0</span></span><span class="plan-per">for [[trial.days]] days, no card</span></p>
         <p class="plan-lead">The machines on your desk, from your browser.</p>
         <ul class="plan-list">
           <li><strong>[[trial.machines]]</strong> of your own machines</li>
@@ -386,11 +386,11 @@
       </article>
       <article class="tile plan" aria-labelledby="plan-pro-h">
         <h3 id="plan-pro-h" class="plan-name">Pro</h3>
-        <p class="plan-price"><span class="plan-n">$[[plan.pro.price]]</span><span class="plan-per">a month, incl. VAT<span class="plan-eur">€[[plan.pro.price]] in Europe</span></span></p>
+        <p class="plan-price"><span class="plan-n"><span class="price-usd">$[[plan.pro.price]]</span><span class="price-eur">€[[plan.pro.price]]</span></span><span class="plan-per">a month, tax included<span class="plan-eur"><span class="price-aside">€[[plan.pro.price]] in Europe</span><span class="price-local">Your local price</span></span></span></p>
         <p class="plan-lead">Every machine you work on, from any browser.</p>
         <ul class="plan-list">
-          <li><strong>[[plan.pro.machines]]</strong> of your own machines, and more at $[[plan.machine.price]] a month each</li>
-          <li>Mini boxes of ours, <span class="nw">[[plan.mini.spec]]</span>, at $[[plan.quarter.price]] a month each</li>
+          <li><strong>[[plan.pro.machines]]</strong> of your own machines, and more at <span class="price"><span class="price-usd">$[[plan.machine.price]]</span><span class="price-eur">€[[plan.machine.price]]</span></span> a month each</li>
+          <li>Mini boxes of ours, <span class="nw">[[plan.mini.spec]]</span>, at <span class="price"><span class="price-usd">$[[plan.quarter.price]]</span><span class="price-eur">€[[plan.quarter.price]]</span></span> a month each</li>
           <li>Everything in the trial</li>
         </ul>
         <a class="btn-site btn-site-quiet plan-cta" href="/go/app?from=plan-pro">Choose Pro</a>
@@ -398,10 +398,10 @@
       <article class="tile plan plan-ultra" aria-labelledby="plan-ultra-h">
         <p class="plan-tag">Room to build</p>
         <h3 id="plan-ultra-h" class="plan-name">Ultra</h3>
-        <p class="plan-price"><span class="plan-n">$[[plan.ultra.price]]</span><span class="plan-per">a month, incl. VAT<span class="plan-eur">€[[plan.ultra.price]] in Europe</span></span></p>
+        <p class="plan-price"><span class="plan-n"><span class="price-usd">$[[plan.ultra.price]]</span><span class="price-eur">€[[plan.ultra.price]]</span></span><span class="plan-per">a month, tax included<span class="plan-eur"><span class="price-aside">€[[plan.ultra.price]] in Europe</span><span class="price-local">Your local price</span></span></span></p>
         <p class="plan-lead">Your machines, and a whole pool of ours.</p>
         <ul class="plan-list">
-          <li><strong>[[plan.ultra.machines]]</strong> of your own machines, and more at $[[plan.machine.price]] a month each</li>
+          <li><strong>[[plan.ultra.machines]]</strong> of your own machines, and more at <span class="price"><span class="price-usd">$[[plan.machine.price]]</span><span class="price-eur">€[[plan.machine.price]]</span></span> a month each</li>
           <li>One box pool: <span class="nw">[[plan.pool.spec]]</span>, reserved for you</li>
           <li>A Standard box in it, or two Small ones, or four Mini, <span class="nw">[[plan.mini.spec]]</span></li>
           <li>[[plan.ultra.snapshots]]</li>
@@ -410,8 +410,8 @@
       </article>
     </div>
     <div class="plans-foot" data-reveal>
-      <p>Box room comes a quarter pool at a time, at $[[plan.quarter.price]] (€[[plan.quarter.price]] in Europe) a month each on Pro or Ultra. A Mini box fills a quarter, a Small box half a pool and a Standard box a whole one, and pools add up: two make room for a Large box, <span class="nw">[[plan.large.spec]]</span>. An extra machine is $[[plan.machine.price]] (€[[plan.machine.price]]) a month.</p>
-      <p>Prices include VAT or sales tax. They are in euros in Europe and in US dollars in the US; elsewhere Paddle's checkout shows the price in US dollars or in your currency. Paddle sells Merkur as merchant of record. Your first payment can be refunded within [[plan.refund.days]] days, less the share of its pool your boxes used (<a class="inline-link" href="/terms#refunds">refund policy</a>), and a plan cancels at the end of the month you paid for.</p>
+      <p>Box room comes a quarter pool at a time, at <span class="price"><span class="price-usd">$[[plan.quarter.price]]</span><span class="price-eur">€[[plan.quarter.price]]</span></span><span class="price-aside"> (€[[plan.quarter.price]] in Europe)</span> a month each on Pro or Ultra. A Mini box fills a quarter, a Small box half a pool and a Standard box a whole one, and pools add up: two make room for a Large box, <span class="nw">[[plan.large.spec]]</span>. An extra machine is <span class="price"><span class="price-usd">$[[plan.machine.price]]</span><span class="price-eur">€[[plan.machine.price]]</span></span><span class="price-aside"> (€[[plan.machine.price]])</span> a month.</p>
+      <p>Prices include VAT or sales tax. They are in euros in Europe and in US dollars in the US; elsewhere Paddle's checkout shows the price in US dollars or in your currency. This page shows the price billed where Paddle places your connection, and its checkout shows the final amount before you pay. Paddle sells Merkur as merchant of record. Your first payment can be refunded within [[plan.refund.days]] days, less the share of its pool your boxes used (<a class="inline-link" href="/terms#refunds">refund policy</a>), and a plan cancels at the end of the month you paid for.</p>
     </div>
   </section>
 
@@ -524,7 +524,7 @@
       </details>
       <details id="what-does-it-cost" class="q" data-question>
         <summary><span class="q-text">What does it cost?</span><i class="q-mark" aria-hidden="true">+</i></summary>
-        <p>Nothing for the first [[trial.days]] days, on up to [[trial.machines]] of your own machines, and the trial asks for no card. Then Pro is $[[plan.pro.price]] (€[[plan.pro.price]] in Europe) a month for [[plan.pro.machines]] machines, and Ultra $[[plan.ultra.price]] (€[[plan.ultra.price]]) a month for [[plan.ultra.machines]] and a whole box pool, room to build in a Standard box or two Small ones. On either plan another machine is $[[plan.machine.price]] (€[[plan.machine.price]]) a month and another quarter pool of box room $[[plan.quarter.price]] (€[[plan.quarter.price]]), VAT included. See <a class="inline-link" href="#pricing">Pricing</a> and the <a class="inline-link" href="/terms">Terms</a>.</p>
+        <p>Nothing for the first [[trial.days]] days, on up to [[trial.machines]] of your own machines, and the trial asks for no card. Then Pro is <span class="price"><span class="price-usd">$[[plan.pro.price]]</span><span class="price-eur">€[[plan.pro.price]]</span></span><span class="price-aside"> (€[[plan.pro.price]] in Europe)</span> a month for [[plan.pro.machines]] machines, and Ultra <span class="price"><span class="price-usd">$[[plan.ultra.price]]</span><span class="price-eur">€[[plan.ultra.price]]</span></span><span class="price-aside"> (€[[plan.ultra.price]])</span> a month for [[plan.ultra.machines]] and a whole box pool, room to build in a Standard box or two Small ones. On either plan another machine is <span class="price"><span class="price-usd">$[[plan.machine.price]]</span><span class="price-eur">€[[plan.machine.price]]</span></span><span class="price-aside"> (€[[plan.machine.price]])</span> a month and another quarter pool of box room <span class="price"><span class="price-usd">$[[plan.quarter.price]]</span><span class="price-eur">€[[plan.quarter.price]]</span></span><span class="price-aside"> (€[[plan.quarter.price]])</span>, tax included. See <a class="inline-link" href="#pricing">Pricing</a> and the <a class="inline-link" href="/terms">Terms</a>.</p>
       </details>
     </div>
   </section>

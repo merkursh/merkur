@@ -1855,6 +1855,7 @@ MODULES = {
             "//apps/server:node_modules/effect",
             "//apps/server:node_modules/kysely",
             "//packages/shared:src/api-schema.ts.module",
+            "//packages/shared:src/index.ts.module",
             ":package.json.module",
             ":src/config.ts.module",
             ":src/db/client.ts.module",
@@ -2980,6 +2981,15 @@ MODULES = {
             ":tsconfig.json.module",
         ],
         "src/link-strip.ts": [
+            ":package.json.module",
+            ":tsconfig.json.module",
+        ],
+        "src/local-price.test.ts": [
+            ":package.json.module",
+            ":src/local-price.ts.module",
+            ":tsconfig.json.module",
+        ],
+        "src/local-price.ts": [
             ":package.json.module",
             ":tsconfig.json.module",
         ],
@@ -11008,6 +11018,8 @@ TYPE_INPUTS = {
             "src/latency.test.ts",
             "src/latency.ts",
             "src/link-strip.ts",
+            "src/local-price.test.ts",
+            "src/local-price.ts",
             "src/main.ts",
             "src/motion.ts",
             "src/motion/cards.ts",

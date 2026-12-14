@@ -726,6 +726,10 @@ event stream, and a browser showing the plan reads it again, as it does each tim
 opens. A checkout opens in a tab of its own on the website's `/pay` page, which reads Paddle.js's
 public token from `GET /api/billing/paddle` and, once the checkout is paid, closes that tab
 (`#tab` in its address) or loads the app in its place (`#app`, when no tab could be opened).
+The website's pricing section and the app's plan list ask `GET /api/billing/locale`, which
+sends the visitor's address to Paddle's pricing preview and answers the country and currency
+Paddle would bill there, keeping neither; each price then reads in that currency alone, and a
+visitor Paddle cannot place sees both.
 A new account starts a seven-day trial with three machines and no box room, and needs no card;
 once it ends without a plan, the account opens no session and links no machine (`docs/security.md`,
 Billing, Access). The billing maintenance loop revokes the sessions of each account that lost

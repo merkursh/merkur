@@ -241,6 +241,18 @@ describe('server app website', () => {
     expectSecurityHeaders(response);
   });
 
+  test("answers the pricing section's locale read with the website's CORS headers", async () => {
+    const response = await handle(
+      new Request('https://merkur.test/api/billing/locale', {
+        headers: { origin: WEBSITE.origin },
+      }),
+      {},
+      WEBSITE,
+    );
+
+    expectWebsiteCors(response);
+  });
+
   test('names no website on a deployment without one', async () => {
     const response = await handle(tokenRead());
 
@@ -283,6 +295,7 @@ const unusedBilling: BillingService = {
   notify: () => Effect.die(new Error('unexpected notification')),
   drainCancellations: () => Effect.void,
   clientToken: `test_${'a'.repeat(27)}`,
+  locale: () => Effect.succeed({ country: 'DE', currency: 'EUR' }),
 };
 
 const RELEASE_STORE = (() => {

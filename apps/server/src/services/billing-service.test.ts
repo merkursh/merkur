@@ -65,6 +65,8 @@ interface FakePaddle {
   currency: string;
   /** Pays a checkout: Paddle completes it and creates its subscription. */
   pay(transactionId: string, items: readonly PaddleItem[]): PaddleSubscription;
+  /** Each price preview asked for: its price and the address it placed. */
+  readonly previews: { readonly priceId: string; readonly customerIp: string }[];
 }
 
 function fakePaddle(): FakePaddle {
@@ -90,6 +92,7 @@ function fakePaddle(): FakePaddle {
     refunded,
     refundParts,
     reductions,
+    previews: [],
     answerReductions: 'grant',
     refuseNextChange: false,
     currency: 'USD',
@@ -212,6 +215,15 @@ function fakePaddle(): FakePaddle {
         return Effect.succeed(next);
       },
       portalUrl: (customerId) => Effect.succeed(`https://portal.test/${customerId}`),
+      previewLocale: (priceId, customerIp) =>
+        Effect.sync(() => {
+          fake.previews.push({ priceId, customerIp });
+          // Paddle places a public address and bills Germany in euros; a
+          // private one it cannot place, and answers its default currency.
+          return customerIp.startsWith('10.')
+            ? { country: null, currency: 'USD' }
+            : { country: 'DE', currency: 'EUR' };
+        }),
     },
   };
   return fake;
@@ -525,6 +537,18 @@ describe('billing', () => {
     const other = paddle.pay('txn_other', [{ priceId: PRICES.ultra, quantity: 1 }]);
     await run(billing.notify({ kind: 'subscription', subscriptionId: other.id, transactionId }));
     expect(await db.selectFrom('subscriptions').selectAll().execute()).toEqual([]);
+  });
+
+  test("a visitor's locale is where Paddle places their address, asked for Pro's price", async () => {
+    expect(await run(billing.locale('85.214.132.117'))).toEqual({ country: 'DE', currency: 'EUR' });
+    // Paddle cannot place it: no country, and its default currency is not the visitor's.
+    expect(await run(billing.locale('10.0.0.5'))).toBeNull();
+    // No address at all is never sent.
+    expect(await run(billing.locale('unknown'))).toBeNull();
+    expect(paddle.previews).toEqual([
+      { priceId: PRICES.pro, customerIp: '85.214.132.117' },
+      { priceId: PRICES.pro, customerIp: '10.0.0.5' },
+    ]);
   });
 
   test('one billing change per account at a time', async () => {
