@@ -58,7 +58,7 @@ impl SessionModel {
     pub fn fold(&mut self, trace: &[u32]) {
         let base = super::model::static_model();
         for &entry in trace {
-            let key = entry >> 9;
+            let key = super::nibble::trace_key(entry);
             if key as usize >= KEYS {
                 continue;
             }

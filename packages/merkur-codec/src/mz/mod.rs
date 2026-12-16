@@ -1,7 +1,7 @@
 //! MZ, the display codec for row payloads: one rANS stream over the row
-//! layout, every field coded in its own adaptive context, starting each frame
-//! from a trained prior or from the session's own tables, with copies of items
-//! the receiver already holds.
+//! layout, every field coded in its own adaptive context (a character in the
+//! blend of two), starting each frame from a trained prior or from the
+//! session's own tables, with copies of items the receiver already holds.
 //!
 //! The decoder writes row-layout bytes, so the one row validator reads an MZ
 //! frame exactly as it reads a raw one.

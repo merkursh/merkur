@@ -520,9 +520,9 @@ capacity before a reused frame is filled. An attempt's time is its sender servic
 planner prices against the carrier. The MZ encoder runs the model forward once, recording each
 symbol's range, then codes the ranges into rANS in reverse; both ends copy a context's working
 tables from the frame's prior on first use and keep them in buffers reused across frames, so a
-warm frame allocates nothing on either end. Each of the 22 fields has 1,024 context
+warm frame allocates nothing on either end. Each of the 26 fields has 1,024 context
 positions; the static prior, each coder's working tables and each session epoch own one
-90,112-byte index. Context keys and symbol traces use that same internal field stride;
+106,496-byte index. Context keys and symbol traces use that same internal field stride;
 frequencies, adaptation rates and the coded stream do not depend on its storage layout.
 Copy expansion validates its source span and appends item metadata at its final byte and
 cell offsets without an intermediate metadata buffer. Intra-frame copies keep source
@@ -540,6 +540,54 @@ model then needs the browser calibration fixtures and test grids regenerated wit
 MERKUR_DISPLAY_RECORDINGS=<dir> bazel run //apps/daemon/dataplane:unit_release -- --ignored --nocapture --test-threads=1 display::sim::mz_census::mz_census
 MERKUR_DISPLAY_RECORDINGS=<dir> bazel run //apps/daemon/dataplane:unit_release -- --ignored --nocapture --test-threads=1 display::sim::mz_census::mz_train_model
 ```
+
+### MZ character contexts
+
+Character text is most of what MZ codes: on the census recordings below, a character's low
+seven bits (`F_LOW7`) take 60% of the coded bits at about 4.3 bits a character. Each one is
+coded in the lane-wise blend of two contexts' tables: its one-character context (`F_LOW7`, the
+previous character and its block) and its two-character context (`F_PAIR`, the two previous
+characters' low seven bits hashed to twelve bits, spread over four fields). The blend's weight
+starts each frame at one half and, after every mixed byte, moves a sixteenth toward the context
+that gave the byte the larger probability, within 2/16 to 14/16. Both contexts then adapt as if
+each had coded the byte alone, and a session epoch folds both. The blend is exact integer
+arithmetic, so the SSE2, NEON and WASM SIMD arms equal the portable statement
+(`vector_mix_equals_the_portable_statement_and_keeps_every_symbol`), and every blended
+symbol keeps a frequency of at least 1. Pair contexts the trained prior does not carry start
+from the pair fields' tables, which are `F_LOW7`'s until `mz_train_model` trains them.
+
+Measured with `mz_census` over six recorded sessions (a shell, vim, less over `git log -p`, top,
+nano, and fast `git log --stat` plus `ls -laR` output), MZ bytes on every lane:
+
+| | 0% loss | 5% loss |
+| --- | --- | --- |
+| One-character context only | 1,844,083 | 2,682,556 |
+| Blend, pair fields untrained | 1,788,242 (−3.0%) | 2,626,599 (−2.1%) |
+| Blend, pair contexts trained on the other five recordings | 1,773,789 (−3.8%) | 2,607,030 (−2.8%) |
+
+Every recording shrinks; less shrinks most (−8.2% trained, −5.2% untrained) and top least
+(−0.3%). Most of the untrained gain arrives through session epochs, which teach the pair
+tables the session's own text. The blend doubles the table work of every character: on one
+x86-64 host, codec-only encode of the streaming recording's frames without history falls from
+31 to 25 MB/s of row bytes and decode from 56 to 43 MB/s.
+
+Adaptivity that measured no better on the same recordings:
+
+- Faster adaptation for a context's first symbols in a frame (its rate lowered by one to three,
+  rising back with its count) costs 0.3–14%: the trained prior already fits, so a fast start
+  only adds noise.
+- A session fold rate that starts fast (2–4) and settles slower (5–7) as a table's count grows
+  moves bytes by under 1% either way.
+- Declaring the first epoch after 2–16 acknowledged frames instead of 32, or later epochs after
+  8–16, moves bytes by about 1% either way: on short sessions the 14-byte declaration, carried
+  until it is acknowledged, costs what the earlier epoch saves. Without epochs the streaming
+  recording grows 2%.
+- An offline replay of the same characters bounds what epochs can reach: tables carried from
+  frame to frame with no acknowledgement lag would code the streaming recording's text at 4.0
+  bits a character against 4.5 per frame; an epoch's lag of a round trip, tens of frames during
+  fast output, keeps about half of that.
+- Blending only the high nibble, or only the low nibble, keeps less than half of the full
+  blend's gain.
 
 The paired planner profiles run serially:
 

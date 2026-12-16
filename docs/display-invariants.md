@@ -512,7 +512,10 @@ The fields carry their structure, not their bytes:
 - **A character** is coded as whether it stays in its predecessor's 128-character block, which
   recent block if not, then its low seven bits, so any script codes from its first few
   characters without training (prevents text the model never saw costing a byte or more per
-  character).
+  character). The low seven bits are coded in the lane-wise blend of two contexts' tables, the
+  previous character's and the previous two characters', whose weight moves each byte toward
+  the context that predicted it better; the blend is exact integer arithmetic that every SIMD
+  arm reproduces, and keeps every symbol's range open.
 - **A colour** is coded as its position in its slot's eight most recent colours, or a miss: a
   palette index, or a 24-bit colour as per-channel differences from the slot's last one
   (prevents gradients and per-cell colouring costing their bytes).
