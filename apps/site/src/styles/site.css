@@ -2086,7 +2086,7 @@
 /*
  * Each price is in the page in both currencies. As built it reads in dollars
  * with the euro price beside it (`.price-aside`); once the page knows where
- * Paddle bills the visitor (`local-price.ts` sets `data-billed` on the root),
+ * Paddle bills the visitor (`offer.ts` sets `data-billed` on the root),
  * it reads in that currency alone and the line under a plan's price says so.
  */
 .price-eur,
@@ -2108,6 +2108,37 @@
   }
 
   :root[data-billed="eur"] .price-eur {
+    display: inline;
+  }
+}
+
+/*
+ * As built the page offers every plan. Once the page knows the hosts have no
+ * room for Ultra's pool (`offer.ts` sets `data-sold-out` on the root), Ultra's
+ * card says so in place of its link, and once not even a Mini box's room is
+ * left, Pro's line for Mini boxes says so too.
+ */
+.sold-out {
+  display: none;
+}
+
+.sold-out-ultra {
+  margin-top: auto;
+  color: var(--note);
+  font-size: 14.5px;
+  line-height: 1.5;
+}
+
+@media (scripting: enabled) {
+  :root[data-sold-out] .plan-ultra .plan-cta {
+    display: none;
+  }
+
+  :root[data-sold-out] .sold-out-ultra {
+    display: block;
+  }
+
+  :root[data-sold-out="boxes"] .sold-out-boxes {
     display: inline;
   }
 }

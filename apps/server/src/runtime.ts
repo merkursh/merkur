@@ -133,7 +133,10 @@ const PushNotificationServiceResolvedLive = PushNotificationServiceLive.pipe(
   Layer.provideMerge(CoreServicesLive),
 );
 
-const BillingServiceResolvedLive = BillingServiceLive.pipe(Layer.provideMerge(RedisServiceLive));
+const BillingServiceResolvedLive = BillingServiceLive.pipe(
+  Layer.provideMerge(RedisServiceLive),
+  Layer.provideMerge(BoxHostServiceLive),
+);
 
 const ApplicationServicesLive = Layer.mergeAll(
   HealthServiceLive,

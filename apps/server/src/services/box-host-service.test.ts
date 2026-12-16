@@ -359,18 +359,23 @@ test('a linked box relays the browser ciphertext and takes back only a sealed co
   }
 });
 
-test("a host's room is its unreserved vCPUs, and an answer of any other shape is refused", async () => {
+test("a host's capacity is its three reserves, and an answer of any other shape is refused", async () => {
+  const capacity = {
+    vcpus: { total: 30, reserved: 12 },
+    memoryBytes: { total: 64, reserved: 24 },
+    diskBytes: { total: 900, reserved: 200 },
+  };
   const answers: unknown[] = [
+    { ...capacity, extra: true },
     { vcpus: { total: 30, reserved: 12 }, memoryBytes: { total: 1, reserved: 0 } },
-    { vcpus: { total: 30 } },
   ];
   const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(
     Object.assign(async () => Response.json(answers.shift()), { preconnect: fetch.preconnect }),
   );
   try {
     const service = createBoxHostService(options);
-    expect(await Effect.runPromise(service.freeVcpus('host-a'))).toBe(18);
-    const malformed = await Effect.runPromise(Effect.result(service.freeVcpus('host-a')));
+    expect(await Effect.runPromise(service.capacity('host-a'))).toEqual(capacity);
+    const malformed = await Effect.runPromise(Effect.result(service.capacity('host-a')));
     expect(Result.isFailure(malformed)).toBe(true);
   } finally {
     fetchSpy.mockRestore();

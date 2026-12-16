@@ -453,8 +453,8 @@ const deleteEnded = Effect.fnUntraced(function* (
 });
 
 /**
- * One pass of billing maintenance: erased accounts' cancellations, lapsed
- * plans, then the upkeep of the AI subscription connections a plan with pools
+ * One pass of billing maintenance: erased accounts' cancellations, checkouts
+ * past their hold, lapsed plans, then the upkeep of the AI subscription connections a plan with pools
  * holds (renewal nudges, old connector jobs).
  */
 export function maintainBillingEffect(
@@ -476,7 +476,9 @@ export function maintainBillingEffect(
       config.emailDelivery === undefined
         ? null
         : createResendMailSender(config.emailDelivery, config.publicOrigin);
-    yield* (yield* BillingServiceTag).drainCancellations();
+    const billing = yield* BillingServiceTag;
+    yield* billing.drainCancellations();
+    yield* billing.expireCheckouts();
     yield* sweepLapsedPlansEffect(logger, mail);
     yield* endLapsedAccessEffect(logger, config.billing !== undefined);
     yield* maintainConnectionsEffect(logger);

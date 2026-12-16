@@ -10,10 +10,12 @@ import { createLogger } from '../logger';
 import {
   BillingError,
   type BillingService,
+  CHECKOUT_HOLD_MS,
   createBillingService,
   queueSubscriptionCancellation,
 } from './billing-service';
-import { insertTestBoxHosts } from './box-host-test-fixture';
+import { BoxHostError, type BoxHostService } from './box-host-service';
+import { insertTestBoxHosts, testCapacity } from './box-host-test-fixture';
 import { deleteBoxRow, settlePoolUse } from './entitlement';
 import {
   type PaddleAdjustment,
@@ -232,6 +234,23 @@ function fakePaddle(): FakePaddle {
 let db: Kysely<DatabaseSchema>;
 let paddle: FakePaddle;
 let billing: BillingService;
+/**
+ * Each open box host and the Mini boxes its totals hold, or `down` for one that
+ * cannot answer; the hosts are `insertTestBoxHosts`'s three.
+ */
+let hostRoom: Map<string, number | 'down'>;
+
+/** The box hosts as billing reads them: `hostRoom`'s, each with its totals. */
+const boxHosts: Pick<BoxHostService, 'openHostIds' | 'capacity'> = {
+  openHostIds: () => Effect.sync(() => [...hostRoom.keys()]),
+  capacity: (hostId) =>
+    Effect.suspend(() => {
+      const quarters = hostRoom.get(hostId);
+      return quarters === undefined || quarters === 'down'
+        ? Effect.fail(new BoxHostError({ operation: 'capacity', message: 'down' }))
+        : Effect.succeed(testCapacity(quarters));
+    }),
+};
 /** The accounts told to read their plan again, in order. */
 let announced: string[];
 
@@ -259,8 +278,14 @@ beforeEach(async () => {
   await addUser('bob');
   paddle = fakePaddle();
   announced = [];
+  hostRoom = new Map([
+    ['host-a', 400],
+    ['host-b', 400],
+    ['host-c', 400],
+  ]);
   billing = createBillingService({
     db,
+    boxHosts,
     config: CONFIG,
     paddle: paddle.client,
     logger: createLogger('billing-test'),
@@ -539,16 +564,118 @@ describe('billing', () => {
     expect(await db.selectFrom('subscriptions').selectAll().execute()).toEqual([]);
   });
 
-  test("a visitor's locale is where Paddle places their address, asked for Pro's price", async () => {
-    expect(await run(billing.locale('85.214.132.117'))).toEqual({ country: 'DE', currency: 'EUR' });
+  test("a visitor's offer is where Paddle places their address, asked for Pro's price, and the room on sale", async () => {
+    expect(await run(billing.offer('85.214.132.117'))).toEqual({
+      locale: { country: 'DE', currency: 'EUR' },
+      // Counted up to a whole pool: how much more the hosts hold is nobody's business.
+      room: 4,
+    });
     // Paddle cannot place it: no country, and its default currency is not the visitor's.
-    expect(await run(billing.locale('10.0.0.5'))).toBeNull();
+    expect((await run(billing.offer('10.0.0.5'))).locale).toBeNull();
     // No address at all is never sent.
-    expect(await run(billing.locale('unknown'))).toBeNull();
+    expect((await run(billing.offer('unknown'))).locale).toBeNull();
     expect(paddle.previews).toEqual([
       { priceId: PRICES.pro, customerIp: '85.214.132.117' },
       { priceId: PRICES.pro, customerIp: '10.0.0.5' },
     ]);
+    hostRoom = new Map([['host-a', 3]]);
+    expect((await run(billing.offer('unknown'))).room).toBe(3);
+    hostRoom = new Map([['host-a', 'down']]);
+    expect((await run(billing.offer('unknown'))).room).toBe(0);
+  });
+
+  test('box room is sold only while the hosts have it, and an open Ultra checkout holds its pool', async () => {
+    // One host holds six Mini boxes; another cannot say what it holds, so sells none.
+    hostRoom = new Map<string, number | 'down'>([
+      ['host-a', 6],
+      ['host-b', 'down'],
+    ]);
+    expect((await run(billing.read('alice'))).room).toBe(6);
+    await run(billing.checkout('bob', 'ultra', SUPPORTED));
+    expect((await run(billing.read('alice'))).room).toBe(2);
+    expect(await code(billing.checkout('alice', 'ultra', SUPPORTED))).toBe('room_sold_out');
+    // Pro adds no room, so it is on sale whatever the hosts hold.
+    await subscribe('pro');
+    expect(await code(billing.setExtraQuarters('alice', 3))).toBe('room_sold_out');
+    await run(billing.setExtraQuarters('alice', 2));
+    const read = await run(billing.read('alice'));
+    expect([read.extraQuarters, read.room]).toEqual([2, 0]);
+    expect(await code(billing.changePlan('alice', 'ultra'))).toBe('room_sold_out');
+    expect((await run(billing.offer('unknown'))).room).toBe(0);
+
+    // Bob never pays: past its hold the checkout ends, and its pool is free.
+    const [held] = await db.selectFrom('billing_checkouts').selectAll().execute();
+    await db
+      .updateTable('billing_checkouts')
+      .set({ created_at: Date.now() - CHECKOUT_HOLD_MS - 1 })
+      .execute();
+    await run(billing.expireCheckouts());
+    expect(paddle.transactions.get(held?.transaction_id ?? '')?.status).toBe('canceled');
+    expect(await db.selectFrom('billing_checkouts').selectAll().execute()).toEqual([]);
+    expect((await run(billing.read('alice'))).room).toBe(4);
+    await run(billing.changePlan('alice', 'ultra'));
+    expect((await run(billing.read('alice'))).pools).toEqual({ total: 1.5, used: 0 });
+  });
+
+  test('a checkout paid as its hold ends is kept for its subscription to bind', async () => {
+    const url = await run(billing.checkout('bob', 'ultra', SUPPORTED));
+    const transactionId = new URL(url).searchParams.get('_ptxn') ?? '';
+    paddle.pay(transactionId, [{ priceId: PRICES.ultra, quantity: 1 }]);
+    await db.updateTable('billing_checkouts').set({ created_at: 0 }).execute();
+    await run(billing.expireCheckouts());
+    expect(paddle.transactions.get(transactionId)?.status).toBe('completed');
+    expect(await db.selectFrom('billing_checkouts').selectAll().execute()).toHaveLength(1);
+    // A checkout still inside its hold is left as it is.
+    const open = await run(billing.checkout('alice', 'pro', SUPPORTED));
+    await run(billing.expireCheckouts());
+    expect(paddle.transactions.get(new URL(open).searchParams.get('_ptxn') ?? '')?.status).toBe(
+      'ready',
+    );
+  });
+
+  test('two accounts at once cannot both buy the last pool', async () => {
+    hostRoom = new Map([['host-a', 4]]);
+    const codes = await run(
+      Effect.all(
+        [
+          Effect.promise(() => code(billing.checkout('alice', 'ultra', SUPPORTED))),
+          Effect.promise(() => code(billing.checkout('bob', 'ultra', SUPPORTED))),
+        ],
+        { concurrency: 'unbounded' },
+      ),
+    );
+    expect([...codes].sort()).toEqual(['ok', 'room_sold_out']);
+  });
+
+  test("the hosts' room is what their boxes and snapshots leave, whoever's they are", async () => {
+    hostRoom = new Map([['host-a', 8]]);
+    // An account past its plan still has its box on the host until it is deleted.
+    await addBox('box-1', 'standard', 'bob');
+    expect((await run(billing.offer('unknown'))).room).toBe(4);
+    const snapshot = (id: string, source: string, gib: number) =>
+      db
+        .insertInto('box_snapshots')
+        .values({
+          id,
+          name: id,
+          user_id: 'bob',
+          host_id: 'host-a',
+          source_box_id: source,
+          box_size: 'standard',
+          bytes: gib * 1024 ** 3,
+          created_at: 0,
+          stored_at: 0,
+        })
+        .execute();
+    // Within the box's own share it takes no more room.
+    await snapshot('snap-1', 'box-1', 15);
+    expect((await run(billing.offer('unknown'))).room).toBe(4);
+    // Past it, the rest is the host's disk: 25 GiB of streams against a 20 GiB share.
+    await snapshot('snap-2', 'box-1', 10);
+    expect((await run(billing.read('alice'))).room).toBe(3);
+    // A snapshot whose box is gone holds its whole stream.
+    await snapshot('snap-3', 'box-gone', 36);
+    expect((await run(billing.read('alice'))).room).toBe(1);
   });
 
   test('one billing change per account at a time', async () => {
@@ -1105,6 +1232,7 @@ describe('billing', () => {
   test('without Paddle the account is free and nothing is for sale', async () => {
     const off = createBillingService({
       db,
+      boxHosts,
       config: undefined,
       paddle: null,
       logger: createLogger('billing-test'),
@@ -1112,7 +1240,12 @@ describe('billing', () => {
     });
     const read = await run(off.read('alice'));
     // A server that sells no plan ends no trial.
-    expect([read.available, read.plan, read.machines.limit]).toEqual([false, 'trial', 3]);
+    expect([read.available, read.plan, read.machines.limit, read.room]).toEqual([
+      false,
+      'trial',
+      3,
+      0,
+    ]);
     expect(await code(off.checkout('alice', 'pro', SUPPORTED))).toBe('billing_unavailable');
     expect(off.verify('ts=1;h1=00', '{}')).toBe(false);
     expect(off.clientToken).toBeNull();

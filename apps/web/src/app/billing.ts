@@ -12,7 +12,7 @@ import {
   type BillingResponse,
   changePlan,
   fetchBilling,
-  fetchBillingLocale,
+  fetchBillingOffer,
   openBillingPortal,
   type PaidPlan,
   refundFirstPayment,
@@ -223,10 +223,10 @@ export function createBilling(source: () => BillingSource): Billing {
       if (source().account() === null) return null;
       const request = new AbortController();
       onCleanup(() => request.abort());
-      return fetchBillingLocale(request.signal).then(
-        (locale) => locale.currency,
+      return fetchBillingOffer(request.signal).then(
+        (offer) => offer.currency,
         (cause: unknown) => {
-          logger.warn('billing_locale_failed', { error: String(cause) });
+          logger.warn('billing_offer_failed', { error: String(cause) });
           return null;
         },
       );

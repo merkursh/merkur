@@ -39,6 +39,14 @@ describe('structured data', () => {
     ).toBe('Pro is $10 (€10 in Europe) a month€10 in Europe.');
   });
 
+  test('a plan reads as on sale, as the page offers it before it knows the room left', () => {
+    expect(
+      plainText(
+        'Mini boxes, at $10 a month each<span class="sold-out sold-out-boxes">, sold out for now</span>. <span class="sold-out sold-out-ultra">Sold out for now.</span>Choose Ultra',
+      ),
+    ).toBe('Mini boxes, at $10 a month each. Choose Ultra');
+  });
+
   test('nothing in an answer can close the script it is written into', () => {
     const body = structuredData(PAGE, 'https://merkur.sh', '10').slice(35, -9);
     expect(body).not.toContain('<');

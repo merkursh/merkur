@@ -8,7 +8,12 @@ import { createMigratedKyselyDatabase } from '../db/migrate';
 import { withDatabaseTransaction } from '../db/transaction';
 import type { DatabaseSchema } from '../db/types';
 import { BoxHostError, type BoxHostService, BoxHostServiceTag } from './box-host-service';
-import { insertTestBoxHosts, NO_CONNECTOR_JOBS, NO_STORE_CALLS } from './box-host-test-fixture';
+import {
+  insertTestBoxHosts,
+  NO_CONNECTOR_JOBS,
+  NO_STORE_CALLS,
+  testCapacity,
+} from './box-host-test-fixture';
 import {
   BoxNameHeldError,
   drainBoxRemovalsEffect,
@@ -65,7 +70,7 @@ async function drain(refuse: ReadonlySet<string> = new Set()) {
   const logger: Logger = { info: push, warn: push, error: push };
   const boxHost: BoxHostService = {
     openHostIds: () => Effect.succeed(['host-a', 'host-b']),
-    freeVcpus: () => Effect.succeed(16),
+    capacity: () => Effect.succeed(testCapacity(16)),
     createLinked: () => Effect.die(new Error('unexpected createLinked')),
     start: () => Effect.die(new Error('unexpected start')),
     stop: () => Effect.die(new Error('unexpected stop')),

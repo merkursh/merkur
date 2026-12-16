@@ -42,6 +42,7 @@ const TRIAL = {
   periodEndsAt: null,
   cancelAt: null,
   refund: null,
+  room: 12,
 } as const;
 
 /** What the routes told Rybbit, in order. */
@@ -85,8 +86,9 @@ function makeApp(
     verify: (signature, body) => verifyPaddleSignature(signature, body, SECRET),
     notify: unexpected,
     drainCancellations: unexpected,
+    expireCheckouts: unexpected,
     clientToken: `test_${'a'.repeat(27)}`,
-    locale: unexpected,
+    offer: unexpected,
     ...billing,
   };
   const layer = Layer.mergeAll(
@@ -254,43 +256,47 @@ describe('billing routes', () => {
     expect(off.status).toBe(404);
   });
 
-  test("the website's prices read where Paddle bills a visitor, without an account", async () => {
+  test("the website reads a visitor's offer, where Paddle bills them and the room on sale, without an account", async () => {
     const asked: string[] = [];
     const checked: RateLimitCheck[] = [];
     const placed = await makeApp(
       {
-        locale: (clientIp) => {
+        offer: (clientIp) => {
           asked.push(clientIp);
-          return Effect.succeed({ country: 'DE', currency: 'EUR' });
+          return Effect.succeed({ locale: { country: 'DE', currency: 'EUR' }, room: 4 });
         },
       },
       true,
       [],
       null,
       checked,
-    ).handle(call('GET', '/api/billing/locale', null, false));
-    expect([placed.status, await placed.json()]).toEqual([200, { country: 'DE', currency: 'EUR' }]);
+    ).handle(call('GET', '/api/billing/offer', null, false));
+    expect([placed.status, await placed.json()]).toEqual([
+      200,
+      { country: 'DE', currency: 'EUR', room: 4 },
+    ]);
     // The test's requests carry no socket address, so the route asks with none.
     expect(asked).toEqual(['unknown']);
     // Each address has its own allowance, and every visitor together stays under Paddle's.
     expect(checked).toEqual([
-      { key: 'billing:locale:unknown', limit: 30, windowMs: 600_000 },
-      { key: 'billing:locale', limit: 200, windowMs: 60_000 },
+      { key: 'billing:offer:unknown', limit: 30, windowMs: 600_000 },
+      { key: 'billing:offer', limit: 200, windowMs: 60_000 },
     ]);
 
-    const unplaced = await makeApp({ locale: () => Effect.succeed(null) }).handle(
-      call('GET', '/api/billing/locale', null, false),
-    );
-    expect(await unplaced.json()).toEqual({ country: null, currency: null });
+    const unplaced = await makeApp({
+      offer: () => Effect.succeed({ locale: null, room: 0 }),
+    }).handle(call('GET', '/api/billing/offer', null, false));
+    expect(await unplaced.json()).toEqual({ country: null, currency: null, room: 0 });
 
-    const limited = await makeApp({ locale: () => Effect.succeed(null) }, false).handle(
-      call('GET', '/api/billing/locale', null, false),
-    );
+    const limited = await makeApp(
+      { offer: () => Effect.succeed({ locale: null, room: 0 }) },
+      false,
+    ).handle(call('GET', '/api/billing/offer', null, false));
     expect(limited.status).toBe(429);
 
     const off = await makeApp({
-      locale: () => Effect.fail(new BillingError({ code: 'billing_unavailable' })),
-    }).handle(call('GET', '/api/billing/locale', null, false));
+      offer: () => Effect.fail(new BillingError({ code: 'billing_unavailable' })),
+    }).handle(call('GET', '/api/billing/offer', null, false));
     expect(off.status).toBe(503);
   });
 
@@ -305,6 +311,7 @@ describe('billing routes', () => {
       );
     for (const [failure, status, error] of [
       [new BillingError({ code: 'subscription_exists' }), 409, 'subscription_exists'],
+      [new BillingError({ code: 'room_sold_out' }), 409, 'room_sold_out'],
       [new BillingError({ code: 'billing_unavailable' }), 503, 'billing_unavailable'],
       [
         new PaddleError({ operation: 'x', status: 400, code: 'payment_failed', message: '' }),

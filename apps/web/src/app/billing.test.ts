@@ -36,6 +36,7 @@ function ultra(total: number | null, used: number): BillingResponse {
     periodEndsAt: null,
     cancelAt: null,
     refund: null,
+    room: 8,
   };
 }
 

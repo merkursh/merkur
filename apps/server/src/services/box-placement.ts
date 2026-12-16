@@ -130,8 +130,8 @@ const hostsByRoom = Effect.fnUntraced(function* (open: readonly string[]) {
   const reports = yield* Effect.forEach(
     open,
     (hostId) =>
-      boxHosts.freeVcpus(hostId).pipe(
-        Effect.map((free) => ({ hostId, free })),
+      boxHosts.capacity(hostId).pipe(
+        Effect.map(({ vcpus }) => ({ hostId, free: Math.max(0, vcpus.total - vcpus.reserved) })),
         Effect.result,
       ),
     { concurrency: 'unbounded' },

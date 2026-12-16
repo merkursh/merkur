@@ -17,7 +17,12 @@ import {
   verifiedLogin,
 } from './auth-service-fixture';
 import { BoxHostError, type BoxHostService, BoxHostServiceTag } from './box-host-service';
-import { insertTestBoxHosts, NO_CONNECTOR_JOBS, NO_STORE_CALLS } from './box-host-test-fixture';
+import {
+  insertTestBoxHosts,
+  NO_CONNECTOR_JOBS,
+  NO_STORE_CALLS,
+  testCapacity,
+} from './box-host-test-fixture';
 import { drainBoxRemovalsEffect } from './box-removal';
 import { createDeviceService, DeviceServiceTag } from './device-service';
 
@@ -112,7 +117,7 @@ describe('account deletion sweep', () => {
         ),
         Effect.provideService(BoxHostServiceTag, {
           openHostIds: () => Effect.succeed(['host-a']),
-          freeVcpus: () => Effect.succeed(16),
+          capacity: () => Effect.succeed(testCapacity(16)),
           createLinked: unexpected('createLinked'),
           start: unexpected('start'),
           stop: unexpected('stop'),
@@ -162,7 +167,7 @@ describe('account deletion sweep', () => {
     let refuse = true;
     const host: BoxHostService = {
       openHostIds: () => Effect.succeed(['host-a']),
-      freeVcpus: () => Effect.succeed(16),
+      capacity: () => Effect.succeed(testCapacity(16)),
       createLinked: unexpected('createLinked'),
       start: unexpected('start'),
       stop: unexpected('stop'),

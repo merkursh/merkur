@@ -18,7 +18,12 @@ import {
   BoxHostServiceTag,
   type HostSnapshot,
 } from './box-host-service';
-import { insertTestBoxHosts, NO_CONNECTOR_JOBS, NO_STORE_CALLS } from './box-host-test-fixture';
+import {
+  insertTestBoxHosts,
+  NO_CONNECTOR_JOBS,
+  NO_STORE_CALLS,
+  testCapacity,
+} from './box-host-test-fixture';
 import {
   createBoxSnapshotService,
   maintainSnapshotsEffect,
@@ -78,7 +83,7 @@ function fakeHost(): FakeHost {
   const unexpected = () => Effect.die(new Error('unexpected box host call'));
   const service: BoxHostService = {
     openHostIds: () => Effect.succeed(['host-a']),
-    freeVcpus: () => Effect.succeed(16),
+    capacity: () => Effect.succeed(testCapacity(16)),
     createLinked: unexpected,
     start: unexpected,
     stop: unexpected,

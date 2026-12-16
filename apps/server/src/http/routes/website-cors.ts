@@ -4,7 +4,7 @@ import { Elysia } from 'elysia';
  * The routes the public website calls: checkout's read of Paddle.js's token,
  * and the pricing section's read of where the visitor is billed.
  */
-const WEBSITE_PATHS = ['/api/billing/paddle', '/api/billing/locale'] as const;
+const WEBSITE_PATHS = ['/api/billing/paddle', '/api/billing/offer'] as const;
 const SLASH = 0x2f;
 const QUESTION_MARK = 0x3f;
 

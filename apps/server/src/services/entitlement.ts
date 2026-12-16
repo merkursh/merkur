@@ -122,6 +122,25 @@ export function poolQuartersSql(userId: Account) {
     WHERE own_pools.user_id = ${userId} AND own_pools.status = 'active'), 0)`;
 }
 
+/**
+ * Quarter pools of box room accounts other than `except` are owed and no box
+ * of theirs takes yet: what a subscription that entitles holds beyond its
+ * boxes (`past_due` too, whose pools come back once Paddle collects), and the
+ * pool an open Ultra checkout would bring beyond the boxes its account still
+ * has. `except` null counts every account.
+ */
+export function promisedQuartersSql(except: string | null) {
+  return sql<number>`(coalesce((SELECT sum(max(0,
+        ${planQuartersSql(sql.ref('promised.plan'))} + promised.extra_quarters
+        - ${usedQuartersSql(sql.ref('promised.user_id'))}))
+      FROM subscriptions AS promised
+      WHERE promised.status IN ${ENTITLED} AND promised.user_id IS NOT ${except}), 0)
+    + coalesce((SELECT sum(max(0,
+        ${PLAN_QUARTER_POOLS.ultra} - ${usedQuartersSql(sql.ref('opened.user_id'))}))
+      FROM billing_checkouts AS opened
+      WHERE opened.plan = 'ultra' AND opened.user_id IS NOT ${except}), 0))`;
+}
+
 /** Quarter pools the account's boxes take, those being created included. */
 export function usedQuartersSql(userId: Account) {
   return sql<number>`coalesce((SELECT sum(CASE own_box.size

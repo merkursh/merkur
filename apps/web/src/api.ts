@@ -15,7 +15,7 @@ import {
 import {
   AccountExport,
   AccountTelemetry,
-  BillingLocaleResponse,
+  BillingOfferResponse,
   type BillingResponse,
   BillingResponse as BillingResponseSchema,
   BillingUrlResponse,
@@ -125,7 +125,7 @@ const asAccountTelemetry = compileRequire(AccountTelemetry, 'Invalid account tel
 
 const asBilling = compileRequire(BillingResponseSchema, 'Invalid billing response');
 const asBillingUrl = compileRequire(BillingUrlResponse, 'Invalid billing link response');
-const asBillingLocale = compileRequire(BillingLocaleResponse, 'Invalid billing locale response');
+const asBillingOffer = compileRequire(BillingOfferResponse, 'Invalid billing offer response');
 
 const isPushVapidPublicKey = compileCheck(PushVapidPublicKeyResponse);
 
@@ -1059,14 +1059,17 @@ function billingOutcome<A, T>(
   );
 }
 
-/** Where Paddle bills this browser's visitor, by its address; nulls where Paddle cannot place it. */
-export function fetchBillingLocale(signal: AbortSignal): Promise<BillingLocaleResponse> {
+/**
+ * What this browser's visitor is offered: where Paddle bills them, by their
+ * address (nulls where Paddle cannot place it), and the box room on sale.
+ */
+export function fetchBillingOffer(signal: AbortSignal): Promise<BillingOfferResponse> {
   return Effect.runPromise(
     edenEffect((requestSignal) =>
-      api.api.billing.locale.get({ fetch: { signal: requestSignal } }),
+      api.api.billing.offer.get({ fetch: { signal: requestSignal } }),
     ).pipe(
       Effect.flatMap((response) =>
-        Effect.try({ try: () => asBillingLocale(response), catch: toError }),
+        Effect.try({ try: () => asBillingOffer(response), catch: toError }),
       ),
     ),
     { signal },

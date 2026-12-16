@@ -10,12 +10,13 @@
  * Nothing here measures the visitor: the edge in front of the site counts
  * page views and links out from the requests alone (`apps/site/edge`). The
  * one request it makes of its own is the pricing section's: where Paddle bills
- * this visitor, so its prices read in that currency (`local-price.ts`).
+ * this visitor, so its prices read in that currency, and whether box room is
+ * on sale (`offer.ts`).
  */
 import 'virtual:uno.css';
 import './styles/base.css';
 
-import { showLocalPrices } from './local-price';
+import { showOffer } from './offer';
 import { wireSecurityTabs } from './security-tabs';
 
 /**
@@ -119,9 +120,9 @@ if (pay !== null) {
 
 for (const root of document.querySelectorAll<HTMLElement>('[data-sec]')) wireSecurityTabs(root);
 
-// The pricing section is below the first screen: its prices are asked for once that has painted.
+// The pricing section is below the first screen: its offer is asked for once that has painted.
 const prices = document.querySelector<HTMLElement>('[data-prices]')?.dataset.prices;
-if (prices !== undefined) void firstPaint.then(() => showLocalPrices(prices));
+if (prices !== undefined) void firstPaint.then(() => showOffer(prices));
 
 /**
  * The narrow header's menu is a popover (`src/parts/header.html`): the browser

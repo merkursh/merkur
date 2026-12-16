@@ -148,6 +148,8 @@ function refusal(code: string): string {
       return 'Another change is still going through. Try again in a moment.';
     case 'account_unlimited':
       return 'This account has unlimited access and nothing to buy.';
+    case 'room_sold_out':
+      return 'Box room is sold out for now, so nothing was charged. It comes back when we add a host.';
     default:
       return FAILED_ERROR;
   }
@@ -165,8 +167,12 @@ const REFUSALS = [
     'rate_limited',
     'change_pending',
     'account_unlimited',
+    'room_sold_out',
   ].map(refusal),
 ];
+
+/** Why box room cannot be bought now, where a control that would buy it says so. */
+const SOLD_OUT = 'Box room is sold out for now. It comes back when we add a host.';
 
 export function day(at: number): string {
   return new Date(at).toLocaleDateString(undefined, {
@@ -560,6 +566,8 @@ const ChooseView: Component<{
 }> = (props) => {
   const [pick, setPick] = createSignal<PaidPlan>('pro');
   const ultra = () => pick() === 'ultra';
+  /** Ultra brings a whole pool, which waits while the hosts have less room on sale. */
+  const soldOut = () => ultra() && props.view.room < PLAN_QUARTER_POOLS.ultra;
   const trial = () => props.view.plan === 'trial';
   const days = () => trialDaysLeft(props.view, Date.now());
   const now = () => (trial() ? PLAN_MACHINES.trial : 0);
@@ -616,7 +624,16 @@ const ChooseView: Component<{
                   </span>
                 }
               >
-                <span class="font-mono text-[12.5px] tabular-nums text-ink">{POOL_SPEC}</span>
+                <Show
+                  when={soldOut()}
+                  fallback={
+                    <span class="font-mono text-[12.5px] tabular-nums text-ink">{POOL_SPEC}</span>
+                  }
+                >
+                  <span id="billing-ultra-sold-out" class="text-pretty text-[12px] text-meta">
+                    {SOLD_OUT}
+                  </span>
+                </Show>
               </Show>
             </Fact>
             <Fact term="Snapshots">
@@ -634,8 +651,13 @@ const ChooseView: Component<{
                   type="button"
                   class="btn-primary btn-lg !h-11 !justify-between !px-4"
                   aria-busy={ariaBool(props.controls.busy)}
-                  aria-disabled={ariaBool(props.controls.busy || props.missing === null)}
-                  onClick={() => props.onCheckout(pick())}
+                  aria-disabled={ariaBool(
+                    props.controls.busy || props.missing === null || soldOut(),
+                  )}
+                  aria-describedby={soldOut() ? 'billing-ultra-sold-out' : undefined}
+                  onClick={() => {
+                    if (!soldOut()) props.onCheckout(pick());
+                  }}
                 >
                   <BusyLabel
                     busy={props.controls.busy}
@@ -862,7 +884,13 @@ const PaidView: Component<{
         />
         <Show
           when={ultra()}
-          fallback={<UltraOffer currency={props.view.currency} controls={props.controls} />}
+          fallback={
+            <UltraOffer
+              currency={props.view.currency}
+              soldOut={props.view.room < PLAN_QUARTER_POOLS.ultra}
+              controls={props.controls}
+            />
+          }
         >
           <div class="pref-group">
             <ToPro view={props.view} controls={props.controls} />
@@ -923,11 +951,14 @@ const Standing: Component<{
 
 /**
  * Pro's way up, as Ultra's own plate: what the pool it adds holds, and the
- * pool drawn as its four pads ringed in the accent, beside the switch.
+ * pool drawn as its four pads ringed in the accent, beside the switch. While
+ * the hosts have no room for the pool, the plate says so and the switch waits.
  */
-const UltraOffer: Component<{ readonly currency: string | null; readonly controls: Controls }> = (
-  props,
-) => {
+const UltraOffer: Component<{
+  readonly currency: string | null;
+  readonly soldOut: boolean;
+  readonly controls: Controls;
+}> = (props) => {
   const steel = createSteel(() => ({ material: MATERIAL.ultra, radius: 14 }));
   return (
     <div
@@ -943,9 +974,13 @@ const UltraOffer: Component<{ readonly currency: string | null; readonly control
           {price(MONTHLY_PRICE.ultra, props.currency)} a month
         </span>
       </div>
-      <p class="text-pretty text-[12.5px] leading-[1.55] steel-meta frame:text-[14px]">
+      <p
+        id="billing-ultra-offer"
+        class="text-pretty text-[12.5px] leading-[1.55] steel-meta frame:text-[14px]"
+      >
         A pool of {POOL_PROSE} comes with it: a Standard box, two Small or four Mini. And{' '}
         {PLAN_MACHINES.ultra} machines before any is extra.
+        {props.soldOut ? ` ${SOLD_OUT}` : ''}
       </p>
       <div class="flex items-center justify-between gap-3 pt-[4px]">
         <span class="flex items-center gap-[10px]">
@@ -961,9 +996,12 @@ const UltraOffer: Component<{ readonly currency: string | null; readonly control
           type="button"
           class="btn shrink-0 bg-[rgba(255,255,255,0.92)] text-[#16131f] shadow-raise hover-gated:bg-white"
           aria-label={`Switch to Ultra, ${price(MONTHLY_PRICE.ultra, props.currency)} a month`}
+          aria-describedby={props.soldOut ? 'billing-ultra-offer' : undefined}
           aria-busy={ariaBool(props.controls.busy)}
-          aria-disabled={ariaBool(props.controls.busy)}
-          onClick={() => props.controls.switchPlan('ultra')}
+          aria-disabled={ariaBool(props.controls.busy || props.soldOut)}
+          onClick={() => {
+            if (!props.soldOut) props.controls.switchPlan('ultra');
+          }}
         >
           <BusyLabel
             busy={props.controls.busy}
@@ -1140,6 +1178,7 @@ const RoomRow: Component<{ readonly view: BillingResponse; readonly controls: Co
           {props.view.extraQuarters > 0 && !removable()
             ? ' To remove some, delete a box first.'
             : ''}
+          {props.view.room < 1 ? ` ${SOLD_OUT}` : ''}
         </p>
       </div>
       <Stepper
@@ -1149,7 +1188,7 @@ const RoomRow: Component<{ readonly view: BillingResponse; readonly controls: Co
         less="Remove a quarter pool"
         more="Add a quarter pool"
         lowerable={removable()}
-        raisable={props.view.extraQuarters < MAX_EXTRA_QUARTERS}
+        raisable={props.view.extraQuarters < MAX_EXTRA_QUARTERS && props.view.room >= 1}
         onLower={() => props.controls.setExtraQuarters(props.view.extraQuarters - 1)}
         onRaise={() => props.controls.setExtraQuarters(props.view.extraQuarters + 1)}
       />

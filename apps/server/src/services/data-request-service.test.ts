@@ -52,7 +52,7 @@ function fakeHost(): FakeHost {
     removedExports,
     service: {
       openHostIds: unexpected,
-      freeVcpus: unexpected,
+      capacity: unexpected,
       createLinked: unexpected,
       start: unexpected,
       stop: unexpected,

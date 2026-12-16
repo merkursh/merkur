@@ -2,7 +2,7 @@ import { Effect } from 'effect';
 import type { Kysely } from 'kysely';
 
 import type { DatabaseSchema } from '../db/types';
-import type { BoxHostService } from './box-host-service';
+import type { BoxHostService, HostCapacity } from './box-host-service';
 
 /** The connector-job calls of a box host fake that expects none. */
 export const NO_CONNECTOR_JOBS: Pick<
@@ -64,6 +64,19 @@ export const TEST_LINK = {
   link_key: 'A'.repeat(2_091),
   link_key_signature: 'A'.repeat(6_170),
 } as const;
+
+/**
+ * A host's `/capacity` answer with `freeVcpus` vCPUs unreserved, and memory
+ * and disk for as many Mini boxes (2 GiB, and 15 GiB with a 5 GiB snapshot share each).
+ */
+export function testCapacity(freeVcpus: number): HostCapacity {
+  const gib = 1024 ** 3;
+  return {
+    vcpus: { total: freeVcpus, reserved: 0 },
+    memoryBytes: { total: freeVcpus * 2 * gib, reserved: 0 },
+    diskBytes: { total: freeVcpus * 20 * gib, reserved: 0 },
+  };
+}
 
 /** Adds hosts `ids`, each at `https://<id>.test`, in that placement order. */
 export async function insertTestBoxHosts(

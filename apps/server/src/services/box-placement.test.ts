@@ -12,6 +12,7 @@ import {
   NO_CONNECTOR_JOBS,
   NO_STORE_CALLS,
   TEST_LINK,
+  testCapacity,
 } from './box-host-test-fixture';
 import { boxHostLinks, createPlacedBox, type PlacedBox } from './box-placement';
 import { BoxPoolsError } from './entitlement';
@@ -41,7 +42,7 @@ beforeEach(async () => {
 function host(open: readonly string[], asked: string[]): BoxHostService {
   return {
     openHostIds: () => Effect.succeed(open),
-    freeVcpus: () => Effect.succeed(16),
+    capacity: () => Effect.succeed(testCapacity(16)),
     createLinked: (hostId, boxId) =>
       Effect.sync(() => {
         asked.push(hostId);
@@ -96,7 +97,7 @@ test('when no open host can report its room, the create fails with that host err
   const asked: string[] = [];
   const boxHost: BoxHostService = {
     ...host(['host-a', 'host-b'], asked),
-    freeVcpus: () => Effect.fail(new BoxHostError({ operation: 'capacity', message: 'down' })),
+    capacity: () => Effect.fail(new BoxHostError({ operation: 'capacity', message: 'down' })),
   };
   const result = await place({ ...BOX, snapshot: null }, boxHost);
   expect(Result.isFailure(result)).toBe(true);

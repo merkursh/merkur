@@ -588,7 +588,7 @@ key's prefix.
    own conversion into the local currency; the server stores whatever currency
    a subscription is billed in (`subscriptions.currency`) and the app prices its changes in it.
    Before a subscription, the website and the app show each visitor the currency Paddle's
-   pricing preview names for their address (`GET /api/billing/locale`).
+   pricing preview names for their address (`GET /api/billing/offer`).
 2. Under Checkout settings, set the default payment link to `https://merkur.sh/pay` (the live
    account approves the domain first; the sandbox approves it at once).
 3. Under Notifications, add a destination at `https://app.merkur.sh/api/paddle/webhook` for

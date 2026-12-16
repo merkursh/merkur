@@ -18,8 +18,8 @@ import {
  *
  * The app's origin is production's, `https://app.merkur.sh`, and nothing here
  * reaches it: the one test that follows a Start-a-trial link lands on a page
- * `page.route` answers, and the pricing section's question of where Paddle
- * bills the visitor (`GET /api/billing/locale`) is answered by `answerLocale`.
+ * `page.route` answers, and the pricing section's question of what the
+ * visitor is offered (`GET /api/billing/offer`) is answered by `answerOffer`.
  */
 
 // Playwright runs from the repository root.
@@ -44,15 +44,20 @@ const AFTER_LOAD_RESOURCE =
 const REVALIDATED = 'public, max-age=0, s-maxage=31536000';
 const IMMUTABLE = 'public, max-age=31536000, immutable';
 
-const LOCALE_URL = `${APP_ORIGIN}/api/billing/locale`;
-const UNPLACED = { country: null, currency: null } as const;
+const OFFER_URL = `${APP_ORIGIN}/api/billing/offer`;
+/** A visitor Paddle cannot place, with Ultra's whole pool on sale. */
+const UNPLACED = { country: null, currency: null, room: 4 } as const;
 
-/** Answers the pricing section's locale read in `context` as the app server would. */
-async function answerLocale(
+/** Answers the pricing section's offer read in `context` as the app server would. */
+async function answerOffer(
   context: BrowserContext,
-  answer: { readonly country: string | null; readonly currency: string | null },
+  answer: {
+    readonly country: string | null;
+    readonly currency: string | null;
+    readonly room: number;
+  },
 ): Promise<void> {
-  await context.route(LOCALE_URL, (route) =>
+  await context.route(OFFER_URL, (route) =>
     route.fulfill({
       status: 200,
       contentType: 'application/json',
@@ -64,7 +69,7 @@ async function answerLocale(
 }
 
 // A page reads as built unless a test places the visitor.
-test.beforeEach(async ({ context }) => answerLocale(context, UNPLACED));
+test.beforeEach(async ({ context }) => answerOffer(context, UNPLACED));
 
 function readManifest(): SiteManifest {
   return parseSiteManifest(
@@ -410,7 +415,7 @@ test.describe('what a visit leaves', () => {
     baseURL,
   }) => {
     const context = await browser.newContext({ baseURL, viewport: DESK });
-    await answerLocale(context, { country: 'DE', currency: 'EUR' });
+    await answerOffer(context, { country: 'DE', currency: 'EUR', room: 4 });
     const page = await context.newPage();
     const elsewhere: string[] = [];
     page.on('request', (request) => {
@@ -456,7 +461,7 @@ test.describe('what a visit leaves', () => {
     // Fonts, pictures and scripts all come from the site's own origin; the one
     // request elsewhere is the pricing section's, to the app server.
     await expect(page.locator(':root[data-billed="eur"]')).toHaveCount(1);
-    expect(elsewhere).toEqual([LOCALE_URL]);
+    expect(elsewhere).toEqual([OFFER_URL]);
 
     // A call to action leaves through the site's own link out, which leads to the app.
     const leaving = page.waitForResponse((response) =>
@@ -475,7 +480,7 @@ test.describe('what a visit leaves', () => {
     baseURL,
   }) => {
     const context = await browser.newContext({ baseURL, viewport: DESK });
-    await answerLocale(context, UNPLACED);
+    await answerOffer(context, UNPLACED);
     const page = await context.newPage();
     const preload = await context.newCDPSession(page);
     const ruleSets: {
@@ -556,7 +561,7 @@ test.describe('pricing', () => {
       page,
     }) => {
       await context.unrouteAll();
-      await answerLocale(context, { country, currency });
+      await answerOffer(context, { country, currency, room: 4 });
       await page.goto('/#pricing');
       const plans = page.locator('#pricing .plan');
       await expect(plans.locator('.plan-n')).toHaveText(
@@ -572,6 +577,41 @@ test.describe('pricing', () => {
       });
     });
   }
+
+  test('offers Ultra and Mini boxes while a whole pool is on sale, as built', async ({ page }) => {
+    await page.goto('/#pricing');
+    const ultra = page.locator('#pricing .plan-ultra');
+    await expect(ultra.locator('.plan-cta')).toBeVisible();
+    await expect(page.locator('#pricing .sold-out')).toHaveCount(2);
+    for (const note of await page.locator('#pricing .sold-out').all())
+      await expect(note).toBeHidden();
+  });
+
+  test('says Ultra is sold out in place of its link while less than its pool is on sale', async ({
+    context,
+    page,
+  }) => {
+    await context.unrouteAll();
+    await answerOffer(context, { ...UNPLACED, room: 3 });
+    await page.goto('/#pricing');
+    const ultra = page.locator('#pricing .plan-ultra');
+    await expect(ultra.locator('.sold-out-ultra')).toBeVisible();
+    await expect(ultra.locator('.plan-cta')).toBeHidden();
+    // A Mini box's room is still on sale on Pro.
+    await expect(page.locator('#pricing .sold-out-boxes')).toBeHidden();
+    await expect(page.locator('#pricing .plan-cta')).toHaveCount(3);
+  });
+
+  test("says Pro's Mini boxes are sold out too once no room is left", async ({ context, page }) => {
+    await context.unrouteAll();
+    await answerOffer(context, { ...UNPLACED, room: 0 });
+    await page.goto('/#pricing');
+    await expect(page.locator('#pricing .sold-out-ultra')).toBeVisible();
+    await expect(page.locator('#pricing .sold-out-boxes')).toBeVisible();
+    await expect(page.locator('#pricing .plan-ultra .plan-cta')).toBeHidden();
+    // Pro itself, its machines, is still on sale.
+    await expect(page.locator('#pricing a[href="/go/app?from=plan-pro"]')).toBeVisible();
+  });
 });
 
 for (const { name, viewport, device } of [

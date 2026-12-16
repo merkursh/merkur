@@ -726,10 +726,25 @@ event stream, and a browser showing the plan reads it again, as it does each tim
 opens. A checkout opens in a tab of its own on the website's `/pay` page, which reads Paddle.js's
 public token from `GET /api/billing/paddle` and, once the checkout is paid, closes that tab
 (`#tab` in its address) or loads the app in its place (`#app`, when no tab could be opened).
-The website's pricing section and the app's plan list ask `GET /api/billing/locale`, which
+The website's pricing section and the app's plan list ask `GET /api/billing/offer`, which
 sends the visitor's address to Paddle's pricing preview and answers the country and currency
 Paddle would bill there, keeping neither; each price then reads in that currency alone, and a
-visitor Paddle cannot place sees both.
+visitor Paddle cannot place sees both. The same answer says how many quarter pools are on sale,
+up to Ultra's four.
+
+Box room is sold only while the hosts have it (`box-room.ts`). Each open host's room is its
+`/capacity` totals less what the server's own rows put there: every box at its size, and the
+larger of its share of snapshot room and the snapshots it keeps, plus snapshots whose box is
+gone. A host that does not answer counts as full. Room on sale is that free room, in quarter
+pools, less what entitled subscriptions and Ultra checkouts not yet paid hold and have not yet
+placed. Checkout and every plan or quarter-pool change that adds room are refused with
+`room_sold_out` when it does not fit, checked and recorded under one lock so two buyers cannot
+take the same room. Removing room, Pro and extra machines are never refused for room. An unpaid
+checkout holds its room for an hour (`CHECKOUT_HOLD_MS`); the billing maintenance loop then
+cancels the Paddle transaction and forgets it. The Billing tab reads the room it may buy
+(`room` in `GET /api/billing`) and disables what does not fit; the website marks Ultra, or
+every box, sold out. The count is by totals, not per host: a large box may still find no
+single host with room for it, and creating it is refused then (`box-placement.ts`).
 A new account starts a seven-day trial with three machines and no box room, and needs no card;
 once it ends without a plan, the account opens no session and links no machine (`docs/security.md`,
 Billing, Access). The billing maintenance loop revokes the sessions of each account that lost

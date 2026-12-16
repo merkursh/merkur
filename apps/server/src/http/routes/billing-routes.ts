@@ -38,18 +38,19 @@ const STATUS_SERVICE_UNAVAILABLE = 503;
 const CHANGE_LIMIT = 20;
 const CHANGE_WINDOW_MS = 600_000;
 /**
- * Price lookups one address may make in ten minutes: a page view makes one.
- * Each is a Paddle call against the seller's budget, which no visitor may spend.
+ * Offer lookups one address may make in ten minutes: a page view makes one.
+ * Each is a Paddle call against the seller's budget, which no visitor may
+ * spend, and a capacity read of every open box host.
  */
-const LOCALE_LIMIT = 30;
+const OFFER_LIMIT = 30;
 /**
- * Price lookups every visitor together may make in a minute. Paddle answers a
+ * Offer lookups every visitor together may make in a minute. Paddle answers a
  * server address 1,000 price previews and 240 other calls a minute, and shuts
  * one that asks for more out for a minute, checkouts included; this keeps the
- * lookups under both. A visitor turned away sees the page's prices as built.
+ * lookups under both. A visitor turned away sees the page as built.
  */
-const LOCALE_TOTAL_LIMIT = 200;
-const LOCALE_TOTAL_WINDOW_MS = 60_000;
+const OFFER_TOTAL_LIMIT = 200;
+const OFFER_TOTAL_WINDOW_MS = 60_000;
 
 interface BillingRoutesOptions {
   readonly runServerProgram: typeof runServerProgram;
@@ -157,29 +158,29 @@ export function billingRoutesPlugin({
       },
     )
     .get(
-      '/api/billing/locale',
-      { response: { 200: ApiModels.BillingLocaleResponse, ...errors } },
+      '/api/billing/offer',
+      { response: { 200: ApiModels.BillingOfferResponse, ...errors } },
       async ({ request, server }) =>
         run(
           request,
-          'billing_locale_failed',
+          'billing_offer_failed',
           Effect.gen(function* () {
             yield* enforceRateLimit(yield* RateLimitServiceTag, [
               {
-                key: `billing:locale:${resolveRateLimitSource(request, server, trustedProxyHops)}`,
-                limit: LOCALE_LIMIT,
+                key: `billing:offer:${resolveRateLimitSource(request, server, trustedProxyHops)}`,
+                limit: OFFER_LIMIT,
                 windowMs: CHANGE_WINDOW_MS,
               },
               {
-                key: 'billing:locale',
-                limit: LOCALE_TOTAL_LIMIT,
-                windowMs: LOCALE_TOTAL_WINDOW_MS,
+                key: 'billing:offer',
+                limit: OFFER_TOTAL_LIMIT,
+                windowMs: OFFER_TOTAL_WINDOW_MS,
               },
             ]);
-            const locale = yield* (yield* BillingServiceTag).locale(
+            const { locale, room } = yield* (yield* BillingServiceTag).offer(
               resolveClientIp(request, server, trustedProxyHops),
             );
-            return locale ?? { country: null, currency: null };
+            return { ...(locale ?? { country: null, currency: null }), room };
           }),
         ),
     )

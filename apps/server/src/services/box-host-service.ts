@@ -72,15 +72,31 @@ const isSnapshotTooLarge = compileCheck(
   }),
 );
 
-/** The part of a host's `/capacity` answer placement reads: its boxes' vCPUs. */
+/** One resource of a host's `/capacity` answer: what boxes may be given, and what boxes hold. */
+const HOST_RESERVE = t.Object({
+  total: t.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
+  reserved: t.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
+});
+
 const isHostCapacity = compileCheck(
-  t.Object({
-    vcpus: t.Object({
-      total: t.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
-      reserved: t.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
-    }),
-  }),
+  t.Object({ vcpus: HOST_RESERVE, memoryBytes: HOST_RESERVE, diskBytes: HOST_RESERVE }),
 );
+
+/** One resource of a host, as `/capacity` reports it. */
+export interface HostReserve {
+  readonly total: number;
+  readonly reserved: number;
+}
+
+/**
+ * What a host can give boxes and what its boxes and snapshots hold, as it
+ * reports them now: vCPUs, memory, and disk with each box's snapshot share.
+ */
+export interface HostCapacity {
+  readonly vcpus: HostReserve;
+  readonly memoryBytes: HostReserve;
+  readonly diskBytes: HostReserve;
+}
 
 /** A base's ZFS GUID as the host prints it. */
 const BASE_GUID = '^\\d{1,20}$';
@@ -138,10 +154,10 @@ const SEALED_LINK_CODE = /^[A-Za-z0-9_-]{66,406}$/u;
 export interface BoxHostService {
   /** The hosts a new box may go to, in the order they were added: every host not closed. */
   openHostIds(): Effect.Effect<readonly string[], InfrastructureError>;
-  /** vCPUs the host can still give a new box, as it reports them now. */
-  freeVcpus(
+  /** What the host can give boxes and what they hold, as it reports them now. */
+  capacity(
     hostId: string,
-  ): Effect.Effect<number, BoxHostError | BoxHostUnconfiguredError | InfrastructureError>;
+  ): Effect.Effect<HostCapacity, BoxHostError | BoxHostUnconfiguredError | InfrastructureError>;
   createLinked(
     hostId: string,
     boxId: string,
@@ -506,11 +522,15 @@ export function createBoxHostService(options: BoxHostOptions): BoxHostService {
       );
     },
 
-    freeVcpus(hostId) {
+    capacity(hostId) {
       return request(hostId, 'capacity', '/capacity', { method: 'GET' }).pipe(
         Effect.flatMap((body) =>
           isHostCapacity(body)
-            ? Effect.succeed(Math.max(0, body.vcpus.total - body.vcpus.reserved))
+            ? Effect.succeed<HostCapacity>({
+                vcpus: body.vcpus,
+                memoryBytes: body.memoryBytes,
+                diskBytes: body.diskBytes,
+              })
             : new BoxHostError({ operation: 'capacity', message: 'box host returned no capacity' }),
         ),
       );

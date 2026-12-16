@@ -440,6 +440,12 @@ export const BillingResponse = Type.Object(
       ),
       Type.Null(),
     ]),
+    /**
+     * Quarter pools the account could add to what it holds now: the box room
+     * the hosts have that no other account holds or has a checkout open for. 0
+     * while box room is sold out, and on a deployment that sells nothing.
+     */
+    room: Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
   },
   { additionalProperties: false },
 );
@@ -510,22 +516,34 @@ export const PaddleClientResponse = Type.Object(
 export type PaddleClientResponse = Static<typeof PaddleClientResponse>;
 
 /**
- * Where Paddle places the visitor asking, by their address, and the currency
- * its checkout bills them in there, so a price is shown as they would pay it.
- * Both are null for an address Paddle cannot place.
+ * Box room on sale, in quarter pools, counted up to a whole pool: 4 while
+ * Ultra's pool can still be sold, fewer while only Mini boxes' room can, 0
+ * while none can.
  */
-export const BillingLocaleResponse = Type.Union([
+const OfferedRoom = Type.Integer({ minimum: 0, maximum: PLAN_QUARTER_POOLS.ultra });
+
+/**
+ * What the visitor asking is offered: where Paddle places them, by their
+ * address, and the currency its checkout bills them in there, so a price is
+ * shown as they would pay it, and the box room on sale. Country and currency
+ * are both null for an address Paddle cannot place.
+ */
+export const BillingOfferResponse = Type.Union([
   Type.Object(
     {
       country: Type.String({ pattern: '^[A-Z]{2}$' }),
       currency: Type.String({ pattern: '^[A-Z]{3}$' }),
+      room: OfferedRoom,
     },
     { additionalProperties: false },
   ),
-  Type.Object({ country: Type.Null(), currency: Type.Null() }, { additionalProperties: false }),
+  Type.Object(
+    { country: Type.Null(), currency: Type.Null(), room: OfferedRoom },
+    { additionalProperties: false },
+  ),
 ]);
 
-export type BillingLocaleResponse = Static<typeof BillingLocaleResponse>;
+export type BillingOfferResponse = Static<typeof BillingOfferResponse>;
 
 /**
  * A box's size. A pool is one Standard; a Mini is a quarter of a pool, a Small

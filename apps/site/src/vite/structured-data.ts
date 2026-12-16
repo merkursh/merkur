@@ -20,11 +20,11 @@ const ENTITIES: Readonly<Record<string, string>> = {
 };
 
 /**
- * A price's other forms, which the page as built hides: the euro figure and the
- * local-price line, shown only once the page knows where Paddle bills the
- * visitor (`local-price.ts`). Each holds text alone.
+ * What the page as built hides until it knows the visitor's offer
+ * (`offer.ts`): a price's other forms, the euro figure and the local-price
+ * line, and the notes that box room is sold out. Each holds text alone.
  */
-const HIDDEN_PRICE = /<span class="price-(?:eur|local)">[^<]*<\/span>/g;
+const HIDDEN_OFFER = /<span class="(?:price-(?:eur|local)|sold-out [a-z-]+)">[^<]*<\/span>/g;
 
 /**
  * Markup as the text a reader sees with the page as built: the hidden price
@@ -32,7 +32,7 @@ const HIDDEN_PRICE = /<span class="price-(?:eur|local)">[^<]*<\/span>/g;
  */
 export function plainText(html: string): string {
   // Stripped until nothing changes, so a tag split by another (`<scr<b>ipt>`) is gone too.
-  let text = html.replace(HIDDEN_PRICE, '');
+  let text = html.replace(HIDDEN_OFFER, '');
   for (let previous = ''; text !== previous; ) {
     previous = text;
     text = text.replace(/<[^>]+>/g, '');

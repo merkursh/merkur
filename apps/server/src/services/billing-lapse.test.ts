@@ -105,7 +105,7 @@ function sweep() {
   const unexpected = () => Effect.die(new Error('unexpected box host call'));
   const boxHost: BoxHostService = {
     openHostIds: unexpected,
-    freeVcpus: unexpected,
+    capacity: unexpected,
     createLinked: unexpected,
     start: unexpected,
     stop: (_hostId, boxId) =>
@@ -164,8 +164,9 @@ function sweep() {
     verify: () => false,
     notify: unused,
     drainCancellations: unused,
+    expireCheckouts: unused,
     clientToken: null,
-    locale: () => Effect.die(new Error('unexpected locale')),
+    offer: () => Effect.die(new Error('unexpected offer')),
   };
   return Effect.runPromise(
     sweepLapsedPlansEffect(logger, recordingMail(mail)).pipe(

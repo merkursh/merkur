@@ -18,6 +18,7 @@ import {
   NO_CONNECTOR_JOBS,
   NO_STORE_CALLS,
   TEST_LINK,
+  testCapacity,
 } from '../../services/box-host-test-fixture';
 import {
   type DeviceEventsService,
@@ -86,7 +87,7 @@ describe('device routes', () => {
           },
           {
             openHostIds: () => Effect.succeed(['host-a']),
-            freeVcpus: () => Effect.succeed(16),
+            capacity: () => Effect.succeed(testCapacity(16)),
             createLinked: () => Effect.die('unexpected create'),
             start: () => Effect.die('unexpected start'),
             stop: () => Effect.die('unexpected stop'),
@@ -138,7 +139,7 @@ describe('device routes', () => {
         },
         {
           openHostIds: () => Effect.succeed(['host-a']),
-          freeVcpus: () => Effect.succeed(16),
+          capacity: () => Effect.succeed(testCapacity(16)),
           createLinked: (hostId, boxId) =>
             Effect.sync(() => {
               created.push(boxId);
@@ -242,12 +243,12 @@ describe('device routes', () => {
     ]);
     const app = boxApp({
       openHostIds: () => Effect.sync(() => open),
-      freeVcpus: (hostId) =>
+      capacity: (hostId) =>
         Effect.suspend(() => {
           const vcpus = free.get(hostId);
           return vcpus === undefined
             ? Effect.fail(new BoxHostError({ operation: 'capacity', message: 'unreachable' }))
-            : Effect.succeed(vcpus);
+            : Effect.succeed(testCapacity(vcpus));
         }),
       createLinked: (hostId, boxId) =>
         Effect.suspend(() => {
@@ -319,7 +320,7 @@ describe('device routes', () => {
     const sent: string[] = [];
     const app = boxApp({
       openHostIds: () => Effect.succeed(['host-a', 'host-b', 'host-c']),
-      freeVcpus: (hostId) => Effect.succeed(hostId === 'host-b' ? 30 : 10),
+      capacity: (hostId) => Effect.succeed(testCapacity(hostId === 'host-b' ? 30 : 10)),
       createLinked: (hostId, boxId, _size, _token, ciphertext) =>
         Effect.sync(() => {
           sent.push(`${hostId}:${ciphertext.charAt(0)}`);
@@ -366,7 +367,7 @@ describe('device routes', () => {
     await insertTestSubscription(db, 'user-1', { extraQuarters: 36 });
     const app = boxApp({
       openHostIds: () => Effect.succeed(['host-a', 'host-c']),
-      freeVcpus: () => Effect.die('unexpected freeVcpus'),
+      capacity: () => Effect.die('unexpected capacity'),
       createLinked: () => Effect.die('unexpected create'),
       start: () => Effect.die('unexpected start'),
       stop: () => Effect.die('unexpected stop'),
@@ -556,7 +557,7 @@ function makeRunServerProgram(
   deviceService: DeviceService,
   boxHost: BoxHostService = {
     openHostIds: () => Effect.succeed([]),
-    freeVcpus: () => Effect.succeed(16),
+    capacity: () => Effect.succeed(testCapacity(16)),
     createLinked: () => Effect.die('unexpected create'),
     start: () => Effect.die('unexpected start'),
     stop: () => Effect.die('unexpected stop'),

@@ -8,13 +8,25 @@ import {
   REFUND_WINDOW_MS,
   type SubscriptionStatus,
 } from '@merkur/shared/api-schema';
-import { Clock, Context, Data, Effect, Layer, Redacted, Result } from 'effect';
+import {
+  Clock,
+  Context,
+  Data,
+  Effect,
+  Layer,
+  Predicate,
+  Redacted,
+  Result,
+  Semaphore,
+} from 'effect';
 import { type Kysely, sql } from 'kysely';
 
 import { type PaddleConfig, ServerConfigService } from '../config';
 import { DatabaseService } from '../db/client';
 import type { DatabaseSchema } from '../db/types';
 import { createLogger, type Logger, logWithLoggerEffect } from '../logger';
+import { type BoxHostService, BoxHostServiceTag } from './box-host-service';
+import { roomForSale } from './box-room';
 import { type BrowserNotice, recordBrowserNotice } from './browser-notices';
 import { publishBillingChanged } from './browser-session-presence';
 import {
@@ -55,7 +67,18 @@ import { type RedisError, RedisServiceTag } from './redis-service';
  * limit. If Paddle refuses, the subscription is read back from Paddle, which
  * restores what it really is. A change that raises one is sent first and
  * stored from Paddle's answer, so nothing is granted before it is paid.
+ *
+ * Box room is sold only while the hosts have it (`box-room.ts`): Ultra's
+ * checkout, the switch to Ultra and more quarter pools are each refused when
+ * the room they add is not there. The check and the sale run under one lock
+ * for the whole server, so two accounts cannot both buy the last room, and an
+ * open Ultra checkout holds its pool until it is paid or ends. A checkout ends
+ * `CHECKOUT_HOLD_MS` after it opens: maintenance cancels its transaction with
+ * Paddle, so room is never held for a payment that can no longer come.
  */
+
+/** How long a checkout stays payable, and holds the room it would buy. */
+export const CHECKOUT_HOLD_MS = 60 * 60 * 1000;
 
 export type BillingErrorCode =
   /** This deployment sells nothing. */
@@ -75,7 +98,9 @@ export type BillingErrorCode =
   /** Another change to this account's billing is still going through. */
   | 'change_pending'
   /** The account is unlimited (`users.privileged_at`): there is nothing to buy. */
-  | 'account_unlimited';
+  | 'account_unlimited'
+  /** The hosts have no room left for the box room the change adds. */
+  | 'room_sold_out';
 
 /** An account that has just bought a plan through its own checkout. */
 export interface Purchase {
@@ -135,18 +160,28 @@ export interface BillingService {
    * cancelled. A failure stays queued for the next pass.
    */
   drainCancellations(): Effect.Effect<void, InfrastructureError>;
+  /**
+   * Cancels with Paddle every checkout open longer than `CHECKOUT_HOLD_MS`
+   * that nobody paid, and forgets it, freeing the room it held. One Paddle
+   * cannot answer for stays for the next pass.
+   */
+  expireCheckouts(): Effect.Effect<void, InfrastructureError>;
   /** Paddle.js's public token for the website's checkout page, or null without billing. */
   readonly clientToken: string | null;
   /**
-   * Where Paddle places `clientIp` and the currency it bills a plan in there,
-   * or null for an address Paddle cannot place. Nothing of it is kept.
+   * What a visitor at `clientIp` is offered: where Paddle places them and the
+   * currency it bills a plan in there (null for an address Paddle cannot
+   * place), and the box room on sale, up to a whole pool. Nothing of the
+   * address is kept.
    */
-  locale(
-    clientIp: string,
-  ): Effect.Effect<
-    { readonly country: string; readonly currency: string } | null,
-    BillingError | PaddleError
-  >;
+  offer(clientIp: string): Effect.Effect<Offer, BillingError | PaddleError | InfrastructureError>;
+}
+
+/** What `BillingService.offer` answers a visitor. */
+export interface Offer {
+  readonly locale: { readonly country: string; readonly currency: string } | null;
+  /** Quarter pools on sale, counted up to Ultra's whole pool. */
+  readonly room: number;
 }
 
 /**
@@ -183,6 +218,7 @@ export const BillingServiceLive = Layer.effect(
     const redis = yield* RedisServiceTag;
     return createBillingService({
       db: yield* DatabaseService,
+      boxHosts: yield* BoxHostServiceTag,
       config: config.billing,
       paddle: config.billing === undefined ? null : createPaddleClient(config.billing),
       logger: createLogger('billing'),
@@ -193,6 +229,8 @@ export const BillingServiceLive = Layer.effect(
 
 export interface BillingOptions {
   readonly db: Kysely<DatabaseSchema>;
+  /** The hosts box room is sold on: which are open, and what each can hold. */
+  readonly boxHosts: Pick<BoxHostService, 'openHostIds' | 'capacity'>;
   readonly config: PaddleConfig | undefined;
   readonly paddle: PaddleClient | null;
   readonly logger: Logger;
@@ -242,6 +280,7 @@ export function refundKeeps(
 
 export function createBillingService({
   db,
+  boxHosts,
   config,
   paddle,
   logger,
@@ -249,6 +288,11 @@ export function createBillingService({
 }: BillingOptions): BillingService {
   /** Accounts with a billing change in flight (`exclusive`). */
   const changing = new Set<string>();
+  /**
+   * Held by every sale of box room from its check to its record, so the room
+   * one sale counted is not sold twice (one server process sells it all).
+   */
+  const selling = Semaphore.makeUnsafe(1);
   const requirePaddle = (): Effect.Effect<
     { readonly client: PaddleClient; readonly config: PaddleConfig },
     BillingError
@@ -655,6 +699,61 @@ export function createBillingService({
     if (row.privileged) return yield* new BillingError({ code: 'account_unlimited' });
   });
 
+  /**
+   * Refuses a change that leaves the account holding `quarters` quarter pools
+   * when the hosts have no room for what of them its boxes do not take yet.
+   * Run under `selling`, up to the change's own record.
+   */
+  const requireRoom = Effect.fnUntraced(function* (userId: string, quarters: number) {
+    const { forSale, used } = yield* roomForSale(db, boxHosts, logger, userId);
+    if (Math.max(0, quarters - used) > forSale) {
+      return yield* new BillingError({ code: 'room_sold_out' });
+    }
+  });
+
+  /**
+   * Ends a checkout nobody paid: cancels its transaction with Paddle and
+   * forgets it. False, and kept, when it was paid: its subscription binds it.
+   */
+  const closeCheckout = Effect.fnUntraced(function* (client: PaddleClient, transactionId: string) {
+    const transaction = yield* client.getTransaction(transactionId);
+    if (transaction.status === 'draft' || transaction.status === 'ready') {
+      yield* client.cancelTransaction(transactionId);
+    } else if (transaction.status !== 'canceled') {
+      return false;
+    }
+    yield* query('forget-checkout', () =>
+      db.deleteFrom('billing_checkouts').where('transaction_id', '=', transactionId).execute(),
+    );
+    return true;
+  });
+
+  /** Creates the checkout's transaction with Paddle and records it for the account. */
+  const openCheckout = Effect.fnUntraced(function* (
+    client: PaddleClient,
+    paddleConfig: PaddleConfig,
+    userId: string,
+    plan: PaidPlan,
+    notice: BrowserNotice,
+  ) {
+    const created = yield* client.createCheckout(
+      itemsFor(paddleConfig.prices, plan, NO_EXTRAS),
+      userId,
+      paddleConfig.checkoutUrl,
+    );
+    const now = yield* Clock.currentTimeMillis;
+    yield* query('record-checkout', () =>
+      db
+        .insertInto('billing_checkouts')
+        .values({ transaction_id: created.id, user_id: userId, plan, created_at: now })
+        .execute(),
+    );
+    // After the checkout's own row, so a failed write leaves a transaction the
+    // next checkout still finds and cancels. No notice, no page to pay on.
+    yield* recordBrowserNotice(db, userId, notice, created.id);
+    return created.url;
+  });
+
   const checkout = Effect.fn('BillingService.checkout')(function* (
     userId: string,
     plan: PaidPlan,
@@ -676,32 +775,21 @@ export function createBillingService({
         .execute(),
     );
     for (const { transaction_id: transactionId } of open) {
-      const transaction = yield* client.getTransaction(transactionId);
-      if (transaction.status === 'draft' || transaction.status === 'ready') {
-        yield* client.cancelTransaction(transactionId);
-      } else if (transaction.status !== 'canceled') {
+      if (!(yield* closeCheckout(client, transactionId))) {
         return yield* new BillingError({ code: 'checkout_pending' });
       }
-      yield* query('forget-checkout', () =>
-        db.deleteFrom('billing_checkouts').where('transaction_id', '=', transactionId).execute(),
+    }
+    // The checkout's row holds Ultra's pool from its insert, so the room is
+    // checked and the row written under one hold of `selling`.
+    if (plan === 'ultra') {
+      return yield* selling.withPermits(1)(
+        Effect.gen(function* () {
+          yield* requireRoom(userId, PLAN_QUARTER_POOLS.ultra);
+          return yield* openCheckout(client, paddleConfig, userId, plan, notice);
+        }),
       );
     }
-    const created = yield* client.createCheckout(
-      itemsFor(paddleConfig.prices, plan, NO_EXTRAS),
-      userId,
-      paddleConfig.checkoutUrl,
-    );
-    const now = yield* Clock.currentTimeMillis;
-    yield* query('record-checkout', () =>
-      db
-        .insertInto('billing_checkouts')
-        .values({ transaction_id: created.id, user_id: userId, plan, created_at: now })
-        .execute(),
-    );
-    // After the checkout's own row, so a failed write leaves a transaction the
-    // next checkout still finds and cancels. No notice, no page to pay on.
-    yield* recordBrowserNotice(db, userId, notice, created.id);
-    return created.url;
+    return yield* openCheckout(client, paddleConfig, userId, plan, notice);
   });
 
   const changePlan = Effect.fn('BillingService.changePlan')(function* (
@@ -713,9 +801,19 @@ export function createBillingService({
     const row = yield* entitledSubscription(userId);
     if (row.plan === plan) return yield* new BillingError({ code: 'plan_unchanged' });
     const extras = extrasOf(row);
+    const items = itemsFor(paddleConfig.prices, plan, extras);
     // Pro holds fewer machines and no pool of its own, so moving to it lowers both first.
-    if (plan === 'pro') yield* lowerFirst(userId, 'pro', extras);
-    yield* replaceItems(client, row.subscription_id, itemsFor(paddleConfig.prices, plan, extras));
+    if (plan === 'pro') {
+      yield* lowerFirst(userId, 'pro', extras);
+      return yield* replaceItems(client, row.subscription_id, items);
+    }
+    // Ultra adds its pool: sold only while the hosts have room for it.
+    yield* selling.withPermits(1)(
+      Effect.gen(function* () {
+        yield* requireRoom(userId, PLAN_QUARTER_POOLS.ultra + extras.quarters);
+        yield* replaceItems(client, row.subscription_id, items);
+      }),
+    );
   });
 
   /** Sets one of the subscription's extras; lowering one is checked against what the account uses. */
@@ -729,13 +827,20 @@ export function createBillingService({
     const held = extrasOf(row);
     const extras = { ...held, ...change };
     if (extras.machines === held.machines && extras.quarters === held.quarters) return;
+    const items = itemsFor(paddleConfig.prices, row.plan, extras);
     if (extras.machines < held.machines || extras.quarters < held.quarters) {
       yield* lowerFirst(userId, row.plan, extras);
     }
-    yield* replaceItems(
-      client,
-      row.subscription_id,
-      itemsFor(paddleConfig.prices, row.plan, extras),
+    if (extras.quarters <= held.quarters) {
+      return yield* replaceItems(client, row.subscription_id, items);
+    }
+    // More quarter pools are sold only while the hosts have room for them.
+    const plan = row.plan;
+    yield* selling.withPermits(1)(
+      Effect.gen(function* () {
+        yield* requireRoom(userId, PLAN_QUARTER_POOLS[plan] + extras.quarters);
+        yield* replaceItems(client, row.subscription_id, items);
+      }),
     );
   });
 
@@ -930,6 +1035,14 @@ export function createBillingService({
               ),
             }
           : null;
+      // What the account could add: the room on sale to it, less what it
+      // already holds and its boxes do not take. A deployment that sells
+      // nothing asks no host.
+      const unplaced = Math.max(0, Number(row.poolQuarters) - Number(row.usedQuarters));
+      const room =
+        paddle === null
+          ? 0
+          : Math.max(0, (yield* roomForSale(db, boxHosts, logger, userId)).forSale - unplaced);
       return {
         available: paddle !== null,
         plan,
@@ -947,6 +1060,7 @@ export function createBillingService({
         periodEndsAt: row.period_ends_at ?? null,
         cancelAt: row.cancel_at ?? null,
         refund: offer === null ? null : { until: offer.until, used: offer.use / offer.of },
+        room,
       } satisfies BillingResponse;
     }),
 
@@ -1089,15 +1203,53 @@ export function createBillingService({
       }
     }),
 
+    expireCheckouts: Effect.fn('BillingService.expireCheckouts')(function* () {
+      if (paddle === null) return;
+      const now = yield* Clock.currentTimeMillis;
+      const expired = yield* query('read-expired-checkouts', () =>
+        db
+          .selectFrom('billing_checkouts')
+          .select('transaction_id')
+          .where('created_at', '<=', now - CHECKOUT_HOLD_MS)
+          .orderBy('created_at')
+          .execute(),
+      );
+      for (const { transaction_id: transactionId } of expired) {
+        // Paid meanwhile, it stays for its subscription to bind; a refusal
+        // stays for the next pass, its room still held.
+        const closed = yield* Effect.result(closeCheckout(paddle, transactionId));
+        if (Result.isFailure(closed)) {
+          if (Predicate.isTagged(closed.failure, 'InfrastructureError')) {
+            return yield* closed.failure;
+          }
+          yield* logWithLoggerEffect(logger, 'warn', 'billing_checkout_expiry_failed', {
+            transactionId,
+            errorTag: closed.failure._tag,
+          });
+        }
+      }
+    }),
+
     clientToken: config?.clientToken ?? null,
 
-    locale: (clientIp) =>
+    offer: (clientIp) =>
       Effect.gen(function* () {
         const { client, config } = yield* requirePaddle();
-        // No address to place (a socket without one) is a visitor Paddle cannot place.
-        if (!isIpAddress(clientIp)) return null;
-        const { country, currency } = yield* client.previewLocale(config.prices.pro, clientIp);
-        return country === null ? null : { country, currency };
+        const [locale, { forSale }] = yield* Effect.all(
+          [
+            // No address to place (a socket without one) is a visitor Paddle cannot place.
+            isIpAddress(clientIp)
+              ? client.previewLocale(config.prices.pro, clientIp)
+              : Effect.succeed({ country: null, currency: null }),
+            roomForSale(db, boxHosts, logger, null),
+          ],
+          { concurrency: 'unbounded' },
+        );
+        return {
+          locale:
+            locale.country === null ? null : { country: locale.country, currency: locale.currency },
+          room: Math.min(PLAN_QUARTER_POOLS.ultra, Math.max(0, forSale)),
+        } satisfies Offer;
       }),
   };
 }
