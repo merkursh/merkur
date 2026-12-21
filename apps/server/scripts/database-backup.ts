@@ -55,6 +55,8 @@ const TABLES = [
   'trial_mailboxes',
   'price_reductions',
   'browser_notices',
+  'room_waitlist',
+  'room_waitlist_codes',
   'box_hosts',
   'boxes',
   'box_removals',

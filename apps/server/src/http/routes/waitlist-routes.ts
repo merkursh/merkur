@@ -87,6 +87,26 @@ export function waitlistRoutesPlugin({
     return spelled === null ? Effect.fail(new AddressInvalid()) : Effect.succeed(spelled);
   };
 
+  /** Runs a post's program and answers 204 once it is done, or the refusal it failed with. */
+  const answered = async (
+    request: Request,
+    eventName: string,
+    program: Effect.Effect<
+      void,
+      WaitlistFailure | AddressInvalid,
+      RateLimitServiceTag | RoomWaitlistServiceTag
+    >,
+  ) => {
+    const answer = await runRouteEffect(runServerProgram, Effect.as(program, null), {
+      logger,
+      eventName,
+      request,
+      signal: request.signal,
+      mapError: mapWaitlistError,
+    });
+    return answer ?? status(STATUS_NO_CONTENT, undefined);
+  };
+
   return new Elysia({ name: 'waitlist-routes', normalize: false })
     .post(
       '/api/waitlist',
@@ -94,9 +114,10 @@ export function waitlistRoutesPlugin({
         body: ApiModels.WaitlistJoinBody,
         response: { 204: ApiModels.EmptyResponse, ...errors },
       },
-      async ({ body, request, server }) => {
-        const answer = await runRouteEffect(
-          runServerProgram,
+      ({ body, request, server }) =>
+        answered(
+          request,
+          'waitlist_code_failed',
           Effect.gen(function* () {
             const address = yield* normalized(body.address);
             yield* enforceRateLimitFailClosed(yield* RateLimitServiceTag, [
@@ -116,18 +137,8 @@ export function waitlistRoutesPlugin({
               address,
               body.room === 'ultra' ? 4 : 1,
             );
-            return null;
           }),
-          {
-            logger,
-            eventName: 'waitlist_code_failed',
-            request,
-            signal: request.signal,
-            mapError: mapWaitlistError,
-          },
-        );
-        return answer ?? status(STATUS_NO_CONTENT, undefined);
-      },
+        ),
     )
     .post(
       '/api/waitlist/confirm',
@@ -135,9 +146,10 @@ export function waitlistRoutesPlugin({
         body: ApiModels.WaitlistConfirmBody,
         response: { 204: ApiModels.EmptyResponse, ...errors },
       },
-      async ({ body, request, server }) => {
-        const answer = await runRouteEffect(
-          runServerProgram,
+      ({ body, request, server }) =>
+        answered(
+          request,
+          'waitlist_confirm_failed',
           Effect.gen(function* () {
             const address = yield* normalized(body.address);
             yield* enforceRateLimitFailClosed(yield* RateLimitServiceTag, [
@@ -148,17 +160,7 @@ export function waitlistRoutesPlugin({
               },
             ]);
             yield* (yield* RoomWaitlistServiceTag).confirm(address, body.code);
-            return null;
           }),
-          {
-            logger,
-            eventName: 'waitlist_confirm_failed',
-            request,
-            signal: request.signal,
-            mapError: mapWaitlistError,
-          },
-        );
-        return answer ?? status(STATUS_NO_CONTENT, undefined);
-      },
+        ),
     );
 }
