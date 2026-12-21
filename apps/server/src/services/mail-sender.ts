@@ -75,6 +75,26 @@ export interface MailSender {
     readonly until: string;
     readonly idempotencyKey: string;
   }): Effect.Effect<void, InfrastructureError>;
+  /**
+   * The code that confirms an address typed into the website's waitlist for
+   * Ultra (`quarters` 4) or a Mini box (1), `site` being the website's host.
+   */
+  sendWaitlistCode(input: {
+    readonly to: string;
+    readonly code: string;
+    readonly quarters: number;
+    readonly site: string;
+    readonly idempotencyKey: string;
+  }): Effect.Effect<void, InfrastructureError>;
+  /**
+   * The waitlist's one message: the hosts have room again for what the
+   * address waited for, Ultra's pool (`quarters` 4) or a quarter pool (1).
+   */
+  sendRoomBack(input: {
+    readonly to: string;
+    readonly quarters: number;
+    readonly idempotencyKey: string;
+  }): Effect.Effect<void, InfrastructureError>;
 }
 
 export function createResendMailSender(
@@ -257,5 +277,39 @@ export function createResendMailSender(
         action: { label: 'Open Merkur', href: publicOrigin },
         reason: accountAddress,
       }),
+    sendWaitlistCode: ({ to, code, quarters, site, idempotencyKey }) => {
+      const what = quarters >= 4 ? 'Ultra' : 'a Mini box';
+      return send('send-waitlist-code', idempotencyKey, to, {
+        subject: `${code} is your Merkur waitlist code`,
+        preview: `Enter it on ${site} to join the waitlist for ${what}.`,
+        title: 'Confirm your place on the waitlist.',
+        deck: `Enter this code on ${site}.`,
+        code: { label: 'Waitlist code', value: code, expiry: 'It expires in 10 minutes.' },
+        paragraphs: [
+          `Once you confirm, we write to this address once, when the hosts have room for ${what} again, and take it off the list.`,
+        ],
+        footnote:
+          'If you did not ask to join, ignore this email; without the code, the address is not kept.',
+        reason: `You got this because this address was entered on ${site}.`,
+      });
+    },
+    sendRoomBack: ({ to, quarters, idempotencyKey }) => {
+      const back = quarters >= 4 ? 'Ultra is back' : 'Mini boxes are back';
+      return send('send-room-back', idempotencyKey, to, {
+        subject: `${back} on Merkur`,
+        preview: 'The hosts have room again, for whoever takes it first.',
+        title: `${back}.`,
+        deck:
+          quarters >= 4
+            ? 'The hosts have room for its pool again.'
+            : 'The hosts have room for one again.',
+        paragraphs: [
+          'The room goes to whoever buys it first, so it may sell out again before you get to it. If it has, join the waitlist again.',
+          'This is the only email the waitlist sends, and your address is now off it.',
+        ],
+        action: { label: 'Open Merkur', href: publicOrigin },
+        reason: 'You got this because this address joined the waitlist for box room on Merkur.',
+      });
+    },
   };
 }

@@ -7,6 +7,7 @@ import {
   PLAN_QUARTER_POOLS,
   REFUND_WINDOW_MS,
   type SubscriptionStatus,
+  type WaitedQuarters,
 } from '@merkur/shared/api-schema';
 import {
   Clock,
@@ -48,6 +49,7 @@ import {
 } from './paddle-client';
 import { type PaddleNotification, verifyPaddleSignature } from './paddle-webhook';
 import { type RedisError, RedisServiceTag } from './redis-service';
+import { keepsWaitlist } from './room-waitlist';
 
 /**
  * Plans and their Paddle subscriptions.
@@ -223,6 +225,7 @@ export const BillingServiceLive = Layer.effect(
       paddle: config.billing === undefined ? null : createPaddleClient(config.billing),
       logger: createLogger('billing'),
       announce: (userId) => publishBillingChanged(redis, userId),
+      waitlist: keepsWaitlist(config),
     });
   }),
 );
@@ -240,6 +243,8 @@ export interface BillingOptions {
    * change in its portal) shows without anyone asking.
    */
   readonly announce: (userId: string) => Effect.Effect<void, RedisError>;
+  /** Whether this deployment keeps a waitlist for box room (`room-waitlist.ts`). */
+  readonly waitlist: boolean;
 }
 
 const ENTITLED: ReadonlySet<string> = new Set<SubscriptionStatus>(['active', 'past_due']);
@@ -285,6 +290,7 @@ export function createBillingService({
   paddle,
   logger,
   announce,
+  waitlist,
 }: BillingOptions): BillingService {
   /** Accounts with a billing change in flight (`exclusive`). */
   const changing = new Set<string>();
@@ -1000,6 +1006,8 @@ export function createBillingService({
             sql<number>`EXISTS (SELECT 1 FROM billing_refunds
               WHERE billing_refunds.user_id = ${userId}
                 OR billing_refunds.customer_id = subscriptions.customer_id)`.as('refunded'),
+            sql<number>`COALESCE((SELECT room_waitlist.quarters FROM room_waitlist
+              WHERE room_waitlist.address = users.username), 0)`.as('waiting'),
           ])
           .where('users.id', '=', userId)
           .executeTakeFirstOrThrow(),
@@ -1061,6 +1069,7 @@ export function createBillingService({
         cancelAt: row.cancel_at ?? null,
         refund: offer === null ? null : { until: offer.until, used: offer.use / offer.of },
         room,
+        waitlist: waitlist ? waited(Number(row.waiting)) : null,
       } satisfies BillingResponse;
     }),
 
@@ -1252,6 +1261,11 @@ export function createBillingService({
         } satisfies Offer;
       }),
   };
+}
+
+/** A stored waitlist place's room; 0 for none (the column allows nothing else). */
+function waited(quarters: number): WaitedQuarters | 0 {
+  return quarters === 1 || quarters === 4 ? quarters : 0;
 }
 
 function parseStatus(value: string | null): SubscriptionStatus | null {

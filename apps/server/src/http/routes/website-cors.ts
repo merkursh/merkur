@@ -2,17 +2,24 @@ import { Elysia } from 'elysia';
 
 /**
  * The routes the public website calls: checkout's read of Paddle.js's token,
- * and the pricing section's read of where the visitor is billed.
+ * the pricing section's read of what the visitor is offered, and its
+ * waitlist's two posts, an address and the code mailed to it.
  */
-const WEBSITE_PATHS = ['/api/billing/paddle', '/api/billing/offer'] as const;
+const WEBSITE_PATHS = [
+  '/api/billing/paddle',
+  '/api/billing/offer',
+  '/api/waitlist',
+  '/api/waitlist/confirm',
+] as const;
 const SLASH = 0x2f;
 const QUESTION_MARK = 0x3f;
 
 /**
  * Cross-origin access for the routes the public website calls.
  *
- * The website reads each with a CORS simple request: a plain GET, no custom
- * header, no credentials. The browser
+ * The website calls each with a CORS simple request: a plain GET, or a POST
+ * of a form (`application/x-www-form-urlencoded`), no custom header, no
+ * credentials. The browser
  * sends no preflight for it, so this server answers no `OPTIONS`; what the
  * browser does check is that the answer names the website in
  * `Access-Control-Allow-Origin`. Every answer on the path carries it, errors

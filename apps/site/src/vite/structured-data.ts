@@ -22,9 +22,9 @@ const ENTITIES: Readonly<Record<string, string>> = {
 /**
  * What the page as built hides until it knows the visitor's offer
  * (`offer.ts`): a price's other forms, the euro figure and the local-price
- * line, and the notes that box room is sold out. Each holds text alone.
+ * line. Each holds text alone.
  */
-const HIDDEN_OFFER = /<span class="(?:price-(?:eur|local)|sold-out [a-z-]+)">[^<]*<\/span>/g;
+const HIDDEN_OFFER = /<span class="price-(?:eur|local)">[^<]*<\/span>/g;
 
 /**
  * Markup as the text a reader sees with the page as built: the hidden price

@@ -20,6 +20,11 @@ import type { PaddleNotification } from '../../services/paddle-webhook';
 import { verifyPaddleSignature } from '../../services/paddle-webhook';
 import { type RateLimitCheck, RateLimitServiceTag } from '../../services/rate-limit-service';
 import {
+  type RoomWaitlistService,
+  RoomWaitlistServiceTag,
+  WaitlistError,
+} from '../../services/room-waitlist';
+import {
   type AccountTraits,
   type RybbitReporter,
   RybbitReporterTag,
@@ -43,6 +48,7 @@ const TRIAL = {
   cancelAt: null,
   refund: null,
   room: 12,
+  waitlist: 0,
 } as const;
 
 /** What the routes told Rybbit, in order. */
@@ -71,8 +77,18 @@ function makeApp(
   reported: Reported[] = [],
   db: Kysely<DatabaseSchema> | null = null,
   checked: RateLimitCheck[] = [],
+  waitlist: Partial<RoomWaitlistService> = {},
 ) {
   const unexpected = () => Effect.die(new Error('unexpected billing call'));
+  const list: RoomWaitlistService = {
+    available: true,
+    join: unexpected,
+    leave: unexpected,
+    requestCode: unexpected,
+    confirm: unexpected,
+    notify: unexpected,
+    ...waitlist,
+  };
   const service: BillingService = {
     read: () => Effect.succeed(TRIAL),
     checkout: unexpected,
@@ -93,6 +109,7 @@ function makeApp(
   };
   const layer = Layer.mergeAll(
     Layer.succeed(BillingServiceTag, service),
+    Layer.succeed(RoomWaitlistServiceTag, list),
     Layer.succeed(RybbitReporterTag, recordingReporter(reported)),
     ...(db === null ? [] : [Layer.succeed(DatabaseService, db)]),
     Layer.succeed(RateLimitServiceTag, {
@@ -138,7 +155,8 @@ function signed(body: string): string {
 type BillingRequestBody =
   | { readonly plan: string; readonly missing?: readonly string[] }
   | { readonly extraQuarters: number }
-  | { readonly extraMachines: number };
+  | { readonly extraMachines: number }
+  | { readonly quarters: number };
 
 function call(
   method: string,
@@ -370,5 +388,38 @@ describe('billing routes', () => {
     // A checkout says what the browser was told, or it does not open.
     const unsaid = await makeApp({}).handle(call('POST', '/api/billing/checkout', { plan: 'pro' }));
     expect(unsaid.status).toBe(400);
+  });
+
+  test('an account takes a place on the box room waitlist, and leaves it, from its own routes', async () => {
+    const asked: string[] = [];
+    const routes = (available = true) =>
+      makeApp(
+        { read: () => Effect.succeed({ ...TRIAL, room: 0, waitlist: 4 }) },
+        true,
+        [],
+        null,
+        [],
+        {
+          join: (userId, quarters) =>
+            available
+              ? Effect.sync(() => void asked.push(`join ${userId} ${quarters}`))
+              : Effect.fail(new WaitlistError({ code: 'waitlist_unavailable' })),
+          leave: (userId) => Effect.sync(() => void asked.push(`leave ${userId}`)),
+        },
+      );
+    const joined = await routes().handle(call('POST', '/api/billing/waitlist', { quarters: 4 }));
+    expect([joined.status, (await joined.json()).waitlist]).toEqual([200, 4]);
+    const left = await routes().handle(call('DELETE', '/api/billing/waitlist'));
+    expect(left.status).toBe(200);
+    expect(asked).toEqual(['join user-1 4', 'leave user-1']);
+    // Only a quarter pool or Ultra's whole pool is waited for.
+    const odd = await routes().handle(call('POST', '/api/billing/waitlist', { quarters: 2 }));
+    expect(odd.status).toBe(400);
+    const signedOut = await routes().handle(
+      call('POST', '/api/billing/waitlist', { quarters: 1 }, false),
+    );
+    expect(signedOut.status).toBe(401);
+    const off = await routes(false).handle(call('POST', '/api/billing/waitlist', { quarters: 1 }));
+    expect([off.status, await off.json()]).toEqual([503, { error: 'waitlist_unavailable' }]);
   });
 });

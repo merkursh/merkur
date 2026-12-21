@@ -51,6 +51,8 @@ describe('schema migration', () => {
         'price_reductions',
         'push_subscriptions',
         'refresh_tokens',
+        'room_waitlist',
+        'room_waitlist_codes',
         'rybbit_erasures',
         'secret_delivery_refusals',
         'secret_profiles',

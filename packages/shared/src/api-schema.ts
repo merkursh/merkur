@@ -388,6 +388,14 @@ export const SubscriptionStatus = Type.Union([
 
 export type SubscriptionStatus = Static<typeof SubscriptionStatus>;
 
+/**
+ * Room a place on the box room waitlist waits for, in quarter pools: one, or
+ * Ultra's whole pool (`PLAN_QUARTER_POOLS.ultra`, spelled as the literal it is).
+ */
+const WaitedQuarters = Type.Union([Type.Literal(1), Type.Literal(4)]);
+
+export type WaitedQuarters = Static<typeof WaitedQuarters>;
+
 /** The account's plan, what it uses of it, and what it may do about it. */
 export const BillingResponse = Type.Object(
   {
@@ -446,6 +454,12 @@ export const BillingResponse = Type.Object(
      * while box room is sold out, and on a deployment that sells nothing.
      */
     room: Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
+    /**
+     * The room the account's address is on the waitlist for, in quarter
+     * pools: 4 for Ultra's pool, 1 for a quarter pool, 0 while it waits for
+     * none. `null` on a deployment that keeps no waitlist.
+     */
+    waitlist: Type.Union([WaitedQuarters, Type.Literal(0), Type.Null()]),
   },
   { additionalProperties: false },
 );
@@ -496,6 +510,28 @@ export const BillingPoolsBody = Type.Object(
 
 export const BillingMachinesBody = Type.Object(
   { extraMachines: Type.Integer({ minimum: 0, maximum: MAX_EXTRA_MACHINES }) },
+  { additionalProperties: false },
+);
+
+/** The account joins the box room waitlist for this much room. */
+export const BillingWaitlistBody = Type.Object(
+  { quarters: WaitedQuarters },
+  { additionalProperties: false },
+);
+
+/**
+ * A website visitor's address for the waitlist, and what it waits for: Ultra's
+ * pool or a Mini box. Sent as a form, which carries strings alone, so the
+ * request stays a CORS simple one.
+ */
+export const WaitlistJoinBody = Type.Object(
+  { address: Text(1, 320), room: Type.Union([Type.Literal('ultra'), Type.Literal('mini')]) },
+  { additionalProperties: false },
+);
+
+/** The code mailed to a visitor's address, which puts it on the waitlist. */
+export const WaitlistConfirmBody = Type.Object(
+  { address: Text(1, 320), code: Type.String({ pattern: '^[0-9]{6}$' }) },
   { additionalProperties: false },
 );
 

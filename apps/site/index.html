@@ -390,8 +390,8 @@
         <p class="plan-lead">Every machine you work on, from any browser.</p>
         <ul class="plan-list">
           <li><strong>[[plan.pro.machines]]</strong> of your own machines, and more at <span class="price"><span class="price-usd">$[[plan.machine.price]]</span><span class="price-eur">€[[plan.machine.price]]</span></span> a month each</li>
-          <li>Mini boxes of ours, <span class="nw">[[plan.mini.spec]]</span>, at <span class="price"><span class="price-usd">$[[plan.quarter.price]]</span><span class="price-eur">€[[plan.quarter.price]]</span></span> a month each<span class="sold-out sold-out-boxes">, sold out for now</span></li>
           <li>Everything in the trial</li>
+          <li>Mini boxes of ours as an add-on</li>
         </ul>
         <a class="btn-site btn-site-quiet plan-cta" href="/go/app?from=plan-pro">Choose Pro</a>
       </article>
@@ -406,10 +406,73 @@
           <li>A Standard box in it, or two Small ones, or four Mini, <span class="nw">[[plan.mini.spec]]</span></li>
           <li>[[plan.ultra.snapshots]]</li>
         </ul>
-        <span class="sold-out sold-out-ultra">Sold out for now. Ultra comes back when we add a host for its pools.</span>
+        <div class="sold-out sold-out-ultra">
+          <p class="sold-out-note">Sold out for now. Ultra comes back when we add a host for its pools.</p>
+          <form class="waitlist" data-room="ultra" data-w="address" novalidate>
+            <div class="wl-step wl-address">
+              <label class="wl-label" for="wl-ultra-address">Tell me when Ultra is back</label>
+              <div class="wl-row">
+                <input id="wl-ultra-address" class="wl-input" type="email" name="address" autocomplete="email" maxlength="320" required aria-describedby="wl-ultra-error">
+                <button class="btn-site btn-site-primary wl-send" type="submit">Join the waitlist</button>
+              </div>
+            </div>
+            <div class="wl-step wl-code">
+              <label class="wl-label" for="wl-ultra-code">The six-digit code we emailed you</label>
+              <div class="wl-row">
+                <input id="wl-ultra-code" class="wl-input" type="text" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required aria-describedby="wl-ultra-error">
+                <button class="btn-site btn-site-primary wl-send" type="submit">Confirm</button>
+              </div>
+              <button class="wl-back" type="button">Use another address</button>
+            </div>
+            <p class="wl-step wl-done" tabindex="-1">You are on the waitlist. We email you once, when Ultra is back, and it goes to whoever buys it first.</p>
+            <div id="wl-ultra-error" class="wl-error" role="alert">
+              <p data-e="address_invalid">That does not look like an email address.</p>
+              <p data-e="code_invalid">That code is wrong or has expired. Check it, or use the address again for a new one.</p>
+              <p data-e="rate_limited">Too many tries for now. Wait a few minutes and try again.</p>
+              <p data-e="unavailable">The waitlist is closed right now. Try again later.</p>
+              <p data-e="failed">That did not reach us. Check your connection and try again.</p>
+            </div>
+          </form>
+        </div>
         <a class="btn-site btn-site-primary plan-cta" href="/go/app?from=plan-ultra">Choose Ultra</a>
       </article>
     </div>
+    <article class="tile addon" aria-labelledby="addon-mini-h" data-reveal>
+      <div class="addon-text">
+        <p class="addon-tag">Add-on, on Pro or Ultra</p>
+        <h3 id="addon-mini-h" class="addon-name">Mini boxes</h3>
+        <p class="addon-lead">A box of ours, <span class="nw">[[plan.mini.spec]]</span>, at <span class="price"><span class="price-usd">$[[plan.quarter.price]]</span><span class="price-eur">€[[plan.quarter.price]]</span></span><span class="price-aside"> (€[[plan.quarter.price]] in Europe)</span> a month each. Add one at a time, from the app.</p>
+      </div>
+      <a class="btn-site btn-site-quiet addon-cta" href="/go/app?from=addon-mini">Add Mini boxes</a>
+      <div class="sold-out sold-out-mini">
+        <p class="sold-out-note">Sold out for now. Mini boxes come back when we add a host.</p>
+        <form class="waitlist" data-room="mini" data-w="address" novalidate>
+          <div class="wl-step wl-address">
+            <label class="wl-label" for="wl-mini-address">Tell me when Mini boxes are back</label>
+            <div class="wl-row">
+              <input id="wl-mini-address" class="wl-input" type="email" name="address" autocomplete="email" maxlength="320" required aria-describedby="wl-mini-error">
+              <button class="btn-site btn-site-quiet wl-send" type="submit">Join the waitlist</button>
+            </div>
+          </div>
+          <div class="wl-step wl-code">
+            <label class="wl-label" for="wl-mini-code">The six-digit code we emailed you</label>
+            <div class="wl-row">
+              <input id="wl-mini-code" class="wl-input" type="text" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required aria-describedby="wl-mini-error">
+              <button class="btn-site btn-site-quiet wl-send" type="submit">Confirm</button>
+            </div>
+            <button class="wl-back" type="button">Use another address</button>
+          </div>
+          <p class="wl-step wl-done" tabindex="-1">You are on the waitlist. We email you once, when Mini boxes are back, and each goes to whoever buys it first.</p>
+          <div id="wl-mini-error" class="wl-error" role="alert">
+            <p data-e="address_invalid">That does not look like an email address.</p>
+            <p data-e="code_invalid">That code is wrong or has expired. Check it, or use the address again for a new one.</p>
+            <p data-e="rate_limited">Too many tries for now. Wait a few minutes and try again.</p>
+            <p data-e="unavailable">The waitlist is closed right now. Try again later.</p>
+            <p data-e="failed">That did not reach us. Check your connection and try again.</p>
+          </div>
+        </form>
+      </div>
+    </article>
     <div class="plans-foot" data-reveal>
       <p>Box room comes a quarter pool at a time, at <span class="price"><span class="price-usd">$[[plan.quarter.price]]</span><span class="price-eur">€[[plan.quarter.price]]</span></span><span class="price-aside"> (€[[plan.quarter.price]] in Europe)</span> a month each on Pro or Ultra. A Mini box fills a quarter, a Small box half a pool and a Standard box a whole one, and pools add up: two make room for a Large box, <span class="nw">[[plan.large.spec]]</span>. An extra machine is <span class="price"><span class="price-usd">$[[plan.machine.price]]</span><span class="price-eur">€[[plan.machine.price]]</span></span><span class="price-aside"> (€[[plan.machine.price]])</span> a month.</p>
       <p>Prices include VAT or sales tax. They are in euros in Europe and in US dollars in the US; elsewhere Paddle's checkout shows the price in US dollars or in your currency. This page shows the price billed where Paddle places your connection, and its checkout shows the final amount before you pay. Paddle sells Merkur as merchant of record. Your first payment can be refunded within [[plan.refund.days]] days, less the share of its pool your boxes used (<a class="inline-link" href="/terms#refunds">refund policy</a>), and a plan cancels at the end of the month you paid for.</p>
@@ -525,7 +588,7 @@
       </details>
       <details id="what-does-it-cost" class="q" data-question>
         <summary><span class="q-text">What does it cost?</span><i class="q-mark" aria-hidden="true">+</i></summary>
-        <p>Nothing for the first [[trial.days]] days, on up to [[trial.machines]] of your own machines, and the trial asks for no card. Then Pro is <span class="price"><span class="price-usd">$[[plan.pro.price]]</span><span class="price-eur">€[[plan.pro.price]]</span></span><span class="price-aside"> (€[[plan.pro.price]] in Europe)</span> a month for [[plan.pro.machines]] machines, and Ultra <span class="price"><span class="price-usd">$[[plan.ultra.price]]</span><span class="price-eur">€[[plan.ultra.price]]</span></span><span class="price-aside"> (€[[plan.ultra.price]])</span> a month for [[plan.ultra.machines]] and a whole box pool, room to build in a Standard box or two Small ones. On either plan another machine is <span class="price"><span class="price-usd">$[[plan.machine.price]]</span><span class="price-eur">€[[plan.machine.price]]</span></span><span class="price-aside"> (€[[plan.machine.price]])</span> a month and another quarter pool of box room <span class="price"><span class="price-usd">$[[plan.quarter.price]]</span><span class="price-eur">€[[plan.quarter.price]]</span></span><span class="price-aside"> (€[[plan.quarter.price]])</span>, tax included. See <a class="inline-link" href="#pricing">Pricing</a> and the <a class="inline-link" href="/terms">Terms</a>.</p>
+        <p>Nothing for the first [[trial.days]] days, on up to [[trial.machines]] of your own machines, and the trial asks for no card. Then Pro is <span class="price"><span class="price-usd">$[[plan.pro.price]]</span><span class="price-eur">€[[plan.pro.price]]</span></span><span class="price-aside"> (€[[plan.pro.price]] in Europe)</span> a month for [[plan.pro.machines]] machines, and Ultra <span class="price"><span class="price-usd">$[[plan.ultra.price]]</span><span class="price-eur">€[[plan.ultra.price]]</span></span><span class="price-aside"> (€[[plan.ultra.price]])</span> a month for [[plan.ultra.machines]] and a whole box pool, room to build in a Standard box or two Small ones. On either plan another machine is <span class="price"><span class="price-usd">$[[plan.machine.price]]</span><span class="price-eur">€[[plan.machine.price]]</span></span><span class="price-aside"> (€[[plan.machine.price]])</span> a month and a Mini box, a quarter pool of box room, is an add-on at <span class="price"><span class="price-usd">$[[plan.quarter.price]]</span><span class="price-eur">€[[plan.quarter.price]]</span></span><span class="price-aside"> (€[[plan.quarter.price]])</span> a month, tax included. See <a class="inline-link" href="#pricing">Pricing</a> and the <a class="inline-link" href="/terms">Terms</a>.</p>
       </details>
     </div>
   </section>

@@ -290,6 +290,7 @@ beforeEach(async () => {
     paddle: paddle.client,
     logger: createLogger('billing-test'),
     announce: (userId) => Effect.sync(() => announced.push(userId)),
+    waitlist: true,
   });
 });
 
@@ -1237,8 +1238,10 @@ describe('billing', () => {
       paddle: null,
       logger: createLogger('billing-test'),
       announce: (userId) => Effect.sync(() => announced.push(userId)),
+      waitlist: false,
     });
     const read = await run(off.read('alice'));
+    expect(read.waitlist).toBeNull();
     // A server that sells no plan ends no trial.
     expect([read.available, read.plan, read.machines.limit, read.room]).toEqual([
       false,

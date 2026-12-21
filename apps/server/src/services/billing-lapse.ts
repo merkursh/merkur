@@ -16,6 +16,7 @@ import { accessSql, boxesFitSql, trialMoment } from './entitlement';
 import { type InfrastructureError, infrastructureError } from './errors';
 import { createResendMailSender, type MailSender } from './mail-sender';
 import type { PushNotificationServiceTag } from './push-notification-service';
+import { RoomWaitlistServiceTag } from './room-waitlist';
 import { SessionServiceTag } from './session-service';
 
 /**
@@ -454,7 +455,8 @@ const deleteEnded = Effect.fnUntraced(function* (
 
 /**
  * One pass of billing maintenance: erased accounts' cancellations, checkouts
- * past their hold, lapsed plans, then the upkeep of the AI subscription connections a plan with pools
+ * past their hold, the box room waitlist (once the room they held is free),
+ * lapsed plans, then the upkeep of the AI subscription connections a plan with pools
  * holds (renewal nudges, old connector jobs).
  */
 export function maintainBillingEffect(
@@ -467,6 +469,7 @@ export function maintainBillingEffect(
   | BoxHostServiceTag
   | DeviceServiceTag
   | PushNotificationServiceTag
+  | RoomWaitlistServiceTag
   | ServerConfigService
   | SessionServiceTag
 > {
@@ -479,6 +482,14 @@ export function maintainBillingEffect(
     const billing = yield* BillingServiceTag;
     yield* billing.drainCancellations();
     yield* billing.expireCheckouts();
+    // A failed read of the room or the list stops no lapsed plan's sweep.
+    yield* (yield* RoomWaitlistServiceTag).notify().pipe(
+      Effect.catch((error) =>
+        logWithLoggerEffect(logger, 'warn', 'room_waitlist_pass_failed', {
+          operation: error.operation,
+        }),
+      ),
+    );
     yield* sweepLapsedPlansEffect(logger, mail);
     yield* endLapsedAccessEffect(logger, config.billing !== undefined);
     yield* maintainConnectionsEffect(logger);

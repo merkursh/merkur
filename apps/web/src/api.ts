@@ -48,6 +48,7 @@ import {
   type SignedSecretsIndex,
   SnapshotListResponse,
   SnapshotTooLargeResponse,
+  type WaitedQuarters,
 } from '@merkur/shared/api-schema';
 import { compileCheck, compileRequire } from '@merkur/shared/schema-check';
 import { Effect } from 'effect';
@@ -1144,6 +1145,42 @@ export function setExtraMachines(
     (requestSignal) =>
       api.api.billing.machines.put(
         { extraMachines },
+        authenticatedRequestOptions(accessToken, requestSignal),
+      ),
+    asBilling,
+    signal,
+  );
+}
+
+/**
+ * Puts the account's address on the waitlist for box room the hosts have sold
+ * out: Ultra's pool (`quarters` 4) or a Mini box's quarter pool (1).
+ */
+export function joinWaitlist(
+  accessToken: string,
+  quarters: WaitedQuarters,
+  signal: AbortSignal,
+): Promise<BillingOutcome<BillingResponse>> {
+  return billingOutcome(
+    (requestSignal) =>
+      api.api.billing.waitlist.post(
+        { quarters },
+        authenticatedRequestOptions(accessToken, requestSignal),
+      ),
+    asBilling,
+    signal,
+  );
+}
+
+/** Takes the account's address off the box room waitlist. */
+export function leaveWaitlist(
+  accessToken: string,
+  signal: AbortSignal,
+): Promise<BillingOutcome<BillingResponse>> {
+  return billingOutcome(
+    (requestSignal) =>
+      api.api.billing.waitlist.delete(
+        undefined,
         authenticatedRequestOptions(accessToken, requestSignal),
       ),
     asBilling,

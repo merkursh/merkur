@@ -3,6 +3,7 @@ import {
   BOX_SIZE_QUARTER_POOLS,
   type BoxSize,
   type SessionFeature,
+  type WaitedQuarters,
 } from '@merkur/shared/api-schema';
 import { Effect } from 'effect';
 import { type Accessor, createSignal, onCleanup, refresh } from 'solid-js';
@@ -13,6 +14,8 @@ import {
   changePlan,
   fetchBilling,
   fetchBillingOffer,
+  joinWaitlist,
+  leaveWaitlist,
   openBillingPortal,
   type PaidPlan,
   refundFirstPayment,
@@ -179,6 +182,9 @@ export interface Billing {
   setExtraMachines(extraMachines: number): Promise<BillingResult>;
   portal(tab: PaddleTab): Promise<BillingResult>;
   refund(): Promise<BillingResult>;
+  /** Puts the account on the waitlist for Ultra's pool (4) or a Mini box (1) the hosts sold out. */
+  joinWaitlist(quarters: WaitedQuarters): Promise<BillingResult>;
+  leaveWaitlist(): Promise<BillingResult>;
 }
 
 /**
@@ -297,5 +303,8 @@ export function createBilling(source: () => BillingSource): Billing {
     setExtraMachines: (extraMachines) =>
       run('machines', (token) => setExtraMachines(token, extraMachines, lifetime.signal), changed),
     refund: () => run('refund', (token) => refundFirstPayment(token, lifetime.signal), changed),
+    joinWaitlist: (quarters) =>
+      run('waitlist', (token) => joinWaitlist(token, quarters, lifetime.signal), changed),
+    leaveWaitlist: () => run('waitlist', (token) => leaveWaitlist(token, lifetime.signal), changed),
   };
 }

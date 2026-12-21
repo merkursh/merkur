@@ -276,6 +276,21 @@ export interface RefreshTokens {
   user_id: string;
 }
 
+export interface RoomWaitlist {
+  address: string;
+  joined_at: number;
+  quarters: number;
+  user_id: string | null;
+}
+
+export interface RoomWaitlistCodes {
+  address: string;
+  attempts: Generated<number>;
+  code_mac: string;
+  quarters: number;
+  sent_at: number;
+}
+
 export interface RybbitErasures {
   requested_at: number;
   user_id: string;
@@ -399,6 +414,8 @@ export interface DB {
   price_reductions: PriceReductions;
   push_subscriptions: PushSubscriptions;
   refresh_tokens: RefreshTokens;
+  room_waitlist: RoomWaitlist;
+  room_waitlist_codes: RoomWaitlistCodes;
   rybbit_erasures: RybbitErasures;
   secret_delivery_refusals: SecretDeliveryRefusals;
   secret_profiles: SecretProfiles;

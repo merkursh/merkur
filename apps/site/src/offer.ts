@@ -11,7 +11,8 @@
  * anywhere else, and the stylesheet shows each price in that currency alone
  * (`site.css`, `.price-*`). While the hosts have no room for Ultra's pool it
  * sets `data-sold-out`, `ultra`, or `boxes` once not even a Mini box's room is
- * left, and the stylesheet marks what cannot be bought (`.sold-out-*`). A
+ * left, and the stylesheet shows, in place of what cannot be bought, its
+ * waitlist (`.sold-out-*`, `waitlist.ts`). A
  * visitor Paddle cannot place, or a lookup that fails, keeps the prices as
  * built; a lookup that cannot reach the server is an error in the console, as
  * the checkout page's token read is.
@@ -23,7 +24,7 @@
 
 export type Billed = 'eur' | 'usd';
 
-/** What cannot be bought now: Ultra's pool, or every box. */
+/** What cannot be bought now: Ultra's pool, or every box, Mini boxes too. */
 export type SoldOut = 'ultra' | 'boxes';
 
 const COUNTRY = /^[A-Z]{2}$/;
@@ -76,5 +77,9 @@ export async function showOffer(apiOrigin: string): Promise<void> {
   const billed = billedIn(answer);
   if (billed !== null) root.billed = billed;
   const soldOut = soldOutIn(answer);
-  if (soldOut !== null) root.soldOut = soldOut;
+  if (soldOut === null) return;
+  root.soldOut = soldOut;
+  // The waitlist forms show only now, so only now is their script fetched.
+  const { startWaitlists } = await import('./waitlist');
+  startWaitlists(apiOrigin);
 }

@@ -28,6 +28,7 @@ import {
   BillingPoolsBody,
   BillingResponse,
   BillingUrlResponse,
+  BillingWaitlistBody,
   BoxCreatedResponse,
   BoxHostsResponse,
   BoxLinkRequestBody,
@@ -65,6 +66,8 @@ import {
   SnapshotListResponse,
   SnapshotName,
   SnapshotTooLargeResponse,
+  WaitlistConfirmBody,
+  WaitlistJoinBody,
 } from '@merkur/shared/api-schema';
 import { t, validationDetail } from 'elysia';
 import { Type } from 'typebox';
@@ -365,9 +368,12 @@ export const ApiModels = {
   BillingPlanBody,
   BillingMachinesBody,
   BillingPoolsBody,
+  BillingWaitlistBody,
   BillingResponse,
   BillingUrlResponse,
   BillingOfferResponse,
+  WaitlistJoinBody,
+  WaitlistConfirmBody,
   PaddleClientResponse,
   BoxCreatedResponse,
   BoxHostsResponse,

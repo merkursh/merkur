@@ -13,6 +13,7 @@ import { type AuthService, AuthServiceTag } from '../services/auth-service';
 import { type BillingService, BillingServiceTag } from '../services/billing-service';
 import { type DeviceService, DeviceServiceTag } from '../services/device-service';
 import { type RateLimitService, RateLimitServiceTag } from '../services/rate-limit-service';
+import { type RoomWaitlistService, RoomWaitlistServiceTag } from '../services/room-waitlist';
 import { createServerApp } from './server-app';
 import { createDeviceEventsSseLifetime } from './sse';
 
@@ -253,6 +254,29 @@ describe('server app website', () => {
     expectWebsiteCors(response);
   });
 
+  test("answers the waitlist's posted address with the website's CORS headers", async () => {
+    const requested: string[] = [];
+    const response = await handle(
+      new Request('https://merkur.test/api/waitlist', {
+        method: 'POST',
+        headers: {
+          origin: WEBSITE.origin,
+          'content-type': 'application/x-www-form-urlencoded',
+        },
+        body: 'address=carol%40example.com&room=ultra',
+      }),
+      {},
+      WEBSITE,
+      {
+        requestCode: (address) => Effect.sync(() => void requested.push(address)),
+      },
+    );
+
+    expect(response.status).toBe(204);
+    expect(requested).toEqual(['carol@example.com']);
+    expectWebsiteCors(response);
+  });
+
   test('names no website on a deployment without one', async () => {
     const response = await handle(tokenRead());
 
@@ -312,9 +336,10 @@ function handle(
   request: Request,
   deviceOverrides: Partial<DeviceService> = {},
   website: ServerConfig['website'] = undefined,
+  waitlist: Partial<RoomWaitlistService> = {},
 ): Promise<Response> {
   const config = { ...createConfig(), website };
-  const runProgram = makeRunServerProgram(config, deviceOverrides);
+  const runProgram = makeRunServerProgram(config, deviceOverrides, waitlist);
   const app = createServerApp({
     deviceEventsLifetime: createDeviceEventsSseLifetime(),
     config,
@@ -421,11 +446,22 @@ function createConfig(): ServerConfig {
 function makeRunServerProgram(
   config: ServerConfig,
   deviceOverrides: Partial<DeviceService>,
+  waitlist: Partial<RoomWaitlistService>,
 ): typeof runServerProgram {
   const rateLimit: RateLimitService = {
     consume: () => Effect.succeed({ allowed: true }),
   };
+  const unexpected = () => Effect.die(new Error('unexpected waitlist call'));
   const layer = Layer.mergeAll(
+    Layer.succeed(RoomWaitlistServiceTag, {
+      available: true,
+      join: unexpected,
+      leave: unexpected,
+      requestCode: unexpected,
+      confirm: unexpected,
+      notify: unexpected,
+      ...waitlist,
+    }),
     Layer.succeed(ServerConfigService, config),
     Layer.succeed(DeviceServiceTag, createDeviceService(deviceOverrides)),
     Layer.succeed(AuthServiceTag, createAuthService()),

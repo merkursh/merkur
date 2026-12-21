@@ -14,6 +14,7 @@ import {
   type SessionFeature,
   SNAPSHOT_BYTES_PER_QUARTER_POOL,
   SNAPSHOTS_PER_QUARTER_POOL,
+  type WaitedQuarters,
 } from '@merkur/shared/api-schema';
 import {
   type Component,
@@ -74,8 +75,9 @@ const MATERIAL_CLASS: Readonly<Record<BillingPlan, string>> = {
   ultra: 'steel-violet',
 };
 
+/** What each plan includes; Mini boxes are an add-on to either, never part of Pro. */
 const PLAN_SHORT: Readonly<Record<PaidPlan, string>> = {
-  pro: `${PLAN_MACHINES.pro} machines · Mini boxes`,
+  pro: `${PLAN_MACHINES.pro} machines`,
   ultra: `${PLAN_MACHINES.ultra} machines · box pool`,
 };
 
@@ -87,7 +89,7 @@ const QUARTER_PROSE = `${QUARTER.vcpus} vCPU, ${QUARTER.memoryGiB} GB and ${QUAR
 /** The room Ultra's pool holds, and its snapshots; Pro buys its room a quarter pool at a time. */
 const POOL_SPEC = `${POOL.vcpus} vCPU · ${POOL.memoryGiB} GB · ${POOL.diskGiB} GB`;
 const POOL_SNAPSHOTS = `${PLAN_QUARTER_POOLS.ultra * SNAPSHOTS_PER_QUARTER_POOL} · up to ${(PLAN_QUARTER_POOLS.ultra * SNAPSHOT_BYTES_PER_QUARTER_POOL) / 1e9} GB`;
-const QUARTER_SNAPSHOTS = `${SNAPSHOTS_PER_QUARTER_POOL} · up to ${SNAPSHOT_BYTES_PER_QUARTER_POOL / 1e9} GB per ¼ pool`;
+const QUARTER_SNAPSHOTS = `${SNAPSHOTS_PER_QUARTER_POOL} · up to ${SNAPSHOT_BYTES_PER_QUARTER_POOL / 1e9} GB per Mini box`;
 
 const REFUND_DAYS = REFUND_WINDOW_MS / 86_400_000;
 
@@ -150,6 +152,8 @@ function refusal(code: string): string {
       return 'This account has unlimited access and nothing to buy.';
     case 'room_sold_out':
       return 'Box room is sold out for now, so nothing was charged. It comes back when we add a host.';
+    case 'waitlist_unavailable':
+      return 'This server keeps no waitlist, so nothing changed.';
     default:
       return FAILED_ERROR;
   }
@@ -168,11 +172,31 @@ const REFUSALS = [
     'change_pending',
     'account_unlimited',
     'room_sold_out',
+    'waitlist_unavailable',
   ].map(refusal),
 ];
 
 /** Why box room cannot be bought now, where a control that would buy it says so. */
 const SOLD_OUT = 'Box room is sold out for now. It comes back when we add a host.';
+
+/** What a place on the waitlist waits for, as its control names it. */
+const WAITED: Readonly<Record<WaitedQuarters, string>> = { 1: 'a Mini box', 4: 'Ultra' };
+
+/** Ultra's pool, as the waitlist counts it (`PLAN_QUARTER_POOLS.ultra`); a Mini box is one. */
+const ULTRA_POOL: WaitedQuarters = 4;
+const MINI_BOX: WaitedQuarters = 1;
+
+/**
+ * Why box room cannot be bought now, and what the waitlist does about it:
+ * the offer to join, or, once on it, what happens next. A deployment that
+ * keeps no waitlist (`waitlist` null) says only that the room is sold out.
+ */
+function soldOutText(view: BillingResponse, quarters: WaitedQuarters): string {
+  if (view.waitlist === null) return SOLD_OUT;
+  return view.waitlist === quarters
+    ? `You are on the waitlist for ${WAITED[quarters]}: we email you once, when it is back, and it goes to whoever buys it first.`
+    : `${SOLD_OUT} Join the waitlist and we email you once, when it is back.`;
+}
 
 export function day(at: number): string {
   return new Date(at).toLocaleDateString(undefined, {
@@ -230,6 +254,8 @@ interface Controls {
   setExtraMachines(extraMachines: number): void;
   portal(): void;
   refund(): void;
+  joinWaitlist(quarters: WaitedQuarters): void;
+  leaveWaitlist(): void;
   openBoxes(): void;
   openAccount(): void;
 }
@@ -322,6 +348,12 @@ const BillingSettings: Component<Props> = (props) => {
     },
     refund() {
       act(() => billing.refund());
+    },
+    joinWaitlist(quarters) {
+      act(() => billing.joinWaitlist(quarters));
+    },
+    leaveWaitlist() {
+      act(() => billing.leaveWaitlist());
     },
     openBoxes() {
       props.onOpenBoxes();
@@ -620,7 +652,7 @@ const ChooseView: Component<{
                 when={ultra()}
                 fallback={
                   <span class="text-[12px] text-meta">
-                    {price(MONTHLY_PRICE.quarter, null)} per ¼ pool
+                    Add-on, {price(MONTHLY_PRICE.quarter, null)} a Mini box
                   </span>
                 }
               >
@@ -631,7 +663,7 @@ const ChooseView: Component<{
                   }
                 >
                   <span id="billing-ultra-sold-out" class="text-pretty text-[12px] text-meta">
-                    {SOLD_OUT}
+                    {soldOutText(props.view, ULTRA_POOL)}
                   </span>
                 </Show>
               </Show>
@@ -647,29 +679,43 @@ const ChooseView: Component<{
             <Show
               when={props.awaiting === pick()}
               fallback={
-                <button
-                  type="button"
-                  class="btn-primary btn-lg !h-11 !justify-between !px-4"
-                  aria-busy={ariaBool(props.controls.busy)}
-                  aria-disabled={ariaBool(
-                    props.controls.busy || props.missing === null || soldOut(),
-                  )}
-                  aria-describedby={soldOut() ? 'billing-ultra-sold-out' : undefined}
-                  onClick={() => {
-                    if (!soldOut()) props.onCheckout(pick());
-                  }}
+                <Show
+                  when={soldOut() && props.view.waitlist !== null}
+                  fallback={
+                    <button
+                      type="button"
+                      class="btn-primary btn-lg !h-11 !justify-between !px-4"
+                      aria-busy={ariaBool(props.controls.busy)}
+                      aria-disabled={ariaBool(
+                        props.controls.busy || props.missing === null || soldOut(),
+                      )}
+                      aria-describedby={soldOut() ? 'billing-ultra-sold-out' : undefined}
+                      onClick={() => {
+                        if (!soldOut()) props.onCheckout(pick());
+                      }}
+                    >
+                      <BusyLabel
+                        busy={props.controls.busy}
+                        idle="Continue to checkout"
+                        pending="Opening checkout…"
+                        spinnerClass="h-3 w-3"
+                        onFill
+                      />
+                      <span class="font-mono text-[13px] tabular-nums text-[rgba(255,255,255,0.82)]">
+                        {price(MONTHLY_PRICE[pick()], null)} a month
+                      </span>
+                    </button>
+                  }
                 >
-                  <BusyLabel
-                    busy={props.controls.busy}
-                    idle="Continue to checkout"
-                    pending="Opening checkout…"
-                    spinnerClass="h-3 w-3"
+                  <WaitlistButton
+                    view={props.view}
+                    quarters={ULTRA_POOL}
+                    controls={props.controls}
+                    describedBy="billing-ultra-sold-out"
+                    class="btn-primary btn-lg !h-11 !px-4"
                     onFill
                   />
-                  <span class="font-mono text-[13px] tabular-nums text-[rgba(255,255,255,0.82)]">
-                    {price(MONTHLY_PRICE[pick()], null)} a month
-                  </span>
-                </button>
+                </Show>
               }
             >
               <AwaitingPaddle
@@ -803,6 +849,44 @@ const SessionsHere: Component<{ readonly missing: readonly SessionFeature[] | nu
   </div>
 );
 
+/**
+ * In place of a control that would buy room the hosts have sold out: a place
+ * on the waitlist for it, or, once the account holds one, the way off it.
+ * Its reason is the sold-out line `describedBy` names (`soldOutText`).
+ */
+const WaitlistButton: Component<{
+  readonly view: BillingResponse;
+  readonly quarters: WaitedQuarters;
+  readonly controls: Controls;
+  readonly describedBy: string;
+  readonly class: string;
+  readonly onFill?: boolean;
+}> = (props) => {
+  const waiting = () => props.view.waitlist === props.quarters;
+  return (
+    <button
+      type="button"
+      class={props.class}
+      aria-describedby={props.describedBy}
+      aria-busy={ariaBool(props.controls.busy)}
+      aria-disabled={ariaBool(props.controls.busy)}
+      onClick={() => {
+        if (props.controls.busy) return;
+        if (waiting()) props.controls.leaveWaitlist();
+        else props.controls.joinWaitlist(props.quarters);
+      }}
+    >
+      <BusyLabel
+        busy={props.controls.busy}
+        idle={waiting() ? 'Leave the waitlist' : `Tell me when ${WAITED[props.quarters]} is back`}
+        pending={waiting() ? 'Leaving…' : 'Joining…'}
+        spinnerClass="h-3 w-3"
+        onFill={props.onFill}
+      />
+    </button>
+  );
+};
+
 /** A checkout is open in Paddle's tab; the plan lands here when Paddle confirms it. */
 const AwaitingPaddle: Component<{
   readonly plan: PaidPlan;
@@ -856,7 +940,7 @@ const PaidView: Component<{
     if (ending()) return 'Boxes and snapshots are erased then.';
     return ultra()
       ? `Up to ${machines()} machines, and a pool for boxes.`
-      : `Up to ${machines()} machines, and boxes as you add room.`;
+      : `Up to ${machines()} machines, and Mini boxes as you add them.`;
   };
   return (
     <>
@@ -882,16 +966,7 @@ const PaidView: Component<{
               : undefined
           }
         />
-        <Show
-          when={ultra()}
-          fallback={
-            <UltraOffer
-              currency={props.view.currency}
-              soldOut={props.view.room < PLAN_QUARTER_POOLS.ultra}
-              controls={props.controls}
-            />
-          }
-        >
+        <Show when={ultra()} fallback={<UltraOffer view={props.view} controls={props.controls} />}>
           <div class="pref-group">
             <ToPro view={props.view} controls={props.controls} />
           </div>
@@ -952,14 +1027,18 @@ const Standing: Component<{
 /**
  * Pro's way up, as Ultra's own plate: what the pool it adds holds, and the
  * pool drawn as its four pads ringed in the accent, beside the switch. While
- * the hosts have no room for the pool, the plate says so and the switch waits.
+ * the hosts have no room for the pool, the plate says so and the switch is
+ * the waitlist's.
  */
 const UltraOffer: Component<{
-  readonly currency: string | null;
-  readonly soldOut: boolean;
+  readonly view: BillingResponse;
   readonly controls: Controls;
 }> = (props) => {
   const steel = createSteel(() => ({ material: MATERIAL.ultra, radius: 14 }));
+  const soldOut = () => props.view.room < PLAN_QUARTER_POOLS.ultra;
+  const currency = () => props.view.currency;
+  const onSteel =
+    'btn shrink-0 bg-[rgba(255,255,255,0.92)] text-[#16131f] shadow-raise hover-gated:bg-white';
   return (
     <div
       ref={steel.host}
@@ -971,7 +1050,7 @@ const UltraOffer: Component<{
           Build on Ultra
         </h3>
         <span class="shrink-0 pt-[3px] font-mono text-[13px] tabular-nums text-white">
-          {price(MONTHLY_PRICE.ultra, props.currency)} a month
+          {price(MONTHLY_PRICE.ultra, currency())} a month
         </span>
       </div>
       <p
@@ -980,7 +1059,7 @@ const UltraOffer: Component<{
       >
         A pool of {POOL_PROSE} comes with it: a Standard box, two Small or four Mini. And{' '}
         {PLAN_MACHINES.ultra} machines before any is extra.
-        {props.soldOut ? ` ${SOLD_OUT}` : ''}
+        {soldOut() ? ` ${soldOutText(props.view, ULTRA_POOL)}` : ''}
       </p>
       <div class="flex items-center justify-between gap-3 pt-[4px]">
         <span class="flex items-center gap-[10px]">
@@ -992,24 +1071,37 @@ const UltraOffer: Component<{
           </span>
           <span class="font-mono text-[11px] tabular-nums steel-meta">{POOL_SPEC}</span>
         </span>
-        <button
-          type="button"
-          class="btn shrink-0 bg-[rgba(255,255,255,0.92)] text-[#16131f] shadow-raise hover-gated:bg-white"
-          aria-label={`Switch to Ultra, ${price(MONTHLY_PRICE.ultra, props.currency)} a month`}
-          aria-describedby={props.soldOut ? 'billing-ultra-offer' : undefined}
-          aria-busy={ariaBool(props.controls.busy)}
-          aria-disabled={ariaBool(props.controls.busy || props.soldOut)}
-          onClick={() => {
-            if (!props.soldOut) props.controls.switchPlan('ultra');
-          }}
+        <Show
+          when={soldOut() && props.view.waitlist !== null}
+          fallback={
+            <button
+              type="button"
+              class={onSteel}
+              aria-label={`Switch to Ultra, ${price(MONTHLY_PRICE.ultra, currency())} a month`}
+              aria-describedby={soldOut() ? 'billing-ultra-offer' : undefined}
+              aria-busy={ariaBool(props.controls.busy)}
+              aria-disabled={ariaBool(props.controls.busy || soldOut())}
+              onClick={() => {
+                if (!soldOut()) props.controls.switchPlan('ultra');
+              }}
+            >
+              <BusyLabel
+                busy={props.controls.busy}
+                idle="Switch to Ultra"
+                pending="Switching…"
+                spinnerClass="h-3 w-3"
+              />
+            </button>
+          }
         >
-          <BusyLabel
-            busy={props.controls.busy}
-            idle="Switch to Ultra"
-            pending="Switching…"
-            spinnerClass="h-3 w-3"
+          <WaitlistButton
+            view={props.view}
+            quarters={ULTRA_POOL}
+            controls={props.controls}
+            describedBy="billing-ultra-offer"
+            class={onSteel}
           />
-        </button>
+        </Show>
       </div>
     </div>
   );
@@ -1156,8 +1248,10 @@ const MachinesRow: Component<{ readonly view: BillingResponse; readonly controls
 };
 
 /**
- * The room for boxes, a quarter pool (a Mini box) at a step: Ultra's pool, and
- * each quarter more at its monthly price; one goes only while it is free.
+ * The Mini box add-on, a quarter pool at a step: the room for boxes beyond
+ * Ultra's pool, or all of Pro's, each at its monthly price; one goes only
+ * while it is free. While the hosts have no room for one more, the step up
+ * waits and the row offers the waitlist.
  */
 const RoomRow: Component<{ readonly view: BillingResponse; readonly controls: Controls }> = (
   props,
@@ -1165,30 +1259,40 @@ const RoomRow: Component<{ readonly view: BillingResponse; readonly controls: Co
   const total = () => PLAN_QUARTER_POOLS[props.view.plan] + props.view.extraQuarters;
   const free = () => total() - Math.round(props.view.pools.used * 4);
   const removable = () => props.view.extraQuarters > 0 && free() >= 1;
+  const soldOut = () => props.view.room < MINI_BOX;
   return (
     <div class="pref-row">
       <div class="min-w-0 flex-1">
-        <p class="pref-name">Room</p>
+        <p class="pref-name">Mini box add-on</p>
         <p id="billing-room-reason" class="pref-sub">
           {props.view.plan === 'ultra'
-            ? 'A pool comes with Ultra; each ¼ pool more'
-            : 'Each ¼ pool'}{' '}
-          ({QUARTER_PROSE}, a Mini box) is {price(MONTHLY_PRICE.quarter, props.view.currency)} a
+            ? 'A pool comes with Ultra; each Mini box more'
+            : 'Each Mini box'}{' '}
+          ({QUARTER_PROSE}, a ¼ pool) is {price(MONTHLY_PRICE.quarter, props.view.currency)} a
           month.
           {props.view.extraQuarters > 0 && !removable()
             ? ' To remove some, delete a box first.'
             : ''}
-          {props.view.room < 1 ? ` ${SOLD_OUT}` : ''}
+          {soldOut() ? ` ${soldOutText(props.view, MINI_BOX)}` : ''}
         </p>
+        <Show when={soldOut() && props.view.waitlist !== null}>
+          <WaitlistButton
+            view={props.view}
+            quarters={MINI_BOX}
+            controls={props.controls}
+            describedBy="billing-room-reason"
+            class="btn-secondary mt-[10px]"
+          />
+        </Show>
       </div>
       <Stepper
         id="billing-room-reason"
         busy={props.controls.busy}
         count={quartersText(total())}
-        less="Remove a quarter pool"
-        more="Add a quarter pool"
+        less="Remove a Mini box add-on"
+        more="Add a Mini box add-on"
         lowerable={removable()}
-        raisable={props.view.extraQuarters < MAX_EXTRA_QUARTERS && props.view.room >= 1}
+        raisable={props.view.extraQuarters < MAX_EXTRA_QUARTERS && !soldOut()}
         onLower={() => props.controls.setExtraQuarters(props.view.extraQuarters - 1)}
         onRaise={() => props.controls.setExtraQuarters(props.view.extraQuarters + 1)}
       />

@@ -742,9 +742,24 @@ placed. Checkout and every plan or quarter-pool change that adds room are refuse
 take the same room. Removing room, Pro and extra machines are never refused for room. An unpaid
 checkout holds its room for an hour (`CHECKOUT_HOLD_MS`); the billing maintenance loop then
 cancels the Paddle transaction and forgets it. The Billing tab reads the room it may buy
-(`room` in `GET /api/billing`) and disables what does not fit; the website marks Ultra, or
-every box, sold out. The count is by totals, not per host: a large box may still find no
-single host with room for it, and creating it is refused then (`box-placement.ts`).
+(`room` in `GET /api/billing`) and offers the waitlist in place of what does not fit; the
+website marks Ultra, or every box, sold out and offers the same. The count is by totals, not
+per host: a large box may still find no single host with room for it, and creating it is
+refused then (`box-placement.ts`). Mini boxes are an add-on on Pro or Ultra, a quarter pool
+each; Pro itself includes no box room.
+
+Sold-out room has a waitlist (`room-waitlist.ts`, `room_waitlist`): one place per address,
+for Ultra's pool (four quarters) or a Mini box (one). An account joins and leaves from the
+Billing tab (`POST`/`DELETE /api/billing/waitlist`) under its own address, and its place goes
+with the account. A website visitor posts an address (`POST /api/waitlist`, an urlencoded
+form, so a simple CORS request), which is mailed a six-digit code kept only as an HMAC for
+ten minutes and five guesses; the code (`POST /api/waitlist/confirm`) places the address.
+Each billing maintenance pass removes Ultra places whose account holds an entitled Ultra
+subscription, then walks the list in join order and mails each place whose room fits what
+is on sale, less what it has already mailed for in that pass, so one returning pool is not
+announced to the whole list. A place is mailed once and deleted; one whose mail fails stays.
+The email holds no room: the first to buy it gets it. Without Paddle, email delivery and the
+website's origin, the server keeps no waitlist (`waitlist` null in `GET /api/billing`).
 A new account starts a seven-day trial with three machines and no box room, and needs no card;
 once it ends without a plan, the account opens no session and links no machine (`docs/security.md`,
 Billing, Access). The billing maintenance loop revokes the sessions of each account that lost

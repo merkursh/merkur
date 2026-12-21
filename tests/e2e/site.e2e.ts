@@ -596,21 +596,63 @@ test.describe('pricing', () => {
     await page.goto('/#pricing');
     const ultra = page.locator('#pricing .plan-ultra');
     await expect(ultra.locator('.sold-out-ultra')).toBeVisible();
+    await expect(ultra.getByLabel('Tell me when Ultra is back')).toBeVisible();
     await expect(ultra.locator('.plan-cta')).toBeHidden();
-    // A Mini box's room is still on sale on Pro.
-    await expect(page.locator('#pricing .sold-out-boxes')).toBeHidden();
+    // A Mini box's room is still on sale, as the add-on.
+    await expect(page.locator('#pricing .sold-out-mini')).toBeHidden();
+    await expect(page.locator('#pricing .addon-cta')).toBeVisible();
     await expect(page.locator('#pricing .plan-cta')).toHaveCount(3);
   });
 
-  test("says Pro's Mini boxes are sold out too once no room is left", async ({ context, page }) => {
+  test('offers the Mini box add-on as sold out too once no room is left', async ({
+    context,
+    page,
+  }) => {
     await context.unrouteAll();
     await answerOffer(context, { ...UNPLACED, room: 0 });
     await page.goto('/#pricing');
     await expect(page.locator('#pricing .sold-out-ultra')).toBeVisible();
-    await expect(page.locator('#pricing .sold-out-boxes')).toBeVisible();
+    await expect(page.locator('#pricing .sold-out-mini')).toBeVisible();
+    await expect(page.getByLabel('Tell me when Mini boxes are back')).toBeVisible();
     await expect(page.locator('#pricing .plan-ultra .plan-cta')).toBeHidden();
+    await expect(page.locator('#pricing .addon-cta')).toBeHidden();
     // Pro itself, its machines, is still on sale.
     await expect(page.locator('#pricing a[href="/go/app?from=plan-pro"]')).toBeVisible();
+  });
+
+  test('puts a confirmed address on the waitlist for sold-out room', async ({ context, page }) => {
+    await context.unrouteAll();
+    await answerOffer(context, { ...UNPLACED, room: 0 });
+    const posted: { readonly path: string; readonly body: string }[] = [];
+    await context.route(`${APP_ORIGIN}/api/waitlist**`, (route) => {
+      const request = route.request();
+      posted.push({ path: new URL(request.url()).pathname, body: request.postData() ?? '' });
+      const wrong = request.postData()?.includes('code=000000') === true;
+      return route.fulfill({
+        status: wrong ? 409 : 204,
+        headers: { 'access-control-allow-origin': request.headers().origin ?? SITE_ORIGIN },
+        body: wrong ? JSON.stringify({ error: 'code_invalid' }) : '',
+      });
+    });
+    await page.goto('/#pricing');
+    const form = page.locator('#pricing .sold-out-mini form');
+    await form.getByLabel('Tell me when Mini boxes are back').fill('visitor@example.com');
+    await form.getByRole('button', { name: 'Join the waitlist' }).click();
+    const code = form.getByLabel('The six-digit code we emailed you');
+    await expect(code).toBeFocused();
+    await code.fill('000000');
+    await form.getByRole('button', { name: 'Confirm' }).click();
+    await expect(form.getByText('That code is wrong or has expired.')).toBeVisible();
+    await expect(code).toHaveAttribute('aria-invalid', 'true');
+    await code.fill('123 456');
+    await form.getByRole('button', { name: 'Confirm' }).click();
+    await expect(form.locator('.wl-done')).toBeFocused();
+    await expect(form.getByText('That code is wrong or has expired.')).toBeHidden();
+    expect(posted).toEqual([
+      { path: '/api/waitlist', body: 'address=visitor%40example.com&room=mini' },
+      { path: '/api/waitlist/confirm', body: 'address=visitor%40example.com&code=000000' },
+      { path: '/api/waitlist/confirm', body: 'address=visitor%40example.com&code=123456' },
+    ]);
   });
 });
 

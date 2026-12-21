@@ -156,7 +156,7 @@ export function contentSecurityPolicy(apiOrigin: string, styleHashes: readonly s
     "img-src 'self'",
     "font-src 'self'",
     `style-src ${styleSources}`,
-    // The site posts no form.
+    // The site's one form, the waitlist's, posts by script (`waitlist.ts`), never by itself.
     "form-action 'none'",
     "base-uri 'none'",
     "frame-ancestors 'none'",

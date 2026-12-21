@@ -128,7 +128,9 @@ export interface SentMail {
     | 'inactivity'
     | 'plan-ending'
     | 'payment-failed'
-    | 'transition-extended';
+    | 'transition-extended'
+    | 'waitlist-code'
+    | 'room-back';
   readonly to: string;
   readonly code: string | null;
   readonly idempotencyKey: string;
@@ -154,6 +156,8 @@ export function recordingMail(sent: SentMail[]): MailSender {
     sendPlanEndingNotice: notice('plan-ending'),
     sendPaymentFailedNotice: notice('payment-failed'),
     sendTransitionExtended: notice('transition-extended'),
+    sendWaitlistCode: code('waitlist-code'),
+    sendRoomBack: notice('room-back'),
   };
 }
 

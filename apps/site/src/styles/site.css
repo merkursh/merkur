@@ -2115,31 +2115,188 @@
 /*
  * As built the page offers every plan. Once the page knows the hosts have no
  * room for Ultra's pool (`offer.ts` sets `data-sold-out` on the root), Ultra's
- * card says so in place of its link, and once not even a Mini box's room is
- * left, Pro's line for Mini boxes says so too.
+ * card says so in place of its link and offers its waitlist, and once not
+ * even a Mini box's room is left, the Mini box add-on does the same.
  */
 .sold-out {
   display: none;
+  flex-direction: column;
+  gap: 14px;
 }
 
 .sold-out-ultra {
   margin-top: auto;
+}
+
+.sold-out-note {
   color: var(--note);
   font-size: 14.5px;
   line-height: 1.5;
 }
 
 @media (scripting: enabled) {
-  :root[data-sold-out] .plan-ultra .plan-cta {
+  :root[data-sold-out] .plan-ultra .plan-cta,
+  :root[data-sold-out="boxes"] .addon-cta {
     display: none;
   }
 
-  :root[data-sold-out] .sold-out-ultra {
-    display: block;
+  :root[data-sold-out] .sold-out-ultra,
+  :root[data-sold-out="boxes"] .sold-out-mini {
+    display: flex;
+  }
+}
+
+/*
+ * A waitlist form (`waitlist.ts`) holds its every step and refusal; `data-w`
+ * names the step it shows and `data-error` the refusal, if any.
+ */
+.waitlist {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.wl-step,
+.wl-error p {
+  display: none;
+}
+
+.waitlist[data-w="address"] .wl-address,
+.waitlist[data-w="code"] .wl-code {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.waitlist[data-w="done"] .wl-done,
+.waitlist[data-error="address_invalid"] [data-e="address_invalid"],
+.waitlist[data-error="code_invalid"] [data-e="code_invalid"],
+.waitlist[data-error="rate_limited"] [data-e="rate_limited"],
+.waitlist[data-error="unavailable"] [data-e="unavailable"],
+.waitlist[data-error="failed"] [data-e="failed"] {
+  display: block;
+}
+
+.wl-label {
+  color: var(--body);
+  font-size: 14.5px;
+  line-height: 1.5;
+}
+
+.wl-row {
+  display: flex;
+  gap: 8px;
+}
+
+.wl-input {
+  flex: 1;
+  min-width: 0;
+  box-sizing: border-box;
+  height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--edge);
+  border-radius: var(--radius-sm);
+  background: var(--ground);
+  color: var(--ink);
+  font: inherit;
+  font-size: 16px;
+}
+
+.wl-input:focus-visible {
+  border-color: var(--edgehi);
+}
+
+.wl-input[aria-invalid="true"] {
+  border-color: var(--bad);
+}
+
+.wl-send {
+  flex: none;
+}
+
+.wl-send[aria-busy="true"] {
+  cursor: progress;
+}
+
+.wl-back {
+  align-self: flex-start;
+  min-height: 44px;
+  color: var(--meta);
+  font-size: 14px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.wl-done {
+  color: var(--okink);
+  font-size: 14.5px;
+  line-height: 1.5;
+}
+
+.wl-error p {
+  color: var(--badink);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .wl-input:hover {
+    border-color: var(--edgehi);
   }
 
-  :root[data-sold-out="boxes"] .sold-out-boxes {
-    display: inline;
+  .wl-back:hover {
+    color: var(--ink);
+  }
+}
+
+/* The Mini box add-on, on Pro or Ultra, under the plans. */
+.addon {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 16px 32px;
+  margin-top: 16px;
+  padding: 24px 28px;
+}
+
+.addon-text {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.addon-tag {
+  color: var(--accentink);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.addon-name {
+  color: var(--ink);
+  font-size: 20px;
+  font-weight: 500;
+}
+
+.addon-lead {
+  max-width: 620px;
+  color: var(--meta);
+  font-size: 14.5px;
+  line-height: 1.55;
+}
+
+.sold-out-mini {
+  grid-column: 1 / -1;
+  max-width: 560px;
+}
+
+@media (max-width: 719px) {
+  .addon {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 22px;
+  }
+
+  .wl-row {
+    flex-direction: column;
   }
 }
 

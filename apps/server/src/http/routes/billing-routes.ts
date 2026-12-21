@@ -18,6 +18,11 @@ import {
   RateLimitedError,
   RateLimitServiceTag,
 } from '../../services/rate-limit-service';
+import {
+  type RoomWaitlistService,
+  RoomWaitlistServiceTag,
+  WaitlistError,
+} from '../../services/room-waitlist';
 import { RybbitReporterTag, reportPurchase } from '../../services/rybbit-reporter';
 import { ApiModels } from '../api-models';
 import { authenticatedApiPlugin } from '../authenticated-api';
@@ -59,7 +64,12 @@ interface BillingRoutesOptions {
   readonly trustedProxyHops: number;
 }
 
-type BillingFailure = BillingError | PaddleError | InfrastructureError | RateLimitedError;
+type BillingFailure =
+  | BillingError
+  | PaddleError
+  | InfrastructureError
+  | RateLimitedError
+  | WaitlistError;
 
 /**
  * Maps a refused billing change to its answer. Paddle refusing the change
@@ -75,6 +85,11 @@ function mapBillingError(error: BillingFailure) {
     return error.status === STATUS_BAD_REQUEST || error.status === 422
       ? status(STATUS_CONFLICT, { error: 'billing_refused' as const })
       : status(STATUS_SERVICE_UNAVAILABLE, { error: 'billing_unavailable' as const });
+  }
+  if (error instanceof WaitlistError) {
+    return error.code === 'waitlist_unavailable'
+      ? status(STATUS_SERVICE_UNAVAILABLE, { error: error.code })
+      : status(STATUS_CONFLICT, { error: error.code });
   }
   if (error instanceof BillingError) {
     switch (error.code) {
@@ -107,7 +122,7 @@ export function billingRoutesPlugin({
     program: Effect.Effect<
       A,
       BillingFailure,
-      BillingServiceTag | RateLimitServiceTag | RybbitReporterTag
+      BillingServiceTag | RateLimitServiceTag | RoomWaitlistServiceTag | RybbitReporterTag
     >,
   ) =>
     runRouteEffect(runServerProgram, program, {
@@ -130,6 +145,19 @@ export function billingRoutesPlugin({
       const billing = yield* BillingServiceTag;
       yield* apply(billing);
       return yield* billing.read(userId);
+    });
+
+  /** A place on the box room waitlist taken or left, answered with the account's billing. */
+  const waitlist = (
+    userId: string,
+    apply: (list: RoomWaitlistService) => Effect.Effect<void, WaitlistError | InfrastructureError>,
+  ) =>
+    Effect.gen(function* () {
+      yield* enforceRateLimit(yield* RateLimitServiceTag, [
+        { key: `billing:change:${userId}`, limit: CHANGE_LIMIT, windowMs: CHANGE_WINDOW_MS },
+      ]);
+      yield* apply(yield* RoomWaitlistServiceTag);
+      return yield* (yield* BillingServiceTag).read(userId);
     });
 
   const errors = {
@@ -336,6 +364,29 @@ export function billingRoutesPlugin({
               Effect.gen(function* () {
                 return { url: yield* (yield* BillingServiceTag).portal(userId) };
               }),
+            ),
+        )
+        .post(
+          '/waitlist',
+          {
+            body: ApiModels.BillingWaitlistBody,
+            response: { 200: ApiModels.BillingResponse, ...errors },
+          },
+          async ({ body, request, userId }) =>
+            run(
+              request,
+              'billing_waitlist_failed',
+              waitlist(userId, (list) => list.join(userId, body.quarters)),
+            ),
+        )
+        .delete(
+          '/waitlist',
+          { response: { 200: ApiModels.BillingResponse, ...errors } },
+          async ({ request, userId }) =>
+            run(
+              request,
+              'billing_waitlist_failed',
+              waitlist(userId, (list) => list.leave(userId)),
             ),
         )
         .post(

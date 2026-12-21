@@ -25,6 +25,7 @@ import { secretProfileRoutesPlugin } from './routes/secret-profile-routes';
 import { sessionRoutesPlugin } from './routes/session-routes';
 import { snapshotRoutesPlugin } from './routes/snapshot-routes';
 import { telemetryRoutesPlugin } from './routes/telemetry-routes';
+import { waitlistRoutesPlugin } from './routes/waitlist-routes';
 import { webRoutesPlugin } from './routes/web-routes';
 import { websiteCorsPlugin } from './routes/website-cors';
 import type { DeviceEventsSseLifetime } from './sse';
@@ -143,6 +144,13 @@ export function createServerApp({
       billingRoutesPlugin({
         runServerProgram,
         authorizeRequest,
+        logger,
+        trustedProxyHops: config.trustedProxyHops,
+      }),
+    )
+    .use(
+      waitlistRoutesPlugin({
+        runServerProgram,
         logger,
         trustedProxyHops: config.trustedProxyHops,
       }),
