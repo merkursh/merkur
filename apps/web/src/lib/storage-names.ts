@@ -30,6 +30,7 @@ export const STORAGE_NAMES = {
   last_direct: 'merkur:last-direct',
   delegation_vault: 'merkur-auth',
   receiver_profiles: 'merkur-display-performance',
+  pending_arrival: 'merkur:pending-arrival',
 } as const satisfies Record<
   Exclude<BrowserStorageTarget, 'unlisted'>,
   `${typeof OWNED_PREFIX}${string}`

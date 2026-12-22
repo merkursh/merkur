@@ -1,3 +1,4 @@
+import { APP_BILLING_PARAMETER } from '@merkur/shared/api-schema';
 import { Effect, Redacted } from 'effect';
 
 import type { EmailDeliveryConfig } from '../config';
@@ -88,11 +89,13 @@ export interface MailSender {
   }): Effect.Effect<void, InfrastructureError>;
   /**
    * The waitlist's one message: the hosts have room again for what the
-   * address waited for, Ultra's pool (`quarters` 4) or a quarter pool (1).
+   * address waited for, Ultra's pool (`quarters` 4) or a quarter pool (1),
+   * held for it until `heldUntil`.
    */
   sendRoomBack(input: {
     readonly to: string;
     readonly quarters: number;
+    readonly heldUntil: number;
     readonly idempotencyKey: string;
   }): Effect.Effect<void, InfrastructureError>;
 }
@@ -286,28 +289,37 @@ export function createResendMailSender(
         deck: `Enter this code on ${site}.`,
         code: { label: 'Waitlist code', value: code, expiry: 'It expires in 10 minutes.' },
         paragraphs: [
-          `Once you confirm, we write to this address once, when the hosts have room for ${what} again, and take it off the list.`,
+          `Once you confirm, we write to this address once, when the hosts have room for ${what} again, and hold that room for you for a day.`,
         ],
         footnote:
           'If you did not ask to join, ignore this email; without the code, the address is not kept.',
         reason: `You got this because this address was entered on ${site}.`,
       });
     },
-    sendRoomBack: ({ to, quarters, idempotencyKey }) => {
-      const back = quarters >= 4 ? 'Ultra is back' : 'Mini boxes are back';
+    sendRoomBack: ({ to, quarters, heldUntil, idempotencyKey }) => {
+      const ultra = quarters >= 4;
+      const back = ultra ? 'Ultra is back' : 'Mini boxes are back';
+      const until = new Date(heldUntil).toLocaleString('en-GB', {
+        day: 'numeric',
+        month: 'long',
+        hour: '2-digit',
+        minute: '2-digit',
+        timeZone: 'UTC',
+        timeZoneName: 'short',
+      });
       return send('send-room-back', idempotencyKey, to, {
-        subject: `${back} on Merkur`,
-        preview: 'The hosts have room again, for whoever takes it first.',
+        subject: `${back} on Merkur, held for you until ${until}`,
+        preview: `We are holding ${ultra ? 'its pool' : 'one'} for you until ${until}.`,
         title: `${back}.`,
-        deck:
-          quarters >= 4
-            ? 'The hosts have room for its pool again.'
-            : 'The hosts have room for one again.',
+        deck: `We are holding ${ultra ? "Ultra's pool" : 'a Mini box'} for you until ${until}.`,
         paragraphs: [
-          'The room goes to whoever buys it first, so it may sell out again before you get to it. If it has, join the waitlist again.',
-          'This is the only email the waitlist sends, and your address is now off it.',
+          `Until then the room is on sale to this address alone: sign in to Merkur with it and buy ${ultra ? 'Ultra' : 'a Mini box'} in Settings, Billing. If you sign up with it instead, your account can buy it too.`,
+          'After that the room goes to the next person on the waitlist, and your address leaves it. This is the only email the waitlist sends.',
         ],
-        action: { label: 'Open Merkur', href: publicOrigin },
+        action: {
+          label: ultra ? 'Buy Ultra' : 'Add a Mini box',
+          href: new URL(`/?${APP_BILLING_PARAMETER}`, publicOrigin).href,
+        },
         reason: 'You got this because this address joined the waitlist for box room on Merkur.',
       });
     },

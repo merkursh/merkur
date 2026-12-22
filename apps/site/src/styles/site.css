@@ -2192,10 +2192,50 @@
   cursor: pointer;
 }
 
-.wl-or {
+.wl-lead {
+  color: var(--body);
+  font-size: 14.5px;
+  line-height: 1.5;
+}
+
+.wl-hint,
+.wl-alt-text {
   color: var(--meta);
   font-size: 14px;
   line-height: 1.5;
+}
+
+/* The account in place of the email: under the form for Ultra, first for a Mini box. */
+.wl-alt,
+.wl-first {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.wl-alt {
+  padding-top: 16px;
+  border-top: 1px solid var(--line1);
+}
+
+.wl-account {
+  align-self: stretch;
+  text-align: center;
+}
+
+.wl-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--meta);
+  font-size: 13px;
+}
+
+.wl-divider::before,
+.wl-divider::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid var(--line1);
 }
 
 @media (scripting: enabled) {

@@ -754,15 +754,20 @@ Billing tab (`POST`/`DELETE /api/billing/waitlist`) under its own address, and i
 with the account. A website visitor posts an address (`POST /api/waitlist`, an urlencoded
 form, so a simple CORS request), which is mailed a six-digit code kept only as an HMAC for
 ten minutes and five guesses; the code (`POST /api/waitlist/confirm`) places the address.
-The website's waitlist dialog also links to an account in its place: `/go/waitlist-<room>`
-opens the app at `/?waitlist=ultra|mini`, which drops the parameter before rendering and,
-once the account is signed in, joins it to that waitlist and opens Billing
-(`apps/web/src/app/waitlist-url.ts`). Each billing maintenance pass removes Ultra places whose account holds an entitled Ultra
-subscription, then walks the list in join order and mails each place whose room fits what
-is on sale, less what it has already mailed for in that pass, so one returning pool is not
-announced to the whole list. A place is mailed once and deleted; one whose mail fails stays.
-The email holds no room: the first to buy it gets it. Without Paddle, email delivery and the
-website's origin, the server keeps no waitlist (`waitlist` null in `GET /api/billing`).
+The website's waitlist dialog also links to an account in its place (a Mini box's first, since
+only Pro or Ultra buys one): `/go/waitlist-<room>` opens the app at `/?waitlist=ultra|mini`.
+The app drops the parameter before rendering, keeps it in session storage until the account
+is signed in (a reload mid-sign-up keeps it), then opens Billing and joins that waitlist
+(`apps/web/src/app/arrival-url.ts`). Each billing maintenance pass removes Ultra places whose
+account holds an entitled Ultra subscription and places whose hold has ended, then walks the
+waiting places in join order and mails each whose room fits what is on sale. A place mailed
+holds its room for a day (`held_until`, `WAITLIST_HOLD_MS`): `promisedQuartersSql` counts it as
+promised to every account but the one with the place's address, until that account opens an
+Ultra checkout or holds Ultra, which count the pool themselves, or buys the Mini box, which
+deletes its place. The email names the hold's end and links to `/?billing`, which opens
+Billing once signed in, and Billing shows the hold (`heldUntil` in `GET /api/billing`). A
+place whose mail fails keeps waiting. Without Paddle, email delivery and the website's
+origin, the server keeps no waitlist (`waitlist` null in `GET /api/billing`).
 A new account starts a seven-day trial with three machines and no box room, and needs no card;
 once it ends without a plan, the account opens no session and links no machine (`docs/security.md`,
 Billing, Access). The billing maintenance loop revokes the sessions of each account that lost

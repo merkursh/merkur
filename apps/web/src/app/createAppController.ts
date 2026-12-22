@@ -8,11 +8,12 @@ import {
   shouldPreserveInputOnDisconnect,
   type TraceContext,
 } from '@merkur/shared';
-import type {
-  BoxSize,
-  BrowserNoticeBody,
-  SessionFeature,
-  WaitedQuarters,
+import {
+  type BoxSize,
+  type BrowserNoticeBody,
+  type SessionFeature,
+  WAITLIST_ROOM_QUARTERS,
+  type WaitedQuarters,
 } from '@merkur/shared/api-schema';
 import type { DaemonBinding } from '@merkur/shared/user-authorization';
 import { type Accessor, createEffect, createMemo, createSignal, onSettled } from 'solid-js';
@@ -128,6 +129,7 @@ import type {
   RenewSessionResult,
   RequestSessionResult,
 } from '../transport-worker-protocol';
+import { pendingArrival, takeArrival } from './arrival-url';
 import type { BillingSource } from './billing';
 import type { BoxSnapshotsSource } from './box-snapshots';
 import { type BrowserSessionsSource, signBrowserRevocation } from './browser-sessions';
@@ -164,7 +166,6 @@ import {
   type TelemetryConsentState,
 } from './telemetry-consent-controller';
 import { createTerminalSessionEpochHandoff } from './terminal-session-epoch-handoff';
-import { takeWaitlistRoom } from './waitlist-url';
 
 export type { TelemetryConsentState } from './telemetry-consent-controller';
 
@@ -591,8 +592,8 @@ export function createAppController(): AppController {
   let deviceListLifetime = 0;
   /** From a `/link#<code>` address; taken before anything can render the URL. */
   let pendingDaemonLinkCode = takeDaemonLinkCode(window.location, window.history);
-  /** From the website's `?waitlist=<room>` link; joined once the account is signed in. */
-  let pendingWaitlist = takeWaitlistRoom(window.location, window.history);
+  /** From `?waitlist=<room>` or `?billing`; acted on once the account is signed in. */
+  let arrival = takeArrival(window.location, window.history, pendingArrival);
   let startupTrace: StartupTrace | null = null;
   let terminalPanelHandle: TerminalPanelHandle | null = null;
   // Ids of the `merkur open` requests this session has handled, newest last.
@@ -1412,11 +1413,17 @@ export function createAppController(): AppController {
       nav.pushOverlay({ k: 'link-approval', code: pendingDaemonLinkCode });
       pendingDaemonLinkCode = null;
     }
-    // A sold-out room's waitlist, asked for on the website before an account
-    // existed: joined once, then Billing opens on the place it holds.
-    if (pendingWaitlist !== null) {
-      void joinPendingWaitlist(pendingWaitlist);
-      pendingWaitlist = null;
+    // What the website or the waitlist's email asked for before sign-in: Billing
+    // opens at once, ahead of reopening the last machine, and a sold-out
+    // room's waitlist is joined beside it; Billing reads again once it is.
+    if (arrival !== null) {
+      const asked = arrival;
+      arrival = null;
+      pendingArrival.remove();
+      const route: Route = { k: 'settings', tab: 'billing' };
+      if (nav.route().k === 'settings') nav.replace(route);
+      else nav.push(route);
+      if (asked !== 'billing') void joinArrivalWaitlist(WAITLIST_ROOM_QUARTERS[asked]);
     }
     const navigationRevision = nav.revision();
     try {
@@ -1433,7 +1440,8 @@ export function createAppController(): AppController {
     }
   }
 
-  async function joinPendingWaitlist(quarters: WaitedQuarters): Promise<void> {
+  /** Billing shows the place once joined, or the button that asks again if it was refused. */
+  async function joinArrivalWaitlist(quarters: WaitedQuarters): Promise<void> {
     const outcome = await withSessionAuthorization(new AbortController().signal, (token) =>
       joinWaitlist(token, quarters, new AbortController().signal),
     ).catch((error: Error) => {
@@ -1441,10 +1449,6 @@ export function createAppController(): AppController {
       return null;
     });
     if (outcome !== null) billing.changed();
-    // Billing shows the place, or the button that asks again if it was refused.
-    const route: Route = { k: 'settings', tab: 'billing' };
-    if (nav.route().k === 'settings') nav.replace(route);
-    else nav.push(route);
   }
 
   async function onRefreshLink(): Promise<void> {

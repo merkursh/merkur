@@ -22,7 +22,7 @@ for (const outcome of ['success', 'failure', 'returned to devices'] as const) {
     const context = {
       deviceListLifetime: 0,
       pendingDaemonLinkCode: null,
-      pendingWaitlist: null,
+      arrival: null,
       deviceList: { start: () => started },
       connectionAttempts: { hasActive: () => false },
       nav: {

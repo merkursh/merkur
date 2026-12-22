@@ -414,9 +414,10 @@
             <h2 id="wl-ultra-h" class="wl-title">Tell me when Ultra is back</h2>
             <button class="wl-close" type="button">Close</button>
           </div>
+          <p class="wl-lead">We email you once, when we add a host for its pools, and hold Ultra for you for a day.</p>
           <form class="waitlist" data-room="ultra" data-w="address" novalidate>
             <div class="wl-step wl-address">
-              <label class="wl-label" for="wl-ultra-address">Your email address. We email you once, when we add a host for Ultra's pools.</label>
+              <label class="wl-label" for="wl-ultra-address">Your email address</label>
               <div class="wl-row">
                 <input id="wl-ultra-address" class="wl-input" type="email" name="address" autocomplete="email" maxlength="320" required aria-describedby="wl-ultra-error">
                 <button class="btn-site btn-site-primary wl-send" type="submit">Join the waitlist</button>
@@ -428,9 +429,10 @@
                 <input id="wl-ultra-code" class="wl-input" type="text" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required aria-describedby="wl-ultra-error">
                 <button class="btn-site btn-site-primary wl-send" type="submit">Confirm</button>
               </div>
+              <p class="wl-hint">It can take a minute. Not there? Check your spam folder.</p>
               <button class="wl-back" type="button">Use another address</button>
             </div>
-            <p class="wl-step wl-done" tabindex="-1">You are on the waitlist. We email you once, when Ultra is back, and it goes to whoever buys it first.</p>
+            <p class="wl-step wl-done" tabindex="-1">You are on the waitlist. We email you once, when Ultra is back, and hold it for you for a day.</p>
             <div id="wl-ultra-error" class="wl-error" role="alert">
               <p data-e="address_invalid">That does not look like an email address.</p>
               <p data-e="code_invalid">That code is wrong or has expired. Check it, or use the address again for a new one.</p>
@@ -439,7 +441,11 @@
               <p data-e="failed">That did not reach us. Check your connection and try again.</p>
             </div>
           </form>
-          <p class="wl-or">Or <a class="inline-link" href="/go/waitlist-ultra?from=plan-ultra">create an account</a>, and it joins the waitlist as soon as you sign in.</p>
+          <div class="wl-alt">
+            <p class="wl-alt-text">Or start a free [[trial.days]]-day trial on your own machines while you wait. Your account joins the waitlist as you sign up.</p>
+            <a class="btn-site btn-site-quiet wl-account" href="/go/waitlist-ultra?from=plan-ultra">Start a free trial</a>
+            <p class="wl-alt-text">Have an account? <a class="inline-link" href="/go/waitlist-ultra?from=plan-ultra">Sign in</a> to join.</p>
+          </div>
           </dialog>
         </div>
         <a class="btn-site btn-site-primary plan-cta" href="/go/app?from=plan-ultra">Choose Ultra</a>
@@ -460,9 +466,15 @@
           <h2 id="wl-mini-h" class="wl-title">Tell me when Mini boxes are back</h2>
           <button class="wl-close" type="button">Close</button>
         </div>
+        <p class="wl-lead">A Mini box is an add-on to Pro or Ultra. We email you once, when we add a host, and hold one for you for a day.</p>
+        <div class="wl-first">
+          <a class="btn-site btn-site-primary wl-account" href="/go/waitlist-mini?from=addon-mini">Sign in to join</a>
+          <p class="wl-alt-text">No account yet? Signing up joins too, and starts a free [[trial.days]]-day trial.</p>
+        </div>
+        <p class="wl-divider">Or just email me</p>
         <form class="waitlist" data-room="mini" data-w="address" novalidate>
           <div class="wl-step wl-address">
-            <label class="wl-label" for="wl-mini-address">Your email address. We email you once, when we add a host for Mini boxes.</label>
+            <label class="wl-label" for="wl-mini-address">Your email address</label>
             <div class="wl-row">
               <input id="wl-mini-address" class="wl-input" type="email" name="address" autocomplete="email" maxlength="320" required aria-describedby="wl-mini-error">
               <button class="btn-site btn-site-quiet wl-send" type="submit">Join the waitlist</button>
@@ -474,9 +486,10 @@
               <input id="wl-mini-code" class="wl-input" type="text" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required aria-describedby="wl-mini-error">
               <button class="btn-site btn-site-quiet wl-send" type="submit">Confirm</button>
             </div>
+            <p class="wl-hint">It can take a minute. Not there? Check your spam folder.</p>
             <button class="wl-back" type="button">Use another address</button>
           </div>
-          <p class="wl-step wl-done" tabindex="-1">You are on the waitlist. We email you once, when Mini boxes are back, and each goes to whoever buys it first.</p>
+          <p class="wl-step wl-done" tabindex="-1">You are on the waitlist. We email you once, when Mini boxes are back, and hold one for you for a day.</p>
           <div id="wl-mini-error" class="wl-error" role="alert">
             <p data-e="address_invalid">That does not look like an email address.</p>
             <p data-e="code_invalid">That code is wrong or has expired. Check it, or use the address again for a new one.</p>
@@ -485,7 +498,6 @@
             <p data-e="failed">That did not reach us. Check your connection and try again.</p>
           </div>
         </form>
-        <p class="wl-or">Or <a class="inline-link" href="/go/waitlist-mini?from=addon-mini">create an account</a>, and it joins the waitlist as soon as you sign in.</p>
         </dialog>
       </div>
     </article>

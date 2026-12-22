@@ -1,7 +1,7 @@
 import { randomInt, timingSafeEqual } from 'node:crypto';
 import type { WaitedQuarters } from '@merkur/shared/api-schema';
 import { Clock, Context, Data, Effect, Layer, Redacted, Result } from 'effect';
-import type { Kysely } from 'kysely';
+import { type Kysely, sql } from 'kysely';
 
 import { type ServerConfig, ServerConfigService } from '../config';
 import { DatabaseService } from '../db/client';
@@ -23,15 +23,20 @@ import { createResendMailSender, type MailSender } from './mail-sender';
  * place per address, in the order joined.
  *
  * Each billing maintenance pass reads the room on sale (`box-room.ts`) and
- * walks the list in order: each place whose room fits what is still on sale
- * is sent its one email and leaves the list, and its room is counted as gone
- * for the rest of the pass, so one returning pool is not announced to the
- * whole list at once. Room is not held for anyone mailed: it goes to whoever
- * buys first, and the email says so. Nothing else is ever sent to a place.
+ * walks the waiting places in order: each whose room fits what is still on
+ * sale is sent its one email and holds that room for `WAITLIST_HOLD_MS`. A
+ * held room counts as promised to everyone but the account with the place's
+ * address (`promisedQuartersSql`), so the person mailed has a day to buy it
+ * wherever they read mail, and the next place is mailed only once a hold ends
+ * unbought. A place is deleted when its room is bought or its hold ends.
+ * Nothing else is ever sent to a place.
  */
 
 /** How long a mailed code confirms its address, as the sign-up code does. */
 export const WAITLIST_CODE_TTL_MS = 10 * 60 * 1000;
+
+/** How long the room a place is mailed about is held for its address alone. */
+export const WAITLIST_HOLD_MS = 24 * 60 * 60 * 1000;
 
 /** Guesses at one mailed code before it stops confirming anything. */
 export const WAITLIST_CODE_MAX_ATTEMPTS = 5;
@@ -74,8 +79,9 @@ export interface RoomWaitlistService {
   /** Puts `address` on the list for what it asked once `code` is the one it was mailed. */
   confirm(address: string, code: string): Effect.Effect<void, WaitlistError | InfrastructureError>;
   /**
-   * One pass: forgets expired codes and places an account has since bought,
-   * then mails each place, in order, whose room the hosts have on sale.
+   * One pass: forgets expired codes, places an account has since bought and
+   * holds that ended, then mails each waiting place, in order, whose room the
+   * hosts have on sale, and holds that room for it.
    */
   notify(): Effect.Effect<void, InfrastructureError>;
 }
@@ -178,6 +184,9 @@ export function createRoomWaitlistService({
         .onConflict((conflict) =>
           conflict.column('address').doUpdateSet((row) => ({
             quarters: row.ref('excluded.quarters'),
+            // A hold is for the room it was mailed about; asking for other room waits again.
+            held_until: sql<number | null>`CASE WHEN room_waitlist.quarters = excluded.quarters
+              THEN room_waitlist.held_until ELSE NULL END`,
             // A visitor's confirmation keeps the account an address already names.
             user_id: userId === null ? row.ref('room_waitlist.user_id') : userId,
           })),
@@ -290,36 +299,45 @@ export function createRoomWaitlistService({
           )
           .execute(),
       );
+      // A hold that ended unbought frees its room for the next place.
+      yield* query('forget-held', () =>
+        db.deleteFrom('room_waitlist').where('held_until', '<=', now).execute(),
+      );
       const places = yield* query('read-places', () =>
         db
           .selectFrom('room_waitlist')
           .select(['address', 'quarters', 'joined_at'])
+          .where('held_until', 'is', null)
           .orderBy('joined_at')
           .orderBy('address')
           .execute(),
       );
       if (places.length === 0) return;
+      // Live holds are already counted out of what is on sale.
       let { forSale } = yield* roomForSale(db, boxHosts, logger, null);
       let mailed = 0;
       for (const entry of places) {
         if (entry.quarters > forSale) continue;
+        const heldUntil = now + WAITLIST_HOLD_MS;
         const sent = yield* Effect.result(
           delivery.mail.sendRoomBack({
             to: entry.address,
             quarters: entry.quarters,
+            heldUntil,
             idempotencyKey: `room-back:${addressKey(entry.address)}:${entry.joined_at}`,
           }),
         );
         if (Result.isFailure(sent)) {
-          // Kept in its place for the next pass; Resend's key keeps a resend single.
+          // Kept waiting for the next pass; Resend's key keeps a resend single.
           yield* logWithLoggerEffect(logger, 'warn', 'room_waitlist_mail_failed', {
             quarters: entry.quarters,
           });
           continue;
         }
-        yield* query('forget-place', () =>
+        yield* query('hold-place', () =>
           db
-            .deleteFrom('room_waitlist')
+            .updateTable('room_waitlist')
+            .set({ held_until: heldUntil })
             .where('address', '=', entry.address)
             .where('joined_at', '=', entry.joined_at)
             .execute(),

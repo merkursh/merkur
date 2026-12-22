@@ -846,6 +846,17 @@ export function createBillingService({
       Effect.gen(function* () {
         yield* requireRoom(userId, PLAN_QUARTER_POOLS[plan] + extras.quarters);
         yield* replaceItems(client, row.subscription_id, items);
+        // The Mini box the account waited for, or had held for it, is bought:
+        // its place leaves the list, and a hold stops counting beside the sale.
+        yield* query('forget-waited-quarter', () =>
+          db
+            .deleteFrom('room_waitlist')
+            .where('quarters', '=', 1)
+            .where('address', '=', (users) =>
+              users.selectFrom('users').select('username').where('id', '=', userId),
+            )
+            .execute(),
+        );
       }),
     );
   });
@@ -1008,6 +1019,9 @@ export function createBillingService({
                 OR billing_refunds.customer_id = subscriptions.customer_id)`.as('refunded'),
             sql<number>`COALESCE((SELECT room_waitlist.quarters FROM room_waitlist
               WHERE room_waitlist.address = users.username), 0)`.as('waiting'),
+            sql<number | null>`(SELECT room_waitlist.held_until FROM room_waitlist
+              WHERE room_waitlist.address = users.username
+                AND room_waitlist.held_until > ${now})`.as('heldUntil'),
           ])
           .where('users.id', '=', userId)
           .executeTakeFirstOrThrow(),
@@ -1070,6 +1084,7 @@ export function createBillingService({
         refund: offer === null ? null : { until: offer.until, used: offer.use / offer.of },
         room,
         waitlist: waitlist ? waited(Number(row.waiting)) : null,
+        heldUntil: waitlist && row.heldUntil !== null ? Number(row.heldUntil) : null,
       } satisfies BillingResponse;
     }),
 

@@ -38,6 +38,7 @@ function ultra(total: number | null, used: number): BillingResponse {
     refund: null,
     room: 8,
     waitlist: 0,
+    heldUntil: null,
   };
 }
 

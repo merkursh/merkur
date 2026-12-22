@@ -23,3 +23,8 @@ auditConfig:
     # (vite, tinyglobby, unocss, @rollup/pluginutils) matching globs this repository writes;
     # nothing shipped compiles a glob from outside input. Remove this once picomatch ships a fix.
     - GHSA-fc5q-39xc-vjpf
+    # parse5 7's low-surrogate denial of service, fixed only in 8.1.1, which the one copy's
+    # dependent (@solidjs/babel-plugin, `^7`) does not admit. It runs at build time alone,
+    # validating the markup of JSX this repository writes; nothing shipped parses HTML with
+    # it. Remove this once the plugin takes parse5 8.1.1 or later.
+    - GHSA-wp8c-jm64-5g84

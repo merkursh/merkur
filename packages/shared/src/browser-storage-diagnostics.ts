@@ -28,6 +28,7 @@ export const BROWSER_STORAGE_TARGETS = [
   'last_direct',
   'delegation_vault',
   'receiver_profiles',
+  'pending_arrival',
   'unlisted',
 ] as const;
 

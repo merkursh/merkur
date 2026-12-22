@@ -8,6 +8,7 @@ import { createLogger } from '../logger';
 import { insertTestSubscription } from './billing-test-fixture';
 import { BoxHostError, type BoxHostService } from './box-host-service';
 import { insertTestBoxHosts, testCapacity } from './box-host-test-fixture';
+import { roomForSale } from './box-room';
 import { infrastructureError } from './errors';
 import type { MailSender } from './mail-sender';
 import {
@@ -15,6 +16,7 @@ import {
   type RoomWaitlistService,
   WAITLIST_CODE_MAX_ATTEMPTS,
   WAITLIST_CODE_TTL_MS,
+  WAITLIST_HOLD_MS,
   WaitlistError,
 } from './room-waitlist';
 
@@ -24,7 +26,7 @@ let waitlist: RoomWaitlistService;
 let hostRoom: number | 'down';
 /** What the list mailed, in order. */
 let codes: { to: string; code: string; quarters: number; site: string }[];
-let mailed: { to: string; quarters: number; idempotencyKey: string }[];
+let mailed: { to: string; quarters: number; heldUntil: number; idempotencyKey: string }[];
 /** Addresses whose next room-back mail fails, once. */
 let refuse: Set<string>;
 
@@ -44,11 +46,11 @@ const mail: MailSender = {
     Effect.sync(() => {
       codes.push({ to, code, quarters, site });
     }),
-  sendRoomBack: ({ to, quarters, idempotencyKey }) =>
+  sendRoomBack: ({ to, quarters, heldUntil, idempotencyKey }) =>
     refuse.delete(to)
       ? Effect.fail(infrastructureError('mail', 'send-room-back')(new Error('refused')))
       : Effect.sync(() => {
-          mailed.push({ to, quarters, idempotencyKey });
+          mailed.push({ to, quarters, heldUntil, idempotencyKey });
         }),
 };
 
@@ -88,6 +90,26 @@ const places = () =>
     .orderBy('joined_at')
     .orderBy('address')
     .execute();
+
+/** Addresses whose room is held for them, in address order. */
+const held = async () =>
+  (
+    await db
+      .selectFrom('room_waitlist')
+      .select('address')
+      .where('held_until', 'is not', null)
+      .orderBy('address')
+      .execute()
+  ).map(({ address }) => address);
+
+/** Ends the hold of `address`'s place, as a day passing would. */
+async function endHold(address: string): Promise<void> {
+  await db
+    .updateTable('room_waitlist')
+    .set({ held_until: 1 })
+    .where('address', '=', address)
+    .execute();
+}
 
 /** Joins `address` from the website with the code it was mailed. */
 async function confirmVisitor(address: string, room: 1 | 4): Promise<void> {
@@ -193,7 +215,7 @@ describe('the box room waitlist', () => {
     ]);
   });
 
-  test('mails each place, in order, while what is on sale still fits it, and only once', async () => {
+  test('mails each place, in order, while what is on sale still fits it, and holds its room a day', async () => {
     await run(waitlist.join('alice', 4));
     await confirmVisitor('carol@example.com', 4);
     await confirmVisitor('dave@example.com', 1);
@@ -204,33 +226,63 @@ describe('the box room waitlist', () => {
 
     // One Ultra pool and a Mini box: the first in line for Ultra, then the Mini box.
     hostRoom = 5;
+    const before = Date.now();
     await run(waitlist.notify());
     expect(mailed.map(({ to, quarters }) => [to, quarters])).toEqual([
       ['alice@example.com', 4],
       ['dave@example.com', 1],
     ]);
-    expect(await places()).toEqual([{ address: 'carol@example.com', user_id: null, quarters: 4 }]);
+    for (const { heldUntil } of mailed) {
+      expect(heldUntil).toBeGreaterThanOrEqual(before + WAITLIST_HOLD_MS);
+      expect(heldUntil).toBeLessThanOrEqual(Date.now() + WAITLIST_HOLD_MS);
+    }
+    expect(await held()).toEqual(['alice@example.com', 'dave@example.com']);
 
-    // The next pass finds the room unsold, and the next in line hears of it.
+    // The room stays held: the next pass tells nobody else of it.
+    await run(waitlist.notify());
+    expect(mailed).toHaveLength(2);
+    expect(await places()).toHaveLength(3);
+
+    // Alice's hold ends unbought: her place goes, and the next in line hears of the pool.
+    await endHold('alice@example.com');
     await run(waitlist.notify());
     expect(mailed.map(({ to }) => to)).toEqual([
       'alice@example.com',
       'dave@example.com',
       'carol@example.com',
     ]);
-    expect(await places()).toEqual([]);
+    expect(await held()).toEqual(['carol@example.com', 'dave@example.com']);
   });
 
-  test('a place whose mail fails keeps it, and is mailed under the same key next pass', async () => {
+  test('a held room is on sale to its address alone, and an Ultra checkout replaces its hold', async () => {
+    await run(waitlist.join('alice', 4));
+    await run(waitlist.join('bob', 1));
+    hostRoom = 5;
+    await run(waitlist.notify());
+    const forSale = async (except: string | null) =>
+      (await run(roomForSale(db, boxHosts, createLogger('waitlist-test'), except))).forSale;
+    expect(await forSale(null)).toBe(0);
+    expect(await forSale('alice')).toBe(4);
+    expect(await forSale('bob')).toBe(1);
+    // Alice's open checkout counts the pool her hold did, not beside it.
+    await db
+      .insertInto('billing_checkouts')
+      .values({ transaction_id: 'txn_alice', user_id: 'alice', plan: 'ultra', created_at: 1 })
+      .execute();
+    expect(await forSale(null)).toBe(0);
+    expect(await forSale('bob')).toBe(1);
+  });
+
+  test('a place whose mail fails keeps waiting, and is mailed under the same key next pass', async () => {
     await run(waitlist.join('alice', 1));
     hostRoom = 4;
     refuse.add('alice@example.com');
     await run(waitlist.notify());
     expect(mailed).toEqual([]);
-    expect(await places()).toHaveLength(1);
+    expect(await held()).toEqual([]);
     await run(waitlist.notify());
     expect(mailed.map(({ to }) => to)).toEqual(['alice@example.com']);
-    expect(await places()).toEqual([]);
+    expect(await held()).toEqual(['alice@example.com']);
   });
 
   test('an account that has bought Ultra since it joined leaves without a mail', async () => {

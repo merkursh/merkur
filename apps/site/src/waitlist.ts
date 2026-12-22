@@ -76,19 +76,25 @@ export function startWaitlists(apiOrigin: string): void {
  * its Close button or a press outside it; the browser returns focus to the
  * button that opened it.
  */
+/**
+ * Where an opened dialog puts focus, by the step its form is on. A selector
+ * list finds what comes first in the page, so a dialog that offers the account
+ * first (a Mini box's) starts on it: the address field would raise a phone's
+ * keyboard over the choice.
+ */
+const FIRST_FOCUS = {
+  address: '.wl-first .wl-account, input[name="address"]',
+  code: 'input[name="code"]',
+  done: '.wl-done',
+} as const;
+
 function open(opener: HTMLButtonElement, dialog: HTMLDialogElement): void {
   opener.addEventListener('click', () => {
     if (dialog.open) return;
     dialog.showModal();
-    const form = dialog.querySelector<HTMLFormElement>('form.waitlist');
-    const step = form?.dataset.w;
-    const target =
-      step === 'done'
-        ? dialog.querySelector<HTMLElement>('.wl-done')
-        : dialog.querySelector<HTMLInputElement>(
-            step === 'code' ? 'input[name="code"]' : 'input[name="address"]',
-          );
-    target?.focus();
+    const step = dialog.querySelector<HTMLFormElement>('form.waitlist')?.dataset.w;
+    const target = step === 'done' || step === 'code' ? FIRST_FOCUS[step] : FIRST_FOCUS.address;
+    dialog.querySelector<HTMLElement>(target)?.focus();
   });
   dialog.querySelector('.wl-close')?.addEventListener('click', () => dialog.close());
   // A press on the backdrop lands on the dialog itself, as does one on its own

@@ -233,7 +233,8 @@ not a count, and nothing else may ride on it. Beyond it, a page posts only what 
 types and sends: the waitlist forms in the dialogs a sold-out room's button opens
 (`waitlist.ts`, fetched only once the offer says sold out), an address and then the code
 mailed to it, as urlencoded posts by script (the CSP's `form-action` stays `'none'`). Each
-dialog also links to an account in place of the code (`/go/waitlist-<room>`).
+dialog also links to an account in place of the code (`/go/waitlist-<room>`): under the form
+for Ultra, as a trial, and first for a Mini box, which only an account on Pro or Ultra buys.
 
 The app server reports the rest of the funnel to the same Rybbit site (sign-up, checkout,
 purchase, a machine and a box linked) and each account's plan

@@ -596,12 +596,21 @@ test.describe('pricing', () => {
     await page.goto('/#pricing');
     const ultra = page.locator('#pricing .plan-ultra');
     await expect(ultra.locator('.sold-out-ultra')).toBeVisible();
-    await expect(ultra.getByRole('button', { name: 'Tell me when Ultra is back' })).toBeVisible();
     await expect(ultra.locator('.plan-cta')).toBeHidden();
     // A Mini box's room is still on sale, as the add-on.
     await expect(page.locator('#pricing .sold-out-mini')).toBeHidden();
     await expect(page.locator('#pricing .addon-cta')).toBeVisible();
     await expect(page.locator('#pricing .plan-cta')).toHaveCount(3);
+    // Ultra's dialog starts on the email; the trial is its other way in.
+    await ultra.getByRole('button', { name: 'Tell me when Ultra is back' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Tell me when Ultra is back' });
+    await expect(dialog.getByLabel('Your email address')).toBeFocused();
+    await expect(dialog.getByRole('link', { name: 'Start a free trial' })).toHaveAttribute(
+      'href',
+      '/go/waitlist-ultra?from=plan-ultra',
+    );
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
   });
 
   test('offers the Mini box add-on as sold out too once no room is left', async ({
@@ -640,14 +649,13 @@ test.describe('pricing', () => {
     const opener = page.getByRole('button', { name: 'Tell me when Mini boxes are back' });
     await opener.click();
     const dialog = page.getByRole('dialog', { name: 'Tell me when Mini boxes are back' });
-    // The account in place of a code leads to the app with the room named.
-    await expect(dialog.getByRole('link', { name: 'create an account' })).toHaveAttribute(
-      'href',
-      '/go/waitlist-mini?from=addon-mini',
-    );
+    // A Mini box is bought from an account, so the dialog starts on it: it leads
+    // to the app with the room named.
+    const account = dialog.getByRole('link', { name: 'Sign in to join' });
+    await expect(account).toBeFocused();
+    await expect(account).toHaveAttribute('href', '/go/waitlist-mini?from=addon-mini');
     const form = dialog.locator('form');
-    const address = form.getByLabel('Your email address.');
-    await expect(address).toBeFocused();
+    const address = form.getByLabel('Your email address');
     await address.fill('visitor@example.com');
     await form.getByRole('button', { name: 'Join the waitlist' }).click();
     const code = form.getByLabel('The six-digit code we emailed you');

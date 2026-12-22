@@ -194,8 +194,26 @@ const MINI_BOX: WaitedQuarters = 1;
 function soldOutText(view: BillingResponse, quarters: WaitedQuarters): string {
   if (view.waitlist === null) return SOLD_OUT;
   return view.waitlist === quarters
-    ? `You are on the waitlist for ${WAITED[quarters]}: we email you once, when it is back, and it goes to whoever buys it first.`
-    : `${SOLD_OUT} Join the waitlist and we email you once, when it is back.`;
+    ? `You are on the waitlist for ${WAITED[quarters]}: when it is back we email you once and hold it for you for a day.`
+    : `${SOLD_OUT} Join the waitlist and we email you once, when it is back, and hold it for you for a day.`;
+}
+
+/** A sentence that follows another in a paragraph, or nothing. */
+const then = (sentence: string | null): string => (sentence === null ? '' : ` ${sentence}`);
+
+/**
+ * The room the waitlist holds for this account until it buys it, or the
+ * hold ends and the room goes to the next place; null while nothing is held.
+ */
+function heldText(view: BillingResponse, quarters: WaitedQuarters): string | null {
+  if (view.heldUntil === null || view.waitlist !== quarters) return null;
+  const until = new Date(view.heldUntil).toLocaleString(undefined, {
+    day: 'numeric',
+    month: 'long',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  return `${quarters === ULTRA_POOL ? 'Ultra is' : 'A Mini box is'} held for you until ${until}. After that it goes to the next person on the waitlist.`;
 }
 
 export function day(at: number): string {
@@ -596,7 +614,10 @@ const ChooseView: Component<{
   readonly awaiting: PaidPlan | null;
   onCheckout(plan: PaidPlan): void;
 }> = (props) => {
-  const [pick, setPick] = createSignal<PaidPlan>('pro');
+  // An account waiting for Ultra, or holding it, came here for Ultra.
+  const [pick, setPick] = createSignal<PaidPlan>(
+    props.view.waitlist === ULTRA_POOL ? 'ultra' : 'pro',
+  );
   const ultra = () => pick() === 'ultra';
   /** Ultra brings a whole pool, which waits while the hosts have less room on sale. */
   const soldOut = () => ultra() && props.view.room < PLAN_QUARTER_POOLS.ultra;
@@ -659,7 +680,16 @@ const ChooseView: Component<{
                 <Show
                   when={soldOut()}
                   fallback={
-                    <span class="font-mono text-[12.5px] tabular-nums text-ink">{POOL_SPEC}</span>
+                    <Show
+                      when={heldText(props.view, ULTRA_POOL)}
+                      fallback={
+                        <span class="font-mono text-[12.5px] tabular-nums text-ink">
+                          {POOL_SPEC}
+                        </span>
+                      }
+                    >
+                      {(held) => <span class="text-pretty text-[12px] text-meta">{held()}</span>}
+                    </Show>
                   }
                 >
                   <span id="billing-ultra-sold-out" class="text-pretty text-[12px] text-meta">
@@ -1059,7 +1089,7 @@ const UltraOffer: Component<{
       >
         A pool of {POOL_PROSE} comes with it: a Standard box, two Small or four Mini. And{' '}
         {PLAN_MACHINES.ultra} machines before any is extra.
-        {soldOut() ? ` ${soldOutText(props.view, ULTRA_POOL)}` : ''}
+        {then(soldOut() ? soldOutText(props.view, ULTRA_POOL) : heldText(props.view, ULTRA_POOL))}
       </p>
       <div class="flex items-center justify-between gap-3 pt-[4px]">
         <span class="flex items-center gap-[10px]">
@@ -1273,7 +1303,7 @@ const RoomRow: Component<{ readonly view: BillingResponse; readonly controls: Co
           {props.view.extraQuarters > 0 && !removable()
             ? ' To remove some, delete a box first.'
             : ''}
-          {soldOut() ? ` ${soldOutText(props.view, MINI_BOX)}` : ''}
+          {then(soldOut() ? soldOutText(props.view, MINI_BOX) : heldText(props.view, MINI_BOX))}
         </p>
         <Show when={soldOut() && props.view.waitlist !== null}>
           <WaitlistButton

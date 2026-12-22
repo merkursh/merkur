@@ -685,6 +685,7 @@ export const ApiModels = {
         t.Literal('last_direct'),
         t.Literal('delegation_vault'),
         t.Literal('receiver_profiles'),
+        t.Literal('pending_arrival'),
         t.Literal('unlisted'),
       ]),
       failure: t.Union([

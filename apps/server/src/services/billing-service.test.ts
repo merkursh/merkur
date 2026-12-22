@@ -618,6 +618,30 @@ describe('billing', () => {
     expect((await run(billing.read('alice'))).pools).toEqual({ total: 1.5, used: 0 });
   });
 
+  test('room the waitlist holds is sold to its address alone, and the Mini box bought ends its place', async () => {
+    hostRoom = new Map<string, number | 'down'>([['host-a', 1]]);
+    await subscribe('pro');
+    const heldUntil = Date.now() + 60_000;
+    await db
+      .insertInto('room_waitlist')
+      .values({
+        address: 'alice',
+        user_id: 'alice',
+        quarters: 1,
+        joined_at: 1,
+        held_until: heldUntil,
+      })
+      .execute();
+    const held = await run(billing.read('alice'));
+    expect([held.room, held.waitlist, held.heldUntil]).toEqual([1, 1, heldUntil]);
+    expect((await run(billing.read('bob'))).room).toBe(0);
+    expect((await run(billing.offer('unknown'))).room).toBe(0);
+    await run(billing.setExtraQuarters('alice', 1));
+    expect(await db.selectFrom('room_waitlist').selectAll().execute()).toEqual([]);
+    const bought = await run(billing.read('alice'));
+    expect([bought.extraQuarters, bought.waitlist, bought.heldUntil]).toEqual([1, 0, null]);
+  });
+
   test('a checkout paid as its hold ends is kept for its subscription to bind', async () => {
     const url = await run(billing.checkout('bob', 'ultra', SUPPORTED));
     const transactionId = new URL(url).searchParams.get('_ptxn') ?? '';

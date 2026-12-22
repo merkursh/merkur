@@ -49,6 +49,7 @@ const TRIAL = {
   refund: null,
   room: 12,
   waitlist: 0,
+  heldUntil: null,
 } as const;
 
 /** What the routes told Rybbit, in order. */

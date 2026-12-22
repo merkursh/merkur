@@ -127,9 +127,12 @@ export function poolQuartersSql(userId: Account) {
  * of theirs takes yet: what a subscription that entitles holds beyond its
  * boxes (`past_due` too, whose pools come back once Paddle collects), and the
  * pool an open Ultra checkout would bring beyond the boxes its account still
- * has. `except` null counts every account.
+ * has, and the room a waitlist place mailed at `now` still holds for its
+ * address (`room-waitlist.ts`). A hold for Ultra stops counting once its
+ * address's account has an Ultra checkout open or an Ultra subscription,
+ * which count the pool themselves. `except` null counts every account.
  */
-export function promisedQuartersSql(except: string | null) {
+export function promisedQuartersSql(except: string | null, now: number) {
   return sql<number>`(coalesce((SELECT sum(max(0,
         ${planQuartersSql(sql.ref('promised.plan'))} + promised.extra_quarters
         - ${usedQuartersSql(sql.ref('promised.user_id'))}))
@@ -138,7 +141,18 @@ export function promisedQuartersSql(except: string | null) {
     + coalesce((SELECT sum(max(0,
         ${PLAN_QUARTER_POOLS.ultra} - ${usedQuartersSql(sql.ref('opened.user_id'))}))
       FROM billing_checkouts AS opened
-      WHERE opened.plan = 'ultra' AND opened.user_id IS NOT ${except}), 0))`;
+      WHERE opened.plan = 'ultra' AND opened.user_id IS NOT ${except}), 0)
+    + coalesce((SELECT sum(held.quarters)
+      FROM room_waitlist AS held
+      LEFT JOIN users AS holder ON holder.username = held.address
+      WHERE held.held_until > ${now}
+        AND (${except} IS NULL OR holder.id IS NOT ${except})
+        AND NOT (held.quarters = ${PLAN_QUARTER_POOLS.ultra} AND (
+          EXISTS (SELECT 1 FROM billing_checkouts AS holding
+            WHERE holding.user_id = holder.id AND holding.plan = 'ultra')
+          OR EXISTS (SELECT 1 FROM subscriptions AS holding
+            WHERE holding.user_id = holder.id AND holding.plan = 'ultra'
+              AND holding.status IN ${ENTITLED})))), 0))`;
 }
 
 /** Quarter pools the account's boxes take, those being created included. */

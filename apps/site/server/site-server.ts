@@ -68,7 +68,7 @@ const GITHUB_REPOSITORY = 'https://github.com/merkursh/merkur';
  * out is never cached, so each one reaches the edge's count, and never rendered
  * ahead, since the speculation rules list only the manifest's routes. A
  * sold-out room's waitlist leads to the app with the room named, and the
- * account joins its waitlist once signed in (`apps/web/src/app/waitlist-url.ts`).
+ * account joins its waitlist once signed in (`apps/web/src/app/arrival-url.ts`).
  */
 export function goTargets(appOrigin: string): ReadonlyMap<string, string> {
   return new Map([

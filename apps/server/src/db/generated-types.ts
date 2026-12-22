@@ -278,6 +278,7 @@ export interface RefreshTokens {
 
 export interface RoomWaitlist {
   address: string;
+  held_until: number | null;
   joined_at: number;
   quarters: number;
   user_id: string | null;

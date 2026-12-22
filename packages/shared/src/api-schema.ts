@@ -450,8 +450,9 @@ export const BillingResponse = Type.Object(
     ]),
     /**
      * Quarter pools the account could add to what it holds now: the box room
-     * the hosts have that no other account holds or has a checkout open for. 0
-     * while box room is sold out, and on a deployment that sells nothing.
+     * the hosts have that no other account holds, has a checkout open for, or
+     * has held for it by the waitlist. 0 while box room is sold out, and on a
+     * deployment that sells nothing.
      */
     room: Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
     /**
@@ -460,6 +461,11 @@ export const BillingResponse = Type.Object(
      * none. `null` on a deployment that keeps no waitlist.
      */
     waitlist: Type.Union([WaitedQuarters, Type.Literal(0), Type.Null()]),
+    /**
+     * Until when the waitlist holds that room for the account alone, once it
+     * was mailed that the room is back; null while it waits, or has no place.
+     */
+    heldUntil: Type.Union([Timestamp, Type.Null()]),
   },
   { additionalProperties: false },
 );
@@ -531,6 +537,12 @@ export const WaitlistJoinBody = Type.Object(
 
 /** Room the waitlist is joined for by name, as the website and the app's address name it. */
 export type WaitlistRoom = Static<typeof WaitlistJoinBody>['room'];
+
+/**
+ * The app's query parameter that opens Settings, Billing once signed in
+ * (`/?billing`): where the waitlist's email sends a place whose room is held.
+ */
+export const APP_BILLING_PARAMETER = 'billing';
 
 /** What each named room waits for, in quarter pools. */
 export const WAITLIST_ROOM_QUARTERS: Readonly<Record<WaitlistRoom, WaitedQuarters>> = {

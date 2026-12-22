@@ -4,7 +4,7 @@ import {
   BOX_SIZE_SPECS,
   type BoxSize,
 } from '@merkur/shared/api-schema';
-import { Effect, Result } from 'effect';
+import { Clock, Effect, Result } from 'effect';
 import { type Kysely, sql } from 'kysely';
 
 import type { DatabaseSchema } from '../db/types';
@@ -95,8 +95,9 @@ export function hostFreeQuarters(
 export interface RoomForSale {
   /**
    * Quarter pools the open hosts could still hold beyond every room accounts
-   * other than `except` hold or have a checkout open for. Negative when more
-   * is owed than the hosts hold (a host closed or gone quiet).
+   * other than `except` hold, have a checkout open for, or have held for them
+   * by the waitlist. Negative when more is owed than the hosts hold (a host
+   * closed or gone quiet).
    */
   readonly forSale: number;
   /** Quarter pools `except`'s boxes take; 0 for `except` null. */
@@ -130,6 +131,7 @@ export const roomForSale = Effect.fnUntraced(function* (
     });
   }
   const hostIds = answered.map((answer) => answer.hostId);
+  const now = yield* Clock.currentTimeMillis;
   // One read, so a box placed meanwhile is either in both what its host holds
   // and what its account still has to place, or in neither.
   const held = yield* Effect.tryPromise({
@@ -137,7 +139,7 @@ export const roomForSale = Effect.fnUntraced(function* (
       db.transaction().execute(async (trx) => {
         const owed = await trx
           .selectNoFrom([
-            promisedQuartersSql(except).as('promised'),
+            promisedQuartersSql(except, now).as('promised'),
             (except === null ? sql<number>`0` : usedQuartersSql(except)).as('used'),
           ])
           .executeTakeFirstOrThrow();
