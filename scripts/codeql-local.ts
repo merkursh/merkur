@@ -6,13 +6,17 @@
  *                                         codeql-action installs
  *   bun run check:codeql <base> <commit>  analyze the JavaScript and TypeScript <commit> changes
  *                                         since <base>, and every workflow and composite action
- *                                         when it changes one; any finding fails
+ *                                         when it changes one; any finding <base> lacks fails
  *
  * `bun run preflight` runs it over what `origin/main` lacks. Each analysis is the workflow's: the bundle its pinned
  * action names, the suite the workflow names for the language, and for JavaScript Merkur's
  * models, which `database create` reads from `.github/codeql/extensions` under the code-scanning
  * config, whose `paths-ignore` also applies. Only the changed JavaScript and TypeScript are
  * extracted, so a flow that runs through another file is the workflow's to find.
+ *
+ * A finding fails when the range introduces it, as on a pull request: the same files are analyzed
+ * at <base> once <commit> has findings, and one that is there too, by the fingerprint code scanning
+ * tracks an alert with, is an open alert the change did not write.
  */
 import { createReadStream, existsSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -135,6 +139,7 @@ const Sarif = Schema.Struct({
         Schema.Struct({
           ruleId: Schema.String,
           message: Schema.Struct({ text: Schema.String }),
+          partialFingerprints: Schema.Struct({ primaryLocationLineHash: Schema.String }),
           // Present when a `// codeql[<id>]` comment answers the result (js/alert-suppression).
           suppressions: Schema.optional(Schema.Array(Schema.Unknown)),
           locations: Schema.Array(
@@ -171,6 +176,12 @@ async function filesOf(
   };
 }
 
+interface Finding {
+  /** The rule, the file and the hash of the lines it names, which other edits leave as they are. */
+  readonly identity: string;
+  readonly report: string;
+}
+
 /**
  * One language's analysis of `files` as `commit` holds them, driven as the workflow's action
  * drives it: the code-scanning config with the job's suite written into it, which is everything
@@ -184,7 +195,7 @@ async function analyze(
   files: readonly string[],
   suite: string,
   models: string | undefined,
-): Promise<string[]> {
+): Promise<Finding[]> {
   const scratch = await mkdtemp(path.join(tmpdir(), `merkur-codeql-${language}-`));
   try {
     const source = path.join(scratch, 'src');
@@ -222,13 +233,37 @@ async function analyze(
     return Schema.decodeUnknownSync(Sarif)(JSON.parse(await readFile(sarif, 'utf8')))
       .runs.flatMap(({ results }) => results)
       .filter(({ suppressions }) => suppressions === undefined || suppressions.length === 0)
-      .map(({ ruleId, message, locations }) => {
+      .map(({ ruleId, message, locations, partialFingerprints }) => {
         const where = locations[0]?.physicalLocation;
-        return `${where?.artifactLocation.uri}:${where?.region.startLine} ${ruleId}: ${message.text}`;
+        const file = where?.artifactLocation.uri;
+        return {
+          identity: `${ruleId} ${file} ${partialFingerprints.primaryLocationLineHash}`,
+          report: `${file}:${where?.region.startLine} ${ruleId}: ${message.text}`,
+        };
       });
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }
+}
+
+/** What `analysis` finds in `files` at `commit` and not at `base`, where each may not exist. */
+async function introduced(
+  base: string,
+  commit: string,
+  files: readonly string[],
+  analysis: (commit: string, files: readonly string[]) => Promise<Finding[]>,
+): Promise<string[]> {
+  if (files.length === 0) return [];
+  const findings = await analysis(commit, files);
+  if (findings.length === 0) return [];
+  const before = new Set(
+    (await run(['git', 'ls-tree', '-r', '--name-only', '-z', base])).split('\0'),
+  );
+  const present = files.filter((file) => before.has(file));
+  const known = new Set(
+    present.length === 0 ? [] : (await analysis(base, present)).map(({ identity }) => identity),
+  );
+  return findings.flatMap(({ identity, report }) => (known.has(identity) ? [] : [report]));
 }
 
 async function check(base: string, commit: string): Promise<void> {
@@ -244,15 +279,18 @@ async function check(base: string, commit: string): Promise<void> {
   if (!existsSync(codeql))
     throw new Error('CodeQL for the pinned codeql-action is missing: bun run setup:codeql');
   const findings = [
-    ...(sources.length === 0
-      ? []
-      : await analyze(codeql, commit, 'javascript', sources, javascriptSuite, javascriptModels)),
-    ...(workflows.length === 0
-      ? []
-      : await analyze(codeql, commit, 'actions', workflows, actionsSuite, undefined)),
+    ...(await introduced(base, commit, sources, (at, files) =>
+      analyze(codeql, at, 'javascript', files, javascriptSuite, javascriptModels),
+    )),
+    ...(await introduced(base, commit, workflows, (at, files) =>
+      analyze(codeql, at, 'actions', files, actionsSuite, undefined),
+    )),
   ];
-  if (findings.length > 0)
-    throw new Error(`CodeQL finds what code scanning would report:\n${findings.join('\n')}`);
+  if (findings.length > 0) {
+    process.stdout.write(`check:codeql: FAIL, new to code scanning:\n${findings.join('\n')}\n`);
+    process.exitCode = 1;
+    return;
+  }
   process.stdout.write(
     `check:codeql: pass (${sources.length} changed sources, ${workflows.length} workflow files)\n`,
   );

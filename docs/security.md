@@ -2027,8 +2027,9 @@ Commits land on `main` before its CodeQL run, so `bun run preflight`, whose pass
 requires, runs the JavaScript and Actions analyses first (`check:codeql`,
 `scripts/codeql-local.ts`): the same bundle, suites, models and `paths-ignore`, over the JavaScript
 and TypeScript the push changes, and over every workflow and composite action when it changes one,
-failing on any finding. It extracts only the changed JavaScript and TypeScript, so a flow through
-another file is left to the workflow. `bun run
+failing on any finding the push introduces. One the push's base has too, by the fingerprint code
+scanning tracks an alert with, is an open alert already and does not fail it. It extracts only the
+changed JavaScript and TypeScript, so a flow through another file is left to the workflow. `bun run
 setup:codeql` installs the bundle the workflow's pinned action names, verified against the
 release's SHA-256, into the user cache directory, one directory per action commit.
 

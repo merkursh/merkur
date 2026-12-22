@@ -70,9 +70,10 @@ export function findingsSection(title: string, exitCode: number, output: string)
 /** Whether `findings` differ from the last this session was told, which they then replace. */
 export function isNews(record: string | null, findings: string): boolean {
   if (record === null) return true;
-  if (existsSync(record) && readFileSync(record, 'utf8') === findings) return false;
-  mkdirSync(path.dirname(record), { recursive: true });
-  writeFileSync(record, findings);
+  mkdirSync(path.dirname(record), { recursive: true, mode: 0o700 });
+  // `a+` opens a record no stop has written yet as an empty one.
+  if (readFileSync(record, { encoding: 'utf8', flag: 'a+' }) === findings) return false;
+  writeFileSync(record, findings, { mode: 0o600 });
   return true;
 }
 
