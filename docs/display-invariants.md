@@ -672,10 +672,12 @@ samples this fact for its solve. Snapshots use the same capture identity and sig
 chunks assemble one frame, so a following chunk alone is not a successor. With no known
 successor the additional byte-delay term is zero; future PTY output is not predicted.
 
-When the edge is the primary display carrier, an eligible critical datagram gets one bounded
-compression attempt, taken only when it saves enough bytes or keeps the frame out of the reliable
-jumbo lane. Direct critical datagrams and relayed noncritical datagrams do not pay that extra
-payload-selection attempt. Stream and bulk delta workloads keep adaptive compression.
+A utility run that fits one datagram raw costs one packet in either form, so the planner's delivery
+times cannot tell the forms apart: the run is always attempted, on both carriers, and its smaller
+form is sent. Most updates of an agent's terminal are of this shape, a status row or a spinner
+repainted several times a second. A larger interactive run is attempted only as a critical datagram
+while the edge is the primary display carrier, where compression can keep it out of the reliable
+jumbo lane. Stream and bulk delta workloads keep adaptive compression.
 
 ## One wrap bit per row
 

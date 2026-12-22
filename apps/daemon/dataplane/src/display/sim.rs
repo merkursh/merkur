@@ -4036,6 +4036,13 @@ mod mz_census {
         for (t_us, _) in &events {
             sim.schedule_pty_write(*t_us as f64 / 1000.0, Vec::new());
         }
+        // The heartbeat both ends run: without its round trips a path goes
+        // stale in a recording's first long pause and sends nothing after it.
+        const HEARTBEAT_MS: u64 = crate::session::policy::SessionPolicy::HEARTBEAT_TICK_MS;
+        for beat in 1..=last_us / 1000 / HEARTBEAT_MS {
+            sim.schedule_pty_write((beat * HEARTBEAT_MS) as f64, Vec::new());
+        }
+        let mut next_beat_ms = HEARTBEAT_MS as f64;
         let mut events = events.into_iter().peekable();
         let mut viewport_seq = 0u32;
         use crate::display::compressor::CENSUS_MZ_NS;
@@ -4062,6 +4069,13 @@ mod mz_census {
                     }
                     Event::Resync => sim.deliver_snapshot_request(&peer),
                 }
+            }
+            if sim.now_ms() >= next_beat_ms {
+                next_beat_ms += HEARTBEAT_MS as f64;
+                let now_ms = sim.now_ms();
+                let state = sim.peers.get_mut(peer.as_str()).expect("the replay's peer");
+                state.paths.webtransport.record_authenticated_activity(now_ms);
+                sim.tick_heartbeat().await;
             }
             let pumped = std::time::Instant::now();
             viewers.pump(&sim);

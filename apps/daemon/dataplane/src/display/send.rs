@@ -160,6 +160,10 @@ struct DisplayCompressionPolicy {
     planning_profiles: [PeerPlanningSnapshot; 3],
     planning_context: PlanningContext,
     execution_lane: ExecutionLane,
+    /// The utility run being packed fits one datagram raw. Either form then
+    /// costs one packet, so the smaller one is sent; the planner's delivery
+    /// times decide only runs whose packet count compression can change.
+    run_fits_datagram: bool,
 }
 
 /// One selected row as captured for a flush: the immutable cells that will go
@@ -1443,6 +1447,9 @@ fn batch_attempts_compression(
     presentation_workload: DisplayWorkload,
     planned_representation: Representation,
 ) -> bool {
+    if policy.run_fits_datagram {
+        return true;
+    }
     if planned_representation == Representation::Raw {
         return false;
     }
@@ -1460,8 +1467,8 @@ fn batch_attempts_compression(
     // cold full-screen redraw is split into one-row candidates first; every
     // candidate then looks "interactive", compression never sees the rows together,
     // and an initial QUIC congestion window visibly delivers the screen in RTT-
-    // separated flights. Keep genuinely small interaction uncompressed, but do
-    // not let packetization reclassify a bulk presentation as one.
+    // separated flights. Packetization must not reclassify a bulk presentation
+    // as interaction.
     let workload = if presentation_workload != DisplayWorkload::Interactive
         && batch_workload == DisplayWorkload::Interactive
     {
@@ -1515,12 +1522,13 @@ fn compress_batch_candidate(
         service_us,
     );
     DisplayCompressionOutcome {
-        used: choose_after_compression(
-            profile,
-            raw_bytes,
-            raw_bytes - saved_bytes,
-            policy.planning_context,
-        ) == Representation::Compressed,
+        used: policy.run_fits_datagram
+            || choose_after_compression(
+                profile,
+                raw_bytes,
+                raw_bytes - saved_bytes,
+                policy.planning_context,
+            ) == Representation::Compressed,
         attempted: true,
         history: compressed.history,
         declared: compressed.declared,
@@ -1958,6 +1966,10 @@ fn pack_captured_rows<const ROW_STORAGE: usize>(
                 price_scale: [1.0; 2],
             };
         }
+        let run_bytes = planned_rows[..domain.len()]
+            .iter()
+            .fold(header_reserve, |total, row| total.saturating_add(row.bytes));
+        domain_policy.run_fits_datagram = run_bytes <= cap;
         let mut planned_start = 0usize;
         let mut partition_origin = 0usize;
         let mut partition_cursor = 0usize;
@@ -4254,6 +4266,7 @@ fn display_compression_policy(
         ],
         planning_context: display_planning_context(peer, now_ms, send_buffer_occupied_bytes),
         execution_lane,
+        run_fits_datagram: false,
     }
 }
 

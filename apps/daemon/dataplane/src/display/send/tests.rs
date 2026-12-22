@@ -816,6 +816,7 @@ fn compression_policy_for_test(
         planning_profiles: [peer.snapshot(), peer.snapshot(), peer.snapshot()],
         planning_context: PlanningContext::default(),
         execution_lane,
+        run_fits_datagram: false,
     }
 }
 
@@ -4243,6 +4244,45 @@ fn direct_critical_and_relayed_noncritical_interactive_rows_stay_uncompressed() 
             0
         );
         assert!(!uses_display_datagram(&prepared));
+    }
+}
+
+/// One packet either way, so bytes decide: an agent's coloured status row is
+/// coded on both carriers, whether or not it answers input.
+#[test]
+fn a_run_that_fits_one_datagram_ships_its_smaller_form() {
+    let status = "\x1b[38;2;215;119;87m✻ \x1b[38;2;235;159;127mCogitating… \
+                  \x1b[38;2;153;153;153m(12s · ↓ 625 tokens · esc to interrupt)\x1b[0m";
+    for transport in [PeerTransport::WebTransport, PeerTransport::Edge] {
+        for last_input_at_ms in [0.0, 100.0] {
+            let (event_tx, _event_rx) = crossbeam_channel::unbounded();
+            let mut terminal = TerminalState::new(80, 24, event_tx);
+            let mut peer = PeerDisplayState::new("browser-1".into(), transport);
+            peer.display_cache.resize(80, 24);
+            peer.last_input_at_ms = last_input_at_ms;
+            terminal.apply_bytes(status.as_bytes());
+            let prepared = build_datagram_batches(
+                &mut terminal,
+                &mut peer,
+                &mut [DisplayRowRequest::literal(0, false)],
+                9,
+                100.0,
+                &mut Compressor::new(),
+                &mut RowCaptureScratch::default(),
+                &mut HashMap::new(),
+            );
+            let [datagram] = prepared.as_slice() else {
+                panic!("one row is one datagram");
+            };
+            assert_ne!(
+                datagram.frame[merkur_codec::DISPLAY_HEADER_FLAGS_OFFSET]
+                    & merkur_codec::DISPLAY_HEADER_FLAG_COMPRESSED_MZ,
+                0
+            );
+            assert!(
+                datagram.frame.planned_wire_len(datagram.header_reserve) < datagram.raw_bytes
+            );
+        }
     }
 }
 
