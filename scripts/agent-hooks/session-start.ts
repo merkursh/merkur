@@ -6,11 +6,11 @@ import { hasCodegraphIndex, runRepositoryHook, writeStdout } from './hook-io';
 /**
  * SessionStart entry: the facts a fresh session needs before its first tool call and
  * cannot cheaply discover — whether it is in a worktree (the MCP server answers for the
- * primary checkout there), whether the CodeGraph index exists, and which generated
+ * primary checkout unless told the path), whether the CodeGraph index exists, and which generated
  * artifacts are missing along with the one command that builds each.
  *
  * In a worktree without an index the hook builds it here (about a second) rather than
- * telling the agent to; every lookup after that is the shell form.
+ * telling the agent to.
  */
 
 export interface GeneratedArtifact {
@@ -25,6 +25,17 @@ export const GENERATED_ARTIFACTS: readonly GeneratedArtifact[] = [
   { path: 'apps/server/.env', command: 'bun run setup' },
 ];
 
+/** The models the agent setup was last read against; `close-the-loop` says how, under "A new model". */
+const AUDITED_MODELS: readonly string[] = ['claude-opus-5-6'];
+
+/** The Claude model this session runs, when the setup was not audited for it. */
+export function unauditedModel(model: string): string | null {
+  // Codex runs this hook too and names its own models; `[1m]` is a context size, not a model.
+  if (!model.startsWith('claude-')) return null;
+  const id = model.replace(/\[.*$/, '');
+  return AUDITED_MODELS.includes(id) ? null : id;
+}
+
 export interface SessionStartState {
   readonly root: string;
   readonly worktree: boolean;
@@ -32,6 +43,7 @@ export interface SessionStartState {
   /** The index was absent and this hook just built it. */
   readonly indexBuilt: boolean;
   readonly missing: readonly GeneratedArtifact[];
+  readonly unauditedModel: string | null;
 }
 
 export function isWorktree(cwd: string, gitCommonDir: string | null): boolean {
@@ -45,14 +57,14 @@ export function composeSessionStartContext(state: SessionStartState): string {
   const lines: string[] = [];
   if (state.worktree) {
     lines.push(
-      `Worktree checkout at ${state.root}: use the shell form \`codegraph explore "<query>"\` for code lookups — the CodeGraph MCP server is bound to the primary checkout and would answer for the wrong tree.`,
+      `Worktree checkout at ${state.root}: pass that path to \`codegraph_explore\` as \`projectPath\`, or run \`codegraph explore "<query>"\` here; without it the MCP server answers for the primary checkout.`,
     );
   }
   if (state.indexBuilt) {
     lines.push('CodeGraph index was missing and has been built (`codegraph init .`).');
   } else if (!state.indexPresent) {
     lines.push(
-      'CodeGraph index missing: run `codegraph init .` (about a second) before the first code lookup; grep over source is denied either way.',
+      'CodeGraph index missing: run `codegraph init .` (about a second) before the first code lookup.',
     );
   }
   if (state.missing.length > 0) {
@@ -60,6 +72,11 @@ export function composeSessionStartContext(state: SessionStartState): string {
     for (const artifact of state.missing) {
       lines.push(`  ${artifact.path}  →  ${artifact.command}`);
     }
+  }
+  if (state.unauditedModel !== null) {
+    lines.push(
+      `The agent setup was not audited for ${state.unauditedModel} (last: ${AUDITED_MODELS.join(', ')}). Tell the owner once, in your report; audit only when they ask (skill \`close-the-loop\`, "A new model").`,
+    );
   }
   // No standing "remember to verify" line: it fired whether or not the session touched code,
   // and a permanent nudge toward verification is what produced the re-verification loop. The
@@ -88,7 +105,7 @@ function buildIndex(root: string): boolean {
 }
 
 if (import.meta.main) {
-  await runRepositoryHook(async (_input, root) => {
+  await runRepositoryHook(async (input, root) => {
     const worktree = isWorktree(root, gitCommonDirOf(root));
     let indexPresent = hasCodegraphIndex(root);
     let indexBuilt = false;
@@ -99,7 +116,16 @@ if (import.meta.main) {
     const missing = GENERATED_ARTIFACTS.filter(
       (artifact) => !existsSync(path.join(root, artifact.path)),
     );
-    writeStdout(composeSessionStartContext({ root, worktree, indexPresent, indexBuilt, missing }));
+    writeStdout(
+      composeSessionStartContext({
+        root,
+        worktree,
+        indexPresent,
+        indexBuilt,
+        missing,
+        unauditedModel: unauditedModel(input.model),
+      }),
+    );
     return 0;
   });
 }

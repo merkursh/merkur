@@ -26,18 +26,19 @@ transport, no auth path, no data plane.
 | `apps/daemon/dataplane` | Rust: PTY, WebTransport, peer auth, display encode/ACK/resync/FEC, input, heartbeat, NAT client | rules `dataplane`, `display`, `protocol` |
 | `apps/edge` | Rust blind WebTransport relay; forwards sealed frames, registers replica/cert state | rule `edge` |
 | `apps/stun` | Rust ticketed STUN responder; every rejection is silence | rule `stun-ticket` |
+| `apps/site` | Website and blog: static pages, own server and edge Worker | rules `site`, `site-blog` |
+| `apps/tui`, `packages/merkur-client*` | Terminal client on the shared sans-IO client core | rules `tui`, `client-core` |
 | `packages/config` | Effect config loading, validation, retry schedules | rule `server-config` |
-| `packages/logger` | Structured JSON logging + Effect logger | `docs/observability.md` |
+| `packages/logger` | JSON logging, Effect logger | `docs/observability.md` |
 | `packages/auth` | OPAQUE helpers, HMAC-SHA-512 tokens, ML-DSA-87 session authorization | rule `crypto-bootstrap` |
 | `packages/shared` | API contracts, signaling, transport (`TRANSPORT_CHANNEL_ID`), crypto, IPC framing, domain types | rules `protocol`, `ipc` |
-| `packages/protocol` | TS encoders, input records; opcodes in `merkur-wire`, channel ids in `shared` | rule `protocol` |
+| `packages/protocol` | TS encoders, input records; opcodes in `merkur-wire` | rule `protocol` |
 | `packages/daemon-control-protocol` | Message shapes for the daemon WSS control link | rule `effect` |
 | `packages/keyboard` | On-screen keyboard, layouts, touch model, offset learner | rules `keyboard`, `voice` |
 | `packages/term-wasm`, `merkur-codec`, `merkur-fec`, `merkur-graphics`, `merkur-image-worker` | Rust/WASM terminal, codec, FEC, graphics | rules `display`, `dataplane` |
 | `packages/merkur-e2e`, `e2e-wasm` | One implementation of ML-KEM/Noise bootstrap, native and WASM | rule `crypto-bootstrap` |
 | `packages/merkur-stun-protocol`, `merkur-traversal` | STUN wire, UDP checks and router mappings | rule `stun-ticket` |
 | `packages/*-patch` | Vendored `[patch.crates-io]` crates (alacritty, vte, wtransport, quinn, quinn-proto, fontdue) | rule `vendored-crates` |
-| `packages/display-fixture` | Native MZ payload generator for browser display benchmarks and fixtures | `docs/performance.md` |
 | `scripts` | Gates, harnesses, benchmarks, agent hooks | skill `verify` |
 
 ## Docs And Rules Index
@@ -121,8 +122,7 @@ rules and settled divergences. Browser hot-path modules (enforced by
 ## Style
 
 Strict TypeScript with `noUncheckedIndexedAccess` and `useUnknownInCatchVariables`, Bun
-APIs, and the `tsconfig.base.json` path aliases. Biome: 2-space indent, single quotes,
-semicolons, trailing commas, 100 columns; it **errors** on `console` and on non-null
+APIs, and the `tsconfig.base.json` path aliases. Biome **errors** on `console` and on non-null
 assertions. Use `createLogger`, and narrow with explicit guards instead of `!`. Rust is
 edition 2024 on the pinned toolchain (unset an ambient `RUSTUP_TOOLCHAIN`); never
 `cargo fmt` a crate, `rustfmt` only the files you changed.

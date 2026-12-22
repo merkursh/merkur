@@ -21,6 +21,7 @@ function edit(toolName: string, filePath: string): HookInput {
     sessionId: 's',
     cwd: ROOT,
     hookEventName: 'PreToolUse',
+    model: '',
     toolName,
     toolInput: { file_path: filePath },
     raw: {},

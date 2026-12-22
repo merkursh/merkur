@@ -7,15 +7,14 @@ description: Sweep Merkur's prose for drift after a code change - run check:docs
 
 Prose is part of the cutover, not a follow-up: a change that leaves the docs describing
 the old behaviour is unfinished, and stale guidance is worse than none because the next
-agent trusts it. Once the code is written and the selected gates are green, sweep for
-drift before reporting the work done.
+agent trusts it. Sweep once the code is written, before
+reporting the work done.
 
 1. `bun run check:docs`: every backticked repo path and `bun run` script must resolve,
    markdown links must resolve, pinned facts (codec version, loss threshold, wrap flag,
    token TTL bounds) must match their source, the
-   README config table and `apps/server/.env.example` must match the loader, the README
-   e2e and gate tables must equal `bun run generate:docs` output,
-   the README workspace table must list every manifest member, and the harness files must
+   generated tables (`GENERATED_BLOCKS` in `scripts/generate-docs.ts`) must equal
+   `bun run generate:docs` output, the README workspace table must list every manifest member, and the harness files must
    keep their shape.
 2. `bun run scripts/doc-drift.ts --since <base>`: lists identifiers, paths, script names,
    env vars and literal values your diff removed or changed that prose still mentions.
@@ -32,11 +31,27 @@ drift before reporting the work done.
 | A hot-path design, plus every benchmark you ran | `docs/performance.md` for the design; the outcome is a dated record, which this tree does not hold |
 | Health states, signal formats, metric names, redaction, exporters | `docs/observability.md` |
 | Release, signing, or rollout mechanics | `docs/releases.md` |
-| A `package.json` script, its behaviour, or its cost | the README script list and `.claude/skills/verify/SKILL.md` |
+| A `package.json` script, its behaviour, or its cost | `.claude/skills/verify/references/gates.md` |
 
 Dated records, open items and unbuilt designs are not kept in this repository. Reference
 docs under `docs/` stay undated, hold no results, and never mention or link such a record;
 `check:docs` refuses a bare date there.
+
+## A new model
+
+The instructions are written against what a model gets wrong, so a new one makes some of them
+dead weight and others wrong. When the owner asks for the audit:
+
+1. Collect: `/doctor`, `/skill-doctor`, `/context`, and `/claude-api prompt-audit` over
+   `AGENTS.md`, `CLAUDE.md`, `.claude/rules` and `.claude/skills`. Read Anthropic's current page
+   on prompting that model and the Claude Code pages on memory, skills and hooks.
+2. Fix first what the repository contradicts: a path, a command, a gate or a hook's behaviour
+   the text describes wrongly, and two files that disagree (the newer decision wins).
+3. Then what the model no longer needs: emphasis, rituals, a rule the code or a gate already
+   enforces. Keep the reason behind each rule, the safety and approval gates, and any fact the
+   code cannot tell. Length alone removes nothing: split by path or into a skill's `references/`.
+4. Add the model to `AUDITED_MODELS` in `scripts/agent-hooks/session-start.ts` and say which
+   edits are unmeasured: an audit reads instructions, it does not show what a change does.
 
 Two failure modes. Do not rewrite prose your change did not invalidate; an unrelated doc
 edit is scope creep. And do not paper over a contradiction between a doc and the code:

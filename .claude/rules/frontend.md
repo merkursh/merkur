@@ -32,10 +32,10 @@ everything latency-sensitive. Browser hot-path modules (the list in
   security and UX implications; exercise them with browser flows when changed.
 - Preserve current UnoCSS/Vite/Solid conventions unless the task is explicitly a larger UI
   change.
-- Gate: `bun run test:web`, which runs the suite on Solid's client build with its
-  development diagnostics (a plain `bun test` resolves the server build, and
-  `src/solid-build.test.ts` fails there); worker, prediction, display, or render-path changes
-  also need `test:e2e:latency`.
+- Run tests with `bun run test:web`, which takes Solid's client build with its development
+  diagnostics (a plain `bun test` resolves the server build, and `src/solid-build.test.ts`
+  fails there). CI's `test:e2e:transport` shards prove a worker, prediction, display or
+  render-path change; `test:e2e:latency` is the one spec to run when the owner asks.
 
 ## UI contract
 

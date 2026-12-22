@@ -515,7 +515,7 @@ export const GENERATED_BLOCKS: readonly GeneratedBlock[] = [
     render: renderCurrentE2eBlock,
   },
   {
-    file: '.claude/skills/verify/SKILL.md',
+    file: '.claude/skills/verify/references/gate-rules.md',
     name: GATE_BLOCK_NAME,
     label: 'verify skill gate table',
     render: () => renderGateRulesTable(RULES),

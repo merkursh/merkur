@@ -35,7 +35,7 @@
       "Read(./target/**)",
       "Read(./**/target/**)",
       "Read(./dist/**)",
-      "Read(./**/dist/**)",
+      "Read(./apps/*/dist/**)",
       "Read(./playwright-report/**)",
       "Read(./**/*.tar.gz)",
       "Read(./merkur-release.*)",
@@ -47,6 +47,14 @@
       "Read(./**/.env)",
       "Read(./**/.env.local)"
     ]
+  },
+  "skillOverrides": {
+    "animate": "name-only",
+    "animation-performance": "name-only",
+    "apple-design": "name-only",
+    "break-ui": "name-only",
+    "polish-pass": "name-only",
+    "review-animations": "name-only"
   },
   "worktree": {
     "symlinkDirectories": ["node_modules"]

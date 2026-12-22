@@ -82,6 +82,7 @@ function input(toolName: string, toolInput: Record<string, unknown>): HookInput 
     sessionId: 's',
     cwd: '/repo',
     hookEventName: 'PostToolUse',
+    model: '',
     toolName,
     toolInput,
     raw: {},

@@ -20,6 +20,8 @@ export interface HookInput {
   readonly sessionId: string;
   readonly cwd: string;
   readonly hookEventName: string;
+  /** The session's model id, empty when the harness does not send one. */
+  readonly model: string;
   readonly toolName: string;
   readonly toolInput: Readonly<Record<string, unknown>>;
   /** The whole payload, for event-specific fields (`prompt`, `stop_hook_active`, …). */
@@ -72,6 +74,7 @@ export function parseHookInput(text: string): HookInput | null {
     sessionId: stringField(parsed, 'session_id'),
     cwd: stringField(parsed, 'cwd') || process.cwd(),
     hookEventName: stringField(parsed, 'hook_event_name'),
+    model: stringField(parsed, 'model'),
     toolName: stringField(parsed, 'tool_name'),
     toolInput: isRecord(toolInput) ? toolInput : {},
     raw: parsed,

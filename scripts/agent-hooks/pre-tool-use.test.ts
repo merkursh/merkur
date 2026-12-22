@@ -21,6 +21,7 @@ function bash(command: string): HookInput {
     sessionId: 's',
     cwd: ROOT,
     hookEventName: 'PreToolUse',
+    model: '',
     toolName: 'Bash',
     toolInput: { command },
     raw: {},
