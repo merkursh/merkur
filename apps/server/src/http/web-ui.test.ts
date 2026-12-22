@@ -52,6 +52,24 @@ describe('web ui brotli assets', () => {
   test('falls back to the source file when br is disabled by quality', () => {
     expectSourceFallbackForAcceptEncoding('gzip, br;q=0');
   });
+
+  test('answers a range from the source file, whatever the client accepts', async () => {
+    const sourceFile = writeTempAsset('model.bin', '0123456789');
+    writeFileSync(`${sourceFile}.br`, 'compressed');
+    using server = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch: (request) => serveStaticAsset(request, sourceFile, NO_POLICY),
+    });
+
+    const response = await fetch(new URL('/models/model.bin', server.url), {
+      headers: { 'accept-encoding': 'br', range: 'bytes=4-' },
+    });
+
+    expect(response.status).toBe(206);
+    expect(response.headers.get('content-encoding')).toBeNull();
+    expect(await response.text()).toBe('456789');
+  });
 });
 
 function expectSourceFallbackForAcceptEncoding(acceptEncoding: string): void {

@@ -5130,6 +5130,7 @@ MODULES = {
             "//packages/quicksilver:src/tokens.ts.module",
             "//packages/whisper-wasm:src/model.ts.module",
             ":package.json.module",
+            ":src/components/ChoiceTile.tsx.module",
             ":src/components/MessageSlot.tsx.module",
             ":src/components/Sheet.tsx.module",
             ":src/lib/aria.ts.module",
@@ -6317,9 +6318,9 @@ MODULES = {
             ":tsconfig.json.module",
         ],
         "src/voice-model-worker.ts": [
-            "//apps/web:node_modules/@noble/hashes",
             "//packages/whisper-wasm:src/model.ts.module",
             ":package.json.module",
+            ":src/voice/voice-model-download.ts.module",
             ":src/voice/voice-model-protocol.ts.module",
             ":tsconfig.json.module",
         ],
@@ -6423,6 +6424,16 @@ MODULES = {
         "src/voice/voice-model-client.ts": [
             ":package.json.module",
             ":src/voice-model-worker.ts.module",
+            ":tsconfig.json.module",
+        ],
+        "src/voice/voice-model-download.test.ts": [
+            ":package.json.module",
+            ":src/voice/voice-model-download.ts.module",
+            ":tsconfig.json.module",
+        ],
+        "src/voice/voice-model-download.ts": [
+            "//apps/web:node_modules/@noble/hashes",
+            ":package.json.module",
             ":tsconfig.json.module",
         ],
         "src/voice/voice-model-protocol.ts": [
@@ -6929,6 +6940,8 @@ MODULES = {
             ":src/voice/voice-dictation.test.ts.module",
             ":src/voice/voice-dictation.ts.module",
             ":src/voice/voice-model-client.ts.module",
+            ":src/voice/voice-model-download.test.ts.module",
+            ":src/voice/voice-model-download.ts.module",
             ":src/voice/voice-model-protocol.ts.module",
             ":src/voice/voice-text.test.ts.module",
             ":src/voice/voice-text.ts.module",
@@ -11739,6 +11752,8 @@ TYPE_INPUTS = {
             "src/voice/voice-dictation.test.ts",
             "src/voice/voice-dictation.ts",
             "src/voice/voice-model-client.ts",
+            "src/voice/voice-model-download.test.ts",
+            "src/voice/voice-model-download.ts",
             "src/voice/voice-model-protocol.ts",
             "src/voice/voice-text.test.ts",
             "src/voice/voice-text.ts",

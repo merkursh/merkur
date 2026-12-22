@@ -15,11 +15,13 @@ import type {
 
 type ModelInstallResult =
   | { readonly ok: true }
-  | { readonly ok: false; readonly reason: ModelFailure };
+  | { readonly ok: false; readonly reason: ModelFailure | 'stopped' };
 
+/** `stopped`, when it resolves, asks the worker to end an install. */
 function run(
   command: MainToModelWorker,
   onProgress?: (received: number, total: number) => void,
+  stopped?: Promise<void>,
 ): Promise<ModelWorkerToMain> {
   const worker = new Worker(new URL('../voice-model-worker.ts', import.meta.url), {
     type: 'module',
@@ -40,10 +42,11 @@ function run(
       resolve({ kind: 'failed', reason: 'storage' });
     };
     worker.postMessage(command);
+    void stopped?.then(() => worker.postMessage({ kind: 'stop' } satisfies MainToModelWorker));
   });
 }
 
-const NOTHING_INSTALLED: VoiceModelStatus = { installed: null, gpu: false };
+const NOTHING_INSTALLED: VoiceModelStatus = { installed: null, part: null, gpu: false };
 
 /** The tier on this device, and whether its browser runs the GPU tiers. */
 export async function voiceModelStatus(): Promise<VoiceModelStatus> {
@@ -68,6 +71,7 @@ let running: {
   readonly tier: VoiceTier;
   readonly result: Promise<ModelInstallResult>;
   readonly listeners: Set<InstallProgress>;
+  stop(): void;
 } | null = null;
 
 /** The tier being installed now, if any. */
@@ -78,13 +82,19 @@ export function installingVoiceTier(): VoiceTier | null {
 async function install(
   tier: VoiceTier,
   listeners: ReadonlySet<InstallProgress>,
+  stopped: Promise<void>,
 ): Promise<ModelInstallResult> {
   // Without persistence the browser may evict the model under storage pressure,
   // and the next press would offer the download again. Asked for, not required.
   await navigator.storage.persist().catch(() => false);
-  const answer = await run({ kind: 'install', tier }, (received, total) => {
-    for (const listener of listeners) listener(received, total);
-  });
+  const answer = await run(
+    { kind: 'install', tier },
+    (received, total) => {
+      for (const listener of listeners) listener(received, total);
+    },
+    stopped,
+  );
+  if (answer.kind === 'stopped') return { ok: false, reason: 'stopped' };
   if (answer.kind === 'installed') return { ok: true };
   return { ok: false, reason: answer.kind === 'failed' ? answer.reason : 'storage' };
 }
@@ -95,8 +105,9 @@ export function installVoiceModel(
 ): Promise<ModelInstallResult> {
   if (running === null || running.tier !== tier) {
     const listeners = new Set<InstallProgress>();
-    const result = install(tier, listeners);
-    const current = { tier, result, listeners };
+    const { promise: stopped, resolve: stop } = Promise.withResolvers<void>();
+    const result = install(tier, listeners, stopped);
+    const current = { tier, result, listeners, stop };
     running = current;
     const settle = (): void => {
       if (running === current) running = null;
@@ -110,6 +121,11 @@ export function installVoiceModel(
   };
   result.then(leave, leave);
   return result;
+}
+
+/** Ends the running install where it is; what arrived stays for the next one to continue. */
+export function stopVoiceModelInstall(): void {
+  running?.stop();
 }
 
 /** Whether every tier's models are gone from this device. */

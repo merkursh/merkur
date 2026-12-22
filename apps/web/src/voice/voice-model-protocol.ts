@@ -14,11 +14,21 @@ export type MainToModelWorker =
   | { readonly kind: 'status' }
   /** Install one tier's set; the set installed before stays until this one is verified. */
   | { readonly kind: 'install'; readonly tier: VoiceTier }
+  /** End the install that is running or waiting; it answers once it let go of its file. */
+  | { readonly kind: 'stop' }
   | { readonly kind: 'remove' };
+
+/** What an unfinished download left: the bytes of `tier`'s recogniser already here. */
+export interface VoiceModelPart {
+  readonly tier: VoiceTier;
+  readonly received: number;
+}
 
 /** What this device has: the installed tier, and whether it can run the GPU tiers. */
 export interface VoiceModelStatus {
   readonly installed: VoiceTier | null;
+  /** A download that has not finished, or one still running; an install continues it. */
+  readonly part: VoiceModelPart | null;
   /** A WebGPU adapter with `shader-f16`, which ggml's WebGPU backend requires, in a worker. */
   readonly gpu: boolean;
 }
@@ -28,6 +38,8 @@ export type ModelWorkerToMain =
   /** Whole per-mille steps only, so a download of any size posts at most a thousand. */
   | { readonly kind: 'progress'; readonly received: number; readonly total: number }
   | { readonly kind: 'installed' }
+  /** Ended as asked; what arrived stays for the next install to continue. */
+  | { readonly kind: 'stopped' }
   | { readonly kind: 'removed' }
   | { readonly kind: 'failed'; readonly reason: ModelFailure };
 

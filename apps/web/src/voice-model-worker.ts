@@ -7,11 +7,12 @@
  * which does, is served `connect-src 'none'` and only reads the verified files.
  *
  * Each file streams to a sync access handle as it arrives and is hashed
- * incrementally, so a download never holds a model in memory. A tier's set is
- * installed only once every length and SHA-256 matches its pin, which is
- * recorded by one marker file beside them; the marker is what "installed"
- * means, and its name carries every digest, so a build that changes any model
- * installs afresh. One tier is installed at a time.
+ * incrementally, so a download never holds a model in memory, and one that was
+ * interrupted continues from what its file holds (`voice-model-download.ts`).
+ * A tier's set is installed only once every length and SHA-256 matches its
+ * pin, which is recorded by one marker file beside them; the marker is what
+ * "installed" means, and its name carries every digest, so a build that
+ * changes any model installs afresh. One tier is installed at a time.
  */
 
 import {
@@ -23,13 +24,12 @@ import {
   voiceModelSet,
   voiceModelSetBytes,
 } from '@merkur/whisper-wasm/model';
-import { sha256 } from '@noble/hashes/sha2.js';
-import { bytesToHex } from '@noble/hashes/utils.js';
+import { downloadModel, InstallError } from './voice/voice-model-download';
 import {
   type MainToModelWorker,
-  type ModelFailure,
   type ModelWorkerToMain,
   VOICE_MODEL_LOCK,
+  type VoiceModelPart,
   type VoiceModelStatus,
 } from './voice/voice-model-protocol';
 
@@ -38,12 +38,6 @@ function marker(tier: VoiceTier): string {
   return `whisper-${voiceModelSet(tier)
     .map((model) => model.sha256.slice(0, 8))
     .join('-')}.verified`;
-}
-
-class InstallError extends Error {
-  constructor(readonly reason: ModelFailure) {
-    super(reason);
-  }
 }
 
 function post(message: ModelWorkerToMain): void {
@@ -59,17 +53,22 @@ async function exists(directory: FileSystemDirectoryHandle, name: string): Promi
   }
 }
 
-/** The tier whose marker and every file are present; an install leaves at most one. */
-async function installedTier(): Promise<VoiceTier | null> {
-  let root: FileSystemDirectoryHandle;
+/**
+ * Where the models live, or null with no origin storage at all (Gecko's
+ * private windows refuse OPFS with a SecurityError): nothing can be installed
+ * there, and an install says why.
+ */
+async function modelStorage(): Promise<FileSystemDirectoryHandle | null> {
   try {
-    root = await navigator.storage.getDirectory();
+    return await navigator.storage.getDirectory();
   } catch (error) {
-    // No origin storage at all (Gecko's private windows refuse OPFS with a
-    // SecurityError): nothing can be installed here, and an install says why.
     if (error instanceof DOMException && error.name === 'SecurityError') return null;
     throw error;
   }
+}
+
+/** The tier whose marker and every file are present; an install leaves at most one. */
+async function installedTier(root: FileSystemDirectoryHandle): Promise<VoiceTier | null> {
   for (const tier of VOICE_TIERS) {
     if (!(await exists(root, marker(tier)))) continue;
     let complete = true;
@@ -93,21 +92,45 @@ async function gpuAvailable(): Promise<boolean> {
   );
 }
 
+/**
+ * The tier an unfinished download left part of, and how much of its recogniser
+ * is here; an install leaves at most one.
+ */
+async function partialTier(
+  root: FileSystemDirectoryHandle,
+  installed: VoiceTier | null,
+): Promise<VoiceModelPart | null> {
+  for (const tier of VOICE_TIERS) {
+    if (tier === installed) continue;
+    const received = await root
+      .getFileHandle(VOICE_RECOGNISERS[tier].file)
+      .then((handle) => handle.getFile())
+      .then(
+        (file) => file.size,
+        () => 0,
+      );
+    if (received > 0) return { tier, received };
+  }
+  return null;
+}
+
 async function status(): Promise<VoiceModelStatus> {
-  const [installed, gpu] = await Promise.all([installedTier(), gpuAvailable()]);
-  return { installed, gpu };
+  const [root, gpu] = await Promise.all([modelStorage(), gpuAvailable()]);
+  if (root === null) return { installed: null, part: null, gpu };
+  const installed = await installedTier(root);
+  return { installed, part: await partialTier(root, installed), gpu };
 }
 
 /**
- * Every voice model file but `keep`'s set and marker. Markers go first, so no
- * set reads as installed while its files go.
+ * Every voice model file but the sets and markers of `keep`. Markers go first,
+ * so no set reads as installed while its files go.
  */
 async function removeExcept(
   root: FileSystemDirectoryHandle,
-  keep: VoiceTier | null,
+  keep: readonly VoiceTier[],
 ): Promise<void> {
   const kept = new Set(
-    keep === null ? [] : [marker(keep), ...voiceModelSet(keep).map((model) => model.file)],
+    keep.flatMap((tier) => [marker(tier), ...voiceModelSet(tier).map((model) => model.file)]),
   );
   const markers: string[] = [];
   const files: string[] = [];
@@ -118,9 +141,12 @@ async function removeExcept(
   for (const name of [...markers, ...files]) await root.removeEntry(name);
 }
 
+/** Aborted by a stop. A worker runs one command, so it is never needed again after. */
+const stopping = new AbortController();
+
 /**
- * Streams one model into OPFS and verifies it. `before` is what the earlier
- * models of the set already received, so progress runs over the whole set.
+ * Brings one model into OPFS, verified. `before` is what the earlier models of
+ * the set already received, so progress runs over the whole set.
  */
 async function installModel(
   root: FileSystemDirectoryHandle,
@@ -128,67 +154,50 @@ async function installModel(
   before: number,
   total: number,
 ): Promise<void> {
-  // OPFS is the model's only cache: the HTTP cache would hold a second copy of
-  // it, and could serve a damaged one again to every retry.
-  const response = await fetch(voiceModelPath(model), { cache: 'no-store' }).catch(() => {
-    throw new InstallError('network');
-  });
-  const body = response.body;
-  if (!response.ok || body === null) throw new InstallError('network');
-
   const file = await root.getFileHandle(model.file, { create: true });
   const access = await file.createSyncAccessHandle().catch(() => {
     throw new InstallError('storage');
   });
-  const hash = sha256.create();
-  let received = 0;
   let reportedPermille = -1;
+  // OPFS is the model's only cache: the HTTP cache would hold a second copy of
+  // it, and could serve a damaged one again to every retry.
+  const request = (from: number): Promise<Response> =>
+    fetch(voiceModelPath(model), {
+      cache: 'no-store',
+      signal: stopping.signal,
+      headers: from === 0 ? {} : { range: `bytes=${from}-` },
+    });
   try {
-    access.truncate(0);
-    const reader = body.getReader();
-    for (;;) {
-      const chunk = await reader.read().catch(() => {
-        throw new InstallError('network');
-      });
-      if (chunk.done) break;
-      if (received + chunk.value.length > model.bytes) throw new InstallError('integrity');
-      hash.update(chunk.value);
-      if (access.write(chunk.value, { at: received }) !== chunk.value.length) {
-        throw new InstallError('storage');
-      }
-      received += chunk.value.length;
+    await downloadModel(model, access, request, (received) => {
       const permille = Math.floor(((before + received) * 1000) / total);
-      if (permille !== reportedPermille) {
-        reportedPermille = permille;
-        post({ kind: 'progress', received: before + received, total });
-      }
-    }
-    access.flush();
+      if (permille === reportedPermille) return;
+      reportedPermille = permille;
+      post({ kind: 'progress', received: before + received, total });
+    });
   } finally {
     access.close();
-  }
-  if (received !== model.bytes || bytesToHex(hash.digest()) !== model.sha256) {
-    await root.removeEntry(model.file);
-    throw new InstallError('integrity');
   }
 }
 
 /**
- * Installs `tier`'s set beside the one installed now, which keeps working until
- * the new set is verified: its marker is written, and only then is the old set
+ * Installs `tier`'s set, unless it is the one here, beside the one installed
+ * now, which keeps working until the new set is verified: its marker is written, and only then is the old set
  * removed. A file the installed set already verified (the speech gate) is kept,
- * and counts as received. A failed install removes what it wrote.
+ * and counts as received. An install the network failed, or one that was
+ * stopped, leaves what arrived for the next one to continue; any other failure
+ * removes what it wrote.
  */
 async function install(tier: VoiceTier): Promise<void> {
   if (VOICE_RECOGNISERS[tier].backend === 'gpu' && !(await gpuAvailable())) {
     throw new InstallError('gpu');
   }
   const root = await navigator.storage.getDirectory();
-  const current = await installedTier();
+  const current = await installedTier(root);
+  if (current === tier) return;
   const verified = new Set(
     current === null ? [] : voiceModelSet(current).map((model) => model.file),
   );
-  await removeExcept(root, current);
+  await removeExcept(root, current === null ? [tier] : [current, tier]);
   const total = voiceModelSetBytes(tier);
   let before = 0;
   try {
@@ -197,31 +206,38 @@ async function install(tier: VoiceTier): Promise<void> {
       before += model.bytes;
     }
   } catch (error) {
-    await removeExcept(root, current);
+    if (!(error instanceof InstallError) || error.reason !== 'network') {
+      await removeExcept(root, current === null ? [] : [current]);
+    }
     throw error;
   }
   await root.getFileHandle(marker(tier), { create: true });
-  await removeExcept(root, tier);
+  await removeExcept(root, [tier]);
 }
 
 /**
  * Every command is answered, however it ends: the main thread waits for the
  * answer, and a rejection in a worker reaches no handler there.
  */
-async function answer(command: MainToModelWorker): Promise<ModelWorkerToMain> {
+async function answer(
+  command: Exclude<MainToModelWorker, { kind: 'stop' }>,
+): Promise<ModelWorkerToMain> {
   try {
     // The marker is written last and removed first, so a status needs no lock: a
     // set being installed or removed reads as not installed.
     if (command.kind === 'status') return { kind: 'status', status: await status() };
-    return await navigator.locks.request(VOICE_MODEL_LOCK, async (): Promise<ModelWorkerToMain> => {
+    // A stop also gives up the wait for the lock.
+    const wait = { signal: stopping.signal };
+    return await navigator.locks.request(VOICE_MODEL_LOCK, wait, async () => {
       if (command.kind === 'remove') {
-        await removeExcept(await navigator.storage.getDirectory(), null);
+        await removeExcept(await navigator.storage.getDirectory(), []);
         return { kind: 'removed' };
       }
-      if ((await installedTier()) !== command.tier) await install(command.tier);
+      await install(command.tier);
       return { kind: 'installed' };
     });
   } catch (error) {
+    if (stopping.signal.aborted) return { kind: 'stopped' };
     return { kind: 'failed', reason: error instanceof InstallError ? error.reason : 'storage' };
   }
 }
@@ -232,6 +248,10 @@ let busy: Promise<void> = Promise.resolve();
 // codeql[js/missing-origin-check]
 self.onmessage = (event: MessageEvent<MainToModelWorker>): void => {
   const command = event.data;
+  if (command.kind === 'stop') {
+    stopping.abort();
+    return;
+  }
   // One operation at a time, in the order asked.
   busy = busy.then(async () => post(await answer(command)));
 };

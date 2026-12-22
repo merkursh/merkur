@@ -13,6 +13,7 @@ const ACCEPT_ENCODING_HEADER = 'accept-encoding';
 const CACHE_CONTROL_HEADER = 'cache-control';
 const CONTENT_ENCODING_HEADER = 'content-encoding';
 const CONTENT_TYPE_HEADER = 'content-type';
+const RANGE_HEADER = 'range';
 const VARY_HEADER = 'vary';
 const ACCEPT_ENCODING_VARY = 'Accept-Encoding';
 const BROTLI_ENCODING = 'br';
@@ -178,7 +179,12 @@ function serveWebFile(
 ): Response {
   const source = Bun.file(sourceFile);
   const brotliFile = getBrotliFile(sourceFile);
-  const serveBrotli = requestAcceptsEncoding(request, BROTLI_ENCODING) && existsSync(brotliFile);
+  // A range is of the file's own bytes: a voice model's download continues from
+  // the bytes it has (`voice-model-download.ts`), which the encoded twin's are not.
+  const serveBrotli =
+    !request.headers.has(RANGE_HEADER) &&
+    requestAcceptsEncoding(request, BROTLI_ENCODING) &&
+    existsSync(brotliFile);
   const requestPath = new URL(request.url).pathname;
   const headers: Record<string, string> = {
     [CONTENT_TYPE_HEADER]: contentTypeOverride ?? (source.type || OCTET_STREAM_CONTENT_TYPE),

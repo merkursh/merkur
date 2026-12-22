@@ -78,6 +78,8 @@ export interface Dictation {
   cancel(): void;
   dismissOffer(): void;
   dismissFailure(): void;
+  /** Answers a failure with the download offer: the models here cannot be used. */
+  offerReplacement(): void;
   destroy(): void;
 }
 
@@ -258,6 +260,10 @@ export function createDictation(
 
     dismissFailure() {
       update({ failure: null });
+    },
+
+    offerReplacement() {
+      update({ failure: null, offerModel: true });
     },
 
     destroy() {

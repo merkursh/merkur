@@ -252,25 +252,38 @@ release build sets. It verifies each file's SHA-256 and emits it as `/models/<fi
 server streams the same files. CI fetches the pins through its remote downloader. The server
 serves `/models/` immutable. The repository never holds the binaries.
 
-On the device, the first press with no models opens a sheet offering Medium, the most accurate
-size every browser runs; its button is the progress bar while it runs. The download worker
-(`voice-model-worker.ts`) streams each file of the tier's set (its recogniser and the speech
-gate) into OPFS through a sync access handle while hashing it, and writes one `.verified`
-marker, named for the tier and the set's digests, only when every length and SHA-256 matches;
-the marker is what "installed" means, and one tier is installed at a time. A file of the set
-already verified (the speech gate, when changing size) is kept, not fetched again.
+On the device, the first press with no models opens a sheet with the three sizes and what each
+downloads. Medium, the most accurate size every browser runs, is chosen until the user picks;
+the button names the megabytes, and while the download runs it is the progress bar and stops it.
+The download worker (`voice-model-worker.ts`) streams each file of the tier's set (its recogniser
+and the speech gate) into OPFS through a sync access handle while hashing it, and writes one
+`.verified` marker, named for the tier and the set's digests, only when every length and SHA-256
+matches; the marker is what "installed" means, and one tier is installed at a time. A file of
+the set already verified (the speech gate, when changing size) is kept, not fetched again.
 `navigator.storage.persist()` is requested. The models bypass the service worker and are not in
 the shell precache: OPFS is their only cache.
 
-Keyboard settings' voice model row names the installed size, removes it, and offers Small,
-Medium and Large with each download's size, the row's line counting the megabytes as they
-arrive. Choosing a size downloads it beside the one installed, which keeps working until the
-new set is verified and its marker written; then the old set is removed. Large runs on the GPU
-module, so it needs a WebGPU adapter with `shader-f16`, which ggml's WebGPU backend requires;
-where the browser gives none, Large stays focusable and unavailable, the reason under it, and
-the download worker refuses it too (`gpu`). An install asked for while one
-runs, from the sheet or the row, joins it when it is the same size (`installVoiceModel`), so a
-set is fetched once.
+A download that stops continues (`voice-model-download.ts`). When a response ends early, the
+worker asks for the rest from the byte it holds, for as long as each response brings something;
+one that brings nothing, or a stop, ends the attempt and keeps what arrived. The next attempt, in
+this page or a later one, hashes the bytes held and asks for the rest, and the sheet and the row
+say how much is here. A set that fails its checksum, or does not fit, is removed. The server
+answers a whole request from the model's Brotli twin and a `Range` from the file itself, whose
+bytes the range counts.
+
+Keyboard settings' voice model row names the installed size or the part an unfinished download
+left, removes either, and offers Small, Medium and Large with each download's size, the row's
+line counting the megabytes as they arrive and Remove turned to Stop. Choosing a size downloads
+it beside the one installed, which keeps working until the new set is verified and its marker
+written; then the old set is removed. Large runs on the GPU module, so it needs a WebGPU adapter
+with `shader-f16`, which ggml's WebGPU backend requires; where the browser gives none, Large
+stays focusable and unavailable, with the reason, and the download worker refuses it too
+(`gpu`). An install asked for while one runs, from the sheet or the row, joins it when it is the
+same size (`installVoiceModel`), so a set is fetched once.
+
+An installed model that will not load is replaced from the sheet that says so: it is removed and
+the sizes are offered. Where the browser no longer gives Large its GPU, the sheet offers the
+sizes and the installed set stays until another is verified.
 
 ## On Device, Enforced
 

@@ -158,6 +158,13 @@ describe('dictation gesture', () => {
     expect(h.view().offerModel).toBe(false);
   });
 
+  test('a model that failed gives way to the offer of another, and nothing records', () => {
+    const h = harness('failed');
+    h.dictation.offerReplacement();
+    expect(h.view()).toMatchObject({ failure: null, offerModel: true });
+    expect(h.calls).toEqual([]);
+  });
+
   test('a cancelled latch ends, and the next hold records afresh', () => {
     const h = harness();
     h.dictation.press(FINGER);

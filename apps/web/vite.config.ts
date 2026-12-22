@@ -157,10 +157,17 @@ function voiceModel(): Plugin {
           next(error);
           return;
         }
+        // A continued download asks for the rest: `bytes=<from>-`, its only form.
+        const range = /^bytes=(\d+)-$/.exec(request.headers.range ?? '')?.[1];
+        const from = range === undefined ? 0 : Number(range);
+        if (range !== undefined) {
+          response.statusCode = 206;
+          response.setHeader('Content-Range', `bytes ${from}-${model.bytes - 1}/${model.bytes}`);
+        }
         response.setHeader('Content-Type', 'application/octet-stream');
-        response.setHeader('Content-Length', String(model.bytes));
+        response.setHeader('Content-Length', String(model.bytes - from));
         response.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
-        createReadStream(file).pipe(response);
+        createReadStream(file, { start: from }).pipe(response);
       });
     },
     // Worker bundles take `worker.plugins`, not these, so this emits once.
