@@ -57,10 +57,12 @@ async function flush(): Promise<void> {
 
 function deferred<T>() {
   let resolve: (value: T) => void = () => {};
-  const promise = new Promise<T>((settle) => {
+  let reject: (reason: Error) => void = () => {};
+  const promise = new Promise<T>((settle, refuse) => {
     resolve = settle;
+    reject = refuse;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
 }
 
 interface HarnessOptions {
@@ -227,6 +229,7 @@ describe('voice controller', () => {
     const h = harness({ installed: 'large' });
     h.controller.attach();
     await flush();
+    h.controller.begin();
     h.workers.at(-1)?.emit({ kind: 'failed', reason: 'gpu' });
     expect(h.failures).toEqual(['gpu']);
     expect(h.controller.phase()).toBe('failed');
@@ -510,11 +513,36 @@ describe('voice controller', () => {
     expect(h.controller.phase()).toBe('loading');
   });
 
-  test('a module that will not compile is a model failure', async () => {
-    const h = harness({ compile: () => Promise.reject(new Error('offline')) });
+  test('a module that will not compile fails silently until a press asks for it', async () => {
+    const compile = deferred<WebAssembly.Module>();
+    let attempts = 0;
+    const h = harness({
+      compile: () => {
+        attempts += 1;
+        return attempts === 1 ? Promise.reject(new Error('offline')) : compile.promise;
+      },
+    });
     h.controller.attach();
     await flush();
+    expect(h.failures).toEqual([]);
+    expect(h.controller.phase()).toBe('failed');
+    h.controller.refreshModel();
+    await flush();
+    h.controller.begin();
+    compile.reject(new Error('offline'));
+    await flush();
     expect(h.failures).toEqual(['model']);
+    expect(h.controller.phase()).toBe('failed');
+  });
+
+  test('a worker that fails as the keyboard is shown again reports nothing unasked', async () => {
+    const h = harness();
+    await attachedAndReady(h);
+    h.controller.detach();
+    h.controller.attach();
+    await flush();
+    h.workers.at(-1)?.emit({ kind: 'failed', reason: 'model' });
+    expect(h.failures).toEqual([]);
     expect(h.controller.phase()).toBe('failed');
   });
 

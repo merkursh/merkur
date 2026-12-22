@@ -59,7 +59,9 @@ of each other, from drawing as a wall of equal bars.
 A press before the device has answered whether the models are installed (`checking`) waits
 for the answer with the finger down: models found, it records, latching if the tap already
 ended; none, it offers the download. After the worker fails (`failed`), a press starts it
-again rather than offering a download. A microphone that ends mid-utterance (unplugged,
+again rather than offering a download. The worker starts whenever the keyboard shows, so its
+failure opens the explaining sheet only when it ends an utterance; otherwise it is silent until
+a press starts the worker again. A microphone that ends mid-utterance (unplugged,
 revoked, taken by a call) cancels it and says so; after a commit the rest is already in the
 channel and the final arrives.
 
@@ -276,7 +278,7 @@ set is fetched once.
 | --- | --- |
 | No platform or remote recognizer | The Web Speech API is never used; neither the server nor the daemon recognises speech. With no model the key offers the download and nothing else. |
 | The realms holding audio cannot connect | The voice worker and both whisper modules, CPU and GPU, each of which its pthread workers load, are served with `connect-src 'none'` (`assetContentSecurityPolicies` in `apps/server/src/http/web-ui.ts`; the dev server sends the same `connect-src`). The voice worker's `worker-src` names only the build's two whisper modules, and a pthread's names nothing, so neither can start a realm with a wider policy. WebGPU reaches the device, not the network. The AudioWorklet scope has no network API. |
-| The download never sees audio | The model is fetched by its own worker under the document's `connect-src 'self'`, past the HTTP cache (OPFS is its only copy); the voice worker only opens the verified file. Installing and removing hold the `merkur-voice-models` Web Lock exclusively and a load holds it shared, so no tab reads a set another is rewriting. |
+| The download never sees audio | The model is fetched by its own worker under the document's `connect-src 'self'`, past the HTTP cache (OPFS is its only copy); the voice worker only opens the verified file. Installing, removing and loading each hold the `merkur-voice-models` Web Lock exclusively, so no tab reads a set another is rewriting and no load meets a file another still has open. |
 | Nothing about content is reported | No audio, transcript or prompt text reaches telemetry or logs, and none of it reaches the server. A committed transcript reaches the daemon as terminal input, the same `TEXT` or `PASTE` record typing or a paste produces. |
 | Microphone scoped to the app | `Permissions-Policy: microphone=(self)`. |
 

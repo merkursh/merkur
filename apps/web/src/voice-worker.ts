@@ -86,12 +86,13 @@ async function openModel(
 }
 
 /**
- * Shared with every other load, exclusive with an install or a removal (in any
- * tab): OPFS refuses to remove a file an open sync access handle holds, and a
- * load must never read a file an install is rewriting.
+ * One load at a time, in any tab: a sync access handle is exclusive, so a load
+ * that opened a model another load still holds would be refused. The load of a
+ * worker just terminated counts: the keyboard shown again starts the next one
+ * before the browser has let go of the last one's handle.
  */
 async function loadModels(runtime: WhisperRuntime, recogniser: VoiceRecogniser): Promise<void> {
-  await navigator.locks.request(VOICE_MODEL_LOCK, { mode: 'shared' }, async () => {
+  await navigator.locks.request(VOICE_MODEL_LOCK, async () => {
     const root = await navigator.storage.getDirectory();
     await openModel(root, recogniser, (source) =>
       runtime.load(source, { useGpu: recogniser.backend === 'gpu' }),

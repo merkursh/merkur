@@ -126,6 +126,7 @@ export interface VoiceControllerOptions<Stream extends MicrophoneStream = MediaS
    * the second starts with the space that joins it to the first.
    */
   onInsert(text: string, mode: DictationMode): void;
+  /** An utterance was lost, and why; a failure with none running is only a phase. */
   onFailure(failure: VoiceFailure): void;
   /** The daemon's terminal mode bits, read when an utterance opens. */
   terminalMode(): number;
@@ -328,13 +329,19 @@ export function createVoiceController<Stream extends MicrophoneStream>(
     workerReady = false;
   }
 
-  /** The worker is gone: whatever was being said is discarded, and a press starts it again. */
+  /**
+   * The worker is gone: whatever was being said is discarded, and a press
+   * starts it again. The reason is reported only to someone dictating: the
+   * worker also starts whenever the keyboard shows, and typing did not ask
+   * for voice input. A later press meets the failure again if it persists.
+   */
   function fail(reason: VoiceFailure): void {
+    const dictating = utterance !== 0;
     stopWorker();
     model = 'failed';
     cancel();
     setPhase('failed');
-    options.onFailure(reason);
+    if (dictating) options.onFailure(reason);
   }
 
   function startWorker(tier: VoiceTier, module: WebAssembly.Module): void {
