@@ -118,7 +118,7 @@
     "simulate:voice-replay": "bun run scripts/run-voice-replay.ts",
     "extract:touch-residuals": "bun run scripts/extract-touch-residuals.ts",
     "extract:contact-paths": "bun run scripts/extract-contact-paths.ts",
-    "build:keyboard-bigram": "bun run scripts/build-keyboard-bigram.ts",
+    "build:keyboard-language-model": "bun run scripts/build-keyboard-language-model.ts",
     "profile:services": "bun run scripts/profile-project.ts --mode=services",
     "profile:full": "bun run scripts/profile-project.ts --mode=full",
     "profile:soak": "bun run scripts/profile-project.ts --mode=soak",

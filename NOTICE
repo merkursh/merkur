@@ -41,6 +41,14 @@ the Silero Team) in ggml-org's conversion for whisper.cpp. Their licenses are
 packages/whisper-wasm/LICENSE-whisper.cpp, LICENSE-dawn, LICENSE-whisper-acft,
 LICENSE-whisper and LICENSE-silero-vad.
 
+The on-screen keyboard's character model,
+apps/web/src/terminal/keyboard-language-model-data.ts, holds character
+statistics of the English messages of OpenAssistant's OASST2 dataset
+(https://huggingface.co/datasets/OpenAssistant/oasst2, Apache-2.0) and of the
+example commands of tldr-pages (https://github.com/tldr-pages/tldr, by the
+tldr-pages team and contributors, CC BY 4.0,
+https://creativecommons.org/licenses/by/4.0/). It contains neither's text.
+
 Rights beyond those the public licenses grant are available only under a
 separate written agreement; see COMMERCIAL-LICENSING.md. These licenses grant
 no right to the Merkur name or logo; see TRADEMARK.md.

@@ -196,7 +196,7 @@ const NO_ORDINAL = -1;
  *
  * The predicate is the key's own `value`, not a new field, and it is the same
  * distinction the language prior already draws: a key that does not produce a
- * single character has no bigram statistics either. One property, two uses, no
+ * single character has no language statistics either. One property, two uses, no
  * layout flag to keep in sync.
  */
 /** The touch model's centre for `key` on one axis, for a trace; NaN with no key. */

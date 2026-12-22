@@ -32,7 +32,7 @@ import {
   createTerminalInputController,
   type TerminalInputController,
 } from '../terminal/input-controller';
-import { recordKeyboardBreak } from '../terminal/keyboard-diagnostics-store';
+import { breakKeyboardLine } from '../terminal/keyboard-line';
 import type { TerminalRingBundle } from '../terminal/ring-bundle';
 import type { TerminalStage, TerminalStatusMode } from '../terminal/status-presentation';
 import { rgbCss, TERMINAL_THEMES } from '../terminal/themes';
@@ -433,15 +433,15 @@ const TerminalPanel: Component<Props> = (props) => {
         // commit, so each ends the line the correction analysis holds.
         onDeleteBackward: () => {
           inputController?.sendVirtualKey(VIRTUAL_KEY_DEFINITIONS.backspace);
-          recordKeyboardBreak();
+          breakKeyboardLine();
         },
         onDeleteForward: () => {
           inputController?.sendVirtualKey(VIRTUAL_KEY_DEFINITIONS.delete);
-          recordKeyboardBreak();
+          breakKeyboardLine();
         },
         onEnter: () => {
           inputController?.sendVirtualKey(VIRTUAL_KEY_DEFINITIONS.enter);
-          recordKeyboardBreak();
+          breakKeyboardLine();
         },
         onPaste: (text) => inputController?.sendPaste(text),
         onFocusChange: (focused) => {
@@ -639,7 +639,7 @@ const TerminalPanel: Component<Props> = (props) => {
       focusTerminal: focus,
       onToggleFocusMode: () => props.onToggleFocusMode(),
       onInputOverflow: () => logger.warn('input_queue_overflow'),
-      onNonKeyboardInput: recordKeyboardBreak,
+      onNonKeyboardInput: breakKeyboardLine,
     });
     inputController = controller;
     controller.attach();

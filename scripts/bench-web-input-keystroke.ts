@@ -13,7 +13,7 @@ import {
   applyKeyboardOffsets,
   recordKeyboardOffsetTouch,
 } from '../apps/web/src/terminal/keyboard-offset-store';
-import { createKeyboardPrior } from '../apps/web/src/terminal/keyboard-prior';
+import { loadKeyboardPrior } from '../apps/web/src/terminal/keyboard-prior';
 import { PREDICTION_MODEL_BASE_READY } from '../apps/web/src/terminal/prediction-admission-model';
 import { CAPTURE_PRINTABLE, PredictionCapture } from '../apps/web/src/terminal/prediction-capture';
 import {
@@ -515,7 +515,7 @@ function createLinkActivityStage(): KeystrokeStage & { dispose(): void } {
 
 // ── Main thread: an on-screen keyboard tap ──────────────────────────────────
 
-function createTouchTapStage(): KeystrokeStage & { dispose(): void } {
+async function createTouchTapStage(): Promise<KeystrokeStage & { dispose(): void }> {
   const window = installListenerWindow();
   const doubles = createMainThreadDoubles();
   const controller = createTerminalInputController({
@@ -536,25 +536,23 @@ function createTouchTapStage(): KeystrokeStage & { dispose(): void } {
     3,
     CUPERTINO_PORTRAIT_PROFILE,
   );
-  const prior = createKeyboardPrior(geometry);
+  const prior = await loadKeyboardPrior();
   let commits = 0;
-  let lastCharacter: string | null = null;
   const engine = createKeyboardEngine({
     geometry,
     profile: CUPERTINO_PORTRAIT_PROFILE,
     touchModel: applyKeyboardOffsets(geometry, createKeyboardSpatialPrior(geometry)),
     onRawCommit(key, _layerId, pointerId, _x, _y, contactAtMs, repeat): void {
-      // VirtualTerminalKeyboard.handleKey: refresh the causal prior, send, then
-      // hand the commit to the correction analysis.
+      // VirtualTerminalKeyboard.handleKey: send, hand the commit to the
+      // correction analysis, then advance the context prior.
       const definition = key.definition;
-      const value = definition.id === 'space' ? ' ' : definition.value;
-      lastCharacter = value !== undefined && value.length === 1 ? value : null;
-      engine.setKeyPrior(prior.forPrevious(lastCharacter));
       const virtual = getVirtualKeyDefinition(definition.id);
       if (virtual === undefined) return;
       commits += 1;
       controller.sendVirtualKey(virtual, contactAtMs, repeat);
       recordKeyboardCommit(definition, pointerId, repeat);
+      prior.type(definition.value ?? '');
+      engine.setKeyPrior(prior.forGeometry(geometry));
     },
     onRawProvisional(key, _layerId, pointerId): void {
       controller.previewVirtualKey(

@@ -132,14 +132,25 @@ Two invariants make it safe on a surface where bytes reach a PTY irrevocably:
   (IUI 2010) show this guarantee needs a truncated-support touch model; a Student-t has
   infinite support, so it is enforced as an explicit short circuit rather than left to the
   score.
-- **Stepping aside.** A key with no language statistics carries `NaN`, and one such
-  candidate disables the prior for that tap. There is no honest probability for Backspace:
-  a high guess lets the prior turn a letter into a destructive key, a low one does the
-  reverse.
+- **Control keys are the touch's alone.** A key with no language statistics carries `NaN`.
+  There is no honest probability for Backspace: a high guess lets the prior turn a letter
+  into a destructive key, a low one does the reverse. So the touch by itself decides whether
+  such a key was pressed, and the prior chooses among the characters only when the touch
+  picked a character.
 
 The prior is indexed by key, so every geometry change clears it: a layer switch, and also a
 resize, rotation or new layout. The DOM adapter's `onGeometryChange` fires after each one,
 and the owner sets a fresh prior there.
+
+Merkur's own prior is `apps/web/src/terminal/keyboard-prior.ts`. Its probabilities come from
+an order-5 character model of chat prompts and shell commands
+(`bun run build:keyboard-language-model`), read over the line as typed: Shift and layer
+switches keep the context, Backspace returns to the one before the erased character, Enter
+starts a line, and input from anywhere else leaves the context unknown. A password or a hash
+is not language, and there a confident model turns right taps into wrong ones, so the prior
+mixes the model with an even spread, weighted by the posterior probability that the model
+is producing this line. The data is a chunk of its own that only a device showing the
+keyboard fetches; until it is in, taps are scored without context.
 
 ## Learned offsets and privacy
 

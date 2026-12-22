@@ -12,6 +12,7 @@ import {
   type KeyboardTouchModel,
   type ResolvedKeyboardGeometry,
 } from '@merkur/keyboard';
+import { createLogger } from '@merkur/logger';
 import type { KeyboardMacro } from '@merkur/shared';
 import '@merkur/keyboard/cupertino.css';
 import { createDomKeyboard, type DomKeyboardController } from '@merkur/keyboard/dom';
@@ -28,17 +29,14 @@ import {
 import { ariaBool } from '../lib/aria';
 import type { TerminalModifierState } from '../lib/key-record';
 import { rovingFocus } from '../lib/roving-focus';
-import {
-  recordKeyboardBreak,
-  recordKeyboardCommit,
-  recordKeyboardTouch,
-} from '../terminal/keyboard-diagnostics-store';
+import { recordKeyboardCommit, recordKeyboardTouch } from '../terminal/keyboard-diagnostics-store';
+import { breakKeyboardLine, subscribeKeyboardLineBreaks } from '../terminal/keyboard-line';
 import {
   applyKeyboardOffsets,
   recordKeyboardOffsetTouch,
   subscribeKeyboardOffsets,
 } from '../terminal/keyboard-offset-store';
-import { createKeyboardPrior, type KeyboardPrior } from '../terminal/keyboard-prior';
+import { type KeyboardPrior, loadKeyboardPrior } from '../terminal/keyboard-prior';
 import {
   getToolbarKeyDefinition,
   getVirtualKeyDefinition,
@@ -52,6 +50,8 @@ import {
   VoiceHoldTranscript,
   VoiceModelSheet,
 } from './VoiceDictationPanel';
+
+const logger = createLogger('virtual-keyboard');
 
 interface Props {
   readonly visible: boolean;
@@ -103,24 +103,14 @@ const VirtualTerminalKeyboard: Component<Props> = (props) => {
   let rootEl!: HTMLDivElement;
   let controller: DomKeyboardController | null = null;
   let mountedLayout: KeyboardLayout = props.layout ?? TERMINAL_US_LAYOUT;
+  /** Null until the language model's chunk is in, and taps are scored without context. */
+  let prior: KeyboardPrior | null = null;
   /**
-   * One prior per geometry, so switching back to a layer reuses its table
-   * instead of rebuilding it inside the layer key's pointer handler.
-   */
-  const priors = new WeakMap<ResolvedKeyboardGeometry, KeyboardPrior>();
-  /**
-   * The personalised model per geometry, for the same reason. Replaced whole
-   * whenever the learned offsets move, which is the only thing that changes one.
+   * The personalised model per geometry, so switching back to a layer reuses it
+   * instead of rebuilding it inside the layer key's pointer handler. Replaced
+   * whole whenever the learned offsets move, the only thing that changes one.
    */
   let personalizedModels = new WeakMap<ResolvedKeyboardGeometry, KeyboardTouchModel>();
-  /**
-   * The last character this keyboard committed, which is all the context a
-   * strictly causal per-tap prior can use. It is deliberately not the terminal's
-   * line buffer: the shell echoes, completes and redraws, and anything the
-   * keyboard did not type itself is not evidence about what the thumb was aiming
-   * at next. Anything non-printable resets it to the start-of-input row.
-   */
-  let lastCharacter: string | null = null;
 
   onSettled(() => {
     const mounted = createDomKeyboard(rootEl, {
@@ -157,9 +147,10 @@ const VirtualTerminalKeyboard: Component<Props> = (props) => {
       },
     });
     controller = mounted;
-    // The first geometry was built inside `createDomKeyboard`, before
-    // `controller` was set, so its prior is set here.
-    refreshPriorForContext();
+    void attachPrior(mounted);
+    const unsubscribeLineBreaks = subscribeKeyboardLineBreaks(() => {
+      if (prior?.forget() === true) refreshPriorForContext();
+    });
     mounted.setVisible(props.visible);
     // A settings-screen reset must reach the live engine now, not on the 25th
     // accepted tap after it; so must corrections a finished line folded in.
@@ -176,9 +167,10 @@ const VirtualTerminalKeyboard: Component<Props> = (props) => {
     return () => {
       document.removeEventListener('visibilitychange', syncVoice);
       unsubscribeOffsets();
+      unsubscribeLineBreaks();
       mounted.destroy();
       if (controller === mounted) controller = null;
-      recordKeyboardBreak();
+      breakKeyboardLine();
     };
   });
 
@@ -187,7 +179,7 @@ const VirtualTerminalKeyboard: Component<Props> = (props) => {
     (visible) => {
       controller?.setVisible(visible);
       // Whatever is typed next arrives some other way, so the line ends here.
-      if (!visible) recordKeyboardBreak();
+      if (!visible) breakKeyboardLine();
       if (visible && document.visibilityState === 'visible') props.dictation.attach();
       else props.dictation.detach();
     },
@@ -241,11 +233,10 @@ const VirtualTerminalKeyboard: Component<Props> = (props) => {
     contactAtMs: number,
     repeat: boolean,
   ): void {
-    refreshPrior(key);
     if (key.action === 'voice') {
       // Dictated text arrives as one insertion, not keystrokes the correction
       // analysis could compare, so the line it holds ends here.
-      recordKeyboardBreak();
+      breakKeyboardLine();
       props.dictation.press(pointerId);
       return;
     }
@@ -272,8 +263,12 @@ const VirtualTerminalKeyboard: Component<Props> = (props) => {
     // them here rather than from touch traces: Backspace activates on press and
     // leaves no trace at all. After the send, so a line's analysis never delays
     // the key that finished it.
-    if (chord) recordKeyboardBreak();
-    else recordKeyboardCommit(key, pointerId, repeat);
+    if (chord) {
+      breakKeyboardLine();
+      return;
+    }
+    recordKeyboardCommit(key, pointerId, repeat);
+    advancePrior(key);
   }
 
   function handleProvisionalKey(
@@ -327,18 +322,29 @@ const VirtualTerminalKeyboard: Component<Props> = (props) => {
     mounted.setTouchModel(personalizedTouchModel);
   }
 
+  async function attachPrior(mounted: DomKeyboardController): Promise<void> {
+    try {
+      const loaded = await loadKeyboardPrior();
+      if (controller !== mounted) return;
+      prior = loaded;
+      refreshPriorForContext();
+    } catch (error) {
+      logger.warn('keyboard_language_model_unavailable', { err: String(error) });
+    }
+  }
+
   /**
-   * Advances the causal context by the key just committed and hands the engine
-   * the prior for the next tap. The prior is rebuilt only when the geometry
-   * changes; per keystroke this refills one preallocated array.
+   * Advances the context by the key just committed and hands the engine the
+   * prior for the next tap. Shift and the layer keys never get here: neither
+   * changes the line, and the punctuation a layer switch reaches is where the
+   * text before it says most.
    */
-  function refreshPrior(key: KeyboardKeyDefinition): void {
-    // Only a single printable character is context. Enter, Backspace, Escape and
-    // the modifiers reset it: after any of them the next tap starts a fresh run
-    // whose first character the start-of-input row describes better than a
-    // bigram conditioned on a character that is no longer adjacent.
-    const value = key.id === 'space' ? ' ' : key.value;
-    lastCharacter = value !== undefined && value.length === 1 ? value : null;
+  function advancePrior(key: KeyboardKeyDefinition): void {
+    if (prior === null) return;
+    if (key.value?.length === 1) prior.type(key.value);
+    else if (key.value === 'Backspace') prior.erase();
+    else if (key.value === 'Enter') prior.startLine();
+    else prior.forget();
     refreshPriorForContext();
   }
 
@@ -349,16 +355,9 @@ const VirtualTerminalKeyboard: Component<Props> = (props) => {
    * followed by this.
    */
   function refreshPriorForContext(): void {
-    const active = controller;
-    if (active === null) return;
-    const geometry = active.getGeometry();
-    if (geometry === null) return;
-    let prior = priors.get(geometry);
-    if (prior === undefined) {
-      prior = createKeyboardPrior(geometry);
-      priors.set(geometry, prior);
-    }
-    active.setKeyPrior(prior.forPrevious(lastCharacter));
+    const geometry = controller?.getGeometry() ?? null;
+    if (prior === null || geometry === null) return;
+    controller?.setKeyPrior(prior.forGeometry(geometry));
   }
 
   return (
@@ -486,7 +485,7 @@ const QuickAccessToolbar: Component<{
       props.onKeyPress(definition, contactAtMs, repeat);
       // A toolbar key reaches the terminal between keyboard commits, so it
       // ends the line the correction analysis holds.
-      recordKeyboardBreak();
+      breakKeyboardLine();
     };
 
   return (

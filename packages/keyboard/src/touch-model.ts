@@ -213,22 +213,13 @@ export function classifyKeyboardTouch(
   // logarithms be folded into one below.
   const acquisitionWeight = (1 - releaseWeight) * 0.5;
   const finalWeight = releaseWeight;
-  // A key with no language statistics — Backspace, Shift, Enter, a layer
-  // switch — carries NaN. There is no honest probability to give it: inventing a
-  // high one lets the prior turn a letter into a Backspace, and inventing a low
-  // one lets it turn a Backspace into a letter, and the first of those is
-  // destructive in a shell. So the prior arbitrates only when every candidate is
-  // a key it has data for, and otherwise steps aside for this tap. At most four
-  // reads, no allocation.
-  let usePrior = logPrior !== null && priorWeight > 0;
   // Deliberately unconditional. It used to apply only when a context prior was
   // active, which left the guarantee absent exactly when the spatial model had
   // been personalised but the prior had no statistics — and it is the learned
   // offsets, not the prior, that can move a key's model centre away from the
   // key the user is looking at. Making it hold always is what allows those
   // offsets to be bounded by the geometry rather than by a fear of them.
-  // Check visual anchors before doing any scoring or reading their prior.
-  // The same four-candidate pass also establishes whether the prior is safe.
+  // Check visual anchors before doing any scoring or reading the prior.
   for (let position = 0; position < KEYBOARD_CANDIDATE_COUNT; position += 1) {
     const keyIndex = geometry.candidateAtlas[candidateOffset + position] ?? NO_KEY;
     if (keyIndex === NO_KEY) continue;
@@ -236,10 +227,8 @@ export function classifyKeyboardTouch(
     if (key !== undefined && anchorContains(key.rect, lookupX, lookupY, PRIOR_ANCHOR_FRACTION)) {
       return settle(keyIndex, keyIndex, spatialWinner);
     }
-    if (usePrior && logPrior !== null && Number.isNaN(logPrior[keyIndex] ?? Number.NaN)) {
-      usePrior = false;
-    }
   }
+  const arbiter = priorWeight > 0 ? logPrior : null;
   let winner = NO_KEY;
   let winnerScore = Number.NEGATIVE_INFINITY;
   let spatial = NO_KEY;
@@ -284,15 +273,26 @@ export function classifyKeyboardTouch(
             STUDENT_T_DEGREES_OF_FREEDOM,
         );
     }
-    if (score > spatialScore) {
+    if (score > spatialScore || (score === spatialScore && keyIndex < spatial)) {
       spatial = keyIndex;
       spatialScore = score;
     }
-    if (usePrior && logPrior !== null) score += priorWeight * (logPrior[keyIndex] ?? 0);
+    if (arbiter === null) continue;
+    // NaN for a key with no statistics, which no comparison below selects.
+    score += priorWeight * (arbiter[keyIndex] ?? Number.NaN);
     if (score > winnerScore || (score === winnerScore && keyIndex < winner)) {
       winner = keyIndex;
       winnerScore = score;
     }
+  }
+  // A key with no language statistics — Backspace, Shift, Enter, a layer
+  // switch — carries NaN. There is no honest probability to give it: inventing a
+  // high one lets the prior turn a letter into a Backspace, which is destructive
+  // in a shell, and inventing a low one lets it turn a Backspace into a letter.
+  // So the touch alone decides whether such a key was pressed, and the prior
+  // chooses among the characters only when the touch picked a character.
+  if (winner === NO_KEY || arbiter === null || Number.isNaN(arbiter[spatial] ?? Number.NaN)) {
+    winner = spatial;
   }
   return settle(winner, spatial, spatialWinner);
 }

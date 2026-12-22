@@ -1867,12 +1867,6 @@
     "no-runtime-typeof": 9,
     "no-unsafe-dictionary-type": 1
   },
-  "scripts/build-keyboard-bigram.ts": {
-    "no-known-value-widening": 2,
-    "no-runtime-typeof": 1,
-    "no-swallowed-error": 1,
-    "require-safety-comment-for-type-assertion": 1
-  },
   "scripts/build-web.ts": {
     "no-manual-tag-comparison": 1
   },

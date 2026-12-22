@@ -104,15 +104,36 @@ describe('anchoring', () => {
 });
 
 describe('key prior', () => {
-  test('is ignored entirely when a candidate has no language statistics', () => {
-    // Backspace sits beside 'm'. With NaN on backspace the prior must step aside
-    // rather than let a letter be turned into a destructive key, or the reverse.
-    const boundary = key('backspace');
-    const x = boundary.rect.x - 1;
-    const y = boundary.rect.y + boundary.rect.height / 2;
-    const withoutPrior = decide(x, y, null, 0);
-    const hostile = priorFavouring('backspace', { nanKeys: ['backspace'] });
-    expect(decide(x, y, hostile, 100)).toBe(withoutPrior);
+  test('never decides whether a key without language statistics was pressed', () => {
+    // Backspace sits beside 'm'. Along the whole line between them the touch
+    // alone says where one ends, however hard the prior pulls either way.
+    const from = centre('key-m');
+    const to = centre('backspace');
+    const without = ['backspace'];
+    for (let share = 0; share <= 1; share += 0.02) {
+      const x = from.x + (to.x - from.x) * share;
+      const y = from.y + (to.y - from.y) * share;
+      const byTouch = decide(x, y, null, 0);
+      const towards = priorFavouring('key-m', { nanKeys: without });
+      const away = new Float64Array(geometry.keys.length).fill(-20);
+      away[key('backspace').index] = Number.NaN;
+      expect(decide(x, y, towards, 100) === 'backspace').toBe(byTouch === 'backspace');
+      expect(decide(x, y, away, 100) === 'backspace').toBe(byTouch === 'backspace');
+    }
+  });
+
+  test('chooses between two letters that have such a key beside them', () => {
+    // Between 'n' and 'm' at the height where Backspace, Enter or the
+    // microphone is among the four candidates.
+    const n = centre('key-n');
+    const m = centre('key-m');
+    const x = n.x + (m.x - n.x) * 0.45;
+    const nanKeys = geometry.keys
+      .filter((candidate) => candidate.definition.value?.length !== 1)
+      .map((candidate) => candidate.definition.id);
+    const y = n.y + key('key-n').rect.height * 0.45;
+    expect(decide(x, y, priorFavouring('key-n', { nanKeys }), 0.25)).toBe('key-n');
+    expect(decide(x, y, priorFavouring('key-m', { nanKeys }), 0.25)).toBe('key-m');
   });
 
   test('a zero weight is identical to no prior at all', () => {
