@@ -1,0 +1,30 @@
+Security-Review-Diff: sha256:3a0d26fa9ace64cd1b32e0d388aeb4594dc43e3995721bdf8721d039d3f2bfb0
+
+# Security review: preflight, CI verdicts and agent hooks
+
+Reviewed by a separate read-only Claude agent over the whole staged diff. The author of the change
+did not take part in the reading.
+
+No HIGH or MEDIUM vulnerability with a concrete path from untrusted input.
+
+Under the reviewed paths, `.githooks/pre-commit` loses only its CodeQL block. The secret scan, the
+ratchet, the security-review check, Tamarin, the Bazel sources, the module lock, the UI contract and
+the slop gate are unchanged, and the staged ratchet is stricter.
+
+CodeQL moves behind the pre-push hook: `.githooks/pre-push` refuses a push to `main` whose tree has
+no pass, and `scripts/preflight.ts` records one only when Bazel and CodeQL both exit 0. A missing
+CodeQL bundle fails closed. What reaches `main` without the local analysis is what skips the hook: a
+person's `git push --no-verify`, a pull request merged on GitHub, a branch that predates the hook.
+`codeql.yml` analyses `main` after CI in every case, and reports rather than blocks, as before.
+
+`CI required` cannot pass with a needed job failed, cancelled or skipped; the union of the jobs it
+needs is what it was. No new expression injection, permission or secret exposure. The agent hooks'
+refactor keeps every denial and adds one, `git push --no-verify`.
+
+Corrected after the review, outside the reviewed paths, and covered by tests where they are logic:
+CodeQL reads its settings and models from the commit, not the shared checkout; the pre-push parser
+takes its fields from the end of the line, so a local ref with spaces hides nothing; the preflight
+worktree is cleaned of ignored files; `main` is resolved once; only Markdown counts as prose; and
+`ci:watch` waits for `security-review` before it says green.
+
+Not checked: live branch protection on GitHub, and `ci-artifacts.yml`, which the change leaves alone.
