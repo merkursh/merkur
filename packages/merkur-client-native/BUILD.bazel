@@ -1,7 +1,7 @@
 load("@crates//:defs.bzl", "aliases", "all_crate_deps")
 load("@rules_rust//cargo:defs.bzl", "extract_cargo_lints")
 load("@rules_rust//rust:defs.bzl", "rust_doc_test", "rust_library", "rust_test")
-load("//tools/bazel/bun:bun.bzl", "bun_binary")
+load("//tools/bazel/bun:bun.bzl", "bun_fixture")
 load("//tools/bazel:files.bzl", "package_files")
 
 package(default_visibility = ["//visibility:public"])
@@ -44,7 +44,7 @@ rust_library(
 )
 
 # The browser's account registration, run in Bun, which the native sign-in test signs in against.
-bun_binary(
+bun_fixture(
     name = "browser_registration_oracle",
     data = [
         "//:typescript_config",

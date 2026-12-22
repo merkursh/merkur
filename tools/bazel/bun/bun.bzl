@@ -581,6 +581,23 @@ def repo_check(name, script, data = [], **kwargs):
         **kwargs
     )
 
+def bun_fixture(name, entry, data):
+    """A script another target's test runs, over a checkout of `data` in that test's scratch.
+
+    Its packages resolve in that checkout, so the test needs no `node_modules` in the working tree.
+
+    Args:
+      name: the executable's name.
+      entry: the script, relative to the package.
+      data: the files the script loads and the packages it resolves.
+    """
+    bun_checkout(
+        name = name,
+        args_ = ["run", "%s/%s" % (native.package_name(), entry)],
+        data = [entry] + data,
+        workspace = _WORKSPACE,
+    )
+
 def repo_checkout(name, **kwargs):
     """`bun <arguments>` over a checkout of the whole repository, for build actions.
 

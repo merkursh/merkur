@@ -12,6 +12,7 @@ describe('failureExcerpt', () => {
       '[16,309 / 16,480] 628 / 798 tests, 2 failed; Testing //apps/server:x; 7s remote-cache',
       'FAIL  exact clones beyond fallow-baselines/dupes.json:',
       '(pass) an unrelated case [1.00ms]',
+      'test grid::tests::another_case ... ok',
       '  clone (8 lines): a.ts:1-8, b.ts:1-8',
       '================================================================================',
     ];

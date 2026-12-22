@@ -14,7 +14,7 @@ const TEST_OUTPUT = /^=+ Test output for (\/\/\S+?):?$/;
 const RULE = /^=+$/;
 /** Progress, GitHub's step markers and the cases that passed. */
 const NOISE =
-  /^(?:\[[\d,]+ \/ [\d,]+\]|Analyzing: |Computing main repo|Loading:|\s+currently loading:|INFO: |\(pass\)|##\[(?:start-action|end-action|endgroup)|(?:Get|Hit|Ign):\d+ |Received \d+ of )/;
+  /^(?:\[[\d,]+ \/ [\d,]+\]|Analyzing: |Computing main repo|Loading:|\s+currently loading:|INFO: |\(pass\)|test \S+ \.\.\. ok$|##\[(?:start-action|end-action|endgroup)|(?:Get|Hit|Ign):\d+ |Received \d+ of )/;
 /** The command line GitHub prints as a step starts. */
 const STEP = /^##\[group\]Run /;
 const PLAYWRIGHT_FAILURE = /^\s{2}\d+\) .*\.e2e\.ts:\d+/;

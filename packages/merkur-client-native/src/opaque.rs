@@ -260,6 +260,8 @@ mod tests {
         // The real browser registration worker, which the test's build graph hands over as one
         // executable.
         let output = std::process::Command::new(env!("MERKUR_BROWSER_REGISTRATION_ORACLE"))
+            // The report Bazel reads is this test's own, not the script's.
+            .env_remove("XML_OUTPUT_FILE")
             .output()
             .expect("run the real browser registration worker in Bun");
         assert!(
