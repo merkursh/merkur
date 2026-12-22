@@ -50,6 +50,7 @@ import { truncatedTooltip } from '../components/truncated';
 import { useViewShown } from '../components/view-visibility';
 import { ariaBool } from '../lib/aria';
 import { missingSessionFeatures, SUPPORTED_BROWSERS_URL } from '../lib/browser-support';
+import { LOCALE } from '../lib/locale';
 import type { SteelMaterial } from '../lib/steel';
 import { createSubmission, DONE, refused } from '../lib/submission';
 
@@ -207,7 +208,7 @@ const then = (sentence: string | null): string => (sentence === null ? '' : ` ${
  */
 function heldText(view: BillingResponse, quarters: WaitedQuarters): string | null {
   if (view.heldUntil === null || view.waitlist !== quarters) return null;
-  const until = new Date(view.heldUntil).toLocaleString(undefined, {
+  const until = new Date(view.heldUntil).toLocaleString(LOCALE, {
     day: 'numeric',
     month: 'long',
     hour: '2-digit',
@@ -217,7 +218,7 @@ function heldText(view: BillingResponse, quarters: WaitedQuarters): string | nul
 }
 
 export function day(at: number): string {
-  return new Date(at).toLocaleDateString(undefined, {
+  return new Date(at).toLocaleDateString(LOCALE, {
     day: 'numeric',
     month: 'long',
     year: 'numeric',
@@ -225,7 +226,7 @@ export function day(at: number): string {
 }
 
 /** A share of a payment, to two significant digits: `7%`, `0.42%`. */
-const SHARE = new Intl.NumberFormat(undefined, { style: 'percent', maximumSignificantDigits: 2 });
+const SHARE = new Intl.NumberFormat(LOCALE, { style: 'percent', maximumSignificantDigits: 2 });
 /** The pools used of those held, as the plate and the rack say it: `1½ of 2 pools`. */
 export function poolsText(used: number, total: number): string {
   const figure = (pools: number) => poolsFigure(Math.round(pools * 4));

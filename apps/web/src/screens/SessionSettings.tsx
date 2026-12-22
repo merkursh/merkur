@@ -20,6 +20,7 @@ import StatusGlyph from '../components/StatusGlyph';
 import { useViewShown } from '../components/view-visibility';
 import { createKeybinds } from '../hooks/createKeybinds';
 import { ariaBool } from '../lib/aria';
+import { LOCALE } from '../lib/locale';
 
 /** Shared by the controls and the skeleton that reserves their footprints. */
 const REVOKE_OTHERS_CLASS = 'btn-ghost btn-sm';
@@ -344,5 +345,5 @@ function describeOrigin(session: BrowserSessionRecord): string {
  * row read like a log line.
  */
 function formatTimestamp(value: number): string {
-  return new Date(value).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  return new Date(value).toLocaleString(LOCALE, { dateStyle: 'medium', timeStyle: 'short' });
 }

@@ -1,3 +1,5 @@
+import { LOCALE } from './locale';
+
 /**
  * How a machine's last-seen instant reads in a device row.
  *
@@ -31,7 +33,7 @@ export function formatLastSeen(atMs: number, nowMs: number): string {
     return days === 1 ? 'yesterday' : `${days} days ago`;
   }
   const at = new Date(atMs);
-  return at.toLocaleDateString(undefined, {
+  return at.toLocaleDateString(LOCALE, {
     month: 'short',
     day: 'numeric',
     ...(at.getFullYear() === new Date(nowMs).getFullYear() ? {} : { year: 'numeric' }),
@@ -43,7 +45,7 @@ export function formatLastSeen(atMs: number, nowMs: number): string {
  * The compact form is what a row can carry; the exact one is a hover away.
  */
 export function formatExactTime(atMs: number): string {
-  return new Date(atMs).toLocaleString();
+  return new Date(atMs).toLocaleString(LOCALE);
 }
 
 /**

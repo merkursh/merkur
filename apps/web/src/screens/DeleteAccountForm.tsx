@@ -13,6 +13,7 @@ import BusyLabel from '../components/BusyLabel';
 import MessageSlot from '../components/MessageSlot';
 import { isApiError } from '../lib/api-error';
 import { ariaBool } from '../lib/aria';
+import { LOCALE } from '../lib/locale';
 import { revealDisclosure } from '../lib/motion';
 import { ABANDONED, type Answer, createSubmission, done, refused } from '../lib/submission';
 
@@ -226,9 +227,9 @@ const DeletionScheduled: Component<{ readonly due: number; onLogout(): Promise<v
   );
 };
 
-/** The deadline in the reader's own locale; the grace period is days, so the date carries it. */
+/** The deadline in the reader's own time; the grace period is days, so the date carries it. */
 function formatDue(due: number): string {
-  return new Date(due).toLocaleString(undefined, {
+  return new Date(due).toLocaleString(LOCALE, {
     dateStyle: 'long',
     timeStyle: 'short',
   });

@@ -14,6 +14,7 @@ import { SkeletonRow, SkeletonSection } from '../components/SettingsSkeleton';
 import { truncatedTooltip } from '../components/truncated';
 import { useViewShown } from '../components/view-visibility';
 import { ariaBool } from '../lib/aria';
+import { LOCALE } from '../lib/locale';
 import { createSubmission, DONE, refused } from '../lib/submission';
 import { formatGigabytes } from './SnapshotSettings';
 
@@ -28,7 +29,7 @@ const ERRORS = [START_FAILED, NO_PLAN, EXTEND_FAILED, COMPLETE_FAILED, DOWNLOAD_
 const ERROR_ID = 'data-transfer-error';
 
 const day = (at: number): string =>
-  new Date(at).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' });
+  new Date(at).toLocaleDateString(LOCALE, { day: 'numeric', month: 'long', year: 'numeric' });
 
 /** Saves `body` as `name`, as a download link would. */
 function saveFile(name: string, body: Blob): void {

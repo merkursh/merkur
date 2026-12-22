@@ -6,6 +6,7 @@ import { createDataRequest } from '../app/data-request';
 import type { SecretProfilesSource } from '../app/secret-profiles';
 import BuildVerification from '../components/BuildVerification';
 import ToggleSwitch from '../components/ToggleSwitch';
+import { LOCALE } from '../lib/locale';
 import type { TelemetryWorkerStats } from '../telemetry-worker-protocol';
 import ChangePasswordForm from './ChangePasswordForm';
 import DataTransferSettings from './DataTransferSettings';
@@ -83,10 +84,10 @@ const AccountSettings: Component<Props> = (props) => {
                     data-on={!props.telemetryChoiceFailed}
                   >
                     {formatBytes(stats().bytesShipped)} shipped ·{' '}
-                    {stats().rowsShipped.toLocaleString()} rows
+                    {stats().rowsShipped.toLocaleString(LOCALE)} rows
                     <Show when={stats().recordsLost > 0}>
                       {' '}
-                      · {stats().recordsLost.toLocaleString()} lost
+                      · {stats().recordsLost.toLocaleString(LOCALE)} lost
                     </Show>
                     <Show when={stats().sendFailures > 0}> · {stats().sendFailures} failed</Show>
                     <Show when={stats().budgetExhausted}>

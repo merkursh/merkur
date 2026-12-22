@@ -55,6 +55,7 @@ import { createSteel } from '../components/steel';
 import { truncatedTooltip } from '../components/truncated';
 import { useViewShown } from '../components/view-visibility';
 import { ariaBool } from '../lib/aria';
+import { LOCALE } from '../lib/locale';
 import { rovingFocus } from '../lib/roving-focus';
 import { createSubmission, DONE, refused } from '../lib/submission';
 import { day, poolsText } from './BillingSettings';
@@ -717,7 +718,7 @@ const FreeSlot: Component<{
       class={[
         'm-[5px] flex min-w-0 rounded-[9px] border border-dashed border-[rgba(255,255,255,0.22)] bg-transparent tap-transparent hover-gated:border-[rgba(255,255,255,0.4)] aria-disabled:opacity-60',
         narrow()
-          ? 'flex-col items-center justify-center gap-[5px] px-[6px] text-center'
+          ? 'flex-col items-center justify-center gap-[3px] px-[6px] text-center'
           : 'items-center gap-[10px] px-[11px] text-left',
       ]}
       style={area(props.cell)}
@@ -728,7 +729,11 @@ const FreeSlot: Component<{
     >
       <span
         aria-hidden="true"
-        class="grid h-[26px] w-[26px] shrink-0 place-items-center rounded-full border border-solid border-[rgba(255,255,255,0.3)] steel-ink"
+        class={[
+          'grid shrink-0 place-items-center rounded-full border border-solid border-[rgba(255,255,255,0.3)] steel-ink',
+          // Stacked over the name, the larger ring would cross the slot's edge.
+          narrow() ? 'h-[20px] w-[20px]' : 'h-[26px] w-[26px]',
+        ]}
       >
         <svg
           aria-hidden="true"
@@ -743,7 +748,14 @@ const FreeSlot: Component<{
         </svg>
       </span>
       <span class="flex min-w-0 flex-col gap-px">
-        <span class="whitespace-nowrap text-[13.5px] font-medium steel-ink">New box</span>
+        <span
+          class={[
+            'whitespace-nowrap text-[13.5px] font-medium steel-ink',
+            narrow() ? 'leading-[18px]' : '',
+          ]}
+        >
+          New box
+        </span>
         {/* A place one quarter wide has room for the name alone; the rack's
             line above it already says what fits. */}
         <span
@@ -1075,7 +1087,7 @@ const BoxSnapshot: Component<{ readonly box: Box; readonly snapshots: BoxSnapsho
     if (own.some((snapshot) => !snapshot.stored)) return 'Copying off the host…';
     const last = own.reduce((latest, snapshot) => Math.max(latest, snapshot.createdAt), 0);
     if (last === 0) return 'None saved yet';
-    const when = new Date(last).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+    const when = new Date(last).toLocaleDateString(LOCALE, { day: 'numeric', month: 'short' });
     return `${own.length} saved · last ${when}`;
   };
   const ids = () => ({

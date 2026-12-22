@@ -9,6 +9,7 @@ import RowChevron from '../components/RowChevron';
 import { SkeletonRow, SkeletonSection } from '../components/SettingsSkeleton';
 import { truncatedTooltip } from '../components/truncated';
 import { ariaBool } from '../lib/aria';
+import { LOCALE } from '../lib/locale';
 import { DONE, refused } from '../lib/submission';
 
 /** The name rule the server enforces: letters, digits, spaces, `.`, `_`, `-`; no edge spaces. */
@@ -216,7 +217,7 @@ const SnapshotRow: Component<{
   }
 
   const shortDay = (at: number): string =>
-    new Date(at).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+    new Date(at).toLocaleDateString(LOCALE, { day: 'numeric', month: 'short' });
   /** When a snapshot kept only for a data transfer is deleted. */
   const removal = (): string => {
     const { expiresAt } = props.snapshot;

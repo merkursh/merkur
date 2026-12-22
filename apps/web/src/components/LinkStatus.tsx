@@ -7,6 +7,7 @@ import {
   onSettled,
 } from 'solid-js';
 import { ariaBool } from '../lib/aria';
+import { LOCALE } from '../lib/locale';
 import { createOwnedAnimationFrame, createOwnedTimeout } from '../lib/owned-scheduled-callback';
 import type { ConnectionQuality, LinkState } from '../session/session-state';
 import {
@@ -156,8 +157,8 @@ const LinkStatus: Component<Props> = (props) => {
 
   const byteDescription = createMemo(
     () =>
-      `Sent ${txBytes().toLocaleString()} B; received ${rxBytes().toLocaleString()} B; ` +
-      `total ${(txBytes() + rxBytes()).toLocaleString()} B this session.`,
+      `Sent ${txBytes().toLocaleString(LOCALE)} B; received ${rxBytes().toLocaleString(LOCALE)} B; ` +
+      `total ${(txBytes() + rxBytes()).toLocaleString(LOCALE)} B this session.`,
   );
   const recoveryDescription = createMemo(() =>
     quality().degraded ? ' Recent display recovery.' : '',

@@ -10,6 +10,7 @@ import {
   Match,
   onSettled,
   Switch,
+  untrack,
 } from 'solid-js';
 import type { BillingSource } from '../app/billing';
 import type { BoxSnapshotsSource } from '../app/box-snapshots';
@@ -160,10 +161,13 @@ const SettingsScreen: Component<Props> = (props) => {
       { keys: 'k', label: 'Previous setting', keyOnly: true, run: () => moveSetting(-1) },
       { keys: 'l', label: 'Next tab', keyOnly: true, run: () => stepTab(1) },
       { keys: 'h', label: 'Previous tab', keyOnly: true, run: () => stepTab(-1) },
-      { keys: '1', label: 'Terminal tab', keyOnly: true, run: () => props.onTabChange('terminal') },
-      { keys: '2', label: 'Keyboard tab', keyOnly: true, run: () => props.onTabChange('keyboard') },
-      { keys: '3', label: 'Sessions tab', keyOnly: true, run: () => props.onTabChange('sessions') },
-      { keys: '4', label: 'Account tab', keyOnly: true, run: () => props.onTabChange('account') },
+      // A digit is its tab's place in the bar.
+      ...untrack(() => props.tabs).map((tab, index) => ({
+        keys: String(index + 1),
+        label: `${TAB_LABEL[tab]} tab`,
+        keyOnly: true,
+        run: () => props.onTabChange(tab),
+      })),
       { keys: 'q', label: 'Back to machines', run: () => props.onBack() },
       { keys: 'Escape', label: 'Back to machines', keyOnly: true, run: () => props.onBack() },
     ],

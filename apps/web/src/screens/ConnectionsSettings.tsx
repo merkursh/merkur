@@ -30,6 +30,7 @@ import MessageSlot from '../components/MessageSlot';
 import { SkeletonRow, SkeletonSection } from '../components/SettingsSkeleton';
 import StatusGlyph, { type MachineStatus } from '../components/StatusGlyph';
 import { ariaBool } from '../lib/aria';
+import { LOCALE } from '../lib/locale';
 import { ABANDONED, createSubmission, DONE, refused } from '../lib/submission';
 
 /**
@@ -107,7 +108,7 @@ const STANDING_GLYPH: Readonly<Record<Standing, MachineStatus>> = {
 const DEVICE_CODE_HINT = "Refused? Turn on device code sign-in in ChatGPT's security settings.";
 
 function day(at: number): string {
-  return new Date(at).toLocaleDateString(undefined, {
+  return new Date(at).toLocaleDateString(LOCALE, {
     day: 'numeric',
     month: 'short',
     year: 'numeric',
