@@ -201,14 +201,14 @@ impl Prediction {
     }
 
     /// Whether the next printable would be modelled: the host's admission
-    /// question, so it includes the grid's own seeding condition. A host that
-    /// types once this is true never seals a line on an anchor it has applied
-    /// but not yet presented.
+    /// question, so it includes the grid's own rule for the line. A host that
+    /// types once this is true never seals a line on an anchor, a row or a
+    /// cursor the grid has applied but not yet presented.
     pub(super) fn armed<G: DisplayGrid>(&self, grid: &G, epoch_reset: bool) -> bool {
         !epoch_reset
             && !self.barrier.is_open()
             && grid.prediction_granted()
-            && grid.prediction_anchor_presented()
+            && grid.prediction_line_admits()
     }
 
     pub(super) fn authoritative_input(&self) -> u32 {

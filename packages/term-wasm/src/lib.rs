@@ -817,9 +817,6 @@ pub struct Terminal {
     /// field would always name the reconciliation, and the step a torn frame
     /// causes would be attributed to the code that cleaned up after it.
     cursor_authority_cause: CursorCause,
-    /// Why `ensure_shadow_line` last refused. It has four refusals and they
-    /// are not the same defect; the caller flushes with whichever it hit.
-    ensure_refusal: CursorCause,
     /// The most recent event that dropped the model, kept separately: an
     /// authoritative apply after a flush overwrites `cursor_cause`, and the
     /// flush is still what took the cursor off the prediction.
@@ -1433,7 +1430,6 @@ impl Terminal {
             last_drawn_cursor: None,
             cursor_model_cause: CursorCause::Unknown,
             cursor_authority_cause: CursorCause::Unknown,
-            ensure_refusal: CursorCause::Unknown,
             cursor_flush_cause: CursorCause::Unknown,
         };
         terminal.refresh_geometry_state();
@@ -2898,8 +2894,8 @@ impl Terminal {
             self.seal_shadow_line(CursorCause::FlushModeUnsafe, input_seq);
             return 0;
         }
-        if !self.ensure_shadow_line(visible) {
-            self.seal_shadow_line(self.ensure_refusal, input_seq);
+        if let Err(refusal) = self.ensure_shadow_line(visible) {
+            self.seal_shadow_line(refusal, input_seq);
             return 0;
         }
         let cols = self.presentation_grid.columns();
@@ -4582,33 +4578,53 @@ impl Terminal {
         bits
     }
 
-    /// Whether the presented grid shows the editor anchor and dimensions the
-    /// applied one holds: the condition a speculative line is seeded under.
-    pub(crate) fn prediction_anchor_presented(&self) -> bool {
-        self.presentation_editor_anchor == self.editor_anchor
-            && self.presentation_editor_anchor_generation == self.editor_anchor_generation
-            && self.presentation_grid.columns() == self.term.grid().columns()
-            && self.presentation_grid.screen_lines() == self.term.grid().screen_lines()
-    }
-
-    fn ensure_shadow_line(&mut self, visible: bool) -> bool {
-        if !self.prediction_anchor_presented() {
-            self.ensure_refusal = CursorCause::FlushAnchorNotPresented;
-            return false;
+    /// Why the speculative line would refuse the next printable, `None` when it takes it: a
+    /// live line's own conditions, or those a new one is seeded under.
+    pub(crate) fn shadow_line_refusal(&self) -> Option<CursorCause> {
+        if self.presentation_editor_anchor != self.editor_anchor
+            || self.presentation_editor_anchor_generation != self.editor_anchor_generation
+            || self.presentation_grid.columns() != self.term.grid().columns()
+            || self.presentation_grid.screen_lines() != self.term.grid().screen_lines()
+        {
+            return Some(CursorCause::FlushAnchorNotPresented);
         }
         if let Some(line) = self.shadow_line.as_ref() {
             if line.sealed.is_some() {
-                self.ensure_refusal = CursorCause::LineSealed;
-                return false;
+                return Some(CursorCause::LineSealed);
             }
             if !self.shadow_received_compatible {
-                self.ensure_refusal = CursorCause::FlushReceivedIncompatible;
-                return false;
+                return Some(CursorCause::FlushReceivedIncompatible);
             }
             if !self.shadow_base_matches_presentation() {
-                self.ensure_refusal = CursorCause::FlushBaseMismatch;
-                return false;
+                return Some(CursorCause::FlushBaseMismatch);
             }
+            return None;
+        }
+        let Some((row, col)) = self.presentation_cursor() else {
+            return Some(CursorCause::FlushNoSeedableLine);
+        };
+        if !self.presentation_seed_has_received_base(row) {
+            return Some(CursorCause::FlushSeedBaseNotReceived);
+        }
+        let grid = &self.presentation_grid;
+        let row_index = usize::from(row);
+        let col_index = usize::from(col);
+        if row_index >= grid.screen_lines() || col_index.saturating_add(1) >= grid.columns() {
+            return Some(CursorCause::FlushNoSeedableLine);
+        }
+        if self.editor_anchor_start(row, col).is_none()
+            && !row_tail_is_predictable(grid, row_index, col_index)
+        {
+            return Some(CursorCause::FlushRowTailNotPredictable);
+        }
+        None
+    }
+
+    fn ensure_shadow_line(&mut self, visible: bool) -> Result<(), CursorCause> {
+        if let Some(refusal) = self.shadow_line_refusal() {
+            return Err(refusal);
+        }
+        if let Some(line) = self.shadow_line.as_mut() {
             // A line with nothing outstanding is drawn exactly as authority
             // draws it — no predicted glyph, and the cursor already at the
             // authoritative column — so re-taking the gate here moves no pixel.
@@ -4616,53 +4632,35 @@ impl Terminal {
             // waiting for the flush that ends the line, which is what keeps a
             // line that began under a closed gate from staying dark for its
             // whole length.
-            if let Some(line) = self.shadow_line.as_mut()
-                && line.ops.is_empty()
-            {
+            if line.ops.is_empty() {
                 line.visible = visible;
             }
-            return true;
+            return Ok(());
         }
         let Some((row, col)) = self.presentation_cursor() else {
-            self.ensure_refusal = CursorCause::FlushNoSeedableLine;
-            return false;
+            return Err(CursorCause::FlushNoSeedableLine);
         };
-        if !self.presentation_seed_has_received_base(row) {
-            self.ensure_refusal = CursorCause::FlushSeedBaseNotReceived;
-            return false;
-        }
-        let grid = &self.presentation_grid;
-        let row_index = usize::from(row);
-        let col_index = usize::from(col);
-        if row_index >= grid.screen_lines() || col_index.saturating_add(1) >= grid.columns() {
-            self.ensure_refusal = CursorCause::FlushNoSeedableLine;
-            return false;
-        }
-        if let Some(line) = self.seed_shadow_from_editor_anchor(row, col, visible) {
-            self.shadow_line = Some(line);
-            self.predicted_cursor = (row, col);
-            return true;
-        }
-        if !row_tail_is_predictable(&self.presentation_grid, row_index, col_index) {
-            self.ensure_refusal = CursorCause::FlushRowTailNotPredictable;
-            return false;
-        }
-        self.shadow_line = Some(ShadowLine {
-            row,
-            start_col: col,
-            base: ShadowState::default(),
-            projected: ShadowState::default(),
-            ops: Vec::new(),
-            visible,
-            sealed: None,
-            sealed_by_input: 0,
-            mismatch_first_seen_at_ms: None,
-        });
+        let line = match self.editor_anchor_start(row, col) {
+            Some(start) => self.seed_shadow_from_editor_anchor(row, start, col, visible),
+            None => ShadowLine {
+                row,
+                start_col: col,
+                base: ShadowState::default(),
+                projected: ShadowState::default(),
+                ops: Vec::new(),
+                visible,
+                sealed: None,
+                sealed_by_input: 0,
+                mismatch_first_seen_at_ms: None,
+            },
+        };
+        self.shadow_line = Some(line);
         self.predicted_cursor = (row, col);
-        true
+        Ok(())
     }
 
-    /// Seed a shadow line from the daemon-supplied prompt anchor.
+    /// The column of the daemon-supplied prompt anchor, when a line typed at
+    /// the cursor can be seeded from it.
     ///
     /// This is the one path that bypasses `row_tail_is_predictable`, and that
     /// bypass is the entire point. A shell drawing an autosuggestion to the
@@ -4671,16 +4669,7 @@ impl Terminal {
     /// until the next prompt. The anchor is authenticated evidence that we are
     /// inside the line editor, where that tail belongs to the shell and is
     /// exactly what the next keystroke overwrites.
-    ///
-    /// Everything before the cursor is adopted as the already-typed base, so a
-    /// Backspace can reach back to the prompt rather than only to wherever
-    /// typing resumed.
-    fn seed_shadow_from_editor_anchor(
-        &mut self,
-        row: u16,
-        col: u16,
-        visible: bool,
-    ) -> Option<ShadowLine> {
+    fn editor_anchor_start(&self, row: u16, col: u16) -> Option<u16> {
         let (anchor_row, anchor_col) = self.presentation_editor_anchor?;
         // The anchor describes the row the cursor is on; anything else is a
         // stale prompt (the screen scrolled since it was captured).
@@ -4703,17 +4692,29 @@ impl Terminal {
         // paint without `shadow_state_matches_authority` having checked it.
         // A suggestion beginning with a wide glyph would otherwise have its
         // left half painted over, stranding the WIDE_CHAR_SPACER beside it.
-        if !cell_is_predictable_width_one(&grid[Point::new(line, Column(cursor))]) {
-            return None;
-        }
-        let mut cells = Vec::with_capacity(cursor - start);
-        for column in start..cursor {
-            let cell = &grid[Point::new(line, Column(column))];
-            if !cell_is_predictable_width_one(cell) {
-                return None;
-            }
-            cells.push(ShadowCell {
-                codepoint: authoritative_cell_codepoint(cell),
+        (start..=cursor)
+            .all(|column| cell_is_predictable_width_one(&grid[Point::new(line, Column(column))]))
+            .then_some(anchor_col)
+    }
+
+    /// Seed a shadow line from the prompt anchor at `anchor_col`, which
+    /// `editor_anchor_start` answered.
+    ///
+    /// Everything before the cursor is adopted as the already-typed base, so a
+    /// Backspace can reach back to the prompt rather than only to wherever
+    /// typing resumed.
+    fn seed_shadow_from_editor_anchor(
+        &self,
+        row: u16,
+        anchor_col: u16,
+        col: u16,
+        visible: bool,
+    ) -> ShadowLine {
+        let grid = &self.presentation_grid;
+        let line = Line(i32::from(row));
+        let cells: Vec<ShadowCell> = (usize::from(anchor_col)..usize::from(col))
+            .map(|column| ShadowCell {
+                codepoint: authoritative_cell_codepoint(&grid[Point::new(line, Column(column))]),
                 meta: ShadowMeta {
                     // Seeded cells are authority, not prediction: they carry no
                     // input sequence and are never emitted as speculative
@@ -4726,8 +4727,8 @@ impl Terminal {
                 fg: prediction_fg_at(grid, usize::from(row), column),
                 font_style: 0,
                 underline: false,
-            });
-        }
+            })
+            .collect();
 
         let extent = cells.len();
         let state = ShadowState {
@@ -4736,7 +4737,7 @@ impl Terminal {
             extent,
             clear_meta: vec![None; extent],
         };
-        Some(ShadowLine {
+        ShadowLine {
             row,
             start_col: anchor_col,
             base: state.clone(),
@@ -4746,7 +4747,7 @@ impl Terminal {
             sealed: None,
             sealed_by_input: 0,
             mismatch_first_seen_at_ms: None,
-        })
+        }
     }
 
     /// Adopt a prompt anchor published by the daemon.

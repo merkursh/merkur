@@ -176,8 +176,8 @@ impl DisplayGrid for ClientGrid {
         self.terminal.prediction_granted()
     }
 
-    fn prediction_anchor_presented(&self) -> bool {
-        self.terminal.prediction_anchor_presented()
+    fn prediction_line_admits(&self) -> bool {
+        self.terminal.shadow_line_refusal().is_none()
     }
 
     fn alt_screen_active(&self) -> bool {

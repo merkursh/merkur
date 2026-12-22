@@ -216,6 +216,26 @@ fn armed_waits_for_the_prompt_anchor_to_be_presented() {
     assert_eq!(prompt.stats().modelled, 2);
 }
 
+/// The anchor can be on screen while a newer frame of the same prompt is applied and not yet
+/// presented. The first key is refused there too, and fences the rest of the line.
+#[test]
+fn armed_waits_for_a_newer_applied_frame_to_be_presented() {
+    let mut prompt = Prompt::new(PREDICTION_SAFE);
+    assert!(prompt.viewer.prediction_armed());
+    prompt.seq += 1;
+    let frame = screen(prompt.seq, "$ x", PREDICTION_SAFE, 0);
+    prompt
+        .viewer
+        .receive(prompt.now, CHANNEL_DISPLAY_DATAGRAM, &frame, NUMBERING);
+    assert!(
+        !prompt.viewer.prediction_armed(),
+        "the presented row is not the one the next key is typed on"
+    );
+    prompt.viewer.present_now(prompt.now);
+    assert!(prompt.viewer.prediction_armed());
+    assert!(prompt.typed('l'), "the first key after `armed` is modelled");
+}
+
 #[test]
 fn enter_fences_the_next_key_until_authority_covers_it() {
     let mut prompt = Prompt::new(PREDICTION_SAFE);

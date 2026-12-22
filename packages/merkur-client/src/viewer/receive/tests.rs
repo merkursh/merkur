@@ -195,7 +195,7 @@ impl DisplayGrid for FakeGrid {
         false
     }
 
-    fn prediction_anchor_presented(&self) -> bool {
+    fn prediction_line_admits(&self) -> bool {
         true
     }
 
