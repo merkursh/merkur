@@ -1,7 +1,9 @@
 /**
- * The pricing section's waitlist forms, one for Ultra's pool and one for a
- * Mini box. They show only once `offer.ts` has marked that room sold out, and
- * this module is fetched only then. Each form is every state in the markup
+ * The pricing section's waitlists, one for Ultra's pool and one for a Mini
+ * box. Each is a button that opens a dialog, shown only once `offer.ts` has
+ * marked that room sold out, and this module is fetched only then. The dialog
+ * holds a form and a link to create an account, which joins the waitlist once
+ * signed in (`/go/waitlist-<room>`). Each form is every state in the markup
  * (`index.html`, `.waitlist`): the address, the code the server mails it, the
  * place confirmed, and each refusal; this module flips `data-w` and
  * `data-error` and the stylesheet shows the one they name (`site.css`).
@@ -55,11 +57,52 @@ export function codeOf(typed: string): string | null {
   return CODE.test(code) ? code : null;
 }
 
-/** Binds every waitlist form on the page to the app server at `apiOrigin`. */
+/**
+ * Binds every waitlist on the page: each sold-out room's button opens its
+ * dialog, and each form posts to the app server at `apiOrigin`.
+ */
 export function startWaitlists(apiOrigin: string): void {
+  for (const opener of document.querySelectorAll<HTMLButtonElement>('button.wl-open')) {
+    const dialog = document.getElementById(opener.getAttribute('aria-controls') ?? '');
+    if (dialog instanceof HTMLDialogElement) open(opener, dialog);
+  }
   for (const form of document.querySelectorAll<HTMLFormElement>('form.waitlist')) {
     bind(form, apiOrigin);
   }
+}
+
+/**
+ * The dialog opens modal, on the step its form is at, and closes on Escape,
+ * its Close button or a press outside it; the browser returns focus to the
+ * button that opened it.
+ */
+function open(opener: HTMLButtonElement, dialog: HTMLDialogElement): void {
+  opener.addEventListener('click', () => {
+    if (dialog.open) return;
+    dialog.showModal();
+    const form = dialog.querySelector<HTMLFormElement>('form.waitlist');
+    const step = form?.dataset.w;
+    const target =
+      step === 'done'
+        ? dialog.querySelector<HTMLElement>('.wl-done')
+        : dialog.querySelector<HTMLInputElement>(
+            step === 'code' ? 'input[name="code"]' : 'input[name="address"]',
+          );
+    target?.focus();
+  });
+  dialog.querySelector('.wl-close')?.addEventListener('click', () => dialog.close());
+  // A press on the backdrop lands on the dialog itself, as does one on its own
+  // padding: only a press outside its box closes it.
+  dialog.addEventListener('click', (event) => {
+    if (event.target !== dialog) return;
+    const box = dialog.getBoundingClientRect();
+    const inside =
+      event.clientX >= box.left &&
+      event.clientX <= box.right &&
+      event.clientY >= box.top &&
+      event.clientY <= box.bottom;
+    if (!inside) dialog.close();
+  });
 }
 
 function bind(form: HTMLFormElement, apiOrigin: string): void {

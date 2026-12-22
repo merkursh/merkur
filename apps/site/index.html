@@ -408,9 +408,15 @@
         </ul>
         <div class="sold-out sold-out-ultra">
           <p class="sold-out-note">Sold out for now. Ultra comes back when we add a host for its pools.</p>
+          <button class="btn-site btn-site-primary wl-open" type="button" aria-haspopup="dialog" aria-controls="wl-ultra">Tell me when Ultra is back</button>
+          <dialog id="wl-ultra" class="wl-dialog" aria-labelledby="wl-ultra-h">
+          <div class="wl-head">
+            <h2 id="wl-ultra-h" class="wl-title">Tell me when Ultra is back</h2>
+            <button class="wl-close" type="button">Close</button>
+          </div>
           <form class="waitlist" data-room="ultra" data-w="address" novalidate>
             <div class="wl-step wl-address">
-              <label class="wl-label" for="wl-ultra-address">Tell me when Ultra is back</label>
+              <label class="wl-label" for="wl-ultra-address">Your email address. We email you once, when we add a host for Ultra's pools.</label>
               <div class="wl-row">
                 <input id="wl-ultra-address" class="wl-input" type="email" name="address" autocomplete="email" maxlength="320" required aria-describedby="wl-ultra-error">
                 <button class="btn-site btn-site-primary wl-send" type="submit">Join the waitlist</button>
@@ -433,6 +439,8 @@
               <p data-e="failed">That did not reach us. Check your connection and try again.</p>
             </div>
           </form>
+          <p class="wl-or">Or <a class="inline-link" href="/go/waitlist-ultra?from=plan-ultra">create an account</a>, and it joins the waitlist as soon as you sign in.</p>
+          </dialog>
         </div>
         <a class="btn-site btn-site-primary plan-cta" href="/go/app?from=plan-ultra">Choose Ultra</a>
       </article>
@@ -446,9 +454,15 @@
       <a class="btn-site btn-site-quiet addon-cta" href="/go/app?from=addon-mini">Add Mini boxes</a>
       <div class="sold-out sold-out-mini">
         <p class="sold-out-note">Sold out for now. Mini boxes come back when we add a host.</p>
+        <button class="btn-site btn-site-quiet wl-open" type="button" aria-haspopup="dialog" aria-controls="wl-mini">Tell me when Mini boxes are back</button>
+        <dialog id="wl-mini" class="wl-dialog" aria-labelledby="wl-mini-h">
+        <div class="wl-head">
+          <h2 id="wl-mini-h" class="wl-title">Tell me when Mini boxes are back</h2>
+          <button class="wl-close" type="button">Close</button>
+        </div>
         <form class="waitlist" data-room="mini" data-w="address" novalidate>
           <div class="wl-step wl-address">
-            <label class="wl-label" for="wl-mini-address">Tell me when Mini boxes are back</label>
+            <label class="wl-label" for="wl-mini-address">Your email address. We email you once, when we add a host for Mini boxes.</label>
             <div class="wl-row">
               <input id="wl-mini-address" class="wl-input" type="email" name="address" autocomplete="email" maxlength="320" required aria-describedby="wl-mini-error">
               <button class="btn-site btn-site-quiet wl-send" type="submit">Join the waitlist</button>
@@ -471,6 +485,8 @@
             <p data-e="failed">That did not reach us. Check your connection and try again.</p>
           </div>
         </form>
+        <p class="wl-or">Or <a class="inline-link" href="/go/waitlist-mini?from=addon-mini">create an account</a>, and it joins the waitlist as soon as you sign in.</p>
+        </dialog>
       </div>
     </article>
     <div class="plans-foot" data-reveal>

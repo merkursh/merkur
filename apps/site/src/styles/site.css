@@ -2134,6 +2134,70 @@
   line-height: 1.5;
 }
 
+.sold-out-mini .wl-open {
+  align-self: flex-start;
+}
+
+/*
+ * A sold-out room's waitlist opens in a dialog (`waitlist.ts`): the form that
+ * mails a code, and the account that joins in its place.
+ */
+.wl-dialog {
+  box-sizing: border-box;
+  width: min(440px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  margin: auto;
+  padding: 24px;
+  overflow-y: auto;
+  border: 1px solid var(--edge);
+  border-radius: 16px;
+  corner-shape: superellipse(1.6);
+  background: var(--sunken);
+  color: var(--body);
+}
+
+.wl-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.wl-dialog::backdrop {
+  background: rgb(0 0 0 / 0.6);
+}
+
+.wl-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.wl-title {
+  color: var(--ink);
+  font-size: 18px;
+  font-weight: 500;
+  line-height: 1.3;
+}
+
+.wl-close {
+  flex: none;
+  min-height: 44px;
+  padding: 0 4px;
+  border: 0;
+  background: none;
+  color: var(--meta);
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.wl-or {
+  color: var(--meta);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
 @media (scripting: enabled) {
   :root[data-sold-out] .plan-ultra .plan-cta,
   :root[data-sold-out="boxes"] .addon-cta {
@@ -2244,7 +2308,8 @@
     border-color: var(--edgehi);
   }
 
-  .wl-back:hover {
+  .wl-back:hover,
+  .wl-close:hover {
     color: var(--ink);
   }
 }
@@ -2297,6 +2362,11 @@
 
   .wl-row {
     flex-direction: column;
+  }
+
+  /* Stacked, a field's `flex: 1` would take its height to its basis of zero. */
+  .wl-input {
+    flex: none;
   }
 }
 

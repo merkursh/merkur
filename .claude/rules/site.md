@@ -221,6 +221,7 @@ has gone (`edge/count.ts` says exactly what is counted and sent):
 | Target | Leads to | `from` |
 | --- | --- | --- |
 | `app` | The app | `hero`, `closing`, `security`, `plan-trial`, `plan-pro`, `plan-ultra`, `addon-mini`, `sign-in`, `not-found` |
+| `waitlist-ultra`, `waitlist-mini` | The app at `/?waitlist=<room>`: the account joins that waitlist once signed in | `plan-ultra`, `addon-mini` |
 | `github` | The repository | `source`, `footer`, `blog-footer` |
 | `issues` | The repository's issues | `contact` |
 
@@ -229,9 +230,10 @@ Paddle bills this visitor, so its prices read in that currency, and how much box
 sale, so a plan the hosts have no room for reads as sold out. The app server forwards the
 address to Paddle's pricing preview and keeps nothing, and the privacy policy says so. It is
 not a count, and nothing else may ride on it. Beyond it, a page posts only what a visitor
-types and sends: the waitlist forms shown in place of sold-out room (`waitlist.ts`, fetched
-only once the offer says sold out), an address and then the code mailed to it, as
-urlencoded posts by script (the CSP's `form-action` stays `'none'`).
+types and sends: the waitlist forms in the dialogs a sold-out room's button opens
+(`waitlist.ts`, fetched only once the offer says sold out), an address and then the code
+mailed to it, as urlencoded posts by script (the CSP's `form-action` stays `'none'`). Each
+dialog also links to an account in place of the code (`/go/waitlist-<room>`).
 
 The app server reports the rest of the funnel to the same Rybbit site (sign-up, checkout,
 purchase, a machine and a box linked) and each account's plan

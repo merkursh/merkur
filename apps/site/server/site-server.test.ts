@@ -422,6 +422,8 @@ describe('links out', () => {
     for (const [target, location] of [
       ['/go/app?from=hero', `${APP_ORIGIN}/`],
       ['/go/app', `${APP_ORIGIN}/`],
+      ['/go/waitlist-ultra?from=plan-ultra', `${APP_ORIGIN}/?waitlist=ultra`],
+      ['/go/waitlist-mini?from=addon-mini&waitlist=ultra', `${APP_ORIGIN}/?waitlist=mini`],
       ['/go/github?from=footer', 'https://github.com/merkursh/merkur'],
       ['/go/issues?from=contact&utm_source=x', 'https://github.com/merkursh/merkur/issues'],
     ] as const) {

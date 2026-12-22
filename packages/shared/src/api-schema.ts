@@ -529,6 +529,15 @@ export const WaitlistJoinBody = Type.Object(
   { additionalProperties: false },
 );
 
+/** Room the waitlist is joined for by name, as the website and the app's address name it. */
+export type WaitlistRoom = Static<typeof WaitlistJoinBody>['room'];
+
+/** What each named room waits for, in quarter pools. */
+export const WAITLIST_ROOM_QUARTERS: Readonly<Record<WaitlistRoom, WaitedQuarters>> = {
+  ultra: 4,
+  mini: 1,
+};
+
 /** The code mailed to a visitor's address, which puts it on the waitlist. */
 export const WaitlistConfirmBody = Type.Object(
   { address: Text(1, 320), code: Type.String({ pattern: '^[0-9]{6}$' }) },

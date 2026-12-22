@@ -8,12 +8,18 @@ import {
   shouldPreserveInputOnDisconnect,
   type TraceContext,
 } from '@merkur/shared';
-import type { BoxSize, BrowserNoticeBody, SessionFeature } from '@merkur/shared/api-schema';
+import type {
+  BoxSize,
+  BrowserNoticeBody,
+  SessionFeature,
+  WaitedQuarters,
+} from '@merkur/shared/api-schema';
 import type { DaemonBinding } from '@merkur/shared/user-authorization';
 import { type Accessor, createEffect, createMemo, createSignal, onSettled } from 'solid-js';
 import {
   cancelSessionRequest,
   createBox,
+  joinWaitlist,
   listBoxHosts,
   recordBrowserNotice,
   refreshAccessToken,
@@ -158,6 +164,7 @@ import {
   type TelemetryConsentState,
 } from './telemetry-consent-controller';
 import { createTerminalSessionEpochHandoff } from './terminal-session-epoch-handoff';
+import { takeWaitlistRoom } from './waitlist-url';
 
 export type { TelemetryConsentState } from './telemetry-consent-controller';
 
@@ -584,6 +591,8 @@ export function createAppController(): AppController {
   let deviceListLifetime = 0;
   /** From a `/link#<code>` address; taken before anything can render the URL. */
   let pendingDaemonLinkCode = takeDaemonLinkCode(window.location, window.history);
+  /** From the website's `?waitlist=<room>` link; joined once the account is signed in. */
+  let pendingWaitlist = takeWaitlistRoom(window.location, window.history);
   let startupTrace: StartupTrace | null = null;
   let terminalPanelHandle: TerminalPanelHandle | null = null;
   // Ids of the `merkur open` requests this session has handled, newest last.
@@ -1403,6 +1412,12 @@ export function createAppController(): AppController {
       nav.pushOverlay({ k: 'link-approval', code: pendingDaemonLinkCode });
       pendingDaemonLinkCode = null;
     }
+    // A sold-out room's waitlist, asked for on the website before an account
+    // existed: joined once, then Billing opens on the place it holds.
+    if (pendingWaitlist !== null) {
+      void joinPendingWaitlist(pendingWaitlist);
+      pendingWaitlist = null;
+    }
     const navigationRevision = nav.revision();
     try {
       await started;
@@ -1416,6 +1431,20 @@ export function createAppController(): AppController {
       if (lifetime !== deviceListLifetime || connectionAttempts.hasActive()) return;
       throw error;
     }
+  }
+
+  async function joinPendingWaitlist(quarters: WaitedQuarters): Promise<void> {
+    const outcome = await withSessionAuthorization(new AbortController().signal, (token) =>
+      joinWaitlist(token, quarters, new AbortController().signal),
+    ).catch((error: Error) => {
+      logger.warn('waitlist_join_failed', { quarters, error: String(error) });
+      return null;
+    });
+    if (outcome !== null) billing.changed();
+    // Billing shows the place, or the button that asks again if it was refused.
+    const route: Route = { k: 'settings', tab: 'billing' };
+    if (nav.route().k === 'settings') nav.replace(route);
+    else nav.push(route);
   }
 
   async function onRefreshLink(): Promise<void> {

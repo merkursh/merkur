@@ -66,11 +66,15 @@ const GITHUB_REPOSITORY = 'https://github.com/merkursh/merkur';
  * and the edge in front of the site counts the leaving (`apps/site/edge`). The
  * server reads nothing of `from`: it names the link for the count alone. A link
  * out is never cached, so each one reaches the edge's count, and never rendered
- * ahead, since the speculation rules list only the manifest's routes.
+ * ahead, since the speculation rules list only the manifest's routes. A
+ * sold-out room's waitlist leads to the app with the room named, and the
+ * account joins its waitlist once signed in (`apps/web/src/app/waitlist-url.ts`).
  */
 export function goTargets(appOrigin: string): ReadonlyMap<string, string> {
   return new Map([
     ['app', `${appOrigin}/`],
+    ['waitlist-ultra', `${appOrigin}/?waitlist=ultra`],
+    ['waitlist-mini', `${appOrigin}/?waitlist=mini`],
     ['github', GITHUB_REPOSITORY],
     ['issues', `${GITHUB_REPOSITORY}/issues`],
   ]);

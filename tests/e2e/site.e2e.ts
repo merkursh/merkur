@@ -596,7 +596,7 @@ test.describe('pricing', () => {
     await page.goto('/#pricing');
     const ultra = page.locator('#pricing .plan-ultra');
     await expect(ultra.locator('.sold-out-ultra')).toBeVisible();
-    await expect(ultra.getByLabel('Tell me when Ultra is back')).toBeVisible();
+    await expect(ultra.getByRole('button', { name: 'Tell me when Ultra is back' })).toBeVisible();
     await expect(ultra.locator('.plan-cta')).toBeHidden();
     // A Mini box's room is still on sale, as the add-on.
     await expect(page.locator('#pricing .sold-out-mini')).toBeHidden();
@@ -613,7 +613,9 @@ test.describe('pricing', () => {
     await page.goto('/#pricing');
     await expect(page.locator('#pricing .sold-out-ultra')).toBeVisible();
     await expect(page.locator('#pricing .sold-out-mini')).toBeVisible();
-    await expect(page.getByLabel('Tell me when Mini boxes are back')).toBeVisible();
+    await expect(
+      page.getByRole('button', { name: 'Tell me when Mini boxes are back' }),
+    ).toBeVisible();
     await expect(page.locator('#pricing .plan-ultra .plan-cta')).toBeHidden();
     await expect(page.locator('#pricing .addon-cta')).toBeHidden();
     // Pro itself, its machines, is still on sale.
@@ -635,8 +637,18 @@ test.describe('pricing', () => {
       });
     });
     await page.goto('/#pricing');
-    const form = page.locator('#pricing .sold-out-mini form');
-    await form.getByLabel('Tell me when Mini boxes are back').fill('visitor@example.com');
+    const opener = page.getByRole('button', { name: 'Tell me when Mini boxes are back' });
+    await opener.click();
+    const dialog = page.getByRole('dialog', { name: 'Tell me when Mini boxes are back' });
+    // The account in place of a code leads to the app with the room named.
+    await expect(dialog.getByRole('link', { name: 'create an account' })).toHaveAttribute(
+      'href',
+      '/go/waitlist-mini?from=addon-mini',
+    );
+    const form = dialog.locator('form');
+    const address = form.getByLabel('Your email address.');
+    await expect(address).toBeFocused();
+    await address.fill('visitor@example.com');
     await form.getByRole('button', { name: 'Join the waitlist' }).click();
     const code = form.getByLabel('The six-digit code we emailed you');
     await expect(code).toBeFocused();
@@ -648,6 +660,9 @@ test.describe('pricing', () => {
     await form.getByRole('button', { name: 'Confirm' }).click();
     await expect(form.locator('.wl-done')).toBeFocused();
     await expect(form.getByText('That code is wrong or has expired.')).toBeHidden();
+    await dialog.getByRole('button', { name: 'Close' }).click();
+    await expect(dialog).toBeHidden();
+    await expect(opener).toBeFocused();
     expect(posted).toEqual([
       { path: '/api/waitlist', body: 'address=visitor%40example.com&room=mini' },
       { path: '/api/waitlist/confirm', body: 'address=visitor%40example.com&code=000000' },

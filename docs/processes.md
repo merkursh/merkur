@@ -754,7 +754,10 @@ Billing tab (`POST`/`DELETE /api/billing/waitlist`) under its own address, and i
 with the account. A website visitor posts an address (`POST /api/waitlist`, an urlencoded
 form, so a simple CORS request), which is mailed a six-digit code kept only as an HMAC for
 ten minutes and five guesses; the code (`POST /api/waitlist/confirm`) places the address.
-Each billing maintenance pass removes Ultra places whose account holds an entitled Ultra
+The website's waitlist dialog also links to an account in its place: `/go/waitlist-<room>`
+opens the app at `/?waitlist=ultra|mini`, which drops the parameter before rendering and,
+once the account is signed in, joins it to that waitlist and opens Billing
+(`apps/web/src/app/waitlist-url.ts`). Each billing maintenance pass removes Ultra places whose account holds an entitled Ultra
 subscription, then walks the list in join order and mails each place whose room fits what
 is on sale, less what it has already mailed for in that pass, so one returning pool is not
 announced to the whole list. A place is mailed once and deleted; one whose mail fails stays.

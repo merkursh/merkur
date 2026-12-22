@@ -1,3 +1,4 @@
+import { WAITLIST_ROOM_QUARTERS } from '@merkur/shared/api-schema';
 import { Data, Effect } from 'effect';
 import { Elysia, status } from 'elysia';
 
@@ -135,7 +136,7 @@ export function waitlistRoutesPlugin({
             ]);
             yield* (yield* RoomWaitlistServiceTag).requestCode(
               address,
-              body.room === 'ultra' ? 4 : 1,
+              WAITLIST_ROOM_QUARTERS[body.room],
             );
           }),
         ),
