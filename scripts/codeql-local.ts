@@ -1,16 +1,18 @@
 /**
  * The JavaScript and Actions analyses `.github/workflows/codeql.yml` runs on `main`, run here over
- * what a commit stages, before the commit lands:
+ * what a range of commits changes, before a push:
  *
- *   bun run setup:codeql   install the CLI bundle the workflow's pinned codeql-action installs
- *   bun run check:codeql   analyze the staged JavaScript and TypeScript, and every workflow and
- *                          composite action when one is staged; any finding fails
+ *   bun run setup:codeql                  install the CLI bundle the workflow's pinned
+ *                                         codeql-action installs
+ *   bun run check:codeql <base> <commit>  analyze the JavaScript and TypeScript <commit> changes
+ *                                         since <base>, and every workflow and composite action
+ *                                         when it changes one; any finding fails
  *
- * The pre-commit hook runs `check:codeql`. Each analysis is the workflow's: the bundle its pinned
+ * `bun run preflight` runs it over what `origin/main` lacks. Each analysis is the workflow's: the bundle its pinned
  * action names, the suite the workflow names for the language, and for JavaScript Merkur's
  * models, which `database create` reads from `.github/codeql/extensions` under the code-scanning
- * config, whose `paths-ignore` also applies. Only the staged JavaScript and TypeScript are
- * extracted, so a flow that runs through an unstaged file is the workflow's to find.
+ * config, whose `paths-ignore` also applies. Only the changed JavaScript and TypeScript are
+ * extracted, so a flow that runs through another file is the workflow's to find.
  */
 import { createReadStream, existsSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -18,7 +20,10 @@ import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { Schema } from 'effect';
 
-const root = path.resolve(import.meta.dir, '..');
+import { runTestProcess } from './test-process';
+
+// The checkout it runs in, so preflight's analyses take a commit's own settings and models.
+const root = process.cwd();
 const workflow = path.join(root, '.github/workflows/codeql.yml');
 const config = path.join(root, '.github/codeql/codeql-config.yml');
 // Each suite as the workflow's matrix names it; CodeQL resolves a path from the repository root.
@@ -55,13 +60,8 @@ function bundleAsset(): string {
 }
 
 async function run(command: string[], cwd = root): Promise<string> {
-  const child = Bun.spawn(command, { cwd, stdout: 'pipe', stderr: 'pipe' });
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
-  ]);
-  if (code !== 0) throw new Error(`${command.join(' ')} failed (${code}):\n${stderr}`);
+  const { exitCode, stdout, stderr } = await runTestProcess(command, { cwd });
+  if (exitCode !== 0) throw new Error(`${command.join(' ')} failed (${exitCode}):\n${stderr}`);
   return stdout;
 }
 
@@ -151,8 +151,11 @@ const Sarif = Schema.Struct({
   ),
 });
 
-/** The staged files the code-scanning config does not ignore, and every file in the index. */
-async function stagedFiles(): Promise<{ staged: string[]; indexed: string[] }> {
+/** The files `commit` changes since `base` and all it holds, less what code scanning ignores. */
+async function filesOf(
+  base: string,
+  commit: string,
+): Promise<{ changed: string[]; held: string[] }> {
   const ignored = (
     Schema.decodeUnknownSync(Config)(Bun.YAML.parse(await readFile(config, 'utf8')))[
       'paths-ignore'
@@ -161,19 +164,22 @@ async function stagedFiles(): Promise<{ staged: string[]; indexed: string[] }> {
   const kept = (output: string) =>
     output.split('\0').filter((file) => file !== '' && !ignored.some((glob) => glob.match(file)));
   return {
-    staged: kept(await run(['git', 'diff', '--cached', '--name-only', '--diff-filter=ACMR', '-z'])),
-    indexed: kept(await run(['git', 'ls-files', '-z'])),
+    changed: kept(
+      await run(['git', 'diff', '--name-only', '--diff-filter=ACMR', '-z', base, commit]),
+    ),
+    held: kept(await run(['git', 'ls-tree', '-r', '--name-only', '-z', commit])),
   };
 }
 
 /**
- * One language's analysis of `files` as the index holds them, driven as the workflow's action
+ * One language's analysis of `files` as `commit` holds them, driven as the workflow's action
  * drives it: the code-scanning config with the job's suite written into it, which is everything
  * the analysis then runs, and the language's models where the workflow installs them. A suite
  * the CLI resolves differently from a named one, or leaves queries out of, does so here too.
  */
 async function analyze(
   codeql: string,
+  commit: string,
   language: string,
   files: readonly string[],
   suite: string,
@@ -184,7 +190,7 @@ async function analyze(
     const source = path.join(scratch, 'src');
     for (const file of files) {
       await mkdir(path.dirname(path.join(source, file)), { recursive: true });
-      await writeFile(path.join(source, file), await run(['git', 'show', `:${file}`]));
+      await writeFile(path.join(source, file), await run(['git', 'show', `${commit}:${file}`]));
     }
     // Where the workflow puts its one language's model pack, which `database create` stores.
     if (models !== undefined)
@@ -225,13 +231,13 @@ async function analyze(
   }
 }
 
-async function check(): Promise<void> {
-  const { staged, indexed } = await stagedFiles();
-  const sources = staged.filter((file) => SOURCES.test(file));
+async function check(base: string, commit: string): Promise<void> {
+  const { changed, held } = await filesOf(base, commit);
+  const sources = changed.filter((file) => SOURCES.test(file));
   // A workflow reads the actions and reusable workflows it names, so a change to one is analyzed
-  // with every workflow and action the index holds.
-  const workflows = staged.some((file) => WORKFLOWS.test(file))
-    ? indexed.filter((file) => WORKFLOWS.test(file))
+  // with every workflow and action the commit holds.
+  const workflows = changed.some((file) => WORKFLOWS.test(file))
+    ? held.filter((file) => WORKFLOWS.test(file))
     : [];
   if (sources.length === 0 && workflows.length === 0) return;
   const codeql = path.join(installation(await actionCommit()), 'codeql/codeql');
@@ -240,19 +246,19 @@ async function check(): Promise<void> {
   const findings = [
     ...(sources.length === 0
       ? []
-      : await analyze(codeql, 'javascript', sources, javascriptSuite, javascriptModels)),
+      : await analyze(codeql, commit, 'javascript', sources, javascriptSuite, javascriptModels)),
     ...(workflows.length === 0
       ? []
-      : await analyze(codeql, 'actions', workflows, actionsSuite, undefined)),
+      : await analyze(codeql, commit, 'actions', workflows, actionsSuite, undefined)),
   ];
   if (findings.length > 0)
     throw new Error(`CodeQL finds what code scanning would report:\n${findings.join('\n')}`);
   process.stdout.write(
-    `check:codeql: pass (${sources.length} staged sources, ${workflows.length} workflow files)\n`,
+    `check:codeql: pass (${sources.length} changed sources, ${workflows.length} workflow files)\n`,
   );
 }
 
-const mode = process.argv[2];
+const [mode, base, commit] = process.argv.slice(2);
 if (mode === 'setup') await setup();
-else if (mode === 'staged') await check();
-else throw new Error('Usage: bun scripts/codeql-local.ts setup|staged');
+else if (mode === 'range' && base !== undefined && commit !== undefined) await check(base, commit);
+else throw new Error('Usage: bun scripts/codeql-local.ts setup | range <base> <commit>');

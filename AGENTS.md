@@ -137,24 +137,26 @@ repo root with `bun run --cwd <dir> <script>`, never `cd <package> && bunx`.
 
 ## Verification
 
-CI verifies; this machine runs the narrowest proof. Several sessions and Docker workloads
-share it, so tree-wide runs (the static gates, `bun run gates --run`, `check`, test
-suites, e2e, long Docker runs) happen locally only when the owner asks for one. Locally,
-run the one test file or `bazel test //<crate dir>:unit --test_arg=<filter>` that reproduces
-the failure and then passes. Pre-commit checks the index (secrets, ratchet, slop, CodeQL, Bazel graph, Tamarin);
-never bypass it. Then commit, push, and follow the CI run (`gh run watch`) to its end; a
-red run your change caused is fixed in the next commit. Do not chase failures provably
-outside the change.
+While editing, run the one test file or `bazel test //<crate dir>:unit --test_arg=<filter>`
+that reproduces the failure and then passes. Commit; the pre-commit hook checks the index.
+Then, without asking:
 
-- `bun run gates` (print-only) names what a diff earns: `bazel test //...`, which reruns
-  only what changed, plus the suites outside Bazel; the `verify` skill explains them.
-- A protocol, channel-ID, IPC, framing or crypto change also runs `check:protocol`
-  locally; CI's `test:e2e:transport` shards prove the sessions, which `check` and
-  `test:unit` cannot.
+1. `bun run preflight` proves the commit in a clean worktree: CI's own `bazel test //...`,
+   plus CodeQL. The pre-push hook refuses a push to `main` without its pass.
+2. Push, then `bun run ci:watch` in the background. It ends at the first failed job, with its
+   failing test, or at `Linux required`, which is done: macOS gates only releases. Fix a red
+   run you caused in the next commit.
+
+Never bypass a hook. Sessions share this machine, so the rest (`gates --run`, e2e, long Docker
+runs) runs locally only when the owner asks. Do not chase failures outside the change.
+
+- `bun run gates` (print-only) names what a diff earns; the `verify` skill explains it.
+- Only CI's `test:e2e:transport` shards prove live sessions after a protocol, channel-ID, IPC,
+  framing or crypto change; no local tier does.
 - Code the Tamarin theories model is committed with `tamarin:prove` or `tamarin:confirm`
   (`tools/tamarin/README.md`).
-- Prose and licence changes need only `check:docs`; questions and analyses run nothing.
-- "Skip verification" skips the local proof too. Report what was skipped.
+- Prose earns only `check:docs`, which preflight knows; questions and analyses run nothing.
+- "Skip verification" skips the local proof, never preflight. Report what was skipped.
 - A gate red on committed `main` that you can fix in minutes, fix; one red from another
   session's uncommitted work, name once.
 

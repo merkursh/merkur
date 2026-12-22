@@ -1711,9 +1711,6 @@
   "scripts/agent-hooks/shell-command.ts": {
     "no-known-value-widening": 1
   },
-  "scripts/agent-hooks/stop.test.ts": {
-    "no-unsafe-dictionary-type": 1
-  },
   "scripts/analyze-quic-netlog.test.ts": {
     "no-unsafe-dictionary-type": 1,
     "require-safety-comment-for-type-assertion": 1

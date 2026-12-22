@@ -10,7 +10,8 @@ targets. Cargo's manifests and lockfile stay the source of the Rust dependency g
 | Command | What it does |
 | --- | --- |
 | `bazel test //...` | Every test and static gate. Bazel runs the ones whose inputs changed and answers the rest from its cache. A test command builds only what its tests need (`--build_tests_only`): the release programs, the sync targets and the profile-guided builds are `bazel build`'s. |
-| `bun run test:quick` | The edit loop, `bazel test --config=quick //...`: every test but the eighteen tagged `repository`, which read the whole repository and so rerun after any edit (the whole-tree gates, the gates' own tests, the scans), and without building their checkout. Run `bazel test //...` before a push. |
+| `bun run test:quick` | The edit loop, `bazel test --config=quick //...`: every test but those tagged `repository`, which read the whole repository and so rerun after any edit (the whole-tree gates, the gates' own tests, the scans), and without building their checkout. `bun run preflight` runs them before a push. |
+| `bun run preflight` | What a push to `main` must pass: `bazel test //...` and CodeQL on a commit, in a worktree of its own ([before a push](#before-a-push)). |
 | `bazel test //apps/web:test` | One package's Bun tests: a suite of one test per test file (`//apps/web:src/api.refresh.test` for `src/api.refresh.test.ts`). The Rust crates add `unit`, integration and `doc` targets. |
 | `bazel test //apps/daemon/dataplane:unit --test_arg=<filter>` | One filtered libtest run. |
 | `bazel test //:static_gates` | The static gates, each also a `package.json` script (`bun run check:types`). `check:types` is one test per TypeScript project, over the files its `tsc` lists; `check:lint` and `check:slop` one per Bazel package, over its own files. |
@@ -26,6 +27,25 @@ native sync, the benchmarks (`//apps/daemon/dataplane:unit_release`) and shipped
 `release_binary` targets (`tools/bazel/release/defs.bzl`), which build in the release profile
 from any command line, so a workstation alternating `bazel test` and `bun run build:native` keeps
 one analysis cache; a different `--config` on the command line would discard it.
+
+## Before a push
+
+`bun run preflight [<commit>]` (`scripts/preflight.ts`) proves a commit, `HEAD` unless one is named,
+before it reaches `main`. It checks the commit out in a worktree of its own under
+`~/.cache/merkur-preflight`, so no uncommitted, ignored or untracked file takes part, and runs
+`bazel test //...` there, or `//:check_docs` alone when the push changes nothing but prose. Beside
+it, CodeQL reads the scripts and workflows the push changes from the commit, under the commit's own settings
+([static analysis](security.md#static-analysis)). A failure prints the failing tests.
+
+The worktree keeps its Bazel server and outputs between runs. It compiles Rust without the
+incremental state, so CI's results answer it from the remote cache. One preflight runs at a time on
+a machine, at low priority and on half the CPUs; another waits for it.
+
+A pass is recorded in the shared Git directory under the commit's tree, so the same content is
+proved once whatever commit carries it. The tracked `.githooks/pre-push` reads that record and
+refuses a push to `main` without one; other branches and tags are not held to it. What preflight
+does not run is the browser, container and proof suites, which CI runs after the push
+(`bun run ci:watch`, [CI](ci.md)).
 
 ## The cache
 
@@ -238,4 +258,5 @@ baseline entry the tree no longer needs fails as loose until it is lowered.
 | `check:slop` | `lint-baselines/anti-slop.json` | `bun run check:slop --tighten` |
 | `rust:lint` | `lint-baselines/clippy.json` | `bazel run //:rust_lint -- --tighten` |
 
-The pre-commit hook runs the ratchet and the anti-slop gate over the staged files.
+The pre-commit hook runs the ratchet and the anti-slop gate over the staged files, and holds each
+of those files to its clone count as the whole-tree run does.

@@ -194,6 +194,17 @@ export async function runHook(body: () => Promise<number | undefined>): Promise<
   process.exit(code);
 }
 
+/** `runHook` for a body that needs a payload it understands and the repository it came from. */
+export function runRepositoryHook(
+  body: (input: HookInput, root: string) => Promise<number>,
+): Promise<void> {
+  return runHook(async () => {
+    const input = await readHookInput();
+    const root = input === null ? null : findRepoRoot(input.cwd);
+    return input === null || root === null ? 0 : body(input, root);
+  });
+}
+
 /** Truncate at a byte budget, cutting on the last newline inside it. */
 export function truncateOnLine(text: string, maxBytes: number): string {
   if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text;

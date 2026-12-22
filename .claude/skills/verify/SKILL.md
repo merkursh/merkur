@@ -5,12 +5,23 @@ description: Select and batch Merkur's verification gates for a change - which b
 
 # Verifying a change
 
-**CI verifies; this machine runs the narrowest proof** (AGENTS.md Verification). Locally,
-run the one test file or filtered `bazel test` that reproduces the failure and then passes;
-commit, push, and follow the CI run. Tree-wide runs (the static gates, `gates --run`,
-suites, e2e) happen locally only when the owner asks for one. This skill is the reference
-for what each plan and gate proves, how to read `bun run gates`, and how to batch a run the
-owner asked for.
+A change is proved in three steps, each cheaper than finding the fault in the next:
+
+1. While editing, the one test file or filtered `bazel test` that reproduces the failure and then
+   passes. Under Claude Code the Stop hook adds the type errors, UI-contract breaks and doc drift
+   in the files the session edited, and wakes the agent only when there are some.
+2. After the commit, `bun run preflight`: every test CI's Linux job runs, and CodeQL, on the
+   commit's own content in a worktree no session edits (`~/.cache/merkur-preflight`). Bazel reruns
+   only what the change reached. The pre-push hook refuses a push to `main` whose tree has no
+   recorded pass. Preflights queue, so two sessions never load the machine at once.
+3. After the push, `bun run ci:watch` in the background: the browser suites against a real edge
+   and daemon, which nothing local covers. It exits 1 at the first failed job with that job's
+   failing tests, and 0 at `Linux required`. Do not follow a run with `gh run watch`, which waits
+   for every job, macOS's queue included.
+
+The browser, container and proof suites (`gates --run --all`) run locally only when the owner asks.
+This skill is the reference for what each gate proves, how to read `bun run gates`, and how to
+batch a run the owner asked for.
 
 Verification is **one cached graph**: every unit test and static gate is a Bazel test, and
 `bazel test //...` runs only the ones whose declared inputs changed, answering the rest from
@@ -89,7 +100,7 @@ longer has, a file with fewer clones, or a hotspot that shrank fails as loose un
 `bun run check:ratchet --tighten` lowers the baselines; `--tighten` refuses while the tree
 has a finding they do not hold, so it never adds one. The pre-commit hook runs it with
 `--staged`: `fallow audit` against HEAD for what the staged diff introduces, plus the
-ceilings of the files it touches, refusing a staged non-prose file that also has unstaged
+ceilings and the clone counts of the files it touches, refusing a staged non-prose file that also has unstaged
 edits. Renamed-identifier clones print there as notes and never fail.
 
 `check:slop` runs the anti-slop rules over the tree and compares the findings, per file and
@@ -146,7 +157,7 @@ Process spawns dominate small runs.
 
 - While editing, `bun run test:quick` (`bazel test --config=quick //...`) runs every test whose
   inputs changed except those tagged `repository`, which read the whole repository and rerun
-  after any edit; `bazel test //...` before the push runs them too.
+  after any edit; `bun run preflight` before the push runs them too.
 - One `bazel test` invocation takes every target: Bazel builds what they share once, runs the
   tests side by side, and prints a failing test's log when it finishes. libtest filters pass through `--test_arg`:
   `bazel test //apps/daemon/dataplane:unit --test_arg=session::rebind_flow::tests --test_arg=network::peer::tests`.
@@ -177,7 +188,7 @@ Cold, or after a broad Rust change, the builds grow by an order of magnitude.
 
 | Command | Covers | Warm |
 | --- | --- | --- |
-| `check:types` | native tsc, `--noUnusedLocals --noUnusedParameters` | <1 s |
+| `check:types` | native tsc, `--noUnusedLocals --noUnusedParameters`; `scripts/check-types.ts --files a,b` prints only those files' errors | seconds; ~10 s on a loaded machine |
 | `check:lint` | Biome | <1 s |
 | `check:latency-boundaries` | hot-path modules importing `effect` | <1 s |
 | `check:ui` | the UI contract: `disabled` buttons, clipped text with no tooltip, composite roles without roving focus, `title` tooltips, `role=alert` + `aria-live`, ungated `:hover`; also run on staged files by pre-commit and on edited files by the Stop hook | <1 s |

@@ -7,6 +7,11 @@ name: Unit tests
 # entry is renewed only by a command whose keys are the same.
 on:
   workflow_call:
+    inputs:
+      platforms:
+        description: Which runners' tests to run, `linux`, `macos` or both
+        type: string
+        default: linux macos
     secrets:
       BUILDBUDDY_API_KEY:
         required: false
@@ -25,16 +30,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: linux
-            os: ubuntu-26.04
-          - name: macos-dataplane
-            os: macos-26
-            tags: dataplane
-          - name: macos
-            os: macos-26
-            tags: -dataplane
-    runs-on: ${{ matrix.os }}
+        name: ${{ fromJSON(inputs.platforms == 'linux' && '["linux"]' || inputs.platforms == 'macos' && '["macos-dataplane","macos"]' || '["linux","macos-dataplane","macos"]') }}
+    runs-on: ${{ matrix.name == 'linux' && 'ubuntu-26.04' || 'macos-26' }}
     # A change that moves every Rust action's key (a toolchain bump, a rules_rust setting) leaves
     # the remote cache cold, and a four-CPU runner then builds the whole crate graph.
     timeout-minutes: 90
@@ -60,7 +57,7 @@ jobs:
           bazel test //... --test_env=DISPLAY=:99 --test_env=BENCH_HEADED=1
       - if: runner.os == 'macOS'
         env:
-          TAGS: ${{ matrix.tags }}
+          TAGS: ${{ matrix.name == 'macos-dataplane' && 'dataplane' || '-dataplane' }}
         run: bazel test //... --test_tag_filters="$TAGS"
       # Bazel's own trace of the run, which `bun run profile:query <file> bazel-critical-path` and
       # the other `bazel-*` queries read.

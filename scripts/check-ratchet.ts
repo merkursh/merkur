@@ -14,7 +14,8 @@
  * `fallow-baselines/complexity-ceilings.json`, which pins every hotspot's exact values: a
  * hotspot that grows from 617 to 700 fails, and so does a ceiling looser than the code, so the
  * file never drifts above it. The staged run is `fallow audit`, which attributes each finding to
- * the change or to HEAD, and holds the files the change touched to their ceilings.
+ * the change or to HEAD, and holds the files the change touched to their ceilings and to their
+ * clone counts.
  *
  * Renamed-identifier clones (`.fallowrc.semantic.json`) print as review notes and never fail:
  * parallel code with one shape is sometimes the right design. Anything fallow cannot answer (a
@@ -520,6 +521,30 @@ export function compareCloneCounts(
   return { added, loose };
 }
 
+/**
+ * The clones the staged files gained over the baseline, by the whole tree's own count. The tree
+ * fallow reads also holds what no commit does, so an instance in a `foreign` file (untracked, or
+ * edited and not staged) counts for nothing. A count that fell is left to the whole-tree run: a
+ * foreign edit can be what hid the other instance.
+ */
+export function stagedClones(
+  dupes: Report,
+  baseline: ReadonlyMap<string, number>,
+  staged: readonly string[],
+  foreign: ReadonlySet<string>,
+): string[] {
+  const committed = records(dupes.clone_groups).flatMap((group) => {
+    const instances = records(group.instances).filter(
+      (instance) => !foreign.has(stringField(instance, 'file') ?? ''),
+    );
+    return instances.length > 1 ? [{ ...group, instances }] : [];
+  });
+  const report = { clone_groups: committed };
+  const files = new Set(staged);
+  const counts = new Map([...cloneCounts(report)].filter(([file]) => files.has(file)));
+  return compareCloneCounts(counts, baseline, report).added;
+}
+
 function readCloneCounts(): Map<string, number> {
   const file = path.join(ROOT, DUPES_BASELINE);
   if (!existsSync(file)) throw new RatchetError(`${DUPES_BASELINE} is missing; run --init`);
@@ -618,7 +643,7 @@ async function checkStaged(): Promise<number> {
   writeFileSync(diffFile, git(['diff', '--cached', '-U0', '--no-renames', base]));
   const diffArgs = ['--diff-file', diffFile];
   try {
-    const [exact, semantic, health] = await Promise.all([
+    const [exact, semantic, health, dupes] = await Promise.all([
       fallow('fallow audit', ['audit', '--base', base, ...diffArgs]),
       fallow('fallow audit (semantic)', [
         'audit',
@@ -629,8 +654,15 @@ async function checkStaged(): Promise<number> {
         ...diffArgs,
       ]),
       fallow('fallow health', ['health']),
+      fallow('fallow dupes', ['dupes']),
     ]);
-    return reportRatchetAnalysis({
+    const foreign = new Set([
+      ...gitFiles(['diff', '--name-only', '--no-renames']),
+      ...gitFiles(['ls-files', '--others', '--exclude-standard']),
+    ]);
+    const clones = stagedClones(dupes, readCloneCounts(), changed, foreign);
+    if (clones.length > 0) section(`FAIL  exact clones beyond ${DUPES_BASELINE}:`, clones);
+    const code = reportRatchetAnalysis({
       root: ROOT,
       base,
       changed,
@@ -639,6 +671,7 @@ async function checkStaged(): Promise<number> {
       semantic,
       health,
     });
+    return clones.length > 0 ? 1 : code;
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }

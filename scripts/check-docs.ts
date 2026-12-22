@@ -71,6 +71,7 @@ const EXCLUDED_SEGMENTS: ReadonlySet<string> = new Set([
   'target',
   'dist',
   '.git',
+  '.terraform',
   'worktrees',
   'test-results',
   'work',

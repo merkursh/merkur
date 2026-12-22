@@ -312,3 +312,8 @@ export function ruleMatches(rule: Rule, file: string): boolean {
   }
   return !(rule.exclude ?? []).some((pattern) => gatePathMatches(pattern, file));
 }
+
+/** Whether `file` is prose or agent setup, whose one gate is the documentation's. */
+export function isProse(file: string): boolean {
+  return RULES.some((rule) => rule.effects.noGate === true && ruleMatches(rule, file));
+}

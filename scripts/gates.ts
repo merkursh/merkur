@@ -19,7 +19,7 @@ import path from 'node:path';
 import { Schema } from 'effect';
 import { parseSync } from 'oxc-parser';
 
-import { gatePathMatches, RULES, ruleMatches } from './gate-policy';
+import { gatePathMatches, isProse, RULES, ruleMatches } from './gate-policy';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const isString = Schema.is(Schema.String);
@@ -56,14 +56,10 @@ export function selectGates(changed: readonly string[], e2eOwners: E2eOwners): G
   let audit = false;
   let gated = false;
   for (const file of files) {
-    let prose = false;
     for (const rule of RULES) {
       if (!ruleMatches(rule, file)) continue;
       const { effects } = rule;
-      if (effects.noGate) {
-        prose = true;
-        continue;
-      }
+      if (effects.noGate) continue;
       reasons.push(`${file} → ${rule.name}`);
       audit ||= effects.audit === true;
       for (const script of effects.deferred ?? []) addDeferred(['bun', 'run', script]);
@@ -75,7 +71,7 @@ export function selectGates(changed: readonly string[], e2eOwners: E2eOwners): G
         for (const command of owners) addDeferred(command);
       }
     }
-    gated ||= !prose;
+    gated ||= !isProse(file);
   }
   // The transport harness's latency phase is `test:e2e:latency`.
   if (deferred.has(key(['bun', 'run', 'test:e2e:transport'])))

@@ -23,8 +23,8 @@
   the next step without taking it, no offer to continue, no list of options that do not
   block the work. Put a status note in the same message as the next action; stop only for
   the scope, access, approval or destructive-action blockers AGENTS.md names.
-- Wait on CI and any run the owner asked for with `run_in_background` or Monitor, never
-  `sleep`, and follow it to the end rather than ending the turn.
+- Run `preflight`, `ci:watch` and any run the owner asked for with `run_in_background`, never
+  `sleep`, and act on the verdict rather than ending the turn before it.
 - For a Codex second opinion: `codex exec -s read-only -C <repo> --ephemeral --color never
   -o <scratchpad>/answer.md - < <scratchpad>/brief`. Codex reads AGENTS.md itself, so the
   brief holds only the question, the evidence and the allowed paths. The owner's own Codex

@@ -27,9 +27,16 @@ test('a hooked commit, an n inside a value, and other commands pass', () => {
   expect(decision('git commit -m -n')).toBeUndefined();
   expect(decision('git commit -F notes.txt -a')).toBeUndefined();
   expect(decision('git commit -- -n')).toBeUndefined();
-  expect(decision('git push --no-verify')).toBeUndefined();
   expect(decision('git log -n 3')).toBeUndefined();
   expect(decision('echo git commit -n')).toBeUndefined();
+});
+
+test('a push that skips its hook is denied; a dry run is not', () => {
+  const denied = decision('git -C /repo push origin main --no-verify');
+  expect(denied?.kind).toBe('deny');
+  expect(denied?.reason).toContain('bun run preflight');
+  expect(decision('git push -n origin main')).toBeUndefined();
+  expect(decision('git push origin main')).toBeUndefined();
 });
 
 test('value-taking short options consume the rest of the cluster or the next word', () => {

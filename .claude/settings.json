@@ -93,6 +93,7 @@
           {
             "type": "command",
             "command": "bun ${CLAUDE_PROJECT_DIR}/scripts/agent-hooks/stop.ts",
+            "asyncRewake": true,
             "timeout": 60
           }
         ]

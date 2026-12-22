@@ -2023,11 +2023,12 @@ Each query and model has fixtures beside it whose lines carry the alerts expecte
 and with it the libraries the queries compile against, is the one the pinned
 `github/codeql-action` installs.
 
-Commits land on `main` before its CodeQL run, so the pre-commit hook runs the JavaScript and
-Actions analyses first (`check:codeql`, `scripts/codeql-local.ts`): the same bundle, suites, models
-and `paths-ignore`, over the staged JavaScript and TypeScript, and over every workflow and composite
-action when one is staged, failing on any finding. It extracts only the staged JavaScript and
-TypeScript, so a flow through an unstaged file is left to the workflow. `bun run
+Commits land on `main` before its CodeQL run, so `bun run preflight`, whose pass the pre-push hook
+requires, runs the JavaScript and Actions analyses first (`check:codeql`,
+`scripts/codeql-local.ts`): the same bundle, suites, models and `paths-ignore`, over the JavaScript
+and TypeScript the push changes, and over every workflow and composite action when it changes one,
+failing on any finding. It extracts only the changed JavaScript and TypeScript, so a flow through
+another file is left to the workflow. `bun run
 setup:codeql` installs the bundle the workflow's pinned action names, verified against the
 release's SHA-256, into the user cache directory, one directory per action commit.
 

@@ -3,6 +3,8 @@
  *
  *   bun run check:types                               every project
  *   bun run scripts/check-types.ts --project <tsconfig>  one, as each Bazel test runs it
+ *   bun run scripts/check-types.ts --files a,b        the projects of these files, printing only
+ *                                                     the errors in them (the Stop hook)
  *
  * Bazel runs one test per project (`//:check_types`) over a checkout of the files that project's
  * program reads (`tools/bazel/types.bzl`, `scripts/bazel-types.ts`).
@@ -70,6 +72,35 @@ export function typeProjects(root = ROOT): string[] {
   return discovered.sort((left, right) => left.localeCompare(right));
 }
 
+/** The project that checks each of `files`: the one whose directory is nearest above it. */
+export function projectsOf(files: readonly string[], projects: readonly string[]): string[] {
+  const owners = files.flatMap((file) => {
+    const above = projects.filter((project) => file.startsWith(`${path.posix.dirname(project)}/`));
+    return above.sort((left, right) => right.length - left.length).slice(0, 1);
+  });
+  return [...new Set(owners)].sort((left, right) => left.localeCompare(right));
+}
+
+/** tsc's errors in `files`, each with the indented lines that explain it. */
+export function errorsIn(files: readonly string[], output: string): string[] {
+  const kept: string[] = [];
+  let keeping = false;
+  for (const line of output.split('\n')) {
+    if (!line.startsWith(' ')) keeping = files.some((file) => line.startsWith(`${file}(`));
+    if (keeping && line !== '') kept.push(line);
+  }
+  return kept;
+}
+
+/** `--files`: exits 1 with the errors those files hold, whatever the rest of the tree does. */
+async function checkFiles(files: readonly string[]): Promise<void> {
+  const results = await runProjects(projectsOf(files, typeProjects()), await resolveConcurrency());
+  const errors = results.flatMap((result) => errorsIn(files, result.stdout));
+  if (errors.length === 0) return;
+  process.stdout.write(`${errors.join('\n')}\n`);
+  process.exitCode = 1;
+}
+
 /** The projects to check: the one `--project` names, which must be one of them, or all. */
 async function selectedProjects(): Promise<string[]> {
   const projects = typeProjects();
@@ -116,7 +147,9 @@ async function main(): Promise<void> {
 }
 
 if (import.meta.main) {
-  await main();
+  const files = process.argv.indexOf('--files');
+  if (files === -1) await main();
+  else await checkFiles((process.argv[files + 1] ?? '').split(',').filter((file) => file !== ''));
 }
 
 async function resolveConcurrency(): Promise<number> {

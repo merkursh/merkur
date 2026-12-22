@@ -13,13 +13,22 @@ deployment secrets. Every run starts every job: Bazel decides what work a commit
 running the tests whose inputs changed and answering the rest from the BuildBuddy remote
 cache, which only CI writes.
 
-`CI required` fails unless every job succeeded. The workflow itself is never omitted by path
-filtering.
+CI gives two verdicts. `Linux required` fails unless every Linux job it needs succeeded, which is
+all but `security-review`, a job only a push runs; it is the verdict on a push. `CI required` waits for the macOS tests as well, and branch protection and a release
+need it: a release tag is refused unless the commit's whole CI run succeeded. GitHub's macOS
+runners can take an hour to arrive, or end a job no runner took as cancelled, so a push does not
+wait for them; before a release, `gh run rerun --failed <run>` starts such a job again. The workflow
+itself is never omitted by path filtering.
+
+`bun run ci:watch [<commit>]` waits for the first of the two (`scripts/ci-watch.ts`). It exits 1 as
+soon as one job fails, in CI or in another workflow the push started, and prints that job's failing
+tests; it exits 0 at `Linux required`, once `security-review` has ended too, naming any macOS job that is still queued or found no runner.
+When a newer push cancels the run, it follows the run of the commit that superseded it.
 
 | Job | What it proves |
 | --- | --- |
 | `artifacts` | Build the WebAssembly packages (`//tools/bazel/wasm:sync`) and the native programs the browser suites run (`//tools/bazel/native:sync`, release profile) into the remote cache on Linux, with the commands every consumer runs, so each consumer's build is a cache hit. |
-| `test` | [`ci-test.yml`](../.github/workflows/ci-test.yml), which Extended CI also runs nightly: `bazel test //...` on Linux and Apple Silicon macOS, where it runs as two jobs on complementary halves (`macos-dataplane`: the dataplane's and the simulator's tests, tagged `dataplane`, `--test_tag_filters=dataplane`; `macos`: `--test_tag_filters=-dataplane`), since a dataplane commit's macOS tests wait on one runner's three cores: every Rust, WebAssembly and Bun test, Clippy's ratchet (`//:rust_lint`), and the static gates (`//:static_gates`: `check:types`, `check:lint`, `check:latency-boundaries`, `check:ui`, `check:span-lifetimes`, `check:span-attributes`, `check:dead`, `check:ratchet` against `fallow-baselines/`, `check:slop` against its baseline, `check:docs`, and `check:bazel-sources`). The dataplane's real-helper tests take the image helper their test target builds; the browser tests launch Bazel's pinned Chromium, Firefox and WebKit, whose Linux system libraries the job installs. Each job keeps Bazel's profile of the run as an artifact (`bazel-profile-<job>-<run id>`), which the `bazel-*` profile queries read. |
+| `test-linux`, `test-macos` | [`ci-test.yml`](../.github/workflows/ci-test.yml), once for each platform, which Extended CI also runs nightly for both: `bazel test //...` on Linux and Apple Silicon macOS, where it runs as two jobs on complementary halves (`macos-dataplane`: the dataplane's and the simulator's tests, tagged `dataplane`, `--test_tag_filters=dataplane`; `macos`: `--test_tag_filters=-dataplane`), since a dataplane commit's macOS tests wait on one runner's three cores: every Rust, WebAssembly and Bun test, Clippy's ratchet (`//:rust_lint`), and the static gates (`//:static_gates`: `check:types`, `check:lint`, `check:latency-boundaries`, `check:ui`, `check:span-lifetimes`, `check:span-attributes`, `check:dead`, `check:ratchet` against `fallow-baselines/`, `check:slop` against its baseline, `check:docs`, and `check:bazel-sources`). The dataplane's real-helper tests take the image helper their test target builds; the browser tests launch Bazel's pinned Chromium, Firefox and WebKit, whose Linux system libraries the job installs. Each job keeps Bazel's profile of the run as an artifact (`bazel-profile-<job>-<run id>`), which the `bazel-*` profile queries read. |
 | `workflow` | The Python CI tests, ShellCheck over `scripts/ci/*.sh`, and Actionlint over the workflows. |
 | `integration` | Three runners: Dragonfly compatibility with the hermetic account flows, calibrated carrier rebind, and handshake reorder, each against a real edge and daemon. |
 | `transport` | Six isolated runners partition the complete functional transport inventory at test level, each using one browser worker. |

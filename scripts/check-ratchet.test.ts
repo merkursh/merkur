@@ -20,6 +20,7 @@ import {
   readFallowReport,
   renamedCloneNotes,
   runRatchetAnalysis,
+  stagedClones,
   tightenCeilings,
 } from './check-ratchet';
 
@@ -447,4 +448,22 @@ test('clones are held per file by instance count, whatever moves inside or aroun
   expect(added).toHaveLength(2);
   expect(loose).toEqual(['scripts/gone.ts: allowed 2, found 0']);
   expect(() => parseCloneCounts('{"a.ts": 0}')).toThrow('positive clone count');
+});
+
+test('a staged file is held to the whole tree clone count, less what no commit holds', () => {
+  const at = (file: string) => ({ file, start_line: 1, end_line: 8 });
+  const group = (...files: string[]) => ({ line_count: 8, instances: files.map(at) });
+  const clones = (...groups: unknown[]) => ({ clone_groups: groups });
+  const none = new Set<string>();
+  const baseline = new Map([['a.ts', 1]]);
+
+  const gained = clones(group('a.ts', 'b.ts'), group('a.ts', 'c.ts'));
+  expect(stagedClones(gained, baseline, ['a.ts'], none)).toEqual([
+    'clone (8 lines): a.ts:1-8, b.ts:1-8',
+    'clone (8 lines): a.ts:1-8, c.ts:1-8',
+  ]);
+  // Another session's file is no reason to refuse this commit, nor is a clone between others.
+  expect(stagedClones(gained, baseline, ['a.ts'], new Set(['c.ts']))).toEqual([]);
+  expect(stagedClones(clones(group('b.ts', 'c.ts')), baseline, ['a.ts'], none)).toEqual([]);
+  expect(stagedClones(clones(), baseline, ['a.ts'], none)).toEqual([]);
 });

@@ -50,7 +50,20 @@ async function discoverSourceFiles(): Promise<string[]> {
   for (const root of SOURCE_ROOTS) {
     await walk(root, discovered);
   }
-  return discovered.sort((left, right) => left.localeCompare(right));
+  const ignored = ignoredByGit(discovered);
+  return discovered
+    .filter((filePath) => !ignored.has(filePath))
+    .sort((left, right) => left.localeCompare(right));
+}
+
+/** The files no commit holds, `.git/info/exclude`'s too. Bazel's sandbox has no repository to ask. */
+function ignoredByGit(files: readonly string[]): Set<string> {
+  const { stdout } = Bun.spawnSync(['git', 'check-ignore', '--stdin', '-z'], {
+    stdin: Buffer.from(files.join('\0')),
+    stdout: 'pipe',
+    stderr: 'ignore',
+  });
+  return new Set(stdout.toString().split('\0'));
 }
 
 async function walk(directory: string, discovered: string[]): Promise<void> {

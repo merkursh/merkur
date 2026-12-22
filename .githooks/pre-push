@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+# Git writes one line per pushed ref; each check below reads all of them.
+refs=$(cat)
+# A check this machine alone needs lives in the shared Git directory, where no commit carries it.
+local_check="$(git rev-parse --git-common-dir)/merkur-local-hooks/pre-push"
+if [ -x "$local_check" ]; then
+  printf '%s\n' "$refs" | "$local_check" "$@"
+fi
+# A commit reaches `main` only with a preflight passed on its content (`bun run preflight`).
+if [ -f scripts/preflight.ts ]; then
+  printf '%s\n' "$refs" | bun run scripts/preflight.ts pushed
+fi

@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 
-import { findRepoRoot, hasCodegraphIndex, readHookInput, runHook, writeStdout } from './hook-io';
+import { hasCodegraphIndex, runRepositoryHook, writeStdout } from './hook-io';
 
 /**
  * SessionStart entry: the facts a fresh session needs before its first tool call and
@@ -63,7 +63,7 @@ export function composeSessionStartContext(state: SessionStartState): string {
   }
   // No standing "remember to verify" line: it fired whether or not the session touched code,
   // and a permanent nudge toward verification is what produced the re-verification loop. The
-  // Stop hook reports the diff's actual gate state instead, from the result cache.
+  // Stop hook reports what is wrong with the session's own files instead.
   return lines.join('\n');
 }
 
@@ -88,11 +88,7 @@ function buildIndex(root: string): boolean {
 }
 
 if (import.meta.main) {
-  await runHook(async () => {
-    const input = await readHookInput();
-    if (input === null) return 0;
-    const root = findRepoRoot(input.cwd);
-    if (root === null) return 0;
+  await runRepositoryHook(async (_input, root) => {
     const worktree = isWorktree(root, gitCommonDirOf(root));
     let indexPresent = hasCodegraphIndex(root);
     let indexBuilt = false;

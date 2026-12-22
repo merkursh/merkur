@@ -5,10 +5,6 @@ bun run scripts/secret-scanning.ts staged
 if [ -f scripts/check-ratchet.ts ]; then
   bun run scripts/check-ratchet.ts --staged
 fi
-# Code scanning's JavaScript analysis over the staged files, before they reach main.
-if [ -f scripts/codeql-local.ts ]; then
-  bun run scripts/codeql-local.ts staged
-fi
 # A change to the session crypto, the dataplane's session code, account authentication or the
 # wire protocol needs a security review recorded for exactly what is staged.
 if [ -f scripts/security-review.ts ]; then

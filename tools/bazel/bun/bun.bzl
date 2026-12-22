@@ -390,6 +390,17 @@ _BROWSER_CPUS = "cpu:4"
 # unsandboxed, so the browser runs with its own sandboxes as it ships.
 _SELF_SANDBOXED_ENGINES = ["firefox"]
 
+# How long Bun gives one test or hook, by the Bazel test's size. A test that hangs is what the limit
+# is for, so it sits under the size's own Bazel timeout, where Bun still names the test. Bun's
+# default of five seconds measures the machine: a runner whose CPUs are all busy takes longer to
+# start one process.
+_HANG_LIMIT_MS = {
+    "small": 45 * 1000,
+    "medium": 240 * 1000,
+    "large": 840 * 1000,
+    "enormous": 3000 * 1000,
+}
+
 def bun_test_files(name = "test", tests = [], files = {}, conditions = []):
     """One `bun test` per test file, over a checkout of what that file loads.
 
@@ -428,15 +439,16 @@ def bun_test_files(name = "test", tests = [], files = {}, conditions = []):
                 fail("%s/%s launches %s, which is none of %s" % (package, test, engine, _BROWSERS.keys()))
             browsers.update(_BROWSERS[engine])
         target = test.removesuffix(".ts")
+        size = needs.get("size", "medium")
         tags = [_REPOSITORY_TAG] if checkout or "//:sources" in modules[test] else []
         bun_test(
             name = target,
-            args_ = ["test"] + ["--conditions=%s" % condition for condition in conditions],
+            args_ = ["test", "--timeout=%d" % _HANG_LIMIT_MS[size]] + ["--conditions=%s" % condition for condition in conditions],
             browsers = browsers,
             data = [":%s.module" % test] + _TEST_BASE +
                    (["//:test_node_modules"] if checkout else []) + needs.get("data", []),
             links = SYMLINKS if checkout else {},
-            size = needs.get("size", "medium"),
+            size = size,
             snapshot = _SNAPSHOT if checkout else None,
             # A test of the repository as a whole, declared or named with its root's URL, which
             # `--config=quick` leaves for the push. Chromium's browser, GPU and renderer processes

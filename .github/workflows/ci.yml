@@ -18,9 +18,17 @@ jobs:
   artifacts:
     uses: ./.github/workflows/ci-artifacts.yml
     secrets: inherit
-  # Every unit test and static gate, on Linux and on macOS's two halves (`ci-test.yml`).
-  test:
+  # Every unit test and static gate (`ci-test.yml`), on Linux and on macOS's two halves. They are
+  # two calls because a call ends with its last job, and `Linux required` waits for no macOS one.
+  test-linux:
     uses: ./.github/workflows/ci-test.yml
+    with:
+      platforms: linux
+    secrets: inherit
+  test-macos:
+    uses: ./.github/workflows/ci-test.yml
+    with:
+      platforms: macos
     secrets: inherit
   workflow:
     runs-on: ubuntu-26.04
@@ -180,14 +188,30 @@ jobs:
             test-results/
             !test-results/verification/web-artifacts/**
           retention-days: 7
-  required:
-    name: CI required
+  # The verdict on a push, which `bun run ci:watch` waits for: every job but macOS's, whose
+  # runners GitHub can take an hour to find or never find.
+  linux-required:
+    name: Linux required
     if: always()
-    needs: [artifacts, test, workflow, tamarin, integration, transport]
+    needs: [artifacts, test-linux, workflow, tamarin, integration, transport]
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
-      - name: Require every job to succeed
+      - name: Require every Linux job to succeed
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          echo "$RESULTS" | jq -e 'to_entries | all(.value.result == "success")' > /dev/null \
+            || { echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'; exit 1; }
+  # What a release needs of its commit: both platforms.
+  required:
+    name: CI required
+    if: always()
+    needs: [linux-required, test-macos]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - name: Require both platforms to succeed
         env:
           RESULTS: ${{ toJSON(needs) }}
         run: |

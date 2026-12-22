@@ -5,8 +5,10 @@ import type { SimpleCommand } from '../shell-command';
 
 /**
  * `git commit --no-verify` (or `-n`) skips `.githooks/pre-commit`, the one place every commit
- * meets the secret scan and the ratchet (`scripts/check-ratchet.ts --staged`). Commits go
- * straight to main, so there is no later stage that would catch what the hook would have.
+ * meets the secret scan and the ratchet (`scripts/check-ratchet.ts --staged`). `git push
+ * --no-verify` skips `.githooks/pre-push`, which holds a push to main to a passed preflight;
+ * its `-n` is a dry run and pushes nothing. Commits go straight to main, so no review stands
+ * behind either hook.
  */
 
 /** Git global options that take their value as the next word. */
@@ -22,7 +24,7 @@ const GLOBAL_OPTIONS_WITH_VALUE = new Set([
 /** `git commit` short options whose value follows, either attached or as the next word. */
 const COMMIT_SHORT_OPTIONS_WITH_VALUE = new Set(['m', 'F', 'C', 'c', 't']);
 
-function commitArguments(argv: readonly string[]): readonly string[] | null {
+function argumentsOf(subcommand: string, argv: readonly string[]): readonly string[] | null {
   if (path.basename(argv[0] ?? '') !== 'git') return null;
   for (let index = 1; index < argv.length; index += 1) {
     const word = argv[index] ?? '';
@@ -31,7 +33,7 @@ function commitArguments(argv: readonly string[]): readonly string[] | null {
       continue;
     }
     if (word.startsWith('-')) continue;
-    return word === 'commit' ? argv.slice(index + 1) : null;
+    return word === subcommand ? argv.slice(index + 1) : null;
   }
   return null;
 }
@@ -56,7 +58,14 @@ export function skipsCommitHooks(args: readonly string[]): boolean {
 }
 
 export function evaluateCommitHooks(command: SimpleCommand): GuardDecision | null {
-  const args = commitArguments(command.argv);
+  if (argumentsOf('push', command.argv)?.includes('--no-verify')) {
+    return {
+      kind: 'deny',
+      reason:
+        'Denied: `git push --no-verify` skips `.githooks/pre-push`, which holds a push to main to a passed preflight. Run `bun run preflight`, fix what it names, and push without `--no-verify`.',
+    };
+  }
+  const args = argumentsOf('commit', command.argv);
   if (args === null || !skipsCommitHooks(args)) return null;
   return {
     kind: 'deny',

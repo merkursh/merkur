@@ -9,13 +9,11 @@ import { evaluateGrepTool, evaluateSourceGrepCommand } from './guards/source-gre
 import { evaluateWorkspaceCd } from './guards/workspace-cd';
 import {
   denyOutput,
-  findRepoRoot,
   type GuardContext,
   type GuardDecision,
   type HookInput,
   hasCodegraphIndex,
-  readHookInput,
-  runHook,
+  runRepositoryHook,
   warnOutput,
   writeStdout,
 } from './hook-io';
@@ -74,11 +72,7 @@ export function decidePreToolUse(input: HookInput, ctx: GuardContext): GuardDeci
 }
 
 if (import.meta.main) {
-  await runHook(async () => {
-    const input = await readHookInput();
-    if (input === null) return 0;
-    const root = findRepoRoot(input.cwd);
-    if (root === null) return 0;
+  await runRepositoryHook(async (input, root) => {
     const ctx: GuardContext = {
       root,
       cwd: input.cwd,

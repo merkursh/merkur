@@ -13,7 +13,9 @@ There is no workstation build/signing handoff and no personal-computer rollout.
 Before tagging, inspect the shared working tree and recent commits. Preserve other sessions'
 changes. Run the verify skill's required checks, update implicated prose through
 close-the-loop, commit only the authorized release changes, and push main. Wait for the
-exact commit's successful main-push CI run. Do not guess a sequence: CI reserves it in the
+exact commit's successful main-push CI run, macOS included: `ci:watch` ends at the Linux verdict,
+so use `gh run watch --exit-status`, and `gh run rerun --failed` for a macOS job that found no
+runner. Do not guess a sequence: CI reserves it in the
 append-only Git history of the `release-state` branch. A run whose jobs never start ("recent
 account payments have failed") is GitHub billing: stop and tell the owner; there is no
 workstation release path to switch to.
