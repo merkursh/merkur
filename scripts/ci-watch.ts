@@ -8,7 +8,7 @@
  * tests are printed and the command exits 1 while the other jobs are still running. Green is the
  * job `Linux required`, which every Linux job of CI feeds. The macOS jobs still count while the
  * Linux ones run, and `CI required`, which a release needs, waits for both; a macOS job GitHub
- * never found a runner for is named and is no failure.
+ * never found a runner for is named and is no failure, in CI or in a workflow beside it.
  *
  * A newer push to the branch cancels a run that has not finished. The commit's verdict is then
  * the newer run's, whose commit holds this one, and the watch moves to it.
@@ -65,22 +65,41 @@ function onMacos(job: Job): boolean {
 }
 
 /** GitHub ends a job no runner took as cancelled, with no runner's name on it. */
-function neverStarted(job: Job): boolean {
-  return job.conclusion === 'cancelled' && (job.runner_name ?? '') === '';
+function lostOnMacos(job: Job): boolean {
+  return onMacos(job) && job.conclusion === 'cancelled' && (job.runner_name ?? '') === '';
 }
 
 function failed(conclusion: string | null): boolean {
   return conclusion !== null && FAILED.has(conclusion);
 }
 
-/** What the runs a push started, and the jobs of its CI run, say of the commit so far. */
-export function verdictOf(runs: readonly Run[], ciJobs: readonly Job[]): Verdict {
+/** Whether a workflow beside CI failed, which its verdict needs the jobs of. */
+function failedBeside(run: Run): boolean {
+  return run.path !== CI_WORKFLOW && failed(run.conclusion);
+}
+
+/**
+ * What the runs a push started say of the commit so far, from the jobs of its CI run and of each
+ * failed workflow beside it (`besideJobs`, by run).
+ */
+export function verdictOf(
+  runs: readonly Run[],
+  ciJobs: readonly Job[],
+  besideJobs: ReadonlyMap<number, readonly Job[]> = new Map(),
+): Verdict {
   const ci = runs.find((run) => run.path === CI_WORKFLOW);
   const others = runs.filter((run) => run !== ci);
+  // GitHub calls a run failed when all that befell it is a job no runner took.
+  const lostBeside = others.filter(failedBeside).flatMap((run) => {
+    const ended = (besideJobs.get(run.id) ?? []).filter(
+      (job) => job.conclusion !== 'success' && job.conclusion !== 'skipped',
+    );
+    return ended.length > 0 && ended.every(lostOnMacos) ? [run] : [];
+  });
   const jobs = ciJobs.filter((job) => !AGGREGATES.has(job.name));
   const red = {
     jobs: jobs.filter((job) => failed(job.conclusion)),
-    runs: others.filter((run) => failed(run.conclusion)),
+    runs: others.filter((run) => failedBeside(run) && !lostBeside.includes(run)),
   };
   if (red.jobs.length > 0 || red.runs.length > 0) return { kind: 'red', ...red };
   const linux = ciJobs.find((job) => job.name === LINUX_VERDICT);
@@ -88,7 +107,10 @@ export function verdictOf(runs: readonly Run[], ciJobs: readonly Job[]): Verdict
   // The verdict job cannot need one that only a push runs (`security-review`), so that one is
   // waited for here.
   if (linux?.conclusion === 'success' && waiting.length === 0) {
-    const lost = jobs.filter((job) => onMacos(job) && neverStarted(job));
+    const lost = [
+      ...jobs.flatMap((job) => (lostOnMacos(job) ? [job.name] : [])),
+      ...lostBeside.map((run) => run.name ?? run.path),
+    ];
     const running = [
       ...jobs.flatMap((job) => (job.status === 'completed' ? [] : [job.name])),
       ...others.flatMap((run) => (run.status === 'completed' ? [] : [run.name ?? run.path])),
@@ -96,7 +118,7 @@ export function verdictOf(runs: readonly Run[], ciJobs: readonly Job[]): Verdict
     return {
       kind: 'green',
       notes: [
-        ...lost.map((job) => `${job.name}: GitHub had no runner for it; a release needs its rerun`),
+        ...lost.map((name) => `${name}: GitHub had no runner for it`),
         ...(running.length > 0 ? [`still running: ${running.join(', ')}`] : []),
       ],
     };
@@ -184,7 +206,10 @@ async function watch(requested: string): Promise<number> {
     try {
       const runs = await runsOf(commit);
       ci = runs.find((run) => run.path === CI_WORKFLOW);
-      verdict = verdictOf(runs, ci === undefined ? [] : await jobsOf(ci));
+      const beside = await Promise.all(
+        runs.filter(failedBeside).map(async (run) => [run.id, await jobsOf(run)] as const),
+      );
+      verdict = verdictOf(runs, ci === undefined ? [] : await jobsOf(ci), new Map(beside));
       unanswered = 0;
     } catch (error) {
       unanswered += 1;

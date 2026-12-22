@@ -80,7 +80,23 @@ describe('verdictOf', () => {
     );
     expect(verdict).toEqual({
       kind: 'green',
-      notes: ['test-macos / macos: GitHub had no runner for it; a release needs its rerun'],
+      notes: ['test-macos / macos: GitHub had no runner for it'],
+    });
+  });
+
+  test('a macOS workflow beside CI that no runner took is named, and one that ran is red', () => {
+    const artifacts = run('artifacts-macos', 'failure');
+    const lost = job('artifacts-macos / build', 'cancelled', { ...macos, runner_name: '' });
+    const linux = [job(LINUX_VERDICT, 'success')];
+    expect(verdictOf([running, artifacts], linux, new Map([[artifacts.id, [lost]]]))).toEqual({
+      kind: 'green',
+      notes: ['artifacts-macos: GitHub had no runner for it'],
+    });
+    const broken = job('artifacts-macos / build', 'failure', macos);
+    expect(verdictOf([running, artifacts], linux, new Map([[artifacts.id, [broken]]]))).toEqual({
+      kind: 'red',
+      jobs: [],
+      runs: [artifacts],
     });
   });
 
