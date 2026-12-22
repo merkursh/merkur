@@ -9423,6 +9423,7 @@ MODULES = {
         "preflight.ts": [
             "//:package.json.module",
             ":gate-policy.ts.module",
+            ":security-review.ts.module",
             ":test-log.ts.module",
             ":test-process.ts.module",
             ":tsconfig.json.module",

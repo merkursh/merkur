@@ -7,7 +7,8 @@ local_check="$(git rev-parse --git-common-dir)/merkur-local-hooks/pre-push"
 if [ -x "$local_check" ]; then
   printf '%s\n' "$refs" | "$local_check" "$@"
 fi
-# A commit reaches `main` only with a preflight passed on its content (`bun run preflight`).
+# A commit reaches `main` only with a preflight passed on its content (`bun run preflight`) and
+# with its security reviews.
 if [ -f scripts/preflight.ts ]; then
   printf '%s\n' "$refs" | bun run scripts/preflight.ts pushed
 fi

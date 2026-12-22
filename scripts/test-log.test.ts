@@ -56,6 +56,8 @@ describe('failureExcerpt', () => {
       '##[group]Run bazel test //...',
       'Loading: 53 packages loaded',
       '\u001B[31mERROR: \u001B[0mpackage contains errors: apps/web',
+      'Post job cleanup.',
+      '[command]/usr/bin/git version',
     ]);
     expect(failureExcerpt(log)).toBe(
       ['##[group]Run bazel test //...', 'ERROR: package contains errors: apps/web'].join('\n'),

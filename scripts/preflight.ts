@@ -3,7 +3,8 @@
  *
  *   bun run preflight             HEAD
  *   bun run preflight <commit>
- *   bun run scripts/preflight.ts pushed    the pre-push hook: refuses a commit with no pass
+ *   bun run scripts/preflight.ts pushed    the pre-push hook: refuses a commit with no pass, or
+ *                                          whose security reviews are not pushed with it
  *
  * It runs CI's `bazel test //...` on this platform, or the documentation gate for a change to
  * prose alone, and CodeQL over the scripts and workflows the commit changes, under the commit's
@@ -25,6 +26,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 
 import { isProse } from './gate-policy';
+import { NOTES_REF, verify } from './security-review';
 import { failureExcerpt } from './test-log';
 import { runTestProcess } from './test-process';
 
@@ -51,12 +53,20 @@ async function git(args: readonly string[], cwd = process.cwd()): Promise<string
   return stdout.trim();
 }
 
-/** The commits a push puts on `main`, from the lines Git writes to the pre-push hook. */
-export function commitsForMain(refs: string): string[] {
+interface Update {
+  readonly commit: string;
+  /** What the remote ref holds, or nothing when the push creates it. */
+  readonly before: string | undefined;
+}
+
+/** What a push puts on the remote's `ref`, from the lines Git writes to the pre-push hook. */
+export function updatesOf(ref: string, refs: string): Update[] {
   return refs.split('\n').flatMap((line) => {
     // The local ref comes first, as the pusher spelled it, spaces included.
-    const [commit, remote] = line.split(' ').slice(-3);
-    return commit !== undefined && remote === MAIN && !NO_COMMIT.test(commit) ? [commit] : [];
+    const [commit, remote, before] = line.split(' ').slice(-3);
+    if (commit === undefined || before === undefined || remote !== ref || NO_COMMIT.test(commit))
+      return [];
+    return [{ commit, before: NO_COMMIT.test(before) ? undefined : before }];
   });
 }
 
@@ -167,15 +177,40 @@ async function prove(requested: string): Promise<number> {
   return 0;
 }
 
+/**
+ * Whether the reviews of the commits `base..commit` reach the remote no later than they do. CI's
+ * `security-review` job reads the notes as the push starts it, so notes pushed after are too late.
+ */
+async function reviewsGoAlong(base: string, commit: string, refs: string): Promise<boolean> {
+  if (updatesOf(NOTES_REF, refs).length > 0) return true;
+  const pushed = new Set((await git(['rev-list', `${base}..${commit}`])).split('\n'));
+  const notes = await git(['notes', `--ref=${NOTES_REF}`, 'list']);
+  if (!notes.split('\n').some((line) => pushed.has(line.split(' ')[1] ?? ''))) return true;
+  const [remote] = (await git(['ls-remote', 'origin', NOTES_REF])).split('\t');
+  return remote === (await git(['rev-parse', NOTES_REF]));
+}
+
 /** The pre-push hook's question, answered from the records alone: a push must not wait on tests. */
 async function checkPushed(): Promise<number> {
   const common = await commonDirectory();
-  for (const commit of commitsForMain(await Bun.stdin.text())) {
-    if (existsSync(await passOf(commit, common))) continue;
-    process.stderr.write(
-      `pre-push: ${commit.slice(0, 9)} has no passing preflight. Run \`bun run preflight\`, then push again.\n`,
-    );
+  const refs = await Bun.stdin.text();
+  const refuse = (why: string) => {
+    process.stderr.write(`pre-push: ${why}\n`);
     return 1;
+  };
+  for (const { commit, before } of updatesOf(MAIN, refs)) {
+    const name = commit.slice(0, 9);
+    if (!existsSync(await passOf(commit, common)))
+      return refuse(
+        `${name} has no passing preflight. Run \`bun run preflight\`, then push again.`,
+      );
+    const base = before ?? `${commit}~1`;
+    if ((await verify(base, commit, process.cwd())) !== 0)
+      return refuse('CI refuses a commit without its security review.');
+    if (!(await reviewsGoAlong(base, commit, refs)))
+      return refuse(
+        `push the security reviews with the commit: git push origin ${name}:main ${NOTES_REF}`,
+      );
   }
   return 0;
 }

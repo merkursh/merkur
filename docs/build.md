@@ -43,7 +43,9 @@ a machine, at low priority and on half the CPUs; another waits for it.
 
 A pass is recorded in the shared Git directory under the commit's tree, so the same content is
 proved once whatever commit carries it. The tracked `.githooks/pre-push` reads that record and
-refuses a push to `main` without one; other branches and tags are not held to it. What preflight
+refuses a push to `main` without one, or one that leaves behind the security review of a commit it
+carries ([security](security.md)): `git push origin main refs/notes/security-review` sends both.
+Other branches and tags are not held to it. What preflight
 does not run is the browser, container and proof suites, which CI runs after the push
 (`bun run ci:watch`, [CI](ci.md)).
 

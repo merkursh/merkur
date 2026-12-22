@@ -20,6 +20,8 @@ const STEP = /^##\[group\]Run /;
 const PLAYWRIGHT_FAILURE = /^\s{2}\d+\) .*\.e2e\.ts:\d+/;
 const PLAYWRIGHT_SUMMARY = /^\s{2}\d+ (?:failed|flaky|skipped|passed|did not run)\b/;
 const ERROR = /^(?:ERROR: |##\[error\])/;
+/** The runner tidying up after the last step. */
+const CLEANUP = 'Post job cleanup.';
 
 const LINES_PER_FAILURE = 60;
 const LINES_AFTER_ERROR = 20;
@@ -66,7 +68,10 @@ function playwrightFailures(lines: readonly string[]): string[] {
 
 /** A log that names no failing test: the step that failed, through its first error. */
 function failedStep(lines: readonly string[]): string[] {
-  const kept = lines.filter((line) => line !== '' && !NOISE.test(line));
+  const end = lines.indexOf(CLEANUP);
+  const kept = lines
+    .slice(0, end < 0 ? undefined : end)
+    .filter((line) => line !== '' && !NOISE.test(line));
   const error = kept.findIndex((line) => ERROR.test(line));
   if (error < 0) return clipped(kept);
   const step = kept.slice(0, error).findLastIndex((line) => STEP.test(line));
