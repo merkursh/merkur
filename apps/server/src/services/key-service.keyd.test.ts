@@ -32,13 +32,16 @@ let keyd: TestKeyService | undefined;
 beforeAll(async () => {
   await opaque.ready;
   opaqueSetup = await createOpaqueServerSetup();
+  // The scalar as drawn: `getPrivateKey()` drops leading zero bytes, and keyd
+  // refuses a key that is not 32 bytes, one start in 256.
+  const scalar = randomBytes(32);
   const vapid = createECDH('prime256v1');
-  vapid.setPrivateKey(randomBytes(32));
+  vapid.setPrivateKey(scalar);
   vapidPublicKey = vapid.getPublicKey().toString('base64url');
   credentials = await keydCredentials({
     'opaque-server-setup': opaqueSetup,
     'session-token-mldsa87-seed': Buffer.alloc(32, 7).toString('base64url'),
-    'web-push-vapid-private-key': vapid.getPrivateKey().toString('base64url'),
+    'web-push-vapid-private-key': scalar.toString('base64url'),
   });
 });
 
