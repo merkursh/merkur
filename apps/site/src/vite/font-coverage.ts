@@ -178,6 +178,13 @@ const TERMINAL_GLYPH = new RegExp(
   'g',
 );
 
+/**
+ * What a reader never sees (styles, structured data, comments), or one tag, captured. One pattern
+ * read once, so nothing left after a removal is read again as markup.
+ */
+const UNSEEN_OR_TAG =
+  /<style>[\s\S]*?<\/style>|<script type="application\/ld\+json">[\s\S]*?<\/script>|<!--[\s\S]*?-->|(<\/?[a-zA-Z][^>]*?>)/g;
+
 /** Every terminal mark the built pages set, each in its own span. */
 export function terminalCharacters(dist: string): string {
   const found = new Set<string>();
@@ -197,14 +204,10 @@ export function pageCharacters(dist: string, pages: readonly string[]): string {
   const found = new Set<string>();
   for (const page of pages) {
     const html = readFileSync(join(dist, page), 'utf8').replace(TERMINAL_GLYPH, '');
-    const visible = html
-      .replace(/<style>[\s\S]*?<\/style>/g, '')
-      .replace(/<script type="application\/ld\+json">[\s\S]*?<\/script>/g, '')
-      .replace(/<!--[\s\S]*?-->/g, '')
-      .replace(/<\/?[a-zA-Z][^>]*?>/g, (tag) =>
-        // Attribute values stay: alt, aria-label and title text reach a reader too.
-        [...tag.matchAll(/="([^"]*)"/g)].map((match) => ` ${match[1] ?? ''} `).join(''),
-      );
+    const visible = html.replace(UNSEEN_OR_TAG, (_whole, tag?: string) =>
+      // Attribute values stay: alt, aria-label and title text reach a reader too.
+      [...(tag ?? '').matchAll(/="([^"]*)"/g)].map((match) => ` ${match[1] ?? ''} `).join(''),
+    );
     for (const character of characters(decodeEntities(visible))) found.add(character);
     for (const script of html.matchAll(/<script type="module"[^>]*\ssrc="\/([^"]+)"/g)) {
       const source = readFileSync(join(dist, script[1] ?? ''), 'utf8').replace(

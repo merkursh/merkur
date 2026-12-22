@@ -1,9 +1,11 @@
 import {
   chmodSync,
+  closeSync,
+  fstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
   renameSync,
-  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -20,10 +22,17 @@ const STORE =
 const MODE = 0o555;
 
 function stored(file: string, bytes: Uint8Array): boolean {
+  let descriptor: number;
   try {
-    return (statSync(file).mode & 0o777) === MODE && readFileSync(file).equals(bytes);
+    descriptor = openSync(file, 'r');
   } catch {
     return false;
+  }
+  // The mode and the bytes are one file's, whatever a concurrent run renames over the name.
+  try {
+    return (fstatSync(descriptor).mode & 0o777) === MODE && readFileSync(descriptor).equals(bytes);
+  } finally {
+    closeSync(descriptor);
   }
 }
 

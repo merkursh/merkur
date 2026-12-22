@@ -1,0 +1,32 @@
+#select
+| service.ts:5:9:5:29 | fetch(e ... ta.url) | service.ts:4:41:4:45 | event | service.ts:5:15:5:28 | event.data.url | The $@ of this request depends on a $@. | service.ts:5:15:5:28 | event.data.url | URL | service.ts:4:41:4:45 | event | user-provided value |
+| untyped.ts:5:9:5:29 | fetch(e ... ta.url) | untyped.ts:4:25:4:29 | event | untyped.ts:5:15:5:28 | event.data.url | The $@ of this request depends on a $@. | untyped.ts:5:15:5:28 | event.data.url | URL | untyped.ts:4:25:4:29 | event | user-provided value |
+| window.ts:5:9:5:29 | fetch(e ... ta.url) | window.ts:4:27:4:31 | event | window.ts:5:15:5:28 | event.data.url | The $@ of this request depends on a $@. | window.ts:5:15:5:28 | event.data.url | URL | window.ts:4:27:4:31 | event | user-provided value |
+edges
+| dedicated.ts:5:25:5:29 | event | dedicated.ts:6:15:6:19 | event | provenance |  |
+| dedicated.ts:6:15:6:19 | event | dedicated.ts:6:15:6:28 | event.data.url | provenance |  |
+| dedicated.ts:10:41:10:45 | event | dedicated.ts:11:15:11:19 | event | provenance |  |
+| dedicated.ts:11:15:11:19 | event | dedicated.ts:11:15:11:28 | event.data.url | provenance |  |
+| service.ts:4:41:4:45 | event | service.ts:5:15:5:19 | event | provenance |  |
+| service.ts:5:15:5:19 | event | service.ts:5:15:5:28 | event.data.url | provenance |  |
+| untyped.ts:4:25:4:29 | event | untyped.ts:5:15:5:19 | event | provenance |  |
+| untyped.ts:5:15:5:19 | event | untyped.ts:5:15:5:28 | event.data.url | provenance |  |
+| window.ts:4:27:4:31 | event | window.ts:5:15:5:19 | event | provenance |  |
+| window.ts:5:15:5:19 | event | window.ts:5:15:5:28 | event.data.url | provenance |  |
+nodes
+| dedicated.ts:5:25:5:29 | event | semmle.label | event |
+| dedicated.ts:6:15:6:19 | event | semmle.label | event |
+| dedicated.ts:6:15:6:28 | event.data.url | semmle.label | event.data.url |
+| dedicated.ts:10:41:10:45 | event | semmle.label | event |
+| dedicated.ts:11:15:11:19 | event | semmle.label | event |
+| dedicated.ts:11:15:11:28 | event.data.url | semmle.label | event.data.url |
+| service.ts:4:41:4:45 | event | semmle.label | event |
+| service.ts:5:15:5:19 | event | semmle.label | event |
+| service.ts:5:15:5:28 | event.data.url | semmle.label | event.data.url |
+| untyped.ts:4:25:4:29 | event | semmle.label | event |
+| untyped.ts:5:15:5:19 | event | semmle.label | event |
+| untyped.ts:5:15:5:28 | event.data.url | semmle.label | event.data.url |
+| window.ts:4:27:4:31 | event | semmle.label | event |
+| window.ts:5:15:5:19 | event | semmle.label | event |
+| window.ts:5:15:5:28 | event.data.url | semmle.label | event.data.url |
+subpaths

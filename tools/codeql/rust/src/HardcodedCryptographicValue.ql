@@ -14,9 +14,9 @@
  *       external/cwe/cwe-1204
  */
 
-// CodeQL's query of this id, which the suite replaces, with one barrier: a constant-initialised
-// buffer that the next statement overwrites whole never reaches a use. The id stays so the alerts
-// this query and the upstream one share keep their history.
+// CodeQL's query of this id, which the suite replaces, less three constants that are no secret and
+// no reused value: a buffer that the next statement overwrites whole, HKDF's salt, and what a test
+// writes. The id stays so the alerts this query and the upstream one share keep their history.
 import rust
 import codeql.rust.security.HardcodedCryptographicValueExtensions
 import codeql.rust.dataflow.DataFlow
@@ -66,10 +66,41 @@ predicate overwrittenBeforeUse(Expr init) {
   )
 }
 
+/**
+ * Holds if `salt` is the salt of an HKDF extraction over a key that is already secret and uniform.
+ * RFC 5869 (3.1) takes that salt as public, and a constant one names the purpose the output is for.
+ * A password hash's salt has to differ per password, and keeps its alert.
+ */
+predicate isHkdfSalt(Expr salt) {
+  exists(Call derivation, Function f, int i |
+    derivation.getStaticTarget() = f and
+    f.getName().getText() = ["hkdf_sha512", "derive_storage_key"] and
+    f.getParam(i).getPat().(IdentPat).getName().getText() = "salt" and
+    salt = derivation.getPositionalArgument(i)
+  )
+}
+
+/**
+ * Holds if `e` is a test's: inside a test function, or in a file of tests by its name (`tests.rs`,
+ * `*_tests.rs`, a `tests` or `*_tests` directory, the fuzz harnesses). Extraction leaves out what
+ * `cfg(test)` guards, except in a file no crate reaches on the host that extracts it.
+ */
+predicate inTestCode(Expr e) {
+  exists(Function test |
+    test = e.getParentNode+() and
+    test.getAnAttr().(Attr).getMeta().(PathMeta).getPath().getSegment().getIdentifier().getText() =
+      ["test", "wasm_bindgen_test"]
+  )
+  or
+  e.getFile().getAbsolutePath().regexpMatch(".*/(tests|\\w+_tests|tools/bolero)(\\.rs|/.*)")
+}
+
 module HardcodedCryptographicValueConfig implements DataFlow::ConfigSig {
   import HardcodedCryptographicValue
 
-  predicate isSource(DataFlow::Node source) { source instanceof Source }
+  predicate isSource(DataFlow::Node source) {
+    source instanceof Source and not inTestCode(source.asExpr())
+  }
 
   predicate isSink(DataFlow::Node sink) { sink instanceof Sink }
 
@@ -77,6 +108,8 @@ module HardcodedCryptographicValueConfig implements DataFlow::ConfigSig {
     barrier instanceof Barrier
     or
     overwrittenBeforeUse(barrier.asExpr())
+    or
+    isHkdfSalt(barrier.asExpr())
   }
 
   // Sources and sinks bound the flow so each path reports its closest constant and use.

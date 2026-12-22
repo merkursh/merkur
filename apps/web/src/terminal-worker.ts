@@ -151,6 +151,8 @@ import {
   type WasmClientViewerHandle,
 } from './wasm-loader';
 
+declare const self: DedicatedWorkerGlobalScope;
+
 let renderer: GpuRenderer | null = null;
 
 let rendererContextLost = false;

@@ -56,8 +56,8 @@ export function isPlanApproval(input: HookInput): boolean {
 export function recordPlanApproval(sessionId: string, tmpdir: string = os.tmpdir()): void {
   const marker = planMarkerPath(sessionId, tmpdir);
   if (marker === null) return;
-  mkdirSync(path.dirname(marker), { recursive: true });
-  writeFileSync(marker, `${new Date().toISOString()}\n`);
+  mkdirSync(path.dirname(marker), { recursive: true, mode: 0o700 });
+  writeFileSync(marker, `${new Date().toISOString()}\n`, { mode: 0o600 });
 }
 
 export function planApproved(

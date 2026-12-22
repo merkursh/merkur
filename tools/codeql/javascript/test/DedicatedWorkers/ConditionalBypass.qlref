@@ -1,0 +1,2 @@
+query: ConditionalBypass.ql
+postprocess: utils/test/InlineExpectationsTestQuery.ql

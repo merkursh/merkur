@@ -33,6 +33,8 @@ import {
   type VoiceModelStatus,
 } from './voice/voice-model-protocol';
 
+declare const self: DedicatedWorkerGlobalScope;
+
 /** A tier's marker: its name carries every digest of the set. */
 function marker(tier: VoiceTier): string {
   return `whisper-${voiceModelSet(tier)
@@ -244,8 +246,6 @@ async function answer(
 
 let busy: Promise<void> = Promise.resolve();
 
-// A dedicated worker: only the same-origin document that created it can post to it.
-// codeql[js/missing-origin-check]
 self.onmessage = (event: MessageEvent<MainToModelWorker>): void => {
   const command = event.data;
   if (command.kind === 'stop') {

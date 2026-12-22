@@ -17,15 +17,15 @@ export interface RenderAdmissionBrowserRequest {
   burst: boolean;
 }
 
-const scope = self as unknown as DedicatedWorkerGlobalScope;
+declare const self: DedicatedWorkerGlobalScope;
 let retainedRenderer: WebGpuRenderer | null = null;
-scope.onmessage = async (event: MessageEvent<RenderAdmissionBrowserRequest>) => {
+self.onmessage = async (event: MessageEvent<RenderAdmissionBrowserRequest>) => {
   try {
     if (retainedRenderer !== null)
       throw new Error('one fixture owns this worker until termination');
-    scope.postMessage(await run(event.data));
+    self.postMessage(await run(event.data));
   } catch (error) {
-    scope.postMessage({ error: String(error) });
+    self.postMessage({ error: String(error) });
   }
 };
 

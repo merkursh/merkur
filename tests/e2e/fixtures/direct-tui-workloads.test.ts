@@ -157,7 +157,7 @@ describe('Direct TUI workload commands', () => {
 
       const nvimPlan = buildNeovimNavigationWorkload(tool('nvim'), 'cleanup456');
       if (nvimPlan.cleanup.kind !== 'fixture-file') throw new Error('expected fixture cleanup');
-      writeFileSync(nvimPlan.cleanup.path, 'temporary fixture');
+      writeFileSync(nvimPlan.cleanup.path, 'temporary fixture', { mode: 0o600 });
       await cleanupDirectTuiWorkload(nvimPlan);
       expect(existsSync(nvimPlan.cleanup.path)).toBe(false);
       await expect(

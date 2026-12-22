@@ -4,6 +4,8 @@ import * as opaque from '@serenity-kit/opaque';
 import type { OpaqueFinishRequest } from './account-opaque-finish';
 import { decodeBase64UrlExact } from './encoding';
 
+declare const self: DedicatedWorkerGlobalScope;
+
 // One finish per realm. The caller terminates this worker on success or failure,
 // retiring the library's password/export-key strings and Argon2 workspace.
 self.onmessage = async (event: MessageEvent<OpaqueFinishRequest>) => {

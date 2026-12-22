@@ -422,7 +422,7 @@ function atomicWrite(filePath: string, body: Buffer): void {
     `.${path.basename(filePath)}.${process.pid}.${randomBytes(5).toString('hex')}.tmp`,
   );
   try {
-    writeFileSync(temporaryPath, body, { flag: 'wx' });
+    writeFileSync(temporaryPath, body, { flag: 'wx', mode: 0o600 });
     renameSync(temporaryPath, filePath);
   } catch (error) {
     rmSync(temporaryPath, { force: true });

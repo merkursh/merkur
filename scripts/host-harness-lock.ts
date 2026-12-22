@@ -30,7 +30,7 @@ export async function acquireHostHarnessLock(
   const descriptor = openSync(
     lockPath,
     constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW,
-    0o644,
+    0o600,
   );
   let announced = false;
   while (libc.symbols.flock(descriptor, LOCK_EX | LOCK_NB) !== 0) {

@@ -1998,7 +1998,8 @@ describes them:
   allocation is unbounded unless an upper-bound comparison or `min` caps it first.
 
 Merkur's own queries in [`tools/codeql`](../tools/codeql) check the invariants this document
-states, keyed on the types and functions that carry them rather than on names:
+states, keyed on the types and functions that carry them rather than on names. A query with an
+upstream id replaces CodeQL's of that id:
 
 | Query | Holds that |
 | --- | --- |
@@ -2007,7 +2008,8 @@ states, keyed on the types and functions that carry them rather than on names:
 | `merkur/js/unvetted-navigation` | Data a worker posts to the main thread opens a window or moves the page only through `openableUrl` ([links](#links-and-opening-urls)). |
 | `merkur/js/bun-command-injection` | Remote input chooses neither the program `Bun.spawn` runs nor a `Bun.$` command's `{ raw }` text. |
 | `merkur/rust/tag-variable-time-comparison` | An HMAC or Poly1305 tag is checked with `ring::hmac::verify` or `ct_eq`, never `==` or `PartialEq`; a test's `assert_eq!` is exempt. |
-| `rust/hard-coded-cryptographic-value` | CodeQL's query of that id, which it replaces: no constant reaches a key, nonce, IV, salt or password, except a buffer the next statement overwrites whole by `copy_from_slice`, a `ring` fill whose error reaches `?`, or `Entropy::fill`. |
+| `rust/hard-coded-cryptographic-value` | No constant reaches a key, nonce, IV, salt or password. Exempt: a buffer the next statement overwrites whole by `copy_from_slice`, a `ring` fill whose error reaches `?`, or `Entropy::fill`; the salt of `hkdf_sha512` and `derive_storage_key`, which HKDF takes as public; and what a test writes. |
+| `js/missing-origin-check`, `js/client-side-request-forgery`, `js/user-controlled-bypass` | A `message` a window receives is remote input, and its handler checks the origin. Exempt: a module that types its global `declare const self: DedicatedWorkerGlobalScope`, since only the same-origin document that created a dedicated worker can post to it. |
 
 The suite a language's job names is everything that job runs: the code scanning configuration turns
 CodeQL's default suite off, so a query Merkur replaces does not also run in its upstream form.

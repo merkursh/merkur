@@ -2,7 +2,8 @@
  * The native crypto peer records ordered application admission; no PTY or QUIC cost is measured.
  */
 import assert from 'node:assert/strict';
-import { writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
+import path from 'node:path';
 import { encodeTextRecord } from '../packages/protocol/src/input-record';
 import { createClientSessionFixture, type SessionFixtureWire } from './perf/client-session-fixture';
 import { summarizeSamples } from './perf/harness';
@@ -119,7 +120,8 @@ if (import.meta.main) {
   validateInputLabResults(results);
   const output =
     process.argv.find((arg) => arg.startsWith('--out='))?.slice(6) ??
-    '/tmp/merkur-input-ack-lab.json';
+    path.resolve(import.meta.dir, '..', 'test-results/input-ack-lab.json');
+  await mkdir(path.dirname(output), { recursive: true });
   await writeFile(
     output,
     JSON.stringify(

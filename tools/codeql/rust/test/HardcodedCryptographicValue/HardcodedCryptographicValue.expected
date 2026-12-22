@@ -5,6 +5,8 @@
 | main.rs:42:21:42:29 | [0u8; 12] | main.rs:42:21:42:29 | [0u8; 12] | main.rs:43:29:43:34 | &nonce | This hard-coded value is used as $@. | main.rs:43:29:43:34 | &nonce | a nonce |
 | main.rs:42:21:42:29 | [0u8; 12] | main.rs:42:21:42:29 | [0u8; 12] | main.rs:45:25:45:30 | &nonce | This hard-coded value is used as $@. | main.rs:45:25:45:30 | &nonce | a nonce |
 | main.rs:49:21:49:29 | [0u8; 12] | main.rs:49:21:49:29 | [0u8; 12] | main.rs:51:17:51:22 | &nonce | This hard-coded value is used as $@. | main.rs:51:17:51:22 | &nonce | a nonce |
+| main.rs:69:29:69:47 | b"one salt for all" | main.rs:69:29:69:47 | b"one salt for all" | main.rs:69:29:69:47 | b"one salt for all" | This hard-coded value is used as $@. | main.rs:69:29:69:47 | b"one salt for all" | a salt |
+| nonces.rs:6:18:6:26 | [1u8; 12] | nonces.rs:6:18:6:26 | [1u8; 12] | nonces.rs:6:17:6:26 | &... | This hard-coded value is used as $@. | nonces.rs:6:17:6:26 | &... | a nonce |
 edges
 | main.rs:8:18:8:26 | [1u8; 12] | main.rs:8:17:8:26 | &... | provenance |  |
 | main.rs:30:9:30:17 | mut nonce | main.rs:32:18:32:22 | nonce | provenance |  |
@@ -21,6 +23,7 @@ edges
 | main.rs:49:9:49:17 | mut nonce | main.rs:51:18:51:22 | nonce | provenance |  |
 | main.rs:49:21:49:29 | [0u8; 12] | main.rs:49:9:49:17 | mut nonce | provenance |  |
 | main.rs:51:18:51:22 | nonce | main.rs:51:17:51:22 | &nonce | provenance |  |
+| nonces.rs:6:18:6:26 | [1u8; 12] | nonces.rs:6:17:6:26 | &... | provenance |  |
 nodes
 | main.rs:8:17:8:26 | &... | semmle.label | &... |
 | main.rs:8:18:8:26 | [1u8; 12] | semmle.label | [1u8; 12] |
@@ -42,4 +45,7 @@ nodes
 | main.rs:49:21:49:29 | [0u8; 12] | semmle.label | [0u8; 12] |
 | main.rs:51:17:51:22 | &nonce | semmle.label | &nonce |
 | main.rs:51:18:51:22 | nonce | semmle.label | nonce |
+| main.rs:69:29:69:47 | b"one salt for all" | semmle.label | b"one salt for all" |
+| nonces.rs:6:17:6:26 | &... | semmle.label | &... |
+| nonces.rs:6:18:6:26 | [1u8; 12] | semmle.label | [1u8; 12] |
 subpaths

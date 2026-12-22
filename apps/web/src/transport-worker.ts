@@ -41,6 +41,8 @@ import {
   type TransportToMain,
 } from './transport-worker-protocol';
 
+declare const self: DedicatedWorkerGlobalScope;
+
 const logger = createLogger('transport-worker');
 const inputWake = createTaskWake();
 const viewerOutputWake = createTaskWake();
@@ -61,7 +63,7 @@ let perfWriter: PerfRingWriter | null = null;
 let currentStart = 0;
 
 function post(message: TransportToMain): void {
-  (self as unknown as DedicatedWorkerGlobalScope).postMessage(message);
+  self.postMessage(message);
 }
 
 // This worker's storage failures (the delegation vault) are counted on main, where the reporter is.
@@ -366,8 +368,6 @@ function message(value: MainToTransport): void {
   }
 }
 
-// A dedicated worker: only the same-origin document that created it can post to it.
-// codeql[js/missing-origin-check]
 self.onmessage = (event: MessageEvent<typeof INPUT_AVAILABLE_EDGE | MainToTransport>): void => {
   const data = event.data;
   // The input ring's task wake is a bare number: nothing to clone.

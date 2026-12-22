@@ -51,6 +51,24 @@ fn partial_copy(peer: &[u8]) -> u8 {
     map_request(&nonce) // $ Sink
 }
 
+fn hkdf_sha512(salt: &[u8], key: &[u8]) -> u8 {
+    salt[0] ^ key[0]
+}
+
+fn hash_password(password: &[u8], salt: &[u8]) -> u8 {
+    salt[0] ^ password[0]
+}
+
+const PURPOSE: &[u8] = b"merkur-purpose";
+
+fn derived(key: &[u8]) -> u8 {
+    hkdf_sha512(PURPOSE, key) ^ hkdf_sha512(b"merkur-other-purpose", key)
+}
+
+fn hashed(password: &[u8]) -> u8 {
+    hash_password(password, b"one salt for all") // $ Alert
+}
+
 fn main() {
     let peer: Vec<u8> = std::env::args().flat_map(String::into_bytes).take(12).collect();
     let _ = (
@@ -62,5 +80,7 @@ fn main() {
         slice_fill_is_a_constant(),
         read_before_the_copy(&peer),
         partial_copy(&peer[4..]),
+        derived(&peer),
+        hashed(&peer),
     );
 }

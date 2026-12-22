@@ -110,9 +110,9 @@ async function finish(child: ReturnType<typeof start>, errors = new Response(chi
 }
 
 function assertLink(link: string, cached: string) {
+  expect(readFileSync(link, 'utf8')).toBe(SOURCE);
   expect(lstatSync(link).isSymbolicLink()).toBe(true);
   expect(realpathSync(link)).toBe(realpathSync(cached));
-  expect(readFileSync(link, 'utf8')).toBe(SOURCE);
   expect(statSync(cached).mode & 0o777).toBe(0o555);
 }
 

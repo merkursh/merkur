@@ -1,0 +1,15 @@
+#select
+| window.ts:6:7:6:23 | event.data.signIn | window.ts:4:27:4:31 | event | window.ts:6:7:6:23 | event.data.signIn | This condition guards a sensitive $@, but a $@ controls it. | window.ts:6:26:6:40 | login('secret') | action | window.ts:4:27:4:31 | event | user-provided value |
+edges
+| dedicated.ts:5:25:5:29 | event | dedicated.ts:7:7:7:11 | event | provenance |  |
+| dedicated.ts:7:7:7:11 | event | dedicated.ts:7:7:7:23 | event.data.signIn | provenance |  |
+| window.ts:4:27:4:31 | event | window.ts:6:7:6:11 | event | provenance |  |
+| window.ts:6:7:6:11 | event | window.ts:6:7:6:23 | event.data.signIn | provenance |  |
+nodes
+| dedicated.ts:5:25:5:29 | event | semmle.label | event |
+| dedicated.ts:7:7:7:11 | event | semmle.label | event |
+| dedicated.ts:7:7:7:23 | event.data.signIn | semmle.label | event.data.signIn |
+| window.ts:4:27:4:31 | event | semmle.label | event |
+| window.ts:6:7:6:11 | event | semmle.label | event |
+| window.ts:6:7:6:23 | event.data.signIn | semmle.label | event.data.signIn |
+subpaths

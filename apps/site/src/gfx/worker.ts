@@ -13,6 +13,8 @@ import { createPlanetRenderer } from './planet';
 import type { FromWorker, PlanetInit, RetrogradeSky, ToWorker } from './protocol';
 import { createRetrogradeRenderer } from './retrograde';
 
+declare const self: DedicatedWorkerGlobalScope;
+
 export interface Renderer {
   /** The least time between two of its frames. */
   readonly minFrameMs: number;
@@ -35,7 +37,7 @@ const SKY_ORB_PIXELS = 72;
 
 const renderers = new Map<Renderer, number>();
 const surfaces = new Map<number, Surface>();
-const say = (message: FromWorker): void => postMessage(message);
+const say = (message: FromWorker): void => self.postMessage(message);
 
 let frame = 0;
 function loop(now: number): void {
@@ -67,7 +69,7 @@ const orbs = run(
 );
 const marks = run(createMarkRenderer((id) => say({ type: 'drawn', id })));
 
-addEventListener('message', (event: MessageEvent<ToWorker>) => {
+self.addEventListener('message', (event: MessageEvent<ToWorker>) => {
   const message = event.data;
   if (message.type === 'add') {
     const { id, canvas, init } = message;

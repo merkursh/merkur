@@ -33,6 +33,8 @@ import { createVoiceDecoder, type VoiceDecoder } from './voice/voice-decoder';
 import { VOICE_MODEL_LOCK } from './voice/voice-model-protocol';
 import type { MainToVoiceWorker, VoiceWorkerToMain } from './voice/voice-worker-protocol';
 
+declare const self: DedicatedWorkerGlobalScope;
+
 let decoder: VoiceDecoder | null = null;
 /** Prompts that arrive while the model is still loading. */
 const earlyPrompts: Array<{ utterance: number; prompt: string }> = [];
@@ -174,8 +176,6 @@ async function init(command: Extract<MainToVoiceWorker, { kind: 'init' }>): Prom
   active.run().catch(() => post({ kind: 'failed', reason: 'decode' }));
 }
 
-// A dedicated worker: only the same-origin document that created it can post to it.
-// codeql[js/missing-origin-check]
 self.onmessage = (event: MessageEvent<MainToVoiceWorker>): void => {
   const command = event.data;
   if (command.kind === 'init') {

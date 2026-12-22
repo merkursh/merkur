@@ -26,12 +26,12 @@ interface Sample {
   mapObservedAt: number | null;
 }
 
-const scope = self as unknown as DedicatedWorkerGlobalScope;
-scope.onmessage = async (event: MessageEvent<CompletionObserverRequest>) => {
+declare const self: DedicatedWorkerGlobalScope;
+self.onmessage = async (event: MessageEvent<CompletionObserverRequest>) => {
   try {
-    scope.postMessage(await run(event.data));
+    self.postMessage(await run(event.data));
   } catch (error) {
-    scope.postMessage({ error: String(error) });
+    self.postMessage({ error: String(error) });
   }
 };
 

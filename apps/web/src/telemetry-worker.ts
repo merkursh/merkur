@@ -24,6 +24,8 @@ import type {
   TelemetryWorkerStats,
 } from './telemetry-worker-protocol';
 
+declare const self: DedicatedWorkerGlobalScope;
+
 /**
  * Drains the profiling rings, decodes them, and ships them.
  *

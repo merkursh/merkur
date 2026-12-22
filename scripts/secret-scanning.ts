@@ -16,8 +16,13 @@ export const SECRET_SCAN_ARGUMENTS: readonly string[] = Object.freeze([
   '--log-level=-1',
 ]);
 
-async function command(root: string, args: string[]) {
-  const child = Bun.spawn(args, { cwd: root, stdout: 'pipe', stderr: 'pipe' });
+async function command(root: string, args: string[], input?: Uint8Array<ArrayBuffer>) {
+  const child = Bun.spawn(args, {
+    cwd: root,
+    stdin: input ?? 'ignore',
+    stdout: 'pipe',
+    stderr: 'pipe',
+  });
   const [exitCode, stdout, stderr] = await Promise.all([
     child.exited,
     new Response(child.stdout).arrayBuffer(),
@@ -97,16 +102,12 @@ export async function installSecretScanning(root: string): Promise<void> {
       if (createHash('sha256').update(bytes).digest('hex') !== checksum) {
         throw new Error('TruffleHog archive checksum mismatch.');
       }
-      const archivePath = path.join(temporary, archive);
-      await writeFile(archivePath, bytes, { mode: 0o600 });
-      const unpack = await command(root, [
-        'tar',
-        '-xzf',
-        archivePath,
-        '-C',
-        temporary,
-        'trufflehog',
-      ]);
+      // From memory: only bytes the checksum admitted reach the disk.
+      const unpack = await command(
+        root,
+        ['tar', '-xzf', '-', '-C', temporary, 'trufflehog'],
+        bytes,
+      );
       if (unpack.exitCode !== 0) throw new Error('Cannot extract TruffleHog.');
       const executable = path.join(temporary, 'trufflehog');
       await chmod(executable, 0o700);

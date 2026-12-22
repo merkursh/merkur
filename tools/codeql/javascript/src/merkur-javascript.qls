@@ -1,6 +1,12 @@
 - description: CodeQL's security-extended JavaScript queries and Merkur's own, under Merkur's models
 - import: codeql-suites/javascript-security-extended.qls
   from: codeql/javascript-queries
+# Merkur's queries of these ids replace the upstream ones; `queries: .` adds them back.
+- exclude:
+    id:
+      - js/client-side-request-forgery
+      - js/missing-origin-check
+      - js/user-controlled-bypass
 - queries: .
 # Marks a result under a `// codeql[<query id>]` comment as suppressed in the SARIF, so a false
 # positive is answered beside the code it names, the same way in CI and in the pre-commit check.

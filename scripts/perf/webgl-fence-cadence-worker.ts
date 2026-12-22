@@ -1,6 +1,8 @@
 import { createTaskPollScheduler } from 'merkur-historical-task-poll';
 import { WebGl2Renderer } from 'merkur-historical-webgl';
 
+declare const self: DedicatedWorkerGlobalScope;
+
 export interface FenceCadenceRequest {
   readonly canvas: OffscreenCanvas;
   readonly samples: number;

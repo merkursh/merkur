@@ -9,6 +9,8 @@ import {
   readEventStream,
 } from './lib/authenticated-transport';
 
+declare const self: DedicatedWorkerGlobalScope;
+
 /**
  * Fetches and reads the page's authenticated event streams.
  *

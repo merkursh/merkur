@@ -1,0 +1,2 @@
+query: MissingOriginCheck.ql
+postprocess: utils/test/InlineExpectationsTestQuery.ql

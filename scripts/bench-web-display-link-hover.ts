@@ -123,6 +123,13 @@ function hitsOf(module: LinkModule, sweep: Sweep): string {
   );
 }
 
+function resolves(module: LinkModule, sweep: Sweep, url: string): boolean {
+  return sweep.cells.some(
+    ([row, col]) =>
+      module.findLinkAt(sweep.viewport, row, col, resolve, sweep.matcher)?.url === url,
+  );
+}
+
 function cellTotal(): number {
   const counts = heapStats().objectTypeCounts;
   let total = 0;
@@ -196,7 +203,7 @@ if (import.meta.main) {
   const sweeps = { 'text-sweep': textSweep(), 'osc8-sweep': osc8Sweep() } as const;
   for (const [name, sweep] of Object.entries(sweeps)) {
     const reference = hitsOf(production, sweep);
-    if (!reference.includes(name === 'text-sweep' ? URL_TEXT : OSC8_URI)) {
+    if (!resolves(production, sweep, name === 'text-sweep' ? URL_TEXT : OSC8_URI)) {
       throw new Error(`${name}: production did not resolve the fixture link`);
     }
     if (compare !== null && hitsOf(compare, sweep) !== reference) {

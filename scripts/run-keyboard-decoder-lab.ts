@@ -11,7 +11,7 @@
  * English prose, and the character statistics of the two differ enough to change
  * the answer. Pass `--corpus` to score against your own shell history.
  */
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   CONTACT_ONLY_DECODER,
@@ -299,7 +299,6 @@ function loadRepositoryCorpus(): string {
       if (!entry.endsWith('.md')) continue;
       const path = join(directory, entry);
       try {
-        if (!statSync(path).isFile()) continue;
         parts.push(...extractFencedBlocks(readFileSync(path, 'utf8')));
       } catch {}
     }

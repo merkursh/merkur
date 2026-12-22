@@ -1,6 +1,6 @@
 /** Real browser clocks exercise the Rust owner and production reusable ingress adapter. */
 import { spawnSync } from 'node:child_process';
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
@@ -27,7 +27,8 @@ function buildViewerBundle(): string {
     workerTest.indexOf('function writeU16BE('),
     workerTest.indexOf("describe('ClientViewer"),
   );
-  const wrapper = path.join(tmpdir(), `viewer-wrap-${process.pid}.ts`);
+  const scratch = mkdtempSync(path.join(tmpdir(), 'viewer-wrap-'));
+  const wrapper = path.join(scratch, 'viewer.ts');
   const wasm = readFileSync(
     path.join(PROJECT_ROOT, 'apps/web/src/term-wasm/pkg/term_wasm_bg.wasm'),
   ).toString('base64');
@@ -56,7 +57,7 @@ const memory = initSync({ module: Uint8Array.from(atob(${JSON.stringify(wasm)}),
     if (result.status !== 0) throw new Error(`viewer bundle failed: ${result.stderr}`);
     return result.stdout;
   } finally {
-    rmSync(wrapper, { force: true });
+    rmSync(scratch, { recursive: true, force: true });
   }
 }
 
