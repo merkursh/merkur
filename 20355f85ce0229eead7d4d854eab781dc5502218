@@ -1,0 +1,25 @@
+Security-Review-Diff: sha256:8b33c2a218d3f78c77d03dc61df366bacbb3d722a8118b54e8c091c0d03d5eef
+
+# Security review: staged dependency sweep on 00ad3c9c6
+
+No HIGH or MEDIUM findings. Read-only review by a separate agent over the staged diff.
+
+- TLS provider: only `kx_groups` changes (X25519, P-256); cipher suites, signature algorithms, TLS 1.3 pin
+  and the certificate verifiers are the same. Losing P-384 is no practical downgrade: negotiation is
+  authenticated by TLS 1.3 and terminal traffic has its own ML-KEM-1024/Noise layer.
+- QUIC packet number space: Initial/Handshake/Data map to rustls's Initial/Handshake/ApplicationData;
+  0-RTT CRYPTO is refused before `read_crypto`; a message spanning a key change is a fatal alert.
+- Removed exports had no reference outside their own file; no active check disappeared.
+- The other TypeScript is identical but for whitespace, leading union bars and comments.
+- Rust 1.100.1's 21 digests match static.rust-lang.org. Playwright's host is unchanged and digests are
+  still enforced; 3 of 16 archives were downloaded and matched.
+- pnpm: same single ignored advisory, no new build-script approval or override; all 516 resolutions
+  carry an integrity hash, and the 214 changed ones match the registry.
+- Cargo: every source is crates.io; the 70 changed versions match the index and none is yanked. No
+  exemption added, no policy changed.
+
+Not verified by the reviewer: 13 Playwright digests, and the upstream source behind the 70 delta audits.
+
+Added after the agent's review and read by the committing session: `tools/tamarin/proofs.json` records a
+confirmation for merkur_secret_delivery.spthy. The only followed file in the diff is identity-seal.ts,
+where one union type is laid out on one line with the same two members. No theory or proof changed.
