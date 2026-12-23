@@ -37,6 +37,8 @@ function ultra(total: number | null, used: number): BillingResponse {
     machines: { used: 0, limit: 15 },
     periodEndsAt: null,
     cancelAt: null,
+    ended: null,
+    refunded: null,
     refund: null,
     room: 8,
     waitlist: 0,

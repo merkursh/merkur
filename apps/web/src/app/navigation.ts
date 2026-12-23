@@ -1,4 +1,4 @@
-import type { BoxSize, SessionFeature } from '@merkur/shared/api-schema';
+import type { BillingRefund, BoxSize, SessionFeature } from '@merkur/shared/api-schema';
 import { type Accessor, createSignal } from 'solid-js';
 
 /**
@@ -80,6 +80,8 @@ export type Overlay =
   | { readonly k: 'command-palette' }
   | { readonly k: 'keyboard-help' }
   | { readonly k: 'session-ended' }
+  /** The account has just asked for its refund, and Paddle has it. */
+  | { readonly k: 'refund-requested'; readonly refund: BillingRefund }
   /** A machine was opened in a browser that cannot run a session; `missing` is why. */
   | {
       readonly k: 'browser-unsupported';

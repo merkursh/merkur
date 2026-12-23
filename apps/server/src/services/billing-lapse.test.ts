@@ -7,7 +7,11 @@ import { createMigratedKyselyDatabase } from '../db/migrate';
 import type { DatabaseSchema } from '../db/types';
 import type { Logger } from '../logger';
 import { recordingMail, type SentMail } from './auth-service-fixture';
-import { endLapsedAccessEffect, sweepLapsedPlansEffect } from './billing-lapse';
+import {
+  endLapsedAccessEffect,
+  notifyRefundsEffect,
+  sweepLapsedPlansEffect,
+} from './billing-lapse';
 import { type BillingService, BillingServiceTag } from './billing-service';
 import { insertTestSubscription } from './billing-test-fixture';
 import { BoxHostError, type BoxHostService, BoxHostServiceTag } from './box-host-service';
@@ -164,6 +168,7 @@ function sweep() {
     verify: () => false,
     notify: unused,
     drainCancellations: unused,
+    followRefunds: unused,
     expireCheckouts: unused,
     clientToken: null,
     offer: () => Effect.die(new Error('unexpected offer')),
@@ -453,5 +458,48 @@ describe('access ending', () => {
     expect(await endAccess()).toEqual([]);
     await db.updateTable('users').set({ privileged_at: null }).execute();
     expect(await endAccess(false)).toEqual([]);
+  });
+});
+
+describe('refund emails', () => {
+  const notify = () =>
+    Effect.runPromise(
+      notifyRefundsEffect(logger, recordingMail(mail)).pipe(
+        Effect.provideService(DatabaseService, db),
+      ),
+    );
+  const stand = (status: string | null) =>
+    db.updateTable('billing_refunds').set({ status }).execute();
+
+  test("an account is emailed once per answer from Paddle, and not before Paddle's first", async () => {
+    await db
+      .insertInto('billing_refunds')
+      .values({
+        user_id: 'alice',
+        customer_id: 'ctm_1',
+        card: null,
+        subscription_id: 'sub_1',
+        refunded_at: 1,
+        transaction_id: 'txn_1',
+        adjustment_id: 'adj_1',
+        amount: 1000,
+        currency: 'EUR',
+      })
+      .execute();
+    await notify();
+    expect(mail).toEqual([]);
+    await stand('pending');
+    await notify();
+    await notify();
+    await stand('approved');
+    await notify();
+    await notify();
+    expect(mail.map(({ kind, to }) => [kind, to])).toEqual([
+      ['refund-pending', 'alice@example.test'],
+      ['refund-approved', 'alice@example.test'],
+    ]);
+    await stand('refused');
+    await notify();
+    expect(mail.at(-1)?.kind).toBe('refund-refused');
   });
 });

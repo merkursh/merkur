@@ -1105,8 +1105,14 @@ while Paddle reports it `active` or `past_due`.
   `billing_refunds` is written first, so its unique keys hold the limit against two requests at
   once; it outlives the account by up to 24 months. The card is kept as a SHA-256 over Paddle's brand, last four
   digits and expiry, not those values. A cancellation Paddle refuses after the refund is queued and
-  retried; a refund Paddle never answered ends the plan too, logged for an operator to check
-  against Paddle's record. Money returned outside the app (a refund Paddle's support gives a
+  retried; a refund Paddle never answered ends the plan too. Paddle approves or refuses most
+  refunds after they are asked for, so the claim also keeps the payment, the adjustment's id,
+  amount and currency, and its status (`pending`, `approved`, `refused`), read from the
+  transaction's adjustments on each notification and, while undecided, on every maintenance pass
+  (`followRefunds`), which is also how an unanswered refund is settled. Billing shows that status
+  and the account is emailed each change of it (`notifyRefundsEffect`). A refused refund leaves the
+  plan ended and the money unreturned: it is logged at error (`billing_refund_refused`) and alerts
+  the operator, who settles it in Paddle. Money returned outside the app (a refund Paddle's support gives a
   buyer, or a chargeback) is applied in the same way. On `adjustment.created` or `.updated`, the
   server reads the transaction's adjustments. An approved full `refund` or a `chargeback` on a
   payment for a subscription an account holds cancels that subscription at once. A partial refund

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { isIpAddress } from '@merkur/shared';
 import {
+  type BillingRefund,
   type BillingResponse,
   type PaidPlan,
   PLAN_MACHINES,
@@ -42,6 +43,7 @@ import { type InfrastructureError, infrastructureError } from './errors';
 import { readMachineUsage } from './machine-usage';
 import {
   createPaddleClient,
+  type PaddleAdjustment,
   type PaddleClient,
   type PaddleError,
   type PaddleItem,
@@ -163,6 +165,12 @@ export interface BillingService {
    */
   drainCancellations(): Effect.Effect<void, InfrastructureError>;
   /**
+   * Asks Paddle where every refund it has not decided stands, stores what
+   * changed and announces it: a refund it never answered, or a decision whose
+   * notification was lost. One Paddle cannot answer for stays for the next pass.
+   */
+  followRefunds(): Effect.Effect<void, InfrastructureError>;
+  /**
    * Cancels with Paddle every checkout open longer than `CHECKOUT_HOLD_MS`
    * that nobody paid, and forgets it, freeing the room it held. One Paddle
    * cannot answer for stays for the next pass.
@@ -256,6 +264,71 @@ interface Extras {
 }
 
 const NO_EXTRAS: Extras = { machines: 0, quarters: 0 };
+
+/** A refund's status in Paddle's words, as the server keeps it; null for one that is no refund's. */
+const REFUND_STATUS: ReadonlyMap<string, BillingRefund['status']> = new Map([
+  ['pending_approval', 'pending'],
+  ['approved', 'approved'],
+  ['rejected', 'refused'],
+]);
+
+/** The stored status; one Paddle has not answered for yet is still waiting on it. */
+export function refundStatus(stored: string | null): BillingRefund['status'] {
+  return stored === 'approved' || stored === 'refused' ? stored : 'pending';
+}
+
+/** The refund an account is shown: once its money is on its way, only until a newer plan. */
+function shownRefund(row: {
+  readonly refundStatus: string | null;
+  readonly refundAmount: number | null;
+  readonly refundCurrency: string | null;
+  readonly refundAt: number | null;
+  readonly refundSubscriptionId: string | null;
+  readonly subscription_id: string | null;
+}): BillingRefund | null {
+  if (row.refundAmount === null || row.refundCurrency === null || row.refundAt === null) {
+    return null;
+  }
+  const status = refundStatus(row.refundStatus);
+  if (status === 'approved' && row.refundSubscriptionId !== row.subscription_id) return null;
+  return {
+    status,
+    amount: row.refundAmount,
+    currency: row.refundCurrency,
+    at: Number(row.refundAt),
+  };
+}
+
+/** The paid plan a subscription held, once it has ended. */
+function endedPlan(row: {
+  readonly plan: string | null;
+  readonly ended_at: number | null;
+}): BillingResponse['ended'] {
+  if (row.ended_at === null || (row.plan !== 'pro' && row.plan !== 'ultra')) return null;
+  return { plan: row.plan, at: Number(row.ended_at) };
+}
+
+/**
+ * The adjustment that says where a refund stands: the one it was recorded
+ * with, unless Paddle refused that and another stands in its place (an operator
+ * asked again), or Paddle never named one.
+ */
+function standingRefund(
+  adjustments: readonly PaddleAdjustment[],
+  recorded: string | null,
+): PaddleAdjustment | undefined {
+  const refunds = adjustments.filter(
+    (adjustment) => adjustment.action === 'refund' && REFUND_STATUS.has(adjustment.status),
+  );
+  const own = refunds.find((refund) => refund.id === recorded);
+  if (own !== undefined && own.status !== 'rejected') return own;
+  return (
+    refunds.find((refund) => refund.status === 'approved') ??
+    refunds.find((refund) => refund.status === 'pending_approval') ??
+    own ??
+    refunds[0]
+  );
+}
 
 /** The card a refund was for, as a fingerprint: Paddle's brand, last four and expiry. */
 function cardFingerprint(card: string): string {
@@ -560,6 +633,64 @@ export function createBillingService({
     );
 
   /**
+   * Stores where the refund recorded for a payment stands, from Paddle's
+   * adjustments to it (price reductions left out). A decision is never undone
+   * by an older answer still saying the same refund waits. A refusal is logged
+   * at error: the plan has ended and its money is not back, which is an
+   * operator's to settle. The answer is the account whose refund moved, or null.
+   */
+  const followRefund = Effect.fnUntraced(function* (
+    transactionId: string,
+    adjustments: readonly PaddleAdjustment[],
+  ) {
+    const row = yield* query('read-refund', () =>
+      db
+        .selectFrom('billing_refunds')
+        .select(['user_id', 'adjustment_id', 'status'])
+        .where('transaction_id', '=', transactionId)
+        .executeTakeFirst(),
+    );
+    if (row === undefined) return null;
+    const refund = standingRefund(adjustments, row.adjustment_id);
+    const status = refund === undefined ? undefined : REFUND_STATUS.get(refund.status);
+    if (refund === undefined || status === undefined) return null;
+    if (row.adjustment_id === refund.id && row.status === status) return null;
+    const now = yield* Clock.currentTimeMillis;
+    const stored = yield* query('store-refund', () => {
+      const update = db
+        .updateTable('billing_refunds')
+        .set({
+          adjustment_id: refund.id,
+          amount: refund.amount,
+          currency: refund.currency,
+          status,
+          decided_at: status === 'pending' ? null : now,
+        })
+        .where('user_id', '=', row.user_id)
+        .where('transaction_id', '=', transactionId);
+      return (
+        status === 'pending'
+          ? update.where((eb) =>
+              eb.or([
+                eb('status', 'is', null),
+                eb('adjustment_id', 'is', null),
+                eb('adjustment_id', '!=', refund.id),
+              ]),
+            )
+          : update
+      ).executeTakeFirst();
+    });
+    if (Number(stored.numUpdatedRows) === 0) return null;
+    if (status === 'refused') {
+      yield* logWithLoggerEffect(logger, 'error', 'billing_refund_refused', {
+        transactionId,
+        adjustmentId: refund.id,
+      });
+    }
+    return row.user_id;
+  });
+
+  /**
    * Ends the plan a refunded or charged-back payment was for, however the
    * money went back: asked for in the app, given by Paddle's support (a buyer
    * may ask Paddle directly), or taken by the card's issuer. It also spends
@@ -574,8 +705,9 @@ export function createBillingService({
    * settled: Paddle notifies again when that adjustment is approved. A credit
    * is how an operator gives money back without ending a plan, and a reversed
    * chargeback leaves the plan ended. A subscription no account holds is left
-   * to the path that refunds it. The answer is the account it settled for, or
-   * null when nothing was.
+   * to the path that refunds it. Where a refund already recorded stands is
+   * stored first (`followRefund`). The answer is the account whose plan or
+   * refund this may have changed, or null when nothing was.
    */
   const settleAdjustments = Effect.fnUntraced(function* (
     client: PaddleClient,
@@ -592,15 +724,15 @@ export function createBillingService({
     );
     if (reductions.some((reduction) => reduction.adjustment_id === null)) return null;
     const reduced = new Set(reductions.map((reduction) => reduction.adjustment_id));
-    const returned = adjustments.some(
-      (adjustment) =>
-        adjustment.status === 'approved' &&
-        (adjustment.action === 'chargeback' ||
-          (adjustment.action === 'refund' &&
-            adjustment.type === 'full' &&
-            !reduced.has(adjustment.id))),
+    const own = adjustments.filter((adjustment) => !reduced.has(adjustment.id));
+    const followed = yield* followRefund(transactionId, own);
+    const approved = own.filter((adjustment) => adjustment.status === 'approved');
+    const refund = approved.find(
+      (adjustment) => adjustment.action === 'refund' && adjustment.type === 'full',
     );
-    if (!returned || subscriptionId === null) return null;
+    const returned =
+      refund !== undefined || approved.some((adjustment) => adjustment.action === 'chargeback');
+    if (!returned || subscriptionId === null) return followed;
     const held = yield* query('read-returned', () =>
       db
         .selectFrom('subscriptions')
@@ -608,7 +740,7 @@ export function createBillingService({
         .where('subscription_id', '=', subscriptionId)
         .executeTakeFirst(),
     );
-    if (held === undefined) return null;
+    if (held === undefined) return followed;
     const now = yield* Clock.currentTimeMillis;
     // An account, customer or card that already spent its refund keeps the first record.
     yield* query('record-returned', () =>
@@ -620,6 +752,14 @@ export function createBillingService({
           card: transaction.card === null ? null : cardFingerprint(transaction.card),
           subscription_id: subscriptionId,
           refunded_at: now,
+          ...(refund !== undefined && {
+            transaction_id: transactionId,
+            adjustment_id: refund.id,
+            amount: refund.amount,
+            currency: refund.currency,
+            status: 'approved',
+            decided_at: now,
+          }),
         })
         .onConflict((conflict) => conflict.doNothing())
         .execute(),
@@ -911,6 +1051,9 @@ export function createBillingService({
             card: first.card === null ? null : cardFingerprint(first.card),
             subscription_id: row.subscription_id,
             refunded_at: now,
+            transaction_id: row.first_transaction_id,
+            amount: part?.amount ?? first.refundable,
+            currency: row.currency,
           })
           .execute()
           .then(() => true),
@@ -943,11 +1086,11 @@ export function createBillingService({
         return yield* Effect.fail(refunded.failure);
       }
       // No answer, or one that says nothing (a 5xx): Paddle may have refunded.
-      // The claim stands, the plan ends, and an operator checks the refund
-      // against Paddle's record.
+      // The claim stands, the plan ends, and `followRefunds` reads which it was.
       yield* refundAndCancel(row.subscription_id, null, 'billing_refund_unanswered');
       return;
     }
+    yield* followRefund(row.first_transaction_id, [refunded.success]);
     // Refunded: the cancellation is owed from here, and a refusal leaves it
     // queued for the maintenance loop rather than charging the next renewal.
     const cancelled = yield* Effect.result(
@@ -998,6 +1141,7 @@ export function createBillingService({
         db
           .selectFrom('users')
           .leftJoin('subscriptions', 'subscriptions.user_id', 'users.id')
+          .leftJoin('billing_refunds', 'billing_refunds.user_id', 'users.id')
           .select([
             'users.privileged_at',
             'subscriptions.status',
@@ -1010,13 +1154,22 @@ export function createBillingService({
             'subscriptions.first_billed_at',
             'subscriptions.period_ends_at',
             'subscriptions.cancel_at',
+            'subscriptions.ended_at',
             'subscriptions.first_plan',
+            'subscriptions.subscription_id',
+            'billing_refunds.status as refundStatus',
+            'billing_refunds.amount as refundAmount',
+            'billing_refunds.currency as refundCurrency',
+            'billing_refunds.subscription_id as refundSubscriptionId',
+            sql<
+              number | null
+            >`COALESCE(billing_refunds.decided_at, billing_refunds.refunded_at)`.as('refundAt'),
             poolUseSql(now).as('poolUse'),
             poolQuartersSql(userId).as('poolQuarters'),
             usedQuartersSql(userId).as('usedQuarters'),
-            sql<number>`EXISTS (SELECT 1 FROM billing_refunds
-              WHERE billing_refunds.user_id = ${userId}
-                OR billing_refunds.customer_id = subscriptions.customer_id)`.as('refunded'),
+            sql<number>`EXISTS (SELECT 1 FROM billing_refunds AS spent
+              WHERE spent.user_id = ${userId}
+                OR spent.customer_id = subscriptions.customer_id)`.as('refunded'),
             sql<number>`COALESCE((SELECT room_waitlist.quarters FROM room_waitlist
               WHERE room_waitlist.address = users.username), 0)`.as('waiting'),
             sql<number | null>`(SELECT room_waitlist.held_until FROM room_waitlist
@@ -1082,7 +1235,9 @@ export function createBillingService({
         machines: machineUsage,
         periodEndsAt: row.period_ends_at ?? null,
         cancelAt: row.cancel_at ?? null,
+        ended: endedPlan(row),
         refund: offer === null ? null : { until: offer.until, used: offer.use / offer.of },
+        refunded: shownRefund(row),
         room,
         waitlist: waitlist ? waited(Number(row.waiting)) : null,
         heldUntil: waitlist && row.heldUntil !== null ? Number(row.heldUntil) : null,
@@ -1157,6 +1312,30 @@ export function createBillingService({
       // token elsewhere, an account's second at once, or an erased account's.
       yield* refundAndCancel(subscriptionId, transactionId, 'billing_unbound_subscription');
       return null;
+    }),
+
+    followRefunds: Effect.fn('BillingService.followRefunds')(function* () {
+      if (paddle === null) return;
+      const open = yield* query('read-open-refunds', () =>
+        db
+          .selectFrom('billing_refunds')
+          .select('transaction_id')
+          .where('transaction_id', 'is not', null)
+          .where((eb) => eb.or([eb('status', 'is', null), eb('status', '=', 'pending')]))
+          .execute(),
+      );
+      for (const { transaction_id: transactionId } of open) {
+        if (transactionId === null) continue;
+        yield* settleAdjustments(paddle, transactionId).pipe(
+          Effect.flatMap((userId) => (userId === null ? Effect.void : announce(userId))),
+          Effect.catch((error) =>
+            logWithLoggerEffect(logger, 'warn', 'billing_refund_follow_failed', {
+              transactionId,
+              errorTag: error._tag,
+            }),
+          ),
+        );
+      }
     }),
 
     drainCancellations: Effect.fn('BillingService.drainCancellations')(function* () {

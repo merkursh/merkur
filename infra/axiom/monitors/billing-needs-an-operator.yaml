@@ -1,0 +1,14 @@
+name: "Merkur — a payment needs an operator"
+description: >-
+  Money the server cannot settle alone: a refund Paddle refused after the plan ended
+  (billing_refund_refused), a refund Paddle never answered (billing_refund_unanswered), or a
+  payment no account holds (billing_unbound_subscription, billing_second_subscription). Look the
+  transaction up in Paddle, then settle it there. Alerts on any occurrence.
+interval_minutes: 10
+range_minutes: 30
+operator: Above
+threshold: 0
+apl: |-
+  ['mercury-production-server']
+  | where body in ('billing_refund_refused', 'billing_refund_unanswered', 'billing_unbound_subscription', 'billing_second_subscription')
+  | summarize count()

@@ -399,6 +399,25 @@ const WaitedQuarters = Type.Union([Type.Literal(1), Type.Literal(4)]);
 
 export type WaitedQuarters = Static<typeof WaitedQuarters>;
 
+/** Where a refund stands: asked for, then approved or refused by Paddle. */
+export const BillingRefund = Type.Object(
+  {
+    status: Type.Union([
+      Type.Literal('pending'),
+      Type.Literal('approved'),
+      Type.Literal('refused'),
+    ]),
+    /** What it returns, in the smallest unit of `currency`. */
+    amount: Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
+    currency: Type.String({ pattern: '^[A-Z]{3}$' }),
+    /** When it was asked for, or, once Paddle has, decided. */
+    at: Timestamp,
+  },
+  { additionalProperties: false },
+);
+
+export type BillingRefund = Static<typeof BillingRefund>;
+
 /** The account's plan, what it uses of it, and what it may do about it. */
 export const BillingResponse = Type.Object(
   {
@@ -435,6 +454,11 @@ export const BillingResponse = Type.Object(
     periodEndsAt: Type.Union([Timestamp, Type.Null()]),
     /** When a cancellation takes effect, or `null` when none is scheduled. */
     cancelAt: Type.Union([Timestamp, Type.Null()]),
+    /** The paid plan the account had last and when it ended, or `null` while it has one or never did. */
+    ended: Type.Union([
+      Type.Object({ plan: PaidPlan, at: Timestamp }, { additionalProperties: false }),
+      Type.Null(),
+    ]),
     /**
      * The refund of the first payment the account can still ask for, or
      * `null` when it cannot: until when, and the share of that payment it
@@ -451,6 +475,11 @@ export const BillingResponse = Type.Object(
       ),
       Type.Null(),
     ]),
+    /**
+     * The refund the account was given or asked for, or `null` without one. It
+     * stays until Paddle approves it, and then while no newer plan was bought.
+     */
+    refunded: Type.Union([BillingRefund, Type.Null()]),
     /**
      * Quarter pools the account could add to what it holds now: the box room
      * the hosts have that no other account holds, has a checkout open for, or

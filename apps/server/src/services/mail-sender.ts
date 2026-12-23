@@ -1,4 +1,4 @@
-import { APP_BILLING_PARAMETER } from '@merkur/shared/api-schema';
+import { APP_BILLING_PARAMETER, type BillingRefund } from '@merkur/shared/api-schema';
 import { Effect, Redacted } from 'effect';
 
 import type { EmailDeliveryConfig } from '../config';
@@ -64,6 +64,16 @@ export interface MailSender {
    */
   sendPaymentFailedNotice(input: {
     readonly to: string;
+    readonly idempotencyKey: string;
+  }): Effect.Effect<void, InfrastructureError>;
+  /**
+   * Tells an account where its refund of `amount` stands: asked for, or
+   * approved or refused by Paddle.
+   */
+  sendRefundNotice(input: {
+    readonly to: string;
+    readonly status: BillingRefund['status'];
+    readonly amount: string;
     readonly idempotencyKey: string;
   }): Effect.Effect<void, InfrastructureError>;
   /**
@@ -267,6 +277,48 @@ export function createResendMailSender(
         notice: { tone: 'bad', text: 'A deleted box cannot be brought back.' },
         reason: accountAddress,
       }),
+    sendRefundNotice: ({ to, status, amount, idempotencyKey }) => {
+      const billing = { label: 'Open Billing', href: `${publicOrigin}/?${APP_BILLING_PARAMETER}` };
+      switch (status) {
+        case 'pending':
+          return send('send-refund-requested', idempotencyKey, to, {
+            subject: 'Your Merkur refund is requested',
+            preview: `${amount}, waiting for Paddle to approve it.`,
+            title: 'Your refund is requested.',
+            deck: `${amount}, waiting for Paddle to approve it.`,
+            paragraphs: [
+              `We asked Paddle, our merchant of record, to return ${amount} to the payment method you used for your plan on ${host}. The plan has ended, which is what Paddle's own "Subscription canceled" email is about.`,
+              'We email you again when Paddle has decided. Once it is approved, your bank can take a few days to show it.',
+            ],
+            action: billing,
+            reason: accountAddress,
+          });
+        case 'approved':
+          return send('send-refund-approved', idempotencyKey, to, {
+            subject: 'Your Merkur refund is approved',
+            preview: `${amount} is on its way back to you.`,
+            title: 'Your refund is approved.',
+            deck: `${amount} is on its way back to you.`,
+            paragraphs: [
+              `Paddle, our merchant of record, approved your refund for ${host} and is returning ${amount} to the payment method you used. Your bank can take a few days to show it.`,
+            ],
+            action: billing,
+            reason: accountAddress,
+          });
+        case 'refused':
+          return send('send-refund-refused', idempotencyKey, to, {
+            subject: 'Your Merkur refund was not approved',
+            preview: 'Contact us and we will sort it out.',
+            title: 'Your refund was not approved.',
+            deck: 'Contact us and we will sort it out.',
+            paragraphs: [
+              `Paddle, our merchant of record, did not approve your refund of ${amount} for ${host}. Nothing has been returned yet.`,
+            ],
+            action: { label: 'Contact us', href: 'https://merkur.sh/contact' },
+            reason: accountAddress,
+          });
+      }
+    },
     sendTransitionExtended: ({ to, reason, until, idempotencyKey }) =>
       send('send-transition-extended', idempotencyKey, to, {
         subject: 'Your Merkur data transfer needs more time',

@@ -18,10 +18,17 @@ export interface BillingCheckouts {
 }
 
 export interface BillingRefunds {
+  adjustment_id: string | null;
+  amount: number | null;
   card: string | null;
+  currency: string | null;
   customer_id: string;
+  decided_at: number | null;
   refunded_at: number;
+  status: string | null;
   subscription_id: string;
+  told: string | null;
+  transaction_id: string | null;
   user_id: string;
 }
 

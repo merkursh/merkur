@@ -9,6 +9,7 @@ import {
   type TraceContext,
 } from '@merkur/shared';
 import {
+  type BillingRefund,
   type BoxSize,
   type BrowserNoticeBody,
   type SessionFeature,
@@ -321,6 +322,8 @@ export interface AppController {
   onOpenKeyboardHelp(): void;
   onOpenRename(device: Device): void;
   onOpenLinkApproval(): void;
+  /** The refund was asked for from Settings: says so over whatever is showing. */
+  onRefundRequested(refund: BillingRefund): void;
   /** Opens Settings on `tab`, loading whatever that tab needs. */
   onOpenSettings(tab: SettingsTab): void;
   /** Opens Settings → Boxes with its Subscriptions sheet up. */
@@ -1191,6 +1194,9 @@ export function createAppController(): AppController {
     },
     onOpenRename(device) {
       nav.pushOverlay({ k: 'rename-device', deviceId: device.id });
+    },
+    onRefundRequested(refund) {
+      nav.pushOverlay({ k: 'refund-requested', refund });
     },
     onOpenLinkApproval() {
       nav.pushOverlay({ k: 'link-approval', code: null });

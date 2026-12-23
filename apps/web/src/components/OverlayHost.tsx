@@ -40,8 +40,9 @@ import TelemetryConsentDialog from '../screens/TelemetryConsentDialog';
 import BrowserUnsupportedDialog from './BrowserUnsupportedDialog';
 import CommandPalette, { type Command } from './CommandPalette';
 import KeyboardHelp from './KeyboardHelp';
-import NoticeCross from './NoticeCross';
+import NoticeMark from './NoticeMark';
 import { OVERLAY_AUTOFOCUS_ATTRIBUTE, type OverlayControls } from './overlay-controls';
+import { refundAmount, refundNext, refundTitle } from './RefundStatus';
 
 /**
  * The single owner of every modal surface.
@@ -140,6 +141,14 @@ function panelShape(overlay: Overlay): PanelShape {
       return {
         labelledBy: 'session-ended-title',
         describedBy: 'session-ended-description',
+        widthClass: 'max-w-[340px]',
+        padClass: 'px-6 pt-7 pb-6',
+        anchor: 'center',
+      };
+    case 'refund-requested':
+      return {
+        labelledBy: 'refund-requested-title',
+        describedBy: 'refund-requested-description',
         widthClass: 'max-w-[340px]',
         padClass: 'px-6 pt-7 pb-6',
         anchor: 'center',
@@ -404,6 +413,38 @@ const OverlayHost: Component<Props> = (props) => {
             onChoose={props.onTelemetryChoice}
           />
         );
+      case 'refund-requested':
+        return (
+          <div class="dialog items-center text-center">
+            <NoticeMark mark="check" />
+            <div class="flex flex-col gap-[5px]">
+              <h2
+                id="refund-requested-title"
+                class="text-[16px] font-semibold leading-[1.35] tracking-[-0.018em] text-ink"
+              >
+                {refundTitle(overlay.refund)}
+              </h2>
+              <div
+                id="refund-requested-description"
+                class="flex flex-col gap-[6px] text-[12.5px] leading-[1.55] text-meta text-balance"
+              >
+                <p>
+                  <b class="font-medium text-ink">{refundAmount(overlay.refund)}</b> goes back to
+                  the payment method you used.
+                </p>
+                <p>{refundNext(overlay.refund)} Settings, Billing shows where it is.</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              class="btn-primary mt-[6px] w-full"
+              {...{ [OVERLAY_AUTOFOCUS_ATTRIBUTE]: '' }}
+              onClick={() => controls.dismiss()}
+            >
+              Done
+            </button>
+          </div>
+        );
       case 'browser-unsupported':
         return (
           <BrowserUnsupportedDialog
@@ -418,7 +459,7 @@ const OverlayHost: Component<Props> = (props) => {
         // asking them for something. One mark, two lines, one way out.
         return (
           <div class="dialog items-center text-center">
-            <NoticeCross />
+            <NoticeMark mark="cross" />
             <div class="flex flex-col gap-[5px]">
               <h2
                 id="session-ended-title"

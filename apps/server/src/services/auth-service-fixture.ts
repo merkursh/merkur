@@ -128,6 +128,9 @@ export interface SentMail {
     | 'inactivity'
     | 'plan-ending'
     | 'payment-failed'
+    | 'refund-pending'
+    | 'refund-approved'
+    | 'refund-refused'
     | 'transition-extended'
     | 'waitlist-code'
     | 'room-back';
@@ -155,6 +158,7 @@ export function recordingMail(sent: SentMail[]): MailSender {
     sendPasswordWasReset: notice('reset-done'),
     sendPlanEndingNotice: notice('plan-ending'),
     sendPaymentFailedNotice: notice('payment-failed'),
+    sendRefundNotice: (input) => notice(`refund-${input.status}`)(input),
     sendTransitionExtended: notice('transition-extended'),
     sendWaitlistCode: code('waitlist-code'),
     sendRoomBack: notice('room-back'),

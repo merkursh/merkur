@@ -235,7 +235,8 @@ export interface Billing {
   setExtraQuarters(extraQuarters: number): Promise<BillingResult>;
   setExtraMachines(extraMachines: number): Promise<BillingResult>;
   portal(tab: PaddleTab): Promise<BillingResult>;
-  refund(): Promise<BillingResult>;
+  /** `asked` hears that the server took the request, before the plan is read again. */
+  refund(asked: () => void): Promise<BillingResult>;
   /** Puts the account on the waitlist for Ultra's pool (4) or a Mini box (1) the hosts sold out. */
   joinWaitlist(quarters: WaitedQuarters): Promise<BillingResult>;
   leaveWaitlist(): Promise<BillingResult>;
@@ -356,7 +357,15 @@ export function createBilling(source: () => BillingSource): Billing {
       run('pools', (token) => setExtraQuarters(token, extraQuarters, lifetime.signal), changed),
     setExtraMachines: (extraMachines) =>
       run('machines', (token) => setExtraMachines(token, extraMachines, lifetime.signal), changed),
-    refund: () => run('refund', (token) => refundFirstPayment(token, lifetime.signal), changed),
+    refund: (asked) =>
+      run(
+        'refund',
+        (token) => refundFirstPayment(token, lifetime.signal),
+        () => {
+          asked();
+          changed();
+        },
+      ),
     joinWaitlist: (quarters) =>
       run('waitlist', (token) => joinWaitlist(token, quarters, lifetime.signal), changed),
     leaveWaitlist: () => run('waitlist', (token) => leaveWaitlist(token, lifetime.signal), changed),

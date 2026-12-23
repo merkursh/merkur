@@ -318,6 +318,7 @@ const unusedBilling: BillingService = {
   verify: () => false,
   notify: () => Effect.die(new Error('unexpected notification')),
   drainCancellations: () => Effect.void,
+  followRefunds: () => Effect.void,
   expireCheckouts: () => Effect.void,
   clientToken: `test_${'a'.repeat(27)}`,
   offer: () => Effect.succeed({ locale: { country: 'DE', currency: 'EUR' }, room: 4 }),

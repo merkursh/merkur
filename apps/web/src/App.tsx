@@ -196,6 +196,7 @@ const App: Component = () => {
                 onRemoveDevice={controller.onDeviceRemove}
                 onOpenCreateBox={controller.onOpenCreateBox}
                 onOpenCreateBoxFrom={controller.onOpenCreateBoxFrom}
+                onRefundRequested={controller.onRefundRequested}
                 keysActive={controller.isSettings()}
                 tab={controller.settingsTab()}
                 tabs={SETTINGS_TABS}

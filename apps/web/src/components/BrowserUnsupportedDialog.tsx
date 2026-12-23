@@ -4,7 +4,7 @@ import { type Component, createSignal } from 'solid-js';
 import { ariaBool } from '../lib/aria';
 import { missingFeaturesText, SUPPORTED_BROWSERS_URL } from '../lib/browser-support';
 import { createSubmission, DONE, refused } from '../lib/submission';
-import NoticeCross from './NoticeCross';
+import NoticeMark from './NoticeMark';
 import { OVERLAY_AUTOFOCUS_ATTRIBUTE, type OverlayControls } from './overlay-controls';
 
 interface Props {
@@ -54,7 +54,7 @@ const BrowserUnsupportedDialog: Component<Props> = (props) => {
 
   return (
     <div class="dialog items-center text-center">
-      <NoticeCross />
+      <NoticeMark mark="cross" />
       <div class="flex flex-col gap-[5px]">
         <h2
           id="browser-unsupported-title"

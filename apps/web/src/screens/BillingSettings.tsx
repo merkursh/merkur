@@ -1,6 +1,7 @@
 import type { Device } from '@merkur/shared';
 import {
   type BillingPlan,
+  type BillingRefund,
   type BillingResponse,
   BOX_SIZE_QUARTER_POOLS,
   BOX_SIZE_SPECS,
@@ -45,6 +46,7 @@ import {
 import BusyLabel from '../components/BusyLabel';
 import HoldButton from '../components/HoldButton';
 import MessageSlot from '../components/MessageSlot';
+import RefundStatus from '../components/RefundStatus';
 import RowChevron from '../components/RowChevron';
 import { BoneLine, SkeletonSection } from '../components/SettingsSkeleton';
 import StandingNotice from '../components/StandingNotice';
@@ -255,6 +257,9 @@ interface Controls {
   setExtraMachines(extraMachines: number): void;
   portal(): void;
   refund(): void;
+  /** Whether this screen asked for the refund and has not said so yet. */
+  readonly refundAsked: boolean;
+  onRefundAsked(refund: BillingRefund): void;
   joinWaitlist(quarters: WaitedQuarters): void;
   leaveWaitlist(): void;
   openBoxes(): void;
@@ -269,6 +274,8 @@ interface Props {
   onOpenBoxes(): void;
   /** Opens Settings → Account, where the data transfer is. */
   onOpenAccount(): void;
+  /** The refund just asked for is recorded, and this screen shows it. */
+  onRefundRequested(refund: BillingRefund): void;
 }
 
 /**
@@ -321,6 +328,9 @@ const BillingSettings: Component<Props> = (props) => {
     });
   };
 
+  /** Set by the request and spent by the row it brings, which is up only once the plan is read again. */
+  let refundAsked = false;
+
   const controls: Controls = {
     get busy() {
       return pending();
@@ -348,7 +358,18 @@ const BillingSettings: Component<Props> = (props) => {
       inPaddleTab((tab) => billing.portal(tab));
     },
     refund() {
-      act(() => billing.refund());
+      act(() =>
+        billing.refund(() => {
+          refundAsked = true;
+        }),
+      );
+    },
+    get refundAsked() {
+      return refundAsked;
+    },
+    onRefundAsked(refund) {
+      refundAsked = false;
+      props.onRefundRequested(refund);
     },
     joinWaitlist(quarters) {
       act(() => billing.joinWaitlist(quarters));
@@ -433,6 +454,21 @@ const Notice: Component<{ readonly controls: Controls; readonly children: string
   >
     {props.children}
   </MessageSlot>
+);
+
+/** The account's refund, wherever its plan is shown. */
+const Refunded: Component<{ readonly view: BillingResponse; readonly controls: Controls }> = (
+  props,
+) => (
+  <Show when={props.view.refunded}>
+    {(refund) => (
+      <RefundStatus
+        refund={refund()}
+        asked={props.controls.refundAsked}
+        onAsked={(asked) => props.controls.onRefundAsked(asked)}
+      />
+    )}
+  </Show>
 );
 
 /** The refund terms in full, for the two places that state them in short. */
@@ -527,7 +563,14 @@ const PlanCard: Component<{
       </div>
       <div class="flex items-end justify-between gap-3 pb-[30px]">
         <span class="font-mono text-[12px] tabular-nums text-[rgba(248,248,252,0.86)]">
-          <Show when={props.machines.limit} fallback={<>{props.machines.used} machines</>}>
+          <Show
+            when={props.machines.limit}
+            fallback={
+              <>
+                {props.machines.used} {props.machines.used === 1 ? 'machine' : 'machines'}
+              </>
+            }
+          >
             {(limit) => (
               <>
                 {props.machines.used} of {limit()} machines
@@ -619,6 +662,17 @@ const ChooseView: Component<{
   const trial = () => props.view.plan === 'trial';
   const days = () => trialDaysLeft(props.view, Date.now());
   const now = () => (trial() ? PLAN_MACHINES.trial : 0);
+  /** A plan ended by a refund that is not settled: neither held any more nor paid back yet. */
+  const unsettled = () => {
+    const { ended, refunded } = props.view;
+    if (trial() || ended === null || refunded === null || refunded.status === 'approved') {
+      return null;
+    }
+    return {
+      name: `${PLAN_LABEL[ended.plan]} ended`,
+      detail: refunded.status === 'pending' ? 'Refund pending' : 'Refund not approved',
+    };
+  };
   const adds = () => {
     const more = PLAN_MACHINES[pick()] - now();
     if (more <= 0) return undefined;
@@ -631,20 +685,24 @@ const ChooseView: Component<{
         <SectionHead>Plan</SectionHead>
         <PlanCard
           plan={props.view.plan}
-          name={PLAN_LABEL[props.view.plan]}
+          name={unsettled()?.name ?? PLAN_LABEL[props.view.plan]}
           detail={
-            trial()
+            unsettled()?.detail ??
+            (trial()
               ? `${days() === 1 ? '1 day' : `${days()} days`} left`
-              : 'Choose a plan to open sessions again.'
+              : 'Choose a plan to open sessions again.')
           }
           price={trial() ? '$0 / €0' : ''}
           term={
-            trial() ? `Ends ${day(props.view.trialEndsAt)}` : `Ended ${day(props.view.trialEndsAt)}`
+            trial()
+              ? `Ends ${day(props.view.trialEndsAt)}`
+              : `Ended ${day(props.view.ended?.at ?? props.view.trialEndsAt)}`
           }
           machines={props.view.machines}
           shown={PLAN_MACHINES[pick()]}
           adds={adds()}
         />
+        <Refunded view={props.view} controls={props.controls} />
       </section>
       <section class="flex flex-col gap-[10px]">
         <SectionHead>{trial() ? 'Keep going' : 'Choose a plan'}</SectionHead>
@@ -955,6 +1013,7 @@ const PaidView: Component<{
               : undefined
           }
         />
+        <Refunded view={props.view} controls={props.controls} />
         <Show when={ultra()} fallback={<UltraOffer view={props.view} controls={props.controls} />}>
           <div class="pref-group">
             <ToPro view={props.view} controls={props.controls} />
@@ -1361,6 +1420,9 @@ const Payments: Component<{ readonly view: BillingResponse; readonly controls: C
                     {PLAN_LABEL[props.view.plan]} ends at once, and your boxes and snapshots are
                     deleted for good.
                   </b>
+                </p>
+                <p class="pref-terms">
+                  Paddle approves the refund first. Then your bank can take a few days to show it.
                 </p>
                 <p class="pref-terms">
                   Available until {day(refund().until)}, once per account, email and card. Your

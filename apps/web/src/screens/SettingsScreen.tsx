@@ -1,5 +1,6 @@
 import { OUT_EASE } from '@merkur/quicksilver/motion';
 import { type Device, merkurVersion } from '@merkur/shared';
+import type { BillingRefund } from '@merkur/shared/api-schema';
 import { animate } from 'motion';
 import {
   type Component,
@@ -96,6 +97,7 @@ interface Props {
     signal: AbortSignal,
   ): Promise<void>;
   onTabChange(tab: SettingsTab): void;
+  onRefundRequested(refund: BillingRefund): void;
   onTelemetryChoice(enabled: boolean): void;
   onTerminalFontFamilyChange(fontFamilyId: TerminalFontFamilyId): void;
   onTerminalFontSizeChange(fontSize: number): void;
@@ -389,6 +391,7 @@ const SettingsScreen: Component<Props> = (props) => {
               boxes={boxes()}
               onOpenBoxes={() => props.onTabChange('boxes')}
               onOpenAccount={() => props.onTabChange('account')}
+              onRefundRequested={props.onRefundRequested}
             />
           </Match>
 

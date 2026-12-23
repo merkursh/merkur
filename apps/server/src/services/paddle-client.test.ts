@@ -142,6 +142,7 @@ beforeAll(() => {
                 customer_id: 'ctm_01hv8x',
                 reason: 'Asked Paddle for a refund',
                 currency_code: 'USD',
+                totals: { subtotal: '2500', tax: '500', total: '3000' },
               },
             ],
           },
@@ -159,7 +160,16 @@ beforeAll(() => {
         });
       }
       if (url.pathname === '/adjustments' && request.method === 'POST') {
-        return Response.json({ data: { id: 'adj_01hv8x', status: 'pending_approval' } });
+        return Response.json({
+          data: {
+            id: 'adj_01hv8x',
+            action: 'refund',
+            type: 'full',
+            status: 'pending_approval',
+            currency_code: 'EUR',
+            totals: { subtotal: '840', tax: '160', total: '1000' },
+          },
+        });
       }
       return Response.json(
         { error: { type: 'request_error', code: 'not_found', detail: 'Entity not found' } },
@@ -251,7 +261,16 @@ describe('Paddle client', () => {
         subscriptionId: 'sub_01hv8x',
         card: 'visa:4242:5/2031',
       },
-      adjustments: [{ id: 'adj_01hv8x', action: 'refund', status: 'approved', type: 'full' }],
+      adjustments: [
+        {
+          id: 'adj_01hv8x',
+          action: 'refund',
+          status: 'approved',
+          type: 'full',
+          amount: 3000,
+          currency: 'USD',
+        },
+      ],
     });
     expect(requests.at(-1)?.path).toBe('/transactions/txn_refunded?include=adjustment');
     const plain = await Effect.runPromise(client().getAdjustments('txn_plain'));
@@ -267,7 +286,15 @@ describe('Paddle client', () => {
   });
 
   test('a refund asks for the whole payment, or part of its line item with tax included', async () => {
-    await Effect.runPromise(client().refundTransaction('txn_paid', null));
+    // The answer is Paddle's own adjustment, most often still to be approved.
+    expect(await Effect.runPromise(client().refundTransaction('txn_paid', null))).toEqual({
+      id: 'adj_01hv8x',
+      action: 'refund',
+      status: 'pending_approval',
+      type: 'full',
+      amount: 1000,
+      currency: 'EUR',
+    });
     expect(requests.at(-1)?.body).toMatchObject({
       action: 'refund',
       type: 'full',

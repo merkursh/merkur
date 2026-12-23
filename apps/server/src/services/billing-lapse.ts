@@ -1,3 +1,4 @@
+import { moneyText } from '@merkur/shared';
 import { Clock, DateTime, Effect, Result } from 'effect';
 import { type Expression, type Kysely, sql } from 'kysely';
 
@@ -5,7 +6,7 @@ import { ServerConfigService } from '../config';
 import { DatabaseService } from '../db/client';
 import type { DatabaseSchema } from '../db/types';
 import { type Logger, logWithLoggerEffect } from '../logger';
-import { type BillingService, BillingServiceTag } from './billing-service';
+import { type BillingService, BillingServiceTag, refundStatus } from './billing-service';
 import { type BoxHostService, BoxHostServiceTag } from './box-host-service';
 import { queueBoxRemovals } from './box-removal';
 import { queueSnapshotRemovals } from './box-snapshot-service';
@@ -300,6 +301,65 @@ const notifyEnding = Effect.fnUntraced(function* (
 });
 
 /**
+ * Emails each account where its refund stands, once per answer from Paddle: a
+ * refund Paddle decides within one pass is told only as decided. One Paddle has
+ * not answered for is not told yet. As for `notifyEnding`, a deployment without
+ * email marks each told, and a send that fails is tried again next pass.
+ */
+export const notifyRefundsEffect = Effect.fnUntraced(function* (
+  logger: Logger,
+  mail: MailSender | null,
+) {
+  const db = yield* DatabaseService;
+  const owed = yield* query('read-refund-notices', () =>
+    db
+      .selectFrom('billing_refunds')
+      .innerJoin('users', 'users.id', 'billing_refunds.user_id')
+      .select([
+        'billing_refunds.user_id as userId',
+        'users.username as username',
+        'billing_refunds.adjustment_id as adjustmentId',
+        'billing_refunds.amount as amount',
+        'billing_refunds.currency as currency',
+        'billing_refunds.status as status',
+      ])
+      .where('billing_refunds.status', 'is not', null)
+      .where((eb) =>
+        eb.or([
+          eb('billing_refunds.told', 'is', null),
+          eb('billing_refunds.told', '!=', eb.ref('billing_refunds.status')),
+        ]),
+      )
+      .execute(),
+  );
+  for (const { userId, username, adjustmentId, amount, currency, status } of owed) {
+    if (amount === null || currency === null || status === null) continue;
+    if (mail !== null) {
+      const sent = yield* Effect.result(
+        mail.sendRefundNotice({
+          to: username,
+          status: refundStatus(status),
+          amount: moneyText(amount, currency, 'en'),
+          idempotencyKey: `${userId}:refund:${adjustmentId}:${status}`,
+        }),
+      );
+      if (Result.isFailure(sent)) {
+        yield* logWithLoggerEffect(logger, 'warn', 'billing_refund_notice_failed', { userId });
+        continue;
+      }
+    }
+    // Only the status just told: a decision stored meanwhile is told next pass.
+    yield* query('mark-refund-told', () =>
+      db
+        .updateTable('billing_refunds')
+        .set({ told: status })
+        .where('user_id', '=', userId)
+        .execute(),
+    );
+  }
+});
+
+/**
  * The accounts with something to do: an ended plan that still holds boxes or
  * snapshots, or boxes beyond a plan's pools not stopped.
  */
@@ -454,7 +514,8 @@ const deleteEnded = Effect.fnUntraced(function* (
 });
 
 /**
- * One pass of billing maintenance: erased accounts' cancellations, checkouts
+ * One pass of billing maintenance: erased accounts' cancellations, refunds
+ * Paddle has yet to decide and the emails about them, checkouts
  * past their hold, the box room waitlist (once the room they held is free),
  * lapsed plans, then the upkeep of the AI subscription connections a plan with pools
  * holds (renewal nudges, old connector jobs).
@@ -481,6 +542,8 @@ export function maintainBillingEffect(
         : createResendMailSender(config.emailDelivery, config.publicOrigin);
     const billing = yield* BillingServiceTag;
     yield* billing.drainCancellations();
+    yield* billing.followRefunds();
+    yield* notifyRefundsEffect(logger, mail);
     yield* billing.expireCheckouts();
     // A failed read of the room or the list stops no lapsed plan's sweep.
     yield* (yield* RoomWaitlistServiceTag).notify().pipe(

@@ -83,6 +83,10 @@ export interface PaddleAdjustment {
   readonly status: string;
   /** `full`, the whole payment, or `partial`, part of its line items. */
   readonly type: string;
+  /** What it moves, tax included, in the currency's smallest unit. */
+  readonly amount: number;
+  /** ISO 4217. */
+  readonly currency: string;
 }
 
 /** A refund of part of a payment's one line item, in the currency's smallest unit. */
@@ -113,11 +117,14 @@ export interface PaddleClient {
   >;
   /** Cancels a checkout nobody has paid. Paddle refuses once it is paid. */
   cancelTransaction(transactionId: string): Effect.Effect<void, PaddleError>;
-  /** Refunds the whole payment, or `part` of it. */
+  /**
+   * Refunds the whole payment, or `part` of it. The answer is Paddle's
+   * adjustment, which Paddle most often has yet to approve.
+   */
   refundTransaction(
     transactionId: string,
     part: PaddleRefundPart | null,
-  ): Effect.Effect<void, PaddleError>;
+  ): Effect.Effect<PaddleAdjustment, PaddleError>;
   /** Every line item of a payment, each with its total including tax. */
   getLineItems(transactionId: string): Effect.Effect<readonly PaddleRefundPart[], PaddleError>;
   /**
@@ -239,20 +246,33 @@ const isPaymentAnswer = compileCheck(
 
 const AdjustmentId = t.String({ pattern: '^adj_[a-z0-9]+$' });
 
+const AdjustmentEntity = t.Object({
+  id: AdjustmentId,
+  action: t.String(),
+  status: t.String(),
+  type: t.String(),
+  currency_code: t.String({ pattern: '^[A-Z]{3}$' }),
+  totals: t.Object({ total: Amount }),
+});
+
+const isRefundAnswer = compileCheck(t.Object({ data: AdjustmentEntity }));
+
+function toAdjustment(entity: Static<typeof AdjustmentEntity>): PaddleAdjustment {
+  return {
+    id: entity.id,
+    action: entity.action,
+    status: entity.status,
+    type: entity.type,
+    amount: Number(entity.totals.total),
+    currency: entity.currency_code,
+  };
+}
+
 // Paddle leaves `adjustments` out of a transaction that has none.
 const isAdjustmentsAnswer = compileCheck(
   t.Object({
     data: t.Object({
-      adjustments: t.Optional(
-        t.Array(
-          t.Object({
-            id: AdjustmentId,
-            action: t.String(),
-            status: t.String(),
-            type: t.String(),
-          }),
-        ),
-      ),
+      adjustments: t.Optional(t.Array(AdjustmentEntity)),
     }),
   }),
 );
@@ -506,12 +526,7 @@ export function createPaddleClient(config: PaddleAccess): PaddleClient {
         Effect.flatMap((answer) => {
           const { body } = answer;
           if (!isAdjustmentsAnswer(body)) return Effect.fail(unexpected(answer));
-          const adjustments = (body.data.adjustments ?? []).map(({ id, action, status, type }) => ({
-            id,
-            action,
-            status,
-            type,
-          }));
+          const adjustments = (body.data.adjustments ?? []).map(toAdjustment);
           return decodeTransaction(answer).pipe(
             Effect.map((transaction) => ({ transaction, adjustments })),
           );
@@ -538,7 +553,13 @@ export function createPaddleClient(config: PaddleAccess): PaddleClient {
                 tax_mode: 'internal',
                 items: [{ item_id: part.itemId, type: 'partial', amount: String(part.amount) }],
               },
-      }).pipe(Effect.asVoid),
+      }).pipe(
+        Effect.flatMap((answer) =>
+          isRefundAnswer(answer.body)
+            ? Effect.succeed(toAdjustment(answer.body.data))
+            : Effect.fail(unexpected(answer)),
+        ),
+      ),
 
     getLineItems: (transactionId) =>
       send('get-line-items', `/transactions/${encodeURIComponent(transactionId)}`, {

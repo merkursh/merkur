@@ -41,6 +41,7 @@ const mail: MailSender = {
   sendPasswordWasReset: unexpected,
   sendPlanEndingNotice: unexpected,
   sendPaymentFailedNotice: unexpected,
+  sendRefundNotice: unexpected,
   sendTransitionExtended: unexpected,
   sendWaitlistCode: ({ to, code, quarters, site }) =>
     Effect.sync(() => {
