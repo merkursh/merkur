@@ -7545,7 +7545,7 @@
       "run": "manual-20261223-v01133",
       "attempt": 1,
       "sequence": 201,
-      "phase": "retained",
+      "phase": "services",
       "events": [
         {
           "phase": "reserved",
@@ -7589,6 +7589,15 @@
         {
           "phase": "retained",
           "targetIdentities": {
+            "merkur-edge": "5db02f14ca8c7e5b01b40417d7b200cb29e79b562db4fc7f491715b66b5a75492a656f6df6708456508079226e07783c47f65fe5f7b3540752028d616595778e",
+            "merkur-stun": "ad6763845650f696e850da6b5c538b97837238188085dde59f8615e37a73232b35ddf7e0c42a999812dabf6bcf6dcdefe125d03e784fe31aafd4c760a3b7c941",
+            "merkur-keyd": "072267059fff9dccdad0687ed43418abdac3dc0fc95e24fe8e8d8b42dc14d294b2bd9f8e7c78d21121e10c5e732498e4d3cab0cb852f2db378df292bcaf0ae55",
+            "server": "3cb9fdb19ab26d887973b55672953600756719b35f28d20d62bc435f92fea303d552df8cac1d7b178b63ed4f25c222a8c1fb7a3c7061749dd7f072acdadfc498"
+          }
+        },
+        {
+          "phase": "services",
+          "evidence": {
             "merkur-edge": "5db02f14ca8c7e5b01b40417d7b200cb29e79b562db4fc7f491715b66b5a75492a656f6df6708456508079226e07783c47f65fe5f7b3540752028d616595778e",
             "merkur-stun": "ad6763845650f696e850da6b5c538b97837238188085dde59f8615e37a73232b35ddf7e0c42a999812dabf6bcf6dcdefe125d03e784fe31aafd4c760a3b7c941",
             "merkur-keyd": "072267059fff9dccdad0687ed43418abdac3dc0fc95e24fe8e8d8b42dc14d294b2bd9f8e7c78d21121e10c5e732498e4d3cab0cb852f2db378df292bcaf0ae55",
