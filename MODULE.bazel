@@ -136,6 +136,17 @@ include("//tools/bazel/sim:hub.MODULE.bazel")
 # out, resolve from a workspace of their own (`scripts/vendored-workspace.ts`).
 include("//tools/bazel/vendored:hub.MODULE.bazel")
 
+# ml-kem takes cpufeatures under `cfg(target_feature = "sse2")`. crate_universe evaluates no target
+# feature, so it leaves the dependency out of the x86-64 builds, which do not compile without it.
+[crate.annotation(
+    crate = "ml-kem",
+    repositories = [hub],
+    deps = ["@%s__cpufeatures-0.3.2//:cpufeatures" % hub],
+) for hub in [
+    "crates",
+    "sim_crates",
+]]
+
 # minicov compiles LLVM's profile runtime for the training build with whatever `clang` its PATH
 # holds; this has it take the C toolchain cc-rs is given, like every other build script.
 crate.annotation(
