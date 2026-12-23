@@ -1,4 +1,4 @@
-import { RETRIEVAL_DAYS } from '@merkur/shared/api-schema';
+import { RETRIEVAL_DAYS, TRANSITION_DAYS } from '@merkur/shared/api-schema';
 import { type Expression, type Kysely, type RawBuilder, sql, type Transaction } from 'kysely';
 
 import type { DatabaseSchema } from '../db/types';
@@ -27,7 +27,7 @@ import type { DatabaseSchema } from '../db/types';
 const DAY_MS = 86_400_000;
 
 /** The Data Act's maximum transitional period (Art. 25(2)(a)). */
-export const TRANSITION_MS = 30 * DAY_MS;
+export const TRANSITION_MS = TRANSITION_DAYS * DAY_MS;
 
 /** The Data Act's minimum retrieval period, which follows the transition (Art. 25(2)(g)). */
 export const RETRIEVAL_MS = RETRIEVAL_DAYS * DAY_MS;

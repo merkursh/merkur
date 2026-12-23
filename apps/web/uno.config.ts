@@ -989,6 +989,10 @@ export default defineConfig({
       'cursor-pointer select-none transition-[background-color] duration-tint hover:bg-raised active:bg-raised motion-reduce:transition-none focusable-inset',
     'pref-name': 'block text-[14px] frame:text-[16px] font-medium text-ink tracking-[-0.01em]',
     'pref-sub': 'block text-[12px] frame:text-[14px] text-meta mt-px',
+    // What a payment, a transfer or a deletion does, which has to be read before
+    // it is agreed to: body copy, not a caption. It sets no display, so it can
+    // dress a `.swap` slot, which is a grid.
+    'pref-terms': 'text-[13px] frame:text-[14px] leading-[1.5] text-body text-pretty',
 
     // A plate drawn in steel (`components/steel.ts`): the plan card, the plan
     // tiles and the box rack. The canvas is laid under the plate's content; the

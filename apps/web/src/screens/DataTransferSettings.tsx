@@ -1,4 +1,9 @@
-import { type AccountExport, type DataExportItem, RETRIEVAL_DAYS } from '@merkur/shared/api-schema';
+import {
+  type AccountExport,
+  type DataExportItem,
+  RETRIEVAL_DAYS,
+  TRANSITION_DAYS,
+} from '@merkur/shared/api-schema';
 import { type Component, createEffect, Errored, For, Loading, Show } from 'solid-js';
 
 import type { DataRequest } from '../app/data-request';
@@ -19,7 +24,9 @@ import { createSubmission, DONE, refused } from '../lib/submission';
 import { formatGigabytes } from './SnapshotSettings';
 
 const DESCRIPTION =
-  'Download your boxes, snapshots and account. Start before your plan ends: its boxes and snapshots are deleted then.';
+  'Download your boxes, snapshots and account data to move them anywhere, at no extra charge. Start while your plan is active: when a plan ends, its boxes and snapshots are deleted.';
+/** What starting commits to, read before the button: a transfer that closes ends the plan. */
+const START_TERMS = `Your plan and boxes keep running for the transfer, which takes up to ${TRANSITION_DAYS} days. You then have ${RETRIEVAL_DAYS} more days to download. After that the files are deleted, and your plan is cancelled at the end of the month you paid for.`;
 const START_FAILED = 'Unable to start the transfer. Try again.';
 const NO_PLAN = 'A transfer starts only while a plan runs. This account has none.';
 const EXTEND_FAILED = 'Unable to extend the transfer. Pick a later day.';
@@ -136,9 +143,10 @@ const DataTransferSettings: Component<Props> = (props) => {
         fallback={
           <SkeletonSection label="Loading data transfer">
             <span class="eyebrow">Take your data elsewhere</span>
-            <MessageSlot error="" reserve={ERRORS} class="text-[12.5px] leading-[1.55] text-meta">
+            <MessageSlot error="" reserve={ERRORS} class="pref-terms">
               {DESCRIPTION}
             </MessageSlot>
+            <p class="pref-terms">{START_TERMS}</p>
             {/* Most accounts have no transfer open: its one row. */}
             <div class="pref-group">
               <SkeletonRow
@@ -168,38 +176,44 @@ const DataTransferSettings: Component<Props> = (props) => {
             attempt={attempts()}
             error={error()}
             reserve={ERRORS}
-            class="text-[12.5px] leading-[1.55] text-meta"
+            class="pref-terms"
           >
             <Show when={transfer.status().requestedAt} fallback={DESCRIPTION}>
-              Disk images are zstd-compressed raw disks: <code>zstd -d</code> unpacks one,{' '}
-              <code>qemu-img</code> converts it.
+              Each disk image is a compressed raw disk. Unpack it with <code>zstd -d</code>. To run
+              it on another hypervisor, convert it with <code>qemu-img</code>.
             </Show>
           </MessageSlot>
           <Show
             when={transfer.status().requestedAt}
             fallback={
-              <div class="pref-group">
-                <div class="pref-row">
-                  <span class="pref-name min-w-0 flex-1">Start a transfer</span>
-                  <button
-                    type="button"
-                    class="btn-primary btn-sm shrink-0"
-                    aria-disabled={ariaBool(start.pending())}
-                    aria-busy={ariaBool(start.pending())}
-                    onClick={() => {
-                      if (!start.pending()) void start.submit();
-                    }}
-                  >
-                    <BusyLabel
-                      busy={start.pending()}
-                      idle="Start"
-                      pending="Starting…"
-                      spinnerClass="h-3 w-3"
-                      onFill
-                    />
-                  </button>
+              <>
+                <p id="data-transfer-start-terms" class="pref-terms">
+                  {START_TERMS}
+                </p>
+                <div class="pref-group">
+                  <div class="pref-row">
+                    <span class="pref-name min-w-0 flex-1">Start a transfer</span>
+                    <button
+                      type="button"
+                      class="btn-primary btn-sm shrink-0"
+                      aria-disabled={ariaBool(start.pending())}
+                      aria-busy={ariaBool(start.pending())}
+                      aria-describedby="data-transfer-start-terms"
+                      onClick={() => {
+                        if (!start.pending()) void start.submit();
+                      }}
+                    >
+                      <BusyLabel
+                        busy={start.pending()}
+                        idle="Start"
+                        pending="Starting…"
+                        spinnerClass="h-3 w-3"
+                        onFill
+                      />
+                    </button>
+                  </div>
                 </div>
-              </div>
+              </>
             }
           >
             {(requestedAt) => (
@@ -207,8 +221,8 @@ const DataTransferSettings: Component<Props> = (props) => {
                 <div class="pref-group">
                   <div class="pref-row">
                     <span class="min-w-0 flex-1">
-                      <span class="pref-name">Open since {day(requestedAt())}</span>
-                      <span class="pref-sub">
+                      <span class="pref-name">Transfer started {day(requestedAt())}</span>
+                      <span class="pref-terms mt-1 block">
                         <Show
                           when={transfer.status().retrievalEndsAt}
                           fallback={
@@ -216,30 +230,33 @@ const DataTransferSettings: Component<Props> = (props) => {
                               when={transitionRuns()}
                               fallback={
                                 <>
-                                  Preparing your files. Downloads stay open {RETRIEVAL_DAYS} days
-                                  from when the last is ready.
+                                  Your files are still being prepared. Once the last one is ready,
+                                  you have {RETRIEVAL_DAYS} days to download them.
                                 </>
                               }
                             >
-                              Runs until {day(transfer.status().transitionEndsAt ?? 0)}, or your
-                              plan’s end if sooner. Boxes and snapshots are deleted then, once their
-                              files are ready; downloads stay open at least {RETRIEVAL_DAYS} more
-                              days.
+                              It runs until {day(transfer.status().transitionEndsAt ?? 0)}, or until
+                              your plan ends if that is sooner. You then have at least{' '}
+                              {RETRIEVAL_DAYS} more days to download your files. If your plan ends,
+                              its boxes and snapshots are deleted once their files are ready.
                             </Show>
                           }
                         >
                           {(ends) => (
                             <>
                               <Show when={transfer.status().completedAt}>
-                                {(completed) => <>Finished {day(completed())}. </>}
+                                {(completed) => <>You finished it on {day(completed())}. </>}
                               </Show>
-                              Download by {day(ends())}; then it is erased.
+                              Download your files by {day(ends())}. After that they are deleted
+                              {transfer.status().completedAt === null
+                                ? ', and your plan is cancelled at the end of the month you paid for.'
+                                : '.'}
                             </>
                           )}
                         </Show>
                       </span>
                       <Show when={transfer.status().infeasibleReason}>
-                        {(reason) => <span class="pref-sub">{reason()}</span>}
+                        {(reason) => <span class="pref-terms mt-1 block">{reason()}</span>}
                       </Show>
                     </span>
                   </div>
@@ -273,8 +290,10 @@ const DataTransferSettings: Component<Props> = (props) => {
                   </For>
                   <div class="pref-row">
                     <span class="min-w-0 flex-1">
-                      <span class="pref-name">Account</span>
-                      <span class="pref-sub">Machines, plan and settings</span>
+                      <span class="pref-name">Account data</span>
+                      <span class="pref-sub">
+                        Lists your machines, boxes, snapshots, plan and settings
+                      </span>
                     </span>
                     <button
                       type="button"
@@ -293,7 +312,9 @@ const DataTransferSettings: Component<Props> = (props) => {
                       <div class="pref-row">
                         <span class="min-w-0 flex-1">
                           <span class="pref-name">Secret profiles</span>
-                          <span class="pref-sub">Saved unencrypted</span>
+                          <span class="pref-sub">
+                            Your browser decrypts them. The file is not encrypted: keep it safe.
+                          </span>
                         </span>
                         <button
                           type="button"
@@ -329,7 +350,7 @@ const DataTransferSettings: Component<Props> = (props) => {
                       }}
                     >
                       <label for="data-transfer-until" class="pref-name w-full">
-                        Extend once, to
+                        Need more time? You can extend once, to:
                       </label>
                       <input
                         id="data-transfer-until"
@@ -355,23 +376,25 @@ const DataTransferSettings: Component<Props> = (props) => {
                     </form>
                   </Show>
                   <Show when={transfer.status().completedAt === null}>
-                    <div class="pref-row">
-                      <span class="min-w-0 flex-1">
+                    <div class="pref-row flex-col !items-start">
+                      <span>
                         <span class="pref-name">I have everything</span>
-                        <span class="pref-sub">
+                        <span id="data-transfer-finish-terms" class="pref-terms mt-1 block">
                           <Show
                             when={transfer.status().retrievalEndsAt}
                             fallback={
                               <>
-                                Ends the transfer now, your plan after its paid period. Downloads
-                                are erased {RETRIEVAL_DAYS} days after the last is ready.
+                                This finishes the transfer now and cancels your plan at the end of
+                                the month you paid for. You can still download your files for at
+                                least {RETRIEVAL_DAYS} days. Then they are deleted.
                               </>
                             }
                           >
                             {(ends) => (
                               <>
-                                Ends your plan after its paid period. Downloads are erased after{' '}
-                                {day(ends())}.
+                                This cancels your plan at the end of the month you paid for. You can
+                                still download your files until {day(ends())}. Then they are
+                                deleted.
                               </>
                             )}
                           </Show>
@@ -379,6 +402,7 @@ const DataTransferSettings: Component<Props> = (props) => {
                       </span>
                       <HoldButton
                         class="btn-quiet btn-sm shrink-0 text-badink"
+                        describedBy="data-transfer-finish-terms"
                         busy={complete.pending()}
                         onConfirm={() => void complete.submit()}
                       >

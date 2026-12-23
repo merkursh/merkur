@@ -371,6 +371,9 @@ export const MAX_EXTRA_QUARTERS = 396;
 /** How long after the first payment it can be refunded, once per account, email and card. */
 export const REFUND_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
 
+/** How long a data transfer's transitional period runs: the EU Data Act's maximum (Art. 25(2)(a)). */
+export const TRANSITION_DAYS = 30;
+
 /**
  * How long a data transfer's prepared files stay downloadable once its
  * transitional period ends: the EU Data Act's minimum (Art. 25(2)(g)).

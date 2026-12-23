@@ -116,9 +116,10 @@ function padsWidth(total: number): number {
   return poolPads(total).reduce((width, pads) => width + pads * 8 - 2 + 7, 6);
 }
 
-const CHECKOUT_FINE = `Prices include VAT or sales tax. Paddle sells Merkur as merchant of record and shows the final amount, in your currency, before you pay. You can refund the first payment within ${REFUND_DAYS} days, once per account.`;
+const CHECKOUT_FINE =
+  'Prices include VAT or sales tax. You buy from Paddle, our reseller and merchant of record. It shows the final total in your currency before you pay.';
 const CHANGE_FINE =
-  'Prices include VAT. Changes are charged or credited now for the rest of this period.';
+  'Prices include VAT. When you change your plan, machines or boxes, the difference for the rest of this billing period is charged or credited now.';
 
 /** The change fine print, and for a subscription Paddle bills in a currency of its own conversion, which. */
 function changeFine(currency: string | null): string {
@@ -446,10 +447,22 @@ const Notice: Component<{ readonly controls: Controls; readonly children: string
     attempt={props.controls.attempt}
     error={props.controls.error}
     reserve={REFUSALS}
-    class="px-[2px] text-[12px] leading-[1.55] text-meta frame:text-[13px]"
+    class="pref-terms px-[2px]"
   >
     {props.children}
   </MessageSlot>
+);
+
+/** The refund terms in full, for the two places that state them in short. */
+const RefundTermsLink: Component = () => (
+  <a
+    class="text-ink underline underline-offset-2"
+    href="/terms#refunds"
+    target="_blank"
+    rel="noopener"
+  >
+    Refund terms
+  </a>
 );
 
 const SectionHead: Component<{ readonly children: string }> = (props) => (
@@ -703,6 +716,11 @@ const ChooseView: Component<{
                 {ultra() ? POOL_SNAPSHOTS : QUARTER_SNAPSHOTS}
               </span>
             </Fact>
+            <Fact term="Renews">
+              <span class="text-[13px] text-ink frame:text-[14px]">
+                Every month until you cancel
+              </span>
+            </Fact>
           </dl>
           <SessionsHere missing={props.missing} />
           <div class="flex flex-col gap-[10px] px-[14px] pb-[14px] pt-1">
@@ -755,6 +773,11 @@ const ChooseView: Component<{
               />
             </Show>
             <Notice controls={props.controls}>{CHECKOUT_FINE}</Notice>
+            <p class="pref-terms px-[2px]">
+              You can cancel at any time in Settings, Billing. Within {REFUND_DAYS} days of your
+              first payment you can also get it refunded, less the box room you used, once per
+              account. Your legal rights stay the same. <RefundTermsLink />
+            </p>
           </div>
         </div>
       </section>
@@ -972,7 +995,7 @@ const PaidView: Component<{
         <PlanCard
           plan={props.view.plan}
           name={PLAN_LABEL[props.view.plan]}
-          detail={ending() ? 'Boxes and snapshots are erased then.' : undefined}
+          detail={ending() ? 'Boxes and snapshots are deleted then.' : undefined}
           keepFiles={ending() ? props.controls.openAccount : undefined}
           price={`${price(
             (ultra() ? MONTHLY_PRICE.ultra : MONTHLY_PRICE.pro) +
@@ -1031,8 +1054,9 @@ const Standing: Component<{
         announce
         action={{ label: 'Update payment method', onPress: () => props.onPortal() }}
       >
-        <b class="font-medium text-warnink">Paddle couldn't take the last payment.</b> Boxes stay
-        stopped until a retry succeeds. If the plan ends, boxes and snapshots are deleted.
+        <b class="font-medium text-warnink">Paddle couldn't take the last payment.</b> Your boxes
+        are stopped until a retry succeeds. If it never does, your plan ends and your boxes and
+        snapshots are deleted for good.
       </StandingNotice>
     </Match>
     <Match when={props.confirmed}>
@@ -1348,12 +1372,16 @@ const Payments: Component<{ readonly view: BillingResponse; readonly controls: C
       <div class="pref-row">
         <div class="min-w-0 flex-1">
           <p class="pref-name">Manage billing</p>
-          <p class="pref-sub">Invoices, payment method, cancelling</p>
+          <p id="billing-cancel-terms" class="pref-terms mt-1">
+            Invoices, payment method and cancelling. A cancelled plan runs to the end of the month
+            you paid for. Then its boxes and snapshots are deleted for good.
+          </p>
         </div>
         <button
           type="button"
           class="btn-secondary"
           aria-label="Manage billing on Paddle, in a new tab"
+          aria-describedby="billing-cancel-terms"
           aria-disabled={ariaBool(props.controls.busy)}
           onClick={() => props.controls.portal()}
         >
@@ -1373,16 +1401,28 @@ const Payments: Component<{ readonly view: BillingResponse; readonly controls: C
       </div>
       <Show when={props.view.refund}>
         {(refund) => (
-          <div class="pref-row border-t border-solid border-line1">
-            <div class="min-w-0 flex-1">
+          <div class="pref-row flex-col !items-start border-t border-solid border-line1">
+            <div>
               <p class="pref-name">Refund the first payment</p>
-              <p id="billing-refund-reason" class="pref-sub">
-                {refund().used === 0
-                  ? 'Refunds it in full.'
-                  : `Refunds it less the ${SHARE.format(refund().used)} of its room your boxes used.`}{' '}
-                Ends {PLAN_LABEL[props.view.plan]} now and deletes your boxes and snapshots for
-                good. Once per account, email and card, until {day(refund().until)}.
-              </p>
+              {/* The money, what it costs, and the limits: a paragraph each. */}
+              <div id="billing-refund-reason" class="mt-1 flex flex-col gap-2">
+                <p class="pref-terms">
+                  {refund().used === 0
+                    ? 'You get the whole first payment back.'
+                    : `You get the first payment back, less ${SHARE.format(refund().used)} for the box room you used.`}{' '}
+                  Later payments for extra room are not refunded.
+                </p>
+                <p class="pref-terms">
+                  <b class="font-medium text-ink">
+                    {PLAN_LABEL[props.view.plan]} ends at once, and your boxes and snapshots are
+                    deleted for good.
+                  </b>
+                </p>
+                <p class="pref-terms">
+                  Available until {day(refund().until)}, once per account, email and card. Your
+                  legal rights stay the same. <RefundTermsLink />
+                </p>
+              </div>
             </div>
             <HoldButton
               class="btn-danger shrink-0"

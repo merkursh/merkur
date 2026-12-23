@@ -32,15 +32,16 @@ interface Props {
 }
 
 const FORM_ID = 'delete-account-form';
+const TERMS_ID = 'delete-account-terms';
 
 const TRANSFER_OPEN =
-  'This ends your open data transfer: its files are erased with the account, downloaded or not.';
+  'Your data transfer is still open. Deleting your account ends it, and its files are deleted too, even if you have not downloaded them.';
 const TRANSFER_MAYBE_OPEN =
-  'If a data transfer is open, this ends it: its files are erased with the account, downloaded or not.';
+  'If a data transfer is open, deleting your account ends it, and its files are deleted too, even if you have not downloaded them.';
 
 /** What deleting does to an open transfer, said before the password is asked for. */
 const TransferWarning: Component<{ readonly text: string }> = (props) => (
-  <p class="m-0 text-[12.5px] leading-[1.55] text-warn frame:text-[14px]">{props.text}</p>
+  <p class="pref-terms m-0 !text-warn">{props.text}</p>
 );
 
 /** Why the server would not schedule the erasure, and whether the password is at fault. */
@@ -140,10 +141,10 @@ const DeleteAccountForm: Component<Props> = (props) => {
             <div class="pref-row">
               <span class="min-w-0 flex-1">
                 <span class="pref-name">Delete account</span>
-                <span class="pref-sub">
+                <span class="pref-terms mt-1 block">
                   <Show
                     when={props.deletionCancelled}
-                    fallback="Erases everything, boxes included, after 7 days. Signing in before then cancels it."
+                    fallback="Your account, boxes and snapshots are deleted for good after 7 days. Signing in before then cancels it."
                   >
                     <span class="text-okink">
                       Signing in cancelled the deletion. Nothing was erased.
@@ -212,9 +213,10 @@ const DeletionScheduled: Component<{ readonly due: number; onLogout(): Promise<v
       <h2 ref={headingEl} tabindex="-1" class="pref-name m-0 self-start rounded-xs focusable">
         Deletion scheduled
       </h2>
-      <span class="pref-sub">
-        Everything is erased on <span class="font-mono">{formatDue(props.due)}</span>. Signing in
-        before then cancels it. Every browser and machine is signed out.
+      <span class="pref-terms">
+        Your account and everything in it is deleted on{' '}
+        <b class="font-medium text-ink">{formatDue(props.due)}</b>. To keep it, sign in before then.
+        Every browser and machine is signed out.
       </span>
       <div class="flex pt-1">
         <button type="button" class="btn-primary" onClick={() => void props.onLogout()}>
@@ -267,6 +269,26 @@ const DeleteFields: Component<FieldsProps> = (props) => {
       aria-busy={ariaBool(props.pending)}
     >
       <input type="hidden" name="username" autocomplete="username" value={props.username ?? ''} />
+      <ul id={TERMS_ID} class="pref-terms m-0 flex list-disc flex-col gap-1 pl-[18px]">
+        <li>Now: every browser and machine is signed out.</li>
+        <li>
+          After 7 days: your account, boxes, snapshots and settings are deleted and cannot be
+          recovered. A paid plan is cancelled then, and can still renew before.
+        </li>
+        <li>
+          Later: backups expire within about five weeks. Some billing and trial records are kept
+          longer; see the{' '}
+          <a
+            class="text-ink underline underline-offset-2"
+            href="/privacy"
+            target="_blank"
+            rel="noopener"
+          >
+            Privacy Policy
+          </a>
+          .
+        </li>
+      </ul>
       {/* Deleting is the owner's instruction to erase instead of finishing the
           transfer (`auth-service.ts`), so the form says so before it asks.
           Unreadable, the warning is given as a condition. */}
@@ -299,6 +321,7 @@ const DeleteFields: Component<FieldsProps> = (props) => {
         <button
           type="submit"
           class="btn-danger shrink-0"
+          aria-describedby={TERMS_ID}
           aria-busy={ariaBool(props.pending)}
           aria-disabled={ariaBool(props.pending)}
         >
