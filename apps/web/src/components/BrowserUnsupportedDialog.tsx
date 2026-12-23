@@ -66,7 +66,7 @@ const BrowserUnsupportedDialog: Component<Props> = (props) => {
           id="browser-unsupported-description"
           class="text-[12.5px] leading-[1.55] text-meta text-balance"
         >
-          Sessions need {missingFeaturesText(props.missing)}, which this browser lacks. Open{' '}
+          It lacks {missingFeaturesText(props.missing)}. Open{' '}
           <span class="text-body">{props.deviceName}</span> from the Merkur terminal app on macOS or
           Linux, or in a{' '}
           <a

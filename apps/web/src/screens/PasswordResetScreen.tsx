@@ -103,7 +103,7 @@ const PasswordResetScreen: Component<Props> = (props) => {
                 onCancel={props.onCancel}
               >
                 If <span class="text-ink">{props.reset.address}</span> has a Merkur account, we sent
-                it a six-digit code. Enter it to reset the password; it expires in 10 minutes.
+                it a six-digit code. It expires in 10 minutes.
               </MailedCodeForm>
             }
           >
@@ -183,8 +183,7 @@ const ResetAddressForm: Component<ResetAddressProps> = (props) => {
       }}
     >
       <p class="text-[13px] leading-[1.55] text-body">
-        Enter the email address of your account. We mail it a six-digit code that lets you set a new
-        password.
+        We email you a six-digit code to set a new password.
       </p>
       <label class="field-label" for="field-reset-address">
         <span class="field-cap">Email</span>
@@ -290,8 +289,8 @@ const ResetConfirmForm: Component<ResetConfirmProps> = (props) => {
         >
           {(machines) => (
             <li id="auth-reset-machines">
-              These machines are unlinked. Their shells keep running; link each one again to reach
-              it: <span class="text-ink">{machines()}</span>
+              These machines are unlinked until you link them again:{' '}
+              <span class="text-ink">{machines()}</span>
             </li>
           )}
         </Show>
@@ -304,9 +303,6 @@ const ResetConfirmForm: Component<ResetConfirmProps> = (props) => {
           )}
         </Show>
       </ul>
-      <p class="text-[12px] leading-[1.5] text-meta">
-        Your account, box access and keyboard layout are kept.
-      </p>
       {/* Tells a password manager which account the new password belongs to. */}
       <input type="hidden" name="username" autocomplete="username" value={props.address} />
       <label class="field-label" for="field-new-password">

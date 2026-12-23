@@ -1319,16 +1319,14 @@ const DeviceList: Component<Props> = (props) => {
           </Match>
 
           {/* The two states with no rows are the two places the display
-              register appears on this screen: one element, the lead sentence
-              in the serif and the deck in meta, so the screen has a headline
-              without a second block of type. */}
+              register appears on this screen: a headline in the serif, and
+              where nothing else on the screen says what comes next, a deck in
+              meta in the same element. */}
           <Match when={props.listStatus === 'offline'}>
             <div class="flex min-h-[240px] flex-col items-center justify-center px-8 text-center">
               <p class="display-md max-w-[24ch]">
                 <span class="headline-lead">Machines are unavailable.</span>{' '}
-                <span class="headline-deck">
-                  Merkur will resume live updates when the connection returns.
-                </span>
+                <span class="headline-deck">They return with the connection.</span>
               </p>
             </div>
           </Match>
@@ -1336,10 +1334,7 @@ const DeviceList: Component<Props> = (props) => {
           <Match when={true}>
             <div class="flex min-h-[200px] flex-col items-center justify-center px-7 pb-9 pt-11 text-center">
               <p class="display-md max-w-[24ch]">
-                <span class="headline-lead">Connect your first machine.</span>{' '}
-                <span class="headline-deck">
-                  Run the setup command below on the computer you want to access.
-                </span>
+                <span class="headline-lead">Connect your first machine</span>
               </p>
             </div>
           </Match>
@@ -1638,8 +1633,8 @@ const AddMachineFooter: Component<{
           fallback={
             <p id="link-command-limited" class="text-[12px] leading-[1.5] text-meta" role="status">
               {props.planless
-                ? 'Your trial has ended. Choose a plan in Settings, Billing to link machines and open sessions again.'
-                : 'Machine limit reached. Unlink a machine from its menu, or add room for one in Settings, Billing. Hosted boxes do not count toward this limit.'}
+                ? 'Your trial has ended. Choose a plan in Settings to link machines and open sessions.'
+                : 'Machine limit reached. Unlink a machine, or add a slot in Settings. Boxes do not count.'}
             </p>
           }
         >

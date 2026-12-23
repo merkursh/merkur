@@ -4,7 +4,7 @@ import { type Component, createSignal, onFlush } from 'solid-js';
 import MessageSlot from '../components/MessageSlot';
 import { OVERLAY_AUTOFOCUS_ATTRIBUTE, type OverlayControls } from '../components/overlay-controls';
 
-const NAME_REQUIRED_ERROR = 'Enter a machine name.';
+const NAME_REQUIRED_ERROR = 'Enter a name.';
 
 interface Props {
   device: Device;
@@ -42,24 +42,12 @@ const RenameDeviceDialog: Component<Props> = (props) => {
 
   return (
     <form class="dialog" onSubmit={submit}>
-      <div class="flex flex-col gap-[5px]">
-        <h2
-          id="rename-device-title"
-          class="text-[16px] font-semibold leading-[1.35] tracking-[-0.018em] text-ink"
-        >
-          Rename machine
-        </h2>
-        <MessageSlot
-          id="rename-device-description"
-          errorId="rename-device-error"
-          attempt={attempt()}
-          error={error()}
-          reserve={[NAME_REQUIRED_ERROR]}
-          class="text-[12.5px] leading-[1.55] text-meta"
-        >
-          Choose a short name that makes this machine easy to recognize.
-        </MessageSlot>
-      </div>
+      <h2
+        id="rename-device-title"
+        class="text-[16px] font-semibold leading-[1.35] tracking-[-0.018em] text-ink"
+      >
+        Rename machine
+      </h2>
 
       <label class="field-label">
         <span class="field-cap">Machine name</span>
@@ -75,7 +63,17 @@ const RenameDeviceDialog: Component<Props> = (props) => {
         />
       </label>
 
-      <div class="flex justify-end gap-2">
+      {/* Beside the buttons, so a refusal moves neither them nor the field. */}
+      <div class="flex items-center justify-end gap-2">
+        <MessageSlot
+          errorId="rename-device-error"
+          attempt={attempt()}
+          error={error()}
+          reserve={[NAME_REQUIRED_ERROR]}
+          class="min-w-0 flex-1 text-[12.5px] leading-[1.5]"
+        >
+          {null}
+        </MessageSlot>
         <button type="button" onClick={() => props.controls.dismiss()} class="btn-quiet">
           Cancel
         </button>

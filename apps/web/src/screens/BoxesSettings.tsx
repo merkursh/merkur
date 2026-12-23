@@ -3,7 +3,6 @@ import {
   BOX_SIZE_SPECS,
   type BoxSize,
   MONTHLY_PRICE,
-  PLAN_MACHINES,
 } from '@merkur/shared/api-schema';
 import {
   type Component,
@@ -1256,10 +1255,7 @@ const Teaser: Component<{ onOpenBilling(): void }> = (props) => {
               </span>
             </p>
             <p class="pref-sub">
-              Sandboxes of ours that join your machines and run Claude Code and Codex on your own
-              plans. A Mini box is a quarter pool, {price(MONTHLY_PRICE.quarter, null)} a month on
-              either plan. Ultra comes with a pool of {specOf('standard')}: a Standard box, two
-              Small or four Mini, and links {PLAN_MACHINES.ultra} machines.
+              Sandboxes that run Claude Code and Codex on your own subscriptions
             </p>
           </div>
           <button

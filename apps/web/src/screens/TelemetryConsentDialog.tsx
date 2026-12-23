@@ -64,8 +64,7 @@ const TelemetryConsentDialog: Component<{
           id="telemetry-consent-description"
           class="text-pretty text-[12.5px] leading-[1.55] text-meta"
         >
-          They are how Merkur finds and fixes slow or dropped connections. You can change this any
-          time in Settings.
+          They help fix slow or dropped connections. You can change this in Settings.
         </p>
       </div>
       <ul class="m-0 flex list-none flex-col gap-[10px] p-0 text-[12.5px] leading-[1.55] text-body">

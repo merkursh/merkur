@@ -252,7 +252,7 @@ const KeyboardMacrosEditor: Component<Props> = (props) => {
   return (
     <div ref={rootEl} class="mx-auto w-full max-w-[680px]">
       <p data-macros-intro="" tabindex="-1" class="pb-4 text-[12px] leading-[1.55] text-meta">
-        Combine keys into a named shortcut. Each tap runs its steps in order.
+        One tap runs a macro’s steps in order.
       </p>
       <span id={toolbarFullId} hidden>
         Toolbar full, {MAX_TOOLBAR_KEYS} of {MAX_TOOLBAR_KEYS}

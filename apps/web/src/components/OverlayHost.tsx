@@ -94,7 +94,6 @@ function panelShape(overlay: Overlay): PanelShape {
     case 'rename-device':
       return {
         labelledBy: 'rename-device-title',
-        describedBy: 'rename-device-description',
         widthClass: 'max-w-[390px]',
         padClass: 'p-5',
         anchor: 'center',
@@ -147,7 +146,6 @@ function panelShape(overlay: Overlay): PanelShape {
     case 'keyboard-help':
       return {
         labelledBy: 'keyboard-help-title',
-        describedBy: 'keyboard-help-description',
         widthClass: 'max-w-[440px]',
         padClass: 'p-5',
         anchor: 'center',

@@ -34,7 +34,8 @@ const TOO_LARGE_RESERVE = 'Needs 100.0 GB; 100.0 GB left. Delete a snapshot firs
 export const SAVE_ERRORS = [NAME_TAKEN_ERROR, LIMIT_ERROR, SAVE_FAILED_ERROR, TOO_LARGE_RESERVE];
 const ROW_ERRORS = [RENAME_FAILED_ERROR, DELETE_FAILED_ERROR];
 const ERROR_ID = 'box-snapshots-error';
-const DESCRIPTION = 'A saved disk to start new boxes from, without its sign-ins.';
+const DESCRIPTION = 'Start new boxes from these.';
+const NONE_YET = 'None yet. Save one from a box.';
 /** A row's way to a new box, which its skeleton draws the footprint of. */
 const NEW_BOX = { class: 'btn-ghost btn-sm shrink-0', label: 'New box' } as const;
 /** The allowance's skeleton: the length an Ultra pool's reads at. */
@@ -108,11 +109,7 @@ const SnapshotSettings: Component<Props> = (props) => {
 
   return (
     <Errored
-      fallback={
-        <p class="text-[12.5px] leading-[1.55] text-meta">
-          Snapshots are unavailable. Merkur will show them when the connection returns.
-        </p>
-      }
+      fallback={<p class="text-[12.5px] leading-[1.55] text-meta">Snapshots are unavailable.</p>}
     >
       <Loading
         fallback={
@@ -146,20 +143,13 @@ const SnapshotSettings: Component<Props> = (props) => {
               reserve={ROW_ERRORS}
               class="min-w-0 flex-1 text-[12.5px] leading-[1.55] text-meta"
             >
-              {DESCRIPTION}
+              {props.snapshots.list().snapshots.length > 0 ? DESCRIPTION : NONE_YET}
             </MessageSlot>
             <span class="shrink-0 font-mono text-[11.5px] tabular-nums text-meta">
               {allowanceText(props.snapshots.list().allowance)}
             </span>
           </div>
-          <Show
-            when={props.snapshots.list().snapshots.length > 0}
-            fallback={
-              <p class="text-[12.5px] leading-[1.55] text-meta">
-                None kept yet. Save one from a box with Save now.
-              </p>
-            }
-          >
+          <Show when={props.snapshots.list().snapshots.length > 0}>
             <div class="pref-group">
               <For each={props.snapshots.list().snapshots}>
                 {(snapshot) => (
@@ -224,9 +214,10 @@ const SnapshotRow: Component<{
     return expiresAt === null ? '' : ` · removed ${shortDay(expiresAt)}`;
   };
   const captionId = (): string => `box-snapshot-${props.snapshot.id}-caption`;
+  /** The box last, so a line too long for a phone cuts its name and never a date. */
   const caption = (): string =>
     props.snapshot.stored
-      ? `${formatGigabytes(props.snapshot.bytes)} · ${SIZE_LABEL[props.snapshot.size]} · ${props.snapshot.sourceBox} · ${shortDay(props.snapshot.createdAt)}${removal()}`
+      ? `${formatGigabytes(props.snapshot.bytes)} · ${SIZE_LABEL[props.snapshot.size]} · ${shortDay(props.snapshot.createdAt)}${removal()} · ${props.snapshot.sourceBox}`
       : `Copying off the host… · ${props.snapshot.sourceBox}`;
 
   return (
@@ -234,7 +225,7 @@ const SnapshotRow: Component<{
       when={editing()}
       fallback={
         <div class="pref-row gap-1">
-          <span class="min-w-0 flex-1">
+          <span class="min-w-0 flex-1 pr-2">
             <span ref={truncatedTooltip(() => props.snapshot.name)} class="pref-name truncate">
               {props.snapshot.name}
             </span>

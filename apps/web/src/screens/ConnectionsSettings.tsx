@@ -319,9 +319,7 @@ const ConnectionsSettings: Component<Props> = (props) => {
       </p>
       <Errored
         fallback={
-          <p class="text-[12.5px] leading-[1.55] text-meta">
-            Connections are unavailable. Merkur will show them when the connection returns.
-          </p>
+          <p class="text-[12.5px] leading-[1.55] text-meta">Subscriptions are unavailable.</p>
         }
       >
         <Loading
@@ -337,6 +335,7 @@ const ConnectionsSettings: Component<Props> = (props) => {
                     <SkeletonRow
                       glyph
                       name={PROVIDER_NAME[provider]}
+                      nameOnly
                       control={{ class: 'btn-primary btn-sm shrink-0', label: 'Connect' }}
                     />
                   </div>
@@ -439,10 +438,7 @@ const ProviderCard: Component<{
             return (
               <div class="session-row pref-row">
                 <StatusGlyph status="offline" label="Not connected" />
-                <div class="min-w-0 flex-1">
-                  <p class="pref-name">{name}</p>
-                  <p class="pref-sub">Not connected</p>
-                </div>
+                <p class="pref-name min-w-0 flex-1">{name}</p>
                 <button
                   type="button"
                   class="btn-primary btn-sm shrink-0"
@@ -585,21 +581,14 @@ const PendingRow: Component<{
   return (
     <div class="session-row pref-row">
       <StatusGlyph status="working" label="Signing in" />
-      <div class="min-w-0 flex-1">
-        <p class="pref-name">
-          <BusyLabel
-            busy={true}
-            idle=""
-            pending={props.step.kind === 'finishing' ? 'Finishing…' : 'Starting…'}
-            spinnerClass="h-3 w-3"
-          />
-        </p>
-        <p class="pref-sub">
-          {props.step.kind === 'finishing'
-            ? 'Sealing it for your boxes'
-            : 'In a throwaway container'}
-        </p>
-      </div>
+      <p class="pref-name min-w-0 flex-1">
+        <BusyLabel
+          busy={true}
+          idle=""
+          pending={props.step.kind === 'finishing' ? 'Finishing…' : 'Starting…'}
+          spinnerClass="h-3 w-3"
+        />
+      </p>
       {props.cancel(claim)}
     </div>
   );

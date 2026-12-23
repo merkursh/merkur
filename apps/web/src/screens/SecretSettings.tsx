@@ -61,7 +61,7 @@ export const BOX_ERRORS = [
   OUTCOME_ERROR.locked,
 ];
 
-const DESCRIPTION = 'Variables a box gets, sealed in this browser.';
+const DESCRIPTION = 'API keys and variables your boxes get.';
 
 export const STATUS_LABEL: Readonly<Record<SecretBoxStatus, string>> = {
   none: 'No secrets',
@@ -90,11 +90,7 @@ interface Props {
  */
 const SecretSettings: Component<Props> = (props) => (
   <Errored
-    fallback={
-      <p class="text-[12.5px] leading-[1.55] text-meta">
-        Secrets are unavailable. Merkur will show them when the connection returns.
-      </p>
-    }
+    fallback={<p class="text-[12.5px] leading-[1.55] text-meta">Secrets are unavailable.</p>}
   >
     <Loading
       fallback={
@@ -178,16 +174,7 @@ const ProfileList: Component<{ readonly secrets: SecretProfiles }> = (props) => 
           />
         </div>
       </Show>
-      <Show
-        when={props.secrets.view().profiles.length > 0}
-        fallback={
-          <Show when={editing() !== 'new'}>
-            <p class="text-[12.5px] leading-[1.55] text-meta">
-              A profile holds the API keys and variables your boxes need.
-            </p>
-          </Show>
-        }
-      >
+      <Show when={props.secrets.view().profiles.length > 0}>
         <div class="pref-group">
           <For each={props.secrets.view().profiles}>
             {(profile) => (
@@ -365,8 +352,7 @@ const ProfileEditor: Component<{
         class="text-[12.5px] leading-[1.55] text-meta"
       >
         <span>
-          Sealed here; open shells reload with{' '}
-          <code class="font-mono text-ink">eval "$(merkur env)"</code>
+          Open shells reload with <code class="font-mono text-ink">eval "$(merkur env)"</code>
         </span>
       </MessageSlot>
       <label class="field-label">

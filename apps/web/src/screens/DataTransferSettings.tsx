@@ -19,7 +19,7 @@ import { createSubmission, DONE, refused } from '../lib/submission';
 import { formatGigabytes } from './SnapshotSettings';
 
 const DESCRIPTION =
-  'Download every box and snapshot as a disk image, and your account as a file, to move them anywhere. Start it while your plan runs: when a plan ends, its boxes and snapshots are deleted.';
+  'Download your boxes, snapshots and account. Start before your plan ends: its boxes and snapshots are deleted then.';
 const START_FAILED = 'Unable to start the transfer. Try again.';
 const NO_PLAN = 'A transfer starts only while a plan runs. This account has none.';
 const EXTEND_FAILED = 'Unable to extend the transfer. Pick a later day.';
@@ -130,11 +130,7 @@ const DataTransferSettings: Component<Props> = (props) => {
 
   return (
     <Errored
-      fallback={
-        <p class="text-[12.5px] leading-[1.55] text-meta">
-          Data transfer is unavailable. Merkur will show it when the connection returns.
-        </p>
-      }
+      fallback={<p class="text-[12.5px] leading-[1.55] text-meta">Data transfer is unavailable.</p>}
     >
       <Loading
         fallback={
@@ -147,7 +143,7 @@ const DataTransferSettings: Component<Props> = (props) => {
             <div class="pref-group">
               <SkeletonRow
                 nameBones="Start a transfer"
-                subBones="Your boxes keep running as your plan pays for them."
+                nameOnly
                 control={{
                   class: 'btn-primary btn-sm shrink-0',
                   label: (
@@ -174,19 +170,17 @@ const DataTransferSettings: Component<Props> = (props) => {
             reserve={ERRORS}
             class="text-[12.5px] leading-[1.55] text-meta"
           >
-            {DESCRIPTION}
+            <Show when={transfer.status().requestedAt} fallback={DESCRIPTION}>
+              Disk images are zstd-compressed raw disks: <code>zstd -d</code> unpacks one,{' '}
+              <code>qemu-img</code> converts it.
+            </Show>
           </MessageSlot>
           <Show
             when={transfer.status().requestedAt}
             fallback={
               <div class="pref-group">
                 <div class="pref-row">
-                  <span class="min-w-0 flex-1">
-                    <span class="pref-name">Start a transfer</span>
-                    <span class="pref-sub">
-                      Your boxes keep running as your plan pays for them.
-                    </span>
-                  </span>
+                  <span class="pref-name min-w-0 flex-1">Start a transfer</span>
                   <button
                     type="button"
                     class="btn-primary btn-sm shrink-0"
@@ -222,25 +216,24 @@ const DataTransferSettings: Component<Props> = (props) => {
                               when={transitionRuns()}
                               fallback={
                                 <>
-                                  Your files are still being prepared. The downloads stay open{' '}
-                                  {RETRIEVAL_DAYS} days from when the last one is ready.
+                                  Preparing your files. Downloads stay open {RETRIEVAL_DAYS} days
+                                  from when the last is ready.
                                 </>
                               }
                             >
-                              Runs until {day(transfer.status().transitionEndsAt ?? 0)}, or until
-                              your plan ends if that is sooner. Then your boxes and snapshots are
-                              deleted once their files are ready, and the downloads stay open{' '}
-                              {RETRIEVAL_DAYS} more days, counted from the last file if it is ready
-                              later.
+                              Runs until {day(transfer.status().transitionEndsAt ?? 0)}, or your
+                              plan’s end if sooner. Boxes and snapshots are deleted then, once their
+                              files are ready; downloads stay open at least {RETRIEVAL_DAYS} more
+                              days.
                             </Show>
                           }
                         >
                           {(ends) => (
                             <>
                               <Show when={transfer.status().completedAt}>
-                                {(completed) => <>Finished on {day(completed())}. </>}
+                                {(completed) => <>Finished {day(completed())}. </>}
                               </Show>
-                              Download it by {day(ends())}; then it is erased.
+                              Download by {day(ends())}; then it is erased.
                             </>
                           )}
                         </Show>
@@ -266,7 +259,7 @@ const DataTransferSettings: Component<Props> = (props) => {
                           class="btn-quiet btn-sm shrink-0"
                           aria-disabled={ariaBool(item.state !== 'ready' || download.pending())}
                           aria-busy={ariaBool(download.pending())}
-                          aria-describedby="data-transfer-formats"
+                          aria-describedby="data-transfer-description"
                           onClick={() => {
                             if (item.state === 'ready' && !download.pending()) {
                               void download.submit(item);
@@ -281,7 +274,7 @@ const DataTransferSettings: Component<Props> = (props) => {
                   <div class="pref-row">
                     <span class="min-w-0 flex-1">
                       <span class="pref-name">Account</span>
-                      <span class="pref-sub">Machines, boxes, snapshots, plan and settings</span>
+                      <span class="pref-sub">Machines, plan and settings</span>
                     </span>
                     <button
                       type="button"
@@ -300,9 +293,7 @@ const DataTransferSettings: Component<Props> = (props) => {
                       <div class="pref-row">
                         <span class="min-w-0 flex-1">
                           <span class="pref-name">Secret profiles</span>
-                          <span class="pref-sub">
-                            Opened in this browser; the server cannot read them
-                          </span>
+                          <span class="pref-sub">Saved unencrypted</span>
                         </span>
                         <button
                           type="button"
@@ -324,16 +315,10 @@ const DataTransferSettings: Component<Props> = (props) => {
                     </Show>
                   </Loading>
                 </div>
-                <p id="data-transfer-formats" class="text-[12px] leading-[1.55] text-meta">
-                  A disk image is a zstd-compressed raw disk: <code>zstd -d</code> gives an image
-                  any Linux machine can mount, and <code>qemu-img</code> converts it for any
-                  hypervisor. Deleting your account during a transfer ends it: your data is erased
-                  when the deletion falls due, whether or not you have downloaded it.
-                </p>
                 <div class="pref-group">
                   <Show when={!transfer.status().transitionExtended && transitionRuns()}>
                     <form
-                      class="pref-row gap-2"
+                      class="pref-row flex-wrap gap-2"
                       onSubmit={(event) => {
                         event.preventDefault();
                         const field = event.currentTarget.elements.namedItem('until');
@@ -343,14 +328,14 @@ const DataTransferSettings: Component<Props> = (props) => {
                         void extend.submit(until);
                       }}
                     >
-                      <label for="data-transfer-until" class="pref-name min-w-0 flex-1">
-                        Need more time? Once
+                      <label for="data-transfer-until" class="pref-name w-full">
+                        Extend once, to
                       </label>
                       <input
                         id="data-transfer-until"
                         name="until"
                         type="date"
-                        class="field w-[40%] max-w-[176px] shrink-0"
+                        class="field min-w-0 flex-1"
                         aria-invalid={extend.failure() === null ? undefined : 'true'}
                         aria-describedby={extend.failure() === null ? undefined : ERROR_ID}
                       />
@@ -378,16 +363,15 @@ const DataTransferSettings: Component<Props> = (props) => {
                             when={transfer.status().retrievalEndsAt}
                             fallback={
                               <>
-                                Ends the transfer, and your plan with its paid period. Downloads
-                                stay open {RETRIEVAL_DAYS} days from when every file is ready, then
-                                are erased.
+                                Ends the transfer now, your plan after its paid period. Downloads
+                                are erased {RETRIEVAL_DAYS} days after the last is ready.
                               </>
                             }
                           >
                             {(ends) => (
                               <>
-                                Ends your plan with its paid period. Downloads stay open until{' '}
-                                {day(ends())}, then are erased.
+                                Ends your plan after its paid period. Downloads are erased after{' '}
+                                {day(ends())}.
                               </>
                             )}
                           </Show>

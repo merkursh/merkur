@@ -21,20 +21,18 @@ const KeyboardHelp: Component = () => {
     <div>
       <h2
         id="keyboard-help-title"
-        class="pb-1 text-[16px] font-semibold tracking-[-0.018em] text-ink"
+        class="pb-3 text-[16px] font-semibold tracking-[-0.018em] text-ink"
       >
         Keyboard
       </h2>
-      <p id="keyboard-help-description" class="pb-4 text-[12.5px] leading-[1.55] text-meta">
-        Everything here is reachable without the mouse. Press <kbd class="kbd">esc</kbd> to close.
-      </p>
 
       {/* A tab stop of its own: WebKit gives a scroller no keyboard route, and
-          nothing inside it is focusable. */}
+          nothing inside it is focusable. Its padding, pulled back out over the
+          panel's, keeps the focus ring off the words. */}
       <section
         tabindex="0"
         aria-labelledby="keyboard-help-title"
-        class="scroll-fade focusable-inset max-h-[60vh] overflow-y-auto overscroll-contain pr-1"
+        class="scroll-fade focusable-inset -mx-2 max-h-[60vh] overflow-y-auto overscroll-contain rounded-sm px-2 py-2"
       >
         <For each={sections()}>
           {(section) => (

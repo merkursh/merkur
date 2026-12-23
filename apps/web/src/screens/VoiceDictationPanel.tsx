@@ -489,21 +489,19 @@ export const VoiceHandsFreePanel: Component<{
 };
 
 const FAILURE_TEXT: Record<VoiceFailure, string> = {
-  permission:
-    'Merkur needs the microphone to hear you. Allow it in your browser’s site settings, then try again.',
+  permission: 'Allow the microphone in your browser’s site settings, then try again.',
   device: 'No microphone could be opened. Check that one is connected and not in use.',
-  lost: 'The microphone stopped while you were speaking, so nothing was inserted. Check it, then press the microphone key again.',
-  model:
-    'The voice model could not be loaded. Press the microphone key to try again. If it keeps failing, replace the model with a fresh download.',
-  gpu: 'This browser no longer offers the GPU the Large voice model needs. Small and Medium run without it.',
-  decode: 'Speech recognition stopped unexpectedly. Press the microphone key to start it again.',
+  lost: 'The microphone stopped, so nothing was inserted. Check it and try again.',
+  model: 'The voice model could not be loaded. Try again, or replace it with a fresh download.',
+  gpu: 'Large needs a GPU, which this browser no longer offers. Use Small or Medium.',
+  decode: 'Speech recognition stopped. Press the microphone key to start again.',
 };
 
 const INSTALL_FAILURE_TEXT: Record<ModelFailure, string> = {
-  network: 'The download was interrupted. What arrived is kept: continue when you are online.',
-  integrity: 'The downloaded model did not match its checksum and was discarded.',
-  storage: 'There is not enough storage on this device for the voice model.',
-  gpu: 'This browser cannot run the Large model on its graphics processor.',
+  network: 'Download interrupted. Continue when you are online.',
+  integrity: 'The download was damaged and discarded. Try again.',
+  storage: 'Not enough storage on this device.',
+  gpu: 'Large needs a GPU, which this browser lacks.',
 };
 const INSTALL_FAILURES = Object.values(INSTALL_FAILURE_TEXT);
 
@@ -620,7 +618,7 @@ const ModelOffer: Component<{
         reserve={INSTALL_FAILURES}
         attempt={props.download.submission.attempt()}
       >
-        Dictate instead of typing. It runs on this device; your voice never leaves it.
+        Runs on this device. Your voice never leaves it.
       </MessageSlot>
       {/* ui-allow composite: native radios sharing a name rove by themselves. */}
       <div role="radiogroup" aria-label="Voice model size" class="grid grid-cols-3 gap-2">
@@ -885,7 +883,7 @@ export const VoiceModelRow: Component = () => {
         </div>
         <Show when={!status().gpu}>
           <p id={GPU_UNAVAILABLE_ID} class="mt-1 w-full text-[12px] text-meta">
-            Large runs on the GPU, which this browser does not provide.
+            Large needs a GPU, which this browser lacks.
           </p>
         </Show>
       </Loading>

@@ -5,7 +5,6 @@ import {
   BOX_SIZE_SPECS,
   type BoxSize,
   MONTHLY_PRICE,
-  PLAN_MACHINES,
 } from '@merkur/shared/api-schema';
 import {
   type Component,
@@ -102,21 +101,21 @@ const BOX_NAME_PATTERN = /^[a-z][a-z0-9-]{0,62}$/;
 
 const DESCRIPTION_ID = 'create-box-description';
 const NAME_ID = 'create-box-name';
+const NAME_ERROR_ID = 'create-box-name-error';
 const ERROR_ID = 'create-box-error';
 
-const FORM_DESCRIPTION =
-  'A sandbox that joins your machines. It runs its own Merkur, so linking it needs your password.';
-const CHECKING_DESCRIPTION = 'Checking whether this account can create boxes…';
-const BOX_NAME_ERROR = 'Use 1-63 characters of a-z, 0-9 or -, starting with a letter.';
+const FORM_DESCRIPTION = 'A sandbox that joins your machines.';
+const CHECKING_DESCRIPTION = 'Checking your plan…';
+// Each is one line on a phone: the slot is as tall as its longest.
+const BOX_NAME_ERROR = 'Up to 63 of a-z, 0-9 and -, starting with a letter.';
 const PASSWORD_REQUIRED_ERROR = 'Enter your Merkur password.';
-const CREATE_FAILED_ERROR =
-  'Could not create the box. The name may be taken, the host at capacity, or the password wrong.';
-const POOLS_REFUSED_ERROR = 'The payment for the room did not go through, so no box was made.';
-const POOLS_FAILED_ERROR = 'Could not add the room. Nothing was charged; try again.';
+const CREATE_FAILED_ERROR = 'Not created. Check the name and password, or try later.';
+const POOLS_REFUSED_ERROR = 'The payment did not go through, so no box was made.';
+const POOLS_FAILED_ERROR = 'Room not added, nothing charged. Try again.';
 
-const FITS = 'Fits in the room your plan has.';
-const NO_LIMIT = 'This account has no pool limit.';
-const BILLED_NOW = 'a month, tax included, charged now for what is left of this billing period.';
+const FITS = 'Fits your plan.';
+const NO_LIMIT = 'No pool limit.';
+const BILLED_NOW = 'a month, tax included, charged now for the rest of this period.';
 /** The cost line's longest sentences, whose height it keeps whichever one it says. */
 const COST_RESERVE = [
   ...[3, 8].map(
@@ -266,10 +265,9 @@ const PlansNotice: Component<{
           Boxes come with Pro and Ultra
         </h2>
         <p id={DESCRIPTION_ID} class="text-[12.5px] leading-[1.55] text-meta">
-          On either plan a Mini box is a quarter pool,{' '}
-          {price(MONTHLY_PRICE.quarter, props.currency)} a month, tax included. Ultra,{' '}
-          {price(MONTHLY_PRICE.ultra, props.currency)} a month, comes with a pool: room for a
-          Standard box, two Small or four Mini, and {PLAN_MACHINES.ultra} of your own machines.
+          A Mini box is {price(MONTHLY_PRICE.quarter, props.currency)} a month on either. Ultra,{' '}
+          {price(MONTHLY_PRICE.ultra, props.currency)} a month, has room for a Standard box, two
+          Small or four Mini. Tax included.
           {props.available ? '' : ' Plans are not on sale on this server.'}
         </p>
       </div>
@@ -325,6 +323,7 @@ const CreateBoxForm: Component<{
   readonly connections: ConnectionsSource;
   onOpenConnections(): void;
 }> = (props) => {
+  let headerEl!: HTMLDivElement;
   let nameInputEl!: HTMLInputElement;
   let passwordInputEl!: HTMLInputElement;
   /** Prefilled so creating a box is one field plus the password. */
@@ -385,22 +384,22 @@ const CreateBoxForm: Component<{
     props.controls.setBusy(busy);
   });
 
-  function refuse(message: string, field: HTMLInputElement): void {
-    create.refuse(message);
-    field.focus();
-  }
-
   function submit(event: SubmitEvent): void {
     event.preventDefault();
     if (locked()) return;
     const boxId = name().trim();
     const password = passwordInputEl.value;
     if (!BOX_NAME_PATTERN.test(boxId)) {
-      refuse(BOX_NAME_ERROR, nameInputEl);
+      create.refuse(BOX_NAME_ERROR);
+      nameInputEl.focus();
+      // On a phone the sheet is scrolled down to its button, and the focus
+      // brings back the field without the reason above it.
+      headerEl.scrollIntoView({ block: 'nearest' });
       return;
     }
     if (password.length === 0) {
-      refuse(PASSWORD_REQUIRED_ERROR, passwordInputEl);
+      create.refuse(PASSWORD_REQUIRED_ERROR);
+      passwordInputEl.focus();
       return;
     }
     // Clear the password from the DOM before the request; the approval workflow
@@ -416,7 +415,7 @@ const CreateBoxForm: Component<{
 
   return (
     <form class="dialog gap-4" aria-busy={ariaBool(props.checking)} onSubmit={submit}>
-      <div class="flex flex-col gap-[5px]">
+      <div ref={headerEl} class="flex flex-col gap-[5px]">
         <h2
           id="create-box-title"
           class="text-[16px] font-semibold leading-[1.35] tracking-[-0.018em] text-ink"
@@ -425,18 +424,10 @@ const CreateBoxForm: Component<{
         </h2>
         <MessageSlot
           id={DESCRIPTION_ID}
-          errorId={ERROR_ID}
+          errorId={NAME_ERROR_ID}
           attempt={create.attempt()}
-          error={error()}
-          reserve={[
-            FORM_DESCRIPTION,
-            CHECKING_DESCRIPTION,
-            BOX_NAME_ERROR,
-            PASSWORD_REQUIRED_ERROR,
-            CREATE_FAILED_ERROR,
-            POOLS_REFUSED_ERROR,
-            POOLS_FAILED_ERROR,
-          ]}
+          error={nameInvalid() ? BOX_NAME_ERROR : ''}
+          reserve={[FORM_DESCRIPTION, CHECKING_DESCRIPTION, BOX_NAME_ERROR]}
           class="text-[12.5px] leading-[1.55] text-meta"
         >
           {props.checking ? CHECKING_DESCRIPTION : FORM_DESCRIPTION}
@@ -456,7 +447,7 @@ const CreateBoxForm: Component<{
             readonly={locked()}
             aria-disabled={ariaBool(pending())}
             aria-invalid={nameInvalid() ? 'true' : undefined}
-            aria-describedby={nameInvalid() ? ERROR_ID : undefined}
+            aria-describedby={nameInvalid() ? NAME_ERROR_ID : undefined}
             autocomplete="off"
             autocapitalize="off"
             spellcheck={false}
@@ -638,7 +629,24 @@ const CreateBoxForm: Component<{
         />
       </label>
 
-      <div class="flex justify-end gap-2">
+      {/* What the button was refused for stands beside it: the form is taller
+          than a phone, and its top is out of sight from here. */}
+      <MessageSlot
+        errorId={ERROR_ID}
+        attempt={create.attempt()}
+        error={nameInvalid() ? '' : error()}
+        reserve={[
+          PASSWORD_REQUIRED_ERROR,
+          CREATE_FAILED_ERROR,
+          POOLS_REFUSED_ERROR,
+          POOLS_FAILED_ERROR,
+        ]}
+        class="-mt-2 text-[12.5px] leading-[1.55]"
+      >
+        {null}
+      </MessageSlot>
+
+      <div class="-mt-2 flex justify-end gap-2">
         <button
           type="button"
           // Refused while the box is being made (`dismiss` holds off a busy

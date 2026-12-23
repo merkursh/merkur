@@ -55,11 +55,11 @@ const checkSignatures: Effect.Effect<Verdict> = Effect.tryPromise({
 );
 
 const SENTENCE: Record<Verdict['kind'], string> = {
-  development: 'Local build. There is no release signature to check.',
-  verifying: 'Checking the release signatures…',
-  verified: 'Server and client are signed by the release key.',
-  stale: 'This tab loaded an older build than the server is serving.',
-  unverified: 'The release signatures could not be verified.',
+  development: 'Local build, not signed',
+  verifying: 'Checking signatures…',
+  verified: 'Signed by the release key',
+  stale: 'The server has a newer build',
+  unverified: 'Signatures not verified',
 };
 
 /**

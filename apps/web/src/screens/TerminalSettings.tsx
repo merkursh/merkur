@@ -25,7 +25,7 @@ import {
 } from '../terminal/themes';
 
 const NOTIFICATION_CHANGE_ERROR = 'Could not change notifications. Try again.';
-const NOTIFICATION_DESCRIPTION = 'Notifies when this tab is in the background';
+const NOTIFICATION_DESCRIPTION = 'When this tab is in the background';
 const NOTIFICATION_DESCRIPTION_ID = 'terminal-bell-description';
 
 /**
@@ -164,8 +164,7 @@ const TerminalSettings: Component<Props> = (props) => {
                   ]}
                 >
                   {fontFamilyLabel(fontFamily.name)}
-                </span>
-                <span class="block pt-[2px] text-[11.5px] text-meta">Nerd Font</span>
+                </span>{' '}
               </ChoiceTile>
             )}
           </For>
@@ -332,17 +331,9 @@ const TerminalPreview: Component<{ appearance: TerminalAppearance }> = (props) =
   });
 
   return (
-    <section ref={previewEl} class="card sticky top-0 z-10 p-[14px]">
-      <div>
-        <h2 class="eyebrow">Preview</h2>
-        <p class="pt-[3px] text-[11px] text-meta">
-          {themeLabel(theme().name)} · {fontFamilyLabel(font().name)} · {props.appearance.fontSize}
-          px
-        </p>
-      </div>
-
+    <section ref={previewEl} aria-label="Preview" class="card sticky top-0 z-10 p-[10px]">
       <div
-        class="relative mt-[10px] overflow-hidden rounded-sm px-3 py-[10px] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.05)]"
+        class="relative overflow-hidden rounded-sm px-3 py-[10px] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.05)]"
         style={{
           color: rgbCss(theme().foreground),
           'background-color': rgbCss(theme().background),

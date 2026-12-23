@@ -225,7 +225,7 @@ const SessionSettings: Component<Props> = (props) => {
         reserve={REVOCATION_ERRORS}
         class="shrink-0 text-[12.5px] leading-[1.5] text-meta frame:text-[14px]"
       >
-        Every browser signed in to this account. Revoking one signs it out.
+        Revoking a browser signs it out.
       </MessageSlot>
     </>
   );
@@ -299,8 +299,6 @@ const BrowserSessionRow: Component<{
           reads before deciding whether to revoke, and a phone has no tooltip. */}
       <span class="pref-name [overflow-wrap:anywhere]">{describeClient(props.session)}</span>
       <span class="pref-sub font-mono text-[11.5px] [overflow-wrap:anywhere]">
-        {props.confirmed ? (props.active ? 'Active' : 'Inactive') : 'Activity unconfirmed'}
-        {' · '}
         {describeOrigin(props.session)}
       </span>
     </span>
@@ -334,9 +332,8 @@ function describeClient(session: BrowserSessionRecord): string {
 }
 
 function describeOrigin(session: BrowserSessionRecord): string {
-  const installed = session.client.installed ? 'Installed app · ' : '';
-  const here = session.current ? 'This browser · ' : '';
-  return `${here}${installed}added ${formatTimestamp(session.issuedAt)}`;
+  const added = formatTimestamp(session.issuedAt);
+  return session.client.installed ? `Installed app · added ${added}` : `Added ${added}`;
 }
 
 /**

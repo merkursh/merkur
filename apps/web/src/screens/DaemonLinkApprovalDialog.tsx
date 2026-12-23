@@ -154,10 +154,7 @@ const DaemonLinkApprovalDialog: Component<Props> = (props) => {
           ]}
           class="text-[13px] leading-[1.5] text-body"
         >
-          <Show
-            when={props.code !== null}
-            fallback="Paste the code the machine printed, then your Merkur password."
-          >
+          <Show when={props.code !== null} fallback="Paste the code the machine printed.">
             {/* Every state of the preview is one line here, and the advice
                 under it holds one cell for both of its sentences, so the
                 dialog is its final height from the first frame: the name

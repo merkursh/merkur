@@ -51,6 +51,8 @@ interface RowProps {
   readonly nameBones?: string;
   /** The caption in that state, drawn as its bones. */
   readonly subBones?: string;
+  /** The loaded row is a name alone, without a caption. */
+  readonly nameOnly?: boolean;
   /** The caption is set in mono figures, as the loaded row's is. */
   readonly mono?: boolean;
   /** The loaded row's control. */
@@ -83,11 +85,13 @@ export const SkeletonRow: Component<RowProps> = (props) => (
           {(name) => name()}
         </Show>
       </span>
-      <span class={['pref-sub', { 'font-mono text-[11.5px] tabular-nums': props.mono === true }]}>
-        <Show when={props.subBones} fallback={<BoneLine width="68%" sub />}>
-          {(words) => <span class="bone-text-sub">{words()}</span>}
-        </Show>
-      </span>
+      <Show when={props.nameOnly !== true}>
+        <span class={['pref-sub', { 'font-mono text-[11.5px] tabular-nums': props.mono === true }]}>
+          <Show when={props.subBones} fallback={<BoneLine width="68%" sub />}>
+            {(words) => <span class="bone-text-sub">{words()}</span>}
+          </Show>
+        </span>
+      </Show>
     </span>
     <Show when={props.control}>
       {(control) => <BoneControl class={control().class}>{control().label}</BoneControl>}

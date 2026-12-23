@@ -414,7 +414,16 @@ const SettingsScreen: Component<Props> = (props) => {
             owed an offer of its corresponding source, so the offer sits on every
             settings tab rather than behind one of them. */}
         <p class="text-[11.5px] leading-[1.55] text-meta">
-          Merkur {merkurVersion()} is free software under the{' '}
+          Merkur {merkurVersion()} ·{' '}
+          <a
+            class="underline"
+            href="https://github.com/merkursh/merkur"
+            rel="noreferrer"
+            target="_blank"
+          >
+            Source code
+          </a>{' '}
+          ·{' '}
           <a
             class="underline"
             href="https://www.gnu.org/licenses/agpl-3.0.html"
@@ -423,16 +432,6 @@ const SettingsScreen: Component<Props> = (props) => {
           >
             GNU AGPL v3
           </a>
-          . The source of this build, and of the daemon it talks to, is at{' '}
-          <a
-            class="underline"
-            href="https://github.com/merkursh/merkur"
-            rel="noreferrer"
-            target="_blank"
-          >
-            github.com/merkursh/merkur
-          </a>
-          ; a linked machine prints the same notices with <code>merkur licenses</code>.
         </p>
       </div>
     </section>

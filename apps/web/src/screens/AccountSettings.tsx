@@ -33,19 +33,17 @@ interface Props {
   readonly secretProfiles: SecretProfilesSource;
 }
 
-/** The same scope the machine list's one-time question states. */
-const TELEMETRY_SCOPE =
-  'Timings and counts from this browser and your machines, never what you type or see in your terminal.';
+/** The scope the machine list's one-time question states, in one line. */
+const TELEMETRY_SCOPE = 'Timings and counts, never what you type or see.';
 const TELEMETRY_SAVE_FAILED = 'Your choice was not saved. Try again.';
 
 /**
  * Who is signed in, the account's reporting choice, and the way out.
  *
- * The reporting switch is the same choice the machine list asks for once, and it
- * says what it covers in the same words. Off and not yet chosen look alike here
- * because they act alike: nothing is sent. A failed save takes the description's
- * cell, so the row keeps its height and the switch returns to what the account
- * holds.
+ * The reporting switch is the same choice the machine list asks for once. Off
+ * and not yet chosen look alike here because they act alike: nothing is sent. A
+ * failed save takes the description's cell, so the row keeps its height and the
+ * switch returns to what the account holds.
  *
  * Logging out is also one press from the machine list — this is the second
  * place it lives rather than the only one, because a settings screen is where
@@ -61,9 +59,8 @@ const AccountSettings: Component<Props> = (props) => {
     <>
       <div class="pref-group shrink-0">
         <div class="pref-row">
-          <span class="min-w-0 flex-1">
-            <span class="pref-name [overflow-wrap:anywhere]">{props.username ?? 'Signed in'}</span>
-            <span class="pref-sub">Browser delegation renews 30 days from sign-in</span>
+          <span class="pref-name min-w-0 flex-1 [overflow-wrap:anywhere]">
+            {props.username ?? 'Signed in'}
           </span>
         </div>
         <div class="pref-row">

@@ -4963,6 +4963,7 @@ MODULES = {
             "//packages/shared:src/index.ts.module",
             ":package.json.module",
             ":src/components/HoldButton.tsx.module",
+            ":src/components/RowChevron.tsx.module",
             ":src/components/Sheet.tsx.module",
             ":src/components/ToggleSwitch.tsx.module",
             ":src/lib/aria.ts.module",

@@ -8,6 +8,7 @@ import {
 import { animate } from 'motion';
 import { type Component, createMemo, createSignal, For, flush, Show } from 'solid-js';
 import HoldButton from '../components/HoldButton';
+import RowChevron from '../components/RowChevron';
 import Sheet from '../components/Sheet';
 import ToggleSwitch from '../components/ToggleSwitch';
 import { ariaBool } from '../lib/aria';
@@ -555,7 +556,7 @@ const KeyboardPreferencesEditor: Component<Props> = (props) => {
         <div class="pref-row">
           <span class="min-w-0 flex-1">
             <span class="pref-name">Key preview</span>
-            <span class="pref-sub">Native-style keycap on touch</span>
+            <span class="pref-sub">Shows each key above your finger</span>
           </span>
           <ToggleSwitch
             label="Key preview"
@@ -577,9 +578,7 @@ const KeyboardPreferencesEditor: Component<Props> = (props) => {
               {props.preferences.toolbarKeys.length} keys
             </span>
           </span>
-          <span aria-hidden="true" class="text-[21px] font-light leading-none text-white/25">
-            ›
-          </span>
+          <RowChevron />
         </button>
 
         <button
@@ -592,9 +591,7 @@ const KeyboardPreferencesEditor: Component<Props> = (props) => {
             <span class="pref-name">Keyboard layout</span>
             <span class="pref-sub">US · {layoutCustomized() ? 'Customized' : 'Default'}</span>
           </span>
-          <span aria-hidden="true" class="text-[21px] font-light leading-none text-white/25">
-            ›
-          </span>
+          <RowChevron />
         </button>
 
         <button
@@ -607,13 +604,11 @@ const KeyboardPreferencesEditor: Component<Props> = (props) => {
             <span class="pref-name">Macros</span>
             <span class="pref-sub">
               {props.preferences.macros.length === 0
-                ? 'Named shortcuts for one-tap actions'
+                ? 'None yet'
                 : `${props.preferences.macros.length} saved`}
             </span>
           </span>
-          <span aria-hidden="true" class="text-[21px] font-light leading-none text-white/25">
-            ›
-          </span>
+          <RowChevron />
         </button>
 
         <Show when={touchKeyboardEligible}>
@@ -630,9 +625,7 @@ const KeyboardPreferencesEditor: Component<Props> = (props) => {
               <span class="pref-name">Typing diagnostics</span>
               <span class="pref-sub">{diagnosticsStatus(diagnostics(), learnedKeys())}</span>
             </span>
-            <span aria-hidden="true" class="text-[21px] font-light leading-none text-white/25">
-              ›
-            </span>
+            <RowChevron />
           </button>
           <VoiceModelRow />
         </Show>
@@ -686,8 +679,7 @@ const KeyboardPreferencesEditor: Component<Props> = (props) => {
           <div class="mx-auto w-full max-w-[680px]">
             <div class="flex items-center justify-between gap-3 pb-4">
               <p class="text-[12px] leading-[1.55] text-meta">
-                Drag keys, or tap two keys to reorder them. With a key picked up, the arrow keys
-                move it.
+                Drag a key, or tap two, to reorder.
               </p>
               {/* Reversed, so Undo appears to the left and Reset stays put. */}
               <span class="flex shrink-0 flex-row-reverse items-center gap-2">
@@ -781,9 +773,7 @@ const KeyboardPreferencesEditor: Component<Props> = (props) => {
               </div>
 
               <Show when={props.preferences.toolbarKeys.length === 0}>
-                <p class="py-3 text-center text-[12px] text-meta">
-                  Tap a key below to build your toolbar.
-                </p>
+                <p class="py-3 text-center text-[12px] text-meta">Tap a key below to add it.</p>
               </Show>
               <div class="mt-5 mb-3 flex items-center justify-between gap-3">
                 <h3
@@ -860,9 +850,7 @@ const KeyboardPreferencesEditor: Component<Props> = (props) => {
         <Show when={editor() === 'layout'}>
           <div class="mx-auto w-full max-w-[680px]">
             <div class="flex items-center justify-between gap-3 pb-4">
-              <p class="text-[12px] leading-[1.55] text-meta">
-                Drag a key, or tap two slots to swap them.
-              </p>
+              <p class="text-[12px] leading-[1.55] text-meta">Drag a key, or tap two, to swap.</p>
               <span class="flex shrink-0 flex-row-reverse items-center gap-2">
                 <ResetControl
                   customized={layoutCustomized()}
@@ -996,10 +984,8 @@ const KeyboardPreferencesEditor: Component<Props> = (props) => {
         <Show when={touchKeyboardEligible && editor() === 'diagnostics'}>
           <div class="mx-auto w-full max-w-[680px]">
             <p class="pb-4 text-[12px] leading-[1.55] text-meta">
-              Measured from ordinary typing on this device, including the taps you correct, and used
-              to re-centre each key on where you actually hit it. The line you are typing is held
-              only until it ends; what is kept is running totals per key — no keystroke order and no
-              text — so this cannot reconstruct anything you typed.
+              Keys re-centre on where you tap them. Only totals per key are kept, on this device,
+              never what you typed.
             </p>
             <pre class="overflow-x-auto rounded-md border border-solid border-line2 bg-sunken px-4 py-3 font-mono text-[11px] leading-[17px] text-body">
               {formatKeyboardDiagnostics(diagnostics())}
@@ -1177,8 +1163,8 @@ function layerLabel(layerId: TerminalKeyboardLayerId): string {
 }
 
 function diagnosticsStatus(summary: KeyboardDiagnosticsSummary, learnedKeys: number): string {
-  if (summary.taps === 0) return 'No taps measured yet — type normally, then look here';
-  return `${summary.taps} taps · ${learnedKeys} keys re-centred · p50 travel ${summary.driftPx.p50.toFixed(1)}px`;
+  if (summary.taps === 0) return 'No taps measured yet';
+  return `${summary.taps} taps · ${learnedKeys} keys re-centred`;
 }
 
 export default KeyboardPreferencesEditor;

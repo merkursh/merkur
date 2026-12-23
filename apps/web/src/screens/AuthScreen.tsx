@@ -285,8 +285,7 @@ const AuthScreen: Component<Props> = (props) => {
                 id="auth-browser-notice"
                 class="text-center text-[12px] leading-[1.5] text-meta text-balance"
               >
-                This browser can't open terminal sessions. You can still create an account and link
-                machines, then connect from the Merkur terminal app or a{' '}
+                This browser can't open terminal sessions. Open them in the Merkur terminal app or a{' '}
                 <a
                   class="text-body underline"
                   href={SUPPORTED_BROWSERS_URL}
@@ -315,8 +314,8 @@ const AuthScreen: Component<Props> = (props) => {
             onResend={props.onCodeResend}
             onCancel={props.onCodeCancel}
           >
-            We sent a six-digit code to <span class="text-ink">{address()}</span>. Enter it to
-            create your account; it expires in 10 minutes.
+            We sent a six-digit code to <span class="text-ink">{address()}</span>. It expires in 10
+            minutes.
           </MailedCodeForm>
         )}
       </Show>

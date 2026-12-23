@@ -83,7 +83,6 @@ const PLAN_SHORT: Readonly<Record<PaidPlan, string>> = {
 };
 
 const POOL = BOX_SIZE_SPECS.standard;
-const POOL_PROSE = `${POOL.vcpus} vCPU, ${POOL.memoryGiB} GB and ${POOL.diskGiB} GB`;
 const QUARTER = BOX_SIZE_SPECS.mini;
 const QUARTER_PROSE = `${QUARTER.vcpus} vCPU, ${QUARTER.memoryGiB} GB and ${QUARTER.diskGiB} GB`;
 
@@ -117,9 +116,9 @@ function padsWidth(total: number): number {
   return poolPads(total).reduce((width, pads) => width + pads * 8 - 2 + 7, 6);
 }
 
-const CHECKOUT_FINE = `Prices include VAT or sales tax: in euros in Europe and US dollars in the US, and elsewhere as Paddle shows them at checkout. They are shown for where Paddle places your connection, and checkout shows the final amount before you pay. Paddle sells Merkur as merchant of record. You can refund the first payment within ${REFUND_DAYS} days, once per account.`;
+const CHECKOUT_FINE = `Prices include VAT or sales tax. Paddle sells Merkur as merchant of record and shows the final amount, in your currency, before you pay. You can refund the first payment within ${REFUND_DAYS} days, once per account.`;
 const CHANGE_FINE =
-  'Prices include VAT. A switch, a machine or room for boxes is charged or credited now for what is left of this period.';
+  'Prices include VAT. Changes are charged or credited now for the rest of this period.';
 
 /** The change fine print, and for a subscription Paddle bills in a currency of its own conversion, which. */
 function changeFine(currency: string | null): string {
@@ -178,7 +177,7 @@ const REFUSALS = [
 ];
 
 /** Why box room cannot be bought now, where a control that would buy it says so. */
-const SOLD_OUT = 'Box room is sold out for now. It comes back when we add a host.';
+const SOLD_OUT = 'Sold out for now.';
 
 /** What a place on the waitlist waits for, as its control names it. */
 const WAITED: Readonly<Record<WaitedQuarters, string>> = { 1: 'a Mini box', 4: 'Ultra' };
@@ -195,8 +194,8 @@ const MINI_BOX: WaitedQuarters = 1;
 function soldOutText(view: BillingResponse, quarters: WaitedQuarters): string {
   if (view.waitlist === null) return SOLD_OUT;
   return view.waitlist === quarters
-    ? `You are on the waitlist for ${WAITED[quarters]}: when it is back we email you once and hold it for you for a day.`
-    : `${SOLD_OUT} Join the waitlist and we email you once, when it is back, and hold it for you for a day.`;
+    ? `You are on the waitlist for ${WAITED[quarters]}. When it is back we email you once and hold it for a day.`
+    : `${SOLD_OUT} We can email you when it is back and hold it for a day.`;
 }
 
 /** A sentence that follows another in a paragraph, or nothing. */
@@ -214,7 +213,7 @@ function heldText(view: BillingResponse, quarters: WaitedQuarters): string | nul
     hour: '2-digit',
     minute: '2-digit',
   });
-  return `${quarters === ULTRA_POOL ? 'Ultra is' : 'A Mini box is'} held for you until ${until}. After that it goes to the next person on the waitlist.`;
+  return `${quarters === ULTRA_POOL ? 'Ultra is' : 'A Mini box is'} held for you until ${until}, then goes to the next on the waitlist.`;
 }
 
 export function day(at: number): string {
@@ -422,7 +421,6 @@ const PlanPending: Component = () => (
       <div class="flex items-start justify-between gap-3">
         <div class="min-w-0 flex-1">
           <BoneLine width="34%" class="font-display text-[38px] leading-none" />
-          <BoneLine width="62%" sub class="mt-[6px] text-[12.5px] frame:text-[14px]" />
         </div>
         <div class="flex shrink-0 flex-col items-end gap-[3px]">
           <span class="font-mono text-[13px] tabular-nums">
@@ -466,7 +464,8 @@ const SectionHead: Component<{ readonly children: string }> = (props) => (
 const PlanCard: Component<{
   readonly plan: BillingPlan;
   readonly name: string;
-  readonly detail: string;
+  /** What the rest of the plate does not show: the days a trial has left, what an end erases. */
+  readonly detail?: string;
   /** Ultra ending: the way to the data transfer, after the line that says what the end erases. */
   readonly keepFiles?: () => void;
   readonly price: string;
@@ -640,8 +639,8 @@ const ChooseView: Component<{
           name={PLAN_LABEL[props.view.plan]}
           detail={
             trial()
-              ? `${days() === 1 ? '1 day' : `${days()} days`} left, with up to ${PLAN_MACHINES.trial} of your own machines.`
-              : 'Your trial has ended. Choose a plan to open sessions again.'
+              ? `${days() === 1 ? '1 day' : `${days()} days`} left`
+              : 'Choose a plan to open sessions again.'
           }
           price={trial() ? '$0 / €0' : ''}
           term={
@@ -865,7 +864,7 @@ const SessionsHere: Component<{ readonly missing: readonly SessionFeature[] | nu
     </div>
     <Show when={(props.missing?.length ?? 0) > 0}>
       <p class="mt-2 text-[12.5px] leading-[1.55] text-meta">
-        They open in the Merkur terminal app on macOS and Linux, or in a{' '}
+        Open them in the Merkur terminal app on macOS or Linux, or in a{' '}
         <a
           class="text-body underline underline-offset-2"
           href={SUPPORTED_BROWSERS_URL}
@@ -874,7 +873,7 @@ const SessionsHere: Component<{ readonly missing: readonly SessionFeature[] | nu
         >
           supported browser
         </a>
-        . Everything else works here.
+        .
       </p>
     </Show>
   </div>
@@ -928,8 +927,8 @@ const AwaitingPaddle: Component<{
     <p class="flex items-start gap-[9px] text-[12.5px] leading-[1.55] text-body frame:text-[14px]">
       <span class="spinner mt-[3px] h-3 w-3" aria-hidden="true" />
       <span>
-        <b class="font-medium text-ink">Waiting for Paddle.</b> Checkout is open in a new tab;{' '}
-        {PLAN_LABEL[props.plan]} starts here as soon as Paddle confirms the payment.
+        <b class="font-medium text-ink">Waiting for Paddle.</b> Finish checkout in its tab;{' '}
+        {PLAN_LABEL[props.plan]} starts once the payment is confirmed.
       </span>
     </p>
     <button
@@ -959,19 +958,11 @@ const PaidView: Component<{
   const ultra = () => props.view.plan === 'ultra';
   const ending = () => props.view.status !== 'past_due' && props.view.cancelAt !== null;
   const pads = () => padsOf(props.view, props.controls.boxes);
-  const machines = () => PLAN_MACHINES[props.view.plan] + props.view.extraMachines;
   const quarters = () => PLAN_QUARTER_POOLS[props.view.plan] + props.view.extraQuarters;
   const term = () => {
     if (props.view.status === 'past_due') return 'Payment retrying';
     if (props.view.cancelAt !== null) return `Ends ${day(props.view.cancelAt)}`;
     return props.view.periodEndsAt === null ? '' : `Renews ${day(props.view.periodEndsAt)}`;
-  };
-  /** The plan, or once it is ending, what its end does: the term beside it has the day. */
-  const detail = () => {
-    if (ending()) return 'Boxes and snapshots are erased then.';
-    return ultra()
-      ? `Up to ${machines()} machines, and a pool for boxes.`
-      : `Up to ${machines()} machines, and Mini boxes as you add them.`;
   };
   return (
     <>
@@ -981,7 +972,7 @@ const PaidView: Component<{
         <PlanCard
           plan={props.view.plan}
           name={PLAN_LABEL[props.view.plan]}
-          detail={detail()}
+          detail={ending() ? 'Boxes and snapshots are erased then.' : undefined}
           keepFiles={ending() ? props.controls.openAccount : undefined}
           price={`${price(
             (ultra() ? MONTHLY_PRICE.ultra : MONTHLY_PRICE.pro) +
@@ -1040,16 +1031,14 @@ const Standing: Component<{
         announce
         action={{ label: 'Update payment method', onPress: () => props.onPortal() }}
       >
-        <b class="font-medium text-warnink">Paddle couldn't take the last payment.</b> It is trying
-        again; your boxes stay stopped until it succeeds. If it ends the plan, your boxes and
-        snapshots are deleted.
+        <b class="font-medium text-warnink">Paddle couldn't take the last payment.</b> Boxes stay
+        stopped until a retry succeeds. If the plan ends, boxes and snapshots are deleted.
       </StandingNotice>
     </Match>
     <Match when={props.confirmed}>
       <StandingNotice tone="ok" announce>
-        <b class="font-medium text-okink">{PLAN_LABEL[props.view.plan]} is active.</b> Paddle
-        confirmed the payment
-        {props.view.plan === 'ultra' ? '; your pool is ready for a box.' : '.'}
+        <b class="font-medium text-okink">{PLAN_LABEL[props.view.plan]} is active.</b>
+        {props.view.plan === 'ultra' ? ' Your pool is ready for a box.' : ''}
       </StandingNotice>
     </Match>
   </Switch>
@@ -1088,8 +1077,7 @@ const UltraOffer: Component<{
         id="billing-ultra-offer"
         class="text-pretty text-[12.5px] leading-[1.55] steel-meta frame:text-[14px]"
       >
-        A pool of {POOL_PROSE} comes with it: a Standard box, two Small or four Mini. And{' '}
-        {PLAN_MACHINES.ultra} machines before any is extra.
+        {PLAN_MACHINES.ultra} machines, and a pool for a Standard box, two Small or four Mini.
         {then(soldOut() ? soldOutText(props.view, ULTRA_POOL) : heldText(props.view, ULTRA_POOL))}
       </p>
       <div class="flex items-center justify-between gap-3 pt-[4px]">
@@ -1160,10 +1148,10 @@ const ToPro: Component<{ readonly view: BillingResponse; readonly controls: Cont
         </p>
         <p id="billing-pro-reason" class="pref-sub">
           {boxed()
-            ? 'Your boxes need more room than Pro would keep: delete one first.'
+            ? 'Delete a box first: Pro has less room.'
             : crowded()
-              ? 'You link more machines than Pro would keep: unlink one first.'
-              : `${PLAN_MACHINES.pro + props.view.extraMachines} machines and the room you added, without Ultra's pool.`}
+              ? 'Unlink a machine first: Pro has fewer slots.'
+              : `${PLAN_MACHINES.pro + props.view.extraMachines} machines and any room you added, without Ultra's pool`}
         </p>
       </div>
       <button
@@ -1256,11 +1244,9 @@ const MachinesRow: Component<{ readonly view: BillingResponse; readonly controls
       <div class="min-w-0 flex-1">
         <p class="pref-name">Machine slots</p>
         <p id="billing-machines-reason" class="pref-sub">
-          {PLAN_MACHINES[props.view.plan]} come with {PLAN_LABEL[props.view.plan]}; each more is{' '}
-          {price(MONTHLY_PRICE.machine, props.view.currency)} a month.
-          {props.view.extraMachines > 0 && !removable()
-            ? ' To remove one, unlink a machine first.'
-            : ''}
+          {PLAN_MACHINES[props.view.plan]} included, then{' '}
+          {price(MONTHLY_PRICE.machine, props.view.currency)} a month each.
+          {props.view.extraMachines > 0 && !removable() ? ' Unlink a machine to remove one.' : ''}
         </p>
       </div>
       <Stepper
@@ -1296,14 +1282,8 @@ const RoomRow: Component<{ readonly view: BillingResponse; readonly controls: Co
       <div class="min-w-0 flex-1">
         <p class="pref-name">Mini box add-on</p>
         <p id="billing-room-reason" class="pref-sub">
-          {props.view.plan === 'ultra'
-            ? 'A pool comes with Ultra; each Mini box more'
-            : 'Each Mini box'}{' '}
-          ({QUARTER_PROSE}, a ¼ pool) is {price(MONTHLY_PRICE.quarter, props.view.currency)} a
-          month.
-          {props.view.extraQuarters > 0 && !removable()
-            ? ' To remove some, delete a box first.'
-            : ''}
+          ¼ pool: {QUARTER_PROSE}. {price(MONTHLY_PRICE.quarter, props.view.currency)} a month each.
+          {props.view.extraQuarters > 0 && !removable() ? ' Delete a box to remove one.' : ''}
           {then(soldOut() ? soldOutText(props.view, MINI_BOX) : heldText(props.view, MINI_BOX))}
         </p>
         <Show when={soldOut() && props.view.waitlist !== null}>
@@ -1368,7 +1348,7 @@ const Payments: Component<{ readonly view: BillingResponse; readonly controls: C
       <div class="pref-row">
         <div class="min-w-0 flex-1">
           <p class="pref-name">Manage billing</p>
-          <p class="pref-sub">Invoices, the payment method and cancelling, on Paddle.</p>
+          <p class="pref-sub">Invoices, payment method, cancelling</p>
         </div>
         <button
           type="button"
@@ -1398,11 +1378,10 @@ const Payments: Component<{ readonly view: BillingResponse; readonly controls: C
               <p class="pref-name">Refund the first payment</p>
               <p id="billing-refund-reason" class="pref-sub">
                 {refund().used === 0
-                  ? 'No box has used its room yet, so it is refunded in full.'
+                  ? 'Refunds it in full.'
                   : `Refunds it less the ${SHARE.format(refund().used)} of its room your boxes used.`}{' '}
-                It ends {PLAN_LABEL[props.view.plan]} now: your boxes and snapshots are deleted at
-                once and cannot be brought back. Once per account, email and card, until{' '}
-                {day(refund().until)}.
+                Ends {PLAN_LABEL[props.view.plan]} now and deletes your boxes and snapshots for
+                good. Once per account, email and card, until {day(refund().until)}.
               </p>
             </div>
             <HoldButton
@@ -1429,9 +1408,7 @@ const StandingOnly: Component<{ readonly view: BillingResponse }> = (props) => (
       plan={props.view.unlimited ? 'ultra' : props.view.plan}
       name={props.view.unlimited ? 'Unlimited' : PLAN_LABEL[props.view.plan]}
       detail={
-        props.view.unlimited
-          ? 'An operator account: no machine or box limits.'
-          : 'Plans are not on sale on this server.'
+        props.view.unlimited ? 'No machine or box limits' : 'Plans are not on sale on this server.'
       }
       price=""
       term={props.view.unlimited ? 'Nothing to buy' : ''}

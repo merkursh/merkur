@@ -34,9 +34,9 @@ interface Props {
 const FORM_ID = 'delete-account-form';
 
 const TRANSFER_OPEN =
-  'Your data transfer is still open. Deleting this account ends it instead: your boxes, snapshots and their downloads are erased with the account, whether or not you have downloaded them.';
+  'This ends your open data transfer: its files are erased with the account, downloaded or not.';
 const TRANSFER_MAYBE_OPEN =
-  'If a data transfer is open, deleting this account ends it instead: your boxes, snapshots and their downloads are erased with the account, whether or not you have downloaded them.';
+  'If a data transfer is open, this ends it: its files are erased with the account, downloaded or not.';
 
 /** What deleting does to an open transfer, said before the password is asked for. */
 const TransferWarning: Component<{ readonly text: string }> = (props) => (
@@ -143,11 +143,10 @@ const DeleteAccountForm: Component<Props> = (props) => {
                 <span class="pref-sub">
                   <Show
                     when={props.deletionCancelled}
-                    fallback="Erases this account, its machines, and its boxes after 7 days. Signing in before then cancels it."
+                    fallback="Erases everything, boxes included, after 7 days. Signing in before then cancels it."
                   >
                     <span class="text-okink">
-                      Signing in cancelled the deletion this account had scheduled. Nothing was
-                      erased.
+                      Signing in cancelled the deletion. Nothing was erased.
                     </span>
                   </Show>
                 </span>
@@ -214,9 +213,8 @@ const DeletionScheduled: Component<{ readonly due: number; onLogout(): Promise<v
         Deletion scheduled
       </h2>
       <span class="pref-sub">
-        This account and everything in it will be erased on{' '}
-        <span class="font-mono">{formatDue(props.due)}</span>. Signing in before then cancels it.
-        Every browser and machine has been signed out.
+        Everything is erased on <span class="font-mono">{formatDue(props.due)}</span>. Signing in
+        before then cancels it. Every browser and machine is signed out.
       </span>
       <div class="flex pt-1">
         <button type="button" class="btn-primary" onClick={() => void props.onLogout()}>
