@@ -7545,7 +7545,7 @@
       "run": "manual-20261223-v01133",
       "attempt": 1,
       "sequence": 201,
-      "phase": "services",
+      "phase": "published",
       "events": [
         {
           "phase": "reserved",
@@ -7603,6 +7603,10 @@
             "merkur-keyd": "072267059fff9dccdad0687ed43418abdac3dc0fc95e24fe8e8d8b42dc14d294b2bd9f8e7c78d21121e10c5e732498e4d3cab0cb852f2db378df292bcaf0ae55",
             "server": "3cb9fdb19ab26d887973b55672953600756719b35f28d20d62bc435f92fea303d552df8cac1d7b178b63ed4f25c222a8c1fb7a3c7061749dd7f072acdadfc498"
           }
+        },
+        {
+          "phase": "published",
+          "evidence": {}
         }
       ],
       "configuration": {
