@@ -305,6 +305,12 @@ ggml's CPU backend: SIMD, pthreads with a pre-spawned pool, LTO, ES module outpu
 logits are read: upstream projects every token of a prompt, the decoder's largest matrix once
 per prompt token, though a decode reads only the last.
 
+Each module declares the memory its largest model needs as its maximum: 1 GB for the CPU module,
+where Medium peaks at 915 MB over 60 s of speech, and 1.5 GB for the GPU module, where Large was
+seen at 1,239 MB in WebKit. The maximum alone can stop a worker: on an iPhone 16 Pro (iOS 27.2) the
+voice worker is refused a shared memory with a 2 GB maximum, a `RangeError` when it is created and
+before any of the model is read, and is given one of 1.5 GB.
+
 The GPU module (`pkg/whisper-wasm-gpu.js`) is the same shim over whisper.cpp with ggml's
 WebGPU backend registered beside the CPU one, built as whisper.cpp's CMake build does for
 `-DGGML_WEBGPU=ON`: its WGSL shaders embedded as a header (`embed_wgsl.sh`, the same

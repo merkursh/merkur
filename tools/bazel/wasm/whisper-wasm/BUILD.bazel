@@ -56,8 +56,9 @@ _LINKOPTS = OPTIMIZATION + [
     # The voice realm's CSP has no 'unsafe-eval' and no connect-src.
     "-sDYNAMIC_EXECUTION=0",
     "-sFILESYSTEM=0",
+    # Each module adds its own `MAXIMUM_MEMORY`, what its largest model needs: an iPhone's worker
+    # is refused a shared memory with a 2 GB maximum, however little of it is used.
     "-sALLOW_MEMORY_GROWTH=1",
-    "-sMAXIMUM_MEMORY=2GB",
     "-sSTACK_SIZE=5MB",
     # Pre-spawned at instantiation, so no decode ever waits for a thread. Bazel and emcc's
     # response file each strip a level of quotes, so the property is no quoted subscript.
@@ -76,7 +77,7 @@ cc_binary(
     copts = COPTS + ["-std=gnu11"],
     # The toolchain links `printf`'s `long double` support by default; nothing here prints one.
     features = ["-precise_long_double_printf"],
-    linkopts = _LINKOPTS,
+    linkopts = _LINKOPTS + ["-sMAXIMUM_MEMORY=1GB"],
     deps = ["@whisper_cpp//:whisper"],
 )
 
@@ -90,6 +91,7 @@ cc_binary(
     copts = COPTS + ["-std=gnu11"],
     features = ["-precise_long_double_printf"],
     linkopts = _LINKOPTS + [
+        "-sMAXIMUM_MEMORY=1536MB",
         "-sASYNCIFY=1",
         # Every frame between an export and WebGPU's wait is saved while it waits: a decode reaches
         # it through whisper_full, ggml's scheduler and the backend.
