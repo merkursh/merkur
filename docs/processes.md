@@ -723,7 +723,8 @@ items and refund, and Paddle posts its notifications to `POST /api/paddle/webhoo
 the server read the subscription back from the API, so a notification lost for a while only delays
 what the Billing tab shows. Once stored, it publishes `billing-changed` on the account's browser
 event stream, and a browser showing the plan reads it again, as it does each time its stream
-opens. A checkout opens in a tab of its own on the website's `/pay` page, which reads Paddle.js's
+opens; the machine list asks again for its link command and machine count on the same signal. A
+checkout opens in a tab of its own on the website's `/pay` page, which reads Paddle.js's
 public token from `GET /api/billing/paddle` and, once the checkout is paid, closes that tab
 (`#tab` in its address) or loads the app in its place (`#app`, when no tab could be opened).
 The website's pricing section and the app's plan list ask `GET /api/billing/offer`, which

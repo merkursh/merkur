@@ -785,7 +785,6 @@
   },
   "apps/web/src/app/createDeviceListController.ts": {
     "comment-defensive": 1,
-    "no-swallowed-error": 2,
     "no-unknown-parameters": 2
   },
   "apps/web/src/app/device-snapshot-reconciliation.ts": {

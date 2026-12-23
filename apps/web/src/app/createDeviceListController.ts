@@ -128,7 +128,7 @@ export function createDeviceListController(
     registry.subscribe(deviceEventsRotatedTokenAtom, (next) => {
       if (next === null) return;
       options.setAccessToken(next);
-      if (linkAccessToken !== null) void refreshLink(next).catch(() => undefined);
+      if (linkAccessToken !== null) void renewLink(next);
     }),
   );
   onCleanup(
@@ -146,7 +146,13 @@ export function createDeviceListController(
     registry.subscribe(browserSessionsChangedAtom, () => options.onBrowserSessionsChanged()),
   );
   onCleanup(registry.subscribe(secretsChangedAtom, () => options.onSecretsChanged()));
-  onCleanup(registry.subscribe(billingChangedAtom, () => options.onBillingChanged()));
+  onCleanup(
+    registry.subscribe(billingChangedAtom, () => {
+      options.onBillingChanged();
+      // The plan sets how many machines the list may link, and whether it has a command at all.
+      if (linkAccessToken !== null) void renewLink(linkAccessToken);
+    }),
+  );
 
   onCleanup(
     registry.subscribe(accountTelemetryAtom, (next) => options.onAccountTelemetryChanged(next)),
@@ -223,7 +229,7 @@ export function createDeviceListController(
       if (linkAccessToken === null) return;
       linkRefresh.stop();
       publishLinkCommand('');
-      void refreshLink(linkAccessToken).catch(() => undefined);
+      void renewLink(linkAccessToken);
     }),
   );
 
@@ -317,7 +323,8 @@ export function createDeviceListController(
     clearCachedDeviceList();
   }
 
-  async function refreshLink(token: string): Promise<void> {
+  /** Asks for the link command and machine count again. A failure is shown, and answered with its error. */
+  async function renewLink(token: string): Promise<{ readonly error: unknown } | null> {
     linkAccessToken = token;
     setLinkCommandStatus(currentLinkCommand.length > 0 ? 'refreshing' : 'loading');
     try {
@@ -328,12 +335,18 @@ export function createDeviceListController(
         );
         registry.set(deviceEventsErrorAtom, '');
       }
+      return null;
     } catch (error) {
       logger.warn('link_command_refresh_failed', { error: String(error) });
       setLinkCommandStatus('error');
       reportLinkCommandFailure();
-      throw error;
+      return { error };
     }
+  }
+
+  async function refreshLink(token: string): Promise<void> {
+    const failure = await renewLink(token);
+    if (failure !== null) throw failure.error;
   }
 
   /** The request's own outcome: the list says the failure, and the row is back to retry. */
