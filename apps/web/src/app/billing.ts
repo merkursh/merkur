@@ -1,5 +1,6 @@
 import { createLogger } from '@merkur/logger';
 import {
+  BOX_SIZE_ORDER,
   BOX_SIZE_QUARTER_POOLS,
   type BoxSize,
   type SessionFeature,
@@ -38,6 +39,59 @@ export function quartersToAdd(view: BillingResponse | null, size: BoxSize): numb
   if (view === null || view.pools.total === null) return 0;
   const freeQuarters = Math.round(4 * (view.pools.total - view.pools.used));
   return Math.max(0, BOX_SIZE_QUARTER_POOLS[size] - freeQuarters);
+}
+
+/**
+ * Whether the hosts have no room for a box of `size`: more than what is on sale
+ * is missing from the account's pools. An operator account has no pools, so its
+ * box takes all its room from the hosts. False before the plan is known.
+ */
+export function boxSoldOut(view: BillingResponse | null, size: BoxSize): boolean {
+  if (view === null) return false;
+  const needed =
+    view.pools.total === null ? BOX_SIZE_QUARTER_POOLS[size] : quartersToAdd(view, size);
+  return needed > view.room;
+}
+
+/**
+ * The size the New box dialog offers first, from `smallest` up: the largest up
+ * to Standard, the size most boxes are, that fits the room left, else the
+ * largest the account can still buy room for. It never starts on a size that
+ * costs a pool when one that does not is there to choose, nor on one that is
+ * sold out unless every size it could start on is.
+ */
+export function defaultBoxSize(view: BillingResponse | null, smallest: BoxSize): BoxSize {
+  const first = BOX_SIZE_ORDER.indexOf(smallest);
+  const last = Math.max(first, BOX_SIZE_ORDER.indexOf('standard'));
+  const offered = BOX_SIZE_ORDER.slice(first, last + 1).filter((size) => !boxSoldOut(view, size));
+  return (
+    offered.findLast((size) => quartersToAdd(view, size) === 0) ??
+    offered.at(-1) ??
+    BOX_SIZE_ORDER[last] ??
+    smallest
+  );
+}
+
+/** Why box room cannot be bought now, where a control that would buy it says so. */
+export const SOLD_OUT = 'Sold out for now.';
+
+/** What a place on the waitlist waits for, as its control names it. */
+export const WAITED: Readonly<Record<WaitedQuarters, string>> = { 1: 'a Mini box', 4: 'Ultra' };
+
+/** Ultra's pool, as the waitlist counts it (`PLAN_QUARTER_POOLS.ultra`); a Mini box is one. */
+export const ULTRA_POOL: WaitedQuarters = 4;
+export const MINI_BOX: WaitedQuarters = 1;
+
+/**
+ * Why box room cannot be bought now, and what the waitlist does about it:
+ * the offer to join, or, once on it, what happens next. A deployment that
+ * keeps no waitlist (`waitlist` null) says only that the room is sold out.
+ */
+export function soldOutText(view: BillingResponse, quarters: WaitedQuarters): string {
+  if (view.waitlist === null) return SOLD_OUT;
+  return view.waitlist === quarters
+    ? `You are on the waitlist for ${WAITED[quarters]}. When it is back we email you once and hold it for a day.`
+    : `${SOLD_OUT} We can email you when it is back and hold it for a day.`;
 }
 
 /** Room for boxes in pools, counted in quarters: `¼ pool`, `1½ pools`, `2 pools`. */

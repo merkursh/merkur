@@ -1059,10 +1059,11 @@ export function createBillingService({
           : null;
       // What the account could add: the room on sale to it, less what it
       // already holds and its boxes do not take. A deployment that sells
-      // nothing asks no host.
+      // nothing asks its hosts only for an unlimited account, the one that
+      // places boxes there.
       const unplaced = Math.max(0, Number(row.poolQuarters) - Number(row.usedQuarters));
       const room =
-        paddle === null
+        paddle === null && !unlimited
           ? 0
           : Math.max(0, (yield* roomForSale(db, boxHosts, logger, userId)).forSale - unplaced);
       return {

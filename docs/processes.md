@@ -741,17 +741,19 @@ placed. Checkout and every plan or quarter-pool change that adds room are refuse
 `room_sold_out` when it does not fit, checked and recorded under one lock so two buyers cannot
 take the same room. Removing room, Pro and extra machines are never refused for room. An unpaid
 checkout holds its room for an hour (`CHECKOUT_HOLD_MS`); the billing maintenance loop then
-cancels the Paddle transaction and forgets it. The Billing tab reads the room it may buy
-(`room` in `GET /api/billing`) and offers the waitlist in place of what does not fit; the
-website marks Ultra, or every box, sold out and offers the same. The count is by totals, not
+cancels the Paddle transaction and forgets it. The Billing tab, Settings → Boxes and the New
+box dialog read the room the account may add (`room` in `GET /api/billing`, which an unlimited
+account reads on a server that sells no plans too): a size that does not fit cannot be chosen,
+and the waitlist is offered in place of what is sold out. The website marks Ultra, or every
+box, sold out and offers the same. The count is by totals, not
 per host: a large box may still find no single host with room for it, and creating it is
 refused then (`box-placement.ts`). Mini boxes are an add-on on Pro or Ultra, a quarter pool
 each; Pro itself includes no box room.
 
 Sold-out room has a waitlist (`room-waitlist.ts`, `room_waitlist`): one place per address,
 for Ultra's pool (four quarters) or a Mini box (one). An account joins and leaves from the
-Billing tab (`POST`/`DELETE /api/billing/waitlist`) under its own address, and its place goes
-with the account. A website visitor posts an address (`POST /api/waitlist`, an urlencoded
+Billing tab, or for a Mini box from the New box dialog (`POST`/`DELETE /api/billing/waitlist`),
+under its own address, and its place goes with the account. A website visitor posts an address (`POST /api/waitlist`, an urlencoded
 form, so a simple CORS request), which is mailed a six-digit code kept only as an HMAC for
 ten minutes and five guesses; the code (`POST /api/waitlist/confirm`) places the address.
 The website's waitlist dialog also links to an account in its place (a Mini box's first, since

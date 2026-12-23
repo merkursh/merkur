@@ -19,7 +19,14 @@ import {
   Switch,
 } from 'solid-js';
 
-import { type BillingSource, buysExtras, createBilling, price } from '../app/billing';
+import {
+  type BillingSource,
+  boxSoldOut,
+  buysExtras,
+  createBilling,
+  price,
+  SOLD_OUT,
+} from '../app/billing';
 import {
   type BoxSnapshots,
   type BoxSnapshotsSource,
@@ -257,7 +264,7 @@ const BoxesSettings: Component<Props> = (props) => {
             />
           </Match>
           <Match when={view().available}>
-            <Teaser onOpenBilling={props.onOpenBilling} />
+            <Teaser soldOut={boxSoldOut(view(), 'mini')} onOpenBilling={props.onOpenBilling} />
           </Match>
           <Match when={true}>
             <p class="px-[2px] text-[12.5px] leading-[1.55] text-meta frame:text-[13px]">
@@ -410,6 +417,7 @@ const BoxesView: Component<{
           boxes={ordered()}
           openId={openId()}
           held={held()}
+          soldOut={boxSoldOut(props.view, 'mini')}
           stateOf={stateOf}
           onOpen={openBox}
           onCreate={props.sources.onCreateBox}
@@ -510,6 +518,8 @@ const Rack: Component<{
   readonly boxes: readonly Box[];
   readonly openId: string | null;
   readonly held: boolean;
+  /** Not even a Mini box fits the account's room or what the hosts have left. */
+  readonly soldOut: boolean;
   stateOf(box: Box): BoxState;
   onOpen(boxId: string): void;
   onCreate(): void;
@@ -553,7 +563,7 @@ const Rack: Component<{
             <i
               aria-hidden="true"
               data-sk="well"
-              data-c={tray().added ? 'acc' : undefined}
+              data-c={tray().added && !props.soldOut ? 'acc' : undefined}
               class="block rounded-[12px]"
               style={area(tray())}
             />
@@ -577,6 +587,7 @@ const Rack: Component<{
         <FreeSlot
           cell={layout().free}
           held={props.held}
+          soldOut={props.soldOut}
           currency={props.currency}
           onCreate={props.onCreate}
         />
@@ -685,16 +696,22 @@ const Lamp: Component<{ readonly state: BoxState }> = (props) => (
 
 const PLUS_PATH = 'M8 3.5v9M3.5 8h9';
 
-/** The first free place in the rack, or the room a new box would add: either starts a new box. */
+/**
+ * The first free place in the rack, or the room a new box would add: either
+ * starts a new box. Sold out, it says so, and still opens the dialog, which has
+ * the waitlist.
+ */
 const FreeSlot: Component<{
   readonly cell: Cell & { readonly room: Room };
   readonly held: boolean;
+  readonly soldOut: boolean;
   readonly currency: string | null;
   onCreate(): void;
 }> = (props) => {
   const narrow = () => props.cell.cols === 1;
   const caption = (): string => {
     if (props.held) return 'Once Paddle is paid';
+    if (props.soldOut) return SOLD_OUT;
     switch (props.cell.room) {
       case 'any':
         return 'Any size';
@@ -753,7 +770,7 @@ const FreeSlot: Component<{
             narrow() ? 'leading-[18px]' : '',
           ]}
         >
-          New box
+          {narrow() && props.soldOut ? 'Sold out' : 'New box'}
         </span>
         {/* A place one quarter wide has room for the name alone; the rack's
             line above it already says what fits. */}
@@ -1216,7 +1233,7 @@ const Profiles: Component<{ readonly secrets: SecretProfiles }> = (props) => {
 };
 
 /** An account without a paid plan: the rack Ultra's pool gives, and the way to a plan. */
-const Teaser: Component<{ onOpenBilling(): void }> = (props) => {
+const Teaser: Component<{ readonly soldOut: boolean; onOpenBilling(): void }> = (props) => {
   const steel = createSteel(() => ({ material: 'graphite', radius: 16, dim: 0.9 }));
   return (
     <section class="flex flex-col gap-[10px]">
@@ -1256,6 +1273,7 @@ const Teaser: Component<{ onOpenBilling(): void }> = (props) => {
             </p>
             <p class="pref-sub">
               Sandboxes that run Claude Code and Codex on your own subscriptions
+              {props.soldOut ? `. ${SOLD_OUT}` : ''}
             </p>
           </div>
           <button

@@ -15,6 +15,7 @@ import {
   untrack,
 } from 'solid-js';
 
+import type { BoxCreateOutcome } from '../api';
 import type { BillingSource } from '../app/billing';
 import type { BoxSnapshotsSource } from '../app/box-snapshots';
 import type { ConnectionsSource } from '../app/connections';
@@ -224,7 +225,7 @@ interface Props {
     snapshotId: string | null,
     secretProfileId: string | null,
     password: string,
-  ): Promise<boolean>;
+  ): Promise<BoxCreateOutcome>;
   readonly boxSnapshots: BoxSnapshotsSource;
   readonly secretProfiles: SecretProfilesSource;
   readonly connections: ConnectionsSource;

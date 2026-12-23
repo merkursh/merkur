@@ -455,7 +455,7 @@ export const BillingResponse = Type.Object(
      * Quarter pools the account could add to what it holds now: the box room
      * the hosts have that no other account holds, has a checkout open for, or
      * has held for it by the waitlist. 0 while box room is sold out, and on a
-     * deployment that sells nothing.
+     * deployment that sells nothing, except for an unlimited account.
      */
     room: Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
     /**

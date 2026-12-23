@@ -19,14 +19,20 @@ import {
   Switch,
 } from 'solid-js';
 
+import type { BoxCreateOutcome } from '../api';
 import {
   type Billing,
   type BillingSource,
+  boxSoldOut,
   buysExtras,
   createBilling,
+  defaultBoxSize,
+  MINI_BOX,
   price,
   quartersText,
   quartersToAdd,
+  SOLD_OUT,
+  soldOutText,
 } from '../app/billing';
 import { type BoxSnapshotsSource, createBoxSnapshots } from '../app/box-snapshots';
 import {
@@ -43,6 +49,7 @@ import { OVERLAY_AUTOFOCUS_ATTRIBUTE, type OverlayControls } from '../components
 import { createSteel } from '../components/steel';
 import { tooltip } from '../components/tooltip';
 import { truncatedTooltip } from '../components/truncated';
+import WaitlistButton from '../components/WaitlistButton';
 import { ariaBool } from '../lib/aria';
 import { createSubmission, DONE, refused } from '../lib/submission';
 import { area, type Box, inRackOrder, laidOut, narrowedToQuarters, POOL_COLUMNS } from './box-rack';
@@ -58,7 +65,9 @@ import { area, type Box, inRackOrder, laidOut, narrowedToQuarters, POOL_COLUMNS 
  * then replaced at a different size. Under the sizes a small titanium rack
  * shows the account's boxes and where the new one goes; a box bigger than the
  * room left adds the quarter pools it needs, ringed in the rack and priced on
- * the button that buys them.
+ * the button that buys them. A size the hosts have no room for cannot be
+ * chosen, and while they have none for even a Mini box the dialog says that,
+ * and offers the waitlist, in place of the form.
  *
  * The password is required because a box runs its own Merkur daemon, and a
  * daemon can only be authorized by the user root key — which is derived from
@@ -79,7 +88,7 @@ interface Props {
     snapshotId: string | null,
     secretProfileId: string | null,
     password: string,
-  ): Promise<boolean>;
+  ): Promise<BoxCreateOutcome>;
   /** Leaves the dialog for Settings → Billing. */
   onOpenBilling(): void;
   /** Leaves the dialog for Settings → Boxes, whose subscriptions lead it. */
@@ -103,6 +112,7 @@ const DESCRIPTION_ID = 'create-box-description';
 const NAME_ID = 'create-box-name';
 const NAME_ERROR_ID = 'create-box-name-error';
 const ERROR_ID = 'create-box-error';
+const COST_ID = 'create-box-cost';
 
 const FORM_DESCRIPTION = 'A sandbox that joins your machines.';
 const CHECKING_DESCRIPTION = 'Checking your plan…';
@@ -112,6 +122,10 @@ const PASSWORD_REQUIRED_ERROR = 'Enter your Merkur password.';
 const CREATE_FAILED_ERROR = 'Not created. Check the name and password, or try later.';
 const POOLS_REFUSED_ERROR = 'The payment did not go through, so no box was made.';
 const POOLS_FAILED_ERROR = 'Room not added, nothing charged. Try again.';
+const POOLS_SOLD_OUT_ERROR = 'That room just sold out, so nothing was charged.';
+const NO_ROOM_ERROR = 'The box hosts are full, so no box was made.';
+const HOSTS_FULL = 'The box hosts are full for now.';
+const WAITLIST_ERROR = 'That did not go through. Try again.';
 
 const FITS = 'Fits your plan.';
 const NO_LIMIT = 'No pool limit.';
@@ -129,21 +143,6 @@ function moreRoom(quarters: number): string {
 }
 
 const rank = (size: BoxSize): number => BOX_SIZE_ORDER.indexOf(size);
-
-/**
- * The size the dialog offers first: Standard, the size most boxes are, unless
- * the start needs a Large, or the room left holds a smaller size the start
- * fits and not a Standard. It never starts on a size that costs a
- * pool when one that does not is there to choose.
- */
-function defaultSize(view: BillingResponse | null, smallest: BoxSize): BoxSize {
-  if (rank(smallest) >= rank('standard')) return smallest;
-  if (quartersToAdd(view, 'standard') === 0) return 'standard';
-  const fitting = BOX_SIZE_ORDER.filter(
-    (size) => rank(size) >= rank(smallest) && rank(size) < rank('standard'),
-  ).findLast((size) => quartersToAdd(view, size) === 0);
-  return fitting ?? 'standard';
-}
 
 const ADJECTIVES = [
   'amber',
@@ -212,11 +211,21 @@ function buysPools(view: BillingResponse | null): boolean {
 
 const CreateBoxDialog: Component<Props> = (props) => {
   const billing = createBilling(() => props.billing);
+  /**
+   * Once the form is up for a plan with room it stays: the box being made takes
+   * the last of the room itself, which must not take the form from under it.
+   */
+  const stage = createMemo<'checking' | 'form' | 'sold-out' | 'plans'>((previous) => {
+    const view = billing.view();
+    if (view === null) return 'checking';
+    if (!buysPools(view)) return 'plans';
+    return previous !== 'form' && boxSoldOut(view, 'mini') ? 'sold-out' : 'form';
+  });
   return (
     <Switch>
       {/* One branch for checking and a plan with room, so the answer arriving
           keeps the form, its fields and its focus exactly where they are. */}
-      <Match when={buysPools(billing.view())}>
+      <Match when={stage() === 'checking' || stage() === 'form'}>
         <CreateBoxForm
           checking={billing.view() === null}
           from={props.from}
@@ -230,10 +239,14 @@ const CreateBoxDialog: Component<Props> = (props) => {
           onOpenConnections={props.onOpenConnections}
         />
       </Match>
+      <Match when={stage() === 'sold-out' && billing.view()}>
+        {(view) => <SoldOutNotice view={view()} billing={billing} controls={props.controls} />}
+      </Match>
       <Match when={billing.view()}>
         {(view) => (
           <PlansNotice
             available={view().available}
+            soldOut={boxSoldOut(view(), 'mini')}
             currency={view().currency}
             controls={props.controls}
             onOpenBilling={props.onOpenBilling}
@@ -244,9 +257,89 @@ const CreateBoxDialog: Component<Props> = (props) => {
   );
 };
 
+/**
+ * What an account that may place boxes sees while the hosts have no room for
+ * one: that, and the waitlist for a Mini box. An operator account buys no room
+ * for the waitlist to hold, so it is only told.
+ */
+const SoldOutNotice: Component<{
+  readonly view: BillingResponse;
+  readonly billing: Billing;
+  readonly controls: OverlayControls;
+}> = (props) => {
+  let closeEl!: HTMLButtonElement;
+  onSettled(() => claimFocus(closeEl));
+  const waitlist = createSubmission(async (join: boolean) => {
+    const result = await (join
+      ? props.billing.joinWaitlist(MINI_BOX)
+      : props.billing.leaveWaitlist());
+    return result.kind === 'done' ? DONE : refused(WAITLIST_ERROR);
+  });
+  const offered = () => !props.view.unlimited && props.view.waitlist !== null;
+  const reason = () => (offered() ? soldOutText(props.view, MINI_BOX) : HOSTS_FULL);
+
+  return (
+    <div class="dialog">
+      <div class="flex flex-col gap-[5px]">
+        <h2
+          id="create-box-title"
+          class="text-[16px] font-semibold leading-[1.35] tracking-[-0.018em] text-ink"
+        >
+          No room for a new box
+        </h2>
+        <MessageSlot
+          id={DESCRIPTION_ID}
+          errorId={ERROR_ID}
+          attempt={waitlist.attempt()}
+          error={waitlist.failure() ?? ''}
+          reserve={
+            offered()
+              ? [
+                  soldOutText({ ...props.view, waitlist: 0 }, MINI_BOX),
+                  soldOutText({ ...props.view, waitlist: MINI_BOX }, MINI_BOX),
+                  WAITLIST_ERROR,
+                ]
+              : []
+          }
+          class="text-[12.5px] leading-[1.55] text-meta"
+        >
+          {reason()}
+        </MessageSlot>
+      </div>
+      <div class="flex justify-end gap-2">
+        <button
+          ref={closeEl}
+          type="button"
+          onClick={() => props.controls.dismiss()}
+          class="btn-quiet"
+          {...{ [OVERLAY_AUTOFOCUS_ATTRIBUTE]: '' }}
+        >
+          Close
+        </button>
+        <Show when={offered()}>
+          <WaitlistButton
+            view={props.view}
+            quarters={MINI_BOX}
+            controls={{
+              busy: waitlist.pending(),
+              joinWaitlist: () => void waitlist.submit(true),
+              leaveWaitlist: () => void waitlist.submit(false),
+            }}
+            describedBy={DESCRIPTION_ID}
+            class={props.view.waitlist === MINI_BOX ? 'btn-secondary' : 'btn-primary'}
+            onFill={props.view.waitlist !== MINI_BOX}
+          />
+        </Show>
+      </div>
+    </div>
+  );
+};
+
 /** What an account without a paid plan sees: what boxes cost on Pro and Ultra, and the way to them. */
 const PlansNotice: Component<{
   readonly available: boolean;
+  /** The hosts have no room for a box now, whichever plan is bought. */
+  readonly soldOut: boolean;
   /** The subscription's currency; `null` without one shows dollars. */
   readonly currency: string | null;
   readonly controls: OverlayControls;
@@ -268,7 +361,11 @@ const PlansNotice: Component<{
           A Mini box is {price(MONTHLY_PRICE.quarter, props.currency)} a month on either. Ultra,{' '}
           {price(MONTHLY_PRICE.ultra, props.currency)} a month, has room for a Standard box, two
           Small or four Mini. Tax included.
-          {props.available ? '' : ' Plans are not on sale on this server.'}
+          {props.available
+            ? props.soldOut
+              ? ' Boxes are sold out for now.'
+              : ''
+            : ' Plans are not on sale on this server.'}
         </p>
       </div>
       <div class="flex justify-end gap-2">
@@ -317,7 +414,7 @@ const CreateBoxForm: Component<{
     snapshotId: string | null,
     secretProfileId: string | null,
     password: string,
-  ): Promise<boolean>;
+  ): Promise<BoxCreateOutcome>;
   readonly snapshots: BoxSnapshotsSource;
   readonly secrets: SecretProfilesSource;
   readonly connections: ConnectionsSource;
@@ -341,14 +438,18 @@ const CreateBoxForm: Component<{
   /** A snapshot restores only into its own size or a larger one. */
   const smallest = (): BoxSize => startFrom()?.size ?? 'mini';
   const tooSmall = (choice: BoxSize): boolean => rank(choice) < rank(smallest());
+  /** Once the create is on its way its own box takes the room, so nothing is judged then. */
+  const soldOut = (choice: BoxSize): boolean =>
+    !create.pending() && boxSoldOut(props.billing.view(), choice);
   const size = (): BoxSize => {
     const choice = picked();
     return choice !== null && !tooSmall(choice)
       ? choice
-      : defaultSize(props.billing.view(), smallest());
+      : defaultBoxSize(props.billing.view(), smallest());
   };
-  /** The quarter pools the create buys first. */
-  const poolsNeeded = (): number => quartersToAdd(props.billing.view(), size());
+  /** The quarter pools the create buys first; none for a size that cannot be bought. */
+  const poolsNeeded = (): number =>
+    soldOut(size()) ? 0 : quartersToAdd(props.billing.view(), size());
   const create = createSubmission(
     async (
       boxId: string,
@@ -363,12 +464,23 @@ const CreateBoxForm: Component<{
       const view = props.billing.view();
       if (addPools > 0 && view !== null) {
         const added = await props.billing.setExtraQuarters(view.extraQuarters + addPools);
-        if (added.kind === 'refused') return refused(POOLS_REFUSED_ERROR);
+        if (added.kind === 'refused') {
+          if (added.code !== 'room_sold_out') return refused(POOLS_REFUSED_ERROR);
+          // Sold since the plan was read: the sizes are judged by what is left.
+          props.billing.refresh();
+          return refused(POOLS_SOLD_OUT_ERROR);
+        }
         if (added.kind === 'failed') return refused(POOLS_FAILED_ERROR);
       }
-      return (await props.onCreate(boxId, chosen, snapshotId, secretProfileId, password))
-        ? DONE
-        : refused(CREATE_FAILED_ERROR);
+      switch (await props.onCreate(boxId, chosen, snapshotId, secretProfileId, password)) {
+        case 'created':
+          return DONE;
+        case 'no_room':
+          props.billing.refresh();
+          return refused(NO_ROOM_ERROR);
+        case 'failed':
+          return refused(CREATE_FAILED_ERROR);
+      }
     },
   );
   const pending = create.pending;
@@ -386,7 +498,7 @@ const CreateBoxForm: Component<{
 
   function submit(event: SubmitEvent): void {
     event.preventDefault();
-    if (locked()) return;
+    if (locked() || soldOut(size())) return;
     const boxId = name().trim();
     const password = passwordInputEl.value;
     if (!BOX_NAME_PATTERN.test(boxId)) {
@@ -546,10 +658,14 @@ const CreateBoxForm: Component<{
                 name="create-box-size"
                 layout="padded"
                 selected={size() === choice}
-                unavailable={tooSmall(choice)}
-                describedBy={tooSmall(choice) ? `create-box-size-${choice}-reason` : undefined}
+                unavailable={tooSmall(choice) || soldOut(choice)}
+                describedBy={
+                  tooSmall(choice) || soldOut(choice)
+                    ? `create-box-size-${choice}-reason`
+                    : undefined
+                }
                 onSelect={() => {
-                  if (!locked() && !tooSmall(choice)) setPicked(choice);
+                  if (!locked() && !tooSmall(choice) && !soldOut(choice)) setPicked(choice);
                 }}
               >
                 <Footprint quarters={BOX_SIZE_QUARTER_POOLS[choice]} lit={size() === choice} />
@@ -561,17 +677,23 @@ const CreateBoxForm: Component<{
                 >
                   {BOX_SIZE_LABEL[choice]}
                 </span>
-                {/* A size too small for the snapshot says so where its spec was. */}
+                {/* A size that cannot be chosen says why where its spec was. */}
                 <span class="swap pt-[2px] text-[11px] leading-[1.45] text-meta">
-                  <span data-on={!tooSmall(choice)} class="font-mono tabular-nums">
+                  <span
+                    data-on={!tooSmall(choice) && !soldOut(choice)}
+                    class="font-mono tabular-nums"
+                  >
                     {BOX_SIZE_SPECS[choice].vcpus} vCPU
                     <br />
                     {BOX_SIZE_SPECS[choice].memoryGiB} GB
                   </span>
-                  <span id={`create-box-size-${choice}-reason`} data-on={tooSmall(choice)}>
-                    Too small for
+                  <span
+                    id={`create-box-size-${choice}-reason`}
+                    data-on={tooSmall(choice) || soldOut(choice)}
+                  >
+                    {tooSmall(choice) ? 'Too small for' : 'Sold out'}
                     <br />
-                    the snapshot
+                    {tooSmall(choice) ? 'the snapshot' : 'for now'}
                   </span>
                 </span>
               </ChoiceTile>
@@ -585,7 +707,7 @@ const CreateBoxForm: Component<{
           size={size()}
           name={name().trim()}
         />
-        <CostLine view={props.billing.view()} needed={poolsNeeded()} />
+        <CostLine view={props.billing.view()} needed={poolsNeeded()} soldOut={soldOut(size())} />
       </fieldset>
 
       <Loading fallback={null}>
@@ -640,6 +762,8 @@ const CreateBoxForm: Component<{
           CREATE_FAILED_ERROR,
           POOLS_REFUSED_ERROR,
           POOLS_FAILED_ERROR,
+          POOLS_SOLD_OUT_ERROR,
+          NO_ROOM_ERROR,
         ]}
         class="-mt-2 text-[12.5px] leading-[1.55]"
       >
@@ -658,12 +782,13 @@ const CreateBoxForm: Component<{
           Cancel
         </button>
         {/* Until the access answer lands it is unavailable, and says why: the
-            description is the checking sentence. */}
+            description is the checking sentence. A sold-out size's reason is
+            the cost line. */}
         <button
           type="submit"
           aria-busy={ariaBool(pending())}
-          aria-disabled={ariaBool(locked())}
-          aria-describedby={props.checking ? DESCRIPTION_ID : undefined}
+          aria-disabled={ariaBool(locked() || soldOut(size()))}
+          aria-describedby={props.checking ? DESCRIPTION_ID : soldOut(size()) ? COST_ID : undefined}
           class="btn-primary"
         >
           <BusyLabel
@@ -794,21 +919,23 @@ const RoomPreview: Component<{
 
 /**
  * What the chosen size costs: nothing when it fits the room the pools have,
- * or the pools it adds and what they are billed. It keeps the height of its
+ * or the pools it adds and what they are billed, or that it is sold out. It keeps the height of its
  * longest sentence, so the fields under it never move.
  */
 const CostLine: Component<{
   readonly view: BillingResponse | null;
   readonly needed: number;
+  readonly soldOut: boolean;
 }> = (props) => {
   const text = () => {
     if (props.view === null) return '';
+    if (props.soldOut) return SOLD_OUT;
     if (props.view.pools.total === null) return NO_LIMIT;
     return props.needed === 0 ? FITS : null;
   };
   return (
     <div class="swap text-[12px] leading-[1.5] text-meta">
-      <p data-on aria-live="polite">
+      <p id={COST_ID} data-on aria-live="polite">
         <Show when={text() === null} fallback={text()}>
           Needs <b class="font-medium text-accentink">{moreRoom(props.needed)}</b>:{' '}
           {price(MONTHLY_PRICE.quarter * props.needed, props.view?.currency ?? null)} {BILLED_NOW}

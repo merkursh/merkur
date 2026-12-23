@@ -9,7 +9,9 @@ if (globalThis.location === undefined) {
   });
 }
 const {
+  boxSoldOut,
   buysExtras,
+  defaultBoxSize,
   inVisitorCurrency,
   paddleConverts,
   poolsFigure,
@@ -100,6 +102,51 @@ describe('quarter pools a new box needs', () => {
   test('none for an operator account, or before the plan is known', () => {
     expect(quartersToAdd(ultra(null, 4), 'large')).toBe(0);
     expect(quartersToAdd(null, 'large')).toBe(0);
+  });
+});
+
+describe('box room the hosts have sold out', () => {
+  const soldOut = (view: BillingResponse) =>
+    (['mini', 'small', 'standard', 'large'] as const).filter((size) => boxSoldOut(view, size));
+
+  test('a size is sold out once the pools it needs are more than are on sale', () => {
+    expect(soldOut({ ...ultra(1, 1), room: 0 })).toEqual(['mini', 'small', 'standard', 'large']);
+    expect(soldOut({ ...ultra(1, 1), room: 2 })).toEqual(['standard', 'large']);
+    // The room the account already holds is its own, whatever is on sale.
+    expect(soldOut({ ...ultra(1, 0.5), room: 0 })).toEqual(['standard', 'large']);
+    expect(soldOut({ ...ultra(1, 0), room: 4 })).toEqual([]);
+  });
+
+  test('an operator account, without pools, needs the whole size from the hosts', () => {
+    expect(soldOut({ ...ultra(null, 0), room: 0 })).toEqual(['mini', 'small', 'standard', 'large']);
+    expect(soldOut({ ...ultra(null, 3), room: 4 })).toEqual(['large']);
+  });
+
+  test('nothing is sold out before the plan is known', () => {
+    expect(boxSoldOut(null, 'large')).toBe(false);
+  });
+});
+
+describe('the size a new box starts on', () => {
+  test('a Standard, or the largest that fits the room left without buying', () => {
+    expect(defaultBoxSize(null, 'mini')).toBe('standard');
+    expect(defaultBoxSize(ultra(1, 0), 'mini')).toBe('standard');
+    expect(defaultBoxSize(ultra(1, 0.5), 'mini')).toBe('small');
+    expect(defaultBoxSize(ultra(1, 1), 'mini')).toBe('standard');
+    expect(defaultBoxSize(ultra(null, 0), 'mini')).toBe('standard');
+  });
+
+  test('never a sold-out size while another can be had', () => {
+    expect(defaultBoxSize({ ...ultra(1, 1), room: 3 }, 'mini')).toBe('small');
+    expect(defaultBoxSize({ ...ultra(1, 1), room: 1 }, 'mini')).toBe('mini');
+    expect(defaultBoxSize({ ...ultra(null, 0), room: 2 }, 'mini')).toBe('small');
+    expect(defaultBoxSize({ ...ultra(1, 1), room: 0 }, 'mini')).toBe('standard');
+  });
+
+  test("no smaller than the snapshot's", () => {
+    expect(defaultBoxSize(ultra(1, 0.75), 'small')).toBe('standard');
+    expect(defaultBoxSize(ultra(1, 0), 'large')).toBe('large');
+    expect(defaultBoxSize({ ...ultra(1, 1), room: 0 }, 'large')).toBe('large');
   });
 });
 

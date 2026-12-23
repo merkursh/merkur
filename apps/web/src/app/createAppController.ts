@@ -18,6 +18,7 @@ import {
 import type { DaemonBinding } from '@merkur/shared/user-authorization';
 import { type Accessor, createEffect, createMemo, createSignal, onSettled } from 'solid-js';
 import {
+  type BoxCreateOutcome,
   cancelSessionRequest,
   createBox,
   joinWaitlist,
@@ -305,7 +306,7 @@ export interface AppController {
     snapshotId: string | null,
     secretProfileId: string | null,
     password: string,
-  ): Promise<boolean>;
+  ): Promise<BoxCreateOutcome>;
   /**
    * Restarts a box whose device is offline because the reaper stopped it. No
    * password: this starts an already-linked box rather than authorizing a new
@@ -1082,19 +1083,20 @@ export function createAppController(): AppController {
 
     async onCreateBox(boxId, size, snapshotId, secretProfileId, password) {
       const currentAccount = account();
-      if (currentAccount === null) return false;
+      if (currentAccount === null) return 'failed';
       try {
         // Only a browser that can seal the secrets index may make a box: one
         // made anywhere else would never be sealed anything until it is added.
         if (!(await canListBoxes(secretProfiles, new AbortController().signal))) {
           logger.warn('box_create_locked', { boxId });
-          return false;
+          return 'failed';
         }
         // The box host seals the code to this browser's request, made only to
         // a host key the pinned authority certified, so the server that relays
         // it never holds a code it could answer with a key of its own.
         const accessToken = currentAccount.session.accessToken;
         const hosts = await listBoxHosts(accessToken, snapshotId);
+        if (hosts.length === 0) return 'no_room';
         const linkRequests = await requestBoxLinks(
           hosts,
           boxId,
@@ -1126,10 +1128,10 @@ export function createAppController(): AppController {
         );
         // The new row arrives on the live stream as an `added` delta, in this
         // tab and every other one; nothing here needs to refetch.
-        return true;
+        return 'created';
       } catch (error) {
         logger.warn('box_create_failed', { boxId, error: String(error) });
-        return false;
+        return isApiError(error) && error.code === 'box_capacity' ? 'no_room' : 'failed';
       }
     },
     async onStartDevice(deviceId) {

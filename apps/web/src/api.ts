@@ -536,6 +536,12 @@ export function deleteDeviceEffect(
 export type CreatedBox = BoxCreatedResponse;
 
 /**
+ * How a create ended, as the dialog needs to say it. Hosts without room are
+ * told apart from every other failure: no name or password changes that.
+ */
+export type BoxCreateOutcome = 'created' | 'no_room' | 'failed';
+
+/**
  * The hosts a new box may go to, each with its link key and the box-host
  * authority's certificate of it: every open host, or for a box from
  * `snapshotId` only the host that keeps it. Nothing here is trusted until the

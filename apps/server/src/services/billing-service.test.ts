@@ -1276,5 +1276,11 @@ describe('billing', () => {
     expect(await code(off.checkout('alice', 'pro', SUPPORTED))).toBe('billing_unavailable');
     expect(off.verify('ts=1;h1=00', '{}')).toBe(false);
     expect(off.clientToken).toBeNull();
+
+    // An unlimited account places boxes there, so it reads what the hosts hold.
+    hostRoom = new Map<string, number | 'down'>([['host-a', 6]]);
+    expect((await run(off.read('alice'))).room).toBe(0);
+    await db.updateTable('users').set({ privileged_at: 1 }).where('id', '=', 'alice').execute();
+    expect((await run(off.read('alice'))).room).toBe(6);
   });
 });

@@ -31,13 +31,16 @@ import {
   type BillingResult,
   type BillingSource,
   createBilling,
+  MINI_BOX,
   openPaddleTab,
   type PaddleTab,
   paddleConverts,
   poolsFigure,
   price,
   quartersText,
+  soldOutText,
   trialDaysLeft,
+  ULTRA_POOL,
 } from '../app/billing';
 import BusyLabel from '../components/BusyLabel';
 import HoldButton from '../components/HoldButton';
@@ -48,6 +51,7 @@ import StandingNotice from '../components/StandingNotice';
 import { createSteel } from '../components/steel';
 import { truncatedTooltip } from '../components/truncated';
 import { useViewShown } from '../components/view-visibility';
+import WaitlistButton from '../components/WaitlistButton';
 import { ariaBool } from '../lib/aria';
 import { missingSessionFeatures, SUPPORTED_BROWSERS_URL } from '../lib/browser-support';
 import { LOCALE } from '../lib/locale';
@@ -176,28 +180,6 @@ const REFUSALS = [
     'waitlist_unavailable',
   ].map(refusal),
 ];
-
-/** Why box room cannot be bought now, where a control that would buy it says so. */
-const SOLD_OUT = 'Sold out for now.';
-
-/** What a place on the waitlist waits for, as its control names it. */
-const WAITED: Readonly<Record<WaitedQuarters, string>> = { 1: 'a Mini box', 4: 'Ultra' };
-
-/** Ultra's pool, as the waitlist counts it (`PLAN_QUARTER_POOLS.ultra`); a Mini box is one. */
-const ULTRA_POOL: WaitedQuarters = 4;
-const MINI_BOX: WaitedQuarters = 1;
-
-/**
- * Why box room cannot be bought now, and what the waitlist does about it:
- * the offer to join, or, once on it, what happens next. A deployment that
- * keeps no waitlist (`waitlist` null) says only that the room is sold out.
- */
-function soldOutText(view: BillingResponse, quarters: WaitedQuarters): string {
-  if (view.waitlist === null) return SOLD_OUT;
-  return view.waitlist === quarters
-    ? `You are on the waitlist for ${WAITED[quarters]}. When it is back we email you once and hold it for a day.`
-    : `${SOLD_OUT} We can email you when it is back and hold it for a day.`;
-}
 
 /** A sentence that follows another in a paragraph, or nothing. */
 const then = (sentence: string | null): string => (sentence === null ? '' : ` ${sentence}`);
@@ -901,44 +883,6 @@ const SessionsHere: Component<{ readonly missing: readonly SessionFeature[] | nu
     </Show>
   </div>
 );
-
-/**
- * In place of a control that would buy room the hosts have sold out: a place
- * on the waitlist for it, or, once the account holds one, the way off it.
- * Its reason is the sold-out line `describedBy` names (`soldOutText`).
- */
-const WaitlistButton: Component<{
-  readonly view: BillingResponse;
-  readonly quarters: WaitedQuarters;
-  readonly controls: Controls;
-  readonly describedBy: string;
-  readonly class: string;
-  readonly onFill?: boolean;
-}> = (props) => {
-  const waiting = () => props.view.waitlist === props.quarters;
-  return (
-    <button
-      type="button"
-      class={props.class}
-      aria-describedby={props.describedBy}
-      aria-busy={ariaBool(props.controls.busy)}
-      aria-disabled={ariaBool(props.controls.busy)}
-      onClick={() => {
-        if (props.controls.busy) return;
-        if (waiting()) props.controls.leaveWaitlist();
-        else props.controls.joinWaitlist(props.quarters);
-      }}
-    >
-      <BusyLabel
-        busy={props.controls.busy}
-        idle={waiting() ? 'Leave the waitlist' : `Tell me when ${WAITED[props.quarters]} is back`}
-        pending={waiting() ? 'Leaving…' : 'Joining…'}
-        spinnerClass="h-3 w-3"
-        onFill={props.onFill}
-      />
-    </button>
-  );
-};
 
 /** A checkout is open in Paddle's tab; the plan lands here when Paddle confirms it. */
 const AwaitingPaddle: Component<{
