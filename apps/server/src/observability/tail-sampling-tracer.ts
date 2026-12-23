@@ -67,12 +67,7 @@ const ALWAYS_KEEP_SPAN_NAMES: ReadonlySet<string> = new Set([
 ]);
 
 export type TailSamplingDecision =
-  | 'kept_error'
-  | 'kept_slow'
-  | 'kept_daemon'
-  | 'kept_ratio'
-  | 'dropped_ratio'
-  | 'evicted';
+  'kept_error' | 'kept_slow' | 'kept_daemon' | 'kept_ratio' | 'dropped_ratio' | 'evicted';
 
 export interface TailSamplingOptions {
   /** Root spans at or above this duration are always kept. */

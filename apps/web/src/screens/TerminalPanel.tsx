@@ -865,6 +865,7 @@ const TerminalPanel: Component<Props> = (props) => {
       class="terminal-shell relative"
       role="application"
       aria-label="Terminal panel"
+      // biome-ignore lint/a11y/noNoninteractiveTabindex: the terminal takes the keyboard
       tabindex="0"
       // The visual viewport sizes the shell only while the native keyboard is
       // up, which is exactly while the editing surface holds focus. Without the

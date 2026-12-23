@@ -48,7 +48,7 @@ const DEFAULT_PORT: u16 = 4433;
 /// provider already installed and does nothing. Tests that construct a TLS
 /// client call it too, since they never run `main`.
 pub(crate) fn install_crypto_provider() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = wtransport::tls::crypto_provider().install_default();
 }
 
 /// Report every panic through `tracing` before the default hook runs.

@@ -318,8 +318,7 @@ type DataplaneWireConfig = Omit<
 >;
 
 export type DataplaneCommandResult =
-  | { readonly status: 'accepted' }
-  | { readonly status: 'rejected'; readonly reason: string };
+  { readonly status: 'accepted' } | { readonly status: 'rejected'; readonly reason: string };
 
 export type DataplaneHealthState = 'down' | 'starting' | 'ready' | 'fatal';
 
@@ -382,8 +381,7 @@ export type DataplaneProfileSessionsResult =
 
 /** Explicit capture ownership; browser captures cannot drain a CLI observation. */
 type DataplaneProfileCaptureOwner =
-  | { readonly kind: 'cli'; readonly observation_id: string }
-  | { readonly kind: 'browser' };
+  { readonly kind: 'cli'; readonly observation_id: string } | { readonly kind: 'browser' };
 
 export interface DataplaneTraversalRegistration {
   readonly session_id: string;

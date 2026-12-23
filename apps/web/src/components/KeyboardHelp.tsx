@@ -30,6 +30,7 @@ const KeyboardHelp: Component = () => {
           nothing inside it is focusable. Its padding, pulled back out over the
           panel's, keeps the focus ring off the words. */}
       <section
+        // biome-ignore lint/a11y/noNoninteractiveTabindex: the keyboard scrolls it only once focused
         tabindex="0"
         aria-labelledby="keyboard-help-title"
         class="scroll-fade focusable-inset -mx-2 max-h-[60vh] overflow-y-auto overscroll-contain rounded-sm px-2 py-2"

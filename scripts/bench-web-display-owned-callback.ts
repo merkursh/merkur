@@ -182,12 +182,7 @@ function verifyOwnership(module: OwnedModule, label: string): void {
 }
 
 type SchedulerMode =
-  | 'plain'
-  | 'inline'
-  | 'cancel-inside'
-  | 'rearm-inside'
-  | 'throw'
-  | 'inline-cancel';
+  'plain' | 'inline' | 'cancel-inside' | 'rearm-inside' | 'throw' | 'inline-cancel';
 const SCHEDULER_MODES: readonly SchedulerMode[] = [
   'inline',
   'cancel-inside',

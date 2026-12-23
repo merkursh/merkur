@@ -768,7 +768,7 @@ mod tests {
     #[tokio::test]
     async fn immediate_splice_verdict_waits_for_driver_carrier_ownership() {
         for activate in [false, true] {
-            let _ = rustls::crypto::ring::default_provider().install_default();
+            let _ = wtransport::tls::crypto_provider().install_default();
             let identity = wtransport::Identity::self_signed(["localhost"]).unwrap();
             let cert_hash = *identity.certificate_chain().as_slice()[0].hash().as_ref();
             let endpoint = Endpoint::server(

@@ -18,7 +18,6 @@ import {
   jsonString,
   parseStrictJson,
 } from './json';
-import { SHA512 } from './primitives';
 
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
 export function isId(value: string): boolean {
@@ -346,8 +345,4 @@ export function verifyDaemonBinding(
   rootPublicKey: Uint8Array,
 ): boolean {
   return mlDsaVerify(rootPublicKey, utf8(daemonBindingJson(binding)), signature, CTX.daemonBinding);
-}
-
-export function certificateDigest(certificate: DelegationCertificate): Uint8Array {
-  return SHA512(utf8(canonicalCertificateJson(certificate)));
 }

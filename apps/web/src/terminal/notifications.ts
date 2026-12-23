@@ -14,11 +14,7 @@ const notificationsEnabled = localValue(STORAGE_NAMES.notifications, (value) =>
 );
 
 export type TerminalNotificationState =
-  | 'unsupported'
-  | 'not-installed'
-  | 'denied'
-  | 'off'
-  | 'enabled';
+  'unsupported' | 'not-installed' | 'denied' | 'off' | 'enabled';
 
 export function loadTerminalNotificationState(): TerminalNotificationState {
   if (!supportsTerminalNotifications()) return 'unsupported';

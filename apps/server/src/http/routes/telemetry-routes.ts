@@ -153,8 +153,7 @@ const MAX_PERF_FAILURE_DETAIL_CHARS = 200;
  * rejection genuinely shared, and it is now distinguishable from both.
  */
 type PerfForwardOutcome =
-  | { readonly ok: true }
-  | { readonly ok: false; readonly status: number; readonly detail: string };
+  { readonly ok: true } | { readonly ok: false; readonly status: number; readonly detail: string };
 
 /**
  * Bounded read for a relayed OTLP body, matching the perf ingest bound.

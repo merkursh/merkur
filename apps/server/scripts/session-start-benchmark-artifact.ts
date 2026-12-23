@@ -31,11 +31,9 @@ const ENVIRONMENT_KEYS = [
 ] as const;
 
 export type SessionStartConfirmationSemantics =
-  | 'daemon-command-ack'
-  | 'pre-cut-bridge-delivery-receipt';
+  'daemon-command-ack' | 'pre-cut-bridge-delivery-receipt';
 export type SessionStartHarnessTopology =
-  | 'bounded-in-process-control-socket'
-  | 'pre-cut-sidecar-relay';
+  'bounded-in-process-control-socket' | 'pre-cut-sidecar-relay';
 
 export interface SessionStartBenchmarkEnvironment {
   readonly platform: string;

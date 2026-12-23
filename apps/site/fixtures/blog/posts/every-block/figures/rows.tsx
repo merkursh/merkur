@@ -154,7 +154,6 @@ export default function RowsFigure(): JSX.Element {
     <>
       <div class="ft ft-wired" data-focused={focused() ? '' : undefined}>
         {/* biome-ignore lint/a11y/useSemanticElements: a terminal, not a form field: keys go to its shell */}
-        {/* biome-ignore lint/a11y/useFocusableInteractive: Solid spells the attribute tabindex */}
         <div
           class="ft-screen"
           tabindex="0"

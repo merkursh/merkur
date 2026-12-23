@@ -34,9 +34,7 @@ export class DatabaseTransactionRollbackError extends InfrastructureError {
 }
 
 export type DatabaseTransactionError =
-  | DatabaseTransactionBeginError
-  | DatabaseTransactionCommitError
-  | DatabaseTransactionRollbackError;
+  DatabaseTransactionBeginError | DatabaseTransactionCommitError | DatabaseTransactionRollbackError;
 
 /**
  * Transaction coroutines cannot be aborted by libSQL. Interruption waits for

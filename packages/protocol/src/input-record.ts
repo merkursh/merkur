@@ -46,9 +46,7 @@ export const MOUSE_ACTION_PRESS = 0;
 export const MOUSE_ACTION_RELEASE = 1;
 export const MOUSE_ACTION_MOTION = 2;
 export type MouseAction =
-  | typeof MOUSE_ACTION_PRESS
-  | typeof MOUSE_ACTION_RELEASE
-  | typeof MOUSE_ACTION_MOTION;
+  typeof MOUSE_ACTION_PRESS | typeof MOUSE_ACTION_RELEASE | typeof MOUSE_ACTION_MOTION;
 
 export const MOUSE_BUTTON_LEFT = 0;
 export const MOUSE_BUTTON_MIDDLE = 1;
@@ -66,10 +64,7 @@ export const WHEEL_DOWN = 1;
 export const WHEEL_LEFT = 2;
 export const WHEEL_RIGHT = 3;
 export type WheelDirection =
-  | typeof WHEEL_UP
-  | typeof WHEEL_DOWN
-  | typeof WHEEL_LEFT
-  | typeof WHEEL_RIGHT;
+  typeof WHEEL_UP | typeof WHEEL_DOWN | typeof WHEEL_LEFT | typeof WHEEL_RIGHT;
 /** A wire fact: the most notches one wheel record carries, its count being a `u8`. */
 export const WHEEL_RECORD_MAX_COUNT = 0xff;
 

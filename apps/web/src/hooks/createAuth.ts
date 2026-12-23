@@ -112,8 +112,7 @@ function notice(message: string): AuthFeedback {
  * a reset in progress on one of its own steps.
  */
 export type PasswordResetPage =
-  | { readonly step: 'address'; readonly address: string }
-  | PasswordReset;
+  { readonly step: 'address'; readonly address: string } | PasswordReset;
 
 interface CreateAuthOptions {
   /**

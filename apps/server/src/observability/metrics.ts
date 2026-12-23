@@ -708,12 +708,7 @@ export const merkurMetricsSnapshot = Metric.snapshot.pipe(
 );
 
 export type MetricJsonValue =
-  | null
-  | boolean
-  | number
-  | string
-  | readonly MetricJsonValue[]
-  | MetricJsonObject;
+  null | boolean | number | string | readonly MetricJsonValue[] | MetricJsonObject;
 
 export interface MetricJsonObject {
   readonly [key: string]: MetricJsonValue;

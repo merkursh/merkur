@@ -4,12 +4,12 @@ packages:
 
 catalog:
   '@elysia/eden': 2.0.0-rc.1
-  '@noble/post-quantum': 0.7.1
+  '@noble/post-quantum': 0.8.0
   '@serenity-kit/opaque': 1.1.0
-  effect: 4.1.5
+  effect: 4.2.1
   elysia: 2.0.0-rc.4
-  exact-mirror: 1.2.7
-  typebox: 1.4.7
+  exact-mirror: 1.2.8
+  typebox: 1.4.9
 
 linkWorkspacePackages: true
 autoInstallPeers: true
@@ -23,8 +23,8 @@ overrides:
   '@solidjs/babel-plugin>parse5': 8.1.1
 
 # pnpm audit (`bun run check:audit`).
-auditConfig:
-  ignoreGhsas:
+audit:
+  ignore:
     # picomatch <= 4.0.7's extglob ReDoS, with no fixed release. Every copy is build tooling
     # (vite, tinyglobby, unocss, @rollup/pluginutils) matching globs this repository writes;
     # nothing shipped compiles a glob from outside input. Remove this once picomatch ships a fix.

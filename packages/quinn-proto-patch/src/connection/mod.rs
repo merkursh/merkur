@@ -2927,7 +2927,8 @@ impl Connection {
             ));
         }
 
-        let space = &mut self.spaces[space];
+        let space_id = space;
+        let space = &mut self.spaces[space_id];
         let max = end.saturating_sub(space.crypto_stream.bytes_read());
         if max > self.config.crypto_buffer_size as u64 {
             return Err(TransportError::CRYPTO_BUFFER_EXCEEDED(""));
@@ -2939,7 +2940,7 @@ impl Connection {
 
         while let Some(chunk) = space.crypto_stream.read(usize::MAX) {
             trace!("consumed {} CRYPTO bytes", chunk.bytes.len());
-            if self.crypto.read_handshake(&chunk.bytes)? {
+            if self.crypto.read_handshake(space_id, &chunk.bytes)? {
                 self.events.push_back(Event::HandshakeDataReady);
             }
         }

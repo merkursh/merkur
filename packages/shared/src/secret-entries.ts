@@ -33,12 +33,7 @@ export const CLAUDE_CODE_TOKEN_KEY = 'CLAUDE_CODE_OAUTH_TOKEN';
 export type SecretEntry = readonly [key: string, value: string];
 
 export type SecretEntriesProblem =
-  | 'too_many'
-  | 'invalid_key'
-  | 'reserved_key'
-  | 'duplicate_key'
-  | 'invalid_value'
-  | 'too_large';
+  'too_many' | 'invalid_key' | 'reserved_key' | 'duplicate_key' | 'invalid_value' | 'too_large';
 
 /** The box credential of each connected AI subscription, as a box receives it. */
 export interface BoxConnections {

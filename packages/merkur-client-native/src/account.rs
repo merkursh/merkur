@@ -319,7 +319,7 @@ impl Account {
     ) -> Result<Self, AccountError> {
         // Another component may have installed ring first; either way ring is
         // the process provider.
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = wtransport::tls::crypto_provider().install_default();
         merkur_authorization::require_origin(origin)
             .map_err(|_| AccountError::Invalid("account origin"))?;
         let mut client_headers = reqwest::header::HeaderMap::new();

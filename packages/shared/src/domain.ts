@@ -20,9 +20,7 @@ export function isDaemonIdentitySealBackend(value: unknown): value is DaemonIden
 }
 
 export type DeviceStatus =
-  | typeof DEVICE_STATUS_ONLINE
-  | typeof DEVICE_STATUS_DEGRADED
-  | typeof DEVICE_STATUS_OFFLINE;
+  typeof DEVICE_STATUS_ONLINE | typeof DEVICE_STATUS_DEGRADED | typeof DEVICE_STATUS_OFFLINE;
 
 export interface Device {
   readonly id: string;

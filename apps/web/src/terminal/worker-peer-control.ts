@@ -59,10 +59,7 @@ export interface ClientGraphicsConsumed extends PeerPublication {
 }
 
 export type TransportToTerminalPeer =
-  | ClientGeometry
-  | ClientGraphicsClock
-  | ClientGraphicsAsset
-  | PerfGridConvergenceResponseEdge;
+  ClientGeometry | ClientGraphicsClock | ClientGraphicsAsset | PerfGridConvergenceResponseEdge;
 
 /**
  * What the terminal worker posts on the peer port. What its viewer asks the

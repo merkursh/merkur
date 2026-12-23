@@ -1,11 +1,6 @@
 /** What `JSON.parse` gives back: the value of every key in web storage, before it is read as anything. */
 export type Json =
-  | null
-  | boolean
-  | number
-  | string
-  | readonly Json[]
-  | { readonly [key: string]: Json };
+  null | boolean | number | string | readonly Json[] | { readonly [key: string]: Json };
 
 /**
  * What IndexedDB gives back: a structured clone of whatever was put, by this

@@ -71,8 +71,7 @@ export interface PendingEmailRegistration {
 }
 
 export type BrowserAccountAuthentication =
-  | { readonly kind: 'signed-in'; readonly account: ActiveBrowserAccount }
-  | PendingEmailRegistration;
+  { readonly kind: 'signed-in'; readonly account: ActiveBrowserAccount } | PendingEmailRegistration;
 
 export async function authenticateBrowserAccount(
   username: string,

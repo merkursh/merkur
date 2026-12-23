@@ -233,22 +233,3 @@ export class ContentReceiver {
     return new AdmittedTransfer(transfer, descriptor, plaintext, key, this.keys.epoch, direction);
   }
 }
-
-/** Splits a finite stream (§3.2) into header and chunk records using the descriptor's lengths. */
-export interface FiniteStream {
-  readonly header: Uint8Array;
-  /** The chunk records, back to back. */
-  readonly body: Uint8Array;
-}
-
-export function splitFiniteStream(stream: Uint8Array): FiniteStream {
-  if (stream.length < 5 + HEADER_LENGTH || stream[0] !== FINITE_CONTENT_CHANNEL) {
-    refuse('finite stream');
-  }
-  const total = readU32be(stream, 1);
-  if (total !== stream.length - 5) refuse('finite total');
-  return {
-    header: stream.subarray(5, 5 + HEADER_LENGTH),
-    body: stream.subarray(5 + HEADER_LENGTH),
-  };
-}

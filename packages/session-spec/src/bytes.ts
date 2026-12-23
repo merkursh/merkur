@@ -61,15 +61,10 @@ export function readU64be(bytes: Uint8Array, offset: number): bigint {
 }
 
 const ENCODER = new TextEncoder();
-const STRICT_DECODER = new TextDecoder('utf-8', { fatal: true });
 
 /** `utf8(s)` and `"text"`: the bytes of a string, no terminator. */
 export function utf8(text: string): Uint8Array {
   return ENCODER.encode(text);
-}
-
-export function decodeUtf8(bytes: Uint8Array): string {
-  return STRICT_DECODER.decode(bytes);
 }
 
 /** ASCII bytes; refuses anything outside 0x00..0x7f. */
@@ -108,10 +103,6 @@ export function ctEqual(left: Uint8Array, right: Uint8Array): boolean {
   return diff === 0;
 }
 
-export function bytesEqual(left: Uint8Array, right: Uint8Array): boolean {
-  return ctEqual(left, right);
-}
-
 const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
 const REVERSE = new Int16Array(128).fill(-1);
 for (let index = 0; index < ALPHABET.length; index += 1)
@@ -141,11 +132,6 @@ export function b64(bytes: Uint8Array): string {
       ALPHABET.charAt((n >> 6) & 63);
   }
   return out;
-}
-
-/** The canonical string length for `n` bytes: `4⌊n/3⌋ + {0,2,3}[n mod 3]`. */
-export function b64Length(n: number): number {
-  return 4 * Math.floor(n / 3) + ([0, 2, 3][n % 3] ?? 0);
 }
 
 /**

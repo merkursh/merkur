@@ -145,8 +145,7 @@ function keyFailure(operation: string) {
  * only mode that mails anything: a username server has no sender to misuse.
  */
 export type AuthIdentityConfig =
-  | { readonly kind: 'username' }
-  | { readonly kind: 'email'; readonly mail: MailSender };
+  { readonly kind: 'username' } | { readonly kind: 'email'; readonly mail: MailSender };
 
 export interface AuthServiceConfig {
   readonly accessToken: AccessTokenConfig;

@@ -22,11 +22,7 @@ type Step = 'address' | 'code' | 'done';
 
 /** Why a post was refused, as the form's refusal lines name it (`data-e`). */
 export type Refusal =
-  | 'address_invalid'
-  | 'code_invalid'
-  | 'rate_limited'
-  | 'unavailable'
-  | 'failed';
+  'address_invalid' | 'code_invalid' | 'rate_limited' | 'unavailable' | 'failed';
 
 const CODE = /^\d{6}$/u;
 

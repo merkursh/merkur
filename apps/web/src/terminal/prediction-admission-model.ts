@@ -4,11 +4,7 @@
 export const PREDICTION_MODEL_BASE_READY = 1 << 0;
 
 export type LocalPredictionOp =
-  | 'printable'
-  | 'backspace'
-  | 'delete'
-  | 'cursor_left'
-  | 'cursor_right';
+  'printable' | 'backspace' | 'delete' | 'cursor_left' | 'cursor_right';
 
 export interface PredictionModelSnapshot {
   /** Terminal-worker armedness: epoch adopted, no display reset, no causal fence. */

@@ -234,9 +234,7 @@ export interface DaemonControlSessionCancelInput {
 }
 
 export type DaemonControlRegistrationError =
-  | RedisError
-  | InfrastructureError
-  | DaemonControlDeliveryError;
+  RedisError | InfrastructureError | DaemonControlDeliveryError;
 
 /**
  * What the socket layer keeps per connection after registration.
@@ -580,12 +578,7 @@ interface BrokerTraceContext {
 }
 
 type BrokerCommandOutcome =
-  | 'accepted'
-  | 'rejected'
-  | 'unavailable'
-  | 'stale'
-  | 'timeout'
-  | 'backpressure';
+  'accepted' | 'rejected' | 'unavailable' | 'stale' | 'timeout' | 'backpressure';
 
 interface BrokerCommandResult {
   readonly type: 'command_result';

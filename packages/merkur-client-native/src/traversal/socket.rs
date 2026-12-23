@@ -1439,7 +1439,7 @@ mod tests {
 
     #[tokio::test]
     async fn shared_socket_preserves_per_dial_pins_and_losing_carrier_isolation() {
-        drop(rustls::crypto::ring::default_provider().install_default());
+        drop(wtransport::tls::crypto_provider().install_default());
         let (mut first, mut second) = (peer(), peer());
         let (first_addr, second_addr) = (
             first.endpoint.local_addr().unwrap(),
@@ -1531,7 +1531,7 @@ mod tests {
     #[tokio::test]
     async fn wildcard_observer_identity_is_evidence_not_a_keepalive_destination() {
         use merkur_stun_protocol::message::{self, ResponseWriter};
-        drop(rustls::crypto::ring::default_provider().install_default());
+        drop(wtransport::tls::crypto_provider().install_default());
         let responder = tokio::net::UdpSocket::bind("0.0.0.0:0").await.unwrap();
         let bound_identity = responder.local_addr().unwrap();
         let destination = SocketAddr::new("127.0.0.1".parse().unwrap(), bound_identity.port());

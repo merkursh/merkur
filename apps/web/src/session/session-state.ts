@@ -11,13 +11,7 @@ import {
 export type LinkPath = 'direct' | 'relay' | 'unknown';
 
 export type LinkState =
-  | 'connecting'
-  | 'ready'
-  | 'reconnecting'
-  | 'dormant'
-  | 'closed'
-  | 'relay-paused'
-  | 'relay-stopped';
+  'connecting' | 'ready' | 'reconnecting' | 'dormant' | 'closed' | 'relay-paused' | 'relay-stopped';
 
 /** Connection-quality snapshot shared by transport diagnostics and the status readout. */
 export interface ConnectionQuality {

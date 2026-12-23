@@ -10,8 +10,7 @@ interface NotificationScenario {
 }
 
 type NotificationAction =
-  | readonly ['destination' | 'open' | 'reported' | 'rejected', string]
-  | readonly ['focus'];
+  readonly ['destination' | 'open' | 'reported' | 'rejected', string] | readonly ['focus'];
 
 async function clickNotification(
   scenario: NotificationScenario = {},

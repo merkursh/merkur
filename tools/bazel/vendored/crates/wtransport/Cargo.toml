@@ -23,7 +23,7 @@ optional = true
 default-features = false
 
 [dependencies.rustls]
-version = "0.23.23"
+version = "0.23.47"
 default-features = false
 
 [dependencies.rustls-native-certs]

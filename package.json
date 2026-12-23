@@ -2,7 +2,7 @@
   "name": "merkur",
   "private": true,
   "license": "AGPL-3.0-only",
-  "packageManager": "pnpm@12.22.0",
+  "packageManager": "pnpm@12.29.0",
   "scripts": {
     "setup": "bun --bun --no-env-file run scripts/dev-setup.ts",
     "setup:hooks": "bun run scripts/secret-scanning.ts install",
@@ -185,14 +185,14 @@
     "test:fuzz:instrumentation": "python3 tools/bolero/instrumentation_test.py"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.5.10",
+    "@biomejs/biome": "^2.6.11",
     "@noble/post-quantum": "catalog:",
-    "@playwright/test": "^1.65.1",
+    "@playwright/test": "^1.66.0",
     "bun-types": "1.4.5",
-    "fallow": "^3.35.0",
-    "oxc-parser": "0.159.0",
+    "fallow": "^3.58.0",
+    "oxc-parser": "0.163.0",
     "typescript": "^7.0.2",
-    "vite": "8.3.8"
+    "vite": "8.4.4"
   },
   "dependencies": {
     "effect": "catalog:"

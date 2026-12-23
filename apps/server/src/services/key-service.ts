@@ -45,12 +45,7 @@ const VAPID_PUBLIC_KEY_BYTES = 65;
  * `unreachable` is the socket, which fails every request in flight and reconnects on the next.
  */
 export type KeyServiceFailure =
-  | 'invalid'
-  | 'exhausted'
-  | 'refused'
-  | 'unavailable'
-  | 'internal'
-  | 'unreachable';
+  'invalid' | 'exhausted' | 'refused' | 'unavailable' | 'internal' | 'unreachable';
 
 export class KeyServiceError extends Data.TaggedError('KeyServiceError')<{
   readonly reason: KeyServiceFailure;

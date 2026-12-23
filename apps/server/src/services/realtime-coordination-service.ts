@@ -426,8 +426,7 @@ const REALTIME_COORDINATION_SCRIPTS = [
  * that the pub/sub carrier was lost and anything streamed on it must resync.
  */
 export type DeviceEventSignal =
-  | { readonly _tag: 'delta'; readonly frame: DeviceDeltaFrame }
-  | { readonly _tag: 'resync' };
+  { readonly _tag: 'delta'; readonly frame: DeviceDeltaFrame } | { readonly _tag: 'resync' };
 
 export type DeviceEventListener = (signal: DeviceEventSignal) => void;
 

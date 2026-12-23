@@ -14,11 +14,11 @@
     "@merkur/quicksilver": "workspace:*",
     "@merkur/shared": "workspace:*",
     "@merkur/user-agent": "workspace:*",
-    "disposable-email-domains-js": "^2.0.0",
+    "disposable-email-domains-js": "^2.9.0",
     "effect": "catalog:",
     "elysia": "catalog:",
     "exact-mirror": "catalog:",
-    "fakefilter": "^1.1.1677",
+    "fakefilter": "^1.1.1758",
     "kysely": "^0.29.5",
     "typebox": "catalog:"
   },

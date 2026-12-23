@@ -358,8 +358,7 @@ export interface DaemonControlCommandRejectedMessage {
 }
 
 export type DaemonControlCommandAckMessage =
-  | DaemonControlCommandAcceptedMessage
-  | DaemonControlCommandRejectedMessage;
+  DaemonControlCommandAcceptedMessage | DaemonControlCommandRejectedMessage;
 
 /**
  * The daemon's secret delivery key, announced after every `registered`: the
@@ -394,9 +393,7 @@ export interface DaemonControlSecretsHeldMessage {
 }
 
 export type DaemonControlDaemonMessage =
-  | DaemonControlCommandAckMessage
-  | DaemonControlSecretKeyMessage
-  | DaemonControlSecretsHeldMessage;
+  DaemonControlCommandAckMessage | DaemonControlSecretKeyMessage | DaemonControlSecretsHeldMessage;
 
 const REGISTERED_KEYS = [
   'type',

@@ -159,7 +159,7 @@ export function postComponents(context: PostContext): Record<string, Component<n
             Copy
           </button>
         </div>
-        {/* It scrolls sideways, so the keyboard has to be able to reach it. */}
+        {/* biome-ignore lint/a11y/noNoninteractiveTabindex: it scrolls sideways, so the keyboard has to be able to reach it */}
         <pre class="code-body" tabindex="0">
           {lines.map((line, index) => (
             <span class="code-line" data-marked={index + 1 === mark ? '' : undefined}>

@@ -39,10 +39,7 @@ export type TerminalStartupMilestone =
  * mode-based refusal would report through.
  */
 export type PredictionGateSuppressionReason =
-  | 'mode_uninitialized'
-  | 'no_prompt_grant'
-  | 'unsafe_mode'
-  | 'unknown_mode';
+  'mode_uninitialized' | 'no_prompt_grant' | 'unsafe_mode' | 'unknown_mode';
 
 interface DisplayPerfEvent<TKind extends DisplayPerfKind> {
   readonly kind: TKind;
@@ -191,9 +188,7 @@ interface PresentationEpochBoundaryPerfEvent {
 
 export type TerminalPresentationMeasurementPhase = 'start' | 'end';
 export type TerminalPresentationMeasurementPurpose =
-  | 'coherent-redraw'
-  | 'isolated-interactive'
-  | 'streaming';
+  'coherent-redraw' | 'isolated-interactive' | 'streaming';
 
 /**
  * Explicit profiling-harness boundary around one redraw workload. Unlike a
@@ -308,10 +303,7 @@ interface FirstDisplayGatePerfEvent {
 }
 
 export type BrowserDisplayIoStage =
-  | 'transport_ingress'
-  | 'terminal_apply'
-  | 'transport_fec_ingress'
-  | 'terminal_fec';
+  'transport_ingress' | 'terminal_apply' | 'transport_fec_ingress' | 'terminal_fec';
 
 /**
  * Exact source-level browser display I/O accounting.

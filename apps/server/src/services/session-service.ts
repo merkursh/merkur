@@ -144,9 +144,7 @@ export type SessionRequestError =
 export type SessionStunError = SessionRenewalError | DaemonControlDeliveryError;
 
 export type SessionCancellationError =
-  | RedisError
-  | SessionIssuanceStateError
-  | DaemonControlDeliveryError;
+  RedisError | SessionIssuanceStateError | DaemonControlDeliveryError;
 
 export interface SessionService {
   stun(

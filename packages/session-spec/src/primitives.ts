@@ -74,34 +74,6 @@ export function transcript(domain: string, ...fields: readonly Uint8Array[]): Ui
   return concat(...parts);
 }
 
-/** A receiver identifies a transcript of a kind by `domain || 0x00` (§1.1). */
-export function hasTranscriptPrefix(domain: string, bytes: Uint8Array): boolean {
-  const prefix = concat(ascii(domain), u8(0));
-  return bytes.length >= prefix.length && ctEqual(bytes.subarray(0, prefix.length), prefix);
-}
-
-/**
- * Parses a §1.1 transcript back into fields, refusing a wrong prefix, a wrong tag sequence,
- * a truncated or trailing field, or a field count other than `count`.
- */
-export function parseTranscript(domain: string, bytes: Uint8Array, count: number): Uint8Array[] {
-  if (!hasTranscriptPrefix(domain, bytes)) refuse('transcript prefix');
-  let offset = domain.length + 1;
-  const fields: Uint8Array[] = [];
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  while (offset < bytes.length) {
-    if (offset + 9 > bytes.length) refuse('transcript truncated');
-    if (view.getUint8(offset) !== fields.length + 1) refuse('transcript tag');
-    const length = view.getBigUint64(offset + 1, false);
-    offset += 9;
-    if (length > BigInt(bytes.length - offset)) refuse('transcript truncated');
-    fields.push(bytes.subarray(offset, offset + Number(length)));
-    offset += Number(length);
-  }
-  if (fields.length !== count) refuse('transcript field count');
-  return fields;
-}
-
 export const MSG1_TAG_GENESIS = 7n;
 export const MSG1_TAG_REBIND = 8n;
 

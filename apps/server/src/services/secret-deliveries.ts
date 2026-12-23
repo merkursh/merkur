@@ -61,9 +61,7 @@ export class SecretDeliveryUnauthorizedError extends Data.TaggedError(
 }> {}
 
 export type SecretDeliveryError =
-  | SecretBoxNotFoundError
-  | SecretDeliveryConflictError
-  | SecretDeliveryUnauthorizedError;
+  SecretBoxNotFoundError | SecretDeliveryConflictError | SecretDeliveryUnauthorizedError;
 
 /** Whether `cause`, thrown inside a write's transaction, is a delivery refusal. */
 export function isSecretDeliveryError(cause: unknown): cause is SecretDeliveryError {

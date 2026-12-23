@@ -131,8 +131,7 @@ export interface DirectNeovimObsoleteShowcmdEvidence
 }
 
 export type DirectNeovimShowcmdEvidence =
-  | DirectNeovimRenderedPresentationEvidence
-  | DirectNeovimObsoleteShowcmdEvidence;
+  DirectNeovimRenderedPresentationEvidence | DirectNeovimObsoleteShowcmdEvidence;
 
 export type DirectNeovimTransactionEvidence = DirectNeovimRenderedSegmentEvidence;
 

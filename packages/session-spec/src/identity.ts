@@ -11,7 +11,6 @@ import { SHA256, SHA512 } from './primitives';
 export const MLKEM_EK = 1568;
 export const MLKEM_DK = 3168;
 export const MLKEM_CT = 1568;
-export const MLKEM_SS = 32;
 export const MLDSA_PK = 2592;
 export const MLDSA_SIG = 4627;
 export const P256_PK = 65;

@@ -8,7 +8,7 @@ paths:
 # Dependencies
 
 `pnpm audit` in `check:audit` runs with no `--ignore` and the root `package.json` has no
-`overrides` block. It ignores only what `auditConfig.ignoreGhsas` in `pnpm-workspace.yaml`
+`overrides` block. It ignores only what `audit.ignore` in `pnpm-workspace.yaml`
 lists, each entry with the reason it cannot reach shipped code and the upstream move that
 removes it. Do not reintroduce an OpenTelemetry SDK: traces, logs and metrics all go
 through `effect/observability`, and `docs/observability.md` explains why the

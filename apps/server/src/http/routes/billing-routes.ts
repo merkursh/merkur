@@ -65,11 +65,7 @@ interface BillingRoutesOptions {
 }
 
 type BillingFailure =
-  | BillingError
-  | PaddleError
-  | InfrastructureError
-  | RateLimitedError
-  | WaitlistError;
+  BillingError | PaddleError | InfrastructureError | RateLimitedError | WaitlistError;
 
 /**
  * Maps a refused billing change to its answer. Paddle refusing the change

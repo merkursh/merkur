@@ -1,11 +1,5 @@
 export type WebTransportCandidateKind =
-  | 'srflx'
-  | 'nat_map'
-  | 'host4'
-  | 'host6'
-  | 'loopback'
-  | 'tftp'
-  | 'sip';
+  'srflx' | 'nat_map' | 'host4' | 'host6' | 'loopback' | 'tftp' | 'sip';
 
 /**
  * Whether dialing a candidate leaves the local network, as the daemon's
@@ -34,10 +28,7 @@ export type WebTransportNatType = 'endpoint_independent' | 'endpoint_dependent' 
  * API exposes that port before the dial. It never suppresses a candidate.
  */
 export type WebTransportNatFiltering =
-  | 'endpoint_independent'
-  | 'port_independent'
-  | 'port_dependent'
-  | 'unknown';
+  'endpoint_independent' | 'port_independent' | 'port_dependent' | 'unknown';
 
 export interface SignalingWebTransportNatSignature {
   readonly publicIp: string | null;
@@ -54,12 +45,7 @@ export interface SignalingWebTransportNatSignature {
  * an unbounded-cardinality surface fed by untrusted client input.
  */
 export type WebTransportErrorClass =
-  | 'tls_mismatch'
-  | 'ice_failed'
-  | 'timeout'
-  | 'refused'
-  | 'closed_during_connect'
-  | 'other';
+  'tls_mismatch' | 'ice_failed' | 'timeout' | 'refused' | 'closed_during_connect' | 'other';
 
 /**
  * What became of one offered candidate in one upgrade attempt.
@@ -94,12 +80,7 @@ export type WebTransportCandidateDisposition =
 
 /** Leg of the authenticated direct-upgrade handshake that failed. */
 export type WebTransportAdmissionStage =
-  | 'channels'
-  | 'init_write'
-  | 'challenge'
-  | 'proof_sign'
-  | 'proof_write'
-  | 'ack';
+  'channels' | 'init_write' | 'challenge' | 'proof_sign' | 'proof_write' | 'ack';
 
 /** How that leg failed. */
 export type WebTransportAdmissionReason = 'timeout' | 'invalid' | 'closed' | 'crypto';
@@ -206,5 +187,4 @@ export interface SignalingWebTransportPunchMessage {
 }
 
 export type SignalingInboundMessage =
-  | SignalingWebTransportManifestMessage
-  | SignalingWebTransportPunchMessage;
+  SignalingWebTransportManifestMessage | SignalingWebTransportPunchMessage;

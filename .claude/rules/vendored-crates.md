@@ -35,7 +35,10 @@ transport patches are deliberately not workspace members; read it before moving 
   0.5-RTT), exposes exact batch datagram capacity, performs atomic
   non-dropping datagram admission, and receives by pulling datagrams from Quinn
   (`receive_datagrams` fills the `DatagramBatch`'s existing slots; `receive_datagram`
-  supplies one slot), with no worker channel. Together with `quinn-patch` it carries shared
+  supplies one slot), with no worker channel. `tls::crypto_provider` is the provider of every
+  endpoint and of each process's other TLS clients, and offers X25519 and P-256 only: rustls
+  ranks P-384 first, and a browser sends no share for it, so listing it costs every connection
+  a HelloRetryRequest round trip. Together with `quinn-patch` it carries shared
   ciphertext plus a carrier-local prefix to packetization without an envelope copy. Under
   `cfg(merkur_sim)`, which only the simulator's generated workspace sets (`tools/sim`),
   `Endpoint::client` and `::server` take their socket, runtime and packet-number seed from

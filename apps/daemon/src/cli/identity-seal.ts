@@ -27,8 +27,7 @@ const IDENTITY_SEAL_OUTPUT_MAX_BYTES = 32 * 1024;
 
 /** What a call hands the command on stdin: the seal, or the seal and a delivery to open. */
 type IdentitySealRequest =
-  | DaemonIdentitySeal
-  | { readonly seal: DaemonIdentitySeal; readonly sealed: string };
+  DaemonIdentitySeal | { readonly seal: DaemonIdentitySeal; readonly sealed: string };
 
 function runIdentitySeal(
   args: string[],

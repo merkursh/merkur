@@ -17,13 +17,7 @@ import type { DataplanePathStats, DataplaneTransportStats } from './dataplane-cl
 const DEFAULT_HEALTH_LOG_INTERVAL = '30 seconds';
 
 export type DaemonControlHealthState =
-  | 'starting'
-  | 'connecting'
-  | 'registering'
-  | 'registered'
-  | 'backoff'
-  | 'superseded'
-  | 'updating';
+  'starting' | 'connecting' | 'registering' | 'registered' | 'backoff' | 'superseded' | 'updating';
 
 export type DaemonDataplaneHealthState = 'starting' | 'ready' | 'down' | 'fatal';
 

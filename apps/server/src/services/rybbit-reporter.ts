@@ -28,11 +28,7 @@ const REQUEST_TIMEOUT: Duration.Input = '5 seconds';
 const MAX_USER_AGENT_LENGTH = 512;
 
 export type FunnelEvent =
-  | 'signup'
-  | 'checkout_started'
-  | 'purchase'
-  | 'machine_linked'
-  | 'box_ready';
+  'signup' | 'checkout_started' | 'purchase' | 'machine_linked' | 'box_ready';
 
 /** The request a step arrived with: the person's address and user agent, as sent. */
 export interface Visitor {

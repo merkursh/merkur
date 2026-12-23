@@ -55,9 +55,7 @@
   "unused_server_actions": [],
   "unused_load_data_keys": [],
   "unresolved_imports": [
-    "unresolved-import:apps/web/public/legal/privacy.html:/legal/legal.css",
     "unresolved-import:apps/web/public/legal/privacy.html:/legal/orb.js",
-    "unresolved-import:apps/web/public/legal/terms.html:/legal/legal.css",
     "unresolved-import:apps/web/public/legal/terms.html:/legal/orb.js"
   ],
   "unlisted_dependencies": [

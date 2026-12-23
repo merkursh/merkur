@@ -8,8 +8,8 @@
     ".": "./src/index.ts"
   },
   "devDependencies": {
-    "@playwright/test": "1.65.1",
-    "fake-indexeddb": "6.2.8"
+    "@playwright/test": "1.66.0",
+    "fake-indexeddb": "6.2.9"
   },
   "scripts": {
     "build": "bun build src/index.ts --outdir dist --target browser --format esm"

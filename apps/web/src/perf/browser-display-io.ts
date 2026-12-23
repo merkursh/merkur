@@ -16,10 +16,7 @@ export const BROWSER_DISPLAY_IO_SCOPE =
 
 /** Exact carrier and lane that owned an inbound display plaintext callback. */
 export type BrowserDisplayIngressRoute =
-  | 'direct-datagram'
-  | 'direct-reliable'
-  | 'relay-datagram'
-  | 'relay-reliable';
+  'direct-datagram' | 'direct-reliable' | 'relay-datagram' | 'relay-reliable';
 
 /**
  * Translate the two callback-owned scalars into the closed telemetry label.

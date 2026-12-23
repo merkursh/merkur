@@ -28,7 +28,6 @@ bytes = { version = "1" }
 tokio = { version = "1", features = ["io-util","macros","net","rt","sync","time"] }
 tracing = { version = "0.1" }
 reqwest = { version = "0.13", "default-features" = false, features = ["rustls-no-provider","json"] }
-rustls = { version = "0.23.46", "default-features" = false, features = ["ring"] }
 opaque-ke = { version = "4.0", features = ["argon2"] }
 argon2 = { version = "0.5", features = ["zeroize"] }
 generic-array = { version = "0.14" }

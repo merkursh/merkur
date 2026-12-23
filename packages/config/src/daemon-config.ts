@@ -112,10 +112,6 @@ export class DaemonEnvironmentService extends Context.Service<
   DaemonEnvironment
 >()('DaemonEnvironment') {}
 
-export class DaemonConfigService extends Context.Service<DaemonConfigService, DaemonConfig>()(
-  'DaemonConfig',
-) {}
-
 export const DaemonEnvironmentLive = Layer.effect(
   DaemonEnvironmentService,
   Effect.gen(function* () {
@@ -142,14 +138,6 @@ export const DaemonEnvironmentLive = Layer.effect(
       publicWebtransportEndpoint,
       portsSocket,
     } satisfies DaemonEnvironment;
-  }),
-);
-
-export const DaemonConfigLive = Layer.effect(
-  DaemonConfigService,
-  Effect.gen(function* () {
-    const env = yield* DaemonEnvironmentService;
-    return yield* requireDaemonConfigFromPath(env.configPath);
   }),
 );
 

@@ -47,10 +47,6 @@ serde_json = "1"
 # enables RequestBuilder::json(). default-features=false drops native-tls/http2/
 # charset/system-proxy we do not need for a plain JSON POST over TLS.
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json"] }
-# Direct dep only so register.rs can install ring's CryptoProvider for the
-# provider-less reqwest backend above. Already in Cargo.lock (pulled transitively
-# by wtransport), so this adds no new crates — just a nameable path.
-rustls = { version = "0.23.46", default-features = false, features = ["ring"] }
 # OTLP export to Axiom. Exact versions are belt-and-braces: the image is built
 # from the workspace with `--locked`, so the lock already pins these, but an
 # exact requirement makes an unreviewed bump a resolution error rather than a

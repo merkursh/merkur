@@ -95,8 +95,7 @@ export async function waitForMirrorBaseline(page: Page, timeoutMs: number): Prom
 }
 
 type MirrorCondition =
-  | { readonly kind: 'baseline' }
-  | { readonly kind: 'line' | 'text'; readonly marker: string };
+  { readonly kind: 'baseline' } | { readonly kind: 'line' | 'text'; readonly marker: string };
 
 async function waitForTerminalMirror(
   page: Page,

@@ -1011,8 +1011,8 @@
         }
       ],
       "followed": {
-        "sha256": "ba66d6d6fc96a89a2927c87ffe2a940f83f9418eea7e013efd8b5476cf7820aa",
-        "basis": "Refactor only: identity_cli's open-secrets arm moves into its own function and secret-profiles' seal-and-write tail into writeProfilesAndIndex, with the same inputs, order and checks; the modelled delivery protocol is unchanged"
+        "sha256": "12697f6bfc8ac5b24433ef2e100d95e673c8719842d0b6eaccd192ff6c23e272",
+        "basis": "Biome 2.6.11 reflowed one union type in identity-seal.ts; its members and every other followed file are unchanged"
       }
     }
   }

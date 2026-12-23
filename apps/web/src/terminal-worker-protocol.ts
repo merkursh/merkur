@@ -43,11 +43,7 @@ export type PerfGridConvergenceFailureReason = 'not-ready' | 'mismatch' | 'super
 
 /** What the last daemon observation compared as before the probe finished. */
 export type PerfGridConvergenceLastComparison =
-  | 'await-display'
-  | 'generation'
-  | 'dimensions'
-  | 'sequence'
-  | 'repair';
+  'await-display' | 'generation' | 'dimensions' | 'sequence' | 'repair';
 
 export interface PerfGridConvergenceResult {
   readonly observationEpoch: number;

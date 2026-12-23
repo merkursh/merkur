@@ -604,10 +604,24 @@ pub fn build_native_cert_store() -> RootCertStore {
     root_store
 }
 
-fn default_crypto_provider() -> rustls::crypto::CryptoProvider {
+/// The crypto provider of every endpoint here, and of every other TLS client in its process.
+///
+/// With ring it offers no P-384. rustls ranks P-384 above X25519, and a server asks for the
+/// best-ranked group both sides list even when the client sent a share for another. A browser
+/// lists P-384 and sends X25519, so each connection would spend a round trip on a
+/// HelloRetryRequest.
+pub fn crypto_provider() -> rustls::crypto::CryptoProvider {
     #[cfg(feature = "ring")]
     {
-        rustls::crypto::ring::default_provider()
+        use rustls::crypto::ring;
+
+        // Deprecated for having no post-quantum group; the session inside carries ML-KEM.
+        #[expect(deprecated)]
+        let provider = ring::default_provider();
+        rustls::crypto::CryptoProvider {
+            kx_groups: vec![ring::kx_group::X25519, ring::kx_group::SECP256R1],
+            ..provider
+        }
     }
 
     #[cfg(not(feature = "ring"))]
@@ -633,7 +647,7 @@ pub mod server {
     ///
     /// - `identity`: A reference to the identity containing the certificate chain and private key.
     pub fn build_default_tls_config(identity: Identity) -> TlsServerConfig {
-        let provider = Arc::new(default_crypto_provider());
+        let provider = Arc::new(crypto_provider());
 
         let certificates = identity
             .certificate_chain
@@ -692,7 +706,7 @@ pub mod client {
         root_store: Arc<RootCertStore>,
         custom_verifier: Option<Arc<dyn ServerCertVerifier>>,
     ) -> TlsClientConfig {
-        let provider = Arc::new(default_crypto_provider());
+        let provider = Arc::new(crypto_provider());
 
         let mut config = TlsClientConfig::builder_with_provider(provider)
             .with_protocol_versions(&[&rustls::version::TLS13])
@@ -729,7 +743,7 @@ pub mod client {
         /// Creates a new instance of `NoServerVerification`.
         pub fn new() -> NoServerVerification {
             NoServerVerification {
-                supported_algorithms: default_crypto_provider().signature_verification_algorithms,
+                supported_algorithms: crypto_provider().signature_verification_algorithms,
             }
         }
     }
@@ -808,7 +822,7 @@ pub mod client {
 
             Self {
                 hashes: BTreeSet::from_iter(hashes),
-                supported_algorithms: default_crypto_provider().signature_verification_algorithms,
+                supported_algorithms: crypto_provider().signature_verification_algorithms,
             }
         }
 
@@ -1308,6 +1322,51 @@ mod utils {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A browser lists P-384 among its groups and sends a share only for X25519.
+    #[cfg(all(feature = "ring", feature = "self-signed"))]
+    #[test]
+    fn a_browser_key_share_is_accepted_without_a_retry() {
+        use rustls::crypto::ring::kx_group;
+        use rustls::crypto::CryptoProvider;
+        use rustls::quic;
+
+        let provider = CryptoProvider {
+            kx_groups: vec![
+                kx_group::X25519,
+                kx_group::SECP256R1,
+                kx_group::SECP384R1,
+            ],
+            ..crypto_provider()
+        };
+        let mut browser = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(client::NoServerVerification::new()))
+            .with_no_client_auth();
+        browser.alpn_protocols = vec![WEBTRANSPORT_ALPN.to_vec()];
+        let server =
+            server::build_default_tls_config(Identity::self_signed(["localhost"]).unwrap());
+
+        let mut browser = quic::ClientConnection::new(
+            Arc::new(browser),
+            quic::Version::V1,
+            "localhost".try_into().unwrap(),
+            Vec::new(),
+        )
+        .unwrap();
+        let mut server =
+            quic::ServerConnection::new(Arc::new(server), quic::Version::V1, Vec::new()).unwrap();
+
+        let mut hello = Vec::new();
+        assert!(browser.write_hs(&mut hello).is_none());
+        server
+            .read_hs_in_space(&hello, quic::Space::Initial)
+            .unwrap();
+
+        assert_eq!(server.handshake_kind(), Some(rustls::HandshakeKind::Full));
+    }
 
     #[test]
     fn invalid_certificate() {

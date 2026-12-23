@@ -14,8 +14,7 @@ import type {
 } from './voice-model-protocol';
 
 type ModelInstallResult =
-  | { readonly ok: true }
-  | { readonly ok: false; readonly reason: ModelFailure | 'stopped' };
+  { readonly ok: true } | { readonly ok: false; readonly reason: ModelFailure | 'stopped' };
 
 /** `stopped`, when it resolves, asks the worker to end an install. */
 function run(

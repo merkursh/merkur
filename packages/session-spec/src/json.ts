@@ -105,8 +105,6 @@ export function parseStrictJson(text: string): JsonValue {
   return result;
 }
 
-export const MAX_SAFE = Number.MAX_SAFE_INTEGER;
-
 /** A non-negative JSON integer with no fraction or exponent, `≤ 2^53 − 1`. */
 export function jsonInteger(value: JsonValue | undefined): number {
   if (value?.kind !== 'number' || !/^(?:0|[1-9][0-9]*)$/.test(value.raw)) refuse('json integer');

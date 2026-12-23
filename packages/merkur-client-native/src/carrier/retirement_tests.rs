@@ -6,7 +6,7 @@ async fn connections() -> (
     Connection,
     Connection,
 ) {
-    rustls::crypto::ring::default_provider()
+    wtransport::tls::crypto_provider()
         .install_default()
         .unwrap_or_default();
     let identity = wtransport::Identity::self_signed(["localhost"]).unwrap();

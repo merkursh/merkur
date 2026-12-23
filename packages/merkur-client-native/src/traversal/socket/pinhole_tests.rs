@@ -95,7 +95,7 @@ pub(crate) struct OwnedPinhole {
 }
 
 pub(crate) async fn owned_pinhole(actions: &'static [(&'static str, bool)]) -> OwnedPinhole {
-    drop(rustls::crypto::ring::default_provider().install_default());
+    drop(wtransport::tls::crypto_provider().install_default());
     let mut owner = super::super::Owner::new();
     let binding =
         Arc::new(create(1, 6, owner.budget.clone().try_acquire_owned().unwrap()).unwrap());
