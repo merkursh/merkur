@@ -553,12 +553,13 @@ evidence() {
   for role in daemon client; do
     namespace="merkur-natlab-$role-cpe"
     if [[ $role == client && $(cat "$STATE/case") == lan ]]; then namespace=$DAEMON_CPE; fi
-    ip netns exec "$namespace" conntrack -L -p udp -o extended > "$output/$role-conntrack.txt" 2>&1
+    # conntrack's summary goes to stderr: in the same file it lands inside a tuple's line.
+    ip netns exec "$namespace" conntrack -L -p udp -o extended > "$output/$role-conntrack.txt"
     ip netns exec "$namespace" nft -j list ruleset > "$output/$role-nft.json"
   done
   cp -a "$STATE/." "$output/topology/"
   if ip netns list | grep -Eq "^$OUTER( |$)"; then
-    ip netns exec "$OUTER" conntrack -L -p udp -o extended > "$output/outer-conntrack.txt" 2>&1
+    ip netns exec "$OUTER" conntrack -L -p udp -o extended > "$output/outer-conntrack.txt"
     ip netns exec "$OUTER" nft -j list ruleset > "$output/outer-nft.json"
   fi
 }

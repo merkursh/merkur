@@ -1546,12 +1546,14 @@ def verify_gateway_reboot(lifecycle: dict[str, Any], quic: list[Packet], case: s
         require(item.get("rule") in rules, "gateway lease metadata names a rule absent from its kernel snapshot")
     controls = gateway_pcp4(packets, local["privateAddress"], (f"10.20.{number}.1", 5351),
                             local["privatePort"], public_ip)
+    # The client answers the announcement, so its grant carries the announced epoch or a later one.
+    # `current` is a separate probe, which may read the next second.
     old_nonces = {control["identity"] for control in controls if control["receivedAtNs"] < started
                   and control["externalPort"] == prior["externalPort"]}
     require(bool(old_nonces), "gateway reboot has no actual initial PCP grant nonce")
     require(any(control["sentAtNs"] >= started and control["identity"] not in old_nonces
                 and control["externalPort"] == successor["externalPort"]
-                and control["epoch"] >= current for control in controls),
+                and control["epoch"] >= epoch for control in controls),
             "gateway reboot has no fresh same-binding PCP nonce/grant after its wire epoch reset")
     pairs = {oriented_pair(packet, case) for packet in quic}
     initial_used = False

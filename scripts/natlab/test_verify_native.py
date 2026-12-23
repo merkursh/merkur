@@ -1239,6 +1239,35 @@ class NativeEvidence(unittest.TestCase):
                         for packet in quic_packets]
         VERIFY.verify_gateway_reboot(lifecycle, quic_packets, "client-lease-pcp", self.root, trips, delayed)
 
+    def _set_grant_epoch(self, packets, epoch):
+        changed = []
+        for packet in packets:
+            wire = bytearray(packet.payload)
+            if wire[:2] == b"\x02\x81" and packet.timestamp_ns > 100_005_500_000:
+                struct.pack_into("!I", wire, 8, epoch)
+            changed.append(VERIFY.Packet(packet.timestamp_ns, packet.source, packet.destination, bytes(wire)))
+        return changed
+
+    def test_gateway_reboot_accepts_a_grant_from_the_second_before_the_epoch_probe(self):
+        lifecycle, quic_packets, packets, trips = self._gateway_reboot()
+        lifecycle["gatewayReboot"]["currentEpoch"] = 1
+        path = self.root / "topology" / "reacquired-client-lease.json"
+        record = json.loads(path.read_text())
+        record["currentEpoch"] = 1
+        path.write_text(json.dumps(record))
+        VERIFY.verify_gateway_reboot(lifecycle, quic_packets, "client-lease-pcp", self.root, trips,
+                                     self._set_grant_epoch(packets, 0))
+
+    def test_gateway_reboot_rejects_a_grant_older_than_the_announced_epoch(self):
+        lifecycle, quic_packets, packets, trips = self._gateway_reboot()
+        path = self.root / "topology" / "gateway-announcement.json"
+        notice = json.loads(path.read_text())
+        notice.update(epoch=2, packet=(b"\0\x80\0\0" + struct.pack("!I", 2) + bytes(4)).hex())
+        path.write_text(json.dumps(notice))
+        with self.assertRaisesRegex(VERIFY.VerificationError, "fresh same-binding PCP nonce"):
+            VERIFY.verify_gateway_reboot(lifecycle, quic_packets, "client-lease-pcp", self.root, trips,
+                                         self._set_grant_epoch(packets, 1))
+
     def test_gateway_reboot_cannot_reacquire_a_different_private_socket(self):
         lifecycle, quic_packets, packets, trips = self._gateway_reboot()
         path = self.root / "topology" / "reacquired-client-lease.json"
