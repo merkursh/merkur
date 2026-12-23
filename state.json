@@ -7475,6 +7475,15 @@
             "verify-linux-arm64": "0147940cae58b36b00531dc2279cfcceb5f7810adf84211a5cbcd65febc96dbb87b7b870baa015ba1f902702680a8d95032c35f2c5e98c6d93bd1dc92102b7de",
             "verify-linux-x64": "6183f16ddfab40ccd5fbcf18902fb9764536fe915848d4501da503fc92768bb0c5f9f16788939e8bf1a4b8dab91d6a033bc40789600234624f6f57b8ef5b3bd5"
           }
+        },
+        {
+          "phase": "retained",
+          "targetIdentities": {
+            "merkur-edge": "5db02f14ca8c7e5b01b40417d7b200cb29e79b562db4fc7f491715b66b5a75492a656f6df6708456508079226e07783c47f65fe5f7b3540752028d616595778e",
+            "merkur-stun": "ad6763845650f696e850da6b5c538b97837238188085dde59f8615e37a73232b35ddf7e0c42a999812dabf6bcf6dcdefe125d03e784fe31aafd4c760a3b7c941",
+            "merkur-keyd": "072267059fff9dccdad0687ed43418abdac3dc0fc95e24fe8e8d8b42dc14d294b2bd9f8e7c78d21121e10c5e732498e4d3cab0cb852f2db378df292bcaf0ae55",
+            "server": "e03fd339d0de9148819b35ef237ff623213a5913699dfe14d3851fcd88df94a14954e1893d551a17a4dbe5995070aa6f35a2a428e7dc3f526b899d02527bf751"
+          }
         }
       ],
       "configuration": {
