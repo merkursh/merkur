@@ -96,7 +96,10 @@ repository cache: `--config=ci` fetches every archive through BuildBuddy's Remot
 (`--experimental_remote_downloader`), which serves a checksum it has fetched once from its own
 store, so an outage at GitHub or another release host reaches no job; a fork's pull request,
 which has no key, downloads from the sources. Either way each archive is held to its pinned
-checksum. BuildBuddy evicts an entry nothing has read for about two days, so Extended CI's
+checksum. A runner also keeps no repository contents cache (`--repo_contents_cache=`): it unpacks a
+toolchain under a randomly named directory, and the Emscripten system libraries a runner builds
+record the compiler's path in their LTO bitcode, so whisper-wasm's keys would differ on every
+runner. BuildBuddy evicts an entry nothing has read for about two days, so Extended CI's
 nightly run repeats CI's unit tests and artifacts on `main`, as cache hits that renew every entry
 a push reads (`docs/ci.md`).
 `--jobs=32` keeps remote lookups in flight beside the local work the runner's CPUs bound, and a
