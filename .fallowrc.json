@@ -44,11 +44,7 @@
   "ignorePatterns": ["tools/codeql/*/test/**", "target/**"],
   "includeEntryExports": true,
   "publicPackages": ["@merkur/keyboard"],
-  "ignoreDependencies": [
-    "bench-web-input-v8:keybinds",
-    "@babel/core",
-    "@solidjs/babel-plugin"
-  ],
+  "ignoreDependencies": ["bench-web-input-v8:keybinds", "@babel/core", "@solidjs/babel-plugin"],
   "ignoreBinaries": [
     "bazel",
     "codegraph",
