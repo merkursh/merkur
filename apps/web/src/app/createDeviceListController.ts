@@ -119,6 +119,10 @@ export function createDeviceListController(
   const deviceListAttempts = useAtomValue(() => deviceEventsAttemptsAtom);
   // Mount rather than read: the loop is an atom whose value nothing renders.
   useAtomMount(() => deviceEventsAtom);
+  // Registered before the subscriptions below, so it runs once they are closed: ending the
+  // stream sets the atoms they watch, and Solid refuses a write to state while its owner goes.
+  onCleanup(endStream);
+
   // A rotated credential belongs to the whole app, not just the device list.
   onCleanup(
     registry.subscribe(deviceEventsRotatedTokenAtom, (next) => {
@@ -275,10 +279,16 @@ export function createDeviceListController(
     }
   }
 
-  function stop(): void {
+  function endStream(): void {
     startGeneration = nextGeneration(startGeneration);
-    pauseLinkRefresh();
+    linkAccessToken = null;
+    linkRefresh.stop();
     stopDeviceEvents(registry);
+  }
+
+  function stop(): void {
+    endStream();
+    pauseLinkRefresh();
     // A save can be pending before the stream states consent, so stopping must
     // notify the owner even when the atom was already unknown.
     options.onAccountTelemetryChanged(undefined);
@@ -290,8 +300,6 @@ export function createDeviceListController(
     publishLinkCommand('');
     setLinkCommandStatus('loading');
   }
-
-  onCleanup(stop);
 
   function clearDevices(): void {
     pauseLinkRefresh();

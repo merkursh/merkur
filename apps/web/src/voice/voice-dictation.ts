@@ -135,8 +135,12 @@ export function createDictation(
   let latchOnStart = false;
   let transcript: LiveTranscript | null = null;
   const transcriptListeners = new Set<() => void>();
+  let destroyed = false;
 
   function update(next: Partial<DictationView>): void {
+    // Destroying the controller ends its utterance, which reports a phase. The view it would
+    // change goes with the same owner, and Solid refuses a write to that from its cleanup.
+    if (destroyed) return;
     view = { ...view, ...next };
     onView(view);
   }
@@ -267,6 +271,7 @@ export function createDictation(
     },
 
     destroy() {
+      destroyed = true;
       forgetPress();
       controller.destroy();
       transcriptListeners.clear();

@@ -42,7 +42,9 @@ function harness(initial: VoicePhase = 'idle') {
       set('idle');
     },
     level: () => 0,
-    destroy() {},
+    destroy() {
+      set('idle');
+    },
   };
 
   function set(next: VoicePhase): void {
@@ -65,6 +67,7 @@ function harness(initial: VoicePhase = 'idle') {
     calls,
     out,
     view: () => dictation.view(),
+    views,
     set,
     /** The controller inserts, already clean, then rests. */
     final(text: string, mode: DictationMode = 'prose') {
@@ -76,6 +79,15 @@ function harness(initial: VoicePhase = 'idle') {
 }
 
 describe('dictation gesture', () => {
+  test('destroyed mid-recording, it reports no view to an owner that is going', () => {
+    const h = harness();
+    h.dictation.press(FINGER);
+    h.set('listening');
+    const reported = h.views.length;
+    h.dictation.destroy();
+    expect(h.views).toHaveLength(reported);
+  });
+
   test('hold to talk: the press records, the lift over the key inserts', () => {
     const h = harness();
     h.dictation.press(FINGER);

@@ -42,13 +42,18 @@ export function createTelemetryConsentController(options: {
     options.applyEnabled(next);
   }
 
-  function reset(): void {
+  /** Lets go of the choice in flight and stops reporting. */
+  function abandon(): void {
     const previous = request;
     request = null;
     previous?.abort();
+    apply(false);
+  }
+
+  function reset(): void {
+    abandon();
     setFailed(false);
     setConsent('unknown');
-    apply(false);
   }
 
   function receive(value: boolean | null | undefined): void {
@@ -88,7 +93,8 @@ export function createTelemetryConsentController(options: {
     return save(token, next, current);
   }
 
-  onCleanup(reset);
+  // The state goes with its owner, and Solid refuses a write to it from here.
+  onCleanup(abandon);
   return {
     consent,
     pending,
