@@ -7545,7 +7545,7 @@
       "run": "manual-20261223-v01133",
       "attempt": 1,
       "sequence": 201,
-      "phase": "reserved",
+      "phase": "signing",
       "events": [
         {
           "phase": "reserved",
@@ -7553,6 +7553,10 @@
             "manual": true,
             "reason": "Owner requested a workstation release without waiting for tests: CI was not awaited for this commit"
           }
+        },
+        {
+          "phase": "signing",
+          "evidence": {}
         }
       ],
       "configuration": {
