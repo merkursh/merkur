@@ -17,6 +17,8 @@ concurrency:
 jobs:
   artifacts:
     uses: ./.github/workflows/ci-artifacts.yml
+    with:
+      wasm-packages: wasm-packages-ci
     secrets: inherit
   # Every unit test and static gate (`ci-test.yml`), on Linux and on macOS's two halves. They are
   # two calls because a call ends with its last job, and `Linux required` waits for no macOS one.
@@ -118,9 +120,9 @@ jobs:
           buildbuddy-api-key: ${{ secrets.BUILDBUDDY_API_KEY }}
           buildbuddy-read-api-key: ${{ secrets.BUILDBUDDY_READ_API_KEY }}
           browser: 'true'
-      # Cache hits: the artifacts job built both. The harnesses sync the native programs again
-      # themselves, as Bazel's no-op.
-      - run: bun run build:wasm && bun run build:native
+      - uses: ./.github/actions/browser-artifacts
+        with:
+          wasm-packages: wasm-packages-ci
       - if: matrix.suite == 'auth'
         run: bun run test:dragonfly
       # The plaintext gate decrypts the browser's QUIC with tshark. Ubuntu's AppArmor profile for
@@ -168,9 +170,9 @@ jobs:
           buildbuddy-api-key: ${{ secrets.BUILDBUDDY_API_KEY }}
           buildbuddy-read-api-key: ${{ secrets.BUILDBUDDY_READ_API_KEY }}
           browser: 'true'
-      # Cache hits: the artifacts job built both. The harnesses sync the native programs again
-      # themselves, as Bazel's no-op.
-      - run: bun run build:wasm && bun run build:native
+      - uses: ./.github/actions/browser-artifacts
+        with:
+          wasm-packages: wasm-packages-ci
       - name: Functional transport shard
         env:
           SHARD: ${{ matrix.shard }}/6

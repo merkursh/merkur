@@ -1,0 +1,17 @@
+name: Install what the browser suites run
+description: The WebAssembly packages this run's artifacts job built, the voice models and the native programs
+inputs:
+  wasm-packages:
+    description: The artifact the run's artifacts job uploaded the packages as
+    required: true
+runs:
+  using: composite
+  steps:
+    # Taken as files: asking Bazel for them loads and analyses every compiler they are built with,
+    # which takes a minute even when each action is a cache hit.
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+      with:
+        name: ${{ inputs.wasm-packages }}
+    # The harnesses sync the native programs again themselves, as Bazel's no-op.
+    - shell: bash
+      run: bazel run --config=remote-cache //tools/bazel/wasm:models && bun run build:native

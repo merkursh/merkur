@@ -62,19 +62,30 @@ alias(
     }),
 )
 
-# `bazel run //tools/bazel/wasm:sync` puts every package where the checkout imports it, and voice
-# input's pinned models where the web build reads them (`apps/web/vite.config.ts`).
+# Voice input's pinned models, where the web build reads them (`apps/web/vite.config.ts`).
+_MODELS = {
+    "@voice_model_large//file": "packages/whisper-wasm/models",
+    "@voice_model_medium//file": "packages/whisper-wasm/models",
+    "@voice_model_small//file": "packages/whisper-wasm/models",
+    "@voice_vad_model//file": "packages/whisper-wasm/models",
+}
+
+# `bazel run //tools/bazel/wasm:sync` puts every package where the checkout imports it, and the
+# models.
 checkout_sync(
     name = "sync",
-    sources = {
-        "@voice_model_large//file": "packages/whisper-wasm/models",
-        "@voice_model_medium//file": "packages/whisper-wasm/models",
-        "@voice_model_small//file": "packages/whisper-wasm/models",
-        "@voice_vad_model//file": "packages/whisper-wasm/models",
+    sources = _MODELS | {
         "//tools/bazel/wasm/e2e-wasm:pkg": "packages/e2e-wasm/pkg",
         "//tools/bazel/wasm/graphics-codec-probe:pkg": "packages/graphics-codec-probe/pkg",
         "//tools/bazel/wasm/graphics-wasm:pkg": "packages/graphics-wasm/pkg",
         "//tools/bazel/wasm/term-wasm:pkg": "packages/term-wasm/pkg apps/web/src/term-wasm/pkg",
         "//tools/bazel/wasm/whisper-wasm:pkg": "packages/whisper-wasm/pkg",
     },
+)
+
+# The models alone, which need no compiler: CI's browser jobs take the packages from the job that
+# built them (`.github/workflows/ci-artifacts.yml`).
+checkout_sync(
+    name = "models",
+    sources = _MODELS,
 )

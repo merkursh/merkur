@@ -1,8 +1,8 @@
 name: Build CI artifacts
 # The WebAssembly packages and the native programs the browser suites run, built once into the
-# remote cache with the commands every consumer runs (`bun run build:wasm`, the harnesses'
-# `bun run build:native`), so each consuming job's own build, and a workstation's on the same
-# platform, is a cache hit.
+# remote cache, so a workstation's build on the same platform (`bun run build:wasm`,
+# `bun run build:native`) is a cache hit. The run's browser jobs take the Linux packages as an
+# artifact and the native programs from the cache (`.github/actions/browser-artifacts`).
 on:
   workflow_call:
     inputs:
@@ -10,6 +10,10 @@ on:
         description: The runner image whose platform the artifacts are built for
         type: string
         default: ubuntu-26.04
+      wasm-packages:
+        description: The artifact to upload the WebAssembly packages as, one name per caller since a release calls two in one run; none when empty
+        type: string
+        default: ''
     secrets:
       BUILDBUDDY_API_KEY:
         required: false
@@ -29,5 +33,16 @@ jobs:
         with:
           buildbuddy-api-key: ${{ secrets.BUILDBUDDY_API_KEY }}
           buildbuddy-read-api-key: ${{ secrets.BUILDBUDDY_READ_API_KEY }}
-      - run: bazel build //tools/bazel/wasm:sync
+      - run: bazel run //tools/bazel/wasm:sync
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.wasm-packages != ''
+        with:
+          name: ${{ inputs.wasm-packages }}
+          overwrite: true
+          if-no-files-found: error
+          # Paths in the artifact start at the checkout, the deepest directory all of these share.
+          path: |
+            apps/web/src/term-wasm/pkg/
+            packages/*/pkg/
+          retention-days: 7
       - run: bazel build //tools/bazel/native:sync
