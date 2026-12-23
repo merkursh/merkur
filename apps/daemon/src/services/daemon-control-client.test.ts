@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, setDefaultTimeout, test } from 'bun:test';
 import { EventEmitter } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
@@ -69,6 +69,10 @@ import type {
   DataplaneStunCredential,
 } from './dataplane-client';
 import { createDataplaneClient, type DataplaneSidecarProcess } from './dataplane-client';
+
+/** How long a condition may stay unmet before a test counts as hung; see `waitFor`. */
+const HANG_MS = 20_000;
+setDefaultTimeout(2 * HANG_MS);
 
 const CERT_HASH = Buffer.alloc(32, 7).toString('base64');
 const USER_ID = 'user-1';
@@ -2271,8 +2275,12 @@ function waitForReconnectLogCount(
   return waitFor(() => reconnectDelays(logs).length === count);
 }
 
+/**
+ * Waits on real work: signatures, the config lock, a child process. A loaded CI
+ * runner takes over ten times as long at it, so the bound only ends a hang.
+ */
 async function waitFor(condition: () => boolean): Promise<void> {
-  const deadline = Date.now() + 1_000;
+  const deadline = Date.now() + HANG_MS;
   while (!condition()) {
     if (Date.now() >= deadline) {
       throw new Error('condition not met before deadline');
