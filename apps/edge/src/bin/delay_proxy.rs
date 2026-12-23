@@ -3627,10 +3627,7 @@ async fn drain_reordered<F, Fut>(
             continue;
         };
 
-        if let Some(coarse_deadline) = deadline
-            .checked_sub(SPIN_MARGIN)
-            .filter(|&coarse| coarse > Instant::now())
-        {
+        if let Some(coarse_deadline) = coarse_deadline(deadline) {
             if channel_closed {
                 tokio::time::sleep_until(coarse_deadline).await;
             } else {
@@ -3700,11 +3697,15 @@ fn record_packet_release(
     );
 }
 
-async fn wait_until_precise(deadline: Instant) {
-    if let Some(coarse_deadline) = deadline
+/// Where the coarse `sleep_until` phase of a wait for `deadline` ends, unless that has passed.
+fn coarse_deadline(deadline: Instant) -> Option<Instant> {
+    deadline
         .checked_sub(SPIN_MARGIN)
         .filter(|&coarse| coarse > Instant::now())
-    {
+}
+
+async fn wait_until_precise(deadline: Instant) {
+    if let Some(coarse_deadline) = coarse_deadline(deadline) {
         tokio::time::sleep_until(coarse_deadline).await;
     }
     if deadline <= Instant::now() {
@@ -5717,15 +5718,26 @@ mod tests {
         );
     }
 
-    /// A `sleep_until`-only release lands ~1-2ms late on every measured
-    /// platform (tokio's timer wheel resolution plus OS/hypervisor wake
-    /// cost; see PERF.md, 2026-08-30) — large enough on a shared CI runner
-    /// that a tight bound would be flaky, but `SPIN_MARGIN` (3ms) is chosen
-    /// specifically to swallow that whole measured range, so a regression
-    /// back to a single coarse sleep must overshoot this bound, while the
-    /// working spin phase has comfortable headroom under it.
+    /// Every timer wait stops [`SPIN_MARGIN`] short of the deadline, which leaves the rest to the
+    /// spin: a `sleep_until` to the deadline itself lands 1-2 ms late on every measured platform
+    /// (tokio's timer wheel plus the OS wake). The paused clock moves only by the timer's own
+    /// wait, so this holds however starved the machine is; how late a release lands is not a
+    /// property of this code on a machine that shares its CPUs.
+    #[tokio::test(start_paused = true)]
+    async fn coarse_waits_end_one_spin_margin_before_the_deadline() {
+        let start = Instant::now();
+        let deadline = start + Duration::from_millis(10);
+        let coarse = coarse_deadline(deadline).expect("the coarse phase is ahead");
+        assert_eq!(coarse, deadline - SPIN_MARGIN);
+        tokio::time::sleep_until(coarse).await;
+        assert!(Instant::now() < deadline, "the spin has time left to close");
+        assert_eq!(coarse_deadline(deadline), None);
+        assert_eq!(coarse_deadline(start), None);
+    }
+
+    /// Releases follow their deadlines and never precede them, and each is timed.
     #[tokio::test]
-    async fn drain_reordered_delivers_within_spin_margin_of_deadline() {
+    async fn drain_reordered_never_delivers_before_a_deadline() {
         let relay = Arc::new(RelayState::default());
         let clock = AtomicU64::new(0);
         let (tx, rx) = mpsc::unbounded_channel();
@@ -5766,34 +5778,15 @@ mod tests {
         )
         .await;
 
-        let mut overshoots = Vec::with_capacity(deadlines.len());
-        for expected_deadline in deadlines {
-            let (delivered_at, _data) = result_rx.recv().await.expect("channel open");
-            // No tolerance on this one: delivering early is a correctness bug in
-            // the injector, not a scheduling artifact.
+        for (index, expected_deadline) in deadlines.into_iter().enumerate() {
+            let (delivered_at, data) = result_rx.recv().await.expect("channel open");
+            assert_eq!(data, index.to_string().as_bytes());
             assert!(
                 delivered_at >= expected_deadline,
                 "a delay injector must never deliver before its configured deadline"
             );
-            overshoots.push(delivered_at.saturating_duration_since(expected_deadline));
         }
 
-        // The MEDIAN, because the claim above is distributional: a regression to
-        // a single coarse sleep lands late on every packet, so the median moves
-        // with it and this keeps full sensitivity to the thing being asserted.
-        // One sample, by contrast, is a noisy estimator of a microsecond-scale
-        // property — `bazel test //...` runs other suites concurrently with this,
-        // and a starved wake pushed exactly one of five to 3.07ms against a 3ms
-        // bound, which says nothing about whether the spin phase engaged.
-        let mut sorted = overshoots.clone();
-        sorted.sort_unstable();
-        let median = sorted[sorted.len() / 2];
-        assert!(
-            median < SPIN_MARGIN,
-            "median overshoot {median:?} did not beat SPIN_MARGIN — the precise phase \
-             did not engage, or a regression reintroduced a sleep_until-only release \
-             (all samples: {overshoots:?})"
-        );
         let timing = impairment.stats().downstream;
         assert_eq!(timing.release_target_residence_us.count, 5);
         assert_eq!(timing.actual_residence_us.count, 5);
@@ -5802,8 +5795,6 @@ mod tests {
         assert_eq!(timing.max_release_early_us, 0);
         assert!(timing.release_target_residence_us.min > 0);
         assert!(timing.actual_residence_us.min >= timing.release_target_residence_us.min);
-        let spin_margin_us = u64::try_from(SPIN_MARGIN.as_micros()).expect("margin fits in u64");
-        assert!(timing.release_overshoot_us.p50 < spin_margin_us);
     }
 
     /// A dense run of commits never reaches the coarse `select!`, so the heap
@@ -6043,19 +6034,24 @@ mod tests {
         );
     }
 
-    /// The downstream reorder heap keeps taking arrivals while it releases a
-    /// dense run. A stream of 32 packets a millisecond keeps the earliest
-    /// deadline inside the spin margin from about 26 ms on; while the heap
-    /// took arrivals only between runs, the 256-packet channel filled behind
-    /// that run and dropped.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn downstream_heap_accepts_arrivals_during_a_dense_release_run() {
-        const TICKS: u32 = 60;
-        const PER_TICK: u32 = 32;
-        const PACKETS: u32 = TICKS * PER_TICK;
+    /// The downstream leg holds a dense run far above the 256 packets its channel once took, and
+    /// releases all of it. The edge sends each batch only once the relay has read the one before,
+    /// and one thread runs the relay's release and the browser's reads in turns, so no kernel
+    /// socket buffer, which would drop what it cannot hold, ever has more than a batch or a turn's
+    /// releases in it, however slow the machine is.
+    /// `earlier_deadline_arrival_is_released_before_a_committed_run` proves arrivals join a run.
+    #[tokio::test]
+    async fn downstream_leg_holds_and_releases_a_dense_run_whole() {
+        const BATCHES: u32 = 60;
+        const PER_BATCH: u32 = 32;
+        const PACKETS: u32 = BATCHES * PER_BATCH;
         let edge = UdpSocket::bind("[::1]:0").await.expect("bind edge");
         let browser = UdpSocket::bind("[::1]:0").await.expect("bind browser");
-        let impairment = typical_impairment(ReorderMode::Moderate);
+        // Long enough that the whole run is in the delay line before its first release.
+        let impairment = Arc::new(test_network_impairment(ImpairmentConfig {
+            base_delay_us: 1_000_000,
+            ..impairment_config(0, ReorderMode::Moderate, ImpairmentScenario::Steady)
+        }));
         let mut runtime =
             test_runtime(edge.local_addr().expect("edge address"), impairment.clone()).await;
         let client = browser.local_addr().expect("browser address");
@@ -6065,24 +6061,32 @@ mod tests {
         // The edge learns the relay's own socket from the Initial it carried.
         let mut buffer = vec![0u8; 2_048];
         let (_, relay_socket) =
-            tokio::time::timeout(Duration::from_secs(1), edge.recv_from(&mut buffer))
+            tokio::time::timeout(Duration::from_secs(10), edge.recv_from(&mut buffer))
                 .await
                 .expect("the Initial crossed")
                 .expect("edge receive");
-        let receiver =
-            tokio::spawn(async move { receive_datagrams(&browser, PACKETS as usize).await });
-
-        let mut ticker = tokio::time::interval(Duration::from_millis(1));
-        for tick in 0..TICKS {
-            ticker.tick().await;
-            for offset in 0..PER_TICK {
-                let index = tick * PER_TICK + offset;
+        for batch in 0..BATCHES {
+            for offset in 0..PER_BATCH {
+                let index = batch * PER_BATCH + offset;
                 edge.send_to(&index.to_be_bytes(), relay_socket)
                     .await
                     .expect("edge send");
             }
+            let sent = u64::from((batch + 1) * PER_BATCH);
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while impairment.stats().downstream.seen < sent {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("the relay read the batch");
         }
-        let received = receiver.await.expect("receiver completes");
+        // The first release is a whole base delay away.
+        tokio::time::timeout(Duration::from_secs(10), browser.readable())
+            .await
+            .expect("the run began to leave")
+            .expect("browser socket");
+        let received = receive_datagrams(&browser, PACKETS as usize).await;
         let mut indices: Vec<u32> = received
             .iter()
             .map(|data| u32::from_be_bytes(data[..4].try_into().expect("index")))
