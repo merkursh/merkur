@@ -1883,7 +1883,7 @@ fn identical_authenticated_anchors_retire_unsent_preview_authority_but_malformed
 #[test]
 fn an_owned_resize_never_claims_or_repairs_the_local_guess() {
     let mut viewer = hashed(1);
-    viewer.resize(100, 30);
+    viewer.resize(0.0, 100, 30);
     viewer.grid_mut().hashes = vec![900, 901, 902];
     viewer.receive(
         1.0,
@@ -1908,7 +1908,7 @@ fn an_owned_resize_never_claims_or_repairs_the_local_guess() {
 #[test]
 fn an_in_flight_snapshot_cannot_resize_the_controlling_viewport_backwards() {
     let mut viewer = rooted(1);
-    viewer.resize(100, 30);
+    viewer.resize(0.0, 100, 30);
     viewer.receive(
         1.0,
         CHANNEL_DISPLAY_COMMIT,
@@ -1919,10 +1919,50 @@ fn an_in_flight_snapshot_cannot_resize_the_controlling_viewport_backwards() {
 }
 
 #[test]
+fn a_screen_that_overtook_its_own_resize_is_asked_for_again() {
+    let mut viewer = rooted(1);
+    viewer.resize(0.0, 80, 24);
+    let wide = |generation| {
+        Spec {
+            cols: 100,
+            rows: 30,
+            row_count: 30,
+            ..Spec::snapshot(generation)
+        }
+        .encode()
+    };
+    let commit = |viewer: &mut Viewer<FakeGrid>, now_ms, frame: &[u8]| {
+        viewer.receive(
+            now_ms,
+            CHANNEL_DISPLAY_COMMIT,
+            frame,
+            InputMapping::default(),
+        );
+    };
+    commit(&mut viewer, 1.0, &wide(2));
+    assert_eq!((viewer.grid().cols(), viewer.grid().rows()), (80, 24));
+    drain(&mut viewer, 1.0);
+    viewer.resize(0.0, 100, 30);
+    assert_eq!(
+        requests(&drain(&mut viewer, 2.0)),
+        1,
+        "the daemon sent this size's screen and has no reason to send another"
+    );
+    commit(&mut viewer, 3.0, &wide(3));
+    assert!(!viewer.resize_pending);
+    viewer.resize(0.0, 80, 24);
+    assert_eq!(
+        requests(&drain(&mut viewer, 4.0)),
+        0,
+        "a size the daemon has not answered yet is only waited for"
+    );
+}
+
+#[test]
 fn only_matching_authority_finishes_a_resize_and_reenables_row_lineage() {
     let mut viewer = hashed(1);
     viewer.set_tracing(true);
-    viewer.resize(100, 30);
+    viewer.resize(0.0, 100, 30);
     viewer.receive(
         1.0,
         CHANNEL_DISPLAY_COMMIT,
@@ -2047,7 +2087,7 @@ fn a_host_that_does_not_record_is_told_of_no_discard() {
 #[test]
 fn a_geometry_transfer_retires_the_requested_viewport_and_waits_for_authority() {
     let mut viewer = hashed(1);
-    viewer.resize(100, 30);
+    viewer.resize(0.0, 100, 30);
     viewer.release_geometry(1.0);
     let outputs = drain(&mut viewer, 1.0);
     assert_eq!(requests(&outputs), 1);
@@ -2078,7 +2118,7 @@ fn a_geometry_transfer_retires_the_requested_viewport_and_waits_for_authority() 
 #[test]
 fn a_rebind_does_not_resume_the_local_guess_or_keep_retired_geometry_ownership() {
     let mut viewer = hashed(1);
-    viewer.resize(100, 30);
+    viewer.resize(0.0, 100, 30);
     viewer.fence(1.0, SUCCESSOR);
     let outputs = drain(&mut viewer, 1.0);
     assert!(matches!(
@@ -2098,7 +2138,7 @@ fn a_rebind_does_not_resume_the_local_guess_or_keep_retired_geometry_ownership()
     );
     assert_eq!((viewer.grid().cols(), viewer.grid().rows()), (80, 24));
     // Only a new authenticated geometry-owner edge may install the host's request again.
-    viewer.resize(100, 30);
+    viewer.resize(0.0, 100, 30);
     viewer.receive(
         3.0,
         CHANNEL_DISPLAY_COMMIT,

@@ -140,7 +140,7 @@ impl SessionView {
         if let Some((width, height)) = size.cell {
             self.viewer.set_cell_size(now_ms, width, height);
         }
-        self.resize_owned();
+        self.resize_owned(now_ms);
         self.invalidate();
         self.viewport()
     }
@@ -156,11 +156,11 @@ impl SessionView {
         })
     }
 
-    fn resize_owned(&mut self) {
+    fn resize_owned(&mut self, now_ms: f64) {
         let (cols, rows) = content_size(self.size, self.status_rows);
         let grid = self.viewer.grid().terminal();
         if self.owner && claimable(cols, rows) && (cols, rows) != (grid.cols(), grid.rows()) {
-            self.viewer.resize(cols, rows);
+            self.viewer.resize(now_ms, cols, rows);
         }
     }
 
@@ -238,7 +238,7 @@ impl SessionView {
                 if !self.owner {
                     self.viewer.release_geometry(now_ms);
                 }
-                self.resize_owned();
+                self.resize_owned(now_ms);
                 return Some(Output::GeometryState(status));
             }
             Output::GraphicsClock {

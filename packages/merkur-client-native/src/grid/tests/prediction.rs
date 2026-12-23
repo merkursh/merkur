@@ -254,7 +254,7 @@ fn enter_fences_the_next_key_until_authority_covers_it() {
 fn a_resize_fences_the_discarded_overlay_until_authority_covers_it() {
     let mut prompt = Prompt::new(PREDICTION_SAFE);
     assert!(prompt.typed('a'));
-    prompt.viewer.resize(COLS + 1, ROWS);
+    prompt.viewer.resize(0.0, COLS + 1, ROWS);
     assert!(
         !prompt.typed('b'),
         "the resized cursor is not a new causal base"

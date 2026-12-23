@@ -2387,7 +2387,7 @@ function handleResize(cmd: Extract<WorkerCommand, { kind: 'resize' }>): void {
   presentedPredictionSources.reset();
   if (wasmTerminal.viewer.cols() !== requestedCols || wasmTerminal.viewer.rows() !== requestedRows)
     resizeRequestedAtMs = perfEnabled ? viewerNowMs() : 0;
-  wasmTerminal.viewer.resize(requestedCols, requestedRows);
+  wasmTerminal.viewer.resize(viewerNowMs(), requestedCols, requestedRows);
   observeViewerPresentation();
   publishPredictionModel();
   noteViewportChanged();

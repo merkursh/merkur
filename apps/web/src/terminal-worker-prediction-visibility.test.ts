@@ -529,7 +529,7 @@ test('resize retires the prior viewport model and fences its following captured 
     owner.echo();
     expect(owner.key('x', true)).toBe(true);
     expect(owner.visible()).toEqual([2]);
-    owner.viewer.resize(21, 2);
+    owner.viewer.resize(0, 21, 2);
     expect(owner.viewer.has_predictions()).toBe(false);
     expect(owner.key('y', true)).toBe(false);
   } finally {

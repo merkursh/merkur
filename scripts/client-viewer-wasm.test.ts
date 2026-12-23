@@ -331,7 +331,7 @@ test('WASM owned resize fences old snapshots and measures only matching authorit
   });
   try {
     viewer.set_tracing(true);
-    viewer.resize(5, 3);
+    viewer.resize(1, 5, 3);
     const old = ingressFixture(3, 2, 2, 0, false);
     old[DISPLAY_PATCH_FLAGS_OFFSET] = 1;
     writeU32BE(old, 10, 2);
@@ -362,7 +362,7 @@ test('WASM local reflow cannot claim row hashes and yielding restores daemon geo
   for (const yieldOwnership of [false, true]) {
     const viewer = rooted();
     try {
-      viewer.resize(5, 3);
+      viewer.resize(1, 5, 3);
       if (yieldOwnership) {
         viewer.release_geometry(2);
         while (output(viewer, 2).kind !== 0) {}

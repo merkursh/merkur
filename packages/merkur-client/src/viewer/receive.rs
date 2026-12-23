@@ -590,6 +590,9 @@ pub struct Viewer<G> {
     owned_geometry: Option<(u16, u16)>,
     /// Local reflow has no authoritative row lineage until a complete matching frame.
     resize_pending: bool,
+    /// The size of the last screen applied, while it is not the controlling
+    /// host's: the grid went back to the host's size and dropped that screen.
+    refused_geometry: Option<(u16, u16)>,
     /// Profiling only: the local guess, before any authoritative frame replaces it.
     resize_guess_hashes: Vec<u64>,
     /// The generation deltas apply in; 0 before the first snapshot.
@@ -673,6 +676,7 @@ impl<G: DisplayGrid> Viewer<G> {
             presented_lineage: 0,
             owned_geometry: None,
             resize_pending: false,
+            refused_geometry: None,
             resize_guess_hashes: Vec::new(),
             generation: 0,
             epoch_reset: false,
@@ -752,7 +756,11 @@ impl<G: DisplayGrid> Viewer<G> {
     /// The controlling host changed its viewport. Preserve the input barrier
     /// across the local reflow until authoritative display covers it, exactly
     /// as the terminal worker's `handleResize` does.
-    pub fn resize(&mut self, cols: u16, rows: u16) {
+    ///
+    /// The daemon hears of the resize on another path, so its screen of this
+    /// size can arrive first and be refused. It owes no second one, so that
+    /// screen is asked for again.
+    pub fn resize(&mut self, now_ms: f64, cols: u16, rows: u16) {
         self.owned_geometry = Some((cols, rows));
         if (self.grid.cols(), self.grid.rows()) == (cols, rows) {
             return;
@@ -767,12 +775,16 @@ impl<G: DisplayGrid> Viewer<G> {
             self.resize_guess_hashes
                 .extend_from_slice(self.grid.row_hashes());
         }
+        if self.refused_geometry.take() == Some((cols, rows)) {
+            self.resync(now_ms, Resync::HostRequest);
+        }
     }
 
     /// A geometry transfer retires the local request. An unanswered local
     /// reflow must be replaced by authority before it can claim or compare rows.
     pub fn release_geometry(&mut self, now_ms: f64) {
         self.owned_geometry = None;
+        self.refused_geometry = None;
         self.resize_guess_hashes.clear();
         if self.resize_pending {
             self.resync(now_ms, Resync::HostRequest);
@@ -888,6 +900,7 @@ impl<G: DisplayGrid> Viewer<G> {
             self.windows.clear();
         }
         self.owned_geometry = None;
+        self.refused_geometry = None;
         self.resize_guess_hashes.clear();
         self.epoch_reset = !preserve;
         self.lineage_unrooted = true;
@@ -1763,6 +1776,7 @@ impl<G: DisplayGrid> Viewer<G> {
         // A frame sent before the host's resize may still replace canonical
         // cells. It cannot take back the controlling host's requested viewport.
         if let Some(dims) = self.owned_geometry {
+            self.refused_geometry = (shape.dims != dims).then_some(shape.dims);
             if shape.dims == dims {
                 if self.resize_pending {
                     if self.tracing {

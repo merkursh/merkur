@@ -520,7 +520,7 @@ pub(super) mod tests {
         viewer.frame(16.0, 16.0, true, None);
         let hash = viewer.grid_mut().row_hashes()[0];
         let exported = viewer.grid_mut().graphics_fragments().to_vec();
-        viewer.resize(8, 2);
+        viewer.resize(16.0, 8, 2);
         assert_eq!(
             viewer.grid().cols(),
             16,

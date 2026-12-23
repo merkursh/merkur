@@ -26,8 +26,9 @@ Browser focus and viewport changes drive authenticated claims automatically: an 
 observer does not claim the geometry when its own window resizes. A controlling viewer retains
 its requested viewport across snapshots sent before the resize. Until a complete frame names
 that viewport, its locally reflowed grid supplies neither resume row hashes nor row-digest
-comparisons. A geometry transfer retires that request and roots the observer in a canonical
-snapshot.
+comparisons. The daemon's snapshot for a new viewport can arrive before the viewer's own resize
+does; the viewer keeps its size, so when that resize lands it requests the snapshot again. A
+geometry transfer retires that request and roots the observer in a canonical snapshot.
 
 A semantic pause inside a synchronized-output drain leaves a partial authoritative
 mutation. Display capture, hashes, snapshots and repair wait for that drain to finish.

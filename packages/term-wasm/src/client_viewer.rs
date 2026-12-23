@@ -128,8 +128,8 @@ impl ClientViewer {
         self.viewer.fence(now_ms, DisplayFence { lineage });
     }
 
-    pub fn resize(&mut self, cols: u16, rows: u16) {
-        self.viewer.resize(cols, rows);
+    pub fn resize(&mut self, now_ms: f64, cols: u16, rows: u16) {
+        self.viewer.resize(now_ms, cols, rows);
     }
 
     pub fn release_geometry(&mut self, now_ms: f64) {
