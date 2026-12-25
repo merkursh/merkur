@@ -286,30 +286,12 @@ http_archive(
     type = "tar.xz",
 )
 
-# Emscripten, which compiles whisper.cpp for the voice worker (`//tools/bazel/wasm/whisper-wasm`).
-# Its shipped library cache has no LTO builds, so the cache is built with exactly the system
-# libraries a pthreads, LTO link of the module pulls in.
+# Emscripten, which compiles whisper.cpp for the voice worker (`//tools/bazel/wasm/whisper-wasm`),
+# for each host the build runs on, in the place of `@emsdk`'s own repositories: the archives
+# `scripts/emscripten-distribution.ts` writes and publishes, whose library cache holds the LTO
+# builds the link pulls in (`tools/bazel/emscripten/distribution.bzl`).
 bazel_dep(name = "emsdk", version = "7.0.1")
 
-emscripten_cache = use_extension("@emsdk//:emscripten_cache.bzl", "emscripten_cache")
-emscripten_cache.configuration(flags = ["--lto"])
-emscripten_cache.targets(targets = [
-    "crtbegin-mt",
-    "libGL-mt-getprocaddr",
-    "libal",
-    "libc-mt",
-    "libc++-mt-noexcept",
-    "libc++abi-mt-noexcept",
-    "libclang_rt.builtins-mt",
-    "libdlmalloc-mt",
-    "libemcc-mt",
-    "libhtml5",
-    "libnoexit",
-    "libsockets-mt",
-    "libstubs",
-])
-
-# The archives `scripts/emscripten-distribution.ts` writes, for the Toolchains workflow to publish.
 emscripten_distribution = use_repo_rule("//tools/bazel/emscripten:distribution.bzl", "emscripten_distribution")
 
 [emscripten_distribution(
@@ -322,6 +304,14 @@ emscripten_distribution = use_repo_rule("//tools/bazel/emscripten:distribution.b
     ("linux-aarch64", "Linux-ARM64", "bd361f369c0ddc0753533697b3d82f2771eb043212af24bb894f693aae560d4d"),
     ("linux-x86_64", "Linux-X64", "0c4e0b0f4766ca996731758e44d3623ea61a08a943f76738f0958578356f1b2e"),
 ]]
+
+emscripten_deps = use_extension("@emsdk//:emscripten_deps.bzl", "emscripten_deps")
+override_repo(
+    emscripten_deps,
+    emscripten_bin_linux = "emscripten_linux_x86_64",
+    emscripten_bin_linux_arm64 = "emscripten_linux_aarch64",
+    emscripten_bin_mac_arm64 = "emscripten_darwin_aarch64",
+)
 
 # whisper.cpp at the commit voice input is measured on (docs/voice-input.md): GitHub's archive of
 # that commit, which is `git archive` of it through `gzip -cn`. The patch projects only the logits

@@ -280,30 +280,14 @@
     "@@emsdk+//:emscripten_cache.bzl%emscripten_cache": {
       "general": {
         "bzlTransitiveDigest": "3DgiP8fPZPy6qdtRGjf4cPNZFohfnP8gP3DSqOJ/bTQ=",
-        "usagesDigest": "KDi9alli6T6z7lMsf5N4RYNcJgSrRJaZ7WlUEQudzT4=",
+        "usagesDigest": "Ao1SC36ysQld5SNdI+Xy+sW/qZSu1W3/kIAnN5W6BfM=",
         "recordedInputs": [],
         "generatedRepoSpecs": {
           "emscripten_cache": {
             "repoRuleId": "@@emsdk+//:emscripten_cache.bzl%_emscripten_cache_repository",
             "attributes": {
-              "configuration": [
-                "--lto"
-              ],
-              "targets": [
-                "crtbegin-mt",
-                "libGL-mt-getprocaddr",
-                "libal",
-                "libc-mt",
-                "libc++-mt-noexcept",
-                "libc++abi-mt-noexcept",
-                "libclang_rt.builtins-mt",
-                "libdlmalloc-mt",
-                "libemcc-mt",
-                "libhtml5",
-                "libnoexit",
-                "libsockets-mt",
-                "libstubs"
-              ],
+              "configuration": [],
+              "targets": [],
               "prebuilt_cache_url": "",
               "prebuilt_cache_sha256": "",
               "prebuilt_cache_strip_prefix": ""

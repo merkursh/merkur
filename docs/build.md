@@ -96,12 +96,10 @@ repository cache: `--config=ci` fetches every archive through BuildBuddy's Remot
 (`--experimental_remote_downloader`), which serves a checksum it has fetched once from its own
 store, so an outage at GitHub or another release host reaches no job; a fork's pull request,
 which has no key, downloads from the sources. Either way each archive is held to its pinned
-checksum. A runner also keeps no repository contents cache (`--repo_contents_cache=`): it unpacks a
-toolchain under a randomly named directory, and the Emscripten system libraries a runner builds
-record the compiler's path in their LTO bitcode, so whisper-wasm's keys would differ on every
-runner. BuildBuddy evicts an entry nothing has read for about two days, so Extended CI's
-nightly run repeats CI's unit tests and artifacts on `main`, as cache hits that renew every entry
-a push reads (`docs/ci.md`).
+checksum. A runner also keeps no repository contents cache (`--repo_contents_cache=`), which would
+start empty and end with the job. BuildBuddy evicts an entry nothing has read for about two days,
+so Extended CI's nightly run repeats CI's unit tests and artifacts on `main`, as cache hits that
+renew every entry a push reads (`docs/ci.md`).
 `--jobs=32` keeps remote lookups in flight beside the local work the runner's CPUs bound, and a
 test run downloads only the outputs a local action reads (`--remote_download_minimal`), not
 every cached test's binaries.
@@ -128,7 +126,7 @@ Every toolchain is prebuilt and pinned by digest, with one source of truth each,
 | pnpm | `packageManager` in `package.json` |
 | C and C++ | `toolchains_llvm`, with a Linux sysroot; the release LLVM cut to what the toolchain uses, about 900 MB of its 8 GB, which `bun run build:llvm-distribution` (`scripts/llvm-distribution.ts`) writes reproducibly from the checksummed release with zstd 1.5.7, and the [Toolchains](../.github/workflows/toolchain.yml) workflow publishes as the repository's `toolchain-llvm-<version>` release once each archive matches its `MODULE.bazel` pin, 190-235 MB of zstd (`tools/bazel/llvm/distribution.bzl`) |
 | wasm-bindgen, binaryen | the `wasm-bindgen` crate `Cargo.lock` pins (`tools/bazel/wasm/extensions.bzl`) |
-| Emscripten | the Bazel Central Registry's `emsdk` module, its system library cache built with LTO for the libraries whisper-wasm links (`MODULE.bazel`) |
+| Emscripten | the Bazel Central Registry's `emsdk` module, whose release archives `MODULE.bazel` replaces with ones cut to what the toolchain uses and holding the system libraries whisper-wasm links, already built with LTO: `bun run build:emscripten-distribution` (`scripts/emscripten-distribution.ts`) writes them, the same bytes on macOS and Linux, and the same workflow publishes them as the `toolchain-emscripten-<version>` release, 98-110 MB of zstd (`tools/bazel/emscripten/distribution.bzl`) |
 | Chromium, Firefox, WebKit | the revisions `playwright-core` names (`tools/bazel/playwright/extensions.bzl`); WebKit's macOS 26 and Ubuntu 26.04 builds |
 | Redis, OpenSSL | the Bazel Central Registry, Redis with TLS (`tools/bazel/redis/redis-tls.patch`) |
 
