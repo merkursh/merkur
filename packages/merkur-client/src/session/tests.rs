@@ -708,14 +708,18 @@ fn display_frame(seq: u32, input: u32) -> Vec<u8> {
     frame[..len].to_vec()
 }
 
-/// A short datagram reaches the viewer as the whole frame, after the screen check it carried.
-/// One whose reference the session never opened is dropped.
+/// A short datagram reaches the viewer as the whole frame, after the screen check it carried,
+/// and the input it states needs no other acknowledgement. One whose reference the session
+/// never opened is dropped.
 #[test]
-fn short_display_datagrams_expand() {
+fn short_display_datagrams_expand_and_acknowledge_input() {
     use merkur_codec::check::{Rows, ScreenCheck};
     use merkur_codec::link::LinkSender;
     let (mut h, mut daemon) = ready();
     drain(&mut h.session);
+    h.session.send_input(NOW + 31, 1, build::press('a'), true);
+    drain(&mut h.session);
+    assert!(!h.session.outbox.is_empty());
     let lane = merkur_e2e::lane_for_channel(CHANNEL_DISPLAY_DATAGRAM).unwrap();
     let mut link = LinkSender::default();
     let mut send = |seq: u32, input: u32, check: Option<ScreenCheck>| {
@@ -751,6 +755,7 @@ fn short_display_datagrams_expand() {
     };
     let (wire, frame) = send(1, 0, None);
     assert_eq!(deliver(&mut h, &wire), [(CHANNEL_DISPLAY_DATAGRAM, frame)]);
+    assert!(!h.session.outbox.is_empty(), "nothing new was stated");
     let check = ScreenCheck::of(Rows([1, 0, 0, 0]), [7]);
     let (wire, frame) = send(2, 1, Some(check));
     let got = deliver(&mut h, &wire);
@@ -761,6 +766,7 @@ fn short_display_datagrams_expand() {
     let (generation, seq, read) = ScreenCheck::read_record(body).unwrap();
     assert_eq!((generation, seq, read.hash), (1, 2, check.hash));
     assert_eq!(got[1], (CHANNEL_DISPLAY_DATAGRAM, frame));
+    assert!(h.session.outbox.is_empty());
     assert!(deliver(&mut h, &wire).is_empty(), "a replay");
     // The third is lost, and the daemon, wrongly told it arrived, names it.
     let _ = send(3, 1, None);

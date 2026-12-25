@@ -594,6 +594,20 @@ impl Io for Read<'_> {
     }
 }
 
+/// The least a compact frame with rows takes. One typed character is 4 to 7 bytes by which it
+/// is: all of them take this, so that the length does not say. A frame with no rows is shorter
+/// and shows as one, as it does in the whole form.
+pub const LEAST_BYTES: usize = 7;
+
+fn least_bytes() -> usize {
+    static LEAST: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *LEAST.get_or_init(|| {
+        let set = std::env::var("MERKUR_SMALL_PAD").ok().and_then(|bytes| bytes.parse().ok());
+        let on = crate::arm::on(crate::arm::Idea::Rest);
+        set.unwrap_or(if on { LEAST_BYTES } else { 0 })
+    })
+}
+
 /// Code `ranges` in front of a stream whose state is `state`, onto `out`.
 fn push_stream(ranges: &[u32], mut state: u32, scratch: &mut Vec<u8>, out: &mut Vec<u8>) {
     scratch.clear();
@@ -777,7 +791,53 @@ impl LinkSender {
         self.header_symbols = io.header;
         push_stream(&self.ranges, state, &mut self.scratch, out);
         out.extend_from_slice(rest);
+        // Zero bytes in front carry nothing: the reader goes on to the first that does.
+        let least = if unit.kind == KIND_NONE { 0 } else { least_bytes() };
+        let short = least.saturating_sub(out.len());
+        out.splice(0..0, std::iter::repeat_n(0, short));
         Some(head)
+    }
+}
+
+/// The last cells the browser is known to hold as [`LinkSender`] would name them.
+#[derive(Clone, Copy, Debug)]
+pub struct HeldCells(rows::Spots);
+
+impl Default for HeldCells {
+    fn default() -> Self {
+        Self([rows::Spot::START; 2])
+    }
+}
+
+impl LinkSender {
+    /// What the next datagram's rows would be walked against.
+    pub fn held_cells(&self) -> HeldCells {
+        self.acknowledged
+            .and_then(|at| self.sent[(at % REACH) as usize].as_ref().filter(|sent| sent.counter == at))
+            .map_or_else(HeldCells::default, |sent| HeldCells(sent.head.spots))
+    }
+}
+
+/// Prices a small body, for the choice between it and its MZ payload.
+#[derive(Default)]
+pub struct RowsPricer {
+    ranges: Vec<u32>,
+    walked: Vec<u8>,
+}
+
+impl RowsPricer {
+    /// The bits `body` takes as symbols, or `None` when it has no such form.
+    pub fn bits(&mut self, held: &HeldCells, cursor: (u16, u16), row_count: u16, body: &[u8]) -> Option<f64> {
+        if body.len() > CODED_BODY_BYTES || !crate::arm::on(crate::arm::Idea::Rest) {
+            return None;
+        }
+        self.ranges.clear();
+        self.walked.clear();
+        let mut io = Write { ranges: &mut self.ranges, seen: None, header: 0 };
+        rows::walk(&mut io, &mut { held.0 }, cursor, row_count, Some(body), &mut self.walked)?;
+        (self.walked == body).then(|| {
+            self.ranges.iter().map(|range| f64::from(PROB_BITS) - f64::from(range >> 16).log2()).sum()
+        })
     }
 }
 

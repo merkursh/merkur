@@ -4350,9 +4350,11 @@ impl PeerDisplayState {
     /// turn coalesce into the one record that covers all of them, and the
     /// carrier of the most recent confirmation is the one the ack is routed on.
     pub fn queue_input_ack(&mut self, ack_seq: u32, via_transport: PeerTransport) {
+        let advertised = self.pending_input_ack.map_or(self.last_advertised_input_seq, |owed| owed.advertised);
         self.pending_input_ack = Some(PendingInputAck {
             ack_seq,
             via_transport,
+            advertised,
         });
     }
 
@@ -4410,6 +4412,19 @@ impl Drop for PeerDisplayState {
 pub struct PendingInputAck {
     pub ack_seq: u32,
     pub via_transport: PeerTransport,
+    /// What the peer's display frames had advertised when the ack was queued. One that
+    /// advertises `ack_seq` since then went out in the same turn, and is the ack.
+    pub advertised: u32,
+}
+
+impl PendingInputAck {
+    /// Whether a display frame admitted since this was queued advertises it. A frame from
+    /// before is no answer: the input may be a resend, whose first answer was lost.
+    pub fn stated_by_display(&self, advertised: u32) -> bool {
+        merkur_codec::arm::on(merkur_codec::arm::Idea::Rest)
+            && seq_lt(self.advertised, self.ack_seq)
+            && !seq_lt(advertised, self.ack_seq)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -4493,6 +4508,7 @@ mod tests {
             Some(PendingInputAck {
                 ack_seq: 7,
                 via_transport: PeerTransport::Edge,
+                advertised: 0,
             })
         );
         assert_eq!(
@@ -4500,6 +4516,7 @@ mod tests {
             Some(PendingInputAck {
                 ack_seq: 12,
                 via_transport: PeerTransport::Edge,
+                advertised: 0,
             }),
             "several confirmations in one turn coalesce to the newest seq on its carrier"
         );

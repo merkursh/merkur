@@ -4011,23 +4011,6 @@ async fn run(host: Host) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
 
-        // The input ack goes out on the turn that queued it. Coalescing is the
-        // newest-wins slot on the peer plus the bounded completion drain above
-        // (at most `PTY_WRITE_COMPLETIONS_PER_TURN` confirmations fold into one
-        // record); nothing coalesces across turns, and nothing waits on a clock.
-        // It goes out before the display flush below so it never queues behind
-        // a burst. On the edge its packet waits only for the flush to admit this
-        // peer's header-only or echo frame, which then shares it; the flush
-        // releases that hold before any other work.
-        if input_ack_pending {
-            input_ack_pending = false;
-            flush_input_acks(
-                &mut registry.peers,
-                now_ms_since(start_instant),
-                &mut perf_timing,
-            );
-        }
-
         // UI effects do not depend on row damage, display credit, or a pending
         // synchronized-output release. Canonical parsing already owns their boundary.
         send_terminal_ui(
@@ -4113,6 +4096,20 @@ async fn run(host: Host) -> Result<(), Box<dyn std::error::Error>> {
                     flush_armed = true;
                 }
             }
+        }
+        // The input ack goes out on the turn that queued it. Coalescing is the
+        // newest-wins slot on the peer plus the bounded completion drain above
+        // (at most `PTY_WRITE_COMPLETIONS_PER_TURN` confirmations fold into one
+        // record); nothing coalesces across turns, and nothing waits on a clock.
+        // It goes out after the display flush, because a display frame the flush
+        // admitted states the same fact and leaves nothing to send.
+        if input_ack_pending {
+            input_ack_pending = false;
+            flush_input_acks(
+                &mut registry.peers,
+                now_ms_since(start_instant),
+                &mut perf_timing,
+            );
         }
         // No hold outlives the turn that took it, whether or not a flush ran.
         display::send::release_egress_holds(&mut registry.peers);
@@ -6202,7 +6199,9 @@ fn handle_pty_write_completions(
 /// peer and the walk is the peer map itself.
 fn flush_input_acks(peers: &mut PeerMap, now_ms: f64, perf: &mut PerfTimingTracker) {
     for (peer_id, peer) in peers.iter_mut() {
-        if let Some(pending) = peer.pending_input_ack.take() {
+        if let Some(pending) = peer.pending_input_ack.take()
+            && !pending.stated_by_display(peer.last_advertised_input_seq)
+        {
             send_input_ack(peer_id, peer, pending, now_ms, perf);
         }
     }

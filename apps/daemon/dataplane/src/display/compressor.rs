@@ -53,6 +53,8 @@ impl FrameMetadataInput for Option<MzFrameMetadata> {
 
 pub struct Compressor {
     mz: MzEncoder,
+    /// Prices a small frame's rows as the datagram would code them raw.
+    small: merkur_codec::link::RowsPricer,
     /// Whether the last compression attempt produced attributable row costs.
     row_costs_valid: bool,
     /// Profiling-only accumulator around the complete compression stage,
@@ -104,6 +106,7 @@ impl Compressor {
     pub fn new() -> Self {
         Self {
             mz: MzEncoder::default(),
+            small: Default::default(),
             row_costs_valid: false,
             timing_enabled: false,
             timed_compression: Duration::ZERO,
@@ -242,6 +245,11 @@ impl Compressor {
         out.extend_from_slice(&frame[..rows_offset]);
         out.extend_from_slice(&[0; 4]);
         let rows = frame.get(rows_offset..)?;
+        // What the rows cost left as they are.
+        let raw_bits = peer.as_ref().and_then(|peer| {
+            let header = merkur_codec::parse_frame_header(frame).ok()?;
+            self.small.bits(&peer.state.cells, (header.cursor_row, header.cursor_col), row_count, rows)
+        });
         let encoded = match peer {
             // A snapshot declares nothing: it opens a generation whose traces
             // start with its own.
@@ -268,7 +276,11 @@ impl Compressor {
         };
         self.row_costs_valid = true;
         let frame_len = out.len();
+        // The payload's length and prior take about a byte of the datagram's stream.
+        let smaller_raw =
+            raw_bits.is_some_and(|raw| raw <= merkur_codec::mz::stream_bits(&out[rows_offset + 5..]) + 8.0);
         if frame_len >= frame.len()
+            || smaller_raw
             || rows_offset + encoded.rows_len > merkur_codec::MAX_DISPLAY_FRAME_BYTES
         {
             return None;

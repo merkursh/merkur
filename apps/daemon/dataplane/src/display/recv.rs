@@ -560,6 +560,7 @@ pub(crate) fn handle_display_ack(
             resolution == DisplayAckResolution::Applied && !sent.reliable && !ack.was_recovered(seq);
         if received {
             peer.display_link.note_acknowledged(ack.generation, seq);
+            peer.display_cache.references.note_held_cells(peer.display_link.held_cells());
         }
         peer.display_cache.screen_checks.note_outcome(seq, received);
         let outcome = match resolution {

@@ -222,7 +222,9 @@ fn a_repeated_row_copies_from_earlier_in_the_frame() {
     let once = round_trip(&rows_of(&[(0, 0, &row)]), 1);
     let twice = round_trip(&rows_of(&[(0, 0, &row), (1, 0, &other), (2, 0, &row)]), 3);
     let other_alone = round_trip(&rows_of(&[(1, 0, &other)]), 1);
-    assert!(twice < once + other_alone, "the second copy of the row costs a copy: {twice} vs {once} + {other_alone}");
+    // Each frame alone saves the bytes a state that starts from zero does not send; one frame
+    // saves them once.
+    assert!(twice < once + other_alone + 3, "the second copy of the row costs a copy: {twice} vs {once} + {other_alone}");
 }
 
 #[test]

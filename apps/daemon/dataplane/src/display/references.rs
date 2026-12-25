@@ -58,6 +58,10 @@ pub struct ReferenceIndex {
 
 impl ReferenceIndex {
     /// The peer's MZ state, which its encoder locks.
+    pub(crate) fn note_held_cells(&self, cells: merkur_codec::link::HeldCells) {
+        self.mz.push(super::mz_peer::MzFact::Cells(cells));
+    }
+
     pub(crate) fn shared(&self) -> SharedPeerMz {
         Arc::clone(&self.mz)
     }

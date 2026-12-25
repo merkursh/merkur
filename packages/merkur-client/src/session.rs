@@ -2577,6 +2577,7 @@ impl Session {
         if channel == CHANNEL_DISPLAY_DATAGRAM {
             let counter = NoiseTransport::whole_counter(sealed);
             established.link.note_full(counter, &plaintext);
+            self.on_display_input(now_ms, &plaintext);
         }
         self.on_terminal(now_ms, conn, channel, true, plaintext);
     }
@@ -2632,7 +2633,21 @@ impl Session {
                 encode_proto_frame(MSG_TYPE_DISPLAY_SCREEN_CHECK, &body),
             );
         }
+        self.on_display_input(now_ms, &frame);
         self.on_terminal(now_ms, conn, CHANNEL_DISPLAY_DATAGRAM, true, frame);
+    }
+
+    /// A display frame states the input the daemon has taken, and the daemon sends no
+    /// acknowledgement of its own for input a frame states. One that states nothing new proves
+    /// nothing about the uplink.
+    fn on_display_input(&mut self, now_ms: u64, frame: &[u8]) {
+        let Ok(read) = merkur_codec::wire::parse_wire(frame) else {
+            return;
+        };
+        if read.stream.input_seq > self.outbox.acked() {
+            self.heartbeat.record_input_ack_proof(read.stream.input_seq);
+            self.acknowledge_input(now_ms, read.stream.input_seq);
+        }
     }
 
     /// One opened frame: the viewer's, with its buffer, or the session's own,

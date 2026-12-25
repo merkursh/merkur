@@ -324,6 +324,7 @@ async fn a_turn_that_consumes_exactly_its_budget_still_reports_its_ack() {
         Some(PendingInputAck {
             ack_seq: budget,
             via_transport: PeerTransport::Edge,
+            advertised: 0,
         }),
         "the slot holds the newest confirmed seq of the turn, not one per completion"
     );

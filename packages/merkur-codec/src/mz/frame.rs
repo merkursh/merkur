@@ -252,7 +252,16 @@ impl MzMatches for NoHistory {
 /// How many interleaved states a payload of `rows_len` decoded bytes has.
 #[inline]
 pub fn stream_ways(rows_len: usize) -> usize {
+    if crate::arm::on(crate::arm::Idea::Rest) {
+        return if rows_len >= 1024 { 2 } else { 1 };
+    }
     if rows_len >= MZ_TWO_STATE_MIN_ROW_BYTES { 2 } else { 1 }
+}
+
+/// What a one-state stream carries, in bits: its state's, then its bytes'.
+pub fn stream_bits(stream: &[u8]) -> f64 {
+    let state = stream.first_chunk::<4>().map_or(0, |state| u32::from_be_bytes(*state));
+    f64::from(32 - state.leading_zeros()) + 8.0 * stream.len().saturating_sub(4) as f64
 }
 
 #[inline]

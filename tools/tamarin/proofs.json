@@ -247,8 +247,8 @@
         }
       ],
       "followed": {
-        "sha256": "ce5416e944061b6ed8c3d3dbea6182d119073ee632476b8435d91a8d31180ecc",
-        "basis": "The change is in the record layer (how a terminal datagram carries its counter and form) and in the coding of display headers inside it. The theories state they do not model nonces, counters or replay windows on terminal traffic; no handshake message, derivation, MAC or receiver check they state is touched. Nothing was proved again."
+        "sha256": "944bf8aa603de269eaef0d9ffe3cdff31a93e81e379f15fa6133f45565c8be33",
+        "basis": "The change drops an input acknowledgement a display frame already states, and changes how display rows are coded and padded. No handshake message, derivation, MAC or receiver check a theory states is touched, and nothing was proved again."
       }
     },
     "merkur_rebind.spthy": {
@@ -520,8 +520,8 @@
         }
       ],
       "followed": {
-        "sha256": "d2655517c1266b4cf327d32d144c340739cf9385d6cef0938787692d77fd4d72",
-        "basis": "The change is in the record layer (how a terminal datagram carries its counter and form) and in the coding of display headers inside it. The theories state they do not model nonces, counters or replay windows on terminal traffic; no handshake message, derivation, MAC or receiver check they state is touched. Nothing was proved again."
+        "sha256": "c0cda0ca9003e9d384224d106d27aa384ba42cd2783d32e1db5e3154e1ce6fb2",
+        "basis": "The change drops an input acknowledgement a display frame already states, and changes how display rows are coded and padded. No handshake message, derivation, MAC or receiver check a theory states is touched, and nothing was proved again."
       }
     },
     "merkur_box_link.spthy": {

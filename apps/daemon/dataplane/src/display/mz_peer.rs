@@ -45,6 +45,8 @@ pub(crate) enum MzFact {
     Refused,
     /// The browser discarded every row and epoch it held.
     Cleared,
+    /// What the next datagram's small rows are coded against.
+    Cells(merkur_codec::link::HeldCells),
 }
 
 /// A peer's shared MZ state.
@@ -90,7 +92,9 @@ impl PeerMz {
             // nothing the first did not, so an idle peer's reports queue once.
             let repeated = matches!((facts.last(), &fact),
                 (Some(MzFact::Refused), MzFact::Refused) | (Some(MzFact::Cleared), MzFact::Cleared));
-            if !repeated {
+            if let (Some(MzFact::Cells(held)), MzFact::Cells(now)) = (facts.last_mut(), &fact) {
+                *held = *now;
+            } else if !repeated {
                 facts.push(fact);
             }
         }
@@ -231,6 +235,7 @@ impl Hasher for PairHasher {
 #[derive(Default)]
 pub(crate) struct MzPeerState {
     fact_spare: Vec<MzFact>,
+    pub(crate) cells: merkur_codec::link::HeldCells,
     /// Encoding-regime and content-conditioned entropy observations for this peer.
     pub(crate) row_cost_model: super::planner::RowCostModel,
     /// The current display generation, and the one before it whose rows are
@@ -358,6 +363,7 @@ impl MzPeerState {
 
     fn apply(&mut self, fact: MzFact) {
         match fact {
+            MzFact::Cells(cells) => self.cells = cells,
             MzFact::Applied { seq, rows, coded, declared } => {
                 let generation = self.generation;
                 for (row, cells) in rows {

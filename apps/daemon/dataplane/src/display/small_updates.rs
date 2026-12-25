@@ -166,6 +166,8 @@ pub(super) struct Cost {
     pub(super) digests: usize,
     pub(super) input_ack: usize,
     pub(super) input_ack_messages: usize,
+    /// Inputs the browser sent again because no answer had come.
+    pub(super) input_resends: usize,
     pub(super) heartbeat: usize,
     pub(super) heartbeat_messages: usize,
     pub(super) up_display_ack: usize,
@@ -191,6 +193,58 @@ impl Cost {
     pub(super) fn messages(&self) -> usize {
         self.display_datagrams + self.fec_datagrams + self.digests + self.input_ack_messages
             + self.heartbeat_messages
+    }
+}
+
+/// The input the browser is waiting to have confirmed, and what the daemon owes for it.
+#[derive(Default)]
+struct InputAcks {
+    /// The ack the daemon queued, and when.
+    owed: Option<(f64, crate::connection::PendingInputAck)>,
+    /// Acks on their way: `(arrives at, sequence)`.
+    travelling: Vec<(f64, u32)>,
+    /// The browser's newest sequence, when it last sent it and how often in a row unanswered.
+    sent: (u32, f64, i32),
+    confirmed: u32,
+}
+
+impl InputAcks {
+    /// The daemon answers with a datagram and its reliable twin.
+    fn pair(&mut self, arrives_ms: f64, seq: u32, cost: &mut Cost) {
+        cost.input_ack += CHANNEL_BYTE + SEAL + INPUT_ACK_FRAME_BYTES;
+        cost.input_ack += RECORD_LENGTH + SEAL + INPUT_ACK_FRAME_BYTES;
+        cost.input_ack_messages += 2;
+        self.travelling.push((arrives_ms, seq));
+    }
+
+    /// The owner turn that queued an ack is over: send it unless a display frame stated it.
+    fn turn_over(&mut self, now_ms: f64, advertised: u32, one_way_ms: f64, cost: &mut Cost) {
+        if let Some((at_ms, owed)) = self.owed
+            && now_ms > at_ms
+        {
+            self.owed = None;
+            if !owed.stated_by_display(advertised) {
+                self.pair(at_ms + one_way_ms, owed.ack_seq, cost);
+            }
+        }
+    }
+
+    /// What the browser knew before this instant, and the resend an unanswered input gets
+    /// (`input_retry.rs`), which the daemon answers with a pair.
+    fn retry(&mut self, now_ms: f64, stated: u32, one_way_ms: f64, unacked: &[(f64, usize)], cost: &mut Cost) {
+        let arrived = self.travelling.iter().filter(|ack| ack.0 < now_ms).map(|ack| ack.1).max();
+        self.travelling.retain(|ack| ack.0 >= now_ms);
+        self.confirmed = self.confirmed.max(stated).max(arrived.unwrap_or(0));
+        let (seq, at_ms, attempt) = self.sent;
+        let wait_ms = ((3.0 * one_way_ms).max(40.0) * 1.5f64.powi(attempt)).min(1000.0);
+        if self.confirmed < seq && at_ms + wait_ms < now_ms {
+            let again_ms = at_ms + wait_ms;
+            self.sent = (seq, again_ms, attempt + 1);
+            cost.input_resends += 1;
+            cost.up_input += CHANNEL_BYTE + SEAL + input_run_bytes(&unacked[unacked.len().saturating_sub(1)..]);
+            cost.up_messages += 1;
+            self.pair(again_ms + 2.0 * one_way_ms, seq, cost);
+        }
     }
 }
 
@@ -221,6 +275,8 @@ pub(super) struct Outcome {
     pub(super) resyncs: usize,
     pub(super) writes: usize,
     pub(super) unshown: usize,
+    /// The frames the viewer applied, whole, when `CAPTURE_FRAMES` is set.
+    captured: Vec<Vec<u8>>,
 }
 
 /// The daemon's visible state: a hash per row, then the cursor.
@@ -341,6 +397,7 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
     let (mut next_beat_ms, mut next_ping_ms) = (TICK_MS, PING_MS);
     let (mut last_reliable_ack_ms, mut acks_seen) = (f64::NEG_INFINITY, 0);
     let mut unacked: Vec<(f64, usize)> = Vec::new();
+    let mut input_acks = InputAcks::default();
     let mut resyncs = 0;
     let (mut next_recheck_ms, mut rechecked_frames) = (0.0, 0);
     let mut answers: Vec<(f64, String, u32, Answer)> = Vec::new();
@@ -350,6 +407,9 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
         let empty = sim.pending_pty_writes.first().is_none_or(|write| write.bytes.is_empty());
         let woke = sim.step().await;
         let now_ms = sim.now_ms();
+        input_acks.turn_over(now_ms, sim.peers[peer.as_str()].last_advertised_input_seq, link.one_way_ms, &mut cost);
+        let stated = viewers.viewer(&peer).authoritative_input_seq;
+        input_acks.retry(now_ms, stated, link.one_way_ms, &unacked, &mut cost);
         match woke {
             Some(SimWake::Pty) if !empty && sim.pending_pty_writes.len() < writes_before => {
                 state.clear();
@@ -357,10 +417,10 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
                 shown.wrote(now_ms, &state);
             }
             Some(SimWake::Input) => {
-                // The daemon answers a completed write with a datagram and its reliable twin.
-                cost.input_ack += CHANNEL_BYTE + SEAL + INPUT_ACK_FRAME_BYTES;
-                cost.input_ack += RECORD_LENGTH + SEAL + INPUT_ACK_FRAME_BYTES;
-                cost.input_ack_messages += 2;
+                let state = sim.peers.get_mut(peer.as_str()).expect("the replay's peer");
+                state.queue_input_ack(state.latest_input_seq, crate::connection::PeerTransport::WebTransport);
+                input_acks.owed = state.pending_input_ack.take().map(|owed| (now_ms, owed));
+                input_acks.sent = (state.latest_input_seq, now_ms - link.one_way_ms, 0);
                 // The browser sent every record it held unacknowledged by datagram, and this
                 // one by the reliable lane.
                 let sent_ms = now_ms - link.one_way_ms;
@@ -474,6 +534,7 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
             shown.viewed(now_ms, &state);
         }
         if woke.is_none() {
+            input_acks.turn_over(f64::INFINITY, sim.peers[peer.as_str()].last_advertised_input_seq, link.one_way_ms, &mut cost);
             if sim.has_pending_acks() || sim.has_pending_deliveries() {
                 continue;
             }
@@ -500,6 +561,7 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
         unshown: shown.written_at.len() - shown.next,
         latencies: shown.latencies,
         damages,
+        captured: std::mem::take(&mut viewer.captured),
     };
     sim.terminal.shutdown_graphics().await;
     outcome
@@ -635,9 +697,10 @@ async fn small_updates_replay() {
                     .unwrap();
                     write!(
                         report,
-                        r#""up":{},"up_ack":{},"up_resync":{},"up_input":{},"up_messages":{},"#,
+                        r#""up":{},"up_ack":{},"up_resync":{},"up_input":{},"up_messages":{},"input_resends":{},"#,
                         cost.up_display_ack + cost.up_resync + cost.up_input + cost.up_heartbeat,
-                        cost.up_display_ack, cost.up_resync, cost.up_input, cost.up_messages
+                        cost.up_display_ack, cost.up_resync, cost.up_input, cost.up_messages,
+                        cost.input_resends
                     )
                     .unwrap();
                     writeln!(
@@ -657,5 +720,119 @@ async fn small_updates_replay() {
     match std::env::var("SMALL_OUT") {
         Ok(path) => std::fs::write(path, report).expect("write the report"),
         Err(_) => println!("{report}"),
+    }
+}
+
+/// What the header coding and the short counter cost over sealing the frame whole, per small
+/// frame, on the frames of a recording. Acknowledgements come four datagrams late.
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "replays the recordings SMALL_DIR names"]
+async fn small_updates_cpu() {
+    use crate::e2e::{FRAME_OVERHEAD, SHORT_OVERHEAD};
+    use crate::edge_tunnel::test_allocations;
+    use merkur_codec::link::{LinkReceiver, LinkSender};
+    use std::hint::black_box;
+    use std::time::Instant;
+    assert!(std::env::var_os("CAPTURE_FRAMES").is_some(), "set CAPTURE_FRAMES");
+    const LANE: usize = 3;
+    let link = Link { one_way_ms: 37.0, loss_pct: 0, seed: 1, damage_every_ms: None };
+    for session in sessions() {
+        let mut frames = replay(&session, &link).await.captured;
+        frames.retain(|frame| frame.len() < 256);
+        frames.truncate(1000);
+        let mut best = [f64::INFINITY; 4];
+        let mut allocations = [0usize; 4];
+        for round in 0..200 {
+            let mut time = [0.0f64; 4];
+            let warm = round == 199;
+            for short in [false, true] {
+                let (mut browser, mut daemon) = super::small_updates_model::session();
+                let (mut sender, mut receiver) = (LinkSender::default(), LinkReceiver::default());
+                let mut compact = Vec::with_capacity(4096);
+                let mut out = Vec::with_capacity(4096);
+                let mut plain = vec![0u8; 4096];
+                let mut wires = vec![(0usize, [0u8; 512]); frames.len()];
+                let at = usize::from(short) * 2;
+                if warm {
+                    test_allocations::begin_thread();
+                }
+                let began = Instant::now();
+                for (index, (frame, (len, wire))) in frames.iter().zip(&mut wires).enumerate() {
+                    if short {
+                        let counter = daemon.next_datagram_counter(LANE).unwrap();
+                        assert!(sender.compact(counter, frame, None, &mut compact));
+                        *len = compact.len() + SHORT_OVERHEAD;
+                        daemon.seal_short_into(LANE, sender.acknowledged(), &compact, &mut wire[..*len]).unwrap();
+                        if let Some(old) = index.checked_sub(4) {
+                            let read = merkur_codec::wire::parse_wire_prefix(&frames[old]).unwrap();
+                            sender.note_acknowledged(read.generation, read.seq);
+                        }
+                    } else {
+                        *len = 1 + frame.len() + FRAME_OVERHEAD;
+                        daemon.seal_into(LANE, true, frame, &mut wire[1..*len]).unwrap();
+                    }
+                }
+                time[at] = began.elapsed().as_nanos() as f64 / frames.len() as f64;
+                if warm {
+                    allocations[at] = test_allocations::end_thread().allocations;
+                    test_allocations::begin_thread();
+                }
+                let began = Instant::now();
+                for (len, wire) in &wires {
+                    if short {
+                        let (counter, n) = browser.open_short_into(LANE, &wire[..*len], &mut plain).unwrap();
+                        receiver.expand(counter, &plain[..n], &mut out).unwrap();
+                        black_box(&out);
+                    } else {
+                        browser.open_into(LANE, true, &wire[1..*len], &mut plain).unwrap();
+                        black_box(&plain);
+                    }
+                }
+                time[at + 1] = began.elapsed().as_nanos() as f64 / frames.len() as f64;
+                if warm {
+                    allocations[at + 1] = test_allocations::end_thread().allocations;
+                }
+            }
+            for (best, time) in best.iter_mut().zip(time) {
+                *best = best.min(time);
+            }
+        }
+        println!(
+            "CPU {} frames={} seal={:.0}ns open={:.0}ns short_seal={:.0}ns short_open={:.0}ns allocations={allocations:?}",
+            session.name, frames.len(), best[0], best[1], best[2], best[3]
+        );
+    }
+}
+
+/// What the length of a typed echo's datagram says about the character: one line per printable
+/// character, echoed after the same words were typed.
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "prints a table"]
+async fn small_updates_lengths() {
+    let arm = std::env::var("MERKUR_SMALL_ARM").unwrap_or_else(|_| "final".into());
+    for (style, words) in [("plain", "user@host:~$ git status and "), ("styled", "\x1b[1;32muser@host\x1b[0m:\x1b[34m~\x1b[0m$ cat ")] {
+        for typed in (' '..='~').chain("жщéß€日".chars()) {
+            let link = Link { one_way_ms: 10.0, loss_pct: 0, seed: 1, damage_every_ms: None };
+            let mut output: Vec<(f64, Vec<u8>)> = vec![(100.0, words.as_bytes()[..words.len() - 8].to_vec())];
+            let mut at_ms = 1000.0;
+            for key in words[words.len() - 8..].bytes() {
+                output.push((at_ms, vec![key]));
+                at_ms += 150.0;
+            }
+            output.push((at_ms, typed.to_string().into_bytes()));
+            let session = Session { name: String::new(), cols: 120, rows: 40, keys: Vec::new(), output };
+            let mut sim = crate::display::send::with_pinned_sender_service(20.0, || DisplaySim::new(120, 40));
+            let mut viewers = SimViewers::attach(&mut sim, 120, 40);
+            sim.set_downlink_delay_ms(link.one_way_ms);
+            viewers.viewer(&sim_peer_id(0)).set_ack_delay_ms(link.one_way_ms);
+            for (at_ms, bytes) in &session.output {
+                sim.schedule_pty_write(*at_ms, bytes.clone());
+            }
+            while sim.step().await.is_some() || sim.has_pending_acks() || sim.has_pending_deliveries() {
+                viewers.pump(&sim);
+                viewers.acknowledge(&mut sim);
+            }
+            println!("LENGTH {arm} {style} U+{:04X} {} {}", u32::from(typed), sim.wire().len(), sim.wire().last().unwrap().len);
+        }
     }
 }

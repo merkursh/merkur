@@ -165,6 +165,7 @@ impl Model {
 
     fn apply(&mut self, fact: &MzFact, floor: Option<u32>) {
         match fact {
+            MzFact::Cells(_) => {}
             MzFact::Applied { seq, rows, .. } => {
                 for (row, cells) in rows {
                     let key = (self.generation, *seq, *row);

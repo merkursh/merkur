@@ -2320,6 +2320,10 @@ impl DisplaySim {
 pub(crate) mod small_updates;
 
 #[cfg(test)]
+#[path = "small_updates_model.rs"]
+mod small_updates_model;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

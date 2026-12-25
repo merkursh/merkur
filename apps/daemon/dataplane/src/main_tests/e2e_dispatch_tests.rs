@@ -2073,6 +2073,7 @@ async fn a_retransmitted_non_advancing_run_is_acknowledged() {
         Some(PendingInputAck {
             ack_seq: 2,
             via_transport: PeerTransport::Edge,
+            advertised: 0,
         })
     );
 }
@@ -2193,6 +2194,7 @@ async fn an_edge_input_ack_waits_for_the_frame_the_flush_admits_next() {
     peer.pending_input_ack = Some(PendingInputAck {
         ack_seq: 7,
         via_transport: PeerTransport::Edge,
+        advertised: 0,
     });
     let mut peers: PeerMap = HashMap::new();
     peers.insert(peer_id.into(), peer);
@@ -2256,6 +2258,7 @@ async fn a_direct_input_ack_leaves_in_one_packet_with_the_frame_the_flush_admits
         peer.pending_input_ack = Some(PendingInputAck {
             ack_seq: 7,
             via_transport: PeerTransport::WebTransport,
+            advertised: 0,
         });
         let mut peers: PeerMap = HashMap::new();
         peers.insert(peer_id.into(), peer);
@@ -2489,6 +2492,7 @@ async fn an_empty_record_ahead_of_a_queued_key_is_answered_by_that_key() {
         Some(PendingInputAck {
             ack_seq: 2,
             via_transport: PeerTransport::Edge,
+            advertised: 0,
         }),
     );
     assert_eq!(peers[peer_id].latest_input_seq, 2);
@@ -2557,6 +2561,7 @@ async fn completions_in_one_turn_coalesce_to_one_ack() {
         Some(PendingInputAck {
             ack_seq: 3,
             via_transport: PeerTransport::Edge,
+            advertised: 0,
         }),
         "three confirmations in one turn leave one record, the newest"
     );

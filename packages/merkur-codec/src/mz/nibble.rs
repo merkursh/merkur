@@ -529,12 +529,19 @@ pub(super) fn price(prior: &impl Prior, tables: &mut Tables, trace: &[u32]) -> u
     bits
 }
 
+/// Where a state starts, and what the decoder must be left with. One state alone starts from
+/// nothing: until it first reaches `RANS_L` no byte has been written, so a decoder that finds
+/// it below with none left knows that is all of it. Two share their bytes and could not tell.
+fn floor(ways: usize) -> u32 {
+    if ways == 1 && crate::arm::on(crate::arm::Idea::Rest) { 0 } else { RANS_L }
+}
+
 /// Code the recorded ranges into rANS, `ways` interleaved states, appending
 /// the final states (big-endian) and the renormalization bytes in the order
 /// the decoder reads them.
 pub(super) fn encode(coded: &[u32], ways: usize, scratch: &mut Vec<u8>, out: &mut Vec<u8>) {
     scratch.clear();
-    let mut states = [RANS_L; 2];
+    let mut states = [floor(ways); 2];
     let way_mask = ways - 1;
     for (index, &range) in coded.iter().enumerate().rev() {
         let (start, freq) = (range & 0xffff, range >> 16);
@@ -582,7 +589,7 @@ impl<'p, 'b, P: Prior> Decoder<'p, 'b, P> {
         let first = state(0)?;
         let second = if ways == 2 { state(4)? } else { RANS_L };
         // A state below the bound never came from the encoder.
-        if first < RANS_L || second < RANS_L {
+        if (first < RANS_L && (ways == 2 || buf.len() > 4)) || second < RANS_L {
             return None;
         }
         tables.begin();
@@ -615,11 +622,11 @@ impl<'p, 'b, P: Prior> Decoder<'p, 'b, P> {
         // A state at or above `RANS_L` leaves at least `RANS_L >> PROB_BITS`,
         // so two bytes always renormalize it. Past the payload's end it reads
         // zeros, and `finish` refuses the frame.
-        if *state < RANS_L {
+        if *state < RANS_L && (self.ways == 2 || self.at < self.buf.len()) {
             let byte = |at: usize| u32::from(self.buf.get(at).copied().unwrap_or(0));
             *state = (*state << 8) | byte(self.at);
             self.at += 1;
-            if *state < RANS_L {
+            if *state < RANS_L && (self.ways == 2 || self.at < self.buf.len()) {
                 *state = (*state << 8) | byte(self.at);
                 self.at += 1;
             }
@@ -649,7 +656,7 @@ impl<'p, 'b, P: Prior> Decoder<'p, 'b, P> {
 
     /// Whether the decode ended exactly where the encoder began.
     pub(super) fn finish(&self) -> bool {
-        self.at == self.buf.len() && self.states.iter().take(self.ways).all(|&state| state == RANS_L)
+        self.at == self.buf.len() && self.states.iter().take(self.ways).all(|&state| state == floor(self.ways))
     }
 }
 
