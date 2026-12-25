@@ -443,7 +443,9 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
             state.paths.webtransport.record_authenticated_activity(now_ms);
             sim.tick_heartbeat().await;
         }
-        if now_ms >= next_ping_ms {
+        // The session is over with the last wake; a repair still under way after it owes none.
+        let open = now_ms <= last_ms + 2.0 * TICK_MS;
+        if open && now_ms >= next_ping_ms {
             next_ping_ms += DAEMON_PING_MS;
             // The daemon's ping datagram gets a reliable pong.
             cost.heartbeat += CHANNEL_BYTE + SEAL + PING;
@@ -451,7 +453,7 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
             cost.up_heartbeat += RECORD_LENGTH + SEAL + PONG;
             cost.up_messages += 1;
         }
-        if now_ms >= next_browser_ping_ms {
+        if open && now_ms >= next_browser_ping_ms {
             next_browser_ping_ms += BROWSER_PING_MS;
             // The browser's reliable ping gets a pong datagram and its reliable twin.
             cost.heartbeat += CHANNEL_BYTE + SEAL + PONG;
@@ -493,7 +495,7 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
             }
         }
         if answers.len() > before {
-            sim.schedule_pty_write(answer_at_ms, Vec::new());
+            sim.schedule_pty_write(link.one_way_ms, Vec::new());
         }
         while answers.first().is_some_and(|answer| answer.0 <= now_ms) {
             let (_, peer_id, generation, answer) = answers.remove(0);
