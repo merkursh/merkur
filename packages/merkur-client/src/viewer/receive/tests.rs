@@ -13,6 +13,7 @@ use merkur_wire::protocol::{
 };
 
 use super::*;
+use merkur_codec::check::Rows;
 
 /// What the grid was asked to apply: `(snapshot, generation, seq)`.
 type Applied = (bool, u32, u32);
@@ -1298,6 +1299,112 @@ fn hashed(generation: u32) -> Viewer<FakeGrid> {
     let mut viewer = rooted(generation);
     viewer.grid_mut().hashes = vec![10, 11, 12];
     viewer
+}
+
+/// The daemon's check, on the control lane, that `rows` of a grid of 24 hash as given.
+fn screen_check(viewer: &mut Viewer<FakeGrid>, at_ms: f64, of: (u32, u32), rows: &[(usize, u64)]) {
+    let mut covered = Rows::default();
+    let mut hashes = [0; 24];
+    for &(row, hash) in rows {
+        covered.insert(row);
+        hashes[row] = hash;
+    }
+    let mut body = Vec::new();
+    ScreenCheck::of(covered, hashes).write_record(of.0, of.1, 24, &mut body);
+    let frame = merkur_wire::protocol::encode_proto_frame(MSG_TYPE_DISPLAY_SCREEN_CHECK, &body);
+    viewer.receive(at_ms, CHANNEL_CTRL, &frame, InputMapping::default());
+}
+
+fn answers(outputs: &[Output]) -> Vec<Vec<RowHash>> {
+    outputs
+        .iter()
+        .filter_map(|output| match output {
+            Output::RowHashes { rows, .. } => Some(rows.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_failed_screen_check_answers_with_the_rows_it_covered() {
+    let mut viewer = hashed(1);
+    datagram(&mut viewer, 1.0, &delta(1, 1));
+    screen_check(&mut viewer, 2.0, (1, 1), &[(0, 10), (1, 11), (2, 12)]);
+    assert_eq!(
+        answers(&drain(&mut viewer, 2.0)),
+        Vec::<Vec<RowHash>>::new()
+    );
+    screen_check(&mut viewer, 3.0, (1, 1), &[(0, 10), (1, 99)]);
+    assert_eq!(answers(&drain(&mut viewer, 3.0)), [vec![(0, 10), (1, 11)]]);
+}
+
+#[test]
+fn a_screen_check_waits_for_its_frame_and_is_judged_without_it_once_quiet() {
+    let mut viewer = hashed(1);
+    datagram(&mut viewer, 1.0, &delta(1, 1));
+    screen_check(&mut viewer, 2.0, (1, 2), &[(2, 99)]);
+    assert_eq!(
+        answers(&drain(&mut viewer, 2.0)),
+        Vec::<Vec<RowHash>>::new()
+    );
+    datagram(&mut viewer, 3.0, &delta(1, 2));
+    assert_eq!(answers(&drain(&mut viewer, 3.0)), [vec![(2, 12)]]);
+
+    screen_check(&mut viewer, 4.0, (1, 3), &[(2, 99)]);
+    viewer.handle_timeout(4.0 + DEFERRED_DIGEST_DEADLINE_MS);
+    let now = 4.0 + DEFERRED_DIGEST_DEADLINE_MS;
+    assert_eq!(answers(&drain(&mut viewer, now)), [vec![(2, 12)]]);
+}
+
+#[test]
+fn a_screen_check_a_later_frame_overtook_says_it_was_not_judged() {
+    let mut viewer = hashed(1);
+    datagram(&mut viewer, 1.0, &delta(1, 1));
+    datagram(&mut viewer, 1.0, &delta(1, 2));
+    screen_check(&mut viewer, 2.0, (1, 1), &[(0, 10), (1, 11)]);
+    assert_eq!(answers(&drain(&mut viewer, 2.0)), [vec![]]);
+}
+
+/// The daemon takes silence for agreement, and what a resize made of the grid was never compared.
+#[test]
+fn a_resize_says_that_what_it_confirmed_or_is_asked_no_longer_holds() {
+    let mut viewer = hashed(1);
+    datagram(&mut viewer, 1.0, &delta(1, 1));
+    screen_check(&mut viewer, 2.0, (1, 1), &[(0, 10), (1, 11)]);
+    viewer.resize(3.0, 70, 24);
+    assert_eq!(answers(&drain(&mut viewer, 3.0)), [vec![]]);
+    screen_check(&mut viewer, 4.0, (1, 1), &[(0, 10), (1, 11)]);
+    assert_eq!(answers(&drain(&mut viewer, 4.0)), [vec![]]);
+}
+
+#[test]
+fn a_confirmed_row_that_changes_by_itself_is_found_without_another_check() {
+    let mut viewer = hashed(1);
+    datagram(&mut viewer, 1.0, &delta(1, 1));
+    assert_eq!(viewer.next_deadline(), None);
+    screen_check(&mut viewer, 2.0, (1, 1), &[(0, 10), (1, 11), (2, 12)]);
+    drain(&mut viewer, 2.0);
+    let due = viewer
+        .next_deadline()
+        .expect("the confirmed rows are guarded");
+    viewer.grid_mut().hashes[1] = 77;
+    viewer.handle_timeout(due);
+    assert_eq!(answers(&drain(&mut viewer, due)), [vec![(1, 77)]]);
+    // Frames bring it forward.
+    viewer.grid_mut().hashes[2] = 78;
+    for seq in 2..2 + RECHECK_FRAMES as u32 {
+        datagram(&mut viewer, due + 1.0, &delta(1, seq));
+    }
+    assert_eq!(answers(&drain(&mut viewer, due + 1.0)), [vec![(2, 78)]]);
+}
+
+#[test]
+fn a_screen_check_of_a_generation_whose_snapshot_never_came_is_a_resync_once_quiet() {
+    let mut viewer = hashed(1);
+    screen_check(&mut viewer, 2.0, (2, 1), &[(0, 99)]);
+    let due = viewer.next_deadline().expect("deferred");
+    viewer.handle_timeout(due);
+    assert_eq!(drain(&mut viewer, due), [Output::SnapshotRequest]);
 }
 
 #[test]

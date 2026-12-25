@@ -223,6 +223,9 @@ pub(crate) struct SimViewer {
     ack_delay_ms: f64,
     /// Hash-digest bodies received on the control lane, awaiting comparison.
     digests: Vec<Vec<u8>>,
+    checker: merkur_codec::check::Checker,
+    /// Screen checks that failed here.
+    pub(crate) checks_failed: usize,
     /// Digests this viewer has ever been sent. `digests` is drained by
     /// `answer_digests`, so it cannot answer "did the backstop fire at all" —
     /// which is the only question that separates a backstop that agreed with
@@ -265,7 +268,7 @@ pub(crate) struct SimViewer {
     display_generation: u32,
     /// Deltas that overtook their own generation's snapshot, replayed in
     /// arrival order once it applies, as the worker's ahead-delta buffer is.
-    ahead: Vec<Vec<u8>>,
+    ahead: Vec<(Vec<u8>, bool)>,
     /// Refusals the terminal worker answers by abandoning its lineage and
     /// requesting a snapshot (`beginDisplayResync`): every validation or apply
     /// refusal except `display_dimensions_mismatch`, which it drops without one.
@@ -634,6 +637,12 @@ impl SimViewer {
         out.push(super::sim::cursor_word(cursor[0], cursor[1], cursor[3] as u8));
     }
 
+    /// Replace what this viewer shows in `row`, as a decoder defect or bad memory would.
+    #[cfg(test)]
+    pub(crate) fn damage_row(&mut self, row: u16) {
+        self.terminal.damage_row(row);
+    }
+
     fn row_hashes(&mut self, rows: u16) -> Vec<u64> {
         (0..rows).map(|row| self.terminal.row_hash(row)).collect()
     }
@@ -761,6 +770,8 @@ impl SimViewers {
                     ack_pending: false,
                     ack_delay_ms: SIM_ACK_DELAY_MS,
                     digests: Vec::new(),
+                    checker: Default::default(),
+                    checks_failed: 0,
                     digests_seen: 0,
                     captured: Vec::new(),
                     rows_applied: 0,
@@ -872,11 +883,6 @@ impl SimViewers {
                 break;
             }
             self.wire_cursor += 1;
-            assert_eq!(
-                frame.bytes.first().copied(),
-                Some(CHANNEL_DISPLAY_DATAGRAM),
-                "a datagram reached the wire on an unexpected channel"
-            );
             let Some(viewer) = self.viewers.get_mut(&frame.peer_id) else {
                 continue;
             };
@@ -916,6 +922,12 @@ impl SimViewers {
                         && plain[0] == crate::network::protocol::MSG_TYPE_DISPLAY_HASH_DIGEST
                     {
                         viewer.digests.push(plain[4..].to_vec());
+                        viewer.digests_seen += 1;
+                    } else if plain[0] == crate::network::protocol::MSG_TYPE_DISPLAY_SCREEN_CHECK {
+                        let (generation, seq, check) =
+                            merkur_codec::check::ScreenCheck::read_record(&plain[4..])
+                                .expect("a screen check reads");
+                        viewer.checker.offer(generation, seq, check);
                         viewer.digests_seen += 1;
                     } else if plain[0] == crate::network::protocol::MSG_TYPE_EDITOR_ANCHOR {
                         Self::adopt_editor_anchor(viewer, &plain);
@@ -1343,7 +1355,7 @@ impl SimViewers {
             }
         } else if stream.generation != viewer.display_generation {
             if display_serial_is_newer(stream.generation, viewer.display_generation) {
-                viewer.ahead.push(wire.to_vec());
+                viewer.ahead.push((wire.to_vec(), recovered));
             }
             return;
         }
@@ -1546,8 +1558,9 @@ impl SimViewers {
     fn root_snapshot(viewer: &mut SimViewer, generation: u32, now_ms: f64) {
         viewer.snapshots_applied += 1;
         viewer.display_generation = generation;
-        for unit in std::mem::take(&mut viewer.ahead) {
-            Self::deliver(viewer, &unit, 0, false, now_ms);
+        viewer.checker.rooted();
+        for (unit, recovered) in std::mem::take(&mut viewer.ahead) {
+            Self::deliver(viewer, &unit, 0, recovered, now_ms);
         }
     }
 
@@ -1663,6 +1676,74 @@ impl SimViewers {
             }
         }
         asked
+    }
+
+    /// Judge the screen checks that arrived, as the client viewer does once their frames have
+    /// applied, and with `recheck` the rows confirmed before. Returns what each viewer sends
+    /// back: its generation, and the rows a failed check covered.
+    pub(crate) fn judge_checks(
+        &mut self,
+        recheck: bool,
+    ) -> Vec<(String, u32, Vec<merkur_codec::check::RowHash>)> {
+        let mut answers = Vec::new();
+        for (peer_id, viewer) in self.viewers.iter_mut() {
+            if !recheck && viewer.checker.waiting().is_none() {
+                continue;
+            }
+            let hashes = viewer.row_hashes(self.rows);
+            let terminal = &viewer.terminal;
+            let version = |row| terminal.display_row_version(row);
+            let generation = viewer.display_generation;
+            let mut differ = None;
+            if viewer.ack.has_applied() && viewer.ack_generation == generation {
+                differ = viewer.checker.settle(generation, viewer.ack.largest(), &hashes, version);
+            }
+            if differ.is_none() && recheck {
+                differ = viewer.checker.recheck(&hashes, version);
+            }
+            if let Some(rows) = differ {
+                viewer.checks_failed += 1;
+                answers.push((peer_id.clone(), generation, rows));
+            }
+        }
+        answers
+    }
+
+    /// Judge today's digests as the client viewer does: once the grid stands exactly at the
+    /// position the newest one describes. Returns each viewer's generation and the rows that
+    /// differ.
+    pub(crate) fn judge_digests(&mut self) -> Vec<(String, u32, Vec<u16>)> {
+        let mut answers = Vec::new();
+        for (peer_id, viewer) in self.viewers.iter_mut() {
+            let Some(digest) = viewer.digests.pop() else { continue };
+            viewer.digests.clear();
+            let field = |at| u32::from_be_bytes(digest[at..at + 4].try_into().expect("4 bytes"));
+            let (generation, up_to_seq) = (field(0), field(4));
+            let applied = if viewer.ack.has_applied() { viewer.ack.largest() } else { 0 };
+            if display_serial_is_newer(generation, viewer.display_generation)
+                || (generation == viewer.display_generation && display_serial_is_newer(up_to_seq, applied))
+            {
+                viewer.digests.push(digest);
+                continue;
+            }
+            if generation != viewer.display_generation || up_to_seq != applied {
+                continue;
+            }
+            let differ: Vec<u16> = digest[10..]
+                .as_chunks::<10>()
+                .0
+                .iter()
+                .filter_map(|&[a, b, ref hash @ ..]| {
+                    let row = u16::from_be_bytes([a, b]);
+                    (viewer.terminal.row_hash(row) != u64::from_be_bytes(*hash)).then_some(row)
+                })
+                .collect();
+            if !differ.is_empty() {
+                viewer.checks_failed += 1;
+                answers.push((peer_id.clone(), generation, differ));
+            }
+        }
+        answers
     }
 
     /// Reflow every viewer's grid to new dimensions, the way the browser does

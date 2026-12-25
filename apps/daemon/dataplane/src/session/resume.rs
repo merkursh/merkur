@@ -383,6 +383,8 @@ pub(crate) fn handle_display_resume(
         && peer.generation == requested_gen
         && peer.display_cache.cols == requested_cols
         && peer.display_cache.rows == requested_rows;
+    // It compares its grid with no check from before this claim.
+    peer.display_cache.screen_checks = Default::default();
     // A browser that kept no grid kept no MZ rows or epochs either: it claims
     // row hashes exactly when it kept both.
     if client_row_hashes.is_none() {
@@ -782,6 +784,36 @@ mod tests {
 
         assert_eq!(peers["browser-1"].display_cache.acked_row_hashes, before);
         assert!(!peers["browser-1"].needs_snapshot);
+    }
+
+    /// The browser forgets what its checks confirmed when its session is replaced, so the
+    /// daemon checks the whole screen again even when nothing diverged and nothing is sent.
+    #[test]
+    fn a_resume_that_repairs_nothing_is_followed_by_a_screen_check() {
+        const COLS: u16 = 80;
+        const ROWS: u16 = 40;
+        let mut peer = peer_with_acked_rows("browser-1", 7, COLS, ROWS);
+        let (current_hashes, captures) = unchanged_grid(&peer, COLS);
+        let client_hashes = peer.display_cache.acked_row_hashes.clone();
+        let cache = &mut peer.display_cache;
+        cache.sent_row_hashes.clone_from(&client_hashes);
+        cache.sent_row_first_sent_at_ms.fill(0.0);
+        let check = cache.screen_check_due(None, 5_000.0).expect("nothing is confirmed yet");
+        cache.screen_checks.note_recorded(&check);
+        assert_eq!(cache.screen_check_due(None, 10_000.0), None, "all of it is confirmed");
+
+        let body = resume_body(7, COLS, ROWS, Some(&client_hashes));
+        let mut peers = PeerMap::from([("browser-1".into(), peer)]);
+        handle_display_resume(
+            &resume_message("browser-1"),
+            &body,
+            &mut peers,
+            &current_hashes,
+            &captures,
+        );
+
+        let cache = &mut peers.get_mut("browser-1").unwrap().display_cache;
+        assert_eq!(cache.screen_check_due(None, 15_000.0), Some(check));
     }
 
     #[test]

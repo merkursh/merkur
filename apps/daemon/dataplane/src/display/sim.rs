@@ -733,6 +733,32 @@ impl DisplaySim {
         self.arm_flush_earlier_only();
     }
 
+    /// The rows of a screen check that failed, as the viewer has them.
+    pub(crate) fn deliver_row_hashes(
+        &mut self,
+        peer_id: &str,
+        generation: u32,
+        rows: &[merkur_codec::check::RowHash],
+    ) {
+        let mut body = generation.to_be_bytes().to_vec();
+        for (row, hash) in rows {
+            body.extend_from_slice(&row.to_be_bytes());
+            body.extend_from_slice(&hash.to_be_bytes());
+        }
+        let msg = crate::network::peer::PeerMessage {
+            input_permit: None,
+            peer_node_id: std::sync::Arc::from(peer_id),
+            channel_id: crate::network::protocol::CHANNEL_CTRL,
+            payload: bytes::Bytes::new(),
+            via_transport: PeerTransport::WebTransport,
+            delivery: crate::network::peer::DeliveryMode::Stream,
+            connection_id: 0,
+            edge_ingress: None,
+        };
+        crate::display::recv::handle_display_row_hashes(&msg, &body, &mut self.peers, self.now_ms);
+        self.arm_flush_earlier_only();
+    }
+
     /// Deliver a display ACK from a viewer, exactly as the control path would.
     ///
     /// Closing this loop is what makes the harness resemble a live session: an

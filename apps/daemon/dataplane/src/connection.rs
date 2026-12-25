@@ -1564,6 +1564,8 @@ pub struct PerPeerDisplayCache {
     row_invalidation_mask: Vec<u64>,
     pub heartbeat_frames_since_last: u32,
     pub heartbeat_last_sent_ms: f64,
+    /// The rows the browser has confirmed, and the check under way.
+    pub(crate) screen_checks: crate::display::screen_check::ScreenChecks,
     /// Lifetime totals, deliberately not cleared by `resize`,
     /// `prime_from_snapshot`, or `reset_for_snapshot`: a generation change is
     /// part of what a session costs, so zeroing here would hide it.
@@ -1623,6 +1625,7 @@ impl PerPeerDisplayCache {
             row_invalidation_mask: Vec::new(),
             heartbeat_frames_since_last: 0,
             heartbeat_last_sent_ms: 0.0,
+            screen_checks: Default::default(),
             waste: DisplayWasteCounters::default(),
             #[cfg(test)]
             invalidate_calls: 0,
@@ -2273,6 +2276,7 @@ impl PerPeerDisplayCache {
                     self.repair_member_overflow = true;
                 }
             }
+            self.screen_checks.note_row_sent(r);
             if let Some(slot) = self.sent_row_cells.get_mut(r) {
                 *slot = RowCells::clone(&sent.cells);
             } else {
@@ -4100,6 +4104,7 @@ impl PeerDisplayState {
         self.display_cache.abandon_resume_repair();
         self.display_cache.reset_for_snapshot();
         self.display_cache.references.begin_generation(self.generation);
+        self.display_cache.screen_checks = Default::default();
         self.needs_snapshot = true;
         self.snapshot_retry_at_ms = 0.0;
         self.snapshot_consecutive_failures = 0;

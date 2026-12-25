@@ -826,6 +826,9 @@ async fn run_headless(headless: Headless) -> ExitCode {
                 viewer::Output::ResyncRows { generation, rows } => {
                     Command::ResyncRows { generation, rows }
                 }
+                viewer::Output::RowHashes { generation, rows } => {
+                    Command::RowHashes { generation, rows }
+                }
                 viewer::Output::GraphicsDemand { epoch, demands } => {
                     emit(json!({
                         "event": "graphics_demand",

@@ -114,6 +114,10 @@ pub enum Command {
         generation: u32,
         rows: Vec<u16>,
     },
+    RowHashes {
+        generation: u32,
+        rows: Vec<(u16, u64)>,
+    },
     DisplayResume(DisplayResume),
     /// The assets the viewer's scene of display lineage `epoch` needs.
     GraphicsDemand {
@@ -860,6 +864,9 @@ fn apply_command(session: &mut Session, delivery: CommandDelivery, now_ms: u64) 
         Command::OpenUrlAcknowledged(id) => session.acknowledge_open_url(*id),
         Command::ResyncRows { generation, rows } => {
             session.send_display_resync_rows(*generation, rows)
+        }
+        Command::RowHashes { generation, rows } => {
+            session.send_display_row_hashes(*generation, rows)
         }
         Command::DisplayResume(resume) => session.send_display_resume(now_ms, resume),
         Command::GraphicsDemand { epoch, demands } => {

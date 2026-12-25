@@ -477,6 +477,9 @@ impl SessionView {
             viewer::Output::ResyncRows { generation, rows } => {
                 Command::ResyncRows { generation, rows }
             }
+            viewer::Output::RowHashes { generation, rows } => {
+                Command::RowHashes { generation, rows }
+            }
             viewer::Output::Resume(resume) => Command::DisplayResume(resume),
             viewer::Output::GraphicsDemand { epoch, demands } => {
                 Command::GraphicsDemand { epoch, demands }

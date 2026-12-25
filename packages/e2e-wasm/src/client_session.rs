@@ -408,6 +408,17 @@ impl ClientSession {
                     .collect();
                 self.session.send_display_resync_rows(words[0], &rows);
             }
+            8 if bytes.len().is_multiple_of(10) => {
+                let rows: Vec<_> = bytes
+                    .as_chunks::<10>()
+                    .0
+                    .iter()
+                    .map(|&[a, b, ref hash @ ..]| {
+                        (u16::from_be_bytes([a, b]), u64::from_be_bytes(*hash))
+                    })
+                    .collect();
+                self.session.send_display_row_hashes(words[0], &rows);
+            }
             6 => {
                 let (Ok(cols), Ok(rows)) = (u16::try_from(words[3]), u16::try_from(words[4]))
                 else {

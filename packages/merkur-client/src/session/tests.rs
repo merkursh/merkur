@@ -664,6 +664,34 @@ fn input_goes_out_under_the_daemons_numbering_and_frames_name_it_in_the_hosts() 
     );
 }
 
+/// The daemon takes a check it hears nothing of for confirmed.
+#[test]
+fn a_failed_check_there_is_no_room_to_answer_is_owed_an_answer() {
+    let (mut h, mut daemon) = ready();
+    drain(&mut h.session);
+    h.session
+        .set_reliable_blocked(NOW + 30, h.interactive, CHANNEL_CTRL, true);
+    h.session.send_display_row_hashes(5, &[(1, 2)]);
+    let sent: Vec<_> = std::iter::from_fn(|| h.session.poll_available_io_action()).collect();
+    assert!(sent.is_empty());
+    h.session
+        .set_reliable_blocked(NOW + 31, h.interactive, CHANNEL_CTRL, false);
+    let lane = merkur_e2e::lane_for_channel(CHANNEL_CTRL).unwrap();
+    let sent: Vec<_> = drain(&mut h.session)
+        .into_iter()
+        .filter_map(|action| match action {
+            Action::SendReliable {
+                channel: CHANNEL_CTRL,
+                payload,
+                ..
+            } => daemon.open_stream(lane, &payload).ok(),
+            _ => None,
+        })
+        .collect();
+    let expected = encode_proto_frame(MSG_TYPE_DISPLAY_ROW_HASHES, &5u32.to_be_bytes());
+    assert!(sent.contains(&expected), "{sent:?}");
+}
+
 #[test]
 fn terminal_frames_reach_the_viewer_opened() {
     let mut harness = authenticating();

@@ -137,6 +137,9 @@ pub(crate) async fn send_heartbeat_if_due(
     if peer.needs_snapshot {
         return;
     }
+    if merkur_codec::arm::on(merkur_codec::arm::Idea::Check) {
+        return send_screen_check_if_due(peer, now_ms);
+    }
     let due = peer.display_cache.heartbeat_frames_since_last
         >= DisplayPolicy::HEARTBEAT_FRAME_INTERVAL
         || (peer.display_cache.heartbeat_last_sent_ms > 0.0
@@ -212,6 +215,41 @@ pub(crate) async fn send_heartbeat_if_due(
     if sent.is_some() {
         peer.display_cache.heartbeat_frames_since_last = 0;
         peer.display_cache.heartbeat_last_sent_ms = now_ms;
+    }
+}
+
+/// A check no display datagram took: the interval ended with nothing to send, or the one that
+/// had it was lost.
+fn send_screen_check_if_due(peer: &mut PeerDisplayState, now_ms: f64) {
+    let Some(check) = peer.display_cache.screen_check_due(None, now_ms) else {
+        return;
+    };
+    let mut body = Vec::with_capacity(48);
+    // The highest seq handed to a transport, as a failed send consumes one that never arrives.
+    check.write_record(
+        peer.generation,
+        peer.last_display_seq_sent,
+        peer.display_cache.sent_row_hashes.len(),
+        &mut body,
+    );
+    let frame = encode_proto_frame(MSG_TYPE_DISPLAY_SCREEN_CHECK, &body);
+    let Some(payload) = peer.seal_stream(CHANNEL_CTRL, &frame) else {
+        return;
+    };
+    let primary = peer.primary_path(now_ms);
+    let edge = peer.edge_tunnel.clone();
+    let sent = transport_send_reliable_with_fallback(
+        &mut peer.paths,
+        primary,
+        CHANNEL_CTRL,
+        ReliablePayload::Heap(payload),
+        peer.direct_session.as_ref(),
+        edge.as_ref(),
+        now_ms,
+    );
+    if sent.is_some() {
+        peer.display_cache.note_screen_checked(now_ms);
+        peer.display_cache.screen_checks.note_recorded(&check);
     }
 }
 
@@ -1124,7 +1162,9 @@ mod tests {
                 continue;
             }
             if let Ok(plain) = browser.open_stream(lane, &bytes)
-                && plain.first().copied() == Some(MSG_TYPE_DISPLAY_HASH_DIGEST)
+                && plain.first().is_some_and(|kind| {
+                    [MSG_TYPE_DISPLAY_HASH_DIGEST, MSG_TYPE_DISPLAY_SCREEN_CHECK].contains(kind)
+                })
             {
                 digests += 1;
             }

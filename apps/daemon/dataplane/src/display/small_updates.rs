@@ -194,9 +194,24 @@ impl Cost {
     }
 }
 
+fn input_run_bytes(keys: &[(f64, usize)]) -> usize {
+    let bytes: Vec<Vec<u8>> = keys.iter().map(|&(_, len)| vec![0; len]).collect();
+    let entries: Vec<_> = bytes.iter().map(|key| (key.as_slice(), false)).collect();
+    merkur_wire::protocol::encode_input_run(1, false, &entries).len()
+}
+
+/// What a viewer sends back when its rows and the daemon's differ.
+enum Answer {
+    /// Today: the rows, once it has compared each with a hash.
+    Rows(Vec<u16>),
+    /// Its own hashes of the rows a failed check covered.
+    Hashes(Vec<merkur_codec::check::RowHash>),
+}
+
 pub(super) struct Outcome {
     pub(super) cost: Cost,
     pub(super) latencies: Vec<f64>,
+    damages: Vec<Damage>,
     pub(super) frames_applied: usize,
     pub(super) dropped: usize,
     pub(super) refused: usize,
@@ -251,7 +266,18 @@ impl Meter {
     }
 }
 
+/// One damaged viewer row: when, until the viewer said so, until it was right again.
+#[derive(Clone, Copy, Debug)]
+struct Damage {
+    at_ms: f64,
+    row: u16,
+    found_ms: Option<f64>,
+    right_ms: Option<f64>,
+}
+
 pub(super) struct Link {
+    /// Damage a row of the viewer this often.
+    pub(super) damage_every_ms: Option<f64>,
     pub(super) one_way_ms: f64,
     pub(super) loss_pct: u32,
     pub(super) seed: u64,
@@ -285,6 +311,15 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
     for (index, (at_ms, bytes)) in session.keys.iter().enumerate() {
         sim.schedule_daemon_input(*at_ms, &peer, index as u32 + 1, bytes.clone());
     }
+    let mut damages: Vec<Damage> = Vec::new();
+    let mut next_damage_ms = f64::INFINITY;
+    let mut damage_rng = link.seed | 1;
+    if let Some(every_ms) = link.damage_every_ms {
+        next_damage_ms = every_ms;
+        // Time has to pass for the viewer's own timer while nothing else happens.
+        wakes.extend((0..((last_ms + 5000.0) / 50.0) as usize).map(|n| n as f64 * 50.0));
+        wakes.sort_by(f64::total_cmp);
+    }
     for at_ms in wakes {
         sim.schedule_pty_write(at_ms, Vec::new());
     }
@@ -298,6 +333,8 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
     let (mut last_reliable_ack_ms, mut acks_seen) = (f64::NEG_INFINITY, 0);
     let mut unacked: Vec<(f64, usize)> = Vec::new();
     let mut resyncs = 0;
+    let (mut next_recheck_ms, mut rechecked_frames) = (0.0, 0);
+    let mut answers: Vec<(f64, String, u32, Answer)> = Vec::new();
     let mut steps = 0usize;
     loop {
         let writes_before = sim.pending_pty_writes.len();
@@ -321,13 +358,8 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
                 unacked.retain(|&(at_ms, _)| at_ms + 2.0 * link.one_way_ms > sent_ms);
                 let index = sim.peers[peer.as_str()].latest_input_seq as usize - 1;
                 unacked.push((sent_ms, session.keys[index].1.len()));
-                let run = |keys: &[(f64, usize)]| {
-                    let bytes: Vec<Vec<u8>> = keys.iter().map(|&(_, len)| vec![0; len]).collect();
-                    let entries: Vec<_> = bytes.iter().map(|key| (key.as_slice(), false)).collect();
-                    merkur_wire::protocol::encode_input_run(1, false, &entries).len()
-                };
-                cost.up_input += CHANNEL_BYTE + SEAL + run(&unacked);
-                cost.up_input += RECORD_LENGTH + SEAL + run(&unacked[unacked.len() - 1..]);
+                cost.up_input += CHANNEL_BYTE + SEAL + input_run_bytes(&unacked);
+                cost.up_input += RECORD_LENGTH + SEAL + input_run_bytes(&unacked[unacked.len() - 1..]);
                 cost.up_messages += 2;
             }
             _ => {}
@@ -350,11 +382,69 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
         }
         meter.read(&sim, &mut cost);
         viewers.pump(&sim);
-        let asked = viewers.answer_digests(&mut sim);
-        if asked > 0 {
-            resyncs += asked;
-            cost.up_resync += RECORD_LENGTH + SEAL + PROTO_HEADER_BYTES + 6 + 2 * asked;
-            cost.up_messages += 1;
+        let answer_at_ms = now_ms + link.one_way_ms;
+        let before = answers.len();
+        if merkur_codec::arm::on(merkur_codec::arm::Idea::Check) {
+            use merkur_codec::check::{RECHECK_FRAMES, RECHECK_MS};
+            let applied = viewers.viewer(&peer).applied_frames;
+            let recheck = now_ms >= next_recheck_ms || applied >= rechecked_frames + RECHECK_FRAMES;
+            if recheck {
+                (next_recheck_ms, rechecked_frames) = (now_ms + RECHECK_MS as f64, applied);
+            }
+            for (peer_id, generation, rows) in viewers.judge_checks(recheck) {
+                cost.up_resync += RECORD_LENGTH + SEAL + PROTO_HEADER_BYTES + 4 + 10 * rows.len();
+                answers.push((answer_at_ms, peer_id, generation, Answer::Hashes(rows)));
+            }
+        } else {
+            for (peer_id, generation, rows) in viewers.judge_digests() {
+                cost.up_resync += RECORD_LENGTH + SEAL + PROTO_HEADER_BYTES + 6 + 2 * rows.len();
+                resyncs += rows.len();
+                answers.push((answer_at_ms, peer_id, generation, Answer::Rows(rows)));
+            }
+        }
+        cost.up_messages += answers.len() - before;
+        for (_, _, _, answer) in &answers[before..] {
+            let named = |row: u16| match answer {
+                Answer::Rows(rows) => rows.contains(&row),
+                Answer::Hashes(rows) => rows.iter().any(|&(named, _)| named == row),
+            };
+            for damage in damages.iter_mut().filter(|damage| damage.right_ms.is_none() && named(damage.row)) {
+                damage.found_ms.get_or_insert(now_ms);
+            }
+        }
+        if answers.len() > before {
+            sim.schedule_pty_write(answer_at_ms, Vec::new());
+        }
+        while answers.first().is_some_and(|answer| answer.0 <= now_ms) {
+            let (_, peer_id, generation, answer) = answers.remove(0);
+            match answer {
+                Answer::Rows(rows) => sim.deliver_resync(&peer_id, generation, &rows),
+                Answer::Hashes(rows) => {
+                    let asked = |sim: &DisplaySim| sim.peers[peer_id.as_str()].display_cache.waste.resync_rows_requested;
+                    let had = asked(&sim);
+                    sim.deliver_row_hashes(&peer_id, generation, &rows);
+                    resyncs += (asked(&sim) - had) as usize;
+                }
+            }
+        }
+        if let Some(every_ms) = link.damage_every_ms {
+            let mut daemon = Vec::new();
+            sim.terminal_row_hashes(&mut daemon);
+            let wrong = viewers.diverged_rows(&peer, &daemon);
+            for damage in damages.iter_mut().filter(|damage| damage.right_ms.is_none()) {
+                if !wrong.contains(&damage.row) {
+                    damage.right_ms = Some(now_ms);
+                }
+            }
+            if now_ms >= next_damage_ms && now_ms < last_ms {
+                next_damage_ms = now_ms + every_ms;
+                damage_rng = damage_rng.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f);
+                let row = (damage_rng >> 33) as u16 % session.rows;
+                if !wrong.contains(&row) {
+                    viewers.viewer(&peer).damage_row(row);
+                    damages.push(Damage { at_ms: now_ms, row, found_ms: None, right_ms: None });
+                }
+            }
         }
         viewers.acknowledge(&mut sim);
         let acks = sim.acks_enqueued;
@@ -398,6 +488,7 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
         writes: shown.written_at.len() - 1,
         unshown: shown.written_at.len() - shown.next,
         latencies: shown.latencies,
+        damages,
     };
     sim.terminal.shutdown_graphics().await;
     outcome
@@ -418,6 +509,49 @@ fn numbers(name: &str, default: &str) -> Vec<u64> {
         .collect()
 }
 
+/// Damage a row of the viewer every 1.7 s and report how long each took to be named and to be
+/// right again: a line of JSON per recording and loss rate.
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "replays the recordings SMALL_DIR names"]
+async fn small_updates_damage() {
+    let arm = std::env::var("MERKUR_SMALL_ARM").unwrap_or_else(|_| "final".into());
+    for session in sessions() {
+        for loss in numbers("SMALL_LOSS", "0,3,10") {
+            let (mut found, mut right) = (Vec::new(), Vec::new());
+            let (mut damaged, mut never, mut left) = (0, 0, 0);
+            for seed in numbers("SMALL_SEEDS", "1,2,3") {
+                let link = Link {
+                    one_way_ms: 37.0,
+                    loss_pct: loss as u32,
+                    seed: seed.wrapping_mul(0x9e37_79b9_7f4a_7c15),
+                    damage_every_ms: Some(1700.0),
+                };
+                let outcome = replay(&session, &link).await;
+                damaged += outcome.damages.len();
+                left += outcome.diverged_rows;
+                for damage in &outcome.damages {
+                    match (damage.found_ms, damage.right_ms) {
+                        (Some(at_ms), Some(right_ms)) => {
+                            found.push(at_ms - damage.at_ms);
+                            right.push(right_ms - damage.at_ms);
+                        }
+                        // The program wrote the row before a check could name it.
+                        (None, Some(_)) => {}
+                        (_, None) => never += 1,
+                    }
+                }
+            }
+            found.sort_by(f64::total_cmp);
+            right.sort_by(f64::total_cmp);
+            println!(
+                r#"{{"test":"damage","arm":"{arm}","name":"{}","loss":{loss},"damaged":{damaged},"named":{},"never_right":{never},"diverged_at_end":{left},"found_p50":{:.0},"found_max":{:.0},"right_p50":{:.0},"right_max":{:.0}}}"#,
+                session.name, found.len(), percentile(&found, 0.5), percentile(&found, 1.0),
+                percentile(&right, 0.5), percentile(&right, 1.0),
+            );
+        }
+    }
+}
+
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "replays the recordings SMALL_DIR names"]
 async fn small_updates_replay() {
@@ -434,6 +568,7 @@ async fn small_updates_replay() {
                         one_way_ms: rtt as f64 / 2.0,
                         loss_pct: loss as u32,
                         seed: seed.wrapping_mul(0x9e37_79b9_7f4a_7c15),
+                        damage_every_ms: None,
                     };
                     let mut outcome = replay(&session, &link).await;
                     outcome.latencies.sort_by(f64::total_cmp);

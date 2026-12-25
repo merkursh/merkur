@@ -2,7 +2,9 @@
 // `clippy.toml` lists the timer calls this denies.
 #![cfg_attr(not(test), deny(clippy::disallowed_methods))]
 
+pub mod arm;
 mod cell;
+pub mod check;
 mod decode;
 mod encode;
 mod graphics;

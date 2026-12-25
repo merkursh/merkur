@@ -247,8 +247,8 @@
         }
       ],
       "followed": {
-        "sha256": "1f6b9840faa2fa794350968799d69bf3ba88766657813ac561945dd94d7ffc95",
-        "basis": "A 402 plan_required issuance refusal closes the client session with a new PlanRequired reason; no message, key, capability or authentication step of the modelled protocol changes."
+        "sha256": "2d708e120e5937e843e29043b3f9095505332fca5f3fa294bfc120848be784ad",
+        "basis": "The change adds two sealed display control messages and the state they keep. No key, message, derivation, MAC or receiver check a theory states is touched."
       }
     },
     "merkur_rebind.spthy": {
@@ -520,8 +520,8 @@
         }
       ],
       "followed": {
-        "sha256": "07e96c53684b6f2651532ac8428fcb7c29afc9ef356338a5c86aa3132681665c",
-        "basis": "A 402 plan_required issuance refusal closes the client session with a new PlanRequired reason; no message, key, capability or authentication step of the modelled protocol changes."
+        "sha256": "be6cd2db78f86f24a8895528dde204aace6d162bcaab2b72ae3704356fe5afe5",
+        "basis": "The change adds two sealed display control messages and the state they keep. No key, message, derivation, MAC or receiver check a theory states is touched."
       }
     },
     "merkur_box_link.spthy": {

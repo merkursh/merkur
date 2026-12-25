@@ -77,6 +77,7 @@ use auth::{
 use connection::{PeerDisplayState, PeerMap, PeerTransport, PendingInputAck};
 use display::recv::{
     handle_display_ack, handle_display_receiver_profile, handle_display_resync_rows,
+    handle_display_row_hashes,
     handle_reliable_display_ack, handle_transport_hint, parse_display_ack,
 };
 use display::send::{
@@ -6833,6 +6834,8 @@ async fn handle_ctrl_channel(
             perf_timing,
             now_ms_since(start_instant),
         );
+    } else if msg_type == MSG_TYPE_DISPLAY_ROW_HASHES {
+        handle_display_row_hashes(msg, body, peers, now_ms_since(start_instant));
     } else if msg_type == MSG_TYPE_DISPLAY_RESYNC_ROWS && body.len() >= 6 {
         handle_display_resync_rows(msg, body, peers, current_row_hashes);
     } else if msg_type == MSG_TYPE_DISPLAY_ACK && body.len() == DISPLAY_ACK_PAYLOAD_BYTES {

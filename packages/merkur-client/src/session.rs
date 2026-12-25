@@ -37,11 +37,12 @@ use merkur_wire::protocol::{
     DATA_HANDSHAKE_NONCE_BYTES, DataHandshakeKind, DisplayAckPayload, EdgeLane,
     MSG_TYPE_CARRIER_PRIMARY, MSG_TYPE_DISPLAY_ACK, MSG_TYPE_DISPLAY_HASH_DIGEST,
     MSG_TYPE_DISPLAY_LINK_TABLE, MSG_TYPE_DISPLAY_REPAIR_END, MSG_TYPE_DISPLAY_RESUME,
-    MSG_TYPE_DISPLAY_RESYNC_ROWS, MSG_TYPE_DISPLAY_SNAPSHOT_REQUEST, MSG_TYPE_FLOW_RELEASE,
-    MSG_TYPE_GEOMETRY_STATE, MSG_TYPE_GRAPHICS_UNAVAILABLE, MSG_TYPE_HEARTBEAT_PING,
-    MSG_TYPE_HEARTBEAT_PONG, MSG_TYPE_INPUT_ACK, MSG_TYPE_OPEN_URL, MSG_TYPE_OPEN_URL_ACK,
-    MSG_TYPE_PORTS, MSG_TYPE_RESIZE, MSG_TYPE_TUNNEL_READY, MSG_TYPE_TUNNEL_SUPERSEDED, OpenUrlId,
-    RunGeometry, decode_data_handshake_frame, decode_proto_frame, encode_data_handshake_frame,
+    MSG_TYPE_DISPLAY_RESYNC_ROWS, MSG_TYPE_DISPLAY_ROW_HASHES, MSG_TYPE_DISPLAY_SCREEN_CHECK,
+    MSG_TYPE_DISPLAY_SNAPSHOT_REQUEST, MSG_TYPE_FLOW_RELEASE, MSG_TYPE_GEOMETRY_STATE,
+    MSG_TYPE_GRAPHICS_UNAVAILABLE, MSG_TYPE_HEARTBEAT_PING, MSG_TYPE_HEARTBEAT_PONG,
+    MSG_TYPE_INPUT_ACK, MSG_TYPE_OPEN_URL, MSG_TYPE_OPEN_URL_ACK, MSG_TYPE_PORTS, MSG_TYPE_RESIZE,
+    MSG_TYPE_TUNNEL_READY, MSG_TYPE_TUNNEL_SUPERSEDED, OpenUrlId, RunGeometry,
+    decode_data_handshake_frame, decode_proto_frame, encode_data_handshake_frame,
     encode_probed_input_run_into, encode_proto_frame, parse_open_url,
 };
 use merkur_wire::signaling::{ClientSignal, DaemonSignal, DataClaim, DataLane, SessionRebindJoin};
@@ -743,6 +744,7 @@ pub struct Session {
     pong_owed: Vec<(ConnId, [u8; 16])>,
     host_observation_owed: [Option<Vec<u8>>; 4],
     resync_rows_owed: Option<(u32, Box<[u64; 1024]>)>,
+    unjudged_owed: Option<u32>,
     graphics: graphics::Graphics,
     geometry: geometry::Geometry,
     /// When a resume the daemon has not answered falls back to a snapshot.
@@ -927,6 +929,7 @@ impl Session {
             pong_owed: Vec::new(),
             host_observation_owed: std::array::from_fn(|_| None),
             resync_rows_owed: None,
+            unjudged_owed: None,
             graphics: graphics::Graphics::default(),
             geometry: geometry::Geometry::default(),
             resume_watchdog_ms: None,
@@ -1116,6 +1119,9 @@ impl Session {
         }
 
         if channel == CHANNEL_CTRL && self.has_reliable_capacity(CHANNEL_CTRL) {
+            if let Some(generation) = self.unjudged_owed.take() {
+                self.send_display_row_hashes(generation, &[]);
+            }
             if let Some((generation, bitmap)) = self.resync_rows_owed.take() {
                 let rows: Vec<u16> = bitmap
                     .iter()
@@ -1473,6 +1479,7 @@ impl Session {
         self.display_owed.clear();
         self.display_ack_owed = None;
         self.resync_rows_owed = None;
+        self.unjudged_owed = None;
         self.pong_owed.clear();
         self.host_observation_owed = std::array::from_fn(|_| None);
         self.outbox.revoke_provenance();
@@ -1945,6 +1952,29 @@ impl Session {
         self.send_sealed_reliable(
             CHANNEL_CTRL,
             &encode_proto_frame(MSG_TYPE_DISPLAY_RESYNC_ROWS, &body),
+        );
+    }
+
+    /// The rows a screen check covered, as the viewer has them, or none when it could not be
+    /// judged. The daemon takes a check it hears nothing of for confirmed, so one there is no
+    /// room to answer is owed the answer that it could not be judged, and comes again.
+    pub fn send_display_row_hashes(&mut self, generation: u32, rows: &[(u16, u64)]) {
+        if !self.is_ready() {
+            return;
+        }
+        if !self.has_reliable_capacity(CHANNEL_CTRL) {
+            self.unjudged_owed = Some(generation);
+            return;
+        }
+        let mut body = Vec::with_capacity(4 + rows.len() * 10);
+        body.extend_from_slice(&generation.to_be_bytes());
+        for (row, hash) in rows {
+            body.extend_from_slice(&row.to_be_bytes());
+            body.extend_from_slice(&hash.to_be_bytes());
+        }
+        self.send_sealed_reliable(
+            CHANNEL_CTRL,
+            &encode_proto_frame(MSG_TYPE_DISPLAY_ROW_HASHES, &body),
         );
     }
 
@@ -2800,7 +2830,11 @@ impl Session {
             || (channel == CHANNEL_CTRL
                 && matches!(
                     plaintext.first(),
-                    Some(&(MSG_TYPE_DISPLAY_HASH_DIGEST | MSG_TYPE_DISPLAY_REPAIR_END))
+                    Some(
+                        &(MSG_TYPE_DISPLAY_HASH_DIGEST
+                            | MSG_TYPE_DISPLAY_SCREEN_CHECK
+                            | MSG_TYPE_DISPLAY_REPAIR_END)
+                    )
                 ))
         {
             self.resume_watchdog_ms = None;
@@ -2891,6 +2925,7 @@ impl Session {
                     self.display_owed.clear();
                     self.display_ack_owed = None;
                     self.resync_rows_owed = None;
+                    self.unjudged_owed = None;
                     self.pong_owed.clear();
                     self.carrier_announced = None;
                     self.tunnel_ready_taken = false;

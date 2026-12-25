@@ -4,6 +4,7 @@
 //! idempotent re-selection: a row that differs from the acknowledged baseline
 //! is simply chosen again on a later flush.
 
+use crate::display::policy::DisplayPolicy;
 use crate::pty::terminal::RowCells;
 #[cfg(test)]
 use std::sync::Arc;
@@ -198,13 +199,21 @@ pub(crate) fn handle_display_resync_rows(
     if peer.generation != generation || rows.is_empty() {
         return;
     }
+    disown_rows(peer, &rows);
+}
+
+/// Have the next flush send `rows` again, whole.
+fn disown_rows(peer: &mut PeerDisplayState, rows: &[u16]) {
+    if rows.is_empty() {
+        return;
+    }
     // The hash-digest backstop is now the ONLY loss signal that needs handling,
     // and its handling is trivial: disown the named rows and let the next flush
     // re-send them complete. There is no repair route to choose, no pacing
     // penalty to apply, and no distinction to draw between wire loss and state
     // divergence — the response to both is the same idempotent re-send, so the
     // daemon no longer has to guess which one it is looking at.
-    peer.display_cache.invalidate_rows(&rows);
+    peer.display_cache.invalidate_rows(rows);
     peer.display_cache.waste.resync_rows_requested += rows.len() as u64;
     // Disowned rows are no longer overdue repairs, and the state that last
     // carried them may be one the browser is still counting as outstanding.
@@ -216,6 +225,38 @@ pub(crate) fn handle_display_resync_rows(
         peer.peer_id,
         rows.len(),
     );
+}
+
+/// A check failed: `[generation:4][(row:2, hash:8)...]`, the rows it covered as the browser has
+/// them, or none when it could not judge. Those that differ from what was last sent, and have had time to land, go again whole.
+pub(crate) fn handle_display_row_hashes(msg: &PeerMessage, body: &[u8], peers: &mut PeerMap, now_ms: f64) {
+    let Some((generation, entries)) = body.split_first_chunk::<4>() else {
+        return;
+    };
+    let Some(peer) = peers.get_mut(&*msg.peer_node_id) else {
+        return;
+    };
+    if peer.generation != u32::from_be_bytes(*generation) {
+        return;
+    }
+    peer.display_cache.screen_checks.note_answered();
+    let cache = &peer.display_cache;
+    let rows: Vec<u16> = entries
+        .as_chunks::<10>()
+        .0
+        .iter()
+        .filter_map(|&[a, b, ref hash @ ..]| {
+            let row = u16::from_be_bytes([a, b]);
+            let index = usize::from(row);
+            let sent = *cache.sent_row_hashes.get(index)?;
+            let first_sent_ms = *cache.sent_row_first_sent_at_ms.get(index)?;
+            (sent != 0
+                && sent != u64::from_be_bytes(*hash)
+                && now_ms - first_sent_ms >= DisplayPolicy::DIGEST_ROW_SETTLE_MS)
+                .then_some(row)
+        })
+        .collect();
+    disown_rows(peer, &rows);
 }
 
 pub(crate) fn handle_transport_hint(msg: &PeerMessage, body: &[u8], peers: &mut PeerMap) {
@@ -513,6 +554,9 @@ pub(crate) fn handle_display_ack(
     let edge_ack = path_ack(PeerTransport::Edge);
     for (seq, sent) in peer.display_ack_drain_scratch.drain(..) {
         let resolution = ack.resolution(seq);
+        let received =
+            resolution == DisplayAckResolution::Applied && !sent.reliable && !ack.was_recovered(seq);
+        peer.display_cache.screen_checks.note_outcome(seq, received);
         let outcome = match resolution {
             DisplayAckResolution::Applied if ack.was_recovered(seq) => {
                 DisplayDatagramOutcome::Recovered

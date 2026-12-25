@@ -27,8 +27,8 @@ use merkur_codec::{
 use merkur_wire::protocol::{
     CHANNEL_CTRL, CHANNEL_DISPLAY_COMMIT, CHANNEL_DISPLAY_DATAGRAM, DISPLAY_ACK_MASK_WORDS,
     DisplayAckPayload, MSG_TYPE_DISPLAY_HASH_DIGEST, MSG_TYPE_DISPLAY_LINK_TABLE,
-    MSG_TYPE_DISPLAY_REPAIR_END, MSG_TYPE_EDITOR_ANCHOR, MSG_TYPE_INPUT_ROUTING,
-    decode_proto_frame,
+    MSG_TYPE_DISPLAY_REPAIR_END, MSG_TYPE_DISPLAY_SCREEN_CHECK, MSG_TYPE_EDITOR_ANCHOR,
+    MSG_TYPE_INPUT_ROUTING, decode_proto_frame,
 };
 
 use super::ack_window::AckWindow;
@@ -46,6 +46,7 @@ use super::{display_serial_is_newer, display_serial_reached};
 use crate::input_sequence::{EpochDecision, InputMapping, classify_epoch};
 use crate::session::graphics::GraphicsDemand;
 use crate::session::{DisplayFence, DisplayResume};
+use merkur_codec::check::{Checker, RECHECK_FRAMES, RECHECK_MS, RowHash, ScreenCheck};
 
 /// The terminal grid frames apply to: term-wasm's `Terminal`, on every client.
 /// A trait so that term-wasm can carry the viewer itself.
@@ -204,6 +205,9 @@ pub enum Output {
     /// Rows of `generation` whose hashes disagree with the daemon's digest:
     /// it disowns them and re-sends them complete.
     ResyncRows { generation: u32, rows: Vec<u16> },
+    /// The rows of `generation` a screen check covered, as the grid has them: it failed, and
+    /// the daemon finds which differ. None at all: it could not be judged.
+    RowHashes { generation: u32, rows: Vec<RowHash> },
     /// What the grid can tell a new session's daemon about itself.
     Resume(DisplayResume),
     /// The assets the presented scene of display lineage `epoch` needs.
@@ -622,6 +626,15 @@ pub struct Viewer<G> {
     /// A digest ahead of what has applied, and when it stops waiting.
     deferred: Option<Digest>,
     deferred_at_ms: Option<f64>,
+    /// The daemon's checks of the screen, and the rows they confirmed.
+    checker: Checker,
+    /// The grid's row hashes while they are compared, reused by the next comparison.
+    check_hashes: Vec<u64>,
+    /// When a check still ahead of the grid stops waiting for its frame.
+    check_due_ms: Option<f64>,
+    /// Frames applied, and the deadline, since the confirmed rows were last compared.
+    unchecked_frames: usize,
+    recheck_at_ms: Option<f64>,
     owed: Vec<Owed>,
     snapshot_owed: bool,
     /// Control messages for the session, in order.
@@ -695,6 +708,11 @@ impl<G: DisplayGrid> Viewer<G> {
             rebuilt: Rebuilt::default(),
             deferred: None,
             deferred_at_ms: None,
+            checker: Checker::default(),
+            check_hashes: Vec::new(),
+            check_due_ms: None,
+            unchecked_frames: 0,
+            recheck_at_ms: None,
             owed: Vec::new(),
             snapshot_owed: false,
             control: VecDeque::new(),
@@ -770,6 +788,10 @@ impl<G: DisplayGrid> Viewer<G> {
         self.resize_pending = true;
         self.deferred = None;
         self.deferred_at_ms = None;
+        if self.checker.guards() || self.checker.waiting().is_some() {
+            self.answer_check(Some(Vec::new()));
+        }
+        self.forget_checks();
         self.resize_guess_hashes.clear();
         if self.tracing && (self.grid.cols(), self.grid.rows()) == (cols, rows) {
             self.resize_guess_hashes
@@ -884,6 +906,7 @@ impl<G: DisplayGrid> Viewer<G> {
         self.graphics_revision = None;
         self.deferred = None;
         self.deferred_at_ms = None;
+        self.forget_checks();
         self.owed.clear();
         // The daemon keeps the references it may send exactly when the claim
         // carries row hashes, so a kept grid keeps the history they read.
@@ -971,6 +994,7 @@ impl<G: DisplayGrid> Viewer<G> {
                     self.links.receive(body);
                 }
                 Some((MSG_TYPE_DISPLAY_HASH_DIGEST, body)) => self.on_digest(now_ms, body),
+                Some((MSG_TYPE_DISPLAY_SCREEN_CHECK, body)) => self.on_screen_check(now_ms, body),
                 Some((MSG_TYPE_INPUT_ROUTING, body)) => self.on_input_routing(body),
                 Some((MSG_TYPE_DISPLAY_REPAIR_END, body)) => self.on_repair_end(now_ms, body),
                 Some((MSG_TYPE_EDITOR_ANCHOR, body)) => {
@@ -1316,6 +1340,8 @@ impl<G: DisplayGrid> Viewer<G> {
         [
             self.resync_at_ms,
             self.deferred_at_ms,
+            self.check_due_ms,
+            self.recheck_at_ms,
             self.repaint_hold.deadline_ms(),
             self.prediction.next_deadline(),
             self.playback.deadline_ms(),
@@ -1339,6 +1365,13 @@ impl<G: DisplayGrid> Viewer<G> {
         if self.deferred_at_ms.is_some_and(|at| at <= now_ms) {
             self.deferred_at_ms = None;
             self.deferred_digest_due(now_ms);
+        }
+        if self.check_due_ms.is_some_and(|at| at <= now_ms) {
+            self.check_due_ms = None;
+            self.screen_check_due(now_ms);
+        }
+        if self.recheck_at_ms.is_some_and(|at| at <= now_ms) {
+            self.recheck_screen(now_ms);
         }
         self.prediction
             .handle_timeout(&mut self.grid, self.epoch_reset, now_ms);
@@ -1713,7 +1746,10 @@ impl<G: DisplayGrid> Viewer<G> {
                 // belong to the previous daemon.
                 self.windows.clear();
                 self.deferred = None;
+                self.forget_checks();
             } else {
+                self.checker.rooted();
+                self.recheck_at_ms = None;
                 self.windows
                     .retain(|(recorded, _)| !display_serial_reached(generation, *recorded));
                 if self
@@ -1872,6 +1908,11 @@ impl<G: DisplayGrid> Viewer<G> {
             );
         }
         self.settle_deferred_digest(generation);
+        self.settle_screen_check(now_ms);
+        self.unchecked_frames += 1;
+        if self.unchecked_frames >= RECHECK_FRAMES && self.recheck_at_ms.is_some() {
+            self.recheck_screen(now_ms);
+        }
         if snapshot {
             self.stats.snapshots += 1;
             self.epoch_reset = false;
@@ -2324,6 +2365,97 @@ impl<G: DisplayGrid> Viewer<G> {
             }
             DigestDisposition::Compare => self.compare_digest(&digest),
             DigestDisposition::Stale => {}
+        }
+    }
+
+    fn forget_checks(&mut self) {
+        self.checker.reset();
+        self.check_due_ms = None;
+        self.recheck_at_ms = None;
+    }
+
+    /// The daemon's check of the screen as one frame leaves it, judged once that frame has
+    /// applied.
+    fn on_screen_check(&mut self, now_ms: f64, body: &[u8]) {
+        let Some((generation, seq, check)) = ScreenCheck::read_record(body) else {
+            return;
+        };
+        if generation == 0 || self.epoch_reset {
+            return;
+        }
+        if self.resize_pending {
+            // The daemon takes silence for agreement.
+            return self.answer_check(Some(Vec::new()));
+        }
+        self.checker.offer(generation, seq, check);
+        self.settle_screen_check(now_ms);
+        if self.checker.waiting().is_some() && self.check_due_ms.is_none() {
+            self.check_due_ms = Some(now_ms + DEFERRED_DIGEST_DEADLINE_MS);
+        }
+    }
+
+    fn settle_screen_check(&mut self, now_ms: f64) {
+        if self.checker.waiting().is_some() {
+            self.judge_screen(now_ms, self.applied_high_water(self.generation));
+        }
+    }
+
+    /// Judge the waiting check against a grid that has applied up to `applied`.
+    fn judge_screen(&mut self, now_ms: f64, applied: u32) {
+        self.check_hashes.clear();
+        self.check_hashes.extend_from_slice(self.grid.row_hashes());
+        let grid = &self.grid;
+        let failed = self
+            .checker
+            .settle(self.generation, applied, &self.check_hashes, |row| {
+                grid.row_version(row)
+            });
+        self.answer_check(failed);
+        if self.checker.guards() && self.recheck_at_ms.is_none() {
+            self.unchecked_frames = 0;
+            self.recheck_at_ms = Some(now_ms + RECHECK_MS as f64);
+        }
+    }
+
+    /// The check's deadline, as a deferred digest's: one ahead of the grid's generation means
+    /// a snapshot never came, and one of the grid's own is judged now.
+    fn screen_check_due(&mut self, now_ms: f64) {
+        let Some((generation, seq)) = self.checker.waiting() else {
+            return;
+        };
+        if self
+            .last_applied_ms
+            .is_some_and(|at| now_ms - at < DEFERRED_DIGEST_QUIESCENT_MS)
+        {
+            self.check_due_ms = Some(now_ms + DEFERRED_DIGEST_DEADLINE_MS);
+            return;
+        }
+        if display_serial_is_newer(generation, self.generation) {
+            self.forget_checks();
+            return self.resync(now_ms, Resync::HashDigestGenerationAhead);
+        }
+        self.judge_screen(now_ms, seq);
+    }
+
+    /// Compare the grid with what the checks confirmed.
+    fn recheck_screen(&mut self, now_ms: f64) {
+        self.check_hashes.clear();
+        self.check_hashes.extend_from_slice(self.grid.row_hashes());
+        let grid = &self.grid;
+        let differ = self
+            .checker
+            .recheck(&self.check_hashes, |row| grid.row_version(row));
+        self.answer_check(differ);
+        self.unchecked_frames = 0;
+        self.recheck_at_ms = self.checker.guards().then_some(now_ms + RECHECK_MS as f64);
+    }
+
+    fn answer_check(&mut self, rows: Option<Vec<RowHash>>) {
+        if let Some(rows) = rows {
+            self.control.push_back(Output::RowHashes {
+                generation: self.generation,
+                rows,
+            });
         }
     }
 

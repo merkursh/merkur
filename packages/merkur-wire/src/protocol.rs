@@ -145,6 +145,10 @@ pub const MSG_TYPE_DISPLAY_RESUME: u8 = 0x13;
 pub const MSG_TYPE_WEBTRANSPORT_UPGRADE_ACK: u8 = 0x14;
 pub const MSG_TYPE_DISPLAY_HASH_DIGEST: u8 = 0x25;
 pub const MSG_TYPE_DISPLAY_RESYNC_ROWS: u8 = 0x26;
+/// One check over the settled rows of the screen: `merkur_codec::check::ScreenCheck`'s record.
+pub const MSG_TYPE_DISPLAY_SCREEN_CHECK: u8 = 0x45;
+/// A browser's rows where a screen check failed: `[generation:4][(row:2, hash:8)...]`.
+pub const MSG_TYPE_DISPLAY_ROW_HASHES: u8 = 0x46;
 /// Reliable selective display ACK (browser -> daemon, CTRL lane). Loss-proof
 /// backstop to the datagram displayAck; body = generation:u32 | largest_seq:u32 |
 /// received_mask:[u32;4] | recovered_mask:[u32;4] | grant:u32 | mz_refusals:u32

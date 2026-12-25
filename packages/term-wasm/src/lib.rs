@@ -998,6 +998,16 @@ impl Terminal {
         Terminal::new(cols, rows)
     }
 
+    /// Change a character of `row` behind the display stream's back, as a defect here or bad
+    /// memory would, so a test can watch the screen check find it.
+    #[doc(hidden)]
+    pub fn damage_row(&mut self, row: u16) {
+        if usize::from(row) < self.term.grid().screen_lines() {
+            let cell = &mut self.term.grid_mut()[Point::new(Line(i32::from(row)), Column(0))];
+            cell.c = if cell.c == '#' { '%' } else { '#' };
+        }
+    }
+
     /// Native equivalent of the browser's reserve → write → stage sequence.
     ///
     /// The browser reserves a capacity, writes the frame into linear memory

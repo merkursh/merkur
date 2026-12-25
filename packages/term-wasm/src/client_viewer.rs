@@ -284,6 +284,14 @@ impl ClientViewer {
                 }
                 3
             }
+            Output::RowHashes { generation, rows } => {
+                self.output_words[0] = generation;
+                for (row, hash) in rows {
+                    self.output_bytes.extend_from_slice(&row.to_be_bytes());
+                    self.output_bytes.extend_from_slice(&hash.to_be_bytes());
+                }
+                8
+            }
             Output::Resume(resume) => {
                 self.output_words[..6].copy_from_slice(&[
                     resume.generation,

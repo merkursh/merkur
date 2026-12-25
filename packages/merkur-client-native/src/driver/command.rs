@@ -57,6 +57,9 @@ impl Commands {
             + match &command {
                 Command::Input { record, .. } => record.capacity(),
                 Command::ResyncRows { rows, .. } => rows.capacity() * std::mem::size_of::<u16>(),
+                Command::RowHashes { rows, .. } => {
+                    rows.capacity() * std::mem::size_of::<(u16, u64)>()
+                }
                 Command::DisplayResume(resume) => resume
                     .row_hashes
                     .as_ref()
