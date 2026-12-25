@@ -374,6 +374,14 @@
       ],
     },
     {
+      description: 'Emscripten is fetched as archives this repository publishes',
+      matchDepNames: ['emsdk'],
+      dependencyDashboardApproval: true,
+      prBodyNotes: [
+        "Bazel fetches the archives `scripts/emscripten-distribution.ts` cuts from Emscripten's: move its version, revision and checksums and `MODULE.bazel`'s in this branch, and dispatch the Toolchains workflow with those pins on `main` before a build uses them.",
+      ],
+    },
+    {
       description: 'A vendored crate moves by carrying its patches onto the new upstream source',
       matchFileNames: ['packages/*-patch/Cargo.toml'],
       dependencyDashboardApproval: true,

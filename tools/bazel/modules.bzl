@@ -9196,6 +9196,11 @@ MODULES = {
             "//:package.json.module",
             ":tsconfig.json.module",
         ],
+        "emscripten-distribution.ts": [
+            "//:package.json.module",
+            ":toolchain-archive.ts.module",
+            ":tsconfig.json.module",
+        ],
         "gate-policy.ts": [
             "//:package.json.module",
             ":check-latency-boundaries.ts.module",
@@ -9743,9 +9748,15 @@ MODULES = {
             "//:package.json.module",
             ":tsconfig.json.module",
         ],
+        "toolchain-archive.ts": [
+            "//:package.json.module",
+            ":tsconfig.json.module",
+        ],
         "toolchain-pins.test.ts": [
             "//:package.json.module",
             "//packages/whisper-wasm:src/model.ts.module",
+            ":emscripten-distribution.ts.module",
+            ":toolchain-archive.ts.module",
             ":tsconfig.json.module",
         ],
         "trufflehog.json": [],
@@ -13120,6 +13131,7 @@ TYPE_INPUTS = {
             "edge-network-profile.test.ts",
             "edge-network-profile.ts",
             "edge-network-stats.ts",
+            "emscripten-distribution.ts",
             "extract-contact-paths.ts",
             "extract-touch-residuals.ts",
             "fuzz-tests.ts",
@@ -13255,6 +13267,7 @@ TYPE_INPUTS = {
             "test-preload.ts",
             "test-process.ts",
             "test-tpm-sim.ts",
+            "toolchain-archive.ts",
             "toolchain-pins.test.ts",
             "trufflehog.json",
             "tsconfig.json",

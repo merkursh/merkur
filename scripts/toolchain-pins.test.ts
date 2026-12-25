@@ -2,6 +2,8 @@ import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { VOICE_MODELS } from '@merkur/whisper-wasm/model';
+import { EMSCRIPTEN_VERSION } from './emscripten-distribution';
+import { pinnedDigests } from './toolchain-archive';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 
@@ -52,6 +54,22 @@ test('the wasm-bindgen CLI is the release of the crate Cargo.lock pins', () => {
   expect(
     captures('tools/bazel/wasm/extensions.bzl', /^WASM_BINDGEN_VERSION = "([^"]+)"$/gm),
   ).toEqual(locked);
+});
+
+test('the Emscripten archives are cut from the release emsdk names', () => {
+  expect(captures('MODULE.bazel', /^bazel_dep\(name = "emsdk", version = "([^"]+)"\)$/gm)).toEqual([
+    EMSCRIPTEN_VERSION,
+  ]);
+});
+
+test('MODULE.bazel pins an LLVM and an Emscripten archive for each host the build runs on', () => {
+  const module = read('MODULE.bazel');
+  for (const rule of ['llvm_distribution', 'emscripten_distribution'])
+    expect([...pinnedDigests(module, rule).keys()].sort(), rule).toEqual([
+      'Linux-ARM64',
+      'Linux-X64',
+      'macOS-ARM64',
+    ]);
 });
 
 test('Bazel installs the browser revisions playwright-core launches', () => {

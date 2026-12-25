@@ -52,6 +52,7 @@ PACKAGES = [
     "//tests",
     "//tools/bazel",
     "//tools/bazel/bun",
+    "//tools/bazel/emscripten",
     "//tools/bazel/llvm",
     "//tools/bazel/native",
     "//tools/bazel/platforms",

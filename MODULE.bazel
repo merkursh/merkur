@@ -309,6 +309,20 @@ emscripten_cache.targets(targets = [
     "libstubs",
 ])
 
+# The archives `scripts/emscripten-distribution.ts` writes, for the Toolchains workflow to publish.
+emscripten_distribution = use_repo_rule("//tools/bazel/emscripten:distribution.bzl", "emscripten_distribution")
+
+[emscripten_distribution(
+    name = "emscripten_" + host.replace("-", "_"),
+    platform = platform,
+    sha256 = sha256,
+    version = "7.0.1",
+) for host, platform, sha256 in [
+    ("darwin-aarch64", "macOS-ARM64", "718c233bb778fc4427f10a83fe6a9410b9dd6738976138c068b5f56cdea8da75"),
+    ("linux-aarch64", "Linux-ARM64", "453d7afca02524f5fa3261ecf85d4a9d8d35a2bea620970e67a08adda5b16c6a"),
+    ("linux-x86_64", "Linux-X64", "bde28b7c0f5d5ce5bef9521dd93b58148cf44d44bb1922fdffa97d0dca9dbc39"),
+]]
+
 # whisper.cpp at the commit voice input is measured on (docs/voice-input.md): GitHub's archive of
 # that commit, which is `git archive` of it through `gzip -cn`. The patch projects only the logits
 # a decode reads (the patch file says why).

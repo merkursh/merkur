@@ -1,16 +1,23 @@
-name: LLVM toolchain
+name: Toolchains
 
-# Publishes the release Bazel fetches its LLVM from (tools/bazel/llvm/distribution.bzl): the
-# archives scripts/llvm-distribution.ts cuts from LLVM's checksummed release archives, uploaded
-# only when each is the archive MODULE.bazel pins by SHA-256. Run once for each LLVM version.
+# Publishes the releases Bazel fetches its LLVM and Emscripten from (tools/bazel/llvm and
+# tools/bazel/emscripten): the archives scripts/<toolchain>-distribution.ts cuts from the official
+# checksummed ones, uploaded only when each is the archive MODULE.bazel pins by SHA-256. Run once
+# for each version of either.
 on:
   workflow_dispatch:
+    inputs:
+      toolchain:
+        description: The toolchain to publish, at the version its script names
+        type: choice
+        options: [llvm, emscripten]
+        required: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: llvm-toolchain
+  group: toolchain-${{ inputs.toolchain }}
   cancel-in-progress: false
 
 jobs:
@@ -37,7 +44,11 @@ jobs:
           tar -xzf "$work/zstd-1.5.7.tar.gz" -C "$work"
           make -C "$work/zstd-1.5.7/programs" -j"$(nproc)" zstd
           echo "$work/zstd-1.5.7/programs" >> "$GITHUB_PATH"
+      # Emscripten's libraries record the path they were compiled at, which macOS and Linux share
+      # (`BUILD_ROOT` in scripts/emscripten-distribution.ts).
+      - run: sudo install -d -m 1777 /private/tmp
       - name: Build the archives and publish them
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bun run build:llvm-distribution "$RUNNER_TEMP/llvm" --publish
+          TOOLCHAIN: ${{ inputs.toolchain }}
+        run: bun run "build:$TOOLCHAIN-distribution" "$RUNNER_TEMP/$TOOLCHAIN" --publish
