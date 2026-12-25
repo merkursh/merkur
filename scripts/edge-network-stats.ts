@@ -8,7 +8,7 @@ export const PROXY_CONTROL_MAX_DATAGRAM_BYTES = 8 * 1024;
  * The proxy's fixed relay table (`MAX_PROXY_CLIENTS` in `delay_proxy.rs`); every
  * status lists at most this many relays.
  */
-export const PROXY_MAX_RELAYS = 64;
+export const PROXY_MAX_RELAYS = 192;
 /** A trace key must stay exact as a JSON number; `reset` owns key 0. */
 export const PROXY_MAX_TRACE_MARK_KEY = 2 ** 53;
 /**

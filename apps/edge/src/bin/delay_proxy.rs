@@ -97,12 +97,13 @@ const MAX_PROXY_PACKET_BYTES: usize = 16 * 1024;
 /// Reclaiming a relay whose connection is still alive hands the edge a new
 /// source address mid-connection, a migration no network profile configures.
 /// The worker-scoped daemon keeps each finished spec's peer for its 60 s rebind
-/// window with three connections (interactive, bulk, signaling). At 16 slots the
-/// carrier-rebind suite held 21 live daemon connections by its sixth spec,
-/// re-admitted them 109 times, and overflowed the admission handoff. Sized for
-/// what the harness itself holds live, with room; the handoff guard still
-/// invalidates a run that exceeds it.
-const MAX_PROXY_CLIENTS: usize = 64;
+/// window with three connections (interactive, bulk, signaling). The most any
+/// suite can hold is the handshake-reorder test's 40 sessions, 120 connections,
+/// if all of them fall within one window; a table too small for that evicts
+/// live connections, which come straight back and overflow the admission
+/// handoff. Sized past it, with room; the handoff guard still invalidates a run
+/// that exceeds it.
+const MAX_PROXY_CLIENTS: usize = 192;
 /// Keep a compact, bounded history of sources that already proved they speak
 /// QUIC by sending a valid Initial. If an active relay is reclaimed, a later
 /// short-header packet from that exact source may recreate the upstream socket
