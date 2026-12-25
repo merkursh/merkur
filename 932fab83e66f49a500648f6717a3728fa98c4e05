@@ -1,0 +1,23 @@
+Security-Review-Diff: sha256:40d75dfbc297c782eb8a521efff54dca0f572ccf53fa8d3a06e7232baa818035
+
+Security review of the staged diff: the shorter heartbeat token of experiments/small-updates.
+
+Reviewed by the author of the change, reading the staged diff; the security-review skill could
+not run in this checkout (it needs `origin/HEAD`). Not an independent review.
+
+- The token is no secret and authenticates nothing: a ping and its pong are sealed records of the
+  Noise session, with a replay window, before and after this change. Only the daemon holding the
+  session keys can produce a pong the browser opens.
+- The browser completes the 32 bits from the newest token it sent. A pong for a ping older than
+  2^32 microseconds (71 minutes) would be read as a newer token. A pong is credited to a round
+  trip only if a record of exactly that token is still held, and the ledgers hold the last few
+  pings, so a wrong round trip needs a sealed pong delayed over 71 minutes, inside the replay
+  window. Such a pong could also settle a direct path's silence once, wrongly; the next ping asks
+  again. Session liveness credit does not depend on the token at all, as before.
+- A datagram pong without a clock, a reliable one with a clock, and any other length are dropped.
+  The daemon answers a ping only if its body is exactly four bytes.
+- Lengths: a ping and a pong keep one fixed length each, so they say nothing new. The browser's
+  ping, the pong's twin and an input acknowledgement's twin now have the same length.
+- The daemon's own ping keeps its 8-byte clock: the daemon keeps no record of it.
+
+No change to keys, nonces, tags, the handshake or the rebind. Findings: none.
