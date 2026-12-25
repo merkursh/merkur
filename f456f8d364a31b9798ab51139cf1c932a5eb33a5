@@ -1,0 +1,37 @@
+Security-Review-Diff: sha256:fa506e1c126aa950925105f57d017fdd54986b0474a5a3781f4e539ed874c4eb
+
+Security review of the staged diff: headers against acknowledged ones and the short record
+counter (idea 1 of experiments/small-updates).
+
+Reviewed by the author of the change, reading the staged diff; the security-review skill could
+not run in this checkout (it needs `origin/HEAD`). Not an independent review, and this is record
+layer code: it needs one before anything ships.
+
+Record layer (`packages/merkur-e2e/src/lib.rs`):
+- The nonce is still the lane, the datagram bit and the full counter. The sender takes it from
+  the same `send_datagram` counter as a whole datagram and advances it, so no counter is sealed
+  under twice, in one form or in both. An exhausted counter is refused as before.
+- The tag is whole, 16 bytes.
+- A receiver tries only counters its replay window would admit, at most nine, and accepts only
+  one that authenticates. The window advances on success alone. What is accepted is exactly what
+  the window accepts of whole datagrams (tested against it with reordering up to 1500 and
+  duplicates). A forged datagram costs up to nine tag checks instead of one, and nine chances at
+  2^-128 instead of one.
+- Found while reviewing and fixed here: the form was not authenticated, so a whole datagram with
+  its counter cut off opened as a short one and its plaintext was read in the other layout. The
+  first byte is now associated data; `a_datagram_never_opens_in_the_form_it_was_not_sealed_in`
+  failed before and passes.
+- The wire shows seven bits of the counter instead of all of it.
+
+Header coding (`merkur-codec/src/link.rs`): runs on opened plaintext only. Every read is bounded,
+a distance past `REACH` is refused, a reference not held refuses the datagram, and the frame it
+gives is parsed by the same `parse_wire` as any other. State dies with the Noise session on both
+ends (a new `LinkReceiver` wherever the transport is replaced, the sender at counter zero).
+
+Browser session: an opened short datagram reaches the viewer as the whole frame. A check inside it
+is handed over as the control record it is on its own.
+
+Lengths: a typed character's datagram has a few lengths, as today's has, and they split the
+characters no further (measured over every printable ASCII character).
+
+Findings: the one above, fixed.
