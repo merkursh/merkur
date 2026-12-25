@@ -1,2 +1,3 @@
 *.mzpty
 __pycache__/
+recordings/heavy_btop*
