@@ -318,9 +318,9 @@ emscripten_distribution = use_repo_rule("//tools/bazel/emscripten:distribution.b
     sha256 = sha256,
     version = "7.0.1",
 ) for host, platform, sha256 in [
-    ("darwin-aarch64", "macOS-ARM64", "718c233bb778fc4427f10a83fe6a9410b9dd6738976138c068b5f56cdea8da75"),
-    ("linux-aarch64", "Linux-ARM64", "453d7afca02524f5fa3261ecf85d4a9d8d35a2bea620970e67a08adda5b16c6a"),
-    ("linux-x86_64", "Linux-X64", "bde28b7c0f5d5ce5bef9521dd93b58148cf44d44bb1922fdffa97d0dca9dbc39"),
+    ("darwin-aarch64", "macOS-ARM64", "5b80442848b3e2e4f8238aeb9a2c652c68ae6eee511536d2dac81d4966d4ceef"),
+    ("linux-aarch64", "Linux-ARM64", "bd361f369c0ddc0753533697b3d82f2771eb043212af24bb894f693aae560d4d"),
+    ("linux-x86_64", "Linux-X64", "0c4e0b0f4766ca996731758e44d3623ea61a08a943f76738f0958578356f1b2e"),
 ]]
 
 # whisper.cpp at the commit voice input is measured on (docs/voice-input.md): GitHub's archive of

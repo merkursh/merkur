@@ -7,7 +7,7 @@
  * The libraries are built once, by the packing host's compiler, and are the same bytes in every
  * archive: WebAssembly bitcode does not depend on the host that wrote it. It does record the
  * compiler's path, so they are built at `BUILD_ROOT` on every host, which Linux needs created
- * (`sudo install -d -m 1777 /private/tmp`). `toolchain-archive.ts` says how the archives are
+ * (`sudo install -d -m 1777 /private/tmp`), and from sources in name order (`sortLibrarySources`). `toolchain-archive.ts` says how the archives are
  * packed, pinned and published.
  *
  *   bun run build:emscripten-distribution <directory>            write the archives, print each SHA-256
@@ -130,6 +130,21 @@ const LICENSES = [
   },
 ];
 
+/**
+ * Has the build take each library's sources in name order. Emscripten lists libc's in the order
+ * the file system does, and renames the second of `_Exit.c` and `_exit.c` it meets, so the
+ * archive's bytes would depend on the disk it was built on. The packed tools are the release's.
+ */
+async function sortLibrarySources(systemLibs: string): Promise<void> {
+  const [before, after, ...rest] = (await Bun.file(systemLibs).text()).split(
+    'for src in self.get_files():',
+  );
+  if (before === undefined || after === undefined || rest.length > 0) {
+    throw new Error(`${systemLibs} no longer lists a library's sources in one place`);
+  }
+  await Bun.write(systemLibs, `${before}for src in sorted(self.get_files()):${after}`);
+}
+
 /** Builds `LIBRARIES` with the release at `archive` and answers the cache that holds them. */
 async function buildLibraries(archive: string): Promise<string> {
   rmSync(BUILD_ROOT, { recursive: true, force: true });
@@ -137,6 +152,7 @@ async function buildLibraries(archive: string): Promise<string> {
   const emscripten = path.join(BUILD_ROOT, 'emscripten');
   const cache = path.join(emscripten, 'cache');
   rmSync(cache, { recursive: true });
+  await sortLibrarySources(path.join(emscripten, 'tools/system_libs.py'));
   const config = path.join(BUILD_ROOT, 'embuilder_config');
   await Bun.write(
     config,
