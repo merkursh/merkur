@@ -1,0 +1,22 @@
+Security-Review-Diff: sha256:09dfc025530f2f91ef3fa68258da896cdf7c0c71bd19b687d34223bb315fe11a
+
+Security review of the staged diff: the small-update design made the only one.
+
+Reviewed by the author of the change, reading the staged diff; the security-review skill could
+not run in this checkout (it needs `origin/HEAD`). Not an independent review.
+
+- `packages/merkur-wire`, `packages/protocol`: message type 0x25 (a hash per row) is deleted on
+  both sides, and 0x45 (one hash of the screen) takes its place in the TypeScript mirror. Both
+  are sealed control records; an unknown type is dropped and logged under the same budget as before.
+- `session/liveness.rs`: the check is sent only to an authenticated peer that views the terminal,
+  has a display cache and is owed no snapshot: the same four conditions the digest had. It is
+  sealed on the control stream lane; without a Noise session nothing is sent.
+- `connection.rs`: the experiment's switches are removed, so a display datagram always takes the
+  short form when the counter rule and the header coder allow it, and the whole form otherwise.
+  The counter, the nonce, the tag and the associated byte are untouched. `baseline_applied` only
+  widens which rows a check covers. `input_statement` names a datagram for the profiler: its input
+  sequence, a slot number and a tag, no plaintext.
+- The daemon's egress hold is removed: it delayed packet construction within one turn and had no
+  part in what is sealed or when a counter is spent.
+
+No change to keys, nonces, tags, the handshake, replay or the rebind. Findings: none.
