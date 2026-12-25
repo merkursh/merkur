@@ -14,7 +14,7 @@ Base: main `7013969`. Nothing was changed on main.
 ## Things to know first
 
 1. **One step was blocked.** The automatic permission check stopped a scripted edit of `packages/merkur-e2e`, because it would have skipped the plan gate on that crate. I did not retry it. The short counter is built as framing outside the crate instead, so the crate, its nonces, its tag and its replay window are unchanged. Whether it should move inside is your decision.
-2. **The browser side is not wired.** The receiving half runs in the replay's viewer, which drives the real `term-wasm` terminal. `merkur-client`, the web workers and the TypeScript mirrors are not changed.
+2. **The browser side is not wired.** The receiving half runs in the replay's viewer, which drives the real `term-wasm` terminal. The client's own receive path, the web workers and the TypeScript mirrors are not changed; `merkur-client` gained one helper that asks whether a sequence was applied, and `term-wasm` a native-only hook that damages a cell for the test.
 3. **The earlier comparison missed two costs.** Every key also costs a 30-byte input acknowledgement datagram and a 33-byte reliable twin, more than the echo itself after this work. Heartbeats cost about 50 bytes a second.
 
 ## Against Mosh, everything Merkur sends, 0% loss, 74 ms
@@ -274,7 +274,7 @@ Milliseconds from a PTY write to the viewer's grid and cursor showing that state
 | 5% | 1+2+3 | 407,955 | 37.0 | 37.8 | 47.8 | 185 | 14.1 | 0 / 0 / 0 |
 | 5% | final | 385,408 | 37.0 | 37.8 | 47.8 | 185 | 14.1 | 0 / 0 / 0 |
 
-The differences between arms are inside the seed noise. Upstream display acknowledgements go from 453,250 to 454,790 bytes (+0.3%), so nothing was moved upstream.
+The differences between arms are inside the seed noise. Upstream display acknowledgements go from 453,250 to 454,790 bytes (+0.3%), so nothing was moved upstream. The largest relative rise is the idle prompt, one more acknowledgement: 280 to 350 bytes a minute.
 
 **CPU per small frame**, native, this machine: sealing 0.7 to 2.5 microseconds, expanding on the receiver 1.0 microsecond (new). Allocations per seal: 0.10 to 0.25. One more allocation happens in the prepare worker when a small frame's raw rows are kept beside its MZ form. WASM cost was not measured. Memory: each end keeps 256 states a session, each about 1.4 KB, so roughly 0.35 MB.
 
