@@ -1,0 +1,29 @@
+Security-Review-Diff: sha256:a4eeb4b4de67758aca56d0a3c8dd32f21e1ff17c9af15dd498fe7e32d1da735e
+
+Security review of the staged diff: the screen check (idea 3 of experiments/small-updates).
+
+Reviewed by the author of the change, reading the staged diff; the security-review skill could
+not run in this checkout (it needs `origin/HEAD`). Not an independent review.
+
+What crosses the boundary:
+- `DISPLAY_SCREEN_CHECK` (0x45), daemon to browser, sealed on the CTRL lane: a 64-bit hash over
+  row hashes and a bitmap of rows left out. It replaces a list of the same row hashes, so it
+  tells the browser less than before. `ScreenCheck::read_record` refuses a short body and one
+  longer than the row bound; rows past the grid stand for nothing.
+- `DISPLAY_ROW_HASHES` (0x46), browser to daemon, sealed on the CTRL lane, accepted only from an
+  authenticated peer through the same dispatch as `DISPLAY_RESYNC_ROWS`. The body is split into
+  whole 10-byte entries, a row index is looked up with `get`, and the only effect is to have rows
+  sent again whole. A browser can already ask for that by naming rows; it gains nothing. An
+  entry count is bounded by the CTRL record bound.
+- The hashes are xxh3, not a MAC, as the digest's were: the seal authenticates them, and they
+  find faults, not attackers.
+
+State: the confirmed set and the check in flight are reset with a generation, with a resume
+claim, and by any answer. A wrong value there can only delay finding a fault in a row, and never
+changes what is authenticated, sealed or shown as input.
+
+No change to keys, nonces, the handshake, the rebind, capabilities or input admission. The
+harness hook `damage_row` is `#[doc(hidden)]` on term-wasm's native type and not exported to
+the browser unless `wasm_bindgen` names it.
+
+Findings: none.
