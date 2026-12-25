@@ -178,7 +178,9 @@ export const DISPLAY_COMPRESSED_PAYLOAD_OFFSET = DISPLAY_COMPRESSED_LENGTH_OFFSE
 /// Version 38 keeps MZ rows and epochs across display generations and
 /// resizes, codes snapshots for their peer, and adds the MZ refusal count to
 /// the display ACK.
-export const DISPLAY_PROTOCOL_VERSION = 38;
+/// Version 39 codes an MZ character in the blend of its one- and two-character
+/// contexts.
+export const DISPLAY_PROTOCOL_VERSION = 39;
 export const DISPLAY_FEC_HEADER_BYTES = 16;
 /**
  * Bytes of the length stripe at the head of every recovery shard: the frames
