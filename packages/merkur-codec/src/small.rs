@@ -34,7 +34,7 @@ pub const ARM_RECORD: u32 = 16;
 pub const ARM_LONG: u32 = 32;
 
 /// The arm a build runs without the variable.
-const DEFAULT_ARMS: u32 = ARM_HEADER | ARM_CHECK | ARM_ECHO;
+const DEFAULT_ARMS: u32 = ARM_HEADER | ARM_CHECK | ARM_BODY;
 
 pub fn arms() -> u32 {
     static ARMS: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
