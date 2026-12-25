@@ -208,6 +208,18 @@ pub(crate) struct SimViewer {
     /// seq-only key would rebuild a new group from an old generation's frames.
     /// Bounded to the retention window below.
     retained: std::collections::BTreeMap<(u32, u32), Vec<u8>>,
+    /// The receiving half of the compact form and the short record.
+    pub(crate) small: merkur_codec::small::SmallReceiver,
+    pub(crate) restorer: crate::display::short_record::Restorer,
+    /// Checks received with an applied frame: `(generation, seq, check)`.
+    pub(crate) checks: Vec<(u32, u32, merkur_codec::small::Check)>,
+    /// Checks compared as they applied, with this grid's hashes where unequal.
+    pub(crate) check_results: Vec<(u32, u32, merkur_codec::small::Check, Option<Vec<u64>>)>,
+    /// The newest row-bearing sequence applied.
+    pub(crate) newest_rows_seq: u32,
+    pub(crate) small_refused: usize,
+    pub(crate) small_decode_ns: u64,
+    pub(crate) small_decoded: usize,
     pub(crate) recovered_by_fec: usize,
     /// The client core's selective acknowledgement window over the applied
     /// sequences of `ack_generation`: anchored at the newest and counting down,
@@ -743,6 +755,14 @@ impl SimViewers {
                     apply_rejected: 0,
                     references_unresolved: 0,
                     retained: std::collections::BTreeMap::new(),
+                    small: Default::default(),
+                    restorer: Default::default(),
+                    checks: Vec::new(),
+                    check_results: Vec::new(),
+                    newest_rows_seq: 0,
+                    small_refused: 0,
+                    small_decode_ns: 0,
+                    small_decoded: 0,
                     recovered_by_fec: 0,
                     ack: AckWindow::default(),
                     ack_generation: 0,
@@ -860,11 +880,6 @@ impl SimViewers {
                 break;
             }
             self.wire_cursor += 1;
-            assert_eq!(
-                frame.bytes.first().copied(),
-                Some(CHANNEL_DISPLAY_DATAGRAM),
-                "a datagram reached the wire on an unexpected channel"
-            );
             let Some(viewer) = self.viewers.get_mut(&frame.peer_id) else {
                 continue;
             };
@@ -905,6 +920,23 @@ impl SimViewers {
                     {
                         viewer.digests.push(plain[4..].to_vec());
                         viewer.digests_seen += 1;
+                    } else if plain[0] == crate::display::small_peer::MSG_TYPE_SCREEN_CHECK {
+                        let body = &plain[4..];
+                        let word = |at: usize| u32::from_be_bytes(body[at..at + 4].try_into().expect("u32"));
+                        let long = |at: usize| u64::from_be_bytes(body[at..at + 8].try_into().expect("u64"));
+                        let mut rows = [0u64; 4];
+                        if body[8] == 255 {
+                            rows = std::array::from_fn(|index| long(9 + index * 8));
+                        } else {
+                            for row in 0..usize::from(self.rows) {
+                                rows[row / 64] |= 1 << (row % 64);
+                            }
+                            for &row in &body[9..9 + usize::from(body[8])] {
+                                rows[usize::from(row) / 64] &= !(1 << (row % 64));
+                            }
+                        }
+                        let check = merkur_codec::small::Check { rows, digest: long(body.len() - 8) };
+                        viewer.checks.push((word(0), word(4), check));
                     } else if plain[0] == crate::network::protocol::MSG_TYPE_EDITOR_ANCHOR {
                         Self::adopt_editor_anchor(viewer, &plain);
                     } else if plain[0] == crate::network::protocol::MSG_TYPE_INPUT_ROUTING {
@@ -962,11 +994,6 @@ impl SimViewers {
         now_ms: f64,
         disturbance: Option<UnitDisturbance>,
     ) {
-        assert_eq!(
-            bytes.first().copied(),
-            Some(CHANNEL_DISPLAY_DATAGRAM),
-            "a datagram reached the wire on an unexpected channel"
-        );
         Self::count_datagram(viewer, metadata, byte_len, delivered);
         if !delivered {
             return;
@@ -974,8 +1001,14 @@ impl SimViewers {
 
         let lane =
             crate::e2e::lane_for_channel(CHANNEL_DISPLAY_DATAGRAM).expect("display datagram lane");
-        let plain = match viewer.transport.open_datagram(lane, &bytes[1..]) {
-            Ok(plain) => plain,
+        let mut record = Vec::new();
+        let counter = viewer.restorer.restore(bytes, &mut record).expect("a sealed record");
+        assert_eq!(record[0], CHANNEL_DISPLAY_DATAGRAM, "a datagram reached the wire on an unexpected channel");
+        let plain = match viewer.transport.open_datagram(lane, &record[1..]) {
+            Ok(plain) => {
+                viewer.restorer.opened(counter);
+                plain
+            }
             Err(crate::e2e::OpenReject::Replay) if metadata.role == SimDatagramRole::Replica => {
                 Self::count_wire_datagram(viewer, metadata.role, byte_len);
                 return;
@@ -984,6 +1017,33 @@ impl SimViewers {
                 panic!("viewer {peer_id} could not open a datagram sealed for it: {error:?}")
             }
         };
+        let mut check = None;
+        let plain = if merkur_codec::small::is_compact(&plain) {
+            let started = std::time::Instant::now();
+            let mut staged = Vec::new();
+            let decoded = viewer.small.decode(counter, &plain, &mut staged);
+            viewer.small_decode_ns += started.elapsed().as_nanos() as u64;
+            viewer.small_decoded += 1;
+            match decoded {
+                Ok(found) => check = found,
+                Err(_) => {
+                    // Refused like a lost datagram: never acknowledged.
+                    viewer.small_refused += 1;
+                    return;
+                }
+            }
+            let mut headroom = [0u8; merkur_codec::wire::MAX_WIRE_HEADER_BYTES];
+            let len = merkur_codec::wire::wire_header(&staged, &mut headroom).expect("a decoded frame has a wire form");
+            let mut whole = headroom[..len].to_vec();
+            whole.extend_from_slice(&staged[merkur_codec::wire::STAGED_BODY_OFFSET..]);
+            whole
+        } else {
+            if let Ok(parsed) = merkur_codec::wire::parse_wire(&plain) {
+                viewer.small.received_plain(counter, &parsed);
+            }
+            plain
+        };
+        let check = check.and_then(|check| merkur_codec::wire::parse_wire_prefix(&plain).map(|prefix| (prefix.generation, prefix.seq, check)));
         let repair = plain.first() == Some(&MSG_TYPE_DISPLAY_FEC_REPAIR);
         assert_eq!(
             repair,
@@ -994,6 +1054,17 @@ impl SimViewers {
         match disturbance {
             Some(disturbance) => Self::arrive(viewer, plain, metadata, disturbance, rows, now_ms),
             None => Self::deliver(viewer, &plain, rows, false, now_ms),
+        }
+        // Compared the moment its datagram applies: a later member of the same
+        // burst may already be next in the socket.
+        if let Some((generation, seq, check)) = check
+            && generation == viewer.ack_generation
+            && viewer.ack.holds(seq)
+            && seq >= viewer.newest_rows_seq
+        {
+            let hashes = viewer.row_hashes(rows);
+            let equal = merkur_codec::small::Check::digest_of(&check.rows, hashes.iter().copied()) == check.digest;
+            viewer.check_results.push((generation, seq, check, (!equal).then_some(hashes)));
         }
     }
 
@@ -1409,6 +1480,11 @@ impl SimViewers {
                 viewer.authoritative_echo_horizon =
                     viewer.authoritative_echo_horizon.max(header.echo_horizon);
                 viewer.note_applied(stream.seq, stream.generation, recovered);
+                if snapshot {
+                    viewer.newest_rows_seq = 0;
+                } else if header.row_count > 0 && stream.seq > viewer.newest_rows_seq {
+                    viewer.newest_rows_seq = stream.seq;
+                }
                 viewer.note_demand(
                     stream.generation,
                     header.demand_serial,

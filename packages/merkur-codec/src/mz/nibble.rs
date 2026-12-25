@@ -56,7 +56,7 @@ impl Cdf {
     /// through `c[0]`, which is zero, to `PROB_SCALE`.
     #[inline(always)]
     #[expect(clippy::indexing_slicing, reason = "both lanes are masked below the CDF's 16")]
-    pub(super) fn start_freq(&self, s: usize) -> (u32, u32) {
+    pub(crate) fn start_freq(&self, s: usize) -> (u32, u32) {
         let start = u32::from(self.c[s & 15].cast_unsigned());
         let end = u32::from(self.c[(s + 1) & 15].cast_unsigned());
         (start, end.wrapping_sub(start) & (PROB_SCALE - 1))
@@ -65,7 +65,7 @@ impl Cdf {
     /// The symbol whose range holds `slot`: one less than how many lanes are
     /// at most `slot` (lane 0 always is).
     #[inline(always)]
-    pub(super) fn find(&self, slot: u32) -> usize {
+    pub(crate) fn find(&self, slot: u32) -> usize {
         // A slot is below `PROB_SCALE`, so it is an `i16`.
         let slot = i16::try_from(slot).unwrap_or(i16::MAX);
         #[cfg(any(target_arch = "wasm32", target_arch = "aarch64", target_arch = "x86_64"))]

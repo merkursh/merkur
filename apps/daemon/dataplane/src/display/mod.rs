@@ -19,6 +19,8 @@ pub(crate) mod recv;
 pub(crate) mod mz_peer;
 pub(crate) mod references;
 pub(crate) mod send;
+pub(crate) mod short_record;
+pub(crate) mod small_peer;
 pub(crate) mod wire;
 #[cfg(test)]
 pub(crate) mod sim;

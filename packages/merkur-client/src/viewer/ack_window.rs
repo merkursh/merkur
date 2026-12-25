@@ -64,6 +64,12 @@ impl AckWindow {
     }
 
     /// Highest applied sequence, or 0 when nothing has applied.
+    /// Whether `seq` applied and the window still reaches it.
+    pub fn holds(&self, seq: u32) -> bool {
+        let back = self.largest.wrapping_sub(seq);
+        self.applied && back < 128 && self.received[(back / 32) as usize] >> (back % 32) & 1 == 1
+    }
+
     pub fn largest(&self) -> u32 {
         self.largest
     }

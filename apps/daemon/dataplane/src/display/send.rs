@@ -66,6 +66,7 @@ use crate::pty::{
     BufferPool, CapturedRow, DisplayRowRequest, PendingDisplayDamage, PendingRowDamage,
     RowCaptureScratch, TerminalState,
 };
+use crate::display::small_peer::{Sealed, SmallPeer};
 use crate::session::liveness::{send_heartbeat_if_due, send_resume_repair_end_if_complete};
 use crate::session::policy::SessionPolicy;
 use crate::transport::{
@@ -106,6 +107,8 @@ struct PreparedPhysicalDatagramPlan {
 }
 
 pub(crate) struct PreparedDisplayDatagram {
+    /// See `BatchPayload::raw_rows`.
+    raw_rows: Vec<u8>,
     /// Also the frame's id: a datagram is identified by its sequence number.
     seq: u32,
     /// The uncompressed frame's planned wire length under `header_reserve`.
@@ -1303,6 +1306,7 @@ fn prepare_captured_frame(
 ) -> PreparedDisplayDatagram {
     let BatchPayload {
         mut frame,
+        raw_rows,
         raw_bytes,
         header_reserve,
         compression,
@@ -1343,6 +1347,7 @@ fn prepare_captured_frame(
         utility,
         header_signal,
         frame: StagedFrame::new(frame),
+        raw_rows,
         rows,
         precomputed_fec_repair: None,
         physical_plan: PreparedPhysicalDatagramPlan::default(),
@@ -1372,6 +1377,8 @@ fn keep_mz_trace(state: &mut crate::display::mz_peer::MzPeerState, seq: u32, pay
 /// under the flush's `header_reserve`.
 struct BatchPayload {
     frame: Vec<u8>,
+    /// The rows before MZ, when the compact form may code them itself.
+    raw_rows: Vec<u8>,
     raw_bytes: usize,
     header_reserve: usize,
     compression: BatchCompression,
@@ -1405,6 +1412,7 @@ impl BatchPayload {
         let header_reserve = merkur_codec::wire::MAX_UNCHUNKED_WIRE_HEADER_BYTES;
         Self {
             raw_bytes: planned_wire_len(frame.len(), header_reserve),
+            raw_rows: Vec::new(),
             frame,
             header_reserve,
             compression: BatchCompression::NotAttempted,
@@ -1635,6 +1643,7 @@ fn emit_fitted_batches(
             _ => Vec::new(),
         };
         let payload = BatchPayload {
+            raw_rows: crate::display::small_peer::keep_raw_rows(&frame, outcome.used),
             frame: choose_compressed_frame(frame, compressed, outcome.used, frames),
             raw_bytes,
             header_reserve,
@@ -2137,9 +2146,11 @@ fn pack_whole_span_candidate(
         let used = compressor
             .compress_prepared_display_rows_into(&raw, metadata, None, &mut compressed)
             .is_some();
+        let raw_rows = crate::display::small_peer::keep_raw_rows(&raw, used);
         let frame = choose_compressed_frame(raw, compressed, used, frames);
         out.push((
             BatchPayload {
+                raw_rows,
                 frame,
                 raw_bytes,
                 header_reserve,
@@ -2913,7 +2924,11 @@ pub(crate) async fn flush_display(
         // the digest is a second frame on the same lane.
         send_resume_repair_end_if_complete(peers, peer_id, tail_now_ms).await;
 
-        send_heartbeat_if_due(peers, peer_id, current_row_hashes, tail_now_ms).await;
+        if merkur_codec::small::arms() & merkur_codec::small::ARM_CHECK == 0 {
+            send_heartbeat_if_due(peers, peer_id, current_row_hashes, tail_now_ms).await;
+        } else if let Some(peer) = peers.get_mut(peer_id) {
+            settle_screen_check(peer, current_row_hashes, tail_now_ms);
+        }
     }
     // A deferred or undeliverable peer's hold ends here, before the tail below.
     release_egress_holds(peers);
@@ -6621,6 +6636,7 @@ fn prepare_display_datagram(
 ) -> PreparedDisplayDatagram {
     let BatchPayload {
         mut frame,
+        raw_rows,
         raw_bytes,
         header_reserve,
         compression,
@@ -6699,6 +6715,7 @@ fn prepare_display_datagram(
         utility,
         header_signal,
         frame: StagedFrame::new(frame),
+        raw_rows,
         rows,
         precomputed_fec_repair: None,
         physical_plan: PreparedPhysicalDatagramPlan::default(),
@@ -6815,20 +6832,136 @@ pub(crate) struct SealSplit {
     pub(crate) probe: bool,
     pub(crate) rows: usize,
     pub(crate) form: u8,
+    /// What sealing took: nanoseconds and allocations.
+    pub(crate) ns: u64,
+    pub(crate) allocs: usize,
+    pub(crate) at_ms: f64,
+    pub(crate) input_seq: u32,
 }
 
 #[cfg(test)]
 thread_local! {
+    /// Only the census measures seals: other tests count allocations themselves.
+    pub(crate) static MEASURE_SEALS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static SEAL_SPLITS: std::cell::RefCell<Vec<SealSplit>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// The census's record of a plain (uncompacted) display frame.
-#[cfg(test)]
-fn note_plain_seal(staged: &[u8], rows: usize, probe: bool) {
-    let content = staged.len() - merkur_codec::wire::STAGED_BODY_OFFSET;
-    let split = SealSplit { prefix: 6, header: wire_len(staged) - content, content, probe, rows, form: 0 };
-    SEAL_SPLITS.with_borrow_mut(|splits| splits.push(split));
+/// Seal through the peer's compact form, recording the split for the census.
+fn seal_small(peer: &mut PeerDisplayState, frame: &mut [u8], raw_rows: &[u8], rows: &SentRows, probe: bool, now_ms: f64) -> Option<Sealed> {
+    #[cfg(test)]
+    let content = frame.len() - merkur_codec::wire::STAGED_BODY_OFFSET;
+    let _ = probe;
+    #[cfg(test)]
+    let measuring = MEASURE_SEALS.get();
+    #[cfg(test)]
+    if measuring {
+        crate::edge_tunnel::test_allocations::begin_thread();
+    }
+    #[cfg(test)]
+    let started = std::time::Instant::now();
+    let sealed = SmallPeer::seal(peer, frame, raw_rows, rows, now_ms)?;
+    #[cfg(test)]
+    let ns = started.elapsed().as_nanos() as u64;
+    #[cfg(test)]
+    let allocs = if measuring { crate::edge_tunnel::test_allocations::end_thread().allocations } else { 0 };
+    #[cfg(test)]
+    if measuring {
+        let content = if sealed.form == 0 { content } else { sealed.mz_body };
+        let split = SealSplit { prefix: sealed.prefix, header: sealed.plaintext - content, content, probe, rows: rows.len(), form: sealed.form, ns, allocs, at_ms: now_ms, input_seq: merkur_codec::parse_stream_header(frame).map_or(0, |stream| stream.input_seq) };
+        SEAL_SPLITS.with_borrow_mut(|splits| splits.push(split));
+    }
+    Some(sealed)
+}
+
+/// The end of a flush or the owner's tick: send the screen check this turn
+/// still owes, on a header-only datagram, or as a control record when no
+/// datagram can carry one. Returns whether a datagram left.
+pub(crate) fn settle_screen_check(peer: &mut PeerDisplayState, current_row_hashes: &[u64], now_ms: f64) -> bool {
+    if !SmallPeer::turn_ended(peer, current_row_hashes, now_ms) {
+        return false;
+    }
+    if SmallPeer::check_can_ride(peer) {
+        peer.small.owe();
+        return send_owed_screen_check(peer, now_ms);
+    }
+    send_screen_check_record(peer, now_ms);
+    false
+}
+
+/// Send the screen check as a control record when no datagram can carry it.
+pub(crate) fn send_screen_check_record(peer: &mut PeerDisplayState, now_ms: f64) {
+    let Some(record) = SmallPeer::take_check_record(peer, now_ms) else { return };
+    let Some(sealed) = peer.seal_stream(crate::network::protocol::CHANNEL_CTRL, &record) else { return };
+    let primary = peer.primary_path(now_ms);
+    let edge = peer.edge_tunnel.clone();
+    let _ = crate::transport::transport_send_reliable_with_fallback(
+        &mut peer.paths,
+        primary,
+        crate::network::protocol::CHANNEL_CTRL,
+        crate::network::peer::ReliablePayload::Heap(sealed),
+        peer.direct_session.as_ref(),
+        edge.as_ref(),
+        now_ms,
+    );
+}
+
+/// Send the screen check the owner's tick owes on a header-only datagram.
+pub(crate) fn send_owed_screen_check(peer: &mut PeerDisplayState, now_ms: f64) -> bool {
+    let Some((stream, last)) = peer.small.sender.last_header() else {
+        return false;
+    };
+    let seq = peer.next_datagram_seq();
+    // It repeats the newest header at a newer sequence, as a k=1 probe does:
+    // a nonmember of any presentation, so it can neither open nor close one.
+    let header = FrameHeader {
+        row_count: 0,
+        frame_id: seq,
+        presentation_id: seq,
+        presentation_member_index: 0,
+        presentation_member_count: 0,
+        presentation_coherent: true,
+        presentation_end: false,
+        demand_limited: false,
+        demand_prompt: false,
+        demand_awaits_grant: false,
+        ..last
+    };
+    let mut frame = Vec::new();
+    encode_frame_into(&mut frame, &header, std::iter::empty());
+    let patched = patch_stream_header(&mut frame, seq, peer.generation, stream.input_seq, seq, seq, true, false, 0, 1, 0, 0);
+    if patched.is_err() {
+        return false;
+    }
+    let path = peer.primary_path(now_ms);
+    let mut budget = DatagramPhysicalBudget::capture(peer, now_ms);
+    if !budget.reserve(path, K1_PROBE_WIRE_RESERVATION) {
+        return false;
+    }
+    let Some(Sealed { wire, .. }) = seal_small(peer, &mut frame, &[], &SentRows::default(), false, now_ms) else {
+        return false;
+    };
+    budget.refund(path, K1_PROBE_WIRE_RESERVATION.saturating_sub(wire.len()));
+    if !send_exact_path_reserved(peer, &wire, path, PhysicalDatagramKind::Data { seq }, &mut budget) {
+        return false;
+    }
+    peer.last_datagram_seq = seq;
+    peer.note_display_seq_sent(seq);
+    let resend_after_ms = now_ms + peer_row_resend_interval_ms(peer, now_ms);
+    peer.header_only_unconfirmed = Some(HeaderOnlySend { seq, resend_after_ms });
+    peer.display_cache.insert_sent_datagram(
+        seq,
+        SentDatagram {
+            mz: SentMz::default(),
+            sent_at_ms: now_ms,
+            rows: SentRows::default(),
+            sent_via: SentPaths::single(path),
+            reliable: false,
+            header_only: true,
+            protection: DisplayDatagramProtection::Unprotected,
+        },
+    );
+    true
 }
 
 fn build_k1_probe_frame(
@@ -6914,10 +7047,8 @@ fn send_reserved_k1_probe(
         return false;
     };
     debug_assert_eq!(probe.len(), STREAM_HEADER_BYTES + FRAME_HEADER_BODY_BYTES);
-    #[cfg(test)]
-    note_plain_seal(&probe, 0, true);
-    let result = match peer.seal_display_wire(wire_frame(&mut probe)) {
-        Some(wire) => {
+    let result = match seal_small(peer, &mut probe, &[], &SentRows::default(), true, now_ms) {
+        Some(Sealed { wire, .. }) => {
             debug_assert!(wire.len() <= reserved_wire_len);
             spare_budget.refund(path, reserved_wire_len.saturating_sub(wire.len()));
             send_exact_path_reserved(
@@ -7081,9 +7212,10 @@ fn send_prepared_datagram_group_inner(
                 .is_ok_and(|header| header.frame_id == datagram.seq),
             "a datagram is identified by its sequence number"
         );
-        #[cfg(test)]
-        note_plain_seal(datagram.frame.bytes(), datagram.rows.len(), false);
-        let Some(wire) = peer.seal_display_wire(datagram.frame.wire_frame()) else {
+        // A FEC member keeps the full form: parity covers its wire bytes, and
+        // a rebuilt member has no record counter to name a state by.
+        let raw_rows = std::mem::take(&mut datagram.raw_rows);
+        let Some(Sealed { wire, mz, .. }) = seal_small(peer, datagram.frame.bytes_mut(), &raw_rows, &datagram.rows, false, now_ms) else {
             release_reserved_paths(budget, plan.data_paths, plan.data_reserved);
             if let Some(path) = plan.replica_path {
                 budget.release(path, plan.data_reserved);
@@ -7094,8 +7226,15 @@ fn send_prepared_datagram_group_inner(
             all_sent = false;
             continue;
         };
+        if !mz {
+            // The rows went out uncompressed inside the compact form: no trace
+            // to fold, no epoch declared, nothing copied.
+            datagram.mz_coded = false;
+            datagram.mz_declared = None;
+            datagram.history_copies = false;
+        }
         let wire_len = wire.len();
-        debug_assert_eq!(wire_len, expected_wire_len);
+        debug_assert!(wire_len <= expected_wire_len + 8);
         // Settle every copy's reservation at the exact length; refusals below
         // release only what each copy now holds.
         let unused = plan.data_reserved.saturating_sub(wire_len);

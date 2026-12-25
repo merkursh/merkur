@@ -689,6 +689,15 @@ impl DisplaySim {
         }
     }
 
+    /// Move what the reliable lanes admitted outside a flush onto the wire.
+    #[cfg(test)]
+    fn drain_reliable(&mut self) {
+        while let Ok((channel_id, peer_id, bytes)) = self.reliable_rx.try_recv() {
+            let len = bytes.len();
+            self.reliable.push(SimReliableFrame { deliver_at_ms: self.now_ms + self.downlink_delay_ms, len, channel_id, peer_id, bytes });
+        }
+    }
+
     /// Deliver a client resync request, as the CTRL path would.
     ///
     /// The hash-digest backstop is the daemon's last loss signal: the browser
@@ -3905,6 +3914,8 @@ mod tests {
 /// Small display updates measured with recorded input: `experiments/small-updates`.
 #[cfg(test)]
 mod small_census;
+#[cfg(test)]
+mod small_model;
 
 /// MZ measured on recorded sessions through the production pipeline and the
 /// real browser terminal: the same replay with MZ on and off (raw frames), bytes on every

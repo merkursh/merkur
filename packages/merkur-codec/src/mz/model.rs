@@ -58,7 +58,7 @@ pub(super) const fn field_of(key: u32) -> usize {
 }
 
 /// Where a frame's tables start.
-pub(super) trait Prior {
+pub(crate) trait Prior {
     /// Whether the forward encode collects symbol prices.
     const PRICE_ENCODE: bool;
     fn hi(&self, key: u32) -> &Cdf;
@@ -76,7 +76,7 @@ pub(super) struct TableSet {
 }
 
 /// The compiled-in prior.
-pub(super) struct StaticModel {
+pub(crate) struct StaticModel {
     /// Field table sets first, every low table present, then the contexts'.
     sets: Vec<TableSet>,
     /// The table set of each key.
@@ -221,7 +221,7 @@ impl StaticModel {
 
 /// The compiled-in prior, parsed once per process.
 #[expect(clippy::expect_used, reason = "the model data is compiled in; a malformed one is a build defect")]
-pub(super) fn static_model() -> &'static StaticModel {
+pub(crate) fn static_model() -> &'static StaticModel {
     static MODEL: OnceLock<StaticModel> = OnceLock::new();
     MODEL.get_or_init(|| StaticModel::parse(super::model_data::MODEL).expect("the compiled-in MZ model"))
 }

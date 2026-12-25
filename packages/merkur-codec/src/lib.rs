@@ -13,6 +13,7 @@ pub mod theme;
 mod validate;
 mod varint;
 pub mod small;
+mod small_prior;
 pub mod wire;
 
 pub use cell::{CellAttrs, CellRepr, CellTag, cell_wraps};

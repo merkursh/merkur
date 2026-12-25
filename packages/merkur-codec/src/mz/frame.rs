@@ -352,9 +352,9 @@ impl Displacement {
 
 /// Contexts carried through a frame.
 #[derive(Clone, Copy)]
-struct Walk {
+pub(crate) struct Walk {
     prev_row: u16,
-    prev_mode: u32,
+    pub(crate) prev_mode: u32,
     prev_tag: u32,
     prev_cp: u32,
     prev_same: u32,
@@ -367,7 +367,7 @@ struct Walk {
 }
 
 impl Walk {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             prev_row: u16::MAX,
             prev_mode: 2,
@@ -387,8 +387,14 @@ impl Walk {
 /// How the walk codes a value: the encoder codes the value it is given, the
 /// estimate prices it, the decoder decodes one. `ENCODE` says whether the
 /// walk reads values from the source bytes or writes them to the output.
-trait Io {
+pub(crate) trait Io {
     const ENCODE: bool;
+    /// Code whether the character is the one both ends expect here, and
+    /// return it when it is. Only the small-update walk expects any.
+    #[inline]
+    fn expected(&mut self, _: u32) -> Option<u32> {
+        None
+    }
     fn nibble(&mut self, key: u32, v: u8) -> u8;
     fn byte(&mut self, key: u32, v: u8) -> u8;
 }
@@ -480,9 +486,9 @@ impl<P: Prior> Io for DecodeIo<'_, '_, '_, P> {
 }
 
 /// Where the walk reads values (encoding) and writes bytes (decoding).
-struct Cursor<'s> {
-    src: &'s [u8],
-    at: usize,
+pub(crate) struct Cursor<'s> {
+    pub(crate) src: &'s [u8],
+    pub(crate) at: usize,
 }
 
 impl Cursor<'_> {
@@ -523,7 +529,7 @@ fn varint<I: Io>(io: &mut I, field: u32, aux: u32, value: u32) -> Result<u32, Mz
     clippy::indexing_slicing,
     reason = "`blocks_len` never exceeds `BLOCKS_RECENT`, the array's length"
 )]
-fn item<I: Io>(io: &mut I, walk: &mut Walk, mode: u8, cur: &mut Cursor<'_>, out: &mut Vec<u8>) -> Result<u16, MzError> {
+pub(crate) fn item<I: Io>(io: &mut I, walk: &mut Walk, mode: u8, cur: &mut Cursor<'_>, out: &mut Vec<u8>) -> Result<u16, MzError> {
     let tag = io.byte(key(F_TAG, walk.prev_tag), if I::ENCODE { cur.next()? } else { 0 });
     walk.prev_tag = u32::from(tag);
     if !I::ENCODE {
@@ -536,8 +542,12 @@ fn item<I: Io>(io: &mut I, walk: &mut Walk, mode: u8, cur: &mut Cursor<'_>, out:
     } else {
         0
     };
+    let expected = io.expected(cp);
     let (block, low7) = (cp >> 7, (cp & 0x7f) as u8);
     let prev_block = walk.prev_cp >> 7;
+    let (block, low7, same) = if let Some(cp) = expected {
+        (cp >> 7, (cp & 0x7f) as u8, u8::from(cp >> 7 == prev_block))
+    } else {
     let same = io.nibble(
         key(F_SAME_BLOCK, walk.prev_same | block_class(prev_block) << 2),
         u8::from(block == prev_block),
@@ -569,6 +579,8 @@ fn item<I: Io>(io: &mut I, walk: &mut Walk, mode: u8, cur: &mut Cursor<'_>, out:
         key(F_LOW7, block_class(block) << 8 | u32::from(same) << 7 | (walk.prev_cp & 0x7f)),
         low7,
     );
+    (block, low7, same)
+    };
     if low7 > 0x7f || block > 0x10ffff >> 7 {
         return Err(MzError::Corrupt);
     }

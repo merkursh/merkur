@@ -541,6 +541,12 @@ pub(crate) fn handle_display_ack(
             }
         };
         peer.display_cache.record_datagram_outcome(&sent, outcome);
+        peer.small.resolved(
+            ack.generation,
+            seq,
+            outcome == DisplayDatagramOutcome::Received && !sent.reliable,
+            resolution == DisplayAckResolution::Applied,
+        );
         if peer
             .header_only_unconfirmed
             .is_some_and(|send| send.seq == seq)

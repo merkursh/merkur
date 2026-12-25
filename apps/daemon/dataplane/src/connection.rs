@@ -3105,6 +3105,7 @@ pub struct PeerDisplayState {
     pub last_compression_ratio: f64,
     pub(crate) display_planning: crate::display::planner::PeerDisplayPlanningModel,
     pub last_wire_bytes: usize,
+    pub(crate) small: crate::display::small_peer::SmallPeer,
 
     pub last_input_at_ms: f64,
     /// The input ack this peer is owed by the end of the current owner-loop
@@ -3662,6 +3663,7 @@ impl PeerDisplayState {
             last_compression_ratio: 1.0,
             display_planning: crate::display::planner::PeerDisplayPlanningModel::default(),
             last_wire_bytes: 0,
+            small: Default::default(),
             last_input_at_ms: 0.0,
             pending_input_ack: None,
             egress_hold: None,
@@ -3841,6 +3843,30 @@ impl PeerDisplayState {
             crate::network::protocol::CHANNEL_DISPLAY_DATAGRAM,
             plaintext,
         )
+    }
+
+    /// Seal a display datagram and return the counter it took. With `proven`,
+    /// the highest counter the peer proved it opened, the record travels in
+    /// its short outer form where that restores exactly
+    /// (`display::short_record`).
+    pub(crate) fn seal_display_record(&mut self, plaintext: &[u8], proven: Option<Option<u64>>) -> Option<(bytes::Bytes, u64)> {
+        let channel_id = crate::network::protocol::CHANNEL_DISPLAY_DATAGRAM;
+        let lane = self.sealable_lane(channel_id)?;
+        let transport = self.noise.as_mut()?;
+        let required = 1 + plaintext.len() + crate::e2e::FRAME_OVERHEAD;
+        let mut wire = self.datagram_wire_pool.take(required);
+        wire[0] = channel_id;
+        transport.seal_into(lane, true, plaintext, &mut wire[1..]).ok()?;
+        let counter = crate::display::short_record::counter_of(&wire)?;
+        let from = match proven {
+            Some(proven) if crate::display::short_record::fits(counter, proven) => {
+                crate::display::short_record::shorten(&mut wire)?
+            }
+            _ => 0,
+        };
+        let wire = wire.freeze();
+        self.datagram_wire_pool.recycle(wire.clone());
+        Some((wire.slice(from..required), counter))
     }
 
     /// [`Self::seal_display_wire`] for a control datagram on `channel_id`: an

@@ -2175,6 +2175,7 @@ fn prepared_with_utility_for_test(
     utility: DisplayUtility,
 ) -> PreparedDisplayDatagram {
     PreparedDisplayDatagram {
+        raw_rows: Vec::new(),
         seq,
         raw_bytes: wire_bytes,
         header_reserve: merkur_codec::wire::MAX_UNCHUNKED_WIRE_HEADER_BYTES,
@@ -2251,6 +2252,7 @@ pub(super) fn valid_header_only_prepared_with_presentation_for_test(
     )
     .expect("test display header fits");
     PreparedDisplayDatagram {
+        raw_rows: Vec::new(),
         seq,
         raw_bytes: planned_wire_len(frame.len(), wire_bound(&frame)),
         header_reserve: wire_bound(&frame),
@@ -5412,6 +5414,7 @@ fn fence_horizon_tracks_only_datagram_sends() {
 
     // A real datagram takes seq 2 and is recorded.
     let mut datagram = PreparedDisplayDatagram {
+        raw_rows: Vec::new(),
         seq: peer.next_datagram_seq(),
         raw_bytes: 8,
         header_reserve: merkur_codec::wire::MAX_UNCHUNKED_WIRE_HEADER_BYTES,

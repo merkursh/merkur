@@ -6,11 +6,11 @@
 //! The decoder writes row-layout bytes, so the one row validator reads an MZ
 //! frame exactly as it reads a raw one.
 
-mod frame;
+pub(crate) mod frame;
 mod history;
-mod model;
+pub(crate) mod model;
 mod model_data;
-mod nibble;
+pub(crate) mod nibble;
 mod session;
 #[doc(hidden)]
 pub mod train;
