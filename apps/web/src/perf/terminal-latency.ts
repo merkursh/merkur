@@ -381,7 +381,7 @@ export type TerminalDisplayResyncReason =
   | 'pending_assemblies_overflow'
   | 'frame_validation_rejected'
   | 'apply_rejected'
-  | 'hash_digest_generation_ahead'
+  | 'screen_check_generation_ahead'
   | 'profiling_harness';
 
 /**

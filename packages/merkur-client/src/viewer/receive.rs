@@ -15,7 +15,7 @@
 //! - After a session begins, the first snapshot roots the generation space
 //!   whatever its number: a restarted daemon counts from 1 again.
 //! - FEC rebuilds lost datagrams from their batch's repair, and the daemon's
-//!   row-hash digest names the rows that diverged anyway, which it re-sends.
+//!   check of the screen finds the rows that diverged anyway, which it re-sends.
 
 use std::collections::{HashSet, VecDeque};
 
@@ -26,7 +26,7 @@ use merkur_codec::{
 };
 use merkur_wire::protocol::{
     CHANNEL_CTRL, CHANNEL_DISPLAY_COMMIT, CHANNEL_DISPLAY_DATAGRAM, DISPLAY_ACK_MASK_WORDS,
-    DisplayAckPayload, MSG_TYPE_DISPLAY_HASH_DIGEST, MSG_TYPE_DISPLAY_LINK_TABLE,
+    DisplayAckPayload, MSG_TYPE_DISPLAY_LINK_TABLE,
     MSG_TYPE_DISPLAY_REPAIR_END, MSG_TYPE_DISPLAY_SCREEN_CHECK, MSG_TYPE_EDITOR_ANCHOR,
     MSG_TYPE_INPUT_ROUTING, decode_proto_frame,
 };
@@ -184,13 +184,11 @@ const RESYNC_TIMEOUT_MS: f64 = 5_000.0;
 /// legitimately arrive. Stale traffic past it, with nothing applying, means
 /// this lineage sits above the daemon's.
 const STALE_GENERATION_DESYNC_MS: f64 = 1_000.0;
-/// How long a digest ahead of the applied sequences waits for them, mirrored
-/// from `DEFERRED_HEARTBEAT_DEADLINE_MS`: frames lost for good (their repair
-/// failed too) would otherwise wedge it.
-const DEFERRED_DIGEST_DEADLINE_MS: f64 = 400.0;
-/// Mirrored from `DEFERRED_HEARTBEAT_QUIESCENT_MS`: while frames still apply,
-/// catching up exactly (or the next digest) settles it.
-const DEFERRED_DIGEST_QUIESCENT_MS: f64 = 150.0;
+/// How long a screen check ahead of the applied sequences waits for them: frames lost for
+/// good (their repair failed too) would otherwise wedge it.
+const DEFERRED_CHECK_DEADLINE_MS: f64 = 400.0;
+/// While frames still apply, catching up exactly (or the next check) settles it.
+const DEFERRED_CHECK_QUIESCENT_MS: f64 = 150.0;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Output {
@@ -202,8 +200,8 @@ pub enum Output {
     },
     /// Ask the daemon for a complete snapshot.
     SnapshotRequest,
-    /// Rows of `generation` whose hashes disagree with the daemon's digest:
-    /// it disowns them and re-sends them complete.
+    /// Rows of `generation` the grid cannot vouch for: the daemon disowns them and re-sends
+    /// them complete.
     ResyncRows { generation: u32, rows: Vec<u16> },
     /// The rows of `generation` a screen check covered, as the grid has them: it failed, and
     /// the daemon finds which differ. None at all: it could not be judged.
@@ -232,7 +230,7 @@ pub enum Resync {
     FrameValidationRejected,
     ApplyRejected,
     StaleGenerationRecovery,
-    HashDigestGenerationAhead,
+    ScreenCheckGenerationAhead,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -247,7 +245,7 @@ pub struct Stats {
     pub dimension_mismatches: u64,
     /// Frames FEC rebuilt that then applied.
     pub recovered: u64,
-    /// Rows a digest showed diverged, asked for again.
+    /// Rows asked for again by name.
     pub resync_rows: u64,
     /// Frames refused because the grid could not rebuild a row they named.
     pub references_unresolved: u64,
@@ -277,58 +275,6 @@ enum Discard {
     EpochReset = 1,
     /// The host is done with the viewer.
     Teardown = 2,
-}
-
-/// The daemon's row hashes at one applied position of one generation.
-#[derive(Clone, Debug)]
-struct Digest {
-    generation: u32,
-    up_to_seq: u32,
-    rows: Vec<(u16, u64)>,
-}
-
-impl Digest {
-    /// `[generation:4][up_to_seq:4][count:2]([row:2][hash:8])*`, canonical
-    /// only: exact length, and each row once and inside the protocol's grid,
-    /// so a malformed digest cannot amplify hashing. A digest ahead of the
-    /// grid may describe other dimensions, so the live grid is checked only
-    /// when it is compared.
-    fn parse(body: &[u8]) -> Option<Self> {
-        let u32_at = |at: usize| u32::from_be_bytes(body[at..at + 4].try_into().expect("u32"));
-        if body.len() < 10 {
-            return None;
-        }
-        let generation = u32_at(0);
-        let count = usize::from(u16::from_be_bytes([body[8], body[9]]));
-        if generation == 0 || count > MAX_TERMINAL_ROWS || body.len() != 10 + count * 10 {
-            return None;
-        }
-        let mut seen = [false; MAX_TERMINAL_ROWS];
-        let mut rows = Vec::with_capacity(count);
-        for entry in body[10..].as_chunks::<10>().0 {
-            let row = u16::from_be_bytes([entry[0], entry[1]]);
-            if usize::from(row) >= MAX_TERMINAL_ROWS
-                || std::mem::replace(&mut seen[usize::from(row)], true)
-            {
-                return None;
-            }
-            rows.push((
-                row,
-                u64::from_be_bytes(entry[2..10].try_into().expect("u64")),
-            ));
-        }
-        Some(Self {
-            generation,
-            up_to_seq: u32_at(4),
-            rows,
-        })
-    }
-}
-
-enum DigestDisposition {
-    Compare,
-    Stale,
-    AwaitSnapshot,
 }
 
 /// The header fields receipt reads, from one parse.
@@ -623,9 +569,6 @@ pub struct Viewer<G> {
     fec: FecDecoder,
     /// Storage for the frames one arrival rebuilds, reused by the next.
     rebuilt: Rebuilt,
-    /// A digest ahead of what has applied, and when it stops waiting.
-    deferred: Option<Digest>,
-    deferred_at_ms: Option<f64>,
     /// The daemon's checks of the screen, and the rows they confirmed.
     checker: Checker,
     /// The grid's row hashes while they are compared, reused by the next comparison.
@@ -706,8 +649,6 @@ impl<G: DisplayGrid> Viewer<G> {
             demand: Demand::default(),
             fec: FecDecoder::default(),
             rebuilt: Rebuilt::default(),
-            deferred: None,
-            deferred_at_ms: None,
             checker: Checker::default(),
             check_hashes: Vec::new(),
             check_due_ms: None,
@@ -786,8 +727,6 @@ impl<G: DisplayGrid> Viewer<G> {
         self.prediction.fence_for_resize(&mut self.grid);
         self.grid.resize(cols, rows);
         self.resize_pending = true;
-        self.deferred = None;
-        self.deferred_at_ms = None;
         if self.checker.guards() || self.checker.waiting().is_some() {
             self.answer_check(Some(Vec::new()));
         }
@@ -904,8 +843,6 @@ impl<G: DisplayGrid> Viewer<G> {
         self.resident.clear();
         self.graphics_demands.clear();
         self.graphics_revision = None;
-        self.deferred = None;
-        self.deferred_at_ms = None;
         self.forget_checks();
         self.owed.clear();
         // The daemon keeps the references it may send exactly when the claim
@@ -993,7 +930,6 @@ impl<G: DisplayGrid> Viewer<G> {
                 Some((MSG_TYPE_DISPLAY_LINK_TABLE, body)) => {
                     self.links.receive(body);
                 }
-                Some((MSG_TYPE_DISPLAY_HASH_DIGEST, body)) => self.on_digest(now_ms, body),
                 Some((MSG_TYPE_DISPLAY_SCREEN_CHECK, body)) => self.on_screen_check(now_ms, body),
                 Some((MSG_TYPE_INPUT_ROUTING, body)) => self.on_input_routing(body),
                 Some((MSG_TYPE_DISPLAY_REPAIR_END, body)) => self.on_repair_end(now_ms, body),
@@ -1339,7 +1275,6 @@ impl<G: DisplayGrid> Viewer<G> {
     pub fn next_deadline(&self) -> Option<f64> {
         [
             self.resync_at_ms,
-            self.deferred_at_ms,
             self.check_due_ms,
             self.recheck_at_ms,
             self.repaint_hold.deadline_ms(),
@@ -1361,10 +1296,6 @@ impl<G: DisplayGrid> Viewer<G> {
             } else {
                 self.resync_at_ms = None;
             }
-        }
-        if self.deferred_at_ms.is_some_and(|at| at <= now_ms) {
-            self.deferred_at_ms = None;
-            self.deferred_digest_due(now_ms);
         }
         if self.check_due_ms.is_some_and(|at| at <= now_ms) {
             self.check_due_ms = None;
@@ -1742,23 +1673,15 @@ impl<G: DisplayGrid> Viewer<G> {
         if snapshot {
             self.grid.reset_ordering();
             if epoch_snapshot {
-                // Windows and digests above a new lineage's snapshot may
+                // Windows and checks above a new lineage's snapshot may
                 // belong to the previous daemon.
                 self.windows.clear();
-                self.deferred = None;
                 self.forget_checks();
             } else {
                 self.checker.rooted();
                 self.recheck_at_ms = None;
                 self.windows
                     .retain(|(recorded, _)| !display_serial_reached(generation, *recorded));
-                if self
-                    .deferred
-                    .as_ref()
-                    .is_some_and(|digest| display_serial_reached(generation, digest.generation))
-                {
-                    self.deferred = None;
-                }
             }
         }
         // A snapshot that replaces the base predictions were drawn over fences
@@ -1907,7 +1830,6 @@ impl<G: DisplayGrid> Viewer<G> {
                     .fold(f64::NAN, f64::min),
             );
         }
-        self.settle_deferred_digest(generation);
         self.settle_screen_check(now_ms);
         self.unchecked_frames += 1;
         if self.unchecked_frames >= RECHECK_FRAMES && self.recheck_at_ms.is_some() {
@@ -2263,109 +2185,11 @@ impl<G: DisplayGrid> Viewer<G> {
         }
     }
 
-    /// The daemon's row hashes at an applied position. Compared only when the
-    /// grid sits exactly there: past it the digest describes an older grid and
-    /// would flag every row changed since; short of it, it waits.
-    fn on_digest(&mut self, now_ms: f64, body: &[u8]) {
-        let Some(digest) = Digest::parse(body) else {
-            return;
-        };
-        // The session fence already asked for a snapshot: a digest held now
-        // would only let its deadline discard the new lineage's deltas.
-        if self.epoch_reset || self.resize_pending {
-            return;
-        }
-        match self.classify_digest(digest.generation) {
-            DigestDisposition::Stale => return,
-            DigestDisposition::AwaitSnapshot => return self.defer_digest(now_ms, digest),
-            DigestDisposition::Compare => {}
-        }
-        let applied = self.applied_high_water(digest.generation);
-        if display_serial_is_newer(digest.up_to_seq, applied) {
-            return self.defer_digest(now_ms, digest);
-        }
-        if digest.up_to_seq == applied {
-            self.compare_digest(&digest);
-        }
-    }
-
-    fn classify_digest(&self, generation: u32) -> DigestDisposition {
-        if generation == 0 {
-            DigestDisposition::Stale
-        } else if self.epoch_reset
-            || (generation != self.generation
-                && display_serial_is_newer(generation, self.generation))
-        {
-            DigestDisposition::AwaitSnapshot
-        } else if generation == self.generation {
-            DigestDisposition::Compare
-        } else {
-            DigestDisposition::Stale
-        }
-    }
-
     fn applied_high_water(&self, generation: u32) -> u32 {
         self.windows
             .iter()
             .find(|(recorded, _)| *recorded == generation)
             .map_or(0, |(_, window)| window.largest())
-    }
-
-    fn defer_digest(&mut self, now_ms: f64, digest: Digest) {
-        self.deferred = Some(digest);
-        if self.deferred_at_ms.is_none() {
-            self.deferred_at_ms = Some(now_ms + DEFERRED_DIGEST_DEADLINE_MS);
-        }
-    }
-
-    /// A frame of `generation` applied: a deferred digest compares if the
-    /// grid reached exactly its position, and is dropped once passed or once
-    /// its generation is older than the grid's.
-    fn settle_deferred_digest(&mut self, generation: u32) {
-        let Some(digest) = self.deferred.as_ref() else {
-            return;
-        };
-        if digest.generation == generation {
-            let applied = self.applied_high_water(generation);
-            if digest.up_to_seq == applied {
-                if let Some(digest) = self.deferred.take() {
-                    self.compare_digest(&digest);
-                }
-            } else if display_serial_reached(applied, digest.up_to_seq) {
-                self.deferred = None;
-            }
-        } else if display_serial_is_newer(self.generation, digest.generation) {
-            self.deferred = None;
-        }
-    }
-
-    /// The deferred digest's deadline. While frames still apply, catching up
-    /// settles it; otherwise one still ahead of the grid's generation means a
-    /// snapshot never came, and one of the grid's own is compared now.
-    fn deferred_digest_due(&mut self, now_ms: f64) {
-        if self.deferred.is_none() {
-            return;
-        }
-        if self
-            .last_applied_ms
-            .is_some_and(|at| now_ms - at < DEFERRED_DIGEST_QUIESCENT_MS)
-        {
-            self.deferred_at_ms = Some(now_ms + DEFERRED_DIGEST_DEADLINE_MS);
-            return;
-        }
-        let Some(digest) = self.deferred.take() else {
-            return;
-        };
-        if self.epoch_reset || self.resize_pending {
-            return;
-        }
-        match self.classify_digest(digest.generation) {
-            DigestDisposition::AwaitSnapshot => {
-                self.resync(now_ms, Resync::HashDigestGenerationAhead)
-            }
-            DigestDisposition::Compare => self.compare_digest(&digest),
-            DigestDisposition::Stale => {}
-        }
     }
 
     fn forget_checks(&mut self) {
@@ -2390,7 +2214,7 @@ impl<G: DisplayGrid> Viewer<G> {
         self.checker.offer(generation, seq, check);
         self.settle_screen_check(now_ms);
         if self.checker.waiting().is_some() && self.check_due_ms.is_none() {
-            self.check_due_ms = Some(now_ms + DEFERRED_DIGEST_DEADLINE_MS);
+            self.check_due_ms = Some(now_ms + DEFERRED_CHECK_DEADLINE_MS);
         }
     }
 
@@ -2417,7 +2241,7 @@ impl<G: DisplayGrid> Viewer<G> {
         }
     }
 
-    /// The check's deadline, as a deferred digest's: one ahead of the grid's generation means
+    /// The check's deadline: one ahead of the grid's generation means
     /// a snapshot never came, and one of the grid's own is judged now.
     fn screen_check_due(&mut self, now_ms: f64) {
         let Some((generation, seq)) = self.checker.waiting() else {
@@ -2425,14 +2249,14 @@ impl<G: DisplayGrid> Viewer<G> {
         };
         if self
             .last_applied_ms
-            .is_some_and(|at| now_ms - at < DEFERRED_DIGEST_QUIESCENT_MS)
+            .is_some_and(|at| now_ms - at < DEFERRED_CHECK_QUIESCENT_MS)
         {
-            self.check_due_ms = Some(now_ms + DEFERRED_DIGEST_DEADLINE_MS);
+            self.check_due_ms = Some(now_ms + DEFERRED_CHECK_DEADLINE_MS);
             return;
         }
         if display_serial_is_newer(generation, self.generation) {
             self.forget_checks();
-            return self.resync(now_ms, Resync::HashDigestGenerationAhead);
+            return self.resync(now_ms, Resync::ScreenCheckGenerationAhead);
         }
         self.judge_screen(now_ms, seq);
     }
@@ -2459,28 +2283,6 @@ impl<G: DisplayGrid> Viewer<G> {
         }
     }
 
-    /// Name the rows whose hashes disagree; the daemon re-sends them whole.
-    fn compare_digest(&mut self, digest: &Digest) {
-        let rows = self.grid.rows();
-        if digest.generation != self.generation || digest.rows.iter().any(|(row, _)| *row >= rows) {
-            return;
-        }
-        let hashes = self.grid.row_hashes();
-        let mismatched: Vec<u16> = digest
-            .rows
-            .iter()
-            .filter(|(row, hash)| hashes.get(usize::from(*row)) != Some(hash))
-            .map(|(row, _)| *row)
-            .collect();
-        if mismatched.is_empty() {
-            return;
-        }
-        self.stats.resync_rows += mismatched.len() as u64;
-        self.control.push_back(Output::ResyncRows {
-            generation: digest.generation,
-            rows: mismatched,
-        });
-    }
 }
 
 #[cfg(test)]

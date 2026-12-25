@@ -1244,8 +1244,8 @@ pub struct DisplayWasteCounters {
     /// unprotected. Without this the sent counter alone cannot distinguish "FEC
     /// is off" from "FEC is working".
     pub fec_repairs_refused: u64,
-    /// Rows the browser asked to be resynchronised, from the hash-digest
-    /// divergence backstop.
+    /// Rows the browser asked to be resynchronised, from the screen
+    /// check that finds divergence.
     pub resync_rows_requested: u64,
     /// Rows disowned because the datagram carrying them was declared lost.
     pub rows_declared_lost: u64,
@@ -1530,7 +1530,7 @@ pub struct PerPeerDisplayCache {
     pub sent_row_latest_direct_reliable_seq: Vec<u32>,
     pub sent_row_latest_edge_reliable_seq: Vec<u32>,
     /// First send time of the current `sent_row_hashes` version. Identical
-    /// safety resends do not move it, allowing the digest backstop to run after
+    /// safety resends do not move it, allowing the screen check to run after
     /// a bounded deferral instead of being postponed forever.
     pub sent_row_first_sent_at_ms: Vec<f64>,
     /// Delivery lane paired with `sent_row_seq`. Like the seq, this remains
@@ -1566,6 +1566,9 @@ pub struct PerPeerDisplayCache {
     pub heartbeat_last_sent_ms: f64,
     /// The rows the browser has confirmed, and the check under way.
     pub(crate) screen_checks: crate::display::screen_check::ScreenChecks,
+    /// The browser holds the snapshot or resumed grid this baseline was primed from. The first
+    /// ACK of the snapshot's generation says so, as its claim does for a grid it resumed.
+    pub(crate) baseline_applied: bool,
     /// Lifetime totals, deliberately not cleared by `resize`,
     /// `prime_from_snapshot`, or `reset_for_snapshot`: a generation change is
     /// part of what a session costs, so zeroing here would hide it.
@@ -1626,6 +1629,7 @@ impl PerPeerDisplayCache {
             heartbeat_frames_since_last: 0,
             heartbeat_last_sent_ms: 0.0,
             screen_checks: Default::default(),
+            baseline_applied: false,
             waste: DisplayWasteCounters::default(),
             #[cfg(test)]
             invalidate_calls: 0,
@@ -1773,6 +1777,7 @@ impl PerPeerDisplayCache {
         self.sent_row_latest_reliable.fill(false);
         self.sent_row_resend_after_ms.fill(0.0);
         self.retire_all_sent_datagrams_unknown();
+        self.baseline_applied = false;
         self.initialized = true;
     }
 
@@ -2877,7 +2882,7 @@ impl PerPeerDisplayCache {
     /// is exactly the deadline the loop sleeps until — which is what closed
     /// the hole where a just-flushed peer, every sent row unconfirmed and
     /// paced, fell out of scheduling entirely and a lost datagram stranded its
-    /// row until the digest backstop.
+    /// row until the screen check.
     #[cfg(test)]
     pub fn has_unacked_rows(&self) -> bool {
         self.sent_row_confirmed.iter().any(|confirmed| !*confirmed)
@@ -3066,12 +3071,10 @@ pub struct PeerDisplayState {
     /// write completion advances before the program has read the input.
     pub(crate) echo_horizon: u32,
     /// Highest seq exposed through an admitted original or reconstructing
-    /// FEC repair this generation, across BOTH lanes. The display
-    /// hash-digest heartbeat advertises this — not `next_datagram_seq - 1` —
-    /// because a failed send without reconstructing repair cannot reach the client;
-    /// advertising it wedges the client's digest gate (`upToSeq > maxApplied`
-    /// forever), disabling the divergence backstop exactly when a loss just
-    /// happened.
+    /// FEC repair this generation, across BOTH lanes. A screen
+    /// check no datagram carries names this — not `next_datagram_seq - 1` —
+    /// because a failed send without reconstructing repair cannot reach the client,
+    /// which would wait for it exactly when a loss just happened.
     pub last_display_seq_sent: u32,
     /// Last cursor/mode header admitted on a Critical or guaranteed-reliable
     /// cursor frame. Zero is the unsent sentinel (terminal dimensions make a
@@ -3117,12 +3120,9 @@ pub struct PeerDisplayState {
     /// it is `None` between turns. Living on the peer means a queue is one
     /// store — no id clone, no hash, no map — and a flush is one `take`.
     pub pending_input_ack: Option<PendingInputAck>,
-    /// Holds packet construction on the carrier this turn's input ACK answers, the edge
-    /// tunnel or the direct session, until the display flush has admitted the peer's
-    /// header-only or echo frame, so the ACK, its reliable twin and that frame share a
-    /// packet. Taken by `send_input_ack`, released by the flush before any work that is not
-    /// that frame, and at the end of the turn in any case: `None` between turns.
-    pub(crate) egress_hold: Option<wtransport::quinn::EgressHold>,
+    /// The display datagram that last stated a newer input, while someone profiles: it is that
+    /// input's ACK (`PendingInputAck::stated_by_display`) and is timed as one.
+    pub(crate) input_statement: Option<(u32, crate::perf_timing::AckWatchRef)>,
     pub(crate) reliable_inputs: crate::input::ReliableInputs,
 
     pub adaptive: AdaptiveTransportState,
@@ -3672,7 +3672,7 @@ impl PeerDisplayState {
             last_wire_bytes: 0,
             last_input_at_ms: 0.0,
             pending_input_ack: None,
-            egress_hold: None,
+            input_statement: None,
             reliable_inputs: crate::input::ReliableInputs::new(),
             adaptive: AdaptiveTransportState::default(),
             telemetry_cursor: crate::telemetry::PeerTelemetryCursor::default(),
@@ -3858,9 +3858,6 @@ impl PeerDisplayState {
         check: Option<merkur_codec::check::ScreenCheck>,
     ) -> Option<bytes::Bytes> {
         const CHANNEL: u8 = crate::network::protocol::CHANNEL_DISPLAY_DATAGRAM;
-        if !merkur_codec::arm::on(merkur_codec::arm::Idea::Header) {
-            return self.seal_datagram_owned(CHANNEL, plaintext);
-        }
         let lane = self.sealable_lane(CHANNEL)?;
         let transport = self.noise.as_mut()?;
         let counter = transport.next_datagram_counter(lane)?;
@@ -4003,7 +4000,7 @@ impl PeerDisplayState {
     }
 
     /// Record a deliverable display sequence (either lane, including an
-    /// original made reconstructible by admitted FEC) for digest/ACK validity.
+    /// original made reconstructible by admitted FEC) for screen-check/ACK validity.
     /// Wrapping-aware so late exposure cannot move the mark backwards.
     pub fn note_display_seq_sent(&mut self, seq: u32) {
         let current = self.last_display_seq_sent;
@@ -4421,8 +4418,7 @@ impl PendingInputAck {
     /// Whether a display frame admitted since this was queued advertises it. A frame from
     /// before is no answer: the input may be a resend, whose first answer was lost.
     pub fn stated_by_display(&self, advertised: u32) -> bool {
-        merkur_codec::arm::on(merkur_codec::arm::Idea::Rest)
-            && seq_lt(self.advertised, self.ack_seq)
+        seq_lt(self.advertised, self.ack_seq)
             && !seq_lt(advertised, self.ack_seq)
     }
 }

@@ -533,7 +533,7 @@ pub(super) fn price(prior: &impl Prior, tables: &mut Tables, trace: &[u32]) -> u
 /// nothing: until it first reaches `RANS_L` no byte has been written, so a decoder that finds
 /// it below with none left knows that is all of it. Two share their bytes and could not tell.
 fn floor(ways: usize) -> u32 {
-    if ways == 1 && crate::arm::on(crate::arm::Idea::Rest) { 0 } else { RANS_L }
+    if ways == 1 { 0 } else { RANS_L }
 }
 
 /// Code the recorded ranges into rANS, `ways` interleaved states, appending

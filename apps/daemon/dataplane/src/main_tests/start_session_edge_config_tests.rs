@@ -1372,7 +1372,6 @@ async fn heartbeat_expiry_retires_both_edge_lanes_before_the_next_owner_event() 
         &network_state,
         &event_tx,
         &mut rebind_telemetry,
-        &[],
         start_instant,
     )
     .await;

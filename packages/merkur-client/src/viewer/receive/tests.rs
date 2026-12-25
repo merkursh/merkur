@@ -1270,20 +1270,6 @@ fn a_session_fence_forgets_retained_protected_frames() {
     assert_eq!(viewer.stats().recovered, 0);
 }
 
-/// A row-hash digest of `generation` at `up_to_seq`, as the daemon sends it
-/// on the control lane.
-fn digest(generation: u32, up_to_seq: u32, rows: &[(u16, u64)]) -> Vec<u8> {
-    let mut body = Vec::new();
-    body.extend_from_slice(&generation.to_be_bytes());
-    body.extend_from_slice(&up_to_seq.to_be_bytes());
-    body.extend_from_slice(&(rows.len() as u16).to_be_bytes());
-    for (row, hash) in rows {
-        body.extend_from_slice(&row.to_be_bytes());
-        body.extend_from_slice(&hash.to_be_bytes());
-    }
-    merkur_wire::protocol::encode_proto_frame(MSG_TYPE_DISPLAY_HASH_DIGEST, &body)
-}
-
 fn resync_rows(outputs: &[Output]) -> Vec<(u32, Vec<u16>)> {
     outputs
         .iter()
@@ -1301,16 +1287,18 @@ fn hashed(generation: u32) -> Viewer<FakeGrid> {
     viewer
 }
 
-/// The daemon's check, on the control lane, that `rows` of a grid of 24 hash as given.
+/// The daemon's check, on the control lane, that `rows` of the grid hash as given.
 fn screen_check(viewer: &mut Viewer<FakeGrid>, at_ms: f64, of: (u32, u32), rows: &[(usize, u64)]) {
     let mut covered = Rows::default();
-    let mut hashes = [0; 24];
+    // A viewer with no snapshot yet has no grid of its own.
+    let grid_rows = usize::from(viewer.grid().rows()).max(24);
+    let mut hashes = vec![0; grid_rows];
     for &(row, hash) in rows {
         covered.insert(row);
         hashes[row] = hash;
     }
     let mut body = Vec::new();
-    ScreenCheck::of(covered, hashes).write_record(of.0, of.1, 24, &mut body);
+    ScreenCheck::of(covered, hashes).write_record(of.0, of.1, grid_rows, &mut body);
     let frame = merkur_wire::protocol::encode_proto_frame(MSG_TYPE_DISPLAY_SCREEN_CHECK, &body);
     viewer.receive(at_ms, CHANNEL_CTRL, &frame, InputMapping::default());
 }
@@ -1351,8 +1339,8 @@ fn a_screen_check_waits_for_its_frame_and_is_judged_without_it_once_quiet() {
     assert_eq!(answers(&drain(&mut viewer, 3.0)), [vec![(2, 12)]]);
 
     screen_check(&mut viewer, 4.0, (1, 3), &[(2, 99)]);
-    viewer.handle_timeout(4.0 + DEFERRED_DIGEST_DEADLINE_MS);
-    let now = 4.0 + DEFERRED_DIGEST_DEADLINE_MS;
+    viewer.handle_timeout(4.0 + DEFERRED_CHECK_DEADLINE_MS);
+    let now = 4.0 + DEFERRED_CHECK_DEADLINE_MS;
     assert_eq!(answers(&drain(&mut viewer, now)), [vec![(2, 12)]]);
 }
 
@@ -1408,158 +1396,14 @@ fn a_screen_check_of_a_generation_whose_snapshot_never_came_is_a_resync_once_qui
 }
 
 #[test]
-fn a_digest_at_the_applied_position_names_the_rows_that_diverged() {
-    let mut viewer = hashed(1);
-    datagram(&mut viewer, 1.0, &delta(1, 1));
-    drain(&mut viewer, 1.0);
-    viewer.receive(
-        2.0,
-        CHANNEL_CTRL,
-        &digest(1, 1, &[(0, 10), (1, 99), (2, 12)]),
-        InputMapping::default(),
-    );
-    assert_eq!(resync_rows(&drain(&mut viewer, 2.0)), [(1, vec![1])]);
-    // Agreement asks for nothing.
-    viewer.receive(
-        3.0,
-        CHANNEL_CTRL,
-        &digest(1, 1, &[(0, 10), (1, 11)]),
-        InputMapping::default(),
-    );
-    assert_eq!(drain(&mut viewer, 3.0), []);
-}
-
-#[test]
-fn a_digest_behind_the_grid_is_ignored() {
-    let mut viewer = hashed(1);
-    datagram(&mut viewer, 1.0, &delta(1, 1));
-    datagram(&mut viewer, 1.0, &delta(1, 2));
-    drain(&mut viewer, 1.0);
-    viewer.receive(
-        2.0,
-        CHANNEL_CTRL,
-        &digest(1, 1, &[(1, 99)]),
-        InputMapping::default(),
-    );
-    assert_eq!(
-        drain(&mut viewer, 2.0),
-        [],
-        "rows changed since would all look diverged"
-    );
-    assert_eq!(viewer.next_deadline(), None);
-}
-
-#[test]
-fn a_digest_ahead_of_the_grid_waits_for_exactly_its_position() {
-    let mut viewer = hashed(1);
-    datagram(&mut viewer, 1.0, &delta(1, 1));
-    viewer.receive(
-        2.0,
-        CHANNEL_CTRL,
-        &digest(1, 2, &[(2, 99)]),
-        InputMapping::default(),
-    );
-    assert_eq!(
-        viewer.next_deadline(),
-        Some(2.0 + DEFERRED_DIGEST_DEADLINE_MS)
-    );
-    drain(&mut viewer, 2.0);
-    datagram(&mut viewer, 3.0, &delta(1, 2));
-    assert_eq!(resync_rows(&drain(&mut viewer, 3.0)), [(1, vec![2])]);
-
-    // One the grid passes without landing on is dropped.
-    viewer.receive(
-        4.0,
-        CHANNEL_CTRL,
-        &digest(1, 3, &[(2, 99)]),
-        InputMapping::default(),
-    );
-    datagram(&mut viewer, 5.0, &delta(1, 4));
-    assert_eq!(resync_rows(&drain(&mut viewer, 5.0)), []);
-    viewer.handle_timeout(10_000.0);
-    assert_eq!(drain(&mut viewer, 10_000.0), []);
-}
-
-#[test]
-fn a_digest_of_a_generation_whose_snapshot_never_came_is_a_resync_once_quiet() {
-    let mut viewer = hashed(1);
-    viewer.receive(
-        2.0,
-        CHANNEL_CTRL,
-        &digest(2, 1, &[(0, 99)]),
-        InputMapping::default(),
-    );
-    let due = viewer.next_deadline().expect("deferred");
-    assert_eq!(due, 2.0 + DEFERRED_DIGEST_DEADLINE_MS);
-    // Frames still applying inside the quiet period hold the verdict.
-    datagram(&mut viewer, due - 10.0, &delta(1, 1));
-    drain(&mut viewer, due - 10.0);
-    viewer.handle_timeout(due);
-    assert_eq!(drain(&mut viewer, due), []);
-    let again = viewer.next_deadline().expect("re-armed");
-    assert_eq!(again, due + DEFERRED_DIGEST_DEADLINE_MS);
-
-    viewer.handle_timeout(again);
-    assert_eq!(drain(&mut viewer, again), [Output::SnapshotRequest]);
-    assert_eq!(
-        viewer.stats().last_resync,
-        Some(Resync::HashDigestGenerationAhead)
-    );
-}
-
-#[test]
-fn a_digest_of_the_snapshot_itself_is_compared_at_once() {
-    let mut viewer = hashed(1);
-    viewer.receive(
-        2.0,
-        CHANNEL_CTRL,
-        &digest(1, 0, &[(1, 99)]),
-        InputMapping::default(),
-    );
-    assert_eq!(
-        resync_rows(&drain(&mut viewer, 2.0)),
-        [(1, vec![1])],
-        "nothing applied since the snapshot: the digest is at the grid's position"
-    );
-}
-
-#[test]
-fn a_session_awaiting_its_snapshot_compares_no_digest() {
+fn a_session_awaiting_its_snapshot_judges_no_check() {
     let mut viewer = viewer();
     viewer.fence(1.0, SESSION);
     drain(&mut viewer, 1.0);
     let armed = viewer.next_deadline();
-    viewer.receive(
-        2.0,
-        CHANNEL_CTRL,
-        &digest(1, 0, &[(0, 99)]),
-        InputMapping::default(),
-    );
+    screen_check(&mut viewer, 2.0, (1, 0), &[(0, 99)]);
     assert_eq!(drain(&mut viewer, 2.0), []);
-    assert_eq!(viewer.next_deadline(), armed, "no digest waits");
-}
-
-#[test]
-fn a_malformed_digest_is_refused_whole() {
-    let mut viewer = hashed(1);
-    datagram(&mut viewer, 1.0, &delta(1, 1));
-    drain(&mut viewer, 1.0);
-    // The same row twice.
-    viewer.receive(
-        2.0,
-        CHANNEL_CTRL,
-        &digest(1, 1, &[(1, 99), (1, 98)]),
-        InputMapping::default(),
-    );
-    assert_eq!(drain(&mut viewer, 2.0), []);
-    // A row past the grid the digest is compared against.
-    viewer.receive(
-        3.0,
-        CHANNEL_CTRL,
-        &digest(1, 1, &[(30, 99)]),
-        InputMapping::default(),
-    );
-    assert_eq!(drain(&mut viewer, 3.0), []);
+    assert_eq!(viewer.next_deadline(), armed, "no check waits");
 }
 
 /// A claim with row hashes keeps the grid, so it keeps the row history the
@@ -1992,14 +1836,9 @@ fn an_owned_resize_never_claims_or_repairs_the_local_guess() {
     let mut viewer = hashed(1);
     viewer.resize(0.0, 100, 30);
     viewer.grid_mut().hashes = vec![900, 901, 902];
-    viewer.receive(
-        1.0,
-        CHANNEL_CTRL,
-        &digest(1, 0, &[(0, 10)]),
-        InputMapping::default(),
-    );
+    screen_check(&mut viewer, 1.0, (1, 0), &[(0, 10)]);
     assert!(
-        resync_rows(&drain(&mut viewer, 1.0)).is_empty(),
+        answers(&drain(&mut viewer, 1.0)).iter().all(Vec::is_empty),
         "the resized grid is not the daemon's row lineage"
     );
     viewer.fence(2.0, SUCCESSOR);
@@ -2100,13 +1939,8 @@ fn only_matching_authority_finishes_a_resize_and_reenables_row_lineage() {
         .collect();
     assert_eq!(resize.len(), 1);
     assert_eq!(&resize[0][..6], &[4, 100, 30, 1, 3, 30]);
-    viewer.receive(
-        3.0,
-        CHANNEL_CTRL,
-        &digest(3, 0, &[(0, 900)]),
-        InputMapping::default(),
-    );
-    assert!(resync_rows(&drain(&mut viewer, 3.0)).is_empty());
+    screen_check(&mut viewer, 3.0, (3, 0), &[(0, 900)]);
+    assert!(answers(&drain(&mut viewer, 3.0)).is_empty());
     viewer.present_now(3.0);
     viewer.fence(4.0, SUCCESSOR);
     assert!(matches!(
@@ -2198,13 +2032,8 @@ fn a_geometry_transfer_retires_the_requested_viewport_and_waits_for_authority() 
     viewer.release_geometry(1.0);
     let outputs = drain(&mut viewer, 1.0);
     assert_eq!(requests(&outputs), 1);
-    viewer.receive(
-        2.0,
-        CHANNEL_CTRL,
-        &digest(1, 0, &[(0, 900)]),
-        InputMapping::default(),
-    );
-    assert!(resync_rows(&drain(&mut viewer, 2.0)).is_empty());
+    screen_check(&mut viewer, 2.0, (1, 0), &[(0, 900)]);
+    assert!(answers(&drain(&mut viewer, 2.0)).iter().all(Vec::is_empty));
     viewer.receive(
         3.0,
         CHANNEL_DISPLAY_COMMIT,
@@ -2213,13 +2042,8 @@ fn a_geometry_transfer_retires_the_requested_viewport_and_waits_for_authority() 
     );
     assert_eq!((viewer.grid().cols(), viewer.grid().rows()), (80, 24));
     assert!(!viewer.resize_pending);
-    viewer.receive(
-        4.0,
-        CHANNEL_CTRL,
-        &digest(2, 0, &[(0, 900)]),
-        InputMapping::default(),
-    );
-    assert_eq!(resync_rows(&drain(&mut viewer, 4.0)), [(2, vec![0])]);
+    screen_check(&mut viewer, 4.0, (2, 0), &[(0, 900)]);
+    assert_eq!(answers(&drain(&mut viewer, 4.0)), [vec![(0, 10)]]);
 }
 
 #[test]

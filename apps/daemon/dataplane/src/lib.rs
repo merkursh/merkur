@@ -3917,7 +3917,6 @@ async fn run(host: Host) -> Result<(), Box<dyn std::error::Error>> {
                     &network_state,
                     &event_tx,
                     &mut rebind_telemetry,
-                    &display_scratch.current_row_hashes,
                     start_instant,
                 ).await;
                 retire_peer_transport_ownership(
@@ -4111,8 +4110,6 @@ async fn run(host: Host) -> Result<(), Box<dyn std::error::Error>> {
                 &mut perf_timing,
             );
         }
-        // No hold outlives the turn that took it, whether or not a flush ran.
-        display::send::release_egress_holds(&mut registry.peers);
         // Level, not event: a full batch's deadline is "now", and routing that
         // through the timer arm made service depend on the timer winning the
         // select against every hot source. The deadline is read directly so a
@@ -6199,10 +6196,15 @@ fn handle_pty_write_completions(
 /// peer and the walk is the peer map itself.
 fn flush_input_acks(peers: &mut PeerMap, now_ms: f64, perf: &mut PerfTimingTracker) {
     for (peer_id, peer) in peers.iter_mut() {
-        if let Some(pending) = peer.pending_input_ack.take()
-            && !pending.stated_by_display(peer.last_advertised_input_seq)
-        {
+        let Some(pending) = peer.pending_input_ack.take() else {
+            continue;
+        };
+        if !pending.stated_by_display(peer.last_advertised_input_seq) {
             send_input_ack(peer_id, peer, pending, now_ms, perf);
+        } else if let Some((_, datagram)) = peer.input_statement.take()
+            && perf.owns(peer_id, &peer.signal_session_id)
+        {
+            perf.note_input_acknowledged(pending.ack_seq, datagram);
         }
     }
 }
@@ -6215,23 +6217,6 @@ fn send_input_ack(
     perf: &mut PerfTimingTracker,
 ) {
     let frame = encode_input_ack(pending.ack_seq);
-    // 0. Hold packet construction on the arriving carrier before the first
-    //    copy is queued: the display flush that follows in this turn admits the
-    //    header-only or echo frame this completion owes, and all three leave in
-    //    one packet. The flush releases the hold before any other work, and the
-    //    turn's end releases it in any case (`release_egress_holds`).
-    if peer.egress_hold.is_none() {
-        peer.egress_hold = match pending.via_transport {
-            PeerTransport::Edge => peer
-                .edge_tunnel
-                .as_ref()
-                .and_then(|tunnel| tunnel.hold_egress()),
-            PeerTransport::WebTransport => peer
-                .direct_session
-                .as_ref()
-                .and_then(crate::webtransport::DirectSession::hold_egress),
-        };
-    }
     // 1. The DATAGRAM copy, on the exact carrier the input arrived on. The
     //    reliable PTY stream carries the input records themselves, so an ack
     //    behind them waits on QUIC retransmission and head-of-line blocking
@@ -6246,9 +6231,9 @@ fn send_input_ack(
         // Watched before any carrier holds it: a connection driver can
         // packetize the datagram before the send call returns.
         if perf.owns(peer_id, &peer.signal_session_id)
-            && let Some(tag) = perf_timing::ack_datagram_tag(&wire[1..])
+            && let Some(datagram) = perf_timing::watch_ack_datagram(&wire)
         {
-            perf.note_input_ack_sent(pending.ack_seq, tag);
+            perf.note_input_acknowledged(pending.ack_seq, datagram);
         }
         transport_send_datagram(
             pending.via_transport,

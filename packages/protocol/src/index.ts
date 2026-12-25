@@ -50,7 +50,8 @@ export const MESSAGE_TYPE_INPUT_ROUTING = 0x3d;
  * measurement window.
  */
 export const MESSAGE_TYPE_PERF_ENABLE = 0x2f;
-export const MESSAGE_TYPE_DISPLAY_HASH_DIGEST = 0x25;
+/** The daemon's check of the screen, when no display datagram is going out to carry it. */
+export const MESSAGE_TYPE_DISPLAY_SCREEN_CHECK = 0x45;
 /**
  * End of an incremental resume repair.
  *

@@ -157,13 +157,20 @@ fn observe_quic_datagram(observation: quinn_proto::datagram_observer::DatagramOb
 /// ACKs, pongs and display frames apart without retaining the payload. An
 /// owned-prefix sender passes the HTTP/3 quarter-stream id as the prefix, so the
 /// channel opens the payload; otherwise the payload starts with that QUIC
-/// varint, whose two high bits give its length.
+/// varint, whose two high bits give its length. A short counter in the channel's
+/// place is a display frame's.
 fn datagram_channel(payload: &[u8], prefixed: bool) -> Option<u8> {
-    if prefixed {
-        return payload.first().copied();
-    }
-    let varint_len = 1usize << (payload.first()? >> 6);
-    payload.get(varint_len).copied()
+    let at = if prefixed {
+        0
+    } else {
+        1usize << (payload.first()? >> 6)
+    };
+    let first = *payload.get(at)?;
+    Some(if first & crate::e2e::SHORT_DATAGRAM == 0 {
+        first
+    } else {
+        crate::network::protocol::CHANNEL_DISPLAY_DATAGRAM
+    })
 }
 
 #[cfg(test)]
@@ -222,6 +229,12 @@ mod tests {
             datagram_channel(&[CHANNEL_DISPLAY_DATAGRAM, 9], true),
             Some(CHANNEL_DISPLAY_DATAGRAM)
         );
+        for (payload, prefixed) in [(&[0x85, 9][..], true), (&[0x00, 0xff, 9][..], false)] {
+            assert_eq!(
+                datagram_channel(payload, prefixed),
+                Some(CHANNEL_DISPLAY_DATAGRAM)
+            );
+        }
         assert_eq!(datagram_channel(&[0x40, 0x41], false), None);
         assert_eq!(datagram_channel(&[], false), None);
         assert_eq!(datagram_channel(&[], true), None);

@@ -19,9 +19,10 @@ use crate::{
     ROW_CELL_COUNT_MASK, ROW_FLAG_GRAPHICS, ROW_FLAG_LINKS, ROW_PREFIX_BYTES,
 };
 
-/// Decoded row bytes from which a frame codes with two interleaved states.
-/// Below it the second state's four bytes cost more than the overlap buys.
-pub const MZ_TWO_STATE_MIN_ROW_BYTES: usize = 128;
+/// Decoded row bytes from which a frame codes with two interleaved states. Below it the
+/// second state costs more than the overlap buys: its own four bytes, and the start from
+/// nothing that only a state alone has (`nibble::floor`).
+pub const MZ_TWO_STATE_MIN_ROW_BYTES: usize = 1024;
 
 const HAS_FG: u8 = crate::cell::HAS_FG;
 const HAS_BG: u8 = crate::cell::HAS_BG;
@@ -252,9 +253,6 @@ impl MzMatches for NoHistory {
 /// How many interleaved states a payload of `rows_len` decoded bytes has.
 #[inline]
 pub fn stream_ways(rows_len: usize) -> usize {
-    if crate::arm::on(crate::arm::Idea::Rest) {
-        return if rows_len >= 1024 { 2 } else { 1 };
-    }
     if rows_len >= MZ_TWO_STATE_MIN_ROW_BYTES { 2 } else { 1 }
 }
 

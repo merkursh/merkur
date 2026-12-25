@@ -717,7 +717,7 @@ The server turns the report into these metrics, none carrying a daemon id:
 | Display | `merkur_daemon_row_versions_superseded_unapplied_total` | Counter | Row versions replaced before the browser applied them |
 | Display | `merkur_daemon_row_resends_identical_total` | Counter | Byte-identical re-sends. Duplicate share of all row sends is `identical / (identical + row_versions_sent)` |
 | Display | `merkur_daemon_rows_declared_lost_total` | Counter | Rows disowned because their carrying datagram was declared lost. One datagram can carry several rows, so do not divide by `row_versions_sent` |
-| Display | `merkur_daemon_resync_rows_requested_total` | Counter | Rows browsers asked to resynchronise from the hash-digest backstop |
+| Display | `merkur_daemon_resync_rows_requested_total` | Counter | Rows browsers asked to resynchronise after a screen check failed |
 | Display | `merkur_daemon_fec_repairs_sent_total`, `_refused_total` | Counter | FEC repair frames emitted, and refused by the transport |
 | Display | `merkur_daemon_direct_display_datagrams_received_total`, `_recovered_by_fec_total`, `_declared_lost_total`, `_outcome_unknown_total` | Counter | Sole-path direct display datagrams by final outcome. Classified is received + recovered + declared lost; residual loss is declared lost / classified; unknown is excluded |
 | Display | `merkur_daemon_edge_display_datagrams_*` | Counter | The same four outcomes for the edge path |

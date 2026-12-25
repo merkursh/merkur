@@ -1,6 +1,7 @@
 //! When a peer is owed a check of its screen, and which rows it has confirmed.
 //!
-//! The check covers every row whose content, as last sent to this peer, has had time to land.
+//! The check covers every row whose content, as last sent to this peer, has had time to land,
+//! and every row the browser has from the snapshot or the grid it resumed.
 //! It rides in the display datagram that makes it due, or takes a record of its own when none
 //! is going out. A row confirmed and not sent since needs no check: the browser goes on
 //! comparing it with what it confirmed.
@@ -101,8 +102,8 @@ impl PerPeerDisplayCache {
             self.sent_row_hashes.iter().zip(&self.sent_row_first_sent_at_ms).enumerate()
         {
             if hash != 0
-                && first_sent_ms.is_finite()
-                && now_ms - first_sent_ms >= DisplayPolicy::DIGEST_ROW_SETTLE_MS
+                && (first_sent_ms.is_finite() || self.baseline_applied)
+                && now_ms - first_sent_ms >= DisplayPolicy::CHECK_ROW_SETTLE_MS
                 && !carried.is_some_and(|rows| rows.contains(row))
             {
                 settled.insert(row);
@@ -123,5 +124,33 @@ impl PerPeerDisplayCache {
     pub(crate) fn note_screen_checked(&mut self, now_ms: f64) {
         self.heartbeat_frames_since_last = 0;
         self.heartbeat_last_sent_ms = now_ms;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use merkur_codec::CellRepr;
+
+    /// The rows a browser has from its snapshot are never sent, so nothing else would ever look
+    /// at them.
+    #[test]
+    fn rows_only_the_snapshot_brought_are_checked_once_the_browser_has_answered_it() {
+        let mut cache = PerPeerDisplayCache::new();
+        cache.resize(1, 3);
+        cache.prime_from_snapshot(&[CellRepr::BLANK; 3], &[7, 8, 9], &[]);
+        cache.heartbeat_frames_since_last = DisplayPolicy::HEARTBEAT_FRAME_INTERVAL;
+        assert!(cache.screen_check_due(None, 5_000.0).is_none(), "the snapshot may still be under way");
+
+        cache.baseline_applied = true;
+        let check = cache.screen_check_due(None, 5_000.0).expect("a check of the snapshot's rows");
+        assert!((0..3).all(|row| check.rows.contains(row)), "{check:?}");
+        assert_eq!(check, ScreenCheck::of(check.rows, [7, 8, 9]));
+
+        // One of them is sent again: it waits to land, and the others are checked without it.
+        cache.sent_row_first_sent_at_ms[1] = 5_000.0;
+        cache.screen_checks.note_row_sent(1);
+        let check = cache.screen_check_due(None, 5_001.0).expect("the others are still due");
+        assert_eq!([0, 1, 2].map(|row| check.rows.contains(row)), [true, false, true]);
     }
 }

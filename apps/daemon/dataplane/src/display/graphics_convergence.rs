@@ -33,9 +33,9 @@
 //! # The oracle
 //!
 //! At every checkpoint the session settles and the receiver must hold exactly
-//! the daemon's current projection: equal row hashes, which digest text, wrap,
+//! the daemon's current projection: equal row hashes, which hash text, wrap,
 //! links and the graphics descriptors, and a byte-equal graphics export. The
-//! digest backstop, whenever due there, must ask for no row.
+//! screen check, whenever due there, must ask for no row.
 //!
 //! And the receiver must never have needed a full display resync: no refusal
 //! the terminal worker answers with one, and at every checkpoint no display
@@ -134,7 +134,7 @@ struct Outcome {
     alternate_screen_switches: usize,
     checkpoints: usize,
     checkpoints_with_graphics: usize,
-    digests_compared: usize,
+    checks_compared: usize,
     snapshots: usize,
     jumbo_rows: usize,
     recovered_by_fec: usize,
@@ -153,7 +153,7 @@ impl Outcome {
         self.alternate_screen_switches += other.alternate_screen_switches;
         self.checkpoints += other.checkpoints;
         self.checkpoints_with_graphics += other.checkpoints_with_graphics;
-        self.digests_compared += other.digests_compared;
+        self.checks_compared += other.checks_compared;
         self.snapshots += other.snapshots;
         self.jumbo_rows += other.jumbo_rows;
         self.recovered_by_fec += other.recovered_by_fec;
@@ -338,28 +338,27 @@ async fn checkpoint(
         received.len(),
         daemon.len()
     );
-    // The backstop must find nothing to repair on a settled screen: graphics
-    // digests agree at both ends. Digests emitted before it settled describe
-    // older grids, which a browser skips, so they go first. Quiet time then
-    // makes a digest due with every row old enough to be in it; the parked
+    // The backstop must find nothing to repair on a settled screen: both ends hash graphics
+    // alike. Checks sent before it settled are answered first. Quiet time then makes one due
+    // over every row not confirmed yet, and the confirmed ones are compared again; the parked
     // owner loop spends none of it.
-    viewers.discard_digests();
-    let digests = viewers.digests_seen();
+    viewers.answer_checks(sim);
+    let checks = viewers.checks_seen();
     viewers
         .run_for_ms(
             sim,
-            DisplayPolicy::HEARTBEAT_TIME_INTERVAL_MS.max(DisplayPolicy::DIGEST_ROW_SETTLE_MS),
+            DisplayPolicy::HEARTBEAT_TIME_INTERVAL_MS.max(DisplayPolicy::CHECK_ROW_SETTLE_MS),
             WAKE_CAP,
         )
         .await;
-    sim.tick_heartbeat().await;
+    sim.tick_screen_check();
     viewers.pump(sim);
     assert_eq!(
-        viewers.answer_digests(sim),
+        viewers.answer_checks(sim),
         0,
-        "{context}: the hash digest found rows the settled receiver disagrees on"
+        "{context}: the screen check found rows the settled receiver disagrees on"
     );
-    outcome.digests_compared += viewers.digests_seen() - digests;
+    outcome.checks_compared += viewers.checks_seen() - checks;
     outcome.checkpoints += 1;
     outcome.checkpoints_with_graphics += usize::from(!daemon.is_empty());
 }
@@ -826,22 +825,22 @@ fn converge_across_seeds(driver: Driver, seeds: &[u64], operations: usize) {
     let reordered = disturbed.disturbed.reordered;
     eprintln!(
         "GRAPHICS_CONVERGENCE driver={driver:?} seeds={} operations={operations} \
-         graphics_operations={} checkpoints={} graphics_checkpoints={} digests={} \
+         graphics_operations={} checkpoints={} graphics_checkpoints={} checks={} \
          snapshots={} jumbo_rows={} fec_recoveries={} resizes_with_graphics={} \
          arrived={arrived:?} lost={lost:?} duplicated={duplicated:?} reordered={reordered:?}",
         seeds.len(),
         disturbed.graphics_operations,
         disturbed.checkpoints + undisturbed.checkpoints,
         disturbed.checkpoints_with_graphics + undisturbed.checkpoints_with_graphics,
-        disturbed.digests_compared + undisturbed.digests_compared,
+        disturbed.checks_compared + undisturbed.checks_compared,
         disturbed.snapshots + undisturbed.snapshots,
         disturbed.jumbo_rows + undisturbed.jumbo_rows,
         disturbed.recovered_by_fec,
         disturbed.resizes_with_graphics + undisturbed.resizes_with_graphics,
     );
 
-    // Controls: an oracle over screens without graphics, a digest check that
-    // never received a digest, or a disturbance that never reached the row
+    // Controls: an oracle over screens without graphics, a screen check that
+    // never arrived, or a disturbance that never reached the row
     // shapes graphics recovery depends on, would pass without proving
     // anything.
     for (outcome, name) in [(&disturbed, "disturbed"), (&undisturbed, "undisturbed")] {
@@ -850,8 +849,8 @@ fn converge_across_seeds(driver: Driver, seeds: &[u64], operations: usize) {
             "no {name} checkpoint compared a screen holding graphics"
         );
         assert!(
-            outcome.digests_compared > 0,
-            "no {name} checkpoint compared a hash digest"
+            outcome.checks_compared > 0,
+            "no {name} checkpoint made a screen check"
         );
         assert!(
             outcome.resizes_with_graphics > 0,

@@ -107,10 +107,10 @@ impl DisplayPolicy {
     pub const ROW_RESEND_TEST_INTERVAL_MS: f64 = 25.0;
 
     /// How long a row's newest send is given to land before that row may be
-    /// covered by a hash digest. This is the ONLY remaining time constant on
+    /// covered by a screen check. This is the ONLY remaining time constant on
     /// the display path, and it is a diagnostic settling window, not a
     /// retransmit timer: nothing waits on it to put bytes on the wire.
-    pub const DIGEST_ROW_SETTLE_MS: f64 = 600.0;
+    pub const CHECK_ROW_SETTLE_MS: f64 = 600.0;
 
     /// Data shards per FEC group. The burst group is defined as exactly this,
     /// so parity protects precisely the datagrams emitted back to back and

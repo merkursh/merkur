@@ -4,8 +4,8 @@
  *
  * - `trace-context`: `mintTraceparent()`, once per authenticated HTTP request
  *   and per telemetry batch.
- * - `hash-digest-40` / `hash-digest-256`: Rust viewer digest admission of the
- *   daemon's heartbeat row-hash digest for a 40-row and a maximum-row grid.
+ * - `screen-check-40` / `screen-check-256`: the Rust viewer's judgement of a
+ *   screen check that fails, for a 40-row and a maximum-row grid.
  * - `receiver-profile-publish`: the terminal worker's receiver-profile
  *   publication with every bucket window full (at most every 250 ms).
  * - `receiver-profile-read`: the transport worker's `readIfChanged` of that
@@ -24,7 +24,7 @@ import {
   createDisplayReceiverProfileReader,
   createDisplayReceiverProfileWriter,
 } from '../apps/web/src/terminal/display-receiver-profile';
-import { MESSAGE_TYPE_DISPLAY_HASH_DIGEST } from '../packages/protocol/src';
+import { MESSAGE_TYPE_DISPLAY_SCREEN_CHECK } from '../packages/protocol/src';
 import { MAX_TERMINAL_ROWS } from '../packages/shared/src/terminal';
 import { mintTraceparent } from '../packages/shared/src/traceparent';
 import { createViewerDriver } from './perf/client-viewer-driver';
@@ -38,22 +38,12 @@ const WARMUPS = perfEnvInteger('BENCH_WARMUPS', 20);
 
 let sink = 0;
 
-function digestBytes(rows: number): Uint8Array {
-  const bytes = new Uint8Array(4 + 10 + rows * 10);
-  bytes[0] = MESSAGE_TYPE_DISPLAY_HASH_DIGEST;
-  const length = bytes.length - 4;
-  bytes[1] = length >>> 16;
-  bytes[2] = length >>> 8;
-  bytes[3] = length;
-  const view = new DataView(bytes.buffer, 4);
-  view.setUint32(0, 1, false);
-  view.setUint32(4, 0, false);
-  view.setUint16(8, rows, false);
-  for (let row = 0; row < rows; row += 1) {
-    view.setUint16(10 + row * 10, row, false);
-    view.setUint32(12 + row * 10, row * 2_654_435_761, false);
-    view.setUint32(16 + row * 10, row ^ 0x9e37_79b9, false);
-  }
+/** A check that fails, so the viewer hashes its rows and answers with all of them. */
+function screenCheckBytes(): Uint8Array {
+  const bytes = new Uint8Array(4 + 16);
+  bytes[0] = MESSAGE_TYPE_DISPLAY_SCREEN_CHECK;
+  bytes[3] = bytes.length - 4;
+  new DataView(bytes.buffer, 4).setUint32(0, 1, false);
   return bytes;
 }
 
@@ -74,8 +64,7 @@ function receiverProfile() {
 }
 
 function workloads(): Record<string, (ops: number) => void> {
-  const digest40 = digestBytes(40);
-  const digest256 = digestBytes(MAX_TERMINAL_ROWS);
+  const check = screenCheckBytes();
   const profile = receiverProfile();
   const viewer40 = createViewerDriver(120, 40);
   const viewer256 = createViewerDriver(120, MAX_TERMINAL_ROWS);
@@ -84,16 +73,16 @@ function workloads(): Record<string, (ops: number) => void> {
     'trace-context': (ops) => {
       for (let op = 0; op < ops; op += 1) sink += mintTraceparent().length;
     },
-    'hash-digest-40': (ops) => {
+    'screen-check-40': (ops) => {
       for (let op = 0; op < ops; op += 1) {
-        viewer40.receive(digest40, 1, op);
+        viewer40.receive(check, 1, op);
         viewer40.drain(op);
         sink += viewer40.viewer.applied_sequence();
       }
     },
-    'hash-digest-256': (ops) => {
+    'screen-check-256': (ops) => {
       for (let op = 0; op < ops; op += 1) {
-        viewer256.receive(digest256, 1, op);
+        viewer256.receive(check, 1, op);
         viewer256.drain(op);
         sink += viewer256.viewer.applied_sequence();
       }

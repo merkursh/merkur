@@ -385,6 +385,7 @@ pub(crate) fn handle_display_resume(
         && peer.display_cache.rows == requested_rows;
     // It compares its grid with no check from before this claim.
     peer.display_cache.screen_checks = Default::default();
+    peer.display_cache.baseline_applied = cache_usable;
     // A browser that kept no grid kept no MZ rows or epochs either: it claims
     // row hashes exactly when it kept both.
     if client_row_hashes.is_none() {

@@ -151,7 +151,6 @@ pub const MSG_TYPE_INPUT_RUN: u8 = 0x2A;
 pub const MSG_TYPE_DISPLAY_SNAPSHOT_REQUEST: u8 = 0x0c;
 pub const MSG_TYPE_DISPLAY_RESUME: u8 = 0x13;
 pub const MSG_TYPE_WEBTRANSPORT_UPGRADE_ACK: u8 = 0x14;
-pub const MSG_TYPE_DISPLAY_HASH_DIGEST: u8 = 0x25;
 pub const MSG_TYPE_DISPLAY_RESYNC_ROWS: u8 = 0x26;
 /// One check over the settled rows of the screen: `merkur_codec::check::ScreenCheck`'s record.
 pub const MSG_TYPE_DISPLAY_SCREEN_CHECK: u8 = 0x45;

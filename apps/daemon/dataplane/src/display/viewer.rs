@@ -12,7 +12,7 @@
 //! the same Noise session, feeds them to the real [`term_wasm::Terminal`], and
 //! compares row hashes. Both ends call the same `merkur_codec::row_hash`;
 //! term-wasm's own `row_hash` exists to compare against the daemon's
-//! `display_hash_digest` heartbeats and detect divergence. This asserts the
+//! screen checks and detect divergence. This asserts the
 //! invariant production already relies on — deterministically, and at every
 //! flush rather than periodically.
 //!
@@ -222,16 +222,12 @@ pub(crate) struct SimViewer {
     ack_pending: bool,
     /// How long this viewer's acknowledgements take to reach the daemon.
     ack_delay_ms: f64,
-    /// Hash-digest bodies received on the control lane, awaiting comparison.
-    digests: Vec<Vec<u8>>,
     checker: merkur_codec::check::Checker,
     /// Screen checks that failed here.
     pub(crate) checks_failed: usize,
-    /// Digests this viewer has ever been sent. `digests` is drained by
-    /// `answer_digests`, so it cannot answer "did the backstop fire at all" —
-    /// which is the only question that separates a backstop that agreed with
-    /// the viewer from one that was never emitted.
-    pub(crate) digests_seen: usize,
+    /// Screen checks this viewer has ever been sent, which separates a backstop
+    /// that agreed with the viewer from one that was never emitted.
+    pub(crate) checks_seen: usize,
     /// Frame plaintexts, recorded only when a diagnostic asks for them.
     pub(crate) captured: Vec<Vec<u8>>,
     /// Sealed wire bytes split by message type, for parity accounting.
@@ -771,10 +767,9 @@ impl SimViewers {
                     ack_generation: 0,
                     ack_pending: false,
                     ack_delay_ms: SIM_ACK_DELAY_MS,
-                    digests: Vec::new(),
                     checker: Default::default(),
                     checks_failed: 0,
-                    digests_seen: 0,
+                    checks_seen: 0,
                     captured: Vec::new(),
                     rows_applied: 0,
                     patch_wire_bytes: 0,
@@ -911,7 +906,7 @@ impl SimViewers {
                 break;
             }
             self.reliable_cursor += 1;
-            // The control lane carries the hash-digest backstop.
+            // The control lane carries the screen checks no datagram took.
             if frame.channel_id == crate::network::protocol::CHANNEL_CTRL {
                 let lane = crate::e2e::lane_for_channel(crate::network::protocol::CHANNEL_CTRL)
                     .expect("ctrl lane");
@@ -920,17 +915,12 @@ impl SimViewers {
                 };
                 if let Ok(plain) = viewer.transport.open_stream(lane, &frame.bytes) {
                     // [msg_type:1][len_be24:3][body...]
-                    if plain.len() > 4
-                        && plain[0] == crate::network::protocol::MSG_TYPE_DISPLAY_HASH_DIGEST
-                    {
-                        viewer.digests.push(plain[4..].to_vec());
-                        viewer.digests_seen += 1;
-                    } else if plain[0] == crate::network::protocol::MSG_TYPE_DISPLAY_SCREEN_CHECK {
+                    if plain[0] == crate::network::protocol::MSG_TYPE_DISPLAY_SCREEN_CHECK {
                         let (generation, seq, check) =
                             merkur_codec::check::ScreenCheck::read_record(&plain[4..])
                                 .expect("a screen check reads");
                         viewer.checker.offer(generation, seq, check);
-                        viewer.digests_seen += 1;
+                        viewer.checks_seen += 1;
                     } else if plain[0] == crate::network::protocol::MSG_TYPE_EDITOR_ANCHOR {
                         Self::adopt_editor_anchor(viewer, &plain);
                     } else if plain[0] == crate::network::protocol::MSG_TYPE_INPUT_ROUTING {
@@ -1018,7 +1008,7 @@ impl SimViewers {
                         if let Some(check) = check {
                             let frame = merkur_codec::wire::parse_wire(&plain).expect("a wire frame");
                             viewer.checker.offer(frame.stream.generation, frame.stream.seq, check);
-                            viewer.digests_seen += 1;
+                            viewer.checks_seen += 1;
                         }
                         plain
                     }
@@ -1668,47 +1658,19 @@ impl SimViewers {
         }
     }
 
-    /// Answer any hash digest the daemon sent, naming the rows that disagree.
+    /// Judge the screen checks that arrived and answer those that failed, as the browser does;
+    /// the daemon disowns the rows that differ and the next flush sends them again. Returns how
+    /// many rows the failed checks covered.
     ///
-    /// This is the backstop the harness was missing. The browser compares the
-    /// digest against its own row hashes and asks for the rows that differ; the
-    /// daemon disowns them and the next flush re-sends them complete. Without
-    /// it a harness can only recover through FEC and idempotent re-selection,
-    /// and so cannot tell a sound acknowledgement from one that claims rows the
-    /// viewer never received.
-    pub(crate) fn answer_digests(&mut self, sim: &mut DisplaySim) -> usize {
-        let mut asked = 0usize;
-        for (peer_id, viewer) in self.viewers.iter_mut() {
-            let mut generation = 0u32;
-            let mut disagreed: Vec<u16> = Vec::new();
-            for digest in viewer.digests.drain(..) {
-                // [generation:4][up_to_seq:4][row_count:2][(row:2, hash:8)...]
-                if digest.len() < 10 {
-                    continue;
-                }
-                generation = u32::from_be_bytes(digest[0..4].try_into().expect("4 bytes"));
-                let count = u16::from_be_bytes(digest[8..10].try_into().expect("2 bytes"));
-                for index in 0..usize::from(count) {
-                    let off = 10 + index * 10;
-                    if off + 10 > digest.len() {
-                        break;
-                    }
-                    let row = u16::from_be_bytes(digest[off..off + 2].try_into().expect("2 bytes"));
-                    let hash =
-                        u64::from_be_bytes(digest[off + 2..off + 10].try_into().expect("8 bytes"));
-                    if viewer.terminal.row_hash(row) != hash {
-                        disagreed.push(row);
-                    }
-                }
-            }
-            if !disagreed.is_empty() {
-                disagreed.sort_unstable();
-                disagreed.dedup();
-                asked += disagreed.len();
-                sim.deliver_resync(peer_id, generation, &disagreed);
-            }
+    /// Without it a harness can only recover through FEC and idempotent re-selection, and so
+    /// cannot tell a sound acknowledgement from one that claims rows the viewer never received.
+    pub(crate) fn answer_checks(&mut self, sim: &mut DisplaySim) -> usize {
+        let mut failed = 0;
+        for (peer_id, generation, rows) in self.judge_checks(true) {
+            failed += rows.len();
+            sim.deliver_row_hashes(&peer_id, generation, &rows);
         }
-        asked
+        failed
     }
 
     /// Judge the screen checks that arrived, as the client viewer does once their frames have
@@ -1737,43 +1699,6 @@ impl SimViewers {
             if let Some(rows) = differ {
                 viewer.checks_failed += 1;
                 answers.push((peer_id.clone(), generation, rows));
-            }
-        }
-        answers
-    }
-
-    /// Judge today's digests as the client viewer does: once the grid stands exactly at the
-    /// position the newest one describes. Returns each viewer's generation and the rows that
-    /// differ.
-    pub(crate) fn judge_digests(&mut self) -> Vec<(String, u32, Vec<u16>)> {
-        let mut answers = Vec::new();
-        for (peer_id, viewer) in self.viewers.iter_mut() {
-            let Some(digest) = viewer.digests.pop() else { continue };
-            viewer.digests.clear();
-            let field = |at| u32::from_be_bytes(digest[at..at + 4].try_into().expect("4 bytes"));
-            let (generation, up_to_seq) = (field(0), field(4));
-            let applied = if viewer.ack.has_applied() { viewer.ack.largest() } else { 0 };
-            if display_serial_is_newer(generation, viewer.display_generation)
-                || (generation == viewer.display_generation && display_serial_is_newer(up_to_seq, applied))
-            {
-                viewer.digests.push(digest);
-                continue;
-            }
-            if generation != viewer.display_generation || up_to_seq != applied {
-                continue;
-            }
-            let differ: Vec<u16> = digest[10..]
-                .as_chunks::<10>()
-                .0
-                .iter()
-                .filter_map(|&[a, b, ref hash @ ..]| {
-                    let row = u16::from_be_bytes([a, b]);
-                    (viewer.terminal.row_hash(row) != u64::from_be_bytes(*hash)).then_some(row)
-                })
-                .collect();
-            if !differ.is_empty() {
-                viewer.checks_failed += 1;
-                answers.push((peer_id.clone(), generation, differ));
             }
         }
         answers
@@ -1924,21 +1849,11 @@ impl SimViewers {
         }
     }
 
-    /// Drop the digests awaiting comparison. A browser compares a digest only
-    /// at the exact sequence it describes and skips one it has applied past,
-    /// so a check of the digest a settled screen emits discards older ones
-    /// first rather than comparing grids they no longer describe.
-    pub(crate) fn discard_digests(&mut self) {
-        for viewer in self.viewers.values_mut() {
-            viewer.digests.clear();
-        }
-    }
-
-    /// Digests every viewer has been sent, cumulative and never drained.
-    pub(crate) fn digests_seen(&self) -> usize {
+    /// Screen checks every viewer has been sent, cumulative.
+    pub(crate) fn checks_seen(&self) -> usize {
         self.viewers
             .values()
-            .map(|viewer| viewer.digests_seen)
+            .map(|viewer| viewer.checks_seen)
             .sum()
     }
 
@@ -4863,10 +4778,10 @@ mod tests {
             let mut converged = None;
             for flush in 1..=512usize {
                 sim.step().await;
-                sim.tick_heartbeat().await;
+                sim.tick_screen_check();
                 viewers.pump(&sim);
                 viewers.acknowledge(&mut sim);
-                viewers.answer_digests(&mut sim);
+                viewers.answer_checks(&mut sim);
                 sim.terminal_row_hashes(&mut daemon);
                 if viewers.diverged_rows(&peer, &daemon).is_empty() {
                     converged = Some(flush);
@@ -4891,37 +4806,20 @@ mod tests {
         }
     }
 
-    /// A quiet, fully acknowledged session still has a hash digest due, and the
-    /// digest does not depend on a flush to carry it.
+    /// A quiet, fully acknowledged session still has a screen check due, and the check does not
+    /// depend on a flush to carry it: the owner loop parks its flush timer on such a screen.
     ///
-    /// `send_heartbeat_if_due` used to have exactly one call site: the tail of
-    /// the per-peer loop inside `flush_display`. Once a screen is quiet and every
-    /// row is exactly acknowledged, `peer_has_runnable_display_work` goes false
-    /// and `compute_next_flush_delay_ms` returns `None` — the closing assertions
-    /// of `an_unacked_row_stays_schedulable_and_becomes_runnable_at_its_deadline`
-    /// pin that end state directly — so the owner loop parks its flush timer and
-    /// `flush_display` is never called again. The digest that `display/recv.rs`
-    /// calls "the ONLY loss signal that needs handling" was therefore unreachable
-    /// in exactly the state it exists to protect.
-    ///
-    /// Inspection settled the call graph. What it could not settle is whether
-    /// anything was actually lost there, and that is what this test establishes:
-    /// the digest is genuinely DUE in the parked state, with rows settled past
-    /// `DIGEST_ROW_SETTLE_MS`. What production lost was a function, not a no-op —
-    /// which is what justified giving the tick a call to it.
-    ///
-    /// The parked state is run for real: `run_for_ms` drives the owner loop
-    /// until its timer and the acknowledgement queue are both empty and reports
-    /// where that happened, so the assertion below is about the digest arriving
-    /// with no flush available to carry it in exactly that state.
-    /// `session::liveness`'s own test covers the production tick call; this one
-    /// covers the property that call has to deliver.
+    /// The parked state is run for real: `run_for_ms` drives the owner loop until its timer and
+    /// the acknowledgement queue are both empty and reports where that happened, so the
+    /// assertion below is about the check arriving with no flush available to carry it.
+    /// `session::liveness`'s own test covers the production tick call; this one covers the
+    /// property that call has to deliver.
     #[tokio::test(flavor = "current_thread")]
-    async fn a_quiet_acknowledged_session_still_has_a_digest_due() {
+    async fn a_quiet_acknowledged_session_still_has_a_check_due() {
         const COLS: u16 = 80;
         const ROWS: u16 = 24;
         let heartbeat_ms = crate::display::policy::DisplayPolicy::HEARTBEAT_TIME_INTERVAL_MS;
-        let settle_ms = crate::display::policy::DisplayPolicy::DIGEST_ROW_SETTLE_MS;
+        let settle_ms = crate::display::policy::DisplayPolicy::CHECK_ROW_SETTLE_MS;
 
         let mut sim = DisplaySim::new(COLS, ROWS);
         let mut viewers = SimViewers::attach(&mut sim, COLS, ROWS);
@@ -4943,14 +4841,14 @@ mod tests {
         // a backstop over it.
         assert!(
             SimViewers::distinct(&daemon) > 1,
-            "a uniform grid makes the digest trivial"
+            "a uniform grid makes the check trivial"
         );
         assert!(viewers.totals().0 > 0, "the session applied no frames");
         assert_eq!(viewers.totals().3, 0, "the viewer rejected a frame");
 
         // Baseline after settling: whatever the flush-site call emitted while the
         // screen was still changing is not what this test is about.
-        let baseline = viewers.digests_seen();
+        let baseline = viewers.checks_seen();
 
         // The parked state, reached and held: the owner loop has nothing left
         // to wake it, so no flush runs and the flush-site call cannot be
@@ -4963,19 +4861,19 @@ mod tests {
         );
         assert_eq!(run.flushes, 0, "a flush ran on a settled screen: {run:?}");
         assert_eq!(
-            viewers.digests_seen(),
+            viewers.checks_seen(),
             baseline,
-            "a digest reached the viewer with no flush to carry it"
+            "a check reached the viewer with no flush to carry it"
         );
 
         // ...and yet it was due for most of that time. This call has no
         // production counterpart, which is precisely the finding.
-        sim.tick_heartbeat().await;
+        sim.tick_screen_check();
         viewers.pump(&sim);
         assert!(
-            viewers.digests_seen() > baseline,
-            "no digest was due after {quiet_ms:.0} ms of quiet with every row \
-             settled past DIGEST_ROW_SETTLE_MS ({settle_ms:.0} ms) — if nothing \
+            viewers.checks_seen() > baseline,
+            "no check was due after {quiet_ms:.0} ms of quiet with every row \
+             settled past CHECK_ROW_SETTLE_MS ({settle_ms:.0} ms) — if nothing \
              is ever due here then the parked state costs nothing and this \
              finding is a no-op (settled in {settled_ms:.0} ms)"
         );

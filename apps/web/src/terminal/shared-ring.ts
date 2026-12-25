@@ -94,7 +94,6 @@ export const FRAME_RING_SIZE =
 /** Canonical opened Session terminal ingress: kind is base + channel. */
 export const FRAME_KIND_CLIENT_INGRESS_BASE = 16;
 export const FRAME_KIND_DISPLAY = 0;
-export const FRAME_KIND_HASH_DIGEST = 1;
 /** An authenticated display lineage boundary; see the lineage fence above. */
 export const FRAME_KIND_LINEAGE_FENCE = 2;
 

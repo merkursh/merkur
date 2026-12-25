@@ -130,13 +130,6 @@ impl DirectSession {
         }
     }
 
-    /// Keep the session's QUIC connection from building packets until the
-    /// guard drops, so the datagrams and records admitted meanwhile share
-    /// packets. `None` without a connection.
-    pub(crate) fn hold_egress(&self) -> Option<wtransport::quinn::EgressHold> {
-        self.connection().map(|connection| connection.hold_egress())
-    }
-
     #[cfg(test)]
     pub(crate) fn new_capture(
         peer_id: Arc<str>,

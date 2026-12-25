@@ -31,16 +31,12 @@ const RECORD_LENGTH: usize = 4;
 /// `[type][len:u24]` and the body of a ping, a pong.
 const PING: usize = PROTO_HEADER_BYTES + 8;
 /// What the browser's ping costs, and the daemon's answers to it, a datagram and a reliable
-/// twin: with whole tokens, and a clock in both answers, until the final arm.
-fn heartbeat_bytes() -> (usize, usize) {
+/// twin.
+const fn heartbeat_bytes() -> (usize, usize) {
     use crate::network::protocol::{HEARTBEAT_TIMED_PONG_BYTES, HEARTBEAT_TOKEN_BYTES};
-    let (ping, timed, twin) = if merkur_codec::arm::on(merkur_codec::arm::Idea::Rest) {
-        (HEARTBEAT_TOKEN_BYTES, HEARTBEAT_TIMED_PONG_BYTES, HEARTBEAT_TOKEN_BYTES)
-    } else {
-        (8, 16, 16)
-    };
     let record = RECORD_LENGTH + SEAL + PROTO_HEADER_BYTES;
-    (record + ping, CHANNEL_BYTE + SEAL + PROTO_HEADER_BYTES + timed + record + twin)
+    let timed = CHANNEL_BYTE + SEAL + PROTO_HEADER_BYTES + HEARTBEAT_TIMED_PONG_BYTES;
+    (record + HEARTBEAT_TOKEN_BYTES, timed + record + HEARTBEAT_TOKEN_BYTES)
 }
 /// The browser's answer to a ping of the daemon's.
 const PONG: usize = PROTO_HEADER_BYTES + 16;
@@ -175,8 +171,8 @@ pub(super) struct Cost {
     pub(super) fec_datagrams: usize,
     /// Snapshots and other display records on the reliable lane.
     pub(super) reliable_display: usize,
-    pub(super) digest: usize,
-    pub(super) digests: usize,
+    pub(super) check: usize,
+    pub(super) checks: usize,
     pub(super) input_ack: usize,
     pub(super) input_ack_messages: usize,
     /// Inputs the browser sent again because no answer had come.
@@ -200,7 +196,7 @@ impl Cost {
             + (self.header + self.content).round() as usize
             + self.fec
             + self.reliable_display
-            + self.digest
+            + self.check
             + self.input_ack
             + self.heartbeat
             + self.key_pong
@@ -208,7 +204,7 @@ impl Cost {
 
     /// Everything downstream that could be a packet of its own.
     pub(super) fn messages(&self) -> usize {
-        self.display_datagrams + self.fec_datagrams + self.digests + self.input_ack_messages
+        self.display_datagrams + self.fec_datagrams + self.checks + self.input_ack_messages
             + self.heartbeat_messages
             + 2 * self.key_pongs
     }
@@ -272,14 +268,6 @@ fn input_run_bytes(keys: &[(f64, usize)]) -> usize {
     merkur_wire::protocol::encode_input_run(1, false, &entries).len()
 }
 
-/// What a viewer sends back when its rows and the daemon's differ.
-enum Answer {
-    /// Today: the rows, once it has compared each with a hash.
-    Rows(Vec<u16>),
-    /// Its own hashes of the rows a failed check covered.
-    Hashes(Vec<merkur_codec::check::RowHash>),
-}
-
 pub(super) struct Outcome {
     /// Every header symbol sent, for `small_updates_train_link`.
     pub(super) seen: Vec<(u16, u8)>,
@@ -335,8 +323,8 @@ impl Meter {
         self.dropped = sim.dropped_wire.len();
         for record in &sim.reliable[self.reliable..] {
             if record.channel_id == CHANNEL_CTRL {
-                cost.digest += record.len + RECORD_LENGTH;
-                cost.digests += 1;
+                cost.check += record.len + RECORD_LENGTH;
+                cost.checks += 1;
             } else {
                 cost.reliable_display += record.len + RECORD_LENGTH;
                 cost.display_datagrams += 1;
@@ -424,7 +412,7 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
     let mut input_acks = InputAcks::default();
     let mut resyncs = 0;
     let (mut next_recheck_ms, mut rechecked_frames) = (0.0, 0);
-    let mut answers: Vec<(f64, String, u32, Answer)> = Vec::new();
+    let mut answers: Vec<(f64, String, u32, Vec<merkur_codec::check::RowHash>)> = Vec::new();
     let mut steps = 0usize;
     loop {
         let writes_before = sim.pending_pty_writes.len();
@@ -469,7 +457,7 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
             next_beat_ms += TICK_MS;
             let state = sim.peers.get_mut(peer.as_str()).expect("the replay's peer");
             state.paths.webtransport.record_authenticated_activity(now_ms);
-            sim.tick_heartbeat().await;
+            sim.tick_screen_check();
         }
         // The session is over with the last wake; a repair still under way after it owes none.
         let open = now_ms <= last_ms + 2.0 * TICK_MS;
@@ -496,7 +484,7 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
         viewers.pump(&sim);
         let answer_at_ms = now_ms + link.one_way_ms;
         let before = answers.len();
-        if merkur_codec::arm::on(merkur_codec::arm::Idea::Check) {
+        {
             use merkur_codec::check::{RECHECK_FRAMES, RECHECK_MS};
             let applied = viewers.viewer(&peer).applied_frames;
             let recheck = now_ms >= next_recheck_ms || applied >= rechecked_frames + RECHECK_FRAMES;
@@ -505,21 +493,12 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
             }
             for (peer_id, generation, rows) in viewers.judge_checks(recheck) {
                 cost.up_resync += RECORD_LENGTH + SEAL + PROTO_HEADER_BYTES + 4 + 10 * rows.len();
-                answers.push((answer_at_ms, peer_id, generation, Answer::Hashes(rows)));
-            }
-        } else {
-            for (peer_id, generation, rows) in viewers.judge_digests() {
-                cost.up_resync += RECORD_LENGTH + SEAL + PROTO_HEADER_BYTES + 6 + 2 * rows.len();
-                resyncs += rows.len();
-                answers.push((answer_at_ms, peer_id, generation, Answer::Rows(rows)));
+                answers.push((answer_at_ms, peer_id, generation, rows));
             }
         }
         cost.up_messages += answers.len() - before;
         for (_, _, _, answer) in &answers[before..] {
-            let named = |row: u16| match answer {
-                Answer::Rows(rows) => rows.contains(&row),
-                Answer::Hashes(rows) => rows.iter().any(|&(named, _)| named == row),
-            };
+            let named = |row: u16| answer.iter().any(|&(named, _)| named == row);
             for damage in damages.iter_mut().filter(|damage| damage.right_ms.is_none() && named(damage.row)) {
                 damage.found_ms.get_or_insert(now_ms);
             }
@@ -528,16 +507,11 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
             sim.schedule_pty_write(link.one_way_ms, Vec::new());
         }
         while answers.first().is_some_and(|answer| answer.0 <= now_ms) {
-            let (_, peer_id, generation, answer) = answers.remove(0);
-            match answer {
-                Answer::Rows(rows) => sim.deliver_resync(&peer_id, generation, &rows),
-                Answer::Hashes(rows) => {
-                    let asked = |sim: &DisplaySim| sim.peers[peer_id.as_str()].display_cache.waste.resync_rows_requested;
-                    let had = asked(&sim);
-                    sim.deliver_row_hashes(&peer_id, generation, &rows);
-                    resyncs += (asked(&sim) - had) as usize;
-                }
-            }
+            let (_, peer_id, generation, rows) = answers.remove(0);
+            let asked = |sim: &DisplaySim| sim.peers[peer_id.as_str()].display_cache.waste.resync_rows_requested;
+            let had = asked(&sim);
+            sim.deliver_row_hashes(&peer_id, generation, &rows);
+            resyncs += (asked(&sim) - had) as usize;
         }
         if let Some(every_ms) = link.damage_every_ms {
             let mut daemon = Vec::new();
@@ -659,7 +633,7 @@ async fn small_updates_train_link() {
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "replays the recordings SMALL_DIR names"]
 async fn small_updates_damage() {
-    let arm = std::env::var("MERKUR_SMALL_ARM").unwrap_or_else(|_| "final".into());
+    let arm = std::env::var("SMALL_LABEL").unwrap_or_else(|_| "final".into());
     for session in sessions() {
         for loss in numbers("SMALL_LOSS", "0,3,10") {
             let (mut found, mut right) = (Vec::new(), Vec::new());
@@ -700,7 +674,7 @@ async fn small_updates_damage() {
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "replays the recordings SMALL_DIR names"]
 async fn small_updates_replay() {
-    let arm = std::env::var("MERKUR_SMALL_ARM").unwrap_or_else(|_| "today".into());
+    let arm = std::env::var("SMALL_LABEL").unwrap_or_else(|_| "final".into());
     let delays = numbers("SMALL_RTT", "74");
     let losses = numbers("SMALL_LOSS", "0");
     let seeds = numbers("SMALL_SEEDS", "1");
@@ -729,14 +703,14 @@ async fn small_updates_replay() {
                         report,
                         r#""counter":{},"tag":{},"header":{:.1},"content":{:.1},"fec":{},"reliable_display":{},"digest":{},"input_ack":{},"heartbeat":{},"key_pong":{},"#,
                         cost.counter, cost.tag, cost.header, cost.content, cost.fec,
-                        cost.reliable_display, cost.digest, cost.input_ack, cost.heartbeat,
+                        cost.reliable_display, cost.check, cost.input_ack, cost.heartbeat,
                         cost.key_pong
                     )
                     .unwrap();
                     write!(
                         report,
                         r#""datagrams":{},"fec_datagrams":{},"digests":{},"messages":{},"#,
-                        cost.display_datagrams, cost.fec_datagrams, cost.digests, cost.messages()
+                        cost.display_datagrams, cost.fec_datagrams, cost.checks, cost.messages()
                     )
                     .unwrap();
                     write!(
@@ -853,7 +827,7 @@ async fn small_updates_cpu() {
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "prints a table"]
 async fn small_updates_lengths() {
-    let arm = std::env::var("MERKUR_SMALL_ARM").unwrap_or_else(|_| "final".into());
+    let arm = std::env::var("SMALL_LABEL").unwrap_or_else(|_| "final".into());
     for (style, words) in [("plain", "user@host:~$ git status and "), ("styled", "\x1b[1;32muser@host\x1b[0m:\x1b[34m~\x1b[0m$ cat ")] {
         for typed in (' '..='~').chain("жщéß€日".chars()) {
             let link = Link { one_way_ms: 10.0, loss_pct: 0, seed: 1, damage_every_ms: None };

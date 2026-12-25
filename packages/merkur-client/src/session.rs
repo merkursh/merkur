@@ -37,7 +37,7 @@ use merkur_wire::protocol::{
     CHANNEL_DISPLAY_DATAGRAM, CHANNEL_PTY, CHANNEL_SIGNALING, CarrierPrimary,
     DATA_HANDSHAKE_NONCE_BYTES, DataHandshakeKind, DisplayAckPayload, EdgeLane,
     HEARTBEAT_TIMED_PONG_BYTES, HEARTBEAT_TOKEN_BYTES, MSG_TYPE_CARRIER_PRIMARY,
-    MSG_TYPE_DISPLAY_ACK, MSG_TYPE_DISPLAY_HASH_DIGEST, MSG_TYPE_DISPLAY_LINK_TABLE,
+    MSG_TYPE_DISPLAY_ACK, MSG_TYPE_DISPLAY_LINK_TABLE,
     MSG_TYPE_DISPLAY_REPAIR_END, MSG_TYPE_DISPLAY_RESUME, MSG_TYPE_DISPLAY_RESYNC_ROWS,
     MSG_TYPE_DISPLAY_ROW_HASHES, MSG_TYPE_DISPLAY_SCREEN_CHECK, MSG_TYPE_DISPLAY_SNAPSHOT_REQUEST,
     MSG_TYPE_FLOW_RELEASE, MSG_TYPE_GEOMETRY_STATE, MSG_TYPE_GRAPHICS_UNAVAILABLE,
@@ -1920,8 +1920,8 @@ impl Session {
         }
     }
 
-    /// Name rows of `generation` the daemon's digest showed diverged; it
-    /// disowns and re-sends them. Without a carrier the next digest asks again.
+    /// Name rows of `generation` the grid cannot vouch for; the daemon disowns and re-sends
+    /// them.
     pub fn send_display_resync_rows(&mut self, generation: u32, rows: &[u16]) {
         if !self.is_ready() || rows.is_empty() {
             return;
@@ -2903,15 +2903,13 @@ impl Session {
         ) {
             return true;
         }
-        // Display, a digest or a repair's end answers a resume.
+        // Display, a screen check or a repair's end answers a resume.
         if matches!(channel, CHANNEL_DISPLAY_DATAGRAM | CHANNEL_DISPLAY_COMMIT)
             || (channel == CHANNEL_CTRL
                 && matches!(
                     plaintext.first(),
                     Some(
-                        &(MSG_TYPE_DISPLAY_HASH_DIGEST
-                            | MSG_TYPE_DISPLAY_SCREEN_CHECK
-                            | MSG_TYPE_DISPLAY_REPAIR_END)
+                        &(MSG_TYPE_DISPLAY_SCREEN_CHECK | MSG_TYPE_DISPLAY_REPAIR_END)
                     )
                 ))
         {

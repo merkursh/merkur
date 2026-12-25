@@ -53,8 +53,8 @@ pub(crate) enum DisplayAckResolution {
 /// cannot describe a hole. When datagrams 10-12 were lost and 13-36 arrived,
 /// the browser reported 36 and this daemon credited 10-12 as delivered: the
 /// acknowledged baseline gained rows the browser had never seen, re-selection
-/// found nothing to re-send, and the divergence survived until the ~1s digest
-/// backstop. Anchoring at the head rather than at a cumulative floor also keeps
+/// found nothing to re-send, and the divergence survived until the screen
+/// check found it. Anchoring at the head rather than at a cumulative floor also keeps
 /// the window from wedging — a floor cannot advance past a sequence that is
 /// never coming.
 #[derive(Clone, Copy)]
@@ -207,7 +207,7 @@ fn disown_rows(peer: &mut PeerDisplayState, rows: &[u16]) {
     if rows.is_empty() {
         return;
     }
-    // The hash-digest backstop is now the ONLY loss signal that needs handling,
+    // A failed screen check is the ONLY loss signal that needs handling,
     // and its handling is trivial: disown the named rows and let the next flush
     // re-send them complete. There is no repair route to choose, no pacing
     // penalty to apply, and no distinction to draw between wire loss and state
@@ -228,7 +228,8 @@ fn disown_rows(peer: &mut PeerDisplayState, rows: &[u16]) {
 }
 
 /// A check failed: `[generation:4][(row:2, hash:8)...]`, the rows it covered as the browser has
-/// them, or none when it could not judge. Those that differ from what was last sent, and have had time to land, go again whole.
+/// them, or none when it could not judge. Those that differ from what was last sent, and have had
+/// time to land, go again whole.
 pub(crate) fn handle_display_row_hashes(msg: &PeerMessage, body: &[u8], peers: &mut PeerMap, now_ms: f64) {
     let Some((generation, entries)) = body.split_first_chunk::<4>() else {
         return;
@@ -252,7 +253,7 @@ pub(crate) fn handle_display_row_hashes(msg: &PeerMessage, body: &[u8], peers: &
             let first_sent_ms = *cache.sent_row_first_sent_at_ms.get(index)?;
             (sent != 0
                 && sent != u64::from_be_bytes(*hash)
-                && now_ms - first_sent_ms >= DisplayPolicy::DIGEST_ROW_SETTLE_MS)
+                && now_ms - first_sent_ms >= DisplayPolicy::CHECK_ROW_SETTLE_MS)
                 .then_some(row)
         })
         .collect();
@@ -449,6 +450,7 @@ pub(crate) fn handle_display_ack(
     }
 
     peer.has_receiver_ack = true;
+    peer.display_cache.baseline_applied = true;
 
     // The ACK is evidence the via_transport path is alive. Liveness is
     // attributed to the arrival path; the RTT sample is NOT (see below).
@@ -667,7 +669,7 @@ pub(crate) fn handle_display_ack(
     // `needs_full_diff`; the advance below skips those invalidated rows, so both
     // terms here are false for them, and a plain assignment flipped the flag
     // back off — the flush never fired and the repair was silently dropped until
-    // the ~1s digest backstop. `needs_full_diff` is edge-triggered wakeup state
+    // the next screen check. `needs_full_diff` is edge-triggered wakeup state
     // cleared only by the flush once it has actually re-encoded the rows.
     peer.needs_full_diff = peer.needs_full_diff
         || current_differs
@@ -1290,7 +1292,7 @@ mod tests {
     /// predecessor reported only "highest applied = 2", which this daemon read
     /// as "1 and 2 both arrived". Row 0's baseline advanced to content the
     /// browser had never seen, so `classify_flush_rows` found nothing to
-    /// re-send and the divergence survived until the ~1s digest backstop.
+    /// re-send and the divergence survived until the next screen check.
     /// A browser that could not get the receive queue it asked for must bound
     /// the flush, not be papered over by the shared default.
     ///
@@ -1377,7 +1379,7 @@ mod tests {
         assert_eq!(
             peer.display_cache.acked_row_seq[0], 0,
             "row 0 rode the sequence the browser never applied; crediting it \
-             strands the row until the digest backstop"
+             strands the row until the screen check"
         );
         assert_eq!(
             peer.display_cache.acked_row_seq[1], 2,

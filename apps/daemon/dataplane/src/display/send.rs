@@ -66,7 +66,7 @@ use crate::pty::{
     BufferPool, CapturedRow, DisplayRowRequest, PendingDisplayDamage, PendingRowDamage,
     RowCaptureScratch, TerminalState,
 };
-use crate::session::liveness::{send_heartbeat_if_due, send_resume_repair_end_if_complete};
+use crate::session::liveness::{send_resume_repair_end_if_complete, send_screen_check_if_due};
 use crate::session::policy::SessionPolicy;
 use crate::transport::{
     record_send_outcome, send_display_wire_on_transport, transport_send_reliable_with_fallback,
@@ -2730,23 +2730,6 @@ fn take_display_peer_batch(
     }
 }
 
-/// Release every peer's egress hold but `keep`'s. An input ACK already admitted
-/// on a held carrier waits only for its own peer's header-only or echo frame
-/// (see `send_input_ack`): never another peer's display work, a snapshot, a hash
-/// pass over many rows, or a jumbo frame.
-fn release_egress_holds_except(peers: &mut PeerMap, keep: Option<&str>) {
-    for (peer_id, peer) in peers.iter_mut() {
-        if keep != Some(&**peer_id) {
-            peer.egress_hold = None;
-        }
-    }
-}
-
-/// Release every egress hold: the owner turn's end, whatever it flushed.
-pub(crate) fn release_egress_holds(peers: &mut PeerMap) {
-    release_egress_holds_except(peers, None);
-}
-
 pub(crate) async fn flush_display(
     terminal: &mut TerminalState,
     scratch: &mut DisplayScratch,
@@ -2808,11 +2791,6 @@ pub(crate) async fn flush_display(
         now_ms,
     );
 
-    // A held ACK waits for the hash pass only when it is bounded: no damage, or
-    // the cursor row alone, as a keystroke's echo is.
-    if damage.rows == PendingRowDamage::Coherent {
-        release_egress_holds(peers);
-    }
     refresh_flush_row_captures(
         terminal,
         current_row_hashes,
@@ -2855,12 +2833,10 @@ pub(crate) async fn flush_display(
             break;
         }
         peers_offered = peers_offered.saturating_add(1);
-        release_egress_holds_except(peers, Some(peer_id));
         let snapshot_due = peers
             .get(peer_id)
             .is_some_and(|peer| peer_snapshot_due(peer, peer_now_ms));
         if snapshot_due {
-            release_egress_holds(peers);
             schedule_pending_snapshots(
                 terminal,
                 buffers,
@@ -2899,8 +2875,6 @@ pub(crate) async fn flush_display(
         );
 
         if let Some(peer) = peers.get_mut(peer_id) {
-            // Its header-only or echo frame, if the flush owed one, is admitted.
-            peer.egress_hold = None;
             send_editor_anchor_if_changed(terminal, peer, peer_now_ms);
         }
 
@@ -2909,14 +2883,12 @@ pub(crate) async fn flush_display(
         // every turn by a peer.
         let tail_now_ms = clock.now_ms();
 
-        // Before the heartbeat: the browser is holding its paint on this, and
-        // the digest is a second frame on the same lane.
+        // Before the check: the browser is holding its paint on this, and the
+        // check is a second frame on the same lane.
         send_resume_repair_end_if_complete(peers, peer_id, tail_now_ms).await;
 
-        send_heartbeat_if_due(peers, peer_id, current_row_hashes, tail_now_ms).await;
+        send_screen_check_if_due(peers, peer_id, tail_now_ms);
     }
-    // A deferred or undeliverable peer's hold ends here, before the tail below.
-    release_egress_holds(peers);
 
     // After every capture this turn made, so an id a row just carried is
     // defined in the same turn. Order against the datagrams is immaterial: the
@@ -5031,6 +5003,24 @@ fn note_admitted_original_presentation(
 }
 
 /// Physical original timing stays separate from logical repair exposure.
+/// While someone profiles: `datagram`, about to carry `frame`, is the acknowledgment of the
+/// input the frame states, if no datagram before it stated that input.
+#[cold]
+fn note_input_statement(
+    peer: &mut PeerDisplayState,
+    frame: &[u8],
+    datagram: crate::perf_timing::AckWatchRef,
+) {
+    let Ok(stated) = merkur_codec::wire::parse_wire(frame).map(|frame| frame.stream.input_seq) else {
+        return;
+    };
+    if crate::connection::seq_lt(peer.last_advertised_input_seq, stated)
+        && peer.input_statement.is_none_or(|(earlier, _)| earlier != stated)
+    {
+        peer.input_statement = Some((stated, datagram));
+    }
+}
+
 fn note_admitted_row_presentation(peer: &mut PeerDisplayState, frame: &PreparedDisplayDatagram) {
     #[cfg(test)]
     if let Some(mut timing) = TEST_ORIGINAL_ADMISSION_TIMING.get() {
@@ -5196,8 +5186,6 @@ fn send_unpaced_display_burst(
     while index < admitted {
         if !uses_display_datagram(&prepared[index]) {
             let ends_presentation = prepared_frame_ends_presentation(&prepared[index]);
-            // A jumbo frame is sealed and queued whole; the ACK does not wait for it.
-            peer.egress_hold = None;
             let sent = send_jumbo_display_frame(peer, &mut prepared[index], now_ms);
             all_sent &= sent;
             original_admitted |= sent;
@@ -7053,15 +7041,9 @@ fn send_prepared_datagram_group_inner(
                 .is_ok_and(|header| header.frame_id == datagram.seq),
             "a datagram is identified by its sequence number"
         );
-        let check = if merkur_codec::arm::on(merkur_codec::arm::Idea::Check)
-            && merkur_codec::arm::on(merkur_codec::arm::Idea::Header)
-        {
-            let mut carried = merkur_codec::check::Rows::default();
-            datagram.rows.iter().for_each(|sent| carried.insert(sent.row.into()));
-            peer.display_cache.screen_check_due(Some(&carried), now_ms)
-        } else {
-            None
-        };
+        let mut carried = merkur_codec::check::Rows::default();
+        datagram.rows.iter().for_each(|sent| carried.insert(sent.row.into()));
+        let check = peer.display_cache.screen_check_due(Some(&carried), now_ms);
         let Some(wire) = peer.seal_checked_display_wire(datagram.frame.wire_frame(), check) else {
             release_reserved_paths(budget, plan.data_paths, plan.data_reserved);
             if let Some(path) = plan.replica_path {
@@ -7073,6 +7055,10 @@ fn send_prepared_datagram_group_inner(
             all_sent = false;
             continue;
         };
+        // Watched before any carrier holds it, as an input ACK is.
+        if let Some(watched) = crate::perf_timing::watch_ack_datagram(&wire) {
+            note_input_statement(peer, datagram.frame.wire_frame(), watched);
+        }
         let wire_len = wire.len();
         debug_assert!(wire_len <= expected_wire_len);
         #[cfg(test)]
@@ -7902,7 +7888,7 @@ pub(crate) fn compute_next_flush_delay_ms(
 ///   NACK, damage or flag required, and it is the deadline that keeps a
 ///   just-flushed peer scheduled: every row it sent is unconfirmed and paced,
 ///   so nothing is selectable, and without this arm a lost datagram stranded
-///   the row until the digest backstop.
+///   the row until the screen check.
 ///
 /// The coalescing delay is `compute_display_flush_delay_ms` — 0 for drained
 /// causal/header feedback, the normal interval for later output in the same
@@ -8220,9 +8206,8 @@ fn peer_has_runnable_display_work(
 /// the browser's causal barrier release, so a keystroke that changes nothing
 /// visible (an arrow at a line edge, Tab with no completion, a key the line
 /// editor swallows) advanced `latest_input_seq`, armed nothing, and left local
-/// echo dead until unrelated output happened to dirty the terminal. The digest
-/// heartbeat is not a backstop for it — that frame carries generation, row
-/// hashes and an up-to sequence, and no `input_seq` at all.
+/// echo dead until unrelated output happened to dirty the terminal. The screen
+/// check is no backstop for it: it covers rows, and no `input_seq` at all.
 fn peer_has_header_only_reason(peer: &PeerDisplayState, header_signal: u128, now_ms: f64) -> bool {
     peer.latest_input_seq != peer.last_advertised_input_seq
         || header_signal != peer.header_signal_held(now_ms)

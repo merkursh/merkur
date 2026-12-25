@@ -525,17 +525,19 @@ pub mod owner {
     }
 }
 
-/// ACK datagrams awaiting packetization, found by their sealed payload's AEAD
-/// tag. The QUIC datagram observer fills a slot on a connection driver while
-/// profiling is active; the owner reads it when a covered record leaves.
+/// Datagrams that acknowledge input, an input ACK or the display frame that
+/// states the input in its place, awaiting packetization and found by their
+/// sealed payload's AEAD tag. The QUIC datagram observer fills a slot on a
+/// connection driver while profiling is active; the owner reads it when a
+/// covered record leaves.
 ///
-/// A resource bound: each owner turn that confirms input takes the next slot,
-/// so sixteen bounds the ACKs that can be sent while one record waits to
-/// leave. A slot reused before its record left resolves to unobserved, never
+/// A resource bound: each acknowledgment takes the next slot, so sixteen
+/// bounds those that can be sent while one record waits to leave. A slot reused before its record left resolves to unobserved, never
 /// to its successor: every write and read is checked against the tag it was
 /// taken for.
 mod ack_watch {
     use super::{AckWatchRef, AtomicU64, Instant, OnceLock, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
 
     pub(super) const SLOTS: usize = 16;
 
@@ -554,10 +556,20 @@ mod ack_watch {
         }
     }; SLOTS];
     static ORIGIN: OnceLock<Instant> = OnceLock::new();
+    /// Whether someone profiles, and the slot the next watched datagram takes.
+    static OBSERVING: AtomicBool = AtomicBool::new(false);
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+    pub(super) fn observe(enabled: bool) {
+        if enabled {
+            start();
+        }
+        OBSERVING.store(enabled, Ordering::Relaxed);
+    }
 
     /// Fix the origin before any watched datagram exists, so every
     /// packetization instant the observer stamps lies after it.
-    pub(super) fn start() {
+    fn start() {
         let _ = ORIGIN.get_or_init(Instant::now);
     }
 
@@ -569,22 +581,27 @@ mod ack_watch {
     }
 
     /// First eight bytes of the AEAD tag that ends a sealed datagram payload.
-    pub(crate) fn tag(sealed: &[u8]) -> Option<u64> {
+    fn tag(sealed: &[u8]) -> Option<u64> {
         let at = sealed.len().checked_sub(16)?;
         let tag = u64::from_le_bytes(sealed[at..at + 8].try_into().ok()?);
         (tag != 0).then_some(tag)
     }
 
+    /// Watch a sealed datagram that acknowledges input, while someone profiles.
     /// Owner only, before the datagram is offered to any carrier: a driver can
     /// packetize it before the send call returns.
-    pub(super) fn watch(slot: usize, tag: u64) -> AckWatchRef {
-        start();
-        let index = slot % SLOTS;
+    #[inline]
+    pub(crate) fn watch(sealed: &[u8]) -> Option<AckWatchRef> {
+        if !OBSERVING.load(Ordering::Relaxed) {
+            return None;
+        }
+        let tag = tag(sealed)?;
+        let index = NEXT.fetch_add(1, Ordering::Relaxed) % SLOTS;
         let watched = &WATCH[index];
         watched.tag.store(0, Ordering::Release);
         watched.packetized.store(0, Ordering::Release);
         watched.tag.store(tag, Ordering::Release);
-        AckWatchRef { index, tag }
+        Some(AckWatchRef { index, tag })
     }
 
     /// The datagram observer, on the connection driver that built the packet.
@@ -619,11 +636,11 @@ mod ack_watch {
         Some(packetized >> 16)
     }
 }
-pub(crate) use ack_watch::{packetized as observe_ack_packetized, tag as ack_datagram_tag};
+pub(crate) use ack_watch::{packetized as observe_ack_packetized, watch as watch_ack_datagram};
 
-/// One registered ACK datagram: its watch slot and the tag it was taken for.
+/// One watched acknowledgment: its watch slot and the tag it was taken for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct AckWatchRef {
+pub(crate) struct AckWatchRef {
     index: usize,
     tag: u64,
 }
@@ -806,6 +823,7 @@ pub(crate) fn profiling() -> tokio::sync::watch::Receiver<bool> {
 }
 
 fn publish_profiling(enabled: bool) {
+    ack_watch::observe(enabled);
     PROFILING.send_if_modified(|profiling| std::mem::replace(profiling, enabled) != enabled);
 }
 
@@ -838,8 +856,6 @@ pub struct PerfTimingTracker {
     ack_ready: VecDeque<(u32, AckStamps)>,
     display_ready: VecDeque<PerfTimingRecord>,
     next_batch_seq: u32,
-    /// Watch slot the next registered ACK datagram takes.
-    next_ack_slot: usize,
     /// The egress snapshot a reliable carrier last admitted this observation.
     egress_sent: Option<PerfEgressSnapshot>,
     attributed_total: u32,
@@ -885,7 +901,6 @@ impl Default for PerfTimingTracker {
             ack_ready: VecDeque::with_capacity(PERF_TIMING_MAX_READY),
             display_ready: VecDeque::with_capacity(PERF_TIMING_MAX_READY),
             next_batch_seq: 1,
-            next_ack_slot: 0,
             egress_sent: None,
             attributed_total: 0,
             dropped_total: 0,
@@ -966,9 +981,6 @@ impl PerfTimingTracker {
         self.reset_samples();
         if let Some(token) = self.trace_token.take() {
             perf_trace::end(token);
-        }
-        if enabled {
-            ack_watch::start();
         }
         self.enabled = enabled;
         publish_profiling(enabled);
@@ -1174,13 +1186,11 @@ impl PerfTimingTracker {
         }
     }
 
-    /// The owner is about to offer the datagram twin of a cumulative ACK whose
-    /// sealed payload ends in `tag`. Every completed input it covers that no
-    /// earlier ACK carried is measured to this datagram's packetization.
-    pub fn note_input_ack_sent(&mut self, ack_seq: u32, tag: u64) {
+    /// `datagram` acknowledges input through `ack_seq`. Every completed input
+    /// it covers that no earlier acknowledgment carried is measured to its
+    /// packetization.
+    pub(crate) fn note_input_acknowledged(&mut self, ack_seq: u32, datagram: AckWatchRef) {
         debug_assert!(self.enabled);
-        let datagram = ack_watch::watch(self.next_ack_slot, tag);
-        self.next_ack_slot = (self.next_ack_slot + 1) % ack_watch::SLOTS;
         // Completions are FIFO, so the uncovered completed inputs are a suffix
         // of each queue: walk back to the first one an earlier ACK carried.
         let pending = self
@@ -2597,6 +2607,11 @@ mod tests {
         tracker.note_display_sent(seq, inline_stamps(base, read_us + 20, read_us + 30));
     }
 
+    fn watched(tag: u64) -> AckWatchRef {
+        ack_watch::observe(true);
+        watch_ack_datagram(&sealed_payload(tag)).expect("a profiled datagram is watched")
+    }
+
     /// Every input record the tracker sends from `now`, its tail included, in
     /// wire order.
     fn sent_inputs(tracker: &mut PerfTimingTracker, now: Instant) -> Vec<PerfTimingRecord> {
@@ -2625,7 +2640,7 @@ mod tests {
         tracker.note_pty_write(1, at(base, 10));
         tracker.note_pty_write_completed_owned(1, at(base, 40));
         let tag = 0x5eed_0001_u64;
-        tracker.note_input_ack_sent(1, tag);
+        tracker.note_input_acknowledged(1, watched(tag));
         observe_ack_packetized(&sealed_payload(tag), at(base, 90));
         echo(&mut tracker, 1, base, 200);
 
@@ -2650,7 +2665,7 @@ mod tests {
 
         tracker.note_pty_write_completed_owned(4, at(base, 400));
         let tag = 0x5eed_0002_u64;
-        tracker.note_input_ack_sent(4, tag);
+        tracker.note_input_acknowledged(4, watched(tag));
         observe_ack_packetized(&sealed_payload(tag), at(base, 1_400));
         let record = sent_inputs(&mut tracker, at(base, 30_000))[0];
         assert_eq!(record.write_completion_us, 390);
@@ -2666,7 +2681,7 @@ mod tests {
         tracker.note_input_received(2, base);
         tracker.note_pty_write(2, at(base, 10));
         tracker.note_pty_write_completed_owned(2, at(base, 20));
-        tracker.note_input_ack_sent(2, 0x5eed_0003);
+        tracker.note_input_acknowledged(2, watched(0x5eed_0003));
         // Another datagram's packetization resolves nothing.
         observe_ack_packetized(&sealed_payload(0x5eed_0004), at(base, 30));
         echo(&mut tracker, 2, base, 100);
@@ -2685,15 +2700,15 @@ mod tests {
         tracker.note_input_received(1, base);
         tracker.note_pty_write(1, at(base, 10));
         tracker.note_pty_write_completed_owned(1, at(base, 20));
-        tracker.note_input_ack_sent(1, 0x5eed_1000);
+        tracker.note_input_acknowledged(1, watched(0x5eed_1000));
         echo(&mut tracker, 1, base, 100);
         // One lap of the ring hands slot zero to a new tag with the same low
         // sixteen bits. Neither the old datagram's late packetization nor the
         // successor's may resolve the old ACK.
         for lap in 1..ack_watch::SLOTS as u64 {
-            tracker.note_input_ack_sent(1, 0x5eed_1000 + lap);
+            tracker.note_input_acknowledged(1, watched(0x5eed_1000 + lap));
         }
-        tracker.note_input_ack_sent(1, 0x6eed_1000);
+        tracker.note_input_acknowledged(1, watched(0x6eed_1000));
         observe_ack_packetized(&sealed_payload(0x5eed_1000), at(base, 500));
         observe_ack_packetized(&sealed_payload(0x6eed_1000), at(base, 600));
         let record = sent_inputs(&mut tracker, at(base, 30_000))[0];
@@ -2714,9 +2729,9 @@ mod tests {
         // the FIFO, so that ACK must not claim it.
         tracker.note_pty_write_completed_owned(1, at(base, 20));
         tracker.note_pty_write_completed_owned(2, at(base, 30));
-        tracker.note_input_ack_sent(2, 0x5eed_2001);
+        tracker.note_input_acknowledged(2, watched(0x5eed_2001));
         tracker.note_pty_write_completed_owned(3, at(base, 50));
-        tracker.note_input_ack_sent(3, 0x5eed_2002);
+        tracker.note_input_acknowledged(3, watched(0x5eed_2002));
         observe_ack_packetized(&sealed_payload(0x5eed_2001), at(base, 100));
         observe_ack_packetized(&sealed_payload(0x5eed_2002), at(base, 150));
         tracker.note_pty_read(at(base, 200));

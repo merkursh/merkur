@@ -247,8 +247,8 @@
         }
       ],
       "followed": {
-        "sha256": "99699b7dcbacd1e13ce954c7786745574587ab744d7f152d38b699bcae133b1a",
-        "basis": "The heartbeat's token and clock are not in the theory: it models no ping, no pong and no liveness timing, and this change touches neither the handshake, the rebind nor the keys."
+        "sha256": "a96a4e70e8a0162734e84d7e01825af2f8d20832d2458b9a50ea4d70fea5b70b",
+        "basis": "Removes the hash-per-row digest and the experiment's switches; no modelled message, key or nonce changes"
       }
     },
     "merkur_rebind.spthy": {
@@ -520,8 +520,8 @@
         }
       ],
       "followed": {
-        "sha256": "add2cc2ba41ff02c5e0738c63b8526902b3a5a9b9bf1dcb02a14de43644a54c1",
-        "basis": "The heartbeat's token and clock are not in the theory: it models no ping, no pong and no liveness timing, and this change touches neither the handshake, the rebind nor the keys."
+        "sha256": "d5407e7246ce815bdb67af570c4a5ede6bff125f5ea77622c39ecd0c9b1a6d7f",
+        "basis": "Removes the hash-per-row digest and the experiment's switches; no modelled message, key or nonce changes"
       }
     },
     "merkur_box_link.spthy": {

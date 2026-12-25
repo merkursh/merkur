@@ -188,7 +188,6 @@ async fn committed_rebind_waits_for_data_without_reopening_a_carrier_gap() {
             &network,
             &event_tx,
             &mut telemetry,
-            &[],
             Instant::now(),
         )
         .await;
@@ -206,7 +205,6 @@ async fn committed_rebind_waits_for_data_without_reopening_a_carrier_gap() {
         &network,
         &event_tx,
         &mut telemetry,
-        &[],
         Instant::now(),
     )
     .await;
@@ -2178,154 +2176,6 @@ fn captured_edge_peer(peer_id: &str) -> (PeerMap, e2e::NoiseTransport, CapturedE
     let mut peers = HashMap::new();
     peers.insert(peer_id.into(), peer);
     (peers, browser, edge_rx)
-}
-
-/// An edge input ACK holds its connection's packet construction until the
-/// turn releases it, so the frame the display flush admits next leaves with
-/// it: while the hold is live nothing reaches the edge, and after the
-/// release both datagrams do. (That held admissions share one transmit is
-/// quinn-patch's `driver_io` proof.)
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_edge_input_ack_waits_for_the_frame_the_flush_admits_next() {
-    let (tunnel, edge, _edge_guard) = edge_tunnel::connected_interactive_test_tunnel().await;
-    let peer_id = "held-ack-peer";
-    let (mut peer, _browser) = authenticated_e2e_peer(peer_id);
-    peer.edge_tunnel = Some(Arc::clone(&tunnel));
-    peer.pending_input_ack = Some(PendingInputAck {
-        ack_seq: 7,
-        via_transport: PeerTransport::Edge,
-        advertised: 0,
-    });
-    let mut peers: PeerMap = HashMap::new();
-    peers.insert(peer_id.into(), peer);
-    let edge_quic = edge.quic_connection();
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while edge_quic.stats().path.bytes_in_flight != 0 {
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
-    })
-    .await
-    .expect("the tunnel settles");
-    // Delayed acknowledgments leave within their maximum ACK delay.
-    tokio::time::sleep(Duration::from_millis(60)).await;
-    let received_before = edge_quic.stats().frame_rx.datagram;
-
-    flush_input_acks(&mut peers, 1_000.0, &mut PerfTimingTracker::default());
-    assert!(
-        peers[peer_id].egress_hold.is_some(),
-        "the edge ACK took no hold"
-    );
-    let frame = bytes::Bytes::from_static(&[CHANNEL_DISPLAY_DATAGRAM, 1, 2, 3]);
-    assert!(tunnel.send_framed_datagram(&frame));
-    tokio::time::sleep(Duration::from_millis(20)).await;
-    assert_eq!(
-        edge_quic.stats().frame_rx.datagram,
-        received_before,
-        "a datagram left while the ACK's hold was live"
-    );
-
-    display::send::release_egress_holds(&mut peers);
-    assert!(peers[peer_id].egress_hold.is_none());
-    let mut channels = Vec::new();
-    let mut batch = wtransport::datagram::DatagramBatch::default();
-    while channels.len() < 2 {
-        tokio::time::timeout(Duration::from_secs(5), edge.receive_datagrams(&mut batch))
-            .await
-            .expect("the release lets the held datagrams leave")
-            .unwrap();
-        channels.extend(batch.payloads().iter().map(|payload| payload[0]));
-    }
-    assert_eq!(channels, [CHANNEL_PTY, CHANNEL_DISPLAY_DATAGRAM]);
-}
-
-/// A direct input ACK holds its session's packet construction the same
-/// way, and the frame the flush admits next leaves in the ACK's packet: the
-/// browser receives both in one UDP datagram. The negative control releases
-/// the hold and lets the ACK arrive before the frame is admitted, and the
-/// same count reads two.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_direct_input_ack_leaves_in_one_packet_with_the_frame_the_flush_admits_next() {
-    for held in [true, false] {
-        let pair = webtransport::loopback_pair().await;
-        let (senders, mut lanes) = webtransport::captured_lanes();
-        let peer_id = "held-direct-ack-peer";
-        let (mut peer, _browser) = authenticated_e2e_peer(peer_id);
-        peer.direct_session = Some(webtransport::DirectSession::new(
-            Arc::clone(&pair.daemon),
-            senders,
-        ));
-        peer.paths.webtransport = connection::PathHealth::fresh_available(0.0);
-        peer.pending_input_ack = Some(PendingInputAck {
-            ack_seq: 7,
-            via_transport: PeerTransport::WebTransport,
-            advertised: 0,
-        });
-        let mut peers: PeerMap = HashMap::new();
-        peers.insert(peer_id.into(), peer);
-        // Both halves idle, so the count below sees only what this turn sends
-        // (keep-alive is seconds away on a fresh session).
-        let (daemon_quic, browser_quic) = (
-            pair.daemon.quic_connection(),
-            pair.browser.quic_connection(),
-        );
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while daemon_quic.stats().path.bytes_in_flight != 0
-                || browser_quic.stats().path.bytes_in_flight != 0
-            {
-                tokio::time::sleep(Duration::from_millis(1)).await;
-            }
-        })
-        .await
-        .expect("the session settles");
-        // Delayed acknowledgments leave within their maximum ACK delay.
-        tokio::time::sleep(Duration::from_millis(60)).await;
-        let received_before = browser_quic.stats().udp_rx.datagrams;
-
-        flush_input_acks(&mut peers, 1_000.0, &mut PerfTimingTracker::default());
-        assert!(
-            peers[peer_id].egress_hold.is_some(),
-            "the direct ACK took no hold"
-        );
-        assert!(
-            lanes.pty.try_recv().is_ok(),
-            "the reliable twin was admitted on the direct session"
-        );
-        let mut channels = Vec::new();
-        if !held {
-            display::send::release_egress_holds(&mut peers);
-            let ack = tokio::time::timeout(Duration::from_secs(5), pair.browser.receive_datagram())
-                .await
-                .expect("the released ACK arrives")
-                .unwrap();
-            channels.push(ack.payload()[0]);
-        }
-        let frame = bytes::Bytes::from_static(&[CHANNEL_DISPLAY_DATAGRAM, 1, 2, 3]);
-        assert!(
-            peers[peer_id]
-                .direct_session
-                .as_ref()
-                .is_some_and(|session| session.send_datagram_owned(&frame))
-        );
-        display::send::release_egress_holds(&mut peers);
-        assert!(peers[peer_id].egress_hold.is_none());
-        let mut batch = wtransport::datagram::DatagramBatch::default();
-        while channels.len() < 2 {
-            tokio::time::timeout(
-                Duration::from_secs(5),
-                pair.browser.receive_datagrams(&mut batch),
-            )
-            .await
-            .expect("the datagrams arrive")
-            .unwrap();
-            channels.extend(batch.payloads().iter().map(|payload| payload[0]));
-        }
-        assert_eq!(channels, [CHANNEL_PTY, CHANNEL_DISPLAY_DATAGRAM]);
-        assert_eq!(
-            browser_quic.stats().udp_rx.datagrams - received_before,
-            if held { 1 } else { 2 },
-            "held: {held}"
-        );
-    }
 }
 
 /// The reliable-lane ACK records, in order. Every one of them is sent

@@ -4,8 +4,8 @@ import { createTaskWake } from '../lib/task-wake';
 import {
   createFrameRingReader,
   createFrameRingWriter,
+  FRAME_KIND_CLIENT_INGRESS_BASE,
   FRAME_KIND_DISPLAY,
-  FRAME_KIND_HASH_DIGEST,
   FRAME_KIND_LINEAGE_FENCE,
   FRAME_RING_SIZE,
   type FrameRingEntry,
@@ -56,7 +56,7 @@ describe('frame ring', () => {
     const c = randomPayload(7, 3);
 
     expect(writer.write(a, FRAME_KIND_DISPLAY, false)).toBe(true);
-    expect(writer.write(b, FRAME_KIND_HASH_DIGEST, true)).toBe(true);
+    expect(writer.write(b, FRAME_KIND_CLIENT_INGRESS_BASE, true)).toBe(true);
     expect(writer.write(c, FRAME_KIND_DISPLAY, false)).toBe(true);
 
     const entryA = reader.tryRead();
@@ -65,7 +65,7 @@ describe('frame ring', () => {
     expect(entryA?.payload).toEqual(a);
 
     const entryB = reader.tryRead();
-    expect(entryB?.kind).toBe(FRAME_KIND_HASH_DIGEST);
+    expect(entryB?.kind).toBe(FRAME_KIND_CLIENT_INGRESS_BASE);
     expect(entryB?.allowLarge).toBe(true);
     expect(entryB?.payload).toEqual(b);
 
@@ -218,7 +218,7 @@ describe('frame ring', () => {
       }),
     ).toBe(true);
     expect(
-      writer.write(second, FRAME_KIND_HASH_DIGEST, true, {
+      writer.write(second, FRAME_KIND_CLIENT_INGRESS_BASE, true, {
         epoch: 4,
         localMinusWire: 0xffff_ff9d,
         wireMin: 5,
@@ -242,7 +242,7 @@ describe('frame ring', () => {
     expect(leaseB.inputSequenceMapping).toBe(mappingA);
     expect(leaseB.release).toBe(releaseA);
     expect(leaseB.payload).toEqual(second);
-    expect(leaseB.kind).toBe(FRAME_KIND_HASH_DIGEST);
+    expect(leaseB.kind).toBe(FRAME_KIND_CLIENT_INGRESS_BASE);
     expect(leaseB.allowLarge).toBe(true);
     expect(mappingA).toEqual({ epoch: 4, localMinusWire: 0xffff_ff9d, wireMin: 5, wireMax: 9 });
     leaseB.release();

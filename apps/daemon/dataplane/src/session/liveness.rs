@@ -23,36 +23,6 @@ use crate::transport::{
 };
 use crate::{now_ms_since, send_json_event};
 
-/// Whether one live row can be included in a display digest.
-///
-/// A row is coverable once the peer's copy of it has had time to settle:
-/// asking the client to compare hashes for content still crossing the wire
-/// would report a mismatch on every in-flight row. The bound is measured from
-/// the FIRST send of this content, so a row that idempotent re-sending keeps
-/// putting back on the wire still becomes coverable instead of being deferred
-/// forever. The digest wire format carries explicit row indices, so stable rows
-/// stay covered while another row changes continuously.
-fn display_hash_digest_row_is_ready(
-    peer: &PeerDisplayState,
-    row: usize,
-    current_hash: u64,
-    now_ms: f64,
-) -> bool {
-    let Some(&sent_hash) = peer.display_cache.sent_row_hashes.get(row) else {
-        return false;
-    };
-    if sent_hash != current_hash {
-        return false;
-    }
-    let first_sent_at_ms = peer
-        .display_cache
-        .sent_row_first_sent_at_ms
-        .get(row)
-        .copied()
-        .unwrap_or(f64::NEG_INFINITY);
-    first_sent_at_ms.is_finite() && now_ms - first_sent_at_ms >= DisplayPolicy::DIGEST_ROW_SETTLE_MS
-}
-
 /// Tell the client its resume repair is complete, once every row it selected
 /// has reached a transport.
 ///
@@ -122,105 +92,19 @@ pub(crate) async fn send_resume_repair_end_if_complete(
     }
 }
 
-pub(crate) async fn send_heartbeat_if_due(
-    peers: &mut PeerMap,
-    peer_id: &str,
-    current_row_hashes: &[u64],
-    now_ms: f64,
-) {
+/// Send the screen check no display datagram took: the interval ended with nothing to send, or
+/// the datagram that had it was lost.
+pub(crate) fn send_screen_check_if_due(peers: &mut PeerMap, peer_id: &str, now_ms: f64) {
     let Some(peer) = peers.get_mut(peer_id) else {
         return;
     };
-    if !peer.authenticated || !peer.views_terminal() || !peer.display_cache.initialized {
+    if !peer.authenticated
+        || !peer.views_terminal()
+        || !peer.display_cache.initialized
+        || peer.needs_snapshot
+    {
         return;
     }
-    if peer.needs_snapshot {
-        return;
-    }
-    if merkur_codec::arm::on(merkur_codec::arm::Idea::Check) {
-        return send_screen_check_if_due(peer, now_ms);
-    }
-    let due = peer.display_cache.heartbeat_frames_since_last
-        >= DisplayPolicy::HEARTBEAT_FRAME_INTERVAL
-        || (peer.display_cache.heartbeat_last_sent_ms > 0.0
-            && now_ms - peer.display_cache.heartbeat_last_sent_ms
-                >= DisplayPolicy::HEARTBEAT_TIME_INTERVAL_MS)
-        || peer.display_cache.heartbeat_last_sent_ms == 0.0;
-    if !due {
-        return;
-    }
-    let row_limit = current_row_hashes
-        .len()
-        .min(peer.display_cache.sent_row_hashes.len())
-        .min(peer.display_cache.sent_row_first_sent_at_ms.len());
-    let rows = (0..row_limit)
-        .filter(|&row| display_hash_digest_row_is_ready(peer, row, current_row_hashes[row], now_ms))
-        .count();
-    if rows == 0 {
-        // Keep the heartbeat due. A send/ACK/expiry edge will make at least one
-        // row coherent; identical resends cannot starve this forever because
-        // readiness is bounded by the first-send timestamp.
-        return;
-    }
-    let generation = peer.generation;
-    // Advertise the highest seq actually handed to a transport, NOT
-    // `next_datagram_seq - 1`: a failed send consumes a seq that will never
-    // reach the client, and advertising it wedges the client's digest gate
-    // (`upToSeq > maxApplied` forever) — disabling the divergence backstop
-    // exactly when a loss just happened.
-    let up_to_seq = peer.last_display_seq_sent;
-    // CTRL frame layout matches @merkur/protocol: [msg_type:1, length_be24:3, body…]
-    const CTRL_PROTO_HEADER: usize = 4;
-    let body_len = 4 + 4 + 2 + rows.saturating_mul(2 + 8);
-    let mut payload: Vec<u8> = Vec::with_capacity(CTRL_PROTO_HEADER + body_len);
-    payload.push(MSG_TYPE_DISPLAY_HASH_DIGEST);
-    let body_len_u32 = u32::try_from(body_len).unwrap_or(0);
-    payload.push(((body_len_u32 >> 16) & 0xff) as u8);
-    payload.push(((body_len_u32 >> 8) & 0xff) as u8);
-    payload.push((body_len_u32 & 0xff) as u8);
-    payload.extend_from_slice(&generation.to_be_bytes());
-    payload.extend_from_slice(&up_to_seq.to_be_bytes());
-    payload.extend_from_slice(&(rows as u16).to_be_bytes());
-    for (row, &hash) in current_row_hashes.iter().take(row_limit).enumerate() {
-        if !display_hash_digest_row_is_ready(peer, row, hash, now_ms) {
-            continue;
-        }
-        payload.extend_from_slice(&(row as u16).to_be_bytes());
-        payload.extend_from_slice(&hash.to_be_bytes());
-    }
-    debug_assert_eq!(payload.len(), CTRL_PROTO_HEADER + body_len);
-    // Display hash-digest heartbeat is a post-E2E CTRL frame on the reliable
-    // stream: seal on the CTRL stream lane. If E2E is not yet established the
-    // seal returns None and we skip — an unsealed CTRL frame would be dropped by
-    // the browser (it opens every terminal frame), so there is nothing to send.
-    let Some(payload) = peer.seal_stream(CHANNEL_CTRL, &payload) else {
-        return;
-    };
-    let primary = peer.primary_path(now_ms);
-    let edge = peer.edge_tunnel.clone();
-
-    // Display hash-digest heartbeat: reliable CTRL channel of the lower-RTT live
-    // path. Small, infrequent; a single-path send is the right call. Routed through
-    // the reliable selected-carrier helper so immediate queue rejection falls
-    // through once without cloning or re-sealing the ciphertext.
-    let sent = transport_send_reliable_with_fallback(
-        &mut peer.paths,
-        primary,
-        CHANNEL_CTRL,
-        ReliablePayload::Heap(payload),
-        peer.direct_session.as_ref(),
-        edge.as_ref(),
-        now_ms,
-    );
-    if sent.is_some() {
-        peer.display_cache.heartbeat_frames_since_last = 0;
-        peer.display_cache.heartbeat_last_sent_ms = now_ms;
-    }
-}
-
-/// A check no display datagram took: the interval ended with nothing to send, or the one that
-/// had it was lost.
-fn send_screen_check_if_due(peer: &mut PeerDisplayState, now_ms: f64) {
     let Some(check) = peer.display_cache.screen_check_due(None, now_ms) else {
         return;
     };
@@ -680,7 +564,6 @@ pub(crate) async fn heartbeat_tick(
     network_state: &Arc<RwLock<NetworkState>>,
     event_tx: &EventSink,
     rebind_telemetry: &mut crate::session::rebind_flow::RebindTelemetry,
-    current_row_hashes: &[u64],
     start_instant: Instant,
 ) -> Vec<Arc<str>> {
     let now_ms = now_ms_since(start_instant);
@@ -915,24 +798,19 @@ pub(crate) async fn heartbeat_tick(
         evicted_peer_ids.push(peer_id);
     }
 
-    // The display hash digest is otherwise emitted only from the tail of the
-    // per-peer loop inside `flush_display`. A quiet, fully acknowledged peer
-    // leaves both display-scheduling predicates false, so the owner loop parks
-    // its flush timer and that call site is never reached again — leaving the
-    // divergence backstop unreachable in exactly the state it exists to
-    // protect. Riding the tick that is already running gives it a wake path
-    // without adding a timer to a loop that deliberately has three, and
-    // `current_row_hashes` is the vector `update_hashes_for_dirty_rows` keeps
-    // current, so a quiet terminal pays no re-hash either.
+    // The screen check otherwise goes out only with a flush. A quiet, fully
+    // acknowledged peer leaves both display-scheduling predicates false, so the
+    // owner loop parks its flush timer, and the divergence backstop would be
+    // unreachable in exactly the state it exists to protect. Riding the tick
+    // that is already running gives it a wake path without another timer.
     //
     // This runs last: the sweeps above have already removed every peer that was
-    // parked or timed out this tick, so a digest is never sealed for a peer the
-    // same tick decided to retire. Everything else that must not fire is
-    // already gated inside `send_heartbeat_if_due` — the `rows == 0` return
-    // there is what keeps a settled session emitting nothing at all.
-    let digest_peer_ids: Vec<Arc<str>> = peers.keys().cloned().collect();
-    for peer_id in digest_peer_ids {
-        send_heartbeat_if_due(peers, &peer_id, current_row_hashes, now_ms).await;
+    // parked or timed out this tick, so no check is sealed for a peer the same
+    // tick decided to retire. A settled session, whose every row is confirmed,
+    // sends nothing at all.
+    let peer_ids: Vec<Arc<str>> = peers.keys().cloned().collect();
+    for peer_id in peer_ids {
+        send_screen_check_if_due(peers, &peer_id, now_ms);
     }
 
     evicted_peer_ids
@@ -1062,31 +940,29 @@ mod tests {
         );
     }
 
-    /// A quiet, fully acknowledged peer is still sent a hash digest.
+    /// A quiet, fully acknowledged peer is still sent a screen check.
     ///
-    /// `send_heartbeat_if_due` used to have exactly one call site: the tail of
-    /// the per-peer loop inside `flush_display`. That made the digest — which
-    /// `display/recv.rs` calls "the ONLY loss signal that needs handling" —
-    /// unreachable in the one state it exists to protect. Once a screen is quiet
+    /// Sent only with a flush, the check would be unreachable in the one state
+    /// it exists to protect. Once a screen is quiet
     /// and every row is exactly acknowledged, `peer_has_runnable_display_work`
     /// goes false and `compute_next_flush_delay_ms` returns `None` (pinned by
     /// `an_unacked_row_stays_schedulable_and_becomes_runnable_at_its_deadline`),
     /// so the owner loop parks its flush timer and no flush ever runs again.
     ///
     /// This test drives the production `heartbeat_tick` rather than
-    /// `send_heartbeat_if_due`, so deleting the call the tick makes fails it.
+    /// `send_screen_check_if_due`, so deleting the call the tick makes fails it.
     /// The peer here has NO unacknowledged rows and no terminal damage: nothing
     /// but the tick can produce this frame.
     #[tokio::test(flavor = "current_thread")]
-    async fn a_quiet_acknowledged_peer_is_sent_a_digest_by_the_heartbeat_tick() {
+    async fn a_quiet_acknowledged_peer_is_sent_a_check_by_the_heartbeat_tick() {
         const PEER_ID: &str = "quiet-browser";
         const ROW_HASH: u64 = 0xFEED_FACE_CAFE_BEEF;
         // The tick reads the clock as `now_ms_since(start_instant)`, so backdating
-        // the epoch is how the row settles past DIGEST_ROW_SETTLE_MS without a
+        // the epoch is how the row settles past CHECK_ROW_SETTLE_MS without a
         // sleep. Everything below is expressed against this same origin.
         let now_ms = 5_000.0;
         assert!(
-            now_ms > DisplayPolicy::DIGEST_ROW_SETTLE_MS,
+            now_ms > DisplayPolicy::CHECK_ROW_SETTLE_MS,
             "the row must be able to settle, or this test proves nothing"
         );
         let start_instant = Instant::now() - Duration::from_millis(now_ms as u64);
@@ -1121,7 +997,7 @@ mod tests {
             capture_tx,
         )));
         // A live carrier that is neither due for a ping nor stale enough to be
-        // swept: the only frame this tick may produce is the digest.
+        // swept: the only frame this tick may produce is the check.
         peer.paths.edge = PathHealth::fresh_available(now_ms);
         peer.paths.edge.last_heartbeat_sent_ms = now_ms;
         peer.paths.edge.note_unanswered_send(now_ms);
@@ -1158,7 +1034,6 @@ mod tests {
             &network_state,
             &event_tx,
             &mut rebind_telemetry,
-            &[ROW_HASH],
             start_instant,
         )
         .await;
@@ -1168,25 +1043,25 @@ mod tests {
         );
 
         // Open what actually reached the carrier. Anything the tick emits is
-        // CHANNEL_CTRL, so identifying the digest means decrypting it: the
-        // stream lane opens the digest and rejects a datagram-sealed ping.
+        // CHANNEL_CTRL, so identifying the check means decrypting it: the
+        // stream lane opens the check and rejects a datagram-sealed ping.
         let lane = crate::e2e::lane_for_channel(CHANNEL_CTRL).expect("ctrl lane");
-        let mut digests = 0usize;
+        let mut checks = 0usize;
         while let Ok((channel_id, bytes)) = capture_rx.try_recv() {
             if channel_id != CHANNEL_CTRL {
                 continue;
             }
             if let Ok(plain) = browser.open_stream(lane, &bytes)
-                && plain.first().is_some_and(|kind| {
-                    [MSG_TYPE_DISPLAY_HASH_DIGEST, MSG_TYPE_DISPLAY_SCREEN_CHECK].contains(kind)
-                })
+                && plain
+                    .first()
+                    .is_some_and(|kind| *kind == MSG_TYPE_DISPLAY_SCREEN_CHECK)
             {
-                digests += 1;
+                checks += 1;
             }
         }
         assert_eq!(
-            digests, 1,
-            "the heartbeat tick sent no hash digest to a quiet acknowledged peer, \
+            checks, 1,
+            "the heartbeat tick sent no screen check to a quiet acknowledged peer, \
              so the divergence backstop is unreachable in exactly the state it \
              exists to protect"
         );
@@ -1820,7 +1695,6 @@ mod tests {
             &network_state,
             &event_tx,
             &mut rebind_telemetry,
-            &[0],
             start_instant,
         )
         .await;
@@ -1912,7 +1786,6 @@ mod tests {
             &network_state,
             &event_tx,
             &mut rebind_telemetry,
-            &[0u64],
             start_instant,
         )
         .await;

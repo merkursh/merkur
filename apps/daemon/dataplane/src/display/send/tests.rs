@@ -1474,7 +1474,7 @@ fn a_captured_frame_carries_the_inputs_its_output_followed() {
 /// nothing is sendable, `needs_full_diff` is false, and — before this was
 /// fixed — the peer fell out of BOTH scheduling predicates. With no NACK
 /// and no fence left to raise an edge, a lost datagram then stranded the
-/// row until the ~1s digest backstop instead of the one flush interval the
+/// row until the ~1s screen check instead of the one flush interval the
 /// design promises.
 ///
 /// Nothing in this test ever sets `needs_full_diff`. That is the point.
@@ -1983,8 +1983,8 @@ fn the_browser_refresh_period_never_delays_a_flush() {
 /// That was the only thing keeping the remainder scheduled: `terminal_dirty`
 /// is a consumed edge, and an unsent row is not `has_unacked_rows`. So a
 /// clipped flush whose sent rows were all confirmed at once left the owner
-/// loop parked with the remainder never sent, and only the hash-digest
-/// backstop to find it — a full heartbeat interval later.
+/// loop parked with the remainder never sent, and only the screen
+/// check to find it — a full heartbeat interval later.
 #[test]
 fn a_clipped_flush_remainder_stays_scheduled_with_nothing_else_outstanding() {
     use crate::connection::PerPeerDisplayCache;

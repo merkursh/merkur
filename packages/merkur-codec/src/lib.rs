@@ -2,7 +2,6 @@
 // `clippy.toml` lists the timer calls this denies.
 #![cfg_attr(not(test), deny(clippy::disallowed_methods))]
 
-pub mod arm;
 mod cell;
 pub mod check;
 mod decode;
@@ -278,8 +277,11 @@ pub fn snapshot_graphics_budget(columns: u16, rows: u16) -> Option<usize> {
 /// payload against the wrong model. Version 38 keeps MZ rows and epochs across
 /// display generations and resizes, names the previous generation's rows by
 /// sequence (a snapshot is datagram 0), codes snapshots for their peer, and
-/// adds the MZ refusal count to the display ACK.
-pub const VERSION: u8 = 38;
+/// adds the MZ refusal count to the display ACK. Version 39 seals a display
+/// datagram under a one-byte counter and sends its header, and a small row, as
+/// what differs from an acknowledged one ([`link`]); one hash over the screen
+/// ([`check`]) replaces the digest of every row.
+pub const VERSION: u8 = 39;
 pub const PATCH_FLAG_RESET: u8 = 1 << 0;
 pub const PATCH_FLAG_PRESENTATION_COHERENT: u8 = 1 << 1;
 pub const PATCH_FLAG_PRESENTATION_END: u8 = 1 << 2;

@@ -599,15 +599,6 @@ impl Io for Read<'_> {
 /// and shows as one, as it does in the whole form.
 pub const LEAST_BYTES: usize = 7;
 
-fn least_bytes() -> usize {
-    static LEAST: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *LEAST.get_or_init(|| {
-        let set = std::env::var("MERKUR_SMALL_PAD").ok().and_then(|bytes| bytes.parse().ok());
-        let on = crate::arm::on(crate::arm::Idea::Rest);
-        set.unwrap_or(if on { LEAST_BYTES } else { 0 })
-    })
-}
-
 /// Code `ranges` in front of a stream whose state is `state`, onto `out`.
 fn push_stream(ranges: &[u32], mut state: u32, scratch: &mut Vec<u8>, out: &mut Vec<u8>) {
     scratch.clear();
@@ -764,7 +755,7 @@ impl LinkSender {
         let (distance, against) = reference.unwrap_or((0, Head::START));
         head.spots = against.spots;
         let cursor = (head.header.cursor_row, head.header.cursor_col);
-        if unit.kind == KIND_CODED && crate::arm::on(crate::arm::Idea::Echo) {
+        if unit.kind == KIND_CODED {
             // Whether the rows have the short form, before anything is written.
             self.walked.clear();
             let mut spots = head.spots;
@@ -792,7 +783,7 @@ impl LinkSender {
         push_stream(&self.ranges, state, &mut self.scratch, out);
         out.extend_from_slice(rest);
         // Zero bytes in front carry nothing: the reader goes on to the first that does.
-        let least = if unit.kind == KIND_NONE { 0 } else { least_bytes() };
+        let least = if unit.kind == KIND_NONE { 0 } else { LEAST_BYTES };
         let short = least.saturating_sub(out.len());
         out.splice(0..0, std::iter::repeat_n(0, short));
         Some(head)
@@ -828,7 +819,7 @@ pub struct RowsPricer {
 impl RowsPricer {
     /// The bits `body` takes as symbols, or `None` when it has no such form.
     pub fn bits(&mut self, held: &HeldCells, cursor: (u16, u16), row_count: u16, body: &[u8]) -> Option<f64> {
-        if body.len() > CODED_BODY_BYTES || !crate::arm::on(crate::arm::Idea::Rest) {
+        if body.len() > CODED_BODY_BYTES {
             return None;
         }
         self.ranges.clear();

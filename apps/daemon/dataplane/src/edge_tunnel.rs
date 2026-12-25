@@ -3214,13 +3214,6 @@ impl EdgeTunnel {
             .map_or(0, |conn| conn.datagram_additional_entry_overhead())
     }
 
-    /// Keep this tunnel's QUIC connection from building packets until the guard
-    /// drops, so the datagrams and records admitted meanwhile share packets.
-    /// `None` for a tunnel with no connection, whose sends fail anyway.
-    pub(crate) fn hold_egress(&self) -> Option<wtransport::quinn::EgressHold> {
-        self.conn.as_ref().map(|conn| conn.hold_egress())
-    }
-
     /// Send a datagram whose channel byte is already present. Display and
     /// control datagrams are sealed directly into this immutable owner; direct,
     /// edge and replicas share its ciphertext. WTransport queues its carrier-local prefix separately,

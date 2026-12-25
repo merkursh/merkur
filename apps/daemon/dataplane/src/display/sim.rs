@@ -650,35 +650,24 @@ impl DisplaySim {
         &self.dropped_wire
     }
 
-    /// Run the heartbeat, which is what emits the display hash digest.
+    /// Send any screen check that is due with no datagram to carry it.
     ///
-    /// Production reaches `send_heartbeat_if_due` from two places, and the two
-    /// serve different arms of its own due-check: the tail of `flush_display`
-    /// covers the frame-interval arm while output is flowing, and
-    /// `heartbeat_tick` covers the time-interval arm when no flush is running —
-    /// which is the only one left once a quiet, fully acknowledged peer drops
-    /// out of both display-scheduling predicates and the owner loop parks.
+    /// Production reaches `send_screen_check_if_due` from two places: the tail of
+    /// `flush_display` while output is flowing, and `heartbeat_tick` when no flush is running,
+    /// which is the only one left once a quiet, fully acknowledged peer drops out of both
+    /// display-scheduling predicates and the owner loop parks.
     ///
-    /// This drives the narrower function directly rather than `heartbeat_tick`,
-    /// because the tick also owns path liveness and eviction and this harness
-    /// has no carriers for those. `session::liveness`'s own test covers the tick
-    /// call itself, so removing it does not pass unnoticed.
-    pub(crate) async fn tick_heartbeat(&mut self) {
-        let mut hashes = Vec::new();
-        self.terminal.current_row_hashes_into(&mut hashes);
+    /// This drives the narrower function rather than `heartbeat_tick`, because the tick also
+    /// owns path liveness and eviction and this harness has no carriers for those.
+    /// `session::liveness`'s own test covers the tick's call.
+    pub(crate) fn tick_screen_check(&mut self) {
         let peer_ids: Vec<Arc<str>> = self.peers.keys().cloned().collect();
         for peer_id in peer_ids {
-            crate::session::liveness::send_heartbeat_if_due(
-                &mut self.peers,
-                &peer_id,
-                &hashes,
-                self.now_ms,
-            )
-            .await;
+            crate::session::liveness::send_screen_check_if_due(&mut self.peers, &peer_id, self.now_ms);
         }
-        // Drain what the digest just wrote. Without this its output stays in
+        // Drain what the check just wrote. Without this its output stays in
         // the channel until some later `flush` happens to drain it, which makes
-        // the digest's arrival depend on flush timing — the exact coupling this
+        // the check's arrival depend on flush timing — the exact coupling this
         // method exists to break.
         while let Ok((channel_id, peer_id, bytes)) = self.reliable_rx.try_recv() {
             self.reliable.push(SimReliableFrame {
@@ -696,41 +685,6 @@ impl DisplaySim {
         {
             self.reliable_delivery_cursor += 1;
         }
-    }
-
-    /// Deliver a client resync request, as the CTRL path would.
-    ///
-    /// The hash-digest backstop is the daemon's last loss signal: the browser
-    /// compares the digest against its own row hashes and names the rows that
-    /// disagree, and the daemon disowns them so the next flush re-sends them
-    /// complete. A harness without this models a pipeline whose only recovery is
-    /// FEC and idempotent re-selection, which is why it could not distinguish a
-    /// correct acknowledgement from one that claims rows the viewer never got.
-    pub(crate) fn deliver_resync(&mut self, peer_id: &str, generation: u32, rows: &[u16]) {
-        if rows.is_empty() {
-            return;
-        }
-        let mut body = Vec::with_capacity(6 + rows.len() * 2);
-        body.extend_from_slice(&generation.to_be_bytes());
-        body.extend_from_slice(&(rows.len() as u16).to_be_bytes());
-        for row in rows {
-            body.extend_from_slice(&row.to_be_bytes());
-        }
-        let msg = crate::network::peer::PeerMessage {
-            input_permit: None,
-            peer_node_id: std::sync::Arc::from(peer_id),
-            channel_id: crate::network::protocol::CHANNEL_CTRL,
-            payload: bytes::Bytes::from(body.clone()),
-            via_transport: PeerTransport::WebTransport,
-            delivery: crate::network::peer::DeliveryMode::Datagram,
-            connection_id: 0,
-            edge_ingress: None,
-        };
-        let mut hashes = Vec::new();
-        self.terminal.current_row_hashes_into(&mut hashes);
-        crate::display::recv::handle_display_resync_rows(&msg, &body, &mut self.peers, &hashes);
-        // The peer-message arm: a disowned row is a reason to emit.
-        self.arm_flush_earlier_only();
     }
 
     /// The rows of a screen check that failed, as the viewer has them.
@@ -2655,13 +2609,13 @@ mod tests {
     ///
     /// The loss test above re-writes the whole screen every round, so fresh
     /// terminal damage keeps the pipeline busy and recovery is never required.
-    /// This writes once and then only advances time, so retry or the digest
-    /// backstop is the only way the dropped rows can reach the wire.
+    /// This writes once and then only advances time, so retry or the screen
+    /// check is the only way the dropped rows can reach the wire.
     ///
     /// Scope, measured rather than assumed: this catches PERMANENT stranding,
     /// not a slow path. Deleting the `needs_full_diff` re-arm that
     /// `RateLimitOutcome::DeferTick` depends on leaves this green, because the
-    /// digest backstop still delivers inside the step budget — the suite
+    /// screen check still delivers inside the step budget — the suite
     /// notices that mutation through the loss-pattern test instead. Separating
     /// "recovered by re-arm" from "recovered by backstop" needs a step budget
     /// tight enough to exclude the backstop, which would be exactly the kind of
@@ -2686,7 +2640,7 @@ mod tests {
             assert!(
                 recovered.is_some(),
                 "seed {seed}: rows dropped by the wire were never retried, so a lost \
-                 frame strands until the digest backstop"
+                 frame strands until the screen check"
             );
             assert!(
                 !sim.wire().is_empty(),
@@ -4146,7 +4100,7 @@ mod mz_census {
                 let now_ms = sim.now_ms();
                 let state = sim.peers.get_mut(peer.as_str()).expect("the replay's peer");
                 state.paths.webtransport.record_authenticated_activity(now_ms);
-                sim.tick_heartbeat().await;
+                sim.tick_screen_check();
             }
             let pumped = std::time::Instant::now();
             viewers.pump(&sim);

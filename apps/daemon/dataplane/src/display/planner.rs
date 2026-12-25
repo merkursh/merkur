@@ -1521,10 +1521,11 @@ pub(crate) fn predicted_packet_bytes(
     declaration_bytes: usize,
     row_bytes: usize,
 ) -> usize {
+    // One state alone starts from nothing, so it adds only the byte its end rounds up to.
     let states = if row_bytes >= merkur_codec::mz::MZ_TWO_STATE_MIN_ROW_BYTES {
         8
     } else {
-        4
+        1
     };
     (predicted_rows_bytes + (header_bytes + 4 + 1 + declaration_bytes + states) as f64)
         .ceil()

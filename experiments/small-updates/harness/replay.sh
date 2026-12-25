@@ -2,7 +2,7 @@
 # replay.sh TEST_BINARY OUT.jsonl
 #
 # Replay recordings through the dataplane simulator. The environment picks the runs:
-#   MERKUR_SMALL_ARM  today | 1 | 3 | 1+3 | 1+2+3 | final
+#   SMALL_LABEL       the name the results carry (default: final)
 #   SMALL_DIR         directory of recordings (default: this experiment's)
 #   SMALL_ONLY        comma-separated parts of names to keep
 #   SMALL_RTT, SMALL_LOSS, SMALL_SEEDS   comma-separated lists
