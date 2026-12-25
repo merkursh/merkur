@@ -12,6 +12,7 @@ mod stream;
 pub mod theme;
 mod validate;
 mod varint;
+pub mod small;
 pub mod wire;
 
 pub use cell::{CellAttrs, CellRepr, CellTag, cell_wraps};

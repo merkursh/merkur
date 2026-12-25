@@ -2522,6 +2522,14 @@ impl Terminal {
         )
     }
 
+    /// Overwrite one cell behind the display layer's back: the divergence the
+    /// small-update experiment injects. Native harness only.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn corrupt_cell_for_experiment(&mut self, row: u16, col: u16, c: char) {
+        let grid = self.term.grid_mut();
+        grid[Line(i32::from(row))][alacritty_terminal::index::Column(usize::from(col))].c = c;
+    }
+
     /// XXH3 of the row in the same shape the daemon hashes (CellRepr-based).
     ///
     /// The direct form, kept as the reference the incremental vector above is

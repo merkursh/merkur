@@ -3902,6 +3902,10 @@ mod tests {
     }
 }
 
+/// Small display updates measured with recorded input: `experiments/small-updates`.
+#[cfg(test)]
+mod small_census;
+
 /// MZ measured on recorded sessions through the production pipeline and the
 /// real browser terminal: the same replay with MZ on and off (raw frames), bytes on every
 /// lane, frames refused for an unresolvable reference, and the browser grid

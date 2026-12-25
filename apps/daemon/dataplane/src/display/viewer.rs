@@ -213,16 +213,16 @@ pub(crate) struct SimViewer {
     /// sequences of `ack_generation`: anchored at the newest and counting down,
     /// so a hole is reported as a hole rather than papered over by a
     /// cumulative high-water mark. Seq space resets per generation.
-    ack: AckWindow,
-    ack_generation: u32,
+    pub(crate) ack: AckWindow,
+    pub(crate) ack_generation: u32,
     /// Whether the window changed since the last acknowledgement was sent.
     /// The browser sends one ACK per change, not one per frame and not one
     /// per drain, so `acknowledge` enqueues only when this is set.
-    ack_pending: bool,
+    pub(crate) ack_pending: bool,
     /// How long this viewer's acknowledgements take to reach the daemon.
     ack_delay_ms: f64,
     /// Hash-digest bodies received on the control lane, awaiting comparison.
-    digests: Vec<Vec<u8>>,
+    pub(crate) digests: Vec<Vec<u8>>,
     /// Digests this viewer has ever been sent. `digests` is drained by
     /// `answer_digests`, so it cannot answer "did the backstop fire at all" —
     /// which is the only question that separates a backstop that agreed with
@@ -622,7 +622,7 @@ impl SimViewer {
             .map(|wire| staged_display_frame(&wire))
     }
 
-    fn row_hashes(&mut self, rows: u16) -> Vec<u64> {
+    pub(crate) fn row_hashes(&mut self, rows: u16) -> Vec<u64> {
         (0..rows).map(|row| self.terminal.row_hash(row)).collect()
     }
 

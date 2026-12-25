@@ -6805,6 +6805,32 @@ struct GroupSendOutcome {
     probe_path: Option<PeerTransport>,
 }
 
+/// What one sealed display datagram held, for the small-update census.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SealSplit {
+    pub(crate) prefix: usize,
+    pub(crate) header: usize,
+    pub(crate) content: usize,
+    pub(crate) probe: bool,
+    pub(crate) rows: usize,
+    pub(crate) form: u8,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static SEAL_SPLITS: std::cell::RefCell<Vec<SealSplit>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The census's record of a plain (uncompacted) display frame.
+#[cfg(test)]
+fn note_plain_seal(staged: &[u8], rows: usize, probe: bool) {
+    let content = staged.len() - merkur_codec::wire::STAGED_BODY_OFFSET;
+    let split = SealSplit { prefix: 6, header: wire_len(staged) - content, content, probe, rows, form: 0 };
+    SEAL_SPLITS.with_borrow_mut(|splits| splits.push(split));
+}
+
 fn build_k1_probe_frame(
     peer: &mut PeerDisplayState,
     template: &PreparedDisplayDatagram,
@@ -6888,6 +6914,8 @@ fn send_reserved_k1_probe(
         return false;
     };
     debug_assert_eq!(probe.len(), STREAM_HEADER_BYTES + FRAME_HEADER_BODY_BYTES);
+    #[cfg(test)]
+    note_plain_seal(&probe, 0, true);
     let result = match peer.seal_display_wire(wire_frame(&mut probe)) {
         Some(wire) => {
             debug_assert!(wire.len() <= reserved_wire_len);
@@ -7053,6 +7081,8 @@ fn send_prepared_datagram_group_inner(
                 .is_ok_and(|header| header.frame_id == datagram.seq),
             "a datagram is identified by its sequence number"
         );
+        #[cfg(test)]
+        note_plain_seal(datagram.frame.bytes(), datagram.rows.len(), false);
         let Some(wire) = peer.seal_display_wire(datagram.frame.wire_frame()) else {
             release_reserved_paths(budget, plan.data_paths, plan.data_reserved);
             if let Some(path) = plan.replica_path {
