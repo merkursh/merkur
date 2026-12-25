@@ -30,6 +30,19 @@ const CHANNEL_BYTE: usize = 1;
 const RECORD_LENGTH: usize = 4;
 /// `[type][len:u24]` and the body of a ping, a pong.
 const PING: usize = PROTO_HEADER_BYTES + 8;
+/// What the browser's ping costs, and the daemon's answers to it, a datagram and a reliable
+/// twin: with whole tokens, and a clock in both answers, until the final arm.
+fn heartbeat_bytes() -> (usize, usize) {
+    use crate::network::protocol::{HEARTBEAT_TIMED_PONG_BYTES, HEARTBEAT_TOKEN_BYTES};
+    let (ping, timed, twin) = if merkur_codec::arm::on(merkur_codec::arm::Idea::Rest) {
+        (HEARTBEAT_TOKEN_BYTES, HEARTBEAT_TIMED_PONG_BYTES, HEARTBEAT_TOKEN_BYTES)
+    } else {
+        (8, 16, 16)
+    };
+    let record = RECORD_LENGTH + SEAL + PROTO_HEADER_BYTES;
+    (record + ping, CHANNEL_BYTE + SEAL + PROTO_HEADER_BYTES + timed + record + twin)
+}
+/// The browser's answer to a ping of the daemon's.
 const PONG: usize = PROTO_HEADER_BYTES + 16;
 /// The browser's reliable display ACK cadence (`RELIABLE_ACK_MIN_INTERVAL_MS`).
 const RELIABLE_ACK_MS: f64 = 400.0;
@@ -170,6 +183,9 @@ pub(super) struct Cost {
     pub(super) input_resends: usize,
     pub(super) heartbeat: usize,
     pub(super) heartbeat_messages: usize,
+    /// Pongs to the pings that typed keys arm the browser's deadline with.
+    pub(super) key_pong: usize,
+    pub(super) key_pongs: usize,
     pub(super) up_display_ack: usize,
     pub(super) up_resync: usize,
     pub(super) up_input: usize,
@@ -187,12 +203,14 @@ impl Cost {
             + self.digest
             + self.input_ack
             + self.heartbeat
+            + self.key_pong
     }
 
     /// Everything downstream that could be a packet of its own.
     pub(super) fn messages(&self) -> usize {
         self.display_datagrams + self.fec_datagrams + self.digests + self.input_ack_messages
             + self.heartbeat_messages
+            + 2 * self.key_pongs
     }
 }
 
@@ -379,6 +397,8 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
     }
     let mut damages: Vec<Damage> = Vec::new();
     let mut next_damage_ms = f64::INFINITY;
+    // Until its ping is answered the browser sends no other, by the daemon's clock.
+    let mut pinged_until_ms = 0.0;
     let mut damage_rng = link.seed | 1;
     if let Some(every_ms) = link.damage_every_ms {
         next_damage_ms = every_ms;
@@ -434,6 +454,14 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
                 cost.up_input += CHANNEL_BYTE + SEAL + input_run_bytes(&unacked);
                 cost.up_input += RECORD_LENGTH + SEAL + input_run_bytes(&unacked[unacked.len() - 1..]);
                 cost.up_messages += 2;
+                // `Heartbeat::arm_on_emit`: a reliable ping, answered as a steady one is.
+                if now_ms >= pinged_until_ms {
+                    pinged_until_ms = now_ms + 2.0 * link.one_way_ms;
+                    cost.key_pong += heartbeat_bytes().1;
+                    cost.key_pongs += 1;
+                    cost.up_heartbeat += heartbeat_bytes().0;
+                    cost.up_messages += 1;
+                }
             }
             _ => {}
         }
@@ -456,11 +484,13 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
         if open && now_ms >= next_browser_ping_ms {
             next_browser_ping_ms += BROWSER_PING_MS;
             // The browser's reliable ping gets a pong datagram and its reliable twin.
-            cost.heartbeat += CHANNEL_BYTE + SEAL + PONG;
-            cost.heartbeat += RECORD_LENGTH + SEAL + PONG;
-            cost.heartbeat_messages += 2;
-            cost.up_heartbeat += RECORD_LENGTH + SEAL + PING;
-            cost.up_messages += 1;
+            if now_ms >= pinged_until_ms {
+                pinged_until_ms = now_ms + 2.0 * link.one_way_ms;
+                cost.heartbeat += heartbeat_bytes().1;
+                cost.heartbeat_messages += 2;
+                cost.up_heartbeat += heartbeat_bytes().0;
+                cost.up_messages += 1;
+            }
         }
         meter.read(&sim, &mut cost);
         viewers.pump(&sim);
@@ -697,9 +727,10 @@ async fn small_updates_replay() {
                     .unwrap();
                     write!(
                         report,
-                        r#""counter":{},"tag":{},"header":{:.1},"content":{:.1},"fec":{},"reliable_display":{},"digest":{},"input_ack":{},"heartbeat":{},"#,
+                        r#""counter":{},"tag":{},"header":{:.1},"content":{:.1},"fec":{},"reliable_display":{},"digest":{},"input_ack":{},"heartbeat":{},"key_pong":{},"#,
                         cost.counter, cost.tag, cost.header, cost.content, cost.fec,
-                        cost.reliable_display, cost.digest, cost.input_ack, cost.heartbeat
+                        cost.reliable_display, cost.digest, cost.input_ack, cost.heartbeat,
+                        cost.key_pong
                     )
                     .unwrap();
                     write!(

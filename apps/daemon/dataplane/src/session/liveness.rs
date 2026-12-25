@@ -254,9 +254,9 @@ fn send_screen_check_if_due(peer: &mut PeerDisplayState, now_ms: f64) {
 }
 
 pub(crate) async fn handle_heartbeat_ping(msg: &PeerMessage, body: &[u8], peers: &mut PeerMap) {
-    let timestamp = u64::from_be_bytes([
-        body[0], body[1], body[2], body[3], body[4], body[5], body[6], body[7],
-    ]);
+    let Ok(token) = <[u8; HEARTBEAT_TOKEN_BYTES]>::try_from(body) else {
+        return;
+    };
     // The inbound PING was opened at the dispatch gate, so the peer is E2E-ready
     // here (a pre-E2E PING would have been dropped before this handler ran).
     // Fetch the peer mutably up front: the PONG echo must be sealed, and the
@@ -269,8 +269,8 @@ pub(crate) async fn handle_heartbeat_ping(msg: &PeerMessage, body: &[u8], peers:
     // seals its own ping once per provider precisely so each path is measured by
     // its own round trip. The echo goes out twice on that one path, once per
     // Noise sub-lane, because the two lanes answer two different questions.
-    send_pong_datagram(peer, msg, timestamp);
-    send_pong_twin(peer, msg, timestamp);
+    send_pong_datagram(peer, msg, token);
+    send_pong_twin(peer, msg, token);
     // The PING arrival proves the DOWNLINK only — it is the browser's frame,
     // not an answer to ours. The PONG we just echoed is what the browser will
     // credit; our own clock advances on `handle_heartbeat_pong`.
@@ -327,43 +327,51 @@ pub(crate) fn answer_input_probe(msg: &PeerMessage, probe: InputProbe, peers: &m
     {
         return;
     }
+    let token = (probe.token as u32).to_be_bytes();
     match msg.delivery {
         DeliveryMode::Datagram => {
-            send_pong_datagram(peer, msg, probe.token);
+            send_pong_datagram(peer, msg, token);
             if !probe.ack_follows {
-                send_pong_twin(peer, msg, probe.token);
+                send_pong_twin(peer, msg, token);
             }
         }
         DeliveryMode::Stream => {
             if probe.ack_follows {
                 return;
             }
-            send_pong_twin(peer, msg, probe.token);
+            send_pong_twin(peer, msg, token);
         }
     }
     peer.paths.get_mut(msg.via_transport).answered_input_probe = Some(probe.token);
 }
 
-/// `[type][len:u24][echoed timestamp:u64][monotonic µs:u64]`, the whole pong
-/// frame, which is why it is built on the stack rather than through
-/// [`encode_proto_frame`].
-const PONG_FRAME_BYTES: usize = PROTO_HEADER_BYTES + 16;
-
-fn pong_frame(timestamp: u64) -> [u8; PONG_FRAME_BYTES] {
-    let mut frame = [0; PONG_FRAME_BYTES];
-    frame[0] = MSG_TYPE_HEARTBEAT_PONG;
-    frame[3] = 16;
-    frame[4..12].copy_from_slice(&timestamp.to_be_bytes());
-    frame[12..].copy_from_slice(&merkur_graphics::animation::monotonic_us().to_be_bytes());
-    frame
+/// A pong's `[type][len:u24][token]`, for a body of `len`.
+fn pong_head(
+    len: usize,
+    token: [u8; HEARTBEAT_TOKEN_BYTES],
+) -> [u8; PROTO_HEADER_BYTES + HEARTBEAT_TOKEN_BYTES] {
+    let mut head = [0; PROTO_HEADER_BYTES + HEARTBEAT_TOKEN_BYTES];
+    head[0] = MSG_TYPE_HEARTBEAT_PONG;
+    head[3] = len as u8;
+    head[PROTO_HEADER_BYTES..].copy_from_slice(&token);
+    head
 }
 
 /// The DATAGRAM echo is the RTT sample. Nothing retransmits it and no
 /// application queue sits ahead of it, so it measures the network and nothing
 /// else. The browser opens it by delivery mode (openDatagram on CTRL's datagram
 /// sub-lane).
-fn send_pong_datagram(peer: &mut PeerDisplayState, msg: &PeerMessage, timestamp: u64) {
-    let Some(wire) = peer.seal_control_wire(CHANNEL_CTRL, &pong_frame(timestamp)) else {
+fn send_pong_datagram(
+    peer: &mut PeerDisplayState,
+    msg: &PeerMessage,
+    token: [u8; HEARTBEAT_TOKEN_BYTES],
+) {
+    // Built on the stack: `[type][len:u24][token][monotonic µs:u64]`.
+    let mut frame = [0; PROTO_HEADER_BYTES + HEARTBEAT_TIMED_PONG_BYTES];
+    let (head, clock) = frame.split_at_mut(PROTO_HEADER_BYTES + HEARTBEAT_TOKEN_BYTES);
+    head.copy_from_slice(&pong_head(HEARTBEAT_TIMED_PONG_BYTES, token));
+    clock.copy_from_slice(&merkur_graphics::animation::monotonic_us().to_be_bytes());
+    let Some(wire) = peer.seal_control_wire(CHANNEL_CTRL, &frame) else {
         return;
     };
     transport_send_datagram(
@@ -404,8 +412,15 @@ fn send_pong_datagram(peer: &mut PeerDisplayState, msg: &PeerMessage, timestamp:
 /// during bulk output mark a live carrier unavailable, and crediting the
 /// success would zero a display path's genuine failure count with a probe that
 /// proves nothing about it.
-fn send_pong_twin(peer: &mut PeerDisplayState, msg: &PeerMessage, timestamp: u64) {
-    let Some(sealed) = peer.seal_stream(CHANNEL_CTRL, &pong_frame(timestamp)) else {
+///
+/// It carries no clock, because the browser reads one only off the copy it times.
+fn send_pong_twin(
+    peer: &mut PeerDisplayState,
+    msg: &PeerMessage,
+    token: [u8; HEARTBEAT_TOKEN_BYTES],
+) {
+    let Some(sealed) = peer.seal_stream(CHANNEL_CTRL, &pong_head(HEARTBEAT_TOKEN_BYTES, token))
+    else {
         return;
     };
     let _ = transport_send_recoverable(
@@ -1238,7 +1253,7 @@ mod tests {
         peer.paths.webtransport = PathHealth::fresh_available(now_ms);
         let mut peers = PeerMap::from([(PEER_ID.into(), peer)]);
 
-        let body = PING_TIMESTAMP.to_be_bytes();
+        let body = (PING_TIMESTAMP as u32).to_be_bytes();
         handle_heartbeat_ping(
             &ping_message(PEER_ID, PeerTransport::Edge),
             &body,
@@ -1577,7 +1592,7 @@ mod tests {
         peer.paths.edge = PathHealth::fresh_available(now_ms);
         let mut peers = PeerMap::from([(PEER_ID.into(), peer)]);
 
-        let body = PING_TIMESTAMP.to_be_bytes();
+        let body = (PING_TIMESTAMP as u32).to_be_bytes();
         for _ in 0..pings {
             handle_heartbeat_ping(
                 &ping_message(PEER_ID, PeerTransport::Edge),
@@ -1702,10 +1717,10 @@ mod tests {
         for (channel_id, bytes) in frames {
             assert_eq!(channel_id, CHANNEL_CTRL, "the echo left the CTRL channel");
             if let Ok(plain) = browser.open_datagram(lane, &bytes) {
-                assert_pong_echoes(&plain, token);
+                assert_pong_echoes(&plain, token, HEARTBEAT_TIMED_PONG_BYTES);
                 datagram_pongs += 1;
             } else if let Ok(plain) = browser.open_stream(lane, &bytes) {
-                assert_pong_echoes(&plain, token);
+                assert_pong_echoes(&plain, token, HEARTBEAT_TOKEN_BYTES);
                 stream_pongs += 1;
             } else {
                 panic!("an unopenable frame reached the carrier");
@@ -1730,17 +1745,13 @@ mod tests {
         }
     }
 
-    fn assert_pong_echoes(plain: &[u8], timestamp: u64) {
+    /// The daemon's clock rides only in the datagram, the copy the browser times.
+    fn assert_pong_echoes(plain: &[u8], token: u64, body_len: usize) {
+        assert_eq!(plain.len(), PROTO_HEADER_BYTES + body_len);
+        assert_eq!(plain[..4], [MSG_TYPE_HEARTBEAT_PONG, 0, 0, body_len as u8]);
         assert_eq!(
-            plain.len(),
-            20,
-            "pong frame is a 4-byte header plus echo and monotonic clock"
-        );
-        assert_eq!(plain[0], MSG_TYPE_HEARTBEAT_PONG);
-        assert_eq!(&plain[1..4], &[0, 0, 16]);
-        assert_eq!(
-            u64::from_be_bytes(plain[4..12].try_into().expect("echoed timestamp")),
-            timestamp,
+            plain[4..8],
+            (token as u32).to_be_bytes(),
             "the echo must carry the browser's exact ping token"
         );
     }

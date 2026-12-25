@@ -8,7 +8,7 @@ use super::*;
 struct Link {
     closed: bool,
     refuses: bool,
-    frames: Vec<Vec<u8>>,
+    tokens: Vec<u64>,
     emit_top: u32,
     acked: u32,
 }
@@ -17,11 +17,11 @@ impl LivenessLink for Link {
     fn control_open(&self) -> bool {
         !self.closed
     }
-    fn send_ping(&mut self, frame: &[u8]) -> bool {
+    fn send_ping(&mut self, token: u64) -> bool {
         if self.refuses {
             return false;
         }
-        self.frames.push(frame.to_vec());
+        self.tokens.push(token);
         true
     }
     fn progress_seq(&self) -> u32 {
@@ -99,8 +99,7 @@ impl Harness {
     }
 
     fn last_token(&self) -> u64 {
-        let frame = self.link.frames.last().expect("a ping was sent");
-        u64::from_be_bytes(frame[frame.len() - 8..].try_into().unwrap())
+        *self.link.tokens.last().expect("a ping was sent")
     }
 
     /// One low sample drops the RTO to its floor.
@@ -179,7 +178,7 @@ fn a_local_refusal_creates_neither_a_record_nor_a_deadline() {
 fn start_sends_one_tracked_ping_and_a_closed_channel_sends_none() {
     let mut h = Harness::new();
     h.heartbeat.start(h.now, &mut h.link);
-    assert_eq!(h.link.frames.len(), 1);
+    assert_eq!(h.link.tokens.len(), 1);
     assert_eq!(h.heartbeat.pending_ping_count(), 1);
     h.immediate();
     h.immediate();
@@ -190,7 +189,7 @@ fn start_sends_one_tracked_ping_and_a_closed_channel_sends_none() {
     let mut closed = Harness::new();
     closed.link.closed = true;
     closed.heartbeat.start(closed.now, &mut closed.link);
-    assert!(closed.link.frames.is_empty());
+    assert!(closed.link.tokens.is_empty());
 }
 
 #[test]
@@ -229,17 +228,37 @@ fn tokens_stay_unique_on_a_coarse_clock() {
 }
 
 #[test]
+fn a_pongs_low_bytes_name_the_newest_ping_that_has_them() {
+    let mut h = Harness::new();
+    assert_eq!(h.heartbeat.echoed_token(7), None);
+    // One ping either side of the token's low 32 bits passing zero.
+    h.now = (1 << 32) / 1_000;
+    h.immediate();
+    let before = h.last_token();
+    h.now += 1;
+    h.immediate();
+    let after = h.last_token();
+    assert_ne!(before >> 32, after >> 32);
+    for token in [before, after] {
+        assert_eq!(h.heartbeat.echoed_token(token as u32), Some(token));
+    }
+    // One this client never sent is no ping's answer.
+    let forged = h.heartbeat.echoed_token(after as u32 + 1);
+    assert!(forged.is_none_or(|token| token < before));
+}
+
+#[test]
 fn probing_continues_after_the_one_strike_for_as_long_as_nothing_answers() {
     let mut h = Harness::primed();
     h.immediate();
     h.advance(900);
     assert_eq!(h.count(Verdict::Failed), 1);
     assert!(h.heartbeat.has_incumbent_failed());
-    let frames = h.link.frames.len();
+    let frames = h.link.tokens.len();
     h.advance(900);
     assert_eq!(h.count(Verdict::Failed), 1);
     assert!(h.heartbeat.has_incumbent_failed());
-    assert!(h.link.frames.len() >= frames + 3);
+    assert!(h.link.tokens.len() >= frames + 3);
 }
 
 #[test]
@@ -249,11 +268,11 @@ fn a_round_trip_proof_ends_the_ladder() {
     h.advance(400);
     assert_eq!(h.count(Verdict::Escalated), 1);
     h.pong();
-    let frames = h.link.frames.len();
+    let frames = h.link.tokens.len();
     h.advance(900);
     assert_eq!(h.count(Verdict::Failed), 0);
     assert!(!h.heartbeat.has_incumbent_failed());
-    assert_eq!(h.link.frames.len(), frames);
+    assert_eq!(h.link.tokens.len(), frames);
 }
 
 #[test]
@@ -265,8 +284,8 @@ fn a_refused_probe_cannot_supply_the_second_strike() {
     assert_eq!(h.count(Verdict::Escalated), 1);
     assert_eq!(h.count(Verdict::Failed), 0);
     h.link.refuses = false;
-    let frames = h.link.frames.len();
-    while h.link.frames.len() == frames {
+    let frames = h.link.tokens.len();
+    while h.link.tokens.len() == frames {
         h.advance(5);
     }
     assert!(!h.heartbeat.has_incumbent_failed());
@@ -294,11 +313,11 @@ fn progress_between_probes_stands_the_whole_ladder_down() {
     h.link.acked = 1;
     h.emit();
     h.advance(400);
-    let frames = h.link.frames.len();
+    let frames = h.link.tokens.len();
     h.link.acked = 2;
     h.advance(1_000);
     assert_eq!(h.count(Verdict::Failed), 0);
-    assert_eq!(h.link.frames.len(), frames);
+    assert_eq!(h.link.tokens.len(), frames);
 }
 
 #[test]
@@ -309,12 +328,12 @@ fn progress_after_the_strike_retracts_it() {
     h.emit();
     h.advance(650);
     assert_eq!(h.count(Verdict::Failed), 1);
-    let frames = h.link.frames.len();
+    let frames = h.link.tokens.len();
     h.link.acked = 2;
     h.advance(800);
     assert!(!h.heartbeat.has_incumbent_failed());
     assert_eq!(h.count(Verdict::Failed), 1);
-    assert_eq!(h.link.frames.len(), frames);
+    assert_eq!(h.link.tokens.len(), frames);
 }
 
 #[test]
@@ -342,10 +361,10 @@ fn a_hint_adds_a_probe_without_restarting_the_ladder() {
     let mut h = Harness::primed();
     h.immediate();
     h.advance(100);
-    let frames = h.link.frames.len();
+    let frames = h.link.tokens.len();
     h.hint();
     h.hint();
-    assert_eq!(h.link.frames.len(), frames + 2);
+    assert_eq!(h.link.tokens.len(), frames + 2);
     // Still one RTO after the original lapse, not after the last hint.
     h.advance(550);
     assert_eq!(h.count(Verdict::Escalated), 1);
@@ -407,26 +426,26 @@ fn an_emit_during_a_live_deadline_sends_nothing() {
     let mut h = Harness::primed();
     h.link.emit_top = 1;
     h.emit();
-    let frames = h.link.frames.len();
+    let frames = h.link.tokens.len();
     h.emit();
     h.emit();
-    assert_eq!(h.link.frames.len(), frames);
+    assert_eq!(h.link.tokens.len(), frames);
 }
 
 #[test]
 fn the_steady_tick_sends_one_ping_per_interval_until_stopped() {
     let mut h = Harness::new();
     h.heartbeat.start(h.now, &mut h.link);
-    assert_eq!(h.link.frames.len(), 1);
+    assert_eq!(h.link.tokens.len(), 1);
     for tick in 1..=3 {
         h.pong();
         h.advance(9_999);
-        assert_eq!(h.link.frames.len(), tick);
+        assert_eq!(h.link.tokens.len(), tick);
         h.advance(1);
-        assert_eq!(h.link.frames.len(), 1 + tick);
+        assert_eq!(h.link.tokens.len(), 1 + tick);
     }
     h.pong();
     h.heartbeat.stop();
     h.advance(30_000);
-    assert_eq!(h.link.frames.len(), 4);
+    assert_eq!(h.link.tokens.len(), 4);
 }

@@ -13,6 +13,8 @@ const DISPLAY_RECEIVER_PROFILE_HEADER_BYTES = 13;
 const DISPLAY_RECEIVER_PROFILE_BUCKET_BYTES = 19;
 const DISPLAY_RECEIVER_PROFILE_MAX_BUCKETS = 24;
 const INPUT_ACK_PAYLOAD_BYTES = UINT32_BYTES;
+/** Mirrors `merkur_wire::protocol::HEARTBEAT_TOKEN_BYTES`. */
+export const HEARTBEAT_TOKEN_BYTES = 4;
 const PERF_GRID_CONVERGENCE_REQUEST_PAYLOAD_BYTES = 8;
 
 export const MESSAGE_TYPE_HEARTBEAT_PING = 0x03;
@@ -294,19 +296,26 @@ export function encode(message: Message): ArrayBuffer {
   }
 }
 
-export function encodeHeartbeatPingFrame(timestamp: bigint): ArrayBuffer {
-  validateUint64(timestamp, 'timestamp');
-  const frame = createKnownFrame(MESSAGE_TYPE_HEARTBEAT_PING, UINT64_BYTES);
-  writeU64BE(frame, HEADER_SIZE_BYTES, timestamp);
-  return frame.buffer;
+function heartbeatFrame(kind: number, token: number, extra: number): Uint8Array<ArrayBuffer> {
+  validateUint32(token, 'heartbeat token');
+  const frame = createKnownFrame(kind, HEARTBEAT_TOKEN_BYTES + extra);
+  writeU32BE(frame, HEADER_SIZE_BYTES, token);
+  return frame;
 }
 
-export function encodeHeartbeatPongFrame(timestamp: bigint, monotonicUs: bigint): ArrayBuffer {
-  validateUint64(timestamp, 'heartbeat timestamp');
+/** The client's ping: the low bytes of its token. */
+export function encodeHeartbeatPingFrame(token: number): ArrayBuffer {
+  return heartbeatFrame(MESSAGE_TYPE_HEARTBEAT_PING, token, 0).buffer;
+}
+
+/** The daemon's pong; only its datagram copy carries the daemon's clock. */
+export function encodeHeartbeatPongFrame(token: number, monotonicUs?: bigint): ArrayBuffer {
+  if (monotonicUs === undefined) {
+    return heartbeatFrame(MESSAGE_TYPE_HEARTBEAT_PONG, token, 0).buffer;
+  }
   validateUint64(monotonicUs, 'monotonic clock');
-  const frame = createKnownFrame(MESSAGE_TYPE_HEARTBEAT_PONG, 2 * UINT64_BYTES);
-  writeU64BE(frame, HEADER_SIZE_BYTES, timestamp);
-  writeU64BE(frame, HEADER_SIZE_BYTES + UINT64_BYTES, monotonicUs);
+  const frame = heartbeatFrame(MESSAGE_TYPE_HEARTBEAT_PONG, token, UINT64_BYTES);
+  writeU64BE(frame, HEADER_SIZE_BYTES + HEARTBEAT_TOKEN_BYTES, monotonicUs);
   return frame.buffer;
 }
 

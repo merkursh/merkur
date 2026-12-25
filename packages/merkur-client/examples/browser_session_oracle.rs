@@ -255,9 +255,8 @@ fn main() {
                                     .unwrap(),
                                 ));
                                 if let Some(probe) = header.probe {
-                                    let mut body = [0u8; 16];
-                                    body[..8].copy_from_slice(&probe.to_be_bytes());
-                                    let pong = encode_proto_frame(MSG_TYPE_HEARTBEAT_PONG, &body);
+                                    let token = &probe.to_be_bytes()[8 - HEARTBEAT_TOKEN_BYTES..];
+                                    let pong = encode_proto_frame(MSG_TYPE_HEARTBEAT_PONG, token);
                                     responses.push((
                                         CHANNEL_CTRL,
                                         peer.seal_stream(
@@ -268,9 +267,7 @@ fn main() {
                                     ));
                                 }
                             } else if kind == MSG_TYPE_HEARTBEAT_PING {
-                                let mut pong_body = [0u8; 16];
-                                pong_body[..8].copy_from_slice(&body[..8]);
-                                let pong = encode_proto_frame(MSG_TYPE_HEARTBEAT_PONG, &pong_body);
+                                let pong = encode_proto_frame(MSG_TYPE_HEARTBEAT_PONG, body);
                                 responses
                                     .push((CHANNEL_CTRL, peer.seal_stream(lane, &pong).unwrap()));
                             }

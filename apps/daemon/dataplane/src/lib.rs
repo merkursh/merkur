@@ -6860,7 +6860,7 @@ async fn handle_ctrl_channel(
         handle_transport_hint(msg, body, peers);
     } else if msg_type == MSG_TYPE_DISPLAY_RECEIVER_PROFILE {
         handle_display_receiver_profile(msg, body, peers);
-    } else if msg_type == MSG_TYPE_HEARTBEAT_PING && body.len() == 8 {
+    } else if msg_type == MSG_TYPE_HEARTBEAT_PING && body.len() == HEARTBEAT_TOKEN_BYTES {
         handle_heartbeat_ping(msg, body, peers).await;
     } else if msg_type == MSG_TYPE_HEARTBEAT_PONG && body.len() == 16 {
         handle_heartbeat_pong(msg, body, peers, start_instant);

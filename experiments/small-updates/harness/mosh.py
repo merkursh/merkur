@@ -32,7 +32,8 @@ def play(path, start, late_path):
             wait = start + at - time.monotonic()
             if wait <= 0:
                 break
-            if select.select([0], [], [], wait)[0]:
+            # The kernel may end a wait late by a thousandth of its length.
+            if select.select([0], [], [], min(wait, 1.0))[0]:
                 os.read(0, 65536)
         late = max(late, time.monotonic() - start - at)
         while data:

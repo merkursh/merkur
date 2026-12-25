@@ -290,8 +290,7 @@ fn incumbent_progress_before_the_final_retires_the_candidate() {
     let (mut harness, mut incumbent) = ready();
     let candidate = escalate(&mut harness);
     let token = (NOW + 30) * 1_000;
-    let mut pong = token.to_be_bytes().to_vec();
-    pong.extend_from_slice(&1u64.to_be_bytes());
+    let pong = token.to_be_bytes()[4..].to_vec();
     let lane = merkur_e2e::lane_for_channel(CHANNEL_CTRL).unwrap();
     let sealed = incumbent
         .seal_stream(lane, &encode_proto_frame(MSG_TYPE_HEARTBEAT_PONG, &pong))
@@ -389,8 +388,7 @@ fn incumbent_progress_cannot_publish_ready_while_a_final_is_unresolved() {
                 .handle(NOW + 2_031, closed(candidate), &mut harness.entropy);
             drain(&mut harness.session);
         }
-        let mut pong = ((NOW + 30) * 1_000).to_be_bytes().to_vec();
-        pong.extend_from_slice(&1u64.to_be_bytes());
+        let pong = ((NOW + 30) * 1_000).to_be_bytes()[4..].to_vec();
         let sealed = incumbent
             .seal_stream(
                 merkur_e2e::lane_for_channel(CHANNEL_CTRL).unwrap(),
@@ -430,8 +428,7 @@ fn an_uncertain_final_retries_despite_incumbent_progress_and_a_failed_dial() {
             }
             // A delayed predecessor pong can settle the ladder before or after
             // the candidate closes; it cannot decide whether its final arrived.
-            let mut pong = ((NOW + 30) * 1_000).to_be_bytes().to_vec();
-            pong.extend_from_slice(&1u64.to_be_bytes());
+            let pong = ((NOW + 30) * 1_000).to_be_bytes()[4..].to_vec();
             let sealed = incumbent
                 .seal_stream(
                     merkur_e2e::lane_for_channel(CHANNEL_CTRL).unwrap(),
@@ -850,8 +847,7 @@ fn the_epoch_is_renewed_on_signaling_at_half_its_lifetime() {
     let (mut harness, mut incumbent) = ready();
     // A pong ends the first ping's deadline, so only the steady tick runs.
     let token = (NOW + 30) * 1_000;
-    let mut pong = token.to_be_bytes().to_vec();
-    pong.extend_from_slice(&1u64.to_be_bytes());
+    let pong = token.to_be_bytes()[4..].to_vec();
     let lane = merkur_e2e::lane_for_channel(CHANNEL_CTRL).unwrap();
     let sealed = incumbent
         .seal_stream(lane, &encode_proto_frame(MSG_TYPE_HEARTBEAT_PONG, &pong))

@@ -21,7 +21,6 @@ import { readFileSync } from 'node:fs';
 import {
   DISPLAY_ACK_PAYLOAD_BYTES,
   encode,
-  encodeHeartbeatPingFrame,
   encodeHeartbeatPongFrame,
 } from '../packages/protocol/src/index';
 
@@ -39,8 +38,9 @@ const recordBytes = (plaintext: number): number =>
   RECORD_LENGTH_BYTES + NOISE_RECORD_BYTES + plaintext;
 
 const INPUT_ACK = encode({ kind: 'input_ack', seq: 1 }).byteLength;
-const PING = encodeHeartbeatPingFrame(1n).byteLength;
-const PONG = encodeHeartbeatPongFrame(1n, 1n).byteLength;
+/** The daemon's ping: a proto header and its u64 clock. */
+const DAEMON_PING = 12;
+const TIMED_PONG = encodeHeartbeatPongFrame(1, 1n).byteLength;
 /**
  * Fixed-size messages by DATAGRAM (QUIC MESSAGE frame) length. A display frame,
  * header-only ones included, has no fixed size: its wire header is compact and
@@ -48,16 +48,18 @@ const PONG = encodeHeartbeatPongFrame(1n, 1n).byteLength;
  */
 export const DATAGRAM_LABELS: ReadonlyMap<number, string> = new Map([
   [datagramBytes(INPUT_ACK), 'input_ack'],
-  [datagramBytes(PING), 'ping'],
-  [datagramBytes(PONG), 'pong'],
+  [datagramBytes(DAEMON_PING), 'ping'],
+  [datagramBytes(TIMED_PONG), 'pong'],
   [datagramBytes(DISPLAY_ACK_PAYLOAD_BYTES), 'display_ack'],
 ]);
 
-/** Fixed-size reliable records by STREAM frame length, when one frame is one record. */
+/**
+ * Fixed-size reliable records by STREAM frame length, when one frame is one record. The input
+ * ACK's twin, the browser's ping and its pong's twin each carry four bytes, so one label is all
+ * three.
+ */
 export const RECORD_LABELS: ReadonlyMap<number, string> = new Map([
-  [recordBytes(INPUT_ACK), 'input_ack_twin'],
-  [recordBytes(PING), 'ping_record'],
-  [recordBytes(PONG), 'pong_twin'],
+  [recordBytes(INPUT_ACK), 'ack_or_heartbeat_record'],
   [recordBytes(RECORD_LENGTH_BYTES + DISPLAY_ACK_PAYLOAD_BYTES), 'display_ack_record'],
 ]);
 

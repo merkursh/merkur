@@ -247,8 +247,8 @@
         }
       ],
       "followed": {
-        "sha256": "944bf8aa603de269eaef0d9ffe3cdff31a93e81e379f15fa6133f45565c8be33",
-        "basis": "The change drops an input acknowledgement a display frame already states, and changes how display rows are coded and padded. No handshake message, derivation, MAC or receiver check a theory states is touched, and nothing was proved again."
+        "sha256": "99699b7dcbacd1e13ce954c7786745574587ab744d7f152d38b699bcae133b1a",
+        "basis": "The heartbeat's token and clock are not in the theory: it models no ping, no pong and no liveness timing, and this change touches neither the handshake, the rebind nor the keys."
       }
     },
     "merkur_rebind.spthy": {
@@ -520,8 +520,8 @@
         }
       ],
       "followed": {
-        "sha256": "c0cda0ca9003e9d384224d106d27aa384ba42cd2783d32e1db5e3154e1ce6fb2",
-        "basis": "The change drops an input acknowledgement a display frame already states, and changes how display rows are coded and padded. No handshake message, derivation, MAC or receiver check a theory states is touched, and nothing was proved again."
+        "sha256": "add2cc2ba41ff02c5e0738c63b8526902b3a5a9b9bf1dcb02a14de43644a54c1",
+        "basis": "The heartbeat's token and clock are not in the theory: it models no ping, no pong and no liveness timing, and this change touches neither the handshake, the rebind nor the keys."
       }
     },
     "merkur_box_link.spthy": {

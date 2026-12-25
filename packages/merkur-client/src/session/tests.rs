@@ -1223,14 +1223,14 @@ fn the_heartbeat_pings_from_ready_and_a_pong_ends_its_deadline() {
     let token = (NOW + 30) * 1_000;
     assert_eq!(
         decode_proto_frame(&ping),
-        Some((MSG_TYPE_HEARTBEAT_PING, &token.to_be_bytes()[..]))
+        Some((MSG_TYPE_HEARTBEAT_PING, &token.to_be_bytes()[4..]))
     );
     // Its pong deadline is one initial RTO.
     assert_eq!(harness.session.next_deadline(), Some(NOW + 30 + 1_000));
 
     // The daemon's datagram pong is proof, a sample, and a reading of its
     // animation clock within that round trip; the steady tick is left.
-    let mut pong = token.to_be_bytes().to_vec();
+    let mut pong = token.to_be_bytes()[4..].to_vec();
     pong.extend_from_slice(&5u64.to_be_bytes());
     let lane = merkur_e2e::lane_for_channel(CHANNEL_CTRL).unwrap();
     let mut datagram = vec![CHANNEL_CTRL];

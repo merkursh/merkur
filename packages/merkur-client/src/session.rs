@@ -36,15 +36,16 @@ use merkur_wire::protocol::{
     CHANNEL_CTRL, CHANNEL_DATA_HELLO, CHANNEL_DISPLAY_ACK, CHANNEL_DISPLAY_COMMIT,
     CHANNEL_DISPLAY_DATAGRAM, CHANNEL_PTY, CHANNEL_SIGNALING, CarrierPrimary,
     DATA_HANDSHAKE_NONCE_BYTES, DataHandshakeKind, DisplayAckPayload, EdgeLane,
-    MSG_TYPE_CARRIER_PRIMARY, MSG_TYPE_DISPLAY_ACK, MSG_TYPE_DISPLAY_HASH_DIGEST,
-    MSG_TYPE_DISPLAY_LINK_TABLE, MSG_TYPE_DISPLAY_REPAIR_END, MSG_TYPE_DISPLAY_RESUME,
-    MSG_TYPE_DISPLAY_RESYNC_ROWS, MSG_TYPE_DISPLAY_ROW_HASHES, MSG_TYPE_DISPLAY_SCREEN_CHECK,
-    MSG_TYPE_DISPLAY_SNAPSHOT_REQUEST, MSG_TYPE_FLOW_RELEASE, MSG_TYPE_GEOMETRY_STATE,
-    MSG_TYPE_GRAPHICS_UNAVAILABLE, MSG_TYPE_HEARTBEAT_PING, MSG_TYPE_HEARTBEAT_PONG,
-    MSG_TYPE_INPUT_ACK, MSG_TYPE_OPEN_URL, MSG_TYPE_OPEN_URL_ACK, MSG_TYPE_PORTS, MSG_TYPE_RESIZE,
-    MSG_TYPE_TUNNEL_READY, MSG_TYPE_TUNNEL_SUPERSEDED, OpenUrlId, RunGeometry,
-    decode_data_handshake_frame, decode_proto_frame, encode_data_handshake_frame,
-    encode_probed_input_run_into, encode_proto_frame, parse_open_url,
+    HEARTBEAT_TIMED_PONG_BYTES, HEARTBEAT_TOKEN_BYTES, MSG_TYPE_CARRIER_PRIMARY,
+    MSG_TYPE_DISPLAY_ACK, MSG_TYPE_DISPLAY_HASH_DIGEST, MSG_TYPE_DISPLAY_LINK_TABLE,
+    MSG_TYPE_DISPLAY_REPAIR_END, MSG_TYPE_DISPLAY_RESUME, MSG_TYPE_DISPLAY_RESYNC_ROWS,
+    MSG_TYPE_DISPLAY_ROW_HASHES, MSG_TYPE_DISPLAY_SCREEN_CHECK, MSG_TYPE_DISPLAY_SNAPSHOT_REQUEST,
+    MSG_TYPE_FLOW_RELEASE, MSG_TYPE_GEOMETRY_STATE, MSG_TYPE_GRAPHICS_UNAVAILABLE,
+    MSG_TYPE_HEARTBEAT_PING, MSG_TYPE_HEARTBEAT_PONG, MSG_TYPE_INPUT_ACK, MSG_TYPE_OPEN_URL,
+    MSG_TYPE_OPEN_URL_ACK, MSG_TYPE_PORTS, MSG_TYPE_RESIZE, MSG_TYPE_TUNNEL_READY,
+    MSG_TYPE_TUNNEL_SUPERSEDED, OpenUrlId, RunGeometry, decode_data_handshake_frame,
+    decode_proto_frame, encode_data_handshake_frame, encode_probed_input_run_into,
+    encode_proto_frame, parse_open_url,
 };
 use merkur_wire::signaling::{ClientSignal, DaemonSignal, DataClaim, DataLane, SessionRebindJoin};
 use merkur_wire::{protocol::MSG_TYPE_TERMINAL_UI, terminal_ui::TerminalUi};
@@ -830,7 +831,8 @@ impl LivenessLink for IncumbentLink<'_> {
                     .is_some_and(|lanes| lanes.data[0].counterpart.is_some()))
     }
 
-    fn send_ping(&mut self, frame: &[u8]) -> bool {
+    fn send_ping(&mut self, token: u64) -> bool {
+        let frame = &encode_proto_frame(MSG_TYPE_HEARTBEAT_PING, &(token as u32).to_be_bytes());
         let (Phase::Established(established), Some(lanes)) = (&mut *self.phase, self.lanes) else {
             return false;
         };
@@ -865,11 +867,7 @@ impl LivenessLink for IncumbentLink<'_> {
             )
         {
             sent = true;
-            if let Some((MSG_TYPE_HEARTBEAT_PING, token)) = decode_proto_frame(frame)
-                && let Ok(token) = <[u8; 8]>::try_from(token)
-            {
-                self.probe.sent(u64::from_be_bytes(token));
-            }
+            self.probe.sent(token);
         }
         sent
     }
@@ -2703,7 +2701,7 @@ impl Session {
             let valid = match kind {
                 MSG_TYPE_INPUT_ACK => body.len() == 4,
                 MSG_TYPE_HEARTBEAT_PING => body.len() == 8,
-                MSG_TYPE_HEARTBEAT_PONG => body.len() == 16,
+                MSG_TYPE_HEARTBEAT_PONG => body.len() == HEARTBEAT_TIMED_PONG_BYTES,
                 _ => false,
             };
             if !valid {
@@ -2843,11 +2841,16 @@ impl Session {
                 // sample, since the stream twin carries queueing and
                 // retransmission.
                 MSG_TYPE_HEARTBEAT_PONG => {
-                    if body.len() != 16 {
+                    let Some((low, clock)) = body.split_first_chunk::<HEARTBEAT_TOKEN_BYTES>()
+                    else {
+                        return true;
+                    };
+                    let clock = <[u8; 8]>::try_from(clock);
+                    if clock.is_ok() != datagram || !(datagram || body.len() == low.len()) {
                         return true;
                     }
-                    if datagram && let Some(token) = body.get(..8) {
-                        let token = u64::from_be_bytes(token.try_into().expect("eight bytes"));
+                    let token = self.heartbeat.echoed_token(u32::from_be_bytes(*low));
+                    if let (Ok(clock), Some(token)) = (clock, token) {
                         let path = if self.direct.path() == Some(conn) {
                             PathKind::Direct
                         } else {
@@ -2861,11 +2864,8 @@ impl Session {
                             if self.primary_path == Some(path) {
                                 self.quality.rtt(now_ms, path, rtt_ms as f64);
                             }
-                            let clock = &body[8..16];
                             let clock = Action::GraphicsClock {
-                                monotonic_us: u64::from_be_bytes(
-                                    clock.try_into().expect("eight bytes"),
-                                ),
+                                monotonic_us: u64::from_be_bytes(clock),
                                 rtt_ms,
                             };
                             // A pulse has exact latest-state semantics. A fence
@@ -2884,8 +2884,7 @@ impl Session {
                         }
                     }
                     // Either copy says which providers still carry the session.
-                    if let Some(token) = body.get(..8) {
-                        let token = u64::from_be_bytes(token.try_into().expect("eight bytes"));
+                    if let Some(token) = token {
                         self.on_direct_pong(now_ms, conn, token);
                     }
                     self.heartbeat.record_pong_proof();

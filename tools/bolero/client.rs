@@ -8,7 +8,6 @@ use merkur_client::input_sequence::{
 use merkur_client::liveness::{
     Heartbeat, LivenessLink, PathKind, RTO_CEIL_MS, RTO_FLOOR_MS, RTO_INITIAL_MS, Verdict,
 };
-use merkur_wire::protocol::{MSG_TYPE_HEARTBEAT_PING, decode_proto_frame};
 
 mod bounded {
     include!("bounded.rs");
@@ -87,10 +86,7 @@ impl LivenessLink for Link {
         self.open
     }
 
-    fn send_ping(&mut self, frame: &[u8]) -> bool {
-        let (kind, body) = decode_proto_frame(frame).expect("a whole frame");
-        assert_eq!(kind, MSG_TYPE_HEARTBEAT_PING);
-        let token = u64::from_be_bytes(body.try_into().expect("an 8-byte token"));
+    fn send_ping(&mut self, token: u64) -> bool {
         if !self.accepts {
             return false;
         }

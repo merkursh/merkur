@@ -509,6 +509,13 @@ fn raced() -> (Harness, NoiseTransport, ConnId, ConnId, Vec<Action>) {
     (harness, daemon, public, local, actions)
 }
 
+/// The whole token of a ping sent since `NOW`, from the low bytes it carries.
+fn whole_token(low: &[u8]) -> u64 {
+    let low = u32::from_be_bytes(low.try_into().unwrap());
+    let since = NOW * 1_000;
+    since + u64::from(low.wrapping_sub(since as u32))
+}
+
 /// [`raced`], then host4's upgrade, adopted at `NOW + 165`.
 fn measured_providers(
     harness: &mut Harness,
@@ -528,7 +535,7 @@ fn measured_providers(
         {
             let frame = daemon.open_stream(lane, payload).unwrap();
             if let Some((MSG_TYPE_HEARTBEAT_PING, token)) = decode_proto_frame(&frame) {
-                let sent_at = u64::from_be_bytes(token.try_into().unwrap()) / 1_000;
+                let sent_at = whole_token(token) / 1_000;
                 let rtt = if *conn == harness.interactive {
                     relay_ms
                 } else {
@@ -586,7 +593,7 @@ fn next_pings(harness: &mut Harness, daemon: &mut NoiseTransport) -> (u64, Vec<(
                 let (MSG_TYPE_HEARTBEAT_PING, token) = decode_proto_frame(&frame)? else {
                     return None;
                 };
-                Some((*conn, u64::from_be_bytes(token.try_into().unwrap())))
+                Some((*conn, whole_token(token)))
             })
             .collect();
         if !pings.is_empty() {
@@ -605,7 +612,7 @@ fn pong(
     token: u64,
 ) -> Vec<Action> {
     let lane = merkur_e2e::lane_for_channel(CHANNEL_CTRL).unwrap();
-    let mut body = token.to_be_bytes().to_vec();
+    let mut body = token.to_be_bytes()[4..].to_vec();
     body.extend_from_slice(&(at * 1_000).to_be_bytes());
     let mut payload = vec![CHANNEL_CTRL];
     payload.extend_from_slice(

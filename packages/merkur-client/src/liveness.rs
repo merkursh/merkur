@@ -20,8 +20,6 @@
 
 use std::collections::VecDeque;
 
-use merkur_wire::protocol::{MSG_TYPE_HEARTBEAT_PING, encode_proto_frame};
-
 /// Round trips below this are indistinguishable from timer noise; mirrored
 /// from `RTO_FLOOR_MS` and the daemon's session policy.
 pub const RTO_FLOOR_MS: f64 = 250.0;
@@ -86,9 +84,9 @@ pub enum Verdict {
 /// input watermarks it reads.
 pub trait LivenessLink {
     fn control_open(&self) -> bool;
-    /// Seal and send one ping frame; false when no carrier admitted it. A local
-    /// refusal is never an unanswered round trip.
-    fn send_ping(&mut self, frame: &[u8]) -> bool;
+    /// Seal and send one ping under `token`; false when no carrier admitted it. A
+    /// local refusal is never an unanswered round trip.
+    fn send_ping(&mut self, token: u64) -> bool;
     /// Highest input sequence the daemon acknowledged, or 0.
     fn progress_seq(&self) -> u32;
     /// Highest input sequence handed to a carrier, or 0 when none is
@@ -223,6 +221,13 @@ impl Heartbeat {
         self.verdicts.push_back(Verdict::Progress);
     }
 
+    /// The token whose low 32 bits a pong echoed: the newest one sent that has them. Exact for
+    /// an answer to a ping of the last 71 minutes.
+    pub fn echoed_token(&self, low: u32) -> Option<u64> {
+        let newest = self.last_token?;
+        newest.checked_sub(u64::from((newest as u32).wrapping_sub(low)))
+    }
+
     /// The round trip of a pong on `path`, once per (token, path).
     pub fn resolve_pong_rtt(&mut self, token: u64, path: PathKind, now_ms: u64) -> Option<u64> {
         let record = self
@@ -314,10 +319,7 @@ impl Heartbeat {
             _ => candidate,
         };
         self.last_token = Some(token);
-        if !link.send_ping(&encode_proto_frame(
-            MSG_TYPE_HEARTBEAT_PING,
-            &token.to_be_bytes(),
-        )) {
+        if !link.send_ping(token) {
             return false;
         }
         self.records.push_back(PingRecord {

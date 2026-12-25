@@ -7,6 +7,7 @@ import {
   encode,
   encodeHeartbeatPingFrame,
   encodeHeartbeatPongFrame,
+  HEARTBEAT_TOKEN_BYTES,
   MESSAGE_TYPE_DISPLAY_HASH_DIGEST,
   MESSAGE_TYPE_DISPLAY_RECEIVER_PROFILE,
   MESSAGE_TYPE_DISPLAY_REPAIR_END,
@@ -202,32 +203,38 @@ describe('wire conformance: encoded frames', () => {
     ]);
   });
 
-  test('heartbeats carry big-endian u64 clocks and refuse values outside u64', () => {
-    expect([...new Uint8Array(encodeHeartbeatPingFrame(0x0102_0304_0506_0708n))]).toEqual([
+  test('heartbeats carry a big-endian u32 token, and the timed pong the daemon clock', () => {
+    expect(HEARTBEAT_TOKEN_BYTES).toBe(
+      readRustNumericConst(RUST_PROTOCOL_SOURCE, 'HEARTBEAT_TOKEN_BYTES'),
+    );
+    expect([...new Uint8Array(encodeHeartbeatPingFrame(0x0102_0304))]).toEqual([
       MESSAGE_TYPE_HEARTBEAT_PING,
       0,
       0,
-      8,
+      4,
       1,
       2,
       3,
       4,
-      5,
-      6,
-      7,
-      8,
     ]);
-    expect([...new Uint8Array(encodeHeartbeatPongFrame(1n, 2n))]).toEqual([
+    const echo = [0, 0, 0, 1];
+    expect([...new Uint8Array(encodeHeartbeatPongFrame(1))]).toEqual([
       MESSAGE_TYPE_HEARTBEAT_PONG,
       0,
       0,
-      16,
-      ...[0, 0, 0, 0, 0, 0, 0, 1],
+      4,
+      ...echo,
+    ]);
+    expect([...new Uint8Array(encodeHeartbeatPongFrame(1, 2n))]).toEqual([
+      MESSAGE_TYPE_HEARTBEAT_PONG,
+      0,
+      0,
+      12,
+      ...echo,
       ...[0, 0, 0, 0, 0, 0, 0, 2],
     ]);
-    for (const timestamp of [-1n, 0x1_0000_0000_0000_0000n]) {
-      expect(() => encodeHeartbeatPingFrame(timestamp)).toThrow('timestamp must be a uint64');
-      expect(() => encodeHeartbeatPongFrame(timestamp, 0n)).toThrow('timestamp must be a uint64');
+    for (const token of [-1, 0x1_0000_0000]) {
+      expect(() => encodeHeartbeatPingFrame(token)).toThrow('heartbeat token must be a uint32');
     }
   });
 
@@ -246,8 +253,8 @@ describe('wire conformance: encoded frames', () => {
 
 describe('wire conformance: header field offsets/sizes', () => {
   test('proto header is 4 bytes, matching merkur-wire protocol.rs::PROTO_HEADER_BYTES', () => {
-    // A heartbeat ping is the header plus one u64, which pins the header length.
-    expect(encodeHeartbeatPingFrame(1n).byteLength - 8).toBe(
+    // A heartbeat ping is the header plus its token, which pins the header length.
+    expect(encodeHeartbeatPingFrame(1).byteLength - HEARTBEAT_TOKEN_BYTES).toBe(
       readRustNumericConst(RUST_PROTOCOL_SOURCE, 'PROTO_HEADER_BYTES'),
     );
   });

@@ -130,8 +130,16 @@ pub fn encode_data_generation_frame(
 }
 
 pub const MSG_TYPE_RESIZE: u8 = 0x01;
+/// The daemon's carries 8 bytes, which the client's pong echoes ahead of 8 more. The client's
+/// carries a [`HEARTBEAT_TOKEN_BYTES`] token.
 pub const MSG_TYPE_HEARTBEAT_PING: u8 = 0x03;
+/// The daemon's echoes the token. Its datagram copy, the one that is timed, also carries the
+/// daemon's monotonic microseconds.
 pub const MSG_TYPE_HEARTBEAT_PONG: u8 = 0x04;
+/// The low bytes of the client's ping token, a clock of microseconds: the client knows which of
+/// its pings is meant for as long as the clock takes to pass 32 bits, 71 minutes.
+pub const HEARTBEAT_TOKEN_BYTES: usize = 4;
+pub const HEARTBEAT_TIMED_PONG_BYTES: usize = HEARTBEAT_TOKEN_BYTES + 8;
 pub const MSG_TYPE_DISCONNECT: u8 = 0x08;
 pub const MSG_TYPE_TRANSPORT_HINT: u8 = 0x09;
 pub const MSG_TYPE_SEQUENCED_KEYSTROKE: u8 = 0x0F;
