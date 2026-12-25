@@ -8,7 +8,7 @@ export interface VoiceModel {
   readonly file: string;
   readonly sha256: string;
   readonly bytes: number;
-  /** Where the build fetches it from. The browser only ever fetches the app's own `/models/`. */
+  /** Where Bazel fetches it from. The browser only ever fetches the app's own `/models/`. */
   readonly upstream: string;
 }
 

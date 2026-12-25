@@ -38,7 +38,7 @@ for name in files.decode().split('\0'):
     destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source / name, destination)
 PY
-bazel run //tools/bazel/wasm:sync -- --output-root "$snapshot/repo"
+bazel run //tools/bazel/wasm:packages -- --output-root "$snapshot/repo"
 
 for file in $(bazel cquery "$platform" --config=release --output=files //tools/bazel/native:natlab_runtime); do
   cp "$execution_root/$file" "$snapshot/runtime/$(basename "$file")"

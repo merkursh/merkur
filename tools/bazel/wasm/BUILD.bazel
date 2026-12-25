@@ -86,8 +86,8 @@ checkout_sync(
     sources = _MODELS | _PACKAGES,
 )
 
-# The packages without the models' 920 MB, which CI's browser suites never load
-# (`.github/workflows/ci-artifacts.yml`).
+# The packages without the models' 920 MB, for what never dictates: CI's browser suites, the NAT
+# lab, and the release's signing and deployment scripts.
 checkout_sync(
     name = "packages",
     sources = _PACKAGES,
