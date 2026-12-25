@@ -1,0 +1,27 @@
+Security-Review-Diff: sha256:e7bdb360f139d0a2ea8598269e6617372d394437231a5fe8f4eb735cf530d093
+
+Security review of the staged diff: the final arm of experiments/small-updates.
+
+Reviewed by the author of the change, reading the staged diff; the security-review skill could
+not run in this checkout (it needs `origin/HEAD`). Not an independent review.
+
+- Input acknowledgement (`connection.rs`, `lib.rs`, `merkur-client/src/session.rs`): the daemon
+  drops an acknowledgement it owes only when a display frame it handed to a carrier since the
+  acknowledgement was queued states the same input. The browser takes `input_seq` from a display
+  frame only after the AEAD opened it, only when it is ahead of what is acknowledged, and only
+  from a frame it received itself. It is the same daemon stating the same fact under the same
+  session keys, so nothing new can release a key press from the resend queue. If the frame is
+  lost the browser sends the input again and the daemon, which already holds it, answers with a
+  pair as before.
+- The flush order in the owner turn changes: display before the acknowledgement. No admission or
+  authorization decision depends on it.
+- Row payload coder: one state may now start below its bound. The decoder still refuses a stream
+  that does not end exactly at its start with no byte left over, and every read is bounded.
+- Padding: compact frames with rows take at least seven bytes, so that the 24-byte datagram of a
+  typed character does not tell which it is. Before this rule the final arm's lengths did (21, 22
+  or 23 bytes by group of characters). A space still differs from the others, as it does today,
+  and an echoed key still differs from one that is not echoed, as it does today.
+
+No change to keys, nonces, tags, the handshake or the rebind.
+
+Findings: none left; the length leak above was found while measuring and is closed by the padding.
