@@ -7066,6 +7066,14 @@ fn send_prepared_datagram_group_inner(
         };
         let wire_len = wire.len();
         debug_assert_eq!(wire_len, expected_wire_len);
+        #[cfg(test)]
+        {
+            let body = datagram.frame.bytes().len() - merkur_codec::wire::STAGED_BODY_OFFSET;
+            crate::display::sim::small_updates::note_sealed(
+                (datagram.frame.wire_len() - body) as f64,
+                body as f64,
+            );
+        }
         // Settle every copy's reservation at the exact length; refusals below
         // release only what each copy now holds.
         let unused = plan.data_reserved.saturating_sub(wire_len);

@@ -622,6 +622,18 @@ impl SimViewer {
             .map(|wire| staged_display_frame(&wire))
     }
 
+    /// The grid this viewer shows, as `small_updates::daemon_state` writes the daemon's.
+    #[cfg(test)]
+    pub(crate) fn visible_state(&mut self, rows: u16, out: &mut Vec<u64>) {
+        out.clear();
+        for row in 0..rows {
+            out.push(self.terminal.row_hash(row));
+        }
+        // SAFETY: the pointer addresses the terminal's four-word cursor buffer.
+        let cursor = unsafe { *self.terminal.received_cursor_info_ptr().cast::<[u16; 4]>() };
+        out.push(super::sim::cursor_word(cursor[0], cursor[1], cursor[3] as u8));
+    }
+
     fn row_hashes(&mut self, rows: u16) -> Vec<u64> {
         (0..rows).map(|row| self.terminal.row_hash(row)).collect()
     }

@@ -1,0 +1,13 @@
+# Small display updates: harness
+
+`REPORT.md` holds the result. This directory holds what produced it.
+
+- `harness/record.py`, `harness/screens.py`, `harness/record-all.sh`: record real programs under a
+  PTY, with the time and bytes of every key. Output is `MZPTY1`; keys are `MZKEY1`, the same shape.
+- `harness/mosh.py`, `harness/mosh-all.sh`: replay a recording through stock Mosh 1.4.0 behind a
+  delaying, dropping UDP proxy that counts payload bytes.
+- `harness/replay.sh`: replay the recordings through the dataplane's simulator, one arm at a time.
+- `recordings/`: what is measured. `training/`: a separate set that priors are trained on.
+- `results/`: one JSON object per run.
+
+The btop recordings are measured but not kept here: btop draws the machine it runs on.

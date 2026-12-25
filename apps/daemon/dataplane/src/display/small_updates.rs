@@ -1,0 +1,486 @@
+//! Replays recorded sessions with their input through the simulator and reports what each
+//! sent, byte for byte, and when each PTY write reached the viewer's grid.
+//!
+//! `experiments/small-updates/harness/replay.sh` runs it. A run is one line of JSON.
+
+use super::*;
+use crate::display::viewer::SimViewers;
+use crate::network::protocol::CHANNEL_CTRL;
+use merkur_wire::protocol::{
+    DISPLAY_ACK_PAYLOAD_BYTES, INPUT_ACK_FRAME_BYTES, PROTO_HEADER_BYTES,
+};
+use std::fmt::Write as _;
+
+thread_local! {
+    /// Plaintext bytes of the display datagrams sealed on this thread: header, content.
+    static SEALED: std::cell::Cell<(f64, f64)> = const { std::cell::Cell::new((0.0, 0.0)) };
+}
+
+/// The sender sealed a display datagram.
+pub(crate) fn note_sealed(header: f64, content: f64) {
+    SEALED.with(|sealed| {
+        let (h, c) = sealed.get();
+        sealed.set((h + header, c + content));
+    });
+}
+
+/// Bytes sealing adds, and those in front of a datagram's and a reliable record's ciphertext.
+const SEAL: usize = crate::e2e::FRAME_OVERHEAD;
+const CHANNEL_BYTE: usize = 1;
+const RECORD_LENGTH: usize = 4;
+/// `[type][len:u24]` and the body of a ping, a pong.
+const PING: usize = PROTO_HEADER_BYTES + 8;
+const PONG: usize = PROTO_HEADER_BYTES + 16;
+/// The browser's reliable display ACK cadence (`RELIABLE_ACK_MIN_INTERVAL_MS`).
+const RELIABLE_ACK_MS: f64 = 400.0;
+
+pub(super) struct Session {
+    pub(super) name: String,
+    pub(super) cols: u16,
+    pub(super) rows: u16,
+    /// PTY output and typed keys, in milliseconds.
+    pub(super) output: Vec<(f64, Vec<u8>)>,
+    pub(super) keys: Vec<(f64, Vec<u8>)>,
+}
+
+fn records(path: &std::path::Path, magic: &[u8]) -> (u16, u16, Vec<(f64, Vec<u8>)>) {
+    let data = std::fs::read(path).unwrap_or_else(|error| panic!("{path:?}: {error}"));
+    assert_eq!(&data[..6], magic, "{path:?}");
+    let mut out = Vec::new();
+    let mut at = 10;
+    while at < data.len() {
+        let t_us = u64::from_le_bytes(data[at..at + 8].try_into().unwrap());
+        let n = u32::from_le_bytes(data[at + 8..at + 12].try_into().unwrap()) as usize;
+        out.push((t_us as f64 / 1000.0, data[at + 12..at + 12 + n].to_vec()));
+        at += 12 + n;
+    }
+    (
+        u16::from_le_bytes([data[6], data[7]]),
+        u16::from_le_bytes([data[8], data[9]]),
+        out,
+    )
+}
+
+/// The recordings in `SMALL_DIR` whose names hold one of `SMALL_ONLY`'s comma-separated parts.
+pub(super) fn sessions() -> Vec<Session> {
+    let dir = std::env::var("SMALL_DIR").expect("SMALL_DIR names the recordings");
+    let only = std::env::var("SMALL_ONLY").unwrap_or_default();
+    let mut paths: Vec<_> = std::fs::read_dir(dir)
+        .expect("recordings directory")
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "mzpty"))
+        .filter(|path| only.split(',').any(|part| path.to_string_lossy().contains(part)))
+        .collect();
+    paths.sort();
+    paths
+        .into_iter()
+        .map(|path| {
+            let (cols, rows, output) = records(&path, b"MZPTY1");
+            let (_, _, keys) = records(&path.with_extension("keys"), b"MZKEY1");
+            let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+            Session { name, cols, rows, output, keys }
+        })
+        .collect()
+}
+
+/// Which PTY writes the viewer shows, judged by content: a write is shown once every row, and
+/// the cursor, holds what the daemon held at that write or any later one.
+struct Shown {
+    /// Per row (the cursor is the last), every content it has had: `(since write, hash)`.
+    history: Vec<Vec<(usize, u64)>>,
+    /// The newest write whose content of that row the viewer shows.
+    covered: Vec<usize>,
+    seen: Vec<u64>,
+    written_at: Vec<f64>,
+    next: usize,
+    latencies: Vec<f64>,
+}
+
+impl Shown {
+    fn new(initial: &[u64]) -> Self {
+        Self {
+            history: initial.iter().map(|&hash| vec![(0, hash)]).collect(),
+            covered: vec![0; initial.len()],
+            seen: initial.to_vec(),
+            written_at: vec![0.0],
+            next: 1,
+            latencies: Vec::new(),
+        }
+    }
+
+    fn wrote(&mut self, now_ms: f64, state: &[u64]) {
+        let write = self.written_at.len();
+        self.written_at.push(now_ms);
+        for ((history, seen), (covered, &hash)) in
+            self.history.iter_mut().zip(&self.seen).zip(self.covered.iter_mut().zip(state))
+        {
+            if history.last().expect("a row has content").1 != hash {
+                history.push((write, hash));
+                if *seen == hash {
+                    *covered = history.len() - 1;
+                }
+            }
+        }
+    }
+
+    fn viewed(&mut self, now_ms: f64, state: &[u64]) {
+        for ((history, seen), (covered, &hash)) in
+            self.history.iter().zip(&mut self.seen).zip(self.covered.iter_mut().zip(state))
+        {
+            if *seen != hash {
+                *seen = hash;
+                // Content the daemon never had between two writes keeps the older credit.
+                if let Some(at) = history.iter().rposition(|&(_, had)| had == hash) {
+                    *covered = at;
+                }
+            }
+        }
+        while self.next < self.written_at.len() {
+            let write = self.next;
+            let shown = self.history.iter().zip(&self.covered).all(|(history, &covered)| {
+                history.get(covered + 1).is_none_or(|&(since, _)| since > write)
+            });
+            if !shown {
+                break;
+            }
+            self.latencies.push(now_ms - self.written_at[write]);
+            self.next += 1;
+        }
+    }
+}
+
+/// What one session cost, in bytes unless named otherwise.
+#[derive(Default, Debug, Clone)]
+pub(super) struct Cost {
+    pub(super) display_datagrams: usize,
+    pub(super) counter: usize,
+    pub(super) tag: usize,
+    pub(super) header: f64,
+    pub(super) content: f64,
+    /// Repairs, replicas and probes, whole.
+    pub(super) fec: usize,
+    pub(super) fec_datagrams: usize,
+    /// Snapshots and other display records on the reliable lane.
+    pub(super) reliable_display: usize,
+    pub(super) digest: usize,
+    pub(super) digests: usize,
+    pub(super) input_ack: usize,
+    pub(super) input_ack_messages: usize,
+    pub(super) heartbeat: usize,
+    pub(super) heartbeat_messages: usize,
+    pub(super) up_display_ack: usize,
+    pub(super) up_resync: usize,
+    pub(super) up_input: usize,
+    pub(super) up_heartbeat: usize,
+    pub(super) up_messages: usize,
+}
+
+impl Cost {
+    pub(super) fn down(&self) -> usize {
+        self.counter
+            + self.tag
+            + (self.header + self.content).round() as usize
+            + self.fec
+            + self.reliable_display
+            + self.digest
+            + self.input_ack
+            + self.heartbeat
+    }
+
+    /// Everything downstream that could be a packet of its own.
+    pub(super) fn messages(&self) -> usize {
+        self.display_datagrams + self.fec_datagrams + self.digests + self.input_ack_messages
+            + self.heartbeat_messages
+    }
+}
+
+pub(super) struct Outcome {
+    pub(super) cost: Cost,
+    pub(super) latencies: Vec<f64>,
+    pub(super) frames_applied: usize,
+    pub(super) dropped: usize,
+    pub(super) refused: usize,
+    pub(super) diverged_rows: usize,
+    pub(super) resyncs: usize,
+    pub(super) writes: usize,
+    pub(super) unshown: usize,
+}
+
+/// The daemon's visible state: a hash per row, then the cursor.
+fn daemon_state(sim: &mut DisplaySim, out: &mut Vec<u64>) {
+    sim.terminal.current_row_hashes_into(out);
+    let signal = sim.terminal.current_display_header_signal();
+    out.push(cursor_word((signal >> 48) as u16, (signal >> 32) as u16, (signal >> 16) as u8));
+}
+
+/// Everything the daemon admitted since the last call: the exact bytes each datagram and
+/// record took, whether or not the network then lost it.
+#[derive(Default)]
+struct Meter {
+    delivered: usize,
+    dropped: usize,
+    reliable: usize,
+}
+
+impl Meter {
+    fn read(&mut self, sim: &DisplaySim, cost: &mut Cost) {
+        let delivered = sim.wire[self.delivered..].iter().map(|f| (&f.bytes, f.metadata.role));
+        let dropped = sim.dropped_wire[self.dropped..].iter().map(|f| (&f.bytes, f.metadata.role));
+        for (bytes, role) in delivered.chain(dropped) {
+            if role != SimDatagramRole::Data {
+                cost.fec += bytes.len();
+                cost.fec_datagrams += 1;
+                continue;
+            }
+            cost.display_datagrams += 1;
+            cost.counter += CHANNEL_BYTE + crate::e2e::COUNTER_BYTES;
+            cost.tag += 16;
+        }
+        self.delivered = sim.wire.len();
+        self.dropped = sim.dropped_wire.len();
+        for record in &sim.reliable[self.reliable..] {
+            if record.channel_id == CHANNEL_CTRL {
+                cost.digest += record.len + RECORD_LENGTH;
+                cost.digests += 1;
+            } else {
+                cost.reliable_display += record.len + RECORD_LENGTH;
+                cost.display_datagrams += 1;
+            }
+        }
+        self.reliable = sim.reliable.len();
+    }
+}
+
+pub(super) struct Link {
+    pub(super) one_way_ms: f64,
+    pub(super) loss_pct: u32,
+    pub(super) seed: u64,
+}
+
+pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
+    let mut sim = crate::display::send::with_pinned_sender_service(20.0, || {
+        DisplaySim::new(session.cols, session.rows)
+    });
+    let mut viewers = SimViewers::attach(&mut sim, session.cols, session.rows);
+    let peer = sim_peer_id(0);
+    sim.set_downlink_delay_ms(link.one_way_ms);
+    viewers.viewer(&peer).set_ack_delay_ms(link.one_way_ms);
+    sim.set_loss(link.loss_pct, link.seed);
+    SEALED.set((0.0, 0.0));
+
+    const TICK_MS: f64 = crate::session::policy::SessionPolicy::HEARTBEAT_TICK_MS as f64;
+    const PING_MS: f64 = crate::session::policy::SessionPolicy::PATH_HEARTBEAT_INTERVAL_MS;
+    let last_ms = session.output.last().map_or(0.0, |write| write.0)
+        .max(session.keys.last().map_or(0.0, |key| key.0));
+    for (at_ms, bytes) in &session.output {
+        sim.schedule_pty_write(*at_ms, bytes.clone());
+    }
+    // An empty write wakes the loop: the heartbeat tick, and each key's own instant.
+    let mut wakes = Vec::new();
+    let mut beat_ms = TICK_MS;
+    while beat_ms <= last_ms + 2.0 * TICK_MS {
+        wakes.push(beat_ms);
+        beat_ms += TICK_MS;
+    }
+    for (index, (at_ms, bytes)) in session.keys.iter().enumerate() {
+        sim.schedule_daemon_input(*at_ms, &peer, index as u32 + 1, bytes.clone());
+    }
+    for at_ms in wakes {
+        sim.schedule_pty_write(at_ms, Vec::new());
+    }
+
+    let mut cost = Cost::default();
+    let mut meter = Meter::default();
+    let mut state = Vec::new();
+    daemon_state(&mut sim, &mut state);
+    let mut shown = Shown::new(&state);
+    let (mut next_beat_ms, mut next_ping_ms) = (TICK_MS, PING_MS);
+    let (mut last_reliable_ack_ms, mut acks_seen) = (f64::NEG_INFINITY, 0);
+    let mut unacked: Vec<(f64, usize)> = Vec::new();
+    let mut resyncs = 0;
+    let mut steps = 0usize;
+    loop {
+        let writes_before = sim.pending_pty_writes.len();
+        let empty = sim.pending_pty_writes.first().is_none_or(|write| write.bytes.is_empty());
+        let woke = sim.step().await;
+        let now_ms = sim.now_ms();
+        match woke {
+            Some(SimWake::Pty) if !empty && sim.pending_pty_writes.len() < writes_before => {
+                state.clear();
+                daemon_state(&mut sim, &mut state);
+                shown.wrote(now_ms, &state);
+            }
+            Some(SimWake::Input) => {
+                // The daemon answers a completed write with a datagram and its reliable twin.
+                cost.input_ack += CHANNEL_BYTE + SEAL + INPUT_ACK_FRAME_BYTES;
+                cost.input_ack += RECORD_LENGTH + SEAL + INPUT_ACK_FRAME_BYTES;
+                cost.input_ack_messages += 2;
+                // The browser sent every record it held unacknowledged by datagram, and this
+                // one by the reliable lane.
+                let sent_ms = now_ms - link.one_way_ms;
+                unacked.retain(|&(at_ms, _)| at_ms + 2.0 * link.one_way_ms > sent_ms);
+                let index = sim.peers[peer.as_str()].latest_input_seq as usize - 1;
+                unacked.push((sent_ms, session.keys[index].1.len()));
+                let run = |keys: &[(f64, usize)]| {
+                    let bytes: Vec<Vec<u8>> = keys.iter().map(|&(_, len)| vec![0; len]).collect();
+                    let entries: Vec<_> = bytes.iter().map(|key| (key.as_slice(), false)).collect();
+                    merkur_wire::protocol::encode_input_run(1, false, &entries).len()
+                };
+                cost.up_input += CHANNEL_BYTE + SEAL + run(&unacked);
+                cost.up_input += RECORD_LENGTH + SEAL + run(&unacked[unacked.len() - 1..]);
+                cost.up_messages += 2;
+            }
+            _ => {}
+        }
+        if now_ms >= next_beat_ms {
+            next_beat_ms += TICK_MS;
+            let state = sim.peers.get_mut(peer.as_str()).expect("the replay's peer");
+            state.paths.webtransport.record_authenticated_activity(now_ms);
+            sim.tick_heartbeat().await;
+        }
+        if now_ms >= next_ping_ms {
+            next_ping_ms += PING_MS;
+            // Each end pings: the browser's reliable ping gets a pong datagram and its twin,
+            // the daemon's ping datagram a reliable pong.
+            cost.heartbeat += 2 * CHANNEL_BYTE + 2 * SEAL + PONG + PING;
+            cost.heartbeat += RECORD_LENGTH + SEAL + PONG;
+            cost.heartbeat_messages += 3;
+            cost.up_heartbeat += 2 * RECORD_LENGTH + 2 * SEAL + PING + PONG;
+            cost.up_messages += 2;
+        }
+        meter.read(&sim, &mut cost);
+        viewers.pump(&sim);
+        let asked = viewers.answer_digests(&mut sim);
+        if asked > 0 {
+            resyncs += asked;
+            cost.up_resync += RECORD_LENGTH + SEAL + PROTO_HEADER_BYTES + 6 + 2 * asked;
+            cost.up_messages += 1;
+        }
+        viewers.acknowledge(&mut sim);
+        let acks = sim.acks_enqueued;
+        if acks != acks_seen {
+            cost.up_display_ack +=
+                (acks - acks_seen) * (CHANNEL_BYTE + SEAL + DISPLAY_ACK_PAYLOAD_BYTES);
+            cost.up_messages += acks - acks_seen;
+            acks_seen = acks;
+            if now_ms - last_reliable_ack_ms >= RELIABLE_ACK_MS {
+                last_reliable_ack_ms = now_ms;
+                cost.up_display_ack +=
+                    RECORD_LENGTH + SEAL + PROTO_HEADER_BYTES + DISPLAY_ACK_PAYLOAD_BYTES;
+                cost.up_messages += 1;
+            }
+        }
+        if matches!(woke, Some(SimWake::Delivery | SimWake::Pty)) {
+            viewers.viewer(&peer).visible_state(session.rows, &mut state);
+            shown.viewed(now_ms, &state);
+        }
+        if woke.is_none() {
+            if sim.has_pending_acks() || sim.has_pending_deliveries() {
+                continue;
+            }
+            break;
+        }
+        steps += 1;
+        assert!(steps < 20_000_000, "{} did not park", session.name);
+    }
+    let mut daemon = Vec::new();
+    sim.terminal_row_hashes(&mut daemon);
+    let diverged_rows = viewers.diverged_rows(&peer, &daemon).len();
+    let viewer = viewers.viewer(&peer);
+    (cost.header, cost.content) = SEALED.take();
+    let outcome = Outcome {
+        cost,
+        frames_applied: viewer.applied_frames,
+        dropped: sim.dropped_count(),
+        refused: viewer.references_unresolved + viewer.rejected,
+        diverged_rows,
+        resyncs,
+        writes: shown.written_at.len() - 1,
+        unshown: shown.written_at.len() - shown.next,
+        latencies: shown.latencies,
+    };
+    sim.terminal.shutdown_graphics().await;
+    outcome
+}
+
+pub(super) fn percentile(sorted: &[f64], q: f64) -> f64 {
+    if sorted.is_empty() {
+        return 0.0;
+    }
+    sorted[((sorted.len() as f64 * q).ceil() as usize).clamp(1, sorted.len()) - 1]
+}
+
+fn numbers(name: &str, default: &str) -> Vec<u64> {
+    std::env::var(name)
+        .unwrap_or_else(|_| default.into())
+        .split(',')
+        .map(|value| value.trim().parse().unwrap())
+        .collect()
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "replays the recordings SMALL_DIR names"]
+async fn small_updates_replay() {
+    let arm = std::env::var("MERKUR_SMALL_ARM").unwrap_or_else(|_| "today".into());
+    let delays = numbers("SMALL_RTT", "74");
+    let losses = numbers("SMALL_LOSS", "0");
+    let seeds = numbers("SMALL_SEEDS", "1");
+    let mut report = String::new();
+    for session in sessions() {
+        for &rtt in &delays {
+            for &loss in &losses {
+                for &seed in if loss == 0 { &seeds[..1] } else { &seeds[..] } {
+                    let link = Link {
+                        one_way_ms: rtt as f64 / 2.0,
+                        loss_pct: loss as u32,
+                        seed: seed.wrapping_mul(0x9e37_79b9_7f4a_7c15),
+                    };
+                    let mut outcome = replay(&session, &link).await;
+                    outcome.latencies.sort_by(f64::total_cmp);
+                    let (cost, late) = (&outcome.cost, &outcome.latencies);
+                    write!(
+                        report,
+                        r#"{{"arm":"{arm}","name":"{}","rtt":{rtt},"loss":{loss},"seed":{seed},"down":{},"#,
+                        session.name,
+                        cost.down()
+                    )
+                    .unwrap();
+                    write!(
+                        report,
+                        r#""counter":{},"tag":{},"header":{:.1},"content":{:.1},"fec":{},"reliable_display":{},"digest":{},"input_ack":{},"heartbeat":{},"#,
+                        cost.counter, cost.tag, cost.header, cost.content, cost.fec,
+                        cost.reliable_display, cost.digest, cost.input_ack, cost.heartbeat
+                    )
+                    .unwrap();
+                    write!(
+                        report,
+                        r#""datagrams":{},"fec_datagrams":{},"digests":{},"messages":{},"#,
+                        cost.display_datagrams, cost.fec_datagrams, cost.digests, cost.messages()
+                    )
+                    .unwrap();
+                    write!(
+                        report,
+                        r#""up":{},"up_ack":{},"up_resync":{},"up_input":{},"up_messages":{},"#,
+                        cost.up_display_ack + cost.up_resync + cost.up_input + cost.up_heartbeat,
+                        cost.up_display_ack, cost.up_resync, cost.up_input, cost.up_messages
+                    )
+                    .unwrap();
+                    writeln!(
+                        report,
+                        r#""keys":{},"writes":{},"frames":{},"dropped":{},"refused":{},"resyncs":{},"diverged":{},"unshown":{},"p50":{:.2},"p95":{:.2},"p99":{:.2},"max":{:.2},"mean":{:.3}}}"#,
+                        session.keys.len(), outcome.writes, outcome.frames_applied, outcome.dropped,
+                        outcome.refused, outcome.resyncs, outcome.diverged_rows, outcome.unshown,
+                        percentile(late, 0.5), percentile(late, 0.95), percentile(late, 0.99),
+                        percentile(late, 1.0),
+                        late.iter().sum::<f64>() / late.len().max(1) as f64,
+                    )
+                    .unwrap();
+                }
+            }
+        }
+    }
+    match std::env::var("SMALL_OUT") {
+        Ok(path) => std::fs::write(path, report).expect("write the report"),
+        Err(_) => println!("{report}"),
+    }
+}

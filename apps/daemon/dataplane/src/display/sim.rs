@@ -88,6 +88,12 @@ use crate::pty::TerminalState;
 /// reproducible; this is the one DisplaySim censuses have pinned.
 const SIM_SENDER_SERVICE_US: f64 = 20.0;
 
+/// A cursor as one word, for comparing a viewer's visible state with the daemon's.
+#[cfg(test)]
+pub(crate) fn cursor_word(col: u16, row: u16, visible: u8) -> u64 {
+    if visible == 0 { 0 } else { 1 | u64::from(col) << 8 | u64::from(row) << 32 }
+}
+
 /// Peer identity of the first simulated viewer.
 ///
 /// Zero-padded because `take_display_peer_batch` round-robins peers in string
@@ -286,6 +292,8 @@ pub(crate) struct DisplaySim {
     /// second random stream to the simulator.
     ack_drop_budget: usize,
     dropped_acks: usize,
+    /// Applied-window acknowledgements viewers have sent, lost ones included.
+    acks_enqueued: usize,
     /// Whether more PTY output is queued behind the batch just applied. The
     /// harness applies synchronously, so this is false unless a test models a
     /// sustained producer.
@@ -515,6 +523,7 @@ impl DisplaySim {
             pending_daemon_inputs: Vec::new(),
             ack_drop_budget: 0,
             dropped_acks: 0,
+            acks_enqueued: 0,
             pty_output_pending: false,
             browsers,
             clock_step_ms: 0.0,
@@ -781,6 +790,7 @@ impl DisplaySim {
             delay_ms > 0.0 && delay_ms.is_finite(),
             "an acknowledgement takes time to come back"
         );
+        self.acks_enqueued += 1;
         if self.ack_drop_budget > 0 {
             self.ack_drop_budget -= 1;
             self.dropped_acks += 1;
@@ -921,6 +931,30 @@ impl DisplaySim {
                 input_seq,
                 input_bytes,
                 echo_bytes,
+            },
+        );
+    }
+
+    /// Schedule a key's arrival at the daemon, with no echo of its own.
+    pub(crate) fn schedule_daemon_input(
+        &mut self,
+        delay_ms: f64,
+        peer_id: &str,
+        input_seq: u32,
+        input_bytes: Vec<u8>,
+    ) {
+        let release_at_ms = self.now_ms + delay_ms;
+        let at = self
+            .pending_daemon_inputs
+            .partition_point(|input| input.release_at_ms <= release_at_ms);
+        self.pending_daemon_inputs.insert(
+            at,
+            PendingDaemonInput {
+                release_at_ms,
+                peer_id: peer_id.to_owned(),
+                input_seq,
+                input_bytes,
+                echo_bytes: Vec::new(),
             },
         );
     }
@@ -2228,13 +2262,16 @@ impl DisplaySim {
             let input = self.pending_daemon_inputs.remove(0);
             self.now_ms = self.now_ms.max(input.release_at_ms);
             self.write_input(&input.peer_id, input.input_seq, &input.input_bytes, true);
-            self.enqueue_pty_write(
-                0.0,
-                PendingPtyWrite {
-                    release_at_ms: 0.0,
-                    bytes: input.echo_bytes,
-                },
-            );
+            // A recorded session's output is scheduled on its own.
+            if !input.echo_bytes.is_empty() {
+                self.enqueue_pty_write(
+                    0.0,
+                    PendingPtyWrite {
+                        release_at_ms: 0.0,
+                        bytes: input.echo_bytes,
+                    },
+                );
+            }
             return Some(SimWake::Input);
         }
         if pty_at_ms.is_some_and(|at_ms| at_ms <= next_at_ms) {
@@ -2251,6 +2288,10 @@ impl DisplaySim {
         None
     }
 }
+
+#[cfg(test)]
+#[path = "small_updates.rs"]
+pub(crate) mod small_updates;
 
 #[cfg(test)]
 mod tests {
