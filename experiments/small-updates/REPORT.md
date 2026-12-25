@@ -209,7 +209,7 @@ CPU to seal and to open one small frame, including the header coding, over the l
 
 ## 6. Correctness
 
-- **3,060 runs**: 30 recordings, 6 arms, 0% at 74 and 10 ms, and 1, 3 and 5% with five seeds. The final grid equalled the daemon's in every run, with no refused frame, no resync and no update left unshown. So there are no refusals under loss to explain.
+- I made **3,060 runs**: 30 recordings, 6 arms, 0% at 74 and 10 ms, and 1, 3 and 5% with five seeds. The final grid equalled the daemon's in every run, with no refused frame, no resync and no update left unshown. So there are no refusals under loss to explain.
 - **Injected damage** (a viewer row changed behind the stream, 0, 3 and 10% loss, three seeds). In each recording the final design finds it no later than today:
 
 | recording | found, median / worst, today | final |
@@ -277,12 +277,12 @@ CPU to seal and to open one small frame, including the header coding, over the l
 
 ## 9. What failed or was dropped
 
-- **An echo named by its key** (idea 2 as proposed): dropped. Even if it removed every character symbol for free, it would save 168 bytes of bash's 16,560 display bytes (1.0%), 310 of Cyrillic's 11,495 (2.7%) and 226 of the fast typist's 21,033 (1.1%). It would need input history on both ends and a second form for other viewers. Style runs, backspace, spinners, counters and cursor moves are covered by the row form or the header.
-- **A presence bitmap for the header**: rejected, because one bitmap byte is 8 bits before any value, and the whole header takes 4.5 to 6.6 on bash, Cyrillic, password and spinner recordings.
-- **The per-row check with fewer rows, or only its own record**: riding in a datagram beats the record form, 2,812 bytes of records against 9,039 for idea 3 alone.
-- **Joining the "input arrived" frame with the echo**: needs a clock.
-- **No ping per key, using the ACK as the proof**: not done. It would lose the per-key round-trip sample of each path and change when a carrier is given up, which this replay cannot show to be safe.
-- **Two of my own measurements were wrong and were redone**: one counted heartbeats at the wrong rate, and a later one missed the pongs per key in every arm. The tables come from the full rerun.
+- **An echo named by its key** (idea 2 as proposed) was dropped. Even if it removed every character symbol for free, it would save 168 bytes of bash's 16,560 display bytes (1.0%), 310 of Cyrillic's 11,495 (2.7%) and 226 of the fast typist's 21,033 (1.1%). It would need input history on both ends and a second form for other viewers. Style runs, backspace, spinners, counters and cursor moves are covered by the row form or the header.
+- **A presence bitmap for the header** was rejected, because one bitmap byte is 8 bits before any value, and the whole header takes 4.5 to 6.6 on bash, Cyrillic, password and spinner recordings.
+- **A check that only ever takes its own record** lost to one that rides in a datagram, 2,812 bytes of records in `1+3` against 9,039 in `3`, where riding is not possible.
+- **Joining the "input arrived" frame with the echo** needs a clock.
+- **Sending no ping per key, with the ACK as the proof,** was not done. It would lose the per-key round-trip sample of each path and change when a carrier is given up, which this replay cannot show to be safe.
+- **Two of my own measurements were wrong and were redone.** One counted heartbeats at the wrong rate, and a later one missed the pongs per key in every arm. The tables come from the full rerun.
 
 **A mismatch between docs and code.** `docs/transport.md` says a key's probe rides inside its `input_run`, and that the pong's reliable copy is left out when an input ACK follows. The client passes `None` for that probe (`packages/merkur-client/src/session.rs`) and sends a separate ping, so the daemon always answers twice. That answer is now 42% of the final design's bytes, the largest item left.
 
