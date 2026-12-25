@@ -357,7 +357,11 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
     SEALED.set((0.0, 0.0));
 
     const TICK_MS: f64 = crate::session::policy::SessionPolicy::HEARTBEAT_TICK_MS as f64;
-    const PING_MS: f64 = crate::session::policy::SessionPolicy::PATH_HEARTBEAT_INTERVAL_MS;
+    // The daemon looks at its own ping's interval on its tick, so it pings on the first tick
+    // past it. The browser's is `merkur_client::session::HEARTBEAT_INTERVAL_MS`.
+    const DAEMON_PING_MS: f64 = 3.0 * TICK_MS;
+    const { assert!(crate::session::policy::SessionPolicy::PATH_HEARTBEAT_INTERVAL_MS == 5_000.0 && TICK_MS == 2_000.0) };
+    const BROWSER_PING_MS: f64 = 2_000.0;
     let last_ms = session.output.last().map_or(0.0, |write| write.0)
         .max(session.keys.last().map_or(0.0, |key| key.0));
     for (at_ms, bytes) in &session.output {
@@ -394,7 +398,7 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
     let mut state = Vec::new();
     daemon_state(&mut sim, &mut state);
     let mut shown = Shown::new(&state);
-    let (mut next_beat_ms, mut next_ping_ms) = (TICK_MS, PING_MS);
+    let (mut next_beat_ms, mut next_ping_ms, mut next_browser_ping_ms) = (TICK_MS, DAEMON_PING_MS, BROWSER_PING_MS);
     let (mut last_reliable_ack_ms, mut acks_seen) = (f64::NEG_INFINITY, 0);
     let mut unacked: Vec<(f64, usize)> = Vec::new();
     let mut input_acks = InputAcks::default();
@@ -440,14 +444,21 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
             sim.tick_heartbeat().await;
         }
         if now_ms >= next_ping_ms {
-            next_ping_ms += PING_MS;
-            // Each end pings: the browser's reliable ping gets a pong datagram and its twin,
-            // the daemon's ping datagram a reliable pong.
-            cost.heartbeat += 2 * CHANNEL_BYTE + 2 * SEAL + PONG + PING;
+            next_ping_ms += DAEMON_PING_MS;
+            // The daemon's ping datagram gets a reliable pong.
+            cost.heartbeat += CHANNEL_BYTE + SEAL + PING;
+            cost.heartbeat_messages += 1;
+            cost.up_heartbeat += RECORD_LENGTH + SEAL + PONG;
+            cost.up_messages += 1;
+        }
+        if now_ms >= next_browser_ping_ms {
+            next_browser_ping_ms += BROWSER_PING_MS;
+            // The browser's reliable ping gets a pong datagram and its reliable twin.
+            cost.heartbeat += CHANNEL_BYTE + SEAL + PONG;
             cost.heartbeat += RECORD_LENGTH + SEAL + PONG;
-            cost.heartbeat_messages += 3;
-            cost.up_heartbeat += 2 * RECORD_LENGTH + 2 * SEAL + PING + PONG;
-            cost.up_messages += 2;
+            cost.heartbeat_messages += 2;
+            cost.up_heartbeat += RECORD_LENGTH + SEAL + PING;
+            cost.up_messages += 1;
         }
         meter.read(&sim, &mut cost);
         viewers.pump(&sim);
