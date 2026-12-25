@@ -4,23 +4,12 @@
  */
 import { spawn } from 'node:child_process';
 import path from 'node:path';
-import { bazelTool } from '../../../scripts/bazel-tool';
 import { E2E_OPAQUE_PUBLIC_KEY } from '../../../scripts/e2e-opaque-pin';
-import { test as daemonTest, expect } from './daemon-process';
+import { nativeProgram } from '../../../scripts/native-artifacts';
+import { expect, test } from './daemon-process';
 import { finishClientFixture, type LinkedMachine } from './headless-client';
 
 const PROJECT_ROOT = path.resolve(__dirname, '..', '..', '..');
-
-/** The daemon test with the driver, built outside the live deadline; Bazel's cache makes an unchanged one free. */
-export const test = daemonTest.extend<{ interactiveClientBinary: string }>({
-  interactiveClientBinary: [
-    // biome-ignore lint/correctness/noEmptyPattern: Playwright requires destructured fixture dependencies.
-    async ({}, use) => {
-      await use(bazelTool('interactive_live', '//apps/tui:interactive_live', PROJECT_ROOT));
-    },
-    { timeout: 600_000 },
-  ],
-});
 
 /**
  * Runs the driver's ignored test `name` with `program` as the client under test, signed in to
@@ -28,7 +17,6 @@ export const test = daemonTest.extend<{ interactiveClientBinary: string }>({
  * The output is attached as `logName` to a failing test.
  */
 export async function runInteractiveDriver(options: {
-  readonly driver: string;
   readonly name: string;
   readonly program: string;
   readonly machine: LinkedMachine;
@@ -36,7 +24,8 @@ export async function runInteractiveDriver(options: {
   readonly logName: string;
 }): Promise<string> {
   const { machine } = options;
-  const child = spawn(options.driver, ['--ignored', '--exact', options.name, '--nocapture'], {
+  const driver = nativeProgram(PROJECT_ROOT, 'interactive_live');
+  const child = spawn(driver, ['--ignored', '--exact', options.name, '--nocapture'], {
     cwd: PROJECT_ROOT,
     env: {
       ...process.env,
@@ -64,4 +53,4 @@ export async function runInteractiveDriver(options: {
   }
 }
 
-export { expect };
+export { expect, test };

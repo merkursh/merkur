@@ -1011,10 +1011,10 @@ feature. Ordinary release builds omit that feature.
 
 | Command | Process boundary |
 | --- | --- |
-| `bun run build:web` | Resolve the local public pin, build the WASM packages, then run Vite with public inputs only. |
+| `bun run build:web` | Resolve the local public pin, build the WASM packages, run Vite with public inputs only, then install the voice models beside the result. |
 | `bun run build:server` | Compile the Bun server executable. |
 | `bun run build:daemon` | Build this platform's release archive through Bazel: the CLI, the profile-guided dataplane, the image worker and the terminal client. |
-| `bun run build:native` | Build, in the release profile, and install the dataplane, isolated image worker and terminal client into apps/daemon/dist, and the edge and the harnesses' network peers into apps/edge/dist. |
+| `bun run build:native` | Build, in the release profile, and install the dataplane, isolated image worker and terminal client into apps/daemon/dist, the edge and the harnesses' network peers into apps/edge/dist, keyd into apps/keyd/dist, and the terminal client's live driver into apps/tui/dist. |
 | `bun run build:wasm` | Build the terminal, browser E2E and graphics asset WASM packages through Bazel and copy them into the source tree. |
 
 The tag-triggered CI release workflow builds daemon tarballs for macOS arm64, macOS x64,

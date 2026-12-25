@@ -29,7 +29,7 @@ Cold, or after a broad Rust change, the builds grow by an order of magnitude.
 | `bazel test //apps/daemon/dataplane:unit --test_arg=<filter>` | one filtered dataplane run, the `real_helper` modules included when the filter selects them: the test target builds the sandboxed image helper and hands its path over | seconds warm |
 | `rust:test` | `bazel test` over every Rust target: each crate's unit, integration and doc tests, the dataplane's `real_helper` modules, and `term-wasm` again in the release profile | seconds when nothing changed |
 | `test:graphics:long` | 64-seed convergence, both drivers, seeds across cores | ~20 s |
-| `build:native` | `bazel run //tools/bazel/native:sync`, reading CI's remote cache, in the release profile whatever the command line's configuration: the dataplane, image worker and terminal client into apps/daemon/dist, the edge, delay proxy and bulk competitor into apps/edge/dist | seconds when nothing changed |
+| `build:native` | `bazel run //tools/bazel/native:sync`, reading CI's remote cache, in the release profile whatever the command line's configuration: the dataplane, image worker and terminal client into apps/daemon/dist, the edge, delay proxy and bulk competitor into apps/edge/dist, keyd into apps/keyd/dist, the terminal client's live driver into apps/tui/dist | seconds when nothing changed |
 | `build:web` `build:server` `build:daemon` `build:wasm` | artifacts | — |
 | `bench:reconnect` | carrier-recovery latency per failure scenario, in process | ~3.5 min |
 | `--cwd apps/server telemetry:smoke` | server telemetry wire contract | — |

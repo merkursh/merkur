@@ -1,5 +1,5 @@
 load("@bazel_skylib//rules:common_settings.bzl", "string_flag")
-load(":defs.bzl", "bun_compile", "daemon_archive", "directory_archive", "identity_env", "native_profile", "release_binary")
+load(":defs.bzl", "brotli_twins", "bun_compile", "daemon_archive", "directory_archive", "identity_env", "native_profile", "release_binary")
 load("//tools/bazel:files.bzl", "package_files")
 load("//tools/bazel:sync.bzl", "checkout_sync")
 load("//tools/bazel/bun:bun.bzl", "repo_checkout")
@@ -137,19 +137,29 @@ daemon_archive(
     tags = _RELEASE,
 )
 
+# Voice input's pinned models (`MODULE.bazel`), which the server serves at `/models/`, and their
+# `.br` twins: an action for each model, so it runs again only when that model moves. Compressing
+# all four takes over half an hour, and the deployment below is built for every commit.
+_VOICE_MODELS = [
+    "@voice_model_large//file",
+    "@voice_model_medium//file",
+    "@voice_model_small//file",
+    "@voice_vad_model//file",
+]
+
+brotli_twins(
+    name = "voice_model_twins",
+    srcs = _VOICE_MODELS,
+    tags = _RELEASE,
+)
+
 # The unsigned deployment the release signs and the app host runs, for Linux x64, the
 # server's platform: `server/server`, `migrations/`, the backup tool in `tools/` and the
 # precompressed `web/`.
 bun_compile(
     name = "deployment_files",
     entry = "//scripts:build-deployment.ts",
-    directories = {
-        # Voice input's pinned models, which the web build verifies and serves at `/models/`.
-        "@voice_model_large//file": "MERKUR_VOICE_MODEL_DIR",
-        "@voice_model_medium//file": "MERKUR_VOICE_MODEL_DIR",
-        "@voice_model_small//file": "MERKUR_VOICE_MODEL_DIR",
-        "@voice_vad_model//file": "MERKUR_VOICE_MODEL_DIR",
-    },
+    directories = {model: "MERKUR_VOICE_MODEL_DIR" for model in _VOICE_MODELS + [":voice_model_twins"]},
     directory = True,
     out = "deployment",
     settings = {

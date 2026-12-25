@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import path from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import { NATIVE_PROGRAMS_SYNCED_ENV, syncNativeArtifacts } from '../../scripts/native-artifacts';
+import { syncNativeArtifacts } from '../../scripts/native-artifacts';
 
 const PROJECT_ROOT = path.resolve(__dirname, '..', '..');
 
@@ -28,9 +28,9 @@ export default async function globalSetup(): Promise<void> {
   }
   // The daemon runs the dataplane and image worker in `apps/daemon/dist`. A harness syncs them
   // once for all its phases; a suite Playwright starts itself syncs here, where an unchanged
-  // sync is Bazel's no-op and leaves every installed program untouched.
-  if (process.env[NATIVE_PROGRAMS_SYNCED_ENV] === undefined)
-    await syncNativeArtifacts(PROJECT_ROOT);
+  // sync is Bazel's no-op and leaves every installed program untouched, and a CI job has them
+  // from the run's artifact.
+  await syncNativeArtifacts(PROJECT_ROOT);
 }
 
 /** Each Playwright phase starts fresh Redis; the long-lived edge must register in it. */

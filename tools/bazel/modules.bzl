@@ -7026,6 +7026,7 @@ MODULES = {
             "//apps/web:node_modules/vite",
             "//packages/quicksilver:src/vite.ts.module",
             "//packages/shared:src/build-identity.ts.module",
+            "//packages/whisper-wasm:src/model-files.ts.module",
             "//packages/whisper-wasm:src/model.ts.module",
             ":package.json.module",
             ":tsconfig.json.module",
@@ -8284,6 +8285,11 @@ MODULES = {
             "//:tsconfig.json.module",
             ":package.json.module",
         ],
+        "src/model-files.ts": [
+            "//:tsconfig.json.module",
+            ":package.json.module",
+            ":src/model.ts.module",
+        ],
         "src/model.ts": [
             "//:tsconfig.json.module",
             ":package.json.module",
@@ -8840,6 +8846,10 @@ MODULES = {
             ":perf/harness.ts.module",
             ":tsconfig.json.module",
         ],
+        "brotli.ts": [
+            "//:package.json.module",
+            ":tsconfig.json.module",
+        ],
         "build-deployment.test.ts": [
             "//:package.json.module",
             ":build-deployment.ts.module",
@@ -8850,6 +8860,9 @@ MODULES = {
             "//:package.json.module",
             "//packages/shared:src/e2e-wasm-bun.ts.module",
             "//packages/shared:src/release-signature.ts.module",
+            "//packages/whisper-wasm:src/model-files.ts.module",
+            "//packages/whisper-wasm:src/model.ts.module",
+            ":brotli.ts.module",
             ":output-argument.ts.module",
             ":tsconfig.json.module",
         ],
@@ -12907,6 +12920,7 @@ TYPE_INPUTS = {
         ],
         "scripts/tsconfig.json": [
             "package.json",
+            "src/model-files.ts",
             "src/model.ts",
         ],
     },
@@ -13056,6 +13070,7 @@ TYPE_INPUTS = {
             "bench-webtransport-frame-parser.test.ts",
             "bench-webtransport-frame-parser.ts",
             "bench-worker-apply.ts",
+            "brotli.ts",
             "build-deployment.test.ts",
             "build-deployment.ts",
             "build-keyboard-language-model.ts",

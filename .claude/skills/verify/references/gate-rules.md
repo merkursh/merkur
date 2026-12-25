@@ -47,6 +47,7 @@ The edge harness syncs the native programs once (`scripts/native-artifacts.ts`),
 one's SHA-256 in its result, gives its Playwright phases the same bytes, and fails the run if
 any changed before it ended; a suite Playwright starts itself syncs in its global setup, and
 `MERKUR_TPM_SIM_ADDR` builds the TPM simulator transport. CI builds the programs and the
-WebAssembly packages once into the remote cache, and each browser job's sync is a cache hit.
+WebAssembly packages once, and each browser job installs that build and sets
+`PW_E2E_NATIVE_PROGRAMS_SYNCED`, under which no harness syncs.
 Required functional transport coverage is partitioned across runners at test level, with one
 worker per runner. CI's jobs are described in `docs/ci.md`.

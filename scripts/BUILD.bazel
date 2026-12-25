@@ -8,6 +8,7 @@ package_files()
 
 # The release builds' scripts (`//tools/bazel/release`).
 exports_files([
+    "brotli.ts",
     "build-deployment.ts",
     "build-site-deployment.ts",
     "compile-daemon-cli.ts",

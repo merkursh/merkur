@@ -10,13 +10,11 @@ import { runInteractiveDriver, test } from './fixtures/interactive-client';
  * the agent stops starts its own.
  */
 test('forwards and commands reach the machine through the tunnel session', async ({
-  interactiveClientBinary,
   linkedDaemon,
   baseURL,
 }) => {
   test.setTimeout(180_000);
   const output = await runInteractiveDriver({
-    driver: interactiveClientBinary,
     name: 'authenticated_tunnel_forward',
     program: nativeProgram(path.resolve(__dirname, '..', '..'), 'merkur-tui'),
     machine: linkedDaemon,

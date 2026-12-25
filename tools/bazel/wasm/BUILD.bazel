@@ -62,7 +62,8 @@ alias(
     }),
 )
 
-# Voice input's pinned models, where the web build reads them (`apps/web/vite.config.ts`).
+# Voice input's pinned models, where the dev server and a local web build read them
+# (`packages/whisper-wasm/src/model-files.ts`).
 _MODELS = {
     "@voice_model_large//file": "packages/whisper-wasm/models",
     "@voice_model_medium//file": "packages/whisper-wasm/models",
@@ -70,22 +71,24 @@ _MODELS = {
     "@voice_vad_model//file": "packages/whisper-wasm/models",
 }
 
-# `bazel run //tools/bazel/wasm:sync` puts every package where the checkout imports it, and the
-# models.
+# Every package, where the checkout imports it.
+_PACKAGES = {
+    "//tools/bazel/wasm/e2e-wasm:pkg": "packages/e2e-wasm/pkg",
+    "//tools/bazel/wasm/graphics-codec-probe:pkg": "packages/graphics-codec-probe/pkg",
+    "//tools/bazel/wasm/graphics-wasm:pkg": "packages/graphics-wasm/pkg",
+    "//tools/bazel/wasm/term-wasm:pkg": "packages/term-wasm/pkg apps/web/src/term-wasm/pkg",
+    "//tools/bazel/wasm/whisper-wasm:pkg": "packages/whisper-wasm/pkg",
+}
+
+# `bazel run //tools/bazel/wasm:sync` installs the packages and the models.
 checkout_sync(
     name = "sync",
-    sources = _MODELS | {
-        "//tools/bazel/wasm/e2e-wasm:pkg": "packages/e2e-wasm/pkg",
-        "//tools/bazel/wasm/graphics-codec-probe:pkg": "packages/graphics-codec-probe/pkg",
-        "//tools/bazel/wasm/graphics-wasm:pkg": "packages/graphics-wasm/pkg",
-        "//tools/bazel/wasm/term-wasm:pkg": "packages/term-wasm/pkg apps/web/src/term-wasm/pkg",
-        "//tools/bazel/wasm/whisper-wasm:pkg": "packages/whisper-wasm/pkg",
-    },
+    sources = _MODELS | _PACKAGES,
 )
 
-# The models alone, which need no compiler: CI's browser jobs take the packages from the job that
-# built them (`.github/workflows/ci-artifacts.yml`).
+# The packages without the models' 920 MB, which CI's browser suites never load
+# (`.github/workflows/ci-artifacts.yml`).
 checkout_sync(
-    name = "models",
-    sources = _MODELS,
+    name = "packages",
+    sources = _PACKAGES,
 )

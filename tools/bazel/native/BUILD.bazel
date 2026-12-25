@@ -21,26 +21,29 @@ genrule(
 
 # The native programs a checkout runs, each in Cargo's release profile whatever the command
 # line's configuration, by the name it installs under, with where it installs: the daemon's
-# sidecars beside each other where the daemon looks for them, and the edge with the harnesses'
-# network peers.
+# sidecars beside each other where the daemon looks for them, the edge with the harnesses'
+# network peers, and the test that drives the terminal client in the live suites.
 _PROGRAMS = {
     "//apps/daemon/dataplane:merkur-dataplane": "apps/daemon/dist",
     "//apps/edge:bulk_competitor": "apps/edge/dist",
     "//apps/edge:delay_proxy": "apps/edge/dist",
     "//apps/edge:merkur-edge": "apps/edge/dist",
     "//apps/keyd:merkur-keyd": "apps/keyd/dist",
+    "//apps/tui:interactive_live": "apps/tui/dist",
     "//apps/tui:merkur-tui": "apps/daemon/dist",
     "//packages/merkur-image-worker:merkur-image-worker": "apps/daemon/dist",
 }
 
 [release_binary(
     name = program.rpartition(":")[2],
+    testonly = program == "//apps/tui:interactive_live",
     binary = program,
 ) for program in _PROGRAMS]
 
 # `bun run build:native`; the browser e2e suites and the harnesses run it before they start.
 checkout_sync(
     name = "sync",
+    testonly = True,
     executable = True,
     sources = {
         ":" + program.rpartition(":")[2]: destination

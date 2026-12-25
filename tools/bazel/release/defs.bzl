@@ -187,6 +187,31 @@ With an `entry`, the arguments follow `bun run <entry>`.""",
     },
 )
 
+def _brotli_twins_impl(ctx):
+    twins = []
+    for source in ctx.files.srcs:
+        twin = ctx.actions.declare_file("{}/{}.br".format(ctx.label.name, source.basename))
+        ctx.actions.run(
+            executable = ctx.file._bun,
+            arguments = [ctx.file._brotli.path, source.path, twin.path],
+            inputs = [source, ctx.file._brotli],
+            outputs = [twin],
+            mnemonic = "BrotliTwin",
+            progress_message = "Compressing " + source.basename,
+        )
+        twins.append(twin)
+    return [DefaultInfo(files = depset(twins))]
+
+brotli_twins = rule(
+    implementation = _brotli_twins_impl,
+    doc = "Each file's `.br` twin at the quality the deployment serves, one action a file.",
+    attrs = {
+        "srcs": attr.label_list(allow_files = True, mandatory = True),
+        "_brotli": attr.label(default = "//scripts:brotli.ts", allow_single_file = True),
+        "_bun": attr.label(default = "//tools/bazel/bun", allow_single_file = True, cfg = "exec"),
+    },
+)
+
 def _daemon_archive_impl(ctx):
     archive = ctx.actions.declare_file("merkur-daemon-%s.tar.gz" % ctx.attr.platform)
     entries = {name: target.files.to_list()[0] for target, name in ctx.attr.executables.items()}

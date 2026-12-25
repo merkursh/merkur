@@ -2,8 +2,7 @@
  * A native helper a script runs: the one its Bazel test declares on PATH by name, or, run from
  * the checkout, the one Bazel builds there in the release profile.
  *
- * Node APIs only: benchmarks bundled for Node and Playwright's fixtures resolve their helpers
- * through this module too.
+ * Node APIs only: benchmarks bundled for Node resolve their helpers through this module too.
  */
 
 import { execFileSync } from 'node:child_process';

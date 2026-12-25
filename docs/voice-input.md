@@ -245,12 +245,13 @@ why it runs only on the GPU, where the cost is the device's. ggml's WebGPU kerne
 pinned commit were checked natively on large-v3-turbo, through Dawn on Mesa's software Vulkan
 driver: it transcribed a technical request word for word as its CPU run did.
 
-The web build never downloads a model. It reads each from Bazel's pinned download (Building,
-below): the whisper package's untracked `models` directory, which `bun run build:wasm`
-installs for the dev server, the e2e harness and the NAT lab, or `MERKUR_VOICE_MODEL_DIR`, which the
-release build sets. It verifies each file's SHA-256 and emits it as `/models/<file>`; the dev
-server streams the same files. CI fetches the pins through its remote downloader. The server
-serves `/models/` immutable. The repository never holds the binaries.
+The web build holds no model, so the end-to-end suites and the NAT lab, which never dictate,
+need none. What serves the app installs each beside the build as `/models/<file>`
+(`packages/whisper-wasm/src/model-files.ts`), holding it to its SHA-256: the deployment from
+Bazel's pinned download (Building, below), and `bun run build:web` from the whisper package's
+untracked `models` directory, which `bun run build:wasm` fills and the dev server streams from. CI
+fetches the pins through its remote downloader. The server serves `/models/` immutable. The
+repository never holds the binaries.
 
 On the device, the first press with no models opens a sheet with the three sizes and what each
 downloads. Medium, the most accurate size every browser runs, is chosen until the user picks;
@@ -332,8 +333,10 @@ The models, each tier's recogniser and the speech gate, are `http_file` pins in
 `MODULE.bazel` (`voice_model_small`, `voice_model_medium`, `voice_model_large`,
 `voice_vad_model`), which `scripts/toolchain-pins.test.ts` holds equal to
 `packages/whisper-wasm/src/model.ts`. `//tools/bazel/wasm:sync` installs them
-in the whisper package's untracked `models` directory, and the deployment's web build reads them from Bazel directly
-(`MERKUR_VOICE_MODEL_DIR`, set by `bun_compile`'s `directories`). The release SBOM describes the
+in the whisper package's untracked `models` directory, and the deployment build reads them from
+Bazel directly (`MERKUR_VOICE_MODEL_DIR`, set by `bun_compile`'s `directories`), each beside the
+Brotli twin its own action makes (`//tools/bazel/release:voice_model_twins`), which runs again only
+when that model moves. The release SBOM describes the
 whisper modules by the same pins: whisper.cpp at its archive's commit and SHA-256, Dawn at
 its release tag and the package's SHA-256, and the Emscripten release `emsdk` names.
 

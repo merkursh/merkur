@@ -7,6 +7,7 @@ const BASE = {
   MERKUR_RELEASE: 'v1.2.3',
   MERKUR_RELEASE_MLDSA87_PUBLIC_KEY: Buffer.alloc(2_592, 1).toString('base64url'),
   VITE_MERKUR_OPAQUE_SERVER_PUBLIC_KEY: Buffer.alloc(32, 2).toString('base64url'),
+  MERKUR_VOICE_MODEL_DIR: '/models',
 };
 
 test('the box-host authority pin is absent, or a canonical 2,592-byte ML-DSA-87 key', () => {

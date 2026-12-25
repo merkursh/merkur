@@ -10,15 +10,18 @@
  * (`MERKUR_RELEASE_MLDSA87_PUBLIC_KEY`), the OPAQUE server key the web build pins
  * (`VITE_MERKUR_OPAQUE_SERVER_PUBLIC_KEY`) and, for a deployment with box hosts, the
  * box-host authority's ML-DSA-87 key it pins (`VITE_MERKUR_BOX_HOST_AUTHORITY_KEY`), which
- * certifies each host's link key; a build without that one creates no boxes.
+ * certifies each host's link key; a build without that one creates no boxes. The voice models
+ * and their `.br` twins come from `MERKUR_VOICE_MODEL_DIR`.
  */
 
 import '../packages/shared/src/e2e-wasm-bun';
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { brotliCompressSync, constants } from 'node:zlib';
+import { VOICE_MODELS, voiceModelPath } from '@merkur/whisper-wasm/model';
+import { installVoiceModels } from '@merkur/whisper-wasm/model-files';
 import { Schema } from 'effect';
 import { decodeReleasePublicKey } from '../packages/shared/src/release-signature';
+import { writeBrotliTwin } from './brotli';
 import { outputArgument } from './output-argument';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -30,6 +33,8 @@ interface DeploymentInputs {
   readonly opaquePin: string;
   /** Empty for a deployment with no box host. */
   readonly boxHostAuthorityPin: string;
+  /** Holds each voice model beside its `.br` twin. */
+  readonly voiceModels: string;
 }
 
 /** FIPS 204 ML-DSA-87 public key size. */
@@ -62,7 +67,9 @@ export function deploymentInputs(
     throw new Error(
       `VITE_MERKUR_BOX_HOST_AUTHORITY_KEY must be canonical base64url for ${BOX_HOST_AUTHORITY_KEY_BYTES} bytes`,
     );
-  return { commit, release, releasePublicKey, opaquePin, boxHostAuthorityPin };
+  const voiceModels = env.MERKUR_VOICE_MODEL_DIR ?? '';
+  if (voiceModels === '') throw new Error('MERKUR_VOICE_MODEL_DIR is required');
+  return { commit, release, releasePublicKey, opaquePin, boxHostAuthorityPin, voiceModels };
 }
 
 async function run(command: readonly string[], env: Record<string, string>): Promise<void> {
@@ -82,19 +89,10 @@ function files(directory: string): string[] {
     .map((entry) => path.join(entry.parentPath, entry.name));
 }
 
-/** `brotli --quality=11` beside every file: the server serves the `.br` twin. */
+/** A `.br` twin beside every file, which the server serves. */
 function precompress(directory: string): void {
   for (const file of files(directory)) {
-    if (file.endsWith('.br')) continue;
-    writeFileSync(
-      `${file}.br`,
-      brotliCompressSync(readFileSync(file), {
-        params: {
-          [constants.BROTLI_PARAM_QUALITY]: constants.BROTLI_MAX_QUALITY,
-          [constants.BROTLI_PARAM_LGWIN]: 24,
-        },
-      }),
-    );
+    if (!file.endsWith('.br')) writeBrotliTwin(file, `${file}.br`);
   }
 }
 
@@ -124,6 +122,13 @@ async function build(output: string, inputs: DeploymentInputs): Promise<void> {
     JSON.parse(readFileSync(path.join(web, 'merkur-build.json'), 'utf8')),
   );
   precompress(web);
+  installVoiceModels(inputs.voiceModels, web);
+  for (const model of VOICE_MODELS) {
+    copyFileSync(
+      path.join(inputs.voiceModels, `${model.file}.br`),
+      path.join(web, `${voiceModelPath(model)}.br`),
+    );
+  }
   // `bun build` inlines `process.env.NODE_ENV` while bundling, as "development" unless the
   // build says otherwise, so the executable never reads the deployment's runtime variable:
   // production HSTS, `upgrade-insecure-requests` and the loopback-origin cookie relaxation

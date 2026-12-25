@@ -1,6 +1,7 @@
 import '../packages/shared/src/e2e-wasm-bun';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { installVoiceModels } from '@merkur/whisper-wasm/model-files';
 import { ConfigProvider, Effect, Redacted } from 'effect';
 import { EnvironmentError, resolveEnvironment } from '../packages/config/src/environment';
 import { serverEnvironment } from '../packages/config/src/server-environment';
@@ -69,4 +70,12 @@ const outcome = await Effect.runPromise(Effect.result(build));
 if (outcome._tag === 'Failure') {
   process.stderr.write(`${outcome.failure.message}\n`);
   process.exitCode = 1;
-} else process.exitCode = outcome.success;
+} else {
+  process.exitCode = outcome.success;
+  if (outcome.success === 0) {
+    installVoiceModels(
+      path.join(root, 'packages/whisper-wasm/models'),
+      path.join(root, 'apps/web/dist'),
+    );
+  }
+}

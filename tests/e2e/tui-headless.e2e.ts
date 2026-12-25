@@ -242,7 +242,6 @@ test('the headless client plays an animation on the daemon clock', async ({
 /** The real executable runs in a controlling PTY; alacritty interprets its
  * ANSI output independently and verifies flood, resize, chrome and cleanup. */
 test('the interactive client signs in, follows output and resizes its machine', async ({
-  interactiveClientBinary,
   linkedDaemon,
   baseURL,
 }) => {
@@ -255,7 +254,6 @@ test('the interactive client signs in, follows output and resizes its machine', 
     baseline === undefined ? [current] : [baseline, current, baseline, current, baseline, current];
   for (const binary of binaries) {
     const output = await runInteractiveDriver({
-      driver: interactiveClientBinary,
       name: 'authenticated_interactive_session',
       program: binary,
       machine: linkedDaemon,

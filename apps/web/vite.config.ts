@@ -1,16 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { createReadStream, existsSync, readdirSync, readFileSync } from 'node:fs';
+import { createReadStream, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { inlineStylesheet, quicksilverFonts } from '@merkur/quicksilver/vite';
 import solid from '@solidjs/vite-plugin';
 import UnoCSS from 'unocss/vite';
 import { defineConfig, type Plugin } from 'vite';
 import { encodeBuildMarker } from '../../packages/shared/src/build-identity';
-import {
-  VOICE_MODELS,
-  type VoiceModel,
-  voiceModelPath,
-} from '../../packages/whisper-wasm/src/model';
+import { VOICE_MODELS, voiceModelPath } from '../../packages/whisper-wasm/src/model';
+import { verifiedVoiceModel } from '../../packages/whisper-wasm/src/model-files';
 
 const APP_BUILD_ID = process.env.MERKUR_BUILD_ID ?? randomUUID();
 
@@ -90,29 +87,6 @@ function legalPageRoutes(): Plugin {
 }
 
 /**
- * The voice models, served by the app at `voiceModelPath` and never by a third
- * party: the browser's download is same-origin and verified against the same
- * digests. The build reads each from Bazel's `http_file` pin, which
- * `bun run build:wasm` installs in `packages/whisper-wasm/models` and the
- * release build hands over as `MERKUR_VOICE_MODEL_DIR`. It checks the SHA-256
- * every time and emits the file under `models/` (outside the service-worker
- * shell); the dev server streams it. Nothing here downloads.
- */
-function verifiedVoiceModel(model: VoiceModel): string {
-  const directory =
-    process.env.MERKUR_VOICE_MODEL_DIR ?? resolve(__dirname, '../../packages/whisper-wasm/models');
-  const target = join(directory, model.file);
-  if (!existsSync(target)) {
-    throw new Error(`voice model ${model.file} is not in ${directory}: run bun run build:wasm`);
-  }
-  const digest = createHash('sha256').update(readFileSync(target)).digest('hex');
-  if (digest !== model.sha256) {
-    throw new Error(`voice model digest mismatch: got ${digest}, pinned ${model.sha256}`);
-  }
-  return target;
-}
-
-/**
  * The voice realm's `connect-src 'none'` in development, as the server sends it
  * in production (`assetContentSecurityPolicies`): the voice worker's and the
  * whisper module's script responses, so a connection from them fails in dev
@@ -139,10 +113,17 @@ function voiceRealmPolicy(): Plugin {
   };
 }
 
+/**
+ * The voice models in development, streamed from the whisper package's `models` directory at the
+ * paths the server has them. A build holds none: what serves the web app installs them beside it
+ * (`installVoiceModels`), so a build nothing dictates into, the end-to-end suites', needs no model.
+ */
 function voiceModel(): Plugin {
+  const directory = resolve(__dirname, '../../packages/whisper-wasm/models');
   const byPath = new Map(VOICE_MODELS.map((model) => [voiceModelPath(model), model]));
   return {
     name: 'merkur-voice-model',
+    apply: 'serve',
     configureServer(server) {
       server.middlewares.use((request, response, next) => {
         const model = byPath.get(request.url?.split('?')[0] ?? '');
@@ -152,7 +133,7 @@ function voiceModel(): Plugin {
         }
         let file: string;
         try {
-          file = verifiedVoiceModel(model);
+          file = verifiedVoiceModel(directory, model);
         } catch (error) {
           next(error);
           return;
@@ -169,16 +150,6 @@ function voiceModel(): Plugin {
         response.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
         createReadStream(file, { start: from }).pipe(response);
       });
-    },
-    // Worker bundles take `worker.plugins`, not these, so this emits once.
-    generateBundle() {
-      for (const model of VOICE_MODELS) {
-        this.emitFile({
-          type: 'asset',
-          fileName: voiceModelPath(model).slice(1),
-          source: readFileSync(verifiedVoiceModel(model)),
-        });
-      }
     },
   };
 }
@@ -201,8 +172,6 @@ function swPrecacheManifest(): Plugin {
         if (fileName.startsWith('fonts/') && !fileName.endsWith('.woff2')) continue;
         // The legal pages' script, like the pages, bypasses the worker.
         if (fileName.startsWith('legal/')) continue;
-        // The voice models are downloaded on request into OPFS, their only cache.
-        if (fileName.startsWith('models/')) continue;
         shell.add(`/${fileName}`);
       }
       for (const { urlPath, absPath } of listPublicFiles(resolve(__dirname, 'public'))) {

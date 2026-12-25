@@ -27,10 +27,10 @@ When a newer push cancels the run, it follows the run of the commit that superse
 
 | Job | What it proves |
 | --- | --- |
-| `artifacts` | Build the WebAssembly packages (`//tools/bazel/wasm:sync`) and the native programs the browser suites run (`//tools/bazel/native:sync`, release profile) into the remote cache on Linux, and upload the packages as an artifact of the run. |
+| `artifacts` | Build the WebAssembly packages (`//tools/bazel/wasm:packages`) and the native programs the browser suites run (`//tools/bazel/native:sync`, release profile) into the remote cache on Linux, and upload both as one artifact of the run. |
 | `test-linux`, `test-macos` | [`ci-test.yml`](../.github/workflows/ci-test.yml), once for each platform, which Extended CI also runs nightly for both: `bazel test //...` on Linux and Apple Silicon macOS, where it runs as two jobs on complementary halves (`macos-dataplane`: the dataplane's and the simulator's tests, tagged `dataplane`, `--test_tag_filters=dataplane`; `macos`: `--test_tag_filters=-dataplane`), since a dataplane commit's macOS tests wait on one runner's three cores: every Rust, WebAssembly and Bun test, Clippy's ratchet (`//:rust_lint`), and the static gates (`//:static_gates`: `check:types`, `check:lint`, `check:latency-boundaries`, `check:ui`, `check:span-lifetimes`, `check:span-attributes`, `check:dead`, `check:ratchet` against `fallow-baselines/`, `check:slop` against its baseline, `check:docs`, and `check:bazel-sources`). The dataplane's real-helper tests take the image helper their test target builds; the browser tests launch Bazel's pinned Chromium, Firefox and WebKit, whose Linux system libraries the job installs. Each job keeps Bazel's profile of the run as an artifact (`bazel-profile-<job>-<run id>`), which the `bazel-*` profile queries read. |
 | `workflow` | The Python CI tests, ShellCheck over `scripts/ci/*.sh`, and Actionlint over the workflows. |
-| `integration` | Three runners: Dragonfly compatibility with the hermetic account flows, calibrated carrier rebind, and handshake reorder, each against a real edge and daemon. |
+| `integration` | Four runners: Dragonfly compatibility with the hermetic account flows, calibrated carrier rebind, handshake reorder, and the plaintext check of the decrypted QUIC capture, each against a real edge and daemon. |
 | `transport` | Six isolated runners partition the complete functional transport inventory at test level, each using one browser worker. |
 
 The same artifacts for Apple Silicon macOS, which a workstation's `bun run build:native` and
@@ -56,20 +56,19 @@ tests within large files, so the input matrix does not stay on one shard. Calibr
 reorder remain separate, unsharded invocations.
 
 Browser jobs wait for `artifacts`, then install what it built
-([`browser-artifacts`](../.github/actions/browser-artifacts/action.yml)): the WebAssembly packages
-from its artifact, since asking Bazel for them loads every compiler they are built with, the voice
-models (`//tools/bazel/wasm:models`), and the native programs from the remote cache
-(`bun run build:native`), which the harnesses sync again themselves, as Bazel's no-op. A fork's pull
-request has no cache key and builds the native programs in each job.
+([`browser-artifacts`](../.github/actions/browser-artifacts/action.yml)): one tar of the WebAssembly
+packages and the native programs, laid out as the checkout is. They run no Bazel, since asking it for
+built files loads every compiler they are built with, and `PW_E2E_NATIVE_PROGRAMS_SYNCED` tells the
+harnesses, which sync the programs themselves on a workstation, that these are the run's. A fork's
+pull request has no cache key, and its `artifacts` job alone builds them.
 
 Setup installs Bazel where Bazel builds, Chromium and Redis only for the browser jobs, and
 restores Rust compilation caches only where Cargo runs. Bazel reads and, in CI, writes the
 BuildBuddy remote cache; actionlint and downloaded Bun packages have tool/dependency caches.
 Only `main` writes the Rust dependency cache, one per runner and native task. Assurance keys its
 caches by toolchain and lockfile, never by commit, so it never evicts the Rust caches from the
-Actions cache. Accounts, databases, Redis and daemon state are always fresh. The interactive TUI test compiles its PTY driver in a separate preparation
-fixture (`bazel build //apps/tui:interactive_live`), then runs it against the live daemon. Its
-build has its own deadline and does not consume the authenticated-session test budget.
+Actions cache. Accounts, databases, Redis and daemon state are always fresh. The interactive TUI
+tests drive the client through `//apps/tui:interactive_live`, one of the native programs.
 
 Additional workflows run beside CI:
 
@@ -104,7 +103,7 @@ take effect independently; applying remote protection remains a repository opera
 too environment-specific for every PR. It runs nightly, on manual dispatch, and as part of
 every release, one matrix job per suite. The three native/container suites start independently
 without WASM or Chromium setup; the TPM simulator and graphics suites are Bazel tests. The two
-browser suites wait for Extended CI's own `artifacts` job and sync from the remote cache.
+browser suites wait for Extended CI's own `artifacts` job and install its artifact.
 
 The nightly run also runs CI's `test` jobs and `artifacts-macos` on `main`, where every action
 is a cache hit. BuildBuddy evicts an entry nothing has read for about two days, and a CI run
