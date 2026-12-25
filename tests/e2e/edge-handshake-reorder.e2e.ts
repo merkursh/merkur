@@ -1,3 +1,4 @@
+import { buildTerminalLatencyReport } from '../../apps/web/src/perf/terminal-latency';
 import { emitPerfMetric, summarizeSamples } from '../../scripts/perf/harness';
 import { expectConnected, expectShellPhase } from './app-state';
 import { expect, test } from './fixtures/daemon-process';
@@ -97,6 +98,7 @@ test('a fresh WebTransport dial never stalls on reordered handshake packets', as
     recovered: boolean;
   }> = [];
   let overBudget = 0;
+  let previousAttemptId: number | undefined;
 
   for (let index = 0; index < ATTEMPT_COUNT; index += 1) {
     const startedAt = performance.now();
@@ -113,24 +115,31 @@ test('a fresh WebTransport dial never stalls on reordered handshake packets', as
 
     // The dial interval is the assertion; click-to-connected is retained only
     // so a regression can be attributed to the dial rather than to everything
-    // else the click also starts.
-    const snapshot = await terminalPerf.snapshot();
-    const attempt = snapshot.report.startup.attempts.at(-1);
+    // else the click also starts. Both milestones precede `connected`, so the
+    // trace is read as it stands: waiting for the presentation to go quiet, and
+    // resetting the recorder, took twice as long as the dials themselves.
+    const attempt = buildTerminalLatencyReport(
+      await terminalPerf.unsettledEvents(),
+    ).startup.attempts.at(-1);
     const start = attempt?.elapsedMsByMilestone.transport_start;
     const connected = attempt?.elapsedMsByMilestone.transport_connected;
-    const dialMs = start === undefined || connected === undefined ? null : connected - start;
+    const measured = attempt !== undefined && attempt.attemptId !== previousAttemptId;
+    previousAttemptId = attempt?.attemptId;
+    const dialMs =
+      !measured || start === undefined || connected === undefined ? null : connected - start;
     if (dialMs === null || dialMs > DIAL_BUDGET_MS) overBudget += 1;
     attempts.push({ index, dialMs, clickToConnectedMs, recovered });
 
     if (index + 1 < ATTEMPT_COUNT) {
-      // Drain and verify this terminal before navigation destroys its workers.
-      // Keep the final terminal alive for the fixture's read-only grid proof.
-      await terminalPerf.reset();
       await page.getByRole('button', { name: 'Back to machines', exact: true }).click();
       await expectShellPhase(page);
       await expect(page.getByTitle(`Connect to ${linkedDaemon.daemonName}`)).toBeVisible();
     }
   }
+
+  // The last terminal stays open for the fixture's read-only grid proof, which
+  // needs the observation a reset installs.
+  await terminalPerf.reset();
 
   const dials = attempts
     .map((attempt) => attempt.dialMs)
