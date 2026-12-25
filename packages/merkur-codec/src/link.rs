@@ -38,6 +38,8 @@ use crate::{
 
 #[path = "link_model.rs"]
 mod model;
+#[path = "link_rows.rs"]
+mod rows;
 
 /// How many datagram counters back a reference may lie.
 pub const REACH: u64 = 128;
@@ -64,6 +66,8 @@ const KIND_MZ_ONE: u8 = 1;
 const KIND_MZ_TWO: u8 = 2;
 const KIND_CODED: u8 = 3;
 const KIND_TAIL: u8 = 4;
+/// A short body whose rows are walked against the cursor and the last cells written.
+const KIND_ROWS: u8 = 5;
 
 /// The tables: a field's first context, in `model::TABLES`. The generator and both walks read
 /// this one list.
@@ -118,6 +122,19 @@ fields! {
     CHECK: 1,
     CHECK_LEFT_OUT: 1,
     CHECK_ROW: 2,
+    WHERE: 1,
+    CELL_ROW: 1,
+    CELL_LEFT: 1,
+    CELL_COUNT: 4,
+    WRAP_MODE: 1,
+    STYLE: 3,
+    STYLE_COLOR: 1,
+    CP_CLASS: 3,
+    CP_LOW: 8,
+    CP_BLOCK_HIGH: 2,
+    CP_BLOCK_LOW: 2,
+    RUN: 1,
+    RUN_LENGTH: 1,
 }
 
 /// Why a datagram did not expand.
@@ -136,6 +153,8 @@ struct Head {
     header: FrameHeader,
     /// The prior byte of its rows, without the declaration bit.
     prior: u8,
+    /// The last cells written as symbols, by it or by what it was read against.
+    spots: rows::Spots,
 }
 
 impl Head {
@@ -178,12 +197,13 @@ impl Head {
             echo_horizon: 0,
         },
         prior: 0,
+        spots: [rows::Spot::START; 2],
     };
 
     fn of(frame: &WireFrame, body: &[u8]) -> Self {
         let coded = frame.stream.flags & DISPLAY_HEADER_FLAG_COMPRESSED_MZ != 0;
         let prior = body.get(MZ_LENGTH_BYTES).filter(|_| coded).map_or(0, |prior| prior & !MZ_DECLARATION);
-        Self { stream: frame.stream, header: frame.header, prior }
+        Self { stream: frame.stream, header: frame.header, prior, spots: [rows::Spot::START; 2] }
     }
 }
 
@@ -429,6 +449,7 @@ fn walk<I: Io>(io: &mut I, reference: &Head, distance: u32, unit: &Unit) -> Unit
                 echo_horizon,
             },
             prior: rows_out.prior,
+            spots: reference.spots,
         },
         rows: rows_out,
         check,
@@ -601,6 +622,8 @@ pub struct LinkSender {
     acknowledged: Option<u64>,
     ranges: Vec<u32>,
     scratch: Vec<u8>,
+    /// The rows a walk wrote, to compare with those it was given.
+    walked: Vec<u8>,
     /// How many of `ranges` the last frame's header took.
     header_symbols: usize,
     /// Every symbol coded, for the model's trainer.
@@ -621,6 +644,7 @@ impl Default for LinkSender {
             acknowledged: None,
             ranges: Vec::new(),
             scratch: Vec::new(),
+            walked: Vec::new(),
             header_symbols: 0,
             seen: None,
         }
@@ -703,7 +727,7 @@ impl LinkSender {
         seen: Option<&mut Vec<(u16, u8)>>,
         out: &mut Vec<u8>,
     ) -> Option<Head> {
-        let head = Head::of(frame, body);
+        let mut head = Head::of(frame, body);
         let mut unit = Unit { head, check, ..Unit::EMPTY };
         // The state the rows' payload starts from, and what follows it.
         let (mut state, mut rest): (u32, &[u8]) = (0, &[]);
@@ -724,6 +748,19 @@ impl LinkSender {
         }
         let reference = self.reference(counter).map(|(distance, head)| (distance, *head));
         let (distance, against) = reference.unwrap_or((0, Head::START));
+        head.spots = against.spots;
+        let cursor = (head.header.cursor_row, head.header.cursor_col);
+        if unit.kind == KIND_CODED && crate::arm::on(crate::arm::Idea::Echo) {
+            // Whether the rows have the short form, before anything is written.
+            self.walked.clear();
+            let mut spots = head.spots;
+            let mut io = Write { ranges: &mut self.ranges, seen: None, header: 0 };
+            let walked = rows::walk(&mut io, &mut spots, cursor, head.header.row_count, Some(body), &mut self.walked);
+            self.ranges.clear();
+            if walked.is_some() && self.walked == body {
+                unit.kind = KIND_ROWS;
+            }
+        }
         let mut io = Write { ranges: &mut self.ranges, seen, header: 0 };
         io.symbol(KIND, unit.kind);
         io.number(DISTANCE + usize::from(unit.kind != KIND_NONE), distance);
@@ -732,6 +769,10 @@ impl LinkSender {
             for &byte in body {
                 io.raw(8, byte.into());
             }
+        }
+        if unit.kind == KIND_ROWS {
+            self.walked.clear();
+            rows::walk(&mut io, &mut head.spots, cursor, head.header.row_count, Some(body), &mut self.walked)?;
         }
         self.header_symbols = io.header;
         push_stream(&self.ranges, state, &mut self.scratch, out);
@@ -777,7 +818,7 @@ impl LinkReceiver {
         out.clear();
         let mut io = Read::new(plain);
         let kind = io.symbol(KIND, 0);
-        if kind > KIND_TAIL {
+        if kind > KIND_ROWS {
             return Err(LinkError::Corrupt);
         }
         let distance = io.number(DISTANCE + usize::from(kind != KIND_NONE), 0);
@@ -789,7 +830,7 @@ impl LinkReceiver {
                 self.held(at).ok_or(LinkError::Unresolved)?
             }
         };
-        let unit = walk(&mut io, &against, distance, &Unit { kind, ..Unit::EMPTY });
+        let mut unit = walk(&mut io, &against, distance, &Unit { kind, ..Unit::EMPTY });
         let mut header = [0u8; MAX_WIRE_HEADER_BYTES];
         let len = wire::encode_wire_header(&unit.head.stream, &unit.head.header, &mut header)
             .map_err(|_| LinkError::Corrupt)?;
@@ -800,6 +841,15 @@ impl LinkReceiver {
                 for _ in 0..unit.body {
                     out.push(io.raw(8, 0) as u8);
                 }
+                if io.state != 0 || io.at != plain.len() {
+                    return Err(LinkError::Corrupt);
+                }
+            }
+            KIND_ROWS => {
+                let header = unit.head.header;
+                let cursor = (header.cursor_row, header.cursor_col);
+                rows::walk(&mut io, &mut unit.head.spots, cursor, header.row_count, None, out)
+                    .ok_or(LinkError::Corrupt)?;
                 if io.state != 0 || io.at != plain.len() {
                     return Err(LinkError::Corrupt);
                 }
