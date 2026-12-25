@@ -664,6 +664,110 @@ fn input_goes_out_under_the_daemons_numbering_and_frames_name_it_in_the_hosts() 
     );
 }
 
+/// A display frame of generation 1 that states input up to `input`.
+fn display_frame(seq: u32, input: u32) -> Vec<u8> {
+    use merkur_codec::{FrameHeader, FrameKind, MSG_TYPE_DISPLAY_PATCH, StreamHeader, wire};
+    let header = FrameHeader {
+        kind: FrameKind::Delta,
+        memory_only: false,
+        cols: 80,
+        rows: 24,
+        cursor_col: 0,
+        cursor_row: 0,
+        cursor_shape: 0,
+        cursor_visible: 1,
+        mode_flags: 0,
+        row_count: 0,
+        frame_id: seq,
+        presentation_id: seq,
+        presentation_member_index: 0,
+        presentation_member_count: 1,
+        row_predecessor_presentation_id: 0,
+        presentation_coherent: false,
+        presentation_end: true,
+        chunk_index: 0,
+        chunk_count: 1,
+        demand_serial: 0,
+        demand_limited: false,
+        demand_prompt: false,
+        demand_awaits_grant: false,
+        closure_digest: 0,
+        scroll_serial: 0,
+        echo_horizon: input,
+    };
+    let stream = StreamHeader {
+        msg_type: MSG_TYPE_DISPLAY_PATCH,
+        flags: 0,
+        body_len: 0,
+        seq,
+        generation: 1,
+        input_seq: input,
+    };
+    let mut frame = [0u8; wire::MAX_WIRE_HEADER_BYTES];
+    let len = wire::encode_wire_header(&stream, &header, &mut frame).unwrap();
+    frame[..len].to_vec()
+}
+
+/// A short datagram reaches the viewer as the whole frame, after the screen check it carried.
+/// One whose reference the session never opened is dropped.
+#[test]
+fn short_display_datagrams_expand() {
+    use merkur_codec::check::{Rows, ScreenCheck};
+    use merkur_codec::link::LinkSender;
+    let (mut h, mut daemon) = ready();
+    drain(&mut h.session);
+    let lane = merkur_e2e::lane_for_channel(CHANNEL_DISPLAY_DATAGRAM).unwrap();
+    let mut link = LinkSender::default();
+    let mut send = |seq: u32, input: u32, check: Option<ScreenCheck>| {
+        let frame = display_frame(seq, input);
+        let counter = daemon.next_datagram_counter(lane).unwrap();
+        let mut compact = Vec::new();
+        assert!(link.compact(counter, &frame, check, &mut compact));
+        let mut wire = vec![0; compact.len() + merkur_e2e::SHORT_OVERHEAD];
+        daemon
+            .seal_short_into(lane, link.acknowledged(), &compact, &mut wire)
+            .unwrap();
+        link.note_acknowledged(1, seq);
+        (wire, frame)
+    };
+    let deliver = |h: &mut Harness, wire: &[u8]| {
+        h.session.handle(
+            NOW + 40,
+            Event::Datagram {
+                conn: h.interactive,
+                payload: wire,
+            },
+            &mut h.entropy,
+        );
+        drain(&mut h.session)
+            .into_iter()
+            .filter_map(|action| match action {
+                Action::Terminal {
+                    channel, payload, ..
+                } => Some((channel, payload)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let (wire, frame) = send(1, 0, None);
+    assert_eq!(deliver(&mut h, &wire), [(CHANNEL_DISPLAY_DATAGRAM, frame)]);
+    let check = ScreenCheck::of(Rows([1, 0, 0, 0]), [7]);
+    let (wire, frame) = send(2, 1, Some(check));
+    let got = deliver(&mut h, &wire);
+    assert_eq!(got.len(), 2);
+    assert_eq!(got[0].0, CHANNEL_CTRL);
+    let (kind, body) = decode_proto_frame(&got[0].1).unwrap();
+    assert_eq!(kind, MSG_TYPE_DISPLAY_SCREEN_CHECK);
+    let (generation, seq, read) = ScreenCheck::read_record(body).unwrap();
+    assert_eq!((generation, seq, read.hash), (1, 2, check.hash));
+    assert_eq!(got[1], (CHANNEL_DISPLAY_DATAGRAM, frame));
+    assert!(deliver(&mut h, &wire).is_empty(), "a replay");
+    // The third is lost, and the daemon, wrongly told it arrived, names it.
+    let _ = send(3, 1, None);
+    let (wire, _) = send(4, 1, None);
+    assert!(deliver(&mut h, &wire).is_empty());
+}
+
 /// The daemon takes a check it hears nothing of for confirmed.
 #[test]
 fn a_failed_check_there_is_no_room_to_answer_is_owed_an_answer() {

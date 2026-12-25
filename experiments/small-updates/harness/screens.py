@@ -130,6 +130,16 @@ def progress(seconds):
     w("\r\n")
 
 
+def dots(seconds):
+    end, n = time.monotonic() + seconds, 0
+    w("\x1b[?25lfetching\r\n")
+    while time.monotonic() < end:
+        w(f"\r\x1b[33m{'⣾⣽⣻⢿⡿⣟⣯⣷'[n % 8]}\x1b[0m index {'◐◓◑◒'[n // 3 % 4]}")
+        n += 1
+        time.sleep(0.1)
+    w("\r\x1b[2Kdone\r\n\x1b[?25h")
+
+
 def monitor(seconds):
     rng = random.Random(9)
     w("\x1b[2J\x1b[H\x1b[?25l")

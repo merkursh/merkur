@@ -7053,7 +7053,16 @@ fn send_prepared_datagram_group_inner(
                 .is_ok_and(|header| header.frame_id == datagram.seq),
             "a datagram is identified by its sequence number"
         );
-        let Some(wire) = peer.seal_display_wire(datagram.frame.wire_frame()) else {
+        let check = if merkur_codec::arm::on(merkur_codec::arm::Idea::Check)
+            && merkur_codec::arm::on(merkur_codec::arm::Idea::Header)
+        {
+            let mut carried = merkur_codec::check::Rows::default();
+            datagram.rows.iter().for_each(|sent| carried.insert(sent.row.into()));
+            peer.display_cache.screen_check_due(Some(&carried), now_ms)
+        } else {
+            None
+        };
+        let Some(wire) = peer.seal_checked_display_wire(datagram.frame.wire_frame(), check) else {
             release_reserved_paths(budget, plan.data_paths, plan.data_reserved);
             if let Some(path) = plan.replica_path {
                 budget.release(path, plan.data_reserved);
@@ -7065,13 +7074,23 @@ fn send_prepared_datagram_group_inner(
             continue;
         };
         let wire_len = wire.len();
-        debug_assert_eq!(wire_len, expected_wire_len);
+        debug_assert!(wire_len <= expected_wire_len);
         #[cfg(test)]
         {
             let body = datagram.frame.bytes().len() - merkur_codec::wire::STAGED_BODY_OFFSET;
+            let header = if wire[0] & crate::e2e::SHORT_DATAGRAM != 0 {
+                peer.display_link.header_bytes()
+            } else {
+                (datagram.frame.wire_len() - body) as f64
+            };
+            let overhead = if wire[0] & crate::e2e::SHORT_DATAGRAM != 0 {
+                crate::e2e::SHORT_OVERHEAD
+            } else {
+                1 + crate::e2e::FRAME_OVERHEAD
+            };
             crate::display::sim::small_updates::note_sealed(
-                (datagram.frame.wire_len() - body) as f64,
-                body as f64,
+                header,
+                (wire_len - overhead) as f64 - header,
             );
         }
         // Settle every copy's reservation at the exact length; refusals below
@@ -7124,6 +7143,11 @@ fn send_prepared_datagram_group_inner(
         }
         original_admitted = true;
         original_admitted_mask |= 1 << index;
+        if let Some(check) = check.filter(|_| wire[0] & crate::e2e::SHORT_DATAGRAM != 0) {
+            let overdue_at_ms = now_ms + peer_row_resend_interval_ms(peer, now_ms);
+            peer.display_cache.note_screen_checked(now_ms);
+            peer.display_cache.screen_checks.note_carried(datagram.seq, &check, overdue_at_ms);
+        }
         note_admitted_row_presentation(peer, datagram);
         presentation_end_admitted |= prepared_frame_ends_presentation(datagram);
         note_admitted_original_presentation(peer, datagram);

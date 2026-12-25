@@ -249,8 +249,9 @@ impl MzMatches for NoHistory {
     fn candidates(&self, _: u64, _: impl FnMut(MzCandidate, MzRow<'_>) -> bool) {}
 }
 
+/// How many interleaved states a payload of `rows_len` decoded bytes has.
 #[inline]
-fn ways(rows_len: usize) -> usize {
+pub fn stream_ways(rows_len: usize) -> usize {
     if rows_len >= MZ_TWO_STATE_MIN_ROW_BYTES { 2 } else { 1 }
 }
 
@@ -1143,7 +1144,7 @@ impl MzEncoder {
             None => out.push(prior_id),
         }
         let bits = coder.bits;
-        nibble::encode(&self.coded, ways(rows.len()), &mut self.scratch, out);
+        nibble::encode(&self.coded, stream_ways(rows.len()), &mut self.scratch, out);
         Some((rows.len(), history_copies, bits))
     }
 
@@ -1430,7 +1431,7 @@ impl MzDecoder {
         sources: &impl MzSources,
         out: &mut Vec<u8>,
     ) -> Result<(), MzError> {
-        let mut decoder = Decoder::new(prior, &mut self.tables, stream, ways(rows_len)).ok_or(MzError::Corrupt)?;
+        let mut decoder = Decoder::new(prior, &mut self.tables, stream, stream_ways(rows_len)).ok_or(MzError::Corrupt)?;
         let mut io = DecodeIo { decoder: &mut decoder, trace: Some(&mut self.trace) };
         let mut walk = Walk::new();
         self.frame.clear();

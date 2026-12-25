@@ -9,6 +9,7 @@ mod decode;
 mod encode;
 mod graphics;
 mod hash;
+pub mod link;
 pub mod mz;
 mod stream;
 pub mod theme;

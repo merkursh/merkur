@@ -184,6 +184,7 @@ struct TypingVisibilityProbe {
 pub(crate) struct SimViewer {
     terminal: term_wasm::Terminal,
     transport: crate::e2e::NoiseTransport,
+    link: merkur_codec::link::LinkReceiver,
     logical_datagrams: HashSet<(u32, u64)>,
     pending: HashMap<(u32, u32), Vec<StagedChunk>>,
     pub(crate) applied_frames: usize,
@@ -751,6 +752,7 @@ impl SimViewers {
                 SimViewer {
                     terminal: term_wasm::Terminal::new_headless(cols, rows),
                     transport,
+                    link: Default::default(),
                     logical_datagrams: HashSet::new(),
                     pending: HashMap::new(),
                     applied_frames: 0,
@@ -986,9 +988,9 @@ impl SimViewers {
         now_ms: f64,
         disturbance: Option<UnitDisturbance>,
     ) {
-        assert_eq!(
-            bytes.first().copied(),
-            Some(CHANNEL_DISPLAY_DATAGRAM),
+        let short = bytes.first().is_some_and(|&first| first & crate::e2e::SHORT_DATAGRAM != 0);
+        assert!(
+            short || bytes.first() == Some(&CHANNEL_DISPLAY_DATAGRAM),
             "a datagram reached the wire on an unexpected channel"
         );
         Self::count_datagram(viewer, metadata, byte_len, delivered);
@@ -998,8 +1000,39 @@ impl SimViewers {
 
         let lane =
             crate::e2e::lane_for_channel(CHANNEL_DISPLAY_DATAGRAM).expect("display datagram lane");
-        let plain = match viewer.transport.open_datagram(lane, &bytes[1..]) {
-            Ok(plain) => plain,
+        let opened = if short {
+            let mut plain = vec![0; bytes.len()];
+            viewer.transport.open_short_into(lane, bytes, &mut plain).map(|(counter, len)| {
+                plain.truncate(len);
+                (counter, plain)
+            })
+        } else {
+            let counter = crate::e2e::NoiseTransport::whole_counter(&bytes[1..]);
+            viewer.transport.open_datagram(lane, &bytes[1..]).map(|plain| (counter, plain))
+        };
+        let plain = match opened {
+            Ok((counter, compact)) if short => {
+                let mut plain = Vec::new();
+                match viewer.link.expand(counter, &compact, &mut plain) {
+                    Ok(check) => {
+                        if let Some(check) = check {
+                            let frame = merkur_codec::wire::parse_wire(&plain).expect("a wire frame");
+                            viewer.checker.offer(frame.stream.generation, frame.stream.seq, check);
+                            viewer.digests_seen += 1;
+                        }
+                        plain
+                    }
+                    Err(merkur_codec::link::LinkError::Unresolved) => {
+                        viewer.references_unresolved += 1;
+                        return;
+                    }
+                    Err(error) => panic!("viewer {peer_id} could not expand a datagram: {error:?}"),
+                }
+            }
+            Ok((counter, plain)) => {
+                viewer.link.note_full(counter, &plain);
+                plain
+            }
             Err(crate::e2e::OpenReject::Replay) if metadata.role == SimDatagramRole::Replica => {
                 Self::count_wire_datagram(viewer, metadata.role, byte_len);
                 return;

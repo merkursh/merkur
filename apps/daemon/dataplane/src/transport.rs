@@ -217,7 +217,9 @@ pub(crate) fn send_display_wire_on_transport(
     direct: DirectCarrier<'_>,
     edge: EdgeMirror<'_>,
 ) -> bool {
-    if wire.first() != Some(&CHANNEL_DISPLAY_DATAGRAM) {
+    if !wire.first().is_some_and(|&first| {
+        first == CHANNEL_DISPLAY_DATAGRAM || first & crate::e2e::SHORT_DATAGRAM != 0
+    }) {
         return false;
     }
     transport_send_datagram(transport, wire, direct, edge)

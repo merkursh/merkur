@@ -209,6 +209,8 @@ enum Answer {
 }
 
 pub(super) struct Outcome {
+    /// Every header symbol sent, for `small_updates_train_link`.
+    pub(super) seen: Vec<(u16, u8)>,
     pub(super) cost: Cost,
     pub(super) latencies: Vec<f64>,
     damages: Vec<Damage>,
@@ -248,7 +250,11 @@ impl Meter {
                 continue;
             }
             cost.display_datagrams += 1;
-            cost.counter += CHANNEL_BYTE + crate::e2e::COUNTER_BYTES;
+            cost.counter += if bytes[0] & crate::e2e::SHORT_DATAGRAM != 0 {
+                1
+            } else {
+                CHANNEL_BYTE + crate::e2e::COUNTER_BYTES
+            };
             cost.tag += 16;
         }
         self.delivered = sim.wire.len();
@@ -324,6 +330,9 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
         sim.schedule_pty_write(at_ms, Vec::new());
     }
 
+    if std::env::var_os("SMALL_TRAIN").is_some() {
+        sim.peers.get_mut(peer.as_str()).expect("the replay's peer").display_link.seen = Some(Vec::new());
+    }
     let mut cost = Cost::default();
     let mut meter = Meter::default();
     let mut state = Vec::new();
@@ -478,7 +487,9 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
     let diverged_rows = viewers.diverged_rows(&peer, &daemon).len();
     let viewer = viewers.viewer(&peer);
     (cost.header, cost.content) = SEALED.take();
+    let seen = sim.peers.get_mut(peer.as_str()).and_then(|peer| peer.display_link.seen.take());
     let outcome = Outcome {
+        seen: seen.unwrap_or_default(),
         cost,
         frames_applied: viewer.applied_frames,
         dropped: sim.dropped_count(),
@@ -507,6 +518,35 @@ fn numbers(name: &str, default: &str) -> Vec<u64> {
         .split(',')
         .map(|value| value.trim().parse().unwrap())
         .collect()
+}
+
+/// Fit the header's tables to the training recordings and write `link_model.rs` to
+/// `SMALL_OUT`, or with `SMALL_FLOOR` price the recordings' header symbols under the tables
+/// compiled in and under the best tables those same symbols could have had.
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "replays the recordings SMALL_DIR names"]
+async fn small_updates_train_link() {
+    use merkur_codec::link;
+    // The replay above keeps the symbols only when asked.
+    assert!(std::env::var_os("SMALL_TRAIN").is_some(), "set SMALL_TRAIN");
+    let mut counts = vec![[0u32; 16]; link::TABLES];
+    for session in sessions() {
+        for &loss in &numbers("SMALL_LOSS", "0") {
+            for &rtt in &numbers("SMALL_RTT", "74") {
+                let link = Link { one_way_ms: rtt as f64 / 2.0, loss_pct: loss as u32, seed: 7, damage_every_ms: None };
+                let outcome = replay(&session, &link).await;
+                for &(table, symbol) in &outcome.seen {
+                    counts[usize::from(table)][usize::from(symbol)] += 1;
+                }
+                if std::env::var_os("SMALL_FLOOR").is_some() {
+                    print!("{}", link::price(&session.name, &outcome.seen));
+                }
+            }
+        }
+    }
+    if let Ok(path) = std::env::var("SMALL_OUT") {
+        std::fs::write(path, link::model_source(&counts)).expect("write the model");
+    }
 }
 
 /// Damage a row of the viewer every 1.7 s and report how long each took to be named and to be

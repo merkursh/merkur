@@ -6244,6 +6244,7 @@ MODULES = {
             "//packages/logger:src/index.ts.module",
             "//packages/protocol:src/index.ts.module",
             "//packages/shared:src/recovery-outcome.ts.module",
+            "//packages/shared:src/transport.ts.module",
             ":package.json.module",
             ":src/auth/delegation-vault.ts.module",
             ":src/lib/e2e-wasm-module.ts.module",

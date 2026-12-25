@@ -247,8 +247,8 @@
         }
       ],
       "followed": {
-        "sha256": "2d708e120e5937e843e29043b3f9095505332fca5f3fa294bfc120848be784ad",
-        "basis": "The change adds two sealed display control messages and the state they keep. No key, message, derivation, MAC or receiver check a theory states is touched."
+        "sha256": "ce5416e944061b6ed8c3d3dbea6182d119073ee632476b8435d91a8d31180ecc",
+        "basis": "The change is in the record layer (how a terminal datagram carries its counter and form) and in the coding of display headers inside it. The theories state they do not model nonces, counters or replay windows on terminal traffic; no handshake message, derivation, MAC or receiver check they state is touched. Nothing was proved again."
       }
     },
     "merkur_rebind.spthy": {
@@ -520,8 +520,8 @@
         }
       ],
       "followed": {
-        "sha256": "be6cd2db78f86f24a8895528dde204aace6d162bcaab2b72ae3704356fe5afe5",
-        "basis": "The change adds two sealed display control messages and the state they keep. No key, message, derivation, MAC or receiver check a theory states is touched."
+        "sha256": "d2655517c1266b4cf327d32d144c340739cf9385d6cef0938787692d77fd4d72",
+        "basis": "The change is in the record layer (how a terminal datagram carries its counter and form) and in the coding of display headers inside it. The theories state they do not model nonces, counters or replay windows on terminal traffic; no handshake message, derivation, MAC or receiver check they state is touched. Nothing was proved again."
       }
     },
     "merkur_box_link.spthy": {

@@ -2329,20 +2329,54 @@ pub(super) fn row_predecessor_original_for_test(
     original
 }
 
+/// Open a display datagram captured as its first byte and the rest, whichever of its two forms
+/// it took, when nothing has been acknowledged and so no header names another.
+fn open_display_datagram(
+    browser: &mut crate::e2e::NoiseTransport,
+    first: u8,
+    rest: &[u8],
+) -> Result<Vec<u8>, crate::e2e::OpenReject> {
+    let mut link = merkur_codec::link::LinkReceiver::default();
+    open_linked_datagram(browser, &mut link, first, rest)
+}
+
+fn open_linked_datagram(
+    browser: &mut crate::e2e::NoiseTransport,
+    link: &mut merkur_codec::link::LinkReceiver,
+    first: u8,
+    rest: &[u8],
+) -> Result<Vec<u8>, crate::e2e::OpenReject> {
+    let lane = crate::e2e::lane_for_channel(CHANNEL_DISPLAY_DATAGRAM).unwrap();
+    if first & crate::e2e::SHORT_DATAGRAM == 0 {
+        assert_eq!(first, CHANNEL_DISPLAY_DATAGRAM);
+        let frame = browser.open_datagram(lane, rest)?;
+        link.note_full(crate::e2e::NoiseTransport::whole_counter(rest), &frame);
+        return Ok(frame);
+    }
+    let mut compact = vec![0; rest.len()];
+    let framed = [&[first], rest].concat();
+    let (counter, len) = browser.open_short_into(lane, &framed, &mut compact)?;
+    let mut frame = Vec::new();
+    link.expand(counter, &compact[..len], &mut frame)
+        .expect("a header that names one it holds");
+    Ok(frame)
+}
+
 fn captured_original_headers_for_test(
     rx: &mut mpsc::UnboundedReceiver<(u8, Vec<u8>)>,
     browser: &mut crate::e2e::NoiseTransport,
 ) -> Vec<(u32, FrameHeader)> {
     let mut headers = Vec::new();
     while let Ok((channel, wire)) = rx.try_recv() {
-        if channel != CHANNEL_DISPLAY_DATAGRAM && channel != CHANNEL_DISPLAY_COMMIT {
+        let display = channel == CHANNEL_DISPLAY_DATAGRAM
+            || channel & crate::e2e::SHORT_DATAGRAM != 0;
+        if !display && channel != CHANNEL_DISPLAY_COMMIT {
             continue;
         }
-        let lane = crate::e2e::lane_for_channel(channel).unwrap();
-        let plain = if channel == CHANNEL_DISPLAY_DATAGRAM {
-            browser.open_datagram(lane, &wire)
+        let plain = if display {
+            open_display_datagram(browser, channel, &wire)
         } else {
-            browser.open_stream(lane, &wire)
+            browser.open_stream(crate::e2e::lane_for_channel(channel).unwrap(), &wire)
         };
         let Ok(plain) = plain else {
             continue; // Idempotent physical replicas share a Noise counter.
@@ -2711,6 +2745,7 @@ async fn fec_exposed_refused_original_survives_revert_and_delayed_recovery() {
     use crate::display::recv::{DisplayAck, handle_display_ack};
     for initial_seq in [1, u32::MAX - 3, u32::MAX - 1] {
         let (mut peer, mut browser) = benchmark_noise_pair();
+        let mut link = merkur_codec::link::LinkReceiver::default();
         peer.display_cache.resize(2, 2);
         peer.next_datagram_seq = initial_seq;
         let generation = peer.generation;
@@ -2731,7 +2766,9 @@ async fn fec_exposed_refused_original_survives_revert_and_delayed_recovery() {
             90.0,
             &[3, 0, 0, 0],
         );
-        captured_original_headers_for_test(&mut rx, &mut browser);
+        let (channel, wire) = rx.try_recv().unwrap();
+        open_linked_datagram(&mut browser, &mut link, channel, &wire).unwrap();
+        while rx.try_recv().is_ok() {}
         handle_display_ack(
             &mut peer,
             DisplayAck::new(generation, baseline_seq, [1, 0, 0, 0]),
@@ -2795,16 +2832,14 @@ async fn fec_exposed_refused_original_survives_revert_and_delayed_recovery() {
         assert_eq!(peer.sim_datagram_metadata[0].role, SimDatagramRole::Data);
         assert_eq!(peer.sim_datagram_metadata[1].role, SimDatagramRole::Repair);
         let (channel, wire) = rx.try_recv().unwrap();
-        let a0 = browser
-            .open_datagram(crate::e2e::lane_for_channel(channel).unwrap(), &wire)
+        let a0 = open_linked_datagram(&mut browser, &mut link, channel, &wire)
             .unwrap();
         assert!(receiver.apply_delta_seq(
             &crate::display::viewer::staged_display_frame(&a0),
             group[0].seq
         ));
         let (channel, wire) = rx.try_recv().unwrap();
-        let parity = browser
-            .open_datagram(crate::e2e::lane_for_channel(channel).unwrap(), &wire)
+        let parity = open_linked_datagram(&mut browser, &mut link, channel, &wire)
             .unwrap();
         assert!(rx.try_recv().is_err());
 
@@ -2829,8 +2864,7 @@ async fn fec_exposed_refused_original_survives_revert_and_delayed_recovery() {
         }
         send_unpaced_display_burst(&mut peer, &mut vec![c], &mut pool, 1, 101.0, &absolute);
         let (channel, wire) = rx.try_recv().unwrap();
-        let c_frame = browser
-            .open_datagram(crate::e2e::lane_for_channel(channel).unwrap(), &wire)
+        let c_frame = open_linked_datagram(&mut browser, &mut link, channel, &wire)
             .unwrap();
         assert!(receiver.apply_delta_seq(
             &crate::display::viewer::staged_display_frame(&c_frame),
@@ -3095,11 +3129,7 @@ async fn fec_exposure_requires_reconstructible_admitted_repair_and_preserves_phy
                         let mut received = vec![None; members];
                         let mut parity = None;
                         while let Ok((channel, wire)) = rx.try_recv() {
-                            let plain = browser
-                                .open_datagram(
-                                    crate::e2e::lane_for_channel(channel).unwrap(),
-                                    &wire,
-                                )
+                            let plain = open_display_datagram(&mut browser, channel, &wire)
                                 .unwrap();
                             if plain[0] == merkur_codec::MSG_TYPE_DISPLAY_FEC_REPAIR {
                                 parity = Some(plain);
@@ -7012,12 +7042,10 @@ async fn loss_enabled_one_frame_group_replays_the_exact_sealed_wire_on_its_sole_
 
     let first = capture_rx.try_recv().expect("data copy");
     let second = capture_rx.try_recv().expect("exact replay");
+    let unspent = 2 * (wire_len - 1 - first.1.len());
     assert_eq!(first, second, "k=1 must reuse ciphertext and Noise counter");
     assert!(capture_rx.try_recv().is_err());
-    let lane = crate::e2e::lane_for_channel(CHANNEL_DISPLAY_DATAGRAM).unwrap();
-    let wire = browser
-        .open_datagram(lane, &first.1)
-        .expect("first copy opens");
+    let wire = open_display_datagram(&mut browser, first.0, &first.1).expect("first copy opens");
     assert_eq!(wire.as_slice(), wire_frame(group[0].frame.bytes_mut()));
     let plain = crate::display::viewer::staged_display_frame(&wire);
     let header = merkur_codec::parse_frame_header(&plain).unwrap();
@@ -7031,7 +7059,7 @@ async fn loss_enabled_one_frame_group_replays_the_exact_sealed_wire_on_its_sole_
     );
     assert_eq!(plain[1] & DISPLAY_HEADER_FLAG_FEC_PROTECTED, 0);
     assert_eq!(
-        browser.open_datagram(lane, &second.1),
+        open_display_datagram(&mut browser, second.0, &second.1),
         Err(crate::e2e::OpenReject::Replay),
     );
     let physical: Vec<_> = peer.sim_datagram_metadata.drain(..).collect();
@@ -7045,7 +7073,8 @@ async fn loss_enabled_one_frame_group_replays_the_exact_sealed_wire_on_its_sole_
     );
     assert_eq!(
         budget,
-        DatagramPhysicalBudget::exact(0, 0, 0).with_reserved_datagrams(0, 2),
+        DatagramPhysicalBudget::exact(0, unspent, 0).with_reserved_datagrams(0, 2),
+        "bytes are reserved for the whole form",
     );
 }
 
@@ -7082,11 +7111,8 @@ async fn one_frame_group_adds_no_third_copy_after_dual_admission() {
         }
     );
     let direct_wire = direct_rx.try_recv().expect("direct copy").1;
-    let (_, edge_ciphertext) = edge_rx.try_recv().expect("edge copy");
-    let mut edge_wire = Vec::with_capacity(1 + edge_ciphertext.len());
-    edge_wire.push(CHANNEL_DISPLAY_DATAGRAM);
-    edge_wire.extend_from_slice(&edge_ciphertext);
-    assert_eq!(direct_wire, edge_wire);
+    let (first, rest) = edge_rx.try_recv().expect("edge copy");
+    assert_eq!(direct_wire, [&[first], &rest[..]].concat());
     assert!(direct_rx.try_recv().is_err());
     assert!(edge_rx.try_recv().is_err());
     let physical: Vec<_> = peer.sim_datagram_metadata.drain(..).collect();
@@ -7479,8 +7505,7 @@ async fn partial_cross_carrier_k1_copy_is_unprotected_and_does_not_advance() {
     assert_eq!(physical[0].path, owner);
     assert_eq!(physical[0].role, SimDatagramRole::Data);
     let (_, sealed) = direct_rx.try_recv().unwrap();
-    let lane = crate::e2e::lane_for_channel(sealed[0]).unwrap();
-    let delivered = browser.open_datagram(lane, &sealed[1..]).unwrap();
+    let delivered = open_display_datagram(&mut browser, sealed[0], &sealed[1..]).unwrap();
     assert_eq!(delivered.as_slice(), wire_frame(group[0].frame.bytes_mut()));
     assert!(direct_rx.try_recv().is_err());
 }
@@ -7848,8 +7873,8 @@ async fn k1_original_membership_is_truthful_before_raw_or_compressed_copies_are_
                     original, replica,
                     "both copies seal the restamped bytes once"
                 );
-                let lane = crate::e2e::lane_for_channel(channel).unwrap();
-                let original = browser.open_datagram(lane, &original).unwrap();
+                let original =
+                    open_display_datagram(&mut browser, channel, &original).unwrap();
                 assert_eq!(original.as_slice(), wire_frame(group[0].frame.bytes_mut()));
                 let original = crate::display::viewer::staged_display_frame(&original);
                 assert_eq!(
@@ -7881,9 +7906,9 @@ async fn k1_original_membership_is_truthful_before_raw_or_compressed_copies_are_
                     expected_hash
                 );
                 let probe = probe_capacity.then(|| {
-                    let (_, sealed) = rx.try_recv().unwrap();
+                    let (channel, sealed) = rx.try_recv().unwrap();
                     let probe = crate::display::viewer::staged_display_frame(
-                        &browser.open_datagram(lane, &sealed).unwrap(),
+                        &open_display_datagram(&mut browser, channel, &sealed).unwrap(),
                     );
                     let header = merkur_codec::parse_frame_header(&probe).unwrap();
                     assert!(header.presentation_coherent && !header.presentation_end);
@@ -8018,18 +8043,17 @@ async fn clipped_256_original_suffix_is_reclaimed_before_a_k1_probe() {
         );
         let (channel, original) = rx.try_recv().unwrap();
         let (_, replica) = rx.try_recv().unwrap();
-        let (_, probe) = rx.try_recv().unwrap();
+        let (probe_channel, probe) = rx.try_recv().unwrap();
         assert!(rx.try_recv().is_err());
         assert_eq!(
             original, replica,
             "same-path replay has one identity and ciphertext"
         );
-        let lane = crate::e2e::lane_for_channel(channel).unwrap();
         let data = crate::display::viewer::staged_display_frame(
-            &browser.open_datagram(lane, &original).unwrap(),
+            &open_display_datagram(&mut browser, channel, &original).unwrap(),
         );
         let probe = crate::display::viewer::staged_display_frame(
-            &browser.open_datagram(lane, &probe).unwrap(),
+            &open_display_datagram(&mut browser, probe_channel, &probe).unwrap(),
         );
         let probe_header = merkur_codec::parse_frame_header(&probe).unwrap();
         let data_seq = u32::from_be_bytes(data[6..10].try_into().unwrap());
@@ -8246,14 +8270,10 @@ async fn inline_group_parity_recovers_a_lost_datagram() {
     let mut budget = DatagramPhysicalBudget::exact(0, 1 << 20, 16);
     assert!(send_planned_group(&mut peer, &mut group, &mut pool, 100.0, &mut budget,).all_sent);
 
-    let lane = crate::e2e::lane_for_channel(CHANNEL_DISPLAY_DATAGRAM).unwrap();
     let mut opened = Vec::new();
     while let Ok((channel_id, ciphertext)) = capture_rx.try_recv() {
-        assert_eq!(channel_id, CHANNEL_DISPLAY_DATAGRAM);
         opened.push(
-            browser
-                .open_datagram(lane, &ciphertext)
-                .expect("sealed frame"),
+            open_display_datagram(&mut browser, channel_id, &ciphertext).expect("sealed frame"),
         );
     }
     // Three data frames plus exactly one parity shard for the group.
@@ -8435,9 +8455,17 @@ async fn exact_fec_group_budget_always_carries_its_parity() {
             probe_path: None,
         }
     );
+    // Bytes are reserved for whole frames; what the shorter form of the two originals saved is
+    // left over, and the parity went.
+    let sent: Vec<usize> = std::iter::from_fn(|| capture_rx.try_recv().ok())
+        .map(|(_, rest)| 1 + rest.len())
+        .collect();
+    assert_eq!(sent.len(), 3);
+    let left = 2 * data_wire_len + repair_wire_len - sent.iter().sum::<usize>();
+    assert!(left > 0);
     assert_eq!(
         budget,
-        DatagramPhysicalBudget::exact(0, 0, 0).with_reserved_datagrams(0, 3),
+        DatagramPhysicalBudget::exact(0, left, 0).with_reserved_datagrams(0, 3),
     );
     let physical: Vec<_> = peer.sim_datagram_metadata.drain(..).collect();
     assert_eq!(physical.len(), 3);
@@ -8445,9 +8473,6 @@ async fn exact_fec_group_budget_always_carries_its_parity() {
     assert_eq!(physical[1].role, SimDatagramRole::Data);
     assert_eq!(physical[2].role, SimDatagramRole::Repair);
     assert_eq!(peer.display_cache.waste.fec_repairs_sent, 1);
-    assert!(capture_rx.try_recv().is_ok());
-    assert!(capture_rx.try_recv().is_ok());
-    assert!(capture_rx.try_recv().is_ok());
     assert!(capture_rx.try_recv().is_err());
 }
 
@@ -12791,11 +12816,8 @@ async fn continuation_discovered_after_worker_prepare_clears_end_before_send() {
     .await;
 
     let (channel, ciphertext) = capture_rx.recv().await.expect("display datagram");
-    assert_eq!(channel, CHANNEL_DISPLAY_DATAGRAM);
-    let lane = crate::e2e::lane_for_channel(channel).unwrap();
     let plain = crate::display::viewer::staged_display_frame(
-        &browser
-            .open_datagram(lane, &ciphertext)
+        &open_display_datagram(&mut browser, channel, &ciphertext)
             .expect("sealed display datagram"),
     );
     let sent_header = merkur_codec::parse_frame_header(&plain).unwrap();
@@ -13698,8 +13720,7 @@ async fn owed_same_grid_end_retries_without_spinning_and_parks_after_admission()
     );
     let (channel, ciphertext) = rx.try_recv().expect("owed END was admitted");
     let plain = crate::display::viewer::staged_display_frame(
-        &browser
-            .open_datagram(crate::e2e::lane_for_channel(channel).unwrap(), &ciphertext)
+        &open_display_datagram(&mut browser, channel, &ciphertext)
             .unwrap(),
     );
     let header = merkur_codec::parse_frame_header(&plain).unwrap();
@@ -13748,6 +13769,7 @@ async fn actual_send_refusals_never_manufacture_loss_or_strand_a_sparse_ack_tail
         terminal.current_row_hashes_into(&mut current);
         terminal.clear_dirty();
         let (mut peer, mut browser) = benchmark_noise_pair();
+        let mut link = merkur_codec::link::LinkReceiver::default();
         peer.authenticated = true;
         peer.needs_snapshot = false;
         peer.display_cache = baseline;
@@ -13808,8 +13830,7 @@ async fn actual_send_refusals_never_manufacture_loss_or_strand_a_sparse_ack_tail
             }
             let (channel, wire) = rx.try_recv().expect("successful physical original");
             let plain = crate::display::viewer::staged_display_frame(
-                &browser
-                    .open_datagram(crate::e2e::lane_for_channel(channel).unwrap(), &wire)
+                &open_linked_datagram(&mut browser, &mut link, channel, &wire)
                     .unwrap(),
             );
             let header = merkur_codec::parse_frame_header(&plain).unwrap();

@@ -82,6 +82,12 @@ export const TRANSPORT_CHANNEL_ID = {
   tunnelFlow: 0x08,
 } as const;
 
+/**
+ * A display datagram whose first byte has this bit carries the low seven bits of its record
+ * counter there, and no channel. Mirrors `merkur_e2e::SHORT_DATAGRAM`.
+ */
+export const SHORT_DATAGRAM = 0x80;
+
 export const EDGE_ROUTING_PREFACE_VERSION = 8;
 
 /** WebTransport stream retirement, mirrored from merkur-edge-protocol. */

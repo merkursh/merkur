@@ -7,6 +7,7 @@ import {
   type TerminalUiEffect,
 } from '@merkur/protocol';
 import { isRecoveryOutcome } from '@merkur/shared/recovery-outcome';
+import { SHORT_DATAGRAM, TRANSPORT_CHANNEL_ID } from '@merkur/shared/transport';
 import { ClientSession } from '../../../../packages/e2e-wasm/pkg/e2e_wasm.js';
 import { loadBrowserSessionDelegation } from '../auth/delegation-vault';
 import { loadE2eWasmModule } from '../lib/e2e-wasm-module';
@@ -460,7 +461,12 @@ export function createBrowserClientSession(host: BrowserSessionHost) {
    */
   function deliverDatagram(owner: number, conn: bigint, bytes: Uint8Array): void {
     if (!active || owner !== generation || !carriers.has(conn) || session === null) return;
-    const channel = bytes[0] ?? null;
+    const first = bytes[0] ?? null;
+    // Only display datagrams carry a short counter in place of a channel.
+    const channel =
+      first !== null && (first & SHORT_DATAGRAM) !== 0
+        ? TRANSPORT_CHANNEL_ID.displayDatagram
+        : first;
     rxBytes += bytes.byteLength;
     if (isTerminalTrafficChannel(channel)) activity.record(0, bytes.byteLength, session.is_ready());
     session.receive(performance.now(), 1, conn, 0n, 0, ingress(bytes));

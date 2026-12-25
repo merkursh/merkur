@@ -3139,6 +3139,10 @@ pub struct PeerDisplayState {
     /// carrier/replica drops its immutable owner; session retirement never
     /// invalidates bytes a displaced carrier still holds.
     pub(crate) datagram_wire_pool: crate::display::wire::WirePool,
+    /// What the browser holds of the display datagrams this Noise session sealed, which the
+    /// next ones are written against.
+    pub(crate) display_link: merkur_codec::link::LinkSender,
+    display_link_scratch: Vec<u8>,
     /// Sender-assigned physical-datagram identities consumed by the simulator.
     /// Production carries no parallel hot-path counters; the deterministic
     /// harness owns the exact role/path accounting it needs.
@@ -3676,6 +3680,8 @@ impl PeerDisplayState {
             display_cache: PerPeerDisplayCache::new(),
             display_ack_drain_scratch: Vec::new(),
             datagram_wire_pool: crate::display::wire::WirePool::default(),
+            display_link: Default::default(),
+            display_link_scratch: Vec::new(),
             #[cfg(test)]
             sim_datagram_metadata: VecDeque::new(),
             #[cfg(test)]
@@ -3841,10 +3847,50 @@ impl PeerDisplayState {
     /// copying. HTTP/3 prefixes are carrier-local metadata, not part of this
     /// shared `[channel || counter || ciphertext]` allocation.
     pub(crate) fn seal_display_wire(&mut self, plaintext: &[u8]) -> Option<bytes::Bytes> {
-        self.seal_datagram_owned(
-            crate::network::protocol::CHANNEL_DISPLAY_DATAGRAM,
-            plaintext,
-        )
+        self.seal_checked_display_wire(plaintext, None)
+    }
+
+    /// The same, carrying a check of the screen the frame leaves. The check goes only in the
+    /// short form: whether it did is `short`'s to say, from the first byte.
+    pub(crate) fn seal_checked_display_wire(
+        &mut self,
+        plaintext: &[u8],
+        check: Option<merkur_codec::check::ScreenCheck>,
+    ) -> Option<bytes::Bytes> {
+        const CHANNEL: u8 = crate::network::protocol::CHANNEL_DISPLAY_DATAGRAM;
+        if !merkur_codec::arm::on(merkur_codec::arm::Idea::Header) {
+            return self.seal_datagram_owned(CHANNEL, plaintext);
+        }
+        let lane = self.sealable_lane(CHANNEL)?;
+        let transport = self.noise.as_mut()?;
+        let counter = transport.next_datagram_counter(lane)?;
+        if counter == 0 {
+            // A Noise session's first: the browser holds nothing under it yet.
+            let seen = self.display_link.seen.take();
+            self.display_link = Default::default();
+            self.display_link.seen = seen;
+            self.display_cache.screen_checks = Default::default();
+        }
+        let acknowledged = self.display_link.acknowledged();
+        if !crate::e2e::NoiseTransport::short_datagram_holds(counter, acknowledged)
+            || !self
+                .display_link
+                .compact(counter, plaintext, check, &mut self.display_link_scratch)
+        {
+            let wire = self.seal_datagram_owned(CHANNEL, plaintext)?;
+            self.display_link.note_full(counter, plaintext);
+            return Some(wire);
+        }
+        let required = self.display_link_scratch.len() + crate::e2e::SHORT_OVERHEAD;
+        let mut wire = self.datagram_wire_pool.take(required);
+        let len = transport
+            .seal_short_into(lane, acknowledged, &self.display_link_scratch, &mut wire)
+            .ok()?;
+        debug_assert_eq!(len, required);
+        let mut wire = wire.freeze();
+        self.datagram_wire_pool.recycle(wire.clone());
+        wire.truncate(required);
+        Some(wire)
     }
 
     /// [`Self::seal_display_wire`] for a control datagram on `channel_id`: an

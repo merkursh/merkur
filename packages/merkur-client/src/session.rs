@@ -27,6 +27,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use merkur_authorization::encode;
+use merkur_codec::link::LinkReceiver;
 use merkur_e2e::{NoiseTransport, RebindKeeper};
 use merkur_edge_protocol::{
     PREFACE_VERSION, Role, RoutingAttachment, RoutingPreface, SpliceControlEvent,
@@ -495,6 +496,8 @@ struct Unsigned {
 
 struct Established {
     transport: NoiseTransport,
+    /// The headers this transport's display datagrams carried, which later ones name.
+    link: LinkReceiver,
     rebind: RebindKeeper,
     /// The direct path's upgrade key for the current generation.
     direct_upgrade_secret: Zeroizing<[u8; 32]>,
@@ -2558,6 +2561,9 @@ impl Session {
         let Some((&channel, sealed)) = payload.split_first() else {
             return;
         };
+        if channel & merkur_e2e::SHORT_DATAGRAM != 0 {
+            return self.on_short_datagram(now_ms, conn, payload);
+        }
         let Phase::Established(established) = &mut self.phase else {
             return;
         };
@@ -2568,7 +2574,65 @@ impl Session {
         else {
             return;
         };
+        if channel == CHANNEL_DISPLAY_DATAGRAM {
+            let counter = NoiseTransport::whole_counter(sealed);
+            established.link.note_full(counter, &plaintext);
+        }
         self.on_terminal(now_ms, conn, channel, true, plaintext);
+    }
+
+    /// A display datagram whose counter is short and whose header is told against one an
+    /// earlier datagram carried. What leaves here is the whole frame. A check of the screen
+    /// that rode with it goes to the viewer as the record it takes on its own, ahead of the
+    /// frame it describes.
+    ///
+    /// A header that cannot be read makes the datagram a lost one: it is never acknowledged,
+    /// and its rows come again.
+    fn on_short_datagram(&mut self, now_ms: u64, conn: ConnId, framed: &[u8]) {
+        let Phase::Established(established) = &mut self.phase else {
+            return;
+        };
+        if !(merkur_e2e::SHORT_OVERHEAD..=merkur_e2e::MAX_TRANSPORT_FRAME_BYTES)
+            .contains(&framed.len())
+        {
+            return;
+        }
+        let Some(lane) = merkur_e2e::lane_for_channel(CHANNEL_DISPLAY_DATAGRAM) else {
+            return;
+        };
+        let mut compact = self.buffers.take(framed.len() - 1);
+        let mut frame = self.buffers.take(0);
+        let opened = established
+            .transport
+            .open_short_into(lane, framed, &mut compact)
+            .ok()
+            .and_then(|(counter, len)| {
+                let compact = compact.get(..len)?;
+                established.link.expand(counter, compact, &mut frame).ok()
+            });
+        self.buffers.put(compact);
+        let Some(check) = opened else {
+            return self.buffers.put(frame);
+        };
+        if let Some(check) = check
+            && let Ok(read) = merkur_codec::wire::parse_wire(&frame)
+        {
+            let mut body = Vec::with_capacity(16 + merkur_codec::check::ROW_WORDS * 8);
+            check.write_record(
+                read.stream.generation,
+                read.stream.seq,
+                usize::from(read.header.rows),
+                &mut body,
+            );
+            self.on_terminal(
+                now_ms,
+                conn,
+                CHANNEL_CTRL,
+                false,
+                encode_proto_frame(MSG_TYPE_DISPLAY_SCREEN_CHECK, &body),
+            );
+        }
+        self.on_terminal(now_ms, conn, CHANNEL_DISPLAY_DATAGRAM, true, frame);
     }
 
     /// One opened frame: the viewer's, with its buffer, or the session's own,
@@ -2917,6 +2981,7 @@ impl Session {
                     Self::push_recovery(&mut self.actions, authenticated);
                     self.phase = Phase::Established(Box::new(Established {
                         transport: done.transport,
+                        link: LinkReceiver::default(),
                         rebind: done.rebind,
                         direct_upgrade_secret: done.direct_upgrade_secret,
                         uncertain: None,
@@ -3236,6 +3301,7 @@ impl Session {
                         let uncertain = established.uncertain.take();
                         if promoted && let Some(successor) = uncertain {
                             established.transport = successor.transport;
+                            established.link = LinkReceiver::default();
                             established.direct_upgrade_secret = successor.direct_upgrade_secret;
                             self.carrier_announced = None;
                             self.tunnel_ready_taken = false;
@@ -3497,6 +3563,7 @@ impl Session {
             return;
         };
         established.transport = successor.transport;
+        established.link = LinkReceiver::default();
         established.direct_upgrade_secret = successor.direct_upgrade_secret;
         established.uncertain = None;
         self.carrier_announced = None;

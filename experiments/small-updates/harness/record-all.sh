@@ -6,7 +6,7 @@ export RECORD_HOME=$(mktemp -d)
 mkdir -p "$here/../recordings" "$here/../training"
 for size in 120x40 200x60; do
   for name in bash-typing nvim-insert vim-motions password fast-typist spinner status-clock tui-input idle-prompt cyrillic \
-    train-shell train-repl train-vim train-fast train-accents train-progress train-monitor train-form; do
+    train-shell train-repl train-vim train-fast train-accents train-progress train-dots train-monitor train-form; do
     echo "$name $size"
   done
 done > "$RECORD_HOME/light"

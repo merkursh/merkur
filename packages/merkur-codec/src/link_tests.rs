@@ -1,0 +1,157 @@
+use super::*;
+use crate::wire::parse_wire;
+
+/// A small deterministic generator, so a failure names its seed.
+pub(super) struct Rng(pub(super) u64);
+
+impl Rng {
+    pub(super) fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    }
+
+    pub(super) fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+
+    pub(super) fn chance(&mut self, percent: u64) -> bool {
+        self.below(100) < percent
+    }
+}
+
+/// The next frame of a session: mostly small moves from the last, sometimes anything at all.
+pub(super) fn next_frame(rng: &mut Rng, stream: &mut StreamHeader, header: &mut FrameHeader) -> Vec<u8> {
+    let wild = rng.chance(8);
+    let mut any = |near: u32, spread: u64| {
+        if wild { rng.next() as u32 } else { near.wrapping_add(rng.below(spread) as u32) }
+    };
+    stream.seq = any(stream.seq.wrapping_add(1), 1).max(1);
+    stream.input_seq = any(stream.input_seq, 3);
+    header.scroll_serial = any(header.scroll_serial, 2);
+    header.demand_serial = any(header.demand_serial, 2);
+    header.presentation_id = stream.seq.wrapping_sub(any(0, 2));
+    header.row_predecessor_presentation_id = any(header.presentation_id.wrapping_sub(3), 5);
+    header.echo_horizon = any(stream.input_seq, 1);
+    header.frame_id = stream.seq;
+    if rng.chance(5) {
+        (header.cols, header.rows) = (rng.below(1024) as u16, rng.below(512) as u16);
+        header.mode_flags = rng.below(512) as u16;
+        header.cursor_shape = rng.below(16) as u8;
+    }
+    if rng.chance(10) {
+        header.row_predecessor_presentation_id = 0;
+        header.echo_horizon = 0;
+    }
+    header.cursor_col = if rng.chance(20) { rng.below(1024) as u16 } else { (header.cursor_col + 1) & 1023 };
+    header.cursor_row = if rng.chance(10) { rng.below(512) as u16 } else { header.cursor_row };
+    header.presentation_coherent = rng.chance(50);
+    header.presentation_end = rng.chance(80);
+    header.demand_limited = rng.chance(10);
+    header.demand_prompt = rng.chance(10);
+    header.demand_awaits_grant = rng.chance(5);
+    header.memory_only = rng.chance(5);
+    header.kind = if rng.chance(3) { FrameKind::Snapshot } else { FrameKind::Delta };
+    header.presentation_member_index = rng.below(3) as u16;
+    header.presentation_member_count = rng.below(4) as u16;
+    header.closure_digest = if rng.chance(5) { rng.next() | 1 } else { 0 };
+    (header.chunk_index, header.chunk_count) = if rng.chance(3) { (1, 5) } else { (0, 1) };
+    stream.flags = u8::from(rng.chance(20)) << 1;
+    let mut body = Vec::new();
+    match rng.below(6) {
+        0 | 1 => header.row_count = 0,
+        2 => {
+            header.row_count = 1;
+            body.extend((0..rng.below(CODED_BODY_BYTES as u64 + 1)).map(|_| rng.next() as u8));
+        }
+        3 => {
+            header.row_count = rng.below(300) as u16;
+            body.extend((0..rng.below(600)).map(|_| rng.next() as u8));
+        }
+        pick => {
+            stream.flags |= DISPLAY_HEADER_FLAG_COMPRESSED_MZ;
+            header.row_count = 1 + rng.below(4) as u16;
+            let rows_len = if pick == 4 { rng.below(128) } else { 128 + rng.below(5000) } as u32;
+            body.extend_from_slice(&rows_len.to_be_bytes());
+            let prior = rng.below(128) as u8;
+            if rng.chance(20) {
+                body.push(prior | 0x80);
+                let id = 1 + rng.below(127) as u8;
+                let base = if id == 5 { 0 } else { 5 };
+                MzEpochDeclaration { id, base, first: rng.next() as u32, datagrams: rng.next() | 1 }.write(&mut body);
+            } else {
+                body.push(prior);
+            }
+            for _ in 0..stream_ways(rows_len as usize) {
+                let state = RANS_L + rng.below(u64::from(RANS_L) * 255) as u32;
+                body.extend_from_slice(&state.to_be_bytes());
+            }
+            body.extend((0..rng.below(60)).map(|_| rng.next() as u8));
+        }
+    }
+    let mut out = [0u8; MAX_WIRE_HEADER_BYTES];
+    let len = wire::encode_wire_header(stream, header, &mut out).unwrap();
+    let mut message = out[..len].to_vec();
+    message.extend_from_slice(&body);
+    message
+}
+
+pub(super) fn start() -> (StreamHeader, FrameHeader) {
+    let mut header = Head::START.header;
+    (header.cols, header.rows) = (120, 40);
+    (Head::START.stream, header)
+}
+
+#[test]
+fn every_frame_comes_back_byte_for_byte() {
+    let steps = if cfg!(miri) { 300 } else { 60_000 };
+    let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+    let (mut stream, mut header) = start();
+    let (mut sender, mut receiver) = (LinkSender::default(), LinkReceiver::default());
+    let (mut compact, mut out) = (Vec::new(), Vec::new());
+    let mut small = 0;
+    for counter in 0..steps {
+        let message = next_frame(&mut rng, &mut stream, &mut header);
+        let check = rng.chance(20).then(|| {
+            let mut rows = RowSet::default();
+            let grid = usize::from(header.rows).min(256);
+            for row in (0..grid).filter(|_| !rng.chance(5)) {
+                rows.insert(row);
+            }
+            ScreenCheck { rows, hash: rng.next() }
+        });
+        if sender.compact(counter, &message, check, &mut compact) {
+            small += 1;
+            let got = receiver.expand(counter, &compact, &mut out).expect("a compact frame expands");
+            assert_eq!(out, message, "counter {counter}");
+            assert_eq!(got, check, "counter {counter}");
+        } else {
+            sender.note_full(counter, &message);
+            receiver.note_full(counter, &message);
+        }
+        let read = parse_wire(&message).unwrap();
+        if rng.chance(70) {
+            sender.note_acknowledged(read.stream.generation, read.stream.seq);
+        }
+    }
+    // Fields that change at random cost more than the model's real traffic does, and a frame no
+    // smaller this way goes whole. Most must not, or this proves nothing.
+    assert!(small > steps * 3 / 4, "{small} of {steps} were compact");
+}
+
+/// Any bytes at all give a frame or a refusal, never a panic, and never a header the wire
+/// format would not write.
+#[test]
+fn garbage_is_refused_or_canonical() {
+    let steps = if cfg!(miri) { 300 } else { 200_000 };
+    let mut rng = Rng(7);
+    let mut receiver = LinkReceiver::default();
+    let mut out = Vec::new();
+    for counter in 0..steps {
+        let bytes: Vec<u8> = (0..rng.below(40)).map(|_| rng.next() as u8).collect();
+        if receiver.expand(counter, &bytes, &mut out).is_ok() {
+            parse_wire(&out).expect("an expanded frame is a wire frame");
+        }
+    }
+}

@@ -86,12 +86,14 @@ impl ReferenceIndex {
     /// The browser's ACK reported `refusals`, its running count of frames it
     /// refused as unresolved. A count newer than the last proves this side
     /// named something the browser does not hold; an older one is a
-    /// reordered ACK.
-    pub fn note_refusals(&mut self, refusals: u32) {
-        if matches!(refusals.wrapping_sub(self.refusals), 1..0x8000_0000) {
+    /// reordered ACK. Whether it was newer.
+    pub fn note_refusals(&mut self, refusals: u32) -> bool {
+        let newer = matches!(refusals.wrapping_sub(self.refusals), 1..0x8000_0000);
+        if newer {
             self.refusals = refusals;
             self.mz.push(MzFact::Refused);
         }
+        newer
     }
 
     /// Datagram `seq` went out carrying `rows`: every one the browser will

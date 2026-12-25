@@ -2919,7 +2919,7 @@ mod tests {
             "the ESU releases the whole frame in one flush"
         );
         assert!(
-            emitted.iter().all(|len| *len > 76),
+            emitted.iter().all(|len| *len > crate::e2e::SHORT_OVERHEAD + 24),
             "every frame the ESU releases carries rows, not a bare header: {emitted:?}"
         );
     }

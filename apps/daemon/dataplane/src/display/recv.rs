@@ -428,7 +428,9 @@ pub(crate) fn handle_display_ack(
         // pre-resize/pre-resume grid); nothing to advance.
         return;
     }
-    peer.display_cache.references.note_refusals(ack.mz_refusals);
+    if peer.display_cache.references.note_refusals(ack.mz_refusals) {
+        peer.display_link.note_refused();
+    }
 
     if ack.largest_seq != 0 {
         let sent_high_water = peer.last_display_seq_sent;
@@ -556,6 +558,9 @@ pub(crate) fn handle_display_ack(
         let resolution = ack.resolution(seq);
         let received =
             resolution == DisplayAckResolution::Applied && !sent.reliable && !ack.was_recovered(seq);
+        if received {
+            peer.display_link.note_acknowledged(ack.generation, seq);
+        }
         peer.display_cache.screen_checks.note_outcome(seq, received);
         let outcome = match resolution {
             DisplayAckResolution::Applied if ack.was_recovered(seq) => {

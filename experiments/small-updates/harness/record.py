@@ -243,6 +243,7 @@ SCENARIOS = {
     "train-fast": (BASH, train_fast, {"median": 0.1, "burst": 0.12}),
     "train-accents": (BASH, train_accents, {"median": 0.16}),
     "train-progress": (["python3", SCREENS, "progress", "25"], quiet(26), {}),
+    "train-dots": (["python3", SCREENS, "dots", "20"], quiet(21), {}),
     "train-monitor": (["python3", SCREENS, "monitor", "30"], quiet(31), {}),
     "train-form": (["python3", SCREENS, "form"], train_form, {}),
 }

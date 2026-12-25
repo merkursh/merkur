@@ -75,6 +75,18 @@ const COUNTER_MASK: u64 = (1u64 << (8 * COUNTER_BYTES)) - 1;
 /// the wire, so the size is not an interop parameter and can grow without
 /// touching the interop vectors.
 const REPLAY_WINDOW_BITS: u32 = 1024;
+/// The bits of its counter a short datagram carries, below the bit that marks it as one. The
+/// rest is implied by what the receiver has already opened, and is never guessed at: the
+/// receiver authenticates under the full counter or drops the frame.
+const SHORT_COUNTER_BITS: u32 = 7;
+const SHORT_COUNTERS: u64 = 1 << SHORT_COUNTER_BITS;
+/// The first byte of a short datagram has this bit, which no channel id has.
+pub const SHORT_DATAGRAM: u8 = 1 << SHORT_COUNTER_BITS;
+/// How far past the newest counter the receiver acknowledged a short datagram's may be. What is
+/// left of the 7 bits, 31 counters, is reordering a receiver resolves at its first attempt.
+pub const SHORT_AHEAD: u64 = 96;
+/// Bytes a short datagram adds to its plaintext.
+pub const SHORT_OVERHEAD: usize = 1 + TAG_BYTES;
 const REPLAY_WINDOW_WORDS: usize = REPLAY_WINDOW_BITS as usize / 64;
 
 /// Number of logical channels that own a Noise lane. Must match the length of
@@ -792,6 +804,127 @@ impl NoiseTransport {
         self.open_framed_into(channel_lane, datagram, framed, out)
     }
 
+    /// The counter the next datagram of this lane is sealed under.
+    pub fn next_datagram_counter(&self, channel_lane: usize) -> Option<u64> {
+        self.send_datagram.get(channel_lane).copied()
+    }
+
+    /// Whether a datagram under `counter` may be short, given the newest counter of its lane the
+    /// receiver acknowledged opening.
+    ///
+    /// The receiver's newest is at or past `acknowledged` by the time it can have sent the
+    /// acknowledgement, and never goes back, so the datagram arrives at most `SHORT_AHEAD` past
+    /// it: every value of the 7 bits then names one counter at or above `newest - 31`, and those
+    /// below it are 128 apart.
+    pub fn short_datagram_holds(counter: u64, acknowledged: Option<u64>) -> bool {
+        counter < acknowledged.map_or(0, |newest| newest + 1) + SHORT_AHEAD
+    }
+
+    /// Seal the next datagram of a lane as a short one, `[0x80 | counter & 0x7f] || ciphertext`,
+    /// in place of `[channel] || counter || ciphertext`. The nonce is the full counter, as ever.
+    /// Refused, spending nothing, when `short_datagram_holds` is false.
+    pub fn seal_short_into(
+        &mut self,
+        channel_lane: usize,
+        acknowledged: Option<u64>,
+        plaintext: &[u8],
+        out: &mut [u8],
+    ) -> Result<usize, NoiseError> {
+        if plaintext.len() > MAX_TRANSPORT_FRAME_BYTES - FRAME_OVERHEAD {
+            return Err(NoiseError::InvalidFrame);
+        }
+        if out.len() < plaintext.len() + SHORT_OVERHEAD {
+            return Err(NoiseError::BufferTooSmall);
+        }
+        let send = self
+            .send_datagram
+            .get_mut(channel_lane)
+            .ok_or(NoiseError::InvalidFrame)?;
+        let counter = *send;
+        if counter > COUNTER_MASK {
+            return Err(NoiseError::NonceExhausted);
+        }
+        if !Self::short_datagram_holds(counter, acknowledged) {
+            return Err(NoiseError::InvalidFrame);
+        }
+        *send = counter + 1;
+        // The first byte is associated data, so a whole datagram cannot be passed off as a short
+        // one, whose plaintext reads differently, nor the other way round.
+        let first = SHORT_DATAGRAM | (counter % SHORT_COUNTERS) as u8;
+        out[0] = first;
+        let ciphertext_len = self.send_cipher.encrypt(
+            lane_nonce(channel_lane, true, counter),
+            &[first],
+            plaintext,
+            &mut out[1..],
+        );
+        Ok(1 + ciphertext_len)
+    }
+
+    /// Open a short datagram, returning its full counter and the plaintext length. `out` must
+    /// hold at least `framed.len() - 1` bytes.
+    ///
+    /// The counters its 7 bits can name are tried newest first, from `SHORT_AHEAD` past the
+    /// newest one opened down to the end of the replay window, skipping every one already
+    /// opened. A datagram that arrives in order, or behind by fewer than 32, is the first. One
+    /// that is not costs an authentication for each still unopened counter in between, at most
+    /// nine in all; none can succeed but the one it was sealed under. The counters admitted are
+    /// exactly those the replay window admits a whole one for.
+    pub fn open_short_into(
+        &mut self,
+        channel_lane: usize,
+        framed: &[u8],
+        out: &mut [u8],
+    ) -> Result<(u64, usize), OpenReject> {
+        if channel_lane >= LANE_COUNT
+            || !(SHORT_OVERHEAD..=MAX_TRANSPORT_FRAME_BYTES).contains(&framed.len())
+            || out.len() < framed.len() - 1
+            || framed[0] & SHORT_DATAGRAM == 0
+        {
+            return Err(OpenReject::Auth);
+        }
+        let window = &mut self.replay_datagram[channel_lane];
+        // One past the newest counter the bits may name.
+        let top = if window.seen_any { window.highest + 1 } else { 0 } + SHORT_AHEAD;
+        let low = u64::from(framed[0] & !SHORT_DATAGRAM);
+        let back = (top - 1).wrapping_sub(low) % SHORT_COUNTERS;
+        let mut next = (top - 1).checked_sub(back);
+        let mut opened_before = false;
+        while let Some(counter) = next {
+            if window.seen_any && window.highest.saturating_sub(counter) >= REPLAY_WINDOW_BITS as u64
+            {
+                break;
+            }
+            next = counter.checked_sub(SHORT_COUNTERS);
+            if counter > COUNTER_MASK {
+                continue;
+            }
+            if !window.check(counter) {
+                opened_before = true;
+                continue;
+            }
+            if let Ok(len) = self.receive_cipher.decrypt(
+                lane_nonce(channel_lane, true, counter),
+                &framed[..1],
+                &framed[1..],
+                out,
+            ) {
+                window.advance(counter);
+                return Ok((counter, len));
+            }
+        }
+        // A duplicate fails under every counter it was not sealed under, and its own is spent.
+        Err(if opened_before { OpenReject::Replay } else { OpenReject::Auth })
+    }
+
+    /// The counter a whole datagram's frame opens with.
+    pub fn whole_counter(framed: &[u8]) -> u64 {
+        framed
+            .iter()
+            .take(COUNTER_BYTES)
+            .fold(0, |counter, &byte| counter << 8 | u64::from(byte))
+    }
+
     pub fn seal_stream(
         &mut self,
         channel_lane: usize,
@@ -1217,6 +1350,110 @@ mod tests {
             init.into_transport().unwrap(),
             resp.into_transport().unwrap(),
         )
+    }
+
+    /// The two forms say different things of the same lane, so neither opens as the other: the
+    /// bytes an attacker would rewrite to pass one off are authenticated.
+    #[test]
+    fn a_datagram_never_opens_in_the_form_it_was_not_sealed_in() {
+        const LANE: usize = 3;
+        let (mut browser, mut daemon) = established_pair(&[9u8; 32], b"datagram forms");
+        let whole = daemon.seal_datagram(LANE, b"whole").unwrap();
+        let mut as_short = vec![SHORT_DATAGRAM];
+        as_short.extend_from_slice(&whole[COUNTER_BYTES..]);
+        let mut out = [0; 64];
+        assert_eq!(browser.open_short_into(LANE, &as_short, &mut out), Err(OpenReject::Auth));
+        let mut short = [0; 5 + SHORT_OVERHEAD];
+        daemon.seal_short_into(LANE, None, b"short", &mut short).unwrap();
+        let mut as_whole = vec![0, 0, 0, 0, 1];
+        as_whole.extend_from_slice(&short[1..]);
+        assert_eq!(browser.open_datagram(LANE, &as_whole), Err(OpenReject::Auth));
+        assert_eq!(browser.open_datagram(LANE, &whole).unwrap(), b"whole");
+        assert_eq!(browser.open_short_into(LANE, &short, &mut out), Ok((1, 5)));
+    }
+
+    /// Short and whole datagrams of one lane, delivered in any order within and past the replay
+    /// window, twice, and changed on the way, open exactly when the window admits their counter,
+    /// and under that counter.
+    #[test]
+    fn a_short_counter_opens_exactly_what_the_replay_window_admits() {
+        const LANE: usize = 3;
+        let mut random = 0x9e37_79b9_7f4a_7c15u64;
+        let mut below = move |n: u64| {
+            random ^= random << 13;
+            random ^= random >> 7;
+            random ^= random << 17;
+            (random.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 16) % n
+        };
+        for spread in [1usize, 20, 200, 1500] {
+            let (mut browser, mut daemon) = established_pair(&[9u8; 32], b"short counters");
+            let mut expected = ReplayWindow::default();
+            let mut acknowledged = None;
+            let mut network: Vec<(u64, bool, Vec<u8>)> = Vec::new();
+            let (mut shorts, mut refused) = (0, 0);
+            for round in 0..6000u64 {
+                let counter = daemon.next_datagram_counter(LANE).unwrap();
+                let plain = counter.to_be_bytes();
+                let short = NoiseTransport::short_datagram_holds(counter, acknowledged) && below(10) != 0;
+                let wire = if short {
+                    let mut wire = vec![0; plain.len() + SHORT_OVERHEAD];
+                    assert_eq!(daemon.seal_short_into(LANE, acknowledged, &plain, &mut wire).unwrap(), wire.len());
+                    wire
+                } else {
+                    daemon.seal_datagram(LANE, &plain).unwrap()
+                };
+                shorts += usize::from(short);
+                for _ in 0..1 + below(3) / 2 {
+                    network.push((counter, short, wire.clone()));
+                }
+                while network.len() > spread {
+                    let at = below(network.len() as u64) as usize;
+                    let (counter, short, wire) = network.swap_remove(at);
+                    let mut out = vec![0; wire.len()];
+                    let mut open = |wire: &[u8]| {
+                        if short {
+                            browser.open_short_into(LANE, wire, &mut out).map(|(at, len)| {
+                                assert_eq!(out[..len], at.to_be_bytes());
+                                at
+                            })
+                        } else {
+                            browser.open_datagram(LANE, wire).map(|plain| u64::from_be_bytes(plain.try_into().unwrap()))
+                        }
+                    };
+                    let mut changed = wire.clone();
+                    let at = below(wire.len() as u64) as usize;
+                    // The top bit of a short one's first byte is what makes it one.
+                    changed[at] ^= 1 << below(7);
+                    assert!(open(&changed).is_err(), "a changed datagram opened");
+                    if expected.check(counter) {
+                        assert_eq!(open(&wire), Ok(counter));
+                        expected.advance(counter);
+                    } else {
+                        assert!(open(&wire).is_err());
+                        refused += 1;
+                    }
+                }
+                if round % 7 == 0 && expected.seen_any {
+                    acknowledged = Some(expected.highest);
+                }
+            }
+            assert!(shorts > 0 && refused > 0, "{spread}: {shorts} {refused}");
+        }
+    }
+
+    #[test]
+    fn a_short_datagram_too_far_ahead_is_refused_and_spends_nothing() {
+        let (_, mut daemon) = established_pair(&[9u8; 32], b"short counters");
+        let mut wire = [0u8; 32];
+        for _ in 0..SHORT_AHEAD {
+            daemon.seal_short_into(3, None, b"row", &mut wire).unwrap();
+        }
+        assert_eq!(daemon.next_datagram_counter(3), Some(SHORT_AHEAD));
+        assert!(daemon.seal_short_into(3, None, b"row", &mut wire).is_err());
+        assert_eq!(daemon.next_datagram_counter(3), Some(SHORT_AHEAD));
+        daemon.seal_short_into(3, Some(0), b"row", &mut wire).unwrap();
+        daemon.seal_datagram(3, b"row").unwrap();
+        assert_eq!(daemon.next_datagram_counter(3), Some(SHORT_AHEAD + 2));
     }
 
     /// Attack matrix, reflection: a frame fed back to the side that sealed it
