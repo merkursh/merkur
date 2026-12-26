@@ -59,7 +59,8 @@ with the intended diagnostic.
 | `portmap::upnp::tests::fuzz::fuzz_upnp` | SSDP answers, descriptions and SOAP replies (in-crate, the parsers are private): borrowed fields lie inside the input, chunked bodies decode back, and a control URL's path stays one request-line token. |
 | `fuzz_fec_repair` | An accepted repair is its header and exactly the body it declares; a protected batch rebuilds exactly what it lost, and a hostile body restores only missing shards, at lengths that fit. |
 | `fuzz_fec_decode` | The Reed-Solomon decode under any masks, shard lengths and buffers writes only the slots it reports, and encode then decode returns every lost shard. |
-| `fuzz_noise_open` | On an established XXpsk3 session, peer bytes, forged counters, tampered frames and other lanes' frames are refused and leave the replay window unchanged: held-back genuine frames open once, out of order. |
+| `fuzz_noise_open` | On an established XXpsk3 session, peer bytes, forged counters, tampered frames and other lanes' frames are refused and leave the replay window unchanged: held-back genuine frames open once, out of order. The same for short datagrams, which also open under their own counter and never as the whole form. |
+| `fuzz_link` | Compact datagrams both ways, as a program of counters and opened plaintexts: no panic, a rebuilt display header is one the wire format writes, and a rebuilt input run codes back to itself. |
 | `fuzz_content` | A decoded content descriptor is its own encoding; a forged header or chunk consumes neither the request nor the transfer, the genuine header is admitted once and a chunk opens once, then as a duplicate. |
 
 Valid encoder seeds exercise deeper paths directly and initialize the mutation corpus.

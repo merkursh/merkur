@@ -15,7 +15,7 @@
   {
     "crate": "merkur-codec",
     "source": "codec.rs",
-    "tests": [],
+    "tests": ["fuzz_link"],
     "maxLength": 4096,
     "proofs": ["proof_frame_header"]
   },

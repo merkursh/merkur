@@ -159,7 +159,58 @@ fn check_open(bytes: &[u8]) {
             Err(OpenReject::Replay)
         );
         assert!(!session.sender.exhausted());
+        if datagram {
+            check_short(session, lane, bytes, framed);
+        }
     });
+}
+
+/// The short form on a lane whose every datagram so far was opened: the peer's bytes, a genuine one
+/// changed anywhere and one read as the other form are refused, and leave the genuine ones to open
+/// once each, out of order, under their own counters.
+fn check_short(session: &mut Session, lane: usize, bytes: &[u8], plaintext: &[u8]) {
+    let next = session
+        .sender
+        .next_datagram_counter(lane)
+        .expect("a live lane");
+    let mut seal = |plaintext: &[u8]| {
+        let mut wire = vec![0; plaintext.len() + SHORT_OVERHEAD];
+        session
+            .sender
+            .seal_short_into(lane, next.checked_sub(1), plaintext, &mut wire)
+            .expect("the last counter was opened");
+        wire
+    };
+    let (first, second) = (seal(b"held"), seal(plaintext));
+    let receiver = &mut session.receiver;
+    let mut out = vec![0; second.len().max(first.len()).max(bytes.len())];
+    let mut tampered = second.clone();
+    let at = usize::from(bytes.get(1).copied().unwrap_or(0)) % tampered.len();
+    tampered[at] ^= bytes.get(2).copied().unwrap_or(1).max(1);
+    for forged in [bytes, &tampered] {
+        if let Some((&byte, rest)) = forged.split_first() {
+            assert!(
+                receiver
+                    .open_short_into(lane, byte, rest, &mut out)
+                    .is_err()
+            );
+        }
+    }
+    refused(receiver, lane, true, &second);
+    refused(receiver, lane, true, &second[1..]);
+    for (wire, counter, expected) in [(&second, next + 1, plaintext), (&first, next, &b"held"[..])]
+    {
+        let opened = receiver.open_short_into(lane, wire[0], &wire[1..], &mut out);
+        assert_eq!(opened, Ok((counter, expected.len())));
+        assert_eq!(&out[..expected.len()], expected);
+    }
+    for wire in [&first, &second] {
+        assert!(
+            receiver
+                .open_short_into(lane, wire[0], &wire[1..], &mut out)
+                .is_err()
+        );
+    }
 }
 
 /// A descriptor the input chooses, within one small object so a transfer
