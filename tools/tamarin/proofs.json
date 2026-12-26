@@ -247,8 +247,8 @@
         }
       ],
       "followed": {
-        "sha256": "23ad1eab6bb97ad29b51d9f9e242e56808a01b6515f1e8fbd3ca506b50cc5281",
-        "basis": "same code paths; the record layer's calls are named differently"
+        "sha256": "5985f74bda197e1a4f8703679e084d10767cedbefbd71320b1d48778e55c1b4d",
+        "basis": "The record layer's datagrams on two lanes carry 7 bits of their counter in a first byte that is associated data, and since the last record the refusals of such a datagram are told apart, input is resent on both carriers and the wire spec describes it all. merkur_session and merkur_rebind do not model record counters, associated data or replay windows, and none of their messages, keys, MACs or signatures changed."
       }
     },
     "merkur_rebind.spthy": {
@@ -520,8 +520,8 @@
         }
       ],
       "followed": {
-        "sha256": "cb84f119286f19b25964eea1ba0f40a17304b6a87ed3d97de2257ee65600863d",
-        "basis": "same code paths; the record layer's calls are named differently"
+        "sha256": "27663b70f8aaa80c1237ab2f41df230461c0a3054b749dc9ef6fd1d989d153ea",
+        "basis": "The record layer's datagrams on two lanes carry 7 bits of their counter in a first byte that is associated data, and since the last record the refusals of such a datagram are told apart, input is resent on both carriers and the wire spec describes it all. merkur_session and merkur_rebind do not model record counters, associated data or replay windows, and none of their messages, keys, MACs or signatures changed."
       }
     },
     "merkur_box_link.spthy": {

@@ -60,6 +60,11 @@ WebTransport carrier and the loop.
   carries the mapping it arrived under (`input_sequence::InputMapping`), so the viewer
   reads a display header's input coverage in the host's numbering. A record's modelled bit
   is revoked at every authentication.
+- Input proves its own round trip: the emit arms the liveness deadline without a ping, and the
+  display frame or input ACK that states it retracts it and samples the RTT, less the hold the
+  frame states. A resend pings once per deadline, and a run whose second answer would come after the
+  deadline asks for a reliable one (`Heartbeat::one_answer_only`). These samples never reach a
+  propagation floor. A resend's datagram goes out on both live carriers as one record.
 - Every authentication, the first or a rebind's successor, fences the viewer with a new
   lineage. The viewer answers with its resume claim (`Output::Resume`), which the session
   sends as `DISPLAY_RESUME`. A rebound daemon holds its display until that claim arrives,

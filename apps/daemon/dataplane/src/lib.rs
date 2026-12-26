@@ -5909,6 +5909,18 @@ fn open_inbound_terminal(
             );
             OpenOutcome::Drop
         }
+        // Nearly always the second copy of a datagram 32 or more have overtaken: its bits also
+        // name a counter still to come. A forged one looks the same, so no warning.
+        Err(crate::e2e::OpenReject::Unmatched) => {
+            if retain_pending_noise_frame(peer, msg) {
+                return OpenOutcome::Drop;
+            }
+            debug!(
+                "dropping short datagram that no unopened counter fits: peer={}",
+                msg.peer_node_id
+            );
+            OpenOutcome::Drop
+        }
         Err(crate::e2e::OpenReject::Auth) => {
             if retain_pending_noise_frame(peer, msg) {
                 return OpenOutcome::Drop;

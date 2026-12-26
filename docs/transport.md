@@ -517,19 +517,29 @@ datagrams on one lane per carrier (`apps/web/src/transport/carrier-datagram-lane
 write holds only that carrier's later datagrams, and the candidate dial, account requests, and
 every other carrier's traffic proceed.
 
-The steady tick and the probe ladder send CTRL pings. An input emit carries its probe in its
-`input_run` instead, on the datagram of each provider and on the reliable copy the same drain
-step sends. The daemon answers it after offering the run to the PTY, without waiting for the
-write, on the arriving carrier: the pong datagram is the sample. The reliable CTRL twin rides
-along only when no input ACK will follow promptly, because the PTY writer was busy or the run
-waited on a gap, a refusal or retained input; otherwise that ACK and its own twin cover a lost
-pong. A carrier answers a token once. One double fault still costs a candidate dial: a gated
-PTY lane and the loss of the one datagram that carried the probe. The ladder's CTRL probe then
-answers, and the dial retires without an eviction.
+The steady tick and the probe ladder send CTRL pings. An input emit arms the deadline and sends no
+ping: the display frame that states the input, or its input ACK, is the proof. That frame is
+one datagram, so when no answer is heard the input's resend asks every carrier with a ping, once
+for a deadline (`Heartbeat::answer_overdue`), and the second answer retracts the deadline before it
+lapses. The resend's datagram also goes out on the other carrier when two are live, as the same
+sealed record, so a keystroke does not wait for its carrier to be found dead; the replay window
+drops the second copy. On a long round trip the second answer would come too late: where the resend's delay plus one more answer reaches
+past the RTO, or before anything has been measured, the run that arms the deadline sets the
+`input_run` flag for a reliable answer (`Heartbeat::one_answer_only`). The daemon then sends the
+input ACK on the reliable lane although a display frame states the input, or, when no ACK will
+follow promptly because the PTY writer was busy or the run waited on a gap, a refusal or retained
+input, an empty pong at once on both lanes. It gives that answer once for an input sequence, and again
+only to a run marked as a retransmission.
+
+The frame that first states an input also states how long the daemon held it, in whole
+milliseconds up to 14. The send time of the run, less that, is a round trip sample for the RTO and
+the displayed latency, voided by Karn's rule once the input is sent again. A longer or unknown hold,
+and input that first arrived on a stream, are no sample. The sample never enters a propagation floor:
+path selection compares pings sent on both carriers at one instant.
 
 | Event | Effect |
 | --- | --- |
-| Pong or input ACK covering the armed emit, with live incumbent signaling and before the candidate final | Cancel the candidate and keep the incumbent |
+| Pong, input ACK or display frame covering the armed emit, with live incumbent signaling and before the candidate final | Cancel the candidate and keep the incumbent |
 | First unanswered probe or connectivity hint | Dial and authenticate one candidate concurrently with incumbent probes |
 | Candidate final sent | Retain both possible secrets; later incumbent traffic cannot roll back a possible commit |
 | Authenticated successor commit acknowledgement | Publish the candidate and retire the incumbent |
@@ -544,8 +554,8 @@ attachments for that dead signaling owner: the authenticated successor opens its
 Unconfirmed attachments retire immediately, including repairs whose dial is still queued.
 Traffic from a surviving data attachment cannot cancel the replacement of closed signaling.
 
-Inbound display alone proves only the downlink. A pong or an input ACK covering emitted input
-proves the round trip. Attempt timers bound retained work; they cannot prove remote death.
+Inbound display alone proves only the downlink. A pong, an input ACK, or a display frame that states
+emitted input proves the round trip. Attempt timers bound retained work; they cannot prove remote death.
 Dormancy remains separate from candidate selection and is not armed while a direct path carries
 the terminal. Input retains its existing wire sequence namespace across a rebind: the incumbent
 can advance after the daemon captures the answer's input watermark, so that snapshot must not
@@ -1296,18 +1306,22 @@ interpreting it.
 | Id | Channel | Carries |
 | --- | --- | --- |
 | `0x00` | Signaling | Plaintext, reliable: capability, delegation proof, ML-KEM authentication, signed daemon response, Noise bootstrap, path-management JSON |
-| `0x01` | PTY input | Noise-sealed `input_run`s of input records and the inline 8-byte input ACK, on the datagram lane and the reliable stream alike |
+| `0x01` | PTY input | Noise-sealed `input_run`s of input records and the inline 8-byte input ACK, on the datagram lane and the reliable stream alike. The ACK is sent only for input no display frame states in the same turn |
 | `0x02` | Control | Reliable Noise-sealed heartbeat pings, pong twins, resize, geometry ownership, display resume/resync, session control and typed terminal title/bell/notification/clipboard events; the pong's RTT-sample copy is a datagram |
 | `0x03` | Display datagram | Low-latency sealed row deltas with FEC repair |
 | `0x04` | Display commit | Reliable sealed snapshots, jumbo rows, and repair |
-| `0x05` | Display ACK | Sealed selective datagram acknowledgements; the same body rides control when reliable delivery is needed |
+| `0x05` | Display ACK | Sealed selective datagram acknowledgements; the same body rides control when reliable delivery is needed. Its short datagrams carry input runs too |
 | `0x06` | Data-attachment handshake | Plaintext kind and 16-byte nonce on each data connection, matched to a post-Noise claim on signaling |
 | `0x07` | Graphics content | Finite one-transfer streams of sealed image content, keyed in the independent content domain ([graphics](graphics.md)) |
 | `0x08` | Tunnel flow | A tunnel session's flow segments, each sealed under its own key in the flow domain ([wire spec](session-wire-spec.md) §13) |
 
-An `input_run` is `base_seq:u32 | count:u8 | flags:u8 | [probe:u64] |
+A datagram whose first byte has its high bit set is a short one: it carries 7 bits of its counter
+there and names no channel ([wire spec](session-wire-spec.md) §7.5). From the daemon it is a
+display datagram, from the browser a display ACK or an input run.
+
+An `input_run` is `base_seq:u32 | count:u8 | flags:u8 |
 [position:u32 | kind:u8 | intent] | shadow_modelled_bits | entries`; `flags` bit 0 is the
-retransmit mark, bit 1 says a liveness probe token follows the flags byte, bit 2 says a geometry
+retransmit mark, bit 1 asks for a reliable answer, bit 2 says a geometry
 intent follows it, and every other bit is rejected. The browser encodes a run straight
 from the input ring's held slots into the Noise session's output buffer and never holds an
 owning copy of a keystroke. No timer stands between a keystroke and the wire. The one timer on
@@ -1415,7 +1429,9 @@ body length is not carried: a datagram's length is its opened length, a reliable
 stream framing, and FEC parity rebuilds it. The daemon writes the wire header into the headroom
 at seal time, right against the body, and the receiver writes the staged header in the copy it
 makes into its staging buffer, so neither end copies the body to change its form. Nothing in the
-compact header depends on another datagram or on receiver state. Packing plans each flush against
+compact header depends on another datagram or on receiver state, and it is the form that retention,
+parity and reliable delivery keep. Under the seal of a short datagram the header is told against
+one the browser acknowledged (Headers told against acknowledged ones, below). Packing plans each flush against
 a header reserve (`merkur_codec::wire::header_reserve`): the encoded length of the flush's header
 with every field stamped later at the widest the flush allows, so no later stamp can push a
 datagram past the ceiling it was planned for. Physical admission reserves each datagram's exact
@@ -1428,6 +1444,45 @@ and changed cursor/mode headers, sent redundantly across live direct and relay p
 text is literal cell spans, whose items an MZ payload may copy from earlier in its own frame or
 from a complete row exactly as an acknowledged earlier datagram carried it, which the browser keeps
 in its own history of received rows; there are no mutable-grid row copies.
+
+### Headers told against acknowledged ones
+
+A small update is mostly header, and nearly all of that repeats. Between a frame and its seal,
+`merkur_codec::link` codes the wire header against the header of an earlier datagram, as symbols of
+a static model (`link_model.rs`) in one rANS stream, whose last state is the state of the frame's
+own MZ payload. The reader rebuilds the exact wire frame, so parity, retention, staging and the
+grid read what they always read.
+
+- The reference is named by how many AEAD counters back it is, at most `REACH` (128). It is only ever
+  a datagram the browser's ACK reported as received itself, neither rebuilt from parity nor
+  possibly covered by a reliable copy.
+- The browser holds the headers of the last `REACH` plus one replay window (1,152) counters. A
+  datagram the window admits therefore always finds its reference: loss, reordering,
+  duplication, a resync and a carrier change cannot make one unreadable. Both ends drop everything
+  with the Noise session.
+- A frame with no acknowledged datagram in reach is told against a fixed first header. A form the
+  coder does not cover, and a counter 96 or more past the acknowledged one, go whole on channel `0x03`.
+- A body of a few cells (`link_rows.rs`) is told against the frame's own cursor and the last cells
+  that header's lineage wrote: a typed character is where it stands and which one it is. Characters
+  go as plain bits, and the datagram is padded to what it takes with every plain bit set and at least
+  to `LEAST_BYTES`, so a length does not tell characters apart.
+- Beside the header go three things about the session rather than the frame: the screen check when one is due
+  ([display invariants](display-invariants.md)), how long the input the frame first states was held,
+  and the newest upstream counter opened.
+
+The browser's own small datagrams take the same treatment (`merkur_codec::link::up`). A display ACK
+and an `input_run` share lane 4, so either can be told against the other's. The daemon states the
+newest counter of that lane it opened in the display header, each time it has moved 32; no two
+stated counters share a block of 32, so a datagram names its reference by blocks back. An ACK expects every
+sequence since its reference to have arrived, at the rate the reference saw, and names the
+exceptions. A run codes its base, count, flags and record lengths and sends the record bytes and
+their modelled bits as they are, padded the same way. The reliable copies of both are unchanged.
+
+The model is generated: `small_updates_train_link` (`display/small_updates.rs`) counts the symbols of
+recorded sessions and writes the file. Changing a field's contexts changes the tables, the wire and
+the codec version together.
+
+### Wire, grid and screen
 
 Three boundaries are deliberately separate: each datagram stands alone on the wire, the terminal
 worker applies each accepted datagram to the authoritative WASM grid at once, and one bounded

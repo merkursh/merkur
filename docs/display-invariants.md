@@ -25,8 +25,8 @@ both workers; losing control requests a canonical snapshot to replace any local 
 Browser focus and viewport changes drive authenticated claims automatically: an unfocused
 observer does not claim the geometry when its own window resizes. A controlling viewer retains
 its requested viewport across snapshots sent before the resize. Until a complete frame names
-that viewport, its locally reflowed grid supplies neither resume row hashes nor row-digest
-comparisons. The daemon's snapshot for a new viewport can arrive before the viewer's own resize
+that viewport, its locally reflowed grid supplies neither resume row hashes nor screen
+checks. The daemon's snapshot for a new viewport can arrive before the viewer's own resize
 does; the viewer keeps its size, so when that resize lands it requests the snapshot again. A
 geometry transfer retires that request and roots the observer in a canonical snapshot.
 
@@ -150,7 +150,7 @@ rebuilds the same backend and reconciles demand through the memory-only encoded 
 An application that brackets a redraw in synchronized output (`DECSET 2026` BSU/ESU) has
 declared which terminal state is a complete screen. The daemon names that state by content:
 `merkur_codec::viewport_closure_digest` is XXH3 over the grid dimensions, the cursor as the
-header carries it, and every row's `row_hash` — the same invariant display heartbeats compare.
+header carries it, and every row's `row_hash`, the hash a screen check covers (below).
 A capture taken while `TerminalState::completed_sync_update_epoch()` is nonzero (the latest PTY
 application ended exactly at an explicit ESU; any later byte, a resize or a forced sync release
 clears it) stamps that digest into the frame header of every frame it produces, header-only
@@ -288,11 +288,11 @@ proven lost by an ACK, the header reads as unknown and the next flush admits it 
 ACK that applies it retires the deadline. A lost one would otherwise stay lost for as long as
 the terminal is idle, with the cursor and the browser's input barrier left behind it.
 
-The input ACK holds packet construction on the carrier its input arrived on, the edge tunnel
-or the peer's direct session, until the same turn's flush has admitted the peer's header-only
-or echo frame, so all of them share a packet. The hold ends at a point the turn reaches, never
-on a clock, and it ends first before a hash pass over more than the cursor row, a snapshot, a
-jumbo frame, or another peer's work. Direct sends admit through the session the peer owns,
+A display frame states the newest input admitted, so it is that input's ACK. The owner turn
+flushes the display first and then sends an input ACK only to a peer whose pending one no frame
+admitted in that turn states: one with nothing to draw to, or a display held by pacing, a
+carrier or a repair. Input that asked for a reliable answer gets its ACK on the reliable lane
+either way ([transport](transport.md)). Direct sends admit through the session the peer owns,
 synchronously: no registry lookup, lock or await stands between the owner turn and the
 connection's queue.
 
@@ -345,6 +345,28 @@ deadlines from raw sequence displacement. Never-admitted trailing reservations m
 reclaimed only before original/probe sends while the exact reservation tip is still
 owned. Retained history is bounded; eviction and age pruning use actual admission time,
 not numeric map order across wrap.
+
+## A settled screen is checked once
+
+The daemon checks that the browser's grid is the one it sent with a single 64-bit XXH3 over the row
+hashes of the settled rows (`merkur_codec::check::ScreenCheck`): those the browser has from
+its snapshot or resumed grid, and those whose last datagram has had time to land. Rows still in
+flight are left out and named.
+
+- A check is due when a settled row is not confirmed. It rides in the display datagram that is
+  going out (`Beside::check`), and takes a control record (`MSG_TYPE_DISPLAY_SCREEN_CHECK`) only
+  when none is. A screen nothing changes costs nothing.
+- A check in a datagram that is lost, or rebuilt from parity, never arrived; the next is due at once.
+- The browser judges a check when its frame has applied, unless a later frame wrote a covered row.
+  Rows that pass are confirmed at both ends. The browser keeps the hash each confirmed row had and
+  goes on comparing its own grid with it (every `RECHECK_FRAMES` frames or `RECHECK_MS`), so damage after a check is
+  found without another.
+- A check that fails is answered with the hashes of the browser's rows
+  (`MSG_TYPE_DISPLAY_ROW_HASHES`), and the daemon re-sends the rows that differ. So is one the
+  browser cannot judge because frames changed places. The daemon then holds none of the
+  rows confirmed. A failed check is never silent.
+
+The check detects damage, not an attacker: everything it covers is already authenticated.
 
 ## Delivery is bounded by presentation
 

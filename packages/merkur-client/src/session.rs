@@ -1765,6 +1765,7 @@ impl Session {
         }
         if self.input_retry.fire(now_ms) {
             self.flush_input(now_ms, true);
+            self.copy_input_to_other_path();
             let (heartbeat, mut link) = self.liveness();
             heartbeat.answer_overdue(now_ms, &mut link);
         }
@@ -2666,21 +2667,17 @@ impl Session {
         }
     }
 
-    /// Input that went out once on `conn` came back answered on it. The carriers' floors are
-    /// compared over paired pings: an extra sample for the one that carries input counts only
-    /// while there is no other.
+    /// Input that went out once on `conn` came back answered on it. It times the path for the
+    /// RTO and the readout, never for the choice between carriers, which compares pings sent on
+    /// both at one instant.
     fn on_input_rtt(&mut self, now_ms: u64, conn: ConnId, rtt_ms: u64) {
-        let direct = self.direct.path();
-        let path = if direct == Some(conn) {
+        let path = if self.direct.path() == Some(conn) {
             PathKind::Direct
         } else {
             PathKind::Relay
         };
         self.heartbeat.observe_input_rtt(rtt_ms);
-        if direct.is_none() {
-            self.paths.observe(path, now_ms, rtt_ms);
-            self.refresh_primary();
-        }
+        self.paths.read_out(path, rtt_ms);
         if self.primary_path == Some(path) {
             self.quality.rtt(now_ms, path, rtt_ms as f64);
         }
@@ -2880,12 +2877,9 @@ impl Session {
                 // Both copies are proof; only the datagram copy is a time
                 // sample, since the stream twin carries queueing and
                 // retransmission. One that names no ping answers input the PTY
-                // has not taken: proof, on the carrier that brought it.
+                // has not taken: proof.
                 MSG_TYPE_HEARTBEAT_PONG => {
                     if body.is_empty() {
-                        if self.direct.path() == Some(conn) {
-                            self.direct.probe_mut().heard();
-                        }
                         self.heartbeat.record_pong_proof();
                         return true;
                     }
@@ -4634,9 +4628,6 @@ impl Session {
 
     /// The time since the newest input left, if `seq` answers it and it left once.
     fn acknowledge_input(&mut self, now_ms: u64, seq: u32) -> Option<f64> {
-        if seq > self.outbox.acked() {
-            self.direct.probe_mut().heard();
-        }
         if let Some(local) = self.outbox.mapping().local_for_wire(seq) {
             self.quality.acknowledged(now_ms, local);
         }
@@ -4687,12 +4678,33 @@ impl Session {
         }
         // Detection is clocked by what we send, not by the next steady ping.
         let (heartbeat, link) = self.liveness();
-        if (count > 0 || reliable)
-            && heartbeat.arm_on_emit(now_ms, &link)
-            && self.primary_path == Some(PathKind::Direct)
-        {
-            self.direct.probe_mut().carried_input(now_ms);
+        if count > 0 || reliable {
+            heartbeat.arm_on_emit(now_ms, &link);
         }
+    }
+
+    /// The input datagram just sent goes out on the other live path too, as the same record. No
+    /// answer came where the first copy went, and that path may be dead: finding that out takes
+    /// a ping and an RTO, which the keystroke need not wait for.
+    fn copy_input_to_other_path(&mut self) {
+        let Some(relay) = self.lanes.as_ref().filter(|lanes| lanes.data[0].counterpart.is_some()) else {
+            return;
+        };
+        let paths = [Some(relay.interactive), self.direct.path()];
+        let Some(Action::SendInputDatagram { conn, payload, top_seq }) = self
+            .actions
+            .iter()
+            .rev()
+            .find(|action| matches!(action, Action::SendInputDatagram { .. }))
+        else {
+            return;
+        };
+        let (Some(&other), top_seq) = (paths.iter().flatten().find(|path| *path != conn), *top_seq) else {
+            return;
+        };
+        let mut copy = self.buffers.take(0);
+        copy.extend_from_slice(payload);
+        self.push_datagram(other, copy, Some(top_seq));
     }
 
     /// Encode `count` held records from `from` into the reusable input frame,

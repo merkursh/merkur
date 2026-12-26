@@ -464,13 +464,16 @@ impl NoiseHandshake {
 /// over more than one transport (or arriving out of order): the receiver opens
 /// the first copy and the per-lane sliding window rejects later duplicates.
 /// `Auth` is a genuine failure — malformed framing, an out-of-range wire
-/// counter, or an AEAD tag mismatch. The caller drops the frame in either case
+/// counter, or an AEAD tag mismatch. `Unmatched` is a short datagram whose bits
+/// name a counter already opened and that authenticates under none of the
+/// others: a duplicate, or one forged or damaged. The caller drops the frame in either case
 /// (never plaintext), but the distinction lets the inbound log stay quiet for
 /// routine multi-path dedup instead of crying wolf on every duplicate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpenReject {
     Replay,
     Auth,
+    Unmatched,
 }
 
 /// Admits each value at most once, and none `REPLAY_WINDOW_BITS` or more below
@@ -897,7 +900,7 @@ impl NoiseTransport {
         }
         let window = &mut self.replay_datagram[channel_lane];
         let newest = window.seen_any.then_some(window.highest);
-        let mut opened_before = false;
+        let (mut opened_before, mut tried) = (false, false);
         for counter in short_candidates(newest, u64::from(first & !SHORT_DATAGRAM)) {
             if counter > COUNTER_MASK {
                 continue;
@@ -906,6 +909,7 @@ impl NoiseTransport {
                 opened_before = true;
                 continue;
             }
+            tried = true;
             if let Ok(len) = self.receive_cipher.decrypt(
                 lane_nonce(channel_lane, true, counter),
                 &[first],
@@ -916,8 +920,11 @@ impl NoiseTransport {
                 return Ok((counter, len));
             }
         }
-        // A duplicate fails under every counter it was not sealed under, and its own is spent.
-        Err(if opened_before { OpenReject::Replay } else { OpenReject::Auth })
+        Err(match (opened_before, tried) {
+            (true, false) => OpenReject::Replay,
+            (true, true) => OpenReject::Unmatched,
+            (false, _) => OpenReject::Auth,
+        })
     }
 
     /// The counter a whole datagram's frame opens with.
@@ -1373,6 +1380,34 @@ mod tests {
         assert_eq!(browser.open_datagram(LANE, &as_whole), Err(OpenReject::Auth));
         assert_eq!(browser.open_datagram(LANE, &whole).unwrap(), b"whole");
         assert_eq!(browser.open_short_into(LANE, short[0], &short[1..], &mut out), Ok((1, 5)));
+    }
+
+    /// Why a short datagram did not open: every counter its bits name was opened, some of them, or
+    /// none.
+    #[test]
+    fn a_refused_short_datagram_says_whether_its_counters_were_spent() {
+        const LANE: usize = 2;
+        let (mut browser, mut daemon) = established_pair(&[9u8; 32], b"refused shorts");
+        let mut out = [0; 64];
+        let mut seal = |acknowledged| {
+            let mut wire = vec![0; 4 + SHORT_OVERHEAD];
+            daemon.seal_short_into(LANE, acknowledged, b"data", &mut wire).unwrap();
+            wire
+        };
+        let mut wires: Vec<_> = (0..=128).map(|at: u64| seal(at.checked_sub(1))).collect();
+        let last = wires.pop().unwrap();
+        let mut damaged = wires[0].clone();
+        damaged[3] ^= 1;
+        assert_eq!(browser.open_short_into(LANE, damaged[0], &damaged[1..], &mut out), Err(OpenReject::Auth));
+        for wire in &wires {
+            browser.open_short_into(LANE, wire[0], &wire[1..], &mut out).unwrap();
+        }
+        // Its bits name counter 128 too, which is still to come.
+        let again = &wires[0];
+        assert_eq!(browser.open_short_into(LANE, again[0], &again[1..], &mut out), Err(OpenReject::Unmatched));
+        browser.open_short_into(LANE, last[0], &last[1..], &mut out).unwrap();
+        // Counter 256 is out of reach: all that is left for them is spent.
+        assert_eq!(browser.open_short_into(LANE, again[0], &again[1..], &mut out), Err(OpenReject::Replay));
     }
 
     /// Short and whole datagrams of one lane, delivered in any order within and past the replay

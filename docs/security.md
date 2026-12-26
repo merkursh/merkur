@@ -766,8 +766,26 @@ browser through `wasm_chacha` in `packages/merkur-e2e` (a four-block wasm simd12
 the audited `poly1305` crate and a constant-time tag compare). `bun run test:wasm-cipher` pins
 it to the RFC 8439 vectors, all Wycheproof vectors accepted by its fixed 12-byte nonce
 API, and byte-for-byte to the RustCrypto AEAD reference. Streams and datagrams
-use disjoint per-lane nonce spaces with 40-bit counters, carried whole on the wire so they are read
-back exactly, and replay windows; a lane fails closed at its last counter, and counters never wrap.
+use disjoint per-lane nonce spaces with 40-bit counters, and replay windows; a lane fails closed at
+its last counter, and counters never wrap. The counter is on the wire whole, except in the short
+datagrams of two lanes (display from the daemon; display ACKs and input runs from the browser,
+[wire spec](session-wire-spec.md) §7.5). Those carry 7 bits of it in a first byte that is the
+record's associated data. The nonce is still built from all 40, and the tag is still 16 bytes:
+the receiver tries the counters those bits can name within its replay window, and only the one the
+datagram was sealed under authenticates. A sender uses the form only while its counter is within 96 of
+one the receiver is known to have opened, so the bits always name it. A forged short datagram costs
+the receiver up to nine authentications of its own length where a forged whole one costs one.
+
+A short datagram's plaintext is coded against a header the other end is known to hold, so its length
+varies with what changed. What it may not vary with is which character was typed. Characters, record
+bytes and which records a client modelled go as plain bits instead of trained symbols, and the
+datagram is padded to what the same symbols take with every plain bit set, or to a least length
+(`LEAST_RUN_BYTES`, `LEAST_BYTES`). An input run's length therefore follows from how many records it
+holds and how long they are, and a display frame's, where it writes a few cells, from how many it
+writes, where and in what style. Three things stay visible: whether a character is ASCII, of the
+script block last written, or of another; a run of equal cells, which is written once; and whatever a
+compressed frame's length says, which a frame takes when that is smaller. Nothing is parsed before
+the tag holds, and a datagram told against something the receiver does not hold is dropped as if lost.
 Either end retires a session whose lane has sealed its last counter, and its replacement carrier
 runs fresh key agreement.
 Traffic keys last for the committed Noise generation; authorization renewal does not evolve

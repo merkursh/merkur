@@ -673,7 +673,9 @@ fn run(seed: u64, steps: usize, weather: Weather) -> Seen {
             state.sort_unstable();
             let packet = viewer.send_up(&state, &mut rng);
             for _ in 0..1 + usize::from(rng.chance(w.duplicate)) {
-                upstream.push(packet.clone());
+                if !rng.chance(w.loss) {
+                    upstream.push(packet.clone());
+                }
             }
             while upstream.len() > w.reorder.min(60) || (calm && !upstream.is_empty()) {
                 let packet = upstream.swap_remove(rng.below(upstream.len()));

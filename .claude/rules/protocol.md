@@ -28,6 +28,13 @@ crypto change; `test:e2e:transport` is the only gate that exercises a real splic
   whenever the display stream **or** its control messages change shape: the envelope is
   byte-identical across compression changes, so version skew is the one corruption this
   stream cannot otherwise detect. `check:docs` pins this sentence to the constant.
+- Two datagram lanes have a short form (first byte `0x80 | counter & 0x7f`, no channel): display
+  from the daemon, display ACK and input runs from the browser. Every reader of a datagram's first
+  byte must know it: `carrier-datagram-lanes.ts`, `browser-client-session.ts`, the dataplane's
+  `open_inbound_terminal`, the client core's `on_datagram`. Both forms draw from one counter and one
+  replay window (`docs/session-wire-spec.md` §7.5).
+- An input run's length may depend on how many records it has and how long they are, never on
+  their bytes. The tests in `link_up_tests.rs` pin it.
 - Browser input is input records (`input_record.rs` / `input-record.ts`), never PTY bytes:
   the dataplane encodes each record against the terminal's modes when it admits it
   (`pty/input_encoder.rs`). Keep the two codecs and their rejection vectors in step.

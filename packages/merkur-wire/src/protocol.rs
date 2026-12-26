@@ -881,8 +881,8 @@ pub fn encode_input_run(base_seq: u32, retransmit: bool, entries: &[(&[u8], bool
     encode_probed_input_run(base_seq, retransmit, false, None, entries)
 }
 
-/// `encode_input_run` with the liveness probe token the browser's emit
-/// carries and the geometry intent its later input waits for.
+/// `encode_input_run` with the request for a reliable answer (`probe`) and
+/// the geometry intent its later input waits for.
 pub fn encode_probed_input_run(
     base_seq: u32,
     retransmit: bool,

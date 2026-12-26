@@ -4023,6 +4023,7 @@ impl PeerDisplayState {
     ) -> Result<CompactInbound, crate::e2e::OpenReject> {
         use crate::network::protocol::{CHANNEL_DISPLAY_ACK, MSG_TYPE_INPUT_RUN, PROTO_HEADER_BYTES};
         use merkur_codec::link::up::Up;
+        use zeroize::Zeroize as _;
         let reject = crate::e2e::OpenReject::Auth;
         let lane = crate::e2e::lane_for_channel(CHANNEL_DISPLAY_ACK).ok_or(reject)?;
         let transport = self.noise.as_mut().ok_or(reject)?;
@@ -4033,18 +4034,25 @@ impl PeerDisplayState {
         let run = &mut self.uplink_scratch;
         run.clear();
         run.extend_from_slice(&[MSG_TYPE_INPUT_RUN, 0, 0, 0]);
-        Ok(match self.uplink.expand(counter, &out[..len], run) {
+        let held = match self.uplink.expand(counter, &out[..len], run) {
             Ok(Up::Ack(ack)) => CompactInbound::DisplayAck(ack.into()),
             Ok(Up::Run) => {
-                let body = (run.len() - PROTO_HEADER_BYTES) as u32;
-                run[1..PROTO_HEADER_BYTES].copy_from_slice(&body.to_be_bytes()[1..]);
-                std::mem::swap(run, out);
-                CompactInbound::Pty(out.len())
+                let len = run.len();
+                run[1..PROTO_HEADER_BYTES]
+                    .copy_from_slice(&((len - PROTO_HEADER_BYTES) as u32).to_be_bytes()[1..]);
+                if out.len() < len {
+                    out.resize(len, 0);
+                }
+                out[..len].copy_from_slice(run);
+                CompactInbound::Pty(len)
             }
             // Told against something this end does not hold, or no form a browser writes: a
             // lost datagram, which the next acknowledgement or resend makes good.
             Err(_) => CompactInbound::Lost,
-        })
+        };
+        // This buffer is the peer's and outlives the turn; no keystroke stays in it.
+        run.zeroize();
+        Ok(held)
     }
 
     /// A display acknowledgement arrived in its full form, under the counter `sealed` opens with.

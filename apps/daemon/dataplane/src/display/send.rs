@@ -5002,7 +5002,6 @@ fn note_admitted_original_presentation(
     peer.presentation_end_owed = flags & PATCH_FLAG_PRESENTATION_END == 0;
 }
 
-/// Physical original timing stays separate from logical repair exposure.
 /// While someone profiles: `datagram`, about to carry `frame`, is the acknowledgment of the
 /// input the frame states, if no datagram before it stated that input.
 #[cold]
@@ -5021,6 +5020,7 @@ fn note_input_statement(
     }
 }
 
+/// Physical original timing stays separate from logical repair exposure.
 fn note_admitted_row_presentation(peer: &mut PeerDisplayState, frame: &PreparedDisplayDatagram) {
     #[cfg(test)]
     if let Some(mut timing) = TEST_ORIGINAL_ADMISSION_TIMING.get() {

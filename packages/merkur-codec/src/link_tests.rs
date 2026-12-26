@@ -149,6 +149,48 @@ fn every_frame_comes_back_byte_for_byte() {
     assert!(holds as u64 > steps / 8, "{holds} of {steps} said how long the input was held");
 }
 
+/// Which characters rows show does not show in the length, one or several of them, plain or in a
+/// style of their own, with a screen check beside them or without, at any place in a session.
+#[test]
+fn a_length_does_not_tell_which_characters() {
+    let mut rng = Rng(77);
+    let ascii: Vec<u32> = (0x20..0x7f).collect();
+    let cyrillic: Vec<u32> = (0x400..0x480).collect();
+    for letters in [ascii, cyrillic] {
+        for (cells, styled, checked) in [(1, false, false), (1, false, true), (1, true, false), (3, false, false), (5, true, true)] {
+            for _ in 0..if cfg!(miri) { 1 } else { 40 } {
+                let (mut stream, mut header) = start();
+                (stream.seq, stream.input_seq) = (1 + rng.below(50) as u32, rng.below(1 << 20) as u32);
+                (header.row_count, header.cursor_row, header.cursor_col) = (1, 4, 20 + cells);
+                let mut rows = RowSet::default();
+                (0..40).for_each(|row| rows.insert(row));
+                let check = checked.then(|| ScreenCheck { rows, hash: rng.next() });
+                let mut lengths = std::collections::BTreeSet::new();
+                for turn in 0..if cfg!(miri) { 3 } else { 200 } {
+                    let mut entries = Vec::new();
+                    for _ in 0..cells {
+                        let letter = letters[if cells == 1 { turn % letters.len() } else { rng.below(letters.len() as u64) as usize }];
+                        entries.push(if styled { crate::cell::HAS_FG } else { 0 });
+                        crate::varint::encode_varint_u32(&mut entries, letter);
+                        entries.extend(styled.then_some(3));
+                    }
+                    let mut body = vec![0, 4, 0, 20, 0, cells as u8, 0, entries.len() as u8, 0];
+                    body.extend(entries);
+                    let mut wire = [0u8; MAX_WIRE_HEADER_BYTES];
+                    let len = wire::encode_wire_header(&stream, &header, &mut wire).unwrap();
+                    let message = [&wire[..len], &body].concat();
+                    let mut compact = Vec::new();
+                    let beside = Beside { check, ..Beside::default() };
+                    let mut sender = LinkSender::default();
+                    assert!(sender.compact(0, &message, &beside, &mut compact));
+                    lengths.insert(compact.len());
+                }
+                assert_eq!(lengths.len(), 1, "{cells} cells, styled {styled}, checked {checked}: {lengths:?}");
+            }
+        }
+    }
+}
+
 /// Any bytes at all give a frame or a refusal, never a panic, and never a header the wire
 /// format would not write.
 #[test]

@@ -87,16 +87,23 @@ impl Selection {
 
     /// One datagram pong's round trip, in the whole milliseconds the host clock gives.
     pub fn observe(&mut self, path: PathKind, now_ms: u64, rtt_ms: u64) {
+        self.read_out(path, rtt_ms);
         let provider = &mut self.providers[Self::index(path)];
         if provider.order.is_none() { return; }
-        let raw_ms = rtt_ms as f64;
-        provider.rtt_ms = Some(provider.rtt_ms.map_or(raw_ms, |prior| prior * (1.0 - RTT_EWMA_ALPHA) + raw_ms * RTT_EWMA_ALPHA));
         provider.floor.observe(now_ms, rtt_ms);
         // A paired round's pongs land apart: the one still in flight must not be judged on
         // a minimum its partner's window already dropped.
         for provider in &mut self.providers {
             provider.floor.expire(now_ms);
         }
+    }
+
+    /// A round trip for the readout alone.
+    pub fn read_out(&mut self, path: PathKind, rtt_ms: u64) {
+        let provider = &mut self.providers[Self::index(path)];
+        if provider.order.is_none() { return; }
+        let raw_ms = rtt_ms as f64;
+        provider.rtt_ms = Some(provider.rtt_ms.map_or(raw_ms, |prior| prior * (1.0 - RTT_EWMA_ALPHA) + raw_ms * RTT_EWMA_ALPHA));
     }
 
     /// The smoothed round trip the readout shows.

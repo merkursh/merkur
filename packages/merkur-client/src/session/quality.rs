@@ -31,8 +31,8 @@ pub struct Snapshot {
     pub input_ack_seq: u32,
     pub resync_count: u32,
     pub degraded: bool,
-    /// Counts the first round trip after each steady heartbeat tick. An emit
-    /// arms a ping of its own, so round trips arrive at the pace of typing;
+    /// Counts the first round trip after each steady heartbeat tick. Answered
+    /// input is a round trip too, so they arrive at the pace of typing;
     /// this advances at the heartbeat's, and what a host sends elsewhere per
     /// sample (the link report) follows it instead.
     pub steady_seq: u32,

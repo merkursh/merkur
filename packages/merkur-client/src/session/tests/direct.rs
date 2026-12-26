@@ -568,34 +568,39 @@ fn measured_providers(
     drain(&mut harness.session)
 }
 
+/// The heartbeat pings among `actions`, by the path that took them.
+fn control_pings(daemon: &mut NoiseTransport, actions: &[Action]) -> Vec<(ConnId, u64)> {
+    let lane = merkur_e2e::lane_for_channel(CHANNEL_CTRL).unwrap();
+    actions
+        .iter()
+        .filter_map(|action| {
+            let Action::SendReliable {
+                conn,
+                channel: CHANNEL_CTRL,
+                payload,
+            } = action
+            else {
+                return None;
+            };
+            let frame = daemon.open_stream(lane, payload).unwrap();
+            let (MSG_TYPE_HEARTBEAT_PING, token) = decode_proto_frame(&frame)? else {
+                return None;
+            };
+            Some((*conn, whole_token(token)))
+        })
+        .collect()
+}
+
 /// The pings the session's next heartbeat sends, each provider's copy with
 /// its token, and when they left.
 fn next_pings(harness: &mut Harness, daemon: &mut NoiseTransport) -> (u64, Vec<(ConnId, u64)>) {
-    let lane = merkur_e2e::lane_for_channel(CHANNEL_CTRL).unwrap();
     for _ in 0..8 {
         let at = harness
             .session
             .next_deadline()
             .expect("a heartbeat deadline");
         harness.session.handle_timeout(at, &mut harness.entropy);
-        let pings: Vec<(ConnId, u64)> = drain(&mut harness.session)
-            .iter()
-            .filter_map(|action| {
-                let Action::SendReliable {
-                    conn,
-                    channel: CHANNEL_CTRL,
-                    payload,
-                } = action
-                else {
-                    return None;
-                };
-                let frame = daemon.open_stream(lane, payload).unwrap();
-                let (MSG_TYPE_HEARTBEAT_PING, token) = decode_proto_frame(&frame)? else {
-                    return None;
-                };
-                Some((*conn, whole_token(token)))
-            })
-            .collect();
+        let pings = control_pings(daemon, &drain(&mut harness.session));
         if !pings.is_empty() {
             return (at, pings);
         }
@@ -922,6 +927,71 @@ fn a_silent_direct_path_is_retired_an_rto_after_the_relay_answers_its_ping() {
     assert_eq!(direct_lost(&retired), vec![TEMP_PEER.to_string()]);
     assert_eq!(report(&retired).outcome, "lost");
     assert_eq!(harness.session.direct.path(), None);
+}
+
+/// Input nothing answers goes out again on both paths, with a ping on each, so a keystroke does
+/// not wait for the path it went out on to be found dead. That path has as long to answer the
+/// ping as it has for any other, however long the input had waited.
+#[test]
+fn unanswered_input_is_copied_to_the_other_path_and_leaves_its_own_a_whole_rto() {
+    let (mut harness, mut daemon, local) = adopted();
+    let relay = harness.interactive;
+    let (at, pings) = next_pings(&mut harness, &mut daemon);
+    pong(&mut harness, &mut daemon, at + 9, relay, pings[0].1);
+    pong(&mut harness, &mut daemon, at + 9, local, pings[0].1);
+    let at = at + 20;
+    harness.session.send_input(at, 1, build::press('x'), false);
+    let first = drain(&mut harness.session);
+    let input_paths = |actions: &[Action]| {
+        actions
+            .iter()
+            .filter_map(|action| match action {
+                Action::SendInputDatagram { conn, payload, .. } => Some((*conn, payload.clone())),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(input_paths(&first).len(), 1);
+    assert_eq!(input_paths(&first)[0].0, local);
+    assert!(control_pings(&mut daemon, &first).is_empty(), "the answer to the input is the proof");
+    let conn = local;
+    harness
+        .session
+        .handle(at, Event::InputDatagramSent { conn, top_seq: 1 }, &mut harness.entropy);
+
+    let overdue = harness.session.next_deadline().unwrap();
+    harness.session.handle_timeout(overdue, &mut harness.entropy);
+    let again = drain(&mut harness.session);
+    let [(one, sealed), (other, copy)] = &input_paths(&again)[..] else {
+        panic!("one copy on each path: {again:?}");
+    };
+    assert_eq!((*one, *other), (local, relay));
+    assert_eq!(sealed, copy, "one record, so the daemon's replay window drops the second");
+    let pings = control_pings(&mut daemon, &again);
+    assert_eq!(pings.len(), 2, "{pings:?}");
+
+    let rto = harness.session.heartbeat.rto_ceil_ms();
+    let answered = overdue + 5;
+    pong(&mut harness, &mut daemon, answered, relay, pings[0].1);
+    harness.session.handle_timeout(answered + rto - 1, &mut harness.entropy);
+    assert!(direct_lost(&drain(&mut harness.session)).is_empty());
+    harness.session.handle_timeout(answered + rto, &mut harness.entropy);
+    assert_eq!(direct_lost(&drain(&mut harness.session)), vec![TEMP_PEER.to_string()]);
+}
+
+/// What answered input measures is shown and sets the RTO; it does not choose the path.
+#[test]
+fn an_input_sample_leaves_the_floors_alone() {
+    let (mut harness, _, local) = adopted();
+    let floors = |harness: &Harness| {
+        [PathKind::Relay, PathKind::Direct].map(|path| harness.session.paths.floor_ms(path))
+    };
+    let before = floors(&harness);
+    let shown = harness.session.paths.rtt_ms(PathKind::Direct);
+    harness.session.on_input_rtt(NOW + 900, local, 1_000);
+    harness.session.on_input_rtt(NOW + 901, harness.interactive, 0);
+    assert_eq!(floors(&harness), before);
+    assert_ne!(harness.session.paths.rtt_ms(PathKind::Direct), shown);
 }
 
 #[test]

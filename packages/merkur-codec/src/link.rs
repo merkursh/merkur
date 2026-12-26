@@ -132,9 +132,6 @@ fields! {
     STYLE: 3,
     STYLE_COLOR: 1,
     CP_CLASS: 3,
-    CP_LOW: 8,
-    CP_BLOCK_HIGH: 2,
-    CP_BLOCK_LOW: 2,
     RUN: 1,
     RUN_LENGTH: 1,
     /// Whole milliseconds the daemon held the input this frame is the first to state.
@@ -153,7 +150,6 @@ fields! {
     UP_COUNT: 1,
     UP_FLAGS: 1,
     UP_GEOMETRY: 1,
-    UP_SHADOW: 2,
     UP_LENGTH: 1,
 }
 
@@ -575,8 +571,23 @@ fn screen_check<I: Io>(io: &mut I, rows: u16, cursor_row: u16, check: Option<Scr
 /// The sender's walk: each symbol's range, for the reverse pass.
 struct Write<'a> {
     ranges: &'a mut Vec<u32>,
+    /// The same walk with every raw value the highest its bits hold. A higher place never makes
+    /// a stream shorter, so this one is as long as any with other values.
+    longest: &'a mut Vec<u32>,
     seen: Option<&'a mut Vec<(u16, u8)>>,
     header: usize,
+}
+
+impl<'a> Write<'a> {
+    fn new(
+        ranges: &'a mut Vec<u32>,
+        longest: &'a mut Vec<u32>,
+        seen: Option<&'a mut Vec<(u16, u8)>>,
+    ) -> Self {
+        ranges.clear();
+        longest.clear();
+        Self { ranges, longest, seen, header: 0 }
+    }
 }
 
 impl Io for Write<'_> {
@@ -592,13 +603,17 @@ impl Io for Write<'_> {
         let table = &model::CUMULATIVE[table];
         let start = u32::from(table[usize::from(value & 15)]);
         let end = table.get(usize::from(value & 15) + 1).map_or(1 << PROB_BITS, |&end| u32::from(end));
-        self.ranges.push(start | (end - start) << 16);
+        let range = start | (end - start) << 16;
+        self.ranges.push(range);
+        self.longest.push(range);
         value
     }
 
     #[inline]
     fn raw(&mut self, bits: u32, value: u32) -> u32 {
-        self.ranges.push(value << (PROB_BITS - bits) | 1 << (PROB_BITS - bits + 16));
+        let (shift, width) = (PROB_BITS - bits, 1 << (PROB_BITS - bits + 16));
+        self.ranges.push(value << shift | width);
+        self.longest.push(((1 << bits) - 1) << shift | width);
         value
     }
 }
@@ -662,9 +677,8 @@ fn raw_bytes(io: &mut Read<'_>, to: &mut [u8]) {
     }
 }
 
-/// The least a compact frame with rows takes. One typed character is 4 to 7 bytes by which it
-/// is: all of them take this, so that the length does not say. A frame with no rows is shorter
-/// and shows as one, as it does in the whole form.
+/// The least a compact frame with rows takes. A frame with no rows is shorter and shows as one,
+/// as it does in the whole form.
 pub const LEAST_BYTES: usize = 7;
 
 /// Code `ranges` in front of a stream whose state is `state`, onto `out`.
@@ -687,6 +701,24 @@ fn push_stream(ranges: &[u32], mut state: u32, scratch: &mut Vec<u8>, out: &mut 
     out.extend(scratch.iter().rev());
 }
 
+/// [`push_stream`], as long as a stream with any other raw values would be and at least `least`.
+/// The zero bytes put in front carry nothing: the reader goes on to the first that does.
+fn push_level(
+    ranges: &[u32],
+    longest: &[u32],
+    state: u32,
+    least: usize,
+    scratch: &mut Vec<u8>,
+    out: &mut Vec<u8>,
+) {
+    push_stream(longest, state, scratch, out);
+    let least = least.max(out.len());
+    out.clear();
+    push_stream(ranges, state, scratch, out);
+    let short = least.saturating_sub(out.len());
+    out.splice(0..0, std::iter::repeat_n(0, short));
+}
+
 /// The daemon's half: what the browser holds, and the form a datagram takes against it.
 pub struct LinkSender {
     /// The headers of the last `REACH` datagrams, by counter.
@@ -694,6 +726,7 @@ pub struct LinkSender {
     /// The newest counter the browser acknowledged as received itself.
     acknowledged: Option<u64>,
     ranges: Vec<u32>,
+    longest: Vec<u32>,
     scratch: Vec<u8>,
     /// The rows a walk wrote, to compare with those it was given.
     walked: Vec<u8>,
@@ -716,6 +749,7 @@ impl Default for LinkSender {
             sent: vec![None; REACH as usize].into_boxed_slice(),
             acknowledged: None,
             ranges: Vec::new(),
+            longest: Vec::new(),
             scratch: Vec::new(),
             walked: Vec::new(),
             header_symbols: 0,
@@ -832,14 +866,13 @@ impl LinkSender {
             // Whether the rows have the short form, before anything is written.
             self.walked.clear();
             let mut spots = head.spots;
-            let mut io = Write { ranges: &mut self.ranges, seen: None, header: 0 };
+            let mut io = Write::new(&mut self.ranges, &mut self.longest, None);
             let walked = rows::walk(&mut io, &mut spots, cursor, head.header.row_count, Some(body), &mut self.walked);
-            self.ranges.clear();
             if walked.is_some() && self.walked == body {
                 unit.kind = KIND_ROWS;
             }
         }
-        let mut io = Write { ranges: &mut self.ranges, seen, header: 0 };
+        let mut io = Write::new(&mut self.ranges, &mut self.longest, seen);
         io.symbol(KIND, unit.kind);
         io.number(DISTANCE + usize::from(unit.kind != KIND_NONE), distance);
         head.uplink = walk(&mut io, &against, distance, &unit).head.uplink;
@@ -853,12 +886,12 @@ impl LinkSender {
             rows::walk(&mut io, &mut head.spots, cursor, head.header.row_count, Some(body), &mut self.walked)?;
         }
         self.header_symbols = io.header;
-        push_stream(&self.ranges, state, &mut self.scratch, out);
-        out.extend_from_slice(rest);
-        // Zero bytes in front carry nothing: the reader goes on to the first that does.
-        let least = if unit.kind == KIND_NONE { 0 } else { LEAST_BYTES };
-        let short = least.saturating_sub(out.len());
-        out.splice(0..0, std::iter::repeat_n(0, short));
+        if matches!(unit.kind, KIND_ROWS | KIND_CODED) {
+            push_level(&self.ranges, &self.longest, state, LEAST_BYTES, &mut self.scratch, out);
+        } else {
+            push_stream(&self.ranges, state, &mut self.scratch, out);
+            out.extend_from_slice(rest);
+        }
         Some(head)
     }
 }
@@ -886,6 +919,7 @@ impl LinkSender {
 #[derive(Default)]
 pub struct RowsPricer {
     ranges: Vec<u32>,
+    longest: Vec<u32>,
     walked: Vec<u8>,
 }
 
@@ -895,9 +929,8 @@ impl RowsPricer {
         if body.len() > CODED_BODY_BYTES {
             return None;
         }
-        self.ranges.clear();
         self.walked.clear();
-        let mut io = Write { ranges: &mut self.ranges, seen: None, header: 0 };
+        let mut io = Write::new(&mut self.ranges, &mut self.longest, None);
         rows::walk(&mut io, &mut { held.0 }, cursor, row_count, Some(body), &mut self.walked)?;
         (self.walked == body).then(|| {
             self.ranges.iter().map(|range| f64::from(PROB_BITS) - f64::from(range >> 16).log2()).sum()

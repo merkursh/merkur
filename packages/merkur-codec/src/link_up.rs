@@ -10,13 +10,14 @@
 //! holds as many as the replay window can ask for, as the browser does.
 //!
 //! An acknowledgement expects everything since its reference to have arrived, and names the
-//! sequences for which that is wrong. How far a sequence moved is told against the rate it had. A run sends its records' bytes as they are: its length
+//! sequences for which that is wrong. How far a sequence moved is told against the rate it had.
+//! A run sends its records' bytes, and which of them were modelled, as they are: its length
 //! follows from how many records it has and how long they are, never from what they say.
 
-use super::{HELD, Io, LinkError, RANS_L, REACH, Read, Write, push_stream, raw_bytes};
+use super::{HELD, Io, LinkError, RANS_L, REACH, Read, Write, push_level, push_stream, raw_bytes};
 use super::{
     UP_BASE, UP_COUNT, UP_DISTANCE, UP_FLAGS, UP_GAP, UP_GENERATION, UP_GEOMETRY, UP_GRANT, UP_KIND, UP_LENGTH,
-    UP_MASK, UP_REFUSALS, UP_SEQ, UP_SHADOW,
+    UP_MASK, UP_REFUSALS, UP_SEQ,
 };
 
 /// How far the newest opened counter moves before the daemon states it again. It stays well
@@ -238,12 +239,14 @@ fn write_run(io: &mut Write<'_>, expected: u32, run: &Run<'_>, tail: &mut Vec<u8
         io.number(UP_GEOMETRY, run.geometry.len() as u32);
         tail.extend_from_slice(run.geometry);
     }
-    let (mut rest, mut before) = (run.records, 0);
-    for index in 0..usize::from(run.count) {
+    let mut rest = run.records;
+    for _ in 0..run.count {
         let record = Run::record(&mut rest)?;
-        before = io.symbol(UP_SHADOW + usize::from(before), u8::from(run.shadowed(index)));
         io.number(UP_LENGTH, record.len() as u32);
         tail.extend_from_slice(record);
+    }
+    for index in 0..usize::from(run.count) {
+        io.raw(1, run.shadowed(index).into());
     }
     let spare = usize::from(run.count) % 8;
     let clean = spare == 0 || run.shadow.last().is_none_or(|bits| bits >> spare == 0);
@@ -256,6 +259,7 @@ pub struct UpSender {
     /// One past the newest counter the daemon said it opened.
     opened: u64,
     ranges: Vec<u32>,
+    longest: Vec<u32>,
     scratch: Vec<u8>,
     records: Vec<u8>,
     /// Every symbol coded, for the model's trainer.
@@ -268,9 +272,12 @@ impl Default for UpSender {
         Self {
             sent: vec![None; REACH as usize].into_boxed_slice(),
             opened: 0,
-            ranges: Vec::new(),
-            scratch: Vec::new(),
-            records: Vec::new(),
+            // Room for what a datagram takes, so that no block with a record's bytes is left
+            // behind unwiped as one of these grows.
+            ranges: Vec::with_capacity(1024),
+            longest: Vec::with_capacity(1024),
+            scratch: Vec::with_capacity(1200),
+            records: Vec::with_capacity(1200),
             seen: None,
         }
     }
@@ -300,9 +307,8 @@ impl UpSender {
     /// Write into `out` the form `ack` takes in the datagram with this counter.
     pub fn ack(&mut self, counter: u64, ack: &Ack, out: &mut Vec<u8>) {
         out.clear();
-        self.ranges.clear();
         let (back, reference) = self.reference(counter);
-        let mut io = Write { ranges: &mut self.ranges, seen: self.seen.as_mut(), header: 0 };
+        let mut io = Write::new(&mut self.ranges, &mut self.longest, self.seen.as_mut());
         io.symbol(UP_KIND, KIND_ACK);
         io.symbol(UP_DISTANCE, back);
         walk_ack(&mut io, &reference.ack, reference.pace[ACKS].ahead(counter), ack);
@@ -315,36 +321,25 @@ impl UpSender {
     /// none; nothing a client encodes is refused.
     pub fn run(&mut self, counter: u64, body: &[u8], geometry_bytes: usize, out: &mut Vec<u8>) -> bool {
         out.clear();
-        self.ranges.clear();
         self.records.clear();
         let Some(run) = Run::of(body, geometry_bytes) else { return false };
         let coded = body.len() - RUN_HEADER_BYTES - run.shadow.len() - 2 * usize::from(run.count);
         let tail = coded > CODED_RECORD_BYTES;
         let (back, reference) = self.reference(counter);
-        let mut io = Write { ranges: &mut self.ranges, seen: self.seen.as_mut(), header: 0 };
+        let mut io = Write::new(&mut self.ranges, &mut self.longest, self.seen.as_mut());
         io.symbol(UP_KIND, if tail { KIND_RUN_TAIL } else { KIND_RUN });
         io.symbol(UP_DISTANCE + 1, back);
         let expected = reference.next_input.wrapping_add(reference.pace[RUNS].ahead(counter));
         if write_run(&mut io, expected, &run, &mut self.records).is_none() {
             return false;
         }
-        if tail {
-            push_stream(&self.ranges, RANS_L, &mut self.scratch, out);
-            out.extend_from_slice(&self.records);
-        } else {
-            // The bytes' values move the length by one. No value gives a longer stream than the
-            // highest does, so all of them take what that takes.
-            let header = io.ranges.len();
-            self.records.iter().for_each(|_| _ = io.raw(8, 0xff));
-            push_stream(&self.ranges, 0, &mut self.scratch, out);
-            let least = LEAST_RUN_BYTES.max(out.len());
-            out.clear();
-            self.ranges.truncate(header);
-            let mut io = Write { ranges: &mut self.ranges, seen: None, header: 0 };
+        let state = if tail { RANS_L } else { 0 };
+        if !tail {
             self.records.iter().for_each(|&byte| _ = io.raw(8, byte.into()));
-            push_stream(&self.ranges, 0, &mut self.scratch, out);
-            let short = least.saturating_sub(out.len());
-            out.splice(0..0, std::iter::repeat_n(0, short));
+        }
+        push_level(&self.ranges, &self.longest, state, LEAST_RUN_BYTES, &mut self.scratch, out);
+        if tail {
+            out.extend_from_slice(&self.records);
         }
         let next_input = run.base.wrapping_add(run.count.into());
         self.hold(counter, reference.after_run(counter, next_input));
@@ -413,7 +408,7 @@ impl UpReceiver {
         }
         let block_at = block(counter).checked_sub(back.into()).ok_or(LinkError::Corrupt)?;
         self.stated[(block_at % STATED as u64) as usize]
-            .filter(|&at| block(at) == block_at && (1..=REACH).contains(&counter.saturating_sub(at)))
+            .filter(|&at| block(at) == block_at)
             .and_then(|at| (*self.held.get((at % HELD as u64) as usize)?).filter(|held| held.counter == at))
             .map(|held| held.head)
             .ok_or(LinkError::Unresolved)
@@ -480,17 +475,18 @@ fn read_run(
     out.extend_from_slice(&[count, flags]);
     out.resize(start + geometry + records.div_ceil(8), 0);
     let shadow = start + geometry;
-    let (mut total, mut before) = (geometry, 0);
-    for index in 0..records {
-        before = io.symbol(UP_SHADOW + usize::from(before.min(1)), 0);
+    let mut total = geometry;
+    for _ in 0..records {
         let len = io.number(UP_LENGTH, 0) as usize;
         total = total.saturating_add(len);
-        if before > 1 || total > most {
+        if total > most {
             return Err(LinkError::Corrupt);
         }
-        out[shadow + index / 8] |= before << (index % 8);
         out.extend_from_slice(&u16::try_from(len).map_err(|_| LinkError::Corrupt)?.to_be_bytes());
         out.resize(out.len() + len, 0);
+    }
+    for index in 0..records {
+        out[shadow + index / 8] |= (io.raw(1, 0) as u8) << (index % 8);
     }
     let mut rest = plain.get(io.at..).unwrap_or(&[]);
     if tail && (io.state != RANS_L || rest.len() != total) {

@@ -136,10 +136,11 @@ fn a_steady_links_acknowledgements_take_a_few_bytes() {
 fn a_runs_length_does_not_depend_on_what_was_typed() {
     let mut rng = Rng(99);
     let mut plain = Vec::new();
-    for lengths in [&[2][..], &[3], &[2, 2], &[2, 3, 9], &[40]] {
+    for lengths in [&[2][..], &[3], &[2, 2], &[2; 8], &[2, 3, 9], &[40], &[30, 40]] {
         let mut seen = std::collections::BTreeSet::new();
         for _ in 0..2_000 {
-            let mut body = vec![0, 0, 0, 9, lengths.len() as u8, 0, 0];
+            let modelled = rng.next() as u8 & ((1u16 << lengths.len()) - 1) as u8;
+            let mut body = vec![0, 0, 0, 9, lengths.len() as u8, 0, modelled];
             for &len in lengths {
                 body.extend([0, len]);
                 body.extend((0..len).map(|_| rng.next() as u8));
@@ -149,12 +150,6 @@ fn a_runs_length_does_not_depend_on_what_was_typed() {
         }
         assert_eq!(seen.len(), 1, "{lengths:?} took {seen:?}");
     }
-    // One key takes the same whether or not its effect was painted ahead.
-    let mut key = |shadow| {
-        assert!(UpSender::default().run(5, &[0, 0, 0, 9, 1, 0, shadow, 0, 2, 0, b'a'], 0, &mut plain));
-        plain.len()
-    };
-    assert_eq!(key(0), key(1));
 }
 
 /// Bytes no browser sent are read or refused, and never run the reader past what they hold.
@@ -182,4 +177,43 @@ fn garbage_and_damaged_runs_are_read_or_refused() {
         assert!(out.len() <= RUN_HEADER_BYTES + 32 + 2 * 255 + plain.len().max(CODED_RECORD_BYTES));
     }
     assert!(read > 0 && refused > 0, "{read} read, {refused} refused");
+}
+
+/// An acknowledgement that went whole is something the next one can be told against.
+#[test]
+fn a_whole_acknowledgement_is_a_reference() {
+    let (mut sender, mut receiver) = (UpSender::default(), UpReceiver::default());
+    let mut ack = Ack { generation: 7, largest_seq: 900, received: u128::MAX, grant: 80_000, ..Ack::default() };
+    sender.note_full(40, &ack);
+    receiver.note_full(40, &ack);
+    sender.note_opened(receiver.state());
+    ack.largest_seq += 1;
+    let mut plain = Vec::new();
+    sender.ack(41, &ack, &mut plain);
+    assert!(plain.len() <= 3, "{} bytes", plain.len());
+    assert_eq!(receiver.expand(41, &plain, &mut Vec::new()), Ok(Up::Ack(ack)));
+}
+
+/// The latest a datagram can come and still be admitted, told against the oldest one a browser
+/// names: the daemon still knows which that was, wherever the blocks fall.
+#[test]
+fn the_latest_datagram_the_replay_window_admits_finds_its_reference() {
+    let ack = Ack { generation: 1, largest_seq: 500, received: u128::MAX, ..Ack::default() };
+    for reference in 200..200 + RESTATE {
+        let (mut sender, mut receiver) = (UpSender::default(), UpReceiver::default());
+        sender.note_full(reference, &ack);
+        receiver.note_full(reference, &ack);
+        sender.note_opened(receiver.state());
+        assert_eq!(sender.acknowledged(), Some(reference));
+        let late = reference + REACH;
+        let mut plain = Vec::new();
+        sender.ack(late, &ack, &mut plain);
+        for counter in reference + 1..late + crate::link::REPLAY {
+            if counter != late {
+                receiver.note_full(counter, &ack);
+                receiver.state();
+            }
+        }
+        assert_eq!(receiver.expand(late, &plain, &mut Vec::new()), Ok(Up::Ack(ack)), "reference {reference}");
+    }
 }

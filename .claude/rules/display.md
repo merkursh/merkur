@@ -42,4 +42,12 @@ health. The one-line versions:
   so it never names a retired row. Rows and epochs survive generations and resizes; traces and
   declarations are a generation's. An unresolvable copy or epoch is a lost datagram, never a
   resync, and the browser reports its count in every display ACK.
+- A display header is told against the header of a datagram the browser acknowledged as received
+  itself, never one rebuilt from parity (`merkur_codec::link`). The browser holds `REACH` plus a
+  replay window of headers, so every datagram the window admits finds its reference; keep the two
+  constants and `REPLAY_WINDOW_BITS` in step. The coder sits between the wire frame and the seal:
+  nothing behind it may see its output, and a change of a field or its contexts retrains
+  `link_model.rs`, regenerates `display-wire.json` and bumps `VERSION`.
+- The daemon checks a settled screen once, with one hash; a browser answers a check that fails or
+  that it cannot judge, never silently. A row sent again is no longer confirmed.
 - One wrap bit per row on the row's final cell; `row_hash` digests it.

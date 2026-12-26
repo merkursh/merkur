@@ -273,7 +273,7 @@ Source: `packages/merkur-wire/src/protocol.rs` (`CHANNEL_*`), `packages/merkur-e
 | `0x02` | ctrl | Sealed records | 1 |
 | `0x03` | displayDatagram | Sealed records | 2 |
 | `0x04` | displayCommit | Sealed records | 3 |
-| `0x05` | displayAck | Sealed records | 4 |
+| `0x05` | displayAck | Sealed records; as short datagrams, input runs too | 4 |
 | `0x06` | data hello | Plaintext `[version:u8][kind:u8][nonce:16]` | none |
 | `0x07` | graphics content | Content-domain records (§10) | none |
 | `0x08` | tunnel flow | Flow-domain segment records (§13) | none |
@@ -282,12 +282,13 @@ A channel id outside `0x01..0x05` has no Noise lane; sealing or opening on it MU
 
 ### 3.2 Carrier framing
 
-Source: `packages/merkur-client/src/session.rs::send_sealed_datagram_inner`, `on_datagram`,
+Source: `packages/merkur-client/src/session.rs::send_sealed_datagram`, `send_compact_datagram`, `on_datagram`,
 `seal_reliable`; `apps/daemon/dataplane/src/assets.rs`; `docs/transport.md` (Stream framing)
 
 | Carrier unit | Layout |
 | --- | --- |
 | Datagram | `channel:u8 \|\| sealed_record` — one sealed record per datagram |
+| Short datagram | `(0x80 \| counter mod 128):u8 \|\| ciphertext \|\| tag` (§7.5). It names no channel: from the daemon it is lane 2 (displayDatagram), from the client lane 4 (displayAck) |
 | Durable stream | `channel:u8` once at stream start (high bit clear), then repeated `body_len:u32be \|\| body`; for channels `0x01..0x05` each `body` is one sealed record, for `0x00` each `body` is one JSON message |
 | Finite stream | `(0x80 \| 0x07):u8 \|\| total:u32be \|\| content_header \|\| chunk_record…` then FIN; `total` is the exact byte count after the 5-byte prefix |
 | Rebind candidate proof stream | Repeated `len:u32be \|\| JSON message`; the daemon's replies carry one edge-facing selection byte before that envelope, which the edge strips |
@@ -296,7 +297,7 @@ Source: `packages/merkur-client/src/session.rs::send_sealed_datagram_inner`, `on
 The edge relay prepends `source_attachment:u64be` once per stream on egress; that prefix is a
 relay artifact and never part of a sealed record. The channel byte is not authenticated: binding
 a record to its channel comes from the lane-partitioned nonce (§7), so a record moved to another
-channel or sub-lane fails its tag.
+channel or sub-lane fails its tag. The first byte of a short datagram is authenticated (§7.5).
 
 ### 3.3 Signaling JSON
 
@@ -709,8 +710,8 @@ Example: lane 2 (displayDatagram) datagram, counter 0: `laneId = 5`, nonce
 | 5 | `len(p)` | ChaCha20-Poly1305 ciphertext of plaintext `p` under the direction key and `nonce(n)` |
 | 5 + `len(p)` | 16 | Poly1305 tag |
 
-The AAD is empty. Streams and datagrams use the identical layout. A record is exactly
-`len(p) + 21` bytes. Limits: `21 ≤ len(record) ≤ 8 388 608` (8 MiB, counter and tag included), so
+The AAD is empty. Streams and datagrams use the identical layout, except the short datagrams of
+§7.5. A record is exactly `len(p) + 21` bytes. Limits: `21 ≤ len(record) ≤ 8 388 608` (8 MiB, counter and tag included), so
 `len(p) ≤ 8 388 587`; empty plaintexts are valid.
 
 ### 7.3 Sending
@@ -718,7 +719,7 @@ The AAD is empty. Streams and datagrams use the identical layout. A record is ex
 A sender MUST check the lane and the size before taking a counter; a refused seal MUST NOT
 consume a counter. It then reads the sub-lane's counter `c`; if `c > 2^40 − 1` it MUST refuse to
 seal (the lane is exhausted, and the session must be replaced by a rebind or a new genesis). It
-seals under `nonce(n)`, writes `c` in 5 bytes, and sets the counter to `c + 1`. Counters never
+seals under `nonce(n)`, writes `c` in 5 bytes (a short datagram, §7.5, writes 7 bits of it), and sets the counter to `c + 1`. Counters never
 wrap.
 
 ### 7.4 Receiving and replay window
@@ -737,12 +738,50 @@ A receiver keeps, per (lane, sub-lane), the highest accepted counter `H`, a bitm
 
 `Replay` and `Auth` both drop the record; neither changes any state, and plaintext is never
 delivered from a failed open. Reordering and duplicates are expected (a channel can fan over the
-edge and a direct path at once). `W` is a local policy; only the 5-byte counter is on the wire.
+edge and a direct path at once). `W` is a local policy, with one floor: §7.5 depends on
+`W ≥ 1024`.
 
 Vector `noise-xxpsk3.json`: `initiator_to_responder.stream` is lane 1 (ctrl), counters 0..2 under
 `k1`; `.datagram` is lane 2 datagram under `k1`; `responder_to_initiator.stream` is lane 0 (pty)
 and `.datagram` lane 4 (displayAck) datagram, both under `k2`. A second open of the first
 initiator datagram is a `Replay`.
+
+### 7.5 Short datagrams
+
+Source: `packages/merkur-e2e/src/lib.rs::NoiseTransport` (`seal_short_into`, `open_short_into`,
+`short_datagram_holds`, `short_candidates`)
+
+A datagram of lane 2 from the daemon, or of lane 4 from the client, may leave out its channel and
+all but 7 bits of its counter:
+
+| Offset | Length | Field |
+| --- | --- | --- |
+| 0 | 1 | `f = 0x80 \| (c mod 128)` |
+| 1 | `len(p)` | ciphertext of `p` under the direction key and `nonce(n)`, as in §7.2 |
+| 1 + `len(p)` | 16 | Poly1305 tag |
+
+The AAD is the one byte `f`; the nonce is built from the whole 40-bit counter `c`. Short and whole
+datagrams of a sub-lane draw from its one counter and share its replay window, so no two seals use
+one nonce whichever form they take. The tag covers `f`, so neither form reads as the other: their
+plaintexts differ, a whole one holding the message itself and a short one the coding of
+`packages/merkur-codec/src/link.rs` (from the daemon) or `packages/merkur-codec/src/link_up.rs` (from the
+client).
+
+**Sending.** Let `A` be the newest counter of this sub-lane the sender knows the receiver opened,
+from an authenticated message of this Noise session: for lane 2 a display ACK that reports the
+datagram received itself, for lane 4 the counter stated in the display header. Let `a = A + 1`, or
+0 when there is none. The sender MUST use the short form only when `c < a + 96`, and otherwise
+sends the whole form. A refused short seal MUST NOT consume a counter.
+
+**Receiving.** Let `h = H + 1`, or 0 when nothing was accepted. The candidates are the counters
+congruent to `f mod 128` from `h + 95` down to `max(0, h − 1024)`, skipping each one already
+accepted. The receiver tries them highest first and takes the first whose tag holds; that counter
+is `c`, and step 5 of §7.4 follows. There are at most nine. When none holds the
+datagram is dropped and no state changes: as `Replay` if every candidate was already accepted, as
+`Auth` if none was, and otherwise as `Unmatched`, which is what a duplicate overtaken by 32 or more comes to. Because `H ≥ A` at any receiver the sender's rule holds for,
+`c` is always a candidate if the replay window admits it, and the first one tried unless the
+datagram was overtaken by 32 or more. A short datagram shorter than 17 bytes, one on a stream, and
+one on any other lane MUST be refused.
 
 ## 8. Direct WebTransport Upgrade
 

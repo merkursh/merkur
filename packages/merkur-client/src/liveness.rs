@@ -182,13 +182,11 @@ impl Heartbeat {
     }
 
     /// Arm a deadline from input that left when none is armed, so detection is
-    /// clocked by typing rather than by the next steady ping. True if it did.
-    pub fn arm_on_emit(&mut self, now_ms: u64, link: &impl LivenessLink) -> bool {
-        let arms = link.control_open() && self.ladder.is_none();
-        if arms {
+    /// clocked by typing rather than by the next steady ping.
+    pub fn arm_on_emit(&mut self, now_ms: u64, link: &impl LivenessLink) {
+        if link.control_open() && self.ladder.is_none() {
             self.arm_deadline(now_ms, link, false);
         }
-        arms
     }
 
     /// Whether input sent now would arm the deadline, and an answer lost once could not be
@@ -202,11 +200,14 @@ impl Heartbeat {
     /// The answer to the input that armed the deadline is overdue: ask every carrier, once
     /// for a deadline, and leave it where it is.
     pub fn answer_overdue(&mut self, now_ms: u64, link: &mut impl LivenessLink) {
-        if let Some(Ladder { stage: Stage::Deadline { pinged: pinged @ false }, .. }) = &mut self.ladder
+        let silent = matches!(&self.ladder, Some(Ladder { stage: Stage::Deadline { pinged: false }, .. }));
+        // A ping no carrier admitted asked nothing; the next resend or tick asks again.
+        if silent
             && link.control_open()
+            && self.send_ping_frame(now_ms, link)
+            && let Some(ladder) = &mut self.ladder
         {
-            *pinged = true;
-            self.send_ping_frame(now_ms, link);
+            ladder.stage = Stage::Deadline { pinged: true };
         }
     }
 

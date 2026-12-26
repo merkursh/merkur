@@ -451,6 +451,20 @@ fn overdue_input_asks_once_within_its_own_deadline() {
     assert_eq!(h.count(Verdict::Failed), 1);
 }
 
+/// A ping no carrier took asked nothing, so the deadline still owes one.
+#[test]
+fn an_overdue_ping_that_did_not_leave_is_sent_at_the_next_chance() {
+    let mut h = Harness::primed();
+    let frames = h.link.tokens.len();
+    h.emit();
+    h.link.refuses = true;
+    h.heartbeat.answer_overdue(h.now, &mut h.link);
+    h.link.refuses = false;
+    h.heartbeat.answer_overdue(h.now, &mut h.link);
+    h.heartbeat.answer_overdue(h.now, &mut h.link);
+    assert_eq!(h.link.tokens.len(), frames + 1);
+}
+
 /// Typing that always has a deadline running leaves the steady round trip measured.
 #[test]
 fn the_steady_tick_pings_beside_a_deadline_input_armed() {

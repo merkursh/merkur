@@ -58,7 +58,7 @@ import type { InputSequenceMapping } from '../transport/input-sequence-domain';
 // reader (tests and benches) owns a fresh copy of that range. Alignment
 // padding is never observed.
 //   [0-3]:  payloadLen (u32, payload bytes only; 0 = skip-to-start marker)
-//   [4]:    kind       (0 = display_frame, 1 = hash_digest)
+//   [4]:    kind       (`FRAME_KIND_*`)
 //   [5]:    flags      (bit 0 = allowLarge)
 //   [6-7]:  padding
 //   [8-11]: input mapping epoch (u32)

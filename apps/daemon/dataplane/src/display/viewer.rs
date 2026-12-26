@@ -1077,7 +1077,9 @@ impl SimViewers {
                 viewer.link.note_full(counter, &plain);
                 plain
             }
-            Err(crate::e2e::OpenReject::Replay) if metadata.role == SimDatagramRole::Replica => {
+            Err(crate::e2e::OpenReject::Replay | crate::e2e::OpenReject::Unmatched)
+                if metadata.role == SimDatagramRole::Replica =>
+            {
                 Self::count_wire_datagram(viewer, metadata.role, byte_len);
                 return;
             }

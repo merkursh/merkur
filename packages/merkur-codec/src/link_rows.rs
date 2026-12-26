@@ -3,10 +3,13 @@
 //! A general compressor sees such a body as a dozen unrelated bytes. Next to the frame's own
 //! cursor and the last cells an acknowledged datagram wrote, it is where the run stands, which
 //! is nearly always known, and the characters.
+//!
+//! A character takes the same whichever it is: what a trained table would save on a common one
+//! is what the length of a typed one would give away.
 
 use super::{
-    CODED_BODY_BYTES, CELL_COUNT, CELL_LEFT, CELL_ROW, CP_BLOCK_HIGH, CP_BLOCK_LOW, CP_CLASS, CP_LOW, Io, RUN,
-    RUN_LENGTH, STYLE, STYLE_COLOR, WHERE, WRAP_MODE,
+    CELL_COUNT, CELL_LEFT, CELL_ROW, CODED_BODY_BYTES, CP_CLASS, Io, RUN, RUN_LENGTH, STYLE, STYLE_COLOR, WHERE,
+    WRAP_MODE,
 };
 use crate::cell::{HAS_BG, HAS_FG, RLE};
 use crate::encode::{COLOR_LITERAL_ESCAPE, COLOR_MODE_LITERAL};
@@ -31,11 +34,10 @@ const STYLE_SAME: u8 = 0;
 const STYLE_PLAIN: u8 = 1;
 const STYLE_GIVEN: u8 = 2;
 
-// Classes 0 to 7 are an ASCII character's high bits.
-const CP_BLOCK: u8 = 8;
-const CP_ANY: u8 = 9;
-const CP_NEXT: u8 = 10;
-const CP_SAME: u8 = 11;
+const CP_ASCII: u8 = 0;
+/// Among the 128 characters the last one beyond ASCII was among.
+const CP_BLOCK: u8 = 1;
+const CP_ANY: u8 = 2;
 
 /// One run of equal cells.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +57,9 @@ pub(super) struct Spot {
     left: u16,
     count: u16,
     pen: Item,
+    /// Where the last character beyond ASCII was, in blocks of 128. The words of a script keep
+    /// it across the spaces between them.
+    block: u32,
 }
 
 /// The last run at the cursor, and the last one away from it.
@@ -66,6 +71,7 @@ impl Spot {
         left: 0,
         count: 1,
         pen: Item { tag: 0, colors: [0; 2], codepoint: b' ' as u32, run: 1 },
+        block: 0,
     };
 }
 
@@ -204,7 +210,7 @@ pub(super) fn walk<I: Io>(
         while covered < count {
             let given = if sending { Some(source.item(mode)?) } else { None };
             let context = if covered == 0 { slot } else { 2 };
-            let item = item(io, &spot.pen, context, mode, count - covered, given)?;
+            let item = item(io, &spot.pen, &mut spot.block, context, mode, count - covered, given)?;
             write_item(out, mode, &item);
             covered += item.run;
             spot.pen = item;
@@ -219,7 +225,15 @@ pub(super) fn walk<I: Io>(
 }
 
 /// Walk one run of cells written after `pen`, with `room` cells left.
-fn item<I: Io>(io: &mut I, pen: &Item, context: usize, mode: u8, room: u16, given: Option<Item>) -> Option<Item> {
+fn item<I: Io>(
+    io: &mut I,
+    pen: &Item,
+    block: &mut u32,
+    context: usize,
+    mode: u8,
+    room: u16,
+    given: Option<Item>,
+) -> Option<Item> {
     let g = given.unwrap_or(*pen);
     let style = io.symbol(STYLE + context, match g.tag {
         _ if (g.tag, g.colors) == (pen.tag, pen.colors) => STYLE_SAME,
@@ -248,26 +262,21 @@ fn item<I: Io>(io: &mut I, pen: &Item, context: usize, mode: u8, room: u16, give
         _ => return None,
     };
     let class = io.symbol(CP_CLASS + context, match g.codepoint {
-        same if context == 1 && same == pen.codepoint => CP_SAME,
-        next if context == 1 && next == pen.codepoint + 1 => CP_NEXT,
-        ascii @ 0..=0x7f => (ascii >> 4) as u8,
-        near if near >> 7 == pen.codepoint >> 7 => CP_BLOCK,
+        0..=0x7f => CP_ASCII,
+        near if near >> 7 == *block => CP_BLOCK,
         _ => CP_ANY,
     });
     let codepoint = match class {
-        0..=7 => u32::from(class) << 4 | u32::from(io.symbol(CP_LOW + usize::from(class), (g.codepoint & 15) as u8)),
-        CP_BLOCK => {
-            let high = io.symbol(CP_BLOCK_HIGH + usize::from(context == 1), (g.codepoint >> 4 & 7) as u8);
-            let low = io.symbol(CP_BLOCK_LOW + usize::from(context == 1), (g.codepoint & 15) as u8);
-            pen.codepoint >> 7 << 7 | u32::from(high & 7) << 4 | u32::from(low)
-        }
+        CP_ASCII => io.raw(7, g.codepoint & 0x7f),
+        CP_BLOCK => *block << 7 | io.raw(7, g.codepoint & 0x7f),
         CP_ANY => io.word(21, g.codepoint),
-        CP_NEXT => pen.codepoint + 1,
-        CP_SAME => pen.codepoint,
         _ => return None,
     };
     if codepoint > 0x10_ffff {
         return None;
+    }
+    if codepoint > 0x7f {
+        *block = codepoint >> 7;
     }
     let mut run = 1;
     if room > 1 && io.symbol(RUN, u8::from(g.run > 1)) != 0 {
