@@ -323,7 +323,8 @@ impl UpSender {
         out.clear();
         self.records.clear();
         let Some(run) = Run::of(body, geometry_bytes) else { return false };
-        let coded = body.len() - RUN_HEADER_BYTES - run.shadow.len() - 2 * usize::from(run.count);
+        let bytes = run.geometry.len() + run.records.len();
+        let Some(coded) = bytes.checked_sub(2 * usize::from(run.count)) else { return false };
         let tail = coded > CODED_RECORD_BYTES;
         let (back, reference) = self.reference(counter);
         let mut io = Write::new(&mut self.ranges, &mut self.longest, self.seen.as_mut());

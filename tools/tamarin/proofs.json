@@ -641,8 +641,8 @@
         }
       ],
       "followed": {
-        "sha256": "6da7c643bad26aa1ef7627b846817a4ecc028f5a8b75c6b457461fa80e0dbe3d",
-        "basis": "Client resend bookkeeping, the lengths frames are padded to, comments and tests changed. No handshake, rebind transcript, KDF input, MAC or receiver check did, and the record layer's own theory was proved on this content."
+        "sha256": "f68f4f3a9d0a7ecd8b6d928606896dbd41cc19de57196cfc1258d9049ca5ae75",
+        "basis": "The sender's coder refuses a body cut short earlier; no datagram, counter, tag or acceptance the theories model changes"
       }
     },
     "merkur_box_link.spthy": {

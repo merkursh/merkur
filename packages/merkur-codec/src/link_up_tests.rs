@@ -109,7 +109,7 @@ fn a_steady_links_acknowledgements_take_a_few_bytes() {
     let mut ack = Ack { generation: 1, ..Ack::default() };
     let (mut plain, mut out) = (Vec::new(), Vec::new());
     let (mut acks, mut bytes) = (0, 0);
-    for counter in 0..2_000u64 {
+    for counter in 0..if cfg!(miri) { 200 } else { 2_000u64 } {
         if counter % 2 == 0 {
             let base = (counter / 2) as u32 + 1;
             let mut body = base.to_be_bytes().to_vec();
@@ -131,6 +131,15 @@ fn a_steady_links_acknowledgements_take_a_few_bytes() {
     assert!(bytes <= 3 * acks, "{bytes} bytes for {acks}");
 }
 
+/// A body cut short is no run, wherever it is cut.
+#[test]
+fn a_run_cut_short_is_refused() {
+    let body = [0, 0, 0, 1, 2, 0, 0, 0, 1, b'a', 0, 1, b'b'];
+    let mut plain = Vec::new();
+    assert!(UpSender::default().run(0, &body, 0, &mut plain));
+    assert!((0..body.len()).all(|end| !UpSender::default().run(0, &body[..end], 0, &mut plain)));
+}
+
 /// The length of a run says how many records it has and how long they are, not what they say.
 #[test]
 fn a_runs_length_does_not_depend_on_what_was_typed() {
@@ -138,7 +147,7 @@ fn a_runs_length_does_not_depend_on_what_was_typed() {
     let mut plain = Vec::new();
     for lengths in [&[2][..], &[3], &[2, 2], &[2; 8], &[2, 3, 9], &[40], &[30, 40]] {
         let mut seen = std::collections::BTreeSet::new();
-        for _ in 0..2_000 {
+        for _ in 0..if cfg!(miri) { 20 } else { 2_000 } {
             let modelled = rng.next() as u8 & ((1u16 << lengths.len()) - 1) as u8;
             let mut body = vec![0, 0, 0, 9, lengths.len() as u8, 0, modelled];
             for &len in lengths {

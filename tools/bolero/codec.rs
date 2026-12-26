@@ -112,15 +112,14 @@ fn check_link(bytes: &[u8]) {
         match up.expand(counter, plain, &mut run) {
             Ok(Up::Run) => {
                 // A run without geometry is one the sender's end codes back to the same body.
-                if run[5] & 1 == 0 && run[5] < 16 {
+                if run[5] & 0x04 == 0 {
                     let (mut plain, mut again) = (Vec::new(), Vec::new());
-                    if UpSender::default().run(counter, &run, 0, &mut plain) {
-                        assert!(matches!(
-                            UpReceiver::default().expand(counter, &plain, &mut again),
-                            Ok(Up::Run)
-                        ));
-                        assert_eq!(again, run);
-                    }
+                    assert!(UpSender::default().run(counter, &run, 0, &mut plain));
+                    assert!(matches!(
+                        UpReceiver::default().expand(counter, &plain, &mut again),
+                        Ok(Up::Run)
+                    ));
+                    assert_eq!(again, run);
                 }
             }
             Ok(Up::Ack(_)) => assert!(run.is_empty()),
