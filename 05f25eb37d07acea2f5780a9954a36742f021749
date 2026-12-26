@@ -1,0 +1,15 @@
+Security-Review-Diff: sha256:1fa0f518ceab8440ae3b2db0e62a1c8a9688f69bfbd31f2207c56c30338f2b8d
+
+Security review of the staged diff: one header distance with no code of its own, and the fuzz target that did not compile.
+
+Written by the author of the change from reading the staged diff; the security-review skill could
+not run in this checkout (it needs `origin/HEAD`). Not an independent review. Another session found
+both by fuzzing.
+
+A predecessor exactly 2^31 presentations away was coded as no predecessor, so the browser rebuilt a
+different header than the daemon sent. No daemon produces it. Such a frame now goes whole. The reader
+is unchanged and accepts what it accepted. No key, nonce, tag, window or accepted counter changes.
+
+tools/bolero/wire.rs passed the probe as an optional number after it became a flag.
+
+Findings: none open.
