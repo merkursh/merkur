@@ -4,7 +4,7 @@ Counted as whole IP packets, at +48 bytes per datagram, it is smaller on 16 of 2
 
 **Recommendation: ship the final design as one cutover, after CI's live transport tests, a run in a real browser and a human review of the record layer pass on it.** Section 10 says what is still missing.
 
-Base: `7013969` (main at the time; it contains `a769f5920`). There were two phases. Phase 1 compared the ideas as switchable arms, up to commit `932fab8`. Phase 2 removed the switch and the old paths, took what phase 1 had left over, and fixed what five reviews found. The branch tip holds phase 2 only, with nothing to select.
+Base: `7013969` (main at the time; it contains `a769f5920`). There were two phases. Phase 1 compared the ideas as switchable arms, up to commit `932fab8`. Phase 2 removed the switch and the old paths, took what phase 1 had left over, and fixed what six reviews found. The branch tip holds phase 2 only, with nothing to select.
 
 The arms: **1** codes the header against an acknowledged one and shortens the record counter. **3** replaces the row checks with one screen check. **2** in `1+2+3` is the form of idea 2 that survived. **phase 1** is the best of phase 1. **final** is the branch.
 
@@ -42,7 +42,7 @@ The arms: **1** codes the header against an acknowledged one and shortens the re
 | heavy-bat-200x60 | 5,239 | 1,593,147 | 1,590,789 | 1,591,914 | 1,589,556 | 1,589,556 | 1,589,160 | 1,589,159 | 304.09 | 303.33 |
 | heavy-btop-200x60 | 8,616 | 32,672 | 31,042 | 19,319 | 17,327 | 17,075 | 16,861 | 16,855 | 3.79 | 1.96 |
 | heavy-flood-200x60 | 8,404 | 23,756,863 | 23,754,963 | 23,755,630 | 23,753,730 | 23,753,730 | 23,746,497 | 23,746,497 | 2,826.85 | 2,825.62 |
-| heavy-gitlog-200x60 | 25,052 | 47,930 | 41,910 | 46,119 | 40,016 | 39,910 | 36,233 | 33,332 | 1.91 | 1.33 |
+| heavy-gitlog-200x60 | 25,052 | 47,930 | 41,910 | 46,119 | 40,016 | 39,910 | 36,233 | 33,815 | 1.91 | 1.35 |
 | heavy-gradient-200x60 | 1,336,690 | 537,977 | 526,851 | 536,744 | 525,618 | 525,618 | 525,383 | 525,235 | 0.40 | 0.39 |
 
 `bat` and the flood are large in every arm because Merkur sends scrollback and Mosh skips it. This work does not change that.
@@ -79,7 +79,7 @@ With loss (Merkur: mean of five seeds; Mosh: median of three runs, which differ 
 | heavy-bat-200x60 | 4,885 | 1,593,214 | 1,589,225 | 325.33 | 325.33 | 1,589,199 | 1,589,225 |
 | heavy-btop-200x60 | 9,051 | 34,992 | 18,615 | 2.06 | 2.06 | 16,935 | 19,449 |
 | heavy-flood-200x60 | 8,318 | 23,756,890 | 23,746,511 | 2,854.83 | 2,854.83 | 23,746,511 | 23,746,511 |
-| heavy-gitlog-200x60 | 29,717 | 77,738 | 58,038 | 1.95 | 2.05 | 54,023 | 60,497 |
+| heavy-gitlog-200x60 | 29,717 | 77,738 | 58,256 | 1.96 | 2.05 | 54,404 | 60,494 |
 | heavy-gradient-200x60 | 2,569,780 | 550,148 | 536,284 | 0.21 | 0.21 | 528,407 | 540,234 |
 
 What loss adds is FEC, about 44% of the final design's bytes at 3%.
@@ -217,12 +217,12 @@ Time from each PTY write to the viewer's grid showing it:
 |---|--:|--:|--:|--:|
 | 74 ms, 0% loss | 37.0 / 37.0 / 37.0 / 37.0 | 37.0 / 37.0 / 37.0 / 37.0 | 29.5 / 36.2 / 37.0 / 37.0 | 29.5 / 36.2 / 37.0 / 37.0 |
 | 74 ms, 1% loss | 37.0 / 37.0 / 42.9 / 81.6 | 37.0 / 37.0 / 42.9 / 78.4 | 29.5 / 37.7 / 49.2 / 55.7 | 29.5 / 37.7 / 47.7 / 54.2 |
-| 74 ms, 3% loss | 37.0 / 37.0 / 44.6 / 89.3 | 37.0 / 37.0 / 44.6 / 88.6 | 29.5 / 40.9 / 55.5 / 65.1 | 29.5 / 40.9 / 55.5 / 65.1 |
+| 74 ms, 3% loss | 37.0 / 37.0 / 44.6 / 89.3 | 37.0 / 37.0 / 44.6 / 88.6 | 29.5 / 40.9 / 55.5 / 65.1 | 29.5 / 40.9 / 57.0 / 66.6 |
 | 74 ms, 5% loss | 37.0 / 37.4 / 45.2 / 75.4 | 37.0 / 37.4 / 45.8 / 74.4 | 29.5 / 38.0 / 49.6 / 62.9 | 29.5 / 38.0 / 49.6 / 62.9 |
 
-Same seed, final against today, all 510 pairs: p50 and p95 are identical in every one, and without loss so is everything else. Of the 450 pairs with loss, p99 is worse in 1 and better in 4, and the slowest update is worse in 3 and better in 12. Where worse, it is by about one resend, 52 to 74 ms. A typed space now rides in a row, which is lost and resent like a letter's. At 10 ms and 0% loss every update takes 5 ms in every arm. The noise: today's p99 moves between seeds by a standard deviation of 7 ms on light recordings (up to 36) and 13 ms on heavy ones (up to 36). The simulator does not model serialization or CPU time, so it cannot show a gain from smaller packets.
+Same seed, final against today, all 510 pairs: p50 and p95 are identical in every one, and without loss so is everything else. Of the 450 pairs with loss, p99 is worse in 6 and better in 8, and the slowest update is worse in 8 and better in 16. Where worse, it is by one resend, 52 to 74 ms; most of these are on the scrolling git log. A typed space now rides in a row, which is lost and resent like a letter's. At 10 ms and 0% loss every update takes 5 ms in every arm. The noise: today's p99 moves between seeds by a standard deviation of 7 ms on light recordings (up to 36) and 13 ms on heavy ones (up to 36). The simulator does not model serialization or CPU time, so it cannot show a gain from smaller packets.
 
-CPU to seal and to open one small frame, including the header coding, over the light recordings: about 0.2 µs each today; 0.70 to 1.12 µs to seal and 0.60 to 0.79 µs to open in the final design. The daemon's hot path allocates 14 to 19 times in a whole session, while its buffers grow, and not after that; opening allocates nothing.
+CPU to seal and to open one small frame, including the header coding, over the light recordings: about 0.2 µs each today; 0.77 to 1.14 µs to seal and 0.63 to 0.81 µs to open in the final design. The daemon's hot path allocates 15 to 20 times in a whole session, while its buffers grow, and not after that; opening allocates once.
 
 ## 6. Correctness
 
@@ -239,9 +239,11 @@ CPU to seal and to open one small frame, including the header coding, over the l
   The repair lands about 75 ms later. The 16.5 s worst case is a row the program keeps rewriting, and it is the same in both. Damage in rows a quiet session never rewrites was never found before; now a quiet, acknowledged session is sent a check by the heartbeat tick.
 - **Tests on this machine.** merkur-codec 105 passed, merkur-e2e 134, merkur-client 514, merkur-wire 86. Dataplane: 1,174 passed and 53 failed. The same 53 fail without any of these changes, because this machine has no IPv6 and no built helper. `packages/shared`, `packages/protocol` and the web transport tests pass (478).
 - **Fuzzing, in a separate session**, on the parsers of this branch: 5.0 and 49.4 million runs of the two libFuzzer targets for the new record and header forms, 1.5 million of a stricter one, and 36 million datagrams through a real pair of ends with loss, reordering and duplicates, comparing bytes, counters and what both ends hold. No crash and no disagreement. Miri found no undefined behaviour in the header coder. It found one header the daemon cannot produce that came back changed, one arithmetic slip on a malformed input run, and a fuzz target that did not compile. All three are fixed.
-- **BAZELLINE
+- **The whole Bazel suite, in a separate session** with a fresh build: 808 of 823 tests passed at `d89e0b9`, and 4 targets could not be built because their downloads (Playwright, Redis) are blocked here. No failing test name is new against the base, apart from what is listed next, all since fixed. The remaining failures are the edge, traversal, QUIC and dataplane suites, which need IPv6, a native client test that hangs on the base too, and a terminal client test that fails about one run in ten on both. The simulator's 11 suites pass.
+- That run found five benchmark tests whose native daemon could not read the new datagrams, four lint errors, and about 200 lint findings that only the macOS baseline counts. At the final code (`5d1d69a`), 549 of 555 tests pass over every package this branch touches and everything built on them. One of the six failures was this report's own wording, now fixed. The other five suites fail in the same tests on the base. On Linux, no lint count differs from the base any more, except two that went down. macOS itself was not run.
+- **After the last code change** (`5d1d69a`) I fuzzed the header, wire and record parsers again, for up to a minute each, without a finding. Every recording but the scrolling git log produced the same bytes as before that change.
 - **The randomized model test** drives the real sealing state, header references and checks through loss both ways, reordering, duplication, parity rebuilds, forged bytes, new generations, resyncs and rebinds, and compares both ends. I planted six faults to see whether the tests notice: a receiver history that is too short, a removed guard, a check that is never answered, a counter that runs 128 ahead instead of 96, no padding, and a wrong window for the reference. Each now fails a test. In phase 1 two of these got past everything.
-- **Five reviews by separate agents** that had not written the code: security and correctness of phase 2, then of each round of fixes. None found a way to break secrecy or to make the two ends disagree. They did find length leaks (section 8), a direct path that could be given up too early, input samples that could sway the choice of path, and typed bytes left in a buffer. All are fixed. The fixes for the fifth review have tests but no further review. No person has reviewed any of this.
+- **Six reviews by separate agents** that had not written the code: security and correctness of phase 2, then of each round of fixes. None found a way to break secrecy or to make the two ends disagree. They did find length leaks (section 8), a direct path that could be given up too early, input samples that could sway the choice of path, and typed bytes left in a buffer. All are fixed. The fix for the last one follows its advice and has a test, but no further review. No person has reviewed any of this.
 
 **Cases that broke my own design**, all fixed, each covered by a test:
 1. After a resume that repaired nothing, the daemon still believed rows were confirmed that the browser had forgotten.
@@ -291,13 +293,13 @@ CPU to seal and to open one small frame, including the header coding, over the l
 
 **Padding.** A datagram whose rows go as symbols, and an input run, are padded to the length they would have with every plain bit set. They, and every frame that moves the cursor, are padded to at least 7 bytes, 24 with the seal.
 
-**Typed spaces.** When input moves the cursor over blank cells and changes none, the daemon sends those cells anyway, as a new version of the row that the browser has yet to confirm (`restate_passed_cells` in `display/send.rs`, `OwedCells` in `connection.rs`). The row's hash stays the same, so checks and resumes are not affected.
+**Typed spaces.** When the cursor moves along its row over blank cells and changes none, the daemon sends those cells anyway, as a new version of the row that the browser has yet to confirm (`restate_passed_cells` in `display/send.rs`, `OwedCells` in `connection.rs`). The row's hash stays the same, so checks and resumes are not affected.
 
 ### What changed, file by file
 Every side is changed on the branch; there is no switch and no old path.
 - Rust: merkur-codec (`link.rs`, `link_rows.rs`, `link_up.rs`, `link_model.rs`, `link_train.rs`, `check.rs`, `mz/`), merkur-e2e `lib.rs`, merkur-wire `protocol.rs`, merkur-client (`session.rs`, `session/direct.rs`, `session/path_selection.rs`, `liveness.rs`, `viewer/receive.rs`), merkur-client-native, term-wasm, e2e-wasm, `apps/tui`, and in the dataplane `connection.rs`, `lib.rs`, `transport.rs`, `planner.rs`, `perf_trace.rs`, `session/liveness.rs`, `session/resume.rs` and `display/`.
 - TypeScript: `packages/shared/src/transport.ts`, `packages/protocol/src/index.ts`, `apps/web/src/transport/browser-client-session.ts`, `scripts/analyze-quic-netlog.ts`.
-- Theory and gates: `tools/tamarin/merkur_record.spthy` and its README, `scripts/tamarin.ts`, `scripts/security-review.ts`, and the fuzz targets in `tools/bolero/`.
+- Theory and gates: `tools/tamarin/merkur_record.spthy` and its README, `scripts/tamarin.ts`, `scripts/security-review.ts`, the fuzz targets in `tools/bolero/`, the simulator's client in `tools/sim/`, and the benchmarks' native daemon (`merkur-client/examples/browser_session_oracle.rs`, `scripts/perf/client-session-fixture.ts`).
 - Docs and rules: `docs/session-wire-spec.md` §7.5, `docs/security.md`, `docs/transport.md`, `docs/display-invariants.md`, and the `display`, `protocol`, `client-core` and `crypto-bootstrap` rules.
 - `merkur_codec::VERSION` is 39.
 
@@ -317,9 +319,9 @@ The session and rebind theories were not proved again. Their files changed, but 
 ## 8. What an observer of lengths learns
 
 - Phase 1's padding hid one plain typed character. The reviews showed that it did not hide several at once, a styled one, or one beside a screen check. Now characters go as plain bits and the datagram is padded to the worst case.
-- **A typed space** was the hard one, and gave away where words end. It changes no cell, so it left as a frame without rows, today as well as in my design. Padding that frame to a fixed length hid it only when keys were far apart. Now it is sent as a letter is sent. A test types the same line with letters and with spaces through the real send path, on four links, with six typing rhythms, and at the edge of the screen. Every datagram leaves at the same time, and wherever each key is acknowledged before the next it has the same length.
-- **What is left of it:** when keys come faster than acknowledgements, and for the first key of a new line, the row goes whole and compressed. Its length depends on its text, and in the test a space changed it by up to 5 bytes. Any compressed row has this, today's included. Hiding it would mean padding every such row.
-- In a real session every ASCII character, a space over a blank cell included, is 24 bytes. The first Cyrillic, accented or euro character after ASCII is 25 and a wide one 28. Measured with padding off and on, before spaces were sent as rows, padding adds 0 to 7% to all downstream bytes, 13% on the spinner, and up to 2% upstream. Sending spaces as rows adds a median of 0.1%, and at most 3.1% without loss and 5.2% at 5% loss, on nvim at 200x60. Every number above includes both.
+- **A typed space** was the hard one, and gave away where words end. It changes no cell, so it left as a frame without rows, today as well as in my design. Padding that frame to a fixed length hid it only when keys were far apart. Now it is sent as a letter is sent, whether or not the daemon can tell that it answers a key. My first rule asked that. The last review found two everyday orders where the answer is wrong: an echo slower than the next key, and an echo that overtakes the count of its own key. A test types the same line with letters and with spaces through the real send path, on four links, in eleven rhythms that include those two orders, and at the edge of the screen. With the first rule put back, 16 of its lines differ. Every datagram leaves at the same time, and wherever each key is acknowledged before the next it has the same length.
+- One leak is left there. When keys come faster than acknowledgements, and for the first key of a new line, the row goes whole and compressed. Its length depends on its text, and in the test a space changed it by up to 5 bytes. Any compressed row has this, today's included. Hiding it would mean padding every such row.
+- In a real session every ASCII character, a space over a blank cell included, is 24 bytes. The first Cyrillic, accented or euro character after ASCII is 25 and a wide one 28. Measured with padding off and on, before spaces were sent as rows, padding adds 0 to 7% to all downstream bytes, 13% on the spinner, and up to 2% upstream. Sending spaces as rows adds nothing at the median, at most 3.8% without loss and 7.5% with it, on nvim at 200x60. Every number above includes both.
 - An observer can still see a run of equal characters written at once, whether anything was echoed (as today, as an extra datagram), and the length of a compressed frame, which a frame uses when that is smaller.
 - An input run's length says how many records it holds and how long they are, never what they say.
 - New: the longer datagram that carries a check shows when a check was due. Today a separate record shows that, and how many rows it covered.
