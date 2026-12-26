@@ -1,0 +1,26 @@
+Security-Review-Diff: sha256:6f4cdb365593c13b45a2ded10db2c8dfe68edf4e7799b9aa06fbe3c047f17961
+
+Security review of the staged diff: fixes from the two reviews of the short datagrams.
+
+Written by the author of the change from reading the staged diff; the security-review skill could
+not run in this checkout (it needs `origin/HEAD`). Two reviewers who did not write the code read the
+branch at 104906e, one for security and one for correctness. This diff is the answer to what they
+found; it has not been read by them again.
+
+- Lengths. A datagram of a few typed cells took more or fewer bytes by which characters they were,
+  past the least length, and a run by which records were modelled. Characters and those bits are now
+  plain bits, and the datagram is padded to what every plain bit set would take. A higher place in the
+  coder never gives a shorter stream, so that bounds every choice. Tests go through all printable
+  ASCII and a Cyrillic block, one to five cells, styled, with and without a check.
+- `open_compact_into` copied a run out by swapping buffers, which left the opened keystrokes in a
+  buffer that lives as long as the peer. It copies and wipes now, and the browser's buffers for a run
+  are allocated at the size they need, so growing one leaves no copy behind.
+- `merkur-e2e` tells three refusals of a short datagram apart. The order of checks, the candidates,
+  the nonce, the associated data and the replay window are as they were. An unopened counter whose
+  tag fails is still never marked as spent. The daemon logs the new one at debug level, because a late
+  duplicate looks the same as a forged one.
+- The browser sends an overdue input datagram on both live carriers as one sealed record. It is one
+  seal, so no nonce is used twice, and the replay window takes it once.
+- A direct path has a whole RTO to answer a ping, as it had before input stopped carrying one.
+
+Findings: none left open. A forged short datagram costs up to nine authentications, as documented.
