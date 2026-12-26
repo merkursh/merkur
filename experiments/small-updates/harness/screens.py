@@ -182,5 +182,162 @@ def form():
         termios.tcsetattr(0, termios.TCSANOW, old)
 
 
+def build(seconds):
+    """A build tool: finished steps scroll past above a bar and the steps now running."""
+    rng, end, n = random.Random(12), time.monotonic() + seconds, 0
+    crates = [f"{a}-{b}" for a in "queue index token frame shard batch".split() for b in "core macros store wire tests".split()]
+    w("\x1b[?25l")
+    while time.monotonic() < end:
+        name = crates[n % len(crates)]
+        if n % 9 == 8:
+            w(f"\r\x1b[K\x1b[1m\x1b[33mwarning\x1b[0m\x1b[1m: unused variable: `{name[:5]}`\x1b[0m\r\n  \x1b[1m\x1b[94m--> \x1b[0msrc/{name}.rs:{rng.randint(1, 400)}:{rng.randint(1, 60)}\r\n"
+              f"   \x1b[1m\x1b[94m|\x1b[0m\r\n\x1b[1m\x1b[94m{rng.randint(10, 99)} | \x1b[0m    let {name[:5]} = load();\r\n   \x1b[1m\x1b[94m|         \x1b[1m\x1b[33m^^^^^\x1b[0m\r\n")
+        w(f"\r\x1b[K\x1b[1m\x1b[32m   Compiling\x1b[0m {name} v{rng.randint(0, 3)}.{rng.randint(0, 20)}.{rng.randint(0, 9)}\r\n")
+        done = min(n, 199)
+        w(f"\x1b[1m\x1b[36m    Building\x1b[0m [{('=' * (done // 8) + '>'):<26}] {done}/200: {', '.join(crates[(n + k) % len(crates)] for k in range(1, 4))}")
+        n += 1
+        time.sleep(rng.choice([0.05, 0.12, 0.3, 0.5]))
+    w("\r\x1b[K\x1b[1m\x1b[32m    Finished\x1b[0m in 20.1s\r\n\x1b[?25h")
+
+
+def logs(seconds):
+    """A service's log: bursts of lines with times, levels, ids and fields."""
+    rng, end, n = random.Random(31), time.monotonic() + seconds, 0
+    parts = "http store queue auth mailer".split()
+    while time.monotonic() < end:
+        for _ in range(rng.choice([1, 1, 2, 5, 40])):
+            n += rng.randint(1, 400)
+            level, ink = rng.choice([("info ", 32), ("info ", 32), ("debug", 34), ("warn ", 33), ("error", 31)])
+            ident = f"{rng.getrandbits(32):08x}-{rng.getrandbits(16):04x}-{rng.getrandbits(16):04x}"
+            w(f"\x1b[90m2024-01-01T12:{n // 60000 % 60:02d}:{n // 1000 % 60:02d}.{n % 1000:03d}Z\x1b[0m \x1b[{ink}m{level}\x1b[0m \x1b[36m{rng.choice(parts)}\x1b[0m "
+              f"{rng.choice(['request finished', 'job taken', 'cache miss', 'token renewed', 'retry later'])} \x1b[2mid=\x1b[0m{ident} \x1b[2mstatus=\x1b[0m{rng.choice([200, 201, 204, 404, 500])} \x1b[2mbytes=\x1b[0m{rng.randint(20, 90000)}\r\n")
+        time.sleep(rng.choice([0.03, 0.1, 0.25]))
+
+
+def picture(seconds):
+    """Pictures in half blocks of true colour: smooth discs over noise, one after another."""
+    rng, end = random.Random(17), time.monotonic() + seconds
+    w("\x1b[?1049h\x1b[?25l")
+    while time.monotonic() < end:
+        discs = [(rng.uniform(0, cols), rng.uniform(0, 2 * rows), rng.uniform(8, 40), [rng.randint(0, 255) for _ in range(3)]) for _ in range(6)]
+
+        def at(x, y):
+            c = [30 + y // 2, 40 + x // 4, 70]
+            for cx, cy, r, ink in discs:
+                near = max(0.0, 1 - math.hypot(x - cx, y - cy) / r)
+                c = [v + (i - v) * near for v, i in zip(c, ink)]
+            return [max(0, min(255, int(v + rng.uniform(-3, 3)))) for v in c]
+        out = ["\x1b[?2026h"]
+        for y in range(rows - 1):
+            out.append(f"\x1b[{y + 1};1H")
+            for x in range(cols):
+                (r, g, b), (r2, g2, b2) = at(x, 2 * y), at(x, 2 * y + 1)
+                out.append(f"\x1b[38;2;{r};{g};{b};48;2;{r2};{g2};{b2}m▀")
+        w("".join(out) + f"\x1b[0m\x1b[{rows};1Hpicture {rng.randint(1, 40)} of 40\x1b[?2026l")
+        time.sleep(1.5)
+    w("\x1b[?25h\x1b[?1049l")
+
+
+def dashboard(seconds, light=0):
+    """Boxes of meters, block graphs, a table and a log, each redrawn where it changed, in true colour."""
+    rng = random.Random(21 + int(light))
+    ink, dim, edge, back = ((60, 60, 70), (150, 150, 150), (180, 160, 120), (250, 246, 235)) if light else ((210, 210, 215), (110, 110, 120), (70, 100, 120), (20, 22, 30))
+    fg, base = lambda c: f"\x1b[38;2;{c[0]};{c[1]};{c[2]}m", f"\x1b[48;2;{back[0]};{back[1]};{back[2]}m"
+    ramp = lambda v: (int(60 + 190 * v), int(200 - 130 * v), int(90 - 30 * v))
+    w("\x1b[?1049h\x1b[?25l" + base + "\x1b[2J")
+
+    def box(x, y, wide, high, title):
+        w(f"\x1b[{y};{x}H{fg(edge)}┌─{fg(ink)}\x1b[1m{title}\x1b[22m{fg(edge)}{'─' * (wide - 3 - len(title))}┐")
+        for n in range(1, high - 1):
+            w(f"\x1b[{y + n};{x}H│\x1b[{y + n};{x + wide - 1}H│")
+        w(f"\x1b[{y + high - 1};{x}H└{'─' * (wide - 2)}┘")
+
+    half, top = cols // 2, rows // 2
+    for at in ((1, 1, half, top, "load"), (half + 1, 1, cols - half, top, "transfer"), (1, top + 1, half, rows - top, "jobs"), (half + 1, top + 1, cols - half, rows - top, "events")):
+        box(*at)
+    graph, jobs, log = [0.3] * (cols - half - 4), [[f"job-{n:02d}", rng.random()] for n in range(rows - top - 3)], []
+    end, tick = time.monotonic() + seconds, 0
+    while time.monotonic() < end:
+        w("\x1b[?2026h")
+        for n in range(min(top - 2, 12)):
+            v = min(0.99, max(0.01, 0.5 + 0.4 * math.sin(tick / 5 + n) + rng.uniform(-0.1, 0.1)))
+            long = half - 16
+            w(f"\x1b[{n + 2};3H{fg(ink)}core {n:2d} " + "".join(fg(ramp(k / long)) + "■" for k in range(int(v * long))) + fg(dim) + "■" * (long - int(v * long)) + f"{fg(ramp(v))}{int(v * 100):4d}%")
+        graph = graph[1:] + [min(1, max(0, graph[-1] + rng.uniform(-0.2, 0.2)))]
+        high = top - 3
+        for y in range(high):
+            w(f"\x1b[{y + 2};{half + 3}H{fg(ramp(1 - y / high))}" + "".join(" ▁▂▃▄▅▆▇█"[max(0, min(8, int((v * high - (high - 1 - y)) * 8)))] for v in graph))
+        w(f"\x1b[{top - 1};{half + 3}H{fg(dim)}now {fg(ink)}{graph[-1] * 90:5.1f} MB/s {fg(dim)}total {fg(ink)}{tick * 3.7:7.1f} MB")
+        for job in rng.sample(jobs, 4):
+            job[1] = rng.random()
+        jobs.sort(key=lambda job: -job[1])
+        for n, (name, v) in enumerate(jobs):
+            bright = tuple(int(c * (1 - n / len(jobs) / 2)) for c in ink)
+            w(f"\x1b[{top + 2 + n};3H{fg(bright)}{name:<12}{int(v * 1000):6d} req {fg(ramp(v))}{v * 100:5.1f}%")
+        log = (log + [f"{12 + tick // 60:02d}:{tick % 60:02d} {rng.choice(['worker', 'reader', 'index'])} {rng.choice(['ready', 'slow', 'done'])} {rng.randint(1, 900)} ms"])[-(rows - top - 2):]
+        for n, line in enumerate(log):
+            w(f"\x1b[{top + 2 + n};{half + 3}H{fg(dim)}{line[:5]}{fg(ink)}{line[5:]:<{cols - half - 9}}")
+        w("\x1b[?2026l")
+        tick += 1
+        time.sleep(0.5)
+    w("\x1b[0m\x1b[?25h\x1b[?1049l")
+
+
+def chat(seconds):
+    """An assistant's transcript: text that streams in, code blocks, a tool line with a running clock."""
+    rng, end, n = random.Random(8), time.monotonic() + seconds, 0
+    words = "the reader keeps one token per shard and the writer waits until the index has moved so a retry never sends a frame twice".split()
+    start = time.monotonic()
+    clear = lambda: w("\r\x1b[2K")
+    while time.monotonic() < end:
+        w(f"\r\n\x1b[38;5;153m●\x1b[39m ")
+        for _ in range(rng.randint(12, 40)):
+            word = rng.choice(words)
+            w(f"\x1b[1m{word}\x1b[22m " if rng.random() < 0.05 else f"\x1b[38;5;153m{word}\x1b[39m " if rng.random() < 0.08 else word + " ")
+            time.sleep(0.03)
+        w(f"\r\n\r\n\x1b[38;5;114m●\x1b[39m \x1b[1mUpdate\x1b[22m(src/{rng.choice(words)}.py)\r\n")
+        at = rng.randint(10, 300)
+        for k in range(4):
+            sign, back = (("-", "\x1b[48;2;74;34;29m"), ("+", "\x1b[48;2;27;60;33m"), (" ", ""))[min(k, 2)]
+            w(f"      \x1b[2m{at + k:4d}\x1b[22m {back}{sign}    {' '.join(rng.choice(words) for _ in range(5)):<48}\x1b[49m\r\n")
+        for _ in range(18):
+            glyph = "·✢✳✶✻✽"[n % 6]
+            clear()
+            w(f"\x1b[38;2;215;119;87m{glyph} Working… \x1b[38;5;246m({int(time.monotonic() - start)}s · ↓ {n * 11} tokens · esc to stop)\x1b[39m")
+            n += 1
+            time.sleep(0.12)
+        clear()
+
+
+def jobs(seconds):
+    """Tables, bars and spinners of the Rich library."""
+    from rich.console import Console, Group
+    from rich.live import Live
+    from rich.panel import Panel
+    from rich.progress import BarColumn, Progress, SpinnerColumn, TimeElapsedColumn
+    from rich.table import Table
+    rng, bars = random.Random(4), Progress(SpinnerColumn(), "{task.description}", BarColumn(), "{task.percentage:>3.0f}%", TimeElapsedColumn())
+    tasks = [bars.add_task(name, total=100) for name in ("fetch", "unpack", "index", "publish")]
+    counts = {name: [0, 0] for name in ("north", "south", "east", "west", "centre")}
+
+    def view():
+        table = Table(title="Regions", expand=True)
+        for name, style in (("region", "cyan"), ("done", "green"), ("failed", "red"), ("rate", "magenta")):
+            table.add_column(name, style=style)
+        for name, (done, failed) in counts.items():
+            table.add_row(name, str(done), str(failed), f"{failed / max(1, done) * 100:.1f}%")
+        return Group(Panel("Nightly import", style="bold white on blue"), table, bars)
+
+    end = time.monotonic() + seconds
+    with Live(view(), console=Console(force_terminal=True), refresh_per_second=8, screen=True) as live:
+        while time.monotonic() < end:
+            entry = counts[rng.choice(list(counts))]
+            entry[0] += rng.randint(1, 30)
+            entry[1] += rng.random() < 0.2
+            bars.advance(rng.choice(tasks), rng.uniform(0.5, 4))
+            live.update(view())
+            time.sleep(0.15)
+
+
 name, args = sys.argv[1], [float(a) for a in sys.argv[2:]]
 globals()[name](*args)
