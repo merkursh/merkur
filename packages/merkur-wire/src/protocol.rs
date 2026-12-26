@@ -260,7 +260,13 @@ impl From<DisplayAckPayload> for merkur_codec::link::up::Ack {
 
 impl From<merkur_codec::link::up::Ack> for DisplayAckPayload {
     fn from(ack: merkur_codec::link::up::Ack) -> Self {
-        let words = |mask: u128| core::array::from_fn(|word| (mask >> (32 * word)) as u32);
+        let words = |mask: u128| {
+            let mut words = [0; 4];
+            for (word, bytes) in words.iter_mut().zip(mask.to_le_bytes().as_chunks().0) {
+                *word = u32::from_le_bytes(*bytes);
+            }
+            words
+        };
         Self {
             generation: ack.generation,
             largest_seq: ack.largest_seq,

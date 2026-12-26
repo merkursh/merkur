@@ -2348,7 +2348,9 @@ fn open_linked_datagram(
 ) -> Result<Vec<u8>, crate::e2e::OpenReject> {
     let lane = crate::e2e::lane_for_channel(CHANNEL_DISPLAY_DATAGRAM).unwrap();
     if first & crate::e2e::SHORT_DATAGRAM == 0 {
-        assert_eq!(first, CHANNEL_DISPLAY_DATAGRAM);
+        if first != CHANNEL_DISPLAY_DATAGRAM {
+            return Err(crate::e2e::OpenReject::Auth);
+        }
         let frame = browser.open_datagram(lane, rest)?;
         link.note_full(crate::e2e::NoiseTransport::whole_counter(rest), &frame);
         return Ok(frame);
@@ -2356,8 +2358,10 @@ fn open_linked_datagram(
     let mut compact = vec![0; rest.len()];
     let (counter, len) = browser.open_short_into(lane, first, rest, &mut compact)?;
     let mut frame = Vec::new();
-    link.expand(counter, &compact[..len], &mut frame)
-        .expect("a header that names one it holds");
+    // A header that names one the browser does not hold.
+    if link.expand(counter, &compact[..len], &mut frame).is_err() {
+        return Err(crate::e2e::OpenReject::Unmatched);
+    }
     Ok(frame)
 }
 

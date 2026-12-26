@@ -239,11 +239,12 @@ fn a_pongs_low_bytes_name_the_newest_ping_that_has_them() {
     h.immediate();
     let after = h.last_token();
     assert_ne!(before >> 32, after >> 32);
+    let low = |token: u64| u32::try_from(token & u64::from(u32::MAX)).unwrap();
     for token in [before, after] {
-        assert_eq!(h.heartbeat.echoed_token(token as u32), Some(token));
+        assert_eq!(h.heartbeat.echoed_token(low(token)), Some(token));
     }
     // One this client never sent is no ping's answer.
-    let forged = h.heartbeat.echoed_token(after as u32 + 1);
+    let forged = h.heartbeat.echoed_token(low(after) + 1);
     assert!(forged.is_none_or(|token| token < before));
 }
 

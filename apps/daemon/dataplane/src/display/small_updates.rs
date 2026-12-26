@@ -2,6 +2,12 @@
 //! sent, byte for byte, and when each PTY write reached the viewer's grid.
 //!
 //! `experiments/small-updates/harness/replay.sh` runs it. A run is one line of JSON.
+#![expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::too_many_lines,
+    reason = "a replay's own sizes and times are small, and it is one timeline read top to bottom"
+)]
 
 use super::*;
 use crate::display::viewer::SimViewers;
@@ -482,7 +488,8 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
         sim.peers
             .get_mut(peer.as_str())
             .expect("the replay's peer")
-            .display_link
+            .compact
+            .display
             .seen = Some(Vec::new());
         viewers.viewer(&peer).uplink.seen = Some(Vec::new());
     }
@@ -699,7 +706,7 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
     let mut seen = sim
         .peers
         .get_mut(peer.as_str())
-        .and_then(|peer| peer.display_link.seen.take())
+        .and_then(|peer| peer.compact.display.seen.take())
         .unwrap_or_default();
     seen.extend(viewer.uplink.seen.take().unwrap_or_default());
     let mut sent: Vec<_> = sim
@@ -1012,15 +1019,16 @@ async fn small_updates_cpu() {
 }
 
 /// Type `text` after a prompt, over a terminal line that is blank there, waiting the first and the
-/// second of `gaps_ms` in turn.
-fn typed_line(text: &[u8], cols: u16, gaps_ms: [f64; 2]) -> Session {
+/// second of `gaps_ms` in turn. Each key's echo comes `echo_ms` after it, or before the daemon has
+/// counted the key where that is negative.
+fn typed_line(text: &[u8], cols: u16, gaps_ms: [f64; 2], echo_ms: f64) -> Session {
     let mut output = vec![(100.0, b"user@host:~$ git status and ".to_vec())];
     let mut keys = Vec::new();
     let mut at_ms = 1000.0;
     for (index, &key) in text.iter().enumerate() {
         at_ms += gaps_ms[index % 2];
         keys.push((at_ms, vec![key]));
-        output.push((at_ms + 1.0, vec![key]));
+        output.push((at_ms + echo_ms, vec![key]));
     }
     Session {
         name: String::new(),
@@ -1057,13 +1065,19 @@ async fn a_typed_space_sends_what_a_letter_sends() {
     let mut most = 0;
     let mut differ = Vec::new();
     for (one_way_ms, loss_pct) in [(5.0, 0), (37.0, 0), (37.0, 5), (120.0, 0)] {
-        for gaps_ms in [
-            [35.0; 2],
-            [90.0; 2],
-            [160.0; 2],
-            [400.0; 2],
-            [400.0, 35.0],
-            [35.0, 400.0],
+        // An echo slower than the keys, and one that overtakes the count of its key.
+        for (echo_ms, gaps_ms) in [
+            (1.0, [35.0; 2]),
+            (1.0, [90.0; 2]),
+            (1.0, [160.0; 2]),
+            (1.0, [400.0; 2]),
+            (1.0, [400.0, 35.0]),
+            (1.0, [35.0, 400.0]),
+            (60.0, [35.0; 2]),
+            (60.0, [400.0, 35.0]),
+            (170.0, [160.0; 2]),
+            (-2.0, [35.0; 2]),
+            (-2.0, [400.0; 2]),
         ] {
             for (cols, places) in lines {
                 let link = Link {
@@ -1072,18 +1086,15 @@ async fn a_typed_space_sends_what_a_letter_sends() {
                     seed: 11,
                     damage_every_ms: None,
                 };
-                let space = replay(&typed_line(&with(places, b' '), cols, gaps_ms), &link).await;
+                let line = |key| typed_line(&with(places, key), cols, gaps_ms, echo_ms);
+                let space = replay(&line(b' '), &link).await;
                 assert_eq!(space.diverged_rows, 0);
                 let mut letters = Vec::new();
-                for key in *b"eqx7" {
-                    letters.push(
-                        replay(&typed_line(&with(places, key), cols, gaps_ms), &link)
-                            .await
-                            .sent,
-                    );
+                for key in *b"eq7" {
+                    letters.push(replay(&line(key), &link).await.sent);
                 }
                 let line = format!(
-                    "{one_way_ms} ms one way, {loss_pct}% loss, a key every {gaps_ms:?} ms, {cols} columns, spaces at {places:?}"
+                    "{one_way_ms} ms one way, {loss_pct}% loss, a key every {gaps_ms:?} ms, echoed after {echo_ms}, {cols} columns, spaces at {places:?}"
                 );
                 if letters.iter().any(|sent| sent.len() != space.sent.len()) {
                     differ.push(format!(

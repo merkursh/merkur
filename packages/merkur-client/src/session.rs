@@ -495,6 +495,16 @@ struct Unsigned {
     auth: Box<UnsignedAuth>,
 }
 
+/// A sample in whole milliseconds.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a sample is the difference of two whole clocks"
+)]
+fn whole_ms(sample: f64) -> u64 {
+    sample as u64
+}
+
 struct Established {
     transport: NoiseTransport,
     /// The headers this transport's display datagrams carried, which later ones name.
@@ -836,7 +846,8 @@ impl LivenessLink for IncumbentLink<'_> {
     }
 
     fn send_ping(&mut self, token: u64) -> bool {
-        let frame = &encode_proto_frame(MSG_TYPE_HEARTBEAT_PING, &(token as u32).to_be_bytes());
+        let [.., b0, b1, b2, b3] = token.to_be_bytes();
+        let frame = &encode_proto_frame(MSG_TYPE_HEARTBEAT_PING, &[b0, b1, b2, b3]);
         let (Phase::Established(established), Some(lanes)) = (&mut *self.phase, self.lanes) else {
             return false;
         };
@@ -1599,6 +1610,28 @@ impl Session {
         };
     }
 
+    /// A carrier took a datagram with input up to `top_seq`.
+    fn on_input_datagram_sent(&mut self, now_ms: u64, conn: ConnId, top_seq: u32) {
+        let current = self.direct.path() == Some(conn)
+            || self
+                .lanes
+                .as_ref()
+                .is_some_and(|lanes| lanes.interactive == conn);
+        if !self.is_ready() || !current || top_seq == 0 {
+            return;
+        }
+        let Some(local) = self.outbox.mapping().local_for_wire(top_seq) else {
+            return;
+        };
+        if self
+            .input_retry
+            .emitted(now_ms, top_seq, !self.outbox.is_empty())
+        {
+            self.input_conn = Some(conn);
+            self.quality.sent(now_ms, local);
+        }
+    }
+
     pub fn handle(&mut self, now_ms: u64, event: Event<'_>, entropy: &mut impl Entropy) {
         if self.is_closed() {
             return;
@@ -1659,24 +1692,7 @@ impl Session {
             } => self.on_reliable(now_ms, conn, source, channel, payload, entropy),
             Event::Datagram { conn, payload } => self.on_datagram(now_ms, conn, payload),
             Event::InputDatagramSent { conn, top_seq } => {
-                let current = self.direct.path() == Some(conn)
-                    || self
-                        .lanes
-                        .as_ref()
-                        .is_some_and(|lanes| lanes.interactive == conn);
-                if self.is_ready()
-                    && current
-                    && top_seq != 0
-                    && self.outbox.mapping().local_for_wire(top_seq).is_some()
-                {
-                    let newest = self
-                        .input_retry
-                        .emitted(now_ms, top_seq, !self.outbox.is_empty());
-                    if newest && let Some(local) = self.outbox.mapping().local_for_wire(top_seq) {
-                        self.input_conn = Some(conn);
-                        self.quality.sent(now_ms, local);
-                    }
-                }
+                self.on_input_datagram_sent(now_ms, conn, top_seq);
             }
             Event::Proof { conn, payload } => self.on_proof(now_ms, conn, payload, entropy),
             Event::Finite { conn, stream, part } => {
@@ -1744,6 +1760,16 @@ impl Session {
             .min()
     }
 
+    /// The newest input went unanswered for its retry time: send it again, on both paths, and ask
+    /// whether the daemon is there.
+    fn on_input_unanswered(&mut self, now_ms: u64) {
+        let before = self.actions.len();
+        self.flush_input(now_ms, true);
+        self.copy_input_to_other_path(before);
+        let (heartbeat, mut link) = self.liveness();
+        heartbeat.answer_overdue(now_ms, &mut link);
+    }
+
     pub fn handle_timeout(&mut self, now_ms: u64, entropy: &mut impl Entropy) {
         if self.is_closed() {
             return;
@@ -1764,11 +1790,7 @@ impl Session {
             self.attempt_failed(now_ms, entropy);
         }
         if self.input_retry.fire(now_ms) {
-            let before = self.actions.len();
-            self.flush_input(now_ms, true);
-            self.copy_input_to_other_path(before);
-            let (heartbeat, mut link) = self.liveness();
-            heartbeat.answer_overdue(now_ms, &mut link);
+            self.on_input_unanswered(now_ms);
         }
         if self.retry_at_ms.is_some_and(|at| at <= now_ms) {
             self.retry_at_ms = None;
@@ -2661,7 +2683,7 @@ impl Session {
             let sample = self.acknowledge_input(now_ms, read.stream.input_seq);
             if let (Some(sample), Some((conn, held_ms))) = (sample, held)
                 && self.input_conn == Some(conn)
-                && let Some(rtt_ms) = (sample as u64).checked_sub(held_ms.into())
+                && let Some(rtt_ms) = whole_ms(sample).checked_sub(held_ms.into())
             {
                 self.on_input_rtt(conn, rtt_ms);
             }

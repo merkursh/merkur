@@ -5044,10 +5044,11 @@ fn note_input_statement(
     };
     if crate::connection::seq_lt(peer.last_advertised_input_seq, stated)
         && peer
-            .input_statement
+            .input_answers
+            .statement
             .is_none_or(|(earlier, _)| earlier != stated)
     {
-        peer.input_statement = Some((stated, datagram));
+        peer.input_answers.statement = Some((stated, datagram));
     }
 }
 
@@ -5866,10 +5867,10 @@ fn retain_rows_unsent_in_state(
     });
 }
 
-/// Send the blanks the cursor went over along its row since the last admitted header, if that
-/// answers input. A key that leaves the grid as it was, a space over a blank or its erasure,
-/// otherwise shows on the wire as a header without rows where any other key has a row. Motion that
-/// answers no input states the cursor alone: it takes no grant.
+/// Send the blanks the cursor went over along its row since the last admitted header. A key that
+/// leaves the grid as it was, a space over a blank or its erasure, otherwise shows on the wire as a
+/// header without rows where any other key has a row. Whether the motion answers input is not asked:
+/// an echo can come before its input is counted, or after a later input's.
 fn restate_passed_cells(
     terminal: &TerminalState,
     peer: &mut PeerDisplayState,
@@ -5881,13 +5882,15 @@ fn restate_passed_cells(
 ) {
     let wraps_next = terminal.cursor_wraps_next();
     let wrapped_next = std::mem::replace(&mut peer.cursor_wraps_next, wraps_next);
-    if peer.latest_input_seq == peer.last_row_advertised_input_seq
-        || terminal.display_revision() <= peer.latest_input_display_revision
-    {
-        return;
-    }
     let held = peer.last_admitted_critical_header_signal;
-    let place = |signal: u128| ((signal >> 64), (signal >> 32) as u16, (signal >> 48) as u16);
+    let place = |signal: u128| {
+        let [.., c0, c1, r0, r1, _, _, _, _] = signal.to_be_bytes();
+        (
+            signal >> 64,
+            u16::from_be_bytes([r0, r1]),
+            u16::from_be_bytes([c0, c1]),
+        )
+    };
     let ((grid, row, col), (held_grid, held_row, held_col)) = (place(header_signal), place(held));
     let last = peer.display_cache.cols.saturating_sub(1);
     let (from, to) = if grid != held_grid {
@@ -7176,7 +7179,7 @@ fn send_prepared_datagram_group_inner(
         {
             let body = datagram.frame.bytes().len() - merkur_codec::wire::STAGED_BODY_OFFSET;
             let header = if wire[0] & crate::e2e::SHORT_DATAGRAM != 0 {
-                peer.display_link.header_bytes()
+                peer.compact.display.header_bytes()
             } else {
                 (datagram.frame.wire_len() - body) as f64
             };

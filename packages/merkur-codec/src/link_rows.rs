@@ -9,7 +9,7 @@
 
 use super::{
     CELL_COUNT, CELL_LEFT, CELL_ROW, CODED_BODY_BYTES, CP_CLASS, Io, RUN, RUN_LENGTH, STYLE,
-    STYLE_COLOR, WHERE, WRAP_MODE,
+    STYLE_COLOR, WHERE, WRAP_MODE, low8, low16,
 };
 use crate::cell::{HAS_BG, HAS_FG, RLE};
 use crate::encode::{COLOR_LITERAL_ESCAPE, COLOR_MODE_LITERAL};
@@ -209,11 +209,11 @@ pub(super) fn walk<I: Io>(
             return None;
         }
         if place == ELSEWHERE {
-            row = io.near(CELL_ROW, away.row.into(), row.into()) as u16;
-            left = io.near(CELL_LEFT, away.left.into(), left.into()) as u16;
+            row = low16(io.near(CELL_ROW, away.row.into(), row.into()));
+            left = low16(io.near(CELL_LEFT, away.left.into(), left.into()));
         }
         let usual = if place == AT_AWAY { away.count } else { 1 };
-        count = io.near(CELL_COUNT + usize::from(place), usual.into(), count.into()) as u16;
+        count = low16(io.near(CELL_COUNT + usize::from(place), usual.into(), count.into()));
         (row, left) = match place {
             AT_CURSOR_END => (cursor_row, cursor_col.checked_sub(count)?),
             AT_CURSOR => (cursor_row, cursor_col),
@@ -290,7 +290,7 @@ fn item<I: Io>(
         STYLE_SAME => (pen.tag, pen.colors),
         STYLE_PLAIN => (0, [0; 2]),
         STYLE_GIVEN => {
-            let tag = io.raw(7, g.tag.into()) as u8;
+            let tag = low8(io.raw(7, g.tag.into()));
             let mut colors = [0; 2];
             for (index, flag) in [HAS_FG, HAS_BG]
                 .into_iter()

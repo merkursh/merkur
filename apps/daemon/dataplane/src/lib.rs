@@ -6257,13 +6257,14 @@ fn flush_input_acks(peers: &mut PeerMap, now_ms: f64, perf: &mut PerfTimingTrack
             continue;
         };
         let asked = peer
-            .reliable_ack_owed
+            .input_answers
+            .reliable_owed
             .take_if(|top_seq| !seq_lt(pending.ack_seq, *top_seq));
         if !pending.stated_by_display(peer.last_advertised_input_seq) {
             send_input_ack(peer_id, peer, pending, now_ms, perf);
             continue;
         }
-        if let Some((_, datagram)) = peer.input_statement.take()
+        if let Some((_, datagram)) = peer.input_answers.statement.take()
             && perf.owns(peer_id, &peer.signal_session_id)
         {
             perf.note_input_acknowledged(pending.ack_seq, datagram);

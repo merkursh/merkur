@@ -1305,6 +1305,8 @@ pub struct OwedCells {
     pub passed: (u16, u16),
     /// `passed` has been sent since it was last added to.
     sent: bool,
+    /// The first send of `passed` is new work, as a changed row's is, and not a repair.
+    fresh: bool,
 }
 
 impl OwedCells {
@@ -1312,6 +1314,7 @@ impl OwedCells {
         row: true,
         passed: (0, 0),
         sent: false,
+        fresh: false,
     };
 
     /// What is still to be sent for the first time.
@@ -1332,6 +1335,50 @@ impl OwedCells {
     pub(crate) fn in_flight(self) -> bool {
         self.sent && self.passes()
     }
+}
+
+/// How the input a peer sent is answered.
+#[derive(Default)]
+pub(crate) struct InputAnswers {
+    /// The newest input sequence heard of, whatever became of it, and when its first datagram
+    /// arrived. A display frame that states it says how long it was held. A stream's copy may
+    /// have waited for a retransmission, so its arrival times no round trip.
+    pub newest: Option<(u32, Option<f64>)>,
+    /// The last sequence of the newest input run that asked for a reliable answer. The run comes
+    /// as a datagram and on the stream; the first copy is answered and retires the other.
+    pub probe: Option<u32>,
+    /// The input whose ACK goes reliably even if a display frame states it.
+    pub reliable_owed: Option<u32>,
+    /// The display datagram that last stated a newer input, while someone profiles: it is that
+    /// input's ACK (`PendingInputAck::stated_by_display`) and is timed as one.
+    pub statement: Option<(u32, crate::perf_timing::AckWatchRef)>,
+}
+
+/// What each end holds of the other's datagrams under one Noise session.
+#[derive(Default)]
+pub(crate) struct CompactLinks {
+    /// The display datagrams this session sealed, which the next ones are written against.
+    pub display: merkur_codec::link::LinkSender,
+    display_scratch: Vec<u8>,
+    /// What the browser's compact datagrams are read against.
+    up: merkur_codec::link::up::UpReceiver,
+    up_scratch: Vec<u8>,
+}
+
+/// A wait in whole milliseconds.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the cast saturates, and a wait below zero is none"
+)]
+fn whole_ms(ms: f64) -> u32 {
+    ms as u32
+}
+
+/// The length a protocol frame's header states.
+pub(crate) fn proto_body_len(len: usize) -> [u8; 3] {
+    let [_, bytes @ ..] = u32::try_from(len).unwrap_or(u32::MAX).to_be_bytes();
+    bytes
 }
 
 /// Exact bounded census for the scheduler's latency decision. A singleton
@@ -2178,7 +2225,9 @@ impl PerPeerDisplayCache {
         let pending = owed.unsent();
         let waits = pending.passes();
         let selected = !confirmed && self.sent_row_latest_seq.get(row) == Some(&0);
-        if !changed && !selected {
+        let restarts = !changed && !selected;
+        let fresh = pending.fresh || restarts && !self.row_repair_due(row, now_ms);
+        if restarts {
             self.clear_current_sent_attempt(row);
             if let Some(slot) = self.sent_row_first_sent_at_ms.get_mut(row) {
                 *slot = now_ms;
@@ -2200,6 +2249,7 @@ impl PerPeerDisplayCache {
                 row,
                 passed,
                 sent: false,
+                fresh,
             };
         }
     }
@@ -2776,7 +2826,8 @@ impl PerPeerDisplayCache {
     /// re-send deadline, or selective ACK evidence retired its attempts. It
     /// repairs a screen state already admitted against a browser grant, so it
     /// needs no new grant
-    /// (`display::credit`); a row that merely changed does.
+    /// (`display::credit`); a row that merely changed does, and one restated
+    /// (`restate_passed_cells`) with it.
     #[inline]
     pub(crate) fn row_repair_due(&self, row: usize, now_ms: f64) -> bool {
         (self.sent_row_latest_seq
@@ -2790,6 +2841,10 @@ impl PerPeerDisplayCache {
                 .is_some_and(|at| at.is_finite()))
             && self.sent_row_confirmed.get(row) == Some(&false)
             && self.sent_row_has_reliable_attempt.get(row) == Some(&false)
+            && !self
+                .sent_row_owed_until_confirmed
+                .get(row)
+                .is_some_and(|owed| owed.fresh && !owed.sent)
             && self
                 .sent_row_resend_after_ms
                 .get(row)
@@ -3198,24 +3253,13 @@ pub struct PeerDisplayState {
     pub last_wire_bytes: usize,
 
     pub last_input_at_ms: f64,
-    /// The newest input sequence heard of, whatever became of it, and when its first datagram
-    /// arrived. A display frame that states it says how long it was held. A stream's copy may
-    /// have waited for a retransmission, so its arrival times no round trip.
-    pub(crate) newest_input: Option<(u32, Option<f64>)>,
-    /// The last sequence of the newest input run that asked for a reliable answer. The run comes
-    /// as a datagram and on the stream; the first copy is answered and retires the other.
-    pub(crate) answered_input_probe: Option<u32>,
-    /// The input whose ACK goes reliably even if a display frame states it.
-    pub(crate) reliable_ack_owed: Option<u32>,
+    pub(crate) input_answers: InputAnswers,
     /// The input ack this peer is owed by the end of the current owner-loop
     /// turn, newest-wins. Queued by a PTY write completion or a marked
     /// retransmission and taken by the flush at the bottom of the same turn, so
     /// it is `None` between turns. Living on the peer means a queue is one
     /// store — no id clone, no hash, no map — and a flush is one `take`.
     pub pending_input_ack: Option<PendingInputAck>,
-    /// The display datagram that last stated a newer input, while someone profiles: it is that
-    /// input's ACK (`PendingInputAck::stated_by_display`) and is timed as one.
-    pub(crate) input_statement: Option<(u32, crate::perf_timing::AckWatchRef)>,
     pub(crate) reliable_inputs: crate::input::ReliableInputs,
 
     pub adaptive: AdaptiveTransportState,
@@ -3232,13 +3276,7 @@ pub struct PeerDisplayState {
     /// carrier/replica drops its immutable owner; session retirement never
     /// invalidates bytes a displaced carrier still holds.
     pub(crate) datagram_wire_pool: crate::display::wire::WirePool,
-    /// What the browser holds of the display datagrams this Noise session sealed, which the
-    /// next ones are written against.
-    pub(crate) display_link: merkur_codec::link::LinkSender,
-    display_link_scratch: Vec<u8>,
-    /// What the browser's compact datagrams are read against, under this Noise session.
-    uplink: merkur_codec::link::up::UpReceiver,
-    uplink_scratch: Vec<u8>,
+    pub(crate) compact: CompactLinks,
     /// Sender-assigned physical-datagram identities consumed by the simulator.
     /// Production carries no parallel hot-path counters; the deterministic
     /// harness owns the exact role/path accounting it needs.
@@ -3768,11 +3806,8 @@ impl PeerDisplayState {
             display_planning: crate::display::planner::PeerDisplayPlanningModel::default(),
             last_wire_bytes: 0,
             last_input_at_ms: 0.0,
-            newest_input: None,
-            answered_input_probe: None,
-            reliable_ack_owed: None,
+            input_answers: Default::default(),
             pending_input_ack: None,
-            input_statement: None,
             reliable_inputs: crate::input::ReliableInputs::new(),
             adaptive: AdaptiveTransportState::default(),
             telemetry_cursor: crate::telemetry::PeerTelemetryCursor::default(),
@@ -3780,10 +3815,7 @@ impl PeerDisplayState {
             display_cache: PerPeerDisplayCache::new(),
             display_ack_drain_scratch: Vec::new(),
             datagram_wire_pool: crate::display::wire::WirePool::default(),
-            display_link: Default::default(),
-            display_link_scratch: Vec::new(),
-            uplink: Default::default(),
-            uplink_scratch: Vec::new(),
+            compact: Default::default(),
             #[cfg(test)]
             sim_datagram_metadata: VecDeque::new(),
             #[cfg(test)]
@@ -3962,9 +3994,10 @@ impl PeerDisplayState {
         now_ms: f64,
     ) -> Option<bytes::Bytes> {
         let input = self
-            .newest_input
-            .and_then(|(seq, at_ms)| Some((seq, (now_ms - at_ms?).max(0.0) as u32)));
-        let uplink = self.uplink.state();
+            .input_answers
+            .newest
+            .and_then(|(seq, at_ms)| Some((seq, whole_ms(now_ms - at_ms?))));
+        let uplink = self.compact.up.state();
         self.seal_display_wire_beside(
             plaintext,
             &merkur_codec::link::Beside {
@@ -3986,28 +4019,28 @@ impl PeerDisplayState {
         let counter = transport.next_datagram_counter(lane)?;
         if counter == 0 {
             // A Noise session's first: the browser holds nothing under it yet.
-            let seen = self.display_link.seen.take();
-            self.display_link = Default::default();
-            self.display_link.seen = seen;
+            let seen = self.compact.display.seen.take();
+            self.compact.display = Default::default();
+            self.compact.display.seen = seen;
             self.display_cache.screen_checks = Default::default();
         }
-        let acknowledged = self.display_link.acknowledged();
+        let acknowledged = self.compact.display.acknowledged();
         if !crate::e2e::NoiseTransport::short_datagram_holds(counter, acknowledged)
-            || !self.display_link.compact(
+            || !self.compact.display.compact(
                 counter,
                 plaintext,
                 beside,
-                &mut self.display_link_scratch,
+                &mut self.compact.display_scratch,
             )
         {
             let wire = self.seal_datagram_owned(CHANNEL, plaintext)?;
-            self.display_link.note_full(counter, plaintext);
+            self.compact.display.note_full(counter, plaintext);
             return Some(wire);
         }
-        let required = self.display_link_scratch.len() + crate::e2e::SHORT_OVERHEAD;
+        let required = self.compact.display_scratch.len() + crate::e2e::SHORT_OVERHEAD;
         let mut wire = self.datagram_wire_pool.take(required);
         let len = transport
-            .seal_short_into(lane, acknowledged, &self.display_link_scratch, &mut wire)
+            .seal_short_into(lane, acknowledged, &self.compact.display_scratch, &mut wire)
             .ok()?;
         debug_assert_eq!(len, required);
         let mut wire = wire.freeze();
@@ -4116,9 +4149,9 @@ impl PeerDisplayState {
     /// either end holds by counter.
     pub(crate) fn install_noise(&mut self, transport: crate::e2e::NoiseTransport) {
         self.noise = Some(transport);
-        self.uplink = Default::default();
-        self.answered_input_probe = None;
-        self.reliable_ack_owed = None;
+        self.compact.up = Default::default();
+        self.input_answers.probe = None;
+        self.input_answers.reliable_owed = None;
     }
 
     /// Open the browser's compact datagram whose first byte is `first`: a display
@@ -4141,15 +4174,15 @@ impl PeerDisplayState {
             out.resize(ciphertext.len(), 0);
         }
         let (counter, len) = transport.open_short_into(lane, first, ciphertext, out)?;
-        let run = &mut self.uplink_scratch;
+        let run = &mut self.compact.up_scratch;
         run.clear();
         run.extend_from_slice(&[MSG_TYPE_INPUT_RUN, 0, 0, 0]);
-        let held = match self.uplink.expand(counter, &out[..len], run) {
+        let held = match self.compact.up.expand(counter, &out[..len], run) {
             Ok(Up::Ack(ack)) => CompactInbound::DisplayAck(ack.into()),
             Ok(Up::Run) => {
                 let len = run.len();
                 run[1..PROTO_HEADER_BYTES]
-                    .copy_from_slice(&((len - PROTO_HEADER_BYTES) as u32).to_be_bytes()[1..]);
+                    .copy_from_slice(&proto_body_len(len - PROTO_HEADER_BYTES));
                 if out.len() < len {
                     out.resize(len, 0);
                 }
@@ -4171,7 +4204,7 @@ impl PeerDisplayState {
         sealed: &[u8],
         ack: crate::network::protocol::DisplayAckPayload,
     ) {
-        self.uplink.note_full(
+        self.compact.up.note_full(
             crate::e2e::NoiseTransport::whole_counter(sealed),
             &ack.into(),
         );
@@ -4180,13 +4213,13 @@ impl PeerDisplayState {
     /// Input up to `top_seq` was heard of, by datagram or on a stream.
     pub(crate) fn note_input_heard(&mut self, top_seq: u32, datagram: bool, now_ms: f64) {
         self.last_input_at_ms = now_ms;
-        let known = match self.newest_input {
+        let known = match self.input_answers.newest {
             Some((newest, None)) => !seq_lt(newest, top_seq) && !(datagram && newest == top_seq),
             Some((newest, Some(_))) => !seq_lt(newest, top_seq),
             None => false,
         };
         if !known {
-            self.newest_input = Some((top_seq, datagram.then_some(now_ms)));
+            self.input_answers.newest = Some((top_seq, datagram.then_some(now_ms)));
         }
     }
 

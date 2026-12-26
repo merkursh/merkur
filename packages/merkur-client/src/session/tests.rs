@@ -786,11 +786,14 @@ fn short_display_datagrams_expand_and_acknowledge_input() {
         );
         drain(&mut h.session)
             .into_iter()
-            .filter_map(|action| match action {
-                Action::Terminal {
+            .filter_map(|action| {
+                let Action::Terminal {
                     channel, payload, ..
-                } => Some((channel, payload)),
-                _ => None,
+                } = action
+                else {
+                    return None;
+                };
+                Some((channel, payload))
             })
             .collect::<Vec<_>>()
     };
@@ -836,13 +839,16 @@ fn a_failed_check_there_is_no_room_to_answer_is_owed_an_answer() {
     let lane = merkur_e2e::lane_for_channel(CHANNEL_CTRL).unwrap();
     let sent: Vec<_> = drain(&mut h.session)
         .into_iter()
-        .filter_map(|action| match action {
-            Action::SendReliable {
+        .filter_map(|action| {
+            let Action::SendReliable {
                 channel: CHANNEL_CTRL,
                 payload,
                 ..
-            } => daemon.open_stream(lane, &payload).ok(),
-            _ => None,
+            } = action
+            else {
+                return None;
+            };
+            daemon.open_stream(lane, &payload).ok()
         })
         .collect();
     let expected = encode_proto_frame(MSG_TYPE_DISPLAY_ROW_HASHES, &5u32.to_be_bytes());

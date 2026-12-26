@@ -513,7 +513,7 @@ fn raced() -> (Harness, NoiseTransport, ConnId, ConnId, Vec<Action>) {
 fn whole_token(low: &[u8]) -> u64 {
     let low = u32::from_be_bytes(low.try_into().unwrap());
     let since = NOW * 1_000;
-    since + u64::from(low.wrapping_sub(since as u32))
+    since + (u64::from(low).wrapping_sub(since) & u64::from(u32::MAX))
 }
 
 /// [`raced`], then host4's upgrade, adopted at `NOW + 165`.
@@ -945,9 +945,11 @@ fn unanswered_input_is_copied_to_the_other_path_and_leaves_its_own_a_whole_rto()
     let input_paths = |actions: &[Action]| {
         actions
             .iter()
-            .filter_map(|action| match action {
-                Action::SendInputDatagram { conn, payload, .. } => Some((*conn, payload.clone())),
-                _ => None,
+            .filter_map(|action| {
+                let Action::SendInputDatagram { conn, payload, .. } = action else {
+                    return None;
+                };
+                Some((*conn, payload.clone()))
             })
             .collect::<Vec<_>>()
     };

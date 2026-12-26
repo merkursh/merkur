@@ -6,6 +6,11 @@
 //! The daemon side is the production sealing state (`LinkSender`, `ScreenChecks`), the viewer
 //! side `LinkReceiver` and `Checker`, over a real pair of Noise sessions. The grid is a character
 //! per row, so that a wrong decode cannot hide.
+#![expect(
+    clippy::cast_possible_truncation,
+    clippy::too_many_lines,
+    reason = "the model's own counts are small, and it is one timeline read top to bottom"
+)]
 
 use crate::connection::PerPeerDisplayCache;
 use crate::e2e::{NoiseHandshake, NoiseTransport, SHORT_DATAGRAM, generate_static_keypair};
@@ -17,6 +22,12 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 const LANE: usize = 3;
 const ROWS: usize = 12;
+
+/// Row hashes on their way to the daemon: the step they arrive at, their generation, the rows.
+type Answers = VecDeque<(usize, u32, Vec<(u16, u64)>)>;
+/// Display acknowledgements on theirs: the step, the generation, the sequences applied with whether
+/// the datagram itself came, and the newest.
+type Acks = VecDeque<(usize, u32, Vec<(u32, bool)>, u32)>;
 
 struct Rng(u64);
 
@@ -497,8 +508,8 @@ fn run(seed: u64, steps: usize, weather: Weather) -> Seen {
     let mut stash: VecDeque<(usize, Packet)> = VecDeque::new();
     let mut records: VecDeque<Record> = VecDeque::new();
     // The viewer's reliable answers, and its acknowledgements, by when they arrive.
-    let mut answers: VecDeque<(usize, u32, Vec<(u16, u64)>)> = VecDeque::new();
-    let mut acks: VecDeque<(usize, u32, Vec<(u32, bool)>, u32)> = VecDeque::new();
+    let mut answers: Answers = VecDeque::new();
+    let mut acks: Acks = VecDeque::new();
     let mut opened: HashSet<(u32, u64)> = HashSet::new();
     let mut upstream: Vec<UpPacket> = Vec::new();
     let mut up_opened: HashSet<u64> = HashSet::new();
@@ -858,7 +869,7 @@ fn queue_answers(
     viewer: &mut Viewer,
     step: usize,
     recheck: bool,
-    answers: &mut VecDeque<(usize, u32, Vec<(u16, u64)>)>,
+    answers: &mut Answers,
     seen: &mut Seen,
 ) {
     for rows in viewer.judge(recheck) {

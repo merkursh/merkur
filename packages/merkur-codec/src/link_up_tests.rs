@@ -1,3 +1,8 @@
+#![expect(
+    clippy::cast_possible_truncation,
+    reason = "a test's own small counts, and bytes drawn from a random word"
+)]
+
 use super::super::tests::Rng;
 use super::*;
 
@@ -263,7 +268,7 @@ fn the_latest_datagram_the_replay_window_admits_finds_its_reference() {
         let late = reference + REACH;
         let mut plain = Vec::new();
         sender.ack(late, &ack, &mut plain);
-        for counter in reference + 1..late + crate::link::REPLAY {
+        for counter in reference + 1..late + crate::link::REPLAY as u64 {
             if counter != late {
                 receiver.note_full(counter, &ack);
                 receiver.state();

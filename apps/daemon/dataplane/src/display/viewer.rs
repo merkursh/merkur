@@ -694,7 +694,7 @@ impl SimViewer {
         out.push(super::sim::cursor_word(
             cursor[0],
             cursor[1],
-            cursor[3] as u8,
+            u8::from(cursor[3] != 0),
         ));
     }
 

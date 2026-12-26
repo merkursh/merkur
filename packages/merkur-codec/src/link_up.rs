@@ -14,7 +14,10 @@
 //! A run sends its records' bytes, and which of them were modelled, as they are: its length
 //! follows from how many records it has and how long they are, never from what they say.
 
-use super::{HELD, Io, LinkError, RANS_L, REACH, Read, Write, push_level, push_stream, raw_bytes};
+use super::{
+    HELD, Io, LinkError, RANS_L, REACH, REACHED, Read, Ring, Write, low8, low32, push_level,
+    push_stream, raw_bytes,
+};
 use super::{
     UP_BASE, UP_COUNT, UP_DISTANCE, UP_FLAGS, UP_GAP, UP_GENERATION, UP_GEOMETRY, UP_GRANT,
     UP_KIND, UP_LENGTH, UP_MASK, UP_REFUSALS, UP_SEQ,
@@ -22,7 +25,8 @@ use super::{
 
 /// How far the newest opened counter moves before the daemon states it again. It stays well
 /// inside both [`REACH`] and the distance a short counter allows.
-pub const RESTATE: u64 = 32;
+pub const RESTATE: u64 = RESTATED as u64;
+const RESTATED: usize = 32;
 
 const KIND_ACK: u8 = 0;
 const KIND_RUN: u8 = 1;
@@ -77,10 +81,12 @@ struct Pace {
 impl Pace {
     /// At most two sequences a datagram, over as far as a sender reaches back a few times.
     const MOST: u32 = 32;
-    const REACH: u64 = 4 * REACH;
+    const REACH: u32 = 4 * low32(REACHED);
 
     fn since(self, counter: u64) -> u32 {
-        counter.saturating_sub(self.at).min(Self::REACH) as u32
+        u32::try_from(counter.saturating_sub(self.at))
+            .unwrap_or(u32::MAX)
+            .min(Self::REACH)
     }
 
     /// How far the sequence is expected to have moved.
@@ -93,7 +99,7 @@ impl Pace {
         let rate = match self.since(counter) {
             // Too close to tell.
             0..8 => self.rate,
-            since => (by.min(4 * REACH as u32) * 16 / since).min(Self::MOST),
+            since => (by.min(Self::REACH) * 16 / since).min(Self::MOST),
         };
         Self { at: counter, rate }
     }
@@ -132,12 +138,6 @@ const fn block(counter: u64) -> u64 {
     counter / RESTATE
 }
 
-#[derive(Clone, Copy)]
-struct Held {
-    counter: u64,
-    head: Head,
-}
-
 /// `mask` after the sequence it counts down from moved up by `by`, with `fresh` in the new places.
 const fn moved(mask: u128, by: u32, fresh: bool) -> u128 {
     if by >= u128::BITS {
@@ -165,12 +165,15 @@ fn walk_mask<I: Io>(io: &mut I, table: usize, expected: u128, mask: u128) -> u12
         if flips > MASK_FLIPS {
             MASK_RAW
         } else {
-            flips as u8
+            low8(flips)
         },
     );
     if count == MASK_RAW {
-        let [high, low] = [(mask >> 64) as u64, mask as u64];
-        return u128::from(io.wide(high)) << 64 | u128::from(io.wide(low));
+        let mut out = 0;
+        for half in mask.to_be_bytes().as_chunks::<8>().0 {
+            out = out << 64 | u128::from(io.wide(u64::from_be_bytes(*half)));
+        }
+        return out;
     }
     let (mut left, mut from, mut out) = (differs, 0u32, expected);
     for _ in 0..count {
@@ -277,13 +280,13 @@ fn write_run(io: &mut Write<'_>, expected: u32, run: &Run<'_>, tail: &mut Vec<u8
     io.near(UP_BASE, expected, run.base.wrapping_add(run.count.into()));
     io.symbol(UP_FLAGS, run.flags);
     if run.flags & RUN_GEOMETRY != 0 {
-        io.number(UP_GEOMETRY, run.geometry.len() as u32);
+        io.number(UP_GEOMETRY, low32(run.geometry.len()));
         tail.extend_from_slice(run.geometry);
     }
     let mut rest = run.records;
     for _ in 0..run.count {
         let record = Run::record(&mut rest)?;
-        io.number(UP_LENGTH, record.len() as u32);
+        io.number(UP_LENGTH, low32(record.len()));
         tail.extend_from_slice(record);
     }
     for index in 0..usize::from(run.count) {
@@ -296,7 +299,7 @@ fn write_run(io: &mut Write<'_>, expected: u32, run: &Run<'_>, tail: &mut Vec<u8
 
 /// The browser's half: what the daemon holds, and the form a datagram takes against it.
 pub struct UpSender {
-    sent: Box<[Option<Held>]>,
+    sent: Ring<Head, REACHED>,
     /// One past the newest counter the daemon said it opened.
     opened: u64,
     ranges: Vec<u32>,
@@ -311,7 +314,7 @@ pub struct UpSender {
 impl Default for UpSender {
     fn default() -> Self {
         Self {
-            sent: vec![None; REACH as usize].into_boxed_slice(),
+            sent: Ring::default(),
             opened: 0,
             // Room for what a datagram takes, so that no block with a record's bytes is left
             // behind unwiped as one of these grows.
@@ -338,9 +341,9 @@ impl UpSender {
     fn reference(&self, counter: u64) -> (u8, Head) {
         self.acknowledged()
             .and_then(|at| {
-                let held = self.sent[(at % REACH) as usize].filter(|held| held.counter == at)?;
                 let near = (1..=REACH).contains(&counter.checked_sub(at)?);
-                near.then_some(((block(counter) - block(at)) as u8, held.head))
+                let back = u8::try_from(block(counter) - block(at)).ok()?;
+                near.then_some((back, *self.sent.get(at)?))
             })
             .unwrap_or((NO_REFERENCE, Head::default()))
     }
@@ -425,7 +428,7 @@ impl UpSender {
     }
 
     fn hold(&mut self, counter: u64, head: Head) {
-        self.sent[(counter % REACH) as usize] = Some(Held { counter, head });
+        self.sent.put(counter, Some(head));
     }
 }
 
@@ -438,30 +441,19 @@ pub enum Up {
 }
 
 /// The daemon's half: what it opened, and what it says of that.
+#[derive(Default)]
 pub struct UpReceiver {
-    /// Empty until the first datagram, so a peer that sends none costs nothing.
-    held: Vec<Option<Held>>,
+    held: Ring<Head, HELD>,
     /// One past the newest counter opened.
     opened: u64,
     /// The counters stated as opened, by block: as far back as a datagram the replay window
     /// admits may name one.
-    stated: [Option<u64>; STATED],
+    stated: Ring<u64, STATED>,
     /// One past the last of them.
     said: u64,
 }
 
-const STATED: usize = HELD / RESTATE as usize + 1;
-
-impl Default for UpReceiver {
-    fn default() -> Self {
-        Self {
-            held: Vec::new(),
-            opened: 0,
-            stated: [None; STATED],
-            said: 0,
-        }
-    }
-}
+const STATED: usize = HELD / RESTATED + 1;
 
 impl UpReceiver {
     /// What the display header states: one past the newest counter opened, as of when that last
@@ -470,7 +462,7 @@ impl UpReceiver {
         if self.opened >= self.said + RESTATE {
             self.said = self.opened;
             let at = self.opened - 1;
-            self.stated[(block(at) % STATED as u64) as usize] = Some(at);
+            self.stated.put(block(at), Some(at));
         }
         self.said
     }
@@ -482,20 +474,15 @@ impl UpReceiver {
         let block_at = block(counter)
             .checked_sub(back.into())
             .ok_or(LinkError::Corrupt)?;
-        self.stated[(block_at % STATED as u64) as usize]
-            .filter(|&at| block(at) == block_at)
-            .and_then(|at| {
-                (*self.held.get((at % HELD as u64) as usize)?).filter(|held| held.counter == at)
-            })
-            .map(|held| held.head)
+        self.stated
+            .get(block_at)
+            .and_then(|&at| self.held.get(at))
+            .copied()
             .ok_or(LinkError::Unresolved)
     }
 
     fn hold(&mut self, counter: u64, head: Head) {
-        if self.held.is_empty() {
-            self.held.resize(HELD, None);
-        }
-        self.held[(counter % HELD as u64) as usize] = Some(Held { counter, head });
+        self.held.put(counter, Some(head));
         self.opened = self.opened.max(counter + 1);
     }
 
@@ -549,7 +536,9 @@ fn read_run(
     plain: &[u8],
     out: &mut Vec<u8>,
 ) -> Result<u32, LinkError> {
-    let count = u8::try_from(io.number(UP_COUNT, 0)).map_err(|_| LinkError::Corrupt)?;
+    let Ok(count) = u8::try_from(io.number(UP_COUNT, 0)) else {
+        return Err(LinkError::Corrupt);
+    };
     let base = io.near(UP_BASE, expected, 0).wrapping_sub(count.into());
     let flags = io.symbol(UP_FLAGS, 0);
     let geometry = if flags & RUN_GEOMETRY != 0 {
@@ -579,15 +568,17 @@ fn read_run(
         if total > most {
             return Err(LinkError::Corrupt);
         }
-        out.extend_from_slice(
-            &u16::try_from(len)
-                .map_err(|_| LinkError::Corrupt)?
-                .to_be_bytes(),
-        );
+        let Ok(prefix) = u16::try_from(len) else {
+            return Err(LinkError::Corrupt);
+        };
+        out.extend_from_slice(&prefix.to_be_bytes());
         out.resize(out.len() + len, 0);
     }
     for index in 0..records {
-        out[shadow + index / 8] |= (io.raw(1, 0) as u8) << (index % 8);
+        let bit = low8(io.raw(1, 0));
+        if let Some(bits) = out.get_mut(shadow + index / 8) {
+            *bits |= bit << (index % 8);
+        }
     }
     let mut rest = plain.get(io.at..).unwrap_or(&[]);
     if tail && (io.state != RANS_L || rest.len() != total) {
@@ -603,12 +594,16 @@ fn read_run(
             raw_bytes(io, to);
         }
     };
-    fill(io, &mut out[start..shadow]);
-    let mut at = shadow + records.div_ceil(8);
-    for _ in 0..records {
-        let len = usize::from(u16::from_be_bytes([out[at], out[at + 1]]));
-        fill(io, &mut out[at + 2..at + 2 + len]);
-        at += 2 + len;
+    fill(io, out.get_mut(start..shadow).unwrap_or(&mut []));
+    let mut body = out
+        .get_mut(shadow + records.div_ceil(8)..)
+        .unwrap_or(&mut []);
+    while let Some((len, after)) = body.split_first_chunk_mut::<2>() {
+        let (record, after) = after
+            .split_at_mut_checked(usize::from(u16::from_be_bytes(*len)))
+            .ok_or(LinkError::Corrupt)?;
+        fill(io, record);
+        body = after;
     }
     if !tail && (io.state != 0 || io.at != plain.len()) {
         return Err(LinkError::Corrupt);

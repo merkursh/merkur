@@ -1,3 +1,8 @@
+#![expect(
+    clippy::cast_possible_truncation,
+    reason = "a test's own small counts, and bytes drawn from a random word"
+)]
+
 use super::*;
 use crate::wire::parse_wire;
 

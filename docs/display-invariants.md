@@ -241,10 +241,11 @@ earliest viable opportunity. The daemon marks a one-row cursor-row change urgent
 first changed cursor row admitted since new input: a keystroke's header-only advertisement
 releases the prediction barrier before the shell's echo is even read. Neither that frame,
 an unrelated background row nor a replay of the pre-input cursor row consumes the exemption.
-When input moves the cursor along its row over blanks and changes none, those cells are sent all the
-same, as a new version of the row the browser has yet to confirm, and the row counts as changed here:
-a typed space, or one erased, is otherwise a frame without rows, and tells an observer of lengths
-where words end. The row's hash stays what it was. Motion that answers no input sends no cells.
+When the cursor moves along its row over blanks and changes none, those cells are sent all the
+same, as a new version of the row the browser has yet to confirm. The row counts as changed here and
+for grants: a typed space, or one erased, is otherwise a frame without rows, and tells an observer of
+lengths where words end. The row's hash stays what it was. (Asking whether the motion answers input
+does not work: an echo can come before its input is counted, or after a later input was answered.)
 This scheduling evidence cannot establish causality between arbitrary PTY output and input. An urgent row
 renders at once even while the previous submission is unconfirmed, bounded only by in-flight
 capacity. Meanwhile an incomplete coherent transaction releases at the

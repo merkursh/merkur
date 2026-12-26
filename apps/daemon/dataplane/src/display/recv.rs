@@ -438,7 +438,7 @@ pub(crate) fn handle_display_ack(
         return;
     }
     if peer.display_cache.references.note_refusals(ack.mz_refusals) {
-        peer.display_link.note_refused();
+        peer.compact.display.note_refused();
     }
 
     if ack.largest_seq != 0 {
@@ -570,10 +570,10 @@ pub(crate) fn handle_display_ack(
             && !sent.reliable
             && !ack.was_recovered(seq);
         if received {
-            peer.display_link.note_acknowledged(ack.generation, seq);
+            peer.compact.display.note_acknowledged(ack.generation, seq);
             peer.display_cache
                 .references
-                .note_held_cells(peer.display_link.held_cells());
+                .note_held_cells(peer.compact.display.held_cells());
         }
         peer.display_cache.screen_checks.note_outcome(seq, received);
         let outcome = match resolution {

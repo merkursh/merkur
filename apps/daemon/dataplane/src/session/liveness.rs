@@ -205,16 +205,17 @@ pub(crate) fn answer_input_probe(
         return;
     };
     let answered = peer
-        .answered_input_probe
+        .input_answers
+        .probe
         .is_some_and(|answered| !crate::connection::seq_lt(answered, top_seq));
     if answered && !again {
         return;
     }
     if !answered {
-        peer.answered_input_probe = Some(top_seq);
+        peer.input_answers.probe = Some(top_seq);
     }
     if ack_follows {
-        peer.reliable_ack_owed = Some(top_seq);
+        peer.input_answers.reliable_owed = Some(top_seq);
         return;
     }
     let frame = [MSG_TYPE_HEARTBEAT_PONG, 0, 0, 0];
@@ -226,15 +227,21 @@ pub(crate) fn answer_input_probe(
             peer.edge_tunnel.as_ref(),
         );
     }
-    if let Some(sealed) = peer.seal_stream(CHANNEL_CTRL, &frame) {
-        let _ = transport_send_recoverable(
-            msg.via_transport,
-            CHANNEL_CTRL,
-            ReliablePayload::Heap(sealed),
-            peer.direct_session.as_ref(),
-            peer.edge_tunnel.as_ref(),
-        );
-    }
+    send_reliable_twin(peer, msg, &frame);
+}
+
+/// Admitted on the exact arriving carrier or not at all: a refused queue costs this copy.
+fn send_reliable_twin(peer: &mut PeerDisplayState, msg: &PeerMessage, frame: &[u8]) {
+    let Some(sealed) = peer.seal_stream(CHANNEL_CTRL, frame) else {
+        return;
+    };
+    let _ = transport_send_recoverable(
+        msg.via_transport,
+        CHANNEL_CTRL,
+        ReliablePayload::Heap(sealed),
+        peer.direct_session.as_ref(),
+        peer.edge_tunnel.as_ref(),
+    );
 }
 
 /// A pong's `[type][len:u24][token]`, for a body of `len`.
@@ -244,7 +251,7 @@ fn pong_head(
 ) -> [u8; PROTO_HEADER_BYTES + HEARTBEAT_TOKEN_BYTES] {
     let mut head = [0; PROTO_HEADER_BYTES + HEARTBEAT_TOKEN_BYTES];
     head[0] = MSG_TYPE_HEARTBEAT_PONG;
-    head[3] = len as u8;
+    head[1..PROTO_HEADER_BYTES].copy_from_slice(&crate::connection::proto_body_len(len));
     head[PROTO_HEADER_BYTES..].copy_from_slice(&token);
     head
 }
@@ -311,17 +318,7 @@ fn send_pong_twin(
     msg: &PeerMessage,
     token: [u8; HEARTBEAT_TOKEN_BYTES],
 ) {
-    let Some(sealed) = peer.seal_stream(CHANNEL_CTRL, &pong_head(HEARTBEAT_TOKEN_BYTES, token))
-    else {
-        return;
-    };
-    let _ = transport_send_recoverable(
-        msg.via_transport,
-        CHANNEL_CTRL,
-        ReliablePayload::Heap(sealed),
-        peer.direct_session.as_ref(),
-        peer.edge_tunnel.as_ref(),
-    );
+    send_reliable_twin(peer, msg, &pong_head(HEARTBEAT_TOKEN_BYTES, token));
 }
 
 /// RTT of a heartbeat round-trip: the PONG echoes the PING's unix-epoch-ms
@@ -1138,7 +1135,7 @@ mod tests {
         peer.paths.webtransport = PathHealth::fresh_available(now_ms);
         let mut peers = PeerMap::from([(PEER_ID.into(), peer)]);
 
-        let body = (PING_TIMESTAMP as u32).to_be_bytes();
+        let body = PING_TOKEN.to_be_bytes();
         handle_heartbeat_ping(
             &ping_message(PEER_ID, PeerTransport::Edge),
             &body,
@@ -1304,7 +1301,10 @@ mod tests {
         };
         answer_input_probe(&datagram, first(7), true, &mut peers);
         assert!(drain_edge(&mut edge_rx).is_empty(), "the ACK is the answer");
-        assert_eq!(peers["probing-browser"].reliable_ack_owed, Some(7));
+        assert_eq!(
+            peers["probing-browser"].input_answers.reliable_owed,
+            Some(7)
+        );
 
         answer_input_probe(&stream, first(8), false, &mut peers);
         let sent = drain_edge(&mut edge_rx);
@@ -1392,7 +1392,7 @@ mod tests {
         peer.paths.edge = PathHealth::fresh_available(now_ms);
         let mut peers = PeerMap::from([(PEER_ID.into(), peer)]);
 
-        let body = (PING_TIMESTAMP as u32).to_be_bytes();
+        let body = PING_TOKEN.to_be_bytes();
         for _ in 0..pings {
             handle_heartbeat_ping(
                 &ping_message(PEER_ID, PeerTransport::Edge),
@@ -1503,13 +1503,13 @@ mod tests {
         browser: &mut crate::e2e::NoiseTransport,
         frames: Vec<(u8, Vec<u8>)>,
     ) -> (usize, usize) {
-        count_pongs_echoing(browser, frames, PING_TIMESTAMP)
+        count_pongs_echoing(browser, frames, PING_TOKEN)
     }
 
     fn count_pongs_echoing(
         browser: &mut crate::e2e::NoiseTransport,
         frames: Vec<(u8, Vec<u8>)>,
-        token: u64,
+        token: u32,
     ) -> (usize, usize) {
         let lane = crate::e2e::lane_for_channel(CHANNEL_CTRL).expect("ctrl lane");
         let mut datagram_pongs = 0usize;
@@ -1530,7 +1530,7 @@ mod tests {
     }
 
     /// The opaque echo token the ping-echo test's browser stamps into its PING.
-    const PING_TIMESTAMP: u64 = 0x0102_0304_0506_0708;
+    const PING_TOKEN: u32 = 0x0506_0708;
 
     fn ping_message(peer_id: &str, via: PeerTransport) -> PeerMessage {
         PeerMessage {
@@ -1546,12 +1546,13 @@ mod tests {
     }
 
     /// The daemon's clock rides only in the datagram, the copy the browser times.
-    fn assert_pong_echoes(plain: &[u8], token: u64, body_len: usize) {
+    fn assert_pong_echoes(plain: &[u8], token: u32, body_len: usize) {
         assert_eq!(plain.len(), PROTO_HEADER_BYTES + body_len);
-        assert_eq!(plain[..4], [MSG_TYPE_HEARTBEAT_PONG, 0, 0, body_len as u8]);
+        assert_eq!(plain[0], MSG_TYPE_HEARTBEAT_PONG);
+        assert_eq!(plain[1..4], crate::connection::proto_body_len(body_len));
         assert_eq!(
             plain[4..8],
-            (token as u32).to_be_bytes(),
+            token.to_be_bytes(),
             "the echo must carry the browser's exact ping token"
         );
     }

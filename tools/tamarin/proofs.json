@@ -247,8 +247,8 @@
         }
       ],
       "followed": {
-        "sha256": "f031030af4a47108fc43a7b405e8ebc0193de4d772143fd3ce32f5b9efd44e19",
-        "basis": "The record layer files are only reformatted here; no counter, tag, reference or acceptance the theories model changes"
+        "sha256": "347b6d0c274fe03aca8a29a8d0a7bb1a04c8eee9b41683c175a0405c54e23088",
+        "basis": "Only checked slicing and lookup in place of indexing in the sealing and opening of short datagrams; the modelled keys, nonces, associated data and replay rules are unchanged"
       }
     },
     "merkur_rebind.spthy": {
@@ -520,8 +520,8 @@
         }
       ],
       "followed": {
-        "sha256": "6303a9eaccf29e5ee39a49a5c3fc3012edda20470ae153a7d2033049b83561f0",
-        "basis": "The record layer files are only reformatted here; no counter, tag, reference or acceptance the theories model changes"
+        "sha256": "7f655fc27db4c728d8ecc4bd330855e5e5903786b22b228ba5465790cdf82cfa",
+        "basis": "Only checked slicing and lookup in place of indexing in the sealing and opening of short datagrams; the modelled keys, nonces, associated data and replay rules are unchanged"
       }
     },
     "merkur_record.spthy": {
@@ -641,8 +641,8 @@
         }
       ],
       "followed": {
-        "sha256": "53268625b3f59d99f9c8677bf5f47973d84b244280213b31975d80b37a719e34",
-        "basis": "The record layer files are only reformatted here; no counter, tag, reference or acceptance the theories model changes"
+        "sha256": "01cfa8b1051722c820ba060cc59917d5a7568536d120b353019edda26f41b340",
+        "basis": "Only checked slicing and lookup in place of indexing in the sealing and opening of short datagrams; the modelled keys, nonces, associated data and replay rules are unchanged"
       }
     },
     "merkur_box_link.spthy": {

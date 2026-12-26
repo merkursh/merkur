@@ -767,9 +767,9 @@ pub(crate) fn splice_resumed_peer(
     // now has against zero is what makes the first post-resume flush emit the
     // header-only frame that releases the browser's prediction barrier.
     peer.latest_input_seq = 0;
-    peer.newest_input = None;
-    peer.answered_input_probe = None;
-    peer.reliable_ack_owed = None;
+    peer.input_answers.newest = None;
+    peer.input_answers.probe = None;
+    peer.input_answers.reliable_owed = None;
     // A fresh authenticated session may come from a replacement browser worker.
     // Its viewport serial starts independently; carrier rebind does not splice.
     peer.last_resize_seq = 0;

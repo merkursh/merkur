@@ -43,12 +43,14 @@ mod rows;
 #[path = "link_up.rs"]
 pub mod up;
 
+/// Headers a sender holds: one for each counter a reference may name.
+const REACHED: usize = 128;
 /// How many datagram counters back a reference may lie.
-pub const REACH: u64 = 128;
+pub const REACH: u64 = REACHED as u64;
 /// The AEAD replay window the held headers have to outlast (`REPLAY_WINDOW_BITS`).
-pub const REPLAY: u64 = 1024;
+pub const REPLAY: usize = 1024;
 /// Headers a receiver holds.
-const HELD: usize = (REACH + REPLAY) as usize;
+const HELD: usize = REACHED + REPLAY;
 
 const PROB_BITS: u32 = 15;
 const RANS_L: u32 = 1 << 23;
@@ -261,6 +263,59 @@ impl Head {
     }
 }
 
+/// What the newest `N` counters left, by counter. Empty until the first, so that a peer that sends
+/// none costs nothing.
+struct Ring<T, const N: usize>(Vec<Option<(u64, T)>>);
+
+impl<T, const N: usize> Default for Ring<T, N> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+
+impl<T: Copy, const N: usize> Ring<T, N> {
+    fn place(counter: u64) -> usize {
+        usize::try_from(counter % N as u64).unwrap_or(0)
+    }
+
+    fn get(&self, counter: u64) -> Option<&T> {
+        let (at, value) = self.0.get(Self::place(counter))?.as_ref()?;
+        (*at == counter).then_some(value)
+    }
+
+    fn put(&mut self, counter: u64, value: Option<T>) {
+        if self.0.is_empty() {
+            self.0.resize(N, None);
+        }
+        if let Some(slot) = self.0.get_mut(Self::place(counter)) {
+            *slot = value.map(|value| (counter, value));
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (u64, &T)> {
+        self.0
+            .iter()
+            .flatten()
+            .map(|(counter, value)| (*counter, value))
+    }
+}
+
+/// The low bits of a value that was written with no more.
+const fn low8(value: u32) -> u8 {
+    value.to_le_bytes()[0]
+}
+
+/// A length or place within one datagram or one grid.
+#[expect(clippy::cast_possible_truncation, reason = "neither comes near 2^32")]
+const fn low32(value: usize) -> u32 {
+    value as u32
+}
+
+const fn low16(value: u32) -> u16 {
+    let [low, high, ..] = value.to_le_bytes();
+    u16::from_le_bytes([low, high])
+}
+
 /// How the one walk codes a value: the sender codes the one it is given, the receiver returns
 /// the one it read.
 trait Io {
@@ -283,27 +338,31 @@ trait Io {
     }
 
     fn wide(&mut self, value: u64) -> u64 {
-        let [high, low] = [(value >> 32) as u32, value as u32];
-        u64::from(self.word(32, high)) << 32 | u64::from(self.word(32, low))
+        let mut out = 0;
+        for word in value.to_be_bytes().as_chunks::<4>().0 {
+            out = out << 32 | u64::from(self.word(32, u32::from_be_bytes(*word)));
+        }
+        out
     }
 
     /// Any number, small ones cheaply: 0 to 11 as they are, then 4, 8, 16 or 32 raw bits.
     fn number(&mut self, table: usize, value: u32) -> u32 {
-        const BASE: [u32; 4] = [12, 28, 284, 0];
-        const BITS: [u32; 4] = [4, 8, 16, 32];
         let class = match value {
-            0..=11 => value as u8,
+            0..=11 => low8(value),
             12..=27 => 12,
             28..=283 => 13,
             284..=65_819 => 14,
             _ => 15,
         };
         let class = self.symbol(table, class);
-        if class < 12 {
-            return u32::from(class);
-        }
-        let at = usize::from(class - 12) & 3;
-        BASE[at].wrapping_add(self.word(BITS[at], value.wrapping_sub(BASE[at])))
+        let (base, bits) = match class {
+            0..=11 => return u32::from(class),
+            12 => (12u32, 4),
+            13 => (28, 8),
+            14 => (284, 16),
+            _ => (0, 32),
+        };
+        base.wrapping_add(self.word(bits, value.wrapping_sub(base)))
     }
 
     /// `value` as its signed distance from `from`.
@@ -361,6 +420,33 @@ impl Unit {
         hold: HOLD_UNKNOWN,
         body: 0,
     };
+
+    /// Say how `body` follows the header, and return the state its payload starts from and what
+    /// comes after the symbols. `None` when it has no compact form.
+    fn describe<'a>(&mut self, frame: &WireFrame, body: &'a [u8]) -> Option<(u32, &'a [u8])> {
+        if frame.stream.flags & DISPLAY_HEADER_FLAG_COMPRESSED_MZ != 0 {
+            let (rows, stream) = read_payload_head(body)?;
+            self.kind = if stream_ways(rows.length as usize) == 2 {
+                KIND_MZ_TWO
+            } else {
+                KIND_MZ_ONE
+            };
+            self.rows = rows;
+            let (state, rest) = stream.split_first_chunk::<4>()?;
+            return Some((u32::from_be_bytes(*state), rest));
+        }
+        if body.len() > CODED_BODY_BYTES {
+            self.kind = KIND_TAIL;
+            return Some((RANS_L, body));
+        }
+        if !body.is_empty() {
+            self.kind = KIND_CODED;
+            self.body = low32(body.len());
+        } else if frame.header.row_count != 0 {
+            return None;
+        }
+        Some((0, &[]))
+    }
 }
 
 /// Walk everything after the kind and the distance: `unit` as the sender has it, against
@@ -424,8 +510,8 @@ fn walk<I: Io>(io: &mut I, reference: &Head, distance: u32, unit: &Unit) -> Unit
         (rh.cols, rh.rows)
     } else {
         (
-            io.word(10, h.cols.into()) as u16,
-            io.word(9, h.rows.into()) as u16,
+            low16(io.word(10, h.cols.into())),
+            low16(io.word(9, h.rows.into())),
         )
     };
     let modes = |header: &FrameHeader| {
@@ -440,23 +526,23 @@ fn walk<I: Io>(io: &mut I, reference: &Head, distance: u32, unit: &Unit) -> Unit
             modes(rh)
         } else {
             (
-                io.word(4, h.cursor_shape.into()) as u8,
-                io.word(1, h.cursor_visible.into()) as u8,
-                io.word(9, h.mode_flags.into()) as u16,
+                low8(io.word(4, h.cursor_shape.into())),
+                low8(io.word(1, h.cursor_visible.into())),
+                low16(io.word(9, h.mode_flags.into())),
             )
         };
-    let cursor_row = io.near(
+    let cursor_row = low16(io.near(
         CURSOR_ROW + filled * 4 + advanced,
         rh.cursor_row.into(),
         h.cursor_row.into(),
-    ) as u16;
+    ));
     let stayed = usize::from(cursor_row == rh.cursor_row);
     let from = if stayed == 1 { rh.cursor_col } else { 0 };
-    let cursor_col = io.near(
+    let cursor_col = low16(io.near(
         CURSOR_COL + stayed * 8 + filled * 4 + advanced,
         from.into(),
         h.cursor_col.into(),
-    ) as u16;
+    ));
     let scroll_serial = io.near(
         SCROLL + upto(cursor_row.abs_diff(rh.cursor_row).into(), 1) * 2 + filled,
         rh.scroll_serial,
@@ -465,7 +551,7 @@ fn walk<I: Io>(io: &mut I, reference: &Head, distance: u32, unit: &Unit) -> Unit
     let row_count = if kind == KIND_NONE {
         0
     } else {
-        io.number(ROW_COUNT, h.row_count.into()) as u16
+        low16(io.number(ROW_COUNT, h.row_count.into()))
     };
 
     let (frame_id, chunk_index, chunk_count) = if io.symbol(
@@ -477,16 +563,16 @@ fn walk<I: Io>(io: &mut I, reference: &Head, distance: u32, unit: &Unit) -> Unit
     } else {
         (
             io.word(32, h.frame_id),
-            io.word(16, h.chunk_index.into()) as u16,
-            io.word(16, h.chunk_count.into()) as u16,
+            low16(io.word(16, h.chunk_index.into())),
+            low16(io.word(16, h.chunk_count.into())),
         )
     };
     let presentation_id = io.near(MEMBER_BACK, frame_id, h.presentation_id);
     let member = usize::from(coherent);
     let presentation_member_index =
-        io.number(MEMBER_INDEX + member, h.presentation_member_index.into()) as u16;
+        low16(io.number(MEMBER_INDEX + member, h.presentation_member_index.into()));
     let presentation_member_count =
-        io.number(MEMBER_COUNT + member, h.presentation_member_count.into()) as u16;
+        low16(io.number(MEMBER_COUNT + member, h.presentation_member_count.into()));
     // Zero names no predecessor; a distance is never written for one that would read as zero.
     let predecessor = match h.row_predecessor_presentation_id {
         0 => 0,
@@ -611,7 +697,8 @@ fn payload_head<I: Io>(
     rows: &Rows,
 ) -> Rows {
     // A row is at least its prefix, its mode and one cell.
-    let least = u32::from(row_count).wrapping_mul(crate::ROW_PREFIX_BYTES as u32 + 1);
+    const LEAST_ROW_BYTES: u32 = low32(crate::ROW_PREFIX_BYTES) + 1;
+    let least = u32::from(row_count).wrapping_mul(LEAST_ROW_BYTES);
     let length = least.wrapping_add(io.number(
         ROWS_LENGTH + upto(row_count.into(), 4).saturating_sub(1),
         rows.length.wrapping_sub(least),
@@ -628,7 +715,7 @@ fn payload_head<I: Io>(
         0 => reference.prior,
         1 => 0,
         2 => next_epoch_id(reference.prior),
-        _ => io.word(7, rows.prior.into()) as u8,
+        _ => low8(io.word(7, rows.prior.into())),
     };
     let declares = io.symbol(
         DECLARES + usize::from(prior != 0),
@@ -647,8 +734,8 @@ fn payload_head<I: Io>(
             expected
         } else {
             (
-                io.word(8, of.id.into()) as u8,
-                io.word(8, of.base.into()) as u8,
+                low8(io.word(8, of.id.into())),
+                low8(io.word(8, of.base.into())),
             )
         };
         let first = io.near(DECLARED_FIRST, seq, of.first);
@@ -681,14 +768,14 @@ fn screen_check<I: Io>(
         hash: 0,
     });
     let mut left_out = (0..grid).filter(|&row| !given.rows.contains(row));
-    let count = io.number(CHECK_LEFT_OUT, left_out.clone().count() as u32);
+    let count = io.number(CHECK_LEFT_OUT, low32(left_out.clone().count()));
     // The first is most often the cursor's row, the rest near the one before.
     let mut from = u32::from(cursor_row);
-    for index in 0..count.min(grid as u32) {
+    for index in 0..count.min(low32(grid)) {
         let row = io.near(
             CHECK_ROW + upto(index, 1),
             from,
-            left_out.next().unwrap_or(0) as u32,
+            low32(left_out.next().unwrap_or(0)),
         );
         covered.remove(row as usize);
         from = row.wrapping_add(1);
@@ -734,13 +821,9 @@ impl Io for Write<'_> {
     #[inline]
     fn symbol(&mut self, table: usize, value: u8) -> u8 {
         if let Some(seen) = self.seen.as_deref_mut() {
-            seen.push((table as u16, value));
+            seen.push((low16(low32(table)), value));
         }
-        let table = &model::CUMULATIVE[table];
-        let start = u32::from(table[usize::from(value & 15)]);
-        let end = table
-            .get(usize::from(value & 15) + 1)
-            .map_or(1 << PROB_BITS, |&end| u32::from(end));
+        let (start, end) = slots(cumulative(table), value & 15);
         let range = start | (end - start) << 16;
         self.ranges.push(range);
         self.longest.push(range);
@@ -754,6 +837,26 @@ impl Io for Write<'_> {
         self.longest.push(((1 << bits) - 1) << shift | width);
         value
     }
+}
+
+#[inline]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "the walks name tables by the constants the model was generated from"
+)]
+fn cumulative(table: usize) -> &'static [u16; 16] {
+    &model::CUMULATIVE[table]
+}
+
+/// The slots of a table a symbol has: its first, and the one past its last.
+#[inline]
+fn slots(table: &[u16; 16], symbol: u8) -> (u32, u32) {
+    let at = |index: usize| {
+        table
+            .get(index)
+            .map_or(1 << PROB_BITS, |&slot| u32::from(slot))
+    };
+    (at(symbol.into()), at(usize::from(symbol) + 1))
 }
 
 /// The receiver's walk.
@@ -796,19 +899,16 @@ impl<'a> Read<'a> {
 impl Io for Read<'_> {
     #[inline]
     fn symbol(&mut self, table: usize, _: u8) -> u8 {
-        let table = &model::CUMULATIVE[table];
+        let table = cumulative(table);
         let slot = self.state & ((1 << PROB_BITS) - 1);
         let above = table
             .iter()
             .filter(|&&start| u32::from(start) <= slot)
             .count();
-        let symbol = above.saturating_sub(1);
-        let start = u32::from(table[symbol]);
-        let end = table
-            .get(symbol + 1)
-            .map_or(1 << PROB_BITS, |&end| u32::from(end));
+        let symbol = low8(low32(above.saturating_sub(1)));
+        let (start, end) = slots(table, symbol);
         self.take(start, end - start);
-        symbol as u8
+        symbol
     }
 
     #[inline]
@@ -822,7 +922,7 @@ impl Io for Read<'_> {
 
 fn raw_bytes(io: &mut Read<'_>, to: &mut [u8]) {
     for byte in to {
-        *byte = io.raw(8, 0) as u8;
+        *byte = low8(io.raw(8, 0));
     }
 }
 
@@ -839,7 +939,7 @@ fn push_stream(ranges: &[u32], mut state: u32, scratch: &mut Vec<u8>, out: &mut 
         // At 32768 raw values the frequency is one, never zero.
         let limit = u64::from(freq) << (31 - PROB_BITS);
         while u64::from(state) >= limit {
-            scratch.push(state as u8);
+            scratch.push(low8(state));
             state >>= 8;
         }
         state = ((state / freq) << PROB_BITS) + state % freq + start;
@@ -873,9 +973,10 @@ fn push_level(
 }
 
 /// The daemon's half: what the browser holds, and the form a datagram takes against it.
+#[derive(Default)]
 pub struct LinkSender {
     /// The headers of the last `REACH` datagrams, by counter.
-    sent: Box<[Option<Sent>]>,
+    sent: Ring<Head, REACHED>,
     /// The newest counter the browser acknowledged as received itself.
     acknowledged: Option<u64>,
     ranges: Vec<u32>,
@@ -890,27 +991,6 @@ pub struct LinkSender {
     pub seen: Option<Vec<(u16, u8)>>,
 }
 
-#[derive(Clone, Copy)]
-struct Sent {
-    counter: u64,
-    head: Head,
-}
-
-impl Default for LinkSender {
-    fn default() -> Self {
-        Self {
-            sent: vec![None; REACH as usize].into_boxed_slice(),
-            acknowledged: None,
-            ranges: Vec::new(),
-            longest: Vec::new(),
-            scratch: Vec::new(),
-            walked: Vec::new(),
-            header_symbols: 0,
-            seen: None,
-        }
-    }
-}
-
 impl LinkSender {
     /// The newest datagram counter the browser is known to have opened.
     pub fn acknowledged(&self) -> Option<u64> {
@@ -919,30 +999,31 @@ impl LinkSender {
 
     /// The browser acknowledged `seq` of `generation` as a datagram it received itself.
     pub fn note_acknowledged(&mut self, generation: u32, seq: u32) {
-        let mut carried = self.sent.iter().flatten().filter(|sent| {
-            sent.head.stream.generation == generation && sent.head.stream.seq == seq
-        });
+        let mut carried = self
+            .sent
+            .iter()
+            .filter(|(_, head)| head.stream.generation == generation && head.stream.seq == seq);
         // Sealed twice, either copy could be the one that arrived.
-        let (Some(sent), None) = (carried.next(), carried.next()) else {
+        let (Some((sent, _)), None) = (carried.next(), carried.next()) else {
             return;
         };
-        if self.acknowledged.is_none_or(|newest| newest < sent.counter) {
-            self.acknowledged = Some(sent.counter);
+        if self.acknowledged.is_none_or(|newest| newest < sent) {
+            self.acknowledged = Some(sent);
         }
     }
 
     /// The browser refused a reference. Nothing here should be able to cause that; send against
     /// nothing until it acknowledges something newer.
     pub fn note_refused(&mut self) {
-        self.sent.fill(None);
+        self.sent = Ring::default();
     }
 
     fn reference(&self, counter: u64) -> Option<(u32, &Head)> {
         let at = self.acknowledged?;
-        let sent = self.sent[(at % REACH) as usize].as_ref()?;
-        let distance = counter.checked_sub(at)?;
-        (sent.counter == at && (1..=REACH).contains(&distance))
-            .then_some((distance as u32, &sent.head))
+        let distance = counter
+            .checked_sub(at)
+            .filter(|distance| (1..=REACH).contains(distance))?;
+        Some((u32::try_from(distance).ok()?, self.sent.get(at)?))
     }
 
     /// Write into `out` the compact form `message` takes in the datagram with this counter.
@@ -966,7 +1047,7 @@ impl LinkSender {
         if out.len() > message.len() {
             return false;
         }
-        self.sent[(counter % REACH) as usize] = head.map(|head| Sent { counter, head });
+        self.sent.put(counter, head);
         head.is_some()
     }
 
@@ -982,8 +1063,7 @@ impl LinkSender {
 
     /// `message` went out as it is in the datagram with this counter.
     pub fn note_full(&mut self, counter: u64, message: &[u8]) {
-        self.sent[(counter % REACH) as usize] =
-            full_head(message).map(|head| Sent { counter, head });
+        self.sent.put(counter, full_head(message));
     }
 
     fn compact_frame(
@@ -1009,7 +1089,7 @@ impl LinkSender {
             .input
             .filter(|&(seq, _)| seq == frame.stream.input_seq)
             .map_or(HOLD_UNKNOWN, |(_, held_ms)| {
-                held_ms.min(HOLD_UNKNOWN.into()) as u8
+                low8(held_ms.min(HOLD_UNKNOWN.into()))
             });
         let mut unit = Unit {
             head,
@@ -1017,27 +1097,7 @@ impl LinkSender {
             hold,
             ..Unit::EMPTY
         };
-        // The state the rows' payload starts from, and what follows it.
-        let (mut state, mut rest): (u32, &[u8]) = (0, &[]);
-        if frame.stream.flags & DISPLAY_HEADER_FLAG_COMPRESSED_MZ != 0 {
-            let (rows, stream) = read_payload_head(body)?;
-            unit.kind = if stream_ways(rows.length as usize) == 2 {
-                KIND_MZ_TWO
-            } else {
-                KIND_MZ_ONE
-            };
-            unit.rows = rows;
-            let (first, after) = stream.split_first_chunk::<4>()?;
-            (state, rest) = (u32::from_be_bytes(*first), after);
-        } else if body.len() > CODED_BODY_BYTES {
-            unit.kind = KIND_TAIL;
-            (state, rest) = (RANS_L, body);
-        } else if !body.is_empty() {
-            unit.kind = KIND_CODED;
-            unit.body = body.len() as u32;
-        } else if frame.header.row_count != 0 {
-            return None;
-        }
+        let (state, rest) = unit.describe(frame, body)?;
         let reference = self
             .reference(counter)
             .map(|(distance, head)| (distance, *head));
@@ -1082,14 +1142,9 @@ impl LinkSender {
             )?;
         }
         self.header_symbols = io.header;
-        let last = counter.checked_sub(1).and_then(|last| {
-            self.sent[(last % REACH) as usize]
-                .as_ref()
-                .filter(|sent| sent.counter == last)
-        });
-        let still = last.is_some_and(|last| {
-            (last.head.header.cursor_row, last.head.header.cursor_col) == cursor
-        });
+        let last = counter.checked_sub(1).and_then(|last| self.sent.get(last));
+        let still =
+            last.is_some_and(|last| (last.header.cursor_row, last.header.cursor_col) == cursor);
         let least = if unit.kind == KIND_NONE && still {
             0
         } else {
@@ -1117,12 +1172,8 @@ impl LinkSender {
     /// What the next datagram's rows would be walked against.
     pub fn held_cells(&self) -> HeldCells {
         self.acknowledged
-            .and_then(|at| {
-                self.sent[(at % REACH) as usize]
-                    .as_ref()
-                    .filter(|sent| sent.counter == at)
-            })
-            .map_or_else(HeldCells::default, |sent| HeldCells(sent.head.spots))
+            .and_then(|at| self.sent.get(at))
+            .map_or_else(HeldCells::default, |head| HeldCells(head.spots))
     }
 }
 
@@ -1191,16 +1242,9 @@ fn read_payload_head(body: &[u8]) -> Option<(Rows, &[u8])> {
 }
 
 /// The browser's half: the headers it opened, and the frame a datagram stands for.
+#[derive(Default)]
 pub struct LinkReceiver {
-    opened: Box<[Option<Sent>]>,
-}
-
-impl Default for LinkReceiver {
-    fn default() -> Self {
-        Self {
-            opened: vec![None; HELD].into_boxed_slice(),
-        }
-    }
+    opened: Ring<Head, HELD>,
 }
 
 impl LinkReceiver {
@@ -1227,7 +1271,7 @@ impl LinkReceiver {
                 let at = counter
                     .checked_sub(back.into())
                     .ok_or(LinkError::Unresolved)?;
-                self.held(at).ok_or(LinkError::Unresolved)?
+                *self.opened.get(at).ok_or(LinkError::Unresolved)?
             }
         };
         let mut unit = walk(
@@ -1240,8 +1284,10 @@ impl LinkReceiver {
             },
         );
         let mut header = [0u8; MAX_WIRE_HEADER_BYTES];
-        let len = wire::encode_wire_header(&unit.head.stream, &unit.head.header, &mut header)
-            .map_err(|_| LinkError::Corrupt)?;
+        let Ok(len) = wire::encode_wire_header(&unit.head.stream, &unit.head.header, &mut header)
+        else {
+            return Err(LinkError::Corrupt);
+        };
         out.extend_from_slice(header.get(..len).ok_or(LinkError::Corrupt)?);
         match kind {
             KIND_NONE if io.state == 0 && io.at == plain.len() => {}
@@ -1288,9 +1334,8 @@ impl LinkReceiver {
             _ => return Err(LinkError::Corrupt),
         }
         let mut head = unit.head;
-        head.stream.body_len = u32::try_from(FRAME_HEADER_BODY_BYTES + out.len() - len)
-            .map_err(|_| LinkError::Corrupt)?;
-        self.opened[(counter % HELD as u64) as usize] = Some(Sent { counter, head });
+        head.stream.body_len = low32(FRAME_HEADER_BODY_BYTES + out.len() - len);
+        self.opened.put(counter, Some(head));
         let hold_ms = Some(unit.hold).filter(|&held| held < HOLD_UNKNOWN);
         Ok(Aside {
             check: unit.check,
@@ -1302,14 +1347,8 @@ impl LinkReceiver {
     /// A display frame arrived in its full form: hold its header like any other's.
     pub fn note_full(&mut self, counter: u64, message: &[u8]) {
         if let Some(head) = full_head(message) {
-            self.opened[(counter % HELD as u64) as usize] = Some(Sent { counter, head });
+            self.opened.put(counter, Some(head));
         }
-    }
-
-    fn held(&self, counter: u64) -> Option<Head> {
-        self.opened[(counter % HELD as u64) as usize]
-            .filter(|held| held.counter == counter)
-            .map(|held| held.head)
     }
 }
 

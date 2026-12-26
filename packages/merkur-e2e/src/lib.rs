@@ -850,9 +850,12 @@ impl NoiseTransport {
         if plaintext.len() > MAX_TRANSPORT_FRAME_BYTES - FRAME_OVERHEAD {
             return Err(NoiseError::InvalidFrame);
         }
-        if out.len() < plaintext.len() + SHORT_OVERHEAD {
+        let Some((head, sealed)) = out
+            .split_first_mut()
+            .filter(|(_, sealed)| sealed.len() >= plaintext.len() + SHORT_OVERHEAD - 1)
+        else {
             return Err(NoiseError::BufferTooSmall);
-        }
+        };
         let send = self
             .send_datagram
             .get_mut(channel_lane)
@@ -868,12 +871,12 @@ impl NoiseTransport {
         // The first byte is associated data, so a whole datagram cannot be passed off as a short
         // one, whose plaintext reads differently, nor the other way round.
         let first = SHORT_DATAGRAM | (counter % SHORT_COUNTERS) as u8;
-        out[0] = first;
+        *head = first;
         let ciphertext_len = self.send_cipher.encrypt(
             lane_nonce(channel_lane, true, counter),
             &[first],
             plaintext,
-            &mut out[1..],
+            sealed,
         );
         Ok(1 + ciphertext_len)
     }
@@ -895,14 +898,15 @@ impl NoiseTransport {
         ciphertext: &[u8],
         out: &mut [u8],
     ) -> Result<(u64, usize), OpenReject> {
-        if channel_lane >= LANE_COUNT
-            || !(SHORT_OVERHEAD - 1..MAX_TRANSPORT_FRAME_BYTES).contains(&ciphertext.len())
+        if !(SHORT_OVERHEAD - 1..MAX_TRANSPORT_FRAME_BYTES).contains(&ciphertext.len())
             || out.len() < ciphertext.len()
             || first & SHORT_DATAGRAM == 0
         {
             return Err(OpenReject::Auth);
         }
-        let window = &mut self.replay_datagram[channel_lane];
+        let Some(window) = self.replay_datagram.get_mut(channel_lane) else {
+            return Err(OpenReject::Auth);
+        };
         let newest = window.seen_any.then_some(window.highest);
         let (mut opened_before, mut tried) = (false, false);
         for counter in short_candidates(newest, u64::from(first & !SHORT_DATAGRAM)) {
@@ -1481,7 +1485,7 @@ mod tests {
                     network.push((counter, short, wire.clone()));
                 }
                 while network.len() > spread {
-                    let at = below(network.len() as u64) as usize;
+                    let at = usize::try_from(below(network.len() as u64)).unwrap();
                     let (counter, short, wire) = network.swap_remove(at);
                     let mut out = vec![0; wire.len()];
                     let mut open = |wire: &[u8]| {
@@ -1499,7 +1503,7 @@ mod tests {
                         }
                     };
                     let mut changed = wire.clone();
-                    let at = below(wire.len() as u64) as usize;
+                    let at = usize::try_from(below(wire.len() as u64)).unwrap();
                     // The top bit of a short one's first byte is what makes it one.
                     changed[at] ^= 1 << below(7);
                     assert!(open(&changed).is_err(), "a changed datagram opened");
@@ -1544,7 +1548,7 @@ mod tests {
         for newest in starts.map(Some).chain([None]) {
             let end = newest.map_or(0, |newest| newest + 1) + SHORT_AHEAD;
             let oldest = newest.map_or(0, |newest| (newest + 1).saturating_sub(window));
-            let mut named = vec![Vec::new(); SHORT_COUNTERS as usize];
+            let mut named = vec![Vec::new(); usize::try_from(SHORT_COUNTERS).unwrap()];
             for counter in (oldest..end).rev() {
                 assert!(NoiseTransport::short_datagram_holds(counter, newest));
                 named[(counter % SHORT_COUNTERS) as usize].push(counter);

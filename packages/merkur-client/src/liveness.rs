@@ -269,7 +269,7 @@ impl Heartbeat {
     /// an answer to a ping of the last 71 minutes.
     pub fn echoed_token(&self, low: u32) -> Option<u64> {
         let newest = self.last_token?;
-        newest.checked_sub(u64::from((newest as u32).wrapping_sub(low)))
+        newest.checked_sub(newest.wrapping_sub(low.into()) & u64::from(u32::MAX))
     }
 
     /// The round trip of a pong on `path`, once per (token, path).
