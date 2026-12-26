@@ -6,8 +6,11 @@
   the release trigger; its commit must have successful main-push CI.
 - A rejected signing/deployment environment can mean it still permits only main. Both
   release environments use selected `v*` **tag** policies, paired with immutable tag rules.
-- A sequence reservation is consumed even if no release was published. Before retention,
-  retry with a new tag; after retention, rerun the original run and reuse the retained bytes.
+- Once signing began, a sequence reservation is consumed even if no release was published:
+  retry with a new tag. Before that, and after retention, rerun the original run; after
+  retention it reuses the retained bytes.
+- A failed release whose only unsuccessful jobs have no runner is waiting for one, not broken:
+  `runner-wait.yml` queues them again. A newer tag pushed meanwhile takes its place for good.
 - Do not regenerate signatures to repair an expired release. A new sequence and version are
   required. Deleting a draft release does not erase the journal or release a sequence.
 - An app host report must name the verified server executable's digest, then the live

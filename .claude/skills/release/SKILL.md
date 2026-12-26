@@ -14,8 +14,8 @@ Before tagging, inspect the shared working tree and recent commits. Preserve oth
 changes. Run the verify skill's required checks, update implicated prose through
 close-the-loop, commit only the authorized release changes, and push main. Wait for the
 exact commit's successful main-push CI run, macOS included: `ci:watch` ends at the Linux verdict,
-so use `gh run watch --exit-status`, and `gh run rerun --failed` for a macOS job that found no
-runner. Do not guess a sequence: CI reserves it in the
+so read the CI run itself. `runner-wait.yml` queues a macOS job that found no runner again, as a
+new attempt of the same run. Do not guess a sequence: CI reserves it in the
 append-only Git history of the `release-state` branch. A run whose jobs never start ("recent
 account payments have failed") is GitHub billing: stop and tell the owner; there is no
 workstation release path to switch to.
@@ -37,11 +37,13 @@ the public downloads. Daemons are not rolled by this workflow: personal computer
 under their owners' control, and a deployment that hosts daemons of its own rolls them from
 the published release and proves a terminal session with `bun run ci:canary <device>`.
 
-If a run fails before signed retention, consume that reservation and use a new version tag
-after fixing the failure. If retained bytes exist, rerun the original workflow run and let it
-restore those exact artifacts; never rebuild/re-sign a consumed sequence, refresh its expiry,
-move a tag or roll back below a consumed floor. Expired retained releases require a forward
-release. See `references/traps.md` before interpreting failures.
+A job no runner took is queued again by `runner-wait.yml`, under the same version. If a run fails
+for another reason before signing began, rerun its failed jobs when the tagged commit is right;
+otherwise, or once signing began, consume that reservation and use a new version tag. If retained
+bytes exist, rerun the original workflow run and let it restore those exact artifacts; never
+rebuild/re-sign a consumed sequence, refresh its expiry, move a tag or roll back below a consumed
+floor. Expired retained releases require a forward release. See `references/traps.md` before
+interpreting failures.
 
 One-time provisioning is explicit in `docs/ci.md`: tag/environment protection, signing and
 provider secrets and durable release state. Do not claim automation is active merely because

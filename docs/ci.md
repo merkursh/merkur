@@ -17,8 +17,8 @@ CI gives two verdicts. `Linux required` fails unless every Linux job it needs su
 all but `security-review`, a job only a push runs; it is the verdict on a push. `CI required` waits for the macOS tests as well, and branch protection and a release
 need it: a release tag is refused unless the commit's whole CI run succeeded. GitHub's macOS
 runners can take an hour to arrive, or end a job no runner took as cancelled, so a push does not
-wait for them; before a release, `gh run rerun --failed <run>` starts such a job again. The workflow
-itself is never omitted by path filtering.
+wait for them; [Runner wait](../.github/workflows/runner-wait.yml) queues such a job again until a
+runner takes it. The workflow itself is never omitted by path filtering.
 
 `bun run ci:watch [<commit>]` waits for the first of the two (`scripts/ci-watch.ts`). It exits 1 as
 soon as one job fails, in CI or in another workflow the push started, and prints that job's failing
@@ -76,6 +76,7 @@ Additional workflows run beside CI:
 | --- | --- | --- |
 | [Build deployment](../.github/workflows/build-deployment.yml) | Push to `main`, manual dispatch | Builds the unsigned server, migrations, and web bundle with Bazel (`//tools/bazel/release:deployment`) and the public build pins. It does not deploy. |
 | [Release build](../.github/workflows/release-build.yml) | A nightly schedule, manual dispatch, and each release | Builds every artifact a release signs with Bazel and a release identity (`v0.0.0`, sequence 1, outside a release): the daemon on all four platforms with its profile-guided dataplane, the server deployment, and the keyd, edge and STUN binaries. It smoke-tests each executable where it ships, writes one SBOM for each asset that holds code (`scripts/generate-sbom.ts`) and checks the exact unsigned inventory signing accepts. It signs, publishes and deploys nothing. |
+| [Runner wait](../.github/workflows/runner-wait.yml) | A failed CI run of a push to `main`, a failed release, manual dispatch with a run's id | Queues the jobs no hosted runner took again, attempt after attempt, until each has a runner (`scripts/ci/runner_wait.py`). GitHub drops such a job after about fifteen minutes and allows a run fifty more attempts. It leaves a run in which a job ran and failed, one somebody cancelled, and a CI run whose commit `main` has left. |
 | [Profile](../.github/workflows/profile.yml) | Manual dispatch | `bun run profile:sim --cpu` on a Linux runner, with `perf_event_paranoid` lowered so samply can sample: the simulated display pipeline's spans and CPU samples in one Perfetto trace, the query catalogue's answers in the job summary, and the capture directory as an artifact. It gates nothing. |
 | [Instructions](../.github/workflows/instructions.yml) | Push to `main`, manual dispatch | `scripts/bench-instructions.ts`: the instructions each dataplane benchmark (the `bench:*` scripts that run `//apps/daemon/dataplane:unit_release`) executes under Cachegrind at five samples, beside the previous push's counts in the job summary, and the counts as an artifact; the owner-loop packing benchmark, which times a worker thread's hand-off, is left out, as Cachegrind runs one thread at a time. A count does not move with the runner's load. It gates nothing. |
 | [Dependency audit](../.github/workflows/dependency-audit.yml) | Pull requests, pushes to `main`, a daily schedule, manual dispatch | `pnpm audit`, `cargo audit --deny yanked`, cargo-deny source/license/backend policies, the `pnpm-lock.yaml` source/spec/license/install-script policy, cargo-vet exact-version review coverage and ten offline policy controls. Diagnostic workspaces receive source/license/backend checks. |
@@ -252,7 +253,9 @@ privileged work.
 
 | When it failed | What to do |
 | --- | --- |
-| Before the signed assets were retained | The reservation is consumed. Fix the problem and push a higher version tag. Never delete a tag to reuse it. |
+| Before signing began, in a job no runner took | Nothing: [Runner wait](../.github/workflows/runner-wait.yml) runs it again under the same version and sequence, since nothing signed carries them yet. |
+| Before signing began, for another reason | Rerun the failed jobs of the same workflow run if the tagged commit is right. Otherwise fix the problem and push a higher version tag. Never delete a tag to reuse it. |
+| After signing began, before the signed assets were retained | The reservation is consumed: a signature may exist that the journal does not describe. Push a higher version tag. |
 | After retention | Rerun the same workflow run. The signer re-reads the journal, restores the existing signed assets, and never rebuilds or re-signs retained bytes. |
 | Retained manifests expired | Cut a forward release with a new sequence. |
 

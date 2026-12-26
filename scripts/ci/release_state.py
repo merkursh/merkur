@@ -31,8 +31,7 @@ def reserve(state, version, commit, run_id, attempt):
             raise ValueError('a newer reservation prevents this release from deploying')
         if existing['phase'] == 'abandoned':
             raise ValueError('abandoned reservation; create a new version tag')
-        if attempt != existing['attempt'] and existing['phase'] in ('reserved', 'signing'):
-            raise ValueError('no durable signed outputs; sequence consumed, create a new tag')
+        continue_attempt(existing, attempt)
         return existing
     previous_version = records[-1]['version'] if records else state['baselineVersion']
     if version_tuple(version) <= version_tuple(previous_version):
@@ -44,6 +43,19 @@ def reserve(state, version, commit, run_id, attempt):
                  sequence=sequence, phase='reserved', events=[])
     records.append(entry)
     return entry
+
+
+def continue_attempt(entry, attempt):
+    """Holds a later attempt of the run to what the earlier ones may have signed.
+
+    `signing` is durable before the seed is read. Until then nothing signed carries the sequence,
+    and a later attempt goes on with it. From then until the assets are retained a signature may exist
+    that no journal entry describes, so only the attempt that began it can finish.
+    """
+    if entry['phase'] == 'reserved':
+        entry['attempt'] = attempt
+    elif entry['phase'] == 'signing' and attempt != entry['attempt']:
+        raise ValueError('signing began and retained nothing; sequence consumed, create a new tag')
 
 
 def advance(entry, phase, evidence):
@@ -115,8 +127,7 @@ def main():
         if entry != state['releases'][-1] or (entry['commit'], entry['run']) != (commit, run_id):
             raise ValueError('stale or foreign release')
         assert_configuration(entry)
-        if int(os.environ['GITHUB_RUN_ATTEMPT']) != entry['attempt'] and entry['phase'] in ('reserved', 'signing'):
-            raise ValueError('unsigned reservation consumed; create a new tag')
+        continue_attempt(entry, int(os.environ['GITHUB_RUN_ATTEMPT']))
         if command == 'inspect':
             with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
                 output.write(f'resume={str(entry["phase"] not in ("reserved", "signing")).lower()}\n')
