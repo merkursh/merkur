@@ -496,8 +496,9 @@ impl SynchronizedUpdateDeadline {
 /// same-turn continuation — it rounds up to the next whole-millisecond tick,
 /// measured in this repo at ~1.2 ms — and a positive delay arms the earlier-only
 /// timer. Every wait that reaches the timer is evidence of an actual refusal
-/// (snapshot backoff, zero-progress admission) or a row's re-send deadline;
-/// nothing coalesces against a clock any more.
+/// (snapshot backoff, zero-progress admission), a row's re-send deadline, or the
+/// end of the presentation period a held screen state waits for
+/// (`display::credit`).
 fn schedule_display_flush(
     delay: Option<u64>,
     flush_sleep: Pin<&mut tokio::time::Sleep>,

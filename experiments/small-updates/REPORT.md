@@ -62,7 +62,7 @@ The same final build, with a browser that grants through the client's own contro
 | heavy-gitlog-200x60 | 25,052 | 34,003 | 27,400 | 27,436 | 25,289 | 25,358 | 1.09 |
 | heavy-gradient-200x60 | 1,336,690 | 525,338 | 525,338 | 525,346 | 525,300 | 525,273 | 0.39 |
 
-The length of a daemon turn under a flood was not measured, so the 1 ms column is an example, not a figure for a live session. What is left of the gap is mostly the run's free window: until the browser has acknowledged one of its datagrams, a new run is sent as produced. Of the light recordings, bash-typing, vim-motions and the spinner at 120x40 were run again at 60 Hz: 19,420, 13,082 and 10,963 bytes, 1 to 5% above the table.
+What is left of the gap is mostly the run's free window: until the browser has acknowledged one of its datagrams, a new run was sent as produced. `BURSTS.md` measures how long a daemon turn is, and a rule that sends a run no faster than the browser shows it. Of the light recordings, bash-typing, vim-motions and the spinner at 120x40 were run again at 60 Hz: 19,420, 13,082 and 10,963 bytes, 1 to 5% above the table.
 
 **Screen for screen.** `harness/apart.py` cuts a recording into the screens a 60 Hz display would show and writes them 300 ms apart, so both send every one. Bytes per screen, without heartbeats and checks, which follow the clock:
 

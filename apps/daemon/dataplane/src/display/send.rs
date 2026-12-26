@@ -39,7 +39,7 @@ use crate::connection::SentMz;
 use crate::display::mz_peer::{MzPeerState, SharedPeerMz};
 
 use crate::DISPLAY_DIAGNOSTIC_LARGE_FRAME_BYTES;
-use crate::display::credit::{DemandStamp, DisplayAdmission, PreparedDemand};
+use crate::display::credit::{DemandStamp, DisplayAdmission, PreparedDemand, opening_states};
 use crate::display::encoder::{
     StagedFrame, chunk_snapshot_frame, mark_presentation_continues, patch_stream_header,
     planned_wire_len, stamp_display_demand, wire_frame, wire_len,
@@ -5441,19 +5441,20 @@ pub(crate) fn send_peer_datagram_delta_with_worker<const ROW_STORAGE: usize>(
         flush_row_cache,
         now_ms,
     );
-    let waits_on_grant = peer_waits_on_grant(peer, now_ms);
+    let waits = peer_waits_for_admission(peer, now_ms);
     let header_exempt = header_changed
-        && (!waits_on_grant
+        && (!waits
             || header_change_is_grant_exempt(peer, header_signal, current_row_hashes, now_ms));
     // A peer waiting on its browser's next grant with no input to answer, no
     // overdue repair and rows still to send has nothing grant-exempt to do:
     // during a flood this is every PTY read, so it ends before carrier quotes,
     // row selection or capture.
-    if waits_on_grant
+    if waits
         && peer.latest_input_seq == peer.last_row_advertised_input_seq
         && peer.latest_input_seq == peer.last_advertised_input_seq
         && !peer.display_cache.has_repair_due_rows(now_ms)
         && !header_exempt
+        && !end_leaves_a_held_run(peer, current_row_hashes, now_ms)
     {
         return;
     }
@@ -5525,18 +5526,18 @@ pub(crate) fn send_peer_datagram_delta_with_worker<const ROW_STORAGE: usize>(
     // and a free output run with nothing banked, is admitted without a grant
     // and stamped with the newest consumed serial.
     let generation = peer.generation;
-    let free = peer
-        .display_credit
-        .run_is_free(now_ms, peer.adaptive.presentation_period_ms);
+    let period_ms = peer.adaptive.presentation_period_ms;
+    let free = peer.display_credit.run_is_free(now_ms, period_ms);
     let admission = peer.display_credit.admission(
         generation,
         urgent_feedback || selected_rows.is_empty(),
         free,
+        now_ms >= peer.display_credit.state_due_ms(period_ms),
         peer.presentation_end_owed,
     );
     let causal_cursor_row = causal_input_advanced.then_some(head.cursor_row).flatten();
     match admission {
-        DisplayAdmission::State | DisplayAdmission::Exempt => {}
+        DisplayAdmission::State | DisplayAdmission::Free | DisplayAdmission::Exempt => {}
         DisplayAdmission::Continuation { state_first_seq } => {
             retain_rows_unsent_in_state(
                 selected_rows,
@@ -5602,17 +5603,23 @@ pub(crate) fn send_peer_datagram_delta_with_worker<const ROW_STORAGE: usize>(
     // header-only update, which is grant-exempt: it recovers by its own
     // re-send deadline (`header_only_unconfirmed`), not by row repair, so it
     // must never be the state a grant was spent on.
-    let new_state = admission == DisplayAdmission::State && !buffers.rows.is_empty();
-    let admission = if admission == DisplayAdmission::State && !new_state {
-        DisplayAdmission::Exempt
-    } else {
-        admission
+    let admission = match admission {
+        DisplayAdmission::State | DisplayAdmission::Free if buffers.rows.is_empty() => {
+            DisplayAdmission::Exempt
+        }
+        admission => admission,
     };
-    let demand = if new_state {
+    if matches!(admission, DisplayAdmission::State | DisplayAdmission::Free) {
         peer.display_credit
-            .admit_state(generation, peer.next_datagram_seq, !free)
+            .note_state(now_ms, peer.next_datagram_seq);
+    }
+    // Read again: the state an earlier period held back is owed no longer.
+    let paced = !peer.display_credit.run_is_free(now_ms, period_ms);
+    let demand = if admission == DisplayAdmission::State {
+        peer.display_credit
+            .admit_state(generation, peer.next_datagram_seq, paced)
     } else {
-        peer.display_credit.exempt_stamp(generation, !free)
+        peer.display_credit.exempt_stamp(generation, paced)
     };
     peer.display_credit.set_current(demand);
     peer.display_credit.note_state_seq(peer.next_datagram_seq);
@@ -5700,9 +5707,7 @@ pub(crate) fn send_peer_datagram_delta_with_worker<const ROW_STORAGE: usize>(
             // reselect these rows on the next flush.
             Err(refused) => {
                 prepare_worker.recycle(refused.into_inner().buffers);
-                if new_state {
-                    peer.display_credit.refund(generation, demand);
-                }
+                peer.display_credit.refund(generation, admission, demand);
                 peer.needs_full_diff = true;
                 note_zero_progress_admission(peer, now_ms, header_signal);
                 return;
@@ -5816,9 +5821,7 @@ pub(crate) fn send_peer_datagram_delta_with_worker<const ROW_STORAGE: usize>(
         }
         finish_peer_display_flush(peer, summary, burst_outcome.all_sent, true, now_ms);
     } else {
-        if new_state {
-            peer.display_credit.refund(generation, demand);
-        }
+        peer.display_credit.refund(generation, admission, demand);
         finish_peer_display_flush(peer, summary, true, false, now_ms);
     }
     prepare_worker.recycle(buffers);
@@ -5835,11 +5838,14 @@ fn note_demand_outcome(
     outcome: &DisplayBurstOutcome,
 ) {
     if !outcome.original_admitted {
-        if admission == DisplayAdmission::State {
-            peer.display_credit.refund(generation, stamp);
-        }
+        peer.display_credit.refund(generation, admission, stamp);
         return;
     }
+    #[cfg(test)]
+    crate::display::sim::small_updates::note_admitted(
+        admission,
+        peer.display_credit.newest_state_paced,
+    );
     let end_owed = peer.presentation_end_owed;
     peer.display_credit
         .note_open_state(generation, admission, !outcome.all_sent, end_owed);
@@ -6087,10 +6093,9 @@ pub(crate) async fn finish_display_prepare(
         || peer.needs_snapshot
         || !peer.is_e2e_ready()
     {
-        if let Some(prepared) = prepared
-            && prepared.admission == DisplayAdmission::State
-        {
-            peer.display_credit.refund(generation, prepared.stamp);
+        if let Some(prepared) = prepared {
+            peer.display_credit
+                .refund(generation, prepared.admission, prepared.stamp);
         }
         if !peer.needs_snapshot {
             peer.needs_full_diff = true;
@@ -6148,10 +6153,9 @@ pub(crate) async fn finish_display_prepare(
         sent_at = perf_timing.map(|_| Instant::now());
         finish_peer_display_flush(peer, summary, burst_outcome.all_sent, true, now_ms);
     } else {
-        if let Some(prepared) = prepared
-            && prepared.admission == DisplayAdmission::State
-        {
-            peer.display_credit.refund(generation, prepared.stamp);
+        if let Some(prepared) = prepared {
+            peer.display_credit
+                .refund(generation, prepared.admission, prepared.stamp);
         }
         finish_peer_display_flush(peer, summary, true, false, now_ms);
     }
@@ -8047,7 +8051,7 @@ fn peer_next_flush_delay_ms(
     } else {
         0
     };
-    if !peer.needs_snapshot && peer_waits_on_grant(peer, now_ms) {
+    if !peer.needs_snapshot && peer_waits_for_admission(peer, now_ms) {
         // Waiting on the browser's next display grant, which is itself the
         // wakeup for new screen states. Only grant-exempt work wakes the owner:
         // input-caused urgent feedback, a header change the paid state will
@@ -8081,8 +8085,27 @@ fn peer_next_flush_delay_ms(
         if peer.display_cache.has_repair_due_rows(now_ms) {
             return Some(admission_retry_delay_ms(peer, now_ms, header_signal, false));
         }
-        return next_resend_due_ms(peer, now_ms)
-            .map(|due_ms| (due_ms - now_ms).max(0.0).ceil() as u64);
+        if end_leaves_a_held_run(peer, current_row_hashes, now_ms) {
+            return Some(admission_retry_delay_ms(peer, now_ms, header_signal, false));
+        }
+        // A state held only until the newest has had its presentation period.
+        let state_due_ms = peer
+            .display_credit
+            .held_state_due_ms(now_ms, peer.adaptive.presentation_period_ms)
+            .filter(|_| {
+                peer_has_unsent_display(
+                    peer,
+                    terminal_damage.any,
+                    header_signal,
+                    current_row_hashes,
+                    now_ms,
+                )
+            });
+        return match (next_resend_due_ms(peer, now_ms), state_due_ms) {
+            (Some(resend), Some(state)) => Some(resend.min(state)),
+            (resend, state) => resend.or(state),
+        }
+        .map(|due_ms| (due_ms - now_ms).max(0.0).ceil() as u64);
     }
     if peer_has_display_emit_reason(
         peer,
@@ -8170,15 +8193,37 @@ fn peer_display_ready(peer: &PeerDisplayState) -> bool {
 /// the end-of-burst fence — no longer exist. Asking the cache directly keeps
 /// the invariant that a row past its re-send deadline, or one the terminal
 /// has moved past, is always reachable with no event required from anyone.
-/// Only grant-exempt work can leave this peer until its browser's next grant.
+/// Only grant-exempt work can leave this peer until its browser's next grant,
+/// or, in a free run, until the period of its newest state is over.
 #[inline]
-fn peer_waits_on_grant(peer: &PeerDisplayState, now_ms: f64) -> bool {
+fn peer_waits_for_admission(peer: &PeerDisplayState, now_ms: f64) -> bool {
     let credit = &peer.display_credit;
+    let period_ms = peer.adaptive.presentation_period_ms;
     credit.is_blocked(
         peer.generation,
-        credit.run_is_free(now_ms, peer.adaptive.presentation_period_ms),
+        credit.run_is_free(now_ms, period_ms),
+        now_ms >= credit.state_due_ms(period_ms),
         peer.presentation_end_owed,
     )
+}
+
+/// Whether an owed END may leave now a peer that holds its next state for a
+/// period: with no row waiting the END is the whole update, and nothing the
+/// browser will ask for brings it.
+#[inline]
+fn end_leaves_a_held_run(
+    peer: &PeerDisplayState,
+    current_row_hashes: &[u64],
+    now_ms: f64,
+) -> bool {
+    peer.presentation_end_owed
+        && peer
+            .display_credit
+            .held_state_due_ms(now_ms, peer.adaptive.presentation_period_ms)
+            .is_some()
+        && !peer
+            .display_cache
+            .has_selectable_rows(current_row_hashes, now_ms)
 }
 
 /// Whether a header change may leave a peer that waits on its browser's grant
@@ -8214,7 +8259,16 @@ fn header_change_is_grant_exempt(
 pub(crate) fn note_display_output(peers: &mut PeerMap, now_ms: f64) {
     for peer in peers.values_mut() {
         let period_ms = peer.adaptive.presentation_period_ms;
-        peer.display_credit.note_output(now_ms, period_ms);
+        let round_trip_ms = peer
+            .paths
+            .get(peer.primary_path(now_ms))
+            .network_rtt_ewma_ms;
+        peer.display_credit.note_output(
+            now_ms,
+            period_ms,
+            opening_states(round_trip_ms, period_ms),
+            peer.latest_input_seq,
+        );
         peer.echo_horizon = peer.keystroke_next_queued_seq.wrapping_sub(1);
     }
 }
@@ -8264,7 +8318,7 @@ fn peer_has_display_emit_reason(
     current_row_hashes: &[u64],
     now_ms: f64,
 ) -> bool {
-    if !peer.needs_snapshot && peer_waits_on_grant(peer, now_ms) {
+    if !peer.needs_snapshot && peer_waits_for_admission(peer, now_ms) {
         // Grant-exempt work only (see `peer_next_flush_delay_ms`). Fresh
         // terminal damage, input to answer, an owed END and a header change the
         // paid state will not carry earn the flush a look, because only its
@@ -8279,6 +8333,23 @@ fn peer_has_display_emit_reason(
                 && header_change_is_grant_exempt(peer, header_signal, current_row_hashes, now_ms))
             || peer.display_cache.has_repair_due_rows(now_ms);
     }
+    peer_has_unsent_display(
+        peer,
+        terminal_dirty,
+        header_signal,
+        current_row_hashes,
+        now_ms,
+    )
+}
+
+/// Whether this peer has display work to send once nothing holds it back.
+fn peer_has_unsent_display(
+    peer: &PeerDisplayState,
+    terminal_dirty: bool,
+    header_signal: u128,
+    current_row_hashes: &[u64],
+    now_ms: f64,
+) -> bool {
     terminal_dirty
         || peer.needs_snapshot
         || peer.needs_full_diff

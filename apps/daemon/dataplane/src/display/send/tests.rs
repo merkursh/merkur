@@ -8664,7 +8664,7 @@ fn the_send_instant_settles_whether_a_newer_state_awaits_a_grant() {
     // old flag byte and is rebuilt by the send loop over the new one.
     let (mut peer, mut prepared) = awaiting_burst_for_test();
     let generation = peer.generation;
-    assert!(peer.display_credit.observe_grant(generation, 2, true));
+    assert!(peer.display_credit.observe_grant(generation, 2, true, true));
     admit(&mut peer, &mut prepared, &mut pool);
     assert!(
         prepared

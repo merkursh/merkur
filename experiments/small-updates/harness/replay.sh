@@ -9,6 +9,8 @@
 #   SMALL_HZ          the browser's refresh rate, at which it asks for states; unset, it takes
 #                     every state the daemon can make, which no browser does (floods!)
 #   SMALL_TURN_MS     how long a daemon turn takes; unset, every PTY write is a turn of its own
+#   SMALL_MEASURED    set, the daemon knows the path's true round trip and refresh rate, as a
+#                     session does; unset, it believes 20 ms and 60 Hz
 # Build the binary with `cargo test --release --locked -p merkur-dataplane --lib --no-run`.
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)

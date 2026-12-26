@@ -52,7 +52,7 @@ workspace layout lists each package.
 6. **Type and see.** The client sends input records; the daemon encodes them for the
    terminal. The dataplane encodes screen changes as row-level display frames, tracks
    which rows the client has acknowledged, repairs loss with selective retransmission and
-   forward error correction, and never coalesces against a clock. The browser presents through
+   forward error correction, and sends a long burst no faster than the client presents it. The browser presents through
    WebGPU; the terminal client composes the presented cells through the host terminal's ANSI
    and Kitty graphics protocols. Display grants follow the host's presentation signal.
 7. **Feel local.** With shell integration installed, the daemon grants speculative echo at
