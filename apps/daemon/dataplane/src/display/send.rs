@@ -1652,6 +1652,15 @@ fn emit_fitted_batches(
         }
     }
     if wire_bytes <= wire_cap || rows.len() == 1 {
+        #[cfg(test)]
+        if outcome.used
+            && let Some(trainer) = super::compressor::MZ_TRAINER
+                .lock()
+                .expect("trainer")
+                .as_mut()
+        {
+            trainer.add_trace(compressor.trace());
+        }
         let trace = match mz.as_deref_mut() {
             Some(peer) if outcome.used => {
                 let mut trace = peer.state.take_trace_buffer(compressor.trace().len());

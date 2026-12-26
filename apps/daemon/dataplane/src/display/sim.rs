@@ -4014,7 +4014,7 @@ mod tests {
 #[cfg(test)]
 mod mz_census {
     use super::*;
-    use crate::display::compressor::{MZ_DISABLED_FOR_CENSUS, MZ_TRAINER};
+    use crate::display::compressor::MZ_DISABLED_FOR_CENSUS;
     use crate::display::viewer::SimViewers;
     use std::sync::atomic::Ordering::Relaxed;
 
@@ -4359,26 +4359,6 @@ mod mz_census {
             totals.iter().map(|total| total.preparations).sum::<usize>());
         assert_eq!(totals[1].diverged_rows, 0, "a browser grid diverged under MZ");
         assert_eq!(totals[0].diverged_rows, 0, "a browser grid diverged without MZ");
-    }
-
-    /// Regenerate `packages/merkur-codec/src/mz/model_data.rs` from every
-    /// frame the daemon codes while replaying the recordings, within
-    /// `MERKUR_MZ_TABLE_KIB` (256 by default) of decode tables.
-    #[tokio::test(flavor = "current_thread")]
-    #[ignore = "writes the MZ model from MERKUR_DISPLAY_RECORDINGS"]
-    async fn mz_train_model() {
-        *MZ_TRAINER.lock().expect("trainer") = Some(Default::default());
-        for recording in recordings() {
-            replay(&recording, true, 0).await;
-        }
-        let trainer = MZ_TRAINER.lock().expect("trainer").take().expect("trainer");
-        let kib: usize = std::env::var("MERKUR_MZ_TABLE_KIB").map_or(256, |v| v.parse().expect("KiB"));
-        let data = trainer.model_data(kib * 1024);
-        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../packages/merkur-codec/src/mz/model_data.rs");
-        std::fs::write(&path, merkur_codec::mz::train::MzTrainer::model_source(&data))
-            .expect("write the model");
-        println!("wrote {} bytes of model data to {path:?}", data.len());
     }
 }
 

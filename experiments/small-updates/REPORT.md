@@ -358,7 +358,7 @@ The session and rebind theories were not proved again. Their files changed, but 
 
 - Phase 1's padding hid one plain typed character. The reviews showed that it did not hide several at once, a styled one, or one beside a screen check. Now characters go as plain bits and the datagram is padded to the worst case.
 - **A typed space** was the hard one, and gave away where words end. It changes no cell, so it left as a frame without rows, today as well as in my design. Padding that frame to a fixed length hid it only when keys were far apart. Now it is sent as a letter is sent, whether or not the daemon can tell that it answers a key. My first rule asked that. The last review found two everyday orders where the answer is wrong: an echo slower than the next key, and an echo that overtakes the count of its own key. A test types the same line with letters and with spaces through the real send path, on four links, in eleven rhythms that include those two orders, and at the edge of the screen. With the first rule put back, 16 of its lines differ. Every datagram leaves at the same time, and wherever each key is acknowledged before the next it has the same length.
-- One leak is left there. When keys come faster than acknowledgements, and for the first key of a new line, the row goes whole and compressed. Its length depends on its text, and in the test a space changed it by up to 5 bytes. Any compressed row has this, today's included. Hiding it would mean padding every such row.
+- One leak is left there. When keys come faster than acknowledgements, and for the first key of a new line, the row goes whole and compressed. Its length depends on its text, and in the test a space changed it by up to 5 bytes. On longer lines it can be up to 16 (section 11). Any compressed row has this, today's included. Hiding it would mean padding every such row.
 - In a real session every ASCII character, a space over a blank cell included, is 24 bytes. The first Cyrillic, accented or euro character after ASCII is 25 and a wide one 28. Measured with padding off and on, before spaces were sent as rows, padding adds 0 to 7% to all downstream bytes, 13% on the spinner, and up to 2% upstream. Sending spaces as rows adds nothing at the median, at most 3.8% without loss and 7.5% with it, on nvim at 200x60. Every number above includes both.
 - An observer can still see a run of equal characters written at once, whether anything was echoed (as today, as an extra datagram), and the length of a compressed frame, which a frame uses when that is smaller.
 - An input run's length says how many records it holds and how long they are, never what they say.
@@ -379,7 +379,7 @@ The session and rebind theories were not proved again. Their files changed, but 
 - *Recordings:* all requested programs, both sizes, with keys; Mosh received the keys through mosh-client, half a round trip early so that they arrive at their recorded times. The two btop recordings are measured but **not published**, because btop draws the machine it runs on.
 - *Mosh:* loss was applied downstream only. The full-screen gradient at 200x60 ran 30 to 67 ms late in all its runs and at 120x40 15 to 24 ms late; I kept both rather than discard them. No light run was more than 8 ms late. Mosh was run once, in phase 1; both phases are compared with those runs.
 - *Merkur:* a relay path only, no loss of what the browser sends, no prediction, and display credit never short.
-- *Training:* the MZ model was not retrained. The header and upstream tables were trained on `training/`, 18 separate recordings.
+- *Training:* sections 1 to 10 use the MZ model as it was; section 11 retrains it. The header and upstream tables were trained on `training/`, 18 separate recordings.
 - *The earlier arms* are rebuilt from their commits; the branch tip has only the final design.
 - *Branch:* `claude/small-updates-experiment` on origin holds another run of this same experiment, with its own report and different code. I did not push over it. This work is on `claude/small-updates-experiment-2`.
 - *Hooks:* installed, none bypassed. The security-review skill could not run (`fatal: ambiguous argument 'origin/HEAD...'`), so the review notes on my commits are my own.
@@ -394,3 +394,88 @@ The session and rebind theories were not proved again. Their files changed, but 
 4. **Then stop on bytes.** Half of what is left is tags. Two things would still matter, and both are your decisions: the parity datagram per small update, which is what loses to Mosh on lossy links, and the heartbeat period, which is what loses on an idle prompt.
 
 `results/TABLES.md` has every table per recording, loss rate and arm. `results/` has one line per run.
+
+## 11. The MZ model, retrained on more kinds of programs
+
+**Keep it, once one test is decided. Compressed display bytes fall 7% on programs the model never saw and 7% on the measuring set, and btop falls 15% at 120x40 and 11% at 200x60. Of 14 recordings, only btop at 200x60 still costs more than Mosh per screen, 1.11 times (before: 1.23). With FEC it is 1.43 times (before: 1.50), and the flood at 200x60 is 1.46. The committed test `a_typed_space_sends_what_a_letter_sends` now fails; see "What got worse".**
+
+Every figure here is a measurement in the simulator, against commit `dccddd93`, unless it says *estimate*.
+
+### Where btop's bytes went
+
+At 200x60, 10,489 bytes of compressed rows: colours 4,107, glyphs 3,979, item tags 625, copies 534, run lengths 491, row heads 461, literal-or-copy choices 292. Cells sent again although unchanged are about 6%. So it was partly the prior and partly the contexts:
+
+- Eight recent colours were too few for a gradient. Now fourteen.
+- A run's length was coded alike for a border, a fill and a space. Now by the class of the character, blanks apart.
+- A row's first column and its cell count were coded without knowing whether rows begin at column 0. Now by that.
+
+### Training
+
+What the shipped model was trained on is not in this repository, so it could not be repeated. The trainer moves the shipped model instead: each old table counts as 64 symbols, no context is dropped, and one recording counts for at most 30,000 symbols.
+
+- *Training set:* 60 recordings, of which 54 are in `training/`. The other six are btop and htop. They show the machine they ran on, so they are not here, **and the exact model cannot be made again from this repository alone.** The model holds symbol frequencies, no text.
+- *Order of work:* the model was trained before the encoder stopped walking a frame twice. That change alters which copies some frames take, so the committed trainer, run from the same starting model on the same 60 recordings, now gives a slightly different one. That second model was not measured. All figures below are the committed model with the committed encoder.
+- *Choosing:* contexts, weights and the cap were chosen on the held-out set: calcurse, lynx, micro, nano, ranger, rich, visidata and a tools session in `heldout/`, and top and glances, which are not here. The measuring set was not used to choose.
+
+### Bytes
+
+60 Hz, 74 ms round trip, no loss. "Compressed" is the display payload; "all" is every byte down.
+
+| set | recordings | compressed | all | least gain |
+|---|--:|--:|--:|---|
+| held-out | 20 | -7.2% | -3.9% | micro 200x60, -2.4% |
+| measuring | 30 | -7.3% | -3.2% | spinner 200x60, +0.2% (5 bytes) |
+| two longer btop recordings, held out | 2 | -9.4% | -7.1% | 200x60, -7.8% |
+
+At 50 and 110 ms, held-out -7.0% and measuring -7.8%. At 3% loss, three seeds, -7.1% and -7.2%. Percentages are geometric means over recordings.
+
+Screen for screen, payload bytes per screen, and against Mosh:
+
+| recording | before | after | Merkur/Mosh | with FEC |
+|---|--:|--:|--:|--:|
+| btop 120x40 | 326 | 279 | 0.88 -> 0.75 | 1.00 -> 0.91 |
+| btop 200x60 | 614 | 552 | 1.23 -> 1.11 | 1.50 -> 1.43 |
+| bat 120x40 | 725 | 656 | 0.71 | 0.76 |
+| bat 200x60 | 965 | 875 | 0.69 | 0.92 |
+| flood 120x40 | 1,224 | 1,201 | 0.91 | 0.93 |
+| flood 200x60 | 1,901 | 1,816 | 0.97 | 1.46 |
+| git log 120x40 | 311 | 273 | 0.74 | 0.76 |
+| git log 200x60 | 449 | 407 | 0.89 | 0.96 |
+| gradient 120x40 | 5,629 | 5,403 | 0.58 | 0.71 |
+| gradient 200x60 | 12,994 | 12,684 | 0.59 | 0.75 |
+| bash typing 120x40 | 40 | 39 | 0.46 | 0.46 |
+| spinner 120x40 | 37 | 37 | 0.38 | 0.38 |
+| nvim insert 120x40 | 124 | 126 | 0.89 | 0.98 |
+| vim motions 120x40 | 95 | 96 | 0.70 | 0.79 |
+
+One value in the last two columns is the value after. Mosh was not run on the held-out set.
+
+### Correctness, latency and cost
+
+- No run diverged, refused a frame or left an update unshown, in all 438 runs of each model.
+- Without loss, mean, p50 and p95 latency are identical in every run. With 3% loss, 60 seeds each on eight recordings, no mean differs beyond its noise (largest, btop 120x40: -0.27 +- 0.52 ms).
+- Codec CPU, both models in one process on the same rows, one core, median of 61 paired rounds, mean over recordings. Without an epoch: encode -1.2%, decode -1.9%. With one: encode -1.4%, decode -2.9%. The worst recording encodes 6.5% slower (tui-input 200x60, 0.4 microseconds a frame). A run of 41 rounds just before gave encode +0.8% and decode -2.9% with an epoch, and +11.0% for its worst recording, so read encode as unchanged. To pay for the new contexts, a frame that goes out from the static model is no longer walked twice, and the decoder's colour list got cheaper.
+- Size: tables 76,076 -> 77,219 bytes. The browser's terminal module, from the release build: 686,871 -> 686,522 bytes, gzipped 300,665 -> 301,503.
+
+### What got worse
+
+- **The length test for a typed space fails**, on 4 of its lines: at 40 columns and 240 ms, two datagrams differ by 8 bytes where it allows 5. The cause is older than this model. After 32 acknowledged compressed frames the daemon declares an epoch, 14 bytes on every compressed frame until it is acknowledged, so a short row goes out uncompressed instead. One character can decide whether an earlier row was compressed, and so move the declaration by a datagram. The test types 26 keys, and the shipped model compresses fewer short rows and does not reach 32 by then. On random lines at 40 columns, in the two rhythms where keys outrun acknowledgements, 60 lines each:
+
+  | keys | shipped: lines over 5 bytes | largest | retrained: lines over 5 bytes | largest |
+  |--:|--:|--:|--:|--:|
+  | 26 | 0 of 120 | 4 | 7 of 120 | 10 |
+  | 60 | 8 of 120 | 16 | 8 of 120 | 13 |
+  | 100 | 19 of 120 | 16 | 12 of 120 | 13 |
+
+  Two different letters differ nearly as often as a space and a letter. At 120 columns none was over 5 with either model, and wherever each key was acknowledged before the next, none was over 5 either. The test is left as it was. Making the declaration not depend on text belongs to the send path, and was not tried.
+- nvim insert and vim motions grow 1.3% and 1.8% per screen when screens are far apart. Their compressed frames are 11 to 12% smaller, but the planner cut one repaint into five datagrams instead of two. Over the whole recordings at 20 ms this is +7% and +10%, at 50 ms about +2%, at 110 ms a gain.
+
+### Not done
+
+- **A palette in the epoch.** 94 to 96% of the 24-bit colours btop sends in full were sent in an earlier frame. *Estimate:* 2 to 4% off btop, at most 0.4% elsewhere. Not built.
+- `merkur_codec::VERSION` is unchanged, although the model and contexts change the wire. It must be raised when this ships.
+- Not run: `test:e2e:transport`, and the full `bazel test //...`, whose browser and Redis tests need downloads this machine's network refuses. No live session, real browser or phone has run this.
+
+Tests: `bazel test //:protocol //:rust_lint //packages/merkur-codec/... //packages/display-fixture/...` ran 481 targets, and 475 pass. The other six (the dataplane, two of the edge, traversal, the native client and the edge network control) fail on the unchanged code here as well; the logs show a missing IPv6 loopback. Test by test, the typed-space test is the only one that fails now and did not before. The web test that reads the regenerated grids passes.
+
+Runs are in `results/model/replays.jsonl`, one line each. The recordings' made-up home is `/tmp/rec/<name>/home/demo`.

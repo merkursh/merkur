@@ -836,6 +836,42 @@ async fn small_updates_train_link() {
     }
 }
 
+/// Move the MZ model toward the training recordings: rewrite
+/// `packages/merkur-codec/src/mz/model_data.rs` from the compiled-in model and every frame
+/// the daemon sends while replaying them to a 60 Hz browser at 74 ms.
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "writes the MZ model from the recordings SMALL_DIR names"]
+async fn mz_train_model() {
+    use crate::display::compressor::MZ_TRAINER;
+    *MZ_TRAINER.lock().expect("trainer") = Some(Default::default());
+    let link = Link {
+        one_way_ms: 37.0,
+        loss_pct: 0,
+        seed: 1,
+        damage_every_ms: None,
+        refresh_hz: Some(60.0),
+    };
+    for session in sessions() {
+        replay(&session, &link).await;
+        MZ_TRAINER
+            .lock()
+            .expect("trainer")
+            .as_mut()
+            .expect("trainer")
+            .end_recording();
+    }
+    let trainer = MZ_TRAINER.lock().expect("trainer").take().expect("trainer");
+    let data = trainer.model_data();
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../packages/merkur-codec/src/mz/model_data.rs");
+    std::fs::write(
+        &path,
+        merkur_codec::mz::train::MzTrainer::model_source(&data),
+    )
+    .expect("write the model");
+    println!("wrote {} bytes of model data to {path:?}", data.len());
+}
+
 /// Damage a row of the viewer every 1.7 s and report how long each took to be named and to be
 /// right again: a line of JSON per recording and loss rate.
 #[tokio::test(flavor = "current_thread")]

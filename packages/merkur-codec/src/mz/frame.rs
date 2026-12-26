@@ -48,9 +48,9 @@ const SRC_HISTORY: u8 = 1;
 /// frame's, named by its sequence: a snapshot's own sequence is 0.
 const SRC_PREVIOUS: u8 = 2;
 /// A colour's recency hit is its position; these are its misses.
-const COLOR_RECENT: usize = 8;
-const COLOR_MISS_PALETTE: u8 = 8;
-const COLOR_MISS_RGB: u8 = 9;
+const COLOR_RECENT: usize = 14;
+const COLOR_MISS_PALETTE: u8 = 14;
+const COLOR_MISS_RGB: u8 = 15;
 /// Recent character blocks a new block is coded against; 15 is a miss.
 const BLOCKS_RECENT: usize = 15;
 const BLOCK_MISS: u8 = 15;
@@ -310,11 +310,6 @@ struct Slot {
     prev_symbol: u8,
 }
 
-#[expect(
-    clippy::indexing_slicing,
-    reason = "`len` never exceeds `COLOR_RECENT`, the array's length, and a promoted \
-              colour's position is below it"
-)]
 impl Slot {
     const fn new() -> Self {
         Self {
@@ -325,13 +320,23 @@ impl Slot {
         }
     }
 
+    /// Compares every colour at once: a search that stops at a hit costs a miss, which
+    /// gradients are made of, fourteen branches.
     #[inline]
     fn position(&self, color: Color) -> Option<usize> {
-        self.recent[..usize::from(self.len)].iter().position(|&c| c == color)
+        let mut hits = 0u32;
+        for (at, &held) in self.recent.iter().enumerate() {
+            hits |= u32::from(held == color) << at;
+        }
+        hits &= (1 << self.len) - 1;
+        (hits != 0).then(|| hits.trailing_zeros() as usize)
     }
 
     #[inline]
     fn promote(&mut self, color: Color, at: Option<usize>) {
+        if at == Some(0) {
+            return;
+        }
         let end = at.unwrap_or_else(|| {
             if usize::from(self.len) < COLOR_RECENT {
                 self.len += 1;
@@ -360,10 +365,19 @@ impl Displacement {
     const NONE: Self = Self { kind: 0, back: 0, row_offset: 0, item_offset: 0 };
 }
 
+/// No entry yet.
+const LEFT_NONE: u32 = 0;
+/// The entry began at column 0.
+const LEFT_ZERO: u32 = 1;
+/// The entry began further in.
+const LEFT_INSIDE: u32 = 2;
+
 /// Contexts carried through a frame.
 #[derive(Clone, Copy)]
 struct Walk {
     prev_row: u16,
+    /// Where the entry before began: [`LEFT_NONE`], [`LEFT_ZERO`] or [`LEFT_INSIDE`].
+    prev_left: u32,
     prev_mode: u32,
     prev_tag: u32,
     prev_cp: u32,
@@ -380,6 +394,7 @@ impl Walk {
     fn new() -> Self {
         Self {
             prev_row: u16::MAX,
+            prev_left: LEFT_NONE,
             prev_mode: 2,
             prev_tag: 0x100,
             prev_cp: u32::from(b' '),
@@ -587,17 +602,19 @@ fn item<I: Io>(io: &mut I, walk: &mut Walk, mode: u8, cur: &mut Cursor<'_>, out:
         encode_varint_u32(out, cp);
     }
     // Move the block to the front of the recent blocks.
-    let end = walk.blocks[..usize::from(walk.blocks_len)]
-        .iter()
-        .position(|&b| b == block)
-        .unwrap_or_else(|| {
-            if usize::from(walk.blocks_len) < BLOCKS_RECENT {
-                walk.blocks_len += 1;
-            }
-            usize::from(walk.blocks_len) - 1
-        });
-    walk.blocks.copy_within(0..end, 1);
-    walk.blocks[0] = block;
+    if block != walk.blocks[0] {
+        let end = walk.blocks[..usize::from(walk.blocks_len)]
+            .iter()
+            .position(|&b| b == block)
+            .unwrap_or_else(|| {
+                if usize::from(walk.blocks_len) < BLOCKS_RECENT {
+                    walk.blocks_len += 1;
+                }
+                usize::from(walk.blocks_len) - 1
+            });
+        walk.blocks.copy_within(0..end, 1);
+        walk.blocks[0] = block;
+    }
     walk.prev_same = u32::from(same);
     walk.prev_cp = cp;
     // Colours.
@@ -615,7 +632,7 @@ fn item<I: Io>(io: &mut I, walk: &mut Walk, mode: u8, cur: &mut Cursor<'_>, out:
     } else {
         0
     };
-    let run = varint(io, F_RUN, 0, run)?;
+    let run = varint(io, F_RUN, run_aux(cp), run)?;
     if !I::ENCODE {
         encode_varint_u32(out, run);
     }
@@ -623,6 +640,32 @@ fn item<I: Io>(io: &mut I, walk: &mut Walk, mode: u8, cur: &mut Cursor<'_>, out:
         Ok(run) if run != 0 && usize::from(run) <= MAX_TERMINAL_COLUMNS => Ok(run),
         _ => Err(MzError::Corrupt),
     }
+}
+
+/// A run's context by the character it repeats, clear of the varint's three index bits:
+/// its block's class, and blanks apart.
+#[inline]
+fn run_aux(cp: u32) -> u32 {
+    block_class(cp >> 7) << 3 | u32::from(cp == u32::from(b' ')) << 5
+}
+
+/// An entry's left field and cell-count field. Programs that redraw whole rows and programs
+/// that touch cells inside them differ in both, so the left field is coded by where the entry
+/// before began, and the count by whether this one begins at column 0. A high byte's contexts
+/// are even; a low byte's are odd and hold its high byte.
+#[inline]
+fn row_span<I: Io>(io: &mut I, walk: &mut Walk, left: u16, count: u16) -> (u16, u16) {
+    let low_aux = |high: u8, split: bool| 1 | u32::from(high) << 1 | u32::from(split) << 9;
+    let [high, low] = left.to_be_bytes();
+    let high = io.byte(key(F_LEFT, walk.prev_left << 1), high);
+    let low = io.byte(key(F_LEFT, low_aux(high, walk.prev_left == LEFT_ZERO)), low);
+    let left = u16::from_be_bytes([high, low]);
+    let at_zero = left & !(ROW_FLAG_LINKS | ROW_FLAG_GRAPHICS) == 0;
+    walk.prev_left = if at_zero { LEFT_ZERO } else { LEFT_INSIDE };
+    let [high, low] = count.to_be_bytes();
+    let high = io.byte(key(F_COUNT, u32::from(at_zero) << 9), high);
+    let low = io.byte(key(F_COUNT, low_aux(high, at_zero)), low);
+    (left, u16::from_be_bytes([high, low]))
 }
 
 #[inline]
@@ -808,8 +851,6 @@ impl FrameRows {
 // Field order preserves vector-load alignment when the frame metadata shrinks.
 #[repr(C)]
 pub struct MzEncoder {
-    /// The epoch declaration the next payloads carry.
-    declaration: Option<MzEpochDeclaration>,
     tables: Tables,
     coded: Vec<u32>,
     scratch: Vec<u8>,
@@ -820,12 +861,12 @@ pub struct MzEncoder {
     links: Vec<(u32, u16, u32)>,
     /// The chosen encoding's symbol trace, for the session fold.
     trace: Vec<u32>,
-    trial: Vec<u8>,
-    trial_trace: Vec<u32>,
+    /// The trace's symbols as the static model codes them, when an epoch coded the frame.
+    static_coded: Vec<u32>,
     /// Per-entry prices for the selected encoding.
     row_costs: Vec<MzRowCost>,
-    /// Per-entry prices retained while comparing a trial encoding.
-    trial_row_costs: Vec<MzRowCost>,
+    /// Where each entry's symbols end in the coded ranges.
+    row_ends: Vec<usize>,
     /// The frame's item pairs by pair hash: the newest link of each hash's
     /// chain in `links`, plus one.
     pairs: std::collections::HashMap<u64, u32, BuildPair>,
@@ -898,10 +939,9 @@ impl MzEncoder {
 
     /// Parse pre-encoded `rows`, `row_count` row-layout entries, into `out` (appended):
     /// the prior byte, any declaration, then the stream. With `session`, the
-    /// frame is coded against the session epoch, and against the static model
-    /// too when its trace prices smaller there, the smaller kept. Copies come
-    /// from the frame itself and from `history`. `None` when the rows do not
-    /// parse.
+    /// frame is walked against the session epoch, and its symbols are coded
+    /// from the static model where they price smaller there. Copies come from
+    /// the frame itself and from `history`. `None` when the rows do not parse.
     pub fn encode_rows(
         &mut self,
         rows: &[u8],
@@ -923,58 +963,34 @@ impl MzEncoder {
         declaration: Option<&MzEpochDeclaration>,
         out: &mut Vec<u8>,
     ) -> Option<MzEncoded> {
-        self.declaration = declaration.copied();
         let model = static_model();
         let Some((epoch, session)) = session else {
-            let (rows_len, history_copies, _) =
-                self.encode_with::<PREPARED, _>(rows, row_count, history, model, 0, out)?;
-            return Some(MzEncoded {
-                rows_len,
-                prior: 0,
-                history_copies,
-            });
+            let (history_copies, _) =
+                self.walk::<PREPARED, _>(rows, row_count, history, model)?;
+            open_payload(0, declaration, out);
+            nibble::encode(&self.coded, stream_ways(rows.len()), &mut self.scratch, out);
+            return Some(MzEncoded { rows_len: rows.len(), prior: 0, history_copies });
         };
-        // Coded against the session epoch, then priced from the static model
-        // by its trace alone; recoded against the static model only when that
-        // prices smaller, and the smaller payload kept.
-        let base = out.len();
+        // Walked against the session epoch, then priced from the static model by its trace, which
+        // records the ranges those symbols have there: the smaller goes out, walked and coded once.
         let layered = Layered { session, base: model };
-        let (rows_len, history_copies, session_bits) =
-            self.encode_with::<PREPARED, _>(rows, row_count, history, &layered, epoch, out)?;
-        let encoded = MzEncoded {
-            rows_len,
-            prior: epoch,
-            history_copies,
-        };
-        if nibble::price(model, &mut self.tables, &self.trace) >= session_bits {
-            return Some(encoded);
-        }
-        let mut trial = std::mem::take(&mut self.trial);
-        trial.clear();
-        let session_trace =
-            std::mem::replace(&mut self.trace, std::mem::take(&mut self.trial_trace));
-        let session_rows = std::mem::replace(
-            &mut self.row_costs,
-            std::mem::take(&mut self.trial_row_costs),
-        );
-        let result =
-            self.encode_with::<PREPARED, _>(rows, row_count, history, model, 0, &mut trial);
-        let chosen = match result {
-            Some((_, copies, _)) if trial.len() < out.len() - base => {
-                out.truncate(base);
-                out.extend_from_slice(&trial);
-                self.trial_trace = session_trace;
-                self.trial_row_costs = session_rows;
-                MzEncoded { rows_len, prior: 0, history_copies: copies }
+        let (history_copies, session_bits) =
+            self.walk::<PREPARED, _>(rows, row_count, history, &layered)?;
+        let static_bits =
+            nibble::price(model, &mut self.tables, &self.trace, &mut self.static_coded);
+        let (prior, coded) = if static_bits < session_bits {
+            let mut from = 0;
+            for (cost, &to) in self.row_costs.iter_mut().zip(&self.row_ends) {
+                cost.bits = nibble::ranges_cost(self.static_coded.get(from..to)?);
+                from = to;
             }
-            _ => {
-                self.trial_trace = std::mem::replace(&mut self.trace, session_trace);
-                self.trial_row_costs = std::mem::replace(&mut self.row_costs, session_rows);
-                encoded
-            }
+            (0, &self.static_coded)
+        } else {
+            (epoch, &self.coded)
         };
-        self.trial = trial;
-        Some(chosen)
+        open_payload(prior, declaration, out);
+        nibble::encode(coded, stream_ways(rows.len()), &mut self.scratch, out);
+        Some(MzEncoded { rows_len: rows.len(), prior, history_copies })
     }
 
     /// The symbol trace of the last encode's chosen payload: what a session
@@ -988,22 +1004,23 @@ impl MzEncoder {
         &self.row_costs
     }
 
+    /// Run the model over the frame, leaving its ranges, trace and row prices: whether it
+    /// copied from history, and what its symbols cost.
     #[expect(
         clippy::too_many_lines,
         reason = "one frame walk keeps the coder, source index and emitted item storage in step"
     )]
-    fn encode_with<const PREPARED: bool, P: Prior>(
+    fn walk<const PREPARED: bool, P: Prior>(
         &mut self,
         rows: &[u8],
         row_count: u16,
         history: &impl MzMatches,
         prior: &P,
-        prior_id: u8,
-        out: &mut Vec<u8>,
-    ) -> Option<(usize, bool, u64)> {
+    ) -> Option<(bool, u64)> {
         self.tables.begin();
         self.coded.clear();
         self.row_costs.clear();
+        self.row_ends.clear();
         self.trace.clear();
         if PREPARED {
             self.frame.entries.clear();
@@ -1119,6 +1136,7 @@ impl MzEncoder {
                 raw_bytes: len,
                 bits: coder.bits - before_bits,
             });
+            self.row_ends.push(coder.coded.len());
             at = start + len;
             // The last entry has no later target to index it for.
             if row_index + 1 == row_count {
@@ -1145,18 +1163,20 @@ impl MzEncoder {
         if at != rows.len() {
             return None;
         }
-        match &self.declaration {
-            Some(declaration) => {
-                out.push(prior_id | DECLARATION);
-                declaration.write(out);
-            }
-            None => out.push(prior_id),
-        }
-        let bits = coder.bits;
-        nibble::encode(&self.coded, stream_ways(rows.len()), &mut self.scratch, out);
-        Some((rows.len(), history_copies, bits))
+        Some((history_copies, coder.bits))
     }
 
+}
+
+/// What a payload opens with: its prior byte, and the declaration it carries.
+fn open_payload(prior_id: u8, declaration: Option<&MzEpochDeclaration>, out: &mut Vec<u8>) {
+    match declaration {
+        Some(declaration) => {
+            out.push(prior_id | DECLARATION);
+            declaration.write(out);
+        }
+        None => out.push(prior_id),
+    }
 }
 
 /// Keep the longest run of items from `from` in `source` that equals the
@@ -1274,11 +1294,8 @@ fn encode_entry<P: Prior>(
     let expected = walk.prev_row.wrapping_add(1);
     varint(io, F_ROW, 0, zigzag(i32::from(row.wrapping_sub(expected).cast_signed()))).ok()?;
     walk.prev_row = row;
-    io.byte(key(F_LEFT, 0), left_high);
-    io.byte(key(F_LEFT, 1 | u32::from(left_high) << 1), left_low);
-    io.byte(key(F_COUNT, 0), count_high);
-    io.byte(key(F_COUNT, 1 | u32::from(count_high) << 1), count_low);
     let left_field = u16::from_be_bytes([left_high, left_low]);
+    row_span(io, walk, left_field, u16::from_be_bytes([count_high, count_low]));
     let at = ROW_PREFIX_BYTES;
     if left_field & ROW_FLAG_LINKS != 0 {
         let &[spans_high, spans_low] = entry.get(at..at + LINK_TABLE_COUNT_BYTES)? else {
@@ -1612,13 +1629,11 @@ fn decode_entry<P: Prior>(
     let row = expected.wrapping_add(delta.cast_unsigned());
     walk.prev_row = row;
     out.extend_from_slice(&row.to_be_bytes());
-    let left_high = io.byte(key(F_LEFT, 0), 0);
-    let left_low = io.byte(key(F_LEFT, 1 | u32::from(left_high) << 1), 0);
-    let count_high = io.byte(key(F_COUNT, 0), 0);
-    let count_low = io.byte(key(F_COUNT, 1 | u32::from(count_high) << 1), 0);
-    out.extend_from_slice(&[left_high, left_low, count_high, count_low, 0, 0]);
-    let left_field = u16::from_be_bytes([left_high, left_low]);
-    let cells = usize::from(u16::from_be_bytes([count_high, count_low]) & ROW_CELL_COUNT_MASK);
+    let (left_field, count_field) = row_span(io, walk, 0, 0);
+    out.extend_from_slice(&left_field.to_be_bytes());
+    out.extend_from_slice(&count_field.to_be_bytes());
+    out.extend_from_slice(&[0, 0]);
+    let cells = usize::from(count_field & ROW_CELL_COUNT_MASK);
     if cells == 0 || cells > MAX_TERMINAL_COLUMNS {
         return Err(MzError::Corrupt);
     }
@@ -1729,10 +1744,16 @@ fn context_domains_fit_ten_bits() {
         let _ = key(field, aux);
     };
     for high in 0..=255 {
-        check(F_LEFT, 1 | high << 1);
-        check(F_COUNT, 1 | high << 1);
+        for split in [0, 1 << 9] {
+            check(F_LEFT, 1 | high << 1 | split);
+            check(F_COUNT, 1 | high << 1 | split);
+        }
         check(F_TAG, high);
     }
+    for left in [LEFT_NONE, LEFT_ZERO, LEFT_INSIDE] {
+        check(F_LEFT, left << 1);
+    }
+    check(F_COUNT, 1 << 9);
     check(F_TAG, Walk::new().prev_tag);
     check(F_MODE, Walk::new().prev_mode);
     for class in 0..4 {
@@ -1749,7 +1770,7 @@ fn context_domains_fit_ten_bits() {
     for slot in 0..2 {
         check(F_PALETTE, slot);
         for mode in 0..=1 {
-            for previous in 0..=10 {
+            for previous in 0..=u32::from(COLOR_MISS_RGB) + 1 {
                 check(F_COLOR_MTF, slot | mode << 1 | previous << 2);
             }
         }
@@ -1768,12 +1789,17 @@ fn context_domains_fit_ten_bits() {
         check(F_SRC_KIND, kind);
     }
     for field in [
-        F_ROW, F_BACK, F_SEQ, F_SRC_ROW, F_SRC_ITEM, F_ITEMS, F_BLOCK, F_RUN,
+        F_ROW, F_BACK, F_SEQ, F_SRC_ROW, F_SRC_ITEM, F_ITEMS, F_BLOCK,
     ] {
         for aux in [0, 8] {
             for index in 0..5 {
                 check(field, aux | index);
             }
+        }
+    }
+    for cp in [0x20, 0x41, 0x2500, 0x4e00, 0x10ffff] {
+        for index in 0..5 {
+            check(F_RUN, run_aux(cp) | index);
         }
     }
     for index in 0..LINK_TABLE_COUNT_BYTES + LINK_SPAN_BYTES * u16::MAX as usize {

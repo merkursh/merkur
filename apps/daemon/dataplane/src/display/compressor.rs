@@ -67,7 +67,7 @@ pub struct Compressor {
 }
 
 /// Measurement arms only: `mz_census` runs the same replay with MZ off to
-/// price it against raw frames, and `mz_train_model` collects every coded
+/// price it against raw frames, and `mz_train_model` collects every sent
 /// frame's symbol trace.
 #[cfg(test)]
 pub(crate) static MZ_DISABLED_FOR_CENSUS: std::sync::atomic::AtomicBool =
@@ -289,10 +289,6 @@ impl Compressor {
             || rows_offset + encoded.rows_len > merkur_codec::MAX_DISPLAY_FRAME_BYTES
         {
             return None;
-        }
-        #[cfg(test)]
-        if let Some(trainer) = MZ_TRAINER.lock().expect("trainer").as_mut() {
-            trainer.add_trace(self.mz.trace());
         }
         out[rows_offset..rows_offset + 4].copy_from_slice(&(encoded.rows_len as u32).to_be_bytes());
         out[DISPLAY_HEADER_FLAGS_OFFSET] =

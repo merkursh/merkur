@@ -531,14 +531,18 @@ indices across destination growth; historical copies borrow their immutable sour
 `MERKUR_DISPLAY_RECORDINGS`) through `DisplaySim` and the real `term-wasm` viewer, with MZ on and
 off (raw frames): bytes on every lane, frames refused for an unresolved reference, grid
 convergence, and both ends' codec CPU. `MERKUR_MZ_LOSS` sets loss, and `MERKUR_MZ_ONLY` and
-`MERKUR_MZ_EXCEPT` select recordings (train without a workload with `mz_train_model`, then
-measure it alone). `mz_train_model` regenerates the shipped model from the same replays; a new
-model then needs the browser calibration fixtures and test grids regenerated with
+`MERKUR_MZ_EXCEPT` select recordings. `mz_train_model` replays the recordings `SMALL_DIR` names
+to a 60 Hz browser and moves the shipped model toward the frames sent: each of its tables counts
+as 64 symbols, every context it has a set for keeps one, new contexts join when they save more
+than they take, and one recording trains with at most 30,000 symbols, so the few that print the
+most do not decide the model. Train on `experiments/small-updates/training/`, choose by
+`heldout/`, and never train on either `heldout/` or `recordings/`. A new model then needs the
+browser calibration fixtures and test grids regenerated with
 `MERKUR_WRITE_CALIBRATION_FIXTURES=1` on `//packages/display-fixture:unit`:
 
 ```sh
 MERKUR_DISPLAY_RECORDINGS=<dir> bazel run //apps/daemon/dataplane:unit_release -- --ignored --nocapture --test-threads=1 display::sim::mz_census::mz_census
-MERKUR_DISPLAY_RECORDINGS=<dir> bazel run //apps/daemon/dataplane:unit_release -- --ignored --nocapture --test-threads=1 display::sim::mz_census::mz_train_model
+SMALL_DIR=<dir> bazel run //apps/daemon/dataplane:unit_release -- --ignored --nocapture --test-threads=1 display::sim::small_updates::mz_train_model
 ```
 
 The paired planner profiles run serially:

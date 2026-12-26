@@ -9,31 +9,31 @@ export const CALIBRATION_FIXTURES: readonly {
   {
     rows: 1,
     block:
-      'ABBSlPNU50FgBQc5yaNYUFoINvrpFrjjY2Z4ZlPR1i1arZK1mH2QUYwG63PF+wOK+0IHN4tP1CcNTDUhZp75hnvuQABWU3h/mBvKHi/kvENeY5mWAiHjMdLb2g==',
+      'AEVBr+Nr6Iyds7YdyY6Jv3wipiTIxCYmlu/AJ2Cn+9ksDyXV/5P4cDQFmie8ueIXPysUda6KyG9UN27qZfRHkp8jrQg0oL8xf66tvCEd/xvaFkyxTzmVdIToRSBkkYU=',
   },
   {
     rows: 2,
     block:
-      'AB4wnL6g7quSqI6sKrEecKn3xbFXhCPIoQqo/2ZxjW3aEfeFdK/DGrDcLyNb5NiaW/MdbBpGHvce5kwl6n1USoC/9NF0sJp5YyO/FZJwo92+ymgSk4Gn2csfFDjf71w=',
+      'ADZbLgEyP7WznQ/wWNy8HhtJawU54OAztqfApCdTaLTnHFfA/TlX6ZlXF09SaAX+fkVDk2g7XE3CzpCHfs1zakzXJgYH4rNm+6VO8+9c9rlM/4aY0MeY8bM/QYAXUD6cU8IN',
   },
   {
     rows: 4,
     block:
-      'AAfXPVsqEzgw31bpM3ahzM5nuejrzzsXRUMIfRdx49DZ0cgeW6SQhbl07pTTy61Hf7sNPrDCWixjxOrCkgzcsHnz2JibPqwdO7DX2YtU8t0AoJNj7aI1W1QX96gPKB5od/aCcw==',
+      'AAMHAw71pyiJPvZXw0rUWSIEFQK6mvfqnmiT0lF2UEjIP7gW9mlG23FiE84I+Sq0NukX8kiA2zxwnyA+01knlALawdlPNi17gxnVMjdkDhesFjtB/CulrjJPGUecwJ+5Fg2TlZ1OnhO5',
   },
   {
     rows: 8,
     block:
-      'AAfVil0IgQq5BJBfIgQGjaDXTUkFkLs+AiYwyDMkaNUeqvbSkMjOcTlk9ayiPEeRVUoDbFGfkJZo4KnK08+SlZw/go7scrTI4SDUu8j6wvk7QQQfUwkAqK4s+JOOJDplfrnOBqCOP/ny+nT3Mg==',
+      'ACU7kgMOxaPh7HrlKNRu8Up03UUodtIx3ttp+SdzZeZwijsajgeDLkQO1P9b+wRYH+/tOLnRXGK5DO0XtO+jsU1O5XZuSRBk1UUtjY23jQz2s+XLa2z48OtM2q+OoxI6B2INhQxH6pTHyEPBOdciEvCa',
   },
   {
     rows: 16,
     block:
-      'ACDKMJkCaIuMZ41ErtywRA5+8ni2lwVXkWVuAT0yjM/tK1crI60xsrQznZGZc9VI+lVv59OzAyE+phpqBV8zHYb/618hFvwAOuj7y/Mb18ZVQn7HpJo9r3EGEu20kAkBqUC1KBaPV3yAECr7oUkhIg4=',
+      'AAjnBnIMwjqKKDZ72ohqpYSLgxbYEQQu5kIufXBukGMUuHG9qGt03A//wgJTiTHxagUHWOCoTmc/v3gpAP2e4CNHjOJgkFSHqVFUTdH+GvSj9pvjY0Du55VqM6UMoFNBC9nGwQ623+E61tZKgqfg7oZda6aJSVw=',
   },
   {
     rows: 29,
     block:
-      'AAIEm7YTcmgX2UXPyuJJtGhCo861YEuhNP+wOT0gsAGzVfgcb/fQPpiZ8vc4NIW2LLTO5YIXSJ+xYhe6xdnmo7QD4xOCgz0h0DqmNKMGV9O1MDCzisIY0GtwojJdF2DHWWjXs9lobHEY+F0rTaR0n3MOBAh50Q==',
+      'AAGMtSMCOzQFvhIMMNCojfchnDm+hlJcaqg8hD5UL5Ce5pL8DHoT8OXkKqhOz6Gpl81H9yQfMr3DMe5T2jOe5s+ztoZXpAmYZW0cWNIp4Rs1jyIVm8EUbkK0kEYtUyxCYpWo+cjUtbw/5iePYD5MjDWNGAfDlAYhrTeafEo=',
   },
 ];
