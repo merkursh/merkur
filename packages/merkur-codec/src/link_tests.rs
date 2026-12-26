@@ -149,6 +149,12 @@ fn every_frame_comes_back_byte_for_byte() {
     assert!(holds as u64 > steps / 8, "{holds} of {steps} said how long the input was held");
 }
 
+/// The body of one row entry: `cells` cells of row 4 from column 20.
+fn row_at_20(cells: u8, entries: &[u8]) -> Vec<u8> {
+    // The length counts the colour mode in front of the entries.
+    [&[0, 4, 0, 20, 0, cells, 0, 1 + entries.len() as u8, 0], entries].concat()
+}
+
 /// Which characters rows show does not show in the length, one or several of them, plain or in a
 /// style of their own, with a screen check beside them or without, at any place in a session.
 #[test]
@@ -174,8 +180,10 @@ fn a_length_does_not_tell_which_characters() {
                         crate::varint::encode_varint_u32(&mut entries, letter);
                         entries.extend(styled.then_some(3));
                     }
-                    let mut body = vec![0, 4, 0, 20, 0, cells as u8, 0, entries.len() as u8, 0];
-                    body.extend(entries);
+                    let body = row_at_20(cells as u8, &entries);
+                    let cursor = (header.cursor_row, header.cursor_col);
+                    let short = RowsPricer::default().bits(&HeldCells::default(), cursor, 1, &body);
+                    assert!(short.is_some(), "the rows have the short form");
                     let mut wire = [0u8; MAX_WIRE_HEADER_BYTES];
                     let len = wire::encode_wire_header(&stream, &header, &mut wire).unwrap();
                     let message = [&wire[..len], &body].concat();
@@ -189,6 +197,39 @@ fn a_length_does_not_tell_which_characters() {
             }
         }
     }
+}
+
+/// A space typed over a blank cell changes no row: only the cursor moves. That takes what a letter
+/// takes, and a frame that states the input and shows nothing takes less.
+#[test]
+fn a_space_is_as_long_as_a_letter() {
+    let frame = |seq: u32, col: u16, letter: Option<u8>| {
+        let (mut stream, mut header) = start();
+        (stream.seq, stream.input_seq, header.frame_id) = (seq, seq, seq);
+        (header.presentation_id, header.echo_horizon) = (seq, seq);
+        header.row_predecessor_presentation_id = seq - 1;
+        (header.presentation_coherent, header.presentation_member_count) = (true, 1);
+        (header.cursor_row, header.cursor_col) = (4, col);
+        header.row_count = letter.is_some().into();
+        let mut wire = [0u8; MAX_WIRE_HEADER_BYTES];
+        let len = wire::encode_wire_header(&stream, &header, &mut wire).unwrap();
+        let row = letter.map(|letter| row_at_20(1, &[0, letter]));
+        [&wire[..len], &row.unwrap_or_default()].concat()
+    };
+    let told = |col, letter| {
+        let (mut sender, mut receiver) = (LinkSender::default(), LinkReceiver::default());
+        let (mut compact, mut out) = (Vec::new(), Vec::new());
+        for (counter, message) in [frame(1, 20, None), frame(2, 20, None), frame(3, col, letter)].iter().enumerate() {
+            assert!(sender.compact(counter as u64, message, &Beside::default(), &mut compact));
+            receiver.expand(counter as u64, &compact, &mut out).unwrap();
+            assert_eq!(&out, message);
+            sender.note_acknowledged(parse_wire(message).unwrap().stream.generation, counter as u32 + 1);
+        }
+        compact.len()
+    };
+    assert_eq!(told(21, Some(b'e')), LEAST_BYTES);
+    assert_eq!(told(21, None), LEAST_BYTES);
+    assert!(told(20, None) < LEAST_BYTES);
 }
 
 /// Any bytes at all give a frame or a refusal, never a panic, and never a header the wire

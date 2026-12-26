@@ -9,6 +9,10 @@ paths:
   - "packages/merkur-authorization/**"
   - "packages/merkur-client/src/auth.rs"
   - "packages/merkur-client/src/rebind.rs"
+  - "packages/merkur-codec/src/link.rs"
+  - "packages/merkur-codec/src/link_up.rs"
+  - "apps/daemon/dataplane/src/connection.rs"
+  - "apps/daemon/dataplane/src/display/recv.rs"
   - "docs/session-wire-spec.md"
   - "tools/tamarin/**"
   - "scripts/tamarin.ts"
@@ -46,7 +50,7 @@ buffers in linear memory rather than allocating per frame.
   The incumbent Noise/direct generation stays usable while a successor is tentative; only
   a fully validated successor triggers the transactional key cut. Bounds live in
   `SessionPolicy` and are mirrored in `packages/config/src/reconnect-policy.ts`.
-- The Tamarin theories in `tools/tamarin` model genesis, the rebind, daemon linking,
+- The Tamarin theories in `tools/tamarin` model genesis, the rebind, the record layer, daemon linking,
   connector channels and secret delivery, and every lemma is proved. `THEORIES` in `scripts/tamarin.ts` lists the code and spec each
   theory models, and `tools/tamarin/proofs.json` pins those files and the proved theories by
   digest. A commit that changes a transcript, KDF input, MAC tag, message, state transition or receiver check there

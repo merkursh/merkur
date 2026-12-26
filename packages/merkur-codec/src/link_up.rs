@@ -337,7 +337,7 @@ impl UpSender {
         if !tail {
             self.records.iter().for_each(|&byte| _ = io.raw(8, byte.into()));
         }
-        push_level(&self.ranges, &self.longest, state, LEAST_RUN_BYTES, &mut self.scratch, out);
+        push_level(&self.ranges, Some(&self.longest), state, LEAST_RUN_BYTES, &mut self.scratch, out);
         if tail {
             out.extend_from_slice(&self.records);
         }

@@ -247,8 +247,8 @@
         }
       ],
       "followed": {
-        "sha256": "5985f74bda197e1a4f8703679e084d10767cedbefbd71320b1d48778e55c1b4d",
-        "basis": "The record layer's datagrams on two lanes carry 7 bits of their counter in a first byte that is associated data, and since the last record the refusals of such a datagram are told apart, input is resent on both carriers and the wire spec describes it all. merkur_session and merkur_rebind do not model record counters, associated data or replay windows, and none of their messages, keys, MACs or signatures changed."
+        "sha256": "5cb9d2ef380afcf2967c84a575a725339c591b19749ffe7024a0612f8246714c",
+        "basis": "Client resend bookkeeping, the lengths frames are padded to, comments and tests changed. No handshake, rebind transcript, KDF input, MAC or receiver check did, and the record layer's own theory was proved on this content."
       }
     },
     "merkur_rebind.spthy": {
@@ -520,8 +520,129 @@
         }
       ],
       "followed": {
-        "sha256": "27663b70f8aaa80c1237ab2f41df230461c0a3054b749dc9ef6fd1d989d153ea",
-        "basis": "The record layer's datagrams on two lanes carry 7 bits of their counter in a first byte that is associated data, and since the last record the refusals of such a datagram are told apart, input is resent on both carriers and the wire spec describes it all. merkur_session and merkur_rebind do not model record counters, associated data or replay windows, and none of their messages, keys, MACs or signatures changed."
+        "sha256": "41426c30691ba53d9b957e05e311c1498fe4dd250538a0848242362e7f4574bb",
+        "basis": "Client resend bookkeeping, the lengths frames are padded to, comments and tests changed. No handshake, rebind transcript, KDF input, MAC or receiver check did, and the record layer's own theory was proved on this content."
+      }
+    },
+    "merkur_record.spthy": {
+      "sha256": "90569bbfdd41f4c30fcbbceaef7ccea2d09cca3a14412d0abc32f4d9bcc82690",
+      "lemmas": [
+        {
+          "name": "key_secret",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 6,
+          "seconds": 3
+        },
+        {
+          "name": "send_order",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 234,
+          "seconds": 5
+        },
+        {
+          "name": "opened_kept",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 158,
+          "seconds": 6
+        },
+        {
+          "name": "belief_formed",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 50,
+          "seconds": 4
+        },
+        {
+          "name": "authenticity",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 43,
+          "seconds": 3
+        },
+        {
+          "name": "opened_once",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 190,
+          "seconds": 4
+        },
+        {
+          "name": "nonce_unique",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 330,
+          "seconds": 5
+        },
+        {
+          "name": "forms_distinct",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 392,
+          "seconds": 7
+        },
+        {
+          "name": "secrecy",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 75,
+          "seconds": 8
+        },
+        {
+          "name": "belief_sound",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 832,
+          "seconds": 18
+        },
+        {
+          "name": "named_after_open",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 20,
+          "seconds": 2
+        },
+        {
+          "name": "reference_agreement",
+          "kind": "all-traces",
+          "execMin": false,
+          "stored": false,
+          "steps": 780,
+          "seconds": 20
+        },
+        {
+          "name": "exec_reference",
+          "kind": "exists-trace",
+          "execMin": true,
+          "stored": false,
+          "steps": 25,
+          "seconds": 10
+        },
+        {
+          "name": "exec_both_directions",
+          "kind": "exists-trace",
+          "execMin": true,
+          "stored": false,
+          "steps": 31,
+          "seconds": 84
+        }
+      ],
+      "followed": {
+        "sha256": "6da7c643bad26aa1ef7627b846817a4ecc028f5a8b75c6b457461fa80e0dbe3d",
+        "basis": "Client resend bookkeeping, the lengths frames are padded to, comments and tests changed. No handshake, rebind transcript, KDF input, MAC or receiver check did, and the record layer's own theory was proved on this content."
       }
     },
     "merkur_box_link.spthy": {

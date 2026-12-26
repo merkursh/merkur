@@ -44,13 +44,18 @@ impl Quality {
             self.samples.clear();
         }
     }
-    pub(super) fn rtt(&mut self, now: u64, path: PathKind, sample: f64) {
+    /// A round trip to show, which no floor is taken from: a host times input when its write
+    /// settles, so a sample can read low, and a minimum would keep it.
+    pub(super) fn read_out(&mut self, path: PathKind, sample: f64) {
         self.path(path);
         self.latest_rtt = Some(sample);
         self.rtt_revision = self.rtt_revision.wrapping_add(1);
         if std::mem::take(&mut self.ticked) {
             self.steady_seq = self.steady_seq.wrapping_add(1);
         }
+    }
+    pub(super) fn rtt(&mut self, now: u64, path: PathKind, sample: f64) {
+        self.read_out(path, sample);
         while self
             .samples
             .front()
@@ -120,6 +125,9 @@ mod tests {
     fn path_changes_clear_floor_and_raw_sample_remains_distinct() {
         let mut quality = Quality::default();
         quality.rtt(0, PathKind::Relay, 20.0);
+        quality.rtt(2_000, PathKind::Relay, 100.0);
+        quality.read_out(PathKind::Relay, 5.0);
+        assert_eq!(quality.snapshot(2_000, None).rtt_ms, Some(5.0));
         quality.rtt(2_000, PathKind::Relay, 100.0);
         let snapshot = quality.snapshot(2_000, None);
         assert_eq!(snapshot.rtt_ms, Some(100.0));

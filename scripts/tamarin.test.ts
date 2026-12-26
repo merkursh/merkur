@@ -58,6 +58,12 @@ lemma host_message_secrecy:
 end
 `;
 
+const RECORD = `theory O begin
+lemma nonce_unique:
+  "All x #i. K(x) @ #i ==> F"
+end
+`;
+
 const DELIVERY = `theory D begin
 lemma delivery_authenticity:
   "All x #i. K(x) @ #i ==> F"
@@ -79,6 +85,12 @@ const README = `# Theories
 | --- | --- | --- | --- | --- |
 | \`key_root\` | The root key, again. | ? | ? | ? |
 | \`chain_secret\` | Chain secrecy. | ? | ? | ? |
+
+### Record theory: \`merkur_record.spthy\`
+
+| Lemma | Statement | Kind | Verdict | Time |
+| --- | --- | --- | --- | --- |
+| \`nonce_unique\` | No nonce seals twice. | ? | ? | ? |
 
 ### Box-link theory: \`merkur_box_link.spthy\`
 
@@ -111,6 +123,7 @@ Renewal (\`renewal.rs\`) changes no secret.
 const TEXTS = {
   'merkur_session.spthy': SESSION,
   'merkur_rebind.spthy': REBIND,
+  'merkur_record.spthy': RECORD,
   'merkur_box_link.spthy': BOX_LINK,
   'merkur_connector_channel.spthy': CONNECTOR,
   'merkur_secret_delivery.spthy': DELIVERY,
@@ -302,7 +315,7 @@ describe('findings', () => {
     expect(findings(snapshot({ followed: code(rebindOnly) }), false)).toEqual([]);
     const shared = 'docs/session-wire-spec.md';
     expect(findings(snapshot({ followed: code(shared) }))[0]).toStartWith(
-      'The code merkur_session.spthy and merkur_rebind.spthy models changed',
+      'The code merkur_session.spthy and merkur_rebind.spthy and merkur_record.spthy models changed',
     );
     const boxOnly = 'packages/merkur-authorization/src/link.rs';
     expect(findings(snapshot({ followed: code(boxOnly) }))[0]).toStartWith(

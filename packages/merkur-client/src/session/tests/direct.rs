@@ -988,8 +988,8 @@ fn an_input_sample_leaves_the_floors_alone() {
     };
     let before = floors(&harness);
     let shown = harness.session.paths.rtt_ms(PathKind::Direct);
-    harness.session.on_input_rtt(NOW + 900, local, 1_000);
-    harness.session.on_input_rtt(NOW + 901, harness.interactive, 0);
+    harness.session.on_input_rtt(local, 1_000);
+    harness.session.on_input_rtt(harness.interactive, 0);
     assert_eq!(floors(&harness), before);
     assert_ne!(harness.session.paths.rtt_ms(PathKind::Direct), shown);
 }

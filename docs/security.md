@@ -774,13 +774,17 @@ record's associated data. The nonce is still built from all 40, and the tag is s
 the receiver tries the counters those bits can name within its replay window, and only the one the
 datagram was sealed under authenticates. A sender uses the form only while its counter is within 96 of
 one the receiver is known to have opened, so the bits always name it. A forged short datagram costs
-the receiver up to nine authentications of its own length where a forged whole one costs one.
+the receiver up to nine authentications of its own length where a forged whole one costs one, and has
+nine times its chance, which for `L` bytes under Poly1305 is about `9 · 8⌈L/16⌉ / 2^106`. The Tamarin
+theory `tools/tamarin/merkur_record.spthy` models both forms, the replay guard they share and the
+references below.
 
 A short datagram's plaintext is coded against a header the other end is known to hold, so its length
 varies with what changed. What it may not vary with is which character was typed. Characters, record
 bytes and which records a client modelled go as plain bits instead of trained symbols, and the
 datagram is padded to what the same symbols take with every plain bit set, or to a least length
-(`LEAST_RUN_BYTES`, `LEAST_BYTES`). An input run's length therefore follows from how many records it
+(`LEAST_RUN_BYTES`, `LEAST_BYTES`), which holds too for a frame that only moves the cursor, as a space
+typed over a blank cell does. An input run's length therefore follows from how many records it
 holds and how long they are, and a display frame's, where it writes a few cells, from how many it
 writes, where and in what style. Three things stay visible: whether a character is ASCII, of the
 script block last written, or of another; a run of equal cells, which is written once; and whatever a
@@ -1830,10 +1834,11 @@ Six checks look at the session protocol itself rather than at its parsers.
   list. The box image's units, which
   give the port watcher its privileges, are the private box repository's, outside this gate.
 - **A symbolic model, every lemma proved.** [`tools/tamarin`](../tools/tamarin/README.md) holds
-  five Tamarin theories against a Dolev-Yao network, a compromised server, leaked long-term keys
-  and broken primitive families, and Tamarin proves every lemma in all five: the 30 of
-  `merkur_session.spthy` (genesis), the 33 of `merkur_rebind.spthy` (the carrier rebind), the
-  19 of `merkur_box_link.spthy` (linking a hosted box or a machine of the user's own), the 19 of
+  six Tamarin theories against a Dolev-Yao network, a compromised server, leaked long-term keys
+  and broken primitive families, and Tamarin proves every lemma in all six: the 30 of
+  `merkur_session.spthy` (genesis), the 33 of `merkur_rebind.spthy` (the carrier rebind), the 14
+  of `merkur_record.spthy` (the datagrams sealed under a session's keys), the 19 of
+  `merkur_box_link.spthy` (linking a hosted box or a machine of the user's own), the 19 of
   `merkur_connector_channel.spthy` (a connector job's channel) and the 17 of
   `merkur_secret_delivery.spthy` (delivering a box's environment).
   For genesis: an honest session completes, also with the server compromised and with the
@@ -1863,9 +1868,16 @@ Six checks look at the session protocol itself rather than at its parsers.
   only by the browser's join for its own routing nonce (`direct_binding`, `join_selection`,
   `join_agreement`); and each step is reachable, up to two consecutive rebinds, a join and a
   direct binding (`exec_answer`, `exec_accept`, `exec_commit`, `exec_rebind`,
-  `exec_second_answer`, `exec_two_rebinds`, `exec_join`, `exec_direct_bind`). For the box link,
-  against a server that chooses which request reaches which host, how often, and for which box
-  and origin: unless the box-host authority the browser's build pins or the link key the browser
+  `exec_second_answer`, `exec_two_rebinds`, `exec_join`, `exec_direct_bind`). For the record layer,
+  with a short datagram's counter known only as one not yet opened: a receiver opens exactly what
+  its peer sealed under that key, lane, counter and form, each counter once, whichever form a copy
+  takes; no key seals twice under one nonce, neither form opens as the other, and content is secret
+  until that direction's key leaks (`authenticity`, `opened_once`, `nonce_unique`,
+  `forms_distinct`, `secrecy`); and a sender names as reference only a datagram the other end had
+  opened, which that end reads against the same content (`belief_sound`, `named_after_open`,
+  `reference_agreement`, reachable both ways by `exec_reference` and `exec_both_directions`). For
+  the box link, against a server that chooses which request reaches which host, how often, and for
+  which box and origin: unless the box-host authority the browser's build pins or the link key the browser
   encapsulated to leaked, or ML-KEM broke, no one but that host and the requesting browser learns the code, it is
   the one that host sealed for that request, box and origin, and the user's root binds only the
   identity key of the daemon the host started for it (`code_secrecy`, `code_authenticity`,
@@ -1904,8 +1916,8 @@ Six checks look at the session protocol itself rather than at its parsers.
   `*_after_open`, `challenge_*`, `epoch_floor`,
   `host_link_secret`, `local_link_secret`, `approval_origin`, `daemon_prk_secret`, `daemon_ck2_secret`,
   `daemon_noise_secret`, `d_order`, `b_order`, `d_created_order`, `b_created_order`,
-  `d_use_created`, `b_use_created`, `secret_owner`). The join between the theories, that a
-  completed genesis is the rebind theory's starting state, is argued in the README rather than
+  `d_use_created`, `b_use_created`, `secret_owner`, `send_order`, `opened_kept`, `belief_formed`).
+  The join between the session and rebind theories, that a completed genesis is the rebind theory's starting state, is argued in the README rather than
   proved by Tamarin, since a combined theory does not finish precomputing. The README lists every
   lemma with its step count, and each abstraction (one composite signature, an ideal KEM, Noise
   reduced to its `ee` term) with the code it stands for. The theories cannot drift from the code

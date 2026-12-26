@@ -1670,10 +1670,13 @@ impl Session {
                     && top_seq != 0
                     && self.outbox.mapping().local_for_wire(top_seq).is_some()
                 {
-                    self.input_retry
+                    let newest = self
+                        .input_retry
                         .emitted(now_ms, top_seq, !self.outbox.is_empty());
-                    self.input_conn = Some(conn);
-                    if let Some(local) = self.outbox.mapping().local_for_wire(top_seq) {
+                    if newest
+                        && let Some(local) = self.outbox.mapping().local_for_wire(top_seq)
+                    {
+                        self.input_conn = Some(conn);
                         self.quality.sent(now_ms, local);
                     }
                 }
@@ -1764,8 +1767,9 @@ impl Session {
             self.attempt_failed(now_ms, entropy);
         }
         if self.input_retry.fire(now_ms) {
+            let before = self.actions.len();
             self.flush_input(now_ms, true);
-            self.copy_input_to_other_path();
+            self.copy_input_to_other_path(before);
             let (heartbeat, mut link) = self.liveness();
             heartbeat.answer_overdue(now_ms, &mut link);
         }
@@ -2662,7 +2666,7 @@ impl Session {
                 && self.input_conn == Some(conn)
                 && let Some(rtt_ms) = (sample as u64).checked_sub(held_ms.into())
             {
-                self.on_input_rtt(now_ms, conn, rtt_ms);
+                self.on_input_rtt(conn, rtt_ms);
             }
         }
     }
@@ -2670,7 +2674,7 @@ impl Session {
     /// Input that went out once on `conn` came back answered on it. It times the path for the
     /// RTO and the readout, never for the choice between carriers, which compares pings sent on
     /// both at one instant.
-    fn on_input_rtt(&mut self, now_ms: u64, conn: ConnId, rtt_ms: u64) {
+    fn on_input_rtt(&mut self, conn: ConnId, rtt_ms: u64) {
         let path = if self.direct.path() == Some(conn) {
             PathKind::Direct
         } else {
@@ -2679,7 +2683,7 @@ impl Session {
         self.heartbeat.observe_input_rtt(rtt_ms);
         self.paths.read_out(path, rtt_ms);
         if self.primary_path == Some(path) {
-            self.quality.rtt(now_ms, path, rtt_ms as f64);
+            self.quality.read_out(path, rtt_ms as f64);
         }
     }
 
@@ -4683,10 +4687,10 @@ impl Session {
         }
     }
 
-    /// The input datagram just sent goes out on the other live path too, as the same record. No
-    /// answer came where the first copy went, and that path may be dead: finding that out takes
-    /// a ping and an RTO, which the keystroke need not wait for.
-    fn copy_input_to_other_path(&mut self) {
+    /// The input datagram sent after the first `before` actions goes out on the other live path
+    /// too, as the same record. No answer came where the first copy went, and that path may be
+    /// dead: finding that out takes a ping and an RTO, which the keystroke need not wait for.
+    fn copy_input_to_other_path(&mut self, before: usize) {
         let Some(relay) = self.lanes.as_ref().filter(|lanes| lanes.data[0].counterpart.is_some()) else {
             return;
         };
@@ -4694,7 +4698,7 @@ impl Session {
         let Some(Action::SendInputDatagram { conn, payload, top_seq }) = self
             .actions
             .iter()
-            .rev()
+            .skip(before)
             .find(|action| matches!(action, Action::SendInputDatagram { .. }))
         else {
             return;

@@ -778,7 +778,9 @@ congruent to `f mod 128` from `h + 95` down to `max(0, h − 1024)`, skipping ea
 accepted. The receiver tries them highest first and takes the first whose tag holds; that counter
 is `c`, and step 5 of §7.4 follows. There are at most nine. When none holds the
 datagram is dropped and no state changes: as `Replay` if every candidate was already accepted, as
-`Auth` if none was, and otherwise as `Unmatched`, which is what a duplicate overtaken by 32 or more comes to. Because `H ≥ A` at any receiver the sender's rule holds for,
+`Auth` if none was, and otherwise as `Unmatched`, which is what a duplicate comes to when it was
+overtaken by 32 or more, or when a counter 128 or a multiple of it below was lost. Because `H ≥ A`
+at any receiver the sender's rule holds for,
 `c` is always a candidate if the replay window admits it, and the first one tried unless the
 datagram was overtaken by 32 or more. A short datagram shorter than 17 bytes, one on a stream, and
 one on any other lane MUST be refused.

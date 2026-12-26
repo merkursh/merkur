@@ -1,6 +1,6 @@
-# Tamarin models of session bootstrap, carrier rebind, daemon linking, connector channels and secret delivery
+# Tamarin models of session bootstrap, carrier rebind, the record layer, daemon linking, connector channels and secret delivery
 
-Five symbolic (Dolev-Yao) theories, proved with [Tamarin](https://tamarin-prover.com) 1.12 and
+Six symbolic (Dolev-Yao) theories, proved with [Tamarin](https://tamarin-prover.com) 1.12 and
 Maude 3.5. Every lemma in every theory is proved; the tables below give each one's step count.
 
 - `merkur_session.spthy` covers how a terminal session is established between a browser and a
@@ -10,6 +10,13 @@ Maude 3.5. Every lemma in every theory is proved; the tables below give each one
   every rebind flight, the commit, reconciliation, and chaining across generations. A `Setup`
   rule installs the lineage genesis hands over, and the adversary gets the one value genesis
   computes from that secret (the genesis final MAC) for any message it chooses.
+- `merkur_record.spthy` covers the record layer of a terminal session in both directions: the
+  key each direction seals under, the counter of each lane, the whole and the short datagram
+  form (whose first byte, `0x80 | counter & 0x7f`, is the associated data), the replay set both
+  forms share, the reference a short datagram names, and the statement of what the other end
+  opened that the reference rests on. Daemon to browser the short lane is lane 2, browser to
+  daemon lane 4. What 7 bits and the window bound is argued in arithmetic (see "How the record
+  theory joins the others").
 - `merkur_box_link.spthy` covers linking a daemon: for a hosted box, the browser's request to
   each certified box host and the host's sealed link code; for a machine of the user's own, the
   code the user carries from it; for both, the link claim and approval that bind the daemon to
@@ -24,7 +31,7 @@ Maude 3.5. Every lemma in every theory is proved; the tables below give each one
   over the epoch, the daemon's checks, revocation, the challenge it replaces at every apply and
   the epoch it holds.
 
-The last three stand apart from the first two and from each other: they share no state.
+The last three stand apart from the first three and from each other: they share no state.
 `merkur_secret_delivery.spthy` abstracts linking to a rule that binds a daemon, whose premise
 `merkur_box_link.spthy` proves.
 
@@ -33,8 +40,9 @@ Boundaries, Browser Delegations, Session Establishment, Carrier Rebind, Linking 
 Profiles, Connections. The
 code each theory follows is listed under its name in `THEORIES` in `scripts/tamarin.ts`: every
 file its abstractions cite and every file holding a message, derivation, MAC or receiver check it
-states, in `packages/merkur-e2e`, `packages/merkur-authorization`, `packages/merkur-client`, the
-dataplane's `lib.rs`, `auth.rs`, session flows and identity tool, `docs/session-wire-spec.md`,
+states, in `packages/merkur-e2e`, `packages/merkur-authorization`, `packages/merkur-client`,
+`packages/merkur-codec`, the
+dataplane's `lib.rs`, `auth.rs`, `connection.rs`, session flows and identity tool, `docs/session-wire-spec.md`,
 and the browser's and daemon's link, connector and delivery code.
 
 ## Keeping the theories in step
@@ -160,6 +168,23 @@ case first. In the connector theory, `*_step_keys`
 ties every step to the keys its end derived at setup, and a `channel` tactic keeps the state
 loop for last, so secrecy and authenticity reach the keys through those invariants rather than
 by unrolling the loop.
+
+The record theory loops in every state it has: a counter per lane at each sender, a set of opened
+counters per lane at each receiver (a multiset, `builtins: multiset`, with the replay guard a
+restriction that the counter is not in the set the open consumed), and a sender's belief of the
+newest counter its peer opened. Each state fact is keyed by the fresh key of its direction and
+carries no lane: the lanes are a persistent `!Lanes(k, short lane, other lane)` that only
+`Session` makes, so a lane resolves in one step and two lanes of one key never meet in a loop.
+Every seal and open also reads `!Key(k)`, which only `Session` makes, so a goal on the key
+reaches `KeyMade` at once and `key_secret`, stated with `KU`, closes it. Order lemmas proved by
+induction (`send_order`; `opened_kept`, under the `later_use` tactic; `belief_formed`, under
+`belief`, which solves the belief state first) turn the loops into facts the once-only, nonce and
+reference lemmas reuse. The authenticity, secrecy and reference lemmas use `wire`, which solves
+the key and lane premises first and the state loops last. `reference_agreement` hides the order
+helpers and the belief helpers and reasons through `named_after_open`, which reuses them; with
+the order helpers in view the multiset case splits do not end. The two witnesses fix every
+opening of their trace in the formula; without that the search unrolls a receiver's set without
+end.
 
 ## Lemmas and verdicts
 
@@ -301,6 +326,91 @@ This composition is the one step argued here rather than proved by Tamarin: no s
 contains both genesis and the rebind. A combined theory (genesis plus the injective rebind
 state) makes Tamarin's precomputation alone run past ten minutes, against ten seconds for
 genesis alone, because genesis's Diffie-Hellman terms multiply with every rebind state.
+
+### Record theory: `merkur_record.spthy`
+
+Items: 1 executability, 2 secrecy, 3 authenticity (agreement on key, lane, counter, form and
+content), 6 order and replay, 7 references. Each exception names the key the statement assumes
+intact: k, the direction's key, and for a statement of what the peer opened, back, the opposite
+direction's key of the same session.
+
+| Lemma | Item | Statement | Kind | Verdict | Time |
+| --- | --- | --- | --- | --- | --- |
+| `key_secret` | - | Helper: a direction's key is derived by the adversary only after its `Reveal`. | all-traces | verified (6 steps) | 3 s |
+| `send_order` | - | Helper: every seal of a lane uses a higher counter than the seals of that lane before it (induction over the loop). | all-traces | verified (234 steps) | 5 s |
+| `opened_kept` | - | Helper: once a receiver opened a counter, the set every later open of that key and lane checks holds it (induction). | all-traces | verified (158 steps) | 6 s |
+| `belief_formed` | - | Helper: every belief a sender holds was formed from a statement it heard before (induction). | all-traces | verified (50 steps) | 4 s |
+| `authenticity` | 3 | A receiver opens content m under counter n of a lane only if the peer sealed exactly m under exactly n, in the same form, on the same lane, under the same key: no datagram of one direction, lane, form or session opens as one of another. | all-traces | verified (43 steps) | 3 s |
+| `opened_once` | 6 | A receiver opens each counter of a key and lane at most once, whichever form each copy takes and whether or not the key leaked. | all-traces | verified (190 steps) | 4 s |
+| `nonce_unique` | 6 | A key never seals twice under one lane and counter, whatever the forms and plaintexts. | all-traces | verified (330 steps) | 5 s |
+| `forms_distinct` | 3 | What opens at a counter has the form and the content of every seal at that counter: a short datagram never opens as a whole one, nor a whole one as short. | all-traces | verified (392 steps) | 7 s |
+| `secrecy` | 2 | Every body either end seals stays secret unless its direction's key leaked. | all-traces | verified (75 steps) | 8 s |
+| `belief_sound` | 7 | A sender believes the receiver opened counter r of its short lane only after the receiver did, unless back leaked: the newest counter it holds as opened never exceeds what the receiver opened. | all-traces | verified (832 steps) | 18 s |
+| `named_after_open` | 7 | Helper: every counter a sender names as reference was opened by the receiver on its direction's short lane before it was named, unless back leaked. | all-traces | verified (20 steps) | 2 s |
+| `reference_agreement` | 7 | A reference the receiver resolves names what the sender sealed at that counter of that lane, the sender named it in that datagram, and the receiver had opened that content before the sender named it, unless k or back leaked. | all-traces | verified (780 steps) | 20 s |
+| `exec_reference` | 1 | Daemon to browser: a whole datagram, the browser's whole datagram on lane 4 stating it opened it, and a short datagram that names it, resolved. | exists-trace, `EXEC_MIN` | verified (25 steps) | 10 s |
+| `exec_both_directions` | 1 | The same, and the daemon's short datagram states it opened the browser's, whose next datagram on lane 4 is short and names it, resolved. | exists-trace, `EXEC_MIN` | verified (31 steps) | 84 s |
+
+What the record theory establishes, for both directions of every session, against every network
+path and with the keys of any other direction revealed:
+
+- **A datagram opens only as it was sealed.** Under its exact counter, lane, form and key, so a
+  short datagram of one direction or lane is never accepted on the other, a whole datagram never
+  reads as a short one nor the reverse, and a rewritten channel byte or first byte fails.
+- **Once.** Each counter of a lane opens at most once across both forms, and no two seals of a key
+  share a lane and counter.
+- **Secrecy.** What either end seals stays secret while its direction's key does.
+- **References.** A sender's belief of what the receiver opened never runs ahead of it, and a
+  reference the receiver resolves reads against exactly the content the sender sealed at that
+  counter, which the receiver had opened before it was named.
+- **Reachability.** A whole datagram, its statement, and a short datagram naming it resolve in
+  each direction.
+
+### How the record theory joins the others
+
+**The 7 bits and the window.** Tamarin does no arithmetic on the counter, so the record theory
+lets a short datagram open under any counter not yet opened. What remains is that the receiver,
+trying only the candidates `short_candidates` gives, always tries the counter an honest datagram
+was sealed under. Let H be the newest counter the receiver opened on that lane, A the newest the
+sender knows it opened, and c the datagram's counter.
+
+- *Sender.* `short_datagram_holds` seals short only when c < (A + 1, or 0 with no A) + 96, so
+  c ≤ A + 96, or c ≤ 95 with no A.
+- *What A can be.* `belief_sound` proves the receiver opened A before the sender believed it.
+  The receiver's newest only grows (`ReplayWindow::advance`), so H ≥ A whenever the datagram
+  arrives, and H exists. With no A the receiver may have opened nothing or anything.
+- *Receiver.* The candidates are the counters congruent to c mod 128 from H + 96 down to
+  max(0, H − 1023) (with nothing opened, from 95 down to 0), newest first, skipping counters
+  already opened and those past the 40-bit limit. H + 96 ≥ A + 96 ≥ c, and c ≥ H − 1023 is the
+  window's own bound, which a whole datagram meets too, so c is a candidate; it was sealed once
+  and not opened, so it is not skipped. With no A, c ≤ 95 ≤ H + 96, and with nothing opened c is
+  the one candidate below 96.
+- *How many.* The range H − 1023 to H + 96 holds 1120 counters, 8 × 128 + 96, so each residue has
+  at most nine. c is the first one tried when c ≥ H − 31, that is when it arrived in order or
+  fewer than 32 behind.
+- *What the 96 buys.* A sender allowed 97 ahead seals counters above H + 96 with no newer
+  statement, and the receiver never tries them: the datagram fails as a forgery would.
+
+`every_counter_the_seven_bits_can_name_is_tried` (`packages/merkur-e2e/src/lib.rs`) checks this
+against the functions themselves: for nothing opened, every H below three windows and every H in the
+last 1,024 below the 40-bit limit, and every 7 bits, the candidates are exactly the counters those
+bits name in the range above, at most nine, and the sender's rule admits none past it. From
+H = 1023 on they only move with H, which carries the result to every H. Each candidate tried is one
+Poly1305 verification, so a forged short datagram passes with at most nine times the per-attempt
+bound for its length, about 8·⌈L/16⌉ / 2^106 for L bytes.
+
+**With the session and rebind theories.** The record theory's `Session` stands for a Noise
+transport either one installs: genesis (`merkur_session.spthy`, `secrecy_browser_key`,
+`secrecy_daemon_key` and the forward-secrecy lemmas) or a committed rebind generation
+(`merkur_rebind.spthy`, `rebind_key_secrecy`, `forward_secrecy`). Those prove each traffic key
+secret unless the named long-term keys leaked; here a key's `Reveal` is that leak, and every
+record lemma is stated for a direction whose key it has not revealed. The record keys are used
+only for records, so the record layer gives the adversary nothing against the handshakes. Two
+points rest on the code rather than a proof: the two directions' keys are the Noise split's two
+outputs, independent and fresh per installed transport, and every counter, set and belief
+starts over with it (`NoiseTransport::new`; `install_noise` in
+`apps/daemon/dataplane/src/connection.rs`; the client's `Established` state). As between the
+session and rebind theories, no single theory contains the handshake and the record layer.
 
 ### Box-link theory: `merkur_box_link.spthy`
 
@@ -521,6 +631,24 @@ generation's; the browser joins an edge candidate's routing nonce under a genera
 the daemon selects the candidate whose nonce the edge forwarded, and the browser hears the
 answer.
 
+**Record layer** (`merkur_record.spthy`). A `Session` rule stands for an installed Noise
+transport: a fresh key per direction, daemon to browser and browser to daemon, a counter per
+lane at each sender, an empty set of opened counters per lane at each receiver, and no statement
+heard. Each direction names two lanes: its short lane (lane 2 daemon to browser, lane 4 browser
+to daemon) and the other direction's short lane, which carries only whole datagrams in this one.
+A sender seals each datagram of a lane under that lane's next counter, the nonce being the lane
+and the full counter: whole as `<lane, counter, aead(k, <lane, counter>, empty, m)>`, or, on
+its short lane only, short as `<f, aead(k, <lane, counter>, f, m)>` with `f = short(low(counter))`
+the first byte. The receiver opens a whole datagram under the counter it carries on the lane its
+channel byte names, and a short one on its direction's short lane under any counter at all; both
+forms check and extend the one set of counters that key and lane opened, and nothing changes on
+a refusal. A short datagram's content is `<reference, statement, body>`. The reference is none or
+the newest counter of this lane the sender believes the receiver opened; the statement is none
+or a counter of the other direction's short lane this end opened, and may also ride in a whole
+datagram. A sender's belief moves to a stated counter only when it is newer. The receiver
+resolves a reference against what it opened at that counter. The adversary carries every datagram
+of every session in both directions, may reveal any direction's key, and sends anything.
+
 **Box link** (`merkur_box_link.spthy`). The browser build pins the box-host authority's public
 key. The authority certifies a host's link key for a host id and an application origin, and a
 host may hold several certified keys over time. For a new box the browser checks each host's key
@@ -586,6 +714,7 @@ delivery's epoch. A lost or torn record draws one too, applying nothing and hold
 - every ML-KEM decapsulation key leaks (`KEM_Break`; also in the box-link theory);
 - a box-host authority's key, any one host link key (which stands for that host being
   compromised), or a user root key leaks (box-link and connector-channel theories);
+- one direction's traffic key of any session leaks (record theory);
 - a machine of the user's own leaks its identity key and link secret (`Local_Reveal`, box-link
   theory);
 - a user root, a delegate, a daemon identity or a daemon delivery key leaks (secret-delivery
@@ -606,8 +735,8 @@ Each row names what a reviewer must check against the code.
 | Signatures are Tamarin's deterministic `sign/verify`, checked by pattern-matching the signed term | ML-DSA-87 hedged signing, `hybrid.rs:400`; `records.rs:184-297` | Sound for authentication. Hedged signatures differ per call, and the model gives the adversary at most what it has in reality (it can replay a signature it saw). Message recovery from a signature is not modelled; every signed message is sent in clear or is derivable anyway. |
 | Each long-term key signs only what the model gives it: the daemon identity key session responses, the root delegations and daemon bindings, a delegate session proofs and revocations. A delegate also signs renewal proofs, under the session-proof context | Contexts: daemon `merkur-session-ready`, `hybrid.rs:58`; its management proofs `merkur-daemon-http` and `merkur-daemon-control`, `identity.rs:21-22`, chosen only through `ManagementPurpose`, `identity_signer.rs:20-30`; root `merkur-browser-delegation`, `merkur-daemon-binding` and `merkur-account-deletion`, delegate `merkur-session-delegation`, `merkur-delegation-revocation`, `merkur-secret-delivery-authorization` and `merkur-secrets-index-authorization`, `user-authorization.ts:25-45`, and the daemon identity's `merkur-secret-delivery-key`, `secret_delivery.rs:35` (both modelled in the secret-delivery theory); a delegate signs only proofs the client core built, through `sign_session_delegation_proof` (`client_session.rs:812`, `driver.rs:361`), and `signSessionDelegationProof` builds its proof from the request itself; the browser's root and delegate signatures, `browser-delegation.ts` renewal proofs, `merkur-e2e/src/renewal.rs:17`, prepared by `merkur-client/src/renewal.rs` and raised with genesis proofs by `merkur-client/src/session.rs` | Sound because every other signature a key makes carries another ML-DSA context and P-256 domain, or, for a renewal proof, another transcript domain (`merkur-session-renewal/delegation` against the genesis proof's `merkur-session-delegation-proof\0`, `hybrid.rs:64`) under the same context, and the daemon verifies against a proof it rebuilds, so it never verifies as a modelled statement: a management proof, a renewal proof or an account deletion gives the adversary nothing the model leaves out. A path that signed caller-chosen bytes under a modelled context would be a signing oracle the model excludes, so every one of these files is followed. |
 | ML-KEM-1024 is `kenc(ss, kpk(sk))` / `kdec`, where the encapsulator chooses `ss`; `kdec` only reduces on a well-formed ciphertext | `SessionServerEncapsulation::new`, `hybrid.rs:631`; `SessionClientBootstrap::complete`, `hybrid.rs:594`; `RebindClientBootstrap::complete`, `rebind.rs:485` | IND-CCA KEM idealisation. Implicit rejection (a pseudo-random secret for a bad ciphertext) is collapsed to "no decapsulation"; the browser decapsulates only after the signature or answer MAC verified, so it only ever sees authenticated ciphertexts. |
-| Noise `XXpsk3` keeps one DH term: `ck2 = H(ee)`, `h2 = H(prologue, msg1, msg2)`, `ck3 = H(ck2, psk)`, `msg3 = <s_i, MAC_{ck3}(h3)>`, transport key `H(ck3)`. `es`, `se`, and the psk-mode mixing of ephemeral publics into the chaining key are left out | `PendingNoiseInitiator`/`PendingNoiseResponder`/`AwaitingNoisePsk`, `packages/merkur-e2e/src/lib.rs:116-217`; `into_transport`, `lib.rs:400`; client static is fresh per session, `packages/merkur-client/src/auth.rs:147`; daemon static is per process, `lib.rs:305-316` | Sound for every lemma here: dropping KDF inputs, secret or public, only makes the adversary stronger. Both statics are unpinned and never authenticate anyone (the daemon is authenticated by its signature or answer MAC, the browser by its delegate signature or `RS`), so `es` and `se` add only defence-in-depth secrecy, and `ee` alone carries the classical secret. The prologue enters only the handshake hash, as in Noise. The encryption of the statics and the empty payload tags are dropped. The two Split keys are one symbolic key. With all four DH terms, every hash match between the two views has dozens of AC unifiers. |
-| The message-2 checkpoint is `ck2` itself (the raw Split of the chaining key after `ee`, `es`) plus `h2` | `AwaitingNoisePsk::new`, `lib.rs:167-176`; `bind_noise`, `hybrid.rs:770-806` | Raw Split is a PRF of `ck2`; using `ck2` gives the adversary the same knowledge. |
+| Noise `XXpsk3` keeps one DH term: `ck2 = H(ee)`, `h2 = H(prologue, msg1, msg2)`, `ck3 = H(ck2, psk)`, `msg3 = <s_i, MAC_{ck3}(h3)>`, transport key `H(ck3)`. `es`, `se`, and the psk-mode mixing of ephemeral publics into the chaining key are left out | `PendingNoiseInitiator`/`PendingNoiseResponder`/`AwaitingNoisePsk`, `packages/merkur-e2e/src/lib.rs:138-255`; `into_transport`, `lib.rs:431`; client static is fresh per session, `packages/merkur-client/src/auth.rs:147`; daemon static is per process, `lib.rs:341-347` | Sound for every lemma here: dropping KDF inputs, secret or public, only makes the adversary stronger. Both statics are unpinned and never authenticate anyone (the daemon is authenticated by its signature or answer MAC, the browser by its delegate signature or `RS`), so `es` and `se` add only defence-in-depth secrecy, and `ee` alone carries the classical secret. The prologue enters only the handshake hash, as in Noise. The encryption of the statics and the empty payload tags are dropped. The two Split keys are one symbolic key. With all four DH terms, every hash match between the two views has dozens of AC unifiers. |
+| The message-2 checkpoint is `ck2` itself (the raw Split of the chaining key after `ee`, `es`) plus `h2` | `AwaitingNoisePsk::new`, `lib.rs:198-207`; `bind_noise`, `hybrid.rs:770-806` | Raw Split is a PRF of `ck2`; using `ck2` gives the adversary the same knowledge. |
 | A transcript enters a signature or KDF through its hash: the delegate signs `<h(request), h(certificate)>`, the authorization digest takes `h(proof)`, the genesis KDF salt is `h(response)` without the daemon's ML-DSA signature, and the successor KDF salt is `h(response)` | `build_session_delegation_proof_transcript`, `hybrid.rs:250`; `compute_session_delegation_authorization_digest`, `hybrid.rs:273`; `derive_session_secrets`, `hybrid.rs:687-711`; `derive_rebind_secrets`, `rebind.rs:399-425` | In the symbolic model a hash determines its argument, so signing or keying on `h(t)` binds exactly what `t` binds. The signature is public, so leaving it out of the salt only strengthens the adversary. |
 | HKDF-Extract/Expand, HMAC-SHA-512, SHA-512 and every domain separator are one hash `h(<tag, ...>)` and a free `mac/2` | `derive_session_secrets`, `hybrid.rs:687`; `expand_session_secrets`, `hybrid.rs:723`; `rebind_mac`, `rebind.rs:244`; `derive_rebind_secrets`, `rebind.rs:399` | Random-oracle idealisation with distinct tags for distinct domains. The canonical length-prefixed binary framing (`BinaryTranscript`) is assumed injective, as Tamarin pairs are. |
 | Transcripts carry the fields that matter; constant domain strings are tags. The response's input-resync point (`next_expected_input_seq`) and the rebind request's attempt counter are omitted | `build_session_response_transcript`, `hybrid.rs:293` (field 5); `build_rebind_request_transcript`, `rebind.rs:103` (field 8) | The resync point is a public integer; omitting it loses agreement on it only. The attempt counter only orders attempts within a generation (`rebind_flow.rs:558`), a liveness property against an older attempt displacing a newer one; the fresh nonce already makes every request unique. |
@@ -628,6 +757,16 @@ Each row names what a reviewer must check against the code.
 | Witnesses name the honest path's milestones and allow one request, answer, query and acknowledgement per generation | `rebind_flow.rs:975`, `reconcile_flow.rs:45-69` | They state that the honest path exists. The safety lemmas range over every behaviour, these included. |
 | Revocation is a restriction refusing every check after the tombstone | `validate_certificate_at`, `auth.rs:249-290`; eviction of live, dialing and parked peers, `apps/daemon/dataplane/src/lib.rs:2711-2757` | It assumes eviction is complete: every peer and dial of that delegation, at every later check. |
 | One user root, one identity per daemon id, one server key; linking is trusted | `UserAuthorization::new`, `auth.rs:82-137` | Linking ([Linking A Daemon](../../docs/security.md#linking-a-daemon)) is assumed to install the right root key and binding, and the box-link theory proves it does. For secret delivery the browser enforces one identity per daemon id on the account's secrets index (`withBox`, `apps/web/src/app/secrets-index.ts:172`), and seals only to the identity listed; elsewhere a machine the user linked under another daemon's id would still present a binding the root signed. |
+| Record theory: ChaCha20-Poly1305 is an ideal AEAD `aead(k, nonce, ad, m)`; the nonce is `<lane, counter>` | `lane_nonce` (lane and sub-lane above a 40-bit counter), `seal_framed_into`, `open_framed_into`, `seal_short_into`, `open_short_into`, `packages/merkur-e2e/src/lib.rs` | Sound for integrity and secrecy under a nonce-respecting AEAD. Nonce reuse leaks nothing symbolically, so `nonce_unique` carries that property alone. Poly1305's forgery bound is not modelled (see the arithmetic argument). |
+| Record theory: one key per direction, both directions of a session made by one `Session` rule | the Noise split keys, `send_cipher` and `receive_cipher` of `NoiseTransport`, `packages/merkur-e2e/src/lib.rs` | The session and rebind theories prove how the keys arise; here they are fresh and independent, revealed one at a time. |
+| Record theory: two lanes per direction, the short lane and one other; the sub-lane (stream or datagram) is folded into the lane name | `lane_for_channel` and `lane_nonce`, `packages/merkur-e2e/src/lib.rs`; short lane 2 from the daemon, `seal_checked_display_wire`, `apps/daemon/dataplane/src/connection.rs`; lane 4 from the browser, `send_compact_datagram`, `packages/merkur-client/src/session.rs` | Every lane and sub-lane has its own nonce prefix under the direction key, which is what distinct lane names express; the other lane stands for all of them, and a stream record differs from a datagram of its lane in the nonce alone. |
+| Record theory: the whole form's associated data is empty and its channel byte is unauthenticated, read only to pick the lane | `seal_framed_into` (`&[]`), `open_inbound_terminal` (`apps/daemon/dataplane/src/lib.rs`) and `on_datagram` (`packages/merkur-client/src/session.rs`) | The model gives the adversary the channel byte; the lane is in the nonce, so a rewritten byte names a nonce the datagram was not sealed under. |
+| Record theory: the short form's associated data is the first byte, a public function of the counter | `seal_short_into`, `open_short_into` (`&[first]`), `packages/merkur-e2e/src/lib.rs` | The receiver accepts any first byte with the bit set, not only one whose 7 bits match the counter: an over-approximation. |
+| Record theory: a short datagram opens under any counter not yet opened | `short_candidates` and `open_short_into`, `packages/merkur-e2e/src/lib.rs` | An over-approximation of the 7-bit match and the window bound: it adds openings, so every safety lemma holds of the code. That the counter sealed under is among the candidates is the arithmetic argument, not a lemma. |
+| Record theory: the replay window is an unbounded set of opened counters, shared by both forms of a lane, extended only by a successful open | `ReplayWindow::check` and `advance`, `replay_datagram`, `packages/merkur-e2e/src/lib.rs` | The code also refuses a counter 1024 or more below its newest; the model admits it: an over-approximation. |
+| Record theory: the sender seals short at any counter | `short_datagram_holds`, `packages/merkur-e2e/src/lib.rs` | An over-approximation of honest senders; the bound matters only for the receiver finding the counter, which is the arithmetic argument. |
+| Record theory: a reference and a statement are counters inside the content, and the receiver reads a reference as the counter it names | daemon to browser: `LinkSender::reference`, `compact`, `note_acknowledged`, and `LinkReceiver::expand`, `held`, `packages/merkur-codec/src/link.rs`; browser to daemon: `UpSender::note_opened`, `acknowledged`, `reference`, and `UpReceiver::state`, `reference`, `hold`, `expand`, `packages/merkur-codec/src/link_up.rs` | The code sends a distance (counters back on lane 2, blocks of `RESTATE` back on lane 4); both ends know the counter the datagram opened under, so the distance names one counter. Daemon to browser the statement is a display ACK naming a generation and sequence, which `LinkSender::note_acknowledged` maps to the one counter it sealed it under, refusing a sequence sealed twice in its last `REACH` counters: the model takes that map as given (see "What is not modelled"). Browser to daemon the statement is the counter itself, in the display header (`UpReceiver::state`). |
+| Record theory: every opened short-lane datagram may be stated and named; both forms may carry a statement | `UpReceiver::hold` (only a datagram it expanded), `apps/daemon/dataplane/src/display/recv.rs` (only a datagram the browser received itself) | An over-approximation: the code states and names fewer counters, and only the newest. |
 | Box-link theory: ML-KEM-1024 is the same abstract KEM; the host answers only a ciphertext that decapsulates | `BoxLinkRequest::new`, `packages/merkur-e2e/src/box_link.rs:241`; `BoxHostKey::decapsulate`, `box_link.rs:336` | Implicit rejection gives the host a secret nobody else holds, and a code sealed under it opens for no one, so dropping that answer hides nothing from the adversary. |
 | Box-link theory: the code key (HKDF-SHA-512) is one hash `h(<'boxlink', ss, box, origin, h(ciphertext), host nonce>)`; ChaCha20-Poly1305 under a zero nonce is an ideal AEAD `aead(key, ad, code)` with associated data `<'boxlinkcode', box, origin, host nonce>` | `derive_key`, `box_link.rs:110`; `associated_data`, `box_link.rs:124`; `seal_link_code`, `box_link.rs:361`; `BoxLinkRequest::open`, `box_link.rs:263` | Random-oracle and ideal-AEAD idealisation; the length-prefixed names are assumed injective. An ideal AEAD survives key and nonce reuse, so the model cannot express the keystream reuse the host nonce prevents. `seal_key_unique` proves what rules it out: every seal has a key of its own. |
 | Box-link theory: the host nonce is fresh for every seal | `seal_link_code` takes it from its caller, `box_link.rs:361`; boxd's link sealer (in the private `merkur-box` repository) draws 32 random bytes for each seal | An assumption about the caller, which this repository does not follow. A repeated nonce would void `seal_key_unique`. |
@@ -666,7 +805,15 @@ Each row names what a reviewer must check against the code.
 - The ordinary direct WebTransport upgrade (its proof under the current generation's secret),
   traversal MACs, and edge admission tickets. Only the upgrade of a direct connection that
   carried a rebind is modelled, abstracted as above.
-- The record layer: nonces, counters and replay windows on terminal traffic.
+- The record layer only in part: the record theory covers datagrams, their counters, forms,
+  replay sets and the references of the short lanes. Not modelled there: the window's lower bound
+  and the 7-bit candidates (over-approximated, and argued in arithmetic), the counter's 40-bit
+  limit and session retirement, the reject kinds (`Replay`, `Unmatched`, `Auth`; none changes
+  state), what a datagram's plaintext codes, and the map from a display ACK's generation and
+  sequence to the counter it states: the daemon takes the counter
+  among its last `REACH` that carried that sequence. A display datagram's sequence is drawn when the
+  frame is built and the frame is sealed once (`seal_checked_display_wire`), and a new Noise session
+  starts with no counter to match, so that is the one the browser opened.
 - Refusals (`session_rebind_refused`), which change no state on either side.
 - OPAQUE, the root envelope, password reset and root-epoch rotation.
 - A signature scheme breaking on its own (the composite is modelled as one unforgeable scheme).

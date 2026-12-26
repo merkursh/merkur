@@ -883,7 +883,7 @@ impl NoiseTransport {
     /// opened. A datagram that arrives in order, or behind by fewer than 32, is the first. One
     /// that is not costs an authentication for each still unopened counter in between, at most
     /// nine in all; none can succeed but the one it was sealed under. The counters admitted are
-    /// exactly those the replay window admits a whole one for.
+    /// those the replay window admits a whole one for, up to `SHORT_AHEAD` past the newest.
     pub fn open_short_into(
         &mut self,
         channel_lane: usize,
@@ -1491,6 +1491,34 @@ mod tests {
             }
         }
         assert!((0..SHORT_AHEAD).all(|counter| short_candidates(None, counter).eq([counter])));
+    }
+
+    /// The counters tried are all those of the window and `SHORT_AHEAD` past it that the 7 bits
+    /// name, so the one an honest datagram was sealed under is always among them. Past the window's
+    /// length the candidates only move with the newest counter, which carries this to every one.
+    #[test]
+    fn every_counter_the_seven_bits_can_name_is_tried() {
+        let window = REPLAY_WINDOW_BITS as u64;
+        let tried = |newest, low| short_candidates(newest, low).collect::<Vec<_>>();
+        let starts = (0..3 * window).chain(COUNTER_MASK - window..=COUNTER_MASK);
+        for newest in starts.map(Some).chain([None]) {
+            let end = newest.map_or(0, |newest| newest + 1) + SHORT_AHEAD;
+            let oldest = newest.map_or(0, |newest| (newest + 1).saturating_sub(window));
+            let mut named = vec![Vec::new(); SHORT_COUNTERS as usize];
+            for counter in (oldest..end).rev() {
+                assert!(NoiseTransport::short_datagram_holds(counter, newest));
+                named[(counter % SHORT_COUNTERS) as usize].push(counter);
+            }
+            assert!(!NoiseTransport::short_datagram_holds(end, newest));
+            for (low, named) in (0..).zip(&named) {
+                assert!(named.len() <= 9);
+                assert_eq!(&tried(newest, low), named, "newest {newest:?}, bits {low}");
+                if let Some(newest) = newest.filter(|&newest| newest + 1 >= window) {
+                    let moved = tried(Some(newest + SHORT_COUNTERS), low);
+                    assert!(moved.iter().zip(named).all(|(moved, named)| *moved == named + SHORT_COUNTERS));
+                }
+            }
+        }
     }
 
     #[test]

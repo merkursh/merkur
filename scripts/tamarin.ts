@@ -104,6 +104,19 @@ export const THEORIES = new Map([
     ],
   ],
   [
+    'merkur_record.spthy',
+    [
+      'apps/daemon/dataplane/src/connection.rs',
+      'apps/daemon/dataplane/src/display/recv.rs',
+      'apps/daemon/dataplane/src/lib.rs',
+      'docs/session-wire-spec.md',
+      'packages/merkur-client/src/session.rs',
+      'packages/merkur-codec/src/link.rs',
+      'packages/merkur-codec/src/link_up.rs',
+      'packages/merkur-e2e/src/lib.rs',
+    ],
+  ],
+  [
     'merkur_box_link.spthy',
     [
       'apps/daemon/src/cli/link.ts',

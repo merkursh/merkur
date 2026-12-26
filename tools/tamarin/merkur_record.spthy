@@ -1,0 +1,374 @@
+theory MerkurRecord
+begin
+
+/*
+ * The record layer of a terminal session: the datagrams each end seals under
+ * its direction's transport key, and the short form whose counter is cut to
+ * its low 7 bits, which both directions use.
+ *
+ * Roles: the two honest ends of one Noise session, a daemon and a browser.
+ * Each direction has its own key, installed fresh at the session's start, and
+ * lanes that share it. Daemon to browser, the short lane is lane 2 (display
+ * datagram); browser to daemon it is lane 4 (display acknowledgement, which
+ * also carries input runs). In each direction the other lane named is the
+ * other one's short lane, which carries only whole datagrams there. Every
+ * network path, the edge and a direct carrier alike, is the Dolev-Yao
+ * adversary: it reorders, drops, replays, injects and splices records across
+ * forms, lanes, directions and sessions. It may also reveal the key of any
+ * direction of any session.
+ *
+ * A sender seals each datagram of a lane under the next counter of that lane,
+ * with the full counter as the nonce, in one of two forms:
+ *   whole  [channel][counter][ciphertext][tag], no associated data;
+ *   short  [0x80 | counter & 0x7f][ciphertext][tag], that first byte as
+ *          associated data, on its direction's short lane only.
+ * The receiver keeps, per key and lane, the set of counters it opened, which
+ * both forms share. It opens a whole datagram under the counter the datagram
+ * carries, on the lane its channel byte names; a short one on its short lane
+ * under any counter at all (the model's stand-in for the 7-bit match and the
+ * window), and only under a counter not yet opened.
+ *
+ * A short datagram's content may name an earlier counter of its lane as its
+ * reference, and the receiver reads it against what it opened at that
+ * counter. A datagram of either form may also state a counter of the other
+ * direction's short lane that its sender opened. The sender names as
+ * reference only the newest counter the receiver stated so; that belief only
+ * grows.
+ *
+ * Counters are natural numbers; the model's counter n is the code's n - 1
+ * (Tamarin's naturals start at 1). What 7 bits and the window bound is not
+ * symbolic: tools/tamarin/README.md gives the arithmetic argument, the
+ * abstractions against the code and the verdict of each lemma.
+ */
+
+builtins: natural-numbers, multiset
+
+// ChaCha20-Poly1305 as an ideal AEAD over key, nonce, associated data and
+// plaintext. The nonce is <lane, counter>: the code's lane nonce puts the lane
+// and sub-lane above the counter. `low` is the counter's low 7 bits and
+// `short` the first byte of a short datagram (0x80 | low); `'empty'` is the
+// empty associated data of the whole form.
+functions: aead/4, adec/4 [destructor], low/1, short/1
+equations: adec(k, n, ad, aead(k, n, ad, m)) = m
+
+// The receiver's replay guard: a counter it opened is in its set.
+restriction NotOpened:
+  "All x S #i. NotIn(x, S) @ #i ==> not (S = x) & not (Ex R. S = x ++ R)"
+
+// The sender's belief moves only to a newer counter.
+restriction Newer:
+  "All x y #i. Less(x, y) @ #i ==> x << y"
+
+// ---------------------------------------------------------------------------
+// Sessions and key compromise
+
+// One Noise session: a fresh key per direction (~kd daemon to browser, ~kb
+// browser to daemon), a counter per lane at each sender (SendS for the short
+// lane, SendA for the other), an empty set of opened counters per lane at each
+// receiver (the sentinel 'z' is no counter), and no statement heard yet.
+// !Lanes(k, short lane, other lane) names a direction's lanes; !Peer(k, k2)
+// says the end receiving under k sends under k2.
+rule Session:
+    [ Fr(~kd), Fr(~kb) ]
+  --[ KeyMade(~kd), KeyMade(~kb), Dir(~kd, ~kb), Dir(~kb, ~kd),
+      ShortLane(~kd, 'lane2'), ShortLane(~kb, 'lane4') ]->
+    [ SendS(~kd, %1), SendA(~kd, %1), Belief(~kd, 'none'), RecvS(~kd, 'z'), RecvA(~kd, 'z'),
+      SendS(~kb, %1), SendA(~kb, %1), Belief(~kb, 'none'), RecvS(~kb, 'z'), RecvA(~kb, 'z'),
+      !Lanes(~kd, 'lane2', 'lane4'), !Lanes(~kb, 'lane4', 'lane2'),
+      !Peer(~kd, ~kb), !Peer(~kb, ~kd), !Key(~kd), !Key(~kb) ]
+
+// A direction's key leaks (another session's, or this one's).
+#ifdef EXEC_MIN
+#else
+rule Reveal:
+    [ !Key(~k) ]
+  --[ Reveal(~k) ]->
+    [ Out(~k) ]
+#endif
+
+// ---------------------------------------------------------------------------
+// Sealing on the short lane
+//
+// The content is <reference, statement, body>: the reference is 'noref' or
+// <'ref', a>, the statement 'none' or <'opened', r> for a counter r of the
+// other direction's short lane that this end opened (under ~k2, which it
+// receives). A whole datagram names no reference.
+
+rule Seal_Whole:
+    let m = <'noref', 'none', ~b>
+    in
+    [ SendS(~k, %n), !Lanes(~k, $L, $O), !Key(~k), Fr(~b) ]
+  --[ Sealed(~k, $L, %n, 'whole', m), Secret(~k, ~b), SendUse(~k, $L, %n) ]->
+    [ SendS(~k, %n %+ %1), Out(<$L, %n, aead(~k, <$L, %n>, 'empty', m)>) ]
+
+rule Seal_Whole_Stating:
+    let m = <'noref', <'opened', %r>, ~b>
+    in
+    [ SendS(~k, %n), !Lanes(~k, $L, $O), !Key(~k), !Peer(~k2, ~k), !HeldS(~k2, $L2, %r, m2),
+      Fr(~b) ]
+  --[ Sealed(~k, $L, %n, 'whole', m), Secret(~k, ~b), SendUse(~k, $L, %n), Stated(~k2, %r) ]->
+    [ SendS(~k, %n %+ %1), Out(<$L, %n, aead(~k, <$L, %n>, 'empty', m)>) ]
+
+rule Seal_Short:
+    let m = <'noref', 'none', ~b>
+        first = short(low(%n))
+    in
+    [ SendS(~k, %n), !Lanes(~k, $L, $O), !Key(~k), Fr(~b) ]
+  --[ Sealed(~k, $L, %n, 'short', m), Secret(~k, ~b), SendUse(~k, $L, %n) ]->
+    [ SendS(~k, %n %+ %1), Out(<first, aead(~k, <$L, %n>, first, m)>) ]
+
+rule Seal_Short_Stating:
+    let m = <'noref', <'opened', %r>, ~b>
+        first = short(low(%n))
+    in
+    [ SendS(~k, %n), !Lanes(~k, $L, $O), !Key(~k), !Peer(~k2, ~k), !HeldS(~k2, $L2, %r, m2),
+      Fr(~b) ]
+  --[ Sealed(~k, $L, %n, 'short', m), Secret(~k, ~b), SendUse(~k, $L, %n), Stated(~k2, %r) ]->
+    [ SendS(~k, %n %+ %1), Out(<first, aead(~k, <$L, %n>, first, m)>) ]
+
+// The reference is the newest counter the receiver stated it opened.
+rule Seal_Short_Ref:
+    let m = <<'ref', %a>, 'none', ~b>
+        first = short(low(%n))
+    in
+    [ SendS(~k, %n), !Lanes(~k, $L, $O), Belief(~k, %a), !Key(~k), Fr(~b) ]
+  --[ Sealed(~k, $L, %n, 'short', m), Secret(~k, ~b), SendUse(~k, $L, %n),
+      Named(~k, %n, %a), BeliefHeld(~k, %a) ]->
+    [ SendS(~k, %n %+ %1), Belief(~k, %a), Out(<first, aead(~k, <$L, %n>, first, m)>) ]
+
+rule Seal_Short_Ref_Stating:
+    let m = <<'ref', %a>, <'opened', %r>, ~b>
+        first = short(low(%n))
+    in
+    [ SendS(~k, %n), !Lanes(~k, $L, $O), Belief(~k, %a), !Key(~k), !Peer(~k2, ~k),
+      !HeldS(~k2, $L2, %r, m2), Fr(~b) ]
+  --[ Sealed(~k, $L, %n, 'short', m), Secret(~k, ~b), SendUse(~k, $L, %n),
+      Named(~k, %n, %a), BeliefHeld(~k, %a), Stated(~k2, %r) ]->
+    [ SendS(~k, %n %+ %1), Belief(~k, %a), Out(<first, aead(~k, <$L, %n>, first, m)>) ]
+
+// The other lane carries whole datagrams only.
+rule Seal_Other:
+    let m = <'data', ~b>
+    in
+    [ SendA(~k, %n), !Lanes(~k, $O, $L), !Key(~k), Fr(~b) ]
+  --[ Sealed(~k, $L, %n, 'whole', m), Secret(~k, ~b), SendUse(~k, $L, %n) ]->
+    [ SendA(~k, %n %+ %1), Out(<$L, %n, aead(~k, <$L, %n>, 'empty', m)>) ]
+
+// ---------------------------------------------------------------------------
+// Opening
+
+// A whole datagram opens under the counter it carries, on the lane its channel
+// byte names: the lane is in the nonce, so a rewritten channel byte fails.
+rule Open_Whole:
+    [ RecvS(~k, S), !Lanes(~k, $L, $O), !Key(~k), In(<$L, %n, aead(~k, <$L, %n>, 'empty', m)>) ]
+  --[ NotIn(%n, S), RecvUse(~k, $L, S), Opened(~k, $L, %n, 'whole', m) ]->
+    [ RecvS(~k, S ++ %n), !HeldS(~k, $L, %n, m) ]
+
+// A short datagram opens on its direction's short lane, under any counter not
+// yet opened, its first byte as associated data.
+rule Open_Short:
+    [ RecvS(~k, S), !Lanes(~k, $L, $O), !Key(~k),
+      In(<short(x), aead(~k, <$L, %n>, short(x), m)>) ]
+  --[ NotIn(%n, S), RecvUse(~k, $L, S), Opened(~k, $L, %n, 'short', m) ]->
+    [ RecvS(~k, S ++ %n), !HeldS(~k, $L, %n, m) ]
+
+rule Open_Other:
+    [ RecvA(~k, S), !Lanes(~k, $O, $L), !Key(~k), In(<$L, %n, aead(~k, <$L, %n>, 'empty', m)>) ]
+  --[ NotIn(%n, S), RecvUse(~k, $L, S), Opened(~k, $L, %n, 'whole', m) ]->
+    [ RecvA(~k, S ++ %n) ]
+
+// The receiver reads a reference against what it opened at that counter.
+rule Resolve:
+    [ !HeldS(~k, $L, %n, <<'ref', %r>, s, b>), !HeldS(~k, $L, %r, mr) ]
+  --[ Resolved(~k, $L, %n, %r, mr) ]->
+    [ ]
+
+// The sender under k opened, under k2, a statement that its peer opened
+// counter r: its belief becomes r, if r is newer than what it held.
+rule Hear_First:
+    [ !HeldS(~k2, $L2, %n, <ref, <'opened', %r>, b>), !Peer(~k2, ~k), Belief(~k, 'none') ]
+  --[ Believe(~k, %r) ]->
+    [ Belief(~k, %r) ]
+
+rule Hear_Newer:
+    [ !HeldS(~k2, $L2, %n, <ref, <'opened', %r>, b>), !Peer(~k2, ~k), Belief(~k, %a) ]
+  --[ Less(%a, %r), Believe(~k, %r), BeliefHeld(~k, %a) ]->
+    [ Belief(~k, %r) ]
+
+
+// ===========================================================================
+// Lemmas
+//
+// k names one direction of one session: its key. The lemmas quantify over
+// both directions and every lane. A lemma that reads a statement of what the
+// peer opened also assumes the opposite direction's key, Dir(k, back), intact.
+
+// --- Helpers (reused) ------------------------------------------------------
+
+// `wire`: a record is settled by where its ciphertext came from, never by
+// unrolling the state loops of its sender or receiver.
+tactic: wire
+presort: s
+prio:
+  regex "^!Key[(]|^!Lanes[(]"
+deprio:
+  regex "^(Recv|Send)[SA][(]|^Belief[(]"
+
+// `later_use`: start from the later step (#j), resolve the state it
+// consumed, and leave the earlier one and what the adversary knows alone: the
+// induction hypothesis covers the chain behind #j.
+tactic: later_use
+presort: s
+prio:
+  regex "@ #j$"
+prio:
+  regex "▶. #j$"
+deprio:
+  regex "^!KU[(]"
+
+// `belief`: a belief is followed back through the sender's state alone, to
+// the statement that formed it.
+tactic: belief
+presort: s
+prio:
+  regex "^Belief[(]"
+deprio:
+  regex "^!KU[(]"
+
+// Stated with KU, the adversary deriving the key, so that it closes the goals
+// Tamarin's search produces.
+lemma key_secret [reuse]:
+  "All k #i #j. KeyMade(k) @ #i & KU(k) @ #j ==> Ex #r. Reveal(k) @ #r"
+
+// A lane's counter only goes up: every seal of a lane uses a higher counter
+// than the seals before it.
+lemma send_order [reuse, use_induction]:
+  "All k L n1 n2 #i #j.
+     SendUse(k, L, n1) @ #i & SendUse(k, L, n2) @ #j & #i < #j ==> n1 << n2"
+
+// Once a receiver opened a counter, the set every later open of that key and
+// lane checks holds it.
+lemma opened_kept [reuse, use_induction, heuristic={later_use}]:
+  "All k L n f m S #i #j.
+     Opened(k, L, n, f, m) @ #i & RecvUse(k, L, S) @ #j & #i < #j ==>
+       Ex R. S = n ++ R"
+
+// Every belief a sender holds was formed from a statement before.
+lemma belief_formed [reuse, use_induction, heuristic={belief}]:
+  "All k a #j. BeliefHeld(k, a) @ #j ==> Ex #i. Believe(k, a) @ #i & #i < #j"
+
+// --- Authenticity ----------------------------------------------------------
+
+// A receiver opens content m under counter n of a lane only if its peer
+// sealed exactly m under exactly n, in the same form, on the same lane, under
+// the same key (session and direction). So no datagram of one direction,
+// lane, form or session opens as one of another.
+lemma authenticity [reuse, heuristic={wire}]:
+  "All k L n f m #i.
+     Opened(k, L, n, f, m) @ #i & not (Ex #r. Reveal(k) @ #r) ==>
+       Ex #j. Sealed(k, L, n, f, m) @ #j & #j < #i"
+
+// --- Injectivity -----------------------------------------------------------
+
+// A receiver opens each counter of a key and lane at most once, whichever
+// form each copy takes, and whether or not the key leaked: at most one
+// opening per seal.
+lemma opened_once [reuse]:
+  "All k L n f1 f2 m1 m2 #i #j.
+     Opened(k, L, n, f1, m1) @ #i & Opened(k, L, n, f2, m2) @ #j ==> #i = #j"
+
+// --- Nonces ----------------------------------------------------------------
+
+// A key never seals twice under one nonce (lane and counter), whatever the
+// forms and plaintexts.
+lemma nonce_unique [reuse]:
+  "All k L n f1 f2 m1 m2 #i #j.
+     Sealed(k, L, n, f1, m1) @ #i & Sealed(k, L, n, f2, m2) @ #j ==> #i = #j"
+
+// --- Forms -----------------------------------------------------------------
+
+// Neither form opens as the other: what opens at a counter has the form and
+// the content of every seal at that counter.
+lemma forms_distinct [heuristic={wire}]:
+  "All k L n f1 f2 m1 m2 #i #j.
+     Opened(k, L, n, f1, m1) @ #i & Sealed(k, L, n, f2, m2) @ #j &
+     not (Ex #r. Reveal(k) @ #r) ==> f1 = f2 & m1 = m2"
+
+// --- Secrecy ---------------------------------------------------------------
+
+lemma secrecy [heuristic={wire}, hide_lemma=belief_formed, hide_lemma=authenticity]:
+  "All k b #i #j. Secret(k, b) @ #i & K(b) @ #j ==> Ex #r. Reveal(k) @ #r"
+
+// --- References ------------------------------------------------------------
+
+// A sender believes the receiver opened counter r of its short lane only
+// after it did: the newest counter the sender holds as opened never exceeds
+// what the receiver opened.
+lemma belief_sound [reuse, heuristic={wire}]:
+  "All k back r #i #d.
+     Believe(k, r) @ #i & Dir(k, back) @ #d & not (Ex #x. Reveal(back) @ #x) ==>
+       Ex L f m #o #l. Opened(k, L, r, f, m) @ #o & ShortLane(k, L) @ #l & #o < #i"
+
+// Every counter a sender names as reference was opened by the receiver, on
+// its direction's short lane, before the sender named it.
+lemma named_after_open [reuse, heuristic={wire}]:
+  "All k back n r #c #d.
+     Named(k, n, r) @ #c & Dir(k, back) @ #d & not (Ex #x. Reveal(back) @ #x) ==>
+       Ex L f m #o #l. Opened(k, L, r, f, m) @ #o & ShortLane(k, L) @ #l & #o < #c"
+
+// A reference the receiver resolves names what the sender sealed at that
+// counter of that lane, the sender named it in the datagram that carries it,
+// and the receiver had opened that content before the sender named it.
+lemma reference_agreement [heuristic={wire}, hide_lemma=send_order, hide_lemma=opened_kept,
+    hide_lemma=belief_formed, hide_lemma=belief_sound]:
+  "All k back L n r mr #i #d.
+     Resolved(k, L, n, r, mr) @ #i & Dir(k, back) @ #d &
+     not (Ex #x. Reveal(k) @ #x) & not (Ex #x. Reveal(back) @ #x) ==>
+       (Ex f #s. Sealed(k, L, r, f, mr) @ #s) &
+       (Ex f #o #c. Opened(k, L, r, f, mr) @ #o & Named(k, n, r) @ #c & #o < #c)"
+
+// --- Executability ---------------------------------------------------------
+//
+// Each witness fixes every opening of its trace, which keeps the search from
+// unrolling a receiver's state.
+
+// Daemon to browser: a whole datagram at the first counter of lane 2, the
+// browser's whole datagram on lane 4 stating it opened it, and a short
+// datagram at the second counter that names it, resolved.
+// tamarin-prove: -D=EXEC_MIN
+lemma exec_reference [heuristic=s, hide_lemma=key_secret, hide_lemma=send_order,
+    hide_lemma=opened_kept, hide_lemma=belief_formed, hide_lemma=authenticity,
+    hide_lemma=opened_once, hide_lemma=nonce_unique, hide_lemma=belief_sound,
+    hide_lemma=named_after_open]:
+  exists-trace
+  "Ex kd kb mr m a #d #w #a #s #i.
+     Dir(kd, kb) @ #d & ShortLane(kd, 'lane2') @ #d &
+     Opened(kd, 'lane2', %1, 'whole', mr) @ #w &
+     Opened(kb, 'lane4', %1, 'whole', a) @ #a &
+     Opened(kd, 'lane2', %1 %+ %1, 'short', m) @ #s &
+     Resolved(kd, 'lane2', %1 %+ %1, %1, mr) @ #i &
+     (All p q #x. Dir(p, q) @ #x ==> #x = #d) &
+     (All k L n f c #x. Opened(k, L, n, f, c) @ #x ==> #x = #w | #x = #a | #x = #s)"
+
+// Both directions: as above, and the daemon's short datagram also states it
+// opened the browser's; the browser's next datagram on lane 4 is short and
+// names that one, resolved.
+// tamarin-prove: -D=EXEC_MIN
+lemma exec_both_directions [heuristic=s, hide_lemma=key_secret, hide_lemma=send_order,
+    hide_lemma=opened_kept, hide_lemma=belief_formed, hide_lemma=authenticity,
+    hide_lemma=opened_once, hide_lemma=nonce_unique, hide_lemma=belief_sound,
+    hide_lemma=named_after_open]:
+  exists-trace
+  "Ex kd kb mr m a m2 #d #w #a #s #i #s2 #i2.
+     Dir(kd, kb) @ #d & ShortLane(kd, 'lane2') @ #d &
+     Opened(kd, 'lane2', %1, 'whole', mr) @ #w &
+     Opened(kb, 'lane4', %1, 'whole', a) @ #a &
+     Opened(kd, 'lane2', %1 %+ %1, 'short', m) @ #s &
+     Resolved(kd, 'lane2', %1 %+ %1, %1, mr) @ #i &
+     Opened(kb, 'lane4', %1 %+ %1, 'short', m2) @ #s2 &
+     Resolved(kb, 'lane4', %1 %+ %1, %1, a) @ #i2 &
+     (All p q #x. Dir(p, q) @ #x ==> #x = #d) &
+     (All k L n f c #x. Opened(k, L, n, f, c) @ #x ==>
+        #x = #w | #x = #a | #x = #s | #x = #s2)"
+
+end

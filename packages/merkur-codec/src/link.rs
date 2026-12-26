@@ -677,8 +677,9 @@ fn raw_bytes(io: &mut Read<'_>, to: &mut [u8]) {
     }
 }
 
-/// The least a compact frame with rows takes. A frame with no rows is shorter and shows as one,
-/// as it does in the whole form.
+/// The least a compact frame takes that shows something: rows, or a cursor that moved. A space
+/// typed over a blank cell only moves the cursor, and must not be told from a letter by that. A
+/// frame that shows nothing is shorter and is told by it, as it is in the whole form.
 pub const LEAST_BYTES: usize = 7;
 
 /// Code `ranges` in front of a stream whose state is `state`, onto `out`.
@@ -701,19 +702,22 @@ fn push_stream(ranges: &[u32], mut state: u32, scratch: &mut Vec<u8>, out: &mut 
     out.extend(scratch.iter().rev());
 }
 
-/// [`push_stream`], as long as a stream with any other raw values would be and at least `least`.
-/// The zero bytes put in front carry nothing: the reader goes on to the first that does.
+/// [`push_stream`], at least `least` long and, where `longest` holds the same walk with every raw
+/// value at its maximum, as long as a stream with any other raw values would be. The zero bytes
+/// put in front carry nothing: the reader goes on to the first that does.
 fn push_level(
     ranges: &[u32],
-    longest: &[u32],
+    longest: Option<&[u32]>,
     state: u32,
-    least: usize,
+    mut least: usize,
     scratch: &mut Vec<u8>,
     out: &mut Vec<u8>,
 ) {
-    push_stream(longest, state, scratch, out);
-    let least = least.max(out.len());
-    out.clear();
+    if let Some(longest) = longest {
+        push_stream(longest, state, scratch, out);
+        least = least.max(out.len());
+        out.clear();
+    }
     push_stream(ranges, state, scratch, out);
     let short = least.saturating_sub(out.len());
     out.splice(0..0, std::iter::repeat_n(0, short));
@@ -886,12 +890,17 @@ impl LinkSender {
             rows::walk(&mut io, &mut head.spots, cursor, head.header.row_count, Some(body), &mut self.walked)?;
         }
         self.header_symbols = io.header;
-        if matches!(unit.kind, KIND_ROWS | KIND_CODED) {
-            push_level(&self.ranges, &self.longest, state, LEAST_BYTES, &mut self.scratch, out);
-        } else {
-            push_stream(&self.ranges, state, &mut self.scratch, out);
-            out.extend_from_slice(rest);
-        }
+        let last = counter.checked_sub(1).and_then(|last| {
+            self.sent[(last % REACH) as usize].as_ref().filter(|sent| sent.counter == last)
+        });
+        let still = last.is_some_and(|last| {
+            (last.head.header.cursor_row, last.head.header.cursor_col) == cursor
+        });
+        let least = if unit.kind == KIND_NONE && still { 0 } else { LEAST_BYTES };
+        let longest = matches!(unit.kind, KIND_ROWS | KIND_CODED).then_some(&*self.longest);
+        let least = least.saturating_sub(rest.len());
+        push_level(&self.ranges, longest, state, least, &mut self.scratch, out);
+        out.extend_from_slice(rest);
         Some(head)
     }
 }

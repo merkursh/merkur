@@ -16,7 +16,10 @@ impl Retry {
             .min(1_000.0)
             .ceil() as u64
     }
-    pub(super) fn emitted(&mut self, now: u64, top: u32, unacknowledged: bool) {
+    /// Whether this is the newest input sent. A host's writes settle one by one, so an older
+    /// datagram's can be told after a newer one's: it restarts nothing that is already running.
+    pub(super) fn emitted(&mut self, now: u64, top: u32, unacknowledged: bool) -> bool {
+        let newest = top >= self.sent;
         if top > self.sent {
             self.sent = top;
             self.timed = top;
@@ -24,7 +27,10 @@ impl Retry {
         } else if top >= self.timed {
             self.timed = 0;
         }
-        self.deadline = unacknowledged.then(|| now.saturating_add(self.delay()));
+        if newest || !unacknowledged || self.deadline.is_none() {
+            self.deadline = unacknowledged.then(|| now.saturating_add(self.delay()));
+        }
+        newest
     }
     pub(super) fn ack(&mut self, now: u64, sequence: u32, unacknowledged: bool) -> Option<f64> {
         let sample = (self.timed != 0 && sequence >= self.timed)
@@ -120,6 +126,18 @@ mod tests {
         retry.emitted(40, 3, true);
         retry.emitted(45, 3, true);
         assert_eq!(retry.ack(60, 3, false), None);
+    }
+    /// A host's writes settle one by one, so an older datagram's can be told last.
+    #[test]
+    fn an_older_datagram_told_late_restarts_nothing_that_runs() {
+        let mut retry = Retry::default();
+        assert!(retry.emitted(0, 1, true));
+        assert!(retry.emitted(10, 2, true));
+        assert!(!retry.emitted(30, 1, true));
+        assert_eq!(retry.deadline(), Some(50));
+        assert!(retry.fire(50));
+        assert!(!retry.emitted(50, 1, true));
+        assert_eq!(retry.deadline(), Some(110));
     }
     #[test]
     fn sequence_restart_preserves_estimate_and_backoff_but_forgets_timing() {
