@@ -1,0 +1,17 @@
+Security-Review-Diff: sha256:e1e7eab6a8e7ffc5b95420818da0f64a9cd3c5931112bc48f6429cc6a3ed4550
+
+Security review of the staged diff: a malformed input run handed to the sender's coder.
+
+Written by the author of the change from reading the staged diff; the security-review skill could
+not run in this checkout (it needs `origin/HEAD`). Not an independent review.
+
+The sender subtracted the lengths a run claims from the bytes it has before it had checked that they
+are there. A body cut short made that a panic in a checked build and a wrong size class in a release
+build, whose result was refused one step later. It now returns false at the subtraction. The body is
+the client's own, never the network's. Every body a client encodes takes the same path as before, so
+no byte on the wire changes. No key, nonce, tag, window or accepted counter changes.
+
+The fuzz target now asserts that a run it rebuilt codes back, instead of passing over one that did
+not, and leaves out runs with geometry by the right bit.
+
+Findings: none open.
