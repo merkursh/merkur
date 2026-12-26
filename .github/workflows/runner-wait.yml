@@ -1,0 +1,46 @@
+name: Runner wait
+
+# GitHub cancels a job no hosted runner took within about fifteen minutes. This puts such a job of
+# a release, or of `main`'s CI, back in the queue until a runner takes it (`scripts/ci/runner_wait.py`).
+on:
+  workflow_run:
+    workflows: [CI, Release]
+    types: [completed]
+  # How one job hands a run it still follows to the next, and how a person starts it for a run.
+  workflow_dispatch:
+    inputs:
+      run:
+        description: The workflow run to follow
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+# One follower for each run. A completion it caused itself finds nothing left to do.
+concurrency:
+  group: runner-wait-${{ inputs.run || github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  follow:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+        (github.event.workflow_run.conclusion == 'failure' &&
+          github.event.workflow_run.event == 'push' &&
+          github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-26.04
+    timeout-minutes: 360
+    permissions:
+      contents: read
+      actions: write # Runs the jobs again, and starts the follower that takes over.
+    steps:
+      # The default branch's script, whatever the followed run built.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ inputs.run || github.event.workflow_run.id }}
+        run: python3 scripts/ci/runner_wait.py "$RUN"
