@@ -1,6 +1,7 @@
 //! An authenticated daemon peer for WASM client benchmarks; no client shortcuts.
 use merkur_authorization::decode_len;
 use merkur_client::{auth, issuance, renewal, session, Entropy};
+use merkur_codec::link::up::{Up, UpReceiver};
 use merkur_e2e::{NoiseHandshake, NoiseTransport};
 use merkur_wire::protocol::*;
 use merkur_wire::signaling::ClientSignal;
@@ -20,6 +21,31 @@ fn bytes(value: &Value) -> Vec<u8> {
         .iter()
         .map(|n| u8::try_from(n.as_u64().unwrap()).unwrap())
         .collect()
+}
+/// The channel a client's datagram carried, and its plaintext if it opened and is not a display ACK.
+/// This daemon states no counter it opened, so the client tells no compact datagram against another.
+fn open_datagram(peer: &mut NoiseTransport, packet: &[u8]) -> (u8, Option<Vec<u8>>) {
+    let (&first, sealed) = packet.split_first().unwrap();
+    if first & merkur_e2e::SHORT_DATAGRAM == 0 {
+        let lane = merkur_e2e::lane_for_channel(first).unwrap();
+        return (first, peer.open_datagram(lane, sealed).ok());
+    }
+    let lane = merkur_e2e::lane_for_channel(CHANNEL_DISPLAY_ACK).unwrap();
+    let mut plain = vec![0; packet.len()];
+    let Ok((counter, len)) = peer.open_short_into(lane, first, sealed, &mut plain) else {
+        return (CHANNEL_DISPLAY_ACK, None);
+    };
+    let mut run = Vec::new();
+    match UpReceiver::default()
+        .expand(counter, &plain[..len], &mut run)
+        .unwrap()
+    {
+        Up::Ack(_) => (CHANNEL_DISPLAY_ACK, None),
+        Up::Run => (
+            CHANNEL_PTY,
+            Some(encode_proto_frame(MSG_TYPE_INPUT_RUN, &run)),
+        ),
+    }
 }
 /// Native daemon codec and FEC encoder fixtures, opened at the authenticated viewer boundary.
 fn fec_fixture(frames: u32) -> Value {
@@ -212,19 +238,19 @@ fn main() {
                 json!({"signal": signal.map(|s| s.to_json())})
             }
             "receive" => {
-                let channel = u8::try_from(command["channel"].as_u64().unwrap()).unwrap();
-                let datagram = command["datagram"].as_bool().unwrap();
                 let packet = bytes(&command["bytes"]);
-                let lane = merkur_e2e::lane_for_channel(channel).unwrap();
                 let peer = transport.as_mut().unwrap();
-                let opened = if datagram {
-                    peer.open_datagram(lane, &packet)
+                let (channel, opened) = if command["datagram"].as_bool().unwrap() {
+                    open_datagram(peer, &packet)
                 } else {
-                    peer.open_stream(lane, &packet)
+                    let channel = u8::try_from(command["channel"].as_u64().unwrap()).unwrap();
+                    let lane = merkur_e2e::lane_for_channel(channel).unwrap();
+                    (channel, peer.open_stream(lane, &packet).ok())
                 };
+                let lane = merkur_e2e::lane_for_channel(channel).unwrap();
                 match opened {
-                    Err(_) => json!({"responses": [], "applied": []}),
-                    Ok(plaintext) => {
+                    None => json!({"channel": channel, "responses": [], "applied": []}),
+                    Some(plaintext) => {
                         let mut responses: Vec<(u8, Vec<u8>)> = Vec::new();
                         let mut applied = Vec::new();
                         if let Some((kind, body)) = decode_proto_frame(&plaintext) {
@@ -271,7 +297,7 @@ fn main() {
                                     .push((CHANNEL_CTRL, peer.seal_stream(lane, &pong).unwrap()));
                             }
                         }
-                        json!({"responses":responses,"applied":applied})
+                        json!({"channel":channel,"responses":responses,"applied":applied})
                     }
                 }
             }

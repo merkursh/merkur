@@ -83,6 +83,8 @@ export interface SessionFixtureAction {
   readonly metadata: string;
 }
 export interface SessionFixtureReply {
+  /** The one the client meant: a compact datagram does not name it. */
+  readonly channel: number;
   readonly responses: readonly (readonly [number, number[]])[];
   readonly applied: readonly { sequence: number; record: number[] }[];
 }
@@ -187,17 +189,16 @@ export async function createClientSessionFixture() {
       receive(value.conn, 6, Uint8Array.from(reply.ack));
     } else if (value.kind === 5 || value.kind === 7) {
       const datagram = value.kind === 7;
-      const channel = datagram ? (value.payload[0] ?? 0) : value.channel;
-      if (channel === 1) {
+      const reply = await peer.request<SessionFixtureReply>({
+        op: 'receive',
+        channel: value.channel,
+        datagram,
+        bytes: Array.from(value.payload),
+      });
+      if (reply.channel === 1) {
         if (datagram) datagrams += 1;
         else reliableInputs += 1;
       }
-      const reply = await peer.request<SessionFixtureReply>({
-        op: 'receive',
-        channel,
-        datagram,
-        bytes: Array.from(datagram ? value.payload.subarray(1) : value.payload),
-      });
       applied.push(...reply.applied);
       for (const [responseChannel, bytes] of reply.responses) {
         const payload = Uint8Array.from(bytes);

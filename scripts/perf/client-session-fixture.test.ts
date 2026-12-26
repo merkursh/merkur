@@ -27,7 +27,8 @@ test('native reliable writer credit leaves authenticated datagram input and ACKs
         await fixture.transmit(action);
       }
     }
-    expect(held.map((action) => action.channel).sort()).toEqual([1, 2]);
+    // The key's display frame answers it, so no ping goes with it.
+    expect(held.map((action) => action.channel)).toEqual([1]);
     for (let sequence = 2; sequence <= 128; sequence++) {
       expect(fixture.input(sequence, Uint8Array.of(0, 97))).toBe(true);
       await fixture.settle();
