@@ -242,7 +242,10 @@ impl DisplayAckPayload {
 impl From<DisplayAckPayload> for merkur_codec::link::up::Ack {
     fn from(ack: DisplayAckPayload) -> Self {
         let mask = |words: [u32; DISPLAY_ACK_MASK_WORDS]| {
-            words.into_iter().rev().fold(0, |mask, word| mask << 32 | u128::from(word))
+            words
+                .into_iter()
+                .rev()
+                .fold(0, |mask, word| mask << 32 | u128::from(word))
         };
         Self {
             generation: ack.generation,
@@ -1172,7 +1175,10 @@ mod tests {
     fn input_run_asks_for_a_reliable_answer_in_its_flags() {
         let a = build::press('a');
         let frame = encode_probed_input_run(9, true, true, None, &[(&a[..], true)]);
-        assert_eq!(frame.len(), encode_input_run(9, true, &[(&a[..], true)]).len());
+        assert_eq!(
+            frame.len(),
+            encode_input_run(9, true, &[(&a[..], true)]).len()
+        );
         let (header, entries) = parse_input_run(&frame[PROTO_HEADER_BYTES..]).expect("run parses");
         assert_eq!(
             header,

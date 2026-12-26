@@ -1146,7 +1146,7 @@ mod tests {
         );
         assert_eq!(peer.display_cache.sent_row_latest_seq, vec![0, 11, 12]);
         assert!(!peer.display_cache.sent_row_has_reliable_attempt[0]);
-        assert!(peer.display_cache.sent_row_force_full_until_confirmed[0]);
+        assert!(peer.display_cache.sent_row_owed_until_confirmed[0].row);
         assert!(
             peer.display_cache
                 .has_selectable_rows(&[101, 202, 303], 100.0)

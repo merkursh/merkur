@@ -8,15 +8,15 @@
 //! is what the length of a typed one would give away.
 
 use super::{
-    CELL_COUNT, CELL_LEFT, CELL_ROW, CODED_BODY_BYTES, CP_CLASS, Io, RUN, RUN_LENGTH, STYLE, STYLE_COLOR, WHERE,
-    WRAP_MODE,
+    CELL_COUNT, CELL_LEFT, CELL_ROW, CODED_BODY_BYTES, CP_CLASS, Io, RUN, RUN_LENGTH, STYLE,
+    STYLE_COLOR, WHERE, WRAP_MODE,
 };
 use crate::cell::{HAS_BG, HAS_FG, RLE};
 use crate::encode::{COLOR_LITERAL_ESCAPE, COLOR_MODE_LITERAL};
 use crate::varint::{decode_varint_u32, encode_varint_u32};
 use crate::{
-    MAX_TERMINAL_COLUMNS, ROW_CELL_COUNT_MASK, ROW_FLAG_GRAPHICS, ROW_FLAG_LINKS, ROW_FLAG_WRAPPED, ROW_LEFT_MASK,
-    ROW_PREFIX_BYTES,
+    MAX_TERMINAL_COLUMNS, ROW_CELL_COUNT_MASK, ROW_FLAG_GRAPHICS, ROW_FLAG_LINKS, ROW_FLAG_WRAPPED,
+    ROW_LEFT_MASK, ROW_PREFIX_BYTES,
 };
 
 /// The most row entries a coded body has.
@@ -70,7 +70,12 @@ impl Spot {
         row: 0,
         left: 0,
         count: 1,
-        pen: Item { tag: 0, colors: [0; 2], codepoint: b' ' as u32, run: 1 },
+        pen: Item {
+            tag: 0,
+            colors: [0; 2],
+            codepoint: b' ' as u32,
+            run: 1,
+        },
         block: 0,
     };
 }
@@ -94,7 +99,12 @@ impl Source<'_> {
 
     fn color(&mut self, mode: u8) -> Option<u32> {
         let rgb = |source: &mut Self| {
-            Some(u32::from_be_bytes([0, source.byte()?, source.byte()?, source.byte()?]))
+            Some(u32::from_be_bytes([
+                0,
+                source.byte()?,
+                source.byte()?,
+                source.byte()?,
+            ]))
         };
         if mode == COLOR_MODE_LITERAL {
             return rgb(self);
@@ -114,8 +124,20 @@ impl Source<'_> {
                 *color = self.color(mode)?;
             }
         }
-        let run = if tag & RLE == 0 { 1 } else { decode_varint_u32(self.bytes, &mut self.at).ok()?.try_into().ok()? };
-        Some(Item { tag: tag & !RLE, colors, codepoint, run })
+        let run = if tag & RLE == 0 {
+            1
+        } else {
+            decode_varint_u32(self.bytes, &mut self.at)
+                .ok()?
+                .try_into()
+                .ok()?
+        };
+        Some(Item {
+            tag: tag & !RLE,
+            colors,
+            codepoint,
+            run,
+        })
     }
 }
 
@@ -154,7 +176,10 @@ pub(super) fn walk<I: Io>(
         return None;
     }
     let from = out.len();
-    let mut source = Source { bytes: body.unwrap_or(&[]), at: 0 };
+    let mut source = Source {
+        bytes: body.unwrap_or(&[]),
+        at: 0,
+    };
     let sending = body.is_some();
     for _ in 0..row_count {
         let (mut row, mut left, mut count, mut wrapped, mut mode) = (0, 0, 1, false, 0);
@@ -169,12 +194,17 @@ pub(super) fn walk<I: Io>(
             }
         }
         let [_, away] = *spots;
-        let place = io.symbol(WHERE, match (row, left) {
-            _ if row == cursor_row && left.checked_add(count) == Some(cursor_col) => AT_CURSOR_END,
-            _ if (row, left) == (cursor_row, cursor_col) => AT_CURSOR,
-            _ if (row, left) == (away.row, away.left) => AT_AWAY,
-            _ => ELSEWHERE,
-        });
+        let place = io.symbol(
+            WHERE,
+            match (row, left) {
+                _ if row == cursor_row && left.checked_add(count) == Some(cursor_col) => {
+                    AT_CURSOR_END
+                }
+                _ if (row, left) == (cursor_row, cursor_col) => AT_CURSOR,
+                _ if (row, left) == (away.row, away.left) => AT_AWAY,
+                _ => ELSEWHERE,
+            },
+        );
         if place > ELSEWHERE {
             return None;
         }
@@ -208,9 +238,21 @@ pub(super) fn walk<I: Io>(
         (spot.row, spot.left, spot.count) = (row, left, count);
         let mut covered = 0;
         while covered < count {
-            let given = if sending { Some(source.item(mode)?) } else { None };
+            let given = if sending {
+                Some(source.item(mode)?)
+            } else {
+                None
+            };
             let context = if covered == 0 { slot } else { 2 };
-            let item = item(io, &spot.pen, &mut spot.block, context, mode, count - covered, given)?;
+            let item = item(
+                io,
+                &spot.pen,
+                &mut spot.block,
+                context,
+                mode,
+                count - covered,
+                given,
+            )?;
             write_item(out, mode, &item);
             covered += item.run;
             spot.pen = item;
@@ -219,7 +261,8 @@ pub(super) fn walk<I: Io>(
             }
         }
         let length = u16::try_from(out.len() - start - ROW_PREFIX_BYTES).ok()?;
-        out.get_mut(start + 6..start + 8)?.copy_from_slice(&length.to_be_bytes());
+        out.get_mut(start + 6..start + 8)?
+            .copy_from_slice(&length.to_be_bytes());
     }
     Some(())
 }
@@ -235,37 +278,57 @@ fn item<I: Io>(
     given: Option<Item>,
 ) -> Option<Item> {
     let g = given.unwrap_or(*pen);
-    let style = io.symbol(STYLE + context, match g.tag {
-        _ if (g.tag, g.colors) == (pen.tag, pen.colors) => STYLE_SAME,
-        0 => STYLE_PLAIN,
-        _ => STYLE_GIVEN,
-    });
+    let style = io.symbol(
+        STYLE + context,
+        match g.tag {
+            _ if (g.tag, g.colors) == (pen.tag, pen.colors) => STYLE_SAME,
+            0 => STYLE_PLAIN,
+            _ => STYLE_GIVEN,
+        },
+    );
     let (tag, colors) = match style {
         STYLE_SAME => (pen.tag, pen.colors),
         STYLE_PLAIN => (0, [0; 2]),
         STYLE_GIVEN => {
             let tag = io.raw(7, g.tag.into()) as u8;
             let mut colors = [0; 2];
-            for (index, flag) in [HAS_FG, HAS_BG].into_iter().enumerate().filter(|(_, flag)| tag & flag != 0) {
+            for (index, flag) in [HAS_FG, HAS_BG]
+                .into_iter()
+                .enumerate()
+                .filter(|(_, flag)| tag & flag != 0)
+            {
                 let (now, was) = (*g.colors.get(index)?, *pen.colors.get(index)?);
                 let held = pen.tag & flag != 0;
                 if held && io.symbol(STYLE_COLOR, u8::from(now != was)) == 0 {
                     *colors.get_mut(index)? = was;
                     continue;
                 }
-                let first = if mode == COLOR_MODE_LITERAL { 0 } else { io.raw(8, now >> 24) };
-                let literal = mode == COLOR_MODE_LITERAL || first == u32::from(COLOR_LITERAL_ESCAPE);
-                *colors.get_mut(index)? = first << 24 | if literal { io.word(24, now & 0xff_ffff) } else { 0 };
+                let first = if mode == COLOR_MODE_LITERAL {
+                    0
+                } else {
+                    io.raw(8, now >> 24)
+                };
+                let literal =
+                    mode == COLOR_MODE_LITERAL || first == u32::from(COLOR_LITERAL_ESCAPE);
+                *colors.get_mut(index)? = first << 24
+                    | if literal {
+                        io.word(24, now & 0xff_ffff)
+                    } else {
+                        0
+                    };
             }
             (tag, colors)
         }
         _ => return None,
     };
-    let class = io.symbol(CP_CLASS + context, match g.codepoint {
-        0..=0x7f => CP_ASCII,
-        near if near >> 7 == *block => CP_BLOCK,
-        _ => CP_ANY,
-    });
+    let class = io.symbol(
+        CP_CLASS + context,
+        match g.codepoint {
+            0..=0x7f => CP_ASCII,
+            near if near >> 7 == *block => CP_BLOCK,
+            _ => CP_ANY,
+        },
+    );
     let codepoint = match class {
         CP_ASCII => io.raw(7, g.codepoint & 0x7f),
         CP_BLOCK => *block << 7 | io.raw(7, g.codepoint & 0x7f),
@@ -280,7 +343,14 @@ fn item<I: Io>(
     }
     let mut run = 1;
     if room > 1 && io.symbol(RUN, u8::from(g.run > 1)) != 0 {
-        run = u16::try_from(io.number(RUN_LENGTH, u32::from(g.run.wrapping_sub(2)))).ok()?.checked_add(2)?;
+        run = u16::try_from(io.number(RUN_LENGTH, u32::from(g.run.wrapping_sub(2))))
+            .ok()?
+            .checked_add(2)?;
     }
-    (run <= room).then_some(Item { tag, colors, codepoint, run })
+    (run <= room).then_some(Item {
+        tag,
+        colors,
+        codepoint,
+        run,
+    })
 }

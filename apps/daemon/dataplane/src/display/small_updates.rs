@@ -36,7 +36,10 @@ const fn heartbeat_bytes() -> (usize, usize) {
     use crate::network::protocol::{HEARTBEAT_TIMED_PONG_BYTES, HEARTBEAT_TOKEN_BYTES};
     let record = RECORD_LENGTH + SEAL + PROTO_HEADER_BYTES;
     let timed = CHANNEL_BYTE + SEAL + PROTO_HEADER_BYTES + HEARTBEAT_TIMED_PONG_BYTES;
-    (record + HEARTBEAT_TOKEN_BYTES, timed + record + HEARTBEAT_TOKEN_BYTES)
+    (
+        record + HEARTBEAT_TOKEN_BYTES,
+        timed + record + HEARTBEAT_TOKEN_BYTES,
+    )
 }
 /// The browser's answer to a ping of the daemon's.
 const PONG: usize = PROTO_HEADER_BYTES + 16;
@@ -78,7 +81,10 @@ pub(super) fn sessions() -> Vec<Session> {
         .expect("recordings directory")
         .map(|entry| entry.unwrap().path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "mzpty"))
-        .filter(|path| only.split(',').any(|part| path.to_string_lossy().contains(part)))
+        .filter(|path| {
+            only.split(',')
+                .any(|part| path.to_string_lossy().contains(part))
+        })
         .collect();
     paths.sort();
     paths
@@ -87,7 +93,13 @@ pub(super) fn sessions() -> Vec<Session> {
             let (cols, rows, output) = records(&path, b"MZPTY1");
             let (_, _, keys) = records(&path.with_extension("keys"), b"MZKEY1");
             let name = path.file_stem().unwrap().to_string_lossy().into_owned();
-            Session { name, cols, rows, output, keys }
+            Session {
+                name,
+                cols,
+                rows,
+                output,
+                keys,
+            }
         })
         .collect()
 }
@@ -120,8 +132,11 @@ impl Shown {
     fn wrote(&mut self, now_ms: f64, state: &[u64]) {
         let write = self.written_at.len();
         self.written_at.push(now_ms);
-        for ((history, seen), (covered, &hash)) in
-            self.history.iter_mut().zip(&self.seen).zip(self.covered.iter_mut().zip(state))
+        for ((history, seen), (covered, &hash)) in self
+            .history
+            .iter_mut()
+            .zip(&self.seen)
+            .zip(self.covered.iter_mut().zip(state))
         {
             if history.last().expect("a row has content").1 != hash {
                 history.push((write, hash));
@@ -133,8 +148,11 @@ impl Shown {
     }
 
     fn viewed(&mut self, now_ms: f64, state: &[u64]) {
-        for ((history, seen), (covered, &hash)) in
-            self.history.iter().zip(&mut self.seen).zip(self.covered.iter_mut().zip(state))
+        for ((history, seen), (covered, &hash)) in self
+            .history
+            .iter()
+            .zip(&mut self.seen)
+            .zip(self.covered.iter_mut().zip(state))
         {
             if *seen != hash {
                 *seen = hash;
@@ -146,9 +164,15 @@ impl Shown {
         }
         while self.next < self.written_at.len() {
             let write = self.next;
-            let shown = self.history.iter().zip(&self.covered).all(|(history, &covered)| {
-                history.get(covered + 1).is_none_or(|&(since, _)| since > write)
-            });
+            let shown = self
+                .history
+                .iter()
+                .zip(&self.covered)
+                .all(|(history, &covered)| {
+                    history
+                        .get(covered + 1)
+                        .is_none_or(|&(since, _)| since > write)
+                });
             if !shown {
                 break;
             }
@@ -204,7 +228,10 @@ impl Cost {
 
     /// Everything downstream that could be a packet of its own.
     pub(super) fn messages(&self) -> usize {
-        self.display_datagrams + self.fec_datagrams + self.checks + self.input_ack_messages
+        self.display_datagrams
+            + self.fec_datagrams
+            + self.checks
+            + self.input_ack_messages
             + self.heartbeat_messages
             + 2 * self.key_pongs
     }
@@ -255,7 +282,12 @@ impl InputAcks {
         viewer: &mut crate::display::viewer::SimViewer,
         cost: &mut Cost,
     ) {
-        let arrived = self.travelling.iter().filter(|ack| ack.0 < now_ms).map(|ack| ack.1).max();
+        let arrived = self
+            .travelling
+            .iter()
+            .filter(|ack| ack.0 < now_ms)
+            .map(|ack| ack.1)
+            .max();
         self.travelling.retain(|ack| ack.0 >= now_ms);
         self.confirmed = self.confirmed.max(stated).max(arrived.unwrap_or(0));
         let (seq, at_ms, attempt) = self.sent;
@@ -280,7 +312,10 @@ impl InputAcks {
 
 /// The run message for `keys`, the newest of them `top_seq`.
 fn input_run(top_seq: u32, retransmit: bool, keys: &[(f64, Vec<u8>)]) -> Vec<u8> {
-    let entries: Vec<_> = keys.iter().map(|(_, key)| (key.as_slice(), false)).collect();
+    let entries: Vec<_> = keys
+        .iter()
+        .map(|(_, key)| (key.as_slice(), false))
+        .collect();
     encode_input_run(top_seq + 1 - keys.len() as u32, retransmit, &entries)
 }
 
@@ -310,13 +345,19 @@ pub(super) struct Outcome {
     pub(super) unshown: usize,
     /// The frames the viewer applied, whole, when `CAPTURE_FRAMES` is set.
     captured: Vec<Vec<u8>>,
+    /// When each display datagram left, lost ones too, and how long it was.
+    sent: Vec<(f64, usize)>,
 }
 
 /// The daemon's visible state: a hash per row, then the cursor.
 fn daemon_state(sim: &mut DisplaySim, out: &mut Vec<u64>) {
     sim.terminal.current_row_hashes_into(out);
     let signal = sim.terminal.current_display_header_signal();
-    out.push(cursor_word((signal >> 48) as u16, (signal >> 32) as u16, (signal >> 16) as u8));
+    out.push(cursor_word(
+        (signal >> 48) as u16,
+        (signal >> 32) as u16,
+        (signal >> 16) as u8,
+    ));
 }
 
 /// Everything the daemon admitted since the last call: the exact bytes each datagram and
@@ -330,8 +371,12 @@ struct Meter {
 
 impl Meter {
     fn read(&mut self, sim: &DisplaySim, cost: &mut Cost) {
-        let delivered = sim.wire[self.delivered..].iter().map(|f| (&f.bytes, f.metadata.role));
-        let dropped = sim.dropped_wire[self.dropped..].iter().map(|f| (&f.bytes, f.metadata.role));
+        let delivered = sim.wire[self.delivered..]
+            .iter()
+            .map(|f| (&f.bytes, f.metadata.role));
+        let dropped = sim.dropped_wire[self.dropped..]
+            .iter()
+            .map(|f| (&f.bytes, f.metadata.role));
         for (bytes, role) in delivered.chain(dropped) {
             if role != SimDatagramRole::Data {
                 cost.fec += bytes.len();
@@ -393,9 +438,17 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
     // The daemon looks at its own ping's interval on its tick, so it pings on the first tick
     // past it. The browser's is `merkur_client::session::HEARTBEAT_INTERVAL_MS`.
     const DAEMON_PING_MS: f64 = 3.0 * TICK_MS;
-    const { assert!(crate::session::policy::SessionPolicy::PATH_HEARTBEAT_INTERVAL_MS == 5_000.0 && TICK_MS == 2_000.0) };
+    const {
+        assert!(
+            crate::session::policy::SessionPolicy::PATH_HEARTBEAT_INTERVAL_MS == 5_000.0
+                && TICK_MS == 2_000.0
+        )
+    };
     const BROWSER_PING_MS: f64 = 2_000.0;
-    let last_ms = session.output.last().map_or(0.0, |write| write.0)
+    let last_ms = session
+        .output
+        .last()
+        .map_or(0.0, |write| write.0)
         .max(session.keys.last().map_or(0.0, |key| key.0));
     for (at_ms, bytes) in &session.output {
         sim.schedule_pty_write(*at_ms, bytes.clone());
@@ -426,7 +479,11 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
     }
 
     if std::env::var_os("SMALL_TRAIN").is_some() {
-        sim.peers.get_mut(peer.as_str()).expect("the replay's peer").display_link.seen = Some(Vec::new());
+        sim.peers
+            .get_mut(peer.as_str())
+            .expect("the replay's peer")
+            .display_link
+            .seen = Some(Vec::new());
         viewers.viewer(&peer).uplink.seen = Some(Vec::new());
     }
     let mut cost = Cost::default();
@@ -434,7 +491,8 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
     let mut state = Vec::new();
     daemon_state(&mut sim, &mut state);
     let mut shown = Shown::new(&state);
-    let (mut next_beat_ms, mut next_ping_ms, mut next_browser_ping_ms) = (TICK_MS, DAEMON_PING_MS, BROWSER_PING_MS);
+    let (mut next_beat_ms, mut next_ping_ms, mut next_browser_ping_ms) =
+        (TICK_MS, DAEMON_PING_MS, BROWSER_PING_MS);
     let (mut last_reliable_ack_ms, mut acks_seen, mut ack_bytes_seen) = (f64::NEG_INFINITY, 0, 0);
     let mut unacked: Vec<(f64, Vec<u8>)> = Vec::new();
     let mut input_acks = InputAcks::default();
@@ -444,12 +502,27 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
     let mut steps = 0usize;
     loop {
         let writes_before = sim.pending_pty_writes.len();
-        let empty = sim.pending_pty_writes.first().is_none_or(|write| write.bytes.is_empty());
+        let empty = sim
+            .pending_pty_writes
+            .first()
+            .is_none_or(|write| write.bytes.is_empty());
         let woke = sim.step().await;
         let now_ms = sim.now_ms();
-        input_acks.turn_over(now_ms, sim.peers[peer.as_str()].last_advertised_input_seq, link.one_way_ms, &mut cost);
+        input_acks.turn_over(
+            now_ms,
+            sim.peers[peer.as_str()].last_advertised_input_seq,
+            link.one_way_ms,
+            &mut cost,
+        );
         let stated = viewers.viewer(&peer).authoritative_input_seq;
-        input_acks.retry(now_ms, stated, link.one_way_ms, &unacked, viewers.viewer(&peer), &mut cost);
+        input_acks.retry(
+            now_ms,
+            stated,
+            link.one_way_ms,
+            &unacked,
+            viewers.viewer(&peer),
+            &mut cost,
+        );
         match woke {
             Some(SimWake::Pty) if !empty && sim.pending_pty_writes.len() < writes_before => {
                 state.clear();
@@ -458,7 +531,10 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
             }
             Some(SimWake::Input) => {
                 let state = sim.peers.get_mut(peer.as_str()).expect("the replay's peer");
-                state.queue_input_ack(state.latest_input_seq, crate::connection::PeerTransport::WebTransport);
+                state.queue_input_ack(
+                    state.latest_input_seq,
+                    crate::connection::PeerTransport::WebTransport,
+                );
                 input_acks.owed = state.pending_input_ack.take().map(|owed| (now_ms, owed));
                 input_acks.sent = (state.latest_input_seq, now_ms - link.one_way_ms, 0);
                 // The browser sent every record it held unacknowledged by datagram, and this
@@ -470,8 +546,13 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
                 let run = input_run(seq, false, &unacked);
                 let wire = viewers.viewer(&peer).seal_run(&run);
                 cost.up_input += wire.len();
-                assert_eq!(sim.open_upstream(&peer, &wire), (crate::network::protocol::CHANNEL_PTY, run));
-                cost.up_input += RECORD_LENGTH + SEAL + input_run(seq, false, &unacked[unacked.len() - 1..]).len();
+                assert_eq!(
+                    sim.open_upstream(&peer, &wire),
+                    (crate::network::protocol::CHANNEL_PTY, run)
+                );
+                cost.up_input += RECORD_LENGTH
+                    + SEAL
+                    + input_run(seq, false, &unacked[unacked.len() - 1..]).len();
                 cost.up_messages += 2;
             }
             _ => {}
@@ -479,7 +560,10 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
         if now_ms >= next_beat_ms {
             next_beat_ms += TICK_MS;
             let state = sim.peers.get_mut(peer.as_str()).expect("the replay's peer");
-            state.paths.webtransport.record_authenticated_activity(now_ms);
+            state
+                .paths
+                .webtransport
+                .record_authenticated_activity(now_ms);
             sim.tick_screen_check();
         }
         // The session is over with the last wake; a repair still under way after it owes none.
@@ -522,7 +606,10 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
         cost.up_messages += answers.len() - before;
         for (_, _, _, answer) in &answers[before..] {
             let named = |row: u16| answer.iter().any(|&(named, _)| named == row);
-            for damage in damages.iter_mut().filter(|damage| damage.right_ms.is_none() && named(damage.row)) {
+            for damage in damages
+                .iter_mut()
+                .filter(|damage| damage.right_ms.is_none() && named(damage.row))
+            {
                 damage.found_ms.get_or_insert(now_ms);
             }
         }
@@ -531,7 +618,12 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
         }
         while answers.first().is_some_and(|answer| answer.0 <= now_ms) {
             let (_, peer_id, generation, rows) = answers.remove(0);
-            let asked = |sim: &DisplaySim| sim.peers[peer_id.as_str()].display_cache.waste.resync_rows_requested;
+            let asked = |sim: &DisplaySim| {
+                sim.peers[peer_id.as_str()]
+                    .display_cache
+                    .waste
+                    .resync_rows_requested
+            };
             let had = asked(&sim);
             sim.deliver_row_hashes(&peer_id, generation, &rows);
             resyncs += (asked(&sim) - had) as usize;
@@ -540,18 +632,28 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
             let mut daemon = Vec::new();
             sim.terminal_row_hashes(&mut daemon);
             let wrong = viewers.diverged_rows(&peer, &daemon);
-            for damage in damages.iter_mut().filter(|damage| damage.right_ms.is_none()) {
+            for damage in damages
+                .iter_mut()
+                .filter(|damage| damage.right_ms.is_none())
+            {
                 if !wrong.contains(&damage.row) {
                     damage.right_ms = Some(now_ms);
                 }
             }
             if now_ms >= next_damage_ms && now_ms < last_ms {
                 next_damage_ms = now_ms + every_ms;
-                damage_rng = damage_rng.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f);
+                damage_rng = damage_rng
+                    .wrapping_mul(0x5851_f42d_4c95_7f2d)
+                    .wrapping_add(0x1405_7b7e_f767_814f);
                 let row = (damage_rng >> 33) as u16 % session.rows;
                 if !wrong.contains(&row) {
                     viewers.viewer(&peer).damage_row(row);
-                    damages.push(Damage { at_ms: now_ms, row, found_ms: None, right_ms: None });
+                    damages.push(Damage {
+                        at_ms: now_ms,
+                        row,
+                        found_ms: None,
+                        right_ms: None,
+                    });
                 }
             }
         }
@@ -569,11 +671,18 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
             }
         }
         if matches!(woke, Some(SimWake::Delivery | SimWake::Pty)) {
-            viewers.viewer(&peer).visible_state(session.rows, &mut state);
+            viewers
+                .viewer(&peer)
+                .visible_state(session.rows, &mut state);
             shown.viewed(now_ms, &state);
         }
         if woke.is_none() {
-            input_acks.turn_over(f64::INFINITY, sim.peers[peer.as_str()].last_advertised_input_seq, link.one_way_ms, &mut cost);
+            input_acks.turn_over(
+                f64::INFINITY,
+                sim.peers[peer.as_str()].last_advertised_input_seq,
+                link.one_way_ms,
+                &mut cost,
+            );
             if sim.has_pending_acks() || sim.has_pending_deliveries() {
                 continue;
             }
@@ -593,8 +702,23 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
         .and_then(|peer| peer.display_link.seen.take())
         .unwrap_or_default();
     seen.extend(viewer.uplink.seen.take().unwrap_or_default());
+    let mut sent: Vec<_> = sim
+        .wire
+        .iter()
+        .map(|frame| (frame.index, frame.at_ms, frame.len))
+        .chain(
+            sim.dropped_wire
+                .iter()
+                .map(|frame| (frame.index, frame.at_ms, frame.bytes.len())),
+        )
+        .collect();
+    sent.sort_by_key(|&(index, ..)| index);
     let outcome = Outcome {
         seen,
+        sent: sent
+            .into_iter()
+            .map(|(_, at_ms, len)| (at_ms, len))
+            .collect(),
         cost,
         frames_applied: viewer.applied_frames,
         dropped: sim.dropped_count(),
@@ -639,7 +763,12 @@ async fn small_updates_train_link() {
     for session in sessions() {
         for &loss in &numbers("SMALL_LOSS", "0") {
             for &rtt in &numbers("SMALL_RTT", "74") {
-                let link = Link { one_way_ms: rtt as f64 / 2.0, loss_pct: loss as u32, seed: 7, damage_every_ms: None };
+                let link = Link {
+                    one_way_ms: rtt as f64 / 2.0,
+                    loss_pct: loss as u32,
+                    seed: 7,
+                    damage_every_ms: None,
+                };
                 let outcome = replay(&session, &link).await;
                 for &(table, symbol) in &outcome.seen {
                     counts[usize::from(table)][usize::from(symbol)] += 1;
@@ -691,8 +820,12 @@ async fn small_updates_damage() {
             right.sort_by(f64::total_cmp);
             println!(
                 r#"{{"test":"damage","arm":"{arm}","name":"{}","loss":{loss},"damaged":{damaged},"named":{},"never_right":{never},"diverged_at_end":{left},"found_p50":{:.0},"found_max":{:.0},"right_p50":{:.0},"right_max":{:.0}}}"#,
-                session.name, found.len(), percentile(&found, 0.5), percentile(&found, 1.0),
-                percentile(&right, 0.5), percentile(&right, 1.0),
+                session.name,
+                found.len(),
+                percentile(&found, 0.5),
+                percentile(&found, 1.0),
+                percentile(&right, 0.5),
+                percentile(&right, 1.0),
             );
         }
     }
@@ -737,7 +870,10 @@ async fn small_updates_replay() {
                     write!(
                         report,
                         r#""datagrams":{},"fec_datagrams":{},"digests":{},"messages":{},"#,
-                        cost.display_datagrams, cost.fec_datagrams, cost.checks, cost.messages()
+                        cost.display_datagrams,
+                        cost.fec_datagrams,
+                        cost.checks,
+                        cost.messages()
                     )
                     .unwrap();
                     write!(
@@ -778,9 +914,17 @@ async fn small_updates_cpu() {
     use merkur_codec::link::{LinkReceiver, LinkSender};
     use std::hint::black_box;
     use std::time::Instant;
-    assert!(std::env::var_os("CAPTURE_FRAMES").is_some(), "set CAPTURE_FRAMES");
+    assert!(
+        std::env::var_os("CAPTURE_FRAMES").is_some(),
+        "set CAPTURE_FRAMES"
+    );
     const LANE: usize = 3;
-    let link = Link { one_way_ms: 37.0, loss_pct: 0, seed: 1, damage_every_ms: None };
+    let link = Link {
+        one_way_ms: 37.0,
+        loss_pct: 0,
+        seed: 1,
+        damage_every_ms: None,
+    };
     for session in sessions() {
         let mut frames = replay(&session, &link).await.captured;
         frames.retain(|frame| frame.len() < 256);
@@ -807,14 +951,23 @@ async fn small_updates_cpu() {
                         let counter = daemon.next_datagram_counter(LANE).unwrap();
                         assert!(sender.compact(counter, frame, &Default::default(), &mut compact));
                         *len = compact.len() + SHORT_OVERHEAD;
-                        daemon.seal_short_into(LANE, sender.acknowledged(), &compact, &mut wire[..*len]).unwrap();
+                        daemon
+                            .seal_short_into(
+                                LANE,
+                                sender.acknowledged(),
+                                &compact,
+                                &mut wire[..*len],
+                            )
+                            .unwrap();
                         if let Some(old) = index.checked_sub(4) {
                             let read = merkur_codec::wire::parse_wire_prefix(&frames[old]).unwrap();
                             sender.note_acknowledged(read.generation, read.seq);
                         }
                     } else {
                         *len = 1 + frame.len() + FRAME_OVERHEAD;
-                        daemon.seal_into(LANE, true, frame, &mut wire[1..*len]).unwrap();
+                        daemon
+                            .seal_into(LANE, true, frame, &mut wire[1..*len])
+                            .unwrap();
                     }
                 }
                 time[at] = began.elapsed().as_nanos() as f64 / frames.len() as f64;
@@ -825,11 +978,15 @@ async fn small_updates_cpu() {
                 let began = Instant::now();
                 for (len, wire) in &wires {
                     if short {
-                        let (counter, n) = browser.open_short_into(LANE, wire[0], &wire[1..*len], &mut plain).unwrap();
+                        let (counter, n) = browser
+                            .open_short_into(LANE, wire[0], &wire[1..*len], &mut plain)
+                            .unwrap();
                         receiver.expand(counter, &plain[..n], &mut out).unwrap();
                         black_box(&out);
                     } else {
-                        browser.open_into(LANE, true, &wire[1..*len], &mut plain).unwrap();
+                        browser
+                            .open_into(LANE, true, &wire[1..*len], &mut plain)
+                            .unwrap();
                         black_box(&plain);
                     }
                 }
@@ -844,9 +1001,130 @@ async fn small_updates_cpu() {
         }
         println!(
             "CPU {} frames={} seal={:.0}ns open={:.0}ns short_seal={:.0}ns short_open={:.0}ns allocations={allocations:?}",
-            session.name, frames.len(), best[0], best[1], best[2], best[3]
+            session.name,
+            frames.len(),
+            best[0],
+            best[1],
+            best[2],
+            best[3]
         );
     }
+}
+
+/// Type `text` after a prompt, over a terminal line that is blank there, waiting the first and the
+/// second of `gaps_ms` in turn.
+fn typed_line(text: &[u8], cols: u16, gaps_ms: [f64; 2]) -> Session {
+    let mut output = vec![(100.0, b"user@host:~$ git status and ".to_vec())];
+    let mut keys = Vec::new();
+    let mut at_ms = 1000.0;
+    for (index, &key) in text.iter().enumerate() {
+        at_ms += gaps_ms[index % 2];
+        keys.push((at_ms, vec![key]));
+        output.push((at_ms + 1.0, vec![key]));
+    }
+    Session {
+        name: String::new(),
+        cols,
+        rows: 40,
+        keys,
+        output,
+    }
+}
+
+/// The datagrams of a typed line leave at the same instants, and as many, whether a key was a
+/// letter or a space, at any speed, on any link and at the edge of the screen. They are as long,
+/// too, where a key is a span of its row. A row goes whole while the key before is unacknowledged,
+/// and where the key is the first of its line. A whole row's length depends on its text, in which a
+/// space can join the blanks beside it, by up to `ROW_SLACK` bytes.
+#[tokio::test(flavor = "current_thread")]
+async fn a_typed_space_sends_what_a_letter_sends() {
+    const ROW_SLACK: usize = 5;
+    let letters = b"thequickbrownfxjmpsvlazydg";
+    let with = |places: &[usize], key: u8| {
+        let mut text = letters.to_vec();
+        places.iter().for_each(|&place| text[place] = key);
+        text
+    };
+    // The prompt is 28 cells, so key 11 lands in the last of 40 columns and key 12 wraps.
+    let lines: [(u16, &[usize]); 6] = [
+        (120, &[4]),
+        (120, &[4, 5]),
+        (120, &[3, 9, 16, 17]),
+        (40, &[11]),
+        (40, &[12]),
+        (40, &[10, 11, 12, 13]),
+    ];
+    let mut most = 0;
+    let mut differ = Vec::new();
+    for (one_way_ms, loss_pct) in [(5.0, 0), (37.0, 0), (37.0, 5), (120.0, 0)] {
+        for gaps_ms in [
+            [35.0; 2],
+            [90.0; 2],
+            [160.0; 2],
+            [400.0; 2],
+            [400.0, 35.0],
+            [35.0, 400.0],
+        ] {
+            for (cols, places) in lines {
+                let link = Link {
+                    one_way_ms,
+                    loss_pct,
+                    seed: 11,
+                    damage_every_ms: None,
+                };
+                let space = replay(&typed_line(&with(places, b' '), cols, gaps_ms), &link).await;
+                assert_eq!(space.diverged_rows, 0);
+                let mut letters = Vec::new();
+                for key in *b"eqx7" {
+                    letters.push(
+                        replay(&typed_line(&with(places, key), cols, gaps_ms), &link)
+                            .await
+                            .sent,
+                    );
+                }
+                let line = format!(
+                    "{one_way_ms} ms one way, {loss_pct}% loss, a key every {gaps_ms:?} ms, {cols} columns, spaces at {places:?}"
+                );
+                if letters.iter().any(|sent| sent.len() != space.sent.len()) {
+                    differ.push(format!(
+                        "{line}: {} datagrams, not {}",
+                        space.sent.len(),
+                        letters[0].len()
+                    ));
+                    continue;
+                }
+                let spans =
+                    gaps_ms.iter().all(|&gap| gap > 2.0 * one_way_ms) && !places.contains(&12);
+                for (index, &(at_ms, len)) in space.sent.iter().enumerate() {
+                    let slack = if spans { 0 } else { ROW_SLACK };
+                    let near = letters
+                        .iter()
+                        .all(|sent| sent[index].1.abs_diff(len) <= slack);
+                    most = most.max(
+                        letters
+                            .iter()
+                            .map(|sent| sent[index].1.abs_diff(len))
+                            .max()
+                            .unwrap(),
+                    );
+                    if !near || letters.iter().any(|sent| sent[index].0 != at_ms) {
+                        differ.push(format!(
+                            "{line}: datagram {index} at {at_ms} is {len} bytes, not {:?}",
+                            letters[0][index]
+                        ));
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    println!("most {most}");
+    assert!(
+        differ.is_empty(),
+        "{} lines differ\n{}",
+        differ.len(),
+        differ.join("\n")
+    );
 }
 
 /// What the length of a typed echo's datagram says about the character: one line per printable
@@ -855,29 +1133,58 @@ async fn small_updates_cpu() {
 #[ignore = "prints a table"]
 async fn small_updates_lengths() {
     let arm = std::env::var("SMALL_LABEL").unwrap_or_else(|_| "final".into());
-    for (style, words) in [("plain", "user@host:~$ git status and "), ("styled", "\x1b[1;32muser@host\x1b[0m:\x1b[34m~\x1b[0m$ cat ")] {
+    for (style, words) in [
+        ("plain", "user@host:~$ git status and "),
+        (
+            "styled",
+            "\x1b[1;32muser@host\x1b[0m:\x1b[34m~\x1b[0m$ cat ",
+        ),
+    ] {
         for typed in (' '..='~').chain("жщéß€日".chars()) {
-            let link = Link { one_way_ms: 10.0, loss_pct: 0, seed: 1, damage_every_ms: None };
-            let mut output: Vec<(f64, Vec<u8>)> = vec![(100.0, words.as_bytes()[..words.len() - 8].to_vec())];
+            let link = Link {
+                one_way_ms: 10.0,
+                loss_pct: 0,
+                seed: 1,
+                damage_every_ms: None,
+            };
+            let mut output: Vec<(f64, Vec<u8>)> =
+                vec![(100.0, words.as_bytes()[..words.len() - 8].to_vec())];
             let mut at_ms = 1000.0;
             for key in words[words.len() - 8..].bytes() {
                 output.push((at_ms, vec![key]));
                 at_ms += 150.0;
             }
             output.push((at_ms, typed.to_string().into_bytes()));
-            let session = Session { name: String::new(), cols: 120, rows: 40, keys: Vec::new(), output };
-            let mut sim = crate::display::send::with_pinned_sender_service(20.0, || DisplaySim::new(120, 40));
+            let session = Session {
+                name: String::new(),
+                cols: 120,
+                rows: 40,
+                keys: Vec::new(),
+                output,
+            };
+            let mut sim =
+                crate::display::send::with_pinned_sender_service(20.0, || DisplaySim::new(120, 40));
             let mut viewers = SimViewers::attach(&mut sim, 120, 40);
             sim.set_downlink_delay_ms(link.one_way_ms);
-            viewers.viewer(&sim_peer_id(0)).set_ack_delay_ms(link.one_way_ms);
+            viewers
+                .viewer(&sim_peer_id(0))
+                .set_ack_delay_ms(link.one_way_ms);
             for (at_ms, bytes) in &session.output {
                 sim.schedule_pty_write(*at_ms, bytes.clone());
             }
-            while sim.step().await.is_some() || sim.has_pending_acks() || sim.has_pending_deliveries() {
+            while sim.step().await.is_some()
+                || sim.has_pending_acks()
+                || sim.has_pending_deliveries()
+            {
                 viewers.pump(&sim);
                 viewers.acknowledge(&mut sim);
             }
-            println!("LENGTH {arm} {style} U+{:04X} {} {}", u32::from(typed), sim.wire().len(), sim.wire().last().unwrap().len);
+            println!(
+                "LENGTH {arm} {style} U+{:04X} {} {}",
+                u32::from(typed),
+                sim.wire().len(),
+                sim.wire().last().unwrap().len
+            );
         }
     }
 }

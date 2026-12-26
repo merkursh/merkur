@@ -9,17 +9,17 @@ export const CALIBRATION_FIXTURES: readonly {
   {
     rows: 1,
     block:
-      'AACAhqYAsFcy7jtxKx45TSrlkKPOS2o5PQg0y6lS+pdhQKUWCIi0IwwiBSzbb0lXFkJlJ0SoK1BurRwzplfa5mPeUK9LBDgrZhdNAOtB2o+y7dGunaG+W2TVbTwKDFGGBQ==',
+      'ABBSlPNU50FgBQc5yaNYUFoINvrpFrjjY2Z4ZlPR1i1arZK1mH2QUYwG63PF+wOK+0IHN4tP1CcNTDUhZp75hnvuQABWU3h/mBvKHi/kvENeY5mWAiHjMdLb2g==',
   },
   {
     rows: 2,
     block:
-      'AAOIRDdQh+5Z7MEECLMJFV8r6YMdSPLxIHxURx0Nr9ECHlOYJq3WLNecHNyVMDaq2LYUwQwNma3r5eJFSNEtN7y7xsQLcNrkt9vl6iOQH/fhlOY9S5Q44QOE+TTLaH5lFgYxeA==',
+      'AB4wnL6g7quSqI6sKrEecKn3xbFXhCPIoQqo/2ZxjW3aEfeFdK/DGrDcLyNb5NiaW/MdbBpGHvce5kwl6n1USoC/9NF0sJp5YyO/FZJwo92+ymgSk4Gn2csfFDjf71w=',
   },
   {
     rows: 4,
     block:
-      'AAREkh4Pc9g7f991pvo6IWdQsrv5n3hQ3B+lg8yOIdnywbgoRtXXoFTxx6s3NRU6aF5wxzWb7MMNT+CtFUNRJAMndeqEHAYRdNfRtSeqcj7Z1Fm0xoVF/Yao1VMXJUsRuO1rkSH66Wul',
+      'AAfXPVsqEzgw31bpM3ahzM5nuejrzzsXRUMIfRdx49DZ0cgeW6SQhbl07pTTy61Hf7sNPrDCWixjxOrCkgzcsHnz2JibPqwdO7DX2YtU8t0AoJNj7aI1W1QX96gPKB5od/aCcw==',
   },
   {
     rows: 8,

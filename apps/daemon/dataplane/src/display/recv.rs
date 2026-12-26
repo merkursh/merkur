@@ -16,7 +16,7 @@ use tracing::debug;
 #[cfg(test)]
 use crate::connection::DisplayDatagramProtection;
 use crate::connection::{
-    DisplayDatagramOutcome, HeaderOnlySend, PeerDisplayState, PeerMap, PeerTransport,
+    DisplayDatagramOutcome, HeaderOnlySend, OwedCells, PeerDisplayState, PeerMap, PeerTransport,
     PerPeerDisplayCache, SentRow, TransportHint,
 };
 use crate::display::planner::ReceiverProfileBucket;
@@ -230,7 +230,12 @@ fn disown_rows(peer: &mut PeerDisplayState, rows: &[u16]) {
 /// A check failed: `[generation:4][(row:2, hash:8)...]`, the rows it covered as the browser has
 /// them, or none when it could not judge. Those that differ from what was last sent, and have had
 /// time to land, go again whole.
-pub(crate) fn handle_display_row_hashes(msg: &PeerMessage, body: &[u8], peers: &mut PeerMap, now_ms: f64) {
+pub(crate) fn handle_display_row_hashes(
+    msg: &PeerMessage,
+    body: &[u8],
+    peers: &mut PeerMap,
+    now_ms: f64,
+) {
     let Some((generation, entries)) = body.split_first_chunk::<4>() else {
         return;
     };
@@ -561,11 +566,14 @@ pub(crate) fn handle_display_ack(
     let edge_ack = path_ack(PeerTransport::Edge);
     for (seq, sent) in peer.display_ack_drain_scratch.drain(..) {
         let resolution = ack.resolution(seq);
-        let received =
-            resolution == DisplayAckResolution::Applied && !sent.reliable && !ack.was_recovered(seq);
+        let received = resolution == DisplayAckResolution::Applied
+            && !sent.reliable
+            && !ack.was_recovered(seq);
         if received {
             peer.display_link.note_acknowledged(ack.generation, seq);
-            peer.display_cache.references.note_held_cells(peer.display_link.held_cells());
+            peer.display_cache
+                .references
+                .note_held_cells(peer.display_link.held_cells());
         }
         peer.display_cache.screen_checks.note_outcome(seq, received);
         let outcome = match resolution {
@@ -801,8 +809,8 @@ fn advance_current_sent_row(
                 if let Some(slot) = cache.sent_row_confirmed.get_mut(row) {
                     *slot = true;
                 }
-                if let Some(slot) = cache.sent_row_force_full_until_confirmed.get_mut(row) {
-                    *slot = false;
+                if let Some(slot) = cache.sent_row_owed_until_confirmed.get_mut(row) {
+                    *slot = OwedCells::default();
                 }
             }
             return false;
@@ -842,8 +850,8 @@ fn advance_current_sent_row(
     if let Some(slot) = cache.sent_row_confirmed.get_mut(row) {
         *slot = true;
     }
-    if let Some(slot) = cache.sent_row_force_full_until_confirmed.get_mut(row) {
-        *slot = false;
+    if let Some(slot) = cache.sent_row_owed_until_confirmed.get_mut(row) {
+        *slot = OwedCells::default();
     }
     if semantic_baseline_changed && let Some(revision) = cache.acked_row_revisions.get_mut(row) {
         *revision = revision.wrapping_add(1);
@@ -917,8 +925,8 @@ pub(crate) fn advance_acked_rows_from_ack(
             if let Some(slot) = cache.sent_row_confirmed.get_mut(r) {
                 *slot = true;
             }
-            if let Some(slot) = cache.sent_row_force_full_until_confirmed.get_mut(r) {
-                *slot = false;
+            if let Some(slot) = cache.sent_row_owed_until_confirmed.get_mut(r) {
+                *slot = OwedCells::default();
             }
             current_differs |= current_hash.is_some_and(|current| current != sent_hash);
             continue;

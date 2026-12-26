@@ -1859,7 +1859,7 @@ async fn current_interactive_close_detaches_conn1_and_schedules_one_immediate_re
     assert!(peers["browser-1"].edge_tunnel.is_none());
     let peer = peers.get_mut("browser-1").expect("live direct peer");
     assert_eq!(peer.display_cache.sent_row_latest_seq, vec![0, 11, 12]);
-    assert!(peer.display_cache.sent_row_force_full_until_confirmed[0]);
+    assert!(peer.display_cache.sent_row_owed_until_confirmed[0].row);
     assert!(!peer.display_cache.sent_datagrams.contains_key(&10));
     assert!(peer.display_cache.sent_datagrams.contains_key(&11));
     assert!(peer.display_cache.sent_datagrams.contains_key(&12));

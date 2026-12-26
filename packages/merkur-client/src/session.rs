@@ -38,15 +38,14 @@ use merkur_wire::protocol::{
     CHANNEL_DISPLAY_DATAGRAM, CHANNEL_PTY, CHANNEL_SIGNALING, CarrierPrimary,
     DATA_HANDSHAKE_NONCE_BYTES, DataHandshakeKind, DisplayAckPayload, EdgeLane,
     HEARTBEAT_TIMED_PONG_BYTES, HEARTBEAT_TOKEN_BYTES, MSG_TYPE_CARRIER_PRIMARY,
-    MSG_TYPE_DISPLAY_ACK, MSG_TYPE_DISPLAY_LINK_TABLE,
-    MSG_TYPE_DISPLAY_REPAIR_END, MSG_TYPE_DISPLAY_RESUME, MSG_TYPE_DISPLAY_RESYNC_ROWS,
-    MSG_TYPE_DISPLAY_ROW_HASHES, MSG_TYPE_DISPLAY_SCREEN_CHECK, MSG_TYPE_DISPLAY_SNAPSHOT_REQUEST,
-    MSG_TYPE_FLOW_RELEASE, MSG_TYPE_GEOMETRY_STATE, MSG_TYPE_GRAPHICS_UNAVAILABLE,
-    MSG_TYPE_HEARTBEAT_PING, MSG_TYPE_HEARTBEAT_PONG, MSG_TYPE_INPUT_ACK, MSG_TYPE_OPEN_URL,
-    MSG_TYPE_OPEN_URL_ACK, MSG_TYPE_PORTS, MSG_TYPE_RESIZE, MSG_TYPE_TUNNEL_READY,
-    MSG_TYPE_TUNNEL_SUPERSEDED, OpenUrlId, PROTO_HEADER_BYTES, RunGeometry, decode_data_handshake_frame,
-    decode_proto_frame, encode_data_handshake_frame, encode_probed_input_run_into,
-    encode_proto_frame, parse_open_url,
+    MSG_TYPE_DISPLAY_ACK, MSG_TYPE_DISPLAY_LINK_TABLE, MSG_TYPE_DISPLAY_REPAIR_END,
+    MSG_TYPE_DISPLAY_RESUME, MSG_TYPE_DISPLAY_RESYNC_ROWS, MSG_TYPE_DISPLAY_ROW_HASHES,
+    MSG_TYPE_DISPLAY_SCREEN_CHECK, MSG_TYPE_DISPLAY_SNAPSHOT_REQUEST, MSG_TYPE_FLOW_RELEASE,
+    MSG_TYPE_GEOMETRY_STATE, MSG_TYPE_GRAPHICS_UNAVAILABLE, MSG_TYPE_HEARTBEAT_PING,
+    MSG_TYPE_HEARTBEAT_PONG, MSG_TYPE_INPUT_ACK, MSG_TYPE_OPEN_URL, MSG_TYPE_OPEN_URL_ACK,
+    MSG_TYPE_PORTS, MSG_TYPE_RESIZE, MSG_TYPE_TUNNEL_READY, MSG_TYPE_TUNNEL_SUPERSEDED, OpenUrlId,
+    PROTO_HEADER_BYTES, RunGeometry, decode_data_handshake_frame, decode_proto_frame,
+    encode_data_handshake_frame, encode_probed_input_run_into, encode_proto_frame, parse_open_url,
 };
 use merkur_wire::signaling::{ClientSignal, DaemonSignal, DataClaim, DataLane, SessionRebindJoin};
 use merkur_wire::{protocol::MSG_TYPE_TERMINAL_UI, terminal_ui::TerminalUi};
@@ -1673,9 +1672,7 @@ impl Session {
                     let newest = self
                         .input_retry
                         .emitted(now_ms, top_seq, !self.outbox.is_empty());
-                    if newest
-                        && let Some(local) = self.outbox.mapping().local_for_wire(top_seq)
-                    {
+                    if newest && let Some(local) = self.outbox.mapping().local_for_wire(top_seq) {
                         self.input_conn = Some(conn);
                         self.quality.sent(now_ms, local);
                     }
@@ -2954,9 +2951,7 @@ impl Session {
             || (channel == CHANNEL_CTRL
                 && matches!(
                     plaintext.first(),
-                    Some(
-                        &(MSG_TYPE_DISPLAY_SCREEN_CHECK | MSG_TYPE_DISPLAY_REPAIR_END)
-                    )
+                    Some(&(MSG_TYPE_DISPLAY_SCREEN_CHECK | MSG_TYPE_DISPLAY_REPAIR_END))
                 ))
         {
             self.resume_watchdog_ms = None;
@@ -4675,9 +4670,15 @@ impl Session {
         let reliable = from < self.outbox.len() && self.has_reliable_capacity(CHANNEL_PTY);
         if reliable {
             let count = (self.outbox.len() - from).min(u8::MAX as usize);
-            self.send_input_run(from, count, (retransmit, probe), geometry, |session, frame| {
-                session.send_sealed_reliable(CHANNEL_PTY, frame);
-            });
+            self.send_input_run(
+                from,
+                count,
+                (retransmit, probe),
+                geometry,
+                |session, frame| {
+                    session.send_sealed_reliable(CHANNEL_PTY, frame);
+                },
+            );
             self.outbox.reliable_sent += count;
         }
         // Detection is clocked by what we send, not by the next steady ping.
@@ -4691,11 +4692,19 @@ impl Session {
     /// too, as the same record. No answer came where the first copy went, and that path may be
     /// dead: finding that out takes a ping and an RTO, which the keystroke need not wait for.
     fn copy_input_to_other_path(&mut self, before: usize) {
-        let Some(relay) = self.lanes.as_ref().filter(|lanes| lanes.data[0].counterpart.is_some()) else {
+        let Some(relay) = self
+            .lanes
+            .as_ref()
+            .filter(|lanes| lanes.data[0].counterpart.is_some())
+        else {
             return;
         };
         let paths = [Some(relay.interactive), self.direct.path()];
-        let Some(Action::SendInputDatagram { conn, payload, top_seq }) = self
+        let Some(Action::SendInputDatagram {
+            conn,
+            payload,
+            top_seq,
+        }) = self
             .actions
             .iter()
             .skip(before)
@@ -4703,7 +4712,8 @@ impl Session {
         else {
             return;
         };
-        let (Some(&other), top_seq) = (paths.iter().flatten().find(|path| *path != conn), *top_seq) else {
+        let (Some(&other), top_seq) = (paths.iter().flatten().find(|path| *path != conn), *top_seq)
+        else {
             return;
         };
         let mut copy = self.buffers.take(0);
@@ -4778,7 +4788,9 @@ impl Session {
         else {
             return false;
         };
-        let Established { transport, uplink, .. } = &mut **established;
+        let Established {
+            transport, uplink, ..
+        } = &mut **established;
         let acknowledged = uplink.acknowledged();
         let Some((lane, counter)) = merkur_e2e::lane_for_channel(CHANNEL_DISPLAY_ACK)
             .and_then(|lane| Some((lane, transport.next_datagram_counter(lane)?)))

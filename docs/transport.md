@@ -1464,9 +1464,10 @@ grid read what they always read.
   coder does not cover, and a counter 96 or more past the acknowledged one, go whole on channel `0x03`.
 - A body of a few cells (`link_rows.rs`) is told against the frame's own cursor and the last cells
   that header's lineage wrote: a typed character is where it stands and which one it is. Characters
-  go as plain bits, and the datagram is padded to what it takes with every plain bit set. Every frame
-  that shows something, rows or a moved cursor, is padded at least to `LEAST_BYTES`: a space typed over
-  a blank cell only moves the cursor. So a length does not tell characters apart.
+  go as plain bits, and the datagram is padded to what it takes with every plain bit set, and at
+  least to `LEAST_BYTES` where it shows something, rows or a moved cursor. So the length of such a body
+  does not tell characters apart. A space typed over a blank is a body like a letter's, because the
+  daemon sends the cell although it did not change ([display invariants](display-invariants.md)).
 - Beside the header go three things about the session rather than the frame: the screen check when one is due
   ([display invariants](display-invariants.md)), how long the input the frame first states was held,
   and the newest upstream counter opened.

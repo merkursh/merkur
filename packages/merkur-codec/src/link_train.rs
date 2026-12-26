@@ -72,7 +72,9 @@ pub fn model_source(counts: &[[u32; 16]]) -> String {
 
 fn bits(table: usize, symbol: usize) -> f64 {
     let row = &model::CUMULATIVE[table];
-    let end = row.get(symbol + 1).map_or(1 << PROB_BITS, |&end| u32::from(end));
+    let end = row
+        .get(symbol + 1)
+        .map_or(1 << PROB_BITS, |&end| u32::from(end));
     f64::from(PROB_BITS) - f64::from(end - u32::from(row[symbol])).log2()
 }
 
@@ -89,12 +91,20 @@ pub fn price(name: &str, seen: &[(u16, u8)]) -> String {
         for table in range {
             let total: u32 = counts[table].iter().sum();
             symbols += total;
-            for (symbol, &count) in counts[table].iter().enumerate().filter(|(_, count)| **count > 0) {
+            for (symbol, &count) in counts[table]
+                .iter()
+                .enumerate()
+                .filter(|(_, count)| **count > 0)
+            {
                 coded += f64::from(count) * bits(table, symbol);
                 entropy += f64::from(count) * (f64::from(total) / f64::from(count)).log2();
             }
         }
-        writeln!(out, "FLOOR {name} {field} {symbols} {coded:.1} {entropy:.1}").expect("a string takes writes");
+        writeln!(
+            out,
+            "FLOOR {name} {field} {symbols} {coded:.1} {entropy:.1}"
+        )
+        .expect("a string takes writes");
     }
     out
 }

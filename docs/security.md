@@ -783,12 +783,15 @@ A short datagram's plaintext is coded against a header the other end is known to
 varies with what changed. What it may not vary with is which character was typed. Characters, record
 bytes and which records a client modelled go as plain bits instead of trained symbols, and the
 datagram is padded to what the same symbols take with every plain bit set, or to a least length
-(`LEAST_RUN_BYTES`, `LEAST_BYTES`), which holds too for a frame that only moves the cursor, as a space
-typed over a blank cell does. An input run's length therefore follows from how many records it
+(`LEAST_RUN_BYTES`, `LEAST_BYTES`). A space typed over a blank cell changes nothing on the screen;
+the daemon sends the cell anyway (`restate_passed_cells`), so that it goes out when, as often and as
+long as a letter would. An input run's length therefore follows from how many records it
 holds and how long they are, and a display frame's, where it writes a few cells, from how many it
-writes, where and in what style. Three things stay visible: whether a character is ASCII, of the
-script block last written, or of another; a run of equal cells, which is written once; and whatever a
-compressed frame's length says, which a frame takes when that is smaller. Nothing is parsed before
+writes, where and in what style. What stays visible: whether a character is ASCII, of the
+script block last written, or of another; a run of equal cells, which is written once; and what the
+length of a compressed row says about its text. A row goes compressed and whole while the key before
+is unacknowledged, and for the first key of a line, and a space there can shorten it by up to five
+bytes. Parity is as long as the datagrams it covers. Nothing is parsed before
 the tag holds, and a datagram told against something the receiver does not hold is dropped as if lost.
 Either end retires a session whose lane has sealed its last counter, and its replacement carrier
 runs fresh key agreement.

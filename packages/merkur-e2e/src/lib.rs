@@ -93,9 +93,13 @@ pub const SHORT_OVERHEAD: usize = 1 + TAG_BYTES;
 fn short_candidates(newest: Option<u64>, low: u64) -> impl Iterator<Item = u64> {
     let top = newest.map_or(0, |newest| newest + 1) + SHORT_AHEAD - 1;
     let back = top.wrapping_sub(low) % SHORT_COUNTERS;
-    let oldest = newest.map_or(0, |newest| (newest + 1).saturating_sub(REPLAY_WINDOW_BITS as u64));
-    std::iter::successors(top.checked_sub(back), |counter| counter.checked_sub(SHORT_COUNTERS))
-        .take_while(move |&counter| counter >= oldest)
+    let oldest = newest.map_or(0, |newest| {
+        (newest + 1).saturating_sub(REPLAY_WINDOW_BITS as u64)
+    });
+    std::iter::successors(top.checked_sub(back), |counter| {
+        counter.checked_sub(SHORT_COUNTERS)
+    })
+    .take_while(move |&counter| counter >= oldest)
 }
 const REPLAY_WINDOW_WORDS: usize = REPLAY_WINDOW_BITS as usize / 64;
 
@@ -1372,14 +1376,25 @@ mod tests {
         let mut as_short = vec![SHORT_DATAGRAM];
         as_short.extend_from_slice(&whole[COUNTER_BYTES..]);
         let mut out = [0; 64];
-        assert_eq!(browser.open_short_into(LANE, as_short[0], &as_short[1..], &mut out), Err(OpenReject::Auth));
+        assert_eq!(
+            browser.open_short_into(LANE, as_short[0], &as_short[1..], &mut out),
+            Err(OpenReject::Auth)
+        );
         let mut short = [0; 5 + SHORT_OVERHEAD];
-        daemon.seal_short_into(LANE, None, b"short", &mut short).unwrap();
+        daemon
+            .seal_short_into(LANE, None, b"short", &mut short)
+            .unwrap();
         let mut as_whole = vec![0, 0, 0, 0, 1];
         as_whole.extend_from_slice(&short[1..]);
-        assert_eq!(browser.open_datagram(LANE, &as_whole), Err(OpenReject::Auth));
+        assert_eq!(
+            browser.open_datagram(LANE, &as_whole),
+            Err(OpenReject::Auth)
+        );
         assert_eq!(browser.open_datagram(LANE, &whole).unwrap(), b"whole");
-        assert_eq!(browser.open_short_into(LANE, short[0], &short[1..], &mut out), Ok((1, 5)));
+        assert_eq!(
+            browser.open_short_into(LANE, short[0], &short[1..], &mut out),
+            Ok((1, 5))
+        );
     }
 
     /// Why a short datagram did not open: every counter its bits name was opened, some of them, or
@@ -1391,23 +1406,38 @@ mod tests {
         let mut out = [0; 64];
         let mut seal = |acknowledged| {
             let mut wire = vec![0; 4 + SHORT_OVERHEAD];
-            daemon.seal_short_into(LANE, acknowledged, b"data", &mut wire).unwrap();
+            daemon
+                .seal_short_into(LANE, acknowledged, b"data", &mut wire)
+                .unwrap();
             wire
         };
         let mut wires: Vec<_> = (0..=128).map(|at: u64| seal(at.checked_sub(1))).collect();
         let last = wires.pop().unwrap();
         let mut damaged = wires[0].clone();
         damaged[3] ^= 1;
-        assert_eq!(browser.open_short_into(LANE, damaged[0], &damaged[1..], &mut out), Err(OpenReject::Auth));
+        assert_eq!(
+            browser.open_short_into(LANE, damaged[0], &damaged[1..], &mut out),
+            Err(OpenReject::Auth)
+        );
         for wire in &wires {
-            browser.open_short_into(LANE, wire[0], &wire[1..], &mut out).unwrap();
+            browser
+                .open_short_into(LANE, wire[0], &wire[1..], &mut out)
+                .unwrap();
         }
         // Its bits name counter 128 too, which is still to come.
         let again = &wires[0];
-        assert_eq!(browser.open_short_into(LANE, again[0], &again[1..], &mut out), Err(OpenReject::Unmatched));
-        browser.open_short_into(LANE, last[0], &last[1..], &mut out).unwrap();
+        assert_eq!(
+            browser.open_short_into(LANE, again[0], &again[1..], &mut out),
+            Err(OpenReject::Unmatched)
+        );
+        browser
+            .open_short_into(LANE, last[0], &last[1..], &mut out)
+            .unwrap();
         // Counter 256 is out of reach: all that is left for them is spent.
-        assert_eq!(browser.open_short_into(LANE, again[0], &again[1..], &mut out), Err(OpenReject::Replay));
+        assert_eq!(
+            browser.open_short_into(LANE, again[0], &again[1..], &mut out),
+            Err(OpenReject::Replay)
+        );
     }
 
     /// Short and whole datagrams of one lane, delivered in any order within and past the replay
@@ -1432,10 +1462,16 @@ mod tests {
             for round in 0..6000u64 {
                 let counter = daemon.next_datagram_counter(LANE).unwrap();
                 let plain = counter.to_be_bytes();
-                let short = NoiseTransport::short_datagram_holds(counter, acknowledged) && below(10) != 0;
+                let short =
+                    NoiseTransport::short_datagram_holds(counter, acknowledged) && below(10) != 0;
                 let wire = if short {
                     let mut wire = vec![0; plain.len() + SHORT_OVERHEAD];
-                    assert_eq!(daemon.seal_short_into(LANE, acknowledged, &plain, &mut wire).unwrap(), wire.len());
+                    assert_eq!(
+                        daemon
+                            .seal_short_into(LANE, acknowledged, &plain, &mut wire)
+                            .unwrap(),
+                        wire.len()
+                    );
                     wire
                 } else {
                     daemon.seal_datagram(LANE, &plain).unwrap()
@@ -1450,12 +1486,16 @@ mod tests {
                     let mut out = vec![0; wire.len()];
                     let mut open = |wire: &[u8]| {
                         if short {
-                            browser.open_short_into(LANE, wire[0], &wire[1..], &mut out).map(|(at, len)| {
-                                assert_eq!(out[..len], at.to_be_bytes());
-                                at
-                            })
+                            browser
+                                .open_short_into(LANE, wire[0], &wire[1..], &mut out)
+                                .map(|(at, len)| {
+                                    assert_eq!(out[..len], at.to_be_bytes());
+                                    at
+                                })
                         } else {
-                            browser.open_datagram(LANE, wire).map(|plain| u64::from_be_bytes(plain.try_into().unwrap()))
+                            browser
+                                .open_datagram(LANE, wire)
+                                .map(|plain| u64::from_be_bytes(plain.try_into().unwrap()))
                         }
                     };
                     let mut changed = wire.clone();
@@ -1515,7 +1555,12 @@ mod tests {
                 assert_eq!(&tried(newest, low), named, "newest {newest:?}, bits {low}");
                 if let Some(newest) = newest.filter(|&newest| newest + 1 >= window) {
                     let moved = tried(Some(newest + SHORT_COUNTERS), low);
-                    assert!(moved.iter().zip(named).all(|(moved, named)| *moved == named + SHORT_COUNTERS));
+                    assert!(
+                        moved
+                            .iter()
+                            .zip(named)
+                            .all(|(moved, named)| *moved == named + SHORT_COUNTERS)
+                    );
                 }
             }
         }
@@ -1531,7 +1576,9 @@ mod tests {
         assert_eq!(daemon.next_datagram_counter(3), Some(SHORT_AHEAD));
         assert!(daemon.seal_short_into(3, None, b"row", &mut wire).is_err());
         assert_eq!(daemon.next_datagram_counter(3), Some(SHORT_AHEAD));
-        daemon.seal_short_into(3, Some(0), b"row", &mut wire).unwrap();
+        daemon
+            .seal_short_into(3, Some(0), b"row", &mut wire)
+            .unwrap();
         daemon.seal_datagram(3, b"row").unwrap();
         assert_eq!(daemon.next_datagram_counter(3), Some(SHORT_AHEAD + 2));
     }

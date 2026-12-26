@@ -953,30 +953,47 @@ fn unanswered_input_is_copied_to_the_other_path_and_leaves_its_own_a_whole_rto()
     };
     assert_eq!(input_paths(&first).len(), 1);
     assert_eq!(input_paths(&first)[0].0, local);
-    assert!(control_pings(&mut daemon, &first).is_empty(), "the answer to the input is the proof");
+    assert!(
+        control_pings(&mut daemon, &first).is_empty(),
+        "the answer to the input is the proof"
+    );
     let conn = local;
-    harness
-        .session
-        .handle(at, Event::InputDatagramSent { conn, top_seq: 1 }, &mut harness.entropy);
+    harness.session.handle(
+        at,
+        Event::InputDatagramSent { conn, top_seq: 1 },
+        &mut harness.entropy,
+    );
 
     let overdue = harness.session.next_deadline().unwrap();
-    harness.session.handle_timeout(overdue, &mut harness.entropy);
+    harness
+        .session
+        .handle_timeout(overdue, &mut harness.entropy);
     let again = drain(&mut harness.session);
     let [(one, sealed), (other, copy)] = &input_paths(&again)[..] else {
         panic!("one copy on each path: {again:?}");
     };
     assert_eq!((*one, *other), (local, relay));
-    assert_eq!(sealed, copy, "one record, so the daemon's replay window drops the second");
+    assert_eq!(
+        sealed, copy,
+        "one record, so the daemon's replay window drops the second"
+    );
     let pings = control_pings(&mut daemon, &again);
     assert_eq!(pings.len(), 2, "{pings:?}");
 
     let rto = harness.session.heartbeat.rto_ceil_ms();
     let answered = overdue + 5;
     pong(&mut harness, &mut daemon, answered, relay, pings[0].1);
-    harness.session.handle_timeout(answered + rto - 1, &mut harness.entropy);
+    harness
+        .session
+        .handle_timeout(answered + rto - 1, &mut harness.entropy);
     assert!(direct_lost(&drain(&mut harness.session)).is_empty());
-    harness.session.handle_timeout(answered + rto, &mut harness.entropy);
-    assert_eq!(direct_lost(&drain(&mut harness.session)), vec![TEMP_PEER.to_string()]);
+    harness
+        .session
+        .handle_timeout(answered + rto, &mut harness.entropy);
+    assert_eq!(
+        direct_lost(&drain(&mut harness.session)),
+        vec![TEMP_PEER.to_string()]
+    );
 }
 
 /// What answered input measures is shown and sets the RTO; it does not choose the path.

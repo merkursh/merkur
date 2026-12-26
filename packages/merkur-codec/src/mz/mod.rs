@@ -18,7 +18,8 @@ pub mod train;
 pub use frame::{
     MZ_TWO_STATE_MIN_ROW_BYTES, MzCandidate, MzDecoder, MzEncoded, MzEncoder, MzError,
     MzFrameMetadata, MzItem, MzMatches, MzRow, MzRowCost, MzSources, NoHistory,
-    encode_full_row_entry, entry_items, full_row_entry_bytes, item_hash, pair_hash, stream_bits, stream_ways,
+    encode_full_row_entry, entry_items, full_row_entry_bytes, item_hash, pair_hash, stream_bits,
+    stream_ways,
 };
 pub use history::{
     MZ_HISTORY_BYTES, MZ_REFERENCE_DATAGRAMS, MzGenerations, MzLedger, MzStore, RowHistory,

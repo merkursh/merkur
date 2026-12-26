@@ -799,9 +799,15 @@ mod tests {
         let cache = &mut peer.display_cache;
         cache.sent_row_hashes.clone_from(&client_hashes);
         cache.sent_row_first_sent_at_ms.fill(0.0);
-        let check = cache.screen_check_due(None, 5_000.0).expect("nothing is confirmed yet");
+        let check = cache
+            .screen_check_due(None, 5_000.0)
+            .expect("nothing is confirmed yet");
         cache.screen_checks.note_recorded(&check);
-        assert_eq!(cache.screen_check_due(None, 10_000.0), None, "all of it is confirmed");
+        assert_eq!(
+            cache.screen_check_due(None, 10_000.0),
+            None,
+            "all of it is confirmed"
+        );
 
         let body = resume_body(7, COLS, ROWS, Some(&client_hashes));
         let mut peers = PeerMap::from([("browser-1".into(), peer)]);
@@ -1066,7 +1072,7 @@ mod tests {
         assert_eq!(cache.repair_pending_rows, 0);
         assert!(cache.acked_row_exact[3]);
         assert!(cache.sent_row_confirmed[3]);
-        assert!(!cache.sent_row_force_full_until_confirmed[3]);
+        assert!(!cache.sent_row_owed_until_confirmed[3].row);
         assert_eq!(&cache.acked_row_cells[3][..], &advanced.cells[..]);
     }
 

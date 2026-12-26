@@ -26,9 +26,9 @@ use merkur_codec::{
 };
 use merkur_wire::protocol::{
     CHANNEL_CTRL, CHANNEL_DISPLAY_COMMIT, CHANNEL_DISPLAY_DATAGRAM, DISPLAY_ACK_MASK_WORDS,
-    DisplayAckPayload, MSG_TYPE_DISPLAY_LINK_TABLE,
-    MSG_TYPE_DISPLAY_REPAIR_END, MSG_TYPE_DISPLAY_SCREEN_CHECK, MSG_TYPE_EDITOR_ANCHOR,
-    MSG_TYPE_INPUT_ROUTING, decode_proto_frame,
+    DisplayAckPayload, MSG_TYPE_DISPLAY_LINK_TABLE, MSG_TYPE_DISPLAY_REPAIR_END,
+    MSG_TYPE_DISPLAY_SCREEN_CHECK, MSG_TYPE_EDITOR_ANCHOR, MSG_TYPE_INPUT_ROUTING,
+    decode_proto_frame,
 };
 
 use super::ack_window::AckWindow;
@@ -2282,7 +2282,6 @@ impl<G: DisplayGrid> Viewer<G> {
             });
         }
     }
-
 }
 
 #[cfg(test)]

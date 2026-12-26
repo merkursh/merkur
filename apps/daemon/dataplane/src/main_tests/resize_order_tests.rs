@@ -389,7 +389,8 @@ async fn geometry_fence_waits_for_preceding_write_completion() {
         let fence = RunGeometry::new(2, kind, body).unwrap();
         let a = input_record::build::press('a');
         let b = input_record::build::press('b');
-        let run = encode_probed_input_run(1, false, false, Some(fence), &[(&a, false), (&b, false)]);
+        let run =
+            encode_probed_input_run(1, false, false, Some(fence), &[(&a, false), (&b, false)]);
         handle_pty_channel(
             &pty_lane(DeliveryMode::Datagram),
             &run,

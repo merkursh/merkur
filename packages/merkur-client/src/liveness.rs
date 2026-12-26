@@ -68,7 +68,9 @@ impl RttEstimator {
     }
 
     pub fn rto_ms(&self) -> f64 {
-        self.answer_ms().map_or(RTO_INITIAL_MS, |answer| answer.clamp(RTO_FLOOR_MS, RTO_CEIL_MS))
+        self.answer_ms().map_or(RTO_INITIAL_MS, |answer| {
+            answer.clamp(RTO_FLOOR_MS, RTO_CEIL_MS)
+        })
     }
 }
 
@@ -194,13 +196,22 @@ impl Heartbeat {
     /// reliable answer.
     pub fn one_answer_only(&self, overdue_ms: u64) -> bool {
         self.ladder.is_none()
-            && self.rtt.answer_ms().is_none_or(|answer| overdue_ms as f64 + answer > self.rtt.rto_ms())
+            && self
+                .rtt
+                .answer_ms()
+                .is_none_or(|answer| overdue_ms as f64 + answer > self.rtt.rto_ms())
     }
 
     /// The answer to the input that armed the deadline is overdue: ask every carrier, once
     /// for a deadline, and leave it where it is.
     pub fn answer_overdue(&mut self, now_ms: u64, link: &mut impl LivenessLink) {
-        let silent = matches!(&self.ladder, Some(Ladder { stage: Stage::Deadline { pinged: false }, .. }));
+        let silent = matches!(
+            &self.ladder,
+            Some(Ladder {
+                stage: Stage::Deadline { pinged: false },
+                ..
+            })
+        );
         // A ping no carrier admitted asked nothing; the next resend or tick asks again.
         if silent
             && link.control_open()

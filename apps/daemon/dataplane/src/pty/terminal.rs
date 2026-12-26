@@ -383,6 +383,8 @@ pub struct RowCaptureScratch {
 pub struct DisplayRowRequest {
     pub row: u16,
     pub force_full: bool,
+    /// Cells the entry carries whether or not they changed: `OwedCells::passed`.
+    pub passed: (u16, u16),
 }
 
 impl DisplayRowRequest {
@@ -390,7 +392,11 @@ impl DisplayRowRequest {
     /// selection builds requests directly in `classify_flush_rows`.
     #[cfg(test)]
     pub fn literal(row: u16, force_full: bool) -> Self {
-        Self { row, force_full }
+        Self {
+            row,
+            force_full,
+            passed: (0, 0),
+        }
     }
 }
 
@@ -1326,6 +1332,12 @@ impl TerminalState {
     #[inline]
     pub fn display_revision(&self) -> u64 {
         self.display_revision
+    }
+
+    /// The last column has been written and the next character goes to the next line. The cursor
+    /// is where it was before that write.
+    pub fn cursor_wraps_next(&self) -> bool {
+        self.term.grid().cursor.input_needs_wrap
     }
 
     /// An explicit ESU means the application has already finished its redraw.

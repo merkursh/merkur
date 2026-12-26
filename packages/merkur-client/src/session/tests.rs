@@ -3,8 +3,8 @@
 //! can open and parse, exactly as the dataplane would receive it.
 
 use merkur_authorization::decode_len;
-use merkur_e2e::{NoiseHandshake, NoiseTransport};
 use merkur_codec::link::up::{Up, UpReceiver};
+use merkur_e2e::{NoiseHandshake, NoiseTransport};
 use merkur_edge_protocol::{Role, RoutingAttachment, RoutingPreface};
 use merkur_wire::input_record::build;
 use merkur_wire::protocol::{
@@ -1028,7 +1028,12 @@ fn display_acks_ride_the_ack_datagram_and_the_reliable_backstop_at_its_cadence()
         panic!("a new generation's ACK takes both lanes: {actions:?}");
     };
     assert_eq!(*conn, harness.interactive);
-    let up = open_compact(&mut daemon, &mut UpReceiver::default(), payload, &mut Vec::new());
+    let up = open_compact(
+        &mut daemon,
+        &mut UpReceiver::default(),
+        payload,
+        &mut Vec::new(),
+    );
     assert_eq!(up, Up::Ack(ack.into()));
     let opened = daemon.open_stream(ctrl, reliable).unwrap();
     assert_eq!(

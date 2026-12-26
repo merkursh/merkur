@@ -101,9 +101,13 @@ impl Selection {
     /// A round trip for the readout alone.
     pub fn read_out(&mut self, path: PathKind, rtt_ms: u64) {
         let provider = &mut self.providers[Self::index(path)];
-        if provider.order.is_none() { return; }
+        if provider.order.is_none() {
+            return;
+        }
         let raw_ms = rtt_ms as f64;
-        provider.rtt_ms = Some(provider.rtt_ms.map_or(raw_ms, |prior| prior * (1.0 - RTT_EWMA_ALPHA) + raw_ms * RTT_EWMA_ALPHA));
+        provider.rtt_ms = Some(provider.rtt_ms.map_or(raw_ms, |prior| {
+            prior * (1.0 - RTT_EWMA_ALPHA) + raw_ms * RTT_EWMA_ALPHA
+        }));
     }
 
     /// The smoothed round trip the readout shows.

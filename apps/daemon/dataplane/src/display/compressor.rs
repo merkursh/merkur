@@ -248,7 +248,12 @@ impl Compressor {
         // What the rows cost left as they are.
         let raw_bits = peer.as_ref().and_then(|peer| {
             let header = merkur_codec::parse_frame_header(frame).ok()?;
-            self.small.bits(&peer.state.cells, (header.cursor_row, header.cursor_col), row_count, rows)
+            self.small.bits(
+                &peer.state.cells,
+                (header.cursor_row, header.cursor_col),
+                row_count,
+                rows,
+            )
         });
         let encoded = match peer {
             // A snapshot declares nothing: it opens a generation whose traces
@@ -277,8 +282,8 @@ impl Compressor {
         self.row_costs_valid = true;
         let frame_len = out.len();
         // The payload's length and prior take about a byte of the datagram's stream.
-        let smaller_raw =
-            raw_bits.is_some_and(|raw| raw <= merkur_codec::mz::stream_bits(&out[rows_offset + 5..]) + 8.0);
+        let smaller_raw = raw_bits
+            .is_some_and(|raw| raw <= merkur_codec::mz::stream_bits(&out[rows_offset + 5..]) + 8.0);
         if frame_len >= frame.len()
             || smaller_raw
             || rows_offset + encoded.rows_len > merkur_codec::MAX_DISPLAY_FRAME_BYTES

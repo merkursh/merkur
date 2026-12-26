@@ -254,9 +254,8 @@ fn main() {
                                     )
                                     .unwrap(),
                                 ));
-                                if let Some(probe) = header.probe {
-                                    let token = &probe.to_be_bytes()[8 - HEARTBEAT_TOKEN_BYTES..];
-                                    let pong = encode_proto_frame(MSG_TYPE_HEARTBEAT_PONG, token);
+                                if header.probe {
+                                    let pong = encode_proto_frame(MSG_TYPE_HEARTBEAT_PONG, &[]);
                                     responses.push((
                                         CHANNEL_CTRL,
                                         peer.seal_stream(

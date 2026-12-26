@@ -520,7 +520,7 @@ async fn current_direct_disconnect_requeues_only_its_attempts_before_edge_reoffe
     assert!(peer.display_cache.sent_datagrams.contains_key(&11));
     assert!(peer.display_cache.sent_datagrams.contains_key(&12));
     assert!(peer.display_cache.sent_datagrams.contains_key(&13));
-    assert!(peer.display_cache.sent_row_force_full_until_confirmed[0]);
+    assert!(peer.display_cache.sent_row_owed_until_confirmed[0].row);
 
     session::wt_upgrade_flow::admit_direct_path(peer, 200.0, 30.0, false);
 

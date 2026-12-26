@@ -247,8 +247,8 @@
         }
       ],
       "followed": {
-        "sha256": "5cb9d2ef380afcf2967c84a575a725339c591b19749ffe7024a0612f8246714c",
-        "basis": "Client resend bookkeeping, the lengths frames are padded to, comments and tests changed. No handshake, rebind transcript, KDF input, MAC or receiver check did, and the record layer's own theory was proved on this content."
+        "sha256": "f031030af4a47108fc43a7b405e8ebc0193de4d772143fd3ce32f5b9efd44e19",
+        "basis": "The record layer files are only reformatted here; no counter, tag, reference or acceptance the theories model changes"
       }
     },
     "merkur_rebind.spthy": {
@@ -520,8 +520,8 @@
         }
       ],
       "followed": {
-        "sha256": "41426c30691ba53d9b957e05e311c1498fe4dd250538a0848242362e7f4574bb",
-        "basis": "Client resend bookkeeping, the lengths frames are padded to, comments and tests changed. No handshake, rebind transcript, KDF input, MAC or receiver check did, and the record layer's own theory was proved on this content."
+        "sha256": "6303a9eaccf29e5ee39a49a5c3fc3012edda20470ae153a7d2033049b83561f0",
+        "basis": "The record layer files are only reformatted here; no counter, tag, reference or acceptance the theories model changes"
       }
     },
     "merkur_record.spthy": {
@@ -641,8 +641,8 @@
         }
       ],
       "followed": {
-        "sha256": "2232f2442a9163e1c2054fbc2c3f5fbf11999a84c4d4481775ee76f824658dfe",
-        "basis": "One header form is refused by the sender and goes whole; no counter, tag, reference or acceptance the theories model changes"
+        "sha256": "53268625b3f59d99f9c8677bf5f47973d84b244280213b31975d80b37a719e34",
+        "basis": "The record layer files are only reformatted here; no counter, tag, reference or acceptance the theories model changes"
       }
     },
     "merkur_box_link.spthy": {

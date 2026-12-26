@@ -35,7 +35,9 @@ impl Rows {
     }
 
     pub fn contains(&self, row: usize) -> bool {
-        self.0.get(row / 64).is_some_and(|word| word >> (row % 64) & 1 == 1)
+        self.0
+            .get(row / 64)
+            .is_some_and(|word| word >> (row % 64) & 1 == 1)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -75,7 +77,10 @@ impl ScreenCheck {
                 state.update(&hash.to_le_bytes());
             }
         }
-        Self { rows, hash: state.digest() }
+        Self {
+            rows,
+            hash: state.digest(),
+        }
     }
 
     /// Append the record a check takes when no display datagram is going out:
@@ -91,7 +96,10 @@ impl ScreenCheck {
                 *byte |= 1 << (row % 8);
             }
         }
-        let len = left_out.iter().rposition(|&byte| byte != 0).map_or(0, |last| last + 1);
+        let len = left_out
+            .iter()
+            .rposition(|&byte| byte != 0)
+            .map_or(0, |last| last + 1);
         out.extend_from_slice(left_out.get(..len).unwrap_or(&[]));
     }
 
@@ -106,12 +114,19 @@ impl ScreenCheck {
         }
         let mut rows = Rows::default();
         for row in 0..MAX_TERMINAL_ROWS {
-            if left_out.get(row / 8).is_none_or(|byte| byte >> (row % 8) & 1 == 0) {
+            if left_out
+                .get(row / 8)
+                .is_none_or(|byte| byte >> (row % 8) & 1 == 0)
+            {
                 rows.insert(row);
             }
         }
         let hash = u64::from_be_bytes(*hash);
-        Some((u32::from_be_bytes(*generation), u32::from_be_bytes(*seq), Self { rows, hash }))
+        Some((
+            u32::from_be_bytes(*generation),
+            u32::from_be_bytes(*seq),
+            Self { rows, hash },
+        ))
     }
 }
 
@@ -147,7 +162,8 @@ impl Checker {
     pub fn offer(&mut self, generation: u32, seq: u32, check: ScreenCheck) {
         let superseded = self.waiting.is_some_and(|(of, at, held)| {
             newer(of, generation)
-                || of == generation && (newer(at, seq) || at == seq && check.rows.without(&held.rows).is_empty())
+                || of == generation
+                    && (newer(at, seq) || at == seq && check.rows.without(&held.rows).is_empty())
         });
         if !superseded {
             self.waiting = Some((generation, seq, check));
@@ -190,7 +206,11 @@ impl Checker {
             return None;
         }
         self.waiting = None;
-        let covered = || (0..).zip(hashes.iter().copied()).filter(|&(row, _)| check.rows.contains(usize::from(row)));
+        let covered = || {
+            (0..)
+                .zip(hashes.iter().copied())
+                .filter(|&(row, _)| check.rows.contains(usize::from(row)))
+        };
         if covered().any(|(row, _)| newer(version(row), seq)) {
             return Some(Vec::new());
         }
@@ -208,10 +228,16 @@ impl Checker {
 
     /// Compare the grid with what was confirmed, for every row no later frame has written since.
     /// An earlier one that arrives late must not change it. The rows that differ are given once.
-    pub fn recheck(&mut self, hashes: &[u64], version: impl Fn(u16) -> u32) -> Option<Vec<RowHash>> {
+    pub fn recheck(
+        &mut self,
+        hashes: &[u64],
+        version: impl Fn(u16) -> u32,
+    ) -> Option<Vec<RowHash>> {
         let mut differ = Vec::new();
         for ((row, slot), &hash) in (0u16..).zip(&mut self.confirmed).zip(hashes) {
-            let Some((confirmed, at)) = *slot else { continue };
+            let Some((confirmed, at)) = *slot else {
+                continue;
+            };
             if newer(version(row), at) {
                 *slot = None;
             } else if hash != confirmed {

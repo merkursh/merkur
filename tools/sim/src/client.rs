@@ -246,6 +246,9 @@ async fn present(
                 viewer::Output::ResyncRows { generation, rows } => {
                     Command::ResyncRows { generation, rows }
                 }
+                viewer::Output::RowHashes { generation, rows } => {
+                    Command::RowHashes { generation, rows }
+                }
                 viewer::Output::GraphicsDemand { epoch, demands } => {
                     Command::GraphicsDemand { epoch, demands }
                 }

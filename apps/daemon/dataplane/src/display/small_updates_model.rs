@@ -36,7 +36,10 @@ impl Rng {
 }
 
 pub(super) fn session() -> (NoiseTransport, NoiseTransport) {
-    let (browser, daemon) = (generate_static_keypair().unwrap().0, generate_static_keypair().unwrap().0);
+    let (browser, daemon) = (
+        generate_static_keypair().unwrap().0,
+        generate_static_keypair().unwrap().0,
+    );
     let mut init = NoiseHandshake::new_initiator(&browser, &[7; 32], b"model").unwrap();
     let mut resp = NoiseHandshake::new_responder(&daemon, &[7; 32], b"model").unwrap();
     let first = init.write_message(b"").unwrap();
@@ -45,7 +48,10 @@ pub(super) fn session() -> (NoiseTransport, NoiseTransport) {
     init.read_message(&second).unwrap();
     let third = init.write_message(b"").unwrap();
     resp.read_message(&third).unwrap();
-    (init.into_transport().unwrap(), resp.into_transport().unwrap())
+    (
+        init.into_transport().unwrap(),
+        resp.into_transport().unwrap(),
+    )
 }
 
 const fn hash(cell: u32) -> u64 {
@@ -162,12 +168,17 @@ impl Daemon {
             }
             return;
         }
-        let opened = self.transport.open_short_into(UP_LANE, packet.wire[0], &packet.wire[1..], &mut out);
+        let opened =
+            self.transport
+                .open_short_into(UP_LANE, packet.wire[0], &packet.wire[1..], &mut out);
         assert_eq!(opened.is_ok(), fresh, "seed {seed}");
         let Ok((counter, len)) = opened else { return };
         assert_eq!(counter, packet.counter, "seed {seed}");
         let mut run = Vec::new();
-        match (self.uplink.expand(counter, &out[..len], &mut run).unwrap(), &packet.sent) {
+        match (
+            self.uplink.expand(counter, &out[..len], &mut run).unwrap(),
+            &packet.sent,
+        ) {
             (Up::Ack(got), Ok(ack)) => assert_eq!(got, *ack, "seed {seed}"),
             (Up::Run, Err(body)) => assert_eq!(run, *body, "seed {seed}"),
             other => panic!("seed {seed}: {other:?}"),
@@ -176,8 +187,9 @@ impl Daemon {
 
     /// Seal the frame for what changed, as `seal_checked_display_wire` does.
     fn send(&mut self, session: u32, rng: &mut Rng, calm: bool, now_ms: f64) -> Packet {
-        let mut rows: Vec<usize> =
-            (0..ROWS).filter(|&row| self.cache.sent_row_hashes[row] != hash(self.cells[row])).collect();
+        let mut rows: Vec<usize> = (0..ROWS)
+            .filter(|&row| self.cache.sent_row_hashes[row] != hash(self.cells[row]))
+            .collect();
         if !calm && rng.chance(50) {
             // A row that has not changed goes again.
             rows.push(rng.below(ROWS));
@@ -250,7 +262,9 @@ impl Daemon {
         let beside = Beside {
             check,
             uplink: self.uplink.state(),
-            input: rng.chance(700).then_some((self.input, rng.below(20) as u32)),
+            input: rng
+                .chance(700)
+                .then_some((self.input, rng.below(20) as u32)),
         };
         let mut compact = Vec::new();
         let short = NoiseTransport::short_datagram_holds(counter, acknowledged)
@@ -258,7 +272,9 @@ impl Daemon {
         let mut wire;
         if short {
             wire = vec![0; compact.len() + crate::e2e::SHORT_OVERHEAD];
-            self.transport.seal_short_into(LANE, acknowledged, &compact, &mut wire).unwrap();
+            self.transport
+                .seal_short_into(LANE, acknowledged, &compact, &mut wire)
+                .unwrap();
         } else {
             wire = vec![LANE as u8];
             wire.extend(self.transport.seal_datagram(LANE, &frame).unwrap());
@@ -269,10 +285,17 @@ impl Daemon {
         }
         if let Some(check) = check.filter(|_| short) {
             self.cache.note_screen_checked(now_ms);
-            self.cache.screen_checks.note_carried(self.seq, &check, now_ms + 400.0);
+            self.cache
+                .screen_checks
+                .note_carried(self.seq, &check, now_ms + 400.0);
         }
         self.pending.insert(self.seq, rows);
-        Packet { session, counter, wire, frame }
+        Packet {
+            session,
+            counter,
+            wire,
+            frame,
+        }
     }
 }
 
@@ -329,7 +352,10 @@ impl Viewer {
         if read.stream.generation != self.generation || read.header.row_count == 0 {
             return 0;
         }
-        let row = usize::from(u16::from_be_bytes([frame[read.body_offset], frame[read.body_offset + 1]]));
+        let row = usize::from(u16::from_be_bytes([
+            frame[read.body_offset],
+            frame[read.body_offset + 1],
+        ]));
         self.cells[row] |= 0x100;
         1
     }
@@ -348,9 +374,10 @@ impl Viewer {
             Err(body)
         } else {
             let mask = |all: bool| {
-                state.iter().filter(|(_, itself)| all || !itself).fold(0u128, |mask, &(seq, _)| {
-                    mask | 1 << (self.largest - seq)
-                })
+                state
+                    .iter()
+                    .filter(|(_, itself)| all || !itself)
+                    .fold(0u128, |mask, &(seq, _)| mask | 1 << (self.largest - seq))
             };
             let ack = Ack {
                 generation: self.generation,
@@ -360,19 +387,29 @@ impl Viewer {
                 grant: self.largest / 5,
                 mz_refusals: 0,
             };
-            if short { self.uplink.ack(counter, &ack, &mut plain) } else { self.uplink.note_full(counter, &ack) }
+            if short {
+                self.uplink.ack(counter, &ack, &mut plain)
+            } else {
+                self.uplink.note_full(counter, &ack)
+            }
             Ok(ack)
         };
         let wire = if short {
             let mut wire = vec![0; plain.len() + crate::e2e::SHORT_OVERHEAD];
-            self.transport.seal_short_into(UP_LANE, acknowledged, &plain, &mut wire).unwrap();
+            self.transport
+                .seal_short_into(UP_LANE, acknowledged, &plain, &mut wire)
+                .unwrap();
             wire
         } else {
             let mut wire = vec![UP_LANE as u8];
             wire.extend(self.transport.seal_datagram(UP_LANE, &[]).unwrap());
             wire
         };
-        UpPacket { counter, wire, sent }
+        UpPacket {
+            counter,
+            wire,
+            sent,
+        }
     }
 
     fn root(&mut self, generation: u32, cells: [u32; ROWS]) {
@@ -391,9 +428,14 @@ impl Viewer {
         let (hashes, versions) = (self.hashes(), self.versions);
         let version = |row: u16| versions[usize::from(row)];
         let settled = (!self.applied.is_empty() || self.largest == 0)
-            .then(|| self.checker.settle(self.generation, self.largest, &hashes, version))
+            .then(|| {
+                self.checker
+                    .settle(self.generation, self.largest, &hashes, version)
+            })
             .flatten();
-        let guarded = recheck.then(|| self.checker.recheck(&hashes, version)).flatten();
+        let guarded = recheck
+            .then(|| self.checker.recheck(&hashes, version))
+            .flatten();
         settled.into_iter().chain(guarded).collect()
     }
 }
@@ -467,13 +509,27 @@ fn run(seed: u64, steps: usize, weather: Weather) -> Seen {
     for step in 0..steps + 400 {
         let calm = step >= calm_from;
         let now_ms = step as f64 * 25.0;
-        let w = if calm { Weather { loss: 0, reorder: 1, duplicate: 0, forge: 0, stash: 0, upheaval: 0, misapply: 0, ..weather } } else { weather };
+        let w = if calm {
+            Weather {
+                loss: 0,
+                reorder: 1,
+                duplicate: 0,
+                forge: 0,
+                stash: 0,
+                upheaval: 0,
+                misapply: 0,
+                ..weather
+            }
+        } else {
+            weather
+        };
         // The program writes.
         if !calm {
             for _ in 0..rng.below(3) {
                 let row = if rng.chance(800) { 3 } else { rng.below(ROWS) };
                 // Sometimes what it held before: content alone never says which write it is.
-                daemon.cells[row] = 97 + if rng.chance(50) { 0x4_00 } else { 0 } + rng.below(5) as u32;
+                daemon.cells[row] =
+                    97 + if rng.chance(50) { 0x4_00 } else { 0 } + rng.below(5) as u32;
             }
         }
         if rng.chance(w.upheaval) {
@@ -487,7 +543,10 @@ fn run(seed: u64, steps: usize, weather: Weather) -> Seen {
                 daemon.forget_sent(row);
                 daemon.note_sent(row, now_ms);
             }
-            records.push_back(Record::Snapshot { generation: daemon.generation, cells: daemon.cells });
+            records.push_back(Record::Snapshot {
+                generation: daemon.generation,
+                cells: daemon.cells,
+            });
         }
         if rng.chance(w.upheaval) {
             // A rebind: new keys, the same generation. What was sealed under the old ones is
@@ -505,9 +564,15 @@ fn run(seed: u64, steps: usize, weather: Weather) -> Seen {
             had.into_iter().for_each(|seq| daemon.lost(seq));
             acks.clear();
             answers.clear();
-            if records.iter().any(|record| matches!(record, Record::Snapshot { .. })) {
+            if records
+                .iter()
+                .any(|record| matches!(record, Record::Snapshot { .. }))
+            {
                 records.clear();
-                records.push_back(Record::Snapshot { generation: daemon.generation, cells: daemon.cells });
+                records.push_back(Record::Snapshot {
+                    generation: daemon.generation,
+                    cells: daemon.cells,
+                });
                 for row in 0..ROWS {
                     daemon.forget_sent(row);
                     daemon.note_sent(row, now_ms);
@@ -539,10 +604,15 @@ fn run(seed: u64, steps: usize, weather: Weather) -> Seen {
         damaged = damaged.filter(|&row| viewer.cells[row] >= 0x100 && viewer.cells[row] < 0x400);
 
         // One turn of the daemon.
-        let dirty = (0..ROWS).any(|row| daemon.cache.sent_row_hashes[row] != hash(daemon.cells[row]));
+        let dirty =
+            (0..ROWS).any(|row| daemon.cache.sent_row_hashes[row] != hash(daemon.cells[row]));
         if dirty || rng.chance(100) {
             let packet = daemon.send(session_id, &mut rng, calm, now_ms);
-            if packet.wire[0] & SHORT_DATAGRAM != 0 { seen.short += 1 } else { seen.full += 1 }
+            if packet.wire[0] & SHORT_DATAGRAM != 0 {
+                seen.short += 1
+            } else {
+                seen.full += 1
+            }
             if rng.chance(w.loss) {
                 if rng.chance(500) {
                     // Parity rebuilds the frame, not the datagram.
@@ -579,7 +649,10 @@ fn run(seed: u64, steps: usize, weather: Weather) -> Seen {
                 bad[at] ^= 1 << rng.below(8);
                 let mut out = vec![0; bad.len()];
                 let refused = if bad[0] & SHORT_DATAGRAM != 0 {
-                    viewer.transport.open_short_into(LANE, bad[0], &bad[1..], &mut out).is_err()
+                    viewer
+                        .transport
+                        .open_short_into(LANE, bad[0], &bad[1..], &mut out)
+                        .is_err()
                 } else {
                     viewer.transport.open_datagram(LANE, &bad[1..]).is_err()
                 };
@@ -589,19 +662,28 @@ fn run(seed: u64, steps: usize, weather: Weather) -> Seen {
             let short = packet.wire[0] & SHORT_DATAGRAM != 0;
             let mut out = vec![0; packet.wire.len()];
             let result = if short {
-                viewer.transport.open_short_into(LANE, packet.wire[0], &packet.wire[1..], &mut out).map(|(counter, len)| {
-                    out.truncate(len);
-                    counter
-                })
+                viewer
+                    .transport
+                    .open_short_into(LANE, packet.wire[0], &packet.wire[1..], &mut out)
+                    .map(|(counter, len)| {
+                        out.truncate(len);
+                        counter
+                    })
             } else {
                 let counter = NoiseTransport::whole_counter(&packet.wire[1..]);
-                viewer.transport.open_datagram(LANE, &packet.wire[1..]).map(|plain| {
-                    out = plain;
-                    counter
-                })
+                viewer
+                    .transport
+                    .open_datagram(LANE, &packet.wire[1..])
+                    .map(|plain| {
+                        out = plain;
+                        counter
+                    })
             };
             if packet.session != session_id {
-                assert!(result.is_err(), "seed {seed}: another session's datagram opened");
+                assert!(
+                    result.is_err(),
+                    "seed {seed}: another session's datagram opened"
+                );
                 seen.stale_session += 1;
                 continue;
             }
@@ -610,12 +692,26 @@ fn run(seed: u64, steps: usize, weather: Weather) -> Seen {
             let held = highest.is_none_or(|top| packet.counter + 1024 > top);
             match result {
                 Ok(counter) => {
-                    assert!(fresh && held, "seed {seed}: counter {counter} opened twice or too late");
-                    assert_eq!(counter, packet.counter, "seed {seed}: the counter came back wrong");
+                    assert!(
+                        fresh && held,
+                        "seed {seed}: counter {counter} opened twice or too late"
+                    );
+                    assert_eq!(
+                        counter, packet.counter,
+                        "seed {seed}: the counter came back wrong"
+                    );
                 }
                 Err(_) => {
-                    assert!(!fresh || !held, "seed {seed}: counter {} refused", packet.counter);
-                    if fresh { seen.too_old += 1 } else { seen.replays += 1 }
+                    assert!(
+                        !fresh || !held,
+                        "seed {seed}: counter {} refused",
+                        packet.counter
+                    );
+                    if fresh {
+                        seen.too_old += 1
+                    } else {
+                        seen.replays += 1
+                    }
                     continue;
                 }
             }
@@ -627,18 +723,26 @@ fn run(seed: u64, steps: usize, weather: Weather) -> Seen {
                 let aside = viewer
                     .link
                     .expand(packet.counter, &out, &mut frame)
-                    .unwrap_or_else(|error| panic!("seed {seed}: counter {}: {error:?}", packet.counter));
+                    .unwrap_or_else(|error| {
+                        panic!("seed {seed}: counter {}: {error:?}", packet.counter)
+                    });
                 viewer.uplink.note_opened(aside.uplink);
                 if let Some(check) = aside.check {
                     let read = wire::parse_wire(&frame).unwrap();
-                    viewer.checker.offer(read.stream.generation, read.stream.seq, check);
+                    viewer
+                        .checker
+                        .offer(read.stream.generation, read.stream.seq, check);
                 }
                 frame
             } else {
                 viewer.link.note_full(packet.counter, &out);
                 out
             };
-            assert_eq!(frame, packet.frame, "seed {seed}: counter {} read wrong", packet.counter);
+            assert_eq!(
+                frame, packet.frame,
+                "seed {seed}: counter {} read wrong",
+                packet.counter
+            );
             viewer.apply(&frame, true);
             if rng.chance(w.misapply) {
                 seen.misapplied += viewer.spoil(&frame);
@@ -682,7 +786,12 @@ fn run(seed: u64, steps: usize, weather: Weather) -> Seen {
                 daemon.open_up(&packet, up_opened.insert(packet.counter), seed);
                 seen.upstream += 1;
             }
-            acks.push_back((step + 2 + rng.below(if calm { 1 } else { 4 }), viewer.generation, state, viewer.largest));
+            acks.push_back((
+                step + 2 + rng.below(if calm { 1 } else { 4 }),
+                viewer.generation,
+                state,
+                viewer.largest,
+            ));
         }
         while acks.front().is_some_and(|ack| ack.0 <= step) {
             let (_, generation, state, largest) = acks.pop_front().unwrap();
@@ -698,7 +807,12 @@ fn run(seed: u64, steps: usize, weather: Weather) -> Seen {
                 }
                 daemon.cache.screen_checks.note_outcome(seq, itself);
             }
-            let gone: Vec<u32> = daemon.pending.keys().copied().filter(|&seq| seq + 3 <= largest).collect();
+            let gone: Vec<u32> = daemon
+                .pending
+                .keys()
+                .copied()
+                .filter(|&seq| seq + 3 <= largest)
+                .collect();
             for seq in gone {
                 daemon.cache.screen_checks.note_outcome(seq, false);
                 daemon.lost(seq);
@@ -706,7 +820,12 @@ fn run(seed: u64, steps: usize, weather: Weather) -> Seen {
         }
         if calm {
             // A tail nothing follows is resent on a deadline.
-            let old: Vec<u32> = daemon.pending.keys().copied().filter(|&seq| seq + 3 <= daemon.seq).collect();
+            let old: Vec<u32> = daemon
+                .pending
+                .keys()
+                .copied()
+                .filter(|&seq| seq + 3 <= daemon.seq)
+                .collect();
             old.into_iter().for_each(|seq| daemon.lost(seq));
         }
         while answers.front().is_some_and(|answer| answer.0 <= step) {
@@ -718,14 +837,20 @@ fn run(seed: u64, steps: usize, weather: Weather) -> Seen {
             for (row, theirs) in rows {
                 let row = usize::from(row);
                 let sent = daemon.cache.sent_row_hashes[row];
-                if sent != 0 && sent != theirs && now_ms - daemon.cache.sent_row_first_sent_at_ms[row] >= 600.0 {
+                if sent != 0
+                    && sent != theirs
+                    && now_ms - daemon.cache.sent_row_first_sent_at_ms[row] >= 600.0
+                {
                     daemon.forget_sent(row);
                 }
             }
         }
     }
     assert_eq!(viewer.generation, daemon.generation, "seed {seed}");
-    assert_eq!(viewer.cells, daemon.cells, "seed {seed}: the grids end apart: {seen:?}");
+    assert_eq!(
+        viewer.cells, daemon.cells,
+        "seed {seed}: the grids end apart: {seen:?}"
+    );
     seen
 }
 
@@ -737,28 +862,101 @@ fn queue_answers(
     seen: &mut Seen,
 ) {
     for rows in viewer.judge(recheck) {
-        if rows.is_empty() { seen.unjudged += 1 } else { seen.failed_checks += 1 }
+        if rows.is_empty() {
+            seen.unjudged += 1
+        } else {
+            seen.failed_checks += 1
+        }
         answers.push_back((step + 2, viewer.generation, rows));
     }
 }
 
 #[test]
 fn both_ends_agree_through_every_kind_of_trouble() {
-    let seeds = std::env::var("SMALL_MODEL_SEEDS").ok().and_then(|n| n.parse().ok()).unwrap_or(6u64);
+    let seeds = std::env::var("SMALL_MODEL_SEEDS")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(6u64);
     let weathers = [
-        ("quiet", Weather { loss: 0, reorder: 0, duplicate: 0, forge: 0, stash: 0, upheaval: 2, misapply: 0, guard: true }),
-        ("lossy", Weather { loss: 100, reorder: 3, duplicate: 20, forge: 20, stash: 0, upheaval: 5, misapply: 0, guard: true }),
-        ("two paths", Weather { loss: 30, reorder: 40, duplicate: 200, forge: 50, stash: 10, upheaval: 2, misapply: 0, guard: true }),
-        ("storm", Weather { loss: 400, reorder: 200, duplicate: 300, forge: 100, stash: 50, upheaval: 1, misapply: 0, guard: true }),
+        (
+            "quiet",
+            Weather {
+                loss: 0,
+                reorder: 0,
+                duplicate: 0,
+                forge: 0,
+                stash: 0,
+                upheaval: 2,
+                misapply: 0,
+                guard: true,
+            },
+        ),
+        (
+            "lossy",
+            Weather {
+                loss: 100,
+                reorder: 3,
+                duplicate: 20,
+                forge: 20,
+                stash: 0,
+                upheaval: 5,
+                misapply: 0,
+                guard: true,
+            },
+        ),
+        (
+            "two paths",
+            Weather {
+                loss: 30,
+                reorder: 40,
+                duplicate: 200,
+                forge: 50,
+                stash: 10,
+                upheaval: 2,
+                misapply: 0,
+                guard: true,
+            },
+        ),
+        (
+            "storm",
+            Weather {
+                loss: 400,
+                reorder: 200,
+                duplicate: 300,
+                forge: 100,
+                stash: 50,
+                upheaval: 1,
+                misapply: 0,
+                guard: true,
+            },
+        ),
         // A failed check the viewer kept quiet about would leave its rows wrong for good.
-        ("checks alone", Weather { loss: 60, reorder: 3, duplicate: 20, forge: 0, stash: 0, upheaval: 3, misapply: 20, guard: false }),
+        (
+            "checks alone",
+            Weather {
+                loss: 60,
+                reorder: 3,
+                duplicate: 20,
+                forge: 0,
+                stash: 0,
+                upheaval: 3,
+                misapply: 20,
+                guard: false,
+            },
+        ),
     ];
     for (name, weather) in weathers {
         for seed in 1..=seeds {
             let seen = run(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15), 6000, weather);
             println!("{name} {seed}: {seen:?}");
-            assert!(seen.short > 0 && seen.opened > 0 && seen.upstream > 0, "{name} {seed}: {seen:?}");
-            assert!(weather.guard || seen.misapplied > 0 && seen.failed_checks > 0, "{name} {seed}: {seen:?}");
+            assert!(
+                seen.short > 0 && seen.opened > 0 && seen.upstream > 0,
+                "{name} {seed}: {seen:?}"
+            );
+            assert!(
+                weather.guard || seen.misapplied > 0 && seen.failed_checks > 0,
+                "{name} {seed}: {seen:?}"
+            );
         }
     }
 }

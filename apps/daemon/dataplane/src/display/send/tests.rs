@@ -2367,8 +2367,8 @@ fn captured_original_headers_for_test(
 ) -> Vec<(u32, FrameHeader)> {
     let mut headers = Vec::new();
     while let Ok((channel, wire)) = rx.try_recv() {
-        let display = channel == CHANNEL_DISPLAY_DATAGRAM
-            || channel & crate::e2e::SHORT_DATAGRAM != 0;
+        let display =
+            channel == CHANNEL_DISPLAY_DATAGRAM || channel & crate::e2e::SHORT_DATAGRAM != 0;
         if !display && channel != CHANNEL_DISPLAY_COMMIT {
             continue;
         }
@@ -2831,15 +2831,13 @@ async fn fec_exposed_refused_original_survives_revert_and_delayed_recovery() {
         assert_eq!(peer.sim_datagram_metadata[0].role, SimDatagramRole::Data);
         assert_eq!(peer.sim_datagram_metadata[1].role, SimDatagramRole::Repair);
         let (channel, wire) = rx.try_recv().unwrap();
-        let a0 = open_linked_datagram(&mut browser, &mut link, channel, &wire)
-            .unwrap();
+        let a0 = open_linked_datagram(&mut browser, &mut link, channel, &wire).unwrap();
         assert!(receiver.apply_delta_seq(
             &crate::display::viewer::staged_display_frame(&a0),
             group[0].seq
         ));
         let (channel, wire) = rx.try_recv().unwrap();
-        let parity = open_linked_datagram(&mut browser, &mut link, channel, &wire)
-            .unwrap();
+        let parity = open_linked_datagram(&mut browser, &mut link, channel, &wire).unwrap();
         assert!(rx.try_recv().is_err());
 
         // Row 1 returns to the exact ACK baseline before its refused
@@ -2863,8 +2861,7 @@ async fn fec_exposed_refused_original_survives_revert_and_delayed_recovery() {
         }
         send_unpaced_display_burst(&mut peer, &mut vec![c], &mut pool, 1, 101.0, &absolute);
         let (channel, wire) = rx.try_recv().unwrap();
-        let c_frame = open_linked_datagram(&mut browser, &mut link, channel, &wire)
-            .unwrap();
+        let c_frame = open_linked_datagram(&mut browser, &mut link, channel, &wire).unwrap();
         assert!(receiver.apply_delta_seq(
             &crate::display::viewer::staged_display_frame(&c_frame),
             c_seq
@@ -3128,8 +3125,8 @@ async fn fec_exposure_requires_reconstructible_admitted_repair_and_preserves_phy
                         let mut received = vec![None; members];
                         let mut parity = None;
                         while let Ok((channel, wire)) = rx.try_recv() {
-                            let plain = open_display_datagram(&mut browser, channel, &wire)
-                                .unwrap();
+                            let plain =
+                                open_display_datagram(&mut browser, channel, &wire).unwrap();
                             if plain[0] == merkur_codec::MSG_TYPE_DISPLAY_FEC_REPAIR {
                                 parity = Some(plain);
                             } else {
@@ -3311,7 +3308,7 @@ fn fec_exposed_snapshot_uses_normal_bounded_history_without_extra_allocation() {
                 peer.retire_display_attempts(PeerTransport::WebTransport);
                 assert!(peer.display_cache.sent_datagrams.contains_key(&seq));
                 assert!(!peer.display_cache.sent_row_confirmed[0]);
-                assert!(peer.display_cache.sent_row_force_full_until_confirmed[0]);
+                assert!(peer.display_cache.sent_row_owed_until_confirmed[0].row);
             }
         }
         assert_eq!(tallies[0], tallies[1]);
@@ -5699,7 +5696,7 @@ fn a_row_returning_to_its_acked_hash_stays_full_width_until_reconfirmed() {
     let (selection, _) = classify_at(&cache, &[7], 30.0);
     assert_eq!(selection.len(), 1);
     assert!(selection[0].force_full);
-    assert!(cache.sent_row_force_full_until_confirmed[0]);
+    assert!(cache.sent_row_owed_until_confirmed[0].row);
     assert!(
         !cache.sent_row_confirmed[0],
         "the old exact A baseline cannot confirm the newly sent A lineage"
@@ -7872,8 +7869,7 @@ async fn k1_original_membership_is_truthful_before_raw_or_compressed_copies_are_
                     original, replica,
                     "both copies seal the restamped bytes once"
                 );
-                let original =
-                    open_display_datagram(&mut browser, channel, &original).unwrap();
+                let original = open_display_datagram(&mut browser, channel, &original).unwrap();
                 assert_eq!(original.as_slice(), wire_frame(group[0].frame.bytes_mut()));
                 let original = crate::display::viewer::staged_display_frame(&original);
                 assert_eq!(
@@ -13719,8 +13715,7 @@ async fn owed_same_grid_end_retries_without_spinning_and_parks_after_admission()
     );
     let (channel, ciphertext) = rx.try_recv().expect("owed END was admitted");
     let plain = crate::display::viewer::staged_display_frame(
-        &open_display_datagram(&mut browser, channel, &ciphertext)
-            .unwrap(),
+        &open_display_datagram(&mut browser, channel, &ciphertext).unwrap(),
     );
     let header = merkur_codec::parse_frame_header(&plain).unwrap();
     assert!(header.presentation_coherent && header.presentation_end);
@@ -13829,8 +13824,7 @@ async fn actual_send_refusals_never_manufacture_loss_or_strand_a_sparse_ack_tail
             }
             let (channel, wire) = rx.try_recv().expect("successful physical original");
             let plain = crate::display::viewer::staged_display_frame(
-                &open_linked_datagram(&mut browser, &mut link, channel, &wire)
-                    .unwrap(),
+                &open_linked_datagram(&mut browser, &mut link, channel, &wire).unwrap(),
             );
             let header = merkur_codec::parse_frame_header(&plain).unwrap();
             assert_eq!(header.row_count, u16::from(input == 1));

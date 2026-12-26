@@ -10,10 +10,9 @@ use tracing::{info, warn};
 
 use crate::auth::DaemonIdentity;
 use crate::connection::{PeerDisplayState, PeerMap, PeerTransport};
-use crate::display::policy::DisplayPolicy;
 use crate::ipc::events::*;
 use crate::network::NetworkState;
-use crate::network::peer::{DeliveryMode, PeerMessage, ReliablePayload};
+use crate::network::peer::{PeerMessage, ReliablePayload};
 use crate::network::protocol::*;
 use crate::session::policy::SessionPolicy;
 use crate::session::resume::{ParkedPeers, park_disconnected_peer};
@@ -834,6 +833,8 @@ pub(crate) fn reconcile_rebind_windows_for_test(peers: &mut PeerMap, now_ms: f64
 mod tests {
     use super::*;
     use crate::connection::{PathHealth, SentRow};
+    use crate::display::policy::DisplayPolicy;
+    use crate::network::peer::DeliveryMode;
     use std::time::Duration;
 
     #[tokio::test(flavor = "current_thread")]
@@ -1326,7 +1327,11 @@ mod tests {
             again: true,
         };
         answer_input_probe(&datagram, again, false, &mut peers);
-        assert_eq!(drain_edge(&mut edge_rx).len(), 2, "the browser asks once more");
+        assert_eq!(
+            drain_edge(&mut edge_rx).len(),
+            2,
+            "the browser asks once more"
+        );
     }
 
     /// A refused PONG twin costs that one copy and never the carrier.

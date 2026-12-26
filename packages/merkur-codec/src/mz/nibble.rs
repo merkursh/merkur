@@ -656,7 +656,12 @@ impl<'p, 'b, P: Prior> Decoder<'p, 'b, P> {
 
     /// Whether the decode ended exactly where the encoder began.
     pub(super) fn finish(&self) -> bool {
-        self.at == self.buf.len() && self.states.iter().take(self.ways).all(|&state| state == floor(self.ways))
+        self.at == self.buf.len()
+            && self
+                .states
+                .iter()
+                .take(self.ways)
+                .all(|&state| state == floor(self.ways))
     }
 }
 

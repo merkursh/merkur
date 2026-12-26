@@ -126,7 +126,7 @@ fn assert_only_replaced_direct_work_was_retired(peer: &PeerDisplayState) {
     assert!(peer.display_cache.sent_datagrams.contains_key(&12));
     assert!(!peer.display_cache.sent_datagrams.contains_key(&13));
     assert!(!peer.display_cache.sent_row_has_reliable_attempt[0]);
-    assert!(peer.display_cache.sent_row_force_full_until_confirmed[0]);
+    assert!(peer.display_cache.sent_row_owed_until_confirmed[0].row);
     assert!(
         !peer
             .display_cache

@@ -302,8 +302,7 @@ fn a_probed_run_sequences_and_acknowledges_exactly_as_an_unprobed_one() {
     });
     assert_eq!(reply.queued, 1);
     assert!(reply.ack.is_none());
-    let twin =
-        encode_probed_input_run(1, false, true, None, &[(&a[..], false), (&b[..], true)]);
+    let twin = encode_probed_input_run(1, false, true, None, &[(&a[..], false), (&b[..], true)]);
     let reply = oracle.command(Command::Deliver {
         frame: twin,
         reliable: true,

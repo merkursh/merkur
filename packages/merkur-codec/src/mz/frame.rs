@@ -258,7 +258,9 @@ pub fn stream_ways(rows_len: usize) -> usize {
 
 /// What a one-state stream carries, in bits: its state's, then its bytes'.
 pub fn stream_bits(stream: &[u8]) -> f64 {
-    let state = stream.first_chunk::<4>().map_or(0, |state| u32::from_be_bytes(*state));
+    let state = stream
+        .first_chunk::<4>()
+        .map_or(0, |state| u32::from_be_bytes(*state));
     f64::from(32 - state.leading_zeros()) + 8.0 * stream.len().saturating_sub(4) as f64
 }
 
@@ -1438,8 +1440,12 @@ impl MzDecoder {
         sources: &impl MzSources,
         out: &mut Vec<u8>,
     ) -> Result<(), MzError> {
-        let mut decoder = Decoder::new(prior, &mut self.tables, stream, stream_ways(rows_len)).ok_or(MzError::Corrupt)?;
-        let mut io = DecodeIo { decoder: &mut decoder, trace: Some(&mut self.trace) };
+        let mut decoder = Decoder::new(prior, &mut self.tables, stream, stream_ways(rows_len))
+            .ok_or(MzError::Corrupt)?;
+        let mut io = DecodeIo {
+            decoder: &mut decoder,
+            trace: Some(&mut self.trace),
+        };
         let mut walk = Walk::new();
         self.frame.clear();
         let mut cur = Cursor { src: &[], at: 0 };

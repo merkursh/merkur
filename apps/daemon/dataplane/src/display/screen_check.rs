@@ -40,7 +40,11 @@ impl ScreenChecks {
 
     /// The datagram with this check was handed to a carrier.
     pub(crate) fn note_carried(&mut self, seq: u32, check: &ScreenCheck, overdue_at_ms: f64) {
-        self.in_flight = Some(InFlight { seq, rows: check.rows, overdue_at_ms });
+        self.in_flight = Some(InFlight {
+            seq,
+            rows: check.rows,
+            overdue_at_ms,
+        });
         self.lost = false;
     }
 
@@ -84,8 +88,16 @@ impl PerPeerDisplayCache {
     ///
     /// `None` leaves a check due when no row has settled yet, and starts the interval over when
     /// every settled row is confirmed or in a check still under way.
-    pub(crate) fn screen_check_due(&mut self, carried: Option<&Rows>, now_ms: f64) -> Option<ScreenCheck> {
-        if self.screen_checks.in_flight.is_some_and(|check| now_ms >= check.overdue_at_ms) {
+    pub(crate) fn screen_check_due(
+        &mut self,
+        carried: Option<&Rows>,
+        now_ms: f64,
+    ) -> Option<ScreenCheck> {
+        if self
+            .screen_checks
+            .in_flight
+            .is_some_and(|check| now_ms >= check.overdue_at_ms)
+        {
             self.screen_checks.in_flight = None;
             self.screen_checks.lost = true;
         }
@@ -98,8 +110,11 @@ impl PerPeerDisplayCache {
             return None;
         }
         let mut settled = Rows::default();
-        for (row, (&hash, &first_sent_ms)) in
-            self.sent_row_hashes.iter().zip(&self.sent_row_first_sent_at_ms).enumerate()
+        for (row, (&hash, &first_sent_ms)) in self
+            .sent_row_hashes
+            .iter()
+            .zip(&self.sent_row_first_sent_at_ms)
+            .enumerate()
         {
             if hash != 0
                 && (first_sent_ms.is_finite() || self.baseline_applied)
@@ -112,13 +127,23 @@ impl PerPeerDisplayCache {
         if settled.is_empty() {
             return None;
         }
-        let under_way = self.screen_checks.in_flight.map_or(Rows::default(), |check| check.rows);
-        if settled.without(&self.screen_checks.confirmed).without(&under_way).is_empty() {
+        let under_way = self
+            .screen_checks
+            .in_flight
+            .map_or(Rows::default(), |check| check.rows);
+        if settled
+            .without(&self.screen_checks.confirmed)
+            .without(&under_way)
+            .is_empty()
+        {
             self.note_screen_checked(now_ms);
             self.screen_checks.lost = false;
             return None;
         }
-        Some(ScreenCheck::of(settled, self.sent_row_hashes.iter().copied()))
+        Some(ScreenCheck::of(
+            settled,
+            self.sent_row_hashes.iter().copied(),
+        ))
     }
 
     pub(crate) fn note_screen_checked(&mut self, now_ms: f64) {
@@ -140,17 +165,27 @@ mod tests {
         cache.resize(1, 3);
         cache.prime_from_snapshot(&[CellRepr::BLANK; 3], &[7, 8, 9], &[]);
         cache.heartbeat_frames_since_last = DisplayPolicy::HEARTBEAT_FRAME_INTERVAL;
-        assert!(cache.screen_check_due(None, 5_000.0).is_none(), "the snapshot may still be under way");
+        assert!(
+            cache.screen_check_due(None, 5_000.0).is_none(),
+            "the snapshot may still be under way"
+        );
 
         cache.baseline_applied = true;
-        let check = cache.screen_check_due(None, 5_000.0).expect("a check of the snapshot's rows");
+        let check = cache
+            .screen_check_due(None, 5_000.0)
+            .expect("a check of the snapshot's rows");
         assert!((0..3).all(|row| check.rows.contains(row)), "{check:?}");
         assert_eq!(check, ScreenCheck::of(check.rows, [7, 8, 9]));
 
         // One of them is sent again: it waits to land, and the others are checked without it.
         cache.sent_row_first_sent_at_ms[1] = 5_000.0;
         cache.screen_checks.note_row_sent(1);
-        let check = cache.screen_check_due(None, 5_001.0).expect("the others are still due");
-        assert_eq!([0, 1, 2].map(|row| check.rows.contains(row)), [true, false, true]);
+        let check = cache
+            .screen_check_due(None, 5_001.0)
+            .expect("the others are still due");
+        assert_eq!(
+            [0, 1, 2].map(|row| check.rows.contains(row)),
+            [true, false, true]
+        );
     }
 }

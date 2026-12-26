@@ -1295,6 +1295,45 @@ pub(crate) fn display_row_is_selectable(
     now_ms >= resend_after_ms
 }
 
+/// The cells of one row that its sends carry although the baseline holds them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OwedCells {
+    /// The whole row: an older version was in flight when this one was first sent, so no send of
+    /// it may rest on the baseline.
+    pub row: bool,
+    /// What the cursor went over, from its first cell to the one past its last. Empty for none.
+    pub passed: (u16, u16),
+    /// `passed` has been sent since it was last added to.
+    sent: bool,
+}
+
+impl OwedCells {
+    pub const ROW: Self = Self {
+        row: true,
+        passed: (0, 0),
+        sent: false,
+    };
+
+    /// What is still to be sent for the first time.
+    fn unsent(self) -> Self {
+        if self.sent { Self::default() } else { self }
+    }
+
+    fn passes(self) -> bool {
+        self.passed.0 != self.passed.1
+    }
+
+    /// The cursor went over cells and they have not gone out.
+    pub(crate) fn waiting(self) -> bool {
+        !self.sent && self.passes()
+    }
+
+    /// The cells went out and are yet to be confirmed: a version of the row like any other.
+    pub(crate) fn in_flight(self) -> bool {
+        self.sent && self.passes()
+    }
+}
+
 /// Exact bounded census for the scheduler's latency decision. A singleton
 /// cursor row is the only row-bearing update whose eventual encoder
 /// classification can be urgent; `Multiple` also covers one non-cursor row.
@@ -1482,9 +1521,9 @@ pub struct PerPeerDisplayCache {
     /// after A -> B -> A, the old exact A baseline does not confirm the newly
     /// sent A, and a late B must still be overwritten by a full-row retry.
     pub sent_row_confirmed: Vec<bool>,
-    /// A speculative older version existed when this content was sent, so
-    /// every retry must remain baseline-independent until exact confirmation.
-    pub sent_row_force_full_until_confirmed: Vec<bool>,
+    /// The cells every send of this content carries until exact confirmation,
+    /// whatever the baseline already holds.
+    pub sent_row_owed_until_confirmed: Vec<OwedCells>,
     /// First sequence that carried the current `sent_row_hashes` version.
     /// Kept for supersession accounting and as one endpoint of the bounded
     /// per-row attempt history below.
@@ -1592,7 +1631,7 @@ impl PerPeerDisplayCache {
             sent_row_graphics: Vec::new(),
             sent_row_hashes: Vec::new(),
             sent_row_confirmed: Vec::new(),
-            sent_row_force_full_until_confirmed: Vec::new(),
+            sent_row_owed_until_confirmed: Vec::new(),
             sent_row_seq: Vec::new(),
             sent_row_latest_seq: Vec::new(),
             sent_row_attempt_mask: Vec::new(),
@@ -1661,9 +1700,9 @@ impl PerPeerDisplayCache {
         self.sent_row_hashes.resize(usize::from(rows), 0);
         self.sent_row_confirmed.clear();
         self.sent_row_confirmed.resize(usize::from(rows), false);
-        self.sent_row_force_full_until_confirmed.clear();
-        self.sent_row_force_full_until_confirmed
-            .resize(usize::from(rows), false);
+        self.sent_row_owed_until_confirmed.clear();
+        self.sent_row_owed_until_confirmed
+            .resize(usize::from(rows), OwedCells::default());
         self.sent_row_seq.clear();
         self.sent_row_seq.resize(usize::from(rows), 0);
         self.sent_row_latest_seq.clear();
@@ -1746,7 +1785,8 @@ impl PerPeerDisplayCache {
         self.applied_carrier_evidence = AppliedCarrierEvidence::default();
         self.sent_row_hashes.copy_from_slice(hashes);
         self.sent_row_confirmed.fill(true);
-        self.sent_row_force_full_until_confirmed.fill(false);
+        self.sent_row_owed_until_confirmed
+            .fill(OwedCells::default());
         self.sent_row_seq.fill(0);
         self.sent_row_latest_seq.fill(0);
         self.sent_row_attempt_mask.fill([0; DISPLAY_ACK_MASK_WORDS]);
@@ -1828,8 +1868,8 @@ impl PerPeerDisplayCache {
             if r < self.sent_row_confirmed.len() {
                 self.sent_row_confirmed[r] = false;
             }
-            if r < self.sent_row_force_full_until_confirmed.len() {
-                self.sent_row_force_full_until_confirmed[r] = true;
+            if r < self.sent_row_owed_until_confirmed.len() {
+                self.sent_row_owed_until_confirmed[r] = OwedCells::ROW;
             }
             if r < self.sent_row_seq.len() {
                 self.sent_row_seq[r] = 0;
@@ -2032,8 +2072,8 @@ impl PerPeerDisplayCache {
         if let Some(slot) = self.sent_row_confirmed.get_mut(row) {
             *slot = true;
         }
-        if let Some(slot) = self.sent_row_force_full_until_confirmed.get_mut(row) {
-            *slot = false;
+        if let Some(slot) = self.sent_row_owed_until_confirmed.get_mut(row) {
+            *slot = OwedCells::default();
         }
         if let Some(slot) = self.sent_row_first_sent_at_ms.get_mut(row) {
             *slot = f64::NEG_INFINITY;
@@ -2121,10 +2161,54 @@ impl PerPeerDisplayCache {
         self.repair_id = 0;
     }
 
+    /// The cursor went over the cells `from..to` of a row and changed none of them: a space typed
+    /// over a blank, or one erased. Send them as a letter's would be, as new content the browser
+    /// has yet to confirm, so that nothing about the datagrams tells the two apart.
+    pub(crate) fn restate_passed_cells(
+        &mut self,
+        row: usize,
+        (from, to): (u16, u16),
+        changed: bool,
+        now_ms: f64,
+    ) {
+        let Some(&owed) = self.sent_row_owed_until_confirmed.get(row) else {
+            return;
+        };
+        let confirmed = self.sent_row_confirmed.get(row).copied().unwrap_or(false);
+        let pending = owed.unsent();
+        let waits = pending.passes();
+        let selected = !confirmed && self.sent_row_latest_seq.get(row) == Some(&0);
+        if !changed && !selected {
+            self.clear_current_sent_attempt(row);
+            if let Some(slot) = self.sent_row_first_sent_at_ms.get_mut(row) {
+                *slot = now_ms;
+            }
+        }
+        if let Some(slot) = self.sent_row_owed_until_confirmed.get_mut(row) {
+            let passed = if waits {
+                (pending.passed.0.min(from), pending.passed.1.max(to))
+            } else {
+                (from, to)
+            };
+            let row = owed.row
+                || if changed {
+                    owed.in_flight()
+                } else {
+                    !confirmed && !selected
+                };
+            *slot = OwedCells {
+                row,
+                passed,
+                sent: false,
+            };
+        }
+    }
+
     /// Forget delivery attempts for the current sent content without
-    /// discarding the receiver's last exact baseline. Used only when selective
-    /// ACK evidence proves the newest unreliable attempt lost, or when that
-    /// evidence has aged out of the bounded window.
+    /// discarding the receiver's last exact baseline: selective ACK evidence
+    /// proves the newest unreliable attempt lost, or that evidence has aged out
+    /// of the bounded window, or the content is to be sent again as new
+    /// (`restate_passed_cells`).
     pub fn clear_current_sent_attempt(&mut self, row: usize) {
         if let Some(slot) = self.sent_row_seq.get_mut(row) {
             *slot = 0;
@@ -2295,8 +2379,11 @@ impl PerPeerDisplayCache {
                 if let Some(slot) = self.sent_row_confirmed.get_mut(r) {
                     *slot = false;
                 }
-                if let Some(slot) = self.sent_row_force_full_until_confirmed.get_mut(r) {
-                    *slot = supersedes_unconfirmed;
+                if let Some(slot) = self.sent_row_owed_until_confirmed.get_mut(r) {
+                    *slot = OwedCells {
+                        row: supersedes_unconfirmed,
+                        ..slot.unsent()
+                    };
                 }
                 // `sent_row_seq[r]` still holds the seq of the version being
                 // replaced, because it is only advanced below. Comparing it to
@@ -2325,7 +2412,11 @@ impl PerPeerDisplayCache {
                 if let Some(slot) = self.sent_row_reliable.get_mut(r) {
                     *slot = reliable;
                 }
-            } else {
+            } else if !self
+                .sent_row_owed_until_confirmed
+                .get(r)
+                .is_some_and(|owed| owed.waiting())
+            {
                 self.waste.row_resends_identical += 1;
             }
             if starts_attempt_lineage && !content_changed {
@@ -2335,6 +2426,9 @@ impl PerPeerDisplayCache {
                 if let Some(slot) = self.sent_row_reliable.get_mut(r) {
                     *slot = reliable;
                 }
+            }
+            if let Some(slot) = self.sent_row_owed_until_confirmed.get_mut(r) {
+                slot.sent = true;
             }
             let previous_latest = self.sent_row_latest_seq.get(r).copied().unwrap_or(0);
             if let (
@@ -2539,8 +2633,8 @@ impl PerPeerDisplayCache {
             if surviving.iter().all(|word| *word == 0) {
                 if surviving_reliable_seq == 0 {
                     self.clear_current_sent_attempt(row);
-                    if let Some(slot) = self.sent_row_force_full_until_confirmed.get_mut(row) {
-                        *slot = true;
+                    if let Some(slot) = self.sent_row_owed_until_confirmed.get_mut(row) {
+                        *slot = OwedCells::ROW;
                     }
                     requeued += 1;
                     continue;
@@ -2892,7 +2986,8 @@ impl PerPeerDisplayCache {
         self.applied_carrier_evidence = AppliedCarrierEvidence::default();
         self.sent_row_hashes.fill(0);
         self.sent_row_confirmed.fill(false);
-        self.sent_row_force_full_until_confirmed.fill(false);
+        self.sent_row_owed_until_confirmed
+            .fill(OwedCells::default());
         self.sent_row_seq.fill(0);
         self.sent_row_latest_seq.fill(0);
         self.sent_row_attempt_mask.fill([0; DISPLAY_ACK_MASK_WORDS]);
@@ -3067,6 +3162,8 @@ pub struct PeerDisplayState {
     /// cursor frame. Zero is the unsent sentinel (terminal dimensions make a
     /// real packed header signal non-zero).
     pub last_admitted_critical_header_signal: u128,
+    /// `TerminalState::cursor_wraps_next` at this peer's last flush.
+    pub cursor_wraps_next: bool,
     /// The datagram-lane header-only frame that carried
     /// `last_admitted_critical_header_signal`, until the browser applies it.
     /// A row is repaired by its own re-send deadline; a header-only state has
@@ -3657,6 +3754,7 @@ impl PeerDisplayState {
             echo_horizon: 0,
             last_display_seq_sent: 0,
             last_admitted_critical_header_signal: 0,
+            cursor_wraps_next: false,
             header_only_unconfirmed: None,
             presentation_end_owed: false,
             display_admission_retry: DisplayAdmissionRetry::default(),
@@ -3867,7 +3965,14 @@ impl PeerDisplayState {
             .newest_input
             .and_then(|(seq, at_ms)| Some((seq, (now_ms - at_ms?).max(0.0) as u32)));
         let uplink = self.uplink.state();
-        self.seal_display_wire_beside(plaintext, &merkur_codec::link::Beside { check, uplink, input })
+        self.seal_display_wire_beside(
+            plaintext,
+            &merkur_codec::link::Beside {
+                check,
+                uplink,
+                input,
+            },
+        )
     }
 
     fn seal_display_wire_beside(
@@ -3888,9 +3993,12 @@ impl PeerDisplayState {
         }
         let acknowledged = self.display_link.acknowledged();
         if !crate::e2e::NoiseTransport::short_datagram_holds(counter, acknowledged)
-            || !self
-                .display_link
-                .compact(counter, plaintext, beside, &mut self.display_link_scratch)
+            || !self.display_link.compact(
+                counter,
+                plaintext,
+                beside,
+                &mut self.display_link_scratch,
+            )
         {
             let wire = self.seal_datagram_owned(CHANNEL, plaintext)?;
             self.display_link.note_full(counter, plaintext);
@@ -4021,7 +4129,9 @@ impl PeerDisplayState {
         ciphertext: &[u8],
         out: &mut Vec<u8>,
     ) -> Result<CompactInbound, crate::e2e::OpenReject> {
-        use crate::network::protocol::{CHANNEL_DISPLAY_ACK, MSG_TYPE_INPUT_RUN, PROTO_HEADER_BYTES};
+        use crate::network::protocol::{
+            CHANNEL_DISPLAY_ACK, MSG_TYPE_INPUT_RUN, PROTO_HEADER_BYTES,
+        };
         use merkur_codec::link::up::Up;
         use zeroize::Zeroize as _;
         let reject = crate::e2e::OpenReject::Auth;
@@ -4061,7 +4171,10 @@ impl PeerDisplayState {
         sealed: &[u8],
         ack: crate::network::protocol::DisplayAckPayload,
     ) {
-        self.uplink.note_full(crate::e2e::NoiseTransport::whole_counter(sealed), &ack.into());
+        self.uplink.note_full(
+            crate::e2e::NoiseTransport::whole_counter(sealed),
+            &ack.into(),
+        );
     }
 
     /// Input up to `top_seq` was heard of, by datagram or on a stream.
@@ -4438,7 +4551,9 @@ impl PeerDisplayState {
     /// turn coalesce into the one record that covers all of them, and the
     /// carrier of the most recent confirmation is the one the ack is routed on.
     pub fn queue_input_ack(&mut self, ack_seq: u32, via_transport: PeerTransport) {
-        let advertised = self.pending_input_ack.map_or(self.last_advertised_input_seq, |owed| owed.advertised);
+        let advertised = self
+            .pending_input_ack
+            .map_or(self.last_advertised_input_seq, |owed| owed.advertised);
         self.pending_input_ack = Some(PendingInputAck {
             ack_seq,
             via_transport,
@@ -4518,8 +4633,7 @@ impl PendingInputAck {
     /// Whether a display frame admitted since this was queued advertises it. A frame from
     /// before is no answer: the input may be a resend, whose first answer was lost.
     pub fn stated_by_display(&self, advertised: u32) -> bool {
-        seq_lt(self.advertised, self.ack_seq)
-            && !seq_lt(advertised, self.ack_seq)
+        seq_lt(self.advertised, self.ack_seq) && !seq_lt(advertised, self.ack_seq)
     }
 }
 

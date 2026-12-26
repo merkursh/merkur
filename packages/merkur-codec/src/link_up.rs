@@ -16,8 +16,8 @@
 
 use super::{HELD, Io, LinkError, RANS_L, REACH, Read, Write, push_level, push_stream, raw_bytes};
 use super::{
-    UP_BASE, UP_COUNT, UP_DISTANCE, UP_FLAGS, UP_GAP, UP_GENERATION, UP_GEOMETRY, UP_GRANT, UP_KIND, UP_LENGTH,
-    UP_MASK, UP_REFUSALS, UP_SEQ,
+    UP_BASE, UP_COUNT, UP_DISTANCE, UP_FLAGS, UP_GAP, UP_GENERATION, UP_GEOMETRY, UP_GRANT,
+    UP_KIND, UP_LENGTH, UP_MASK, UP_REFUSALS, UP_SEQ,
 };
 
 /// How far the newest opened counter moves before the daemon states it again. It stays well
@@ -112,7 +112,8 @@ impl Head {
     }
 
     fn after_run(mut self, counter: u64, next_input: u32) -> Self {
-        self.pace[RUNS] = self.pace[RUNS].moved(counter, next_input.saturating_sub(self.next_input));
+        self.pace[RUNS] =
+            self.pace[RUNS].moved(counter, next_input.saturating_sub(self.next_input));
         self.next_input = next_input;
         self
     }
@@ -148,14 +149,25 @@ const fn moved(mask: u128, by: u32, fresh: bool) -> u128 {
 
 /// The places of a mask that name a sequence at all: sequences start at one.
 const fn named(largest_seq: u32) -> u128 {
-    if largest_seq >= u128::BITS { u128::MAX } else { (1 << largest_seq) - 1 }
+    if largest_seq >= u128::BITS {
+        u128::MAX
+    } else {
+        (1 << largest_seq) - 1
+    }
 }
 
 /// A mask as where it differs from the one expected.
 fn walk_mask<I: Io>(io: &mut I, table: usize, expected: u128, mask: u128) -> u128 {
     let differs = mask ^ expected;
     let flips = differs.count_ones();
-    let count = io.symbol(UP_MASK + table, if flips > MASK_FLIPS { MASK_RAW } else { flips as u8 });
+    let count = io.symbol(
+        UP_MASK + table,
+        if flips > MASK_FLIPS {
+            MASK_RAW
+        } else {
+            flips as u8
+        },
+    );
     if count == MASK_RAW {
         let [high, low] = [(mask >> 64) as u64, mask as u64];
         return u128::from(io.wide(high)) << 64 | u128::from(io.wide(low));
@@ -173,11 +185,14 @@ fn walk_mask<I: Io>(io: &mut I, table: usize, expected: u128, mask: u128) -> u12
 
 /// `ahead` is how far the sequence should have moved.
 fn walk_ack<I: Io>(io: &mut I, reference: &Ack, ahead: u32, ack: &Ack) -> Ack {
-    let generation = match io.symbol(UP_GENERATION, match ack.generation.wrapping_sub(reference.generation) {
-        0 => 0,
-        1 => 1,
-        _ => 2,
-    }) {
+    let generation = match io.symbol(
+        UP_GENERATION,
+        match ack.generation.wrapping_sub(reference.generation) {
+            0 => 0,
+            1 => 1,
+            _ => 2,
+        },
+    ) {
         0 => reference.generation,
         1 => reference.generation.wrapping_add(1),
         _ => io.word(32, ack.generation),
@@ -186,13 +201,29 @@ fn walk_ack<I: Io>(io: &mut I, reference: &Ack, ahead: u32, ack: &Ack) -> Ack {
     let new = usize::from(generation != reference.generation);
     let from = if new == 0 { *reference } else { Ack::default() };
     let ahead = if new == 0 { ahead } else { 0 };
-    let largest_seq = io.near(UP_SEQ + new, from.largest_seq.wrapping_add(ahead), ack.largest_seq);
+    let largest_seq = io.near(
+        UP_SEQ + new,
+        from.largest_seq.wrapping_add(ahead),
+        ack.largest_seq,
+    );
     let by = largest_seq.wrapping_sub(from.largest_seq);
-    let received = walk_mask(io, 0, moved(from.received, by, true) & named(largest_seq), ack.received);
+    let received = walk_mask(
+        io,
+        0,
+        moved(from.received, by, true) & named(largest_seq),
+        ack.received,
+    );
     let recovered = walk_mask(io, 1, moved(from.recovered, by, false), ack.recovered);
     let grant = io.near(UP_GRANT + (by as usize).min(3), reference.grant, ack.grant);
     let mz_refusals = io.near(UP_REFUSALS, reference.mz_refusals, ack.mz_refusals);
-    Ack { generation, largest_seq, received, recovered, grant, mz_refusals }
+    Ack {
+        generation,
+        largest_seq,
+        received,
+        recovered,
+        grant,
+        mz_refusals,
+    }
 }
 
 /// An input run's body, taken apart: `base | count | flags | geometry | shadow bits | records`,
@@ -209,10 +240,18 @@ struct Run<'a> {
 
 impl<'a> Run<'a> {
     fn of(body: &'a [u8], geometry_bytes: usize) -> Option<Self> {
-        let (&[b0, b1, b2, b3, count, flags], rest) = body.split_first_chunk::<RUN_HEADER_BYTES>()?;
+        let (&[b0, b1, b2, b3, count, flags], rest) =
+            body.split_first_chunk::<RUN_HEADER_BYTES>()?;
         let (geometry, rest) = rest.split_at_checked(geometry_bytes)?;
         let (shadow, records) = rest.split_at_checked(usize::from(count).div_ceil(8))?;
-        let run = Self { base: u32::from_be_bytes([b0, b1, b2, b3]), count, flags, geometry, shadow, records };
+        let run = Self {
+            base: u32::from_be_bytes([b0, b1, b2, b3]),
+            count,
+            flags,
+            geometry,
+            shadow,
+            records,
+        };
         (flags < 16 && (flags & RUN_GEOMETRY != 0) == (geometry_bytes != 0)).then_some(run)
     }
 
@@ -225,7 +264,9 @@ impl<'a> Run<'a> {
     }
 
     fn shadowed(&self, index: usize) -> bool {
-        self.shadow.get(index / 8).is_some_and(|bits| bits >> (index % 8) & 1 != 0)
+        self.shadow
+            .get(index / 8)
+            .is_some_and(|bits| bits >> (index % 8) & 1 != 0)
     }
 }
 
@@ -311,7 +352,12 @@ impl UpSender {
         let mut io = Write::new(&mut self.ranges, &mut self.longest, self.seen.as_mut());
         io.symbol(UP_KIND, KIND_ACK);
         io.symbol(UP_DISTANCE, back);
-        walk_ack(&mut io, &reference.ack, reference.pace[ACKS].ahead(counter), ack);
+        walk_ack(
+            &mut io,
+            &reference.ack,
+            reference.pace[ACKS].ahead(counter),
+            ack,
+        );
         push_stream(&self.ranges, 0, &mut self.scratch, out);
         self.hold(counter, reference.after_ack(counter, *ack));
     }
@@ -319,26 +365,47 @@ impl UpSender {
     /// Write into `out` the form an input run takes in the datagram with this counter. `body` is
     /// the run message's, with `geometry_bytes` of geometry behind its flags. False when it has
     /// none; nothing a client encodes is refused.
-    pub fn run(&mut self, counter: u64, body: &[u8], geometry_bytes: usize, out: &mut Vec<u8>) -> bool {
+    pub fn run(
+        &mut self,
+        counter: u64,
+        body: &[u8],
+        geometry_bytes: usize,
+        out: &mut Vec<u8>,
+    ) -> bool {
         out.clear();
         self.records.clear();
-        let Some(run) = Run::of(body, geometry_bytes) else { return false };
+        let Some(run) = Run::of(body, geometry_bytes) else {
+            return false;
+        };
         let bytes = run.geometry.len() + run.records.len();
-        let Some(coded) = bytes.checked_sub(2 * usize::from(run.count)) else { return false };
+        let Some(coded) = bytes.checked_sub(2 * usize::from(run.count)) else {
+            return false;
+        };
         let tail = coded > CODED_RECORD_BYTES;
         let (back, reference) = self.reference(counter);
         let mut io = Write::new(&mut self.ranges, &mut self.longest, self.seen.as_mut());
         io.symbol(UP_KIND, if tail { KIND_RUN_TAIL } else { KIND_RUN });
         io.symbol(UP_DISTANCE + 1, back);
-        let expected = reference.next_input.wrapping_add(reference.pace[RUNS].ahead(counter));
+        let expected = reference
+            .next_input
+            .wrapping_add(reference.pace[RUNS].ahead(counter));
         if write_run(&mut io, expected, &run, &mut self.records).is_none() {
             return false;
         }
         let state = if tail { RANS_L } else { 0 };
         if !tail {
-            self.records.iter().for_each(|&byte| _ = io.raw(8, byte.into()));
+            self.records
+                .iter()
+                .for_each(|&byte| _ = io.raw(8, byte.into()));
         }
-        push_level(&self.ranges, Some(&self.longest), state, LEAST_RUN_BYTES, &mut self.scratch, out);
+        push_level(
+            &self.ranges,
+            Some(&self.longest),
+            state,
+            LEAST_RUN_BYTES,
+            &mut self.scratch,
+            out,
+        );
         if tail {
             out.extend_from_slice(&self.records);
         }
@@ -387,7 +454,12 @@ const STATED: usize = HELD / RESTATE as usize + 1;
 
 impl Default for UpReceiver {
     fn default() -> Self {
-        Self { held: Vec::new(), opened: 0, stated: [None; STATED], said: 0 }
+        Self {
+            held: Vec::new(),
+            opened: 0,
+            stated: [None; STATED],
+            said: 0,
+        }
     }
 }
 
@@ -407,10 +479,14 @@ impl UpReceiver {
         if back == NO_REFERENCE {
             return Ok(Head::default());
         }
-        let block_at = block(counter).checked_sub(back.into()).ok_or(LinkError::Corrupt)?;
+        let block_at = block(counter)
+            .checked_sub(back.into())
+            .ok_or(LinkError::Corrupt)?;
         self.stated[(block_at % STATED as u64) as usize]
             .filter(|&at| block(at) == block_at)
-            .and_then(|at| (*self.held.get((at % HELD as u64) as usize)?).filter(|held| held.counter == at))
+            .and_then(|at| {
+                (*self.held.get((at % HELD as u64) as usize)?).filter(|held| held.counter == at)
+            })
             .map(|held| held.head)
             .ok_or(LinkError::Unresolved)
     }
@@ -430,7 +506,12 @@ impl UpReceiver {
 
     /// Read the datagram with this counter, putting an input run's body behind what `out` holds.
     /// Call it for every datagram the AEAD opened.
-    pub fn expand(&mut self, counter: u64, plain: &[u8], out: &mut Vec<u8>) -> Result<Up, LinkError> {
+    pub fn expand(
+        &mut self,
+        counter: u64,
+        plain: &[u8],
+        out: &mut Vec<u8>,
+    ) -> Result<Up, LinkError> {
         let mut io = Read::new(plain);
         let kind = io.symbol(UP_KIND, 0);
         if kind > KIND_RUN_TAIL {
@@ -439,14 +520,21 @@ impl UpReceiver {
         let back = io.symbol(UP_DISTANCE + usize::from(kind != KIND_ACK), 0);
         let reference = self.reference(counter, back)?;
         if kind == KIND_ACK {
-            let ack = walk_ack(&mut io, &reference.ack, reference.pace[ACKS].ahead(counter), &Ack::default());
+            let ack = walk_ack(
+                &mut io,
+                &reference.ack,
+                reference.pace[ACKS].ahead(counter),
+                &Ack::default(),
+            );
             if io.state != 0 || io.at != plain.len() {
                 return Err(LinkError::Corrupt);
             }
             self.hold(counter, reference.after_ack(counter, ack));
             return Ok(Up::Ack(ack));
         }
-        let expected = reference.next_input.wrapping_add(reference.pace[RUNS].ahead(counter));
+        let expected = reference
+            .next_input
+            .wrapping_add(reference.pace[RUNS].ahead(counter));
         let next_input = read_run(&mut io, expected, kind == KIND_RUN_TAIL, plain, out)?;
         self.hold(counter, reference.after_run(counter, next_input));
         Ok(Up::Run)
@@ -464,10 +552,18 @@ fn read_run(
     let count = u8::try_from(io.number(UP_COUNT, 0)).map_err(|_| LinkError::Corrupt)?;
     let base = io.near(UP_BASE, expected, 0).wrapping_sub(count.into());
     let flags = io.symbol(UP_FLAGS, 0);
-    let geometry = if flags & RUN_GEOMETRY != 0 { io.number(UP_GEOMETRY, 0) as usize } else { 0 };
+    let geometry = if flags & RUN_GEOMETRY != 0 {
+        io.number(UP_GEOMETRY, 0) as usize
+    } else {
+        0
+    };
     let records = usize::from(count);
     // The lengths come first, each where it belongs; the bytes between them follow.
-    let most = if tail { plain.len() } else { CODED_RECORD_BYTES };
+    let most = if tail {
+        plain.len()
+    } else {
+        CODED_RECORD_BYTES
+    };
     if geometry > most {
         return Err(LinkError::Corrupt);
     }
@@ -483,7 +579,11 @@ fn read_run(
         if total > most {
             return Err(LinkError::Corrupt);
         }
-        out.extend_from_slice(&u16::try_from(len).map_err(|_| LinkError::Corrupt)?.to_be_bytes());
+        out.extend_from_slice(
+            &u16::try_from(len)
+                .map_err(|_| LinkError::Corrupt)?
+                .to_be_bytes(),
+        );
         out.resize(out.len() + len, 0);
     }
     for index in 0..records {

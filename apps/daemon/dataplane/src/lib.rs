@@ -79,8 +79,8 @@ use connection::{
 };
 use display::recv::{
     handle_display_ack, handle_display_receiver_profile, handle_display_resync_rows,
-    handle_display_row_hashes,
-    handle_reliable_display_ack, handle_transport_hint, parse_display_ack,
+    handle_display_row_hashes, handle_reliable_display_ack, handle_transport_hint,
+    parse_display_ack,
 };
 use display::send::{
     DisplayFlushCursor, DisplayScratch, arm_expired_resume_snapshots, compute_next_flush_delay_ms,
@@ -5858,7 +5858,12 @@ fn open_inbound_terminal(
     if compact && msg.delivery != DeliveryMode::Datagram {
         return OpenOutcome::Drop;
     }
-    if !compact && !matches!(msg.channel_id, CHANNEL_PTY | CHANNEL_CTRL | CHANNEL_DISPLAY_ACK) {
+    if !compact
+        && !matches!(
+            msg.channel_id,
+            CHANNEL_PTY | CHANNEL_CTRL | CHANNEL_DISPLAY_ACK
+        )
+    {
         return OpenOutcome::Plaintext;
     }
     if !peer.is_e2e_ready() {

@@ -465,14 +465,20 @@ impl SimViewer {
             return None;
         }
         let mut wire = vec![0; plain.len() + crate::e2e::SHORT_OVERHEAD];
-        self.transport.seal_short_into(lane, acknowledged, &plain, &mut wire).ok()?;
+        self.transport
+            .seal_short_into(lane, acknowledged, &plain, &mut wire)
+            .ok()?;
         Some(wire)
     }
 
     fn seal_whole(&mut self, channel: u8, plain: &[u8]) -> Vec<u8> {
         let lane = crate::e2e::lane_for_channel(channel).expect("a terminal lane");
         let mut wire = vec![channel];
-        wire.extend(self.transport.seal_datagram(lane, plain).expect("a datagram seals"));
+        wire.extend(
+            self.transport
+                .seal_datagram(lane, plain)
+                .expect("a datagram seals"),
+        );
         wire
     }
 
@@ -496,8 +502,10 @@ impl SimViewer {
     /// The datagram an input run leaves as (`Session::send_input_datagram`).
     pub(crate) fn seal_run(&mut self, frame: &[u8]) -> Vec<u8> {
         use crate::network::protocol::{CHANNEL_PTY, PROTO_HEADER_BYTES};
-        self.seal_compact(|uplink, counter, out| uplink.run(counter, &frame[PROTO_HEADER_BYTES..], 0, out))
-            .unwrap_or_else(|| self.seal_whole(CHANNEL_PTY, frame))
+        self.seal_compact(|uplink, counter, out| {
+            uplink.run(counter, &frame[PROTO_HEADER_BYTES..], 0, out)
+        })
+        .unwrap_or_else(|| self.seal_whole(CHANNEL_PTY, frame))
     }
 
     fn arm_typing_visibility_probe(
@@ -683,7 +691,11 @@ impl SimViewer {
         }
         // SAFETY: the pointer addresses the terminal's four-word cursor buffer.
         let cursor = unsafe { *self.terminal.received_cursor_info_ptr().cast::<[u16; 4]>() };
-        out.push(super::sim::cursor_word(cursor[0], cursor[1], cursor[3] as u8));
+        out.push(super::sim::cursor_word(
+            cursor[0],
+            cursor[1],
+            cursor[3] as u8,
+        ));
     }
 
     /// Replace what this viewer shows in `row`, as a decoder defect or bad memory would.
@@ -1031,7 +1043,9 @@ impl SimViewers {
         now_ms: f64,
         disturbance: Option<UnitDisturbance>,
     ) {
-        let short = bytes.first().is_some_and(|&first| first & crate::e2e::SHORT_DATAGRAM != 0);
+        let short = bytes
+            .first()
+            .is_some_and(|&first| first & crate::e2e::SHORT_DATAGRAM != 0);
         assert!(
             short || bytes.first() == Some(&CHANNEL_DISPLAY_DATAGRAM),
             "a datagram reached the wire on an unexpected channel"
@@ -1045,13 +1059,19 @@ impl SimViewers {
             crate::e2e::lane_for_channel(CHANNEL_DISPLAY_DATAGRAM).expect("display datagram lane");
         let opened = if short {
             let mut plain = vec![0; bytes.len()];
-            viewer.transport.open_short_into(lane, bytes[0], &bytes[1..], &mut plain).map(|(counter, len)| {
-                plain.truncate(len);
-                (counter, plain)
-            })
+            viewer
+                .transport
+                .open_short_into(lane, bytes[0], &bytes[1..], &mut plain)
+                .map(|(counter, len)| {
+                    plain.truncate(len);
+                    (counter, plain)
+                })
         } else {
             let counter = crate::e2e::NoiseTransport::whole_counter(&bytes[1..]);
-            viewer.transport.open_datagram(lane, &bytes[1..]).map(|plain| (counter, plain))
+            viewer
+                .transport
+                .open_datagram(lane, &bytes[1..])
+                .map(|plain| (counter, plain))
         };
         let plain = match opened {
             Ok((counter, compact)) if short => {
@@ -1060,8 +1080,11 @@ impl SimViewers {
                     Ok(aside) => {
                         viewer.uplink.note_opened(aside.uplink);
                         if let Some(check) = aside.check {
-                            let frame = merkur_codec::wire::parse_wire(&plain).expect("a wire frame");
-                            viewer.checker.offer(frame.stream.generation, frame.stream.seq, check);
+                            let frame =
+                                merkur_codec::wire::parse_wire(&plain).expect("a wire frame");
+                            viewer
+                                .checker
+                                .offer(frame.stream.generation, frame.stream.seq, check);
                             viewer.checks_seen += 1;
                         }
                         plain
@@ -1747,7 +1770,9 @@ impl SimViewers {
             let generation = viewer.display_generation;
             let mut differ = None;
             if viewer.ack.has_applied() && viewer.ack_generation == generation {
-                differ = viewer.checker.settle(generation, viewer.ack.largest(), &hashes, version);
+                differ = viewer
+                    .checker
+                    .settle(generation, viewer.ack.largest(), &hashes, version);
             }
             if differ.is_none() && recheck {
                 differ = viewer.checker.recheck(&hashes, version);
@@ -1917,10 +1942,7 @@ impl SimViewers {
 
     /// Screen checks every viewer has been sent, cumulative.
     pub(crate) fn checks_seen(&self) -> usize {
-        self.viewers
-            .values()
-            .map(|viewer| viewer.checks_seen)
-            .sum()
+        self.viewers.values().map(|viewer| viewer.checks_seen).sum()
     }
 
     /// Every viewer's totals, for vacuity control.

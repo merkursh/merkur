@@ -91,7 +91,11 @@ const SIM_SENDER_SERVICE_US: f64 = 20.0;
 /// A cursor as one word, for comparing a viewer's visible state with the daemon's.
 #[cfg(test)]
 pub(crate) fn cursor_word(col: u16, row: u16, visible: u8) -> u64 {
-    if visible == 0 { 0 } else { 1 | u64::from(col) << 8 | u64::from(row) << 32 }
+    if visible == 0 {
+        0
+    } else {
+        1 | u64::from(col) << 8 | u64::from(row) << 32
+    }
 }
 
 /// Peer identity of the first simulated viewer.
@@ -141,6 +145,7 @@ pub(crate) struct SimReliableFrame {
 #[derive(Debug, Clone)]
 pub(crate) struct SimDroppedFrame {
     pub(crate) index: u64,
+    pub(crate) at_ms: f64,
     pub(crate) len: usize,
     pub(crate) peer_id: String,
     pub(crate) metadata: SimDatagramMetadata,
@@ -668,7 +673,11 @@ impl DisplaySim {
     pub(crate) fn tick_screen_check(&mut self) {
         let peer_ids: Vec<Arc<str>> = self.peers.keys().cloned().collect();
         for peer_id in peer_ids {
-            crate::session::liveness::send_screen_check_if_due(&mut self.peers, &peer_id, self.now_ms);
+            crate::session::liveness::send_screen_check_if_due(
+                &mut self.peers,
+                &peer_id,
+                self.now_ms,
+            );
         }
         // Drain what the check just wrote. Without this its output stays in
         // the channel until some later `flush` happens to drain it, which makes
@@ -784,9 +793,10 @@ impl DisplaySim {
         }
         use crate::connection::CompactInbound;
         match peer.open_compact_into(wire[0], &wire[1..], &mut out) {
-            Ok(CompactInbound::DisplayAck(ack)) => {
-                (crate::network::protocol::CHANNEL_DISPLAY_ACK, ack.encode().to_vec())
-            }
+            Ok(CompactInbound::DisplayAck(ack)) => (
+                crate::network::protocol::CHANNEL_DISPLAY_ACK,
+                ack.encode().to_vec(),
+            ),
             Ok(CompactInbound::Pty(len)) => {
                 out.truncate(len);
                 (crate::network::protocol::CHANNEL_PTY, out)
@@ -1876,8 +1886,18 @@ impl DisplaySim {
                     .expect("an acknowledgement");
                 assert_eq!(channel, crate::network::protocol::CHANNEL_DISPLAY_ACK);
                 assert_eq!(
-                    (read.generation, read.largest_seq, read.received, read.recovered),
-                    (ack.generation, ack.largest_seq, ack.received_mask, ack.recovered_mask)
+                    (
+                        read.generation,
+                        read.largest_seq,
+                        read.received,
+                        read.recovered
+                    ),
+                    (
+                        ack.generation,
+                        ack.largest_seq,
+                        ack.received_mask,
+                        ack.recovered_mask
+                    )
                 );
             }
             self.deliver_ack(
@@ -2117,6 +2137,7 @@ impl DisplaySim {
                 self.drop_log.push(index);
                 self.dropped_wire.push(SimDroppedFrame {
                     index,
+                    at_ms: self.now_ms,
                     len: bytes.len(),
                     peer_id,
                     metadata,
@@ -2930,7 +2951,9 @@ mod tests {
             "the ESU releases the whole frame in one flush"
         );
         assert!(
-            emitted.iter().all(|len| *len > crate::e2e::SHORT_OVERHEAD + 24),
+            emitted
+                .iter()
+                .all(|len| *len > crate::e2e::SHORT_OVERHEAD + 24),
             "every frame the ESU releases carries rows, not a bare header: {emitted:?}"
         );
     }

@@ -1130,35 +1130,61 @@ fn take_wrapping_nonzero(cursor: &mut u32) -> u32 {
     }
 }
 
+fn is_one_run(cells: &[CellRepr]) -> bool {
+    cells.windows(2).all(|pair| pair[0] == pair[1])
+}
+
 /// The cells a literal row entry carries: the whole row when forced or when
 /// the cells on each side of the change are one run, otherwise the span
 /// between the first and last cell that differ from the baseline. `None` when
 /// nothing differs — the row would encode to zero bytes.
+///
+/// The cells the cursor `passed` count as changed where they are one run up to
+/// the change, or alone: see `PerPeerDisplayCache::restate_passed_cells`.
 ///
 /// A change with a single run on each side rewrites the line, and a whole row
 /// is a source MZ references can name exactly; a run codes in a byte or two
 /// whatever it holds. A change beside other text stays a span.
 fn row_span<'a>(
     force_full: bool,
+    (from, to): (u16, u16),
     baseline: &[CellRepr],
     cells: &'a [CellRepr],
 ) -> Option<(u16, &'a [CellRepr])> {
     if force_full {
         return Some((0, cells));
     }
-    let left = baseline
+    let one_run = |cells: Option<&[CellRepr]>| cells.is_some_and(is_one_run);
+    let (from, to) = (usize::from(from), usize::from(to));
+    let changed = baseline
         .iter()
         .zip(cells.iter())
-        .position(|(previous, current)| previous != current)?;
-    let right_from_end = baseline
-        .iter()
-        .rev()
-        .zip(cells.iter().rev())
         .position(|(previous, current)| previous != current)
-        .unwrap_or(0);
-    let right = cells.len().saturating_sub(1 + right_from_end);
-    let one_run = |cells: Option<&[CellRepr]>| {
-        cells.is_some_and(|cells| cells.windows(2).all(|pair| pair[0] == pair[1]))
+        .map(|left| {
+            let right_from_end = baseline
+                .iter()
+                .rev()
+                .zip(cells.iter().rev())
+                .position(|(previous, current)| previous != current)
+                .unwrap_or(0);
+            (left, cells.len().saturating_sub(1 + right_from_end))
+        });
+    let (left, right) = match changed {
+        None if from < to && to <= cells.len() => (from, to - 1),
+        None => return None,
+        Some((left, right)) if from < to => (
+            if from < left && one_run(cells.get(from..left)) {
+                from
+            } else {
+                left
+            },
+            if to > right + 1 && one_run(cells.get(right + 1..to)) {
+                to - 1
+            } else {
+                right
+            },
+        ),
+        Some(changed) => changed,
     };
     if one_run(cells.get(..left)) && one_run(cells.get(right + 1..)) {
         return Some((0, cells));
@@ -1185,7 +1211,7 @@ fn encoded_row_size(
     baseline_graphics: Option<GraphicsVersion>,
     graphics: &PreparedGraphics,
 ) -> (usize, CellEncoding, ContentEvidence, RowSpan) {
-    row_span(request.force_full, baseline, cells)
+    row_span(request.force_full, request.passed, baseline, cells)
         .or_else(|| (baseline_graphics != graphics.version()).then(|| (0, &cells[..1])))
         .map(|(left, span)| {
             let (bytes, encoding, content) = cells.span_plan(
@@ -3026,7 +3052,7 @@ pub(crate) fn classify_flush_rows(
     let acked_exact = cache.acked_row_exact.as_slice();
     let sent_hashes = cache.sent_row_hashes.as_slice();
     let sent_confirmed = cache.sent_row_confirmed.as_slice();
-    let force_full_until_confirmed = cache.sent_row_force_full_until_confirmed.as_slice();
+    let owed_until_confirmed = cache.sent_row_owed_until_confirmed.as_slice();
     let latest_seqs = cache.sent_row_latest_seq.as_slice();
     let has_reliable_attempt = cache.sent_row_has_reliable_attempt.as_slice();
     let resend_after = cache.sent_row_resend_after_ms.as_slice();
@@ -3037,7 +3063,7 @@ pub(crate) fn classify_flush_rows(
         .min(acked_exact.len())
         .min(sent_hashes.len())
         .min(sent_confirmed.len())
-        .min(force_full_until_confirmed.len())
+        .min(owed_until_confirmed.len())
         .min(latest_seqs.len())
         .min(has_reliable_attempt.len())
         .min(resend_after.len());
@@ -3093,13 +3119,15 @@ pub(crate) fn classify_flush_rows(
         //    span is wide anyway and gets re-sent every flush. A full row is
         //    both simpler and faster here.
         let sent_hash = sent_hashes[row];
-        let supersedes_unacked_version = sent_hash != acked_hash && sent_hash != hash;
-        let force_full = (acked_seqs[row] != 0 && !acked_exact[row])
-            || supersedes_unacked_version
-            || force_full_until_confirmed[row];
+        let owed = owed_until_confirmed[row];
+        let supersedes_unacked_version =
+            (sent_hash != acked_hash || owed.in_flight()) && sent_hash != hash;
+        let force_full =
+            (acked_seqs[row] != 0 && !acked_exact[row]) || supersedes_unacked_version || owed.row;
         selected_rows.push(DisplayRowRequest {
             row: row_u16,
             force_full,
+            passed: owed.passed,
         });
     }
 }
@@ -5010,11 +5038,14 @@ fn note_input_statement(
     frame: &[u8],
     datagram: crate::perf_timing::AckWatchRef,
 ) {
-    let Ok(stated) = merkur_codec::wire::parse_wire(frame).map(|frame| frame.stream.input_seq) else {
+    let Ok(stated) = merkur_codec::wire::parse_wire(frame).map(|frame| frame.stream.input_seq)
+    else {
         return;
     };
     if crate::connection::seq_lt(peer.last_advertised_input_seq, stated)
-        && peer.input_statement.is_none_or(|(earlier, _)| earlier != stated)
+        && peer
+            .input_statement
+            .is_none_or(|(earlier, _)| earlier != stated)
     {
         peer.input_statement = Some((stated, datagram));
     }
@@ -5400,6 +5431,15 @@ pub(crate) fn send_peer_datagram_delta_with_worker<const ROW_STORAGE: usize>(
     let head = terminal.display_header_state();
     let header_signal = head.signal;
     let header_changed = header_signal != peer.header_signal_held(now_ms);
+    restate_passed_cells(
+        terminal,
+        peer,
+        header_signal,
+        current_row_hashes,
+        &mut flush_row_scratch.capture,
+        flush_row_cache,
+        now_ms,
+    );
     let waits_on_grant = peer_waits_on_grant(peer, now_ms);
     let header_exempt = header_changed
         && (!waits_on_grant
@@ -5826,6 +5866,67 @@ fn retain_rows_unsent_in_state(
     });
 }
 
+/// Send the blanks the cursor went over along its row since the last admitted header, if that
+/// answers input. A key that leaves the grid as it was, a space over a blank or its erasure,
+/// otherwise shows on the wire as a header without rows where any other key has a row. Motion that
+/// answers no input states the cursor alone: it takes no grant.
+fn restate_passed_cells(
+    terminal: &TerminalState,
+    peer: &mut PeerDisplayState,
+    header_signal: u128,
+    current_row_hashes: &[u64],
+    scratch: &mut RowCaptureScratch,
+    flush_row_cache: &mut HashMap<u16, CapturedRow>,
+    now_ms: f64,
+) {
+    let wraps_next = terminal.cursor_wraps_next();
+    let wrapped_next = std::mem::replace(&mut peer.cursor_wraps_next, wraps_next);
+    if peer.latest_input_seq == peer.last_row_advertised_input_seq
+        || terminal.display_revision() <= peer.latest_input_display_revision
+    {
+        return;
+    }
+    let held = peer.last_admitted_critical_header_signal;
+    let place = |signal: u128| ((signal >> 64), (signal >> 32) as u16, (signal >> 48) as u16);
+    let ((grid, row, col), (held_grid, held_row, held_col)) = (place(header_signal), place(held));
+    let last = peer.display_cache.cols.saturating_sub(1);
+    let (from, to) = if grid != held_grid {
+        return;
+    } else if row == held_row && col != held_col {
+        (col.min(held_col), col.max(held_col))
+    } else if row == held_row && wraps_next && !wrapped_next {
+        // A character in the last column leaves the cursor there.
+        (last, last + 1)
+    } else if held_col == last && row == held_row + 1 && col != 0 {
+        // And the next one wraps.
+        (0, col)
+    } else {
+        return;
+    };
+    let index = usize::from(row);
+    let (Some(current), Some(sent)) = (
+        current_row_hashes.get(index),
+        peer.display_cache.sent_row_hashes.get(index),
+    ) else {
+        return;
+    };
+    let changed = current != sent;
+    let captured = flush_row_cache
+        .entry(row)
+        .or_insert_with(|| terminal.capture_row(row, scratch));
+    let passed = captured.cells.get(usize::from(from)..usize::from(to));
+    let blank = |cells: &[CellRepr]| {
+        cells
+            .first()
+            .is_some_and(|cell| matches!(cell.codepoint, 0 | 0x20))
+            && is_one_run(cells)
+    };
+    if changed || passed.is_some_and(blank) {
+        peer.display_cache
+            .restate_passed_cells(index, (from, to), changed, now_ms);
+    }
+}
+
 /// Keep only rows whose newest admitted send is unconfirmed past its measured
 /// re-send deadline — repairs of states already admitted against a grant —
 /// and the cursor row when it answers new input, which never waits for one.
@@ -5841,7 +5942,8 @@ fn retain_repair_due_rows(
     });
 }
 
-/// Only a changed cursor row can consume the cursor-feedback exemption.
+/// Only a changed cursor row, or one the cursor went along, can consume the
+/// cursor-feedback exemption.
 /// Background rows and a replay of the pre-input cursor row are not echoes.
 /// The caller separately verifies that this row actually entered a carrier.
 fn changed_feedback_row(
@@ -5857,11 +5959,16 @@ fn changed_feedback_row(
     rows.iter()
         .find(|row| {
             row.utility == DisplayUtility::Critical
-                && peer
+                && (peer
                     .display_cache
                     .sent_row_hashes
                     .get(usize::from(row.sent.row))
                     != Some(&row.sent.hash)
+                    || peer
+                        .display_cache
+                        .sent_row_owed_until_confirmed
+                        .get(usize::from(row.sent.row))
+                        .is_some_and(|owed| owed.waiting()))
         })
         .map(|row| row.sent.row)
 }
@@ -6726,7 +6833,7 @@ pub(crate) fn capture_rows(
 /// Each row is looked up in the per-flush cache (or converted from the grid
 /// once and cached), sized against the peer's acknowledged baseline, and kept
 /// only if it would put bytes on the wire. A row whose cells the baseline
-/// already matches is dropped here, before either `Arc` is cloned, rather than
+/// already matches, and that owes none, is dropped here, before either `Arc` is cloned, rather than
 /// carried through batching for every consumer to skip again; the delivery
 /// domain is stamped now so the batcher never needs the cursor.
 fn capture_prepare_rows(
@@ -7042,9 +7149,13 @@ fn send_prepared_datagram_group_inner(
             "a datagram is identified by its sequence number"
         );
         let mut carried = merkur_codec::check::Rows::default();
-        datagram.rows.iter().for_each(|sent| carried.insert(sent.row.into()));
+        datagram
+            .rows
+            .iter()
+            .for_each(|sent| carried.insert(sent.row.into()));
         let check = peer.display_cache.screen_check_due(Some(&carried), now_ms);
-        let Some(wire) = peer.seal_checked_display_wire(datagram.frame.wire_frame(), check, now_ms) else {
+        let Some(wire) = peer.seal_checked_display_wire(datagram.frame.wire_frame(), check, now_ms)
+        else {
             release_reserved_paths(budget, plan.data_paths, plan.data_reserved);
             if let Some(path) = plan.replica_path {
                 budget.release(path, plan.data_reserved);
@@ -7132,7 +7243,9 @@ fn send_prepared_datagram_group_inner(
         if let Some(check) = check.filter(|_| wire[0] & crate::e2e::SHORT_DATAGRAM != 0) {
             let overdue_at_ms = now_ms + peer_row_resend_interval_ms(peer, now_ms);
             peer.display_cache.note_screen_checked(now_ms);
-            peer.display_cache.screen_checks.note_carried(datagram.seq, &check, overdue_at_ms);
+            peer.display_cache
+                .screen_checks
+                .note_carried(datagram.seq, &check, overdue_at_ms);
         }
         note_admitted_row_presentation(peer, datagram);
         presentation_end_admitted |= prepared_frame_ends_presentation(datagram);
