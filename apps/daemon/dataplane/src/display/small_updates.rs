@@ -10,6 +10,7 @@
 )]
 
 use super::*;
+use crate::display::credit_loop::LoopBrowser;
 use crate::display::viewer::SimViewers;
 use crate::network::protocol::CHANNEL_CTRL;
 use merkur_wire::protocol::{
@@ -98,6 +99,7 @@ pub(super) fn sessions() -> Vec<Session> {
         .map(|path| {
             let (cols, rows, output) = records(&path, b"MZPTY1");
             let (_, _, keys) = records(&path.with_extension("keys"), b"MZKEY1");
+            let output = batched(output);
             let name = path.file_stem().unwrap().to_string_lossy().into_owned();
             Session {
                 name,
@@ -108,6 +110,28 @@ pub(super) fn sessions() -> Vec<Session> {
             }
         })
         .collect()
+}
+
+/// `output` as an owner loop reads it whose turns take `SMALL_TURN_MS`: what was written during a
+/// turn arrives with the next.
+fn batched(output: Vec<(f64, Vec<u8>)>) -> Vec<(f64, Vec<u8>)> {
+    let Ok(turn_ms) = std::env::var("SMALL_TURN_MS").map(|turn| turn.parse::<f64>().unwrap())
+    else {
+        return output;
+    };
+    let mut reads: Vec<(f64, Vec<u8>)> = Vec::new();
+    let mut free_ms = f64::NEG_INFINITY;
+    for (at_ms, bytes) in output {
+        match reads.last_mut() {
+            Some((read_ms, read)) if at_ms <= *read_ms => read.extend(bytes),
+            _ => {
+                let read_ms = at_ms.max(free_ms);
+                free_ms = read_ms + turn_ms;
+                reads.push((read_ms, bytes));
+            }
+        }
+    }
+    reads
 }
 
 /// Which PTY writes the viewer shows, judged by content: a write is shown once every row, and
@@ -425,6 +449,8 @@ pub(super) struct Link {
     /// Damage a row of the viewer this often.
     pub(super) damage_every_ms: Option<f64>,
     pub(super) one_way_ms: f64,
+    /// The browser's refresh rate; without one it takes every state the daemon can make.
+    pub(super) refresh_hz: Option<f64>,
     pub(super) loss_pct: u32,
     pub(super) seed: u64,
 }
@@ -468,6 +494,18 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
     }
     for (index, (at_ms, bytes)) in session.keys.iter().enumerate() {
         sim.schedule_daemon_input(*at_ms, &peer, index as u32 + 1, bytes.clone());
+    }
+    let period_ms = link.refresh_hz.map(|hz| 1_000.0 / hz);
+    let mut browser = period_ms.map(|period_ms| {
+        sim.use_explicit_demand();
+        LoopBrowser::new(&peer, period_ms, link.one_way_ms, true)
+    });
+    let mut next_frame_ms = period_ms.unwrap_or(f64::INFINITY);
+    if let Some(period_ms) = period_ms {
+        // Time has to stop at every frame the browser shows.
+        let frames = ((last_ms + 2.0 * TICK_MS) / period_ms) as usize;
+        wakes.extend((1..=frames).map(|frame| frame as f64 * period_ms));
+        wakes.sort_by(f64::total_cmp);
     }
     let mut damages: Vec<Damage> = Vec::new();
     let mut next_damage_ms = f64::INFINITY;
@@ -665,6 +703,12 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
             }
         }
         viewers.acknowledge(&mut sim);
+        if let (Some(browser), Some(period_ms)) = (&mut browser, period_ms)
+            && now_ms >= next_frame_ms
+        {
+            browser.frame(&mut sim, &mut viewers, now_ms);
+            next_frame_ms += period_ms;
+        }
         let acks = sim.acks_enqueued;
         if acks != acks_seen {
             cost.up_display_ack += sim.ack_wire_bytes - ack_bytes_seen;
@@ -775,6 +819,7 @@ async fn small_updates_train_link() {
                     loss_pct: loss as u32,
                     seed: 7,
                     damage_every_ms: None,
+                    refresh_hz: None,
                 };
                 let outcome = replay(&session, &link).await;
                 for &(table, symbol) in &outcome.seen {
@@ -807,6 +852,7 @@ async fn small_updates_damage() {
                     loss_pct: loss as u32,
                     seed: seed.wrapping_mul(0x9e37_79b9_7f4a_7c15),
                     damage_every_ms: Some(1700.0),
+                    refresh_hz: None,
                 };
                 let outcome = replay(&session, &link).await;
                 damaged += outcome.damages.len();
@@ -852,6 +898,7 @@ async fn small_updates_replay() {
                 for &seed in if loss == 0 { &seeds[..1] } else { &seeds[..] } {
                     let link = Link {
                         one_way_ms: rtt as f64 / 2.0,
+                        refresh_hz: std::env::var("SMALL_HZ").ok().map(|hz| hz.parse().unwrap()),
                         loss_pct: loss as u32,
                         seed: seed.wrapping_mul(0x9e37_79b9_7f4a_7c15),
                         damage_every_ms: None,
@@ -931,6 +978,7 @@ async fn small_updates_cpu() {
         loss_pct: 0,
         seed: 1,
         damage_every_ms: None,
+        refresh_hz: None,
     };
     for session in sessions() {
         let mut frames = replay(&session, &link).await.captured;
@@ -1085,6 +1133,7 @@ async fn a_typed_space_sends_what_a_letter_sends() {
                     loss_pct,
                     seed: 11,
                     damage_every_ms: None,
+                    refresh_hz: None,
                 };
                 let line = |key| typed_line(&with(places, key), cols, gaps_ms, echo_ms);
                 let space = replay(&line(b' '), &link).await;
@@ -1157,6 +1206,7 @@ async fn small_updates_lengths() {
                 loss_pct: 0,
                 seed: 1,
                 damage_every_ms: None,
+                refresh_hz: None,
             };
             let mut output: Vec<(f64, Vec<u8>)> =
                 vec![(100.0, words.as_bytes()[..words.len() - 8].to_vec())];
