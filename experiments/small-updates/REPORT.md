@@ -45,7 +45,45 @@ The arms: **1** codes the header against an acknowledged one and shortens the re
 | heavy-gitlog-200x60 | 25,052 | 47,930 | 41,910 | 46,119 | 40,016 | 39,910 | 36,233 | 33,815 | 1.91 | 1.35 |
 | heavy-gradient-200x60 | 1,336,690 | 537,977 | 526,851 | 536,744 | 525,618 | 525,618 | 525,383 | 525,235 | 0.40 | 0.39 |
 
-`bat` and the flood are large in every arm because Merkur sends scrollback and Mosh skips it. This work does not change that.
+**The `bat` and flood rows, here and under loss, are not what a session sends.** The replay behind this table let the browser take every state the daemon could make, about one per write. A real browser asks for one state per frame it shows. Merkur does not send scrollback either: it stays in the daemon.
+
+The same final build, with a browser that grants through the client's own controller (`SMALL_HZ`), and a daemon that reads what was written during a turn at once (`SMALL_TURN_MS`), 0% loss, one run:
+
+| recording | Mosh | 60 Hz, a turn per write | 60 Hz, 1 ms turns | 120 Hz, 1 ms turns | 60 Hz, 20 ms turns | 60 Hz, 37 ms turns | 60 Hz, 1 ms/Mosh |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| heavy-bat-120x40 | 3,673 | 454,470 | 34,509 | 20,489 | 5,488 | 4,414 | 9.40 |
+| heavy-btop-120x40 | 8,133 | 16,512 | 16,512 | 16,412 | 15,691 | 15,225 | 2.03 |
+| heavy-flood-120x40 | 5,882 | 3,607,998 | 82,410 | 39,683 | 12,845 | 9,311 | 14.01 |
+| heavy-gitlog-120x40 | 21,163 | 21,052 | 17,937 | 17,969 | 18,029 | 18,070 | 0.85 |
+| heavy-gradient-120x40 | 554,232 | 216,682 | 216,682 | 216,684 | 216,661 | 216,698 | 0.39 |
+| heavy-bat-200x60 | 5,239 | 568,540 | 50,344 | 31,677 | 7,936 | 7,686 | 9.61 |
+| heavy-btop-200x60 | 8,616 | 17,356 | 17,272 | 17,296 | 16,795 | 16,309 | 2.00 |
+| heavy-flood-200x60 | 8,404 | 8,146,856 | 195,866 | 89,537 | 27,208 | 20,526 | 23.31 |
+| heavy-gitlog-200x60 | 25,052 | 34,003 | 27,400 | 27,436 | 25,289 | 25,358 | 1.09 |
+| heavy-gradient-200x60 | 1,336,690 | 525,338 | 525,338 | 525,346 | 525,300 | 525,273 | 0.39 |
+
+The length of a daemon turn under a flood was not measured, so the 1 ms column is an example, not a figure for a live session. What is left of the gap is mostly the run's free window: until the browser has acknowledged one of its datagrams, a new run is sent as produced. Of the light recordings, bash-typing, vim-motions and the spinner at 120x40 were run again at 60 Hz: 19,420, 13,082 and 10,963 bytes, 1 to 5% above the table.
+
+**Screen for screen.** `harness/apart.py` cuts a recording into the screens a 60 Hz display would show and writes them 300 ms apart, so both send every one. Bytes per screen, without heartbeats and checks, which follow the clock:
+
+| recording | screens | Mosh sent | Mosh | Merkur | with FEC | Merkur/Mosh | with FEC |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| bash-typing-120x40 | 60 | 60 | 85 | 40 | 40 | 0.47 | 0.47 |
+| nvim-insert-120x40 | 60 | 60 | 141 | 124 | 137 | 0.88 | 0.97 |
+| spinner-120x40 | 60 | 60 | 97 | 37 | 37 | 0.38 | 0.38 |
+| vim-motions-120x40 | 60 | 60 | 138 | 95 | 110 | 0.69 | 0.80 |
+| heavy-bat-120x40 | 9 | 9 | 930 | 725 | 784 | 0.78 | 0.84 |
+| heavy-btop-120x40 | 21 | 21 | 385 | 509 | 665 | 1.32 | 1.73 |
+| heavy-flood-120x40 | 13 | 13 | 1,316 | 1,224 | 1,307 | 0.93 | 0.99 |
+| heavy-gitlog-120x40 | 45 | 45 | 369 | 311 | 325 | 0.84 | 0.88 |
+| heavy-gradient-120x40 | 31 | 61 | 9,344 | 5,629 | 6,899 | 0.60 | 0.74 |
+| heavy-bat-200x60 | 9 | 9 | 1,263 | 965 | 1,278 | 0.76 | 1.01 |
+| heavy-btop-200x60 | 22 | 22 | 395 | 539 | 684 | 1.37 | 1.73 |
+| heavy-flood-200x60 | 13 | 13 | 1,873 | 1,901 | 2,869 | 1.02 | 1.53 |
+| heavy-gitlog-200x60 | 45 | 45 | 458 | 449 | 491 | 0.98 | 1.07 |
+| heavy-gradient-200x60 | 32 | 62 | 21,560 | 12,994 | 16,418 | 0.60 | 0.76 |
+
+Mosh reads the gradient's writes in two parts and sends both; its figure there is per screen it sent. The runs are in `results/paced.jsonl` and `results/apart/`.
 
 With loss (Merkur: mean of five seeds; Mosh: median of three runs, which differ by up to 6.5% on light recordings, so 0.95 to 1.05 is a tie):
 
