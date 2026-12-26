@@ -14,7 +14,7 @@ mod signaling;
 #[test]
 fn fuzz_wire() {
     let focus = [(input_record::KIND_FOCUS << 5) | 1];
-    let input_run = encode_probed_input_run(1, false, Some(7), None, &[(&focus, false)]);
+    let input_run = encode_probed_input_run(1, false, true, None, &[(&focus, false)]);
     let seeds = vec![
         (
             "encoder-proto",
@@ -56,7 +56,7 @@ fn fuzz_wire() {
         let entries: Vec<_> = (0..usize::from(kind % 32 + 1))
             .map(|index| (&focus[..], index % 2 == 0))
             .collect();
-        let probe = (kind & 2 != 0).then_some(u64::from(kind));
+        let probe = kind & 2 != 0;
         let geometry = (kind & 4 != 0).then(|| {
             let mut resize = [0; RESIZE_BYTES];
             resize[..8].copy_from_slice(&[0, 80, 0, 24, 0, 0, 0, kind | 1]);

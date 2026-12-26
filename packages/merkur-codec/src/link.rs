@@ -838,6 +838,12 @@ impl LinkSender {
         seen: Option<&mut Vec<(u16, u8)>>,
         out: &mut Vec<u8>,
     ) -> Option<Head> {
+        let shown = &frame.header;
+        let back = shown.presentation_id.wrapping_sub(shown.row_predecessor_presentation_id);
+        if shown.row_predecessor_presentation_id != 0 && back == 1 << 31 {
+            // The one distance whose code is the one for no predecessor.
+            return None;
+        }
         let mut head = Head::of(frame, body);
         head.uplink = beside.uplink;
         let hold = beside

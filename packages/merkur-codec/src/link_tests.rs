@@ -232,6 +232,27 @@ fn a_space_is_as_long_as_a_letter() {
     assert!(told(20, None) < LEAST_BYTES);
 }
 
+/// Every distance to the predecessor comes back, or the frame goes whole: half the range away has
+/// the code that says there is none.
+#[test]
+fn a_predecessor_at_any_distance_comes_back() {
+    for back in [0u32, 1, 8, u32::MAX, (1 << 31) - 1, 1 << 31, (1 << 31) + 1] {
+        let (mut stream, mut header) = start();
+        stream.seq = 1;
+        header.presentation_id = 9;
+        header.row_predecessor_presentation_id = 9u32.wrapping_sub(back);
+        let mut wire = [0u8; MAX_WIRE_HEADER_BYTES];
+        let len = wire::encode_wire_header(&stream, &header, &mut wire).unwrap();
+        let (mut compact, mut out) = (Vec::new(), Vec::new());
+        let coded = LinkSender::default().compact(0, &wire[..len], &Beside::default(), &mut compact);
+        assert_eq!(coded, back != 1 << 31, "{back}");
+        if coded {
+            LinkReceiver::default().expand(0, &compact, &mut out).unwrap();
+            assert_eq!(out, wire[..len], "{back}");
+        }
+    }
+}
+
 /// Any bytes at all give a frame or a refusal, never a panic, and never a header the wire
 /// format would not write.
 #[test]
