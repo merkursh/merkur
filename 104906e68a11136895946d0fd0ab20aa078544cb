@@ -1,0 +1,24 @@
+Security-Review-Diff: sha256:d0dc6b001805b43f90ddbe595397da40e255734f750bc51749bf729dd59a678e
+
+Security review of the staged diff: compact upstream datagrams, and input answered by the display.
+
+Written by the author of the change from reading the staged diff; the security-review skill could
+not run in this checkout (it needs `origin/HEAD`). Not an independent review; one follows on the
+branch before the report.
+
+- `merkur-e2e`: `open_short_into` takes the first byte apart from the ciphertext so a datagram is
+  opened in place. The byte is still the associated data, the tag is still 16 bytes, and the
+  candidate counters are the same window. Which counter is tried first is now a function with a
+  test. The replay check still runs on the counter that opened the datagram.
+- `connection.rs` `open_compact_into`: plaintext is parsed only after the tag held. The parser
+  (`merkur-codec` `link_up.rs`) has bounded loops, bounds every length by what the datagram
+  holds, and refuses a reference it does not have. A refused one is dropped as if lost.
+- The short form of the acknowledgement lane carries input too. What a lane may carry is decided
+  after the open by the message kind inside the ciphertext, not by a byte outside it.
+- A run's length does not depend on what was typed, tested over random bytes; an acknowledgement's
+  says how much was lost, as a longer one always could.
+- `session/liveness.rs`: input can ask for an answer with one flag. It is honoured once for each
+  input sequence unless the run is a retransmission, so it cannot be used to amplify.
+- The browser wipes the plaintext buffers it encodes input into, as it did the whole form's.
+
+Findings: none.
