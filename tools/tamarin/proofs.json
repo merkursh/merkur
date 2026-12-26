@@ -641,8 +641,8 @@
         }
       ],
       "followed": {
-        "sha256": "01cfa8b1051722c820ba060cc59917d5a7568536d120b353019edda26f41b340",
-        "basis": "Only checked slicing and lookup in place of indexing in the sealing and opening of short datagrams; the modelled keys, nonces, associated data and replay rules are unchanged"
+        "sha256": "c1d13bdfbb041db75d2235d2a08a7b67e02aadb39d42eacb78825809eb65037a",
+        "basis": "a sent datagram's compression bookkeeping has three states instead of two, passed on when it is acknowledged; keys, counters, the replay set and references are untouched"
       }
     },
     "merkur_box_link.spthy": {

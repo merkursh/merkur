@@ -969,6 +969,7 @@ impl DisplaySim {
     }
 
     /// Schedule a key's arrival at the daemon, with no echo of its own.
+    /// An empty `peer_id` is a device this simulation has no link to.
     pub(crate) fn schedule_daemon_input(
         &mut self,
         delay_ms: f64,
@@ -2315,6 +2316,13 @@ impl DisplaySim {
         if input_at_ms.is_some_and(|at_ms| at_ms <= next_at_ms) {
             let input = self.pending_daemon_inputs.remove(0);
             self.now_ms = self.now_ms.max(input.release_at_ms);
+            if input.peer_id.is_empty() {
+                self.terminal.observe_user_input(
+                    true,
+                    TerminalState::bytes_leave_line_editor(&input.input_bytes),
+                );
+                return Some(SimWake::Pty);
+            }
             self.write_input(&input.peer_id, input.input_seq, &input.input_bytes, true);
             // A recorded session's output is scheduled on its own.
             if !input.echo_bytes.is_empty() {

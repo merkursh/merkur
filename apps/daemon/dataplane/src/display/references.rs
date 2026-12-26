@@ -13,7 +13,7 @@
 
 use crate::pty::terminal::RowCells;
 use crate::connection::SentRow;
-use crate::display::mz_peer::{MzFact, SharedPeerMz, recorded_rows};
+use crate::display::mz_peer::{MzFact, MzFold, SharedPeerMz, recorded_rows};
 #[cfg(test)]
 use crate::display::mz_peer::PeerMz;
 use merkur_codec::CellRepr;
@@ -44,10 +44,10 @@ type RecordedRows = Vec<(u16, RowCells)>;
 pub struct ReferenceIndex {
     /// What the browser's history holds at most, by generation.
     ledger: MzGenerations,
-    /// The current generation's snapshot rows, and whether it was MZ, until
+    /// The current generation's snapshot rows and its part in the epochs, until
     /// the browser acknowledges anything of the generation: it applies a
     /// generation's deltas only over its snapshot.
-    snapshot: Option<(RecordedRows, bool)>,
+    snapshot: Option<(RecordedRows, MzFold)>,
     /// The browser's count of frames it refused as unresolved, as last read.
     refusals: u32,
     mz: SharedPeerMz,
@@ -137,26 +137,26 @@ impl ReferenceIndex {
             }
         }
         self.mz.set_floor(self.ledger.floor(generation));
-        self.snapshot = Some((rows, coded));
+        self.snapshot = Some((rows, if coded { MzFold::Coded } else { MzFold::Raw }));
     }
 
-    /// The browser acknowledged datagram `seq`, which carried `rows`; `coded`
-    /// when it was an MZ frame, `declared` the epoch it declared. The first
+    /// The browser acknowledged datagram `seq`, which carried `rows`; `fold`
+    /// is its part in the epochs, `declared` the epoch it declared. The first
     /// of a generation also proves its snapshot applied.
     pub fn note_applied<'a>(
         &mut self,
         seq: u32,
         rows: impl IntoIterator<Item = &'a SentRow>,
-        coded: bool,
+        fold: MzFold,
         declared: Option<u8>,
     ) {
-        if let Some((rows, coded)) = self.snapshot.take() {
-            self.mz.push(MzFact::Applied { seq: 0, rows, coded, declared: None });
+        if let Some((rows, fold)) = self.snapshot.take() {
+            self.mz.push(MzFact::Applied { seq: 0, rows, fold, declared: None });
         }
         self.mz.push(MzFact::Applied {
             seq,
             rows: recorded_rows(rows),
-            coded,
+            fold,
             declared,
         });
     }
@@ -215,7 +215,7 @@ mod tests {
     /// Datagram `seq` carried `rows` and was acknowledged.
     fn acknowledged(index: &mut ReferenceIndex, seq: u32, rows: &[SentRow]) {
         index.note_sent(seq, rows);
-        index.note_applied(seq, rows, true, None);
+        index.note_applied(seq, rows, MzFold::Coded, None);
     }
 
     /// The history candidates a frame of `presentation_id` sees for the first
@@ -259,7 +259,7 @@ mod tests {
         let line = cells("scrolled away at once");
         index.note_sent(40, &[sent(1, &line)]);
         index.note_sent(41, &[sent(1, &cells("next line"))]);
-        index.note_applied(40, &[sent(1, &line)], true, None);
+        index.note_applied(40, &[sent(1, &line)], MzFold::Coded, None);
         assert_eq!(candidates(&index, &line, 42).first().map(|c| c.row), Some(1));
     }
 

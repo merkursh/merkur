@@ -2194,7 +2194,10 @@ impl RowCostModel {
         })
     }
 
-    /// Fill every class profile from the observed regime and row position.
+    /// Fill every class profile from the observed regime and row position. A
+    /// key this regime has not coded yet takes the nearest regime that has:
+    /// rows cost much the same once a first epoch or copy source is in use,
+    /// and nothing like the cold ratio.
     pub(crate) fn apply(
         &self,
         regime: usize,
@@ -2203,20 +2206,16 @@ impl RowCostModel {
         for (content, profile) in profiles.iter_mut().enumerate() {
             for size in 0..SIZE_CLASSES {
                 for first in [false, true] {
-                    let totals = self.regimes[regime]
-                        [(usize::from(first) * SIZE_CLASSES + size) * CONTENT_CLASSES + content];
-                    let totals = if totals.raw_bytes == 0 {
-                        self.regimes[regime][(usize::from(!first) * SIZE_CLASSES + size)
-                            * CONTENT_CLASSES
-                            + content]
-                    } else {
-                        totals
-                    };
-                    let ratio = if totals.raw_bytes == 0 {
-                        COLD_RATIO_UPPER
-                    } else {
-                        totals.ratio
-                    };
+                    let ratio = [0, 1, 2, 3]
+                        .into_iter()
+                        .flat_map(|other| [(regime ^ other, first), (regime ^ other, !first)])
+                        .map(|(regime, first)| {
+                            self.regimes[regime][(usize::from(first) * SIZE_CLASSES + size)
+                                * CONTENT_CLASSES
+                                + content]
+                        })
+                        .find(|totals| totals.raw_bytes != 0)
+                        .map_or(COLD_RATIO_UPPER, |totals| totals.ratio);
                     profile.row_price_per_byte[usize::from(first)][size] = ratio;
                 }
             }
@@ -3928,6 +3927,27 @@ mod tests {
         }
     }
 
+    /// A regime that has coded no such row takes its price from the nearest that has.
+    #[test]
+    fn a_new_regime_starts_from_the_prices_already_learned() {
+        let mut model = RowCostModel::default();
+        let content = ContentEvidence { cells: 40, visible: 40, styled: 0 };
+        let row = |bits| merkur_codec::mz::MzRowCost { row: 0, raw_bytes: 400, bits };
+        let class = content.class().index();
+        let price = |model: &RowCostModel, regime| {
+            let mut profiles = [PeerDisplayPlanningModel::default().snapshot(); CONTENT_CLASSES];
+            model.apply(regime, &mut profiles);
+            profiles[class].row_price(400, true)
+        };
+        assert_eq!(price(&model, 3), 400.0 * COLD_RATIO_UPPER);
+        model.observe(0, false, content, row(40 * 2048));
+        assert_eq!(price(&model, 3), 40.0);
+        model.observe(2, true, content, row(30 * 2048));
+        assert_eq!(price(&model, 3), 30.0);
+        model.observe(3, true, content, row(20 * 2048));
+        assert_eq!(price(&model, 3), 20.0);
+    }
+
     /// Cached row prices preserve the cumulative arithmetic in every key.
     #[test]
     fn cached_row_ratios_match_separate_position_and_regime_totals_bitwise() {
@@ -3969,9 +3989,11 @@ mod tests {
                 for position in [false, true] {
                     let prices = &profile.row_price_per_byte[usize::from(position)];
                     for (size, actual) in prices.iter().enumerate() {
-                        let totals = population
-                            .get(&(regime, position, class, size))
-                            .or_else(|| population.get(&(regime, !position, class, size)));
+                        let totals = (0..4).find_map(|other| {
+                            let held =
+                                |position| population.get(&(regime ^ other, position, class, size));
+                            held(position).or_else(|| held(!position))
+                        });
                         let expected = totals.map_or(COLD_RATIO_UPPER, |&(bits, raw)| {
                             bits as f64 / (2048.0 * raw as f64)
                         });

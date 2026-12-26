@@ -821,32 +821,6 @@ fn compression_policy_for_test(
 }
 
 #[test]
-fn batch_compression_preserves_attempted_rejection() {
-    assert_eq!(
-        BatchCompression::from_outcome(&DisplayCompressionOutcome::NOTHING),
-        BatchCompression::NotAttempted,
-    );
-    assert_eq!(
-        BatchCompression::from_outcome(&DisplayCompressionOutcome {
-            used: false,
-            attempted: true,
-            history: false,
-            declared: None,
-        }),
-        BatchCompression::AttemptedRejected,
-    );
-    assert_eq!(
-        BatchCompression::from_outcome(&DisplayCompressionOutcome {
-            used: true,
-            attempted: true,
-            history: false,
-            declared: None,
-        }),
-        BatchCompression::Compressed,
-    );
-}
-
-#[test]
 fn display_utility_orders_cursor_prompt_and_bottom_before_ordinary_rows() {
     let mut rows = vec![
         DisplayRowRequest::literal(9, false),
@@ -2186,7 +2160,7 @@ fn prepared_with_utility_for_test(
         precomputed_fec_repair: None,
         physical_plan: PreparedPhysicalDatagramPlan::default(),
         history_copies: false,
-        mz_coded: false,
+        mz_fold: MzFold::Apart,
         mz_declared: None,
     }
 }
@@ -2262,7 +2236,7 @@ pub(super) fn valid_header_only_prepared_with_presentation_for_test(
         precomputed_fec_repair: None,
         physical_plan: PreparedPhysicalDatagramPlan::default(),
         history_copies: false,
-        mz_coded: false,
+        mz_fold: MzFold::Apart,
         mz_declared: None,
     }
 }
@@ -4474,7 +4448,7 @@ fn pack_heterogeneous_order(compressible_prefix: bool) -> (usize, usize, Vec<(u1
     scratch.planner.sender_service_us_for_test = Some(20.0);
     let mut frames = BufferPool::new(DISPLAY_FRAME_POOL_DEPTH);
     let mut mz = crate::display::mz_peer::MzPeerState::default();
-    let mut context = MzContext { state: &mut mz, presentation_id: 1, snapshot: false };
+    let mut context = MzContext { state: &mut mz, presentation_id: 1, snapshot: false, inputs: 0, apart: false };
     pack_captured_rows(
         &rows,
         terminal.current_display_header(merkur_codec::FrameKind::Delta),
@@ -5453,7 +5427,7 @@ fn fence_horizon_tracks_only_datagram_sends() {
         precomputed_fec_repair: None,
         physical_plan: PreparedPhysicalDatagramPlan::default(),
         history_copies: false,
-        mz_coded: false,
+        mz_fold: MzFold::Apart,
         mz_declared: None,
     };
     record_sent_datagram(
@@ -6402,6 +6376,7 @@ fn production_scroll_literal_benchmark() {
                             start_seq: peer.next_datagram_seq,
                             presentation_continues: false,
                             causal_input_advanced: false,
+                            user_inputs: 0,
                             input_seq: 1,
                             header_signal: state.terminal.current_display_header_signal(),
                             header_changed: true,
@@ -6598,6 +6573,7 @@ fn display_partition_domain_diagnostic() {
                         start_seq: peer.next_datagram_seq,
                         presentation_continues: false,
                         causal_input_advanced: false,
+                        user_inputs: 0,
                         input_seq: 1,
                         header_signal: terminal.current_display_header_signal(),
                         header_changed: true,
@@ -9410,6 +9386,7 @@ fn production_display_pipeline_benchmark() {
         start_seq: 1,
         presentation_continues: false,
         causal_input_advanced: false,
+        user_inputs: 0,
         input_seq: 1,
         header_signal: 0,
         header_changed: false,
@@ -10634,6 +10611,7 @@ fn interactive_request_for_test(
         start_seq: peer.next_datagram_seq,
         presentation_continues: false,
         causal_input_advanced: false,
+        user_inputs: 0,
         input_seq: 1,
         header_signal: 0,
         header_changed: false,
@@ -11770,6 +11748,7 @@ fn prepare_allocation_case<const SWITCH_TO_RAW: bool>(
             start_seq: 1,
             presentation_continues: false,
             causal_input_advanced: false,
+            user_inputs: 0,
             input_seq: 1,
             header_signal: 0,
             header_changed: false,
@@ -12006,6 +11985,7 @@ fn maximum_prepare_job_comparison(arms: &[PackingExperiment]) {
                                 start_seq: peer.next_datagram_seq,
                                 presentation_continues: false,
                                 causal_input_advanced: false,
+                                user_inputs: 0,
                                 input_seq: 1,
                                 header_signal: terminal.current_display_header_signal(),
                                 header_changed: false,
@@ -13387,6 +13367,7 @@ fn display_prepare_handoff_allocates_only_the_frames() {
                 start_seq: peer.next_datagram_seq,
                 presentation_continues: false,
                 causal_input_advanced: false,
+                user_inputs: 0,
                 input_seq: 1,
                 header_signal,
                 header_changed: header_signal != peer.last_admitted_critical_header_signal,
@@ -14168,6 +14149,8 @@ fn inline_workspace_compare_plan(
                         state: &mut mz,
                         presentation_id: 1,
                         snapshot: false,
+                        inputs: 0,
+                        apart: false,
                     }),
                 );
                 let tally = test_allocations::end_thread();

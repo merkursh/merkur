@@ -36,7 +36,7 @@ use crate::connection::{SimDatagramMetadata, SimDatagramRole};
 use crate::display::clock::FlushClock;
 use crate::display::compressor::{Compressor, MzContext};
 use crate::connection::SentMz;
-use crate::display::mz_peer::{MzPeerState, SharedPeerMz};
+use crate::display::mz_peer::{MzFold, MzPeerState, SharedPeerMz};
 
 use crate::DISPLAY_DIAGNOSTIC_LARGE_FRAME_BYTES;
 use crate::display::credit::{DemandStamp, DisplayAdmission, PreparedDemand};
@@ -129,8 +129,8 @@ pub(crate) struct PreparedDisplayDatagram {
     /// An MZ frame that copied from history. Its loss retires the peer's
     /// sources.
     history_copies: bool,
-    /// An MZ frame, whose trace the peer folds once it is acknowledged.
-    mz_coded: bool,
+    /// The frame's part in the peer's session epochs once it is acknowledged.
+    mz_fold: MzFold,
     /// The session epoch the frame's payload declares.
     mz_declared: Option<u8>,
 }
@@ -363,6 +363,8 @@ struct DisplayPrepareRequest {
     /// row-bearing frame actually admitted to a carrier. Only a one-row cursor
     /// delta causally answering new input may bypass presentation hold.
     causal_input_advanced: bool,
+    /// The inputs the program had been written ([`TerminalState::user_inputs`]).
+    user_inputs: u32,
     input_seq: u32,
     header_signal: u128,
     header_changed: bool,
@@ -1331,8 +1333,8 @@ fn prepare_captured_frame(
         mut frame,
         raw_bytes,
         header_reserve,
-        compression,
         history_copies,
+        fold,
         declared,
         trace: _,
     } = payload;
@@ -1373,7 +1375,7 @@ fn prepare_captured_frame(
         precomputed_fec_repair: None,
         physical_plan: PreparedPhysicalDatagramPlan::default(),
         history_copies,
-        mz_coded: compression == BatchCompression::Compressed,
+        mz_fold: fold,
         mz_declared: declared,
     }
 }
@@ -1400,27 +1402,15 @@ struct BatchPayload {
     frame: Vec<u8>,
     raw_bytes: usize,
     header_reserve: usize,
-    compression: BatchCompression,
     /// See [`PreparedDisplayDatagram::history_copies`].
     history_copies: bool,
+    /// See [`PreparedDisplayDatagram::mz_fold`].
+    fold: MzFold,
     /// See [`PreparedDisplayDatagram::mz_declared`].
     declared: Option<u8>,
-    /// The symbols the MZ payload coded, from the peer's pool; empty for a raw
-    /// frame.
+    /// The symbols the MZ payload coded, from the peer's pool; empty for a
+    /// frame that folds none.
     trace: Vec<u32>,
-}
-
-/// What the batch-sizing pass already learned about this payload.
-///
-/// `AttemptedRejected` is materially different from `NotAttempted`: the former
-/// means MZ already ran and the post-attempt packet plan selected raw. The
-/// subsequent prepare pass cannot make that identical frame more compressible,
-/// so retrying only repeats the most expensive part of preparation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum BatchCompression {
-    NotAttempted,
-    AttemptedRejected,
-    Compressed,
 }
 
 impl BatchPayload {
@@ -1433,8 +1423,8 @@ impl BatchPayload {
             raw_bytes: planned_wire_len(frame.len(), header_reserve),
             frame,
             header_reserve,
-            compression: BatchCompression::NotAttempted,
             history_copies: false,
+            fold: MzFold::Apart,
             declared: None,
             trace: Vec::new(),
         }
@@ -1444,19 +1434,6 @@ impl BatchPayload {
     #[inline]
     fn planned_wire_len(&self) -> usize {
         planned_wire_len(self.frame.len(), self.header_reserve)
-    }
-}
-
-impl BatchCompression {
-    #[inline]
-    fn from_outcome(outcome: &DisplayCompressionOutcome) -> Self {
-        if outcome.used {
-            Self::Compressed
-        } else if outcome.attempted {
-            Self::AttemptedRejected
-        } else {
-            Self::NotAttempted
-        }
     }
 }
 
@@ -1661,8 +1638,13 @@ fn emit_fitted_batches(
         {
             trainer.add_trace(compressor.trace());
         }
+        let fold = match (mz.as_deref().is_none_or(|peer| peer.apart), outcome.used) {
+            (true, _) => MzFold::Apart,
+            (false, false) => MzFold::Raw,
+            (false, true) => MzFold::Coded,
+        };
         let trace = match mz.as_deref_mut() {
-            Some(peer) if outcome.used => {
+            Some(peer) if fold == MzFold::Coded => {
                 let mut trace = peer.state.take_trace_buffer(compressor.trace().len());
                 trace.extend_from_slice(compressor.trace());
                 trace
@@ -1673,8 +1655,8 @@ fn emit_fitted_batches(
             frame: choose_compressed_frame(frame, compressed, outcome.used, frames),
             raw_bytes,
             header_reserve,
-            compression: BatchCompression::from_outcome(&outcome),
             history_copies: outcome.used && outcome.history,
+            fold,
             declared: outcome.declared.filter(|_| outcome.used),
             trace,
         };
@@ -1964,7 +1946,13 @@ fn pack_captured_rows<const ROW_STORAGE: usize>(
     let mut local_profiles = policy.planning_profiles;
     let declaration_bytes = if let Some(peer) = mz.as_deref_mut() {
         peer.state.row_profiles(&mut local_profiles);
-        if peer.snapshot {
+        peer.apart = !peer.snapshot
+            && peer.state.may_echo(
+                peer.inputs,
+                header.cursor_row,
+                rows.iter().map(|row| row.sent.row),
+            );
+        if peer.snapshot || peer.apart {
             0
         } else {
             peer.state
@@ -2178,13 +2166,8 @@ fn pack_whole_span_candidate(
                 frame,
                 raw_bytes,
                 header_reserve,
-                compression: if used {
-                    BatchCompression::Compressed
-                } else {
-                    BatchCompression::AttemptedRejected
-                },
-
                 history_copies: false,
+                fold: MzFold::Apart,
                 declared: None,
                 trace: Vec::new(),
             },
@@ -2219,6 +2202,7 @@ fn prepare_display_off_loop(
         start_seq,
         presentation_continues,
         causal_input_advanced,
+        user_inputs,
         input_seq,
         header_signal,
         header_changed,
@@ -2242,7 +2226,13 @@ fn prepare_display_off_loop(
     let mut compression = compression;
     compression.planning_context.successor_waiting = mz.successor_waiting();
     let mut mz_state = mz.lock();
-    let mut mz_context = MzContext { state: &mut mz_state, presentation_id, snapshot: false };
+    let mut mz_context = MzContext {
+        state: &mut mz_state,
+        presentation_id,
+        snapshot: false,
+        inputs: user_inputs,
+        apart: false,
+    };
     let pack_span = merkur_trace::span!("display.pack");
     pack_captured_rows(
         rows,
@@ -2362,6 +2352,7 @@ fn cancelled_display_prepare(request: DisplayPrepareRequest) -> DisplayPrepareCo
         start_seq,
         presentation_continues: _,
         causal_input_advanced: _,
+        user_inputs: _,
         input_seq: _,
         header_signal: _,
         header_changed: _,
@@ -2482,7 +2473,13 @@ fn prepare_snapshot_off_loop(
         peer.context.successor_waiting = mz.successor_waiting();
         let mut mz_state = mz.lock();
         peer.mz_trust = mz_state.trust();
-        let mut mz_context = MzContext { state: &mut mz_state, presentation_id: 0, snapshot: true };
+        let mut mz_context = MzContext {
+            state: &mut mz_state,
+            presentation_id: 0,
+            snapshot: true,
+            inputs: 0,
+            apart: false,
+        };
         for raw in &raw_chunks {
             let predicted =
                 predict_snapshot_chunk(raw, &snapshot_grid, cols, mz_context.state, peer.profile);
@@ -4021,6 +4018,8 @@ fn build_captured_datagram_batches<const ROW_STORAGE: usize>(
         state: &mut mz_state,
         presentation_id,
         snapshot: false,
+        inputs: terminal.user_inputs(),
+        apart: false,
     };
     pack_captured_rows(
         captured_rows,
@@ -5678,6 +5677,7 @@ pub(crate) fn send_peer_datagram_delta_with_worker<const ROW_STORAGE: usize>(
             start_seq: peer.next_datagram_seq,
             presentation_continues,
             causal_input_advanced,
+            user_inputs: terminal.user_inputs(),
             input_seq,
             header_signal,
             header_changed,
@@ -6730,8 +6730,8 @@ fn prepare_display_datagram(
         mut frame,
         raw_bytes,
         header_reserve,
-        compression,
         history_copies,
+        fold,
         declared,
         trace: _,
     } = payload;
@@ -6810,7 +6810,7 @@ fn prepare_display_datagram(
         precomputed_fec_repair: None,
         physical_plan: PreparedPhysicalDatagramPlan::default(),
         history_copies,
-        mz_coded: compression == BatchCompression::Compressed,
+        mz_fold: fold,
         mz_declared: declared,
     }
 }
@@ -7619,7 +7619,7 @@ fn record_display_datagram_snapshot(
             rows,
             sent_via,
             mz: SentMz {
-                coded: datagram.mz_coded,
+                fold: datagram.mz_fold,
                 declared: datagram.mz_declared,
             },
             reliable: false,

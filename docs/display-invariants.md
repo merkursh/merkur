@@ -577,10 +577,20 @@ so nothing of the model crosses the wire:
 - **A declaration rides the payload.** A payload opens with its prior byte: the epoch it was
   coded against in the low seven bits, zero for the static model, and a high bit that says a
   declaration follows (the new epoch's id, its base, and its datagrams as a first sequence and a
-  64-bit map). Every MZ frame carries the outstanding declaration until a datagram carrying it is
-  acknowledged; the daemon codes against an epoch only after that acknowledgement, which proves
+  64-bit map). Every MZ frame that may (next rule) carries the outstanding declaration until a
+  datagram carrying it is acknowledged; the daemon codes against an epoch only after that acknowledgement, which proves
   the browser received it. A declaration a copy's reach old is abandoned (prevents the daemon
   waiting on one whose traces the browser may have dropped).
+- **A declaration does not follow what is typed.** Its bytes show in a datagram's length, so when
+  one starts, what carries it and when it ends are decided without the text. The first flush after
+  an input may answer a typed character, and so may each later one that changed only the cursor's
+  row, or that row and the one above it, until a wider one comes (`MzPeerState::may_echo`). Its
+  frames neither count towards a declaration, are folded, nor carry one. The inputs are the
+  terminal's, whichever device sent them. Not covered is what the same key draws in or after a wide
+  flush that is not the first since it, as when that one was lost or held other output. Every other
+  frame of rows counts once acknowledged, raw or MZ, and the MZ ones among them are folded. A frame
+  small enough to go as the link's symbols carries none either (prevents a typed space moving a
+  declaration onto another datagram, where its bytes turned a short row from MZ to raw).
 - **A receiver refuses what it cannot build.** The browser accepts a declaration only when it
   holds the base epoch and every declared trace, and refuses its frame otherwise, so the daemon
   never takes an epoch the browser cannot hold for held. It builds a declared epoch once a
@@ -666,8 +676,10 @@ collected during that pass. No separate encode runs to scout a missing key.
 A peer keeps row totals by acknowledged-history and usable-session availability, raw row size,
 content class and first/continuation position. Exact raw length and the captured counts of
 cells, visible cells and styled cells refine those populations. A missing exact key reads its
-population estimate; an empty position uses the observed sibling position. When neither has
-observations, the row prior is 0.5. The model stores real observations only. History availability
+population estimate; an empty position uses the observed sibling position, and an availability
+with neither uses the nearest that has one (prevents the first acknowledged row, or the first
+epoch, resetting every price and a repaint being cut for sizes it does not have). Without any
+observation the row prior is 0.5. The model stores real observations only. History availability
 does not prove that a particular row has a matching source, and a continuation's adaptive and
 copy state still depends on the entries before it: these are conditional estimates. The exact-key
 map grows as new keys are observed. Each exact content/length key holds a fixed eight-slot

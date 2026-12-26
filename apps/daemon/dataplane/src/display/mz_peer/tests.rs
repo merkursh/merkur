@@ -136,7 +136,7 @@ fn applied(seq: u32, row: u16, cells: &RowCells) -> MzFact {
     MzFact::Applied {
         seq,
         rows: vec![(row, RowCells::clone(cells))],
-        coded: false,
+        fold: MzFold::Apart,
         declared: None,
     }
 }
@@ -828,4 +828,42 @@ fn failed_forms_and_last_content_owners_return_whole_arcs() {
     drop(valid);
     let form = take_source_form();
     assert_eq!(Arc::as_ptr(&form), address);
+}
+
+/// A state over `frames`, acknowledged datagrams that count, each with a trace.
+fn counted(frames: impl IntoIterator<Item = (u32, MzFold)>) -> MzPeerState {
+    let mut state = MzPeerState::default();
+    for (seq, fold) in frames {
+        state.keep_trace(seq, &[0; 8]);
+        state.apply(MzFact::Applied { seq, rows: Vec::new(), fold, declared: None });
+    }
+    state
+}
+
+#[test]
+fn a_declaration_starts_at_the_same_frame_whatever_form_its_frames_took() {
+    let last = EPOCH_FOLD_DATAGRAMS as u32;
+    let form = |raw: bool| if raw { MzFold::Raw } else { MzFold::Coded };
+    for every in [2, 3, 5] {
+        let mut short = counted((1..last).map(|seq| (seq, form(seq % every == 0))));
+        assert!(short.declaration(last + 1).is_none());
+        let mut due = counted((1..=last).map(|seq| (seq, form(seq % every == 0))));
+        let declaration = due.declaration(last + 1).expect("due");
+        let coded = (1..=last).filter(|seq| seq % every != 0).count() as u32;
+        assert_eq!(declaration.datagrams.count_ones(), coded);
+    }
+    let mut echoes = counted((1..=2 * last).map(|seq| (seq, MzFold::Apart)));
+    assert!(echoes.declaration(2 * last + 1).is_none());
+}
+
+#[test]
+fn an_echo_is_what_an_input_may_have_drawn_and_a_monitors_row_is_not() {
+    let mut state = MzPeerState::default();
+    assert!(!state.may_echo(0, 5, [5].into_iter()), "no input yet");
+    assert!(state.may_echo(1, 5, [5].into_iter()));
+    assert!(state.may_echo(1, 5, [4, 5].into_iter()), "it wrapped");
+    assert!(state.may_echo(1, 5, [3, 5].into_iter()), "an editor's ruler");
+    assert!(!state.may_echo(1, 5, [3, 5].into_iter()));
+    assert!(!state.may_echo(1, 5, [5].into_iter()), "the input was answered");
+    assert!(state.may_echo(2, 5, [5].into_iter()));
 }

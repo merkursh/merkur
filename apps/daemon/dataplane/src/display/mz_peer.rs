@@ -24,12 +24,12 @@ use std::sync::{Arc, Mutex};
 /// A fact the owner loop learned about what the browser holds.
 pub(crate) enum MzFact {
     /// The browser applied datagram `seq` of the current generation (0: its
-    /// snapshot), which carried `rows`; `coded` when it was MZ, `declared`
-    /// the epoch it declared.
+    /// snapshot), which carried `rows`; `fold` its part in the epochs,
+    /// `declared` the epoch it declared.
     Applied {
         seq: u32,
         rows: Vec<(u16, RowCells)>,
-        coded: bool,
+        fold: MzFold,
         declared: Option<u8>,
     },
     /// Display generation `generation` began. The current one's rows become
@@ -47,6 +47,29 @@ pub(crate) enum MzFact {
     Cleared,
     /// What the next datagram's small rows are coded against.
     Cells(merkur_codec::link::HeldCells),
+}
+
+/// The part a frame takes in the session's epochs.
+///
+/// When a declaration starts, which frames carry it and when it ends all show in datagram
+/// lengths, so none of the three may follow a typed key's echo. A frame of a flush that may
+/// be one ([`MzPeerState::may_echo`]) is therefore [`Self::Apart`], and every
+/// other one counts towards the next declaration whether its rows went raw or as MZ.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum MzFold {
+    /// Neither counted, folded nor made to carry a declaration.
+    #[default]
+    Apart,
+    /// Counted: its rows went raw, so it left no trace.
+    Raw,
+    /// Counted, and its trace is folded.
+    Coded,
+}
+
+/// Whether one typed character could have changed `rows`, all a flush changed: the cursor's row,
+/// and the row above when the character wrapped.
+fn one_character_reaches(cursor_row: u16, mut rows: impl Iterator<Item = u16>) -> bool {
+    rows.all(|row| row == cursor_row || row.checked_add(1) == Some(cursor_row))
 }
 
 /// A peer's shared MZ state.
@@ -265,23 +288,27 @@ pub(crate) struct MzPeerState {
     /// The newest epoch declared.
     declared: u8,
     /// A declared epoch whose declaration the browser has not yet
-    /// acknowledged, and the presentation that first carried it: every MZ
-    /// frame carries it until one is acknowledged, or until it is a copy's
+    /// acknowledged, and the presentation that first carried it: every frame
+    /// that may carries it until one is acknowledged, or until it is a copy's
     /// reach old, when the traces it names may be gone from the browser and
     /// it is abandoned.
     declaring: Option<(MzEpochDeclaration, u32)>,
-    /// Acknowledged MZ datagrams of the current generation not yet folded,
-    /// oldest first.
-    unfolded: VecDeque<u32>,
+    /// Acknowledged datagrams of the current generation that count towards
+    /// the next declaration ([`MzFold`]), oldest first, and whether each left
+    /// a trace to fold.
+    unfolded: VecDeque<(u32, bool)>,
+    /// The terminal's inputs as of the last flush wider than one character
+    /// reaches ([`Self::may_echo`]).
+    answered_inputs: u32,
     trace_spare: MzTracePool,
     /// Advances whenever the browser refused or discarded what frames were
     /// coded against, so a frame prepared before it can be told apart.
     trust: u32,
 }
 
-/// Datagrams whose traces one declaration folds: once this many acknowledged
-/// MZ frames wait, the next epoch is declared. One declaration's bitmap holds
-/// at most `MZ_EPOCH_DATAGRAMS`.
+/// Datagrams one declaration waits for: once this many acknowledged frames
+/// count, the next epoch is declared, folding the traces among them. One
+/// declaration's bitmap spans `MZ_EPOCH_DATAGRAMS`.
 const EPOCH_FOLD_DATAGRAMS: usize = 32;
 /// Sources one item pair lists at most; the newest are kept.
 const PAIR_SOURCES: usize = 4;
@@ -364,7 +391,7 @@ impl MzPeerState {
     fn apply(&mut self, fact: MzFact) {
         match fact {
             MzFact::Cells(cells) => self.cells = cells,
-            MzFact::Applied { seq, rows, coded, declared } => {
+            MzFact::Applied { seq, rows, fold, declared } => {
                 let generation = self.generation;
                 for (row, cells) in rows {
                     self.add_source((generation, seq, row), &cells);
@@ -372,8 +399,9 @@ impl MzPeerState {
                 if self.newest.is_none_or(|newest| older(newest, seq)) {
                     self.newest = Some(seq);
                 }
-                if coded && self.session.holds_trace(seq) {
-                    self.unfolded.push_back(seq);
+                if fold != MzFold::Apart {
+                    let traced = fold == MzFold::Coded && self.session.holds_trace(seq);
+                    self.unfolded.push_back((seq, traced));
                 }
                 if let Some(id) = declared
                     && self.declaring.is_some_and(|(declaring, _)| declaring.id == id)
@@ -543,19 +571,22 @@ impl MzPeerState {
         // A declaration names only datagrams within its reach of the frame
         // carrying it, whose traces the browser still holds.
         let reach = presentation_id.wrapping_sub(MZ_DECLARATION_REACH);
-        while self.unfolded.front().is_some_and(|&seq| older(seq, reach)) {
+        while self.unfolded.front().is_some_and(|&(seq, _)| older(seq, reach)) {
             self.unfolded.pop_front();
         }
         if self.declaring.is_none() && self.unfolded.len() >= EPOCH_FOLD_DATAGRAMS {
-            let first = *self.unfolded.front()?;
+            let (first, _) = *self.unfolded.front()?;
             let mut datagrams = 0u64;
-            while let Some(&seq) = self.unfolded.front() {
+            while let Some(&(seq, traced)) = self.unfolded.front() {
                 let bit = seq.wrapping_sub(first);
                 if bit >= MZ_EPOCH_DATAGRAMS {
                     break;
                 }
-                datagrams |= 1 << bit;
+                datagrams |= u64::from(traced) << bit;
                 self.unfolded.pop_front();
+            }
+            if datagrams == 0 {
+                return None;
             }
             let declaration = MzEpochDeclaration {
                 id: next_epoch_id(self.declared),
@@ -571,6 +602,24 @@ impl MzPeerState {
             }
         }
         self.declaring.map(|(declaration, _)| declaration)
+    }
+
+    /// Whether a flush of `rows` may answer a typed character, once the
+    /// program has been written `inputs` inputs: the first flush after an
+    /// input, and any later one that stays where one character reaches until a
+    /// wider one comes. The inputs are the terminal's, not the peer's: a device
+    /// watching another type shows the same screen. What a program redraws by
+    /// itself, as a monitor does, follows no input.
+    pub(crate) fn may_echo(
+        &mut self,
+        inputs: u32,
+        cursor_row: u16,
+        rows: impl Iterator<Item = u16>,
+    ) -> bool {
+        if one_character_reaches(cursor_row, rows) {
+            return inputs != self.answered_inputs;
+        }
+        std::mem::replace(&mut self.answered_inputs, inputs) != inputs
     }
 
     /// Datagram `seq` went out with `trace`, the symbols its MZ frame coded.

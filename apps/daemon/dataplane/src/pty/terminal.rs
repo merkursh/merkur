@@ -772,6 +772,8 @@ pub struct TerminalState {
     /// frames. Pending transport work captures this value so a newer parsed
     /// mutation can discard only plaintext frames that have not been offered.
     display_revision: u64,
+    /// Inputs written to the program, whichever device sent them.
+    user_inputs: u32,
     /// Positive only when the latest PTY application completed an explicit ESU.
     completed_sync_update_epoch: u64,
     prediction_safe: bool,
@@ -1035,6 +1037,7 @@ impl TerminalState {
             dirty_rows: DirtyRows::all(usize::from(normalized_rows)),
             display_metadata_dirty: false,
             display_revision: 1,
+            user_inputs: 0,
             completed_sync_update_epoch: 0,
             prediction_safe: false,
             last_cursor_line: None,
@@ -1438,6 +1441,7 @@ impl TerminalState {
     /// a judgement of the bytes the record encoded to: an application's
     /// keyboard mode decides those bytes, and must not move this boundary.
     pub fn observe_user_input(&mut self, modelled: bool, leaves_line_editor: bool) -> bool {
+        self.user_inputs = self.user_inputs.wrapping_add(1);
         if modelled {
             return false;
         }
@@ -1454,6 +1458,12 @@ impl TerminalState {
             self.clear_editor_anchor();
         }
         self.set_prediction_safe(false)
+    }
+
+    /// How many inputs the program has been written, from every device.
+    #[inline]
+    pub(crate) fn user_inputs(&self) -> u32 {
+        self.user_inputs
     }
 
     /// Whether one input byte could submit the line or leave the line editor,

@@ -60,6 +60,8 @@ pub(super) struct Session {
     /// PTY output and typed keys, in milliseconds.
     pub(super) output: Vec<(f64, Vec<u8>)>,
     pub(super) keys: Vec<(f64, Vec<u8>)>,
+    /// Another device types the keys, and this one watches.
+    pub(super) watched: bool,
 }
 
 fn records(path: &std::path::Path, magic: &[u8]) -> (u16, u16, Vec<(f64, Vec<u8>)>) {
@@ -107,6 +109,7 @@ pub(super) fn sessions() -> Vec<Session> {
                 rows,
                 output,
                 keys,
+                watched: false,
             }
         })
         .collect()
@@ -493,7 +496,8 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
         beat_ms += TICK_MS;
     }
     for (index, (at_ms, bytes)) in session.keys.iter().enumerate() {
-        sim.schedule_daemon_input(*at_ms, &peer, index as u32 + 1, bytes.clone());
+        let typist = if session.watched { "" } else { &peer };
+        sim.schedule_daemon_input(*at_ms, typist, index as u32 + 1, bytes.clone());
     }
     let period_ms = link.refresh_hz.map(|hz| 1_000.0 / hz);
     let mut browser = period_ms.map(|period_ms| {
@@ -1120,8 +1124,30 @@ fn typed_line(text: &[u8], cols: u16, gaps_ms: [f64; 2], echo_ms: f64) -> Sessio
         rows: 40,
         keys,
         output,
+        watched: false,
     }
 }
+
+/// As [`typed_line`], in an editor that writes the column on its last row after each key.
+fn typed_line_under_a_ruler(text: &[u8], cols: u16, gaps_ms: [f64; 2], echo_ms: f64) -> Session {
+    let mut session = typed_line(text, cols, gaps_ms, echo_ms);
+    for (index, (_, echo)) in session.output.iter_mut().skip(1).enumerate() {
+        echo.extend_from_slice(format!("\x1b7\x1b[40;20H1,{:<6}\x1b8", index + 1).as_bytes());
+    }
+    session
+}
+
+/// Updates of a program, 20 ms apart, between the prompt and the first key.
+fn build_output(updates: usize) -> impl Iterator<Item = (f64, Vec<u8>)> {
+    (0..updates).map(|step| {
+        let row = 10 + step % 20;
+        let text = format!("\x1b7\x1b[{row};1Hunit {step} built\x1b[35;1Hstep {step}\x1b8");
+        (150.0 + 20.0 * step as f64, text.into_bytes())
+    })
+}
+
+/// How far a whole compressed row's length may move with its text.
+const ROW_SLACK: usize = 5;
 
 /// The datagrams of a typed line leave at the same instants, and as many, whether a key was a
 /// letter or a space, at any speed, on any link and at the edge of the screen. They are as long,
@@ -1130,7 +1156,6 @@ fn typed_line(text: &[u8], cols: u16, gaps_ms: [f64; 2], echo_ms: f64) -> Sessio
 /// space can join the blanks beside it, by up to `ROW_SLACK` bytes.
 #[tokio::test(flavor = "current_thread")]
 async fn a_typed_space_sends_what_a_letter_sends() {
-    const ROW_SLACK: usize = 5;
     let letters = b"thequickbrownfxjmpsvlazydg";
     let with = |places: &[usize], key: u8| {
         let mut text = letters.to_vec();
@@ -1223,6 +1248,87 @@ async fn a_typed_space_sends_what_a_letter_sends() {
     );
 }
 
+/// The same holds on long lines whose keys outrun their acknowledgements, also where a program's
+/// output has just made a declaration due: when it starts, what carries it and when it ends do not
+/// follow the text. Nor on a device that watches another one type, nor in an editor.
+#[tokio::test(flavor = "current_thread")]
+async fn a_long_typed_line_sends_what_letters_send() {
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let mut below = |bound: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 20) as usize % bound
+    };
+    let mut most = 0;
+    let mut differ = Vec::new();
+    for keys in [60, 100] {
+        for index in 0..30 {
+            let mut text: Vec<u8> = (0..keys).map(|_| b'a' + below(26) as u8).collect();
+            let place = below(keys);
+            let typed = [
+                b' ',
+                b"etaoins"[below(7)],
+                b"rhldcum"[below(7)],
+                b"qxz7jkv"[below(7)],
+            ];
+            let rhythms = [(37.0, 35.0), (120.0, 160.0)];
+            let arms = [(false, false), (true, false), (false, true), (true, true)];
+            for ((one_way_ms, gap_ms), (watched, ruler)) in rhythms
+                .into_iter()
+                .flat_map(|rhythm| arms.map(|arm| (rhythm, arm)))
+            {
+                let link = Link {
+                    one_way_ms,
+                    loss_pct: 0,
+                    seed: 11,
+                    damage_every_ms: None,
+                    refresh_hz: None,
+                };
+                let mut lines = Vec::new();
+                for key in typed {
+                    text[place] = key;
+                    let type_line = if ruler {
+                        typed_line_under_a_ruler
+                    } else {
+                        typed_line
+                    };
+                    let mut session = type_line(&text, 40, [gap_ms; 2], 1.0);
+                    session.watched = watched;
+                    if index % 2 == 1 {
+                        session.output.splice(1..1, build_output(40));
+                    }
+                    let line = replay(&session, &link).await;
+                    assert_eq!(line.diverged_rows, 0);
+                    lines.push(line.sent);
+                }
+                let space = &lines[0];
+                let same_instants = lines.iter().all(|line| {
+                    line.len() == space.len() && line.iter().zip(space).all(|(a, b)| a.0 == b.0)
+                });
+                let apart = lines
+                    .iter()
+                    .flat_map(|line| line.iter().zip(space).map(|(a, b)| a.1.abs_diff(b.1)))
+                    .max()
+                    .unwrap();
+                most = most.max(apart);
+                if !same_instants || apart > ROW_SLACK {
+                    differ.push(format!(
+                        "{keys} keys, {one_way_ms} ms one way, a key every {gap_ms} ms, a space at {place}, watched {watched}, ruler {ruler}: same instants {same_instants}, {apart} bytes apart"
+                    ));
+                }
+            }
+        }
+    }
+    println!("most {most}");
+    assert!(
+        differ.is_empty(),
+        "most {most}, {} lines differ\n{}",
+        differ.len(),
+        differ.join("\n")
+    );
+}
+
 /// What the length of a typed echo's datagram says about the character: one line per printable
 /// character, echoed after the same words were typed.
 #[tokio::test(flavor = "current_thread")]
@@ -1258,6 +1364,7 @@ async fn small_updates_lengths() {
                 rows: 40,
                 keys: Vec::new(),
                 output,
+                watched: false,
             };
             let mut sim =
                 crate::display::send::with_pinned_sender_service(20.0, || DisplaySim::new(120, 40));

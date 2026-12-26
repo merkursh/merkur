@@ -569,9 +569,8 @@ const _: () = assert!(size_of::<SentRow>() == 32);
 /// A sent datagram's MZ facts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SentMz {
-    /// The frame was MZ: once acknowledged, its trace folds into the peer's
-    /// next session epoch.
-    pub coded: bool,
+    /// The frame's part in the peer's session epochs once it is acknowledged.
+    pub(crate) fold: crate::display::mz_peer::MzFold,
     /// The session epoch its payload declared.
     pub declared: Option<u8>,
 }
@@ -5439,7 +5438,12 @@ mod tests {
             let mut cache = PerPeerDisplayCache::new();
             cache.resize(4, 2);
             cache.references.note_sent(1, [&source]);
-            cache.references.note_applied(1, [&source], true, None);
+            cache.references.note_applied(
+                1,
+                [&source],
+                crate::display::mz_peer::MzFold::Coded,
+                None,
+            );
             cache.references.note_referencing(2);
             cache.insert_sent_datagram(2, sent(1.0));
             assert_eq!(cache.references.len(), 1);

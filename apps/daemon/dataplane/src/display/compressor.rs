@@ -100,6 +100,11 @@ pub(crate) struct MzContext<'a> {
     pub(crate) presentation_id: u32,
     /// A chunk of the snapshot that opens the next generation.
     pub(crate) snapshot: bool,
+    /// [`crate::pty::terminal::TerminalState::user_inputs`] as the flush was captured.
+    pub(crate) inputs: u32,
+    /// The flush this frame belongs to may be a typed character's echo
+    /// ([`MzPeerState::may_echo`]); set as the flush is packed.
+    pub(crate) apart: bool,
 }
 
 impl Compressor {
@@ -264,7 +269,12 @@ impl Compressor {
                 metadata.encode(&mut self.mz, rows, row_count, &history, session, None, out)?
             }
             Some(peer) => {
-                let declaration = peer.state.declaration(peer.presentation_id);
+                // Its bytes must not decide between the two forms a small frame has.
+                let declaration = if !peer.apart && raw_bits.is_none() {
+                    peer.state.declaration(peer.presentation_id)
+                } else {
+                    None
+                };
                 let history = peer.state.history(peer.presentation_id);
                 let session = peer.state.session();
                 metadata.encode(
