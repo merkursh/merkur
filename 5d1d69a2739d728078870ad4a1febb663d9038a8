@@ -1,0 +1,20 @@
+Security-Review-Diff: sha256:8b86fbe22f1f38feed716f52d8790c7293dfbe090edc3957d9b4db3da14772d2
+
+Security review of the staged diff: typed spaces, and the lint findings the branch had added.
+
+Written by the author of the change from reading the staged diff; the security-review skill could
+not run in this checkout (it needs `origin/HEAD`). Not an independent review. The typed-space rule
+follows from an independent reading, which found the two cases it now covers.
+
+- Typed spaces: a blank the cursor went over is sent whether or not the daemon can tell that it
+  answers input. An echo that overtakes its key's count, or comes after a later key's, no longer
+  shows as a frame without rows. No new secret-dependent branch.
+- merkur-e2e: `seal_short_into` and `open_short_into` split and look up with checked calls in place of
+  indexing. The same sizes, lanes and counters are accepted and refused; no key, nonce, tag, associated
+  data, window or counter rule changes.
+- merkur-codec: the held headers sit in one ring type, checked by counter as before, and narrowing is
+  written without casts. The bytes on the wire are the same.
+- merkur-wire, liveness and the peer's state: the same values through checked conversions; four
+  fields moved into two structs and are reset where they were.
+
+Findings: none open.
