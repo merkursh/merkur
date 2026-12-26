@@ -1,0 +1,19 @@
+Security-Review-Diff: sha256:c577a19b8dfa8a979bd833176103615a551b24207a8d608d67f49cbc9fef26c7
+
+Security review of the staged diff: the record-layer theory, and small fixes to lengths and resends.
+
+Written by the author of the change from reading the staged diff; the security-review skill could
+not run in this checkout (it needs `origin/HEAD`). Not an independent review. The fixes answer an
+independent review of the commit before.
+
+Record layer: no key, nonce, tag, window or accepted counter changes; a comment and one test in
+merkur-e2e. The new theory opens a short datagram under any unopened counter, which is more than the
+code does, so its safety lemmas hold of the code. What 7 bits bound is argued in the README and
+tested against the real functions.
+
+Lengths: padding only grows. Zero bytes in front of a stream carry nothing and the reader refuses
+what it refused before.
+
+Resend: the copy is still the same sealed record on a lane that already carries input.
+
+Findings: none open.
