@@ -21,6 +21,7 @@ use crate::test_support::{
 const DAEMON_ATTACHMENT: u64 = 42;
 
 mod direct;
+mod heartbeat_skip;
 mod lanes;
 mod recovery;
 

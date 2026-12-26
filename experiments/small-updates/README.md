@@ -1,6 +1,6 @@
 # Small display updates: harness
 
-`REPORT.md` holds the result. This directory holds what produced it.
+`REPORT.md` holds the result, and `HEARTBEATS.md` that of leaving out heartbeats. This directory holds what produced it.
 
 - `harness/record.py`, `harness/screens.py`, `harness/record-all.sh`: record real programs under a
   PTY, with the time and bytes of every key. Output is `MZPTY1`; keys are `MZKEY1`, the same shape.

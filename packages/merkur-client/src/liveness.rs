@@ -317,6 +317,18 @@ impl Heartbeat {
         }
     }
 
+    /// The steady tick's own deadline, for the experiment that moves it.
+    #[cfg(test)]
+    pub(crate) fn next_tick(&self) -> Option<u64> {
+        self.next_tick_ms
+    }
+
+    /// Put the steady tick at `at_ms`, for the experiment that leaves pings out.
+    #[cfg(test)]
+    pub(crate) fn defer_tick(&mut self, at_ms: u64) {
+        self.next_tick_ms = Some(at_ms);
+    }
+
     /// Whether the steady tick fired: the heartbeat interval's own clock,
     /// which no emit moves.
     pub fn handle_timeout(&mut self, now_ms: u64, link: &mut impl LivenessLink) -> bool {
