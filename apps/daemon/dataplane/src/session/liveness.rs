@@ -163,70 +163,79 @@ pub(crate) async fn handle_heartbeat_ping(msg: &PeerMessage, body: &[u8], peers:
         .record_inbound_activity();
 }
 
-/// The liveness probe an `input_run` carried, as its lane handler left it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// An input run's request for a reliable answer.
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct InputProbe {
-    pub(crate) token: u64,
-    /// This emit's input ACK follows promptly: the PTY writer had nothing
-    /// outstanding when the run arrived and took every entry of it. That ACK —
-    /// datagram and reliable twin — proves the round trip whatever becomes of
-    /// the pong. False for a reorder gap, a refusal, retained reliable input, or
-    /// a writer still busy with earlier writes (a stopped foreground process
-    /// holds them), where no ACK can be promised.
-    pub(crate) ack_follows: bool,
+    /// The run's last sequence.
+    pub(crate) top_seq: u32,
+    /// The run was sent again, so an answer to it was not heard.
+    pub(crate) again: bool,
 }
 
-/// Answer the liveness probe an `input_run` carried, on the carrier that
-/// delivered it, after its entries were offered to the PTY.
+/// Give an input run the reliable answer it asked for, on the
+/// carrier that delivered it, after its entries were offered to the PTY.
 ///
-/// The browser arms its pong deadline on the emit that carried the token, and
-/// either the pong or the input ACK for that emit retracts it: the ladder is
-/// session-level, so an ACK on any carrier is proof. What is sent therefore
-/// depends on whether an ACK is coming:
+/// The browser arms its deadline on the emit, and the display frame that states
+/// the input retracts it. That frame is one datagram. When it is lost the browser
+/// sends the run again, and on a long round trip the second answer would come
+/// after the deadline, so there it asks for one that is retransmitted:
 ///
-/// - Datagram arrival: the PONG datagram, the per-path RTT sample. Its reliable
-///   CTRL twin only when no ACK follows promptly (see `InputProbe::ack_follows`),
-///   which is when nothing else would cover a lost datagram pong.
-/// - Stream arrival: nothing when the ACK follows (it is the proof, and a
-///   datagram copy may still arrive to be sampled); otherwise the reliable CTRL
-///   pong alone, which is proof and never a sample.
+/// - `ack_follows`: the PTY writer had nothing outstanding when the run arrived
+///   and took every entry of it, so its input ACK leaves within a turn or two.
+///   That ACK then takes the reliable lane although a display frame states it.
+/// - Otherwise (a reorder gap, a refusal, retained reliable input, or a writer
+///   still busy with earlier writes, as a stopped foreground process leaves it)
+///   no ACK can be promised: an empty pong goes now, as a datagram and reliably.
+///   It is proof and no sample.
 ///
 /// One case stays uncovered: the writer was idle and took the run, but this
-/// very write is the first to block on a full kernel input queue, and the pong
-/// datagram is lost. The browser's deadline lapses once, its standby dial
-/// starts, and the ladder's CTRL probe — never permit- or PTY-gated — answers
-/// and retires it. No eviction: that needs two unanswered round trips.
+/// very write is the first to block on a full kernel input queue. The browser's
+/// deadline lapses once, its standby dial starts, and the ladder's CTRL probe,
+/// never permit- or PTY-gated, answers and retires it. No eviction: that needs
+/// two unanswered round trips.
 ///
-/// Each carrier answers a token once, so a reliable copy behind an answered
-/// datagram is silent. Tokens only grow within a Noise session.
-pub(crate) fn answer_input_probe(msg: &PeerMessage, probe: InputProbe, peers: &mut PeerMap) {
+/// A run arrives as a datagram and on the stream; the second copy is silent,
+/// unless the browser says it sent the run again.
+pub(crate) fn answer_input_probe(
+    msg: &PeerMessage,
+    InputProbe { top_seq, again }: InputProbe,
+    ack_follows: bool,
+    peers: &mut PeerMap,
+) {
     let Some(peer) = peers.get_mut(&*msg.peer_node_id) else {
         return;
     };
-    if peer
-        .paths
-        .get(msg.via_transport)
+    let answered = peer
         .answered_input_probe
-        .is_some_and(|answered| probe.token <= answered)
-    {
+        .is_some_and(|answered| !crate::connection::seq_lt(answered, top_seq));
+    if answered && !again {
         return;
     }
-    let token = (probe.token as u32).to_be_bytes();
-    match msg.delivery {
-        DeliveryMode::Datagram => {
-            send_pong_datagram(peer, msg, token);
-            if !probe.ack_follows {
-                send_pong_twin(peer, msg, token);
-            }
-        }
-        DeliveryMode::Stream => {
-            if probe.ack_follows {
-                return;
-            }
-            send_pong_twin(peer, msg, token);
-        }
+    if !answered {
+        peer.answered_input_probe = Some(top_seq);
     }
-    peer.paths.get_mut(msg.via_transport).answered_input_probe = Some(probe.token);
+    if ack_follows {
+        peer.reliable_ack_owed = Some(top_seq);
+        return;
+    }
+    let frame = [MSG_TYPE_HEARTBEAT_PONG, 0, 0, 0];
+    if let Some(wire) = peer.seal_control_wire(CHANNEL_CTRL, &frame) {
+        transport_send_datagram(
+            msg.via_transport,
+            &wire,
+            peer.direct_session.as_ref(),
+            peer.edge_tunnel.as_ref(),
+        );
+    }
+    if let Some(sealed) = peer.seal_stream(CHANNEL_CTRL, &frame) {
+        let _ = transport_send_recoverable(
+            msg.via_transport,
+            CHANNEL_CTRL,
+            ReliablePayload::Heap(sealed),
+            peer.direct_session.as_ref(),
+            peer.edge_tunnel.as_ref(),
+        );
+    }
 }
 
 /// A pong's `[type][len:u24][token]`, for a body of `len`.
@@ -1221,13 +1230,11 @@ mod tests {
         );
     }
 
-    /// A peer on both carriers, each captured, for the input-probe cases.
+    /// A peer on the relay, captured, for the input-probe cases.
     struct ProbingPeer {
         browser: crate::e2e::NoiseTransport,
         peers: PeerMap,
         edge_rx: tokio::sync::mpsc::UnboundedReceiver<(u8, Vec<u8>)>,
-        wt_datagram_rx: tokio::sync::mpsc::UnboundedReceiver<(String, Vec<u8>)>,
-        wt_reliable_rx: tokio::sync::mpsc::UnboundedReceiver<(u8, String, Vec<u8>)>,
     }
 
     fn probing_peer() -> ProbingPeer {
@@ -1253,24 +1260,18 @@ mod tests {
             .expect("read message 3");
         let browser = initiator.into_transport().expect("browser transport");
         let (edge_tx, edge_rx) = tokio::sync::mpsc::unbounded_channel();
-        let (wt_datagram_tx, wt_datagram_rx) = tokio::sync::mpsc::unbounded_channel();
-        let (wt_reliable_tx, wt_reliable_rx) = tokio::sync::mpsc::unbounded_channel();
         let now_ms = 5_000.0;
         let mut peer = PeerDisplayState::new(PEER_ID.into(), PeerTransport::Edge);
         peer.authenticated = true;
         peer.noise = Some(responder.into_transport().expect("daemon transport"));
-        peer.direct_session = Some(direct_capture(PEER_ID, wt_datagram_tx, wt_reliable_tx));
         peer.edge_tunnel = Some(Arc::new(crate::edge_tunnel::EdgeTunnel::new_capture(
             edge_tx,
         )));
         peer.paths.edge = PathHealth::fresh_available(now_ms);
-        peer.paths.webtransport = PathHealth::fresh_available(now_ms);
         ProbingPeer {
             browser,
             peers: PeerMap::from([(PEER_ID.into(), peer)]),
             edge_rx,
-            wt_datagram_rx,
-            wt_reliable_rx,
         }
     }
 
@@ -1282,11 +1283,11 @@ mod tests {
         }
     }
 
-    /// The pong for an input probe depends on whether an input ACK follows: that
-    /// ACK covers a lost datagram pong, so such a run gets the datagram alone;
-    /// any other run gets the reliable twin as well.
+    /// A run that asks for a reliable answer gets its ACK reliably when one is
+    /// coming, and otherwise a pong at once, on both lanes. The other copy of the
+    /// run, and an older one, get nothing more.
     #[tokio::test(flavor = "current_thread")]
-    async fn a_datagram_probe_gets_its_twin_only_when_no_ack_is_coming() {
+    async fn a_run_that_asks_is_answered_once_by_its_ack_or_by_a_pong() {
         let ProbingPeer {
             mut browser,
             mut peers,
@@ -1294,119 +1295,38 @@ mod tests {
             ..
         } = probing_peer();
         let datagram = input_message(PeerTransport::Edge, DeliveryMode::Datagram);
-
-        let queued = InputProbe {
-            token: PING_TIMESTAMP,
-            ack_follows: true,
-        };
-        answer_input_probe(&datagram, queued, &mut peers);
-        assert_eq!(
-            count_pongs(&mut browser, drain_edge(&mut edge_rx)),
-            (1, 0),
-            "a queued run's ACK is the proof: the datagram pong is the sample and no twin"
-        );
-
-        let retained = InputProbe {
-            token: PING_TIMESTAMP + 1,
-            ack_follows: false,
-        };
-        answer_input_probe(&datagram, retained, &mut peers);
-        assert_eq!(
-            count_pongs_echoing(&mut browser, drain_edge(&mut edge_rx), PING_TIMESTAMP + 1),
-            (1, 1),
-            "no ACK is coming for a run the PTY did not take, so the twin rides too"
-        );
-    }
-
-    /// A probe that rides the reliable copy is answered only when no ACK is
-    /// coming, and then only reliably: a stream-delivered pong is proof and
-    /// never an RTT sample, and a queued copy leaves the token for a datagram
-    /// copy still in flight to be sampled.
-    #[tokio::test(flavor = "current_thread")]
-    async fn a_stream_probe_is_answered_reliably_and_only_when_no_ack_is_coming() {
-        let ProbingPeer {
-            mut browser,
-            mut peers,
-            mut edge_rx,
-            ..
-        } = probing_peer();
         let stream = input_message(PeerTransport::Edge, DeliveryMode::Stream);
-        let datagram = input_message(PeerTransport::Edge, DeliveryMode::Datagram);
-        let probe = |ack_follows| InputProbe {
-            token: PING_TIMESTAMP,
-            ack_follows,
+
+        let first = |top_seq| InputProbe {
+            top_seq,
+            again: false,
         };
+        answer_input_probe(&datagram, first(7), true, &mut peers);
+        assert!(drain_edge(&mut edge_rx).is_empty(), "the ACK is the answer");
+        assert_eq!(peers["probing-browser"].reliable_ack_owed, Some(7));
 
-        answer_input_probe(&stream, probe(true), &mut peers);
-        assert_eq!(count_pongs(&mut browser, drain_edge(&mut edge_rx)), (0, 0));
-        answer_input_probe(&datagram, probe(true), &mut peers);
-        assert_eq!(
-            count_pongs(&mut browser, drain_edge(&mut edge_rx)),
-            (1, 0),
-            "the silent stream copy left the datagram copy its sample"
-        );
-
-        let retained = InputProbe {
-            token: PING_TIMESTAMP + 1,
-            ack_follows: false,
+        answer_input_probe(&stream, first(8), false, &mut peers);
+        let sent = drain_edge(&mut edge_rx);
+        assert_eq!(sent.len(), 2, "a datagram and a reliable copy");
+        let mut plain = [0; 64];
+        for (channel, sealed) in sent {
+            assert_eq!(channel, CHANNEL_CTRL);
+            let lane = crate::e2e::lane_for_channel(CHANNEL_CTRL).unwrap();
+            let len = browser
+                .open_into(lane, true, &sealed, &mut plain)
+                .or_else(|_| browser.open_into(lane, false, &sealed, &mut plain))
+                .expect("a pong opens");
+            assert_eq!(plain[..len], [MSG_TYPE_HEARTBEAT_PONG, 0, 0, 0]);
+        }
+        answer_input_probe(&datagram, first(8), false, &mut peers);
+        answer_input_probe(&datagram, first(7), false, &mut peers);
+        assert!(drain_edge(&mut edge_rx).is_empty(), "answered already");
+        let again = InputProbe {
+            top_seq: 8,
+            again: true,
         };
-        answer_input_probe(&stream, retained, &mut peers);
-        assert_eq!(
-            count_pongs_echoing(&mut browser, drain_edge(&mut edge_rx), PING_TIMESTAMP + 1),
-            (0, 1)
-        );
-    }
-
-    /// Each carrier answers a token once: the reliable copy behind an answered
-    /// datagram is silent, a stale token is silent, the other carrier answers
-    /// its own copy, and a new Noise session starts the marks over.
-    #[tokio::test(flavor = "current_thread")]
-    async fn each_carrier_answers_an_input_probe_once_per_noise_session() {
-        let ProbingPeer {
-            mut browser,
-            mut peers,
-            mut edge_rx,
-            mut wt_datagram_rx,
-            mut wt_reliable_rx,
-        } = probing_peer();
-        let edge_datagram = input_message(PeerTransport::Edge, DeliveryMode::Datagram);
-        let edge_stream = input_message(PeerTransport::Edge, DeliveryMode::Stream);
-        let direct_datagram = input_message(PeerTransport::WebTransport, DeliveryMode::Datagram);
-        let retained = |token| InputProbe {
-            token,
-            ack_follows: false,
-        };
-
-        answer_input_probe(&edge_datagram, retained(PING_TIMESTAMP), &mut peers);
-        assert_eq!(count_pongs(&mut browser, drain_edge(&mut edge_rx)), (1, 1));
-        answer_input_probe(&edge_stream, retained(PING_TIMESTAMP), &mut peers);
-        answer_input_probe(&edge_datagram, retained(PING_TIMESTAMP - 1), &mut peers);
-        assert!(
-            drain_edge(&mut edge_rx).is_empty(),
-            "an answered or older token was answered again"
-        );
-
-        answer_input_probe(&direct_datagram, retained(PING_TIMESTAMP), &mut peers);
-        assert_eq!(
-            count_pongs(
-                &mut browser,
-                drain_direct(&mut wt_datagram_rx, &mut wt_reliable_rx)
-            ),
-            (1, 1),
-            "the direct carrier's copy of the same token measures the direct path"
-        );
-
-        peers
-            .get_mut("probing-browser")
-            .expect("peer")
-            .paths
-            .forget_input_probes();
-        answer_input_probe(&edge_datagram, retained(PING_TIMESTAMP), &mut peers);
-        assert_eq!(
-            count_pongs(&mut browser, drain_edge(&mut edge_rx)),
-            (1, 1),
-            "a new Noise session restarts the browser's tokens"
-        );
+        answer_input_probe(&datagram, again, false, &mut peers);
+        assert_eq!(drain_edge(&mut edge_rx).len(), 2, "the browser asks once more");
     }
 
     /// A refused PONG twin costs that one copy and never the carrier.

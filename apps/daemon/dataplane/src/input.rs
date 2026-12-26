@@ -28,8 +28,8 @@ pub(crate) struct InputCursor {
     index: u8,
     shadow_offset: usize,
     pub(crate) retransmit: bool,
-    /// The liveness probe token the run carried, answered on arrival.
-    pub(crate) probe: Option<u64>,
+    /// The run asked for a reliable answer, given on arrival.
+    pub(crate) probe: bool,
     /// The geometry intent the run carried, noted on arrival.
     pub(crate) geometry: Option<RunGeometry>,
 }
@@ -81,12 +81,17 @@ impl InputCursor {
                     index: 0,
                     shadow_offset: 0,
                     retransmit: false,
-                    probe: None,
+                    probe: false,
                     geometry: None,
                 })
             }
             _ => None,
         }
+    }
+
+    /// The sequence of its last record; one before the first for an empty run.
+    pub(crate) fn top_seq(&self) -> u32 {
+        self.seq.wrapping_add(self.remaining.into()).wrapping_sub(1)
     }
 
     pub(crate) fn is_empty(&self) -> bool {

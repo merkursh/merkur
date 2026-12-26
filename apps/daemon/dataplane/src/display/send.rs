@@ -7044,7 +7044,7 @@ fn send_prepared_datagram_group_inner(
         let mut carried = merkur_codec::check::Rows::default();
         datagram.rows.iter().for_each(|sent| carried.insert(sent.row.into()));
         let check = peer.display_cache.screen_check_due(Some(&carried), now_ms);
-        let Some(wire) = peer.seal_checked_display_wire(datagram.frame.wire_frame(), check) else {
+        let Some(wire) = peer.seal_checked_display_wire(datagram.frame.wire_frame(), check, now_ms) else {
             release_reserved_paths(budget, plan.data_paths, plan.data_reserved);
             if let Some(path) = plan.replica_path {
                 budget.release(path, plan.data_reserved);

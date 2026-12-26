@@ -110,7 +110,7 @@ fn every_frame_comes_back_byte_for_byte() {
     let (mut stream, mut header) = start();
     let (mut sender, mut receiver) = (LinkSender::default(), LinkReceiver::default());
     let (mut compact, mut out) = (Vec::new(), Vec::new());
-    let mut small = 0;
+    let (mut small, mut holds, mut uplink) = (0, 0, 0);
     for counter in 0..steps {
         let message = next_frame(&mut rng, &mut stream, &mut header);
         let check = rng.chance(20).then(|| {
@@ -121,11 +121,19 @@ fn every_frame_comes_back_byte_for_byte() {
             }
             ScreenCheck { rows, hash: rng.next() }
         });
-        if sender.compact(counter, &message, check, &mut compact) {
+        uplink += rng.below(4);
+        let held_ms = rng.below(20) as u32;
+        let input = rng.chance(80).then_some((stream.input_seq, held_ms));
+        if sender.compact(counter, &message, &Beside { check, uplink, input }, &mut compact) {
             small += 1;
             let got = receiver.expand(counter, &compact, &mut out).expect("a compact frame expands");
             assert_eq!(out, message, "counter {counter}");
-            assert_eq!(got, check, "counter {counter}");
+            assert_eq!(got.check, check, "counter {counter}");
+            let told = got.hold_ms.map(u32::from);
+            assert!(told.is_none_or(|held| input.is_some() && held == held_ms), "counter {counter}");
+            holds += usize::from(got.hold_ms.is_some());
+            // The browser is told late, and never of a datagram the daemon did not open.
+            assert!(got.uplink <= uplink && uplink - got.uplink < up::RESTATE, "counter {counter}");
         } else {
             sender.note_full(counter, &message);
             receiver.note_full(counter, &message);
@@ -138,6 +146,7 @@ fn every_frame_comes_back_byte_for_byte() {
     // Fields that change at random cost more than the model's real traffic does, and a frame no
     // smaller this way goes whole. Most must not, or this proves nothing.
     assert!(small > steps * 3 / 4, "{small} of {steps} were compact");
+    assert!(holds as u64 > steps / 8, "{holds} of {steps} said how long the input was held");
 }
 
 /// Any bytes at all give a frame or a refusal, never a panic, and never a header the wire

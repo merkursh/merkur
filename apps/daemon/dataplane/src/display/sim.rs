@@ -166,6 +166,8 @@ struct PendingAck {
     recovered_mask: [u32; DISPLAY_ACK_MASK_WORDS],
     /// A display grant this acknowledgement delivers; later ones repeat it.
     grant: Option<u32>,
+    /// The datagram it travels as, which the daemon opens.
+    wire: Option<Vec<u8>>,
 }
 
 /// PTY activity scheduled independently of the owner loop. Input echoes carry
@@ -294,6 +296,8 @@ pub(crate) struct DisplaySim {
     dropped_acks: usize,
     /// Applied-window acknowledgements viewers have sent, lost ones included.
     acks_enqueued: usize,
+    /// The bytes of the datagrams those took.
+    ack_wire_bytes: usize,
     /// Whether more PTY output is queued behind the batch just applied. The
     /// harness applies synchronously, so this is false unless a test models a
     /// sustained producer.
@@ -524,6 +528,7 @@ impl DisplaySim {
             ack_drop_budget: 0,
             dropped_acks: 0,
             acks_enqueued: 0,
+            ack_wire_bytes: 0,
             pty_output_pending: false,
             browsers,
             clock_step_ms: 0.0,
@@ -756,7 +761,41 @@ impl DisplaySim {
         self.arm_flush_earlier_only();
     }
 
-    /// Queue a viewer's acknowledgement for delivery `delay_ms` from now.
+    /// Open a viewer's datagram as the owner loop does: the channel of what it held, and that,
+    /// an acknowledgement in its whole form.
+    pub(crate) fn open_upstream(&mut self, peer_id: &str, wire: &[u8]) -> (u8, Vec<u8>) {
+        let peer = self.peers.get_mut(peer_id).expect("peer exists");
+        let mut out = Vec::new();
+        if wire[0] & crate::e2e::SHORT_DATAGRAM == 0 {
+            let len = peer
+                .open_terminal_into(
+                    wire[0],
+                    crate::network::peer::DeliveryMode::Datagram,
+                    &wire[1..],
+                    &mut out,
+                )
+                .expect("a viewer's datagram opens");
+            out.truncate(len);
+            if wire[0] == crate::network::protocol::CHANNEL_DISPLAY_ACK {
+                let ack = merkur_wire::protocol::DisplayAckPayload::parse(&out).expect("an ACK");
+                peer.note_whole_display_ack(&wire[1..], ack);
+            }
+            return (wire[0], out);
+        }
+        use crate::connection::CompactInbound;
+        match peer.open_compact_into(wire[0], &wire[1..], &mut out) {
+            Ok(CompactInbound::DisplayAck(ack)) => {
+                (crate::network::protocol::CHANNEL_DISPLAY_ACK, ack.encode().to_vec())
+            }
+            Ok(CompactInbound::Pty(len)) => {
+                out.truncate(len);
+                (crate::network::protocol::CHANNEL_PTY, out)
+            }
+            held => panic!("a viewer's datagram opens and reads: {held:?}"),
+        }
+    }
+
+    /// Queue a viewer's acknowledgement, sent as `wire`, for delivery `delay_ms` from now.
     pub(crate) fn enqueue_ack(
         &mut self,
         peer_id: &str,
@@ -765,12 +804,14 @@ impl DisplaySim {
         received_mask: [u32; DISPLAY_ACK_MASK_WORDS],
         recovered_mask: [u32; DISPLAY_ACK_MASK_WORDS],
         delay_ms: f64,
+        wire: Vec<u8>,
     ) {
         debug_assert!(
             delay_ms > 0.0 && delay_ms.is_finite(),
             "an acknowledgement takes time to come back"
         );
         self.acks_enqueued += 1;
+        self.ack_wire_bytes += wire.len();
         if self.ack_drop_budget > 0 {
             self.ack_drop_budget -= 1;
             self.dropped_acks += 1;
@@ -792,6 +833,7 @@ impl DisplaySim {
                 received_mask,
                 recovered_mask,
                 grant: None,
+                wire: Some(wire),
             },
         );
     }
@@ -829,6 +871,7 @@ impl DisplaySim {
                 received_mask: [0; DISPLAY_ACK_MASK_WORDS],
                 recovered_mask: [0; DISPLAY_ACK_MASK_WORDS],
                 grant: Some(grant),
+                wire: None,
             },
         );
     }
@@ -975,7 +1018,7 @@ impl DisplaySim {
     pub(crate) fn note_keystroke(&mut self, peer_id: &str, seq: u32) {
         let now_ms = self.now_ms;
         let peer = self.peers.get_mut(peer_id).expect("peer exists");
-        peer.last_input_at_ms = now_ms;
+        peer.note_input_heard(seq, true, now_ms);
         peer.latest_input_seq = seq;
         peer.latest_input_display_revision = self.terminal.display_revision();
         self.arm_flush_earlier_only();
@@ -1017,7 +1060,7 @@ impl DisplaySim {
         );
         let now_ms = self.now_ms;
         let peer = self.peers.get_mut(peer_id).expect("peer exists");
-        peer.last_input_at_ms = now_ms;
+        peer.note_input_heard(seq, true, now_ms);
         peer.latest_input_seq = seq;
         peer.latest_input_display_revision = self.terminal.display_revision();
         self.arm_flush_earlier_only();
@@ -1826,6 +1869,16 @@ impl DisplaySim {
                 if grant.wrapping_sub(*delivered) < 0x8000_0000 {
                     *delivered = grant;
                 }
+            }
+            if let Some(wire) = &ack.wire {
+                let (channel, body) = self.open_upstream(&ack.peer_id, wire);
+                let read = merkur_wire::protocol::DisplayAckPayload::parse(&body)
+                    .expect("an acknowledgement");
+                assert_eq!(channel, crate::network::protocol::CHANNEL_DISPLAY_ACK);
+                assert_eq!(
+                    (read.generation, read.largest_seq, read.received, read.recovered),
+                    (ack.generation, ack.largest_seq, ack.received_mask, ack.recovered_mask)
+                );
             }
             self.deliver_ack(
                 &ack.peer_id,

@@ -351,12 +351,15 @@ pub(crate) fn handle_display_receiver_profile(msg: &PeerMessage, body: &[u8], pe
 
 /// One parser for both lanes, the wire codec every client encodes with.
 pub(crate) fn parse_display_ack(body: &[u8]) -> Option<DisplayAck> {
-    let ack = DisplayAckPayload::parse(body)?;
-    Some(
-        DisplayAck::with_recovered(ack.generation, ack.largest_seq, ack.received, ack.recovered)
+    DisplayAckPayload::parse(body).map(Into::into)
+}
+
+impl From<DisplayAckPayload> for DisplayAck {
+    fn from(ack: DisplayAckPayload) -> Self {
+        Self::with_recovered(ack.generation, ack.largest_seq, ack.received, ack.recovered)
             .with_grant(ack.grant)
-            .with_mz_refusals(ack.mz_refusals),
-    )
+            .with_mz_refusals(ack.mz_refusals)
+    }
 }
 
 /// A display ACK body, so a harness can close the ACK loop.

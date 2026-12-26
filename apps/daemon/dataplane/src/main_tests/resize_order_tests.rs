@@ -191,7 +191,7 @@ async fn input_typed_after_a_resize_waits_for_it_on_the_datagram_lane() {
     let fence = RunGeometry::new(2, MSG_TYPE_RESIZE, &resize).expect("a resize intent");
     let a = input_record::build::press('a');
     let b = input_record::build::press('b');
-    let run = encode_probed_input_run(1, false, None, Some(fence), &[(&a, false), (&b, false)]);
+    let run = encode_probed_input_run(1, false, false, Some(fence), &[(&a, false), (&b, false)]);
     handle_pty_channel(
         &pty_lane(DeliveryMode::Datagram),
         &run,
@@ -232,7 +232,7 @@ async fn the_reliable_lane_retains_input_behind_a_resize_without_copying_it() {
     let a = input_record::build::press('a');
     let b = input_record::build::press('b');
     let mut plaintext =
-        encode_probed_input_run(1, false, None, Some(fence), &[(&a, false), (&b, false)]);
+        encode_probed_input_run(1, false, false, Some(fence), &[(&a, false), (&b, false)]);
     let len = plaintext.len();
     let mut refill = input::InputRefill::default();
     handle_reliable_input(
@@ -278,7 +278,7 @@ async fn an_intent_whose_position_was_admitted_applies_before_the_next_record() 
         .keystroke_next_expected_seq = 5;
     let fence = RunGeometry::new(3, MSG_TYPE_RESIZE, &resize_to(120, 40, 4)).unwrap();
     let e = input_record::build::press('e');
-    let run = encode_probed_input_run(5, false, None, Some(fence), &[(&e, false)]);
+    let run = encode_probed_input_run(5, false, false, Some(fence), &[(&e, false)]);
     handle_pty_channel(
         &pty_lane(DeliveryMode::Datagram),
         &run,
@@ -304,7 +304,7 @@ async fn a_resize_applied_from_control_holds_no_input() {
     let fence = RunGeometry::new(2, MSG_TYPE_RESIZE, &resize).unwrap();
     let a = input_record::build::press('a');
     let b = input_record::build::press('b');
-    let run = encode_probed_input_run(1, false, None, Some(fence), &[(&a, false), (&b, false)]);
+    let run = encode_probed_input_run(1, false, false, Some(fence), &[(&a, false), (&b, false)]);
     handle_pty_channel(
         &pty_lane(DeliveryMode::Datagram),
         &run,
@@ -328,7 +328,7 @@ fn idle_retry_requests_an_ack_without_another_pty_admission() {
     peer.keystroke_next_expected_seq = 2;
     let key = input_record::build::press('a');
     for retransmit in [false, true] {
-        let mut run = encode_probed_input_run(1, retransmit, None, None, &[(&key, false)]);
+        let mut run = encode_probed_input_run(1, retransmit, false, None, &[(&key, false)]);
         let len = run.len();
         let outcome = handle_reliable_input(
             &mut pty_lane(DeliveryMode::Stream),
@@ -389,7 +389,7 @@ async fn geometry_fence_waits_for_preceding_write_completion() {
         let fence = RunGeometry::new(2, kind, body).unwrap();
         let a = input_record::build::press('a');
         let b = input_record::build::press('b');
-        let run = encode_probed_input_run(1, false, None, Some(fence), &[(&a, false), (&b, false)]);
+        let run = encode_probed_input_run(1, false, false, Some(fence), &[(&a, false), (&b, false)]);
         handle_pty_channel(
             &pty_lane(DeliveryMode::Datagram),
             &run,

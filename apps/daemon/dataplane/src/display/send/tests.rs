@@ -2354,8 +2354,7 @@ fn open_linked_datagram(
         return Ok(frame);
     }
     let mut compact = vec![0; rest.len()];
-    let framed = [&[first], rest].concat();
-    let (counter, len) = browser.open_short_into(lane, &framed, &mut compact)?;
+    let (counter, len) = browser.open_short_into(lane, first, rest, &mut compact)?;
     let mut frame = Vec::new();
     link.expand(counter, &compact[..len], &mut frame)
         .expect("a header that names one it holds");

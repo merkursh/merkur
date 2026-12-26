@@ -247,8 +247,8 @@
         }
       ],
       "followed": {
-        "sha256": "a96a4e70e8a0162734e84d7e01825af2f8d20832d2458b9a50ea4d70fea5b70b",
-        "basis": "Removes the hash-per-row digest and the experiment's switches; no modelled message, key or nonce changes"
+        "sha256": "23ad1eab6bb97ad29b51d9f9e242e56808a01b6515f1e8fbd3ca506b50cc5281",
+        "basis": "same code paths; the record layer's calls are named differently"
       }
     },
     "merkur_rebind.spthy": {
@@ -520,8 +520,8 @@
         }
       ],
       "followed": {
-        "sha256": "d5407e7246ce815bdb67af570c4a5ede6bff125f5ea77622c39ecd0c9b1a6d7f",
-        "basis": "Removes the hash-per-row digest and the experiment's switches; no modelled message, key or nonce changes"
+        "sha256": "cb84f119286f19b25964eea1ba0f40a17304b6a87ed3d97de2257ee65600863d",
+        "basis": "same code paths; the record layer's calls are named differently"
       }
     },
     "merkur_box_link.spthy": {

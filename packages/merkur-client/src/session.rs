@@ -28,6 +28,7 @@ use std::sync::Arc;
 
 use merkur_authorization::encode;
 use merkur_codec::link::LinkReceiver;
+use merkur_codec::link::up::UpSender;
 use merkur_e2e::{NoiseTransport, RebindKeeper};
 use merkur_edge_protocol::{
     PREFACE_VERSION, Role, RoutingAttachment, RoutingPreface, SpliceControlEvent,
@@ -43,7 +44,7 @@ use merkur_wire::protocol::{
     MSG_TYPE_FLOW_RELEASE, MSG_TYPE_GEOMETRY_STATE, MSG_TYPE_GRAPHICS_UNAVAILABLE,
     MSG_TYPE_HEARTBEAT_PING, MSG_TYPE_HEARTBEAT_PONG, MSG_TYPE_INPUT_ACK, MSG_TYPE_OPEN_URL,
     MSG_TYPE_OPEN_URL_ACK, MSG_TYPE_PORTS, MSG_TYPE_RESIZE, MSG_TYPE_TUNNEL_READY,
-    MSG_TYPE_TUNNEL_SUPERSEDED, OpenUrlId, RunGeometry, decode_data_handshake_frame,
+    MSG_TYPE_TUNNEL_SUPERSEDED, OpenUrlId, PROTO_HEADER_BYTES, RunGeometry, decode_data_handshake_frame,
     decode_proto_frame, encode_data_handshake_frame, encode_probed_input_run_into,
     encode_proto_frame, parse_open_url,
 };
@@ -499,6 +500,8 @@ struct Established {
     transport: NoiseTransport,
     /// The headers this transport's display datagrams carried, which later ones name.
     link: LinkReceiver,
+    /// What the daemon opened of this transport's compact datagrams, and their form.
+    uplink: UpSender,
     rebind: RebindKeeper,
     /// The direct path's upgrade key for the current generation.
     direct_upgrade_secret: Zeroizing<[u8; 32]>,
@@ -680,6 +683,8 @@ pub struct Session {
     config: Config,
     perf_epoch: Option<u32>,
     input_retry: input_retry::Retry,
+    /// The carrier that took the newest input datagram.
+    input_conn: Option<ConnId>,
     quality: quality::Quality,
     delegation: Arc<Delegation>,
     daemon_id: String,
@@ -887,6 +892,7 @@ impl Session {
             config,
             perf_epoch: None,
             input_retry: input_retry::Retry::default(),
+            input_conn: None,
             quality: quality::Quality::default(),
             delegation: delegation.into(),
             daemon_id: String::new(),
@@ -1666,6 +1672,7 @@ impl Session {
                 {
                     self.input_retry
                         .emitted(now_ms, top_seq, !self.outbox.is_empty());
+                    self.input_conn = Some(conn);
                     if let Some(local) = self.outbox.mapping().local_for_wire(top_seq) {
                         self.quality.sent(now_ms, local);
                     }
@@ -1758,6 +1765,8 @@ impl Session {
         }
         if self.input_retry.fire(now_ms) {
             self.flush_input(now_ms, true);
+            let (heartbeat, mut link) = self.liveness();
+            heartbeat.answer_overdue(now_ms, &mut link);
         }
         if self.retry_at_ms.is_some_and(|at| at <= now_ms) {
             self.retry_at_ms = None;
@@ -1908,8 +1917,8 @@ impl Session {
         if !self.is_ready() {
             return;
         }
+        self.send_display_ack_datagram(ack);
         let body = ack.encode();
-        self.send_sealed_datagram(CHANNEL_DISPLAY_ACK, &body);
         if !self.has_reliable_capacity(CHANNEL_CTRL) {
             self.display_ack_owed = Some((*ack, durable));
         } else if self.display_acks.admit(now_ms, ack, durable) {
@@ -2575,7 +2584,7 @@ impl Session {
         if channel == CHANNEL_DISPLAY_DATAGRAM {
             let counter = NoiseTransport::whole_counter(sealed);
             established.link.note_full(counter, &plaintext);
-            self.on_display_input(now_ms, &plaintext);
+            self.on_display_input(now_ms, &plaintext, None);
         }
         self.on_terminal(now_ms, conn, channel, true, plaintext);
     }
@@ -2591,29 +2600,31 @@ impl Session {
         let Phase::Established(established) = &mut self.phase else {
             return;
         };
-        if !(merkur_e2e::SHORT_OVERHEAD..=merkur_e2e::MAX_TRANSPORT_FRAME_BYTES)
-            .contains(&framed.len())
-        {
+        let Some((first, ciphertext)) = framed.split_first() else {
+            return;
+        };
+        if framed.len() > merkur_e2e::MAX_TRANSPORT_FRAME_BYTES {
             return;
         }
         let Some(lane) = merkur_e2e::lane_for_channel(CHANNEL_DISPLAY_DATAGRAM) else {
             return;
         };
-        let mut compact = self.buffers.take(framed.len() - 1);
+        let mut compact = self.buffers.take(ciphertext.len());
         let mut frame = self.buffers.take(0);
         let opened = established
             .transport
-            .open_short_into(lane, framed, &mut compact)
+            .open_short_into(lane, *first, ciphertext, &mut compact)
             .ok()
             .and_then(|(counter, len)| {
                 let compact = compact.get(..len)?;
                 established.link.expand(counter, compact, &mut frame).ok()
             });
         self.buffers.put(compact);
-        let Some(check) = opened else {
+        let Some(aside) = opened else {
             return self.buffers.put(frame);
         };
-        if let Some(check) = check
+        established.uplink.note_opened(aside.uplink);
+        if let Some(check) = aside.check
             && let Ok(read) = merkur_codec::wire::parse_wire(&frame)
         {
             let mut body = Vec::with_capacity(16 + merkur_codec::check::ROW_WORDS * 8);
@@ -2631,20 +2642,47 @@ impl Session {
                 encode_proto_frame(MSG_TYPE_DISPLAY_SCREEN_CHECK, &body),
             );
         }
-        self.on_display_input(now_ms, &frame);
+        self.on_display_input(now_ms, &frame, aside.hold_ms.map(|held_ms| (conn, held_ms)));
         self.on_terminal(now_ms, conn, CHANNEL_DISPLAY_DATAGRAM, true, frame);
     }
 
     /// A display frame states the input the daemon has taken, and the daemon sends no
     /// acknowledgement of its own for input a frame states. One that states nothing new proves
-    /// nothing about the uplink.
-    fn on_display_input(&mut self, now_ms: u64, frame: &[u8]) {
+    /// nothing about the uplink. `held` is the carrier the frame came by, and how long the
+    /// daemon had the input before it sealed the frame.
+    fn on_display_input(&mut self, now_ms: u64, frame: &[u8], held: Option<(ConnId, u8)>) {
         let Ok(read) = merkur_codec::wire::parse_wire(frame) else {
             return;
         };
         if read.stream.input_seq > self.outbox.acked() {
             self.heartbeat.record_input_ack_proof(read.stream.input_seq);
-            self.acknowledge_input(now_ms, read.stream.input_seq);
+            let sample = self.acknowledge_input(now_ms, read.stream.input_seq);
+            if let (Some(sample), Some((conn, held_ms))) = (sample, held)
+                && self.input_conn == Some(conn)
+                && let Some(rtt_ms) = (sample as u64).checked_sub(held_ms.into())
+            {
+                self.on_input_rtt(now_ms, conn, rtt_ms);
+            }
+        }
+    }
+
+    /// Input that went out once on `conn` came back answered on it. The carriers' floors are
+    /// compared over paired pings: an extra sample for the one that carries input counts only
+    /// while there is no other.
+    fn on_input_rtt(&mut self, now_ms: u64, conn: ConnId, rtt_ms: u64) {
+        let direct = self.direct.path();
+        let path = if direct == Some(conn) {
+            PathKind::Direct
+        } else {
+            PathKind::Relay
+        };
+        self.heartbeat.observe_input_rtt(rtt_ms);
+        if direct.is_none() {
+            self.paths.observe(path, now_ms, rtt_ms);
+            self.refresh_primary();
+        }
+        if self.primary_path == Some(path) {
+            self.quality.rtt(now_ms, path, rtt_ms as f64);
         }
     }
 
@@ -2701,7 +2739,9 @@ impl Session {
             let valid = match kind {
                 MSG_TYPE_INPUT_ACK => body.len() == 4,
                 MSG_TYPE_HEARTBEAT_PING => body.len() == 8,
-                MSG_TYPE_HEARTBEAT_PONG => body.len() == HEARTBEAT_TIMED_PONG_BYTES,
+                MSG_TYPE_HEARTBEAT_PONG => {
+                    body.is_empty() || body.len() == HEARTBEAT_TIMED_PONG_BYTES
+                }
                 _ => false,
             };
             if !valid {
@@ -2839,8 +2879,16 @@ impl Session {
                 }
                 // Both copies are proof; only the datagram copy is a time
                 // sample, since the stream twin carries queueing and
-                // retransmission.
+                // retransmission. One that names no ping answers input the PTY
+                // has not taken: proof, on the carrier that brought it.
                 MSG_TYPE_HEARTBEAT_PONG => {
+                    if body.is_empty() {
+                        if self.direct.path() == Some(conn) {
+                            self.direct.probe_mut().heard();
+                        }
+                        self.heartbeat.record_pong_proof();
+                        return true;
+                    }
                     let Some((low, clock)) = body.split_first_chunk::<HEARTBEAT_TOKEN_BYTES>()
                     else {
                         return true;
@@ -2994,6 +3042,7 @@ impl Session {
                     self.phase = Phase::Established(Box::new(Established {
                         transport: done.transport,
                         link: LinkReceiver::default(),
+                        uplink: UpSender::default(),
                         rebind: done.rebind,
                         direct_upgrade_secret: done.direct_upgrade_secret,
                         uncertain: None,
@@ -3314,6 +3363,7 @@ impl Session {
                         if promoted && let Some(successor) = uncertain {
                             established.transport = successor.transport;
                             established.link = LinkReceiver::default();
+                            established.uplink = UpSender::default();
                             established.direct_upgrade_secret = successor.direct_upgrade_secret;
                             self.carrier_announced = None;
                             self.tunnel_ready_taken = false;
@@ -3576,6 +3626,7 @@ impl Session {
         };
         established.transport = successor.transport;
         established.link = LinkReceiver::default();
+        established.uplink = UpSender::default();
         established.direct_upgrade_secret = successor.direct_upgrade_secret;
         established.uncertain = None;
         self.carrier_announced = None;
@@ -4581,14 +4632,20 @@ impl Session {
         }
     }
 
-    fn acknowledge_input(&mut self, now_ms: u64, seq: u32) {
+    /// The time since the newest input left, if `seq` answers it and it left once.
+    fn acknowledge_input(&mut self, now_ms: u64, seq: u32) -> Option<f64> {
+        if seq > self.outbox.acked() {
+            self.direct.probe_mut().heard();
+        }
         if let Some(local) = self.outbox.mapping().local_for_wire(seq) {
             self.quality.acknowledged(now_ms, local);
         }
         self.outbox.ack(seq);
-        if let Some(sample) = self.input_retry.ack(now_ms, seq, !self.outbox.is_empty()) {
+        let sample = self.input_retry.ack(now_ms, seq, !self.outbox.is_empty());
+        if let Some(sample) = sample {
             self.quality.input_ack(sample);
         }
+        sample
     }
 
     fn flush_input(&mut self, now_ms: u64, retransmit: bool) {
@@ -4597,9 +4654,10 @@ impl Session {
         }
         // The geometry intent the input after it waits for rides every run.
         let geometry = self.outbox.run_geometry();
+        let geometry_bytes = geometry.as_ref().map_or(0, |geometry| geometry.wire_len());
+        let probe = self.heartbeat.one_answer_only(self.input_retry.delay());
         // The cumulative datagram: everything unacknowledged that fits.
-        let mut budget = INPUT_RUN_DATAGRAM_BUDGET_BYTES
-            - geometry.as_ref().map_or(0, |geometry| geometry.wire_len());
+        let mut budget = INPUT_RUN_DATAGRAM_BUDGET_BYTES - geometry_bytes;
         let count = self
             .outbox
             .records()
@@ -4613,22 +4671,28 @@ impl Session {
             .count();
         if count > 0 {
             let top_seq = self.outbox.wire(count - 1);
-            self.send_input_run(0, count, retransmit, geometry, |session, frame| {
-                session.send_sealed_datagram_inner(CHANNEL_PTY, frame, Some(top_seq));
+            self.send_input_run(0, count, (retransmit, probe), geometry, |session, frame| {
+                session.send_input_datagram(frame, geometry_bytes, top_seq);
             });
         }
         // The reliable backstop, from its own cursor.
         let from = self.outbox.reliable_sent;
-        if from < self.outbox.len() && self.has_reliable_capacity(CHANNEL_PTY) {
+        let reliable = from < self.outbox.len() && self.has_reliable_capacity(CHANNEL_PTY);
+        if reliable {
             let count = (self.outbox.len() - from).min(u8::MAX as usize);
-            self.send_input_run(from, count, retransmit, geometry, |session, frame| {
+            self.send_input_run(from, count, (retransmit, probe), geometry, |session, frame| {
                 session.send_sealed_reliable(CHANNEL_PTY, frame);
             });
             self.outbox.reliable_sent += count;
         }
         // Detection is clocked by what we send, not by the next steady ping.
-        let (heartbeat, mut link) = self.liveness();
-        heartbeat.arm_on_emit(now_ms, &mut link);
+        let (heartbeat, link) = self.liveness();
+        if (count > 0 || reliable)
+            && heartbeat.arm_on_emit(now_ms, &link)
+            && self.primary_path == Some(PathKind::Direct)
+        {
+            self.direct.probe_mut().carried_input(now_ms);
+        }
     }
 
     /// Encode `count` held records from `from` into the reusable input frame,
@@ -4637,7 +4701,7 @@ impl Session {
         &mut self,
         from: usize,
         count: usize,
-        retransmit: bool,
+        (retransmit, probe): (bool, bool),
         geometry: Option<RunGeometry>,
         send: impl FnOnce(&mut Self, &[u8]),
     ) {
@@ -4646,7 +4710,7 @@ impl Session {
             &mut frame,
             self.outbox.wire(from),
             retransmit,
-            None,
+            probe,
             geometry,
             self.outbox.run(from, count),
         );
@@ -4656,11 +4720,93 @@ impl Session {
         self.input_frame = frame;
     }
 
-    fn send_sealed_datagram(&mut self, channel: u8, plaintext: &[u8]) {
-        self.send_sealed_datagram_inner(channel, plaintext, None);
+    /// An acknowledgement as a datagram, told against what the daemon opened of this lane, or
+    /// whole when a short counter could not name this one.
+    fn send_display_ack_datagram(&mut self, ack: &DisplayAckPayload) {
+        let held = (*ack).into();
+        if self.send_compact_datagram(None, |uplink, counter, out| {
+            uplink.ack(counter, &held, out);
+            true
+        }) {
+            return;
+        }
+        if let Phase::Established(established) = &mut self.phase
+            && let Some(counter) = merkur_e2e::lane_for_channel(CHANNEL_DISPLAY_ACK)
+                .and_then(|lane| established.transport.next_datagram_counter(lane))
+        {
+            established.uplink.note_full(counter, &held);
+        }
+        self.send_sealed_datagram(CHANNEL_DISPLAY_ACK, &ack.encode(), None);
     }
 
-    fn send_sealed_datagram_inner(&mut self, channel: u8, plaintext: &[u8], top_seq: Option<u32>) {
+    /// An input run as a datagram, beside the acknowledgements and in the same form, or whole
+    /// on the lane its reliable copy takes.
+    fn send_input_datagram(&mut self, frame: &[u8], geometry_bytes: usize, top_seq: u32) {
+        let body = &frame[PROTO_HEADER_BYTES..];
+        if !self.send_compact_datagram(Some(top_seq), |uplink, counter, out| {
+            uplink.run(counter, body, geometry_bytes, out)
+        }) {
+            self.send_sealed_datagram(CHANNEL_PTY, frame, Some(top_seq));
+        }
+    }
+
+    /// Send what `write` puts in the compact datagram with the counter it is given. False if
+    /// it took none.
+    fn send_compact_datagram(
+        &mut self,
+        top_seq: Option<u32>,
+        write: impl FnOnce(&mut UpSender, u64, &mut Vec<u8>) -> bool,
+    ) -> bool {
+        let primary = self.primary_conn();
+        let (Phase::Established(established), Some(lanes)) = (&mut self.phase, self.lanes.as_ref())
+        else {
+            return false;
+        };
+        let Established { transport, uplink, .. } = &mut **established;
+        let acknowledged = uplink.acknowledged();
+        let Some((lane, counter)) = merkur_e2e::lane_for_channel(CHANNEL_DISPLAY_ACK)
+            .and_then(|lane| Some((lane, transport.next_datagram_counter(lane)?)))
+            .filter(|(_, counter)| NoiseTransport::short_datagram_holds(*counter, acknowledged))
+        else {
+            return false;
+        };
+        let mut payload = self.buffers.take(0);
+        let mut compact = self.buffers.take(0);
+        let sent = write(uplink, counter, &mut compact) && {
+            payload.resize(compact.len() + merkur_e2e::SHORT_OVERHEAD, 0);
+            transport
+                .seal_short_into(lane, acknowledged, &compact, &mut payload)
+                .is_ok()
+        };
+        if top_seq.is_some() {
+            // No keystroke is left in plaintext.
+            compact.zeroize();
+            let (ranges, buffers) = uplink.passed_through();
+            ranges.zeroize();
+            buffers.into_iter().for_each(|buffer| buffer.zeroize());
+        }
+        self.buffers.put(compact);
+        if !sent {
+            self.buffers.put(payload);
+            return false;
+        }
+        let conn = primary.unwrap_or(lanes.interactive);
+        self.push_datagram(conn, payload, top_seq);
+        true
+    }
+
+    fn push_datagram(&mut self, conn: ConnId, payload: Vec<u8>, top_seq: Option<u32>) {
+        self.actions.push_back(match top_seq {
+            Some(top_seq) => Action::SendInputDatagram {
+                conn,
+                payload,
+                top_seq,
+            },
+            None => Action::SendDatagram { conn, payload },
+        });
+    }
+
+    fn send_sealed_datagram(&mut self, channel: u8, plaintext: &[u8], top_seq: Option<u32>) {
         let primary = self.primary_conn();
         let (Phase::Established(established), Some(lanes)) = (&mut self.phase, self.lanes.as_ref())
         else {
@@ -4683,14 +4829,7 @@ impl Session {
         };
         payload.truncate(1 + sealed);
         let conn = primary.unwrap_or(lanes.interactive);
-        self.actions.push_back(match top_seq {
-            Some(top_seq) => Action::SendInputDatagram {
-                conn,
-                payload,
-                top_seq,
-            },
-            None => Action::SendDatagram { conn, payload },
-        });
+        self.push_datagram(conn, payload, top_seq);
     }
 
     fn send_sealed_reliable(&mut self, channel: u8, plaintext: &[u8]) {

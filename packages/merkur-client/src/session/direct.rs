@@ -226,9 +226,22 @@ pub(super) struct DirectProbe {
     /// A token the relay answered while the adopted path had not, and when
     /// that silence becomes the path's death.
     deadline: Option<(u64, u64)>,
+    /// When the adopted path carried the oldest input it has not been heard from since. That
+    /// asked it no less than a ping would have.
+    input_at_ms: Option<u64>,
 }
 
 impl DirectProbe {
+    /// Input that arms the liveness deadline went out on the adopted path.
+    pub(super) fn carried_input(&mut self, now_ms: u64) {
+        self.input_at_ms.get_or_insert(now_ms);
+    }
+
+    /// The adopted path was heard from, or the input it carried was answered.
+    pub(super) fn heard(&mut self) {
+        self.input_at_ms = None;
+    }
+
     /// The ping `token` went out on the adopted path.
     pub(super) fn sent(&mut self, token: u64) {
         if self.sent.len() == DIRECT_PROBE_TOKENS {
@@ -239,6 +252,7 @@ impl DirectProbe {
 
     /// The adopted path answered `token`: it carries what was sent up to it.
     fn answered(&mut self, token: u64) {
+        self.heard();
         self.answered = self.answered.max(token);
         let answered = self.answered;
         self.sent.retain(|sent| *sent > answered);
@@ -1068,7 +1082,10 @@ impl Session {
 
     /// A pong for heartbeat `token` arrived on `conn`, either copy. The
     /// adopted path's own answer proves it; the relay's answer to a ping the
-    /// adopted path also carried gives that path one RTO more to answer.
+    /// adopted path also carried gives that path one RTO more to answer. Input the
+    /// path carried before that ping counts from when a ping of its own time would
+    /// have been answered: a ping sent only once input is overdue finds a dead path
+    /// no later than one sent with it.
     pub(super) fn on_direct_pong(&mut self, now_ms: u64, conn: ConnId, token: u64) {
         let Some(path) = self.direct.path() else {
             return;
@@ -1076,7 +1093,9 @@ impl Session {
         if conn == path {
             self.direct.probe.answered(token);
         } else {
-            let at_ms = now_ms + self.heartbeat.rto_ceil_ms();
+            let round_trip = self.heartbeat.srtt_ms().unwrap_or_default().ceil() as u64;
+            let asked = self.direct.probe.input_at_ms.map_or(now_ms, |at| now_ms.min(at + round_trip));
+            let at_ms = now_ms.max(asked + self.heartbeat.rto_ceil_ms());
             self.direct.probe.relay_answered(token, at_ms);
         }
     }

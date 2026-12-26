@@ -171,10 +171,6 @@ pub struct PathHealth {
     /// `record_authenticated_activity` — the same event that already means
     /// "this carrier is carrying our frames".
     pub oldest_unanswered_send_ms: f64,
-    /// The newest `input_run` liveness probe this carrier answered in the
-    /// current Noise session. A token rides the emit's datagram and its
-    /// reliable copy; the first arrival that answers it retires both.
-    pub answered_input_probe: Option<u64>,
 }
 
 impl PathHealth {
@@ -190,7 +186,6 @@ impl PathHealth {
             heartbeat_probe_requested: false,
             consecutive_send_failures: 0,
             oldest_unanswered_send_ms: 0.0,
-            answered_input_probe: None,
         }
     }
 
@@ -206,7 +201,6 @@ impl PathHealth {
             heartbeat_probe_requested: false,
             consecutive_send_failures: 0,
             oldest_unanswered_send_ms: 0.0,
-            answered_input_probe: None,
         }
     }
 
@@ -334,13 +328,6 @@ pub struct PeerPaths {
 }
 
 impl PeerPaths {
-    /// A new Noise session restarts the browser's probe tokens.
-    pub fn forget_input_probes(&mut self) {
-        for via in Self::ORDERED {
-            self.get_mut(via).answered_input_probe = None;
-        }
-    }
-
     pub fn new(initial: PeerTransport, now_ms: f64) -> Self {
         let mut paths = PeerPaths {
             webtransport: PathHealth::dormant(),
@@ -3114,6 +3101,15 @@ pub struct PeerDisplayState {
     pub last_wire_bytes: usize,
 
     pub last_input_at_ms: f64,
+    /// The newest input sequence heard of, whatever became of it, and when its first datagram
+    /// arrived. A display frame that states it says how long it was held. A stream's copy may
+    /// have waited for a retransmission, so its arrival times no round trip.
+    pub(crate) newest_input: Option<(u32, Option<f64>)>,
+    /// The last sequence of the newest input run that asked for a reliable answer. The run comes
+    /// as a datagram and on the stream; the first copy is answered and retires the other.
+    pub(crate) answered_input_probe: Option<u32>,
+    /// The input whose ACK goes reliably even if a display frame states it.
+    pub(crate) reliable_ack_owed: Option<u32>,
     /// The input ack this peer is owed by the end of the current owner-loop
     /// turn, newest-wins. Queued by a PTY write completion or a marked
     /// retransmission and taken by the flush at the bottom of the same turn, so
@@ -3143,6 +3139,9 @@ pub struct PeerDisplayState {
     /// next ones are written against.
     pub(crate) display_link: merkur_codec::link::LinkSender,
     display_link_scratch: Vec<u8>,
+    /// What the browser's compact datagrams are read against, under this Noise session.
+    uplink: merkur_codec::link::up::UpReceiver,
+    uplink_scratch: Vec<u8>,
     /// Sender-assigned physical-datagram identities consumed by the simulator.
     /// Production carries no parallel hot-path counters; the deterministic
     /// harness owns the exact role/path accounting it needs.
@@ -3671,6 +3670,9 @@ impl PeerDisplayState {
             display_planning: crate::display::planner::PeerDisplayPlanningModel::default(),
             last_wire_bytes: 0,
             last_input_at_ms: 0.0,
+            newest_input: None,
+            answered_input_probe: None,
+            reliable_ack_owed: None,
             pending_input_ack: None,
             input_statement: None,
             reliable_inputs: crate::input::ReliableInputs::new(),
@@ -3682,6 +3684,8 @@ impl PeerDisplayState {
             datagram_wire_pool: crate::display::wire::WirePool::default(),
             display_link: Default::default(),
             display_link_scratch: Vec::new(),
+            uplink: Default::default(),
+            uplink_scratch: Vec::new(),
             #[cfg(test)]
             sim_datagram_metadata: VecDeque::new(),
             #[cfg(test)]
@@ -3847,15 +3851,29 @@ impl PeerDisplayState {
     /// copying. HTTP/3 prefixes are carrier-local metadata, not part of this
     /// shared `[channel || counter || ciphertext]` allocation.
     pub(crate) fn seal_display_wire(&mut self, plaintext: &[u8]) -> Option<bytes::Bytes> {
-        self.seal_checked_display_wire(plaintext, None)
+        self.seal_display_wire_beside(plaintext, &Default::default())
     }
 
-    /// The same, carrying a check of the screen the frame leaves. The check goes only in the
+    /// The same, carrying a check of the screen the frame leaves, how long the input it states was
+    /// held, and what has been opened of the browser's own datagrams. All of it goes only in the
     /// short form: whether it did is `short`'s to say, from the first byte.
     pub(crate) fn seal_checked_display_wire(
         &mut self,
         plaintext: &[u8],
         check: Option<merkur_codec::check::ScreenCheck>,
+        now_ms: f64,
+    ) -> Option<bytes::Bytes> {
+        let input = self
+            .newest_input
+            .and_then(|(seq, at_ms)| Some((seq, (now_ms - at_ms?).max(0.0) as u32)));
+        let uplink = self.uplink.state();
+        self.seal_display_wire_beside(plaintext, &merkur_codec::link::Beside { check, uplink, input })
+    }
+
+    fn seal_display_wire_beside(
+        &mut self,
+        plaintext: &[u8],
+        beside: &merkur_codec::link::Beside,
     ) -> Option<bytes::Bytes> {
         const CHANNEL: u8 = crate::network::protocol::CHANNEL_DISPLAY_DATAGRAM;
         let lane = self.sealable_lane(CHANNEL)?;
@@ -3872,7 +3890,7 @@ impl PeerDisplayState {
         if !crate::e2e::NoiseTransport::short_datagram_holds(counter, acknowledged)
             || !self
                 .display_link
-                .compact(counter, plaintext, check, &mut self.display_link_scratch)
+                .compact(counter, plaintext, beside, &mut self.display_link_scratch)
         {
             let wire = self.seal_datagram_owned(CHANNEL, plaintext)?;
             self.display_link.note_full(counter, plaintext);
@@ -3984,6 +4002,71 @@ impl PeerDisplayState {
         }
         let datagram = matches!(delivery, crate::network::peer::DeliveryMode::Datagram);
         transport.open_into(lane, datagram, ciphertext, &mut out[..capacity])
+    }
+
+    /// Install the transport of a new Noise session. Its counters start over, and with them what
+    /// either end holds by counter.
+    pub(crate) fn install_noise(&mut self, transport: crate::e2e::NoiseTransport) {
+        self.noise = Some(transport);
+        self.uplink = Default::default();
+        self.answered_input_probe = None;
+        self.reliable_ack_owed = None;
+    }
+
+    /// Open the browser's compact datagram whose first byte is `first`: a display
+    /// acknowledgement, or an input run, whose message is then `out` whole.
+    pub(crate) fn open_compact_into(
+        &mut self,
+        first: u8,
+        ciphertext: &[u8],
+        out: &mut Vec<u8>,
+    ) -> Result<CompactInbound, crate::e2e::OpenReject> {
+        use crate::network::protocol::{CHANNEL_DISPLAY_ACK, MSG_TYPE_INPUT_RUN, PROTO_HEADER_BYTES};
+        use merkur_codec::link::up::Up;
+        let reject = crate::e2e::OpenReject::Auth;
+        let lane = crate::e2e::lane_for_channel(CHANNEL_DISPLAY_ACK).ok_or(reject)?;
+        let transport = self.noise.as_mut().ok_or(reject)?;
+        if out.len() < ciphertext.len() {
+            out.resize(ciphertext.len(), 0);
+        }
+        let (counter, len) = transport.open_short_into(lane, first, ciphertext, out)?;
+        let run = &mut self.uplink_scratch;
+        run.clear();
+        run.extend_from_slice(&[MSG_TYPE_INPUT_RUN, 0, 0, 0]);
+        Ok(match self.uplink.expand(counter, &out[..len], run) {
+            Ok(Up::Ack(ack)) => CompactInbound::DisplayAck(ack.into()),
+            Ok(Up::Run) => {
+                let body = (run.len() - PROTO_HEADER_BYTES) as u32;
+                run[1..PROTO_HEADER_BYTES].copy_from_slice(&body.to_be_bytes()[1..]);
+                std::mem::swap(run, out);
+                CompactInbound::Pty(out.len())
+            }
+            // Told against something this end does not hold, or no form a browser writes: a
+            // lost datagram, which the next acknowledgement or resend makes good.
+            Err(_) => CompactInbound::Lost,
+        })
+    }
+
+    /// A display acknowledgement arrived in its full form, under the counter `sealed` opens with.
+    pub(crate) fn note_whole_display_ack(
+        &mut self,
+        sealed: &[u8],
+        ack: crate::network::protocol::DisplayAckPayload,
+    ) {
+        self.uplink.note_full(crate::e2e::NoiseTransport::whole_counter(sealed), &ack.into());
+    }
+
+    /// Input up to `top_seq` was heard of, by datagram or on a stream.
+    pub(crate) fn note_input_heard(&mut self, top_seq: u32, datagram: bool, now_ms: f64) {
+        self.last_input_at_ms = now_ms;
+        let known = match self.newest_input {
+            Some((newest, None)) => !seq_lt(newest, top_seq) && !(datagram && newest == top_seq),
+            Some((newest, Some(_))) => !seq_lt(newest, top_seq),
+            None => false,
+        };
+        if !known {
+            self.newest_input = Some((top_seq, datagram.then_some(now_ms)));
+        }
     }
 
     pub fn next_datagram_seq(&mut self) -> u32 {
@@ -4400,6 +4483,15 @@ impl Drop for PeerDisplayState {
     fn drop(&mut self) {
         self.clear_hybrid_secret_material();
     }
+}
+
+/// What a compact datagram from the browser held.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CompactInbound {
+    DisplayAck(crate::network::protocol::DisplayAckPayload),
+    /// An input run, as the message of this length the PTY lane carries whole.
+    Pty(usize),
+    Lost,
 }
 
 /// One input ack owed to a peer, held on the peer until the owner turn that

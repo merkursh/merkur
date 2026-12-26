@@ -40,6 +40,8 @@ use crate::{
 mod model;
 #[path = "link_rows.rs"]
 mod rows;
+#[path = "link_up.rs"]
+pub mod up;
 
 /// How many datagram counters back a reference may lie.
 pub const REACH: u64 = 128;
@@ -135,7 +137,28 @@ fields! {
     CP_BLOCK_LOW: 2,
     RUN: 1,
     RUN_LENGTH: 1,
+    /// Whole milliseconds the daemon held the input this frame is the first to state.
+    HOLD: 1,
+    /// How far the newest upstream datagram opened has moved, once it is worth saying.
+    UPLINK: 1,
+    UP_KIND: 1,
+    UP_DISTANCE: 2,
+    UP_GENERATION: 1,
+    UP_SEQ: 2,
+    UP_MASK: 2,
+    UP_GAP: 2,
+    UP_GRANT: 4,
+    UP_REFUSALS: 1,
+    UP_BASE: 1,
+    UP_COUNT: 1,
+    UP_FLAGS: 1,
+    UP_GEOMETRY: 1,
+    UP_SHADOW: 2,
+    UP_LENGTH: 1,
 }
+
+/// `HOLD` when there is no telling, or it is longer than the others say.
+const HOLD_UNKNOWN: u8 = 15;
 
 /// Why a datagram did not expand.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,11 +169,36 @@ pub enum LinkError {
     Corrupt,
 }
 
+/// What a datagram says beside its frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Aside {
+    pub check: Option<ScreenCheck>,
+    /// One past the newest counter of the browser's compact lane the daemon opened ([`up`]). It
+    /// goes out once it is [`up::RESTATE`] past what the reference says; until then the browser
+    /// reads the reference's.
+    pub uplink: u64,
+    /// Whole milliseconds between the arrival of the newest input the frame states and its seal.
+    /// Said only by a frame that states newer input than its reference, and up to 14.
+    pub hold_ms: Option<u8>,
+}
+
+/// What to say beside a frame, as far as it can be: see [`Aside`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Beside {
+    pub check: Option<ScreenCheck>,
+    pub uplink: u64,
+    /// The newest input the daemon has heard of, and how long ago in whole milliseconds. It is
+    /// said if that is the input the frame states.
+    pub input: Option<(u32, u32)>,
+}
+
 /// What a later datagram may be read against.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Head {
     stream: StreamHeader,
     header: FrameHeader,
+    /// `Aside::uplink`, as stated.
+    uplink: u64,
     /// The prior byte of its rows, without the declaration bit.
     prior: u8,
     /// The last cells written as symbols, by it or by what it was read against.
@@ -196,6 +244,7 @@ impl Head {
             scroll_serial: 0,
             echo_horizon: 0,
         },
+        uplink: 0,
         prior: 0,
         spots: [rows::Spot::START; 2],
     };
@@ -203,7 +252,7 @@ impl Head {
     fn of(frame: &WireFrame, body: &[u8]) -> Self {
         let coded = frame.stream.flags & DISPLAY_HEADER_FLAG_COMPRESSED_MZ != 0;
         let prior = body.get(MZ_LENGTH_BYTES).filter(|_| coded).map_or(0, |prior| prior & !MZ_DECLARATION);
-        Self { stream: frame.stream, header: frame.header, prior, spots: [rows::Spot::START; 2] }
+        Self { stream: frame.stream, header: frame.header, uplink: 0, prior, spots: [rows::Spot::START; 2] }
     }
 }
 
@@ -286,6 +335,8 @@ struct Unit {
     head: Head,
     rows: Rows,
     check: Option<ScreenCheck>,
+    /// `Aside::hold_ms`, or `HOLD_UNKNOWN`.
+    hold: u8,
     /// The body's length, when it is coded in the stream.
     body: u32,
 }
@@ -296,6 +347,7 @@ impl Unit {
         head: Head::START,
         rows: Rows { length: 0, prior: 0, declaration: None },
         check: None,
+        hold: HOLD_UNKNOWN,
         body: 0,
     };
 }
@@ -323,6 +375,7 @@ fn walk<I: Io>(io: &mut I, reference: &Head, distance: u32, unit: &Unit) -> Unit
     let seq = io.near(SEQ + usize::from(generation != r.generation), due, s.seq);
     let input_seq = io.near(INPUT + filled * 8 + upto(distance, 7), r.input_seq, s.input_seq);
     let advanced = upto(input_seq.wrapping_sub(r.input_seq), 3);
+    let hold = if advanced == 0 { HOLD_UNKNOWN } else { io.symbol(HOLD, unit.hold) };
     let coded = if matches!(kind, KIND_MZ_ONE | KIND_MZ_TWO) { DISPLAY_HEADER_FLAG_COMPRESSED_MZ } else { 0 };
     let flags = coded | io.symbol(STREAM_FLAGS, s.flags >> 1) << 1;
 
@@ -405,6 +458,13 @@ fn walk<I: Io>(io: &mut I, reference: &Head, distance: u32, unit: &Unit) -> Unit
         io.wide(h.closure_digest)
     };
 
+    let ahead = unit.head.uplink.saturating_sub(reference.uplink).min(u32::MAX.into());
+    let ahead = u32::try_from((ahead + 1).saturating_sub(up::RESTATE)).unwrap_or(u32::MAX);
+    let uplink = match io.number(UPLINK, ahead) {
+        0 => reference.uplink,
+        ahead => reference.uplink.saturating_add(u64::from(ahead) + up::RESTATE - 1),
+    };
+
     io.header_done();
     let mut rows_out = Rows::default();
     if coded != 0 {
@@ -448,11 +508,13 @@ fn walk<I: Io>(io: &mut I, reference: &Head, distance: u32, unit: &Unit) -> Unit
                 scroll_serial,
                 echo_horizon,
             },
+            uplink,
             prior: rows_out.prior,
             spots: reference.spots,
         },
         rows: rows_out,
         check,
+        hold,
         body,
     }
 }
@@ -594,6 +656,12 @@ impl Io for Read<'_> {
     }
 }
 
+fn raw_bytes(io: &mut Read<'_>, to: &mut [u8]) {
+    for byte in to {
+        *byte = io.raw(8, 0) as u8;
+    }
+}
+
 /// The least a compact frame with rows takes. One typed character is 4 to 7 bytes by which it
 /// is: all of them take this, so that the length does not say. A frame with no rows is shorter
 /// and shows as one, as it does in the whole form.
@@ -691,7 +759,7 @@ impl LinkSender {
 
     /// Write into `out` the compact form `message` takes in the datagram with this counter.
     /// False when it has none, and goes as it is: a repair, or a frame no smaller this way.
-    pub fn compact(&mut self, counter: u64, message: &[u8], check: Option<ScreenCheck>, out: &mut Vec<u8>) -> bool {
+    pub fn compact(&mut self, counter: u64, message: &[u8], beside: &Beside, out: &mut Vec<u8>) -> bool {
         out.clear();
         self.ranges.clear();
         let Ok(frame) = wire::parse_wire(message) else {
@@ -699,7 +767,7 @@ impl LinkSender {
         };
         let body = message.get(frame.body_offset..).unwrap_or(&[]);
         let mut seen = self.seen.take();
-        let head = self.compact_frame(counter, &frame, body, check, seen.as_mut(), out);
+        let head = self.compact_frame(counter, &frame, body, beside, seen.as_mut(), out);
         self.seen = seen;
         if out.len() > message.len() {
             return false;
@@ -728,12 +796,17 @@ impl LinkSender {
         counter: u64,
         frame: &WireFrame,
         body: &[u8],
-        check: Option<ScreenCheck>,
+        beside: &Beside,
         seen: Option<&mut Vec<(u16, u8)>>,
         out: &mut Vec<u8>,
     ) -> Option<Head> {
         let mut head = Head::of(frame, body);
-        let mut unit = Unit { head, check, ..Unit::EMPTY };
+        head.uplink = beside.uplink;
+        let hold = beside
+            .input
+            .filter(|&(seq, _)| seq == frame.stream.input_seq)
+            .map_or(HOLD_UNKNOWN, |(_, held_ms)| held_ms.min(HOLD_UNKNOWN.into()) as u8);
+        let mut unit = Unit { head, check: beside.check, hold, ..Unit::EMPTY };
         // The state the rows' payload starts from, and what follows it.
         let (mut state, mut rest): (u32, &[u8]) = (0, &[]);
         if frame.stream.flags & DISPLAY_HEADER_FLAG_COMPRESSED_MZ != 0 {
@@ -769,7 +842,7 @@ impl LinkSender {
         let mut io = Write { ranges: &mut self.ranges, seen, header: 0 };
         io.symbol(KIND, unit.kind);
         io.number(DISTANCE + usize::from(unit.kind != KIND_NONE), distance);
-        walk(&mut io, &against, distance, &unit);
+        head.uplink = walk(&mut io, &against, distance, &unit).head.uplink;
         if unit.kind == KIND_CODED {
             for &byte in body {
                 io.raw(8, byte.into());
@@ -862,10 +935,10 @@ impl Default for LinkReceiver {
 }
 
 impl LinkReceiver {
-    /// Rebuild into `out` the display frame the datagram with this counter stands for, and any screen
-    /// check it brought. Call it for every datagram the AEAD opened, whatever becomes of the
+    /// Rebuild into `out` the display frame the datagram with this counter stands for, and return
+    /// what it said beside it. Call it for every datagram the AEAD opened, whatever becomes of the
     /// frame after.
-    pub fn expand(&mut self, counter: u64, plain: &[u8], out: &mut Vec<u8>) -> Result<Option<ScreenCheck>, LinkError> {
+    pub fn expand(&mut self, counter: u64, plain: &[u8], out: &mut Vec<u8>) -> Result<Aside, LinkError> {
         out.clear();
         let mut io = Read::new(plain);
         let kind = io.symbol(KIND, 0);
@@ -889,9 +962,9 @@ impl LinkReceiver {
         match kind {
             KIND_NONE if io.state == 0 && io.at == plain.len() => {}
             KIND_CODED if unit.body as usize <= CODED_BODY_BYTES => {
-                for _ in 0..unit.body {
-                    out.push(io.raw(8, 0) as u8);
-                }
+                let at = out.len();
+                out.resize(at + unit.body as usize, 0);
+                raw_bytes(&mut io, out.get_mut(at..).unwrap_or(&mut []));
                 if io.state != 0 || io.at != plain.len() {
                     return Err(LinkError::Corrupt);
                 }
@@ -924,7 +997,8 @@ impl LinkReceiver {
         let mut head = unit.head;
         head.stream.body_len = u32::try_from(FRAME_HEADER_BODY_BYTES + out.len() - len).map_err(|_| LinkError::Corrupt)?;
         self.opened[(counter % HELD as u64) as usize] = Some(Sent { counter, head });
-        Ok(unit.check)
+        let hold_ms = Some(unit.hold).filter(|&held| held < HOLD_UNKNOWN);
+        Ok(Aside { check: unit.check, uplink: unit.head.uplink, hold_ms })
     }
 
     /// A display frame arrived in its full form: hold its header like any other's.

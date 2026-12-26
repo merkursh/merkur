@@ -4,6 +4,7 @@
 
 use merkur_authorization::decode_len;
 use merkur_e2e::{NoiseHandshake, NoiseTransport};
+use merkur_codec::link::up::{Up, UpReceiver};
 use merkur_edge_protocol::{Role, RoutingAttachment, RoutingPreface};
 use merkur_wire::input_record::build;
 use merkur_wire::protocol::{
@@ -493,6 +494,34 @@ fn received_input(
 /// base sequence, and each record with its modelled bit.
 type Run = (bool, u32, Vec<(Vec<u8>, bool)>);
 
+/// The run message in an input datagram, compact or whole. No display datagram told these
+/// sessions what the daemon opened, so none is told against another.
+pub(super) fn open_input_datagram(transport: &mut NoiseTransport, payload: &[u8]) -> Vec<u8> {
+    if payload[0] & merkur_e2e::SHORT_DATAGRAM == 0 {
+        assert_eq!(payload[0], CHANNEL_PTY);
+        let lane = merkur_e2e::lane_for_channel(CHANNEL_PTY).unwrap();
+        return transport.open_datagram(lane, &payload[1..]).unwrap();
+    }
+    let mut body = Vec::new();
+    let up = open_compact(transport, &mut UpReceiver::default(), payload, &mut body);
+    assert_eq!(up, Up::Run);
+    encode_proto_frame(MSG_TYPE_INPUT_RUN, &body)
+}
+
+fn open_compact(
+    transport: &mut NoiseTransport,
+    uplink: &mut UpReceiver,
+    payload: &[u8],
+    body: &mut Vec<u8>,
+) -> Up {
+    let lane = merkur_e2e::lane_for_channel(CHANNEL_DISPLAY_ACK).unwrap();
+    let mut plain = vec![0; payload.len()];
+    let (counter, len) = transport
+        .open_short_into(lane, payload[0], &payload[1..], &mut plain)
+        .unwrap();
+    uplink.expand(counter, &plain[..len], body).unwrap()
+}
+
 /// The input runs in `actions` with each record's modelled bit.
 fn received_runs(transport: &mut NoiseTransport, actions: &[Action]) -> Vec<Run> {
     let lane = merkur_e2e::lane_for_channel(CHANNEL_PTY).unwrap();
@@ -502,8 +531,7 @@ fn received_runs(transport: &mut NoiseTransport, actions: &[Action]) -> Vec<Run>
             let (datagram, plaintext) = match action {
                 Action::SendDatagram { payload, .. }
                 | Action::SendInputDatagram { payload, .. } => {
-                    assert_eq!(payload[0], CHANNEL_PTY);
-                    (true, transport.open_datagram(lane, &payload[1..]).unwrap())
+                    (true, open_input_datagram(transport, payload))
                 }
                 Action::SendReliable {
                     channel: CHANNEL_PTY,
@@ -714,11 +742,19 @@ fn display_frame(seq: u32, input: u32) -> Vec<u8> {
 #[test]
 fn short_display_datagrams_expand_and_acknowledge_input() {
     use merkur_codec::check::{Rows, ScreenCheck};
-    use merkur_codec::link::LinkSender;
+    use merkur_codec::link::{Beside, LinkSender};
     let (mut h, mut daemon) = ready();
     drain(&mut h.session);
     h.session.send_input(NOW + 31, 1, build::press('a'), true);
     drain(&mut h.session);
+    h.session.handle(
+        NOW + 31,
+        Event::InputDatagramSent {
+            conn: h.interactive,
+            top_seq: 1,
+        },
+        &mut h.entropy,
+    );
     assert!(!h.session.outbox.is_empty());
     let lane = merkur_e2e::lane_for_channel(CHANNEL_DISPLAY_DATAGRAM).unwrap();
     let mut link = LinkSender::default();
@@ -726,7 +762,12 @@ fn short_display_datagrams_expand_and_acknowledge_input() {
         let frame = display_frame(seq, input);
         let counter = daemon.next_datagram_counter(lane).unwrap();
         let mut compact = Vec::new();
-        assert!(link.compact(counter, &frame, check, &mut compact));
+        let beside = Beside {
+            check,
+            uplink: 32,
+            input: Some((input, 4)),
+        };
+        assert!(link.compact(counter, &frame, &beside, &mut compact));
         let mut wire = vec![0; compact.len() + merkur_e2e::SHORT_OVERHEAD];
         daemon
             .seal_short_into(lane, link.acknowledged(), &compact, &mut wire)
@@ -767,6 +808,12 @@ fn short_display_datagrams_expand_and_acknowledge_input() {
     assert_eq!((generation, seq, read.hash), (1, 2, check.hash));
     assert_eq!(got[1], (CHANNEL_DISPLAY_DATAGRAM, frame));
     assert!(h.session.outbox.is_empty());
+    // Nine milliseconds after it left, of which the daemon held it four.
+    assert_eq!(h.session.heartbeat.srtt_ms(), Some(5.0));
+    let Phase::Established(established) = &h.session.phase else {
+        panic!("established");
+    };
+    assert_eq!(established.uplink.acknowledged(), Some(31));
     assert!(deliver(&mut h, &wire).is_empty(), "a replay");
     // The third is lost, and the daemon, wrongly told it arrived, names it.
     let _ = send(3, 1, None);
@@ -981,10 +1028,8 @@ fn display_acks_ride_the_ack_datagram_and_the_reliable_backstop_at_its_cadence()
         panic!("a new generation's ACK takes both lanes: {actions:?}");
     };
     assert_eq!(*conn, harness.interactive);
-    assert_eq!(payload[0], CHANNEL_DISPLAY_ACK);
-    let lane = merkur_e2e::lane_for_channel(CHANNEL_DISPLAY_ACK).unwrap();
-    let opened = daemon.open_datagram(lane, &payload[1..]).unwrap();
-    assert_eq!(DisplayAckPayload::parse(&opened), Some(ack));
+    let up = open_compact(&mut daemon, &mut UpReceiver::default(), payload, &mut Vec::new());
+    assert_eq!(up, Up::Ack(ack.into()));
     let opened = daemon.open_stream(ctrl, reliable).unwrap();
     assert_eq!(
         decode_proto_frame(&opened),
@@ -1305,7 +1350,7 @@ fn run_fences(
             let plaintext = if let Action::SendDatagram { payload, .. }
             | Action::SendInputDatagram { payload, .. } = action
             {
-                transport.open_datagram(lane, &payload[1..]).unwrap()
+                open_input_datagram(transport, payload)
             } else if let Action::SendReliable {
                 channel: CHANNEL_PTY,
                 payload,
@@ -2545,7 +2590,7 @@ fn idle_retry_marks_duplicates_for_ack_replacement() {
     let mut retries = 0;
     for action in drain(&mut h.session) {
         let plain = if let Action::SendInputDatagram { payload, .. } = action {
-            daemon.open_datagram(lane, &payload[1..]).unwrap()
+            open_input_datagram(&mut daemon, &payload)
         } else if let Action::SendReliable {
             channel: CHANNEL_PTY,
             payload,

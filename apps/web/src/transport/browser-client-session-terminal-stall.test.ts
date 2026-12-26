@@ -2,6 +2,7 @@ import { expect, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { MAX_DISPLAY_FRAME_BYTES } from '@merkur/shared';
+import { SHORT_DATAGRAM, TRANSPORT_CHANNEL_ID } from '@merkur/shared/transport';
 import { Predicate } from 'effect';
 import {
   createFrameRingReader,
@@ -55,6 +56,8 @@ function host(ringBytes: number) {
     frameMapping: { epoch: 0, localMinusWire: 0, wireMin: 0, wireMax: 0 },
     actionBytes: () => currentFrame,
     FRAME_KIND_CLIENT_INGRESS_BASE,
+    SHORT_DATAGRAM,
+    TRANSPORT_CHANNEL_ID,
     carriers: new Map([[7n, {}]]),
     host: {
       frames: createFrameRingWriter(ring),

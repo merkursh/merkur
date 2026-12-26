@@ -185,6 +185,7 @@ pub(crate) struct SimViewer {
     terminal: term_wasm::Terminal,
     transport: crate::e2e::NoiseTransport,
     link: merkur_codec::link::LinkReceiver,
+    pub(crate) uplink: merkur_codec::link::up::UpSender,
     logical_datagrams: HashSet<(u32, u64)>,
     pending: HashMap<(u32, u32), Vec<StagedChunk>>,
     pub(crate) applied_frames: usize,
@@ -448,6 +449,57 @@ impl DisturbedUnits {
 const FEC_RETENTION: usize = 64;
 
 impl SimViewer {
+    /// Seal what `write` gives for the next upstream datagram compact, or nothing where a short
+    /// counter could not name it.
+    fn seal_compact(
+        &mut self,
+        write: impl FnOnce(&mut merkur_codec::link::up::UpSender, u64, &mut Vec<u8>) -> bool,
+    ) -> Option<Vec<u8>> {
+        let lane = crate::e2e::lane_for_channel(crate::network::protocol::CHANNEL_DISPLAY_ACK)?;
+        let counter = self.transport.next_datagram_counter(lane)?;
+        let acknowledged = self.uplink.acknowledged();
+        let mut plain = Vec::new();
+        if !crate::e2e::NoiseTransport::short_datagram_holds(counter, acknowledged)
+            || !write(&mut self.uplink, counter, &mut plain)
+        {
+            return None;
+        }
+        let mut wire = vec![0; plain.len() + crate::e2e::SHORT_OVERHEAD];
+        self.transport.seal_short_into(lane, acknowledged, &plain, &mut wire).ok()?;
+        Some(wire)
+    }
+
+    fn seal_whole(&mut self, channel: u8, plain: &[u8]) -> Vec<u8> {
+        let lane = crate::e2e::lane_for_channel(channel).expect("a terminal lane");
+        let mut wire = vec![channel];
+        wire.extend(self.transport.seal_datagram(lane, plain).expect("a datagram seals"));
+        wire
+    }
+
+    /// The datagram an acknowledgement leaves as (`Session::send_display_ack_datagram`).
+    fn seal_ack(&mut self, ack: &merkur_wire::protocol::DisplayAckPayload) -> Vec<u8> {
+        use crate::network::protocol::CHANNEL_DISPLAY_ACK;
+        let held = (*ack).into();
+        self.seal_compact(|uplink, counter, out| {
+            uplink.ack(counter, &held, out);
+            true
+        })
+        .unwrap_or_else(|| {
+            let counter = crate::e2e::lane_for_channel(CHANNEL_DISPLAY_ACK)
+                .and_then(|lane| self.transport.next_datagram_counter(lane))
+                .expect("the acknowledgement lane");
+            self.uplink.note_full(counter, &held);
+            self.seal_whole(CHANNEL_DISPLAY_ACK, &ack.encode())
+        })
+    }
+
+    /// The datagram an input run leaves as (`Session::send_input_datagram`).
+    pub(crate) fn seal_run(&mut self, frame: &[u8]) -> Vec<u8> {
+        use crate::network::protocol::{CHANNEL_PTY, PROTO_HEADER_BYTES};
+        self.seal_compact(|uplink, counter, out| uplink.run(counter, &frame[PROTO_HEADER_BYTES..], 0, out))
+            .unwrap_or_else(|| self.seal_whole(CHANNEL_PTY, frame))
+    }
+
     fn arm_typing_visibility_probe(
         &mut self,
         row: u16,
@@ -749,6 +801,7 @@ impl SimViewers {
                     terminal: term_wasm::Terminal::new_headless(cols, rows),
                     transport,
                     link: Default::default(),
+                    uplink: Default::default(),
                     logical_datagrams: HashSet::new(),
                     pending: HashMap::new(),
                     applied_frames: 0,
@@ -992,7 +1045,7 @@ impl SimViewers {
             crate::e2e::lane_for_channel(CHANNEL_DISPLAY_DATAGRAM).expect("display datagram lane");
         let opened = if short {
             let mut plain = vec![0; bytes.len()];
-            viewer.transport.open_short_into(lane, bytes, &mut plain).map(|(counter, len)| {
+            viewer.transport.open_short_into(lane, bytes[0], &bytes[1..], &mut plain).map(|(counter, len)| {
                 plain.truncate(len);
                 (counter, plain)
             })
@@ -1004,8 +1057,9 @@ impl SimViewers {
             Ok((counter, compact)) if short => {
                 let mut plain = Vec::new();
                 match viewer.link.expand(counter, &compact, &mut plain) {
-                    Ok(check) => {
-                        if let Some(check) = check {
+                    Ok(aside) => {
+                        viewer.uplink.note_opened(aside.uplink);
+                        if let Some(check) = aside.check {
                             let frame = merkur_codec::wire::parse_wire(&plain).expect("a wire frame");
                             viewer.checker.offer(frame.stream.generation, frame.stream.seq, check);
                             viewer.checks_seen += 1;
@@ -1730,6 +1784,15 @@ impl SimViewers {
             }
             viewer.ack_pending = false;
             viewer.closure.acks_while_pending += usize::from(viewer.closure.pending);
+            let ack = merkur_wire::protocol::DisplayAckPayload {
+                generation: viewer.ack_generation,
+                largest_seq: viewer.ack.largest(),
+                received: viewer.ack.received(),
+                recovered: viewer.ack.recovered(),
+                grant: 0,
+                mz_refusals: 0,
+            };
+            let wire = viewer.seal_ack(&ack);
             sim.enqueue_ack(
                 peer_id,
                 viewer.ack_generation,
@@ -1737,6 +1800,7 @@ impl SimViewers {
                 viewer.ack.received(),
                 viewer.ack.recovered(),
                 viewer.ack_delay_ms,
+                wire,
             );
         }
     }

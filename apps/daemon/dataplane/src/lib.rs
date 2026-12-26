@@ -74,7 +74,9 @@ use auth::{
     decode_canonical_array, decode_canonical_bytes,
 };
 
-use connection::{PeerDisplayState, PeerMap, PeerTransport, PendingInputAck};
+use connection::{
+    CompactInbound, PeerDisplayState, PeerMap, PeerTransport, PendingInputAck, seq_lt,
+};
 use display::recv::{
     handle_display_ack, handle_display_receiver_profile, handle_display_resync_rows,
     handle_display_row_hashes,
@@ -5504,7 +5506,7 @@ async fn handle_noise_final(
     }
     peer.graphics_requests = None;
     peer.geometry_reply = None;
-    peer.noise = Some(transport);
+    peer.install_noise(transport);
     // A new Noise session replaces the carrier: display states sealed under
     // the predecessor may never arrive, and the browser's session fence has
     // just forgotten the grants it spent on them.
@@ -5520,7 +5522,6 @@ async fn handle_noise_final(
     peer.resume_waiting_for_data = peer.awaiting_resume_until_ms.is_some();
     peer.data_attachment_nonces = [None; 2];
     peer.data_rendezvous_pending = true;
-    peer.paths.forget_input_probes();
     // Announcements count within one Noise session; the browser starts over.
     peer.carrier_announcement = None;
     // Data readiness follows its own same-flight rendezvous. Do not attempt a
@@ -5649,12 +5650,18 @@ async fn handle_peer_message(
     // single dispatch convergence point and the DECRYPTED payload flows on. The
     // Successful open consumes the explicit per-lane replay counter exactly
     // once. A pending handshake can retain unopened ciphertext for its own cut.
-    let opened_len = match open_inbound_terminal(peer, msg, plaintext_scratch) {
-        OpenOutcome::Plaintext => None,
-        OpenOutcome::Opened(plaintext_len) => Some(plaintext_len),
-        OpenOutcome::Drop => return false,
-    };
-    let authenticated_terminal_frame = opened_len.is_some();
+    let mut display_ack = None;
+    let (opened_len, authenticated_terminal_frame) =
+        match open_inbound_terminal(peer, msg, plaintext_scratch) {
+            OpenOutcome::Plaintext => (None, false),
+            OpenOutcome::Opened(plaintext_len) => (Some(plaintext_len), true),
+            OpenOutcome::DisplayAck(ack) => {
+                display_ack = Some(ack);
+                (Some(0), true)
+            }
+            OpenOutcome::Lost => (Some(0), true),
+            OpenOutcome::Drop => return false,
+        };
     // A tunnel session never reaches the terminal: no input, no display acknowledgement.
     if !peer.views_terminal() && matches!(msg.channel_id, CHANNEL_PTY | CHANNEL_DISPLAY_ACK) {
         return false;
@@ -5713,11 +5720,13 @@ async fn handle_peer_message(
             );
             // After the entries were offered to the PTY: the keystroke first.
             if let Some(run) = outcome.probe {
-                let probe = session::liveness::InputProbe {
-                    token: run.token,
-                    ack_follows: writer_idle && run.taken,
-                };
-                session::liveness::answer_input_probe(msg, probe, &mut registry.peers);
+                let ack_follows = writer_idle && run.taken;
+                session::liveness::answer_input_probe(
+                    msg,
+                    run.asked,
+                    ack_follows,
+                    &mut registry.peers,
+                );
             }
             settle_geometry_fences(
                 Some(&msg.peer_node_id),
@@ -5747,17 +5756,14 @@ async fn handle_peer_message(
             resume_peer_input(peer, pty_writer, terminal, perf_timing);
             registry.input_refill.pending |= peer.reliable_inputs.has_pending();
         }
-        if let Some(run) = outcome.probe {
+        if let Some(asked) = outcome.probe {
             // Decided after the resume above, which may have filled a gap.
             let taken = registry
                 .peers
                 .get(&*msg.peer_node_id)
-                .is_some_and(|peer| peer.has_queued_through(run.top_seq));
-            let probe = session::liveness::InputProbe {
-                token: run.token,
-                ack_follows: writer_idle && taken,
-            };
-            session::liveness::answer_input_probe(msg, probe, &mut registry.peers);
+                .is_some_and(|peer| peer.has_queued_through(asked.top_seq));
+            let ack_follows = writer_idle && taken;
+            session::liveness::answer_input_probe(msg, asked, ack_follows, &mut registry.peers);
         }
         settle_geometry_fences(
             Some(&msg.peer_node_id),
@@ -5774,11 +5780,20 @@ async fn handle_peer_message(
     }
 
     if msg.channel_id == CHANNEL_DISPLAY_ACK {
-        let Some(ack) = parse_display_ack(payload) else {
-            return false;
-        };
         let now_ms = now_ms_since(start_instant);
         if let Some(peer) = registry.peers.get_mut(&*msg.peer_node_id) {
+            let ack = match display_ack {
+                Some(ack) => ack,
+                None => {
+                    let Some(ack) = DisplayAckPayload::parse(payload) else {
+                        return false;
+                    };
+                    if msg.delivery == DeliveryMode::Datagram {
+                        peer.note_whole_display_ack(&msg.payload, ack);
+                    }
+                    ack.into()
+                }
+            };
             handle_display_ack(
                 peer,
                 ack,
@@ -5812,12 +5827,15 @@ async fn handle_peer_message(
 
 /// Outcome of the inbound E2E gate at the `handle_peer_message` dispatch point.
 enum OpenOutcome {
-    /// Not a sealed terminal channel (e.g. the `0xFF` stream-close sentinel);
-    /// dispatch the frame as-is.
+    /// Not a sealed terminal channel; dispatch the frame as-is.
     Plaintext,
     /// A terminal frame that opened successfully. The plaintext is the first
     /// `usize` bytes of the scratch buffer the caller passed in.
     Opened(usize),
+    /// A display acknowledgement that came compact and needs no more parsing.
+    DisplayAck(display::recv::DisplayAck),
+    /// Opened, and lost for want of what it was told against.
+    Lost,
     /// No dispatch: either retained by the pending handshake or rejected.
     /// A failed open (bad tag / replay) never falls back to plaintext.
     Drop,
@@ -5826,8 +5844,9 @@ enum OpenOutcome {
 /// Gate + open for inbound terminal channels. PTY/CTRL/DISPLAY_ACK require an
 /// established E2E transport and are opened on the Noise sub-lane selected by
 /// `msg.delivery` (a logical channel may arrive on BOTH the reliable stream and
-/// the datagram lane). Every other channel — including the internal `0xFF`
-/// connection-close sentinel — is passed through untouched. This is the single
+/// the datagram lane). A compact datagram names no channel: `msg.channel_id` is its
+/// first byte, and becomes the channel of what it held. Every other channel is
+/// passed through untouched. This is the single
 /// inbound decrypt site; it is factored out so the open is unit-testable against
 /// a browser-initiator-sealed frame.
 fn open_inbound_terminal(
@@ -5835,9 +5854,12 @@ fn open_inbound_terminal(
     msg: &mut PeerMessage,
     plaintext_scratch: &mut Vec<u8>,
 ) -> OpenOutcome {
-    match msg.channel_id {
-        CHANNEL_PTY | CHANNEL_CTRL | CHANNEL_DISPLAY_ACK => {}
-        _ => return OpenOutcome::Plaintext,
+    let compact = msg.channel_id & e2e::SHORT_DATAGRAM != 0;
+    if compact && msg.delivery != DeliveryMode::Datagram {
+        return OpenOutcome::Drop;
+    }
+    if !compact && !matches!(msg.channel_id, CHANNEL_PTY | CHANNEL_CTRL | CHANNEL_DISPLAY_ACK) {
+        return OpenOutcome::Plaintext;
     }
     if !peer.is_e2e_ready() {
         if retain_pending_noise_frame(peer, msg) {
@@ -5849,13 +5871,30 @@ fn open_inbound_terminal(
         );
         return OpenOutcome::Drop;
     }
-    match peer.open_terminal_into(
-        msg.channel_id,
-        msg.delivery,
-        &msg.payload,
-        plaintext_scratch,
-    ) {
-        Ok(plaintext_len) => OpenOutcome::Opened(plaintext_len),
+    let opened = if compact {
+        peer.open_compact_into(msg.channel_id, &msg.payload, plaintext_scratch)
+            .map(|held| match held {
+                CompactInbound::DisplayAck(ack) => {
+                    msg.channel_id = CHANNEL_DISPLAY_ACK;
+                    OpenOutcome::DisplayAck(ack.into())
+                }
+                CompactInbound::Pty(len) => {
+                    msg.channel_id = CHANNEL_PTY;
+                    OpenOutcome::Opened(len)
+                }
+                CompactInbound::Lost => OpenOutcome::Lost,
+            })
+    } else {
+        peer.open_terminal_into(
+            msg.channel_id,
+            msg.delivery,
+            &msg.payload,
+            plaintext_scratch,
+        )
+        .map(OpenOutcome::Opened)
+    };
+    match opened {
+        Ok(outcome) => outcome,
         // Replay is the EXPECTED, benign case for a frame fanned over more than
         // one transport (edge + direct WT): the first copy opens and the
         // per-lane sliding window rejects the duplicate(s). Keep it at trace so
@@ -6199,12 +6238,20 @@ fn flush_input_acks(peers: &mut PeerMap, now_ms: f64, perf: &mut PerfTimingTrack
         let Some(pending) = peer.pending_input_ack.take() else {
             continue;
         };
+        let asked = peer
+            .reliable_ack_owed
+            .take_if(|top_seq| !seq_lt(pending.ack_seq, *top_seq));
         if !pending.stated_by_display(peer.last_advertised_input_seq) {
             send_input_ack(peer_id, peer, pending, now_ms, perf);
-        } else if let Some((_, datagram)) = peer.input_statement.take()
+            continue;
+        }
+        if let Some((_, datagram)) = peer.input_statement.take()
             && perf.owns(peer_id, &peer.signal_session_id)
         {
             perf.note_input_acknowledged(pending.ack_seq, datagram);
+        }
+        if asked.is_some() {
+            send_reliable_input_ack(peer, pending, now_ms);
         }
     }
 }
@@ -6242,9 +6289,15 @@ fn send_input_ack(
             peer.edge_tunnel.as_ref(),
         );
     }
-    // 2. The reliable twin is the guaranteed copy. Frame and ciphertext both
-    //    fit fixed stack arrays, and the sealed record rides the reliable lane
-    //    inline: nothing allocated here, nothing freed on the send task.
+    // 2. The reliable twin is the guaranteed copy.
+    send_reliable_input_ack(peer, pending, now_ms);
+}
+
+fn send_reliable_input_ack(peer: &mut PeerDisplayState, pending: PendingInputAck, now_ms: f64) {
+    let frame = encode_input_ack(pending.ack_seq);
+    // Frame and ciphertext both fit fixed stack arrays, and the sealed record
+    // rides the reliable lane inline: nothing allocated here, nothing freed on
+    // the send task.
     let mut sealed = [0u8; INLINE_RELIABLE_PAYLOAD_BYTES];
     let Some(sealed_len) = peer.seal_stream_into(CHANNEL_PTY, &frame, &mut sealed) else {
         return;
@@ -6453,7 +6506,8 @@ fn handle_reliable_input(
     if let Some(fence) = cursor.geometry {
         peer.note_geometry_fence(fence);
     }
-    peer.last_input_at_ms = now_ms_since(start);
+    let top_seq = cursor.top_seq();
+    peer.note_input_heard(top_seq, false, now_ms_since(start));
     let perf_owner = perf.owns(&msg.peer_node_id, &peer.signal_session_id);
     let origin = input::InputOrigin {
         via: msg.via_transport,
@@ -6498,8 +6552,11 @@ fn handle_reliable_input(
     // Everything this record carried reached the FIFO (or was already there)
     // exactly when the cursor is exhausted; a retained remainder has no ACK
     // coming until the PTY takes it.
-    let probe = cursor.probe.map(|token| RecordProbe {
-        token,
+    let probe = cursor.probe.then(|| RecordProbe {
+        asked: session::liveness::InputProbe {
+            top_seq,
+            again: cursor.retransmit,
+        },
         taken: cursor.is_empty(),
     });
     if !cursor.is_empty() {
@@ -6510,7 +6567,7 @@ fn handle_reliable_input(
 }
 
 /// What a reliable PTY record left for the dispatcher: whether it queued an
-/// input ACK, and the liveness probe it carried.
+/// input ACK, and the reliable answer it asked for.
 #[derive(Default)]
 struct ReliableInputOutcome {
     ack_pending: bool,
@@ -6518,23 +6575,17 @@ struct ReliableInputOutcome {
 }
 
 struct RecordProbe {
-    token: u64,
+    asked: session::liveness::InputProbe,
     /// The FIFO took everything the record carried.
     taken: bool,
 }
 
 /// What a PTY datagram left for the dispatcher: whether it queued an input
-/// ACK, and the liveness probe its run carried with the run's last seq, which
-/// decides whether an ACK will cover a lost pong.
+/// ACK, and the reliable answer its run asked for.
 #[derive(Default)]
 struct PtyLaneOutcome {
     ack_pending: bool,
-    probe: Option<RunProbe>,
-}
-
-struct RunProbe {
-    token: u64,
-    top_seq: u32,
+    probe: Option<session::liveness::InputProbe>,
 }
 
 fn handle_pty_channel(
@@ -6563,7 +6614,7 @@ fn handle_pty_channel(
                 let Some(peer) = peers.get_mut(&*msg.peer_node_id) else {
                     return PtyLaneOutcome::default();
                 };
-                peer.last_input_at_ms = now_ms_since(start_instant);
+                peer.note_input_heard(seq, true, now_ms_since(start_instant));
                 let perf_owner = perf_timing.owns(&msg.peer_node_id, &peer.signal_session_id);
                 // Clock reads are gated on a listener — `PerfTimingTracker`'s
                 // own contract — so the common case pays none.
@@ -6614,20 +6665,20 @@ fn handle_pty_channel(
         MSG_TYPE_INPUT_RUN => {
             let Some((run, entries)) = parse_input_run(body) else {
                 // Malformed runs are rejected before any PTY mutation, and a
-                // probe they carry is answered with nothing.
+                // reliable answer they ask for is not given.
                 return PtyLaneOutcome::default();
             };
             let Some(peer) = peers.get_mut(&*msg.peer_node_id) else {
                 return PtyLaneOutcome::default();
             };
-            let probe = run.probe.map(|token| RunProbe {
-                token,
+            let probe = run.probe.then(|| session::liveness::InputProbe {
                 top_seq: run.top_seq(),
+                again: run.retransmit,
             });
             if let Some(fence) = run.geometry {
                 peer.note_geometry_fence(fence);
             }
-            peer.last_input_at_ms = now_ms_since(start_instant);
+            peer.note_input_heard(run.top_seq(), true, now_ms_since(start_instant));
             let perf_owner = perf_timing.owns(&msg.peer_node_id, &peer.signal_session_id);
             // Sampled only when a browser is profiling: `PerfTimingTracker`
             // discards the stamp otherwise, so the clock read would be waste.

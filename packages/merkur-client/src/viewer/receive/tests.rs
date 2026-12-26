@@ -1270,16 +1270,6 @@ fn a_session_fence_forgets_retained_protected_frames() {
     assert_eq!(viewer.stats().recovered, 0);
 }
 
-fn resync_rows(outputs: &[Output]) -> Vec<(u32, Vec<u16>)> {
-    outputs
-        .iter()
-        .filter_map(|output| match output {
-            Output::ResyncRows { generation, rows } => Some((*generation, rows.clone())),
-            _ => None,
-        })
-        .collect()
-}
-
 /// Rows 0..3 hash to 10, 11, 12 on the fake grid.
 fn hashed(generation: u32) -> Viewer<FakeGrid> {
     let mut viewer = rooted(generation);

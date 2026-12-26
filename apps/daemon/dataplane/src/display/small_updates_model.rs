@@ -10,7 +10,8 @@
 use crate::connection::PerPeerDisplayCache;
 use crate::e2e::{NoiseHandshake, NoiseTransport, SHORT_DATAGRAM, generate_static_keypair};
 use merkur_codec::check::{Checker, Rows, ScreenCheck};
-use merkur_codec::link::{LinkReceiver, LinkSender};
+use merkur_codec::link::up::{Ack, Up, UpReceiver, UpSender};
+use merkur_codec::link::{Beside, LinkReceiver, LinkSender};
 use merkur_codec::{FrameHeader, FrameKind, MSG_TYPE_DISPLAY_PATCH, StreamHeader, wire};
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -102,11 +103,24 @@ struct Seen {
     generations: usize,
     rebinds: usize,
     resyncs: usize,
+    misapplied: usize,
+    upstream: usize,
 }
+
+/// The browser's half of the traffic, on its own lane, under the counter it was sealed with.
+#[derive(Clone)]
+struct UpPacket {
+    counter: u64,
+    wire: Vec<u8>,
+    sent: Result<Ack, Vec<u8>>,
+}
+
+const UP_LANE: usize = 4;
 
 struct Daemon {
     transport: NoiseTransport,
     link: LinkSender,
+    uplink: UpReceiver,
     cache: PerPeerDisplayCache,
     cells: [u32; ROWS],
     generation: u32,
@@ -134,6 +148,29 @@ impl Daemon {
     fn lost(&mut self, seq: u32) {
         for row in self.pending.remove(&seq).unwrap_or_default() {
             self.forget_sent(row);
+        }
+    }
+
+    /// Every datagram the window admits reads back as what was sent.
+    fn open_up(&mut self, packet: &UpPacket, fresh: bool, seed: u64) {
+        let mut out = vec![0; packet.wire.len()];
+        if packet.wire[0] & SHORT_DATAGRAM == 0 {
+            let opened = self.transport.open_datagram(UP_LANE, &packet.wire[1..]);
+            assert_eq!(opened.is_ok(), fresh, "seed {seed}");
+            if let (Ok(_), Ok(ack)) = (opened, &packet.sent) {
+                self.uplink.note_full(packet.counter, ack);
+            }
+            return;
+        }
+        let opened = self.transport.open_short_into(UP_LANE, packet.wire[0], &packet.wire[1..], &mut out);
+        assert_eq!(opened.is_ok(), fresh, "seed {seed}");
+        let Ok((counter, len)) = opened else { return };
+        assert_eq!(counter, packet.counter, "seed {seed}");
+        let mut run = Vec::new();
+        match (self.uplink.expand(counter, &out[..len], &mut run).unwrap(), &packet.sent) {
+            (Up::Ack(got), Ok(ack)) => assert_eq!(got, *ack, "seed {seed}"),
+            (Up::Run, Err(body)) => assert_eq!(run, *body, "seed {seed}"),
+            other => panic!("seed {seed}: {other:?}"),
         }
     }
 
@@ -210,9 +247,14 @@ impl Daemon {
             self.cache.screen_checks = Default::default();
         }
         let acknowledged = self.link.acknowledged();
+        let beside = Beside {
+            check,
+            uplink: self.uplink.state(),
+            input: rng.chance(700).then_some((self.input, rng.below(20) as u32)),
+        };
         let mut compact = Vec::new();
         let short = NoiseTransport::short_datagram_holds(counter, acknowledged)
-            && self.link.compact(counter, &frame, check, &mut compact);
+            && self.link.compact(counter, &frame, &beside, &mut compact);
         let mut wire;
         if short {
             wire = vec![0; compact.len() + crate::e2e::SHORT_OVERHEAD];
@@ -237,6 +279,8 @@ impl Daemon {
 struct Viewer {
     transport: NoiseTransport,
     link: LinkReceiver,
+    uplink: UpSender,
+    typed: u32,
     checker: Checker,
     cells: [u32; ROWS],
     versions: [u32; ROWS],
@@ -279,6 +323,58 @@ impl Viewer {
         assert_eq!(at, frame.len());
     }
 
+    /// The rows of an applied frame come out wrong, and the viewer does not know.
+    fn spoil(&mut self, frame: &[u8]) -> usize {
+        let read = wire::parse_wire(frame).unwrap();
+        if read.stream.generation != self.generation || read.header.row_count == 0 {
+            return 0;
+        }
+        let row = usize::from(u16::from_be_bytes([frame[read.body_offset], frame[read.body_offset + 1]]));
+        self.cells[row] |= 0x100;
+        1
+    }
+
+    /// Send an acknowledgement or input as the client does.
+    fn send_up(&mut self, state: &[(u32, bool)], rng: &mut Rng) -> UpPacket {
+        let counter = self.transport.next_datagram_counter(UP_LANE).unwrap();
+        let acknowledged = self.uplink.acknowledged();
+        let short = NoiseTransport::short_datagram_holds(counter, acknowledged);
+        let mut plain = Vec::new();
+        let sent = if short && rng.chance(300) {
+            self.typed += rng.below(2) as u32;
+            let mut body = self.typed.to_be_bytes().to_vec();
+            body.extend([1, 0, 0, 0, 2, 0, rng.below(256) as u8]);
+            assert!(self.uplink.run(counter, &body, 0, &mut plain));
+            Err(body)
+        } else {
+            let mask = |all: bool| {
+                state.iter().filter(|(_, itself)| all || !itself).fold(0u128, |mask, &(seq, _)| {
+                    mask | 1 << (self.largest - seq)
+                })
+            };
+            let ack = Ack {
+                generation: self.generation,
+                largest_seq: self.largest,
+                received: mask(true),
+                recovered: mask(false),
+                grant: self.largest / 5,
+                mz_refusals: 0,
+            };
+            if short { self.uplink.ack(counter, &ack, &mut plain) } else { self.uplink.note_full(counter, &ack) }
+            Ok(ack)
+        };
+        let wire = if short {
+            let mut wire = vec![0; plain.len() + crate::e2e::SHORT_OVERHEAD];
+            self.transport.seal_short_into(UP_LANE, acknowledged, &plain, &mut wire).unwrap();
+            wire
+        } else {
+            let mut wire = vec![UP_LANE as u8];
+            wire.extend(self.transport.seal_datagram(UP_LANE, &[]).unwrap());
+            wire
+        };
+        UpPacket { counter, wire, sent }
+    }
+
     fn root(&mut self, generation: u32, cells: [u32; ROWS]) {
         (self.generation, self.cells) = (generation, cells);
         self.versions = [0; ROWS];
@@ -314,6 +410,11 @@ struct Weather {
     stash: usize,
     /// Chance per step of a new generation, a rebind, a resync, a damaged row.
     upheaval: usize,
+    /// Chance that a row of a frame comes out wrong at the viewer.
+    misapply: usize,
+    /// The viewer compares its rows with what it last judged right. Without that only the
+    /// daemon's checks find damage.
+    guard: bool,
 }
 
 fn run(seed: u64, steps: usize, weather: Weather) -> Seen {
@@ -328,6 +429,7 @@ fn run(seed: u64, steps: usize, weather: Weather) -> Seen {
     let mut daemon = Daemon {
         transport: daemon_end,
         link: LinkSender::default(),
+        uplink: UpReceiver::default(),
         cache,
         cells,
         generation: 1,
@@ -338,6 +440,8 @@ fn run(seed: u64, steps: usize, weather: Weather) -> Seen {
     let mut viewer = Viewer {
         transport: browser_end,
         link: LinkReceiver::default(),
+        uplink: UpSender::default(),
+        typed: 0,
         checker: Checker::default(),
         cells,
         versions: [0; ROWS],
@@ -354,6 +458,8 @@ fn run(seed: u64, steps: usize, weather: Weather) -> Seen {
     let mut answers: VecDeque<(usize, u32, Vec<(u16, u64)>)> = VecDeque::new();
     let mut acks: VecDeque<(usize, u32, Vec<(u32, bool)>, u32)> = VecDeque::new();
     let mut opened: HashSet<(u32, u64)> = HashSet::new();
+    let mut upstream: Vec<UpPacket> = Vec::new();
+    let mut up_opened: HashSet<u64> = HashSet::new();
     let mut highest: Option<u64> = None;
     let mut last_recheck = 0;
     let mut damaged: Option<usize> = None;
@@ -361,7 +467,7 @@ fn run(seed: u64, steps: usize, weather: Weather) -> Seen {
     for step in 0..steps + 400 {
         let calm = step >= calm_from;
         let now_ms = step as f64 * 25.0;
-        let w = if calm { Weather { loss: 0, reorder: 1, duplicate: 0, forge: 0, stash: 0, upheaval: 0 } } else { weather };
+        let w = if calm { Weather { loss: 0, reorder: 1, duplicate: 0, forge: 0, stash: 0, upheaval: 0, misapply: 0, ..weather } } else { weather };
         // The program writes.
         if !calm {
             for _ in 0..rng.below(3) {
@@ -390,6 +496,9 @@ fn run(seed: u64, steps: usize, weather: Weather) -> Seen {
             session_id += 1;
             (viewer.transport, daemon.transport) = session();
             viewer.link = LinkReceiver::default();
+            (viewer.uplink, daemon.uplink) = Default::default();
+            upstream.clear();
+            up_opened.clear();
             viewer.checker.reset();
             highest = None;
             let had: Vec<u32> = daemon.pending.keys().copied().collect();
@@ -421,7 +530,7 @@ fn run(seed: u64, steps: usize, weather: Weather) -> Seen {
         }
         // Once more when every row is confirmed and nothing will write one again: only the
         // guard the viewer keeps by itself can find that.
-        if damaged.is_none() && rng.chance(w.upheaval * 2) || step == steps + 200 {
+        if w.guard && (damaged.is_none() && rng.chance(w.upheaval * 2) || step == steps + 200) {
             seen.damaged += 1;
             let row = rng.below(ROWS);
             viewer.cells[row] ^= 0x100;
@@ -470,7 +579,7 @@ fn run(seed: u64, steps: usize, weather: Weather) -> Seen {
                 bad[at] ^= 1 << rng.below(8);
                 let mut out = vec![0; bad.len()];
                 let refused = if bad[0] & SHORT_DATAGRAM != 0 {
-                    viewer.transport.open_short_into(LANE, &bad, &mut out).is_err()
+                    viewer.transport.open_short_into(LANE, bad[0], &bad[1..], &mut out).is_err()
                 } else {
                     viewer.transport.open_datagram(LANE, &bad[1..]).is_err()
                 };
@@ -480,7 +589,7 @@ fn run(seed: u64, steps: usize, weather: Weather) -> Seen {
             let short = packet.wire[0] & SHORT_DATAGRAM != 0;
             let mut out = vec![0; packet.wire.len()];
             let result = if short {
-                viewer.transport.open_short_into(LANE, &packet.wire, &mut out).map(|(counter, len)| {
+                viewer.transport.open_short_into(LANE, packet.wire[0], &packet.wire[1..], &mut out).map(|(counter, len)| {
                     out.truncate(len);
                     counter
                 })
@@ -515,11 +624,12 @@ fn run(seed: u64, steps: usize, weather: Weather) -> Seen {
             highest = Some(highest.map_or(packet.counter, |top| top.max(packet.counter)));
             let frame = if short {
                 let mut frame = Vec::new();
-                let check = viewer
+                let aside = viewer
                     .link
                     .expand(packet.counter, &out, &mut frame)
                     .unwrap_or_else(|error| panic!("seed {seed}: counter {}: {error:?}", packet.counter));
-                if let Some(check) = check {
+                viewer.uplink.note_opened(aside.uplink);
+                if let Some(check) = aside.check {
                     let read = wire::parse_wire(&frame).unwrap();
                     viewer.checker.offer(read.stream.generation, read.stream.seq, check);
                 }
@@ -530,6 +640,9 @@ fn run(seed: u64, steps: usize, weather: Weather) -> Seen {
             };
             assert_eq!(frame, packet.frame, "seed {seed}: counter {} read wrong", packet.counter);
             viewer.apply(&frame, true);
+            if rng.chance(w.misapply) {
+                seen.misapplied += viewer.spoil(&frame);
+            }
             queue_answers(&mut viewer, step, false, &mut answers, &mut seen);
         }
         if rng.chance(700) || calm {
@@ -544,7 +657,7 @@ fn run(seed: u64, steps: usize, weather: Weather) -> Seen {
                 queue_answers(&mut viewer, step, false, &mut answers, &mut seen);
             }
         }
-        if step - last_recheck >= 20 {
+        if w.guard && step - last_recheck >= 20 {
             last_recheck = step;
             queue_answers(&mut viewer, step, true, &mut answers, &mut seen);
         }
@@ -558,6 +671,15 @@ fn run(seed: u64, steps: usize, weather: Weather) -> Seen {
                 .filter(|&(seq, _)| seq + 128 > viewer.largest)
                 .collect();
             state.sort_unstable();
+            let packet = viewer.send_up(&state, &mut rng);
+            for _ in 0..1 + usize::from(rng.chance(w.duplicate)) {
+                upstream.push(packet.clone());
+            }
+            while upstream.len() > w.reorder.min(60) || (calm && !upstream.is_empty()) {
+                let packet = upstream.swap_remove(rng.below(upstream.len()));
+                daemon.open_up(&packet, up_opened.insert(packet.counter), seed);
+                seen.upstream += 1;
+            }
             acks.push_back((step + 2 + rng.below(if calm { 1 } else { 4 }), viewer.generation, state, viewer.largest));
         }
         while acks.front().is_some_and(|ack| ack.0 <= step) {
@@ -622,16 +744,19 @@ fn queue_answers(
 fn both_ends_agree_through_every_kind_of_trouble() {
     let seeds = std::env::var("SMALL_MODEL_SEEDS").ok().and_then(|n| n.parse().ok()).unwrap_or(6u64);
     let weathers = [
-        ("quiet", Weather { loss: 0, reorder: 0, duplicate: 0, forge: 0, stash: 0, upheaval: 2 }),
-        ("lossy", Weather { loss: 100, reorder: 3, duplicate: 20, forge: 20, stash: 0, upheaval: 5 }),
-        ("two paths", Weather { loss: 30, reorder: 40, duplicate: 200, forge: 50, stash: 10, upheaval: 2 }),
-        ("storm", Weather { loss: 400, reorder: 200, duplicate: 300, forge: 100, stash: 50, upheaval: 1 }),
+        ("quiet", Weather { loss: 0, reorder: 0, duplicate: 0, forge: 0, stash: 0, upheaval: 2, misapply: 0, guard: true }),
+        ("lossy", Weather { loss: 100, reorder: 3, duplicate: 20, forge: 20, stash: 0, upheaval: 5, misapply: 0, guard: true }),
+        ("two paths", Weather { loss: 30, reorder: 40, duplicate: 200, forge: 50, stash: 10, upheaval: 2, misapply: 0, guard: true }),
+        ("storm", Weather { loss: 400, reorder: 200, duplicate: 300, forge: 100, stash: 50, upheaval: 1, misapply: 0, guard: true }),
+        // A failed check the viewer kept quiet about would leave its rows wrong for good.
+        ("checks alone", Weather { loss: 60, reorder: 3, duplicate: 20, forge: 0, stash: 0, upheaval: 3, misapply: 20, guard: false }),
     ];
     for (name, weather) in weathers {
         for seed in 1..=seeds {
             let seen = run(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15), 6000, weather);
             println!("{name} {seed}: {seen:?}");
-            assert!(seen.short > 0 && seen.opened > 0, "{name} {seed}: {seen:?}");
+            assert!(seen.short > 0 && seen.opened > 0 && seen.upstream > 0, "{name} {seed}: {seen:?}");
+            assert!(weather.guard || seen.misapplied > 0 && seen.failed_checks > 0, "{name} {seed}: {seen:?}");
         }
     }
 }

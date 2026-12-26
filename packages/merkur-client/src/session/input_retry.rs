@@ -10,7 +10,8 @@ pub(super) struct Retry {
     deadline: Option<u64>,
 }
 impl Retry {
-    fn delay(&self) -> u64 {
+    /// How long after it is sent input is overdue.
+    pub(super) fn delay(&self) -> u64 {
         (self.srtt.map_or(40.0, |rtt| rtt * 1.5).max(40.0) * 1.5f64.powi(self.attempt))
             .min(1_000.0)
             .ceil() as u64

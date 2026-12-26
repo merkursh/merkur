@@ -7,7 +7,7 @@ use super::*;
 use crate::display::viewer::SimViewers;
 use crate::network::protocol::CHANNEL_CTRL;
 use merkur_wire::protocol::{
-    DISPLAY_ACK_PAYLOAD_BYTES, INPUT_ACK_FRAME_BYTES, PROTO_HEADER_BYTES,
+    DISPLAY_ACK_PAYLOAD_BYTES, INPUT_ACK_FRAME_BYTES, PROTO_HEADER_BYTES, encode_input_run,
 };
 use std::fmt::Write as _;
 
@@ -179,7 +179,7 @@ pub(super) struct Cost {
     pub(super) input_resends: usize,
     pub(super) heartbeat: usize,
     pub(super) heartbeat_messages: usize,
-    /// Pongs to the pings that typed keys arm the browser's deadline with.
+    /// Pongs to the pings the browser sends when the answer to a key is overdue.
     pub(super) key_pong: usize,
     pub(super) key_pongs: usize,
     pub(super) up_display_ack: usize,
@@ -244,8 +244,17 @@ impl InputAcks {
     }
 
     /// What the browser knew before this instant, and the resend an unanswered input gets
-    /// (`input_retry.rs`), which the daemon answers with a pair.
-    fn retry(&mut self, now_ms: f64, stated: u32, one_way_ms: f64, unacked: &[(f64, usize)], cost: &mut Cost) {
+    /// (`input_retry.rs`), which the daemon answers with a pair. The first goes with a ping
+    /// (`Heartbeat::answer_overdue`).
+    fn retry(
+        &mut self,
+        now_ms: f64,
+        stated: u32,
+        one_way_ms: f64,
+        unacked: &[(f64, Vec<u8>)],
+        viewer: &mut crate::display::viewer::SimViewer,
+        cost: &mut Cost,
+    ) {
         let arrived = self.travelling.iter().filter(|ack| ack.0 < now_ms).map(|ack| ack.1).max();
         self.travelling.retain(|ack| ack.0 >= now_ms);
         self.confirmed = self.confirmed.max(stated).max(arrived.unwrap_or(0));
@@ -255,17 +264,35 @@ impl InputAcks {
             let again_ms = at_ms + wait_ms;
             self.sent = (seq, again_ms, attempt + 1);
             cost.input_resends += 1;
-            cost.up_input += CHANNEL_BYTE + SEAL + input_run_bytes(&unacked[unacked.len().saturating_sub(1)..]);
+            let newest = &unacked[unacked.len().saturating_sub(1)..];
+            cost.up_input += viewer.seal_run(&input_run(seq, true, newest)).len();
             cost.up_messages += 1;
+            if attempt == 0 {
+                cost.key_pong += heartbeat_bytes().1;
+                cost.key_pongs += 1;
+                cost.up_heartbeat += heartbeat_bytes().0;
+                cost.up_messages += 1;
+            }
             self.pair(again_ms + 2.0 * one_way_ms, seq, cost);
         }
     }
 }
 
-fn input_run_bytes(keys: &[(f64, usize)]) -> usize {
-    let bytes: Vec<Vec<u8>> = keys.iter().map(|&(_, len)| vec![0; len]).collect();
-    let entries: Vec<_> = bytes.iter().map(|key| (key.as_slice(), false)).collect();
-    merkur_wire::protocol::encode_input_run(1, false, &entries).len()
+/// The run message for `keys`, the newest of them `top_seq`.
+fn input_run(top_seq: u32, retransmit: bool, keys: &[(f64, Vec<u8>)]) -> Vec<u8> {
+    let entries: Vec<_> = keys.iter().map(|(_, key)| (key.as_slice(), false)).collect();
+    encode_input_run(top_seq + 1 - keys.len() as u32, retransmit, &entries)
+}
+
+/// The record the client sends for what a recording typed: a key press, or text.
+fn input_record(typed: &[u8]) -> Vec<u8> {
+    use merkur_wire::input_record::build;
+    let text = String::from_utf8_lossy(typed);
+    let mut chars = text.chars();
+    match (chars.next(), chars.next()) {
+        (Some(key), None) => build::press(key),
+        _ => build::text(&text),
+    }
 }
 
 pub(super) struct Outcome {
@@ -400,6 +427,7 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
 
     if std::env::var_os("SMALL_TRAIN").is_some() {
         sim.peers.get_mut(peer.as_str()).expect("the replay's peer").display_link.seen = Some(Vec::new());
+        viewers.viewer(&peer).uplink.seen = Some(Vec::new());
     }
     let mut cost = Cost::default();
     let mut meter = Meter::default();
@@ -407,8 +435,8 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
     daemon_state(&mut sim, &mut state);
     let mut shown = Shown::new(&state);
     let (mut next_beat_ms, mut next_ping_ms, mut next_browser_ping_ms) = (TICK_MS, DAEMON_PING_MS, BROWSER_PING_MS);
-    let (mut last_reliable_ack_ms, mut acks_seen) = (f64::NEG_INFINITY, 0);
-    let mut unacked: Vec<(f64, usize)> = Vec::new();
+    let (mut last_reliable_ack_ms, mut acks_seen, mut ack_bytes_seen) = (f64::NEG_INFINITY, 0, 0);
+    let mut unacked: Vec<(f64, Vec<u8>)> = Vec::new();
     let mut input_acks = InputAcks::default();
     let mut resyncs = 0;
     let (mut next_recheck_ms, mut rechecked_frames) = (0.0, 0);
@@ -421,7 +449,7 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
         let now_ms = sim.now_ms();
         input_acks.turn_over(now_ms, sim.peers[peer.as_str()].last_advertised_input_seq, link.one_way_ms, &mut cost);
         let stated = viewers.viewer(&peer).authoritative_input_seq;
-        input_acks.retry(now_ms, stated, link.one_way_ms, &unacked, &mut cost);
+        input_acks.retry(now_ms, stated, link.one_way_ms, &unacked, viewers.viewer(&peer), &mut cost);
         match woke {
             Some(SimWake::Pty) if !empty && sim.pending_pty_writes.len() < writes_before => {
                 state.clear();
@@ -436,20 +464,15 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
                 // The browser sent every record it held unacknowledged by datagram, and this
                 // one by the reliable lane.
                 let sent_ms = now_ms - link.one_way_ms;
-                unacked.retain(|&(at_ms, _)| at_ms + 2.0 * link.one_way_ms > sent_ms);
-                let index = sim.peers[peer.as_str()].latest_input_seq as usize - 1;
-                unacked.push((sent_ms, session.keys[index].1.len()));
-                cost.up_input += CHANNEL_BYTE + SEAL + input_run_bytes(&unacked);
-                cost.up_input += RECORD_LENGTH + SEAL + input_run_bytes(&unacked[unacked.len() - 1..]);
+                unacked.retain(|(at_ms, _)| at_ms + 2.0 * link.one_way_ms > sent_ms);
+                let seq = sim.peers[peer.as_str()].latest_input_seq;
+                unacked.push((sent_ms, input_record(&session.keys[seq as usize - 1].1)));
+                let run = input_run(seq, false, &unacked);
+                let wire = viewers.viewer(&peer).seal_run(&run);
+                cost.up_input += wire.len();
+                assert_eq!(sim.open_upstream(&peer, &wire), (crate::network::protocol::CHANNEL_PTY, run));
+                cost.up_input += RECORD_LENGTH + SEAL + input_run(seq, false, &unacked[unacked.len() - 1..]).len();
                 cost.up_messages += 2;
-                // `Heartbeat::arm_on_emit`: a reliable ping, answered as a steady one is.
-                if now_ms >= pinged_until_ms {
-                    pinged_until_ms = now_ms + 2.0 * link.one_way_ms;
-                    cost.key_pong += heartbeat_bytes().1;
-                    cost.key_pongs += 1;
-                    cost.up_heartbeat += heartbeat_bytes().0;
-                    cost.up_messages += 1;
-                }
             }
             _ => {}
         }
@@ -535,10 +558,9 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
         viewers.acknowledge(&mut sim);
         let acks = sim.acks_enqueued;
         if acks != acks_seen {
-            cost.up_display_ack +=
-                (acks - acks_seen) * (CHANNEL_BYTE + SEAL + DISPLAY_ACK_PAYLOAD_BYTES);
+            cost.up_display_ack += sim.ack_wire_bytes - ack_bytes_seen;
             cost.up_messages += acks - acks_seen;
-            acks_seen = acks;
+            (acks_seen, ack_bytes_seen) = (acks, sim.ack_wire_bytes);
             if now_ms - last_reliable_ack_ms >= RELIABLE_ACK_MS {
                 last_reliable_ack_ms = now_ms;
                 cost.up_display_ack +=
@@ -565,9 +587,14 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
     let diverged_rows = viewers.diverged_rows(&peer, &daemon).len();
     let viewer = viewers.viewer(&peer);
     (cost.header, cost.content) = SEALED.take();
-    let seen = sim.peers.get_mut(peer.as_str()).and_then(|peer| peer.display_link.seen.take());
+    let mut seen = sim
+        .peers
+        .get_mut(peer.as_str())
+        .and_then(|peer| peer.display_link.seen.take())
+        .unwrap_or_default();
+    seen.extend(viewer.uplink.seen.take().unwrap_or_default());
     let outcome = Outcome {
-        seen: seen.unwrap_or_default(),
+        seen,
         cost,
         frames_applied: viewer.applied_frames,
         dropped: sim.dropped_count(),
@@ -778,7 +805,7 @@ async fn small_updates_cpu() {
                 for (index, (frame, (len, wire))) in frames.iter().zip(&mut wires).enumerate() {
                     if short {
                         let counter = daemon.next_datagram_counter(LANE).unwrap();
-                        assert!(sender.compact(counter, frame, None, &mut compact));
+                        assert!(sender.compact(counter, frame, &Default::default(), &mut compact));
                         *len = compact.len() + SHORT_OVERHEAD;
                         daemon.seal_short_into(LANE, sender.acknowledged(), &compact, &mut wire[..*len]).unwrap();
                         if let Some(old) = index.checked_sub(4) {
@@ -798,7 +825,7 @@ async fn small_updates_cpu() {
                 let began = Instant::now();
                 for (len, wire) in &wires {
                     if short {
-                        let (counter, n) = browser.open_short_into(LANE, &wire[..*len], &mut plain).unwrap();
+                        let (counter, n) = browser.open_short_into(LANE, wire[0], &wire[1..*len], &mut plain).unwrap();
                         receiver.expand(counter, &plain[..n], &mut out).unwrap();
                         black_box(&out);
                     } else {

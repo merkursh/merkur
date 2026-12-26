@@ -239,6 +239,36 @@ impl DisplayAckPayload {
     }
 }
 
+impl From<DisplayAckPayload> for merkur_codec::link::up::Ack {
+    fn from(ack: DisplayAckPayload) -> Self {
+        let mask = |words: [u32; DISPLAY_ACK_MASK_WORDS]| {
+            words.into_iter().rev().fold(0, |mask, word| mask << 32 | u128::from(word))
+        };
+        Self {
+            generation: ack.generation,
+            largest_seq: ack.largest_seq,
+            received: mask(ack.received),
+            recovered: mask(ack.recovered),
+            grant: ack.grant,
+            mz_refusals: ack.mz_refusals,
+        }
+    }
+}
+
+impl From<merkur_codec::link::up::Ack> for DisplayAckPayload {
+    fn from(ack: merkur_codec::link::up::Ack) -> Self {
+        let words = |mask: u128| core::array::from_fn(|word| (mask >> (32 * word)) as u32);
+        Self {
+            generation: ack.generation,
+            largest_seq: ack.largest_seq,
+            received: words(ack.received),
+            recovered: words(ack.recovered),
+            grant: ack.grant,
+            mz_refusals: ack.mz_refusals,
+        }
+    }
+}
+
 /// Daemon -> browser prompt anchor (CTRL lane, reliable), body =
 /// `generation:u32 | anchor_row:u16 | anchor_col:u16 | flags:u16`.
 ///
@@ -665,19 +695,18 @@ impl<'a> Iterator for InputRunIter<'a> {
 /// without it and none of them needs an answer of its own. Mirrored by
 /// `INPUT_RUN_FLAG_RETRANSMIT` in `packages/protocol`.
 pub const INPUT_RUN_FLAG_RETRANSMIT: u8 = 0x01;
-/// `flags` bit 1: a u64 liveness probe token follows the flags byte. The emit
-/// that armed the browser's pong deadline carries it in place of a CTRL ping;
-/// see `session::liveness::answer_input_probe`. Mirrored by
-/// `INPUT_RUN_FLAG_PROBE` in `packages/protocol`.
+/// `flags` bit 1: answer this run reliably, at once. The daemon's display
+/// datagram is otherwise the only answer an input gets, and a client whose round
+/// trip is so long that a resend's answer would miss its deadline asks for one
+/// that is retransmitted; see `session::liveness::answer_input_probe`.
 pub const INPUT_RUN_FLAG_PROBE: u8 = 0x02;
-/// `flags` bit 2: a geometry intent follows the probe token, as
+/// `flags` bit 2: a geometry intent follows the flags byte, as
 /// `position:u32 | kind:u8 | body`. The client's latest viewport claim or
 /// resize rides every run while the input typed after it is unacknowledged,
 /// and the daemon applies it before it admits record `position`, so a command
 /// typed after a resize runs at the new size however the lanes reorder.
 pub const INPUT_RUN_FLAG_GEOMETRY: u8 = 0x04;
 const INPUT_RUN_HEADER_BYTES: usize = 4 + 1 + 1;
-const INPUT_RUN_PROBE_BYTES: usize = 8;
 /// `[action][generation:u64][cols][rows][seq][cell width][cell height]`.
 pub const GEOMETRY_CLAIM_BYTES: usize = 25;
 /// `[cols][rows][seq][cell width][cell height][generation:u64]`.
@@ -755,12 +784,12 @@ pub struct InputRunHeader {
     pub base_seq: u32,
     pub count: u8,
     pub retransmit: bool,
-    /// The liveness probe token, when the run carries one.
-    pub probe: Option<u64>,
+    /// The client asks for a reliable answer.
+    pub probe: bool,
     /// The geometry intent the run's later input waits for, when one is pending.
     pub geometry: Option<RunGeometry>,
-    /// Where the shadow bitset starts in the body: past the token and the
-    /// geometry intent when present.
+    /// Where the shadow bitset starts in the body: past the geometry
+    /// intent when present.
     pub shadow_offset: usize,
 }
 
@@ -774,7 +803,7 @@ impl InputRunHeader {
 }
 
 /// Parses the input run layout:
-/// `base_seq:u32 | count:u8 | flags:u8 | [probe:u64 iff flags & 0x02] |
+/// `base_seq:u32 | count:u8 | flags:u8 |
 /// [position:u32 | kind:u8 | body iff flags & 0x04] |
 /// shadow_bits:ceil(count/8) | repeated(len:u16 | payload)`.
 ///
@@ -789,30 +818,22 @@ pub fn parse_input_run(body: &[u8]) -> Option<(InputRunHeader, InputRunIter<'_>)
     if flags & !(INPUT_RUN_FLAG_RETRANSMIT | INPUT_RUN_FLAG_PROBE | INPUT_RUN_FLAG_GEOMETRY) != 0 {
         return None;
     }
-    let (probe, probe_end) = if flags & INPUT_RUN_FLAG_PROBE != 0 {
-        let end = INPUT_RUN_HEADER_BYTES + INPUT_RUN_PROBE_BYTES;
-        let token: [u8; INPUT_RUN_PROBE_BYTES] =
-            body.get(INPUT_RUN_HEADER_BYTES..end)?.try_into().ok()?;
-        (Some(u64::from_be_bytes(token)), end)
-    } else {
-        (None, INPUT_RUN_HEADER_BYTES)
-    };
     let (geometry, shadow_offset) = if flags & INPUT_RUN_FLAG_GEOMETRY != 0 {
-        let &[p0, p1, p2, p3, kind] = body.get(probe_end..)?.first_chunk::<5>()?;
+        let &[p0, p1, p2, p3, kind] = body.get(INPUT_RUN_HEADER_BYTES..)?.first_chunk::<5>()?;
         let len = match kind {
             MSG_TYPE_GEOMETRY_CLAIM => GEOMETRY_CLAIM_BYTES,
             MSG_TYPE_RESIZE => RESIZE_BYTES,
             _ => return None,
         };
-        let end = probe_end + 5 + len;
+        let end = INPUT_RUN_HEADER_BYTES + 5 + len;
         let intent = RunGeometry::new(
             u32::from_be_bytes([p0, p1, p2, p3]),
             kind,
-            body.get(probe_end + 5..end)?,
+            body.get(INPUT_RUN_HEADER_BYTES + 5..end)?,
         )?;
         (Some(intent), end)
     } else {
-        (None, probe_end)
+        (None, INPUT_RUN_HEADER_BYTES)
     };
     let bitset_len = usize::from(count).div_ceil(8);
     let bitset_end = shadow_offset.checked_add(bitset_len)?;
@@ -841,7 +862,7 @@ pub fn parse_input_run(body: &[u8]) -> Option<(InputRunHeader, InputRunIter<'_>)
             base_seq,
             count,
             retransmit: flags & INPUT_RUN_FLAG_RETRANSMIT != 0,
-            probe,
+            probe: flags & INPUT_RUN_FLAG_PROBE != 0,
             geometry,
             shadow_offset,
         },
@@ -857,7 +878,7 @@ pub fn parse_input_run(body: &[u8]) -> Option<(InputRunHeader, InputRunIter<'_>)
 /// Encodes one input run frame: what a client sends and [`parse_input_run`]
 /// reads back.
 pub fn encode_input_run(base_seq: u32, retransmit: bool, entries: &[(&[u8], bool)]) -> Vec<u8> {
-    encode_probed_input_run(base_seq, retransmit, None, None, entries)
+    encode_probed_input_run(base_seq, retransmit, false, None, entries)
 }
 
 /// `encode_input_run` with the liveness probe token the browser's emit
@@ -865,7 +886,7 @@ pub fn encode_input_run(base_seq: u32, retransmit: bool, entries: &[(&[u8], bool
 pub fn encode_probed_input_run(
     base_seq: u32,
     retransmit: bool,
-    probe: Option<u64>,
+    probe: bool,
     geometry: Option<RunGeometry>,
     entries: &[(&[u8], bool)],
 ) -> Vec<u8> {
@@ -888,7 +909,7 @@ pub fn encode_probed_input_run_into<'a>(
     frame: &mut Vec<u8>,
     base_seq: u32,
     retransmit: bool,
-    probe: Option<u64>,
+    probe: bool,
     geometry: Option<RunGeometry>,
     entries: impl ExactSizeIterator<Item = (&'a [u8], bool)> + Clone,
 ) {
@@ -896,7 +917,6 @@ pub fn encode_probed_input_run_into<'a>(
     debug_assert!(count <= u8::MAX as usize);
     let bitset_len = count.div_ceil(8);
     let body_len = INPUT_RUN_HEADER_BYTES
-        + probe.map_or(0, |_| INPUT_RUN_PROBE_BYTES)
         + geometry.as_ref().map_or(0, RunGeometry::wire_len)
         + bitset_len
         + entries
@@ -920,12 +940,9 @@ pub fn encode_probed_input_run_into<'a>(
     };
     frame.push(
         retransmit_flag
-            | probe.map_or(0, |_| INPUT_RUN_FLAG_PROBE)
+            | if probe { INPUT_RUN_FLAG_PROBE } else { 0 }
             | geometry.map_or(0, |_| INPUT_RUN_FLAG_GEOMETRY),
     );
-    if let Some(token) = probe {
-        frame.extend_from_slice(&token.to_be_bytes());
-    }
     if let Some(intent) = &geometry {
         frame.extend_from_slice(&intent.position.to_be_bytes());
         frame.push(intent.kind);
@@ -1094,7 +1111,7 @@ mod tests {
                 base_seq: 9,
                 count: 3,
                 retransmit: false,
-                probe: None,
+                probe: false,
                 geometry: None,
                 shadow_offset: 6,
             }
@@ -1143,7 +1160,7 @@ mod tests {
                 base_seq: 7,
                 count: 1,
                 retransmit: true,
-                probe: None,
+                probe: false,
                 geometry: None,
                 shadow_offset: 6,
             }
@@ -1152,68 +1169,24 @@ mod tests {
     }
 
     #[test]
-    fn input_run_carries_a_probe_token_between_the_flags_and_the_bitset() {
+    fn input_run_asks_for_a_reliable_answer_in_its_flags() {
         let a = build::press('a');
-        let d = build::press('d');
-        let token = 0x0102_0304_0506_0708;
-        let frame =
-            encode_probed_input_run(9, false, Some(token), None, &[(&a[..], true), (&d[..], false)]);
-        // [base=9][count=2][flags=0x02][token][bits=0b01]
-        assert_eq!(
-            &frame[PROTO_HEADER_BYTES..PROTO_HEADER_BYTES + 15],
-            &[
-                0,
-                0,
-                0,
-                9,
-                2,
-                INPUT_RUN_FLAG_PROBE,
-                1,
-                2,
-                3,
-                4,
-                5,
-                6,
-                7,
-                8,
-                0b01
-            ]
-        );
+        let frame = encode_probed_input_run(9, true, true, None, &[(&a[..], true)]);
+        assert_eq!(frame.len(), encode_input_run(9, true, &[(&a[..], true)]).len());
         let (header, entries) = parse_input_run(&frame[PROTO_HEADER_BYTES..]).expect("run parses");
         assert_eq!(
             header,
             InputRunHeader {
                 base_seq: 9,
-                count: 2,
-                retransmit: false,
-                probe: Some(token),
+                count: 1,
+                retransmit: true,
+                probe: true,
                 geometry: None,
-                shadow_offset: 14,
+                shadow_offset: 6,
             }
         );
-        assert_eq!(header.top_seq(), 10);
-        assert_eq!(
-            entries
-                .map(|entry| (entry.payload.to_vec(), entry.shadow_modelled))
-                .collect::<Vec<_>>(),
-            vec![(a.to_vec(), true), (d.to_vec(), false)]
-        );
-        let marked = encode_probed_input_run(9, true, Some(token), None, &[(&a[..], true)]);
-        let (header, _) = parse_input_run(&marked[PROTO_HEADER_BYTES..]).expect("run parses");
-        assert!(header.retransmit);
-        assert_eq!(header.probe, Some(token));
-    }
-
-    #[test]
-    fn input_run_rejects_a_probe_flag_with_a_truncated_token() {
-        // flags=0x02 with seven of the token's eight bytes and no entries.
-        let truncated = [0, 0, 0, 1, 0, INPUT_RUN_FLAG_PROBE, 1, 2, 3, 4, 5, 6, 7];
-        assert!(parse_input_run(&truncated).is_none());
-        let mut whole = truncated.to_vec();
-        whole.push(8);
-        let (header, entries) = parse_input_run(&whole).expect("an empty probed run parses");
-        assert_eq!(header.probe, Some(0x0102_0304_0506_0708));
-        assert_eq!(entries.count(), 0);
+        assert_eq!(header.top_seq(), 9);
+        assert_eq!(entries.count(), 1);
     }
 
     fn claim_body(action: u8, seq: u32) -> [u8; GEOMETRY_CLAIM_BYTES] {
@@ -1227,7 +1200,7 @@ mod tests {
     }
 
     #[test]
-    fn input_run_carries_a_geometry_intent_after_the_probe() {
+    fn input_run_carries_a_geometry_intent_after_the_flags() {
         let a = build::press('a');
         let resize = {
             let mut body = [0; RESIZE_BYTES];
@@ -1243,20 +1216,20 @@ mod tests {
         ] {
             let intent = RunGeometry::new(12, kind, body).expect("an intent");
             assert_eq!(intent.body(), body);
-            let frame = encode_probed_input_run(11, false, Some(9), Some(intent), &[(&a[..], true)]);
+            let frame = encode_probed_input_run(11, false, true, Some(intent), &[(&a[..], true)]);
             let body_bytes = &frame[PROTO_HEADER_BYTES..];
             assert_eq!(body_bytes[5], INPUT_RUN_FLAG_PROBE | INPUT_RUN_FLAG_GEOMETRY);
-            assert_eq!(&body_bytes[14..19], &[0, 0, 0, 12, kind]);
+            assert_eq!(&body_bytes[6..11], &[0, 0, 0, 12, kind]);
             let (header, entries) = parse_input_run(body_bytes).expect("run parses");
             assert_eq!(header.geometry, Some(intent));
-            assert_eq!(header.probe, Some(9));
-            assert_eq!(header.shadow_offset, 19 + body.len());
+            assert!(header.probe);
+            assert_eq!(header.shadow_offset, 11 + body.len());
             assert_eq!(intent.seq(), if kind == MSG_TYPE_RESIZE { 6 } else { 5 });
             assert_eq!(entries.count(), 1);
             // Cut anywhere inside the intent, the run is no run.
-            for cut in 15..19 + body.len() {
+            for cut in 7..11 + body.len() {
                 let mut truncated = body_bytes[..cut].to_vec();
-                truncated.extend_from_slice(&body_bytes[19 + body.len()..]);
+                truncated.extend_from_slice(&body_bytes[11 + body.len()..]);
                 assert!(parse_input_run(&truncated).is_none(), "cut at {cut}");
             }
         }
@@ -1280,7 +1253,7 @@ mod tests {
         let mut run = encode_probed_input_run(
             1,
             false,
-            None,
+            false,
             RunGeometry::new(1, MSG_TYPE_GEOMETRY_CLAIM, &claim_body(2, 1)),
             &[],
         );

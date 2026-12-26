@@ -6234,6 +6234,7 @@ MODULES = {
         "src/transport/browser-client-session-terminal-stall.test.ts": [
             "//apps/web:node_modules/effect",
             "//packages/shared:src/index.ts.module",
+            "//packages/shared:src/transport.ts.module",
             ":package.json.module",
             ":src/terminal/shared-ring.ts.module",
             ":src/transport/browser-client-session.ts.module",
@@ -6266,6 +6267,7 @@ MODULES = {
             ":tsconfig.json.module",
         ],
         "src/transport/carrier-datagram-lanes.ts": [
+            "//packages/shared:src/transport.ts.module",
             ":package.json.module",
             ":tsconfig.json.module",
         ],

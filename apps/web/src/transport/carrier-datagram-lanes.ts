@@ -6,6 +6,8 @@
 // settles; such a write holds that carrier's later datagrams and nothing else,
 // so the dial that replaces the carrier is never queued behind it.
 
+import { SHORT_DATAGRAM, TRANSPORT_CHANNEL_ID } from '@merkur/shared/transport';
+
 interface DatagramCarrier {
   datagram(payload: Uint8Array): Promise<void>;
 }
@@ -59,7 +61,10 @@ export function createCarrierDatagramLanes<C extends DatagramCarrier>(
   function finish(conn: bigint, lane: Lane<C>, sent: boolean): void {
     const payload = lane.payload;
     if (payload === null) return;
-    const channel = payload[0] ?? 0;
+    // A compact datagram opens with its short counter: an acknowledgement or input, on the
+    // acknowledgement lane.
+    const first = payload[0] ?? 0;
+    const channel = first & SHORT_DATAGRAM ? TRANSPORT_CHANNEL_ID.displayAck : first;
     payload.fill(0);
     lane.payload = null;
     if (lane.retired) return;

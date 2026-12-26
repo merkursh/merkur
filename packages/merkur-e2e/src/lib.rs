@@ -87,6 +87,16 @@ pub const SHORT_DATAGRAM: u8 = 1 << SHORT_COUNTER_BITS;
 pub const SHORT_AHEAD: u64 = 96;
 /// Bytes a short datagram adds to its plaintext.
 pub const SHORT_OVERHEAD: usize = 1 + TAG_BYTES;
+
+/// The counters the 7 bits `low` can name once `newest` is the newest opened: the highest within
+/// reach first, down to the end of the replay window.
+fn short_candidates(newest: Option<u64>, low: u64) -> impl Iterator<Item = u64> {
+    let top = newest.map_or(0, |newest| newest + 1) + SHORT_AHEAD - 1;
+    let back = top.wrapping_sub(low) % SHORT_COUNTERS;
+    let oldest = newest.map_or(0, |newest| (newest + 1).saturating_sub(REPLAY_WINDOW_BITS as u64));
+    std::iter::successors(top.checked_sub(back), |counter| counter.checked_sub(SHORT_COUNTERS))
+        .take_while(move |&counter| counter >= oldest)
+}
 const REPLAY_WINDOW_WORDS: usize = REPLAY_WINDOW_BITS as usize / 64;
 
 /// Number of logical channels that own a Noise lane. Must match the length of
@@ -861,8 +871,9 @@ impl NoiseTransport {
         Ok(1 + ciphertext_len)
     }
 
-    /// Open a short datagram, returning its full counter and the plaintext length. `out` must
-    /// hold at least `framed.len() - 1` bytes.
+    /// Open the short datagram whose first byte is `first` and the rest `ciphertext`, returning
+    /// its full counter and the plaintext length. `out` must hold at least `ciphertext.len()`
+    /// bytes.
     ///
     /// The counters its 7 bits can name are tried newest first, from `SHORT_AHEAD` past the
     /// newest one opened down to the end of the replay window, skipping every one already
@@ -873,29 +884,21 @@ impl NoiseTransport {
     pub fn open_short_into(
         &mut self,
         channel_lane: usize,
-        framed: &[u8],
+        first: u8,
+        ciphertext: &[u8],
         out: &mut [u8],
     ) -> Result<(u64, usize), OpenReject> {
         if channel_lane >= LANE_COUNT
-            || !(SHORT_OVERHEAD..=MAX_TRANSPORT_FRAME_BYTES).contains(&framed.len())
-            || out.len() < framed.len() - 1
-            || framed[0] & SHORT_DATAGRAM == 0
+            || !(SHORT_OVERHEAD - 1..MAX_TRANSPORT_FRAME_BYTES).contains(&ciphertext.len())
+            || out.len() < ciphertext.len()
+            || first & SHORT_DATAGRAM == 0
         {
             return Err(OpenReject::Auth);
         }
         let window = &mut self.replay_datagram[channel_lane];
-        // One past the newest counter the bits may name.
-        let top = if window.seen_any { window.highest + 1 } else { 0 } + SHORT_AHEAD;
-        let low = u64::from(framed[0] & !SHORT_DATAGRAM);
-        let back = (top - 1).wrapping_sub(low) % SHORT_COUNTERS;
-        let mut next = (top - 1).checked_sub(back);
+        let newest = window.seen_any.then_some(window.highest);
         let mut opened_before = false;
-        while let Some(counter) = next {
-            if window.seen_any && window.highest.saturating_sub(counter) >= REPLAY_WINDOW_BITS as u64
-            {
-                break;
-            }
-            next = counter.checked_sub(SHORT_COUNTERS);
+        for counter in short_candidates(newest, u64::from(first & !SHORT_DATAGRAM)) {
             if counter > COUNTER_MASK {
                 continue;
             }
@@ -905,8 +908,8 @@ impl NoiseTransport {
             }
             if let Ok(len) = self.receive_cipher.decrypt(
                 lane_nonce(channel_lane, true, counter),
-                &framed[..1],
-                &framed[1..],
+                &[first],
+                ciphertext,
                 out,
             ) {
                 window.advance(counter);
@@ -1362,14 +1365,14 @@ mod tests {
         let mut as_short = vec![SHORT_DATAGRAM];
         as_short.extend_from_slice(&whole[COUNTER_BYTES..]);
         let mut out = [0; 64];
-        assert_eq!(browser.open_short_into(LANE, &as_short, &mut out), Err(OpenReject::Auth));
+        assert_eq!(browser.open_short_into(LANE, as_short[0], &as_short[1..], &mut out), Err(OpenReject::Auth));
         let mut short = [0; 5 + SHORT_OVERHEAD];
         daemon.seal_short_into(LANE, None, b"short", &mut short).unwrap();
         let mut as_whole = vec![0, 0, 0, 0, 1];
         as_whole.extend_from_slice(&short[1..]);
         assert_eq!(browser.open_datagram(LANE, &as_whole), Err(OpenReject::Auth));
         assert_eq!(browser.open_datagram(LANE, &whole).unwrap(), b"whole");
-        assert_eq!(browser.open_short_into(LANE, &short, &mut out), Ok((1, 5)));
+        assert_eq!(browser.open_short_into(LANE, short[0], &short[1..], &mut out), Ok((1, 5)));
     }
 
     /// Short and whole datagrams of one lane, delivered in any order within and past the replay
@@ -1412,7 +1415,7 @@ mod tests {
                     let mut out = vec![0; wire.len()];
                     let mut open = |wire: &[u8]| {
                         if short {
-                            browser.open_short_into(LANE, wire, &mut out).map(|(at, len)| {
+                            browser.open_short_into(LANE, wire[0], &wire[1..], &mut out).map(|(at, len)| {
                                 assert_eq!(out[..len], at.to_be_bytes());
                                 at
                             })
@@ -1439,6 +1442,20 @@ mod tests {
             }
             assert!(shorts > 0 && refused > 0, "{spread}: {shorts} {refused}");
         }
+    }
+
+    /// Reaching further ahead would still open everything the sender may send, and take a second
+    /// authentication for every datagram a newer one overtook.
+    #[test]
+    fn the_first_counter_tried_is_the_one_a_datagram_near_the_newest_has() {
+        for newest in [SHORT_AHEAD, 500, 2000, COUNTER_MASK - SHORT_AHEAD] {
+            for counter in newest - 31..=newest + SHORT_AHEAD {
+                let mut tried = short_candidates(Some(newest), counter % SHORT_COUNTERS);
+                assert_eq!(tried.next(), Some(counter), "newest {newest}");
+                assert!(tried.count() <= 8);
+            }
+        }
+        assert!((0..SHORT_AHEAD).all(|counter| short_candidates(None, counter).eq([counter])));
     }
 
     #[test]

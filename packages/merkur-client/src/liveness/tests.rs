@@ -78,7 +78,7 @@ impl Harness {
     }
 
     fn emit(&mut self) {
-        self.heartbeat.arm_on_emit(self.now, &mut self.link);
+        self.heartbeat.arm_on_emit(self.now, &self.link);
         self.drain();
     }
 
@@ -162,13 +162,13 @@ fn a_local_refusal_creates_neither_a_record_nor_a_deadline() {
     h.feed_rtt(20);
     h.heartbeat.clear_tracking();
     h.link.refuses = true;
-    h.emit();
+    h.immediate();
     assert_eq!(h.heartbeat.pending_ping_count(), 0);
     h.advance(400);
     assert_eq!(h.count(Verdict::Escalated), 0);
     // Refusal does not occupy the deadline slot: later traffic retries at once.
     h.link.refuses = false;
-    h.emit();
+    h.immediate();
     assert_eq!(h.heartbeat.pending_ping_count(), 1);
     h.advance(400);
     assert_eq!(h.count(Verdict::Escalated), 1);
@@ -430,6 +430,58 @@ fn an_emit_during_a_live_deadline_sends_nothing() {
     h.emit();
     h.emit();
     assert_eq!(h.link.tokens.len(), frames);
+}
+
+/// Input arms the deadline without a ping. Overdue, it asks once and moves nothing.
+#[test]
+fn overdue_input_asks_once_within_its_own_deadline() {
+    let mut h = Harness::primed();
+    let frames = h.link.tokens.len();
+    h.emit();
+    assert_eq!(h.link.tokens.len(), frames);
+    h.advance(60);
+    h.heartbeat.answer_overdue(h.now, &mut h.link);
+    h.heartbeat.answer_overdue(h.now, &mut h.link);
+    assert_eq!(h.link.tokens.len(), frames + 1);
+    h.advance(189);
+    assert_eq!(h.count(Verdict::Escalated), 0);
+    h.advance(1);
+    assert_eq!(h.count(Verdict::Escalated), 1);
+    h.advance(250);
+    assert_eq!(h.count(Verdict::Failed), 1);
+}
+
+/// Typing that always has a deadline running leaves the steady round trip measured.
+#[test]
+fn the_steady_tick_pings_beside_a_deadline_input_armed() {
+    let mut h = Harness::primed();
+    h.heartbeat.start(h.now, &mut h.link);
+    h.pong();
+    h.advance(9_990);
+    let frames = h.link.tokens.len();
+    h.emit();
+    h.advance(10);
+    assert_eq!(h.link.tokens.len(), frames + 1);
+    h.advance(240);
+    assert_eq!(h.count(Verdict::Escalated), 1, "the tick moved no deadline");
+}
+
+/// A reliable answer is asked for only where a second one would come too late.
+#[test]
+fn input_asks_for_a_reliable_answer_on_a_long_round_trip() {
+    let mut h = Harness::new();
+    assert!(h.heartbeat.one_answer_only(40), "nothing is measured yet");
+    for _ in 0..40 {
+        h.heartbeat.observe_input_rtt(74);
+    }
+    assert!(!h.heartbeat.one_answer_only(111));
+    assert!(h.heartbeat.one_answer_only(200), "the resend backed off");
+    for _ in 0..80 {
+        h.heartbeat.observe_input_rtt(110);
+    }
+    assert!(h.heartbeat.one_answer_only(165));
+    h.emit();
+    assert!(!h.heartbeat.one_answer_only(165), "a deadline runs already");
 }
 
 #[test]

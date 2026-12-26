@@ -2,15 +2,17 @@
 //!
 //! The port of `apps/web/src/session/session-heartbeat.ts` and
 //! `packages/shared/src/rtt-estimator.ts`. Steady pings ride the heartbeat
-//! interval (a bandwidth knob); detection is deadline-driven. Each ping arms a
-//! pong deadline of one RTO. A lapse escalates to probes at RTO spacing and
+//! interval (a bandwidth knob); detection is deadline-driven. A ping, or input
+//! with no deadline running, arms one of one RTO. Input is its own question: the
+//! display frame that states it is the answer, and a ping goes out only when that
+//! is overdue. A lapse escalates to probes at RTO spacing and
 //! reports [`Verdict::Escalated`], weak evidence that starts paying for a
 //! candidate; the probe sent at the lapse going unanswered for an RTO of its own
 //! reports [`Verdict::Failed`], the only fact that may take part in seating one.
 //! There is no third fact: silence never proves whether a better path exists,
 //! so the strike stands, and probing continues, until proof retracts it.
 //!
-//! Proof is a pong or an input ACK naming a sequence we emitted. Inbound
+//! Proof is a pong, or an input ACK or a display frame naming a sequence we emitted. Inbound
 //! display or a daemon-originated ping proves only the downlink, and crediting
 //! them made a dead uplink under a live downlink undetectable.
 //!
@@ -60,11 +62,13 @@ impl RttEstimator {
         self.srtt
     }
 
+    /// The longest an answer is expected to take, once measured.
+    pub fn answer_ms(&self) -> Option<f64> {
+        self.srtt.map(|srtt| srtt + 4.0 * self.rttvar)
+    }
+
     pub fn rto_ms(&self) -> f64 {
-        match self.srtt {
-            None => RTO_INITIAL_MS,
-            Some(srtt) => (srtt + 4.0 * self.rttvar).clamp(RTO_FLOOR_MS, RTO_CEIL_MS),
-        }
+        self.answer_ms().map_or(RTO_INITIAL_MS, |answer| answer.clamp(RTO_FLOOR_MS, RTO_CEIL_MS))
     }
 }
 
@@ -115,8 +119,8 @@ struct Ladder {
 }
 
 enum Stage {
-    /// The pong deadline of the ping that armed the ladder.
-    Deadline,
+    /// The deadline of what armed the ladder. `pinged` once a ping asks beside it.
+    Deadline { pinged: bool },
     Probing {
         progress_seq: u32,
         first: bool,
@@ -177,10 +181,38 @@ impl Heartbeat {
         self.cancel_ladder();
     }
 
-    /// Arm a deadline from real outbound traffic when none is armed, so
-    /// detection is clocked by typing rather than by the next steady ping.
-    pub fn arm_on_emit(&mut self, now_ms: u64, link: &mut impl LivenessLink) {
-        self.send_ping(now_ms, link);
+    /// Arm a deadline from input that left when none is armed, so detection is
+    /// clocked by typing rather than by the next steady ping. True if it did.
+    pub fn arm_on_emit(&mut self, now_ms: u64, link: &impl LivenessLink) -> bool {
+        let arms = link.control_open() && self.ladder.is_none();
+        if arms {
+            self.arm_deadline(now_ms, link, false);
+        }
+        arms
+    }
+
+    /// Whether input sent now would arm the deadline, and an answer lost once could not be
+    /// asked for again, after `overdue_ms`, and still come before it. Such input asks for a
+    /// reliable answer.
+    pub fn one_answer_only(&self, overdue_ms: u64) -> bool {
+        self.ladder.is_none()
+            && self.rtt.answer_ms().is_none_or(|answer| overdue_ms as f64 + answer > self.rtt.rto_ms())
+    }
+
+    /// The answer to the input that armed the deadline is overdue: ask every carrier, once
+    /// for a deadline, and leave it where it is.
+    pub fn answer_overdue(&mut self, now_ms: u64, link: &mut impl LivenessLink) {
+        if let Some(Ladder { stage: Stage::Deadline { pinged: pinged @ false }, .. }) = &mut self.ladder
+            && link.control_open()
+        {
+            *pinged = true;
+            self.send_ping_frame(now_ms, link);
+        }
+    }
+
+    /// The round trip of input the daemon answered, less how long it held it.
+    pub fn observe_input_rtt(&mut self, rtt_ms: u64) {
+        self.rtt.observe(rtt_ms as f64);
     }
 
     /// Restart the ladder for a known path change.
@@ -285,6 +317,9 @@ impl Heartbeat {
         }
         let ticked = self.next_tick_ms.is_some_and(|at| at <= now_ms);
         if ticked {
+            // Input may hold the deadline from one tick to the next; the tick's round trip
+            // is measured all the same.
+            self.answer_overdue(now_ms, link);
             self.send_ping(now_ms, link);
             self.next_tick_ms = Some(now_ms + self.interval_ms);
         }
@@ -298,7 +333,7 @@ impl Heartbeat {
             return;
         }
         if self.send_ping_frame(now_ms, link) {
-            self.arm_deadline(now_ms, link);
+            self.arm_deadline(now_ms, link, true);
         }
     }
 
@@ -330,7 +365,7 @@ impl Heartbeat {
         true
     }
 
-    fn arm_deadline(&mut self, now_ms: u64, link: &impl LivenessLink) {
+    fn arm_deadline(&mut self, now_ms: u64, link: &impl LivenessLink, pinged: bool) {
         self.cancel_ladder();
         let rto_ms = self.rtt.rto_ms();
         let armed_at_progress = link.progress_seq();
@@ -340,7 +375,7 @@ impl Heartbeat {
             at_ms: now_ms + ceil_ms(rto_ms),
             rto_ms,
             armed_at_progress,
-            stage: Stage::Deadline,
+            stage: Stage::Deadline { pinged },
         });
     }
 
@@ -350,9 +385,9 @@ impl Heartbeat {
         };
         let progress = link.progress_seq();
         match &mut ladder.stage {
-            Stage::Deadline => {
+            Stage::Deadline { .. } => {
                 // Acknowledged uplink progress while the deadline ran proves
-                // the carrier carries our frames; the missing pong was lost.
+                // the carrier carries our frames; the missing answer was lost.
                 if progress != ladder.armed_at_progress {
                     return self.stand_down();
                 }
