@@ -1,0 +1,116 @@
+Security-Review-Diff: sha256:d1a8f6a119eafd331982ad32a069239acd0efd9d6bf949084bfdf7f754909a0f
+
+# Review: merging origin/main (c40095ab, 136ca66e) into tunnels
+
+Read-only. Read:
+- the staged merge in `/Users/tentacles/Projects/mercury-tunnels`;
+- `scratchpad/merge-review.diff`;
+- main's review note on `origin/main`;
+- the three versions of `tools/tamarin/proofs.json` (base `666b11ac`, main, tunnels) against the
+  staged one;
+- `THEORIES` in `scripts/tamarin.ts`.
+
+## Verdict
+
+**Approve, after one should-fix (M1): the merge's confirmation basis for `merkur_box_link`
+describes the wrong theory.** The review-path content equals main's reviewed change exactly,
+`proofs.json` keeps every confirmation from both sides, and nothing else in the merge needs
+changing.
+
+## 1. Review-path content against main's reviewed change
+
+**Main's side.** I took the review paths from the merged list (51 entries) and diffed them from
+the merge base `666b11ac` to `origin/main`. Only main's c40095ab files change:
+- `scripts/security-review.ts` (+3);
+- `scripts/tamarin.ts` (+12);
+- `tools/tamarin/README.md`;
+- `tools/tamarin/merkur_box_link.spthy` (new);
+- `proofs.json`.
+
+The dependency bump 136ca66e touches no review path.
+
+**The merge's side.** For each of the first four files, the changed lines of the merge's staged
+diff against tunnels' HEAD hash identically to main's change for that file (SHA-256 of the `+` and
+`-` lines):
+
+| File | Hash prefix |
+| --- | --- |
+| `security-review.ts` | `751af5cc` |
+| `tamarin.ts` | `6e7836f7` |
+| `README.md` | `03a28c29` |
+| `merkur_box_link.spthy` | `e612f74c` |
+
+The stat of the merge over the review paths is the same five files, with the same counts as
+main's. So apart from `proofs.json`, the merge adds exactly what main's note reviewed (round 2,
+approved). There are no unmerged entries left.
+
+## 2. The combined `proofs.json`
+
+**`merkur_session` and `merkur_rebind`.** Their followed-code hashes at the merge base
+(`c66ca36d…` and `d734ddd1…`) are the same as on main, so main did not change any file those
+theories follow. The merged tree's followed code for them is therefore the base plus tunnels'
+changes, which tunnels' hashes (`ced3cc3a…`, `54e1e425…`) and basis ("PORTS is a new
+daemon-to-client CTRL message …") already describe. `tamarin:confirm` leaving them alone is right,
+and nothing of tunnels' confirmations is lost.
+
+**`merkur_box_link`.**
+- *The theory and its proofs.* The theory's own hash (`0da2a10f…`) and its whole `lemmas` record,
+  steps and seconds included, are main's, unchanged, so the proofs main ran stand.
+- *The followed code.* This did change: the merged tree differs from main's proved snapshot in two
+  of the seven files the theory follows, both changed by tunnels' dd1ef16a, "Make main's red gates
+  green again":
+  - `packages/merkur-e2e/src/box_link.rs`: `verify_box_host_link_key`'s `map_err` is restated from
+    a `match` to an `if` with an equality test. The same two outcomes come out, `Uncertified` for
+    an invalid ML-DSA signature and `Crypto(other)` otherwise.
+  - `packages/merkur-e2e/src/connector_channel.rs`: only `#[cfg(test)]` code, one test split into
+    three.
+
+  Neither changes what the theory models, so a confirmation without a proof run is the right
+  action, and the new followed hash `eaa30502…` describes the merged code.
+
+## Should-fix
+
+### M1. The `merkur_box_link` basis describes the session theories, not this one
+
+The recorded basis is: "Merges main's crate bump, whose HKDF-SHA-512 inputs and outputs are the
+same at every derivation with only crate versions changed, and its box-link theory, into the
+tunnel sessions' changes, which carry no key material: the modelled handshake, session
+authorization and rebind are unchanged".
+
+For this entry that text is wrong:
+- the crate bump changed none of box-link's followed files;
+- "handshake, session authorization and rebind" are the session and rebind theories' subject, not
+  this theory's;
+- the changes that actually moved this hash, the `map_err` restatement and the test split, are not
+  named.
+
+A basis is the record a later reader relies on to know why the model still matches without a proof.
+
+**Fix:** re-run `tamarin:confirm` on the staged merge with a reason specific to box-link. For
+example: "`verify_box_host_link_key`'s error mapping restated with the same two outcomes
+(`Uncertified` for an invalid signature, `Crypto` otherwise), and `connector_channel.rs`'s tests
+split; no modelled message, key or check changed". If `confirm` takes one reason for every theory
+it touches, and only box-link's followed code changed here, as is the case, the reason applies to
+box-link alone, so this is safe.
+
+## 3. Anything else the merge needs
+
+- **The merge's security review.** The merge commit touches review paths, so it needs a recorded
+  review of its diff over the first parent's list joined with its own. That diff is exactly
+  `merge-review.diff`'s five files. This report can be recorded for it after M1, since `proofs.json`
+  then changes and the digest with it, so record after re-confirming.
+- **`docs/security.md`.** It is not a review path, but both sides edited it. The staged file has
+  both main's "Linking A Daemon", with the `merkur_box_link` description and the 14-lemma count in
+  "Protocol Assurance", and tunnels' "Tunnel Sessions". Nothing dropped.
+- **The unstaged working-tree change.** `apps/daemon/dataplane/src/pty/mod.rs` is modified in the
+  worktree but not staged: a test-only reorder of the fish editor check in a test helper. It is not
+  part of the merge, and should not be, unless it was a conflict resolution left behind. It is not
+  in main's diff or in tunnels', so it looks like separate work. Leave it unstaged, and confirm
+  which session owns it.
+- **Cross-checks already done.** `cargo vet --locked` on the union of audits, `MODULE.bazel.lock`
+  regenerated, and `check:protocol` at 459/459 are the right checks. No review-path code from main
+  needs a test run beyond them.
+
+## Applied after the last pass (by the author, as specified above)
+- M1: merkur_box_link's followed basis now names what moved its hash: "verify_box_host_link_key's error mapping restated as an if with the same two outcomes, and a connector_channel test split into three; no modelled message, key or check changed". The followed sha256 is unchanged (confirm already recorded it for the staged code); only the reason text was corrected in proofs.json.
+- The unstaged dataplane pty/mod.rs change is this session's fish-test fix, kept out of the merge and committed after it.

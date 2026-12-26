@@ -1,0 +1,269 @@
+Security-Review-Diff: sha256:37e9a6d6607ee2751a57e97fa2ac2acaccb9d8b8de7e44facb644cb47c72fd99
+
+# Security review: key custody changes
+
+Two independent read-only reviewers: a first pass, then a re-check of the revised diff (VERDICT: no findings). The staged diff is the revised one.
+
+## Resolution
+- F1 (GHASH not wiped): polyval's zeroize feature added; x86_64's backend picker has no Drop upstream, stated in the manifest.
+- F2 (doc overclaimed): locked_seed's doc states only the seed is copied in place; expanded keys are still moved.
+- F3 (public DerefMut on Locked): removed; locked_seed is pub(crate) and writes through the mapping pointer.
+
+---
+
+VERDICT: findings
+
+# Custody diff review (CUSTODY-2/3/4)
+
+## F1. Medium: CUSTODY-2 does not wipe the GHASH key or state
+
+Location: `packages/merkur-authorization/Cargo.toml:22-26`. The comment says a dropped cipher
+"wipes its AES round keys and its GHASH key". The GHASH half of that is false.
+
+- `ghash-0.5.1`'s `zeroize` feature is only `dep:zeroize` and does not forward to
+  `polyval/zeroize`. In `ghash-0.5.1/src/lib.rs:74-81` it wipes two transient copies (`h`,
+  `h_polyval`) inside `GHash::new_with_init_block`, and nothing else. `GHash` is
+  `struct GHash(Polyval)` and has no `Drop`.
+- `Polyval` gets a wiping `Drop` (H plus the accumulator) only under `polyval`'s own `zeroize`
+  feature (`backend/soft64.rs:96`, `soft32.rs:117`, `clmul.rs:143`). Nothing enables it:
+  - In `Cargo.lock`, `polyval 0.6.2` has no `zeroize` dependency.
+  - In every crate universe in `MODULE.bazel.lock` (`crates`, `e2e_wasm_crates`,
+    `term_wasm_crates`, `sim_crates`), `polyval-0.6.2` has `crate_features = ["default"]`.
+- `aes-gcm-0.10.3` clones `self.ghash` on every seal or open (`src/lib.rs:336, 354`). So each
+  root-envelope operation leaves one more unwiped copy of H on the stack, beyond the copy
+  inside the cipher.
+- Adding `polyval = { version = "=0.6.2", default-features = false, features = ["zeroize"] }`,
+  plus a cargo-shear ignore, fixes aarch64 without `polyval_armv8` (soft64 backend) and
+  wasm32 (soft32).
+- It does **not** fix x86_64. There `polyval-0.6.2/src/backend/autodetect.rs` wraps the
+  backends in a `union` of `ManuallyDrop` and has no `Drop` impl at all, so the inner
+  backend's wiping `Drop` never runs. The upstream gap should be stated, not claimed away.
+
+Scenario: a memory disclosure (swap, a core file from a pipe handler that ignores `%c`, or a
+live-memory read) recovers H = AES_K(0^128) for a user's root-envelope key after the cipher
+was dropped.
+
+Practical impact is low:
+- H does not reveal K.
+- `RootEnvelope::open` rejects a forged envelope through its root-public-key `ct_eq`
+  (`root_envelope.rs:105-110`).
+
+Still, the diff's stated GHASH guarantee is not delivered on any target.
+
+The AES half is correct. `aes-0.8.4` wipes round keys on drop in every backend: soft
+`soft.rs:115-124`, ni `ni.rs:191-200`, armv8 `armv8.rs:179-188`, and autodetect, which
+forwards to the active backend in `autodetect.rs:183-195`. Two copies remain unwiped:
+- `AesGcm::from(cipher)` moves the `Aes256` into `Self`, leaving the earlier slot behind.
+- `envelope_cipher` returns the cipher by value (`root_envelope.rs:116-134`), leaving the
+  moved-from slot.
+
+## F2. Low: CUSTODY-3 moves only the seed into locked pages; the expanded keys still pass through the stack
+
+Locations: `packages/merkur-identity-seal/src/software.rs:39-42` and
+`packages/merkur-identity-seal/src/hardware.rs:201-203`.
+
+The new `DerefMut` doc gives the rule: "a moved value leaves its source bytes behind,
+unwiped". The diff applies it only to the 32-byte seed. These two calls still build the key
+on the stack and move it into the mapping by value:
+- `Locked::new(DaemonIdentitySigningKey::from_seed(..)?)`: `MLDSA87SigningKey` is an inline
+  `[u8; 4896]` (`libcrux-ml-dsa-0.0.11/src/types.rs:3-9`).
+- `Locked::new(SoftwareP256SigningKey::from_seed(&seed)?)`
+
+Each value transits the `from_seed` return slot, the `?` unwrap and the `Locked::new`
+parameter before `pointer.write`. None of those copies is wiped. Either key signs as well as
+the seed does, so it is no less sensitive.
+
+The seed itself also still leaves copies:
+- `create()` and `open()` move it by value as `Zeroizing<[u8; 32]>` into `custody(seed)`
+  (`software.rs:27, 31-35`). A move does not run `Drop` on the source slot.
+- `Zeroizing::new(*seed)` makes another temporary copy (`software.rs:39-40`,
+  `hardware.rs:201-202`).
+
+So `locked_seed`'s doc line "no unwiped copy is left behind" (`memory.rs:105`) overstates
+what the change achieves.
+
+Scenario: stack pages of the dataplane or TUI are swapped, or are read by a later memory
+disclosure, after custody creation. Core files are disabled in both processes, which bounds
+the impact. A real fix needs an in-place constructor, for example
+`from_seed_into(&mut MaybeUninit<Self>)` writing into `Locked`. Failing that, the doc
+should be narrowed to what is actually true.
+
+## F3. Low (latent): `DerefMut` on a public `Locked<T>` removes the "the secret never leaves the mapping" invariant
+
+Locations: `packages/merkur-identity-seal/src/memory.rs:96-102`, and
+`packages/merkur-identity-seal/src/lib.rs:16` (`pub mod memory`).
+
+Before the diff, safe code had no way to move a `T` out of a `Locked<T>`: there was no
+`into_inner` and no `DerefMut`. Now any holder of `&mut Locked<T>`, in this crate or a
+dependent such as the dataplane or TUI, can call `mem::replace`, `mem::take` or `mem::swap`
+on `&mut *locked`. That moves the secret onto the stack or heap with no `unsafe`, and the
+mapping then wipes only the replacement.
+
+Today nothing exercises this:
+- `SoftwareCustody` and `MlDsaKey::SealedSeed` are reachable only as `Box<dyn KeyCustody>`,
+  whose methods take `&self`.
+- No crate outside `merkur-identity-seal` names `memory::Locked`. `apps/keyd` has its own
+  `Locked`.
+
+`*locked = new` remains safe: the old value is dropped in place. The `Sync` safety comment
+("only hands out `&T`") remains true.
+
+Recommendation: remove the blanket `DerefMut` and write the seed inside `memory.rs` through
+the pointer, or through a narrow `Locked<[u8; N]>::copy_from(&[u8; N])`. Make `locked_seed`
+`pub(crate)`; it currently becomes public API through `pub mod memory`.
+
+## What I checked
+
+### Crate sources (aes, ghash, polyval)
+
+- I read `aes-gcm-0.10.3`, `aes-0.8.4`, `ghash-0.5.1` and `polyval-0.6.2` in
+  `~/.cargo/registry`: their feature tables, the `Drop` and `ZeroizeOnDrop` impls per
+  backend, and backend selection.
+- AES backends: aes uses soft on aarch64 without the `aes_armv8` cfg, and ni through
+  autodetect on x86.
+- POLYVAL backends: polyval uses soft64 or soft32 unless the target is x86 or has
+  `polyval_armv8`. Neither cfg is set in the repo.
+
+### Lockfiles, mirrors and build metadata
+
+- `Cargo.lock` and the three per-universe lockfiles (`tools/bazel/{wasm/e2e-wasm,
+  wasm/term-wasm,sim}/Cargo.lock`) and the per-universe `crate_features` in `MODULE.bazel.lock`
+  all carry `zeroize` for `aes`, `aes-gcm` and `ghash`, but not for `polyval`.
+- The generated manifest mirrors under `tools/bazel/` match the source manifest. These
+  lockfile and mirror updates are in the working tree, not in the scratch diff.
+- `cargo shear --locked --deny-warnings` (the `rust:deps` command) reports no issues. The
+  `[package.metadata.cargo-shear] ignored` key works.
+
+### Feature unification and wasm32
+
+- `snow 0.10.0` is the only other `aes-gcm` dependent. It builds `Aes256Gcm` per call, but
+  Merkur's suite is `Noise_XXpsk3_25519_ChaChaPoly_SHA512`, so its AES path is unused and
+  there is no hot-path cost.
+- On wasm32, `aes` (soft) and `ghash` take `zeroize` with no_std. Nothing breaks.
+
+### `open()` canonical compare (`lib.rs:171`)
+
+- The change is correct. `base64-0.23.1` `encode` allocates the exact size
+  (`engine/mod.rs:156`), so there is no realloc residue.
+- The comparison is not secret-dependent: both sides come from the same input.
+- Pre-existing and outside the diff: on a decode error, base64's internal buffer of
+  partially decoded bytes is dropped unwiped. That buffer is never wrapped in `Zeroizing`.
+
+### CUSTODY-4 (plist and systemd)
+
+- `launchd.plist(5)` lists `SoftResourceLimits` and `HardResourceLimits` with a `Core`
+  integer key. launchd applies them with `setrlimit` before exec, so the plist is correct.
+- systemd `LimitCORE=0` sets both soft and hard limits, so it is correct.
+- With a piped `core_pattern`, the kernel ignores `RLIMIT_CORE`. Stock handlers honour `%c`:
+  systemd-coredump logs "Resource limits disable core dumping", and apport respects the
+  limit for unpackaged binaries. A handler that ignores `%c` (old abrt-ccpp) would still
+  capture the Bun heap.
+  - The dataplane's `Locked` pages are covered on Linux regardless, by `MADV_DONTDUMP`.
+  - `prctl(PR_SET_DUMPABLE, 0)` would be the handler-independent control.
+- No new effect on user shells: the dataplane already sets the hard core limit to 0 at
+  `main` (`apps/daemon/dataplane/src/lib.rs:1052`), and every PTY child inherits it.
+- The units are rewritten only by `merkur setup` and `merkur install`. Existing installs
+  change only after a re-setup, which is consistent with the hard-cutover policy.
+- Box containers do not use these units, and boxd is out of tree. I did not verify their
+  core limits.
+
+### Not run
+
+- No tests. The identity-seal tests were not run, by instruction.
+- No Secure Enclave, Keychain or TPM calls.
+
+---
+
+VERDICT: no findings
+
+F1, F2 and F3 are resolved. The `locked_seed` unsafe write is sound, and the diff introduces
+nothing new.
+
+## F1 (GHASH not wiped): resolved, and the comment now states the backend gap correctly
+
+- `packages/merkur-authorization/Cargo.toml:80` adds
+  `polyval = { version = "=0.6.2", default-features = false, features = ["zeroize"] }`. It also
+  adds `polyval` to the cargo-shear `ignored` list (`:90`).
+- `zeroize` is an implicit feature of polyval 0.6.2, from its optional `zeroize` dependency.
+  Under it, `soft64.rs:96-102`, `soft32.rs:117-123` and `clmul.rs:143-150` implement `Drop`,
+  which wipes `h` and the accumulator.
+- Which backend runs where (`backend.rs`):
+  - aarch64 without `polyval_armv8`: soft64. No cfg in the repo sets it, nor
+    `polyval_force_soft` or `aes_armv8`.
+  - wasm32: soft32.
+  - x86 and x86_64: `autodetect`, a `union` of `ManuallyDrop` with no `Drop`, so nothing is wiped
+    there.
+- The new comment states exactly this. Strictly, the aarch64 claim holds only while
+  `polyval_armv8` stays unset, because the `pmull` backend's `Drop` is a commented-out TODO. That
+  is true of the tree today.
+- Since `Drop` is on the backend type, the `GHash` clones `aes-gcm` makes per seal and per open
+  are now wiped on drop too on aarch64 and wasm32.
+- The `zeroize` edge is in every lockfile:
+  - `Cargo.lock`: `polyval 0.6.2` depends on `zeroize`, and `merkur-authorization` depends on
+    `polyval`.
+  - `tools/bazel/sim/Cargo.lock` and `tools/bazel/wasm/{e2e-wasm,term-wasm}/Cargo.lock` match.
+  - `MODULE.bazel.lock`: `crates__`, `e2e_wasm_crates__`, `term_wasm_crates__` and
+    `sim_crates__polyval-0.6.2` all carry `crate_features = ["zeroize"]` and a
+    `@…zeroize-1.9.1` dep.
+  - `cargo tree -e features -i polyval` lists `polyval feature "zeroize"`.
+- The three manifest mirrors under `tools/bazel/` carry the same `polyval` line.
+
+## F2 (copies outside the mapping): resolved by narrowing the doc
+
+- `memory.rs:87-90` now says only the seed is copied straight in, and that the expanded keys are
+  moved in and leave copies behind. The earlier "no unwiped copy is left behind" claim is gone.
+- The remaining seed copies are no longer claimed to be absent:
+  - the move of `Zeroizing<[u8; 32]>` into `custody()`;
+  - the `Zeroizing::new(*seed)` temporary.
+- `docs/security.md:557` ("Expanded keys live in private `mlock` mappings, wiped before
+  release") is about where the long-lived keys reside, and stays true.
+
+## F3 (`DerefMut` on a public `Locked`): resolved
+
+- `DerefMut` is removed, and the import is back to `ops::Deref`.
+- `locked_seed` is `pub(crate)`.
+- The public surface of `pub mod memory` is again just `Locked::new` and `Deref`. Safe code has
+  no way to move a `T` out.
+- The `Sync` safety comment ("only hands out `&T`") holds.
+- The only callers are `software.rs:44` and `hardware.rs:204`. `software` is compiled
+  unconditionally, so the function is never dead on any cfg.
+
+## Soundness of the unsafe write (`memory.rs:91-97`)
+
+`unsafe { (*locked.pointer.as_ptr()).copy_from_slice(seed) }` is sound:
+
+- `Locked::new([0; 32])` has just written an initialized `[u8; 32]` into a fresh, page-aligned,
+  `PROT_READ | PROT_WRITE`, mlocked mapping.
+- The raw pointer comes straight from `mmap`, not from a shared reference, so the implicit
+  `&mut [u8]` the method call creates has valid provenance. `NonNull` is `Copy`, so `as_ptr()`
+  borrows nothing from `locked`.
+- No reference to the pointee exists. `locked` is a local that has not been borrowed, so the
+  implicit `&mut` is unique for the call. A non-`mut` binding is fine, because the write goes
+  through a raw pointer, not through a `&Locked`.
+- `seed` points into the caller's `Zeroizing` and cannot overlap a new anonymous mapping.
+  `copy_from_slice` uses `copy_nonoverlapping`, and the lengths are both 32, so it cannot panic.
+- There is no drop or leak issue. The written type has no `Drop`, and the mapping's own `Drop`
+  wipes all `bytes`.
+- The SAFETY comment accurately states the preconditions.
+
+## What I checked
+
+- The working tree against `custody2.diff`: identical apart from `index` lines. I also diffed it
+  against `custody.diff` to confirm the changes listed above.
+- Crate sources in `~/.cargo/registry`: `polyval-0.6.2` (features, `backend.rs`, the `Drop` in
+  each backend, the `autodetect` union) and `ghash-0.5.1` (`struct GHash(Polyval)`).
+- The lockfiles, the manifest mirrors and the per-universe `crate_features` in
+  `MODULE.bazel.lock`.
+- CUSTODY-4: the plist and systemd changes are unchanged since the first review.
+- Runs:
+  - `cargo clippy --locked -p merkur-identity-seal -p merkur-authorization --all-targets`:
+    compile only, no warnings.
+  - `bun test apps/daemon/src/cli/install.test.ts`: 7 pass, 1 skip.
+  - `cargo shear --locked --deny-warnings`: `merkur-authorization` is clean. The only issue it
+    reports is `rustix` in `packages/alacritty-terminal-patch`, which `rust:deps` excludes
+    (`--exclude alacritty_terminal`).
+- Not run:
+  - the identity-seal unit tests, including the new `a_locked_seed_holds_the_seed_it_was_given`,
+    because the crate's test binary includes the hardware paths;
+  - Miri, which cannot interpret `mmap` or `mlock` FFI.
+- No Secure Enclave, Keychain or TPM calls.

@@ -1,0 +1,83 @@
+Security-Review-Diff: sha256:9049995c51ff20dff9a32d9863a782145880d49fed07bcca871a6128a5615d89
+
+# Security review: Tamarin drift gate
+
+Reviewer: an independent review agent, in four rounds over the working-tree diff. Each round's
+findings were fixed and re-checked; the last round found nothing material.
+
+## What the change does
+
+- **Proof record.** `tools/tamarin/proofs.json` pins, for each theory, the SHA-256 of the proved
+  bytes and every lemma with its quantifier, proof model and step count. It also pins a digest of
+  the files that theory follows (`THEORIES` in `scripts/tamarin.ts`), including every signer of
+  the long-term keys. That digest is recorded either by a proof of a changed theory or by a
+  confirmation that states its reason.
+- **`check:tamarin`.** Runs in pre-commit on the index once the record is adopted, and in CI's
+  required jobs. It refuses:
+  - changed theories or changed followed code;
+  - unlisted or malformed theories (`EXEC_MIN` only on exists-trace witnesses, `EXEC_MIN` branches
+    that only remove rules, no other preprocessor use);
+  - README citations of unfollowed code;
+  - stale verdict cells.
+- **`tamarin:prove`.** Proves a private copy of the staged bytes with the pinned Tamarin 1.12.0
+  and Maude 3.5.1. It records only if every lemma verifies, every wellformedness check passes,
+  and Tamarin lists exactly the parsed lemmas and quantifiers.
+- **`.github/workflows/tamarin.yml`.** Re-proves every lemma in shares whenever the gate, the
+  workflow, the theories or the proofs have not yet passed in full. It writes a content-keyed
+  cache marker only after the shares' reports together cover the record exactly.
+- **Release.** `release.yml` requires that marker, or a fresh full proof, before signing.
+- **Session-proof signer.** The TypeScript session-delegation signer now builds the transcript
+  it signs itself, so no caller can sign other bytes under that context. The signed bytes and
+  the context are unchanged.
+- **Review paths.** Every followed file, the gate and its workflow are security-review paths.
+
+## Findings fixed across rounds
+
+- **Proof soundness.** A cancelled CI run could skip a proof. A misplaced `EXEC_MIN` marker
+  could prove a safety lemma on the sub-model. Lemma parsing and wellformedness checks were
+  weak. `prove` and `confirm` read the working tree instead of the index.
+- **Followed code.** Modelled code was missing from the followed lists: the dataplane `lib.rs`,
+  the client `session.rs`, the long-term key signers, the host proof signers, and the renewal
+  proof builders.
+- **Coverage of the gate itself.** The gate's own code was outside review. The shard count was
+  duplicated. A failed proof gated neither CI nor a release.
+- **Operational.** The pre-commit block would have blocked every commit before adoption. CI
+  timeouts were too short. A `jq` failure could be silently dropped.
+
+## Reviewed
+
+The full working-tree diff of:
+
+- `scripts/tamarin.ts`, `scripts/tamarin.test.ts`, `scripts/security-review.ts`
+- `.githooks/pre-commit`
+- `.github/workflows/ci.yml`, `.github/workflows/tamarin.yml`, `.github/workflows/release.yml`
+- `package.json`, `AGENTS.md`, `.claude/rules/crypto-bootstrap.md`, `docs/security.md`
+- `tools/tamarin/README.md`, `tools/tamarin/*.spthy` (marker comments only)
+- `packages/shared/src/user-authorization.ts` and its test
+- `apps/web/src/auth/browser-delegation.ts`
+
+The diff weakens no existing control and leaves the protocol unchanged.
+
+Not covered: `proofs.json` and the README verdict cells, which land in a follow-up commit with
+its own review, and the generated `tools/bazel/modules.bzl`.
+
+## Expected on this commit
+
+CI's `check:tamarin` and the `Tamarin` workflow's key step fail until `proofs.json` lands in the
+follow-up. GitHub Actions currently creates no runs for this repository.
+
+## After the review
+
+`parseTheory` was split into `uncomment`, `nextBranch` and a `LemmaReader` class, to stay under the
+complexity ratchet. Its output is unchanged: the parser tests pass, and parsing both theories
+still gives 30 and 25 lemmas with the same quantifiers, the same four `EXEC_MIN` witnesses and no
+problems.
+
+The anti-slop gate then required:
+
+- type-annotation clean-ups: `THEORIES` became an inferred `Map`, and return types are inferred;
+- `judge` returning a `{ verified, steps | reason }` result instead of a number or a string;
+- reading the record through an existence check instead of a swallowed read error;
+- a `SAFETY` comment on the record's parse.
+
+Behaviour is unchanged, and the gate, shared and web tests pass (36).

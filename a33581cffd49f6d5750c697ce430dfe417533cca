@@ -1,0 +1,36 @@
+Security-Review-Diff: sha256:ca8cd497a89490a0591292d0627495b480dd8eee775b3408d85411529a868622
+
+# Security review: auth-service.ts for the data-transfer hold
+
+Reviewed by a fresh read-only agent against the staged diff and the helpers it calls
+(data-hold.ts, box-removal.ts, box-snapshot-service.ts, migration 017).
+
+Verdict: no findings in the auth-service.ts diff.
+
+Checked and sound:
+- `erasure_confirmed_at` is set only by `scheduleAccountDeletionTransaction`, after the root-key
+  commitment, epoch, issuedAt and `verifyAccountDeletionStatement` checks: an access token alone
+  cannot set it.
+- It is cleared by session issuance (password or mailbox-proven reset), so it cannot outlive a
+  cancelled deletion; the CASE's `else` branch only keeps the existing value.
+- `purgeAccount` re-reads eligibility (deadline, hold, confirmation) inside its transaction;
+  libSQL takes BEGIN IMMEDIATE, so sign-in, scheduling and the transfer's close serialize with it.
+- The Kysely CASE (`when(ref, 'is not', null).then(now).else(ref).end()`) types and evaluates as
+  intended against the pre-update row.
+- `heldSql` binds `userId` and `now` as parameters; no SQL is built from untrusted input.
+- Revocation, refresh-token deletion and suspension checks are unchanged.
+- Erasure queues boxes and snapshots with reason `erasure` (never held), queues exports before the
+  user row cascades, and a removal queued earlier under a held reason drains once the account is
+  gone (`heldSql` is false for a missing account).
+- A reset queues boxes with reason `reset`, which only delays removal while held.
+
+Outside the reviewed paths, fixed in the same commit:
+- Low: `DataRequestService.request` cleared `deletion_scheduled_at` with only an access token, so a
+  request racing a signed deletion's revocation could call it off. The clear is gone and the request
+  refuses while a deletion is scheduled; test added.
+- Informational: the owner's extension had no upper bound; it is now capped at 7 months from the
+  request, the longest alternative the Act allows a provider. Test added.
+
+Noted for the owner, by design: a box kept by the hold after a password reset can be exported by
+whoever holds the account after the reset, as ordinary snapshots already can; a completion (access
+token) ends a hold, which the same token could already achieve by deleting boxes and snapshots.

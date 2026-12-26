@@ -1,0 +1,36 @@
+Security-Review-Diff: sha256:72c0258b8286681f3901f894c2ca6d8bbfc6a612cf9c13d236523488917d411a
+
+# Security review: fast returns, phase 2 (held dials)
+
+Scope: the staged diff. Connections opened before their routing preface is known (`Action::Dial`
+without a preface, then `Action::Preface`), used for an issuance's three lanes (to the edge the
+last issuance named) and a rebind candidate's successor data lanes. Reviewer: the implementing
+session; the owner asked for the independent adversarial review to run once over all phases.
+
+## Findings
+
+None blocking.
+
+1. No routing preface changes edge state earlier than before. A held connection writes nothing
+   until `Session::attach` takes it for the primary attachment it was opened for: the issuance's
+   lanes in `on_issued` (where they were dialed before), the successor's data lanes in `publish`
+   (after the verified commit acknowledgement, where they were dialed before). The preface bytes
+   are built by the same function from the same issuance fields. Incumbent repairs never take a
+   held connection (`dial` vs `attach`).
+2. Edge identity. A held connection is taken only when the issuance names the exact URL and the
+   exact certificate-hash set it was opened to (`EdgeHint` equality); otherwise every held
+   connection is closed and the lanes dial as before. TLS pinning of a held dial uses the hint's
+   hashes, so a stale or wrong hint fails its handshake and costs nothing on the critical path.
+3. The browser's `merkur:last-edge` (localStorage) is not secret (edge URL and certificate
+   hashes the server hands every session). A value planted by same-origin script could make the
+   page open an unprefaced WebTransport connection to another host: it learns the client's
+   address and timing, never a preface, ticket or session id, because nothing is written until
+   the server's issuance names that same edge. Same-origin script already has far more.
+4. Resource bounds. At most three held connections exist at a time (one `HeldDials`); each is
+   closed when unused (`release_held` on issuance, publish, candidate end, attempt failure, close)
+   or by the edge's pending-pool release (10 s, 3 s under pressure). The page's edge handshake
+   admission settles at `ready`, so a held connection holds no admission slot afterwards.
+5. Native driver: a held dial awaits a oneshot; a closed or failed dial drops its sender, and the
+   session learns of the failure through `DialFailed`, which `held_ended` absorbs silently.
+
+Tamarin: no message, transcript, MAC or receiver check changes (`tamarin:confirm`).

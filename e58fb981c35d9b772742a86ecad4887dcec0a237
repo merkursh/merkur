@@ -1,0 +1,48 @@
+Security-Review-Diff: sha256:e11a734edb8d82c242723b67f27ff76b289d70bbdef6481457f9fccea109a28a
+
+# Security review: challenge-sealed deliveries and the sealed box list
+
+Two independent read-only reviews by general-purpose agents, given the diff and the intended
+properties (no content rollback, one identity per daemon id, no sealing to unlisted or removed
+boxes) but not the author's conclusions. The second checked the fixes for the first.
+
+## First review
+
+- **High:** two rows under one daemon id. `listedBoxes` listed the id when any row matched the
+  list entry, and the key came from another row. Fixed: an id the server shows more than once is
+  never listed (`box-list.ts`), and every sealing path checks `listed` first.
+- **Medium:** the server could trigger adoption with `boxList: null`. Fixed: adoption only in a
+  browser that never opened a list, which keeps a mark in storage, and only for ids shown once.
+  The residual is documented in `docs/security.md` and `tools/tamarin/README.md`; adoption is
+  removed in the next commit.
+- **Medium:** a box created before adoption started a list holding only itself. Fixed:
+  `addLinkedBox` adopts first.
+- **Medium:** a compare-and-set conflict left a linked box off the list. Fixed: three attempts.
+- **Low:** the record's order was not durable. Fixed: `writeOwnerOnly` fsyncs the file and its
+  directory. This holds on Linux, where boxes run.
+- **Low:** a refused delivery keeps the challenge, so a box waits for the next write. Kept on
+  purpose, because rotating on refusal could live-lock with a daemon that refuses every seal.
+  Documented.
+- **Low:** the cutover drops Codex digests from old-shape records. Accepted under the hard-cutover
+  rule; a later delivery without Codex leaves an old `auth.json`, whose access token lapses.
+- **Low:** removal was not atomic. Fixed: the list and up to two profiles go in one write.
+- **Info:** a non-canonical challenge in the record now counts as torn. The rollback claim is
+  qualified: a replayed profile record is sealed as it is.
+
+## Second review
+
+All eight fixes confirmed sound. Further problems, all fixed:
+
+- **Medium:** `hasUnverifiedBox` counted unlisted boxes and blocked connecting. Fixed: it checks
+  only listed boxes.
+- **Medium:** a profile deleted during box creation left the box off the list. Fixed: the box is
+  listed without the profile.
+- **Low:** the docs overstated the adoption mark and fsync durability. Both are qualified.
+
+## Verification
+
+- **Rust:** merkur-e2e `secret_delivery` and the dataplane `identity_cli` tests pass.
+- **TypeScript:** the daemon, server, web, shared and protocol suites that cover the change pass.
+- **Tamarin:** every lemma of `merkur_secret_delivery.spthy` verifies.
+- **Mutants:** without rotation, the list check, one identity per id, or the challenge in the
+  names, the theory breaks the matching lemma or yields the rollback attack.

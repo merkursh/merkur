@@ -1,0 +1,13 @@
+Security-Review-Diff: sha256:d1fea2e3a09c0e63c061588241204f11bda08ec252a78b1a91c7d4045a009c77
+
+# Security review: Rust 1.100.0 Clippy fixes under review paths
+
+Scope: the staged diff under SECURITY_REVIEW_PATHS, two hunks.
+
+1. `apps/daemon/dataplane/src/lib.rs` (port-lease candidate refresh): `if let Some(candidate) = next.clone()` becomes `if let Some(candidate) = next`. `next` is compared with `previous` before this line and read nowhere after it; the borrow checker would reject a later use of the moved value. The candidate inserted, its position and the `changed` flag are unchanged. No authentication, key, MAC or session state is involved. Behaviour-neutral.
+
+2. `apps/daemon/dataplane/src/session/resume.rs` (test module only, `#[cfg(test)]`): the loop over `0..ROWS` that indexed `cache.acked_row_hashes[row]` becomes `iter().enumerate().take(ROWS)` with the same expected value per row. Same rows checked and same assertions. No production code changes.
+
+Findings: none. Verified with `cargo +1.100.0 clippy --workspace --all-targets` (clean) and `cargo test -p merkur-dataplane --lib -- session::resume` (23 passed).
+
+3. `tools/tamarin/proofs.json`: `tamarin:confirm` records that merkur_session.spthy and merkur_rebind.spthy still hold against the staged code. Neither hunk above changes a modelled message, key derivation or check.

@@ -1,0 +1,32 @@
+Security-Review-Diff: sha256:828aabffd44f5a6778c2a350c6c249620a2efbd259c223cdd33182ec82330d12
+
+# Security review: Name each box's size on its device
+
+Staged diff: `Device.box` changes from `boolean` to `BoxSize | null` in the server's device
+list (`device-service.ts`, LEFT JOIN `boxes` on `boxes.id = daemons.box_id`), the shared
+`isDevice` guard, the Rust client's `Device` (`box_size: Option<BoxSize>`), and the terminal
+client's port agent (`apps/tui/src/agent/ports.rs`, boxes are `box_size.is_some()`).
+
+No high-confidence vulnerabilities found.
+
+## Reviewed
+
+- **Cross-account exposure through the join.** Every filter stays `daemons.user_id = userId`
+  (and `daemons.id = daemonId`), so only the caller's daemon rows are read; the join adds
+  only `boxes.size`. `daemons.box_id` is set only from a link token minted by `POST /boxes`
+  for the caller's own box, and the box row is inserted under the same user.
+  `requireBoxNameFree` refuses a name any daemon row still names, and the UNIQUE insert stops
+  a racing create before its link token leaves the server. The one contested state (a box
+  deleted outside the app and its name reused) cannot be created by an attacker and would
+  reveal one of three size values. Not reported.
+- **What the port agent treats as a box.** `box_size.is_some()` holds only when `box_id` is
+  set and its box row exists: a subset of the previous `box_id !== null`. A machine of the
+  user's own (NULL `box_id`) never matches. Sessions still go only to the account's daemons,
+  which prove their identity keys; listeners bind to loopback. The filter only narrowed.
+- **Guards.** `isDevice` accepts exactly `null | 'small' | 'standard' | 'large'`, matching
+  the TypeBox `BoxSize`. The Rust struct keeps `deny_unknown_fields`; `nullable` keeps the
+  key required; an unknown size fails to parse. No server code reads `Device.box` for access.
+- **SQL.** Kysely builders with bound values and fixed identifiers.
+- **Unknown stored size.** `boxSizeOf` throws and fails the list: availability only; stored
+  sizes come only from the validated `BoxSize` request body.
+- **Remainder.** Test fixtures and the generated `tools/bazel/modules.bzl`.

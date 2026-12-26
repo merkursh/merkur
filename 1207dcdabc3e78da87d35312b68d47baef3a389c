@@ -1,0 +1,35 @@
+Security-Review-Diff: sha256:4887f727dd66c19beb6c0ebb4d61fa18503420b5816ac6c826eb2f664302f5e6
+
+# Security review: per-host box-link keys certified by an offline authority
+
+Scope: packages/merkur-e2e/src/box_link.rs (BoxHostAuthority, verify_box_host_link_key,
+certificate transcript), packages/e2e-wasm/src/lib.rs (BoxHostAuthority, verifyBoxHostLinkKey),
+with the browser (apps/web/src/auth/box-link.ts, createAppController onCreateBox), server
+(GET /api/boxes/hosts, POST /api/boxes links, placement) and the owner tool
+(apps/server/scripts/box-host-authority.ts).
+
+Reviewer: an independent read-only general-purpose agent given the diff, followed by the author.
+
+## Verdict
+
+No serious finding. A malicious server cannot make the browser encapsulate to, or accept a code
+from, a key the pinned authority did not certify for that host id and the browser's origin:
+each certificate is checked against location.origin and the row's own id, the request is stored
+under that id, and only the named host's request opens the answer; a code sealed by another host
+or relayed under another id fails AEAD. The transcript is domain-separated and length-prefixed
+over a fixed-size key, and its FIPS 204 context `merkur-box-host-link-key` is used nowhere else;
+the authority is a dedicated key. Every refusal fails closed. Seeds and hedging randomness are
+wiped. Cross-checked against noble ML-DSA-87 in both directions (conformance test).
+
+## Findings and resolution
+
+1. Low: a duplicated host id overwrote a live request without freeing it. Fixed: a list naming
+   a host twice is refused before anything is sealed (test added).
+2. Low: requests were freed only by open(), so a failed create left up to 64 live one-use keys
+   until GC. Fixed: dispose(), called in a finally around create/open (test added).
+3. Informational: certificates carry no epoch or expiry, so a re-keyed host's old certificate
+   stays valid until the authority rotates. Documented: replacing a leaked link key rotates the
+   authority (docs/security.md, merkur-box runbook).
+4. Informational: the docs understated a compromised host's reach (requests go to every
+   candidate). Corrected in docs/security.md.
+5. Informational: the owner tool left the decoded seed Buffer unwiped. Fixed: wiped in finally.

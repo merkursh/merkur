@@ -1,0 +1,574 @@
+Security-Review-Diff: sha256:3659fc72b03688f76a752990957fca4c2eb368ac5250b473d7b88faf4328d12d
+
+# Security review: secrets index, epochs and refusal
+
+## Scope
+
+Read-only review of the staged change on top of HEAD `e58fb981` (`git diff --cached`; the working
+tree matched the index for every staged file). Threat model from AGENTS.md and
+`docs/security.md` "Secret Profiles": the application server is untrusted (it stores, relays, may
+serve any older copy of any record), the account's browsers and box daemons are the trusted ends.
+Files read in full or in the relevant part: `apps/web/src/app/secrets-index.ts`,
+`secret-profiles.ts`, `box-deliveries.ts`, `connections.ts` (diff and `renewDueConnection`,
+`readView`), `createAppController.ts` (waiting-delivery pass, box create, device remove),
+`screens/SecretSettings.tsx` (diff); `apps/server/src/services/secret-deliveries.ts`,
+`secret-profile-service.ts`, `connections-service.ts` (create/update/lease/remove/nudge),
+`daemon-secrets-store.ts`, `daemon-control-service.ts` (diff), `auth-service.ts` (diff),
+`daemon-link-claim-service.ts` (complete), migration 015; `apps/daemon/src/services/daemon-secrets.ts`,
+`daemon-control-client.ts` (diff), `apps/daemon/src/cli/link.ts` (daemon id choice);
+`packages/daemon-control-protocol/src/index.ts`, `packages/shared/src/api-schema.ts`,
+`secret-entries.ts`, `user-authorization.ts` (diffs); `tools/tamarin/merkur_secret_delivery.spthy`
+and the README's lemma table. Nothing was run.
+
+## Findings
+
+### 1. Medium: two browsers of different delegations reseal a persistently refused delivery without end
+
+- `apps/web/src/app/box-deliveries.ts:223-229` (`needsDelivery`), together with
+  `apps/server/src/services/daemon-secrets-store.ts:193-210` (`recordHeld` sets
+  `secret_delivery_refused` and emits `changed`), `apps/server/src/services/secret-deliveries.ts:205-216`
+  (each new delivery resets `refused = 0` and sets `secret_delivery_delegation`), and
+  `apps/web/src/app/createAppController.ts:499-520` (every `secrets-changed` event runs a
+  `deliverToWaitingBoxes` pass).
+- Scenario: a box's daemon refuses every delivery "for what it is" (`refused: true`): its clock is
+  far off so no delegation is "valid now"; it holds an epoch above the account's index (finding 3);
+  or `custody.open` fails for a reason of its own (that is also reported `refused: true`,
+  `apps/daemon/src/services/daemon-secrets.ts:237`). Browsers B and C of the account are both open.
+  The daemon refuses B's delivery, the server marks it refused with delegation B and announces the
+  change. C sees `refused && delegation(B) !== C` and reseals. The daemon refuses; the row is now
+  refused with delegation C; B sees `C !== B` and reseals; and so on. Each round is an ML-KEM
+  encapsulation, an ML-DSA-87 signature, a server transaction, a control-link send and a daemon
+  verify, plus a full secrets read in every open browser. It runs as long as two browsers stay
+  open, with an honest server.
+- This contradicts the daemon's own comment ("a browser of another delegation then seals it again,
+  once, and no browser loops with a daemon that refuses every seal", `daemon-secrets.ts` near
+  line 191) and `docs/security.md:1168-1171`.
+- Fix: make "reseal once" hold across delegations. For example, have the server keep the set of
+  delegations whose delivery was refused at the current challenge (cleared when the challenge
+  changes) and have a browser reseal only when its delegation is not in it. Or reseal only when the
+  refused delivery's certificate has expired. The browser can check that from the stored
+  certificate, and it is the case the mechanism exists for. Also report a custody failure as the
+  daemon's own (`refused: false`), not as a refusal of the delivery.
+
+### 2. Medium: a removed box can come back as "addable", and nothing in the UI tells it apart from a current box
+
+- `apps/web/src/app/secrets-index.ts:159-163` (`withoutBox` drops the entry and keeps no record of
+  it), `secrets-index.ts:367-380` (`addableBoxes` offers any box shown once whose root binding
+  verifies and which is not on the index), `apps/web/src/app/secret-profiles.ts:834-850` (`addBox`),
+  and the `AddableBoxes` UI in `apps/web/src/screens/SecretSettings.tsx`, which shows the
+  server-supplied `name`.
+- Scenario: the user removes box X. `removeBoxFromProfiles` takes it off the index, and the server
+  deletes the row. X's root-signed binding outlives the unlink (the doc says so at line 1203). A
+  malicious server, or one acting with a box host operator who kept X's disk and so its custody
+  material, later serves X again with its old binding and its delivery key, under the name of one
+  of the user's live boxes (and can hide the real one). The Secrets screen lists it under "Not
+  receiving secrets" with Add. The user adds it, and every later write seals profiles and
+  subscription tokens to X. Right after migration 015 every existing box is addable, so users will
+  be clicking Add in bulk, which makes this easy to slip in.
+- This contradicts `docs/security.md:1129-1131`: "the server cannot … have a removed box sealed to
+  by listing it again". It still can, with one click the UI invites. The Tamarin model has no rule
+  for this path: `List` comes only from `Link` (a fresh daemon, once) or `List_Forged` (a leaked
+  root). `delivery_secrecy_listed` stays true only because its `Unlisted` disjunct covers it.
+- Fix: keep tombstones in the sealed index (`removed: [{deviceId, identity}]`) and never offer a
+  tombstoned (id, identity) pair as addable. Show the identity commitment's short fingerprint and
+  the binding's `issuedAt` on the Add row so the user is not relying on a server-chosen name.
+  Update the doc's claim either way.
+
+### 3. Low: the applied epoch outlives a re-link, so a box re-linked under the same daemon id refuses every delivery
+
+- `apps/daemon/src/services/daemon-secrets.ts:364`: the record is held when `daemonId` matches,
+  epoch included. `apps/daemon/src/cli/link.ts:230-236`: `merkur link` reuses the configured
+  `daemon_id` unless `--replace-identity` is passed. Nothing in the daemon deletes or resets
+  `secrets-applied.json` on link.
+- Scenario: a box daemon that applied epoch 500 under account A is linked to account B (or to A
+  after its index was reset), keeping its daemon id. B's index is at version 3. Every delivery is
+  refused `older_epoch` until B's index passes 500, and with two browsers open finding 1 makes this
+  a loop. (A password reset destroys the account's boxes, `docs/security.md:243-245`, so the reset
+  path itself does not hit boxes; a manual `merkur link` inside a box does.) The doc says "a
+  machine linked again under another id draws a new challenge at epoch 0"
+  (`secret-entries.ts` record comment). It says nothing about the same id, which is the default.
+- Fix: bind the record to the link as well as the id. Store the account's user id and root key
+  commitment (or the binding's `linkClaimId`) in `secrets-applied.json` and treat a mismatch as a
+  fresh record at epoch 0. Alternatively, have `merkur link` reset the record.
+
+### 4. Low: a refusal marks whatever delivery is stored under the challenge, not the one refused
+
+- `apps/server/src/services/daemon-secrets-store.ts:193-202`: the refused flag is set where
+  `secret_delivery_challenge = held.challenge`. `secrets_held` carries `revision: 0` on a refusal
+  (`daemon-secrets.ts`, `refused(...)` returns `revision: 0`), so the server cannot tell which
+  revision was refused.
+- Scenario (honest server): the daemon is sent revision 5, which it will refuse (its delegation
+  expired while the box was stopped). Meanwhile browser B writes revision 6 under the same
+  challenge. The daemon's refusal of 5 is recorded after 6 commits but before the push reads it.
+  Row 6 is marked refused, `delivery()` returns null, and 6 is never sent, at this registration or
+  any later one. If B is the account's only browser, `needsDelivery` is false for it (its own
+  delegation), so the box waits for the account's next write. The box shows "sending" throughout.
+- Fix: report the refused delivery's revision in `secrets_held` (e.g. a `refusedRevision`) and add
+  `.where('secret_delivery_revision', '=', refusedRevision)` to the update.
+
+### 5. Low: a server-hidden box silently drops out of a profile's sealed recipients
+
+- `apps/web/src/app/secret-profiles.ts:380-382`: `liveRecipients` filters recipients against
+  `state.boxes`, every box the server shows, not against the index. It is used by `save`,
+  `assign` and `addLinkedBox`.
+- Scenario: during any profile save, the server leaves listed box Y out of the box list. The
+  browser reseals the profile without Y. Y stays on the index but no longer receives that profile,
+  and later deliveries to Y carry an empty environment once anything reseals it. This is not
+  disclosure, but it changes the user's sealed choice on the server's say, and it also bites an
+  honest server: a box whose link has not completed yet drops out of a profile saved concurrently.
+- Fix: keep a recipient while it is on the index (`state.index.boxes`). Drop it only on an
+  explicit remove, which `removeBoxFromProfiles` already does.
+
+### 6. Low: anyone with an access token can wedge the account's secrets for good
+
+- `apps/server/src/services/secret-deliveries.ts:116-141`: `writeSecretsIndex` takes any
+  ciphertext at `version + 1`. `apps/web/src/app/secret-profiles.ts:279-289` and `464-480`: an
+  index that does not open gives `index: null`, so `intact` is false, and every write, add, unlink
+  or delivery is refused as `untrusted`, including the write that would repair it.
+- Scenario: a stolen access token (no delegate seed needed) sends `PUT /api/secret-profiles` with
+  `index: {version: current+1, nonce, ciphertext: random}` and no profiles or deliveries. Every
+  browser now shows "older or incomplete copy" and can change nothing. Boxes cannot be unlinked
+  from the browser either (`onDeviceRemove` stops when `removeBoxFromProfiles` throws). Only a
+  password reset clears it. A token holder can already delete profiles and connections, so this is
+  the same class of harm, but it is permanent where those are not.
+- Fix: require a delegate signature over each index write, checked by the server against the
+  sending browser's delegation as deliveries already are. Or give an unlocked browser an explicit
+  "start the index over" path (version + 1, empty boxes, re-add by hand) for an index that does not
+  open under its key.
+
+### 7. Info: an offline box can be given an older delivery that was sealed while it was offline
+
+- This follows from the design and is allowed by `no_content_rollback` ("after that delivery
+  applied"). Box X applied epoch 5 and then went offline. Epoch 6 adds secret S to X's profile and
+  epoch 7 removes it; both are sealed under X's unchanged challenge. A server that kept D6 sends it
+  instead of D7. X applies it (6 ≥ 5) and holds S, which the user removed. The epoch does not
+  prevent this, because the daemon cannot know of epoch 7. `docs/security.md:1161-1166` states the
+  guarantee correctly ("after a newer one applied"). Worth one sentence in "What the index cannot
+  hold off", since removing a secret is the case users will expect to be final.
+
+### 8. Info: the Connections view reads the index without the high-water mark
+
+- `apps/web/src/app/connections.ts:913`: `readView` calls `openSecretsIndex` directly, without
+  `indexSeen` or the profile list's version check. A replayed index can show an older active
+  connection summary. It is display only: every write goes through `readDeliveryState` and
+  `writeFresh`, which refuse it.
+
+### 9. Info: migration 015 was edited in place
+
+- 015 was added in `e58fb981`, which is on `origin/main` but in no tag, so it was never released
+  or deployed. A local or dev database that already ran the earlier 015 keeps `box_list_*`, lacks
+  `secrets_index_*` and the new `daemons` columns, and will not rerun the migration. Wipe those
+  databases, or give the change its own migration number if anything shared ran it.
+
+## Checked and found sound
+
+- **Index authenticity and binding.** AES-GCM under the vault key with AAD
+  `merkur-secrets-index\0<userId>\0<version>`, so a ciphertext moved to another version or account
+  does not open. Duplicate ids in the index are rejected. The schema bounds versions to integers
+  1..2^32-1 and ids to 32 hex.
+- **Opening only what the index names.** `indexedProfiles` and `indexedConnections` keep only
+  records at the named version, count a repeated record once (`namedOnce`), and report `whole`.
+  `intact` also requires every named profile to open. `active` comes from the index.
+  `readDeliveryState` requires the two reads to carry the same index version. A record the server
+  adds is ignored; one it withholds or serves at another version blocks every write.
+- **Box listing.** `listedBoxes` and `addableBoxes` skip any id shown more than once. A listed box
+  needs a root binding that verifies for this account and origin, naming exactly the index's
+  identity commitment. `verifiedDeliveryKeys` and `sealDeliveries` seal only to listed boxes whose
+  delivery-key statement verifies. Box creation lists the id and identity from the browser's own
+  link approval.
+- **High-water mark.** It is keyed by user id and root commitment and raised only after an
+  AES-GCM open, so the server cannot raise it, and a password reset (new root) starts it fresh. An
+  older index, or an absent one when a mark exists, gives `trusted = null`, so nothing is listed,
+  opened, written, unlinked or sealed from it. Corrupt or refused storage reads as 0, which falls
+  back to the documented daemon-side protection.
+- **Server CAS.** Every profile create, write and remove and every connection
+  create/update/remove writes the index at exactly `version + 1` in the same transaction. A
+  profile change without an index is refused (`index_missing`). A deliveries-only write reads the
+  current version inside the transaction. Every delivery must carry exactly the epoch the write
+  leaves. The connection lease and renewal nudges change no record version. Password reset deletes
+  profiles and connections and resets the index.
+- **Epoch types and bounds.** Browser schema `SecretVersion` (1..2^32-1); protocol parser
+  `readPositiveSafeInteger` ≤ 2^32-1; signer and verifier throw on a non-safe-integer or an epoch
+  below 1; daemon record 0..2^32-1; `u64be` via `BigInt`. No path admits 0, a non-integer or a
+  value of 2^32 or above as a delivery epoch.
+- **Daemon order.** Config, then signature (which covers the epoch), then `epoch < held` refusal,
+  then open, then record the new challenge and epoch before any file write. Every refusal keeps
+  the challenge and the epoch, so an unauthenticated message changes no daemon state. Equal epochs
+  are accepted, which is safe because the challenge rotates on every apply. `<` refuses and `>=`
+  accepts, matching the model's `EpochNotOlder` (`h << e | h = e`). Code epoch 0 maps to the
+  model's `%1`. The model also lets a browser sign `%1`, which the code never does; that only adds
+  behaviours, so it is a sound over-approximation. A torn record becomes epoch 0 in the code and
+  `Daemon_Reset` → `%1` in the model.
+- **Refusal reporting.** Only the authenticated daemon's control link can set the refused flag,
+  so a stolen access token cannot. A browser signing a delivery cannot clear another's refusal
+  except by writing a new revision under the server's CAS and signature checks.
+- **Plaintext.** The server only ever receives AES-GCM ciphertext for the index, profiles and
+  connections and ML-KEM/ChaCha20 for deliveries. The new fields (`deliveryRefused`,
+  `deliveryDelegation`, `secret_delivery_epoch`) are metadata the server already decides.
+- **Locked browsers.** With no vault key, `deliverToWaitingBoxes` returns, `addBox` and every
+  write answer `locked`, box creation is refused (`canListBoxes`), and unlinking is refused while
+  the account stores profiles or an index. That last check trusts server-reported counts, but a
+  lying server can unlink a device by itself anyway.
+
+# Security review (second pass): secrets index, epochs and refusal
+
+## Scope
+
+The staged change in `/Users/tentacles/Projects/mercury` (`git diff --cached` on top of HEAD
+e58fb981, 48 files). For `apps/` and `packages/`, the working tree matches the index, so the
+file:line references below are to the staged content. I read: `apps/web/src/app/secrets-index.ts`,
+`secret-profiles.ts`, `box-deliveries.ts`, `connections.ts` (the write paths and `readView`),
+`createAppController.ts` (waiting delivery and device removal), `screens/SecretSettings.tsx`
+(the diff); `apps/server/src/services/secret-deliveries.ts`, `daemon-secrets-store.ts`,
+`secret-profile-service.ts`, `connections-service.ts`, `daemon-control-service.ts` (the diff),
+`auth-service.ts` (the password reset transaction); `apps/server/migrations/016_secrets_index.ts`;
+`apps/daemon/src/services/daemon-secrets.ts`, `daemon-control-client.ts` (the diff),
+`apps/daemon/src/cli/link.ts` (`verifyRootBinding`); `packages/shared/src/user-authorization.ts`,
+`api-schema.ts`, `secret-entries.ts` and `packages/daemon-control-protocol/src/index.ts` (the diffs);
+and the Secret Profiles section of `docs/security.md`. I did not read the Tamarin theory or the
+tests, and I ran no tests. Threat model as given: the server is untrusted (it stores and relays
+everything, may serve any older copy of any record, may lie); a stolen access token without the
+delegate key is a weaker attacker; the account's browsers and the box daemons are trusted.
+
+## Original findings
+
+### 1. Reseal loop between two delegations: Fixed
+
+- The daemon reports the refused delivery's revision only for refusals of the delivery itself:
+  `unauthorized`, `older_epoch` and `invalid_delivery` pass `ofTheDelivery = true`
+  (`apps/daemon/src/services/daemon-secrets.ts:248,251,265`). A custody open failure
+  (`:260`) and an unwritable record (`:280`) report `refused: 0`. A missing config or an
+  unreadable record report nothing (`:203-204`, `:211-212`).
+- The protocol rejects a message that is both applied and refused
+  (`packages/daemon-control-protocol/src/index.ts:625`).
+- The server marks the stored delivery refused only when
+  `secret_delivery_revision = held.refused`, the challenge it was sealed under is still the
+  held one, and it is not already marked. In the same transaction it records the signing
+  delegation in `secret_delivery_refusals`
+  (`apps/server/src/services/daemon-secrets-store.ts:183-211`). The table's primary key is
+  (daemon, delegation) and it accumulates (`apps/server/migrations/016_secrets_index.ts:47-54`,
+  `onConflict doNothing`), so A and then B both stay recorded. `newChallenge` deletes the
+  daemon's refusals only when the challenge actually moves (`daemon-secrets-store.ts:231-242`).
+- `list` returns `refusedHere` for the requesting delegation
+  (`apps/server/src/services/secret-profile-service.ts:203-213,259-260`). `needsDelivery` reseals
+  a refused delivery only when `!refusedHere` (`apps/web/src/app/box-deliveries.ts:241-247`).
+- Result: each delegation reseals a refused delivery at most once per challenge, and the round
+  ends once every delegation is recorded. A refused delivery is withheld from the daemon
+  (`daemon-secrets-store.ts:94`), and a new write clears the flag (`secret-deliveries.ts:235`).
+
+### 2. A removed box could come back as addable: Fixed for indexed boxes (residual: new finding 5)
+
+- `withoutBox` appends the id to `removed` and keeps the newest 1,000
+  (`apps/web/src/app/secrets-index.ts:183-190`; `MAX_REMOVED_BOXES` at
+  `packages/shared/src/secret-entries.ts:192`; schema cap at `:238-240`).
+- `withBox` refuses a removed id (`secrets-index.ts:173`). `addableBoxes` skips it (`:405`).
+- `openSecretsIndex` rejects duplicate ids in `removed` and an id that is both listed and
+  removed (`:149-158`).
+- The tombstone is written only when the box was on the index (the guard at `:184`). See new
+  finding 5 for boxes that never were.
+
+### 3. The applied epoch outlived a relink: Fixed
+
+- The record carries `root` (`secret-entries.ts:261`), which is
+  `config.daemon_binding.rootKeyCommitment` (`daemon-secrets.ts:185,206`).
+- `readApplied` returns no held challenge or epoch when `daemonId` or `root` differ
+  (`daemon-secrets.ts:393`). `held()` then writes a fresh record at epoch 0 (`:157-169`).
+- A record without `root` (the shape before this change) fails `isSecretsAppliedRecord`, which
+  counts as torn: it gets a fresh challenge at epoch 0, and its Codex digests are kept
+  (`:380-384`).
+- Where the root comes from: at link, `verifyRootBinding` checks that
+  `approval.daemonBinding.rootKeyCommitment` equals the commitment derived from the approved
+  root key, and verifies the binding under that key (`apps/daemon/src/cli/link.ts:495-507`). So
+  the record's root and the key that delivery signatures are checked against
+  (`config.user_root_public_key`, `daemon-secrets.ts:234-238`) come from the same link.
+- The account's root changes only in a password reset (`auth-service.ts:1533-1546`). That reset
+  deletes every daemon row and resets the index to version 0 (`:1571-1580`), so a machine
+  relinked afterwards starts again at epoch 0, as the reset index does.
+
+### 4. A refusal marked a newer delivery: Fixed
+
+As in 1. The update is keyed on `secret_delivery_revision = held.refused` and on the delivery's
+challenge being the held one (`daemon-secrets-store.ts:193-196`). A delivery written after the
+refused one has another revision, and `writeDeliveries` resets `secret_delivery_refused` to 0
+(`secret-deliveries.ts:235`).
+
+### 5. liveRecipients filtered against the server's box list: Fixed
+
+`liveRecipients` keeps only recipients on the trusted index's `boxes`
+(`apps/web/src/app/secret-profiles.ts:398-401`). `state.index` is `null` when the index was
+replayed (`:325,364`), so a replayed index keeps no recipients. In any case, no write happens
+from a replayed index: `writeFromIntact` refuses it (`:496`). Sealing still filters by
+`targets.listed` (`box-deliveries.ts:197`).
+
+### 6. A stolen access token could wedge the index: Fixed (residual: new finding 2)
+
+- Every index write is signed:
+  - `withDeliverySigner` signs `version`, `nonce` and `ciphertext` (`box-deliveries.ts:161-171`).
+  - The message is `len||userId || u64be(version) || SHA-512(nonce||ciphertext)` under
+    `merkur-secrets-index-authorization`. The nonce has a fixed 12 bytes, so the concatenation is
+    unambiguous (`packages/shared/src/user-authorization.ts:685-706`).
+- The server verifies before the compare-and-set:
+  - `writeSecretsIndex` checks the signature with `authority.userId` set to the authenticated
+    user (`user-authorization.ts:743`).
+  - It requires the certificate's `userId` and `delegationId` to be the sending browser's
+    (`apps/server/src/services/secret-deliveries.ts:137-148,304-306`).
+- Every route that writes the index takes a `SignedSecretsIndex`:
+  - Required on profile create and delete (`api-schema.ts`).
+  - Required on connection create, update and delete.
+  - Nullable only on `SecretProfileWriteBody`, and the service refuses profile changes without
+    it (`secret-profile-service.ts:319`).
+- Every call of `writeSecretsIndex` passes the request's signed index:
+  - `secret-profile-service.ts:277,320,362`
+  - `connections-service.ts:474,531,594`
+- The only other writer of the `secrets_index_*` columns is the password reset, which clears
+  them (`auth-service.ts:1576-1580`).
+- In the browser, every `sealSecretsIndex` result goes through `signIndex`
+  (`secret-profiles.ts:591,644,772,788,827`; `connections.ts:599,681,725,815`).
+- The one unsigned write is `deliverToWaitingBoxes` (`secret-profiles.ts:539`). It carries
+  `index: null` and only deliveries, each signed and verified.
+- The renewal lease (`connections-service.ts:561-570`) does not move a record version, so a
+  token holder cannot make the index stale with it.
+
+### 8. The Connections view skipped the high-water mark: Fixed
+
+`readView` opens the index through `openTrustedIndex` (`apps/web/src/app/connections.ts:920`).
+That returns `null` for a replayed index (`secret-profiles.ts:305-312`). It then shows only
+index-named records, with `active` taken from the index (`connections.ts:921-922`).
+
+### 9. Migration 015 edited in place: Fixed
+
+`git diff --cached --stat -- apps/server/migrations` lists only the new
+`016_secrets_index.ts`. 016 is registered in `tools/bazel/modules.bzl:649,754,9942`. Its `down`
+reverses its `up`. `secret_delivery_refusals` is added to the backup table list
+(`apps/server/scripts/database-backup.ts`) and to `migrate.test.ts`.
+
+## New findings
+
+### 1. Medium: an account that loses its box pools can no longer change any secret profile
+
+- **Where:**
+  - `apps/web/src/app/secret-profiles.ts:428,451-460`
+  - `apps/server/src/services/connections-service.ts:408-409`
+- **What:** `readConnections` returns `null` when the server answers `connections_need_boxes`.
+  `readDeliveryState` then computes
+  `named = indexedConnections(index, connections?.connections ?? [])`, which is not `whole`
+  whenever the index names any connection. So `intact` is false. Every write that goes through
+  `readDeliveryState` then ends in `untrusted`: profile create, save, delete and assign, all
+  connection writes, and `deliverToWaitingBoxes`.
+- **Why it stays wedged:** `ConnectionsService.list` refuses a non-entitled account
+  (`requireEntitled`), and nothing removes the connection rows or their index entries. The
+  index keeps naming connections the browser is no longer allowed to read.
+- **Scenario:** the account connects Codex while it holds a pool, then cancels its plan. From
+  then on, Settings, Secrets shows the profiles as intact, since the view only checks
+  `sameIndex`, which passes when `connections` is null (`secret-profiles.ts:689-691`). Every
+  save still fails with "The server sent an older or incomplete copy of your secrets". Neither
+  an attacker nor the server misbehaving is needed.
+- **Not affected:** `removeBoxFromProfiles` reads with `readState`, so device removal still
+  works.
+- **Severity:** availability on an honest path. No confidentiality loss. I did not run it.
+- **Fix:** serve `GET /connections` (records and index) to every account, and gate only
+  create, lease and jobs on pools. `ConnectionsService.remove` already has no pool check. Or
+  have the plan downgrade delete the connections together with a browser-signed index write.
+  That cannot be done server-side, so serving the list is the clean option.
+
+### 2. Low: a signed index from a write that did not commit can be committed alone, and its records then never arrive
+
+- **Where:**
+  - `apps/server/src/services/secret-profile-service.ts:316-348`
+  - `apps/server/src/services/secret-deliveries.ts:120-161`
+  - `apps/web/src/app/secret-profiles.ts:336`
+- **What:** the index signature covers only the index, not the records written with it. A
+  write whose transaction rolls back after `writeSecretsIndex` leaves a signed index for
+  version v that is still valid. Rollback causes include:
+  - `SecretProfileLimitError` on create (`:283-284`)
+  - a profile or delivery compare-and-set conflict
+  - `SecretBoxNotFoundError`
+  - a connection `requirePools` failure
+- **Replay:** anyone holding that request body and an access token for the same delegation can
+  replay it while the stored index is still at v-1, as
+  `PUT /secret-profiles {profiles: [], index, deliveries: []}`. That route accepts an index with
+  no records (`:319` only refuses records without an index). The committed index then names a
+  profile or connection version that does not exist. `indexedProfiles` and
+  `indexedConnections` are not `whole`, so every browser treats the account as `untrusted`
+  from then on. There is no repair path in the code: every write needs `intact`.
+- **Who can do it:** the server always can (liveness, which the model already gives it). A
+  token holder needs the request body as well, which the access token alone does not give.
+  Hence Low. Within that, it is the same wedge class finding 6 closed.
+- **Replay at a later CAS slot:** not possible. The version is in the signed message and the
+  compare-and-set requires exactly `version - 1`.
+- **Replay across accounts:** not possible. The user id is in the message, the server supplies
+  it from the authenticated user, and the certificate's user and delegation must match.
+- **Fix:**
+  - Bind the signature to the whole write: add a digest of the companion records and
+    deliveries (`SHA-512` over each `id||version||nonce||ciphertext` and each delivery's
+    `sealed`) to the signed message, and have the server recompute it.
+  - Or refuse an index-only write whose index differs from the stored one in anything but
+    `boxes` and `removed` (the server cannot see that, so binding is the option that works).
+
+### 3. Low: the Add focus handoff can move focus to another box's Add button
+
+- **Where:** `apps/web/src/screens/SecretSettings.tsx:642-662` (`AddableBoxRow` `onCleanup`).
+- **Assumption:** this relies on how Solid 2 handles a list, which I did not run. `For`
+  without `keyed` keys rows by item identity (`solid-js@2.0.3/types/client/flow.d.ts:17`), and
+  `readSecretState` builds new `addable` objects on every read (`secret-profiles.ts:354-357`).
+  If that holds, every refresh unmounts and remounts every addable row.
+- **What:** a row unmounted while its button holds focus moves focus to
+  `#secret-box-<id>`, or else to the first button in the group. On a refresh where box X is
+  still addable, `#secret-box-X` does not exist, so focus lands on the first row's Add, which
+  may be box Y.
+- **Who can trigger it:** the server can cause a refresh whenever it likes, with a
+  `secrets-changed` event or any daemon registration that moves a challenge. A keyboard user
+  who tabbed to X and presses Enter then adds Y.
+- **Blast radius:** Y must still be root-bound, off the index and not tombstoned (for example
+  a box unlinked from the terminal client). Once added, it is sealed the account's connections
+  on the next delivery (`everyBox`). That needs a user keystroke at the right moment, and the
+  row's label names the box. Hence Low.
+- **Fix:** move focus only when the row's box actually left `addable` because it was added:
+  - Key the `For` by `deviceId` so a refresh does not remount rows.
+  - Or have `onAdd` move focus after a `saved` outcome instead of doing it in `onCleanup`.
+  - Never fall back to an arbitrary sibling Add button.
+
+### 4. Low (not introduced here): a daemon whose file writes keep failing is resealed in a loop
+
+- **Where:**
+  - `apps/daemon/src/services/daemon-secrets.ts:276-313`
+  - `apps/web/src/app/box-deliveries.ts:245`
+- **What:** the daemon records the next challenge (`:277-280`), then fails to write the
+  environment or the Codex files. Possible causes: `~/.codex` is a file, `config.toml` is
+  unwritable, or the disk is full after the small record write. It then reports `revision: 0`
+  with the new challenge (`:313`).
+- **The loop:** the server sees the challenge move and publishes a change. Every open browser
+  finds `deliveryChallenge !== challenge` and reseals (`needsDelivery`). The daemon rotates
+  and fails again. Each turn costs an ML-KEM seal plus ML-DSA signature per browser, and a
+  custody open on the box.
+- **Introduced here?** No. HEAD has the same path: `daemon-secrets.ts@HEAD:270`, and the
+  stale-challenge clause in `needsDelivery@HEAD`. The refusal fix does not cover it, because
+  this is the daemon's own failure.
+- **Who can trigger it:** the box's own user, against the account's browsers. Liveness and
+  resources only.
+- **Fix:** on a write failure after rotating, report the failure as a distinct state (for
+  example `failed: revision`) that the server records like a refusal. Or have the daemon keep
+  the delivery's revision as failed and not rotate again until a delivery of a newer revision
+  or epoch arrives.
+
+### 5. Low: a box that was never on the index is not tombstoned when it is unlinked
+
+- **Where:**
+  - `apps/web/src/app/secrets-index.ts:183-190`
+  - `apps/web/src/app/secret-profiles.ts:638`
+  - `apps/web/src/app/createAppController.ts:1916`
+- **What:** `withoutBox` returns the same index when the id is not listed, so
+  `removeBoxFromProfiles` writes no tombstone for a box that was only *addable*. Examples are a
+  box made before the index, or one the user never added. After the unlink, a server that
+  keeps listing it (its root binding outlives the unlink) still offers it under "Not
+  receiving secrets".
+- **Severity:** the user must click Add. Finding 3 is one way that click could be misdirected.
+- **Fix:** have `withoutBox` tombstone the id whenever it is not already in `removed`, whether
+  or not it is on `boxes`.
+
+### 6. Info: the 1,000-entry tombstone cap and the 200-box cap
+
+- **Removed cap:** FIFO eviction (`secrets-index.ts:187`) brings a box back as addable only
+  after 1,000 later removals made by the account's own browsers. Neither the server nor a
+  token holder can add to `removed`, since the index is sealed and every write is signed.
+  `docs/security.md` states the bound. Acceptable.
+- **Box cap:** `withBox` does not enforce `MAX_INDEXED_BOXES` (200). `isSecretsIndexContent`
+  rejects more than 200 on open (`secret-entries.ts:236`), so a 201st box would seal an index
+  no browser can open again, and the account would be locked out of its secrets. I did not
+  find an account-level box limit, so I cannot say whether 201 boxes is reachable. HEAD's box
+  list had the same pattern. Refusing in `withBox`/`addLinkedBox` at the cap would close it.
+- **Size cap:** the server picks device ids. With 1,000 removed ids of up to 128 code points
+  each, the sealed index can exceed `SECRETS_INDEX_CIPHERTEXT_MAX_BYTES` (256 KiB). A
+  malicious server could use that to make writes fail. Liveness only.
+
+### 7. Info: a tombstoned daemon id can never be added back
+
+`withBox` returns `null` for a removed id (`secrets-index.ts:173`), and `addLinkedBox` then
+throws "Box id is already listed under another identity" (`secret-profiles.ts:569`), which is
+the wrong message. `link.ts:461-472` shows that a daemon id can survive a relink. If a box is
+relinked under the same id, it can never receive secrets again. I did not confirm that boxes
+relink under the same id. This is availability only, and the message should say "removed".
+
+## Checked and sound
+
+- **Refusal-table abuse.** Only the daemon's own control connection writes refusals
+  (`recordHeld`). A token holder cannot make a daemon refuse anything, because it cannot store
+  a delivery: deliveries are delegate-signed and server-verified. The server can fake
+  refusals, withhold deliveries or never move a challenge, but all of that is liveness, which
+  the model already concedes. Suppression is bounded: a refusal suppresses only the waiting
+  reseal of that delegation under that challenge. Every explicit write (save, assign, connect,
+  renew) seals regardless of `refusedHere`, and any challenge move clears the table.
+- **Epoch handling on the daemon.**
+  - `delivery.epoch < held` is refused (`daemon-secrets.ts:251`). Equal is accepted, which a
+    deliveries-only write needs.
+  - The epoch is under the delegate signature (`user-authorization.ts`,
+    `secretDeliveryAuthorizationMessage`).
+  - The server refuses a delivery whose epoch differs from the version the write leaves
+    (`secret-deliveries.ts:193-195`), so an honest server stores no older-epoch delivery.
+  - A malicious server can push a box's epoch only up to an index version a browser actually
+    sealed.
+- **Index high-water mark.**
+  - `openIndex` treats an absent index as version 0, so withholding it is detected once a
+    version has been seen (`secret-profiles.ts:291-294`).
+  - The mark is keyed by user and root commitment (`secrets-index.ts:285-292`), so a password
+    reset starts it over.
+- **Password reset.**
+  - Old signed indexes fail verification under the new root and `root_epoch`.
+  - Delegations are deleted, so no old certificate matches a live sending browser.
+  - Connections are now deleted alongside profiles (`auth-service.ts:1575`).
+- **Signed index encoding.**
+  - The nonce is fixed at 12 bytes, so it is canonical.
+  - The ciphertext is base64url without a canonical-tail check (`api-schema.ts:637-641`). The
+    server decodes it leniently, but only the signer can produce a valid signature, so this
+    is not exploitable.
+- **Daemon root binding.** See 3: the binding's root commitment is checked at link against
+  the approved root key, and the record ties the epoch to that commitment and to the daemon
+  id.
+- **Delivery targeting.**
+  - `listedBoxes` requires an id shown once, on the index, under exactly the identity the root
+    binding names (`secrets-index.ts:372-388`).
+  - `verifiedDeliveryKeys` checks keys only for listed boxes.
+  - `remove` seals to `profile.recipients`, and `sealDeliveries` still filters by `listed`
+    (`box-deliveries.ts:197`).
+- **The `SecretSettings.tsx` focus code** uses only `getElementById` with a templated id and a
+  fixed `querySelector('button')`. There is no injection. Its one problem is the misdirected
+  focus in finding 3.
+
+# Resolution (author, after both passes)
+
+First pass:
+1. Reseal loop: fixed. secrets_held.refused carries the refused revision; the server marks
+   only that revision and records the signing delegation in secret_delivery_refusals; a
+   browser reseals only when its delegation is not recorded. Second pass then found the
+   failed-write case (challenge moved, delivery stale, loop): fixed by reporting a failed
+   write as refused, keeping refusal records until a delivery applies (not clearing on a
+   challenge change), and checking the refusal before staleness in needsDelivery. Tests:
+   secret-profile-service.test.ts refusal cases, box-deliveries.test.ts, daemon-secrets.test.ts.
+2. Removed box re-addable: fixed with tombstones in the index; second pass's leftover (a box
+   only ever shown) fixed: withoutBox always tombstones. withBox also refuses past
+   MAX_INDEXED_BOXES.
+3. Epoch outliving a relink: fixed (record carries the root commitment).
+4. Refusal marking a newer delivery: fixed (keyed on revision).
+5. liveRecipients: fixed (filters on the trusted index).
+6. Wedge by access token: fixed (delegate-signed index writes, server-verified). Second
+   pass's leftover (signature does not cover the records written with it): accepted and
+   documented in docs/security.md; only the server or a request-body holder can do it, and
+   the server can withhold everything anyway.
+7. Offline box applying an older interim delivery: documented in docs/security.md.
+8. Connections view: fixed (openTrustedIndex).
+9. Migration 015 edited in place: fixed (015 restored to HEAD; delta in 016).
+
+Second pass new findings:
+- Medium, account without pools locked out of profile writes: fixed. GET /api/connections
+  answers every account with `available`; create, lease and jobs stay gated on pools.
+- Low, focus moving to another box's Add on a remount: fixed (Add buttons carry ids; focus
+  goes to the same box's select, else its own rebuilt button). Verified in a harness in
+  Chromium, Firefox and WebKit with a forced row rebuild.
+- Low, failed-write reseal loop: fixed as above.
+- Low, never-indexed box gets no tombstone: fixed as above.
+- Info: index box cap enforced in withBox; tombstoned ids cannot be re-added, and the error
+  says so.
+
+- Restaged after the ratchet flagged an unused type re-export (`SealedSecretsIndex` from apps/web/src/api.ts); the re-export is removed and nothing else changed.
+- CodeQL (js/clear-text-storage-of-sensitive-data) flagged the seen mark because its number flowed from the decrypted index; the mark now takes the sealed record's version field, which the AES-GCM associated data binds to the same value, so the stored count carries nothing decrypted.
+- The slop gate refused nine findings over baseline; each was fixed in code (schema-decoded Codex digests in the daemon, one settle helper for write outcomes, inferred return types, flatMap, JSON-text bodies in a route test). No behaviour changed.

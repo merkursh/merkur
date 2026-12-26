@@ -1,0 +1,51 @@
+Security-Review-Diff: sha256:c3500c040aea62394f7d415d967f1dbffd8870e7557564fc6bf18a2478a2b1a1
+
+# Security review: remembering the direct endpoint across pages
+
+Scope: the staged diff of Phase 5 Step B1. It touches `merkur-client` (`DirectHint` record,
+issuance dial, `Action::RememberDirect`), the WASM and native adapters, the web
+worker/main plumbing and `merkur:last-direct`, the storage-name lists, docs, and tests.
+
+## What changed
+
+The client now remembers the last direct endpoint it adopted on the daemon's own listener:
+the address, the certificate pin, and the candidate and NAT labels. The browser host keeps
+that record in `localStorage` together with the daemon id. On a cold connect it hands the
+record back, and the core dials that endpoint beside the issuance. Once the session is
+authenticated, the core runs the existing direct upgrade on that connection: the challenge,
+then the proof under the session's `direct_upgrade_secret`, then the ack.
+
+## Analysis
+
+- **No new authority.** The dial is an ordinary `DialDirect` pinned to the stored
+  certificate hash. Until authentication it sends nothing. After authentication it runs
+  only the existing upgrade, whose daemon checks are unchanged: the peer is authenticated,
+  the owner generation matches, and the HMAC is checked in constant time.
+- **The record is not a secret.** It holds an address, a certificate hash and two labels.
+  - It is stored per origin, tagged with the daemon it belongs to, and used only for that
+    daemon.
+  - A forged record in `localStorage` is something only same-origin script could write, and
+    that script already controls the page. Even then, the record can only make the client
+    dial some address under some pin, and nothing is sent before the upgrade, which needs
+    the session secret.
+  - A record this build cannot parse is ignored (`DirectHint::remembered` returns `None`).
+- **Privacy.** A LAN address is kept locally only; it is never sent to the server.
+- **Retiring the endpoint.** The record is dropped when an authenticated manifest names
+  another certificate. The issuance dial is closed by `reset_direct`, which every
+  suspend, failure, rebind and re-issuance runs, and by a race that adopted a path first.
+- **Native clients** never remember an endpoint. Their pairs hold only for the binding
+  that checked them.
+
+## Verification
+
+- Client unit tests pass, including three new ones:
+  - the record round-trip, and a cold connect that upgrades at authentication;
+  - a dial that connects after authentication and upgrades then;
+  - a manifest under another certificate forgetting the endpoint.
+- Web and shared tests pass (218). `check:types`, `rust:lint`, `test:sim` (11/11) and
+  `test:e2e:handover` (5/5) pass.
+- Tamarin: both theories confirmed. No message, MAC or check changed.
+
+## Findings
+
+None.

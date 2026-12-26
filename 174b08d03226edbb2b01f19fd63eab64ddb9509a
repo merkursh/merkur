@@ -1,0 +1,42 @@
+Security-Review-Diff: sha256:701ac248c84951ee531b03833ef3b336c6dbc31ec10ce5e1aa1c0f3cced51a46
+
+# Security review: Paddle billing (paid plans)
+
+Reviewer: an independent read-only agent, three rounds over the staged diff
+(scratchpad billing-review.diff, -2, -3). The review path this commit touches is
+`apps/server/src/services/auth-service.ts` (erasure queues the account's Paddle
+cancellation); the whole billing change was reviewed with it.
+
+**Scope:** Paddle config, migrations 016/017, `paddle-client`, `paddle-webhook`,
+`billing-service`, `billing-lapse`, `entitlement`, billing routes, the pool check in box
+placement and device routes, machine limits, erasure/retention, the website CORS hook, and
+the web billing UI.
+
+## Findings and resolutions
+
+- M1 unpaid pools via concurrent plan/pool changes: changes serialized per account
+  (`exclusive`, acquireUseRelease); the sweep stops boxes on any account over its pools.
+- M2 paid-but-unbindable subscriptions kept charging silently: cancelled, then refunded, via
+  the maintenance queue; logged at error.
+- M3 unknown price items froze status: status and dates always stored.
+- M4 refund covered pool purchases: only the first payment is refunded.
+- L1 refund whose cancel failed: cancellation queued.
+- N1/N2 (from the M2 fix) race refunding a just-bound subscription; refund failure blocking the
+  cancel: bind clears the owed refund, the drain drops a held subscription's refund row, the
+  drain cancels before it refunds.
+- Hardening: binding pairing read back from Paddle; lapse clock starts once; checkout URL
+  prefix checked; `ended_at` re-read before removals.
+
+After the third round, one residual was closed as the reviewer suggested: the refund claim is
+released only on a 4xx refusal, not on a 5xx or an unreadable answer. The tests for N1/N2 and the
+refund outcomes were added after the reviewer's last pass (they had not landed when it read the
+diff): `billing-service.test.ts`, 19 tests passing.
+
+**Verified sound:** HMAC over the raw body, binding only through server-opened checkouts (no
+`custom_data` trust), atomic pool insert, refund uniqueness, `user_id`-scoped erasure and lapse,
+parameterized SQL, redacted secrets, opener-cut Paddle tab.
+
+**Residual risks (accepted):** a second-wide window in which a drain pass may cancel a
+subscription bound during that pass; a refund Paddle never takes is retried and logged until an
+operator settles it; the once-per-card limit is defeated by virtual cards; accounts with boxes but
+no subscription row are the operator's to settle.

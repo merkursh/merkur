@@ -1,0 +1,40 @@
+Security-Review-Diff: sha256:98dbaa05c6d750ad3817b99a6293926523ce51e4a31e7fc2f711f0035c131d1c
+
+# Security review: fast returns, phase 4 (daemon standby edge connections)
+
+Scope: the staged diff. A new daemon routing attachment `standby` (empty session id) that the
+edge admits by the daemon's attach ticket and holds until the same stream carries a tunnel
+preface; the dataplane keeps one standby per lane at each listed edge and claims it on session
+start. Reviewer: the implementing session; the owner asked for the independent adversarial review
+to run once over all phases.
+
+## Findings
+
+None blocking.
+
+1. Admission is never weaker than a fresh tunnel's. The standby preface passes
+   `validate_routing_preface` (daemon role, valid incarnation, empty session id) and
+   `tickets.verify` before the connection leaves the pending pool. The claim is read by the same
+   `read_preface_record` + `validate_routing_preface`, must name the standby's daemon id and
+   incarnation, and its ticket is verified again at claim time for the standby's tenant; only
+   then does it enter `prepare_tunnel`, the path a fresh tunnel takes (incarnation seating, slot
+   daemon/tenant checks, quote stream). An expired or foreign ticket cannot attach through a
+   standby admitted earlier.
+2. Lifetime is bounded by authorization. A standby closes when its newest verified ticket's
+   expiry (plus the existing 60 s skew) passes; renewal requires a ticket that verifies for the
+   same daemon, incarnation and tenant. A daemon that loses its control lease or is unlinked holds
+   nothing within one ticket lifetime (90 s).
+3. Resource bounds. A standby holds a tenant-shared session task (the existing fair pool, so an
+   account cannot crowd others), never a splice slot, and at most `STANDBYS_PER_DAEMON` (6) exist
+   per daemon id; extra ones close with `standby-full`. The edge reads at most `MAX_PREFACE_LEN`
+   per record, as for the first preface. The egress budget's Stopped state closes standbys through
+   the existing session select, and SignalingOnly refuses a data-lane claim (`budget_refuses`).
+4. Blindness preserved: the edge still reads only routing prefaces; no payload or channel change.
+5. Daemon side: a claim takes the parked standby out of the pool under a lock; a renewal briefly
+   unparks it (no lock across await), so a concurrent claim falls through to a fresh dial rather
+   than racing a write on the same stream. A failed claim also dials fresh.
+6. Keep-alive: a standby is dialed with a 4 s keep-alive even for signaling (its transport is
+   fixed at dial); a claimed signaling lane therefore keeps that keep-alive. Traffic cost only.
+
+Tamarin: no message, transcript, MAC or receiver check in the modelled protocol changes; the edge
+and routing prefaces are outside the theories (the edge is adversarial there).

@@ -1,0 +1,54 @@
+Security-Review-Diff: sha256:4cb1e5e78263fac4ec1ebba46b8fdaec0faa77ee231ca1acdbed02df306ee1b8
+
+# Step 4c re-review (step4c3.diff)
+
+**Verdict: ready to commit.** B1 and S1–S6 are all fixed, and no blocker or should-fix is
+left. `cargo test -q -p merkur-tunnel` passes 15 of 15. I reran it during this review.
+
+## S6, checked
+
+**1. A superseded session's releases release nothing.**
+
+- `Hub::release(node, flows)` looks up the node's delegation in the hub's own `peers` map.
+- `authenticate` removes a superseded node from that map under the same lock that takes the
+  snapshot, so a superseded node releases nothing.
+- The dataplane handler (lib.rs `FLOW_RELEASE`) still checks that the sender is an
+  authenticated tunnel peer, and then passes `msg.peer_node_id`.
+- Two cases still release, and both are harmless:
+  - A dead-key entry that has not yet been pruned. It can only belong to the current or an
+    earlier session of the same node, and a node without Noise cannot send CTRL at all.
+  - A same-node rebind. It replaces the entry, so its releases go to the right delegation.
+- The test `a_superseded_session_releases_none_of_its_successors_flows` covers the case.
+
+**2. A superseded session cannot take its delegation back.**
+
+- `authenticate_tunnel` sets `old.rebind = None`. Dropping `RebindState` zeroizes its secret
+  and drops any rebind attempt in flight.
+- With no lineage left:
+  - `handle_noise_final` returns at `rebind.as_ref()?`, so a `RebindFinal` is refused.
+  - `holds_lineage` is false.
+  - `holds_retained_session()` is false for a tunnel peer, so the next carrier loss retires the
+    peer instead of holding it.
+- No production code unwraps `rebind` without checking it first. The one `expect` at
+  `rebind_flow.rs:450` is guarded.
+- The peer's carrier stays open so that `TUNNEL_SUPERSEDED`, sent after `READY` is cleared,
+  can still reach its client.
+- §13.6 and docs/transport.md describe this behaviour.
+
+## Notes
+
+- N10 (new): use `clear_rebind_material()` instead of `old.rebind = None`.
+  - `clear_rebind_material()` also clears `edge_rebind`.
+  - If the old peer is already inside a carrier-gap window when it is superseded,
+    `hold_for_rebind` still returns `true` while `edge_rebind` is armed. The peer then lingers
+    until that window expires, though it can no longer rebind.
+  - Only cleanup is delayed; nothing is wrong. Before switching, check what clearing
+    `data_rendezvous_pending` does on a live peer, since that helper clears it too.
+- N1, N2, N3, N5, N7 and N8 are unchanged and accepted.
+- Tests still don't cover S1 (the race is internal to the hub) or the RESET 5 path.
+
+---
+
+## Resolution (author)
+
+Approved after the third pass. N10 (clearing `edge_rebind` too) is left as is: a superseded peer inside a carrier-gap window lingers only until that window ends and can no longer rebind; switching to `clear_rebind_material()` would also clear `data_rendezvous_pending` on a live peer, which this change does not want.

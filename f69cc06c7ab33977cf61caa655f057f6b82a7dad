@@ -1,0 +1,130 @@
+Security-Review-Diff: sha256:dc3f647c376e4743d478a63f0d73cffcf06a78ac779ea2b627494f5c3590dc0e
+
+# step1 final review: session purpose (terminal / tunnel), whole staged diff
+
+**Verdict: no blockers. Both earlier findings are fixed correctly and completely.** `sealable_lane` cannot break a terminal session, and a legitimate terminal resume cannot trigger the new purpose rejection. What remains is one small should-fix (the new rejection has no test) and three notes, none of them security-relevant.
+
+## How this was checked
+
+- I reviewed the whole diff staged in `/Users/tentacles/Projects/mercury-tunnels` on top of 666b11ac. It is `step1c.diff` plus the rebased `tools/tamarin/proofs.json` hunk.
+- I read the code and did not build or run anything.
+
+## Earlier findings, re-checked
+
+### 1. (was blocker) Tunnel peer got terminal snapshots and digests: fixed
+
+- `peer_snapshot_due` (`display/send.rs:7584`) now requires `views_terminal()`. That predicate is used by:
+  - the batch collection in `schedule_pending_snapshots`;
+  - the in-flight stamp (`send.rs:7568`);
+  - the flush's `snapshot_due` test.
+- `finish_snapshot_prepare` (`send.rs:7635`) and `send_heartbeat_if_due` (`liveness.rs:134`) re-check it as well.
+- `sealable_lane` (`connection.rs:3768`) is the backstop. All five daemon seal helpers go through it:
+  - `seal_stream`
+  - `seal_datagram` (test only)
+  - `seal_datagram_wire_into`
+  - `seal_datagram_owned`, which sits under `seal_display_wire` and `seal_control_wire`
+  - `seal_stream_into`
+
+  I found no other call into the Noise transport's seal functions in the dataplane.
+- Every lane `merkur_e2e::lane_for_channel` maps except CTRL is now refused for a tunnel peer: PTY, DISPLAY_DATAGRAM, DISPLAY_COMMIT and DISPLAY_ACK. Terminal bytes on any of those cannot leave whatever schedules the send.
+- The refusal happens before `noise.as_mut()`, so no nonce or counter is spent.
+- The new two-peer test `a_tunnel_session_beside_a_terminal_session_gets_none_of_its_display` covers the case the earlier test missed.
+
+### 2. (was should-fix) Tunnel peer dropped heartbeat pongs: fixed
+
+- `MSG_TYPE_HEARTBEAT_PONG` is now in `tunnel_session_ctrl` (`lib.rs:6669`) and in the positive test list.
+- The pong handler touches only path health and RTT.
+- Refused tunnel CTRL frames now have their own `WarningCount`, so they no longer spend the budget for the terminal version-skew warning.
+
+### 3. (was note) Server-carried purpose: documented
+
+`docs/security.md` now has a paragraph that matches the analysis: the purpose authorizes nothing, a server that flips it can only deny the session, the client cannot detect a flip, and the purpose would have to be signed if delegations are ever scoped by purpose.
+
+### 4. (was note) Purpose mismatch on the same node id: fixed
+
+- `handle_session_auth` (`auth_flow.rs:272-290`) now refuses an authentication whose node holds a live or parked peer of the other purpose.
+- It looks up the same source the splice takes from (`peers`, then `parked`), so the `debug_assert` in `splice_resumed_peer` holds.
+- The refusal comes before `webtransport::remove_peer` and before the remove, take and splice. The held peer's carriers, lineage and geometry authority are left untouched.
+
+## Questions asked in this round
+
+### Can `sealable_lane` break a terminal session?
+
+No.
+- `purpose` starts as `Terminal`, and for a terminal session it never changes. For those peers `sealable_lane` is exactly `lane_for_channel`.
+- A peer can only become `Tunnel` inside `splice_resumed_peer`, which runs while the peer has no Noise transport (`peer.noise = None`). Every seal needs `noise`, so nothing can be sealed between peer creation and purpose assignment.
+- A tunnel peer never legitimately seals PTY or display traffic. Its pongs, digest-free CTRL records and WebTransport manifest use CTRL or signaling.
+- The client side (`merkur-client`) does not use `PeerDisplayState`, so it is unaffected.
+- The cost per seal is one byte compare plus a match.
+
+### Can the new rejection fire on a legitimate terminal resume?
+
+No.
+- Parked peers are always terminal. `park_disconnected_peer` clears `rebind` before its retention check, so tunnel peers are never parked. A parked entry for a terminal node therefore carries `Terminal`.
+- The only inserts into `peers` are the two in `auth_flow.rs` (`:420`, the pending identity signature, and `:636`). Both happen after the splice has assigned the request's purpose, so the map never holds a default-`Terminal` placeholder for a tunnel node, or the reverse.
+- A terminal resume therefore meets only `Terminal` peers under its node id.
+- Only a client that reuses another purpose's node id is refused. In-tree, the browser always sends `Terminal`, and the TUI and sim use a fresh UUID per session.
+- Anyone who could squat a node id needs a capability for the same daemon. Before this change such a party could take over a held peer; now they can only block it.
+
+## Remaining findings
+
+### A. SHOULD-FIX: the new refusal has no test
+
+- **Where:** `apps/daemon/dataplane/src/session/auth_flow.rs:272-290`.
+- **Gap:** nothing exercises the "session purpose mismatch" branch, and the splice-side `debug_assert` only fires in debug builds. A later reordering, such as moving the check after `peers.remove`, would pass CI unnoticed.
+- **Fix:** add an auth-flow test. Hold a live, authenticated `Terminal` peer and authenticate a `Tunnel` request under the same node id. Then:
+  - assert that `handle_session_auth` returns false;
+  - assert that the held peer's `edge_tunnel`, `rebind` and `purpose` are unchanged;
+  - assert that no WebTransport removal happened.
+
+  Repeat the test with the peer in `parked`.
+
+### B. NOTE: the refusal burns the one-use request commitment
+
+- The check runs after `claim_request_commitment` (`auth_flow.rs:215`) and the ML-KEM encapsulation, so a refused client must re-issue.
+- That is correct: a mismatch is a client bug or misuse, not a retry. It would only matter if a legitimate retry path could ever hit a mismatch, and none can, per the section above.
+- Moving the check earlier would save work, but it is not needed.
+
+### C. NOTE: some tunnel-side code is reachable only through refused inputs
+
+- `send_resume_repair_end_if_complete` (`liveness.rs:65`) has no purpose gate. It needs a completed resume repair, which only `MSG_TYPE_DISPLAY_RESUME` can arm, and that message is refused on a tunnel CTRL lane. The repair marker would also carry only row numbers and sequences, never content.
+- Graphics replies (`assets`) and perf batches can be reached only through CTRL types the tunnel gate refuses.
+
+No action is needed.
+
+### D. NOTE: tunnel retention semantics (unchanged from the first review)
+
+- The `park_disconnected_peer` predicate change does nothing for tunnels, because their rebind material is cleared before the check. That behaviour is fine.
+- A tunnel peer is held for rebind from genesis, before Noise final. The auth timeout (`liveness.rs:839-863`) still bounds that hold.
+
+## Other checks on the whole diff (no finding)
+
+**Inbound reach.** All PTY, DISPLAY_ACK and CTRL traffic, including retained Noise frames, converges on `handle_peer_message`.
+- PTY and DISPLAY_ACK frames are dropped after the open.
+- Geometry claims are refused both over CTRL and as in-band input-run fences.
+- CTRL is allowlisted.
+- Signaling touches only transport and session state.
+
+**Outbound gates.** Every terminal-content send is gated per peer, and the seal backstop covers the terminal channels.
+- Gated per peer: link table, terminal UI (title, bell, clipboard), open-URL, editor anchor, input routing, geometry publish, display selection and scheduling, snapshot, digest.
+- The seal backstop covers PTY and all display channels.
+
+**Terminal regression.** None found.
+- `holds_retained_session()` matches the old predicate for terminal peers.
+- The purpose term in `lineage_held` is always true for terminal-to-terminal.
+- The splice and the new refusal are no-ops for terminal-to-terminal.
+- `same_offer` now correctly refuses a retried start that changes purpose.
+
+**Parsing.** No new panic paths on wire data.
+- Rust: a strict lowercase serde enum under `deny_unknown_fields` (yields `invalid_command`).
+- TypeScript: `isSessionPurpose` in `parseSessionOffer`.
+- Elysia: a literal union on `/sessions/request` and `/sessions/resume` (yields 422).
+
+**Docs.** The new paragraphs in `docs/transport.md` "Tunnel Sessions" and `docs/security.md` match the code, including the allowlist with pongs, refusal down to the seal, and the refusal for mismatched purpose.
+
+**Tamarin.** The followed basis in `tools/tamarin/proofs.json` is accurate: `purpose` enters no capability, transcript, KDF or MAC input, and genesis, rebind and their receiver checks are unchanged.
+
+## Resolution before commit
+
+- Purpose-mismatch refusal test added: `session::auth_flow::tests::an_authentication_never_takes_over_a_peer_of_the_other_purpose` (live and parked tunnel peer under the terminal request's node id; the authentication is refused, the held peer keeps its purpose and session, and no signature starts). Passes.
+- Notes left as described: a refused authentication spends its one-use request commitment (a mismatch is never a legitimate retry); repair-end, graphics replies and perf batches are reachable only through control records the tunnel gate refuses.

@@ -1,0 +1,87 @@
+Security-Review-Diff: sha256:2fc9f528fde92a3d8320ae81190909845eab861fc11586fb370da71ef0a93a91
+
+# Security review: session protocol changes
+
+Independent read-only reviewer over the full diff; ran cargo test -p merkur-e2e --lib (91 pass) and the stale-final dataplane test.
+
+## Resolution
+- F1 (the NOISE-1 gate untested at the handler): added only_a_proven_direct_path_notice_reaches_the_handler, which drives both notices through handle_signaling_message with a forged and a genuine MAC; verified it fails with the admission-done check removed.
+- I1-I3: informational, accepted (REBIND-3's narrow liveness cost is the intended fail-closed behaviour).
+
+---
+
+VERDICT: findings
+
+No exploitable defect found. One low-severity finding: a test gap on the NOISE-1 gate. Three informational notes follow it.
+
+## Findings
+
+### F1: NOISE-1's handler-level gate is untested; deleting it survives every test (low, test gap)
+
+`apps/daemon/dataplane/src/lib.rs:5164-5185` (the `WebtransportAdmissionDone` and `WebtransportDirectLost` arms of `handle_signaling_message`).
+
+The daemon enforces NOISE-1 only through the `client_notice_proven(peer, &signal)` conjunct in these two arms. The new test `a_direct_path_notice_is_acted_on_only_with_the_clients_traversal_mac` (`webtransport/native_traversal.rs`) exercises `client_notice_proven` in isolation. No dataplane test drives either notice through `handle_signaling_message`; a search of `main_tests/`, `session/` and `webtransport/` finds no other test that names either notice. A mutant that drops the conjunct from either arm (`peer.authenticated && peer.manifest_generation == *generation`, or `is_authenticated_peer(...)`) restores the pre-diff behaviour, and the suite stays green.
+
+The wire parser does refuse an envelope with no `mac` (covered by the merkur-wire test). An on-path edge can still send a well-formed but wrong 86-character `mac`. With the gate deleted, that edge could close the live direct path (`close_peer_if_current`) or release router admission early. That is exactly what NOISE-1 claims to prevent, and no test would notice.
+
+Scenario: a refactor of the signaling dispatch drops the call. Every unit test passes, and only a real attack would show the regression. Suggested test: one handler-level test per arm. Feed a notice with a wrong MAC and assert that `admission_done_generation` stays `None` and the current direct session stays open (it is closed with `client-reported-direct-lost` otherwise). Then feed the correctly MACed notice and assert both effects. The fixtures `wt_state_with_current_connection` and `a_client_loss_notice_closes_only_the_attachment_it_names` already set up the WT registry.
+
+## Informational (no change required)
+
+- **I1, REBIND-1 stale drop is silent in telemetry** (`lib.rs:5300-5312`). The drop logs `info!` but emits no `RebindTelemetry` outcome, and because `in_flight` is cleared, no later expiry is counted either. The attempt shows up as a `requests` tally with no terminal outcome. The reconcile-cancel path (`reconcile_flow.rs`) already behaves the same way, so this is consistent with it. Liveness is fine. The client sends its reconcile flight on the same candidate right after the final (`session.rs:2596-2609`). The daemon answers it with the unchanged counter (`in_flight` is now `None`, so the attempt check passes). The client gets `Some(false)`, the candidate ends, and the next rebind gets a proven `control_link_stale` refusal, which leads to full auth. There is no 10 s watchdog wait.
+- **I2, REBIND-3 costs one race full auth** (`rebind_flow.rs:213-217`). Suppose the carrier dies after the browser has written the genesis `noise_final` (the client is `Established`) but before the daemon reads it. Before this diff, the rebind was admitted and recovered the session. Now the daemon has `peer.noise == None` (genesis sets it to `None` at `auth_flow.rs:473`) and answers with a proven `not_rebinding` refusal, so the browser falls back to full authentication. This is fail-closed and matches the stated intent (the genesis one-use responder is not displaced). It is a narrow-window liveness cost, not a defect.
+- **I3, REBIND-2 has no reachable failure today**. Before this diff, the only fallible steps between the old `rebind.in_flight = Some(..)` and the responder install were the second `build_rebind_response_transcript` and `compute_rebind_response_mac`. Both are deterministic and already succeeded once on the same inputs. The change is correct hardening that makes REBIND-1's paired clear of `in_flight` + `noise_handshake` sound by construction. No test covers it, because no input reaches it.
+
+## What I checked
+
+**NOISE-1 transcripts and keys.**
+- `ClientSignal::direct_transcript` binds every field the daemon acts on: `generation` for admission done, `temp_peer_id` with its length prefix for direct lost. The domains are NUL-terminated and distinct from every other traversal transcript (snapshot, offer, manifest, punch), so no two collide.
+- `TraversalKey::mac` adds a direction label, so a daemon-direction tag never verifies as a client one (tested).
+- Both sides derive the same key: the daemon from `peer.upgrade_secret` + `peer.signal_session_id`, the client from `established.direct_upgrade_secret` + `issued.session_id`. The client already verifies manifests and punches with that same pair (`direct.rs:603-620`).
+- The key changes at every genesis (`auth_flow.rs:472`) and every rebind commit (`rebind_flow.rs:874-877`). The client switches only at `publish` or a promoted reconcile (`session.rs:2565`, `2674`), and the daemon's commit already removes the WT peer (`lib.rs:5352-5362`). So a notice MACed under the incumbent key that lands after a commit fails harmlessly.
+
+**Replay.**
+- `manifest_generation` only increments within a key epoch, so a replayed admission-done can only match the generation the browser already reported.
+- Connection ids grow monotonically, and `close_peer_if_current` closes only the current id. A delayed or replayed direct-lost therefore closes only what the browser itself retired.
+
+**Dropped notices outside Established.**
+- `retire_direct_path` and `finish_admission` run only when the phase is `Established`. Rebinds happen inside `Established`, and the phase leaves it only for Idle, Dialing or Closed, where the old lanes are gone. In practice, then, `direct_notice` never returns `None` on a legitimate path.
+- `finish_admission` marks `admission_done` only after the notice is built, so it retries.
+
+**Cutover completeness.** No TypeScript, web, TUI or e2e fixture constructs either notice. The only JS callers of WASM `complete()` are the conformance test and the bench, and both are updated.
+
+**NOISE-2 parser.**
+- `response_ciphertext` matches `build_session_response_transcript` field for field: a one-byte tag, a u64be length, and fields 1/2/3/4 of 64/64/32/1568 bytes.
+- It rejects a wrong tag, a wrong length, truncation and a wrong domain.
+- It ignores fields 5 and 6, which is safe: its only caller runs it after both identity signatures verify, and a parse failure creates no `VerifiedResponse` and consumes nothing in `BoundAuth`.
+- merkur-client already rebuilds the transcript from the wire ciphertext. The real gain is on the WASM path, where JS previously supplied a ciphertext separately from the signed transcript.
+
+**REBIND-1.**
+- `control_link_fresh` uses the same expression at both call sites (`lib.rs:3021`, `3509`) and the same predicate as admission.
+- `still_authorized` fails closed when the wall clock is unavailable.
+- The check runs after the MAC proof and before the one-use responder is taken, and it applies only to `rebind_final`.
+- An attacker can only delay a final, which equals dropping it, so it gains nothing new.
+
+**REBIND-2 ordering.**
+- `highest_attempt` is still bumped before the fallible steps.
+- The replay branch reads `in_flight` before any change.
+- The new flight is installed in the same step as its responder, so no replay opens and no attempt is left pointing at another attempt's responder.
+
+**REBIND-3.** `peer.noise` is set to `None` only at genesis answer and peer creation, so an established session is never refused. Renewal and reconcile apply the same guard.
+
+**REBIND-4.** `flight` is taken out of `rebind.in_flight` and dropped. Both secrets are copied in place with no stack local.
+
+**Other changes.**
+- NOISE-4: the P-256 contexts (`merkur-session-ready`, `merkur-daemon-http`, `merkur-daemon-control`) are prefix-free, which is the right condition for an unframed context. Their values are unchanged, so the server's verification still matches.
+- `authorize_renewal_at`: same logic, with `now` injected.
+
+**Vacuity spot checks.**
+- The reconcile-for-another-attempt test reaches the attempt check: `authenticated_e2e_peer` sets `noise`, and the session id, counter and MAC secret all match.
+- The stale-final test fails if the proof fails, because `in_flight` would remain.
+- The client `notices_proven` requires at least one notice.
+- The expired-epoch unit test does trip `expired`.
+
+**Ran.**
+- `env -u RUSTUP_TOOLCHAIN cargo test -p merkur-e2e --lib`: 91 passed, 3 ignored, including every new test in merkur-e2e.
+- `cargo test -p merkur-dataplane --lib -- a_proven_final_after_the_control_link_went_stale`: passed, so the dataplane and its tests compile with the diff.
+- Not run: merkur-wire, merkur-client, the other dataplane tests, and the e2e suites.

@@ -1,0 +1,26 @@
+Security-Review-Diff: sha256:db6fd48526b003ae9cbc09bd160139baccb4daa9e707155653ff5536f8c8fe06
+
+# Security review: CUSTODY-1 (no silent custody downgrade on Apple silicon)
+
+Reviewer: independent read-only review agent, given the staged diff and the custody code paths.
+
+## Findings on the first draft, and their resolution
+1. Medium: `#if arch(arm64)` keyed the decision on the build, so an x86_64 build under Rosetta on
+   Apple silicon would still read any ML-DSA creation error as "unsupported" and pin the sealed
+   seed. Resolved: the bridge now reads `hw.optional.arm64` at run time (1 on Apple silicon, also
+   to a Rosetta process; absent on Intel), so the hardware decides.
+2. Low: docs overstated the guarantee for T2. Resolved: docs/security.md and hardware.rs state
+   that on an Intel Mac's T2 enclave any creation error still selects the sealed seed, a fault
+   included, and list the TPM under "no interface for the key".
+3. Low: a fresh link whose key creation failed printed "Use --replace-identity". Resolved: link.ts
+   now tells the user to run the same command again when the identity was being created.
+
+## Checked and sound
+- Code 2 maps to SealError::Hardware, exit 3, `backend_failure`: fails closed. No automatic
+  fallback to software custody exists (software is only an explicit choice); the TUI offers
+  software only when no chip answers.
+- macOS 14-25 (no CryptoKit ML-DSA API) still selects the sealed seed deterministically.
+- No test hands the enclave a corrupted blob.
+
+Verification: bazel test //packages/merkur-identity-seal:unit (8 passed, the resident enclave test
+included, on Apple M4 Max), bun test apps/daemon/src/cli/link (16 pass).

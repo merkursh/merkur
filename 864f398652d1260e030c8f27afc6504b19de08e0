@@ -1,0 +1,58 @@
+Security-Review-Diff: sha256:9cd482fbcd3bc6c483f47fe3538560622e62b3a217c8a00ebc8e20f6411b4620
+
+# Security review 2: edge ticket hold and one trial per mailbox
+
+**Verdict:** Both gaps are closed. A modified daemon can no longer relay through the edge for more than one ticket lifetime (expiry + 60 s skew, about 150 s) after its account loses access. Two concurrent sign-ups cannot both get a trial. I found no high-severity issue. There are four findings: one privacy (medium) and three low. `bazel test //apps/edge:unit --test_arg=tunnel` passes.
+
+## Findings
+
+### 1. Medium (privacy): the digest is unkeyed and its timestamp links it to the account
+- `email-admission.ts:1104-1106` computes plain SHA-256 over a public label plus the canonical address.
+- `auth-service.ts:798` writes `claimed_at: now`, and `auth-service.ts:812` writes `created_at: now`, the same millisecond.
+- The migration copies `created_at` into `claimed_at` (`024_trial_and_extra_machines.ts:59`).
+- **Scenario:** someone with the database or a backup hashes a guessed address (`alice@example.com`) and finds it. They learn that the address had a Merkur account, even one deleted up to 24 months ago. For a live account, joining `claimed_at = users.created_at` ties the digest to the user row. That contradicts the policy's "not linked to it" (`privacy.html:38`). Calling the digest "one-way" overstates the protection for an email address, which is easy to guess.
+- **Fix:** use HMAC-SHA-256 under a server-held secret that no other mechanism uses. Store `claimed_at` truncated to the day (24-month retention needs no more precision). Alternatively, reword the policy.
+
+### 2. Low: a restater task leaks when an attach fails after the preface write
+- `edge_tunnel.rs:2771` spawns `spawn_ticket_restater` before the fallible `open_bi` and write at `2779-2788`, which use `?`.
+- `connect` also runs under `tokio::time::timeout(EDGE_CONNECT_ATTEMPT_TIMEOUT, …)` (`:3149`).
+- On an error or timeout the `AbortHandle` is dropped, and dropping it does not abort the task. The task keeps the `SendStream`, which holds a QUIC connection reference and so keeps the connection open, plus an `EdgeAdmission` clone.
+- **Scenario:** on a flaky network, each attempt that times out leaves the connection open until the edge's quote-preface timeout. Then the next lease's write fails, and the task parks in `pending()` forever. One task and one stream leak per failed attempt, for the life of the process. Before this change, `send` was dropped with the future.
+- **Fix:** spawn the restater after the last fallible step, just before `Ok(Self { … })`. The `leases` receiver is already subscribed, so no lease is missed. Or wrap the handle in a guard that aborts on drop.
+
+### 3. Low: an honest tunnel dies on any ticket that is not later, and on a long server outage
+- The daemon skips only byte-identical tickets (`edge_tunnel.rs:1195`). The edge closes the tunnel `bad-tunnel` on any expiry that is not later (`relay_standby.rs:220-226`).
+- **Scenario A:** the server's wall clock steps back by a second or more, or a reconnected control link lands on an instance whose clock is behind. Every relayed tunnel that receives the next lease is closed. The standby path already had this behaviour, but a standby carries no live session.
+- **Scenario B:** a server or database outage longer than about 150 s now ends every relayed terminal. Before, the edge carried live sessions through such an outage. The docs say this is intended, so it is a design trade-off to confirm.
+- **Fix for A:** the ticket layout is public (`attach_ticket.rs:37`). Have the daemon decode the expiry and restate only when it is strictly later, as the edge requires.
+
+### 4. Low (accepted limitation): trials can still be farmed
+- `canonicalMailbox` folds case, `+tag` and Gmail dots only. Case is already folded by `normalizeAccountIdentifier`.
+- Addresses it does not fold:
+  - catch-all custom domains;
+  - forwarding relays (DuckDuckGo, SimpleLogin, Firefox Relay, iCloud Hide My Email), which the disposable lists deliberately leave out (`email-admission.ts:7-13`);
+  - Google Workspace dots;
+  - Yahoo `-` keywords;
+  - Fastmail subdomain addressing.
+- On a username-identity server the digest is per name, so a new name gets a new trial. The server does verify the mailbox before the digest is written, so nobody can spend someone else's trial.
+- **Fix:** accept and keep the terms wording "per email mailbox". Stronger binding would need a payment method or device.
+
+## Checked and sound
+- **`hold_tunnel` always runs for a spliced daemon:** `validate_routing_preface` (`relay.rs:882-896`) allows Daemon only with Tunnel, Announce or Standby. Announce returns, a Standby claim becomes a Tunnel, and `prepare_tunnel` requires Tunnel. `ContainedStream::get_mut` is `Some` until drop.
+- **Role spoofing:** Browser role needs a browser ticket, which only an access-checked session issuance mints. Its missing expiry is harmless because pairing needs a daemon tunnel that holds a live daemon ticket. A Candidate needs an attached daemon and lives 10 s.
+- **Another daemon's or tenant's ticket:** `daemon_id`, session, attachment and incarnation must match, the HMAC binds `daemon_id`, and the tenant must equal the attach-time tenant.
+- **A daemon trying to stop the hold:** finishing, resetting or stopping the preface stream gives a read error and a `bad-tunnel` close. Writing half a record lets the sleep fire anyway. Silence lets the sleep fire.
+- **The `select!` in `relay.rs:618-628`:** whichever branch finishes first ends the connection or the session. `hold_tunnel` returns without closing only when the connection is already closed.
+- **Expiry arithmetic:** `valid_until = expiry + 60` matches the check in `verify` (`attach_ticket.rs:268`). The verify lifetime cap bounds it at 6 min. With `remaining = 0` nothing spins, because the record path rejects an expired ticket. Truncation to whole seconds adds at most 1 s. A backward step of the edge's own clock lengthens one sleep, which only the operator's clock can cause.
+- **Denial of service:** a bad record costs at most one JSON parse of at most `MAX_PREFACE_LEN` and one HMAC, then the connection closes. Accepted records must be server-issued and strictly later, so they come at the lease cadence. Memory is one cloned preface plus one record buffer.
+- **Restater and watch channel:** it subscribes before reading `current()`, the watch coalesces, and it always restates the latest ticket. A lease landing between subscription and the first write repeats the same bytes and is skipped. A relay withdrawn and then restored within the lifetime renews cleanly.
+- **Standby claim:** `take_standby` and `unpark_standby` exclude each other under the slot mutex, so no `Standby` record can follow the `Tunnel` record. The edge does not require a later expiry for the claim itself.
+- **Edge restart:** the connections die, and the daemon dials fresh tunnels with current tickets.
+- **Trial claim atomicity:** the claim and the user insert share one transaction. The digest primary key with `DO NOTHING` serialises concurrent sign-ups, and a refusal throws and rolls back (`auth-service.ts:794-816`). Every trial reader (`trialSql`, billing, Rybbit) honours `trial_spent`.
+- **Retention and backup:** digests are swept 24 months after first claim. The table is included in the backup's table list.
+
+## Disposition (before commit)
+- Finding 1 (privacy): `trial_mailboxes.claimed_at` is now the UTC day (`trialClaimDay`), in registration and the migration backfill, so a digest no longer joins to the account created that millisecond. A keyed digest was not adopted: migration 024 backfills existing accounts and has no access to a server secret. The privacy policy and docs/security.md now state that whoever holds the database can test a guessed address against a digest.
+- Finding 2 (restater leak): `spawn_ticket_restater` now starts after every fallible step of `attach`, just before the tunnel is built.
+- Finding 3 (clock step): the daemon decodes each lease ticket's expiry (`ticket_expiry`) and restates only a strictly later one, so a server clock step or same-second ticket never kills a healthy tunnel; the test drives equal, earlier and later tickets. The relay's dependency on the control plane within ~150 s is intended and documented.
+- Finding 4: an inherent limit of a no-card trial (relay and catch-all mailboxes, username-identity servers); reported to the owner, not changed.

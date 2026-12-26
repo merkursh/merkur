@@ -1,0 +1,17 @@
+Security-Review-Diff: sha256:6a70b5a09767a82f92b94e385213d41c71d54db111b05b93944e17924d4b6fe3
+
+# Security review: merge of origin/main 91e9ab23 into tunnels
+
+Scope: `git diff --cached HEAD` for the merge, restricted to the security review paths.
+
+- `apps/daemon/src/services/daemon-secrets.ts`: a doc comment only, restating that the
+  delivery version is the server's number, not the content's order. No code changed.
+- `scripts/security-review.ts`: main adds five paths to SECURITY_REVIEW_PATHS
+  (connections.ts, box-deliveries.ts, daemon-secrets.ts, identity_cli.rs, identity-seal.ts).
+  This widens review; the merged list is tunnels' list plus main's, with nothing dropped.
+  `listedPaths` still parses the array strictly (one quoted path per line).
+- The followed code of the three box Tamarin theories keeps tunnels' bytes (lint-only
+  changes from dd1ef16a); confirmed with `tamarin:confirm`, no modelled message, key or check
+  changed.
+
+Findings: none.

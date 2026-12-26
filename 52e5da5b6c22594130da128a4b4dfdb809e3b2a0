@@ -1,0 +1,14 @@
+Security-Review-Diff: sha256:4063acb4996944086a4ff754ecfb727322a2144a64affb75458b6c279ffa3a85
+
+# Security review: release gate fixes (staged diff)
+
+**No security findings.** Read-only review comparing `git show HEAD:` with the staged files.
+
+- `apps/daemon/dataplane/src/identity_cli.rs`: `open_secrets` is the old `open-secrets` arm moved verbatim. Same challenge decode and length check, same `OPEN_SECRETS_INPUT_MAX_BYTES + 1` read cap into `Zeroizing`, `deny_unknown_fields` request, same `identity_seal::open` / `delivery_key` order, failure maps to `SealError::Crypto`, plaintext base64url written from a `Zeroizing` buffer, same exit-code mapping; `execute` still writes the newline and flushes.
+- `apps/server/src/db/transaction.ts`: `promiseTransactions` is the removed per-service helper (`withDatabaseTransaction` + `tryDatabaseTransactionPromise`, `mapError(operation)` per call); begin/commit/rollback errors unchanged.
+- `apps/server/src/services/secret-deliveries.ts`: `SealedRecordTable` is a closed literal union passed only as constants; `countHeldRecords` is the same user-scoped count; `removeSealedRecord` keeps order (index write, delete scoped to id and `browser.userId`, `missing()` on `numDeletedRows !== 1`, deliveries write with the same epoch) inside one transaction, so not-found behaviour and timing are unchanged.
+- `connections-service.ts` / `secret-profile-service.ts`: each passes its own `domainOrInfrastructure`; `missing` builds the same not-found domain errors; limit checks keep their position; post-transaction notifications unchanged.
+- `apps/web/src/app/connection-records.ts`: `openSealedRecord` keeps AES-GCM with the exact 12-byte nonce check inside the `try`, caller-supplied AAD (`connectionAad` / `profileAad` with userId, id, version), only `OperationError` becomes null; no new plaintext copy; callers still wipe in `finally`.
+- `apps/web/src/app/secret-profiles.ts`: `openProfile` wipes on every path; `writeProfilesAndIndex` reproduces both old tails (same next index, sealed index, sealed profiles, empty deliveries, same signal and authorize). The one non-security defect found (a doc comment left above the new function instead of `writeFromIntact`) is fixed in the staged diff.
+- `tools/tamarin/proofs.json`: `tamarin:confirm` for `merkur_secret_delivery.spthy` against the staged code. Justified: the two modelled files changed here (`identity_cli.rs`, `secret-profiles.ts`) are moved code with identical inputs, order and checks, as above, so the modelled protocol is unchanged.
+- `removeSealedRecord`'s `missing` callback is typed `() => Error` (was `() => unknown`); both callers return their Data.TaggedError not-found errors, so nothing changes at runtime.

@@ -1,0 +1,35 @@
+Security-Review-Diff: sha256:3fa3262ecfa7f073d04b1aff184550953bcaa19581000bab5eb7ea964f553765
+
+# Security review: fast returns, phase 1
+
+Scope: the staged diff (daemon hold-for-rebind on a direct close, client renewal pipelined
+ahead of the rebind on a resumed page, core-owned recovery ledger and its telemetry rows).
+Reviewer: the implementing session. The owner asked for the independent adversarial review to
+run once over all phases of this work (resume, direct admission, join), where the trust
+surface changes; this record covers phase 1 alone.
+
+## Findings
+
+None blocking.
+
+1. `hold_for_rebind` (dataplane `session/liveness.rs`, `lib.rs` direct close). A direct close
+   with no live edge path now arms the same `EdgeRebindWindow` the heartbeat sweep already arms,
+   only for a peer `classify_counterpart_detach` classifies as `Rebind` (a lineage with a
+   chaining secret). Bound unchanged: `carrier_gap_window_ms`, rebinds counted, the window's
+   deadline is never moved by a later close. No new admission path: the held peer is reachable
+   only through the existing rebind flow (RS MAC first). Peer count stays within the existing
+   authenticated-session cap, since a held peer was an authenticated peer already.
+2. Renewal before rebind (`Session::resumed`, `on_candidate_connected`). The renewal flight is
+   the existing server-signed capability plus the RS-MAC'd renewal; it is written on the
+   candidate's proof stream only after that candidate's carrier connected, and before the rebind
+   request on the same FIFO stream. The daemon's renewal handler applies its existing checks
+   (current lineage, MAC, counter); nothing about message content, transcript or receiver checks
+   changed. A refusal still ends the attempt and opens the issuance exactly as before.
+3. Recovery telemetry. Rows carry owner/attempt/carrier/issuance/session identifiers that the
+   existing `recovery_outcome` schema already defined; no key material, MACs or capability bytes.
+   The ingest validator checks every field against closed enums. `dial_admitted` is a host-measured
+   number that only lands in telemetry and cannot change a session decision.
+4. Ordering of `send_renewal` via a candidate is gated on `candidate.connected`, so no flight is
+   written to a carrier whose handshake has not completed; `cancel_candidate` clears the routing.
+
+Tamarin: no message, transcript or check changes (`tamarin:confirm`).

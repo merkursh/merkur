@@ -1,0 +1,46 @@
+Security-Review-Diff: sha256:76b99e84344f67b35cc8abb3efc16282414106f99de8f87d28c1a8482919a9ae
+
+# Security review: trial / plan_required access gating
+
+**Answer:** Every server path that issues anything (session request, resume, renewal, STUN ticket, daemon edge and STUN tickets, link claim) checks access from the database at the moment of use. No unmodified web or CLI client gets around the gate. I found two gaps a determined user can exploit. The edge only checks access when a connection attaches, so a modified daemon and client can keep an open relay session alive past the end. And the trial is tied to the account row, so a new alias account gets a new trial.
+
+## Findings
+
+### 1. Medium: a relay session already spliced at the edge outlives the access end if the daemon ignores revocation
+- `apps/edge/src/relay.rs:475-489` checks the attach ticket once, at the routing preface. After that the edge checks it again only for standbys (`relay_standby.rs:124-148`). Primary and Tunnel attachments have no expiry or re-check after the splice, and no lifetime cap (`daemon_ticket_valid_until` is only used in `relay_standby.rs`).
+- The sweep's `revokeAll` (`session-service.ts:713-716`) only bumps the revocation generation and pushes it to the daemon. Eviction depends on the daemon, which is software the user controls.
+- **Scenario:** the trial ends while a session is open. A patched daemon ignores `revocation` and `relay: null`, and the browser or TUI keeps its WebTransport connection up. Terminal traffic keeps going through the edge for as long as the QUIC connection lives. Reconnects fail after 90 s, because no new daemon ticket is issued.
+- **Fix:** make the edge enforce it. Either give spliced daemon attachments a ticket expiry that they must renew in-band (as standbys already do), or have the server push a tenant/daemon revocation to the edges when it sweeps.
+
+### 2. Medium: the trial resets with every new account on the same mailbox
+- The trial is `users.created_at + TRIAL_MS` (`entitlement.ts:53-56`), and `created_at: now` is written at every registration (`auth-service.ts:793-803`).
+- `canonicalMailbox`, which folds `+tag` and Gmail dots (`email-admission.ts:34`), is only used against suspended accounts (`email-admission.ts:71-81`). A purge deletes the users row and frees the address (`auth-service.ts:1417`).
+- **Scenario:** `me+1@gmail.com`, `me+2@gmail.com` and so on each register (mail verification passes, since it is the same inbox). Each new account gets 7 days and 3 machines, and the same machines re-link with `merkur link`. Deleting the account and re-registering the same address after the grace period works the same way.
+- **Fix:** keep a durable record of trials used, keyed by an HMAC of `canonicalMailbox`, that survives a purge. Only grant the trial when no record exists. Optionally also key it on the daemon identity key commitment.
+
+### 3. Low: the dataplane IPC accepts a missing `ticket` as a withdrawal
+- `apps/daemon/dataplane/src/ipc/commands.rs:90`: serde reads a missing `Option` field as `None`, even with `deny_unknown_fields`. So `{"edges":[]}` parses as a withdrawal. Breaking it needs local IPC access, and the result fails closed, but it is looser than the wire parser.
+- **Fix:** `#[serde(deserialize_with = …)]` requiring the key, or a `ticket` enum that has to be present.
+
+### 4. Low (availability, fails closed): lease renewal now depends on libSQL
+- `daemon-control-service.ts:1715-1739`: the `access` read sits inside the lease `Effect.all`. If the database is unavailable for more than about 70 s, no lease frames are sent. Every daemon's 90 s edge and STUN tickets then lapse, and the relay is lost deployment-wide.
+- **Fix:** on a read failure, send the lease using the last access set that was read, if that set is less than one sweep old.
+
+## Checked and found sound
+- `auth-service.ts:576,827`: the rename is behaviour-neutral. There is one definition and one call, and no `verifyPassword` reference remains.
+- `resolveIdentity` (`session-service.ts:244-251`) gates `stun` (303), `renew` (336) and `issueSession` (387), and through those `request` and `resume` (672, 700). No other code mints a capability, STUN ticket or edge attach ticket (`edgeAttach`/`stun.issue` exist only in `session-service.ts` and `daemon-control-service.ts:884-903`).
+- Daemon control checks access on every `registered` (1271) and every 20 s lease (1723), at the current clock (`daemon-control-service.ts:797-802`). Re-registering gives `relay: null`.
+- `getDaemonSessionIdentity` placeholder binding (`device-service.ts:283-299`): `-1` and the `\u0000` sentinels collide with no other parameter, and both trial positions are bound.
+- Link token creation (`device-routes.ts:472`) and claim approval (`daemon-link-claim-service.ts:306-318`, atomic) refuse when the limit is 0. Re-linking an existing machine does not grant access.
+- Deleting devices cannot restore access without a trial or plan (`accessSql`, `entitlement.ts:85`). The only writer of `privileged_at` is the operator script `scripts/account-privilege.ts`.
+- Boxes need `poolQuartersSql`, which requires an `active` subscription. A trial or `none` account holds 0.
+- Parser (Q3): `isRelay` checks `isRecord`, exact `RELAY_KEYS`, every field validated, and `null` explicitly. The `relay` key itself is required by `LEASE_KEYS`/`REGISTERED_KEYS`. Edges are still exact and canonical. Returning the validated input object instead of a copy is harmless for `JSON.parse` input.
+- Dataplane: `lib.rs:2715-2722` rejects `Some("")`, and rejects `None` when edges are present.
+- Check-then-use timing: the gap between `resolveIdentity` and committing the issuance is milliseconds. Renewal re-checks access, and the daemon re-validates the capability expiry on renewal (tokens last at most 300 s).
+- Sweep: host and Paddle failures are caught inside the earlier maintenance steps. Only database errors skip `endLapsedAccessEffect`.
+
+## Disposition (before commit)
+- Finding 3 fixed in this commit: `UpdateEdgeAdmissionCmd.ticket` requires its key (`deserialize_with = "Option::deserialize"`), with a refusal test.
+- Finding 4 fixed in this commit: the access read is taken apart from the lease renewal; a failed read logs `daemon_control_access_read_failed` and restates each connection's last verdict (`ControlConnection.access`), so a database outage neither stops leases nor grants a relay the last read refused. Tested.
+- Findings 1 and 2 are closed in the next commit, before any release carries this change: the edge enforces the daemon ticket's expiry on spliced attachments, and a trial is granted once per canonical mailbox.
+- The staged diff also carries `tools/tamarin/proofs.json`: the `tamarin:confirm` record that the three theories follow the staged code unchanged (the client change only adds a close reason).

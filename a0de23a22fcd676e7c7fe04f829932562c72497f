@@ -1,0 +1,77 @@
+Security-Review-Diff: sha256:94690511b0e5fc40097f8c665793b4c63b7da8f2b9f73a701ce8aa2f034129bd
+
+# Re-review: BLOCKED without an end-wide signal (step4d1f)
+
+Read-only. `cargo test -p merkur-tunnel`: 24 pass.
+
+## Verdict
+
+**Ready to commit.** The argument is correct, and I withdraw NB1. My sequence was wrong at step 1:
+B2's read is the one that takes the budget past full. After its push, B2 loops back into
+`room_in_budget` before it parks on its socket again. It finds the budget full while still holding
+those bytes, so it sends BLOCKED and is credited. B2 therefore never ends up idle while holding
+the excess, and C finds room. Removing the end-wide signal is right: it only added wake-ups.
+
+## The invariant, checked
+
+**Claim:** whenever `used ≥ budget`, some flow holding retained bytes either has sent BLOCKED, or
+will be credited by a rule that does not depend on BLOCKED.
+
+**Idle flows.** Let I be the flows now parked in `read` on their sockets.
+- Each one parked right after a `has_room()` check, at a time t_i, that saw `used(t_i) < budget`,
+  and that check followed its last charge.
+- A parked flow's holding can only fall after t_i: acknowledgments settle it downward, and it
+  makes no pushes and no forced charges.
+- Take i* to be the flow with the latest t_i. Then
+  `Σ_{i∈I} held_i(now) ≤ Σ_{i∈I} held_i(t_i*) ≤ used(t_i*) < budget`.
+- So the idle flows alone can never fill the budget.
+
+**Every other holder is in one of these states:**
+- **In `room_in_budget`, holding `acked < end`.** It has sent BLOCKED. That happens once per
+  stall, again after each CREDIT that advances `acked`, and on a successor segment if the
+  segment carrying it was cut.
+  - If the receiver has delivered more than it credited, it credits at once.
+  - Otherwise `peer_blocked` makes it credit on its next delivery.
+- **Waiting in `until(room > 0)`, limited by its window.** Its limit is `credited + W`, and the
+  receiver credits at `credited + W/8`. So it is credited before it runs dry, which is the
+  window/8 rule proved for W ≥ 4 in the first review. A stall at the 64 MiB retained cap is
+  credited the same way, since W/8 ≤ 8 MiB < 64 MiB.
+- **Past EOF (`push_end`, then the loop exits).** The receiver credits when it delivers the END
+  (`ended == delivered`).
+- **Reset.** `release()` leaves it holding nothing.
+- **Forced charges at the start of a run.**
+  - A recycled client flow re-charges what it queued. It next reaches either `room_in_budget`
+    (and sends BLOCKED if the budget is full) or `until(room > 0)` (the window case above).
+  - A daemon re-run of a finished flow charges `end − base`. It holds that charge only until its
+    owed segment is written; its reader is empty, so it never waits for budget.
+
+So once the receivers' applications drain what they were handed, `used` falls below the budget
+and every waiting flow reads again. The only remaining stall is genuine back-pressure from a slow
+receiving application, which is inherent to one budget shared across flows.
+
+`flows_gone_idle_below_their_receivers_threshold_give_the_budget_back` sets this up: three idle
+flows at 30, 30 and 10 KiB, a floor budget, and the threshold at 128 KiB. Your probe trace (the
+third idle flow's own FULL, then the daemon's CREDIT for exactly its 10 262 bytes) matches the
+argument.
+
+## Suggestion (optional, prose only)
+
+The comment on `room_in_budget` says "every flow comes here after each read". A flow whose window
+room is 0 waits in `until(room > 0)` first, and a flow past EOF never comes back. Name both, and
+the rule that credits each (window/8, END), so that the invariant reads as complete. Without them
+a later change to `delivered()`'s thresholds could break it silently.
+
+## Carried over
+
+- Recycled flows' bytes are uncharged while waiting (bounded, documented).
+- The daemon's budget is shared by all delegations; consider a budget per delegation in the
+  dataplane commit.
+- The driver duties remain for the next commit: merging and splitting releases at 1024, the
+  unbounded release channel, and retiring a transport before passing its successor's
+  `TUNNEL_READY`.
+
+---
+
+## Resolution (author)
+
+Approved. The `room_in_budget` comment now names the two holders that never come there and the rule that credits each (window/8; END). Carried to the driver commit: release merging and splitting at 1024, the unbounded release channel, transport retirement order before a successor's TUNNEL_READY. Per-delegation daemon budget noted for the dataplane.

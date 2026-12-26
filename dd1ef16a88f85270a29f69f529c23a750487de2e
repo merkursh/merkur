@@ -1,0 +1,60 @@
+Security-Review-Diff: sha256:5e92d8dba0b4e422bad30d13aaf92f393e4737866dc8afe4e8725bd6bcc28430
+
+**Verdict: approve. No blockers and nothing to fix. The four notes are cosmetic or about hardening; none changes behaviour.**
+
+Reviewed: the staged diff in `/Users/tentacles/Projects/mercury-tunnels` (21 files, identical to `mainfix.diff`). CodeGraph's index was stale for the changed files, so they were read from disk. Nothing was run.
+
+## Findings
+
+### 1. note: `authenticating_with` lost its doc comment to the new helper
+`packages/merkur-client/src/session/tests.rs:121-125`. `flight_one` was inserted between the doc comment of `authenticating_with` ("[`authenticating`] for a page that kept `direct`…") and that function. Rustdoc now merges both comments onto `flight_one`, and `authenticating_with` has none.
+Fix: move lines 121-123 down so they sit directly above `fn authenticating_with`.
+
+### 2. note: the hook picks a Biome root by the nearest `.codegraph`, which is not necessarily a Merkur checkout
+`scripts/agent-hooks/post-tool-use.ts:522-535`, with `findRepoRoot` at `scripts/agent-hooks/hook-io.ts:95-106`.
+- **The invariant you asked about holds.** Each file is grouped under an ancestor of its own resolved directory, so Biome only ever receives paths that sit lexically inside the `cwd` it runs from. A file under no root is skipped.
+- **The scenario.** The root is now chosen per file by marker. `/Users/tentacles/.codegraph` exists (CodeGraph's own data directory), so any `.ts`/`.js` edited under `~` outside an indexed project gets the root `/Users/tentacles`. Today that does nothing, because `~/node_modules/.bin/biome` does not exist. Likewise, an edit inside any other CodeGraph-indexed repository now executes that repository's `node_modules/.bin/biome check --write`. Before this change, only the session checkout's Biome ever ran.
+- **Who is exposed.** Only the owner's own indexed repos, so this is not a blocker.
+- **Fix.** Accept a group root only when its `git rev-parse --git-common-dir` equals the session root's, so only worktrees of this repository qualify. Skip any other root.
+
+### 3. note: with several checkouts, the joined report does not say which checkout a path belongs to
+`scripts/agent-hooks/post-tool-use.ts:192-196` and `:177-179`. Each `runBiome` report names rewritten files relative to its own checkout. `reports.join('\n\n')` then merges them with no checkout label. So an `apply_patch` that touches `apps/x.ts` in two worktrees reads as "Biome fixed apps/x.ts" twice.
+Fix: when there is more than one group, prefix each report with its checkout path, or report absolute paths.
+
+### 4. note (checked, no change needed): `identity-seal` write failures now exit 3 instead of 2
+`apps/daemon/dataplane/src/identity_cli.rs:64,75,106,120`.
+- **The conversion is right.** `serde_json::to_writer` over a `json!` value cannot fail on data, only on I/O. `From<serde_json::Error> for io::Error` returns the original `io::Error` for the I/O category, and that now reaches `SealError::Io` (`packages/merkur-identity-seal/src/lib.rs:68,103`). Exit 3 is what `write_all` and `flush` failures already produced.
+- **The daemon side is unchanged.** The only consumer of the subcommand, `apps/daemon/src/cli/identity-seal.ts:66-69`, maps every non-zero code other than 4, 5 and 6 to `backend_failure`.
+- **No re-link can be triggered.** `dataplane-client.ts:2732` reads code 3 as `identity_unsealable`, which leads to a re-link, but it only applies to the dataplane run mode (`lib.rs:1053,1087`). That is a separate spawn from `identity-seal`.
+- **No error is swallowed.** Every converted site still propagates with `?`.
+
+## Checked and equivalent
+
+- **`secret_delivery.rs` seal (`:184-190`).** The buffer length is unchanged: `CT + len + TAG`. `*head = ciphertext` copies the same 1568 bytes into the same place that `copy_from_slice` did. `body` is exactly `&mut sealed[CT..]`, so the layout (ML-KEM ciphertext, then AEAD output) is byte-identical. The `ok_or(Length)` cannot fire, because `sealed.len() >= CT`, so no new error is reachable. No panic path is added; the old slicing could not panic either. Zeroization is unchanged: `randomness` is still wiped right after encapsulation. The ciphertext copy and `sealed` are public data and were never wiped.
+- **`secret_delivery.rs` open (`:235-264`).**
+  - **Short input.** It still fails first at `checked_sub` with `SecretDeliveryError::Length`, then at the max-length check, then at `names`, in the old order.
+  - **Unreachable error.** After those checks `ok_or(Length)` cannot fire.
+  - **Same values.** `*ciphertext` is the same `[u8; CT]` copy as before, and `body` is the same `&sealed[CT..]` slice.
+  - **Wiping unchanged.** The plaintext is still a `Zeroizing<Vec>` of `body.len()`, truncated to `length`. `shared_secret` and `private_bytes` are wiped as before.
+  - **Toolchain.** `split_first_chunk(_mut)` has been stable since 1.77, older than any edition-2024 toolchain.
+- **`box_link.rs:223-229`.** `SessionCryptoError` derives `PartialEq` (`hybrid.rs:88`), and `InvalidMlDsaSignature` is a unit variant. So `error == InvalidMlDsaSignature` is true for exactly that variant, which maps to `Uncertified`. Every other error moves into `Crypto(error)` unchanged.
+- **`relay.rs:661-667`.** `matches!` on `ApplicationClosed(_)` binds nothing and moves nothing. `ApplicationClosed` still maps to `Released`, and every other `ConnectionError` maps to `Invalid("no preface stream: {e}")` with the same text.
+- **`driver.rs:807-816`.** The `let … else` uses the same pattern (`Reliable` with the constant `CHANNEL_CTRL`), so a match goes through `!contains_key || admits_control` and anything else returns `true`. The semantics are identical.
+- **`flight_one` (tests).** Its two `if let … &&` arms match the old guarded arms in the same order. `None` replaces the wildcard and leads to the same panic message.
+- **`connector_channel.rs` split.** I compared against `HEAD`. Every refused-name case, the largest-names round trip, the bad-encapsulation-key case and both wrong-ciphertext lengths survive. `ciphertext` is re-derived from the deterministic `host()`.
+- **Clippy baseline.** The remaining `map_err(|_|` counts match the baseline: `hybrid.rs` 11, `content.rs` 8 (`:422` keeps its `|_|`), `e2e-wasm/authorization.rs` 1, `identity_cli.rs` 0 (entry removed).
+- **The rest.**
+  - `account-privilege.ts` and `box-host-token.ts` import `@merkur/shared/e2e-wasm-bun` first, like the other server scripts, and that export exists.
+  - `saveBrowserDelegation` takes `secretKey: CryptoKey` (`delegation-vault.ts:95`).
+  - `insertBox` runs once per file, so `insertTestBoxHosts` (which has no `onConflict`) cannot collide.
+  - `apps/web`: the two `bun_test_files` targets get disjoint file lists, and `uno.config.test.ts` is excluded from `:test`.
+
+## Outside this diff (already in the code before it, not a regression)
+`identity_cli.rs:119-120`: `json!({ "plaintext": &*encoded })` builds a `serde_json::Value::String` clone of the base64 plaintext. That clone is dropped without being wiped, even though `encoded` itself is `Zeroizing`. Writing the object with `serde_json::to_writer` over a borrowing `#[derive(Serialize)] struct { plaintext: &str }` would avoid the extra copy.
+
+## Resolution before commit
+
+1. Doc comment restored above `authenticating_with`; `flight_one` has its own.
+2. The hook lints a directory only from a checkout of the session's own repository: `sameRepositoryRoot` compares `commonGitDir` (the `.git` directory, or a worktree's `gitdir` + `commondir`), so the home folder and other repositories are never linted. Tests added.
+3. With several checkouts in one edit, each report is prefixed `In <checkout>:`.
+4. Pre-existing `open-secrets` copy: the JSON is now written straight from the zeroized encoding with `write_all`, so no unwiped copy exists; `identity_cli` tests pass.

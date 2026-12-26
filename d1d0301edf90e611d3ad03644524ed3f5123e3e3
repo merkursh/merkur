@@ -1,0 +1,306 @@
+Security-Review-Diff: sha256:d783be2589cceef672c7ec351480f6e876d0efca9200750abbd01e8f4a78e451
+
+# Review: the box's listeners carried to the laptop (step 7b)
+
+Read-only. Files:
+- `apps/tui/src/agent/ports.rs` and its `agent.rs` changes;
+- `apps/daemon/dataplane/src/ports.rs`, and the owner-loop and `link_data_tunnel` changes in
+  `lib.rs`;
+- the `MSG_TYPE_PORTS` arm in `merkur-client` `session.rs`.
+
+## Verdict
+
+**No blocker. The mechanism is sound, and lock ordering is free of deadlock.** Five should-fixes,
+two of them about what a laptop's web pages and local users can now reach:
+
+- **S1.** The router refuses DNS rebinding, but not cross-site requests. Any website can send
+  blind requests to every box listener.
+- **S2.** The router's connections have no bound and no deadline on reading the head
+  (slowloris).
+- **S3.** "Hold until the session ends" claims, for the session's life, every laptop port a box
+  ever listened on, and it grows without bound.
+- **S4.** `PORTS` frames sent on different carriers can arrive out of order, and a stale set then
+  persists.
+- **S5.** The dataplane gives up on the watcher's socket after one failed connect.
+
+## Your five questions
+
+### 1. What a laptop-side page or user gains
+
+**DNS rebinding against the router fails.** A rebound name keeps its own host: the browser
+sends `Host: evil.example`, which is not `<port>.<label>.localhost`, so the router answers 400.
+No website can make the browser send `Host: 5173.box.localhost` except by naming that host,
+which a page *can* do, but then it is cross-origin, so the same-origin policy blocks reading the
+response. Host-only routing is therefore enough against rebinding, though not against
+cross-site requests (S1).
+
+**The raw `localhost:<port>` listeners are rebindable,** as any dev server on the laptop is.
+`evil.example:5173` rebound to 127.0.0.1 reaches the box service byte for byte, with
+`Host: evil.example:5173`. Whether that is refused depends on the service's own Host check: Vite
+6.0.9 and later refuse it; many servers do not.
+
+**The new exposure is the automatic part.** Before this step, a box service on loopback was
+reachable only by processes on the box, or through an explicit `merkur forward`. Now every
+listener the box user opens is reachable:
+- by every local user on the laptop, as `docs/security.md` already notes for forwards;
+- and by the user's browser on every site, through the router (blind requests) and through
+  `localhost:<port>` (rebinding).
+
+Among those listeners are things like an unauthenticated database, a debugger port, a
+no-token Jupyter, or an admin API. Listeners of other uids, such as root's `dockerd`, stay
+filtered out by the watcher. That is good.
+
+### 2. Head reading and slowloris
+
+`read_head` keeps at most 16 KiB plus one 2 KiB read. It rescans the whole head with `windows(4)`
+after each read, which is O(n²) over 16 KiB and harmless. A head past the bound is refused, and a
+close before the blank line ends quietly. Bytes past the head, a body included, are replayed
+through `Headed` before the splice, and the head reaches the box unchanged, including
+`Host: <port>.<label>.localhost`. That is what Vite's default `allowedHosts` accepts. For the
+missing bounds, see S2.
+
+`host()` behaves correctly on each case:
+- it takes the first `Host`, case-insensitively;
+- it requires `:80` or no port;
+- it rejects a trailing dot and a label that contains a dot;
+- it parses the port as a non-zero `u16`.
+
+Pipelining a second request with another `Host` on a routed connection only reaches the first
+one's service. The client gets nothing more than the first route already gave it.
+
+### 3. Lock ordering
+
+`machines_changed` holds `boxes` while it calls `agent.tunnel`, which takes `machines`. Every other
+path takes one lock or the other, never both:
+- `serve`, `route`, `target`, `publish` and the router take only `boxes`;
+- forward, exec and ssh take only `machines`;
+- `Agent::open`, under `machines`, only spawns tasks.
+
+The single order is `boxes → machines`, with nothing in reverse, so it cannot deadlock. No guard
+lives across an `.await`. `publish` takes `boxes` itself and is always called after the guard was
+dropped, which matters because a std `Mutex` is not reentrant.
+
+### 4. Trusting the lines; per-peer frame state
+
+**Trust.**
+- Only the watcher can serve `/run/merkur/ports.sock`, a root-owned directory and a systemd-made
+  socket, 0600 to `dev`. The box user can connect to it but cannot impersonate it.
+- The content is the box user's own listeners in any case. It is mapped to loopback, and the
+  lowest 256 are kept.
+- An overlong line ends the connection, and the reconnect restarts from a fresh snapshot.
+
+**Per-peer state.**
+- `authenticate_tunnel` copies the current frame into a new peer and clears it from a superseded
+  one.
+- `link_data_tunnel` sends it after `TUNNEL_READY` on every interactive link, which covers rebinds
+  and new carriers.
+- Changes go to every peer that has `tunnel_ready`.
+
+All of that is right within one carrier. Across carriers it is not (S4).
+
+### 5. Holding until the session ends
+
+See S3.
+
+## Should-fix
+
+### S1. The router accepts cross-site requests
+
+Any website the user opens can run `fetch("http://5432.dev.localhost/", {method: "POST", body})`,
+or submit a form, against a box service, because browsers resolve `*.localhost` to loopback by
+specification. Labels are guessable, since they are the box's name. The response is unreadable
+(the request is cross-origin), but the side effects happen: CSRF against dev servers, and
+cross-protocol requests against non-HTTP services. Chrome's Local Network Access prompt mitigates
+this only in Chrome and only recently.
+
+**Fix (deterministic, at the router, which reads the head anyway):** refuse a request with
+`Sec-Fetch-Site: cross-site` with a 403. Fall back to checking `Origin` against the Host's site
+when `Sec-Fetch-Site` is absent.
+- *What still passes:* `none` (a typed URL or a bookmark), `same-origin`, and `same-site`. A
+  frontend on `5173.box.localhost` calling `3000.box.localhost` is same-site, because the
+  registrable domain is `box.localhost`.
+- *What is refused:* other websites.
+
+For the raw `localhost:<port>` listeners, which cannot read HTTP, the real decision is scope.
+Make automatic `localhost:<port>` binding opt-in, per box or per port. Or bind automatically only
+what the user names, and leave every box port reachable through the router, which can enforce
+the rule. Either way, `docs/security.md` should state the new exposure. The forwards paragraph
+covers explicit forwards, not this.
+
+### S2. Router connections have no bound and no head deadline
+
+Each accepted connection gets a task, and `read_head` waits indefinitely for the blank line. A
+local process, or a web page opening many connections (each `N.label.localhost` is a separate
+host to the browser's connection limit), can hold an unbounded number of tasks and descriptors in
+the agent. When the agent runs out of descriptors, every forward, exec and box port stops with it.
+
+**Fix:**
+- Bound concurrent head reads with a semaphore (say 64). A connection past the bound waits in the
+  listen backlog, not as a task.
+- Give the head a resource-bound deadline, like the dataplane's `ADMISSION_BOUND` for a segment
+  admission. Without a deadline, 64 slow clients can still hold the router, and a head that
+  arrives in seconds is the norm.
+
+### S3. Holding every bound port until the session ends grows without limit and blocks the user's own servers
+
+`serve` binds `localhost:<port>` the first time a port appears, and closes it only when the box's
+session ends, which in practice means when the agent exits. So:
+
+- **Growth.** Every distinct port the box *ever* listened on stays bound on the laptop. That
+  includes test suites that open random ports, language servers and debuggers on random high
+  ports, and `npm run dev` restarted on new ports. The `PORTS` cap of 256 bounds one moment, not
+  the history. Over a long session the agent accumulates listeners (two descriptors each), up to
+  every port number.
+- **Blocking.** After the box stops listening on, say, 5173, the laptop's 5173 stays held, so the
+  user's own `vite` on the laptop fails with EADDRINUSE until the agent restarts. The agent binds
+  without `SO_REUSEADDR` precisely so as not to steal a wildcard listener's port, which means it
+  also blocks every later local listener.
+
+**Fix (deterministic):** close a port's laptop listeners when a `PORTS` frame no longer names it,
+and reset its connections, as already happens.
+
+The cost is a flap: the port may be taken here before the box listens again, after which the box
+port is reachable only through the router, and `merkur ports` says so. That is the honest
+outcome. Optionally, bind automatically only below the ephemeral range, which is under 32768 on
+Linux and under 49152 on macOS, and leave ephemeral ports to the router. Without `SO_REUSEADDR`, a
+port released while some of its connections are in TIME_WAIT may refuse to bind again for a
+while. Treat that as "taken", as now.
+
+### S4. `PORTS` frames on different carriers can arrive out of order
+
+Each `PORTS` replaces the last on the client. The owner arm sends a new frame on the peer's
+current CTRL carrier, while `link_data_tunnel` sends the stored frame on each interactive link as
+it attaches. Those are separate streams. If frame v2 goes out on carrier A, v3 on carrier B, and
+A's stream is the slower one, the client applies v3 and then v2. The stale set then lasts until
+the box's next listener change, which can be hours away. Until then, a port the box just opened is
+missing, or a closed one is still listed.
+
+`TUNNEL_READY` handles duplicates with "first of each Noise session". `PORTS` needs "latest wins",
+and a whole-set message cannot carry that by its content alone.
+
+**Fix (deterministic):** a `u64` generation in `PORTS`, rising within the dataplane process. The
+client keeps the highest it has applied per Noise session, resets it at the same three points
+where `tunnel_ready_taken` resets, and drops any frame with a generation at or below it. This is
+an ordering counter, like the rebind counter, not a protocol version.
+
+### S5. The dataplane stops following the watcher after one failed connect
+
+`ports::watch` returns for good when `UnixStream::connect` fails ("answers nothing: no ports").
+The daemon unit can start before `merkur-port-watch.socket` is listening, or the socket unit can
+be restarted, and from then on the box reports no ports until the dataplane restarts. Nothing
+says so except a single warning line.
+
+**Fix:** order the dataplane's unit `After=` and `Requires=` (or `Wants=`)
+`merkur-port-watch.socket` in the box image, so the socket always exists first, and state that
+dependency in `processes.md`. In the code, either treat `ENOENT` and `ECONNREFUSED` as "not yet",
+re-armed by a deterministic signal such as an inotify watch on `/run/merkur`, or keep the
+single-attempt behaviour and rely on that ordering. State whichever is chosen. A sleep-and-retry
+loop would be the heuristic to avoid.
+
+## Notes
+
+- **N1. Partial snapshots.** The watcher's snapshot has no end marker, so `reader.buffer().is_empty()`
+  is a delivery boundary, not a snapshot boundary. A snapshot larger than the 8 KiB `BufReader`, or
+  one split across reads, publishes intermediate frames with part of the set. Each is corrected by
+  the next frame, but the agent can reset a connection to a port missing from one. An explicit
+  end-of-snapshot line from the watcher (say `.`) would make the first frame exact.
+- **N2. Label collisions.** A box literally named `dev-a1b2c3` collides with the fallback label of
+  another box named `dev` whose id starts `a1b2c3`. `labels` collects into a `HashMap`, so one
+  silently replaces the other, and the router sends `<port>.dev-a1b2c3.localhost` to whichever
+  came later in the device list. Detect the collision and fall back to the full id for both.
+- **N3. Two boxes on one port.** When two boxes both listen on 3000, `localhost:3000` goes to
+  whichever was told first. That is timing, and `merkur ports` shows the result. State it.
+- **N4. Router responses.** Add `x-content-type-options: nosniff` to the router's 400 and 404,
+  which echo the label taken from the request.
+- **N5. Memory per box.** Each box session has its own `Budgets` of 256 MiB retained plus 256 MiB
+  received. With automatic sessions to every online box, that potential grows with the number of
+  boxes. Consider one budget for the whole agent.
+- **N6. A box session that ends.** When a box session ends while the box stays online (an
+  authoritative close), `machines_changed` reopens it only at the next device-stream change. That
+  is probably acceptable, since such closes are final, but say so.
+
+---
+
+# Re-check after fixes (refreshed step7b.diff)
+
+## Verdict
+
+**Ready to commit.** S1 to S5 and N4 are fixed, or decided, as stated. Three small items remain:
+- R1, a should-fix: routed connections that wait for a box permit have no bound;
+- R2, a note: the navigation exception also lets other sites frame box apps;
+- R3, a note: a narrow window in the macOS rebind.
+
+## S1: fixed
+
+**With `Sec-Fetch-Site`.** `cross-site` gets 403 unless the request is a navigation with `GET` or
+`HEAD`. Browsers send the `Sec-Fetch-*` headers to `http://*.localhost`, because it is a
+potentially trustworthy origin. So:
+- cross-site `fetch`, form POSTs and WebSocket handshakes (`Sec-Fetch-Mode: websocket`) are
+  refused, which also stops other sites from hijacking a dev server's HMR socket;
+- `none`, `same-origin` and `same-site` pass;
+- the site is `box.localhost`, because `localhost` acts as the public suffix, so the box's ports
+  are same-site with each other, and another box is cross-site.
+
+**Without `Sec-Fetch-Site`.** A missing `Origin` passes (curl, scripts). Otherwise only
+`http://<label>.localhost` and its subdomains, optionally with `:80`, pass. I checked that
+`http://x.box.localhost.attacker.example` and `http://box.localhost.evil` are refused.
+
+**The raw ports.** Automatic `localhost:<port>` stays, by your decision, and `docs/security.md`
+now states the exposure accurately. That settles it.
+
+## S2: fixed, with R1
+
+At most 64 connections read their head at once, and past that the oldest still reading is
+aborted. It is registered under the lock before the task can deregister, and a drop guard
+deregisters it on every exit. To keep the router occupied, an attacker must keep opening
+connections faster than a real request's head arrives over loopback, which takes well under a
+millisecond. That is a deterministic bound with no timer, within the repo's policy.
+
+## S3: fixed, with R3
+
+A port no longer named in `PORTS` has its task aborted and awaited, so its listeners close, and a
+port that reappears is bound again.
+
+**Rebinding.** A plain bind comes first. When that is refused, the port is bound with
+`SO_REUSEADDR`:
+- *Linux:* the kernel still refuses a live listener, the wildcard address included, and allows
+  only TIME_WAIT.
+- *macOS:* the reuse bind happens only after connects to `127.0.0.1:p` and `::1:p` are both
+  refused. A local wildcard listener accepts the loopback connect, so its port is never taken.
+
+## S4: fixed
+
+The body is `u64be(generation)` followed by the set. The generation rises per distinct set for the
+dataplane process's life. The client keeps the highest per Noise session and resets it at the same
+three points as `tunnel_ready_taken` (I checked lines 2889, 3199 and 3461). A frame from an older
+Noise session cannot be opened once its keys are gone, so a reset never admits a stale one.
+
+## S5: decided
+
+A single attempt, ordered by the unit's `After=`/`Wants=` on the socket, and documented. That is
+consistent.
+
+## Remaining
+
+- **R1 (should-fix).** After its head is read, a routed connection waits in
+  `held.connections.acquire_owned().await` and is no longer in the reading set. When a box's
+  1024 flow permits are taken, by a page or local process flooding complete heads (each one cheap),
+  routed tasks pile up with their sockets open and no bound. This is the same descriptor exhaustion
+  as S2, one step later. `serve_connections` does not have the problem, because it takes the
+  permit *before* `accept`. Use `try_acquire_owned` here, and answer `503 Service Unavailable`
+  with `nosniff` when no permit is free, which keeps it deterministic.
+- **R2 (note).** The navigation exception also covers iframes. `Sec-Fetch-Mode: navigate` is sent
+  for `Sec-Fetch-Dest: iframe` too, so any site can frame `<port>.<label>.localhost` and attempt
+  clickjacking against box apps that do not send `X-Frame-Options`. To make it like Lax, allow the
+  exception only with `Sec-Fetch-Dest: document`.
+- **R3 (note).** On macOS the probe-then-reuse is check-then-act. A local application that starts
+  listening on the wildcard address between the refused probe and the `SO_REUSEADDR` bind loses
+  its loopback connections to the agent. The window is one connect's round trip and needs that
+  exact start time, so it is acceptable; say so where `bind` explains its rule. The probe also
+  briefly connects to whatever does listen, which is harmless.
+
+## Applied after the last pass (by the author, as specified above)
+- R1: a routed connection takes a flow permit with `try_acquire_owned`; with none free it is answered `503 Service Unavailable` (nosniff), so no connection waits outside the 64-head bound.
+- R2: the read-only cross-site navigation exception needs `Sec-Fetch-Dest: document`; a cross-site iframe navigation is refused. Test covers both.
+- R3: `bind`'s doc names the macOS check-then-act window.
+Docs (processes.md, security.md) state both. TUI tests and rust_lint pass.

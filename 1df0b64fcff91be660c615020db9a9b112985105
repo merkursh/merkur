@@ -1,0 +1,274 @@
+Security-Review-Diff: sha256:b7c20b14db22ac3c3e58192714ef344fcd74ba5ff96483a7434e1fca9febdb20
+
+# Review: native driver wiring for tunnel sessions (step4d3)
+
+Read-only. Read against §13.6, `merkur-tunnel::client`, `merkur-client::session` and the native
+driver loop (`drive_session`, near lines 690–820).
+
+## Verdict
+
+Two should-fixes stand between this and a working agent, and both are in the driver's lifecycle:
+
+- **SF1.** `lost()` on a terminal close leaves the flows orphaned.
+- **SF2.** A TUNNEL_READY can be dropped after the session has spent its "first of this Noise
+  session" flag.
+
+The rest is sound. Releases are merged and split correctly, a lost release converges, flow
+segments never reach the session, and supersession is final.
+
+## The four questions
+
+### Can `ready` pair a TUNNEL_READY with the wrong carrier?
+
+Pairing with the interactive lane current at output time, rather than the lane the frame arrived
+on, is fine. The `FlowHandle` is fixed at emission (step4d2b), and any live carrier of that
+session is a valid route.
+
+- **Handle already dead:** if the session moved to a new authentication meanwhile, the handle is
+  dead and `Flows::ready` refuses it. The new authentication brings its own READY, so nothing is
+  lost.
+- **Current lane not connected:** this case does lose the READY (SF2).
+
+### Can `follow` route flows onto a lane of a stale session?
+
+No. `interactive_lane()` always names the current session's lanes. `follow` can move a route
+whose keys are old onto a new session's lane, between `publish` and that session's READY. That is
+harmless: `publish` drops the old `NoiseTransport`, so `sealer()` fails and the flows wait for the
+next route. `ready` then pairs the new keys with the lane. `follow` updates `self.lane` only once
+the carrier is in `carriers`, so it retries on a later iteration.
+
+### Is `lost()` on any Closed right?
+
+No (SF1).
+
+### Can a release be lost?
+
+Not permanently.
+
+- **Merging and splitting:** the channel is drained into the `owed` `BTreeSet`, which removes
+  duplicates. `release()` seals at most 1024 ids per `FlowSet` and removes ids only after
+  `release_flows` returns true. Ids stay owed while the session cannot send (not established, no
+  primary, lane blocked).
+- **Sealed but not delivered:** a release that was sealed but never arrived (its carrier closed,
+  or the daemon had retired the keys) comes back in the next TUNNEL_READY's held set, and the
+  client releases it again.
+- **Driver exit:** what is owed when the driver exits converges the same way at the next
+  authentication.
+
+The earlier driver duties are met as follows:
+- Merging and splitting at 1024 is done.
+- The unbounded channel is drained into a deduplicated set.
+- The old transport is retired before the successor's READY by construction: the session's
+  `publish` drops it before the new lanes deliver.
+- Supersession is final: `superseded()` runs, then the driver breaks.
+
+## Should-fix
+
+### SF1. A terminal close orphans the flows: `lost()` expects a next session that this driver never brings
+
+`Status::Closed` is terminal for a `Session`: `Phase::Closed`, after which `handle()` returns at
+once. The driver breaks out of its loop right after publishing it. `run_tunnel` consumed the
+`Tunnel`, which holds the only `releases` receiver, so nothing can drive that `Flows` again.
+After `lost()`, therefore:
+
+- **Waiting opens and new opens wait forever.** `route` is `None` and no `ready` will come.
+- **Running flows hang on a dead route.** Their local sockets stay open, and their tasks stay
+  alive.
+- **Releases from then on go nowhere.** The receiver is dropped with the driver.
+
+These reasons are all terminal for the driver: `IssuanceFailed`, `DaemonUnlinked`, `Auth`,
+`AuthRejected`, `EdgeLost`, `InputOverflow`.
+
+**Fix: choose one of these, and say which in the `run_tunnel` doc.**
+1. `run_tunnel` returns the `Tunnel` (with its unsent `owed`) when it ends, so the host runs the
+   next session with the same `Flows`. Then `lost()` is the right call, and §13.6's
+   reconciliation is what carries the flows across a new genesis. This keeps §13.6's intent that
+   flows outlive one authentication.
+2. Terminal closes end the flows: a `Flows::closed()` that drops every running flow, refuses
+   waiting and later opens, and reports a reset. `superseded()` already does this, apart from the
+   verdict.
+
+### SF2. A TUNNEL_READY is dropped when the current interactive lane is not in `carriers`, and the session has already spent its flag
+
+`Carried::ready` returns when `session.interactive_lane()` has no entry in `carriers`. The
+session set `tunnel_ready_taken` when it emitted the action, so a later copy is never taken. The
+flows then do not reconcile until the next authentication, and opens wait for that whole time.
+
+**When it happens.** Host actions are handled only once the host output has room
+(`blocked_bytes`, `try_reserve`). A TUNNEL_READY can therefore wait in the session's queue while
+the session goes on processing events. If the interactive lane closed and a new dial began in the
+meantime, `lanes.interactive` names a connection that is not connected yet. Even without
+back-pressure, the lane that delivered the copy can close in the same iteration.
+
+**A second problem.** The flows' reconciliation depends on the host draining its output. A host
+that consumes outputs slowly stalls every flow.
+
+**Fix:**
+- Keep the pair until a carrier exists: `pending: Option<(TunnelReady, FlowHandle)>` in
+  `Carried`. `follow()` applies it once `interactive_lane()` is in `carriers`, provided the handle
+  is still `is_live()`; otherwise it drops it, because the new authentication brings its own.
+- Handle `TunnelReady` and the tunnel side of `Closed` when the action is taken, not behind the
+  output lease. The driver is their real consumer, so the host need not receive `TunnelReady` at
+  all.
+
+## Notes
+
+- **N1. Flows never use the direct path.** The route follows the edge interactive lane only, and
+  the daemon follows the client's carrier, so tunnel traffic stays on the relay even when a
+  direct path is up. Meanwhile `release_flows` uses `primary_conn()`. Merkur aims at hop-free
+  transport, so route flows on the session's primary carrier when it is direct. That needs
+  `read_stream` to accept a flow segment on a direct connection, which has no edge source prefix
+  (§13.2). This can be a follow-up step, but record it.
+- **N2. `owed` grows with each distinct unknown id a hostile daemon names.** That costs one
+  segment per id, so it is bounded by the daemon's own effort, and only while releases cannot
+  leave. It is acceptable, but cap or document it.
+- **N3.** `Carrier for Connection::same` by QUIC `stable_id` is correct within one endpoint.
+  `TcpLocal::close` works as named: a clean close sends FIN, because dropping the halves follows
+  the pump's `shutdown` on END, and an unclean close sends RST through zero linger.
+- **N4.** The driver has no tests. `tunnel.e2e.ts` should cover a carrier loss between READY and
+  its handling (SF2), a terminal close with flows open (SF1), and releases beyond 1024 ids.
+
+---
+
+# Re-check after fixes (refreshed step4d3.diff)
+
+## Verdict
+
+**Ready to commit.** SF1 and SF2 are fixed. The two cases you asked about lose nothing.
+
+## SF1: fixed
+
+`run_tunnel` returns the `Tunnel`, with `flows`, the `releases` receiver and the `owed` set, so
+releases still in the channel or still owed survive into the next session of the same delegation.
+`Carried::end` calls `superseded()` when `close_reason()` is `Superseded`, and `lost()` otherwise.
+`lost()` is now correct, because a next session can take the same `Flows`.
+
+`close_reason` is set in `fail()`, which is the only path to `Phase::Closed`. A driver exit while
+the session was not closed (the host dropped its output, or the commands reached EOF) gives `None`,
+so `lost()` runs, which is right. The `Session` drops with the driver, so its keys are retired.
+
+After `lost()`, running flows keep routes whose `Connection` clones are already closed:
+`Carrier::drop` calls `connection.close`. They hold no QUIC connection open, and the next session's
+READY re-routes them, or recycles them or resets them locally.
+
+## SF2: fixed
+
+`TunnelReady` no longer passes through the host output. The session keeps the first READY of each
+Noise session in a slot. `Carried::step` runs on every loop iteration after the output loop,
+whatever the output credit, takes the slot into `pending`, and applies it only once the current
+interactive lane's carrier is held.
+
+### Case 1: a slot or `pending` overwritten by a newer READY before a carrier exists
+
+Keeping only the latest is correct:
+- A newer READY exists only after a transport takeover, the flag's reset points.
+- The takeover drops the older `NoiseTransport`, so the older handle is already `!is_live()`, and
+  `Flows::ready` would refuse it anyway.
+- When the slot holds an older READY whose keys died with no newer READY yet, `step` drops it on
+  the liveness check, and the newer authentication brings its own.
+
+Nothing that could still be applied is discarded.
+
+### Case 2: `break 'driver` paths that skip `step`
+
+Every break leads to `end()`, which calls `lost()` or `superseded()`, so the flows go back to
+waiting for the next session's READY. Nothing is missed:
+- **A READY left in the slot.** It belongs to the session that is ending, whose keys drop with it.
+  Applying it would only have routed flows onto keys about to die.
+- **Unsealed releases.** They stay in `Tunnel.owed` or in the channel, and the next session seals
+  them. Duplicates of what that session's READY names are removed by the set.
+- **The close iteration.** When the session closes while its `Closed` status waits for output
+  credit, the loop keeps turning. `step` then finds the slot's handle dead (`Phase::Closed`
+  dropped the transport), and `release_flows` returns false outside `Established`, so nothing is
+  sealed on a dead session.
+
+## Other changes
+
+- **N2.** `owed` is capped at 2 × 1024. A legitimate id dropped past the cap is still held by the
+  daemon and named again in the next READY, so it is released one authentication later. Only
+  made-up ids from a hostile daemon can fill the set.
+- **Flow segments.** Intake still happens in the select arm and never reaches the session. A daemon
+  segment that arrives before `step` applied the READY finds the old or no route, so its opener
+  fails and it is stopped. The daemon re-segments, and it only follows the client's segments,
+  which start after `ready()`.
+
+## Still open (not blocking)
+
+- **N1:** flows on the direct path (deferred follow-up).
+- **N4:** driver coverage in `tunnel.e2e.ts`. Cover:
+  - a lane change between a READY and the carrier being held;
+  - a terminal close with flows open, then reuse of the returned `Tunnel` on a new session;
+  - more than 1024 owed releases.
+
+---
+
+# Re-check: flows end with the session (refreshed step4d3.diff)
+
+## Verdict
+
+**Confirmed; ready to commit.** Neither SF1 nor SF2 reopens.
+
+- **SF1 is now resolved by the other option** I listed: a terminal close ends the flows. After
+  the loop, `flows.end()` drops every running flow's route, so those flows abort with an RST, and
+  they report `Reset(Aborted)`. It refuses waiting and later opens, and it refuses any later
+  `ready`. Nothing is orphaned: no hanging opens, and no live sockets or tasks left behind.
+- **SF2 is unchanged.** `step` still takes the slot regardless of output credit, holds it until a
+  carrier exists, and drops it once its keys are dead. Moving `owed` back into `Carried` changes
+  nothing while the driver runs.
+
+## The premises, checked against `session.rs`
+
+The `fail()` call sites are the following.
+
+**Authoritative closes:**
+- `Auth(_)` on the daemon's handshake;
+- `AuthRejected`;
+- `DaemonUnlinked`;
+- `IssuanceFailed`, only for an `Issued` response whose shape or daemon id is wrong (a failed
+  request is `Event::IssuanceFailed`, which retries);
+- `Superseded`.
+
+**Not authoritative:**
+- `InputOverflow` cannot fire without input.
+- `EdgeLost` is mapped but never constructed.
+
+So a network failure never closes a tunnel session, and §13.6's new sentence holds for every close
+the session can reach.
+
+**One exception to "authoritative".** The site near line 969 closes with
+`Auth(InvalidRequest)` when the delegate signer returns no signature. That is local, and it can be
+transient (a key store that is locked or refuses a prompt). Terminal sessions close the same way,
+so this is consistent, but for a tunnel it now ends every flow. Decide whether a signer refusal
+should retry, or keep it as is and record it (N5).
+
+## Host-initiated exit (commands at EOF, or output closed)
+
+Ending the flows is right. The host dropping its command sender or its output receiver is the
+host giving up the session. The `Session` drops with the driver, so its keys retire, and no later
+session takes these flows (the successor starts with none).
+
+**One improvement here (N6).** On a host-initiated exit the session is still live, but the driver
+exits without releasing anything. The daemon then holds the delegation's flows, with their
+connections to the target still open, until the next tunnel authentication of that delegation,
+whose READY lets the fresh `Flows` release them. If the agent never comes back, that can be
+indefinitely; it is bounded at 1024 flows, so it is not a leak without limit. Releasing first
+lets the daemon close them at once:
+1. When the loop is about to break on commands EOF or output closed, while the session is still
+   established, call `flows.end()`.
+2. Release every id that was running: collect the ids, push them through
+   `release_flows` in sets, and flush once.
+3. Break.
+
+A daemon-side counterpart belongs in the dataplane's review, not here: drop a delegation's held
+flows when that delegation is revoked or unlinked, because no successor will ever release them.
+
+## Notes
+
+- **N5.** A signer refusal is a terminal close (above): decide whether it should retry.
+- **N6.** Release on host-initiated exit (above).
+- **N7.** The §13.6 sentence names "superseded or closed". A client that stops its own session
+  (host exit) ends its flows too. Say "superseded, closed, or stopped by its host", so that the
+  rule covers N6's case.
+- **N1** (flows on the direct path) and **N4** (`tunnel.e2e.ts` coverage) are carried over.
+  For N4, replace the case "terminal close, then reuse the returned `Tunnel`" with "terminal close
+  with flows open: every open resolves `Reset(Aborted)` and every local socket gets an RST".

@@ -1,0 +1,233 @@
+Security-Review-Diff: sha256:adafaaa4186abcd3a652626f39244225ec89b0b99a1797cd568c51820782b625
+
+# Security review: account authentication changes
+
+Reviewed by two independent read-only reviewers (first pass, then a re-check of the revised diff). The staged diff is the revised one.
+
+## Resolution
+- First-pass F1 (existence oracle from the keyd bound change): the keyd change was withdrawn; keyd is unchanged.
+- F2 (reconcile races a later commit): stated as a residual in reconcileRecord; closing it needs a compare-and-set in keyd.
+- F3 (a client disconnect skipped the reconcile): the three operations run uninterruptibly; confirmed fixed on re-check.
+- Re-check N1 (a stuck keyd now holds a disconnected request): accepted residual; keyd calls have no deadline today, which already holds connected requests. Follow-up: per-call deadlines that close the keyd socket.
+- N2: comment corrected. F5 nit: fixed.
+
+---
+
+VERDICT: findings
+
+## F1. AUTH-1 adds an account-existence oracle at the table bound (Medium, introduced by the diff)
+
+- Where: `apps/keyd/src/budget.rs:108` (`} else if !registered && self.accounts.len() >= MAX_TRACKED_ACCOUNTS`), fed by `apps/keyd/src/ops.rs:236` (`auth_start`) and `apps/keyd/src/ops.rs:521` (`registration_response`).
+- Scenario: an attacker fills the table with 2^20 made-up names. Each name needs one unrefunded `/api/auth/start`, and that attempt stays live for `DAY_MS`. At `AUTH_IP_LIMIT = 60`/min/IP this takes about 13 source addresses for one day. Once the table is full, the attacker probes any username with `/api/auth/start`:
+  - A name keyd holds no record for gets `Admission::Exhausted { retry_after_ms: MINUTE_MS }`. The route answers 429 `attempts_exhausted` with `Retry-After: 60` (`auth-routes.ts:617-620`).
+  - A registered name is admitted and gets a normal 200 login/registration start.
+
+  That is a clean registered-or-not answer for every name. The probe spends one attempt on a real account and none on a made-up name.
+- Before the diff, the answer at the bound depended on whether the name already had a live budget entry, not on whether it was registered. So the bound was a lockout DoS but not an existence oracle. `auth_start`'s own contract ("the browser learns nothing about whether the account exists before it proves a password … every start costs the same") and AUTH-3's purpose both treat existence as secret. The diff fixes the DoS by opening this oracle.
+- Fix direction: an unregistered name at the bound has to get the same answer as a registered one. For example, admit it without tracking, running both OPAQUE halves under the decoy identifier, so it costs nothing and reveals nothing. At the bound that costs sign-ups, not existence. Alternatively, make the refusal indistinguishable from a successful start. A design that keeps registered and unregistered names on different admission rules while the table is full cannot hide existence.
+
+## F2. AUTH-2 reconcile is read-then-write with no compare, so a reconcile racing a successful write can still install a stale record (Low; makes "racing writes" in the stated property false)
+
+- Where: `apps/server/src/services/auth-service.ts:533-548` (`reconcileRecord`), called at `:792`, `:962`, `:1136`.
+- Scenario: two password resets for one account (two reset mails, or a reset racing a change):
+  1. Op A: keyd install R_A, then A's DB transaction fails for an infrastructure reason.
+  2. A's reconcile reads the row. It still holds R1, because op B has not committed yet.
+  3. Op B: keyd `reset` installs R_B, then B's DB commit of R_B succeeds.
+  4. A's reconcile `keys.reset(R1)` lands.
+
+  keyd now holds R1 and the database holds R_B. Every sign-in sends R_B, and `registered_record` refuses it on the digest mismatch. Nobody can sign in, including the user who just reset.
+- On a username-identity server `startPasswordReset` returns `resetUnavailable`, so only an operator can recover the account. There is no auth bypass: keyd always checks the record the server sends against its own digest, so the stale R1 password is never accepted either.
+- The lost-reply case the comment cites is covered only when the commit has already landed by the time of the reconcile read. A commit still in flight on sqld when the client sees the error is read as the pre-commit row. In finish-registration that row is "no row", so keyd forgets a name whose row then commits. That account exists in the DB with no keyd record. keyd `reset` refuses unregistered names and registration refuses an existing username, so the account is permanently unusable. This is narrower than the old unconditional `forgetRecord`, but it is not closed.
+- Fix direction: make the reconcile a compare-and-set in keyd: "set to R_db only if current == digest(record this operation installed)". If keyd's current record is no longer the one this operation installed, a later operation owns the outcome and will reconcile itself. A plain `Reset` cannot express that.
+
+## F3. Interruption bypasses the reconcile entirely (Medium on username-identity servers, Low otherwise; already true before the diff, but inside AUTH-2's stated scope)
+
+- Where: `auth-service.ts:792`, `:962`, `:1136` use `Effect.tapError`. In Effect 4, `tapError` is `tapCauseFilter(self, findError, …)` (`node_modules/effect/src/internal/effect.ts:2885`), so it runs only on `Fail` causes. Route effects run with `signal: request.signal` (`effect-route.ts:182,243`), so a client disconnect interrupts the fiber.
+- Scenario, change-password:
+  1. keyd `passwordChangeFinish` has installed R2.
+  2. The browser drops the request while the transaction runs. Typical case: an iPhone PWA backgrounded or closed mid-submit.
+  3. `withTransactionResource` rolls back and re-fails with the interrupt cause. `tapError` does not fire.
+
+  keyd holds R2 and the DB holds R1, so both the old and new password fail. On a username-identity server there is no reset path to recover.
+- Same for finish-registration: the name stays registered in keyd with no row. `register` then refuses it forever, and reset is impossible without a row, so the name is burned. Same for finish-password-reset.
+- A disconnect after a genuine DB failure also interrupts the reconcile itself partway through.
+- Fix direction: run the keyd write, the transaction and the reconcile as one uninterruptible region, or attach the reconcile with `Effect.onError`/`onExit` on the full cause and run it uninterruptibly.
+
+## F4. The bound's O(N) sweep still lets a name spray degrade registered sign-ins (Low, not introduced)
+
+- Where: `apps/keyd/src/budget.rs:109-112`.
+- With the table full, every request for an unregistered name runs `accounts.retain` over about 2^20 entries while holding the budget mutex. Every `spend` and `refund` serializes on that mutex, registered accounts' included. The diff skips the sweep for registered names but not for the spray.
+- So "a spray of made-up names cannot keep a real account from signing in" holds for admission but not for latency. Enough sources can saturate keyd's budget lock.
+- Fix direction: amortize the sweep (sweep at most once per minute, or keep an expiry index).
+
+## F5. Nit: dead ternary in the AUTH-3 test
+
+- Where: `apps/server/src/services/auth-service-account.test.ts:56`, `refusal(actor.userId === '' ? '' : 'user@example.com')`.
+- `actor.userId` is never empty, so this is just `'user@example.com'` (the fixture's `USERNAME`, which `registerAccount` registers). The `'existing-name'` argument is a delegation id, not a username. The test is still correct, since the fixture is username-identity and the existing name really exists. The ternary only obscures it.
+
+## No findings in
+
+- AUTH-3 (`auth-service.ts:722-737`):
+  - Validation now runs for both the existing and the fresh name, so malformed material gets 400 `invalid_request` either way.
+  - `validateRegistrationMaterial` is pure: no store writes, no keyd calls. Running it for flows that are not allowed to register adds no side effect, and the run costs the same on both paths.
+  - Valid self-made material still answers 401 for an existing name and creates the account for a free one. That is inherent to open sign-up and is acknowledged in the comment.
+  - Email mode is unaffected: an existing address's code MAC is random, so it never reaches this step.
+- AUTH-4 (`daemon-request-auth.ts:33-36,120-137`):
+  - The per-source charge now precedes the body read. The `Content-Length` pre-check refuses a declared oversize body unread.
+  - A null header gives `Number(null)=0` and a malformed or list value gives `NaN`; both fall through to the streaming bound. An understated length is still caught by the streaming bound.
+  - Oversized and failed reads now count against the source, as intended. A verified proof still refunds.
+  - Charging first also bounds slow-body reads per source, which it did not before.
+
+## What I checked
+
+- keyd: `Budget::spend`/`refund`/`open`; `Service::spend`, `auth_start`, `registered_record`, `password_change_start` (`true` is correct there, since `registered_record` returned `Some`), `password_change_finish`/`take_login`, `registration_response` (only reached via `startPasswordReset` after a proven mailbox), `register`/`reset` (reset refuses unregistered), `forget`; `Registry::install`/`forget`.
+- Whether a compromised server can use `registered=true` to escape the per-account limit: it cannot. The flag only gates the table bound, the registered state is keyd's own registry, and per-account exhaustion still applies.
+- Server: `startAuth`, `finishRegistration`, `changePassword`, `startPasswordReset`/`finishPasswordReset`, `forgetRecord`/`reconcileRecord`, `withDatabaseTransaction`/`withTransactionResource` commit-failure path, route error mapping and per-IP/per-name limits, and the semantics of Effect 4 `tapError`.
+- AUTH-2 races traced:
+  - Two resets, and reset versus change, losing at the DB fingerprint check: correctly fixed by re-reading the row.
+  - Reconcile read before another operation's commit: F2.
+  - Two registrations for one name: keyd `register` refuses the second before any reconcile, so it is safe.
+  - Account purge racing a reconcile: forget is correct.
+- Tests run: none. I statically checked the new tests against the fixture (username identity, `USERNAME = 'user@example.com'`).
+
+---
+
+VERDICT: findings
+
+F1 and F3 are resolved. The new `Effect.uninterruptible` regions add one Low regression: a stuck
+keyd can now pin a request indefinitely (N1). The reconcile doc also understates its residual
+window (N2, nit). N3 and the F5 nit are pre-existing and not introduced.
+
+## N1. Low, introduced: with no keyd deadline, an uninterruptible operation can hang forever
+
+- Where:
+  - `apps/server/src/services/auth-service.ts:797`, `:967` and `:1165` wrap the whole operation
+    in `Effect.uninterruptible`, including the keyd calls at `:743`, `:897`, `:1122` and the
+    reconcile's `keys.reset`/`keys.forget` (`:511-558`).
+  - `apps/server/src/services/key-service.ts:191-199` (`request`) and `:431-525`
+    (`createKeydConnection`) have no deadline. `connection.call` settles only when keyd answers
+    or its socket closes or errors.
+- Scenario: keyd is alive with its socket open, but it is wedged and does not answer, or it stops
+  reading so `drain` never fires.
+  - Before the diff: a client disconnect, or Bun's default idle timeout (`app.listen` sets none),
+    aborted `request.signal`. `runRouteEffect` then interrupted the fiber, `Effect.tryPromise`
+    abandoned the keyd promise, and the handler returned.
+  - Now: the interrupt is only recorded. The fiber and the Elysia handler stay pending until keyd
+    answers or the socket closes. I reproduced this with Effect 4.1.4: an aborted `runPromiseExit`
+    over `fnUntraced(..., Effect.uninterruptible)` on a never-settling `tryPromise` had not
+    settled after 500 ms.
+  - Restarting keyd releases them, because the socket close fails every pending call
+    (`key-service.ts:484-488`).
+  - Restarting the server does not. Shutdown awaits `server.stop()`, a graceful drain of in-flight
+    requests (`apps/server/src/index.ts:184`). The keyd socket is closed only by
+    `serverRuntime.dispose()`, which runs after that drain (`index.ts:222-223`). So a pinned
+    request can hold shutdown until the orchestrator kills the process.
+- Bounded: this needs keyd to malfunction, and the routes are per-IP rate limited. A caller
+  cannot wedge keyd on purpose; F4's sweep contention slows keyd but does not stall it.
+- The other calls inside the regions do not hang:
+  - Redis keeps its 5 s deadline (`redis-service.ts:663`, `timeoutOrElse`).
+  - Mail keeps its 10 s timeout (`mail-sender.ts:92`).
+  - Effect 4's `raceAllFirst` forks its racers with `forkUnsafe(parent, effect, true, true,
+    false)`, so they are interruptible even inside an uninterruptible parent
+    (`node_modules/effect/src/internal/effect.ts:1743-1774`, `:5614-5623`). My probe confirmed
+    it: `Effect.timeout('100 millis')` inside the region fired on time and aborted the inner
+    promise's signal.
+  - `wakeNotifications` is a dropping-queue offer, so it never blocks.
+  - The database adds no new kind of hang. The transaction was already unabortable:
+    `tryDatabaseTransactionPromise` waits for the native work on interrupt, and
+    `withTransactionResource` masks begin, commit and rollback (`db/transaction.ts:42-62, 94`).
+    The plain `findUserById` reads are newly unabortable, but a stuck database already stalled
+    the transaction.
+- Fix direction: give each keyd request a deadline in the client. On expiry the client has to
+  end the socket and fail everything in flight; it cannot drop the one request, because
+  responses are paired FIFO. Then treat a keyd install whose outcome is unknown as needing the
+  reconcile too (N3).
+
+## N2. Nit: the reconcile doc states a narrower residual window than the real one
+
+- Where: `auth-service.ts:529-530`: "A write that commits between this read and keyd's update is
+  not covered".
+- The real uncovered cases are wider:
+  - Another operation's commit can land *after* keyd's update and still leave the two out of
+    step. A reads R1. B's keyd install puts R_B. A's `keys.reset(R1)` lands. Then B commits R_B.
+    keyd holds R1 and the DB holds R_B.
+  - This operation's own commit can still be in flight on sqld when the read sees no row (F2's
+    lost-reply case). keyd forgets the name, then the row commits.
+- Suggested wording: "a write committed after this read, by another operation or by this one's
+  own commit still in flight, is not covered."
+
+## N3. Low, pre-existing and not introduced: a keyd install whose reply is lost is never reconciled
+
+- Where: the reconcile is attached only to the database transaction (`auth-service.ts:794`,
+  `:964`, `:1138`).
+- Scenario: `keys.register`, `passwordChangeFinish` or `reset` is applied by keyd, then the
+  socket closes before the reply arrives. `key-service.ts:484-488` fails every request in flight
+  as `unreachable`. The operation fails before the transaction, so nothing reconciles. keyd now
+  holds the new record or the name, and the DB does not. These are the same lockouts F3
+  described, reached through keyd instead of the DB.
+- This matters more once N1's deadline exists, since a deadline produces exactly this outcome.
+
+## F5. Nit, unchanged
+
+- Where: `apps/server/src/services/auth-service-account.test.ts:56`, the dead
+  `actor.userId === '' ? '' : 'user@example.com'` ternary.
+
+## Earlier findings
+
+- **F1: resolved.** `git diff --stat -- apps/keyd` is empty. The working tree matches
+  `auth2.diff` byte for byte, apart from `index` lines. The server diff has no leftover of AUTH-1:
+  no protocol field, no `registered` argument. The table-bound lockout DoS is back in its pre-diff
+  form, which is pre-existing and not an oracle.
+- **F3: resolved.**
+  - The keyd write, the transaction and `reconcileRecord` now run in one uninterruptible region.
+    Probes against Effect 4.1.4:
+    - An abort arriving mid-region still runs the inner `tapError`. The outer exit is
+      `Fail + Interrupt`, and the route's `onInterrupt` fires afterwards.
+    - `withTransactionResource`'s `restore(use)` restores the outer, uninterruptible status, so
+      `use` cannot be interrupted either.
+  - Every transaction failure is a `Fail`: `tryDatabaseTransactionPromise` maps synchronous
+    throws and rejections through `catch`. So `tapError` covers it.
+  - The reconcile's own keyd and DB steps run inside the region, which closes F3's "disconnect
+    interrupts the reconcile" sub-case.
+- **F2:** it is now documented rather than claimed, but the stated window is too narrow (N2).
+
+## Status codes and interrupt semantics
+
+- For a connected client, nothing changes. The service fails with the same errors, and
+  `routeOptions.mapError` maps them as before.
+- After a disconnect, the client is gone, so the response does not matter. The operation now
+  completes, and the fiber exits interrupted when the region ends, discarding the result. Effects
+  outside the region are skipped:
+  - after `changePassword`: the refund and the eager `flushUserDelegationRevocations`
+    (`auth-routes.ts:586-588`);
+  - after `finishRegistration`: the `admitted` refund (`auth-routes.ts:394`).
+
+  The same skip already happened when a disconnect landed during the already-masked transaction.
+  It now happens for a disconnect at any point. The outbox `wakeNotifications` inside the region
+  still runs (`auth-service.ts:965`).
+- Observability nit: a committed registration or password change whose client left is recorded
+  with `merkur.outcome: cancelled`.
+- Nothing in the auth tests interrupts these operations.
+
+## What I checked
+
+- The working tree against `auth2.diff`, and the `auth.diff` file list against `auth2.diff`.
+- The current source of `finishRegistration`, `changePassword`, `finishPasswordReset`,
+  `reconcileRecord` and `forgetRecord`, plus their routes (`auth-routes.ts:321-403, 568-595`) and
+  `runRouteEffect` (`effect-route.ts:125-184`).
+- Deadlines:
+  - the keyd client: none;
+  - Redis: 5 s operation and 6 s connect deadlines;
+  - mail: 10 s;
+  - the libSQL transaction: masked by design;
+  - the notification outbox: non-blocking.
+- Shutdown order in `index.ts`.
+- Effect 4.1.4 source: `fnUntraced` pipeables, `uninterruptible`, `timeout` → `timeoutOption` →
+  `raceFirst` → `raceAllFirst`, and `forkUnsafe`. The probe script is in
+  `scratchpad/effect-probe/probe.ts`.
+- AUTH-3 and AUTH-4 are unchanged from the first review. Still no findings there.
+- Runs:
+  - `tsc --noEmit -p apps/server/tsconfig.json`: clean.
+  - `bun test apps/server/src/http/daemon-request-auth.test.ts`: 22 pass.
+  - `auth-service-account.test.ts` was not run. Its fixture needs a keyd binary (Bazel), and it
+    failed at setup with `keys.stop` undefined.

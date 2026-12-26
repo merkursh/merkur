@@ -1,0 +1,77 @@
+Security-Review-Diff: sha256:29a1acda5d642641690f471168cc2b9821f45c055646c85c7ecd9a2b02efc021
+
+# Box link host-nonce fix: security review
+
+## Scope
+
+**merkur, staged** (`box-link-fix.diff`):
+
+- `packages/merkur-e2e/src/box_link.rs`
+- `packages/e2e-wasm/src/lib.rs` (`sealLinkCode`)
+- `packages/e2e-wasm/conformance.test.ts`
+- `packages/shared/src/api-schema.ts` (`BoxCreatedResponse.sealedLinkCode`)
+- `apps/server/src/services/box-host-service.ts` (`SEALED_LINK_CODE`) and its tests
+- `apps/server/src/http/routes/device-routes.test.ts`
+- `apps/web/src/auth/box-link.test.ts`
+- `docs/security.md`
+
+**merkur-box, unstaged** (`box-link-fix-boxd.diff`): `boxd/src/box-link.ts` (`linkSealer.seal`).
+
+I also searched both repos for every caller and every hard-coded length. In merkur that covered `sealLinkCode`, `seal_link_code`, `sealedLinkCode`, `BoxLinkRequest` and the old `23,363` bound. Relevant hits include `apps/web/src/auth/box-link.ts`, `createAppController.ts` and `box-placement.test.ts`. In merkur-box it covered `boxd/src/routes.ts`, `routes.test.ts` and `docs/boxd.md`.
+
+What I ran:
+
+| Command | Result |
+| --- | --- |
+| `cargo test -p merkur-e2e box_link` | 10/10 pass |
+| `bun test packages/e2e-wasm/conformance.test.ts` | 29/29 pass; the WASM package was built after the staged sources |
+| `bun test boxd/src/routes.test.ts` in merkur-box, against that package | 4/4 pass, including the linked-box create, which a browser `BoxLinkRequest` opens |
+
+## Findings
+
+No Critical, High, Medium or Low findings.
+
+### Verified
+
+- **The replay is closed.** `seal_link_code` takes 32 host bytes and puts them into the HKDF info (`names || SHA-512(C) || host_nonce`) and into the AD (`domain || names || host_nonce`). Every part has a fixed length or a length prefix, so neither parses ambiguously. When the server re-asks with the same request, which the coordinator's delete-and-recreate scenario allows, each seal now gets its own key. ChaCha20 nonce 0 is used once per key, so the XOR of two codes and the Poly1305 key no longer leak. The new Rust and WASM tests show this directly.
+- **boxd draws fresh randomness.** It calls `crypto.getRandomValues(new Uint8Array(32))` for every seal, which is Bun's CSPRNG, never a constant or a derived value. The WASM wrapper refuses any length but 32 and wipes the argument.
+- **`open` fails closed on any short or garbage answer.**
+
+  | Answer length | Result |
+  | --- | --- |
+  | under 32 bytes (`split_first_chunk` fails) | `Unauthentic` |
+  | 32 to 47 bytes (shorter than the tag) | `Unauthentic` |
+  | exactly 48 bytes (empty code) | `CodeLength` |
+  | over 304 bytes (code over 256) | `CodeLength` |
+  | anything else | key derived, AEAD checked; a failure gives `Unauthentic` |
+
+  A swapped nonce or tampered body gives `Unauthentic` (tests `an_answer_with_its_host_nonce_swapped_does_not_open` and the tampered case). The bounds are checked before the key is derived. On the WASM side the request is consumed on every path, as before.
+- **Zeroization is preserved.**
+  - `BoxLinkRequest` now holds the shared secret in `Zeroizing`, wiped on drop, instead of the derived key, and the `SessionServerEncapsulation` copy is wiped when it drops.
+  - The key derived in `open` is `Zeroizing`. The code is decrypted into a `Zeroizing` buffer of the sealed length and then truncated, so ring's native path no longer leaves an unwiped copy.
+  - The host's `decapsulate` is unchanged. The host nonce is public and needs no wiping.
+  - `Hkdf::new` in `derive_key` still leaves a PRK in a non-zeroizing HMAC core, unlike `connector_channel`, which now uses `from_prk`. This is pre-existing (Info).
+- **No other key in `box_link` is reused.** A seal derives one key per call and encrypts once at nonce 0. The browser derives one key per `open` and only decrypts, and `open` consumes the request, so it runs at most once. The certificate path is ML-DSA with fresh hedging randomness, with no symmetric key. The host's KEM key is shared with `connector_channel`, but the salts differ (`merkur-box-link\0` and `merkur-connector-channel\0`), so neither protocol's keys or messages carry over to the other.
+- **Every length bound is updated.**
+  - The server regex and the shared schema both moved from `{23,363}` to `{66,406}`. The nonce, 1 to 256 code bytes and the tag make 49 to 304 bytes, which is 66 to 406 base64url characters, so the bounds are correct.
+  - Every test fixture that now goes through the regex or schema was updated.
+  - The web client validates through `BoxCreatedResponse`, then calls `request.open` on the decoded bytes. Nothing in it hard-codes a length.
+  - boxd only base64url-encodes what the binding returns, and its route test passes against the new package.
+  - `docs/security.md` describes the change, and `docs/boxd.md` (merkur-box) contains no lengths that went stale.
+
+### Info
+
+1. `apps/server/src/services/box-placement.test.ts:43` still mocks `sealedLinkCode: 'S'.repeat(40)`, which is below the new 66-character minimum. That path never checks the value, so the test passes, but the fixture should be brought in line with the others.
+2. **Version skew fails closed.** boxd imports the WASM from the sibling `merkur` checkout. A boxd running the old package would ignore the fifth argument and return an answer with no nonce. A browser on the new code would read its first 32 bytes as the nonce and refuse it as `Unauthentic`. The reverse skew is refused the same way. Deploy boxd and the web/server release together, as the single-version rule already requires.
+3. The regex accepts base64url lengths no byte string can produce (length mod 4 = 1). The browser's decode refuses those, as before. This is harmless.
+4. Within one request, the server can still hand the browser an older authentic answer, for example the code of a box it deleted. That is a denial of service only, the same as before this change, and it doesn't reveal the code.
+5. `packages/merkur-e2e/src` is a security-review path, so the commit needs a `security-review record`. `box_link` is not in a Tamarin theory, so no `tamarin:prove` is needed.
+
+## Verdict
+
+**Approve.** The fix closes the key-and-nonce reuse in `seal_link_code` and keeps fail-closed parsing and zeroization. It updates every bound and caller in merkur, and the boxd change draws fresh CSPRNG bytes for every seal. Only the stale fixture in `box-placement.test.ts` (Info 1) is worth touching. boxd and merkur must ship together (Info 2).
+
+## Resolution (coordinator)
+- Info 1 is fixed: the `box-placement.test.ts` fixture now uses 80 characters.
+- Info 5 (`Hkdf::new` intermediate key in `box_link::derive_key`) predates this change and is left for a separate change.
+- Info 2: boxd and the merkur release ship together (pinned in merkur-box).

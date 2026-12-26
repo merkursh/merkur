@@ -1,0 +1,253 @@
+Security-Review-Diff: sha256:ccb1fabea1487a2e46455000a9c00e71f15d92ce120fdb7fc507e096797d91c2
+
+# Review: the SSH server (step 6)
+
+Read-only. I read:
+- `apps/daemon/dataplane/src/ssh_session.rs` and the `Target::Ssh` spawn in `tunnel.rs`;
+- the `lib.rs` dispatch;
+- `apps/tui/src/ssh.rs` (`proxy`, `stanza`, `configured`, `setup`);
+- the `docs/security.md` section.
+
+## Verdict
+
+**The trust model is sound: none-auth and a host key per connection are right, for the reasons
+`docs/security.md` gives.** Four should-fixes before release, two of them correctness bugs a user
+will hit:
+
+- **SF1.** `merkur ssh --setup` puts its `Host` block first, and that block then swallows the
+  user's top-level options and `Include`s. It also replaces a symlinked `~/.ssh/config` with a
+  regular file.
+- **SF2.** `direct-tcpip` to `localhost` resolves the name, so it can reach an address that is
+  not loopback, and the lookup blocks the whole session while it runs.
+- **SF3.** `relay` stops taking channel input once the command's output streams end, and a write
+  or resize error on the terminal reports a false exit status of 127.
+- **SF4.** Channels per SSH session, and SSH terminals, have no bound, and those terminals sit
+  outside the daemon's 64-terminal bound.
+
+## The trust model (asked)
+
+**Authentication.** The server is reachable only through an SSH flow, which needs an
+authenticated tunnel session of a delegation of the machine's account. That is the same
+authority as an exec flow, so accepting `none` adds nothing. OpenSSH always tries `none` first,
+so the client's keys are never offered, and no agent signature is ever requested.
+
+**Host keys.**
+- The Ed25519 host key is made per connection from a ring seed held in `Zeroizing`, so nothing
+  persists that could be stolen or pinned.
+- The path from `ssh` to the server is a pipe to the local `ssh-proxy`, then the agent's 0600
+  socket, then a sealed flow. No network hop is exposed where a substitute host key would mean an
+  attacker.
+- Turning off `StrictHostKeyChecking` and pointing `UserKnownHostsFile` at `/dev/null` for
+  `*.merkur` alone is therefore correct. The `ProxyCommand` is the only route to those names.
+
+**Forwarding.** The server refuses agent and X11 forwarding and `tcpip-forward`, so a global
+`ForwardAgent yes` in the user's configuration never exposes their agent.
+
+**The `ssh-session` process as attack surface.** It parses SSH from an authenticated client, as
+the daemon's user, in its own process. A russh parser bug could at worst give the client code
+execution as that user, which is what the client already has through exec, and the dataplane's
+memory and keys stay out of reach. That is the point of the separate process.
+
+**Environment from `SetEnv`.** No new authority either: a client that can run any command can set
+`LD_PRELOAD` for it. `Command::env` with a NUL in the name makes `spawn` fail (the channel then
+gets 127) rather than panic. The only open point is the number of entries (N1).
+
+**Signals.**
+- The 12 RFC 4254 names map correctly in both directions. A number outside them is reported as
+  `Custom("<n>")`.
+- Signals go to the command's group, through a leader that has not been reaped (step 5b's
+  `Reaper`). OpenSSH signals only the child's pid. Delivering to the group is closer to what a
+  terminal's Ctrl-C does and harmless for single commands, but state it (N2).
+- `KILL` is allowed, as RFC 4254 lists it.
+
+**A channel's command outliving its channel.**
+- When the client closes a channel, `relay` returns. That drops the command's streams and, for a
+  terminal, the last owner of the master, so a terminal command gets its hangup and a piped one
+  its EOF or SIGPIPE.
+- An abort of the flow kills the `ssh-session` group. The channels' commands are in sessions of
+  their own and survive, but every pipe and master they used closes with `ssh-session`.
+- That is sshd's behaviour, including a silent piped command such as `sleep 1000` living on. It
+  differs on purpose from `merkur exec`, which kills its group on abort. Say so in
+  `docs/security.md` or in the help.
+
+## Should-fix
+
+### SF1. `--setup` changes the meaning of the user's `~/.ssh/config`
+
+**Scope capture.** In `ssh_config`, a `Host` block lasts until the next `Host` or `Match`, and
+lines before the first `Host` apply to every host. `configured()` puts the Merkur block first. So
+the user's leading global lines now belong to `Host *.merkur` only. Common examples:
+- `Include ~/.orbstack/ssh/config` or `Include ~/.colima/ssh_config`, which those tools add at
+  the top;
+- `AddKeysToAgent yes`;
+- `ServerAliveInterval 60`;
+- `IdentityFile …`.
+
+After setup they silently stop applying to every other host.
+
+**Fix:** end the block with a line that reopens the global scope, `Host *` or `Match all`, inside
+the marks, so everything after it keeps the meaning it had. Test it with a config whose first line
+is an `Include`.
+
+**Symlinks.** `~/.ssh/config` is often a symlink into a dotfiles repository. `rename(temp, path)`
+replaces the link with a regular file, so the repository is never updated and its link is lost.
+
+**Fix:** resolve the path (`canonicalize`, when it is a symlink) and write the temp file next to
+the target, then rename over the target. Or refuse with a message that names the target.
+
+**Smaller points:**
+- The proxy path goes inside `"…"`, and the options are appended as bare words. A path or
+  `--state-dir` that holds a space, a `"`, or a `%` (`ProxyCommand` expands `%` tokens) breaks the
+  line. Quote each word for `ssh_config`, and double every `%`.
+- A stale `config.merkur-<pid>` left by a crashed run with the same pid makes `create_new` fail.
+  Remove it first, or name the temp file with randomness.
+
+### SF2. `direct-tcpip` to `localhost` resolves the name
+
+`TcpStream::connect(("localhost", port))` goes through `getaddrinfo`, so through `nsswitch`, and
+with it `/etc/hosts`, then possibly DNS or mDNS. On a machine whose `/etc/hosts` lacks
+`localhost`, or whose resolver order is unusual, the name can resolve to an address that is not
+loopback. A forward documented as loopback-only would then reach the network.
+
+The lookup also runs inside the russh handler, which is awaited on the session's processing path,
+so a slow resolver stalls every channel of the session.
+
+**Fix:** map `localhost` to `127.0.0.1` and `::1` directly, in that order, with no lookup, and
+connect only to those. That is deterministic and matches what the flow layer's connect target
+allows.
+
+### SF3. `relay` stops relaying input once output ends, and reports a false 127
+
+**Input cancelled early.** `select! { taken = taking => …, () = sending => {} }` drops `taking` as
+soon as stdout and stderr have both reached EOF. The command may still be running and reading its
+input. For example, `exec >/dev/null 2>&1; cat > file`, or any filter that closes its output
+streams early. From then on:
+- the client's data, EOF, window changes and signals are no longer read;
+- the child's stdin stays open, because `input` lives on in `relay`'s frame, so it never reaches
+  EOF.
+
+The command blocks forever, and the client waits forever for the exit. sshd keeps relaying input
+until the command exits.
+
+**False 127.** `write_all(terminal, …)?` and `resize(…)?` propagate a terminal error (EIO once the
+command exited and the client keeps typing) out of `taking`. `serve_channel` then sees `Err` and
+sends exit status 127, as if the command never started, instead of its real exit.
+
+**Fix:**
+- Run input-taking alongside "send output, then await exit". Stop taking input only when the
+  channel closes or the command's exit has been sent. On the exit path, close stdin (drop it) once
+  EOF arrives, or when relaying stops.
+- Treat a terminal write or resize error like the piped `BrokenPipe`: drop that input, and never
+  end the channel because of it.
+- Keep 127 for a spawn that actually failed (`child::piped` or `in_terminal` returned `Err`).
+
+### SF4. Nothing bounds SSH channels or SSH terminals
+
+Every `session` channel spawns a process. With `pty-req`, it also opens a pty in the
+`ssh-session` process, outside the dataplane's 64-terminal semaphore. Nothing bounds how many
+channels one session opens: `ControlMaster` multiplexing alone opens many, and a script can open
+thousands. Each channel also holds up to a 16 MiB window of russh buffers. And each SSH flow is a
+process of its own, bounded only by the 1024-flow bound per delegation.
+
+The result is that one client can exhaust the machine's ptys (macOS defaults to 511), and with
+them the daemon's own terminal sessions, which is exactly what step 5b's SF4 bound was for.
+
+**Fix, all deterministic:**
+- A fixed bound on concurrent SSH flows for the whole daemon, a `Semaphore` beside the terminal
+  one, with `Limit` past it.
+- A fixed bound on channels per session (refuse `channel_open_*` past it) and on terminals per
+  session (answer `pty-req` with failure past it).
+- Choose the numbers so that SSH flows × terminals per session, plus 64, stays well under the
+  smallest pty limit Merkur runs on. Alternatively, have the dataplane keep one pty budget and pass
+  `ssh-session` its share.
+
+## Notes
+
+- **N1.** Bound `SetEnv` entries, and their total size, per channel (say 256 entries). Today a
+  client can make `ssh-session` grow without limit before `shell`/`exec`. That process is the
+  client's own, but it is on the user's machine.
+- **N2.** Say that a channel signal reaches the command's process group, which OpenSSH does not
+  do.
+- **N3.** `ssh-session` inherits the dataplane's descriptors that are not close-on-exec, and
+  passes them on to every command it runs. Rust and tokio open everything `CLOEXEC`, and so does
+  this step's `child.rs`. Confirm that the terminal sessions' pty masters (`portable_pty`) and any
+  other descriptor opened through FFI are `CLOEXEC` too. Otherwise a command run over SSH could
+  inherit another terminal session's master. A one-time audit, or a debug assertion at spawn,
+  would settle it.
+- **N4.** `ssh-proxy`'s data path is sound:
+  - it drains the bytes the `BufReader` already holds, which is the server's banner;
+  - a half-close on stdin's EOF is not a hangup, so the session ends cleanly through END;
+  - OpenSSH's SIGHUP to its `ProxyCommand` on exit closes the socket fully, which triggers the
+    agent's hangup, then an abort, then the kill of the `ssh-session` group.
+- **N5.** `sig_of` reports a signal outside the 12 as its number, `Custom("<n>")`. RFC 4254 expects
+  a name without `SIG`. Use the system's name where `libc` has one, for example `WINCH`, `USR2`
+  or `TSTP`.
+
+---
+
+# Re-check after fixes (refreshed step6.diff)
+
+## Verdict
+
+**Ready to commit.** SF1 to SF4 and N1 to N5 are fixed. Two small edges remain, listed below.
+
+## SF1: fixed
+
+**Closing `Host *`.** The block now ends with `Host *` inside the marks, so the user's former
+top-level lines, `Include` among them, keep applying to every host. Their precedence is unchanged:
+they still come before the user's own `Host` blocks, and after the Merkur settings, which win for
+`*.merkur` by first match, as intended.
+
+**Quoting.** `ProxyCommand` gets `%` expanded and is then run by `/bin/sh -c "exec …"`.
+`proxy_word` doubles `%` and then quotes for a POSIX shell, with `'` escaped as `'\''`. That is
+correct for both stages.
+
+**Symlinks.** A symlinked config is canonicalized, and the temp file is written beside the target
+and renamed over it, so a dotfiles repository keeps its file and its link. A stale temp file of the
+same process id is removed first.
+
+**Edge (R1).** For a *dangling* symlink, `canonicalize` reports NotFound, so the link itself is
+replaced by a regular file. That is rare. `read_link` and writing at the link's target would cover
+it, or a refusal naming it.
+
+## SF2: fixed
+
+`localhost` is 127.0.0.1 and then ::1, with no lookup, and a loopback literal is itself; anything
+else is refused before a permit is taken. The connect runs on a task of its own, which accepts or
+drops the `ChannelOpenHandle`, so the session's handler never waits on it. The forward permit is
+held for the copy's whole life.
+
+## SF3: fixed
+
+`finishing` (output and errors to EOF, then the exit, the exit request, EOF and close) now runs
+alongside `taking`, which handles every client message.
+
+- **Input after outputs close.** Input keeps flowing after the outputs close (the new
+  `exec 1>&- 2>&-; read …` test), and EOF closes piped stdin.
+- **Write and resize errors.** Any write or resize error turns input into `Closed` and drops what
+  follows; it never ends the channel.
+- **When 127 is sent.** Only for a spawn that failed, or an exit that went unreported.
+- **Which side ends first.** If `taking` ends first, because the client closed the channel,
+  dropping `finishing` closes the command's streams and its terminal's master, which hangs it up.
+  If `finishing` ends first, the exit has been sent.
+- **Reaper.** Dropped only after both are done, so a signal arriving mid-way still reaches the
+  group.
+
+## SF4: fixed
+
+- **Daemon-wide.** 16 SSH sessions, with `Limit` past it.
+- **Per session.** 32 session channels, an open past it refused by dropping the handle. 8
+  terminals: a `pty-req` past the bound is answered false, and the client then runs without a pty,
+  as OpenSSH does.
+- **Forwards and variables.** 256 local forwards, and 64 variables per channel.
+- **Pty arithmetic.** At most 16 × 8 = 128 SSH ptys, plus the 64 exec ptys, plus the daemon's own
+  terminal sessions. That stays under macOS's default of 511.
+- **Spec.** §13.5 states the bounds.
+
+## Notes
+
+- **R2.** Each SSH channel command, like every exec, has one `merkur-exec-wait` thread (step 5b,
+  N6). With these bounds that is at most 16 × 32 = 512 threads in `ssh-session` processes, none of
+  them in the dataplane. That is acceptable, and the pidfd/kqueue follow-up covers both.
+- N2, N3 and N5 are done as described (security.md wording, the `CLOEXEC` audit of portable-pty
+  and filedescriptor, more signal names), and N4 needed nothing.

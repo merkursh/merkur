@@ -1,0 +1,15 @@
+Security-Review-Diff: sha256:1f9f641567347edccf8caefc926eb3db4c9b8b28b666577aa1f34899a8c14b8b
+
+# Security review: lint-only changes in merkur-fec and merkur-e2e
+
+- packages/merkur-fec/src/repair.rs: the declared body length is read with
+  `payload.get(2..4)?.try_into().ok()?` instead of `payload[2], payload[3]`. The length check
+  above already guarantees the bytes exist, so behaviour is unchanged; the refusal of a header
+  whose body_len names another length stays (test `a_malformed_repair_is_refused` passes).
+- packages/merkur-e2e/src/rebind_keeper.rs: test-only. The renewal half of
+  `every_proof_is_under_the_generation_it_belongs_to` moves into its own test
+  `renewal_proofs_are_under_the_current_generation`, same assertions, same fixture (`pending(4)`).
+  No production code changes.
+
+Verification: bazel test //packages/merkur-fec:unit //packages/merkur-e2e:unit pass; //:rust_lint passes.
+No security-relevant behaviour changes.

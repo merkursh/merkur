@@ -1,0 +1,35 @@
+Security-Review-Diff: sha256:7e812baabd28c20feac8a491a9f23c13338001558eceae7b0c168786b7a2aad3
+
+# Security review: AUTH-1, keyd's attempt budget under a spray of made-up names
+
+Reviewer: independent read-only review agent, three rounds over budget.rs and its callers.
+
+Problem: at 2^20 tracked names keyd refused every new name, so a spray locked out every account
+not already tracked; admitting registered accounts only created an existence oracle.
+
+Design: an exact tier (2^20 names, LRU by last spend) and, once full, a fold of the least recently
+spent name (none within 3 minutes) into a conservative-update count-min sketch of unrefunded
+attempts in four-hour slices. A name's day count is exact + sketch estimate. Every name is
+counted alike.
+
+## Verified properties
+- No existence oracle: the budget sees only names; auth_start spends for every name.
+- No reset or undercount: folding moves every unrefunded attempt of the last day; the minute
+  window only covers names under 3 minutes old, which are never folded; slot reset happens only
+  past expiry; skipped adds are already expired; conservative update keeps each row counter at or
+  above the name's own count (induction checked); saturation at 255 is above the limit of 20.
+- Persistence: salt before slots, slots before the log; a crash or deferred log rewrite double
+  counts, never loses; a sketch's first save rewrites every slot, so stale slot files from another
+  salt cannot survive; replay always makes room (a logged spend was admitted).
+- `held` is maintained on every path (test `the_held_count_follows_every_change`).
+- A torn append is cut back to the record boundary, or keyd stops.
+- FOLD_AFTER_MS >= LOGIN_LIFETIME_MS + 1 min, asserted at compile time; test
+  `a_finish_at_the_end_of_a_login_still_finds_its_attempt`.
+
+## Stated limit (in the doc comment and docs/security.md)
+About 750 made-up names a second sustained for a day starts reading fresh names as spent, every
+name alike; past about 5,800 a second the table refuses every new name alike. Before this change
+about 12 a second sustained for a day refused every untracked name.
+
+Verification: bazel test //apps/keyd:unit (35 tests, 15 budget tests), //:rust_lint pass; the
+keyd-backed server suites passed against this budget.
