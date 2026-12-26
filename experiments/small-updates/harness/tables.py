@@ -2,7 +2,7 @@
 """The report's tables: tables.py RESULTS_DIR, which holds matrix/*.jsonl and mosh.jsonl."""
 import json, sys, glob, collections, statistics as S
 R = sys.argv[1]
-ARMS = ["today", "1", "3", "1+3", "1+2+3", "final"]
+ARMS = ["today", "1", "3", "1+3", "1+2+3", "phase 1", "final"]
 runs = collections.defaultdict(list)
 for path in glob.glob(f"{R}/matrix/*.jsonl"):
     for line in open(path):
@@ -30,7 +30,7 @@ def packets(r):
     acks = 2 * r["input_ack"] / 63
     beats = r["messages"] - r["datagrams"] - r["fec_datagrams"] - r["digests"] - acks
     # beats = 2 pongs + pings, and their bytes = PONG pongs + 34 pings
-    pong = 71 if r["arm"] == "final" else 87
+    pong = 71 if r["arm"] in ("phase 1", "final") else 87
     pongs = (r["heartbeat"] + r["key_pong"] - 34 * beats) / (pong - 68)
     assert abs(pongs - round(pongs)) < 1e-6, r
     return r["datagrams"] + r["fec_datagrams"] + r["digests"] + beats - pongs
@@ -41,7 +41,7 @@ for loss in (0, 3):
         M = m(n, loss, "down")
         rows.append([n, num(M)] + [num(g(n, 74, loss, a, "down")) for a in ARMS] + [ratio(g(n, 74, loss, "today", "down"), M), ratio(g(n, 74, loss, "final", "down"), M)])
     table(["recording", "Mosh"] + ARMS + ["today/Mosh", "final/Mosh"], rows)
-    for a in ("today", "final"):
+    for a in ("today", "phase 1", "final"):
         rs = [(n, g(n, 74, loss, a, "down") / m(n, loss, "down")) for n in light if m(n, loss, "down")]
         print(f"{a}: smaller than Mosh on {sum(r < 1 for _, r in rs)} of {len(rs)} light recordings, median {S.median(r for _, r in rs):.2f}")
         nb = [(n, g(n, 74, loss, a, lambda r: r["down"] - r["heartbeat"] - r["key_pong"]) / m(n, loss, "down")) for n in light if m(n, loss, "down")]
@@ -49,7 +49,7 @@ for loss in (0, 3):
 print("### Where the final arm's and today's bytes go, 74 ms, 0% loss\n")
 rows = []
 for n in light:
-    for a in ("today", "final"):
+    for a in ("today", "phase 1", "final"):
         rows.append([n, a] + [num(g(n, 74, 0, a, f)) for f in ("header", "counter", "tag", "content", "fec", "reliable_display", "digest", "input_ack", "key_pong", "heartbeat", "down")])
 table(["recording", "arm", "header", "counter", "tag", "content", "FEC", "reliable display", "row check", "input ACK", "key pongs", "heartbeat", "total"], rows)
 for loss in (1, 3, 5):
@@ -87,13 +87,16 @@ for n in light:
     row += [ratio(g(n, 74, 0, "final", lambda r: r["down"] + 48 * r["messages"]), base)]
     rows.append(row)
 table(["recording", "packets Mosh / today / final", "Mosh IP bytes", "today +48", "final +48", "final/Mosh +38", "+48", "+58", "+48 on every datagram and record"], rows)
-for k in (38, 48, 58):
-    q = [g(n, 74, 0, "final", lambda r: r["down"] + k * packets(r)) / (m(n, 0, "down") + 28 * m(n, 0, "down_packets")) for n in light]
-    t = [g(n, 74, 0, "today", lambda r: r["down"] + k * packets(r)) / (m(n, 0, "down") + 28 * m(n, 0, "down_packets")) for n in light]
-    print(f"+{k}: final smaller than Mosh on {sum(x < 1 for x in q)} of {len(q)}, median {S.median(q):.2f}; today on {sum(x < 1 for x in t)}, median {S.median(t):.2f}")
+for loss in (0, 3):
+    for k in (38, 48, 58):
+        said = []
+        for a in ("final", "phase 1", "today"):
+            q = [g(n, 74, loss, a, lambda r: r["down"] + k * packets(r)) / (m(n, loss, "down") + 28 * m(n, loss, "down_packets")) for n in light]
+            said.append(f"{a} on {sum(x < 1 for x in q)} of {len(q)}, median {S.median(q):.2f}")
+        print(f"+{k}, {loss}% loss: smaller than Mosh: " + "; ".join(said))
 print()
 print("### Updates and upstream, 74 ms, 0% loss\n")
-table(["recording", "PTY writes", "Mosh screens", "today frames", "final frames", "Mosh up", "today up", "final up"], [[n, num(g(n, 74, 0, "final", "writes")), num(m(n, 0, "screens"))] + [num(g(n, 74, 0, a, "frames")) for a in ("today", "final")] + [num(m(n, 0, "up"))] + [num(g(n, 74, 0, a, "up")) for a in ("today", "final")] for n in names])
+table(["recording", "PTY writes", "Mosh screens", "today frames", "final frames", "Mosh up", "today up", "phase 1 up", "final up"], [[n, num(g(n, 74, 0, "final", "writes")), num(m(n, 0, "screens"))] + [num(g(n, 74, 0, a, "frames")) for a in ("today", "final")] + [num(m(n, 0, "up"))] + [num(g(n, 74, 0, a, "up")) for a in ("today", "phase 1", "final")] for n in names])
 total = lambda f: sum(sum(r[f] for r in rs) for rs in runs.values())
 print("runs", sum(map(len, runs.values())), {f: total(f) for f in ("refused", "diverged", "unshown", "input_resends")})
 for a in ARMS: print(a, {f: sum(r[f] for k, rs in runs.items() if k[3] == a for r in rs) for f in ("refused", "diverged", "unshown", "resyncs", "input_resends")})
