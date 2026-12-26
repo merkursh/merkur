@@ -1,0 +1,21 @@
+Security-Review-Diff: sha256:c06afc91416b989917ef07da5a472a51d9532052c379b3103af7daad3a47ab6d
+
+Security review of the staged diff: a typed space on the wire, and use sites that did not build.
+
+Written by the author of the change from reading the staged diff; the security-review skill could
+not run in this checkout (it needs `origin/HEAD`). A separate agent reviewed the first draft of the
+daemon change and found two ways a space still showed; both are fixed and covered by the test. The
+fixed version has had no second review.
+
+1. A typed space changes no cell, so it went out as a frame without rows and told an observer of
+   lengths where words end, on today's main too. The daemon now sends the cell as a new version of
+   the row. The test runs typed lines with letters and with spaces through the real send path, with
+   loss, at four speeds and at the edge of the screen, and compares every datagram's time and length.
+2. Left open: a row that goes compressed and whole says something about its text by its length, and a
+   space there can shorten it by up to five bytes. docs/security.md says so.
+3. The row's hash is unchanged, so screen checks and resume compare what they compared. An
+   acknowledgement of an older send cannot confirm the new one, since its attempt starts again.
+
+No key, nonce, tag, window or accepted counter changes. packages/merkur-e2e is only reformatted.
+
+Findings: none open beyond 2.
