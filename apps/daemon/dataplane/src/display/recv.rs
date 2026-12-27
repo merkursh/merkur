@@ -476,9 +476,13 @@ pub(crate) fn handle_display_ack(
             || peer
                 .display_cache
                 .has_selectable_rows(current_row_hashes, now_ms);
+        let due = now_ms
+            >= peer
+                .display_credit
+                .state_due_ms(peer.adaptive.presentation_period_ms);
         if peer
             .display_credit
-            .observe_grant(peer.generation, ack.grant, waiting)
+            .observe_grant(peer.generation, ack.grant, waiting, due)
             && waiting
         {
             peer.needs_full_diff = true;

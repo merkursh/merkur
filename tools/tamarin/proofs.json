@@ -247,8 +247,8 @@
         }
       ],
       "followed": {
-        "sha256": "347b6d0c274fe03aca8a29a8d0a7bb1a04c8eee9b41683c175a0405c54e23088",
-        "basis": "Only checked slicing and lookup in place of indexing in the sealing and opening of short datagrams; the modelled keys, nonces, associated data and replay rules are unchanged"
+        "sha256": "1284959bbe59b0fc32026f7e5ec68ce3c4a071686bc8aa771fcb42c0c4d47bc5",
+        "basis": "Only when a display state is admitted changed: the refund of a cancelled preparation, a timing argument to the grant bookkeeping in the ACK handler, and a scheduling comment; no message, key, nonce, associated data, replay or acknowledgement rule of the modelled protocol changes"
       }
     },
     "merkur_rebind.spthy": {
@@ -520,8 +520,8 @@
         }
       ],
       "followed": {
-        "sha256": "7f655fc27db4c728d8ecc4bd330855e5e5903786b22b228ba5465790cdf82cfa",
-        "basis": "Only checked slicing and lookup in place of indexing in the sealing and opening of short datagrams; the modelled keys, nonces, associated data and replay rules are unchanged"
+        "sha256": "020550c100ee9544fd3d5d15ca74806fa900e509ad8f9933208d6350f9e16079",
+        "basis": "Only when a display state is admitted changed: the refund of a cancelled preparation, a timing argument to the grant bookkeeping in the ACK handler, and a scheduling comment; no message, key, nonce, associated data, replay or acknowledgement rule of the modelled protocol changes"
       }
     },
     "merkur_record.spthy": {
@@ -641,8 +641,8 @@
         }
       ],
       "followed": {
-        "sha256": "01cfa8b1051722c820ba060cc59917d5a7568536d120b353019edda26f41b340",
-        "basis": "Only checked slicing and lookup in place of indexing in the sealing and opening of short datagrams; the modelled keys, nonces, associated data and replay rules are unchanged"
+        "sha256": "cd7e5ad3d875bb9bc0df5d60a928d27f699b066ef3762b6ed5bdd88dba5ce5f2",
+        "basis": "Only when a display state is admitted changed: the refund of a cancelled preparation, a timing argument to the grant bookkeeping in the ACK handler, and a scheduling comment; no message, key, nonce, associated data, replay or acknowledgement rule of the modelled protocol changes"
       }
     },
     "merkur_box_link.spthy": {

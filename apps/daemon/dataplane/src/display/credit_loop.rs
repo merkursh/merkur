@@ -13,10 +13,11 @@
 //! * the newest screen is always the next one captured;
 //! * a burst's final state is delivered at most one frame after unpaced
 //!   delivery would have delivered it, and exactly when it would inside the
-//!   run's free window;
+//!   run's opening;
 //! * with the worker's release rule run over the viewer
-//!   (`viewer::presentation`), a burst ends on screen no later than unpaced
-//!   delivery shows it, sustained output is no staler on screen, a flood
+//!   (`viewer::presentation`), a burst that outlasts its free window ends on
+//!   screen no later than unpaced delivery shows it and a shorter one at most a
+//!   frame later, sustained output is no staler on screen, a flood
 //!   whose captures all stay open presents one paid state per frame, and a
 //!   synchronized redraw is never shown in part;
 //! * typing and repair never wait for a grant, and a blocked peer parks the
@@ -27,7 +28,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use merkur_client::viewer::demand::{Demand, FrameGrant};
 
-use super::credit::DISPLAY_DEMAND_MAX_WINDOW;
+use super::credit::{DISPLAY_DEMAND_MAX_WINDOW, opening_states};
 use super::sim::{DisplaySim, SimWake, sim_peer_id};
 use super::viewer::SimViewers;
 
@@ -205,6 +206,7 @@ async fn run_flood(hz: f64, one_way_ms: f64, flood_ms: f64, demand: bool) -> Loo
     let period_ms = 1_000.0 / hz;
     let mut sim = DisplaySim::new(COLS, ROWS);
     sim.set_downlink_delay_ms(one_way_ms);
+    sim.set_measured_path(period_ms, 2.0 * one_way_ms);
     let mut viewers = SimViewers::attach(&mut sim, COLS, ROWS);
     let peer = sim_peer_id(0);
     viewers.viewer(&peer).set_ack_delay_ms(one_way_ms);
@@ -364,6 +366,122 @@ async fn a_burst_inside_one_frame_needs_no_grant() {
         viewers.diverged_rows(&peer, &daemon).is_empty(),
         "the burst's final screen arrived without waiting for the browser"
     );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn before_the_browser_has_seen_a_flood_it_gets_one_state_a_period() {
+    let (mut sim, mut viewers, peer) = explicit_session(100.0);
+    let period_ms = 1_000.0 / 60.0;
+    sim.set_measured_path(period_ms, 200.0);
+    let opening = opening_states(200.0, period_ms) as usize;
+    schedule_flood(&mut sim, 0, 0.5, 60.0);
+    // No browser has answered: only the flood and the period's own end wake the owner.
+    let run = viewers
+        .run_for_ms(&mut sim, 60.0 + 2.0 * period_ms, 256)
+        .await;
+    let sends: Vec<f64> = sim
+        .flushes()
+        .iter()
+        .filter(|flush| flush.datagrams > 0)
+        .map(|flush| flush.at_ms)
+        .collect();
+    assert!(sends.len() > opening, "{sends:?}");
+    assert!(
+        sends[opening - 1] < period_ms,
+        "the opening leaves as produced: {sends:?}"
+    );
+    for pair in sends[opening - 1..].windows(2) {
+        let gap_ms = pair[1] - pair[0];
+        assert!((period_ms..period_ms + 1.5).contains(&gap_ms), "{sends:?}");
+    }
+    assert!(run.wakeups < 200, "the owner woke {} times", run.wakeups);
+    // The flood's last screen left at the end of the period it fell in, and nothing is armed
+    // for a further one.
+    assert!(
+        sends.last().is_some_and(|&at_ms| at_ms >= 59.5),
+        "{sends:?}"
+    );
+    viewers.run_for_ms(&mut sim, 100.0, 256).await;
+    let mut daemon = Vec::new();
+    sim.terminal_row_hashes(&mut daemon);
+    assert!(viewers.diverged_rows(&peer, &daemon).is_empty());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_echo_does_not_wait_for_a_held_states_period() {
+    let (mut sim, mut viewers, peer) = explicit_session(100.0);
+    sim.set_measured_path(1_000.0 / 60.0, 200.0);
+    let mut setup = flood_screen(1);
+    setup.extend_from_slice(format!("\x1b[{ROWS};1H\x1b[K").as_bytes());
+    sim.schedule_pty_write(0.0, setup);
+    for tick in 1..60u64 {
+        sim.schedule_pty_write(
+            tick as f64,
+            format!("\x1b7\x1b[1;1Hclock {tick:08}\x1b8").into_bytes(),
+        );
+    }
+    viewers.run_for_ms(&mut sim, 40.0, 256).await;
+    let before = sim.wire().len();
+    sim.write_input(&peer, 1, b"x", false);
+    sim.write_pty(b"x");
+    let written_ms = sim.now_ms();
+    while sim.wire().len() == before {
+        sim.step().await.expect("the echo is due");
+    }
+    assert!(
+        sim.wire()[before].at_ms <= written_ms + 1.0,
+        "the echo waited {} ms",
+        sim.wire()[before].at_ms - written_ms
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_echoes_of_several_keys_do_not_wait_for_a_period() {
+    let (mut sim, mut viewers, peer) = explicit_session(100.0);
+    sim.set_measured_path(1_000.0 / 60.0, 10.0);
+    sim.write_input(&peer, 1, b"i", false);
+    sim.write_pty(&flood_screen(1));
+    viewers.run_for_ms(&mut sim, 300.0, 256).await;
+    // Eight keys written together; an editor redraws two rows for each, in reads of their own.
+    let started_ms = sim.now_ms();
+    let before = sim.wire().len();
+    sim.write_input(&peer, 9, b"abcdefgh", false);
+    for key in 0..8u32 {
+        sim.schedule_pty_write(
+            1.0 + f64::from(key),
+            format!("\x1b[3;1Hkey {key}\x1b[5;1Hcolumn {key}").into_bytes(),
+        );
+    }
+    viewers.run_for_ms(&mut sim, 12.0, 256).await;
+    let mut sent: Vec<f64> = sim.wire()[before..]
+        .iter()
+        .map(|frame| (frame.at_ms - started_ms).floor())
+        .collect();
+    sent.dedup();
+    for key in 1..=8 {
+        assert!(sent.contains(&f64::from(key)), "echo {key} was held: {sent:?}");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_owed_end_does_not_wait_for_a_period() {
+    let (mut sim, mut viewers, peer) = explicit_session(100.0);
+    sim.set_measured_path(1_000.0 / 60.0, 10.0);
+    sim.set_prepare_time_ms(0.4);
+    sim.write_pty(&flood_screen(1));
+    viewers.run_for_ms(&mut sim, 300.0, 256).await;
+    // The second state spends the opening; output that changes no cell comes while it is
+    // encoded, so it leaves open.
+    sim.schedule_pty_write(0.0, flood_screen(2));
+    sim.schedule_pty_write(3.0, flood_screen(3));
+    sim.schedule_pty_write(3.2, b"\x1b[m".to_vec());
+    let started_ms = sim.now_ms();
+    while !sim.peer_owes_an_end(&peer) {
+        sim.step().await.expect("the second state leaves open");
+        assert!(sim.now_ms() < started_ms + 6.0, "the second state never left open");
+    }
+    viewers.run_for_ms(&mut sim, 2.0, 256).await;
+    assert!(!sim.peer_owes_an_end(&peer), "the END waited for the period");
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -551,6 +669,7 @@ async fn burst_final_latency_ms(hz: f64, one_way_ms: f64, burst_ms: f64, demand:
     let period_ms = 1_000.0 / hz;
     let mut sim = DisplaySim::new(COLS, ROWS);
     sim.set_downlink_delay_ms(one_way_ms);
+    sim.set_measured_path(period_ms, 2.0 * one_way_ms);
     let mut viewers = SimViewers::attach(&mut sim, COLS, ROWS);
     let peer = sim_peer_id(0);
     viewers.viewer(&peer).set_ack_delay_ms(one_way_ms);
@@ -592,13 +711,13 @@ async fn burst_final_latency_ms(hz: f64, one_way_ms: f64, burst_ms: f64, demand:
 
 #[test]
 fn a_burst_ends_on_screen_within_one_frame_of_unpaced_delivery() {
-    // A burst shorter than one frame and one delivery loop is never paced:
-    // the browser cannot have granted against it yet. A longer one is paced
-    // one state per frame with the browser's grant clock already running, so
-    // its final screen is at most the one frame a grant-timed capture costs,
-    // never a round trip spent waiting for the first grants of the run.
+    // A burst of no more states than its run's opening is sent as produced. A
+    // longer one is paced one state per frame, by the daemon until the browser
+    // has seen the run and by its grants from there, so its final screen is at
+    // most one frame late, never a round trip spent waiting for the first
+    // grants of the run.
     let paths = [(120.0, 0.5), (120.0, 25.0), (60.0, 25.0), (120.0, 60.0)];
-    let bursts = [4.0, 24.0, 96.0];
+    let bursts = [1.0, 4.0, 24.0, 96.0];
     let cases: Vec<(f64, f64, f64, bool)> = paths
         .iter()
         .flat_map(|&(hz, one_way_ms)| {
@@ -624,10 +743,10 @@ fn a_burst_ends_on_screen_within_one_frame_of_unpaced_delivery() {
                 paced <= unbounded + period_ms + 0.5,
                 "{hz} Hz / {one_way_ms} ms / {burst_ms} ms: paced {paced} vs unbounded {unbounded}"
             );
-            if burst_ms < period_ms.max(2.0 * one_way_ms) {
+            if burst_ms / 0.5 <= f64::from(opening_states(2.0 * one_way_ms, period_ms)) {
                 assert_eq!(
                     paced, unbounded,
-                    "{hz} Hz / {one_way_ms} ms / {burst_ms} ms: an unpaced window was paced"
+                    "{hz} Hz / {one_way_ms} ms / {burst_ms} ms: an opening was paced"
                 );
             }
         }
@@ -672,6 +791,7 @@ impl Presenting {
         let period_ms = 1_000.0 / hz;
         let mut sim = DisplaySim::new(cols, rows);
         sim.set_downlink_delay_ms(one_way_ms);
+        sim.set_measured_path(period_ms, 2.0 * one_way_ms);
         sim.set_prepare_time_ms(prepare_ms);
         let mut viewers = SimViewers::attach(&mut sim, cols, rows);
         let peer = sim_peer_id(0);
@@ -787,11 +907,12 @@ async fn burst_final_on_screen_ms(
 }
 
 #[test]
-fn a_paced_burst_is_on_screen_no_later_than_unpaced_delivery() {
+fn a_paced_burst_is_on_screen_within_a_frame_of_unpaced_delivery() {
     // The capture a grant times costs up to a frame after the last write; the
     // paced close gives it back by committing the final state as it lands,
     // not at the next animation frame. Without it (the control) a burst that
-    // outlasts its free window ends a frame late.
+    // outlasts its free window ends a frame late. One that ends inside its
+    // window can: its last state waits for the period of the one before it.
     let paths = [
         (120.0, 0.5),
         (60.0, 0.5),
@@ -826,7 +947,14 @@ fn a_paced_burst_is_on_screen_no_later_than_unpaced_delivery() {
                 2.0 * one_way_ms
             );
             assert!(
-                paced <= unbounded + 0.5,
+                paced
+                    <= unbounded
+                        + if burst_ms < 2.0 * one_way_ms {
+                            1_000.0 / hz
+                        } else {
+                            0.0
+                        }
+                        + 0.5,
                 "{hz} Hz / {one_way_ms} ms / {burst_ms} ms: paced {paced} vs unbounded {unbounded}"
             );
             assert!(paced <= control, "the paced close never delays a commit");
@@ -1294,4 +1422,266 @@ fn a_clipped_paced_state_is_never_committed_before_its_remainder() {
     assert!(carrying > commits, "control: captures crossed several send turns");
     assert!(paced > 0, "the paced close ran");
     assert!(torn <= control_torn, "the paced close shows no mixture the frame rule would not");
+}
+
+/// `lines` printed lines of a build log, each its own text.
+fn log_lines(first: u64, lines: u64) -> Vec<u8> {
+    let mut out = Vec::new();
+    for line in first..first + lines {
+        let unit = line.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 40;
+        out.extend_from_slice(
+            format!(
+                "\x1b[32m[{line:>6}/99999]\x1b[0m compiling src/module_{unit:06x}/part_{}.rs \
+                 ({} symbols, {} ms)\r\n",
+                unit % 97,
+                unit % 4_001,
+                unit % 311
+            )
+            .as_bytes(),
+        );
+    }
+    out
+}
+
+/// What a burst after a quiet interval cost, and how long after its last write its last screen
+/// was on the viewer's grid and on screen.
+struct Tail {
+    arrived_ms: f64,
+    on_screen_ms: f64,
+    bytes: usize,
+    datagrams: usize,
+}
+
+#[derive(Clone, Copy)]
+struct TailCase {
+    hz: f64,
+    rtt_ms: f64,
+    mbit_s: Option<f64>,
+    turn_ms: f64,
+    burst_ms: f64,
+    /// A flood ran first, so the browser's window is full and banked; else one screen did.
+    warm: bool,
+    loss_pct: u32,
+    /// Where in the display's frame the burst begins, 0 to 1.
+    phase: f64,
+}
+
+async fn burst_tail(case: TailCase) -> Tail {
+    let one_way_ms = case.rtt_ms / 2.0;
+    let mut s = Box::new(Presenting::new(
+        COLS, ROWS, case.hz, one_way_ms, true, true, 0.4,
+    ));
+    s.sim.set_loss(
+        case.loss_pct,
+        0x9e37_79b9_7f4a_7c15 ^ (case.phase * 8_000.0) as u64,
+    );
+    if let Some(mbit_s) = case.mbit_s {
+        s.sim.set_downlink_mbit_s(mbit_s);
+    }
+    let warm_ms = 4.0 * one_way_ms + 10.0 * s.period_ms;
+    let mut line = 0;
+    let mut at_ms = 0.0;
+    while at_ms < if case.warm { warm_ms } else { case.turn_ms } {
+        s.write(at_ms, log_lines(line, 8), true);
+        line += 8;
+        at_ms += case.turn_ms;
+    }
+    // Quiet long enough for a slow link's queue to empty and the browser to refill its window.
+    let start_ms = ((warm_ms + 4.0 * one_way_ms + 1_000.0) / s.period_ms).ceil() * s.period_ms
+        + case.phase * s.period_ms;
+    let mut offset_ms = 0.0;
+    while offset_ms <= case.burst_ms {
+        s.write(start_ms + offset_ms, log_lines(line, 8), true);
+        line += 8;
+        offset_ms += case.turn_ms;
+    }
+    let (last_write_ms, last_screen) = s.screens.last().cloned().expect("a burst");
+    Box::pin(s.run_until(start_ms - s.period_ms)).await;
+    let wire_before = s.sim.wire().len();
+    let mut arrived_ms = f64::INFINITY;
+    let end_ms = last_write_ms + 4.0 * one_way_ms + 1_500.0;
+    while s.next_frame_ms <= end_ms {
+        let Presenting {
+            sim,
+            viewers,
+            peer,
+            next_frame_ms,
+            ..
+        } = &mut *s;
+        let budget_ms = *next_frame_ms - sim.now_ms();
+        sim.run_for_ms(budget_ms, 100_000, |sim, _| {
+            viewers.pump(sim);
+            viewers.acknowledge(sim);
+            if arrived_ms.is_infinite()
+                && sim.now_ms() >= last_write_ms
+                && viewers.diverged_rows(peer, &last_screen).is_empty()
+            {
+                arrived_ms = sim.now_ms() - last_write_ms;
+            }
+        })
+        .await;
+        let frame_ms = s.next_frame_ms;
+        Box::pin(s.run_until(frame_ms)).await;
+    }
+    let commits = s.commits();
+    let period_ms = s.period_ms;
+    let on_screen_ms = s
+        .frames
+        .iter()
+        .find(|&&frame_ms| {
+            frame_ms + period_ms > last_write_ms
+                && Presenting::displayed(&commits, frame_ms, period_ms)
+                    .is_some_and(|commit| commit.screen == last_screen)
+        })
+        .map_or(f64::INFINITY, |frame_ms| {
+            frame_ms + period_ms - last_write_ms
+        });
+    let sent = &s.sim.wire()[wire_before..];
+    Tail {
+        arrived_ms,
+        on_screen_ms,
+        bytes: sent.iter().map(|frame| frame.len).sum(),
+        datagrams: sent.len(),
+    }
+}
+
+/// When the last screen of a burst arrives and shows, over paths, displays, bursts and eight
+/// phases of the burst against the display's frames. `SMALL_OUT` takes a line of JSON a case.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn small_updates_burst_tail() {
+    use std::fmt::Write as _;
+    let mut cases = Vec::new();
+    let paths = [
+        (10.0, None, 0),
+        (74.0, None, 0),
+        (200.0, None, 0),
+        (74.0, Some(2.0), 0),
+        (74.0, None, 3),
+    ];
+    for (rtt_ms, mbit_s, loss_pct) in paths {
+        // With loss each of eight times as many phases loses other datagrams.
+        let phases = if loss_pct == 0 { 8 } else { 64 };
+        for hz in [60.0, 120.0] {
+            for turn_ms in [1.0, 5.0] {
+                for burst_ms in [1.0, 5.0, 20.0, 100.0, 300.0] {
+                    if burst_ms < turn_ms {
+                        continue;
+                    }
+                    for (warm, phase) in [false, true]
+                        .into_iter()
+                        .flat_map(|warm| (0..phases).map(move |n| (warm, n)))
+                    {
+                        cases.push(TailCase {
+                            hz,
+                            rtt_ms,
+                            mbit_s,
+                            turn_ms,
+                            burst_ms,
+                            warm,
+                            loss_pct,
+                            phase: (f64::from(phase) + 0.31) / f64::from(phases),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    let tails = run_cases(&cases, |case| Box::pin(burst_tail(*case)));
+    let mut report = String::new();
+    for (case, tail) in cases.iter().zip(tails) {
+        assert!(
+            tail.arrived_ms.is_finite(),
+            "the last screen of a burst was lost"
+        );
+        writeln!(
+            report,
+            r#"{{"hz":{},"rtt":{},"mbit":{},"turn":{},"burst":{},"loss":{},"warm":{},"phase":{:.3},"arrived":{:.2},"screen":{:.2},"bytes":{},"datagrams":{}}}"#,
+            case.hz,
+            case.rtt_ms,
+            case.mbit_s.unwrap_or(0.0),
+            case.turn_ms,
+            case.burst_ms,
+            case.loss_pct,
+            case.warm,
+            case.phase,
+            tail.arrived_ms,
+            if tail.on_screen_ms.is_finite() { tail.on_screen_ms } else { -1.0 },
+            tail.bytes,
+            tail.datagrams
+        )
+        .expect("a String");
+    }
+    match std::env::var("SMALL_OUT") {
+        Ok(path) => std::fs::write(path, report).expect("write the report"),
+        Err(_) => eprintln!("{report}"),
+    }
+}
+
+/// How long the owner loop's PTY turn takes under a real flood: a real shell on a real PTY,
+/// production's reader thread, terminal and flush, and an in-memory carrier. Unlike production
+/// the turn waits for its worker's encoding, so both parts are told.
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "a measurement, not a check"]
+async fn small_updates_pty_turns() {
+    use std::io::Write as _;
+    let command = std::env::var("SMALL_COMMAND").expect("SMALL_COMMAND prints the flood");
+    for (cols, rows) in [(120, 40), (200, 60)] {
+        let mut sim = DisplaySim::new(cols, rows);
+        let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(8);
+        let (_buffer_tx, buffer_rx) = crossbeam_channel::bounded(8);
+        let environment = crate::pty::PtyEnvironment {
+            image_endpoint: std::path::Path::new(""),
+            image_credential: "",
+            shell_token: None,
+            open_url_bin_dir: None,
+        };
+        let mut pty =
+            crate::pty::spawn_pty("/bin/sh", cols, rows, &environment, event_tx, buffer_rx)
+                .expect("a PTY");
+        writeln!(pty.writer, "{command}; exit").expect("type the command");
+        let (mut applied, mut turns, mut bytes) = (Vec::new(), Vec::new(), 0);
+        let started = std::time::Instant::now();
+        while let Some(event) = event_rx.recv().await {
+            let turn = std::time::Instant::now();
+            let mut next = Some(event);
+            let mut queued = event_rx.len();
+            let mut closed = false;
+            while let Some(event) = next.take() {
+                match event {
+                    crate::pty::TerminalEvent::PtyBytes(read, _) => {
+                        bytes += read.len();
+                        sim.write_pty(&read);
+                    }
+                    _ => closed = true,
+                }
+                if queued > 0 {
+                    queued -= 1;
+                    next = event_rx.try_recv().ok();
+                }
+            }
+            applied.push(turn.elapsed().as_secs_f64() * 1_000.0);
+            sim.flush().await;
+            sim.advance_ms(started.elapsed().as_secs_f64() * 1_000.0 - sim.now_ms());
+            turns.push(turn.elapsed().as_secs_f64() * 1_000.0);
+            if closed {
+                break;
+            }
+        }
+        let took_ms = started.elapsed().as_secs_f64() * 1_000.0;
+        applied.sort_by(f64::total_cmp);
+        turns.sort_by(f64::total_cmp);
+        let at = |sorted: &[f64], q: f64| sorted[((sorted.len() - 1) as f64 * q) as usize];
+        eprintln!(
+            "{cols}x{rows}: {} turns, {bytes} bytes in {took_ms:.1} ms; reading and applying \
+             p50 {:.3} p95 {:.3} max {:.3} ms; with the flush p50 {:.3} p95 {:.3} max {:.3} ms",
+            turns.len(),
+            at(&applied, 0.5),
+            at(&applied, 0.95),
+            at(&applied, 1.0),
+            at(&turns, 0.5),
+            at(&turns, 0.95),
+            at(&turns, 1.0)
+        );
+    }
 }

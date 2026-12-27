@@ -31,6 +31,35 @@ pub(crate) fn note_sealed(header: f64, content: f64) {
     });
 }
 
+/// What the daemon sent, by what let it: a paid state inside a run's free window, a state no
+/// grant paid for, a paid state after the window, exempt work, a clipped remainder, repair.
+const ADMITTED: usize = 6;
+thread_local! {
+    /// Bursts, and the plaintext bytes of their datagrams.
+    static BURSTS: std::cell::Cell<[(usize, f64); ADMITTED]> =
+        const { std::cell::Cell::new([(0, 0.0); ADMITTED]) };
+    static SEALED_BEFORE: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
+}
+
+/// A carrier took a burst of `admission`; `paced` says its run's free window had closed.
+pub(crate) fn note_admitted(admission: crate::display::credit::DisplayAdmission, paced: bool) {
+    use crate::display::credit::DisplayAdmission as Admission;
+    let class = match admission {
+        Admission::State if !paced => 0,
+        Admission::Free => 1,
+        Admission::State => 2,
+        Admission::Exempt => 3,
+        Admission::Continuation { .. } => 4,
+        Admission::Repair => 5,
+    };
+    let (header, content) = SEALED.get();
+    let sealed = header + content;
+    let mut bursts = BURSTS.get();
+    bursts[class].0 += 1;
+    bursts[class].1 += sealed - SEALED_BEFORE.replace(sealed);
+    BURSTS.set(bursts);
+}
+
 /// Bytes sealing adds, and those in front of a datagram's and a reliable record's ciphertext.
 const SEAL: usize = crate::e2e::FRAME_OVERHEAD;
 const CHANNEL_BYTE: usize = 1;
@@ -375,6 +404,8 @@ pub(super) struct Outcome {
     pub(super) unshown: usize,
     /// The frames the viewer applied, whole, when `CAPTURE_FRAMES` is set.
     captured: Vec<Vec<u8>>,
+    /// Bursts and plaintext bytes by what let them leave ([`note_admitted`]).
+    bursts: [(usize, f64); ADMITTED],
     /// When each display datagram left, lost ones too, and how long it was.
     sent: Vec<(f64, usize)>,
 }
@@ -465,6 +496,8 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
     viewers.viewer(&peer).set_ack_delay_ms(link.one_way_ms);
     sim.set_loss(link.loss_pct, link.seed);
     SEALED.set((0.0, 0.0));
+    SEALED_BEFORE.set(0.0);
+    BURSTS.set([(0, 0.0); ADMITTED]);
 
     const TICK_MS: f64 = crate::session::policy::SessionPolicy::HEARTBEAT_TICK_MS as f64;
     // The daemon looks at its own ping's interval on its tick, so it pings on the first tick
@@ -498,6 +531,9 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
     let period_ms = link.refresh_hz.map(|hz| 1_000.0 / hz);
     let mut browser = period_ms.map(|period_ms| {
         sim.use_explicit_demand();
+        if std::env::var_os("SMALL_MEASURED").is_some() {
+            sim.set_measured_path(period_ms, 2.0 * link.one_way_ms);
+        }
         LoopBrowser::new(&peer, period_ms, link.one_way_ms, true)
     });
     let mut next_frame_ms = period_ms.unwrap_or(f64::INFINITY);
@@ -771,6 +807,7 @@ pub(super) async fn replay(session: &Session, link: &Link) -> Outcome {
             .map(|(_, at_ms, len)| (at_ms, len))
             .collect(),
         cost,
+        bursts: BURSTS.get(),
         frames_applied: viewer.applied_frames,
         dropped: sim.dropped_count(),
         refused: viewer.references_unresolved + viewer.rejected,
@@ -938,6 +975,19 @@ async fn small_updates_replay() {
                         cost.input_resends
                     )
                     .unwrap();
+                    for (name, (count, bytes)) in [
+                        "paid_free",
+                        "free",
+                        "paid_paced",
+                        "exempt",
+                        "rest",
+                        "repair",
+                    ]
+                    .iter()
+                    .zip(outcome.bursts)
+                    {
+                        write!(report, r#""{name}":{count},"{name}_bytes":{bytes:.0},"#).unwrap();
+                    }
                     writeln!(
                         report,
                         r#""keys":{},"writes":{},"frames":{},"dropped":{},"refused":{},"resyncs":{},"diverged":{},"unshown":{},"p50":{:.2},"p95":{:.2},"p99":{:.2},"max":{:.2},"mean":{:.3}}}"#,
