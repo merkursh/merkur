@@ -4400,10 +4400,9 @@ impl PeerDisplayState {
             self.display_prepare_epoch.fetch_add(1, Ordering::Release);
         }
         // A cancelled preparation never reaches a carrier; its grant is unspent.
-        if let Some(prepared) = self.display_credit.take_prepare()
-            && prepared.admission == crate::display::credit::DisplayAdmission::State
-        {
-            self.display_credit.refund(self.generation, prepared.stamp);
+        if let Some(prepared) = self.display_credit.take_prepare() {
+            self.display_credit
+                .refund(self.generation, prepared.admission, prepared.stamp);
         }
         had_work
     }

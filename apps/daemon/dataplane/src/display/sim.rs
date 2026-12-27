@@ -260,6 +260,10 @@ pub(crate) struct DisplaySim {
     dropped_wire: Vec<SimDroppedFrame>,
     /// Constant one-way latency applied to newly admitted datagrams.
     downlink_delay_ms: f64,
+    /// Bytes a millisecond the link carries, one datagram after another in a queue with no
+    /// bound, and when it has sent what it holds; `None` is a link that takes no time.
+    downlink_rate: Option<f64>,
+    downlink_free_at_ms: f64,
     /// First wire frame whose delivery event has not yet fired. Constant delay
     /// keeps delivery order identical to admission order.
     delivery_cursor: usize,
@@ -516,6 +520,8 @@ impl DisplaySim {
             wire: Vec::new(),
             dropped_wire: Vec::new(),
             downlink_delay_ms: 0.0,
+            downlink_rate: None,
+            downlink_free_at_ms: 0.0,
             delivery_cursor: 0,
             loss_pct: 0,
             loss_seed: 0,
@@ -547,6 +553,9 @@ impl DisplaySim {
     /// grants (`grant`), as it does from a real browser.
     pub(crate) fn use_explicit_demand(&mut self) {
         self.unbounded_demand = false;
+        for peer in self.peers.values_mut() {
+            peer.display_credit.pace_for_test();
+        }
     }
 
 
@@ -607,6 +616,20 @@ impl DisplaySim {
             "cannot change downlink delay while frames are in flight"
         );
         self.downlink_delay_ms = delay_ms;
+    }
+
+    /// What every peer's browser has reported and its heartbeats have measured: the
+    /// presentation period and the network round trip.
+    pub(crate) fn set_measured_path(&mut self, period_ms: f64, round_trip_ms: f64) {
+        for peer in self.peers.values_mut() {
+            peer.adaptive.presentation_period_ms = period_ms;
+            peer.paths.webtransport.network_rtt_ewma_ms = round_trip_ms;
+        }
+    }
+
+    /// Carry display datagrams at `mbit_s` from now on.
+    pub(crate) fn set_downlink_mbit_s(&mut self, mbit_s: f64) {
+        self.downlink_rate = Some(mbit_s * 125.0);
     }
 
     /// Frames dropped by the loss model so far.
@@ -884,6 +907,14 @@ impl DisplaySim {
                 wire: None,
             },
         );
+    }
+
+    /// The peer was sent a state without its presentation END.
+    pub(crate) fn peer_owes_an_end(&self, peer_id: &str) -> bool {
+        self.peers
+            .get(peer_id)
+            .expect("peer exists")
+            .presentation_end_owed
     }
 
     /// The daemon's grant accounting for one peer: `(granted, consumed)`.
@@ -2145,10 +2176,14 @@ impl DisplaySim {
                 });
                 continue;
             }
+            let sent_at_ms = self.downlink_rate.map_or(self.now_ms, |rate| {
+                self.now_ms.max(self.downlink_free_at_ms) + bytes.len() as f64 / rate
+            });
+            self.downlink_free_at_ms = sent_at_ms;
             self.wire.push(SimWireFrame {
                 index,
                 at_ms: self.now_ms,
-                deliver_at_ms: self.now_ms + self.downlink_delay_ms,
+                deliver_at_ms: sent_at_ms + self.downlink_delay_ms,
                 len: bytes.len(),
                 peer_id,
                 metadata,

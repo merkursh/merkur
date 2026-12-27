@@ -24,7 +24,8 @@ health. The one-line versions:
   complete, valid membership through END, a met closure claim or the paced close can use
   the existing early presentation opportunity. An unmet closure claim blocks every release;
   incomplete transactions retain their real-frame bound. There is no release timer.
-- The daemon never coalesces against a clock; damage is not an emit reason; write
+- The daemon waits on one clock: past a free run's opening, and between grants that came
+  together, a state leaves one presentation period after the newest; damage is not an emit reason; write
   completions are confirmed before the read that echoes them is applied.
 - The ACK is a selective 128-bit bitmap; loss is declared after `LOSS_PACKET_THRESHOLD`
   actually applied successors, never from sequence distance.

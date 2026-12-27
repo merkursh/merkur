@@ -278,13 +278,23 @@ header-only END. Probes, parity and repair replays never open this state. Actual
 zero-progress admission uses a separate bounded retry, and fresh critical input may
 attempt immediately without allowing the same failed input to spin.
 
-## The daemon never coalesces against a clock
+## The daemon waits on one clock, the presentation period
 
 The owner loop applies every PTY read the reader thread had already queued, then
 flushes in the same turn; a "now" decision runs at the bottom of that turn, never
 through a zero-delay timer rearm. The only waits on the flush path are refusal evidence
-(snapshot backoff, zero-progress admission retry) and a re-send deadline, and that
-deadline is never shorter than the path's measured round trip.
+(snapshot backoff, zero-progress admission retry), a re-send deadline, which is never
+shorter than the path's measured round trip, and the end of the newest state's presentation
+period.
+
+That last one is a clock, and the only one that holds output back. It applies to a free output
+run past its opening and to banked grants other than the last (below), where no event can
+stand in for it: until the browser has seen a run, nothing it sends reflects that run, and an
+owner turn already drains every queued read, so output going quiet is not an event either.
+Waiting for a grant or for the newest state's ACK instead held a burst's last screen for up to
+a round trip. Nothing is queued behind the wait: the state is captured when it leaves. The
+input-caused cursor row, header-only frames (an owed END with no row waiting among them), repair
+and snapshots never wait for it, and a key starts the run's opening again (below).
 
 A row is repaired by its own re-send deadline. A header-only frame (a cursor move, the
 `input_seq` advertisement a key that changes nothing visible leaves, an owed END) owns no
@@ -385,16 +395,31 @@ present, and the user's own interrupt and its echo queued behind them.)
 
 - An output run starts with the first output after at least one presentation period (the
   peer's reported period) of silence, once no paced state of the previous run is still
-  unacknowledged. It is admitted as produced until at least one period has passed and the
-  browser has acknowledged one of its datagrams: before that acknowledgement no grant can
-  reflect the run. A burst that completes inside that window, and any output slower than
-  the display, behaves exactly as unpaced delivery did. (Pacing a sub-frame burst only
-  delayed its tail by a grant cycle and exposed it across frames; closing the window after
-  one period at a long round trip left the run waiting a whole loop for its first grants.)
+  unacknowledged. It is free until at least one period has passed and the browser has
+  acknowledged one of its datagrams: before that acknowledgement no grant can reflect the
+  run. (Pacing a sub-frame burst by grants delayed its tail by a grant cycle and exposed it
+  across frames; closing the window after one period at a long round trip left the run
+  waiting a whole loop for its first grants.)
+- A free run's opening leaves as produced: `ceil(network RTT / presentation period) + 1`
+  states, at least 2 and at most 255, the browser's own grant window as if its bank were full.
+  After it a state leaves no sooner than one period after the newest. (Sent as produced, a
+  flood put about one state per owner turn on the wire for a whole round trip, for a browser
+  that shows one per frame.) Output applied after new input reached the PTY starts the opening
+  again, with one more state for each further key, so an echo drawn in several reads, or those of
+  several keys, leave as produced; an echo of more reads than that waits at most one period.
+  A burst that fits the opening and output slower than the display
+  are never held. A longer burst's last screen can leave up to one period after its output
+  stopped, so it can be shown one frame later than unpaced delivery would.
+- Output that arrives in the free window while the next state is not yet due is owed one
+  state, which leaves at the end of the period without a grant even if the window has closed
+  by then. (Left to a grant, the last screen of a burst waited a loop.)
+- Grants that arrive together are spent one per period; the last banked one is spent at once,
+  which keeps a steady flood on the browser's frames. (Spent as output arrived, they went in
+  a few turns and the daemon then waited a loop.)
 - A free state spends a banked grant when one is there, so the bank is gone while delivery
   is unpaced anyway and the browser's grant clock is running when the window closes. (A bank
   spent only after the window went in one burst of superseded states, then waited a loop.)
-  Its final screen is captured at a grant, not at the moment its output stopped, which can
+  A paced run's final screen is captured at a grant, not at the moment its output stopped, which can
   deliver it a frame later than unpaced delivery; the browser commits that state as it lands
   (the paced close above), which in the closed-loop model puts it on screen when unpaced
   delivery would. Network loss, callback delays and the compositor's own deadline can still
@@ -434,7 +459,8 @@ present, and the user's own interrupt and its echo queued behind them.)
   a refused post owes it again. (A lost final grant would otherwise leave both sides waiting;
   refilling the window after every limited state woke the compositor frame after frame for a
   daemon that had gone idle, tripling animation frames on a 1 Hz dashboard.)
-- Grant-exempt work: a free output run with nothing banked; input-caused urgent feedback, and the
+- Work that needs no grant: a free output run with nothing banked, once its next state is
+  due; input-caused urgent feedback, and the
   input-caused cursor row even amid rows waiting for a grant; input coverage and a header change
   that answers input after blocked bulk rows are removed; a state with no rows; the clipped
   remainder of an admitted state, restricted to rows it has not carried; repair of rows whose
@@ -447,8 +473,8 @@ present, and the user's own interrupt and its echo queued behind them.)
   Sent on its own, a flood's cursor moved on every PTY read, so every flush between grants put a
   header-only datagram on the wire, about 1,600 a second at 120 Hz and most of the downlink's
   datagrams, each showing the cursor over rows that had not arrived.)
-- A peer waiting on its browser does not wake the owner loop: only exempt work does, and the
-  grant itself is the wakeup. A carrier replacement, a new Noise session, a displaced carrier
+- A peer waiting on its browser does not wake the owner loop: only exempt work and the due
+  time of a held state do, and otherwise the grant itself is the wakeup. A carrier replacement, a new Noise session, a displaced carrier
   or rows disowned by a resync grant one state past the newest admitted one, and the browser's
   session fence forgets grants whose states were in flight; the browser adopts any serial past
   its own grant. Generation and carrier boundaries reopen unpaced delivery until an ACK
@@ -458,8 +484,8 @@ present, and the user's own interrupt and its echo queued behind them.)
   while it was prepared, whether or not its follow-up waits for a grant. In a free run the
   browser folds that follow-up in; a state that awaits a grant closes on arrival regardless
   (the paced close above), so there the mark changes nothing.
-- `PATCH_FLAG_DEMAND_AWAITS_GRANT` is set exactly when the run's free window has closed and no
-  grant is banked at the instant the frame is sent. Admission stamps a prediction; physical
+- `PATCH_FLAG_DEMAND_AWAITS_GRANT` is set exactly when the run's free window has closed, no
+  state is owed and no grant is banked at the instant the frame is sent. Admission stamps a prediction; physical
   admission settles it, restamping a burst (and giving up its precomputed parity) when a grant
   landed or the window closed while it was encoded, and clearing it on a clipped prefix, whose
   remainder follows without a grant. The prediction almost always holds, so nothing moves.
