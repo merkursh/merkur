@@ -266,7 +266,7 @@ fn full_pipeline() {
                             .filter(|row| row.complete)
                             .map(|row| (row.row, row.cells.clone()))
                             .collect(),
-                        coded: datagram.mz_coded,
+                        fold: datagram.mz_fold,
                         declared: datagram.mz_declared,
                     });
                 }

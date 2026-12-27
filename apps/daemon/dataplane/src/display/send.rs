@@ -36,7 +36,9 @@ use crate::connection::{SimDatagramMetadata, SimDatagramRole};
 use crate::display::clock::FlushClock;
 use crate::display::compressor::{Compressor, MzContext};
 use crate::connection::SentMz;
-use crate::display::mz_peer::{MzPeerState, SharedPeerMz};
+use crate::display::mz_peer::{
+    MzFact, MzFold, MzPeerState, SharedPeerMz, one_character_reaches,
+};
 
 use crate::DISPLAY_DIAGNOSTIC_LARGE_FRAME_BYTES;
 use crate::display::credit::{DemandStamp, DisplayAdmission, PreparedDemand, opening_states};
@@ -129,8 +131,8 @@ pub(crate) struct PreparedDisplayDatagram {
     /// An MZ frame that copied from history. Its loss retires the peer's
     /// sources.
     history_copies: bool,
-    /// An MZ frame, whose trace the peer folds once it is acknowledged.
-    mz_coded: bool,
+    /// The frame's part in the peer's session epochs once it is acknowledged.
+    mz_fold: MzFold,
     /// The session epoch the frame's payload declares.
     mz_declared: Option<u8>,
 }
@@ -363,6 +365,8 @@ struct DisplayPrepareRequest {
     /// row-bearing frame actually admitted to a carrier. Only a one-row cursor
     /// delta causally answering new input may bypass presentation hold.
     causal_input_advanced: bool,
+    /// The inputs the captured output followed ([`TerminalState::answerable_inputs`]).
+    answerable_inputs: u32,
     input_seq: u32,
     header_signal: u128,
     header_changed: bool,
@@ -1331,8 +1335,8 @@ fn prepare_captured_frame(
         mut frame,
         raw_bytes,
         header_reserve,
-        compression,
         history_copies,
+        fold,
         declared,
         trace: _,
     } = payload;
@@ -1373,7 +1377,7 @@ fn prepare_captured_frame(
         precomputed_fec_repair: None,
         physical_plan: PreparedPhysicalDatagramPlan::default(),
         history_copies,
-        mz_coded: compression == BatchCompression::Compressed,
+        mz_fold: fold,
         mz_declared: declared,
     }
 }
@@ -1400,27 +1404,15 @@ struct BatchPayload {
     frame: Vec<u8>,
     raw_bytes: usize,
     header_reserve: usize,
-    compression: BatchCompression,
     /// See [`PreparedDisplayDatagram::history_copies`].
     history_copies: bool,
+    /// See [`PreparedDisplayDatagram::mz_fold`].
+    fold: MzFold,
     /// See [`PreparedDisplayDatagram::mz_declared`].
     declared: Option<u8>,
-    /// The symbols the MZ payload coded, from the peer's pool; empty for a raw
-    /// frame.
+    /// The symbols the MZ payload coded, from the peer's pool; empty for a
+    /// frame that folds none.
     trace: Vec<u32>,
-}
-
-/// What the batch-sizing pass already learned about this payload.
-///
-/// `AttemptedRejected` is materially different from `NotAttempted`: the former
-/// means MZ already ran and the post-attempt packet plan selected raw. The
-/// subsequent prepare pass cannot make that identical frame more compressible,
-/// so retrying only repeats the most expensive part of preparation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum BatchCompression {
-    NotAttempted,
-    AttemptedRejected,
-    Compressed,
 }
 
 impl BatchPayload {
@@ -1433,8 +1425,8 @@ impl BatchPayload {
             raw_bytes: planned_wire_len(frame.len(), header_reserve),
             frame,
             header_reserve,
-            compression: BatchCompression::NotAttempted,
             history_copies: false,
+            fold: MzFold::Apart,
             declared: None,
             trace: Vec::new(),
         }
@@ -1444,19 +1436,6 @@ impl BatchPayload {
     #[inline]
     fn planned_wire_len(&self) -> usize {
         planned_wire_len(self.frame.len(), self.header_reserve)
-    }
-}
-
-impl BatchCompression {
-    #[inline]
-    fn from_outcome(outcome: &DisplayCompressionOutcome) -> Self {
-        if outcome.used {
-            Self::Compressed
-        } else if outcome.attempted {
-            Self::AttemptedRejected
-        } else {
-            Self::NotAttempted
-        }
     }
 }
 
@@ -1652,8 +1631,22 @@ fn emit_fitted_batches(
         }
     }
     if wire_bytes <= wire_cap || rows.len() == 1 {
+        #[cfg(test)]
+        if outcome.used
+            && let Some(trainer) = super::compressor::MZ_TRAINER
+                .lock()
+                .expect("trainer")
+                .as_mut()
+        {
+            trainer.add_trace(compressor.trace());
+        }
+        let fold = match (mz.as_deref().is_none_or(|peer| peer.apart), outcome.used) {
+            (true, _) => MzFold::Apart,
+            (false, false) => MzFold::Raw,
+            (false, true) => MzFold::Coded,
+        };
         let trace = match mz.as_deref_mut() {
-            Some(peer) if outcome.used => {
+            Some(peer) if fold == MzFold::Coded => {
                 let mut trace = peer.state.take_trace_buffer(compressor.trace().len());
                 trace.extend_from_slice(compressor.trace());
                 trace
@@ -1664,8 +1657,8 @@ fn emit_fitted_batches(
             frame: choose_compressed_frame(frame, compressed, outcome.used, frames),
             raw_bytes,
             header_reserve,
-            compression: BatchCompression::from_outcome(&outcome),
             history_copies: outcome.used && outcome.history,
+            fold,
             declared: outcome.declared.filter(|_| outcome.used),
             trace,
         };
@@ -1955,7 +1948,7 @@ fn pack_captured_rows<const ROW_STORAGE: usize>(
     let mut local_profiles = policy.planning_profiles;
     let declaration_bytes = if let Some(peer) = mz.as_deref_mut() {
         peer.state.row_profiles(&mut local_profiles);
-        if peer.snapshot {
+        if peer.snapshot || peer.apart {
             0
         } else {
             peer.state
@@ -2169,13 +2162,8 @@ fn pack_whole_span_candidate(
                 frame,
                 raw_bytes,
                 header_reserve,
-                compression: if used {
-                    BatchCompression::Compressed
-                } else {
-                    BatchCompression::AttemptedRejected
-                },
-
                 history_copies: false,
+                fold: MzFold::Apart,
                 declared: None,
                 trace: Vec::new(),
             },
@@ -2210,6 +2198,7 @@ fn prepare_display_off_loop(
         start_seq,
         presentation_continues,
         causal_input_advanced,
+        answerable_inputs,
         input_seq,
         header_signal,
         header_changed,
@@ -2233,7 +2222,7 @@ fn prepare_display_off_loop(
     let mut compression = compression;
     compression.planning_context.successor_waiting = mz.successor_waiting();
     let mut mz_state = mz.lock();
-    let mut mz_context = MzContext { state: &mut mz_state, presentation_id, snapshot: false };
+    let mut mz_context = MzContext::of_flush(&mut mz_state, presentation_id, answerable_inputs);
     let pack_span = merkur_trace::span!("display.pack");
     pack_captured_rows(
         rows,
@@ -2353,6 +2342,7 @@ fn cancelled_display_prepare(request: DisplayPrepareRequest) -> DisplayPrepareCo
         start_seq,
         presentation_continues: _,
         causal_input_advanced: _,
+        answerable_inputs: _,
         input_seq: _,
         header_signal: _,
         header_changed: _,
@@ -2473,7 +2463,7 @@ fn prepare_snapshot_off_loop(
         peer.context.successor_waiting = mz.successor_waiting();
         let mut mz_state = mz.lock();
         peer.mz_trust = mz_state.trust();
-        let mut mz_context = MzContext { state: &mut mz_state, presentation_id: 0, snapshot: true };
+        let mut mz_context = MzContext::of_snapshot(&mut mz_state);
         for raw in &raw_chunks {
             let predicted =
                 predict_snapshot_chunk(raw, &snapshot_grid, cols, mz_context.state, peer.profile);
@@ -2548,6 +2538,9 @@ struct DisplayFlushSummary {
     /// again after cooperative yields can pair this old `input_seq` with a
     /// newer keystroke and corrupt the latency profile.
     input_to_flush_ms: Option<f64>,
+    /// The inputs the captured output followed, when the flush is wider than
+    /// one character reaches: what it answers once a carrier takes it.
+    answers_inputs: Option<u32>,
 }
 
 /// Persistent round-robin position for bounded display work. Peer ids are
@@ -3034,7 +3027,8 @@ impl DisplayScratch {
 /// datagram is ever irreplaceable — if one is lost, its rows still differ from
 /// the ACKed baseline at the next flush and are simply re-sent, complete, one
 /// flush interval later instead of one round trip. There is nothing to NACK,
-/// nothing to repair, and no timer that can hold a row off the wire.
+/// nothing to repair, and no retransmission timer that can hold a row off the
+/// wire; what may hold a new state is its admission ([`DisplayAdmission`]).
 ///
 /// The caller's `dims_ok` check guarantees the cache row vectors match
 /// `current_row_hashes` in length; lengths are clamped defensively anyway.
@@ -4008,11 +4002,8 @@ fn build_captured_datagram_batches<const ROW_STORAGE: usize>(
     let presentation_id = presentation_id_from(peer.next_datagram_seq);
     let mz = peer.display_cache.references.shared();
     let mut mz_state = mz.lock();
-    let mut mz_context = MzContext {
-        state: &mut mz_state,
-        presentation_id,
-        snapshot: false,
-    };
+    let inputs = terminal.answerable_inputs();
+    let mut mz_context = MzContext::of_flush(&mut mz_state, presentation_id, inputs);
     pack_captured_rows(
         captured_rows,
         header,
@@ -5603,15 +5594,14 @@ pub(crate) fn send_peer_datagram_delta_with_worker<const ROW_STORAGE: usize>(
     // header-only update, which is grant-exempt: it recovers by its own
     // re-send deadline (`header_only_unconfirmed`), not by row repair, so it
     // must never be the state a grant was spent on.
-    let admission = match admission {
-        DisplayAdmission::State | DisplayAdmission::Free if buffers.rows.is_empty() => {
-            DisplayAdmission::Exempt
-        }
-        admission => admission,
-    };
+    let mut admission = admission;
     if matches!(admission, DisplayAdmission::State | DisplayAdmission::Free) {
-        peer.display_credit
-            .note_state(now_ms, peer.next_datagram_seq);
+        if buffers.rows.is_empty() {
+            admission = DisplayAdmission::Exempt;
+        } else {
+            peer.display_credit
+                .note_state(now_ms, peer.next_datagram_seq);
+        }
     }
     // Read again: the state an earlier period held back is owed no longer.
     let paced = !peer.display_credit.run_is_free(now_ms, period_ms);
@@ -5643,6 +5633,11 @@ pub(crate) fn send_peer_datagram_delta_with_worker<const ROW_STORAGE: usize>(
         input_seq,
         input_to_flush_ms: (peer.last_input_at_ms > 0.0)
             .then_some((now_ms - peer.last_input_at_ms).max(0.0)),
+        answers_inputs: (!one_character_reaches(
+            head.header.cursor_row,
+            buffers.rows.iter().map(|row| row.sent.row),
+        ))
+        .then(|| terminal.answerable_inputs()),
     };
 
     // The benchmark shows queueing costs more than direct preparation for a
@@ -5676,6 +5671,7 @@ pub(crate) fn send_peer_datagram_delta_with_worker<const ROW_STORAGE: usize>(
             start_seq: peer.next_datagram_seq,
             presentation_continues,
             causal_input_advanced,
+            answerable_inputs: terminal.answerable_inputs(),
             input_seq,
             header_signal,
             header_changed,
@@ -5778,6 +5774,7 @@ pub(crate) fn send_peer_datagram_delta_with_worker<const ROW_STORAGE: usize>(
         let actually_sent = burst_outcome.original_admitted;
         note_demand_outcome(peer, generation, admission, demand, &burst_outcome);
         if actually_sent {
+            note_answered_inputs(peer, summary);
             // This is a carrier-admission watermark, not an encode/admission
             // intent watermark. Advancing it before the first successful send
             // makes a zero-budget/refused burst suppress its own retry and can
@@ -5825,6 +5822,17 @@ pub(crate) fn send_peer_datagram_delta_with_worker<const ROW_STORAGE: usize>(
         finish_peer_display_flush(peer, summary, true, false, now_ms);
     }
     prepare_worker.recycle(buffers);
+}
+
+/// Settle what an admitted flush answers. A preparation that was thrown away
+/// or refused answers nothing, so its replacement may still be the echo.
+fn note_answered_inputs(peer: &PeerDisplayState, summary: DisplayFlushSummary) {
+    if let Some(inputs) = summary.answers_inputs {
+        peer.display_cache
+            .references
+            .shared()
+            .push(MzFact::Answered(inputs));
+    }
 }
 
 /// Settle a burst's grant: refund a new state no carrier admitted, and record
@@ -6160,6 +6168,7 @@ pub(crate) async fn finish_display_prepare(
         finish_peer_display_flush(peer, summary, true, false, now_ms);
     }
     if actually_sent {
+        note_answered_inputs(peer, summary);
         // A worker completion is only advertised once at least one of its
         // independently applicable frames entered a carrier. The in-flight
         // token suppresses duplicate preparation while encoding; retaining the
@@ -6725,8 +6734,8 @@ fn prepare_display_datagram(
         mut frame,
         raw_bytes,
         header_reserve,
-        compression,
         history_copies,
+        fold,
         declared,
         trace: _,
     } = payload;
@@ -6805,7 +6814,7 @@ fn prepare_display_datagram(
         precomputed_fec_repair: None,
         physical_plan: PreparedPhysicalDatagramPlan::default(),
         history_copies,
-        mz_coded: compression == BatchCompression::Compressed,
+        mz_fold: fold,
         mz_declared: declared,
     }
 }
@@ -7614,7 +7623,7 @@ fn record_display_datagram_snapshot(
             rows,
             sent_via,
             mz: SentMz {
-                coded: datagram.mz_coded,
+                fold: datagram.mz_fold,
                 declared: datagram.mz_declared,
             },
             reliable: false,

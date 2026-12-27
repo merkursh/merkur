@@ -176,12 +176,12 @@ fn emitted_items_survive_both_session_prior_trials() {
         first: 1,
         datagrams: 3,
     };
-    let (mut session_wins, mut static_wins, mut trials, mut retained_trials) = (0, 0, 0, 0);
+    let (mut session_wins, mut static_wins) = (0, 0);
+    let (mut tables, mut ranges) = (nibble::Tables::default(), Vec::new());
     for shape in 0..=8 {
         let line = cells(120, shape);
         for width in [1, 8, 120] {
             let line = &line[..width];
-            parsed.trial.clear();
             let result = compare(
                 &mut prepared,
                 &mut parsed,
@@ -191,19 +191,19 @@ fn emitted_items_survive_both_session_prior_trials() {
                 Some((1, &session)),
                 Some(&declaration),
             );
+            let priced: u64 = parsed.row_costs().iter().map(|cost| cost.bits).sum();
+            let fixed = nibble::price(static_model(), &mut tables, parsed.trace(), &mut ranges);
             if result.prior == 0 {
                 static_wins += 1;
+                assert_eq!(priced, fixed);
             } else {
                 session_wins += 1;
+                assert!(priced <= fixed);
             }
-            trials += usize::from(!parsed.trial.is_empty());
-            retained_trials += usize::from(!parsed.trial.is_empty() && result.prior != 0);
         }
     }
     assert!(session_wins > 0);
     assert!(static_wins > 0);
-    assert!(trials > 0);
-    assert!(retained_trials > 0);
 }
 
 struct History<'a>(MzRow<'a>);

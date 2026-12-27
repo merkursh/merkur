@@ -433,8 +433,8 @@ pub(super) struct Coder<'p, P: Prior> {
 
 #[expect(
     clippy::indexing_slicing,
-    reason = "every `at` is a position `Tables::work` returned and every `lo` one \
-              `Tables::lo` returned"
+    reason = "every `at` is a position `Tables::work` returned, every `lo` one \
+              `Tables::lo` returned and `from` a length `coded` had"
 )]
 impl<P: Prior> Coder<'_, P> {
     #[inline(always)]
@@ -452,12 +452,7 @@ impl<P: Prior> Coder<'_, P> {
     #[inline]
     pub(super) fn price_since(&mut self, from: usize) {
         if !P::PRICE_ENCODE {
-            self.bits += self
-                .coded
-                .iter()
-                .skip(from)
-                .map(|range| u64::from(cost(range >> 16)))
-                .sum::<u64>();
+            self.bits += ranges_cost(&self.coded[from..]);
         }
     }
 
@@ -502,17 +497,32 @@ impl<P: Prior> Coder<'_, P> {
     }
 }
 
+/// What symbols of these ranges cost, in 1/256 bit.
+pub(super) fn ranges_cost(ranges: &[u32]) -> u64 {
+    ranges
+        .iter()
+        .map(|range| u64::from(cost(range >> 16)))
+        .sum()
+}
+
 /// What `trace`, a frame's coded symbols, costs from `prior`'s tables, in
-/// 1/256 bit: the frame's forward model pass without its rANS.
+/// 1/256 bit: the frame's forward model pass without its rANS, for which it
+/// leaves the symbols' ranges in `ranges`.
 #[expect(
     clippy::indexing_slicing,
     reason = "every `at` is a position `Tables::work` returned and every `lo` one \
               `Tables::lo` returned"
 )]
-pub(super) fn price(prior: &impl Prior, tables: &mut Tables, trace: &[u32]) -> u64 {
+pub(super) fn price(
+    prior: &impl Prior,
+    tables: &mut Tables,
+    trace: &[u32],
+    ranges: &mut Vec<u32>,
+) -> u64 {
     tables.begin();
+    ranges.clear();
     let mut bits = 0u64;
-    for &entry in trace {
+    ranges.extend(trace.iter().map(|&entry| {
         let key = entry >> 9;
         let (low, h, s) = (entry >> 8 & 1 == 1, (entry >> 4 & 15) as usize, (entry & 15) as usize);
         let at = tables.work(prior, key);
@@ -523,9 +533,11 @@ pub(super) fn price(prior: &impl Prior, tables: &mut Tables, trace: &[u32]) -> u
         } else {
             &mut tables.work[at].hi
         };
-        bits += u64::from(cost(cdf.start_freq(s).1));
+        let (start, freq) = cdf.start_freq(s);
+        bits += u64::from(cost(freq));
         cdf.update(s, rate);
-    }
+        start | freq << 16
+    }));
     bits
 }
 

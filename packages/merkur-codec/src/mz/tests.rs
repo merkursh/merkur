@@ -859,6 +859,9 @@ fn v2_checkpoint() {
             assert_eq!(decoded, rows, "{name} frame {index}");
             receiver.keep(seq, decoder.trace());
         }
+        if train {
+            trainer.end_recording();
+        }
         total_raw += raw;
         total_static += plain;
         total_session += with_session;
@@ -866,7 +869,7 @@ fn v2_checkpoint() {
     }
     println!("V2 TOTAL raw {total_raw} static {total_static} session {total_session}");
     if let Some(out) = train_out {
-        let data = trainer.model_data(256 * 1024);
+        let data = trainer.model_data();
         std::fs::write(&out, train::MzTrainer::model_source(&data)).expect("write model");
         println!("V2 wrote {} bytes of model data to {out}", data.len());
     }
@@ -884,6 +887,7 @@ fn p3_row_price_attribution() {
     let mut encoder = MzEncoder::default();
     let mut output = Vec::new();
     let mut tables = nibble::Tables::default();
+    let mut ranges = Vec::new();
     for path in paths {
         let data = std::fs::read(path).unwrap();
         let mut at = 0;
@@ -904,13 +908,14 @@ fn p3_row_price_attribution() {
                     rows.len()
                 );
                 let expected = if encoded.prior == 0 {
-                    nibble::price(static_model(), &mut tables, encoder.trace())
+                    nibble::price(static_model(), &mut tables, encoder.trace(), &mut ranges)
                 } else {
                     sessions += 1;
                     nibble::price(
                         &Layered { session: &session, base: static_model() },
                         &mut tables,
                         encoder.trace(),
+                        &mut ranges,
                     )
                 };
                 assert_eq!(encoder.row_costs().iter().map(|r| r.bits).sum::<u64>(), expected);
@@ -1191,7 +1196,7 @@ fn context_stride_equivalence_profile() {
     );
     proof_bytes("session.bin", &payload);
     println!("session_rows_len={rows_len}");
-    proof_bytes("trained.bin", &logical_model(&trainer.model_data(1024)));
+    proof_bytes("trained.bin", &logical_model(&trainer.model_data()));
     // Wrapping the working-table generation clears every index slot.
     let (_, wraps) = allocation_profile::count(|| {
         let mut tables = super::nibble::Tables::default();
